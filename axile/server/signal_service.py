@@ -149,13 +149,11 @@ async def calculate_signal(
         previous = await _latest_signal_record(account.id, followed=not ledger_enabled, ledger=ledger_enabled)
         if previous is not None:
             followed = True
-            updates = {"positions": _followed_positions(previous["targets"])}
-            if ledger_enabled:
-                ledger = previous["follow_ledger"]
-                updates = {
-                    "positions": _followed_positions(ledger["positions"]),
-                    "available_cash": ledger["cash"],
-                }
+            ledger = previous["follow_ledger"] if ledger_enabled else None
+            positions = ledger["positions"] if ledger is not None else previous["targets"]
+            updates = {"positions": _followed_positions(positions)}
+            if ledger is not None:
+                updates["available_cash"] = ledger["cash"]
             config = copy_data(config, update={"manual_assets": copy_data(config.manual_assets, update=updates)})
     long_leverage, short_leverage = resolve_account_leverages(account)
     overrides = leverage_overrides or {}

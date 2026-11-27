@@ -1,11 +1,10 @@
-import { EdgeScrollHint } from '@/components/ui/EdgeScrollHint'
+import { EdgeScrollHints } from '@/components/ui/EdgeScrollHint'
 import { OverflowText } from '@/components/ui/OverflowText'
 import { ResizeHandle } from '@/components/ui/ResizeHandle'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { formatHoldingQuantity } from '@/features/account/holdingPreview'
 import type { HoldingPreviewRow } from '@/features/account/holdingDetailModel'
 import { quantityText, targetQuantityText } from '@/features/account/sizingEvidenceModel'
-import { useScrollEdges } from '@/hooks/useScrollEdges'
 import { fmtMoney, withCurrency } from '@/lib/format'
 import { useLayoutEffect, useRef, useState } from 'react'
 
@@ -67,7 +66,6 @@ export function HoldingsPreviewTable({
   onColumnWidthsChange?: (widths: number[]) => void
 }) {
   const viewport = useRef<HTMLDivElement>(null)
-  const edges = useScrollEdges(viewport)
   const table = useRef<HTMLTableElement>(null)
   const headerRow = useRef<HTMLTableRowElement>(null)
   const dragStart = useRef<{ x: number; width: number } | null>(null)
@@ -233,10 +231,7 @@ export function HoldingsPreviewTable({
         </table>
         {guide && <div aria-hidden="true" className="pointer-events-none absolute z-[2] w-px bg-accent" style={guide} />}
       </div>
-      {!!holdings?.length && <div className="pointer-events-none absolute top-8 right-3 bottom-0 left-0">
-        <EdgeScrollHint edge="up" visible={edges.up} target={viewport} label="持仓表" />
-        <EdgeScrollHint edge="down" visible={edges.down} target={viewport} label="持仓表" />
-      </div>}
+      {!!holdings?.length && <EdgeScrollHints target={viewport} label="持仓表" stickyHeader />}
     </div>
   )
 }

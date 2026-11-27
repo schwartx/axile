@@ -665,6 +665,7 @@ pub fn signal_records(path: &str, request: &Value) -> Result<Value, AnalysisErro
     let scheduled_before = optional_text(request, "scheduled_before")?;
     let followed = request["followed"].as_bool().unwrap_or(false);
     let ledger = request["ledger"].as_bool().unwrap_or(false);
+    let include_daily_pnl = request["include_daily_pnl"] == true;
     crate::with_read_snapshot(Path::new(path), |connection| {
         let mut statement = connection
             .prepare(&format!(
@@ -703,7 +704,7 @@ pub fn signal_records(path: &str, request: &Value) -> Result<Value, AnalysisErro
             ])
             .map_err(database)?;
         let mut records = Vec::new();
-        let mut flows = None;
+        let mut daily_pnl = None;
         let mut cursor = Value::Null;
         let mut has_more = false;
         while let Some(row) = rows.next().map_err(database)? {
@@ -715,22 +716,18 @@ pub fn signal_records(path: &str, request: &Value) -> Result<Value, AnalysisErro
             let context = &event["context"];
             cursor = event["sequence"].clone();
             let mut pnl = Value::Null;
-            if let (false, false, Some(at), Some(equity)) = (
-                ledger,
-                followed,
+            if let (true, Some(at), Some(equity)) = (
+                include_daily_pnl,
                 event["created_at"].as_str(),
                 context["follow_ledger"]["equity"].as_f64(),
             ) {
-                if flows.is_none() {
-                    flows = Some(crate::cash_flows::load(connection, account_id)?);
-                }
-                pnl = crate::cash_flows::signal_daily_pnl(
-                    connection,
-                    account_id,
-                    at,
-                    equity,
-                    flows.as_deref().expect("cash flows loaded"),
-                )?;
+                let calculator = match &mut daily_pnl {
+                    Some(calculator) => calculator,
+                    None => daily_pnl.insert(crate::cash_flows::SignalDailyPnl::new(
+                        connection, account_id,
+                    )?),
+                };
+                pnl = calculator.evaluate(at, equity)?;
             }
             records.push(json!({
                 "id": event["id"], "created_at": event["created_at"],

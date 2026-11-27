@@ -16,7 +16,7 @@ from axile.channels.rebalance_signal import (
     SignalAccountContext,
     SignalQuoteSource,
 )
-from axile.common.default_account_notification import build_signal_feishu_context_card
+from axile.common.default_account_notification import build_signal_feishu_context_card, signal_order_amount
 from axile.common.feishu import push_feishu_card
 from axile.common.gm_symbols import GM_SYMBOL_RESOLVER
 from axile.common.notification_function import run_notification_function
@@ -226,13 +226,14 @@ async def list_signal_records(
     status: Literal["SUCCEEDED", "FAILED"] | None = None,
     symbol: Annotated[str | None, Query(max_length=80)] = None,
     trigger_source: Literal["manual", "scheduler"] | None = None,
+    include_daily_pnl: bool = True,
 ) -> dict[str, Any]:
     """分页读取账户已保存的调仓信号。"""
     account = await _get_account_or_404(account_id)
     if account.trade_channel != SIGNAL_CHANNEL:
         raise HTTPException(404, detail="该账户不是调仓信号账户")
     since = (clock_now() - timedelta(days=days)).isoformat() if days is not None else None
-    return await native_operation(
+    page = await native_operation(
         "signal_records",
         {
             "account_id": account_id,
@@ -242,5 +243,17 @@ async def list_signal_records(
             "status": status,
             "symbol": (symbol or "").strip() or None,
             "trigger_source": trigger_source,
+            "include_daily_pnl": include_daily_pnl,
         },
     )
+    for record in page["items"]:
+        adjustment = record["adjustment"] or {}
+        if adjustment.get("kind") != "order" or adjustment.get("status") != "compared":
+            continue
+        prices = record["settlement_prices"] or {}
+        record["order_amounts"] = {
+            symbol: float(signal_order_amount(change["delta"], prices[symbol]))
+            for symbol, change in adjustment["changes"].items()
+            if change["delta"] and symbol in prices
+        }
+    return page

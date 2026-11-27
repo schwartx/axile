@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { Trash2 } from 'lucide-react'
-import { EdgeScrollHint, EdgeScrollHints } from '@/components/ui/EdgeScrollHint'
+import { EdgeScrollHints } from '@/components/ui/EdgeScrollHint'
 import { MacTimePicker } from '@/components/ui/MacTimePicker'
 import { OverflowText } from '@/components/ui/OverflowText'
 import { NumberTicker } from '@/components/ui/NumberTicker'
@@ -8,7 +8,6 @@ import { Select } from '@/components/ui/Select'
 import { AlgorithmEditor } from '@/features/setup/AlgorithmEditor'
 import { describeAlgorithmRef } from '@/features/setup/algorithms'
 import { algorithmScheduleErrors, algorithmStartChange, algorithmTimeLabel, type AlgorithmRuleDraft } from '@/features/account/algorithmSchedule'
-import { useScrollEdges } from '@/hooks/useScrollEdges'
 import { withViewTransition } from '@/lib/viewTransition'
 import type { AlgorithmRef, AlgorithmSlot, TradeChannel } from '@/types/api'
 
@@ -32,13 +31,11 @@ interface Props {
 
 function AlgorithmPanel({ active, label, children }: { active: boolean; label: string; children: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null)
-  const edges = useScrollEdges(ref)
   return <div className={`${active ? 'block' : 'hidden'} relative h-full min-h-0 max-w-[744px]`} inert={!active}>
     <div ref={ref} aria-label={label} className="quiet-scrollbar h-full min-h-0 overflow-y-auto overscroll-contain [scrollbar-gutter:stable] pr-2">
       <div>{children}</div>
     </div>
-    <EdgeScrollHint edge="up" visible={edges.up} target={ref} label="参数" className="from-bg via-bg/80" />
-    <EdgeScrollHint edge="down" visible={edges.down} target={ref} label="参数" className="from-bg via-bg/80" />
+    <EdgeScrollHints target={ref} label="参数" className="from-bg via-bg/80" />
   </div>
 }
 

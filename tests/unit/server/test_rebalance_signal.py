@@ -16,7 +16,11 @@ from axile.channels import ChannelPortfolioPreset, ChannelSchedule, get_channel,
 from axile.channels.market_data import MarketDataUnavailable
 from axile.channels.rebalance_signal import SIGNAL_CHANNEL
 from axile.common import feishu
-from axile.common.default_account_notification import SIGNAL_NOTIFICATION_CODE, build_signal_feishu_card
+from axile.common.default_account_notification import (
+    SIGNAL_NOTIFICATION_CODE,
+    build_signal_feishu_card,
+    signal_order_amount,
+)
 from axile.executor import gm_market_data
 from axile.executor.gm_market_data import GMMarketData, GMMarketDataConfig
 from axile.executor.models.unified_account_assets import UnifiedAccountAssets
@@ -340,6 +344,22 @@ def test_signal_card_keeps_odd_lots_and_limits_long_details():
     assert "¥1.235 · 金额 ¥185.25" in details[1]["content"]
     assert details[-1]["text"]["content"].startswith("另有 ")
     assert len(json.dumps({"msg_type": "interactive", "card": card}).encode()) <= 19_000
+
+
+def test_signal_card_amount_matches_half_cent_projection():
+    price = 1.225
+    amount = signal_order_amount(1, price)
+    assert str(amount) == "1.23"
+    card = build_signal_feishu_card(
+        "示例",
+        {"ETF": 1},
+        "股",
+        market="A股",
+        adjustment={"status": "compared", "kind": "order", "changes": {"ETF": {"delta": 1}}},
+        settlement_prices={"ETF": price},
+    )
+    details = signal_card_panel(card, "调仓明细")["elements"]
+    assert "¥1.225 · 金额 ¥1.23" in details[1]["content"]
 
 
 def signal_card_panel(card, title):
@@ -1009,6 +1029,9 @@ def calculate_portfolio(context):
     assert (assets["available_cash"], assets["total_asset"]) == (1996, 9996)
     (record,) = client.get(f"{url}/signal/records").json()["items"]
     assert record["node_change"] is None
+    assert record["order_amounts"] == {symbol: quantity * 10 for symbol, quantity in TARGET.items()}
+    (summary,) = client.get(f"{url}/signal/records", params={"include_daily_pnl": "false"}).json()["items"]
+    assert summary == record | {"daily_pnl": None}
     assert record["adjustment"] == {
         "kind": "order",
         "basis": "signal_holdings",

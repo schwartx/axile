@@ -992,13 +992,8 @@ pub fn account_dashboard_context(path: &str, request: &Value) -> Result<Value, A
                 ) else {
                     continue;
                 };
-                item["signal_daily_pnl"] = crate::cash_flows::signal_daily_pnl(
-                    connection,
-                    id,
-                    at,
-                    equity,
-                    &crate::cash_flows::load(connection, id)?,
-                )?;
+                item["signal_daily_pnl"] =
+                    crate::cash_flows::SignalDailyPnl::new(connection, id)?.evaluate(at, equity)?;
             }
         }
         Ok(json!({"accounts": accounts, "inputs": inputs}))

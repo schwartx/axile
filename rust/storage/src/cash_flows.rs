@@ -1,5 +1,7 @@
 //! Account-owned external capital movements; edits invalidate analysis in the same transaction.
-use std::path::Path;
+use std::{collections::HashMap, path::Path};
+
+use chrono::NaiveDate;
 
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
@@ -325,58 +327,88 @@ pub(crate) fn interval(
     (before >= 0.0 && capital > 0.0 && result.is_finite()).then_some(result)
 }
 
-/// Signal ledgers use saved marks. Previous-day marks can precede the exchange close.
-pub(crate) fn signal_daily_pnl(
-    c: &Connection,
+type SignalBaseline = (i64, f64, bool);
+
+/// Reuse the opening or previous mark for all records on the same Shanghai date.
+pub(crate) struct SignalDailyPnl<'a> {
+    connection: &'a Connection,
     account: i64,
-    observed_at: &str,
-    equity: f64,
-    flows: &[Flow],
-) -> Result<Value, AnalysisError> {
-    let end = time_us::parse(observed_at).map_err(invalid)?;
-    let day = time_us::local_datetime(end).map_err(invalid)?.date();
-    let midnight = time_us::boundary(&day.to_string()).map_err(invalid)?;
-    let baseline = c
-        .query_row(
-            "SELECT s.created_at_us,a.total_asset,a.source
-         FROM account_asset_snapshot s JOIN business_asset_snapshot a ON a.asset_id=s.asset_fact_id
-         WHERE s.account_id=?1 AND a.observation_valid=1 AND a.total_asset IS NOT NULL
-         AND ((s.created_at_us<?2 AND a.source='signal_follow')
-           OR (s.created_at_us>=?2 AND s.created_at_us<=?3 AND a.source='signal_opening'))
-         ORDER BY s.created_at_us DESC,s.id DESC LIMIT 1",
-            params![account, midnight, end],
-            |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, f64>(1)?,
-                    row.get::<_, String>(2)?,
-                ))
-            },
-        )
-        .optional()
-        .map_err(analysis::sql)?;
-    let Some((start, before, source)) = baseline else {
-        return Ok(Value::Null);
-    };
-    // Signal settlements carry ledger cash forward independently of the cash-flow journal.
-    if flows
-        .iter()
-        .any(|flow| flow.time > start && flow.time <= end)
-    {
-        return Ok(json!({"unavailable_reason": "cash_flow"}));
+    flows: Vec<Flow>,
+    baselines: HashMap<NaiveDate, Option<SignalBaseline>>,
+}
+
+impl<'a> SignalDailyPnl<'a> {
+    pub(crate) fn new(connection: &'a Connection, account: i64) -> Result<Self, AnalysisError> {
+        Ok(Self {
+            connection,
+            account,
+            flows: load(connection, account)?,
+            baselines: HashMap::new(),
+        })
     }
-    let amount = ((equity - before) * 100.0).round() / 100.0;
-    let daily_return = if end == start {
-        (before > 0.0).then_some(0.0)
-    } else {
-        interval(flows, start, end, before, equity)
-    };
-    Ok(json!({
-        "amount": amount,
-        "daily_return": daily_return,
-        "baseline_at": time_us::format(start).map_err(invalid)?,
-        "basis": if source == "signal_opening" { "opening" } else { "previous_mark" },
-    }))
+
+    fn read_baseline(
+        &self,
+        midnight: i64,
+        through: i64,
+    ) -> Result<Option<SignalBaseline>, AnalysisError> {
+        self.connection
+            .query_row(
+                "SELECT s.created_at_us,a.total_asset,a.source='signal_opening'
+                 FROM account_asset_snapshot s JOIN business_asset_snapshot a ON a.asset_id=s.asset_fact_id
+                 WHERE s.account_id=?1 AND a.observation_valid=1 AND a.total_asset IS NOT NULL
+                   AND ((s.created_at_us<?2 AND a.source='signal_follow')
+                     OR (s.created_at_us>=?2 AND s.created_at_us<=?3 AND a.source='signal_opening'))
+                 ORDER BY s.created_at_us DESC,s.id DESC LIMIT 1",
+                params![self.account, midnight, through],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()
+            .map_err(analysis::sql)
+    }
+
+    pub(crate) fn evaluate(
+        &mut self,
+        observed_at: &str,
+        equity: f64,
+    ) -> Result<Value, AnalysisError> {
+        let end = time_us::parse(observed_at).map_err(invalid)?;
+        let day = time_us::local_datetime(end).map_err(invalid)?.date();
+        let baseline = if let Some(baseline) = self.baselines.get(&day) {
+            *baseline
+        } else {
+            let midnight = time_us::boundary(&day.to_string()).map_err(invalid)?;
+            let baseline = self.read_baseline(midnight, midnight + 86_400_000_000 - 1)?;
+            self.baselines.insert(day, baseline);
+            baseline
+        };
+        let Some((start, before, opening)) = baseline else {
+            return Ok(Value::Null);
+        };
+        if start > end {
+            return Ok(Value::Null);
+        }
+        // Signal settlements carry ledger cash forward independently of the cash-flow journal.
+        if self
+            .flows
+            .iter()
+            .any(|flow| flow.time > start && flow.time <= end)
+        {
+            return Ok(json!({"unavailable_reason": "cash_flow"}));
+        }
+        let amount = ((equity - before) * 100.0).round() / 100.0;
+        let daily_return = if end == start {
+            (before > 0.0).then_some(0.0)
+        } else {
+            interval(&[], start, end, before, equity)
+        };
+        Ok(json!({
+            "amount": amount,
+            "daily_return": daily_return,
+            "baseline_at": time_us::format(start).map_err(invalid)?,
+            "basis": if opening { "opening" } else { "previous_mark" },
+        }))
+    }
 }
 
 pub(crate) fn live_return(
@@ -515,41 +547,36 @@ mod tests {
             )
             .unwrap();
         }
-        let opening_deposit = Flow {
-            time: time_us::parse("2026-11-27T09:00:00+08:00").unwrap(),
-            amount: 100000.0,
-        };
-        let first = signal_daily_pnl(
-            &c,
-            1,
-            "2026-11-27T14:40:39+08:00",
-            99883.63,
-            &[opening_deposit],
+        c.execute_batch(
+            "CREATE TABLE account_cash_flow(account_id INTEGER, direction TEXT, amount REAL,
+                         occurred_at_us INTEGER, status TEXT, id INTEGER);",
         )
         .unwrap();
+        for (id, at, amount) in [
+            (1, "2026-11-27T09:00:00+08:00", 100000.0),
+            (2, "2026-11-30T12:00:00+08:00", 500.0),
+        ] {
+            c.execute(
+                "INSERT INTO account_cash_flow VALUES (1,'deposit',?1,?2,'active',?3)",
+                params![amount, time_us::parse(at).unwrap(), id],
+            )
+            .unwrap();
+        }
+        let mut pnl = SignalDailyPnl::new(&c, 1).unwrap();
+        let first = pnl.evaluate("2026-11-27T14:40:39+08:00", 99883.63).unwrap();
         assert_eq!(first["basis"], "opening");
         assert_eq!(first["amount"], -116.37);
-        let second = signal_daily_pnl(&c, 1, "2026-11-30T10:00:00+08:00", 99900.0, &[]).unwrap();
+        let second = pnl.evaluate("2026-11-30T10:00:00+08:00", 99900.0).unwrap();
         assert_eq!(second["basis"], "previous_mark");
         assert_eq!(second["amount"], 16.37);
-        let later_deposit = Flow {
-            time: time_us::parse("2026-11-27T12:00:00+08:00").unwrap(),
-            amount: 500.0,
-        };
-        let affected = signal_daily_pnl(
-            &c,
-            1,
-            "2026-11-27T14:40:39+08:00",
-            99883.63,
-            &[later_deposit],
-        )
-        .unwrap();
-        assert_eq!(affected["unavailable_reason"], "cash_flow");
-        assert!(
-            signal_daily_pnl(&c, 2, "2026-11-27T14:40:39+08:00", 99883.63, &[])
-                .unwrap()
-                .is_null()
-        );
+        let later = pnl.evaluate("2026-11-30T14:40:39+08:00", 99883.63).unwrap();
+        assert_eq!(later["unavailable_reason"], "cash_flow");
+        assert_eq!(pnl.baselines.len(), 2);
+        assert!(SignalDailyPnl::new(&c, 2)
+            .unwrap()
+            .evaluate("2026-11-27T14:40:39+08:00", 99883.63)
+            .unwrap()
+            .is_null());
     }
 
     #[test]

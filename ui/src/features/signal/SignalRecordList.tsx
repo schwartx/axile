@@ -169,11 +169,7 @@ function orderInstructionNote(adjustment: NonNullable<SignalRecord['adjustment']
   return adjustment.basis === 'signal_holdings' ? '按调仓前持仓计算' : '按生成时的实际持仓'
 }
 
-type SignalOrderRecord = Pick<SignalRecord, 'adjustment' | 'created_at' | 'quantity_unit' | 'settlement_prices' | 'follow_ledger'>
-
-function signalOrderAmount(delta: number | undefined, settlementPrice: number | undefined) {
-  return delta && settlementPrice != null ? Math.abs(delta) * settlementPrice : null
-}
+type SignalOrderRecord = Pick<SignalRecord, 'adjustment' | 'created_at' | 'quantity_unit' | 'settlement_prices' | 'order_amounts' | 'follow_ledger'>
 
 function signalAmountText(amount: number | null | undefined) {
   return amount == null ? '—' : amount.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
@@ -186,7 +182,10 @@ function allocateSignalFees(
 ) {
   const orders = Object.entries(adjustments)
     .filter(([, { delta }]) => delta !== 0)
-    .map(([symbol, { delta }]) => ({ symbol, amount: signalOrderAmount(delta, prices?.[symbol]) }))
+    .map(([symbol, { delta }]) => {
+      const price = prices?.[symbol]
+      return { symbol, amount: price == null ? null : Math.abs(delta) * price }
+    })
   if (orders.some(({ amount }) => amount == null)) return null
 
   const totalAmount = orders.reduce((sum, { amount }) => sum + (amount ?? 0), 0)
@@ -206,7 +205,7 @@ export function SignalOrderEvidence({ record, orders }: { record: SignalOrderRec
   const estimate = ledger?.status === 'insufficient_cash'
   const rows = orders.map(([symbol, { delta }]) => {
     const price = prices?.[symbol]
-    return { symbol, delta, price, amount: signalOrderAmount(delta, price) }
+    return { symbol, delta, price, amount: record.order_amounts?.[symbol] }
   })
   const totals: Record<'buy' | 'sell', number | null> = { buy: 0, sell: 0 }
   for (const row of rows) {
@@ -354,7 +353,7 @@ export function SignalTargets({ record, detailed = false }: { record: SignalReco
               const delta = pending?.delta ?? 0
               const sizingPrice = sizingPrices?.[symbol]
               const settlementPrice = settlementPrices?.[symbol]
-              const amount = signalOrderAmount(delta, settlementPrice)
+              const amount = record.order_amounts?.[symbol]
               const fee = adjustments && delta === 0 ? 0 : fees?.get(symbol)
               const target = targets[symbol] ?? 0
               const weight = settled && ledger.equity > 0

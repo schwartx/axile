@@ -273,6 +273,7 @@ test('信号记录只收起无变化的零目标品种，保留清仓指示和�
     targets: { ...record.targets, '000858.SZ': 200 },
     sizing_prices: { '000002.SZ': 8.75, '000858.SZ': 72.34, '600036.SH': 9 },
     settlement_prices: { '000002.SZ': 9.5, '000858.SZ': 72.34, '600000.SH': 10.25 },
+    order_amounts: { '000002.SZ': 13_300, '600000.SH': 9_225 },
   }
   const priced = renderToStaticMarkup(createElement(SignalTargets, { record: pricedRecord, detailed: true }))
   const headers = [...priced.matchAll(/<th scope="col"[^>]*>([^<]*)<\/th>/g)].map(match => match[1]?.trim())
@@ -282,7 +283,7 @@ test('信号记录只收起无变化的零目标品种，保留清仓指示和�
   expect(priced).toMatch(/¥9,225\.00<\/td><td[^>]*>¥12\.84<\/td>/)
   expect(priced).toMatch(/¥72\.34<\/span><\/td><td[^>]*>—<\/td><td[^>]*>¥0\.00<\/td>/)
   const missingPrice = renderToStaticMarkup(createElement(SignalTargets, {
-    record: { ...pricedRecord, settlement_prices: { '000002.SZ': 9.5 } },
+    record: { ...pricedRecord, settlement_prices: { '000002.SZ': 9.5 }, order_amounts: { '000002.SZ': 13_300 } },
     detailed: true,
   }))
   expect(missingPrice).toMatch(/¥13,300\.00<\/td><td[^>]*>—<\/td>/)
@@ -381,10 +382,11 @@ test('概览左栏直接显示上次信号的买卖操作与品种', () => {
 })
 
 
-test('信号弹窗按参考价汇总金额，缺价时保留未知并标记未结转测算', () => {
+test('信号弹窗汇总后端提供的金额，缺价时保留未知并标记未结转测算', () => {
   const record = {
     created_at: '2026-11-27T04:42:56Z', quantity_unit: '股', adjustment: null,
     settlement_prices: { '600000.SH': 9.5, '510300.SH': 10.25 },
+    order_amounts: { '600000.SH': 2850, '510300.SH': 5125 },
     follow_ledger: { status: 'settled', equity: 99945.4, cash: 46687.4, fee: 31.35 },
   } as const
   const orders: [string, { delta: number }][] = [
@@ -396,12 +398,15 @@ test('信号弹窗按参考价汇总金额，缺价时保留未知并标记未�
   expect(html).toMatch(/<dt[^>]*>买入金额（¥）<\/dt><dd[^>]*>2,850\.00/)
   expect(html).toMatch(/<dt[^>]*>卖出金额（¥）<\/dt><dd[^>]*>5,125\.00/)
   expect(html).toMatch(/<dt[^>]*>手续费（¥）<\/dt><dd[^>]*>31\.35/)
-  const old = render({ ...record, settlement_prices: null })
+  const old = render({ ...record, settlement_prices: null, order_amounts: undefined })
   expect(old).toMatch(/<dt[^>]*>买入金额（¥）<\/dt><dd[^>]*>—/)
   expect(old).toContain('31.35')
+  const rounded = render({ ...record, order_amounts: { ...record.order_amounts, '600000.SH': 2850.01 } })
+  expect(rounded).toMatch(/<dt[^>]*>买入金额（¥）<\/dt><dd[^>]*>2,850\.01/)
   const estimate = render({
     ...record, follow_ledger: { ...record.follow_ledger, status: 'insufficient_cash', fee: 0 },
     settlement_prices: { '510300.SH': 10.25 },
+    order_amounts: { '510300.SH': 5125 },
   })
   expect(estimate).toContain('资金不足，本次未跟随')
   expect(estimate).toContain('测算金额（¥）')

@@ -260,11 +260,9 @@ async def _build_test_card(
     if account.trade_channel == SIGNAL_CHANNEL:
         from axile.server.signal_service import signal_quantity_unit
 
-        preview = await native_operation(
-            "notifications_preview", {"account_id": account_id, "now": clock_now().isoformat()}
-        )
-        if preview and preview["context"].get("event_type") == SIGNAL_EVENT:
-            return build_signal_feishu_context_card(preview["context"] | {"is_test": True})
+        context = await _load_notification_preview_context(account)
+        if context is not None and context.get("event_type") == SIGNAL_EVENT:
+            return build_signal_feishu_context_card(context)
         signal = (
             await get_latest_account_target_snapshot(account_id, account.portfolio_id)
             if account.portfolio_id is not None
@@ -305,9 +303,11 @@ async def test_account_feishu(
     key = payload.feishu_key.strip() or account.feishu_key or ""
     if not key:
         return {"ok": False, "message": "请先配置飞书 Webhook", "error_line": None, "traceback": None}
-    card = await _build_test_card(account)
     try:
+        card = await _build_test_card(account)
         await asyncio.to_thread(push_feishu_card, card, key)
+    except HTTPException:
+        raise
     except Exception as exc:  # noqa: BLE001 - 统一转为可展示的联通测试结果
         return {
             "ok": False,
@@ -320,8 +320,8 @@ async def test_account_feishu(
 
 async def _load_notification_preview_context(
     account: AccountContext,
-) -> dict[str, Any]:
-    """复用最近一次执行的脱敏通知快照，不连接渠道或模拟成交。"""
+) -> dict[str, Any] | None:
+    """读取最近的脱敏通知快照并为测试添加标记。"""
     try:
         preview = await native_operation(
             "notifications_preview", {"account_id": account.id, "now": clock_now().isoformat()}
@@ -329,7 +329,7 @@ async def _load_notification_preview_context(
     except _core.NativeError as exc:
         raise ValueError(str(exc.args[1])) from exc
     if preview is None:
-        raise ValueError("当前账户暂无执行记录，无法试跑通知")
+        return None
     record = preview["record"]
     context = deepcopy(preview["context"])
     context["is_test"] = True
@@ -359,6 +359,8 @@ async def test_account_notification_function(
         return {"ok": False, "message": "请返回基本信息页配置飞书 Webhook", "error_line": None, "traceback": None}
     try:
         context = await _load_notification_preview_context(account)
+        if context is None:
+            raise ValueError("当前账户暂无执行记录，无法试跑通知")
     except ValueError as exc:
         return {
             "ok": False,

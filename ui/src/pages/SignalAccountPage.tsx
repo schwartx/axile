@@ -51,10 +51,10 @@ export function SignalAccountDetail({ item }: { item: AccountDashboardItem }) {
   )
   const assets = usePolling(useCallback((signal: AbortSignal) => getAccountAssetSnapshots(id, { limit: 1 }, signal), [id]),
     { queryKey: `signal-assets:${id}`, intervalMs: 15000 })
-  const records = usePolling(useCallback((signal: AbortSignal) => getSignalRecords(id, { limit: 6 }, signal), [id]),
+  const records = usePolling(useCallback((signal: AbortSignal) => getSignalRecords(id, { limit: 6, include_daily_pnl: false }, signal), [id]),
     { queryKey: `recent-signals:${id}`, intervalMs: 15000 })
   const scheduledSignal = usePolling(useCallback((signal: AbortSignal) => getSignalRecords(id, {
-    limit: 1, trigger_source: 'scheduler',
+    limit: 1, trigger_source: 'scheduler', include_daily_pnl: false,
   }, signal), [id]), { queryKey: `latest-scheduled-signal:${id}`, intervalMs: 15000 })
   const assetSource = assets.data?.data[0]?.assets.source
   const storedFollow = assetSource === 'signal_follow' || assetSource === 'signal_opening'

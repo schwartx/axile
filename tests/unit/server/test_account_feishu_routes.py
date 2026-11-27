@@ -58,7 +58,22 @@ def test_notification_preview_uses_native_context(monkeypatch) -> None:
     assert context["positions"][0]["market_value"] == 35000
     assert len(context["trades"]) == 2
     assert context["execution"]["id"] == "historical"
+    assert context["is_test"] and context["execution"]["is_test"]
     assert "supplements" not in context["execution"]
+
+
+def test_notification_function_trial_reports_missing_preview(monkeypatch):
+    account = build_account()
+    monkeypatch.setattr(account_feishu, "_get_account_or_404", AsyncMock(return_value=account))
+    monkeypatch.setattr(account_feishu, "native_operation", AsyncMock(return_value=None))
+    result = asyncio.run(
+        account_feishu.test_account_notification_function(
+            account.id,
+            parse_input(account_feishu.AccountNotificationFunctionTestRequest, {"code": "def notify(context): pass"}),
+        )
+    )
+    assert result["ok"] is False
+    assert result["message"] == "当前账户暂无执行记录，无法试跑通知"
 
 
 def _sample_assets() -> UnifiedAccountAssets:

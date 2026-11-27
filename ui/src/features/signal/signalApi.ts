@@ -50,6 +50,7 @@ export interface SignalRecord {
   followed_target: boolean | null
   sizing_prices?: Record<string, number> | null
   settlement_prices?: Record<string, number> | null
+  order_amounts?: Record<string, number>
   daily_pnl?: SignalDailyPnl | null
   follow_ledger?: {
     status: 'settled' | 'insufficient_cash' | 'long_only'
@@ -73,6 +74,7 @@ export function getSignalRecords(accountId: number, options: {
   status?: SignalRecordStatus | null
   symbol?: string
   trigger_source?: SignalRecord['trigger_source']
+  include_daily_pnl?: boolean
 }, signal: AbortSignal) {
   const query = new URLSearchParams()
   for (const [key, value] of Object.entries(options)) {

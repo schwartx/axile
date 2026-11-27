@@ -3,7 +3,7 @@
 import html
 import json
 from datetime import datetime
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -88,6 +88,11 @@ def _quantity(value: float | Decimal, unit: str, *, lots: bool = False, signed: 
     return f"{prefix}{number.normalize():,f} {unit}".rstrip()
 
 
+def signal_order_amount(delta: float, price: float) -> Decimal:
+    """以分为单位返回调仓金额，供网页与飞书展示。"""
+    return (abs(Decimal(str(delta))) * Decimal(str(price))).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
 def _money(value: Decimal) -> str:
     return f"{value:,.0f}" if value == value.to_integral_value() else f"{value:,.2f}"
 
@@ -132,7 +137,7 @@ def _order_detail(
         quote = Decimal(str(price))
         digits = max(2, len(f"{quote.normalize():f}".partition(".")[2]))
         label = "测算价 " if ledger and ledger["status"] != "settled" else ""
-        fields = [f"{label}¥{quote:,.{digits}f}", f"金额 ¥{_money(abs(Decimal(str(delta))) * quote)}"]
+        fields = [f"{label}¥{quote:,.{digits}f}", f"金额 ¥{_money(signal_order_amount(delta, price))}"]
     if ledger and ledger["status"] == "settled":
         equity = Decimal(str(ledger["equity"]))
         if target == 0:
