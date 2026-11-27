@@ -1,7 +1,7 @@
 //! Account-owned external capital movements; edits invalidate analysis in the same transaction.
 use std::path::Path;
 
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 
 use crate::{analysis, error::AnalysisError, time_us, writer_scope};
@@ -325,6 +325,60 @@ pub(crate) fn interval(
     (before >= 0.0 && capital > 0.0 && result.is_finite()).then_some(result)
 }
 
+/// Signal ledgers use saved marks. Previous-day marks can precede the exchange close.
+pub(crate) fn signal_daily_pnl(
+    c: &Connection,
+    account: i64,
+    observed_at: &str,
+    equity: f64,
+    flows: &[Flow],
+) -> Result<Value, AnalysisError> {
+    let end = time_us::parse(observed_at).map_err(invalid)?;
+    let day = time_us::local_datetime(end).map_err(invalid)?.date();
+    let midnight = time_us::boundary(&day.to_string()).map_err(invalid)?;
+    let baseline = c
+        .query_row(
+            "SELECT s.created_at_us,a.total_asset,a.source
+         FROM account_asset_snapshot s JOIN business_asset_snapshot a ON a.asset_id=s.asset_fact_id
+         WHERE s.account_id=?1 AND a.observation_valid=1 AND a.total_asset IS NOT NULL
+         AND ((s.created_at_us<?2 AND a.source='signal_follow')
+           OR (s.created_at_us>=?2 AND s.created_at_us<=?3 AND a.source='signal_opening'))
+         ORDER BY s.created_at_us DESC,s.id DESC LIMIT 1",
+            params![account, midnight, end],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, f64>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(analysis::sql)?;
+    let Some((start, before, source)) = baseline else {
+        return Ok(Value::Null);
+    };
+    // Signal settlements carry ledger cash forward independently of the cash-flow journal.
+    if flows
+        .iter()
+        .any(|flow| flow.time > start && flow.time <= end)
+    {
+        return Ok(json!({"unavailable_reason": "cash_flow"}));
+    }
+    let amount = ((equity - before) * 100.0).round() / 100.0;
+    let daily_return = if end == start {
+        (before > 0.0).then_some(0.0)
+    } else {
+        interval(flows, start, end, before, equity)
+    };
+    Ok(json!({
+        "amount": amount,
+        "daily_return": daily_return,
+        "baseline_at": time_us::format(start).map_err(invalid)?,
+        "basis": if source == "signal_opening" { "opening" } else { "previous_mark" },
+    }))
+}
+
 pub(crate) fn live_return(
     c: &Connection,
     account: i64,
@@ -438,6 +492,65 @@ fn adjust_curve(flows: &[Flow], points: &mut [Value]) -> Result<(), AnalysisErro
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn signal_daily_pnl_uses_opening_then_previous_mark() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(
+            "CREATE TABLE account_asset_snapshot(id INTEGER PRIMARY KEY,account_id INTEGER,asset_fact_id TEXT,created_at_us INTEGER);
+             CREATE TABLE business_asset_snapshot(asset_id TEXT,total_asset REAL,source TEXT,observation_valid INTEGER);
+             INSERT INTO business_asset_snapshot VALUES
+                ('opening',100000,'signal_opening',1),('first',99883.63,'signal_follow',1),
+                ('invalid',50000,'signal_follow',0),('second',99900,'signal_follow',1);",
+        ).unwrap();
+        for (id, asset, time) in [
+            (1, "opening", "2026-11-27T09:00:00+08:00"),
+            (2, "first", "2026-11-27T14:40:39+08:00"),
+            (3, "invalid", "2026-11-27T15:00:00+08:00"),
+            (4, "second", "2026-11-30T10:00:00+08:00"),
+        ] {
+            c.execute(
+                "INSERT INTO account_asset_snapshot VALUES (?1,1,?2,?3)",
+                params![id, asset, time_us::parse(time).unwrap()],
+            )
+            .unwrap();
+        }
+        let opening_deposit = Flow {
+            time: time_us::parse("2026-11-27T09:00:00+08:00").unwrap(),
+            amount: 100000.0,
+        };
+        let first = signal_daily_pnl(
+            &c,
+            1,
+            "2026-11-27T14:40:39+08:00",
+            99883.63,
+            &[opening_deposit],
+        )
+        .unwrap();
+        assert_eq!(first["basis"], "opening");
+        assert_eq!(first["amount"], -116.37);
+        let second = signal_daily_pnl(&c, 1, "2026-11-30T10:00:00+08:00", 99900.0, &[]).unwrap();
+        assert_eq!(second["basis"], "previous_mark");
+        assert_eq!(second["amount"], 16.37);
+        let later_deposit = Flow {
+            time: time_us::parse("2026-11-27T12:00:00+08:00").unwrap(),
+            amount: 500.0,
+        };
+        let affected = signal_daily_pnl(
+            &c,
+            1,
+            "2026-11-27T14:40:39+08:00",
+            99883.63,
+            &[later_deposit],
+        )
+        .unwrap();
+        assert_eq!(affected["unavailable_reason"], "cash_flow");
+        assert!(
+            signal_daily_pnl(&c, 2, "2026-11-27T14:40:39+08:00", 99883.63, &[])
+                .unwrap()
+                .is_null()
+        );
+    }
 
     #[test]
     fn live_return_uses_previous_close_or_first_day_baseline() {

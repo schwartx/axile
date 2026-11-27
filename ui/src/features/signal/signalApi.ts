@@ -1,5 +1,6 @@
 import { apiGet, apiSend } from '@/lib/api/client'
 import type { AccountFeishuTestResult } from '@/lib/api/accounts'
+import type { SignalDailyPnl } from '@/types/api'
 import type { SignalAssetSnapshot, SignalQuoteSource, SignalConfig } from './signalData'
 
 export interface SignalQuoteTestResult {
@@ -49,6 +50,7 @@ export interface SignalRecord {
   followed_target: boolean | null
   sizing_prices?: Record<string, number> | null
   settlement_prices?: Record<string, number> | null
+  daily_pnl?: SignalDailyPnl | null
   follow_ledger?: {
     status: 'settled' | 'insufficient_cash' | 'long_only'
     cash: number

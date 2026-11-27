@@ -172,6 +172,17 @@ test('权重模式的买卖统计与百分比行保留', () => {
   expect(html).not.toContain('逐品种缩放')
 })
 
+test('数量和市值并列显示同一快照的仓位', () => {
+  const holdings = signalHoldingPreviewRows([
+    { symbol: '600036.SH', direction: '多头', volume: 200, available_volume: 200, market_value: 8528 },
+  ], 99883.63, { '600036.SH': 200 })
+  const html = renderToStaticMarkup(createElement(HoldingsComparison, {
+    table: { holdings, quantityMode: true, showWeight: true, positionValueLabel: '市值' },
+  }))
+  expect(html).toContain('仓位 %')
+  expect(html).toMatch(/>8,528<\/span><\/td><td[^>]*><span[^>]*>8\.54<\/span>/)
+})
+
 test('信号账户复用数量表，未知持仓和实际空仓显示不同，快照数量无执行偏离', () => {
   const render = (holdings: ReturnType<typeof signalHoldingPreviewRows>) => renderToStaticMarkup(createElement(HoldingsComparison, {
     table: { holdings, quantityMode: true, quantityLabel: '股', showAvailableVolume: false },
@@ -255,18 +266,39 @@ test('信号记录只收起无变化的零目标品种，保留清仓指示和�
   expect(html).toContain('bg-up/15 text-up">买入')
   expect(html).toContain('bg-down/15 text-down">卖出')
   expect(html).toContain('900 股')
-  expect(html.indexOf('按结转前信号持仓')).toBeLessThan(html.indexOf('<table'))
+  expect(html.indexOf('按调仓前持仓计算')).toBeLessThan(html.indexOf('<table'))
   expect(html).not.toContain('31.35')
   const pricedRecord = {
     ...record,
-    sizing_prices: { '000002.SZ': 8.75 },
-    settlement_prices: { '000002.SZ': 9.5, '600000.SH': 10.25 },
+    targets: { ...record.targets, '000858.SZ': 200 },
+    sizing_prices: { '000002.SZ': 8.75, '000858.SZ': 72.34, '600036.SH': 9 },
+    settlement_prices: { '000002.SZ': 9.5, '000858.SZ': 72.34, '600000.SH': 10.25 },
   }
   const priced = renderToStaticMarkup(createElement(SignalTargets, { record: pricedRecord, detailed: true }))
-  expect(priced).toContain('换算价')
-  expect(priced).toContain('结转价（¥）')
-  expect(priced).toMatch(/8\.75<\/td><td[^>]*>9\.5<\/td><td[^>]*>13,300\.00/)
-  expect(priced).toMatch(/—<\/td><td[^>]*>10\.25<\/td><td[^>]*>9,225\.00/)
+  const headers = [...priced.matchAll(/<th scope="col"[^>]*>([^<]*)<\/th>/g)].map(match => match[1]?.trim())
+  expect(headers).toEqual(['品种', '本次调仓', '参考价', '调仓金额', '手续费', '调仓后持仓', '较上一节点'])
+  expect(priced).toMatch(/¥9\.5<\/span><span[^>]*>换算价 ¥8\.75<\/span><\/td><td[^>]*>¥13,300\.00<\/td>/)
+  expect(priced).toMatch(/¥13,300\.00<\/td><td[^>]*>¥18\.51<\/td>/)
+  expect(priced).toMatch(/¥9,225\.00<\/td><td[^>]*>¥12\.84<\/td>/)
+  expect(priced).toMatch(/¥72\.34<\/span><\/td><td[^>]*>—<\/td><td[^>]*>¥0\.00<\/td>/)
+  const missingPrice = renderToStaticMarkup(createElement(SignalTargets, {
+    record: { ...pricedRecord, settlement_prices: { '000002.SZ': 9.5 } },
+    detailed: true,
+  }))
+  expect(missingPrice).toMatch(/¥13,300\.00<\/td><td[^>]*>—<\/td>/)
+  expect(priced).toContain('1,400 股<span class="text-ink-2"> · 13.31%</span>')
+  expect(priced).toContain('已清仓<span class="text-ink-2"> · 0%</span>')
+  expect(priced).toMatch(/无需调仓<\/span><\/td><td[^>]*><span>¥72\.34<\/span><\/td>/)
+  expect(priced).toContain('换算价 ¥9</span>')
+  const unsettled = renderToStaticMarkup(createElement(SignalTargets, {
+    record: { ...pricedRecord, follow_ledger: { ...record.follow_ledger!, status: 'insufficient_cash' } },
+    detailed: true,
+  }))
+  expect(unsettled).toContain('目标持仓')
+  expect(unsettled).toContain('测算金额')
+  expect(unsettled).not.toContain('已清仓')
+  expect(unsettled).not.toContain('>手续费</th>')
+  expect(unsettled).not.toContain('13.31%')
   const scheduledTargets = renderToStaticMarkup(createElement(SignalTargets, { record }))
   expect(scheduledTargets).toContain('000001.SZ')
   expect(scheduledTargets).toContain('¥31.35')
@@ -286,7 +318,13 @@ test('信号记录只收起无变化的零目标品种，保留清仓指示和�
   const noOrders: SignalRecord = { ...second, id: 'no-orders', follow_ledger: null, adjustment: { kind: 'order', status: 'compared', changes: {} } }
   const unknown: SignalRecord = { ...noOrders, id: 'unknown', adjustment: { kind: 'order', status: 'unknown' } }
   const failed: SignalRecord = { ...noOrders, id: 'failed', status: 'FAILED', error: '计算失败原因' }
-  const journal = renderList(false, [record, second, noOrders, unknown, failed])
+  const journal = renderList(false, [{
+    ...record,
+    daily_pnl: { amount: -116.37, daily_return: -0.0011637, baseline_at: '2026-11-27T01:00:00Z', basis: 'opening' },
+  }, second, noOrders, unknown, failed])
+  expect(journal).toContain('开户日盈亏')
+  expect(journal).toContain('-116.37')
+  expect(journal).toContain('（-0.12%）')
   expect(journal).toContain('aria-label="信号记录列表"')
   expect(journal).toContain('aria-expanded="false"')
   expect(journal).toContain('aria-controls=')
@@ -335,7 +373,7 @@ test('概览左栏直接显示上次信号的买卖操作与品种', () => {
   expect(html).toMatch(/>卖出<\/span>.*>500 股<\/span>.*>510300\.SH<\/span>/)
   expect(html).toContain('11:00:22</time></p>')
   expect(formatObservedAt(record.created_at, Date.parse('2026-11-27T04:00:00Z'), 'second')).toBe('今天 11:00:22')
-  expect(html).not.toContain('按结转前信号持仓')
+  expect(html).not.toContain('按调仓前持仓计算')
   const empty = { ...record, adjustment: { ...record.adjustment, changes: {} } }
   const emptyHtml = renderToStaticMarkup(createElement(SignalOrderInstructions, { record: empty }))
   expect(emptyHtml).toContain('无需下单')
@@ -343,7 +381,7 @@ test('概览左栏直接显示上次信号的买卖操作与品种', () => {
 })
 
 
-test('信号弹窗按结转价汇总金额，缺价时保留未知并标记未结转测算', () => {
+test('信号弹窗按参考价汇总金额，缺价时保留未知并标记未结转测算', () => {
   const record = {
     created_at: '2026-11-27T04:42:56Z', quantity_unit: '股', adjustment: null,
     settlement_prices: { '600000.SH': 9.5, '510300.SH': 10.25 },

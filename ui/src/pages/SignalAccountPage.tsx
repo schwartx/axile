@@ -14,6 +14,7 @@ import { portfolioMarketDescriptor } from '@/features/portfolio/portfolioMarkets
 import { describeCron } from '@/features/setup/cron'
 import { TimerQuickModal } from '@/features/setup/TimerQuickModal'
 import { getSignalConfig, getSignalRecords } from '@/features/signal/signalApi'
+import { SignalPnl } from '@/features/signal/SignalPnl'
 import { SignalOrderInstructions, SignalRecordList, SignalTargets, signalResultLabel } from '@/features/signal/SignalRecordList'
 import { deleteAccount, getAccount, getAccountAssetSnapshots, getAccountTargetSnapshot, getNextRun, refreshAccountAssets, refreshAccountTargetSnapshot, runAccountSignal, updateAccount } from '@/lib/api/accounts'
 import { currentEquity } from '@/features/dashboard/performance'
@@ -55,7 +56,8 @@ export function SignalAccountDetail({ item }: { item: AccountDashboardItem }) {
   const scheduledSignal = usePolling(useCallback((signal: AbortSignal) => getSignalRecords(id, {
     limit: 1, trigger_source: 'scheduler',
   }, signal), [id]), { queryKey: `latest-scheduled-signal:${id}`, intervalMs: 15000 })
-  const storedFollow = assets.data?.data[0]?.assets.source === 'signal_follow'
+  const assetSource = assets.data?.data[0]?.assets.source
+  const storedFollow = assetSource === 'signal_follow' || assetSource === 'signal_opening'
   const signalConfig = usePolling(useCallback((signal: AbortSignal) => getSignalConfig(id, signal), [id]),
     { queryKey: `signal-overview-config:${id}`, intervalMs: 15000 })
   const nextRun = usePolling(useCallback((signal: AbortSignal) => getNextRun(id, signal), [id]),
@@ -125,7 +127,13 @@ export function SignalAccountDetail({ item }: { item: AccountDashboardItem }) {
   const snapshot = targets.data?.calculated_at ? targets.data : null
   const quantities = snapshot?.quantities ?? null
   const holdings = signalHoldingPreviewRows(positions, equity ?? 0, quantities)
-  const holdingsCount = new Set(holdings.filter(row => !row.targetOnly).map(row => row.symbol)).size
+  const currentHoldings = holdings.filter(row => !row.targetOnly)
+  const holdingsCount = new Set(currentHoldings.map(row => row.symbol)).size
+  const totalWeight = positionsKnown && !useManual && equity != null && equity > 0
+    && currentHoldings.every(row => row.weight != null)
+    ? currentHoldings.reduce((sum, row) => sum + Math.abs(row.weight ?? 0), 0)
+    : null
+  const pnl = !latest || latest.created_at === item.asset_observed_at ? item.signal_daily_pnl : null
   const targetCount = quantities ? Object.values(quantities).filter((quantity) => quantity !== 0).length : null
   const market = portfolioMarketDescriptor(channels ?? [], item.market)
   const schedule = market?.schedule
@@ -169,9 +177,12 @@ export function SignalAccountDetail({ item }: { item: AccountDashboardItem }) {
           refreshDisabledReason={actionBusy && busy !== 'assets' ? '当前操作结束后可刷新资产' : undefined}
           onRefresh={() => void act('assets')}
           feedback={<AssetRefreshFeedback accountId={id} manualError={error?.action === 'assets' ? error.cause : null} automaticError={null} />}
-          summary={typeof availableCash === 'number' && <span className="num text-[14.5px] text-ink-2">
-            可用资金 {availableCash.toLocaleString('zh-CN', { maximumFractionDigits: 2 })}
-          </span>}
+          summary={<>
+            {typeof availableCash === 'number' && <span className="num text-[14.5px] text-ink-2">
+              可用资金 {availableCash.toLocaleString('zh-CN', { maximumFractionDigits: 2 })}
+            </span>}
+            {following && item.market === 'A股' && <span className="text-[13px]"><SignalPnl pnl={pnl} /></span>}
+          </>}
         />
       </div>
       <div className="mt-1.5 flex min-h-6 min-w-0 flex-wrap items-center gap-x-4 gap-y-1 text-[13px] text-ink-3">
@@ -227,6 +238,7 @@ export function SignalAccountDetail({ item }: { item: AccountDashboardItem }) {
               <p className="text-ink-3">{positions === undefined
                 ? latest ? '未提供实际持仓' : assets.loading ? '正在读取持仓' : assets.error ? '实际持仓暂不可用' : '尚未查询实际持仓'
                 : following || holdingsCount ? <>{following ? '信号持仓' : '实际持仓'} <strong className="num text-ink-1">{holdingsCount}</strong> 品种</> : '当前空仓'}</p>
+              {totalWeight != null && <p className="text-ink-3">总仓位 <strong className="num text-ink-1">{totalWeight.toFixed(2)}%</strong></p>}
             </div>
             {latestSignal?.status === 'SUCCEEDED' && <SignalOrderInstructions record={latestSignal} />}
           </div>}
@@ -235,6 +247,7 @@ export function SignalAccountDetail({ item }: { item: AccountDashboardItem }) {
             observed: positionsKnown,
             quantityMode: true,
             showAvailableVolume: false,
+            showWeight: !useManual && currentHoldings.some(row => row.weight != null),
             currency,
             quantityLabel: market?.units.quantity_label,
             positionValueLabel: holdings.some(row => row.value != null) ? '市值' : undefined,

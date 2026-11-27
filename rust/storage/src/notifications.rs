@@ -703,6 +703,7 @@ pub fn signal_records(path: &str, request: &Value) -> Result<Value, AnalysisErro
             ])
             .map_err(database)?;
         let mut records = Vec::new();
+        let mut flows = None;
         let mut cursor = Value::Null;
         let mut has_more = false;
         while let Some(row) = rows.next().map_err(database)? {
@@ -713,6 +714,24 @@ pub fn signal_records(path: &str, request: &Value) -> Result<Value, AnalysisErro
             let event = event_row(row).map_err(database)?;
             let context = &event["context"];
             cursor = event["sequence"].clone();
+            let mut pnl = Value::Null;
+            if let (false, false, Some(at), Some(equity)) = (
+                ledger,
+                followed,
+                event["created_at"].as_str(),
+                context["follow_ledger"]["equity"].as_f64(),
+            ) {
+                if flows.is_none() {
+                    flows = Some(crate::cash_flows::load(connection, account_id)?);
+                }
+                pnl = crate::cash_flows::signal_daily_pnl(
+                    connection,
+                    account_id,
+                    at,
+                    equity,
+                    flows.as_deref().expect("cash flows loaded"),
+                )?;
+            }
             records.push(json!({
                 "id": event["id"], "created_at": event["created_at"],
                 "trigger_source": context["execution"]["trigger_source"],
@@ -722,7 +741,7 @@ pub fn signal_records(path: &str, request: &Value) -> Result<Value, AnalysisErro
                 "node_change": context["node_change"],
                 "adjustment": context["adjustment"],
                 "followed_target": context["followed_target"],
-                "follow_ledger": context["follow_ledger"],
+                "follow_ledger": context["follow_ledger"], "daily_pnl": pnl,
                 "sizing_prices": context["sizing_prices"], "settlement_prices": context["settlement_prices"],
                 "notification_status": event["status"], "notification_error": event["error"],
             }));

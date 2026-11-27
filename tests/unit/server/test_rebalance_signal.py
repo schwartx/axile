@@ -939,6 +939,10 @@ def calculate_portfolio(context):
     config = client.get(f"{url}/signal-config").json()["account_config"]
     assert config["follow_target"] is True
     assert config["follow_fee_bps"] == 5
+    (opening,) = client.get(f"{url}/asset_snapshots").json()["data"]
+    assert opening["assets"]["source"] == "signal_opening"
+    assert opening["assets"]["total_asset"] == 10000
+    assert opening["assets"]["available_cash"] == 10000
 
     def run(clock, day="23"):
         asyncio.run(run_scheduled_signal(account_id, datetime.fromisoformat(f"2026-11-{day}T{clock}:00+08:00")))
@@ -978,6 +982,16 @@ def calculate_portfolio(context):
         "fee": 4,
         "fee_bps": 5,
     }
+    assert record["daily_pnl"] == {
+        "amount": -4,
+        "daily_return": pytest.approx(-0.0004),
+        "baseline_at": opening["created_at"],
+        "basis": "opening",
+    }
+    dashboard = client.get("/account/dashboard").json()["data"]
+    assert (
+        next(item for item in dashboard if item["account_id"] == account_id)["signal_daily_pnl"] == record["daily_pnl"]
+    )
     started = client.patch(url, json={"is_started": True})
     assert started.status_code == 200, started.text
     run("09:30")

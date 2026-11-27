@@ -48,6 +48,7 @@ export function HoldingsPreviewTable({
   quantityMode = false,
   quantityLabel = '',
   showAvailableVolume = true,
+  showWeight = false,
   onSelect,
   columnWidths = null,
   onColumnWidthsChange,
@@ -60,6 +61,7 @@ export function HoldingsPreviewTable({
   quantityMode?: boolean
   quantityLabel?: string
   showAvailableVolume?: boolean
+  showWeight?: boolean
   onSelect?: (symbol: string, keyboardOpened: boolean) => void
   columnWidths?: number[] | null
   onColumnWidthsChange?: (widths: number[]) => void
@@ -75,6 +77,7 @@ export function HoldingsPreviewTable({
   const volumeLabel = showAvailableVolume ? '持仓/可用' : '持仓'
   const headers = ['品种', quantityMode ? volumeLabel : '仓位', quantityMode ? '目标' : volumeLabel]
   if (positionValueLabel) headers.push(positionValueLabel)
+  if (showWeight) headers.push('仓位 %')
   const widths = canResize && columnWidths?.length === headers.length ? columnWidths : null
   const numberClass = `${PREVIEW_NUMBER} ${widths ? 'pl-2' : 'pl-4'}`
   const numberTextClass = widths ? 'block truncate' : undefined
@@ -95,7 +98,7 @@ export function HoldingsPreviewTable({
     measure()
     for (const cell of row.cells) observer.observe(cell, { box: 'border-box' })
     return () => observer.disconnect()
-  }, [canResize, holdings, currency, quantityMode, quantityLabel, showAvailableVolume, positionValueLabel, widths])
+  }, [canResize, holdings, currency, quantityMode, quantityLabel, showAvailableVolume, positionValueLabel, showWeight, widths])
 
   const moveBoundary = (index: number, width: number) => {
     if (width === columns[index].width) return
@@ -175,9 +178,9 @@ export function HoldingsPreviewTable({
                   <td className={`h-8 ${numberClass}`}>
                     <Skeleton className="ml-auto h-3 w-12" />
                   </td>
-                  {positionValueLabel && <td className={`h-8 ${numberClass}`}>
+                  {headers.slice(3).map(label => <td key={label} className={`h-8 ${numberClass}`}>
                     <Skeleton className="ml-auto h-3 w-14" />
-                  </td>}
+                  </td>)}
                 </tr>
               ))
             ) : holdings.length === 0 ? (
@@ -199,6 +202,7 @@ export function HoldingsPreviewTable({
                 const quantitiesCell = <td className={`num h-8 ${numberClass} text-ink-2`}>
                   <span className={numberTextClass} title={widths ? quantities : undefined}>{quantities}</span>
                 </td>
+                const weightValue = holding.weight == null ? '—' : holding.weight.toFixed(2)
                 const value = holding.value == null ? '—' : withCurrency(fmtMoney(holding.value), currency)
                 const targetValue = quantityMode ? quantityText(holding.quantityTarget?.target_quantity ?? holding.snapshotQuantity, quantityLabel) : weight
                 return (
@@ -217,6 +221,9 @@ export function HoldingsPreviewTable({
                     {!quantityMode && quantitiesCell}
                     {positionValueLabel && <td className={`num h-8 ${numberClass} font-medium text-ink-1`}>
                       <span className={numberTextClass} title={widths ? value : undefined}>{value}</span>
+                    </td>}
+                    {showWeight && <td className={`num h-8 ${numberClass} text-ink-2`}>
+                      <span className={numberTextClass} title={widths ? weightValue : undefined}>{weightValue}</span>
                     </td>}
                   </tr>
                 )
