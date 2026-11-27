@@ -1,7 +1,10 @@
 """账户默认飞书通知函数的可编辑源码。"""
 
+import html
+import json
 from datetime import datetime
 from decimal import Decimal
+from typing import Any
 from zoneinfo import ZoneInfo
 
 DEFAULT_ACCOUNT_NOTIFICATION_CODE = '''import os
@@ -48,6 +51,194 @@ def notify(context: AccountNotificationContext) -> None:
 '''
 
 
+def _plain(text: str) -> dict[str, str]:
+    return {"tag": "plain_text", "content": text}
+
+
+def _line(text: str) -> dict[str, object]:
+    return {"tag": "div", "text": _plain(text)}
+
+
+def _markdown(text: str) -> str:
+    return "".join(f"&#{ord(char)};" if char in "*_~`[]#" else html.escape(char) for char in text)
+
+
+def _panel(title: str, elements: list[dict[str, Any]], *, expanded: bool = False) -> dict[str, object]:
+    return {
+        "tag": "collapsible_panel",
+        "expanded": expanded,
+        "header": {
+            "title": _plain(title),
+            "icon": {"tag": "standard_icon", "token": "down-small-ccm_outlined", "size": "16px 16px"},
+            "icon_position": "right",
+            "icon_expanded_angle": 180,
+        },
+        "border": {"color": "grey", "corner_radius": "8px"},
+        "padding": "8px",
+        "vertical_spacing": "6px",
+        "elements": elements,
+    }
+
+
+def _quantity(value: float | Decimal, unit: str, *, lots: bool = False, signed: bool = False) -> str:
+    number = Decimal(str(value))
+    if lots and unit == "股" and number % 100 == 0:
+        number, unit = number / 100, "手"
+    prefix = "+" if signed and number > 0 else ""
+    return f"{prefix}{number.normalize():,f} {unit}".rstrip()
+
+
+def _money(value: Decimal) -> str:
+    return f"{value:,.0f}" if value == value.to_integral_value() else f"{value:,.2f}"
+
+
+def _ledger_line(ledger: dict) -> dict[str, object]:
+    equity, cash = (Decimal(str(ledger[key])) for key in ("equity", "cash"))
+    fields = [f"权益 {_money(equity)}", f"可用资金 {_money(cash)}"]
+    if ledger["status"] == "settled" and equity > 0:
+        fields.append(f"总仓位 {(equity - cash) / equity:.2%}")
+    return _line(" · ".join(fields))
+
+
+def _order_heading(symbol: str, target: str, instruction: str, color: str) -> dict[str, object]:
+    return {
+        "tag": "column_set",
+        "flex_mode": "none",
+        "horizontal_spacing": "8px",
+        "columns": [
+            {
+                "tag": "column",
+                "width": "weighted",
+                "weight": weight,
+                "elements": [{"tag": "markdown", "content": text, "text_align": align}],
+            }
+            for text, weight, align in (
+                (f"**{_markdown(symbol)}**　<font color='grey'>目标 {_markdown(target)}</font>", 3, "left"),
+                (f"**<font color='{color}'>{_markdown(instruction)}</font>**", 2, "right"),
+            )
+        ],
+    }
+
+
+def _order_detail(
+    symbol: str, delta: float, target: float, unit: str, *, lots: bool, price: float | None, ledger: dict | None
+) -> list[dict[str, object]]:
+    side, color = ("买入", "red") if delta > 0 else ("卖出", "green")
+    target_text = _quantity(target, unit, lots=lots)
+    instruction = f"{side} {_quantity(delta, unit, lots=lots, signed=True)}"
+    if price is None:
+        fields = ["参考价 —", "金额 —"]
+    else:
+        quote = Decimal(str(price))
+        digits = max(2, len(f"{quote.normalize():f}".partition(".")[2]))
+        label = "测算价 " if ledger and ledger["status"] != "settled" else ""
+        fields = [f"{label}¥{quote:,.{digits}f}", f"金额 ¥{_money(abs(Decimal(str(delta))) * quote)}"]
+    if ledger and ledger["status"] == "settled":
+        equity = Decimal(str(ledger["equity"]))
+        if target == 0:
+            fields.append("清仓")
+        elif price is not None and equity > 0:
+            fields.append(f"权重 {Decimal(str(target)) * Decimal(str(price)) / equity:.2%}")
+    return [
+        _order_heading(symbol, target_text, instruction, color),
+        {"tag": "markdown", "content": "<font color='grey'>" + " · ".join(fields) + "</font>", "text_size": "notation"},
+    ]
+
+
+def _overflow(elements: list[dict[str, Any]], count: int, limit: int) -> None:
+    if count > limit:
+        elements.append(_line(f"另有 {count - limit} 项，请在 Axile 信号记录查看。"))
+
+
+def _comparison_panel(label: str, comparison: dict, unit: str, limit: int) -> dict[str, object]:
+    changes = comparison.get("changes") or {}
+    if changes:
+        elements = [
+            _line(f"{symbol}  {_quantity(change['before'], unit)} → {_quantity(change['after'], unit)}")
+            for symbol, change in list(changes.items())[:limit]
+        ]
+        _overflow(elements, len(changes), limit)
+    else:
+        message = {"first": "首次生成", "missing": "上一节点无结果", "unknown": "实仓未知"}.get(
+            comparison["status"], "无变化" if label == "较上一节点" else "已对齐目标"
+        )
+        elements = [_line(message)]
+    return _panel(label, elements)
+
+
+def _signal_elements(
+    targets: dict[str, float] | None,
+    unit: str,
+    *,
+    error: str | None,
+    lots: bool,
+    adjustment: dict | None,
+    node_change: dict | None,
+    ledger: dict | None,
+    prices: dict[str, float],
+    limit: int,
+) -> list[dict[str, object]]:
+    if error:
+        return [_line(error)]
+    elements = [_ledger_line(ledger)] if ledger else []
+    targets_by_symbol = targets or {}
+    adjustment = adjustment or {}
+    is_order = adjustment.get("kind") == "order"
+    orders = (
+        {symbol: change["delta"] for symbol, change in (adjustment.get("changes") or {}).items() if change["delta"]}
+        if is_order and adjustment["status"] == "compared"
+        else {}
+    )
+    if orders:
+        details: list[dict[str, Any]] = []
+        for symbol, delta in list(orders.items())[:limit]:
+            if details:
+                details.append({"tag": "hr"})
+            details.extend(
+                _order_detail(
+                    symbol,
+                    delta,
+                    targets_by_symbol.get(symbol, 0),
+                    unit,
+                    lots=lots,
+                    price=prices.get(symbol),
+                    ledger=ledger,
+                )
+            )
+        _overflow(details, len(orders), limit)
+        elements.append(_panel(f"调仓明细 · {len(orders)} 项", details, expanded=True))
+
+    other_targets = [(symbol, value) for symbol, value in targets_by_symbol.items() if value and symbol not in orders]
+    if other_targets:
+        details = [_line(f"{symbol} · {_quantity(value, unit, lots=lots)}") for symbol, value in other_targets[:limit]]
+        _overflow(details, len(other_targets), limit)
+        label = "其他目标持仓" if orders else "目标持仓"
+        elements.append(_panel(f"{label} · {len(other_targets)} 个品种", details, expanded=not orders))
+    elif not orders:
+        elements.append(_line("尚未计算目标持仓" if targets is None else "目标空仓"))
+
+    if is_order and adjustment["status"] != "compared":
+        reason = "持仓未知" if adjustment["status"] == "unknown" else "持仓或目标含空头"
+        elements.append(_line(f"{reason}，无法生成下单指示"))
+    elif adjustment and not is_order:
+        elements.append(_comparison_panel("待调整", adjustment, unit, limit))
+    if node_change:
+        elements.append(_comparison_panel("较上一节点", node_change, unit, limit))
+    return elements
+
+
+def _signal_status(error: str | None, adjustment: dict | None, ledger: dict | None) -> tuple[str, str]:
+    if error:
+        return "信号生成失败", "orange"
+    if ledger and ledger["status"] != "settled":
+        reason = "资金不足" if ledger["status"] == "insufficient_cash" else "目标含空头"
+        return f"{reason}，本次未跟随", "orange"
+    if adjustment and adjustment.get("kind") == "order" and adjustment["status"] == "compared":
+        if not any(change["delta"] for change in adjustment["changes"].values()):
+            return "无需调仓", "grey"
+    return ("信号持仓已更新" if ledger else "信号已生成"), "blue"
+
+
 def build_signal_feishu_card(
     account: str,
     targets: dict[str, float] | None,
@@ -61,122 +252,61 @@ def build_signal_feishu_card(
     node_change: dict | None = None,
     adjustment: dict | None = None,
     follow_ledger: dict | None = None,
+    settlement_prices: dict[str, float] | None = None,
 ) -> dict[str, object]:
-    """生成正式推送和测试发送共用的目标持仓卡片。"""
-    status = "调仓信号失败" if error else "调仓信号"
-    prefix = "【测试】" if is_test else ""
-    timestamp = datetime.fromisoformat(at).astimezone(ZoneInfo("Asia/Shanghai")) if at else None
+    """生成正式推送与测试共用的调仓信号简报。"""
+    status, color = _signal_status(error, adjustment, follow_ledger)
+    title = f"{'【测试】' if is_test else ''}{account[:48]} · 调仓信号"
+    timestamp = datetime.fromisoformat(at).astimezone(ZoneInfo("Asia/Shanghai")).strftime("%m-%d %H:%M") if at else ""
     trigger = {"manual": "手动生成", "scheduler": "定时生成"}.get(trigger_source)
-    subtitle = " · ".join(filter(None, (status, market, trigger)))
-    header = {
-        "title": {"tag": "plain_text", "content": f"{prefix}{account}"},
-        "subtitle": {"tag": "plain_text", "content": subtitle},
-        "template": "red" if error else "grey",
-    }
-
-    if error or not targets:
-        content = error or ("尚未计算目标持仓" if targets is None else "目标空仓")
-        elements = [{"tag": "div", "text": {"tag": "plain_text", "content": content}}]
-    else:
-        quantities = []
-        for quantity in targets.values():
-            formatted = f"{int(quantity):,}" if quantity == int(quantity) else f"{Decimal(str(quantity)):,f}"
-            quantities.append(f"{formatted} {unit}".rstrip())
-        elements = [
-            {"tag": "markdown", "content": "**目标持仓**", "text_size": "notation"},
-            {
-                "tag": "column_set",
-                "flex_mode": "none",
-                "columns": [
-                    {
-                        "tag": "column",
-                        "width": "weighted",
-                        "weight": 3,
-                        "elements": [
-                            {"tag": "div", "text": {"tag": "plain_text", "content": "\n".join(targets)}},
-                        ],
-                    },
-                    {
-                        "tag": "column",
-                        "width": "weighted",
-                        "weight": 2,
-                        "elements": [
-                            {
-                                "tag": "markdown",
-                                "text_align": "right",
-                                "content": "\n".join(quantities),
-                            },
-                        ],
-                    },
-                ],
-            },
-        ]
-    if not error:
-        sections = []
-        order_instructions = adjustment is not None and adjustment.get("kind") == "order"
-        adjustment_label = "下单指示" if order_instructions else "待调整"
-        for label, comparison in ((adjustment_label, adjustment), ("较上一节点", node_change)):
-            if comparison is None:
-                continue
-            changes = comparison.get("changes")
-            if changes and label == "下单指示":
-                lines = [
-                    f"{symbol}  {'买入' if change['delta'] > 0 else '卖出'} "
-                    f"{Decimal(str(abs(change['delta']))).normalize():,f} {unit}"
-                    for symbol, change in changes.items()
-                ]
-                basis = "按结转前信号持仓" if comparison["basis"] == "signal_holdings" else "按生成时的实际持仓"
-                content = "\n".join([basis, *lines])
-            elif changes:
-                lines = [
-                    f"{symbol}  {Decimal(str(change['before'])):,f} → {Decimal(str(change['after'])):,f}"
-                    f" ({Decimal(str(change['delta'])):+,f} {unit})"
-                    for symbol, change in changes.items()
-                ]
-                content = "\n".join(lines)
-            elif comparison["status"] == "compared":
-                content = {"较上一节点": "无变化", "待调整": "已对齐目标", "下单指示": "无需下单"}[label]
-            elif label == "下单指示":
-                content = (
-                    "持仓未知，无法生成下单指示"
-                    if comparison["status"] == "unknown"
-                    else "含空头持仓，无法生成 A 股下单指示"
-                )
-            else:
-                content = {"first": "首次生成", "missing": "上一节点无结果", "unknown": "实仓未知"}[
-                    comparison["status"]
-                ]
-            sections.extend(
-                [
-                    {"tag": "markdown", "content": f"**{label}**", "text_size": "notation"},
-                    {"tag": "div", "text": {"tag": "plain_text", "content": content}},
-                ]
-            )
-        elements = sections + elements
-    if follow_ledger:
-        label = {
-            "settled": "跟随已结转",
-            "insufficient_cash": "资金不足，本次未跟随",
-            "long_only": "目标含空头，本次未跟随",
-        }[follow_ledger["status"]]
-        content = (
-            f"{label}\n权益 ¥{follow_ledger['equity']:,.2f} · 可用资金 ¥{follow_ledger['cash']:,.2f}"
-            f"\n手续费 ¥{follow_ledger['fee']:,.2f}"
+    subtitle = " · ".join(filter(None, (market, trigger, timestamp, status)))
+    for limit in (30, 15, 5, 1):
+        elements = _signal_elements(
+            targets,
+            unit,
+            error=error,
+            lots=market == "A股",
+            adjustment=adjustment,
+            node_change=node_change,
+            ledger=follow_ledger,
+            prices=settlement_prices or {},
+            limit=limit,
         )
-        elements.append({"tag": "div", "text": {"tag": "plain_text", "content": content}})
-    if timestamp:
-        elements.append({"tag": "markdown", "content": timestamp.strftime("%Y-%m-%d %H:%M"), "text_size": "notation"})
-    return {
-        "schema": "2.0",
-        "config": {"width_mode": "compact"},
-        "header": header,
-        "body": {"vertical_spacing": "8px", "elements": elements},
-    }
+        card: dict[str, object] = {
+            "schema": "2.0",
+            "config": {"update_multi": True, "width_mode": "compact", "summary": {"content": f"{title} · {status}"}},
+            "header": {"title": _plain(title), "subtitle": _plain(subtitle), "template": color},
+            "body": {"padding": "8px 12px", "vertical_spacing": "8px", "elements": elements},
+        }
+        # 与 push_feishu_card 使用相同的 JSON 转义方式检查请求体。
+        if len(json.dumps({"msg_type": "interactive", "card": card}).encode()) <= 19_000:
+            return card
+    raise ValueError("调仓信号卡片超过飞书消息体积限制")
+
+
+def build_signal_feishu_context_card(context: dict[str, Any]) -> dict[str, object]:
+    """将通知队列保存的信号上下文映射到卡片。"""
+    account = context["account"]
+    execution = context["execution"]
+    return build_signal_feishu_card(
+        account["name"],
+        context["targets"]["current"],
+        context["quantity_unit"],
+        execution.get("error"),
+        market=account["market"],
+        at=execution.get("notified_at") or context.get("scheduled_at"),
+        trigger_source=execution.get("trigger_source", ""),
+        is_test=context.get("is_test", False),
+        node_change=context.get("node_change"),
+        adjustment=context.get("adjustment"),
+        follow_ledger=context.get("follow_ledger"),
+        settlement_prices=context.get("settlement_prices"),
+    )
 
 
 SIGNAL_NOTIFICATION_CODE = """import os
 
-from axile.common.default_account_notification import build_signal_feishu_card
+from axile.common.default_account_notification import build_signal_feishu_context_card
 from axile.common.feishu import push_feishu_card
 
 
@@ -184,18 +314,5 @@ def notify(context):
     key = os.environ.get("AXILE_ACCOUNT_FEISHU_KEY")
     if not key:
         return
-    card = build_signal_feishu_card(
-        context["account"]["name"],
-        context["targets"]["current"],
-        context["quantity_unit"],
-        context["execution"]["error"],
-        market=context["account"]["market"],
-        at=context.get("scheduled_at") or context["execution"]["notified_at"],
-        trigger_source=context["execution"]["trigger_source"],
-        is_test=context["is_test"],
-        node_change=context.get("node_change"),
-        adjustment=context.get("adjustment"),
-        follow_ledger=context.get("follow_ledger"),
-    )
-    push_feishu_card(card, key)
+    push_feishu_card(build_signal_feishu_context_card(context), key)
 """

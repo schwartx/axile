@@ -307,22 +307,53 @@ def test_signal_card_distinguishes_empty_missing_and_failed_targets():
         ({}, "行情读取失败", "行情读取失败"),
     ]:
         card = build_signal_feishu_card("示例", targets, "股", error)
-        status = "调仓信号失败" if error else "调仓信号"
-        assert card["header"]["title"]["content"] == "示例"
+        status = "信号生成失败" if error else "信号已生成"
+        assert card["header"]["title"]["content"] == "示例 · 调仓信号"
         assert card["header"]["subtitle"]["content"] == status
         assert card["body"]["elements"][0]["text"]["content"] == message
 
     card = build_signal_feishu_card("示例", {"TEST": -1234.56789}, "手", at="2026-11-27T01:30:00+00:00")
-    assert card["header"]["subtitle"]["content"] == "调仓信号"
-    assert card["body"]["elements"][-1]["content"] == "2026-11-27 09:30"
+    assert card["header"]["subtitle"]["content"] == "11-27 09:30 · 信号已生成"
     assert signal_card_targets(card) == {"TEST": "-1,234.56789 手"}
 
 
+def test_signal_card_keeps_odd_lots_and_limits_long_details():
+    import json
+
+    targets = {"000001.SZ": 150, **{f"{key:06d}.SH": 200 for key in range(100)}}
+    adjustment = {
+        "kind": "order",
+        "status": "compared",
+        "changes": {symbol: {"delta": quantity} for symbol, quantity in targets.items()},
+    }
+    card = build_signal_feishu_card(
+        "长名单",
+        targets,
+        "股",
+        market="A股",
+        adjustment=adjustment,
+        settlement_prices=dict.fromkeys(targets, 1.235),
+        follow_ledger={"status": "settled", "equity": 100_000, "cash": 75_113.75},
+    )
+    details = signal_card_panel(card, "调仓明细")["elements"]
+    assert "买入 +150 股" in details[0]["columns"][1]["elements"][0]["content"]
+    assert "¥1.235 · 金额 ¥185.25" in details[1]["content"]
+    assert details[-1]["text"]["content"].startswith("另有 ")
+    assert len(json.dumps({"msg_type": "interactive", "card": card}).encode()) <= 19_000
+
+
+def signal_card_panel(card, title):
+    return next(
+        element
+        for element in card["body"]["elements"]
+        if element["tag"] == "collapsible_panel" and element["header"]["title"]["content"].startswith(title)
+    )
+
+
 def signal_card_targets(card):
-    columns = next(element["columns"] for element in card["body"]["elements"] if element["tag"] == "column_set")
-    symbols = columns[0]["elements"][0]["text"]["content"].splitlines()
-    quantities = columns[1]["elements"][0]["content"].splitlines()
-    return dict(zip(symbols, quantities, strict=True))
+    return dict(
+        element["text"]["content"].split(" · ", 1) for element in signal_card_panel(card, "目标持仓")["elements"]
+    )
 
 
 def test_signal_notification_tests_use_sample_without_saved_account(client, monkeypatch):
@@ -337,11 +368,23 @@ def test_signal_notification_tests_use_sample_without_saved_account(client, monk
     card, key = sender.call_args.args
     assert key == "draft-key"
     assert card["config"]["width_mode"] == "compact"
-    assert card["header"]["title"]["content"] == "【测试】草稿账户"
-    section, positions, _timestamp = card["body"]["elements"]
-    assert section["content"] == "**目标持仓**"
-    assert positions["columns"][1]["elements"][0]["text_align"] == "right"
-    assert list(signal_card_targets(card).values()) == ["100 股", "100 股"]
+    assert card["header"]["title"]["content"] == "【测试】草稿账户 · 调仓信号"
+    assets, details = card["body"]["elements"]
+    assert assets["text"]["content"].replace(" ", " ") == "权益 10,000 · 可用资金 8,000 · 总仓位 20.00%"
+    assert details["expanded"] is True
+    assert [element["tag"] for element in details["elements"]] == [
+        "column_set",
+        "markdown",
+        "hr",
+        "column_set",
+        "markdown",
+    ]
+    instruction = details["elements"][0]["columns"][1]["elements"][0]
+    assert instruction["text_align"] == "right"
+    assert "买入 +1 手" in instruction["content"]
+    assert "¥10.00 · 金额 ¥1,000 · 权重 10.00%" in details["elements"][1]["content"]
+    assert "手续费" not in str(card)
+    assert "买入 2 项" not in str(card)
 
     sender.side_effect = RuntimeError("机器人拒绝 draft-key")
     response = client.post(url, json=webhook)
@@ -426,9 +469,9 @@ def test_signal_schedule_persists_complete_targets_once_and_rejects_trade(client
     exec(SIGNAL_NOTIFICATION_CODE, namespace)  # noqa: S102 - 检查内置卡片实际发送数据
     namespace["notify"](context)
     card = sender.call_args.args[0]
-    assert card["header"]["title"]["content"] == "离线信号"
-    assert card["header"]["subtitle"]["content"].endswith(" · 定时生成")
-    assert signal_card_targets(card) == {symbol: f"{quantity} 股" for symbol, quantity in TARGET.items()}
+    assert card["header"]["title"]["content"] == "离线信号 · 调仓信号"
+    assert "定时生成" in card["header"]["subtitle"]["content"]
+    assert signal_card_targets(card) == {symbol: f"{quantity // 100} 手" for symbol, quantity in TARGET.items()}
 
 
 def test_manual_signal_publishes_for_paused_account_without_trade_intent(client, native_database, monkeypatch):
@@ -575,9 +618,9 @@ def calculate_portfolio(context):
     tested = client.post(f"{account_url}/feishu/test", json={"feishu_key": "fixture-key"})
     assert tested.status_code == 200 and tested.json()["ok"], tested.text
     (card, _key) = sender.call_args.args
-    assert card["header"]["title"]["content"] == "【测试】离线信号"
-    assert card["header"]["subtitle"]["content"] == "调仓信号 · A股"
-    assert signal_card_targets(card) == {symbol: f"{quantity:g} 股" for symbol, quantity in quantities.items()}
+    assert card["header"]["title"]["content"] == "【测试】离线信号 · 调仓信号"
+    assert card["header"]["subtitle"]["content"].startswith("A股 · ")
+    assert signal_card_targets(card) == {symbol: f"{quantity / 100:g} 手" for symbol, quantity in quantities.items()}
 
     asyncio.run(run_scheduled_signal(account_id, datetime.fromisoformat("2026-11-23T10:30:00+08:00")))
     target = client.get(f"{account_url}/target_snapshot").json()
@@ -972,8 +1015,18 @@ def calculate_portfolio(context):
         "status": "compared",
         "changes": {symbol: {"before": 0, "after": quantity, "delta": quantity} for symbol, quantity in TARGET.items()},
     }
-    card = build_signal_feishu_card("示例", TARGET, "股", adjustment=record["adjustment"])
-    assert "600000.SH  买入 300 股" in card["body"]["elements"][1]["text"]["content"]
+    sender = Mock()
+    monkeypatch.setattr(account_feishu, "push_feishu_card", sender)
+    request = client.post(f"{url}/feishu/test", json={"feishu_key": "offline"})
+    assert request.status_code == 200 and request.json()["ok"], request.text
+    card, _key = sender.call_args.args
+    assert card["header"]["title"]["content"].startswith("【测试】")
+    assert card["body"]["elements"][0]["text"]["content"].replace(" ", " ") == (
+        "权益 9,996 · 可用资金 1,996 · 总仓位 80.03%"
+    )
+    details = signal_card_panel(card, "调仓明细")["elements"]
+    assert "买入 +3 手" in details[0]["columns"][1]["elements"][0]["content"]
+    assert "¥10.00 · 金额 ¥3,000 · 权重 30.01%" in details[1]["content"]
     assert record["follow_ledger"] == {
         "status": "settled",
         "positions": TARGET,
@@ -1052,7 +1105,9 @@ def calculate_portfolio(context):
     assert record["settlement_prices"] == dict.fromkeys(TARGET, 12)
     assert records[-1]["settlement_prices"] == dict.fromkeys(TARGET, 10)
     card = build_signal_feishu_card("示例", {}, "股", adjustment=record["adjustment"])
-    assert "510300.SH  卖出 500 股" in card["body"]["elements"][1]["text"]["content"]
+    details = signal_card_panel(card, "调仓明细")["elements"]
+    assert "卖出 -500 股" in str(details)
+    assert "参考价 — · 金额 —" in str(details)
     assert record["follow_ledger"] == {
         "status": "settled",
         "positions": {},
@@ -1092,7 +1147,7 @@ def test_signal_function_reports_adjustment_separately_from_target_change():
         symbol: {"before": 0, "after": quantity, "delta": quantity} for symbol, quantity in TARGET.items()
     }
     card = build_signal_feishu_card("示例", TARGET, "股", adjustment=adjustment)
-    assert card["body"]["elements"][0]["content"] == "**待调整**"
+    assert signal_card_panel(card, "待调整")["elements"]
     assert signal_card_targets(card) == {symbol: f"{quantity} 股" for symbol, quantity in TARGET.items()}
 
 

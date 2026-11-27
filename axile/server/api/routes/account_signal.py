@@ -16,7 +16,7 @@ from axile.channels.rebalance_signal import (
     SignalAccountContext,
     SignalQuoteSource,
 )
-from axile.common.default_account_notification import build_signal_feishu_card
+from axile.common.default_account_notification import build_signal_feishu_context_card
 from axile.common.feishu import push_feishu_card
 from axile.common.gm_symbols import GM_SYMBOL_RESOLVER
 from axile.common.notification_function import run_notification_function
@@ -166,11 +166,11 @@ async def test_signal_notification(
         raise HTTPException(422, detail="请填写飞书 Webhook 或通知函数")
     at = clock_now_iso()
     try:
-        context, targets, unit = signal_notification_sample(name, payload.market, at)
+        context = signal_notification_sample(name, payload.market, at)
     except ValueError as exc:
         raise HTTPException(422, detail=str(exc)) from exc
     if payload.mode == "feishu":
-        card = build_signal_feishu_card(name, targets, unit, market=payload.market, at=at, is_test=True)
+        card = build_signal_feishu_context_card(context)
         try:
             await asyncio.to_thread(push_feishu_card, card, draft)
         except (RuntimeError, ValueError) as exc:

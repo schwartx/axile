@@ -10,8 +10,12 @@ from typing import Annotated, Any, Literal, NamedTuple
 from fastapi import APIRouter, Depends, HTTPException, status
 from loguru import logger
 
-from axile.channels.rebalance_signal import SIGNAL_CHANNEL
-from axile.common.default_account_notification import DEFAULT_ACCOUNT_NOTIFICATION_CODE, build_signal_feishu_card
+from axile.channels.rebalance_signal import SIGNAL_CHANNEL, SIGNAL_EVENT
+from axile.common.default_account_notification import (
+    DEFAULT_ACCOUNT_NOTIFICATION_CODE,
+    build_signal_feishu_card,
+    build_signal_feishu_context_card,
+)
 from axile.common.feishu import push_feishu_card
 from axile.common.serialization import provided_fields
 from axile.executor.algorithms.utils import clock_now
@@ -256,6 +260,11 @@ async def _build_test_card(
     if account.trade_channel == SIGNAL_CHANNEL:
         from axile.server.signal_service import signal_quantity_unit
 
+        preview = await native_operation(
+            "notifications_preview", {"account_id": account_id, "now": clock_now().isoformat()}
+        )
+        if preview and preview["context"].get("event_type") == SIGNAL_EVENT:
+            return build_signal_feishu_context_card(preview["context"] | {"is_test": True})
         signal = (
             await get_latest_account_target_snapshot(account_id, account.portfolio_id)
             if account.portfolio_id is not None

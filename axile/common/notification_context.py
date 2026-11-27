@@ -80,6 +80,8 @@ class AccountNotificationContext(TypedDict):
     adjustment: NotRequired[dict[str, object] | None]
     followed_target: NotRequired[bool]
     follow_ledger: NotRequired[dict[str, object]]
+    sizing_prices: NotRequired[dict[str, float]]
+    settlement_prices: NotRequired[dict[str, float]]
     supplement: NotRequired[dict[str, object]]
     last_execution: NotRequired[dict[str, object] | None]
     last_execution_at: NotRequired[str | None]
