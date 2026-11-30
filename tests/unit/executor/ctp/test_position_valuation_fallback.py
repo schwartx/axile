@@ -87,6 +87,7 @@ def test_one_sided_tick_updates_valuation_without_replacing_order_quote() -> Non
     executor = CTPExecutor(TradeChannel.CTP)
     executor._trading_day = "20260909"
     executor._subscriptions.add("rb2610")
+    executor._instruments["rb2610"] = SimpleNamespace(PriceTick=1.0)
     previous = fresh_quote("rb2610", "20260909")
     previous.timestamp = 1
     executor._quotes["rb2610"] = previous
