@@ -1713,13 +1713,13 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             max_age=DEFAULT_QUOTE_MAX_AGE_SECONDS,
         )
 
-    def _snapshot_quote_error(self, symbol, quote, *, now=None):
+    def _snapshot_quote_error(self, symbol, quote, *, now=None, tick=None):
         return quote_error(
             quote,
             now=get_default_clock().time() if now is None else now,
             trading_day=self._trading_day,
             max_age=DEFAULT_QUOTE_MAX_AGE_SECONDS,
-            tick=self.get_tick_size(symbol) or 0.0,
+            tick=(self.get_tick_size(symbol) or 0.0) if tick is None else tick,
         )
 
     def _validate_order_quote(self, symbol, price, native_price_type):
@@ -2221,6 +2221,11 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         q = quote_to_unified(row)
         if q.symbol not in self._subscriptions:
             return
+        # 会话订阅可能早于本轮执行目录。原生回调只读已加载资料。
+        instrument = self._instruments.get(q.symbol)
+        if instrument is None:
+            return
+        tick = float(getattr(instrument, "PriceTick", 0) or 0)
         self._normalize_quote_time(q)
         quote_day = q.extra["trading_day"]
         if quote_day != self._trading_day:
@@ -2253,7 +2258,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             )
             return
         q.extra["received_at"] = received_at
-        error = self._snapshot_quote_error(q.symbol, q, now=received_at)
+        error = self._snapshot_quote_error(q.symbol, q, now=received_at, tick=tick)
         previous = quotes.get(q.symbol)
         latest_allowed_time = received_at + QUOTE_FUTURE_TOLERANCE_SECONDS
         out_of_order = previous is not None and q.timestamp <= previous.timestamp <= latest_allowed_time * 1000
@@ -2278,7 +2283,9 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
                 **self._quote_time_evidence(q, received_at),
             }
         if out_of_order or (
-            error and previous is not None and self._snapshot_quote_error(q.symbol, previous, now=received_at) is None
+            error
+            and previous is not None
+            and self._snapshot_quote_error(q.symbol, previous, now=received_at, tick=tick) is None
         ):
             return
         quotes[q.symbol] = q

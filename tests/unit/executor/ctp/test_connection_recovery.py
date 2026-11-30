@@ -177,6 +177,35 @@ def broker(monkeypatch):
     driver.executor.close()
 
 
+@pytest.mark.parametrize("frozen", [False, True])
+def test_old_subscription_skips_quotes_without_loaded_instrument(broker, monkeypatch, frozen):
+    executor = broker.start()
+    executor.initialize_websocket(["ag2612"])
+    instrument = executor._instruments["ag2612"]
+    executor._catalog_records = {}
+    executor._install_catalog({})
+    executor._catalog_frozen = frozen
+    ensure = Mock(wraps=executor._ensure_instrument_symbols)
+    monkeypatch.setattr(executor, "_ensure_instrument_symbols", ensure)
+    on_price = Mock()
+    executor.register_price_callback(on_price)
+
+    broker.quote()
+
+    ensure.assert_not_called()
+    on_price.assert_not_called()
+    assert "ag2612" not in executor._quotes
+    assert "ag2612" not in executor._valuation_quotes
+
+    executor._instruments["ag2612"] = instrument
+    broker.quote()
+
+    ensure.assert_not_called()
+    on_price.assert_called_once()
+    assert executor._quotes["ag2612"].book_valid
+    assert executor._valuation_quotes["ag2612"].last_price == 9000
+
+
 def test_startup_waits_for_all_stages_and_recovers_old_session_trade(broker):
     executor = broker.start()
 
