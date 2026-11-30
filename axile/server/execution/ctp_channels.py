@@ -8,6 +8,7 @@ from typing import Literal
 from loguru import logger
 from sqlmodel import col, select
 
+from axile.channels.schedule_clock import CN_FUTURES_DAY_PREPARE, CN_FUTURES_NIGHT_PREPARE, parse_hhmm
 from axile.common.trade_channel import TradeChannel
 from axile.server.core.db import SessionLocal
 from axile.server.core.scheduler import Scheduler
@@ -98,18 +99,20 @@ def register_china_channel_jobs(scheduler: Scheduler) -> None:
         "coalesce": True,
         "misfire_grace_time": 1800,
     }
+    night_prepare = parse_hhmm(CN_FUTURES_NIGHT_PREPARE)
+    day_prepare = parse_hhmm(CN_FUTURES_DAY_PREPARE)
     _ = scheduler.add_job(
         prepare_china_channel_accounts,
-        hour=20,
-        minute=30,
+        hour=night_prepare.hour,
+        minute=night_prepare.minute,
         id=CHINA_NIGHT_PREPARE_JOB_ID,
         args=["night"],
         **common,
     )
     _ = scheduler.add_job(
         prepare_china_channel_accounts,
-        hour=8,
-        minute=30,
+        hour=day_prepare.hour,
+        minute=day_prepare.minute,
         id=CHINA_DAY_PREPARE_JOB_ID,
         args=["day"],
         **common,

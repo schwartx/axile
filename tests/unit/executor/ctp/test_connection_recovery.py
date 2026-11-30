@@ -751,6 +751,7 @@ def test_disconnect_presentation_preserves_native_reason_through_invalidation(br
     assert "4097" in str(observation.presentation)
     assert "已失效" in str(observation.presentation)
     assert observation.error["reason_code"] == "4097"
+    assert observation.error["established_front_disconnect"] is True
     assert "_disconnected" in observation.error["reporting_stack"]
     with pytest.raises(CtpSessionRecoveryRequired) as raised:
         executor._require_active_connection()
@@ -759,7 +760,18 @@ def test_disconnect_presentation_preserves_native_reason_through_invalidation(br
     assert observations[-1].presentation == observation.presentation
     assert observations[-1].observed_at == observation.observed_at
     assert observations[-1].error["technical_detail"] == observation.error["technical_detail"]
+    assert observations[-1].error["established_front_disconnect"] is True
     assert "_require_active_connection" in observations[-1].error["propagation_traceback"]
+
+
+def test_disconnect_during_startup_is_not_an_established_front_disconnect(broker):
+    from axile.executor.connection_state import connection_monitor
+
+    observations = []
+    connection_monitor(broker.executor).bind(observations.append)
+    broker.executor._disconnected("交易", 4097)
+    assert observations[-1].status == "error"
+    assert "established_front_disconnect" not in observations[-1].error
 
 
 @pytest.mark.parametrize("operation,label", [("ReqAuthenticate", "认证失败"), ("ReqUserLogin", "交易登录失败")])

@@ -27,6 +27,9 @@ CN_FUTURES_WINDOWS: tuple[ClockWindow, ...] = (
     ("21:00", "02:30"),
 )
 
+CN_FUTURES_DAY_PREPARE = "08:30"
+CN_FUTURES_NIGHT_PREPARE = "20:30"
+
 # 期货下午钟到 15:15（国债），默认 15 分/60 分 bar 仍按 15:00 收盘对齐。
 _FUTURES_BAR_AFTERNOON_END = "15:00"
 
@@ -77,6 +80,15 @@ def is_within_schedule_windows(now: datetime, windows: Sequence[ClockWindow]) ->
     local = now.astimezone(_SHANGHAI) if now.tzinfo is not None else now.replace(tzinfo=_SHANGHAI)
     clock = local.time()
     return any(window_contains(parse_hhmm(start), parse_hhmm(end), clock) for start, end in windows)
+
+
+def is_within_china_futures_after_close(now: datetime) -> bool:
+    """判断是否已全市场收盘且尚未开始下一场盘前准备。"""
+    _, afternoon, night = CN_FUTURES_WINDOWS
+    return is_within_schedule_windows(
+        now,
+        ((night[1], CN_FUTURES_DAY_PREPARE), (afternoon[1], CN_FUTURES_NIGHT_PREPARE)),
+    )
 
 
 def day_windows(windows: Sequence[ClockWindow]) -> tuple[ClockWindow, ...]:

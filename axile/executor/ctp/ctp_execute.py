@@ -156,6 +156,7 @@ class CtpSessionRecoveryRequired(CtpRequestError):
     """当前 CTP 会话失效，必须由宿主重建并重新核对。"""
 
     requires_session_recovery = True
+    established_front_disconnect = False
 
 
 @dataclass
@@ -996,12 +997,14 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
                     self._logout_disconnect_reason = reason
                 return
             self._connection_error = f"{kind}前置已断开"
+            failure = CtpSessionRecoveryRequired(
+                f"CTP {kind}前置断线: {reason}",
+                execution_error=self._connection_error,
+                reason_code=str(reason),
+            )
+            failure.established_front_disconnect = self._ready
             self._invalidate_connection(
-                CtpSessionRecoveryRequired(
-                    f"CTP {kind}前置断线: {reason}",
-                    execution_error=self._connection_error,
-                    reason_code=str(reason),
-                ),
+                failure,
                 connection_failure=True,
                 label=f"{kind}前置断开",
                 presentation=lambda: self._session_problem(

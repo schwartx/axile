@@ -25,6 +25,7 @@ from axile.executor.connection_state import (
     current_connection_observer,
 )
 from axile.server.core.db import sqlite_url_at_startup
+from axile.server.db.models.account import Account
 from axile.server.db.models.account_connection import (
     AccountConnectionDetail,
     AccountConnectionPublic,
@@ -64,7 +65,6 @@ class ConnectionBinding:
 
 
 def _saved_key(session: Session, account_id: int) -> str | None:
-    from axile.server.db.models.account import Account
     from axile.server.db.models.account_settings import AccountSettings
 
     row = session.exec(
@@ -163,9 +163,13 @@ def record_connection_observation(
             if result.scalar_one_or_none() is None:
                 session.rollback()
                 return
-            if observation.status in {"error", "cooldown"} and not state.manually_disconnected:
-                from axile.server.connection_notifications import enqueue_connection_failure
+            from axile.server.connection_notifications import enqueue_connection_failure, is_ctp_after_close_disconnect
 
+            if (
+                observation.status in {"error", "cooldown"}
+                and not state.manually_disconnected
+                and not is_ctp_after_close_disconnect(session.get(Account, binding.account_id), values)
+            ):
                 event_id = enqueue_connection_failure(session, binding, state, values)
                 # 同一故障标识用于前端弹窗去重；渠道不负责通知生命周期。
                 error = {**(values.get("error") or {}), "connection_event_id": event_id}
