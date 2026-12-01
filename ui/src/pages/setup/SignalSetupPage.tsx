@@ -63,7 +63,7 @@ export function SignalSetupPage() {
   const initialTimer = useMemo(() => scheduleKind ? defaultTimerEditorState(scheduleKind) : null, [scheduleKind])
   const [timerDraft, setTimerDraft] = useState<TimerEditorState | null>(null)
   const timer = timerDraft ?? initialTimer
-  const [webhook, setWebhook] = useState('')
+  const [webhook, setWebhook] = useState<string | null>('')
   const [notificationMode, setNotificationMode] = useState<SignalNotificationMode>('feishu')
   const [confirmedNotification, setConfirmedNotification] = useState<SignalNotificationMode | null>(null)
   const [notification, setNotification] = useState(SIGNAL_NOTIFICATION_EXAMPLE)
@@ -76,7 +76,7 @@ export function SignalSetupPage() {
   const cron = scheduleKind && timer ? timerStateToCronExpr(scheduleKind, timer, schedule.night) : ''
   const gmSessions = descriptor?.channel === 'gm' ? timer?.gm_sessions : null
   const timerBlocked = !scheduleKind || !timer || Boolean(timerEditorError(timer)) || (timer.autoOn && !cron)
-  const feishuKey = extractFeishuKey(webhook)
+  const feishuKey = extractFeishuKey(webhook ?? '')
   const missingNotification = { feishu: !feishuKey, function: !notification.trim(), off: false }
   const notificationBlocked = missingNotification[notificationMode]
   const confirmedNotificationBlocked = confirmedNotification !== null && missingNotification[confirmedNotification]
@@ -148,7 +148,7 @@ export function SignalSetupPage() {
         forbidden_symbols: null,
         risk_symbols: null,
         write_empty_record: null,
-        feishu_key: confirmedNotification === 'feishu' ? feishuKey : null,
+        feishu_key: confirmedNotification && confirmedNotification !== 'off' ? feishuKey || null : null,
         ...(confirmedNotification === 'function' ? { execution_notification_code: notification } : {}),
       })
       void refreshAccounts()

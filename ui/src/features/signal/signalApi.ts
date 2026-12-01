@@ -18,8 +18,8 @@ export function testSignalAccount(code: string, name: string, market: string, si
   return apiSend<SignalAssetSnapshot>('POST', '/account/signal/account-test', { code, name, market }, signal)
 }
 
-export function testSignalNotification(mode: 'feishu' | 'function', draft: string, name: string, market: string) {
-  return apiSend<AccountFeishuTestResult>('POST', '/account/signal/notification-test', { mode, draft, name, market })
+export function testSignalNotification(mode: 'feishu' | 'function', draft: string, name: string, market: string, feishuKey?: string) {
+  return apiSend<AccountFeishuTestResult>('POST', '/account/signal/notification-test', { mode, draft, name, market, feishu_key: feishuKey })
 }
 
 export function getSignalConfig(accountId: number, signal?: AbortSignal) {

@@ -350,13 +350,15 @@ def test_signal_notification_tests_use_sample_without_saved_account(client, monk
     code = """
 def notify(context):
     assert context["is_test"] and context["execution"]["is_test"]
+    import os
+    assert os.environ["AXILE_ACCOUNT_FEISHU_KEY"] == "draft-key"
     assert context["event_type"] == "signal.calculated"
     assert context["account"] == {"id": None, "name": "草稿账户", "market": "A股"}
     assert context["targets"]["mode"] == "quantity"
     assert 100 in context["targets"]["current"].values()
     assert context["quantity_unit"] == "股"
 """
-    response = client.post(url, json={**sample, "mode": "function", "draft": code})
+    response = client.post(url, json={**sample, "mode": "function", "draft": code, "feishu_key": "draft-key"})
     assert response.status_code == 200, response.text
     assert response.json()["ok"] is True, response.text
 

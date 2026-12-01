@@ -24,14 +24,15 @@ export function SignalAccountNotificationPage({ id, account, onSaved }: { id: nu
   const [baseline, setBaseline] = useState(account)
   const [mode, setMode] = useState(() => notificationMode(account))
   const [code, setCode] = useState(() => notificationCode(account))
-  const [webhook, setWebhook] = useState('')
+  const [webhook, setWebhook] = useState<string | null>('')
   const saveState = usePythonSave()
   const { saving, error, clearError } = saveState
   const refreshAccounts = useDomainStore((state) => state.refreshAccounts)
   const savedMode = notificationMode(baseline)
-  const key = extractFeishuKey(webhook)
-  const dirty = mode !== savedMode || (mode === 'feishu' ? !!key : mode === 'function' && code !== notificationCode(baseline))
-  const blocked = (mode === 'feishu' && !key && !baseline.feishu_configured) || (mode === 'function' && !code.trim())
+  const key = extractFeishuKey(webhook ?? '')
+  const robot = webhook === null ? null : key || undefined
+  const dirty = mode !== savedMode || (mode !== 'off' && robot !== undefined) || (mode === 'function' && code !== notificationCode(baseline))
+  const blocked = (mode === 'feishu' && !key && (!baseline.feishu_configured || webhook === null)) || (mode === 'function' && !code.trim())
   const reset = (next: Account) => {
     setMode(notificationMode(next))
     setCode(notificationCode(next))
@@ -42,8 +43,8 @@ export function SignalAccountNotificationPage({ id, account, onSaved }: { id: nu
     const current = await getAccount(id)
     assertPythonBaseline(current.execution_notification_code, baseline.execution_notification_code)
     let patch: AccountUpdatePayload
-    if (mode === 'off') patch = { execution_notification_code: null, feishu_key: null }
-    else if (mode === 'function') patch = { execution_notification_code: code, feishu_key: null }
+    if (mode === 'off') patch = { execution_notification_code: null }
+    else if (mode === 'function') patch = { execution_notification_code: code, feishu_key: robot }
     else {
       patch = key ? { feishu_key: key } : {}
       if (savedMode !== 'feishu') patch.execution_notification_code = await getDefaultAccountNotification(id)
@@ -59,7 +60,7 @@ export function SignalAccountNotificationPage({ id, account, onSaved }: { id: nu
       allowOff savedWebhook={baseline.feishu_configured} saving={saving}
       draftKey={draftKey('account_notification', `/accounts/${id}/edit/notification`)}
       savedCode={baseline.execution_notification_code ?? ''}
-      testDraft={(method, draft) => method === 'feishu' ? testAccountFeishu(id, draft) : testAccountNotificationFunction(id, draft)}
+      testDraft={(method, draft) => method === 'feishu' ? testAccountFeishu(id, draft) : testAccountNotificationFunction(id, draft, robot)}
       heading={<div className="flex min-w-0 flex-wrap items-center gap-3">
         <AccountPageTitle accountId={id} page="通知" name={account.name} channel={account.trade_channel} market={account.market} />
       </div>}

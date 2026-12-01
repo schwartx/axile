@@ -5,6 +5,8 @@ import { useOutletContext, useParams } from 'react-router'
 import { SignalAccountNotificationPage } from '@/pages/SignalAccountNotificationPage'
 import type { AccountEditContext } from '@/features/account/AccountEditGuard'
 import { SIGNAL_CHANNEL } from '@/features/signal/signalData'
+import { Select } from '@/components/ui/Select'
+import { FeishuRobotSettings } from '@/features/account/FeishuRobotSettings'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { assertPythonBaseline, usePythonDraft, usePythonRun, usePythonSave } from '@/components/ui/pythonWorkbenchState'
 import { NotificationWorkbench } from '@/features/notification/NotificationWorkbench'
@@ -24,7 +26,7 @@ export function AccountEditNotificationPage() {
   const { data: account, refresh } = useOutletContext<AccountEditContext>()
   return account.trade_channel === SIGNAL_CHANNEL
     ? <SignalAccountNotificationPage key={id} id={Number(id)} account={account} onSaved={refresh} />
-    : <AccountNotificationEditor accountId={Number(id)} />
+    : <AccountNotificationEditor key={id} accountId={Number(id)} />
 }
 
 function AccountNotificationEditor({ accountId }: { accountId: number }) {
@@ -56,10 +58,11 @@ function AccountNotificationEditor({ accountId }: { accountId: number }) {
     }
   }, [account.data, code, defaultCode, setCode, setSavedCode])
 
+  const [robot, setRobot] = useState<string | null>()
   const [eventType, setEventType] = useState<'execution.finished' | 'supplement.cancelled'>('execution.finished')
   const trial = usePythonRun<AccountFeishuTestResult>({
-    code: code ?? '', enabled: !saveState.saving,
-    execute: (draft) => testAccountNotificationFunction(accountId, draft, undefined, eventType),
+    code: code ?? '', contextKey: JSON.stringify([eventType, robot ?? '', robot === null]), enabled: !saveState.saving,
+    execute: (draft) => testAccountNotificationFunction(accountId, draft, robot, eventType),
     failed: (cause) => ({ ok: false, message: cause instanceof Error ? cause.message : String(cause) }),
     toEditorResult: (test) => ({ valid: test.ok, errorMessage: test.ok ? null : test.message, errorLine: test.error_line, traceback: test.traceback }),
   })
@@ -72,7 +75,7 @@ function AccountNotificationEditor({ accountId }: { accountId: number }) {
   if (!account.data || code === null) return <EditLoading />
 
   const acc = account.data
-  const dirty = draftState.dirty
+  const dirty = draftState.dirty || robot !== undefined
   const savedNotificationStatus = NOTIFICATION_STATUS_LABEL[acc.execution_notification_status]
   const runTest = async () => {
     saveState.clearError()
@@ -81,13 +84,15 @@ function AccountNotificationEditor({ accountId }: { accountId: number }) {
   const save = () => saveState.save(dirty && !trial.running, async () => {
     const current = await getAccount(accountId)
     assertPythonBaseline(current.execution_notification_code, draftState.baseline)
-    await updateAccount(accountId, { execution_notification_code: code.trim() ? code : null })
+    await updateAccount(accountId, { execution_notification_code: code.trim() ? code : null, feishu_key: robot })
+    setRobot(undefined)
     setSavedCode(code)
     toast(code.trim() ? '执行通知函数已保存' : '执行通知已关闭')
     void refreshAccounts()
     void account.refresh()
   })
   const restore = () => {
+    setRobot(undefined)
     draftState.restore()
     saveState.clearError()
   }
@@ -98,9 +103,12 @@ function AccountNotificationEditor({ accountId }: { accountId: number }) {
       storageKey={STORAGE_KEY}
       header={<>
         <div className="flex flex-wrap items-center gap-3"><AccountPageTitle accountId={accountId} page="执行通知函数" name={acc.name} channel={acc.trade_channel} market={acc.market} /></div>
-        <label className="mt-2 block text-[13px] text-ink-3">试跑事件 <select value={eventType} onChange={(event) => setEventType(event.target.value as typeof eventType)} disabled={trial.running}><option value="execution.finished">执行完成</option><option value="supplement.cancelled">补发取消</option></select></label>
+        <div className="mt-2 flex items-center gap-2 text-[13px] text-ink-3">试跑事件
+          <Select<typeof eventType> ariaLabel="试跑事件" appearance="inline" value={eventType} onChange={setEventType} disabled={!!busy}
+            options={[{ value: 'execution.finished', label: '执行完成' }, { value: 'supplement.cancelled', label: '补发取消' }]} />
+        </div>
         <p className="mt-2 text-[13px] text-ink-3">{savedNotificationStatus}</p>
-        {code.trim() && code.trim() !== defaultCode?.trim() && <p className="mt-2 text-[13px] text-ink-3">保存自定义通知会清除账户的飞书 Webhook。试跑与保存后 AXILE_ACCOUNT_FEISHU_KEY 均为空，通知渠道和凭据需由函数自行配置。</p>}
+        <FeishuRobotSettings configured={acc.feishu_configured} draft={robot} disabled={!!busy} onChange={setRobot} />
       </>}
       code={code}
       savedCode={draftState.baseline ?? ''}
