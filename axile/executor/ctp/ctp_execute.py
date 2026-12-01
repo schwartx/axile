@@ -215,6 +215,22 @@ class CtpExecutionEngine(ExecutionEngine):
         return super()._derive_dispatch_error(status, symbol_results)
 
 
+def _notification_references(candidates: list[object], now: float) -> dict[str, dict]:
+    """按合约选取 24 小时内最新的有效行情。"""
+    references: dict[str, dict] = {}
+    for reference in candidates:
+        if not isinstance(reference, dict):
+            continue
+        symbol, price, timestamp = (reference.get(key) for key in ("symbol", "last_price", "quote_timestamp"))
+        if not isinstance(symbol, str) or type(price) not in (int, float) or not 0 < price < math.inf:
+            continue
+        if type(timestamp) is not int or quote_time_error(timestamp, now=now, max_age=86400, future_tolerance=0):
+            continue
+        if symbol not in references or timestamp > references[symbol]["quote_timestamp"]:
+            references[symbol] = reference
+    return references
+
+
 class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient):
     """直接持有 OpenCTP API 的统一执行器。"""
 
@@ -1498,15 +1514,19 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         """从已加载的快照补充休市持仓的通知估值。"""
         if assets.market_value is not None or is_degraded_snapshot_source(assets.source):
             return assets
+        history = snapshot.get("ctp_valuation_history")
+        candidates: list[object] = list(history) if isinstance(history, list) else []
         try:
             previous = UnifiedAccountAssets.model_validate(snapshot.get("assets"))
         except ValidationError:
-            return assets
-        if is_degraded_snapshot_source(previous.source):
-            return assets
-
-        references = {position.symbol: position.extra for position in previous.positions if position.market_value}
-        now = clock_now().timestamp()
+            previous = None
+        if previous is not None and not is_degraded_snapshot_source(previous.source):
+            candidates.extend(
+                {**position.extra, "symbol": position.symbol}
+                for position in previous.positions
+                if position.market_value
+            )
+        references = _notification_references(candidates, clock_now().timestamp())
         positions = list(assets.positions)
         for index, position in enumerate(positions):
             if position.market_value is not None or position.extra.get("valuation_reason") != "missing_quote":
@@ -1514,12 +1534,10 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             reference = references.get(position.symbol)
             if reference is None or self._get_ctp_session_block_reason(position.symbol) != "CTP.SESSION.CLOSED":
                 continue
-            price = reference.get("last_price")
-            timestamp = reference.get("quote_timestamp")
+            price = reference["last_price"]
+            timestamp = reference["quote_timestamp"]
             multiplier = position.extra.get("volume_multiple")
-            if not all(type(value) in (int, float) and 0 < value < math.inf for value in (price, multiplier)):
-                continue
-            if type(timestamp) is not int or quote_time_error(timestamp, now=now, max_age=86400, future_tolerance=0):
+            if type(multiplier) not in (int, float) or not 0 < multiplier < math.inf:
                 continue
             market_value = position.volume * multiplier * price
             if not 0 < market_value < math.inf:
