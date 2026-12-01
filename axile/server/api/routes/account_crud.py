@@ -278,9 +278,9 @@ async def create_account(
         ensure_account_control_preset_compatible(account.account_control_preset, account.trade_channel)
         account.futures_close_policy.validate_channel(account.trade_channel)
         _validate_gm_schedule(account.trade_channel, account.market, account.channel_options)
-        config = account.account_config
+        config: dict[str, object] = account.account_config
         if account.trade_channel == SIGNAL_CHANNEL and "follow_target" not in config:
-            config = config | {"follow_target": config.get("account_code") is None}
+            config = {**config, "follow_target": config.get("account_code") is None}
         account_config = _validate_channel_account_config(account.trade_channel, config, account.market)
         _check_algorithm_channel_compat(account.algorithm, str(account.trade_channel), "下单算法")
         _check_algorithm_channel_compat(account.empty_positions_algorithm, str(account.trade_channel), "清仓算法")
@@ -299,9 +299,6 @@ async def create_account(
                 | {
                     "account_config": account_config,
                     "execution_notification_code": code,
-                    "feishu_key": None
-                    if code and code.strip() != DEFAULT_ACCOUNT_NOTIFICATION_CODE.strip()
-                    else account.feishu_key,
                 },
                 "idempotency_key": idempotency_key,
                 "now": now_str(),
@@ -814,12 +811,6 @@ async def _update_account(
         next_notification_code = data.get("execution_notification_code", db_account.execution_notification_code)
         if next_notification_code:
             validate_notification_function(str(next_notification_code))
-        if (
-            "execution_notification_code" in data
-            and next_notification_code
-            and str(next_notification_code).strip() != DEFAULT_ACCOUNT_NOTIFICATION_CODE.strip()
-        ):
-            data["feishu_key"] = None
         if data.get("account_config") is not None or data.get("trade_channel") is not None:
             data["account_config"] = normalized_account_config
         validated_account = parse_input(Account, to_payload(db_account) | data)

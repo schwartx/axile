@@ -221,7 +221,7 @@ wheels = [
 
 [[package]]
 name = "axile"
-version = "0.26.0a18"
+version = "0.26.0a19"
 source = { editable = "." }
 dependencies = [
     { name = "aiohttp" },

@@ -52,6 +52,7 @@ class SignalNotificationTestRequest:
 
     mode: Literal["feishu", "function"]
     draft: str
+    feishu_key: str | None = None
     name: str
     market: str
 
@@ -176,7 +177,7 @@ async def test_signal_notification(
         except (RuntimeError, ValueError) as exc:
             return {"ok": False, "message": str(exc).replace(draft, "[已隐藏]")}
         return {"ok": True, "message": "测试卡片已发送，请到飞书群确认。"}
-    result = await asyncio.to_thread(run_notification_function, payload.draft, context)
+    result = await asyncio.to_thread(run_notification_function, payload.draft, context, feishu_key=payload.feishu_key)
     return {
         "ok": result.ok,
         "message": "函数已试跑完成。" if result.ok else result.error or "运行失败",

@@ -119,7 +119,7 @@ def _load_account(database, account_id: int = 1) -> Account:
 
 
 @pytest.mark.parametrize("custom", [True, False])
-def test_notification_save_clears_key_only_for_custom_code(account_client, custom) -> None:
+def test_notification_save_accepts_explicit_key(account_client, custom) -> None:
     client, database = account_client
     _seed_account(database, is_started=False, feishu_key="saved-key")
     code = "def notify(context): pass" if custom else DEFAULT_ACCOUNT_NOTIFICATION_CODE
@@ -127,21 +127,24 @@ def test_notification_save_clears_key_only_for_custom_code(account_client, custo
     assert response.status_code == 200, response.text
     saved = _load_account(database)
     assert saved.execution_notification_code == code
-    assert saved.feishu_key == (None if custom else "new-key")
+    assert saved.feishu_key == "new-key"
+    cleared = client.patch("/account/1", json={"feishu_key": None})
+    assert cleared.status_code == 200, cleared.text
+    assert _load_account(database).feishu_key is None
 
 
-def test_unrelated_save_preserves_legacy_custom_notification_key(account_client) -> None:
+def test_editing_custom_function_preserves_saved_notification_key(account_client) -> None:
     client, database = account_client
     _seed_account(
         database, is_started=False, feishu_key="saved-key", execution_notification_code="def notify(context): pass"
     )
-    response = client.patch("/account/1", json={"remark": "updated"})
+    response = client.patch("/account/1", json={"execution_notification_code": "def notify(context): return None"})
     assert response.status_code == 200, response.text
     assert _load_account(database).feishu_key == "saved-key"
 
 
 @pytest.mark.parametrize("custom", [True, False])
-def test_create_notification_clears_key_only_for_custom_code(account_client, custom) -> None:
+def test_create_notification_accepts_explicit_key(account_client, custom) -> None:
     client, database = account_client
     code = "def notify(context): pass" if custom else DEFAULT_ACCOUNT_NOTIFICATION_CODE
     response = client.post(
@@ -149,7 +152,7 @@ def test_create_notification_clears_key_only_for_custom_code(account_client, cus
         json=_account_payload() | {"is_started": False, "feishu_key": "new-key", "execution_notification_code": code},
     )
     assert response.status_code == 201, response.text
-    assert _load_account(database, response.json()["id"]).feishu_key == (None if custom else "new-key")
+    assert _load_account(database, response.json()["id"]).feishu_key == "new-key"
 
 
 @pytest.fixture
