@@ -225,7 +225,7 @@ export function SignalSetupPage() {
     return <div className="flex h-full min-h-0 flex-col">
       <div className="min-h-0 flex-1 overflow-y-auto">
         <WizardPage kicker={kicker} title={steps[step].label}>
-          <div className="wrap-break-word rounded-2xl bg-ok-soft px-7 py-6 text-[20px] leading-loose">
+          <div className="wrap-break-word rounded-2xl bg-surface px-7 py-6 text-[20px] leading-loose">
             账户 <b className="font-[680]">{name.trim() || '（未命名）'}</b>，
             {market && <>市场 <b className="font-[680]">{market}</b>，</>}
             {portfolio
