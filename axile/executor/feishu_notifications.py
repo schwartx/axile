@@ -13,6 +13,7 @@ from axile.common.default_account_notification import DEFAULT_ACCOUNT_NOTIFICATI
 from axile.common.notification_context import AccountNotificationExecution
 from axile.common.notification_function import NotificationFunctionResult, run_notification_function
 from axile.executor.algorithms.utils import clock_now
+from axile.executor.ctp_notification_valuation import SNAPSHOT_VALUATION_SOURCE
 from axile.executor.models.unified_account_assets import Position, UnifiedAccountAssets, is_degraded_snapshot_source
 from axile.executor.models.unified_order import TradeRecord, UnifiedOrder
 from axile.executor.models.unified_output import UnifiedStandardOutput
@@ -141,9 +142,10 @@ def _legacy_template_variables(
         value = formatted_pos["market_value"]
         if value is not None and value <= 0:
             continue
+        reference_mark = "（参考）" if position.extra.get("valuation_source") == SNAPSHOT_VALUATION_SOURCE else ""
         positions.append(
             {
-                "symbol": formatted_pos["symbol"],
+                "symbol": formatted_pos["symbol"] + reference_mark,
                 "direction": formatted_pos["direction"],
                 "market_value": f"{value:.2f}" if value is not None else "暂无有效行情",
                 "volume": f"{formatted_pos['volume']:.4f}",
@@ -199,7 +201,7 @@ def _structured_template_variables(
             **position.model_dump(mode="json", exclude={"extra"}),
             **(
                 {"valuation_reference": True, "valuation_source": position.extra["valuation_source"]}
-                if position.extra.get("valuation_source") == "ctp_previous_asset_snapshot"
+                if position.extra.get("valuation_source") == SNAPSHOT_VALUATION_SOURCE
                 else {}
             ),
             "target_volume": output.target_volume.get(position.symbol, 0),

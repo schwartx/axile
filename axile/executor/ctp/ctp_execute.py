@@ -19,7 +19,6 @@ from zoneinfo import ZoneInfo
 
 from openctp_ctp import thostmduserapi as md
 from openctp_ctp import thosttraderapi as td
-from pydantic import ValidationError
 
 from axile.channels.cn_futures import canonicalize_cn_futures_symbol, czce_is_option_instrument
 from axile.common.trade_channel import TradeChannel
@@ -87,6 +86,11 @@ from axile.executor.ctp_input_validation import (
     validate_config,
     validate_instrument,
 )
+from axile.executor.ctp_notification_valuation import (
+    SNAPSHOT_VALUATION_SOURCE,
+    notification_reference_quote,
+    snapshot_reference_quotes,
+)
 from axile.executor.ctp_product_sessions import (
     decide_ctp_product_session,
     get_ctp_product_sessions,
@@ -100,7 +104,6 @@ from axile.executor.market_data_validation import (
     DEFAULT_QUOTE_MAX_AGE_SECONDS,
     QUOTE_FUTURE_TOLERANCE_SECONDS,
     MarketDataUnavailableError,
-    quote_time_error,
 )
 from axile.executor.models.execution_result import AlgorithmResult, ExecutionStatus, TargetSizingDecision
 from axile.executor.models.unified_account_assets import UnifiedAccountAssets, is_degraded_snapshot_source
@@ -1495,43 +1498,37 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
     def _notification_valuation_assets(
         self, assets: UnifiedAccountAssets, snapshot: dict[str, object]
     ) -> UnifiedAccountAssets:
-        """从已加载的快照补充休市持仓的通知估值。"""
+        """用同合约的历史参考价补充休市持仓的通知估值。"""
         if assets.market_value is not None or is_degraded_snapshot_source(assets.source):
             return assets
-        try:
-            previous = UnifiedAccountAssets.model_validate(snapshot.get("assets"))
-        except ValidationError:
-            return assets
-        if is_degraded_snapshot_source(previous.source):
-            return assets
-
-        references = {position.symbol: position.extra for position in previous.positions if position.market_value}
         now = clock_now().timestamp()
+        latest = snapshot_reference_quotes(snapshot.get("assets"), now=now)
+        history = snapshot.get("ctp_reference_quotes")
         positions = list(assets.positions)
         for index, position in enumerate(positions):
             if position.market_value is not None or position.extra.get("valuation_reason") != "missing_quote":
                 continue
-            reference = references.get(position.symbol)
+            reference = latest.get(position.symbol)
+            if isinstance(history, dict):
+                historical = notification_reference_quote(history.get(position.symbol), now=now)
+                if historical is not None and (
+                    reference is None or historical["quote_timestamp"] > reference["quote_timestamp"]
+                ):
+                    reference = historical
             if reference is None or self._get_ctp_session_block_reason(position.symbol) != "CTP.SESSION.CLOSED":
                 continue
-            price = reference.get("last_price")
-            timestamp = reference.get("quote_timestamp")
             multiplier = position.extra.get("volume_multiple")
-            if not all(type(value) in (int, float) and 0 < value < math.inf for value in (price, multiplier)):
+            if type(multiplier) not in (int, float) or not 0 < multiplier < math.inf:
                 continue
-            if type(timestamp) is not int or quote_time_error(timestamp, now=now, max_age=86400, future_tolerance=0):
-                continue
-            market_value = position.volume * multiplier * price
+            market_value = position.volume * multiplier * reference["last_price"]
             if not 0 < market_value < math.inf:
                 continue
             extra = dict(position.extra)
             extra.pop("valuation_reason")
             extra.update(
-                last_price=price,
-                quote_timestamp=timestamp,
-                quote_update_time=reference.get("quote_update_time"),
+                **reference,
                 valuation_status="priced",
-                valuation_source="ctp_previous_asset_snapshot",
+                valuation_source=SNAPSHOT_VALUATION_SOURCE,
                 valuation_reference=True,
             )
             positions[index] = position.model_copy(update={"market_value": market_value, "extra": extra})
