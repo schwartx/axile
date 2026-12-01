@@ -27,8 +27,8 @@ test('关闭追单仍完整显示可编辑字段，文案随服务端改变', ()
   expect(render('服务端说明乙')).toContain('服务端说明乙')
 })
 
-test('追单市价兜底独立显示开关，追单关闭时提示当前不生效', () => {
-  const info = metadata('说明')
+test.each(['SINGLE-MAKER', 'TARGET-POS-TASK'])('%s 独立显示追单市价兜底，追单关闭时提示当前不生效', (name) => {
+  const info = { ...metadata('说明'), name }
   const properties = info.params_schema.properties as Record<string, unknown>
   properties.market_fallback_enabled = {
     type: 'boolean', title: '追单市价兜底', description: '追满后允许请求市价单。', default: true,

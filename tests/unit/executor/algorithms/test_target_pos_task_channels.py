@@ -502,6 +502,7 @@ def test_target_pos_task_params_expose_execution_defaults() -> None:
         "chase_ticks": 1,
         "max_chase_count": 5,
         "chase_interval": 5.0,
+        "market_fallback_enabled": True,
         "max_wait_seconds": 60,
         "price_strategy": "PASSIVE",
         "close_order_type": "LIMIT",

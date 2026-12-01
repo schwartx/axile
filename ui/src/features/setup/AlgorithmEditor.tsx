@@ -313,7 +313,7 @@ export function SchemaEditor({ info, params, onChange, onValidationError }: {
   return (
     <div className="max-w-[720px]">
       {fields.map((field) => {
-        const fallbackInactive = info.name === 'SINGLE-MAKER' && field.name === 'market_fallback_enabled' && effective.chase_enabled === false
+        const fallbackInactive = field.name === 'market_fallback_enabled' && effective.chase_enabled === false
         const row = fallbackInactive
           ? { ...field, schema: { ...field.schema, description: '当前追单已关闭。可预设市价兜底，开启追单后生效。' } }
           : field
