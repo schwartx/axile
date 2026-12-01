@@ -132,6 +132,8 @@ def _failure_evidence(error: BaseException, message: str, raw: str) -> dict[str,
         value = getattr(error, key, None)
         if isinstance(value, (str, int)):
             details[key] = value
+    if getattr(error, "established_front_disconnect", False) is True:
+        details["established_front_disconnect"] = True
     return details
 
 

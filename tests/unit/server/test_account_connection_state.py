@@ -102,6 +102,48 @@ def test_connection_alert_is_durable_deduplicated_and_rearmed_after_recovery(dat
         assert len(session.exec(select(NotificationEvent)).all()) == 2
 
 
+@pytest.mark.parametrize(
+    "observed_at,established_front_disconnect,suppressed",
+    [
+        ("2026-11-30T17:30:21+08:00", True, True),
+        ("2026-11-30T09:30:21+00:00", True, True),
+        ("2026-11-30T17:30:21+08:00", False, False),
+        ("2026-11-30T15:14:59+08:00", True, False),
+        ("2026-11-30T15:15:00+08:00", True, True),
+        ("2026-11-30T20:30:00+08:00", True, False),
+        ("2026-11-30T21:00:00+08:00", True, False),
+        ("2026-12-01T02:29:59+08:00", True, False),
+        ("2026-12-01T02:30:00+08:00", True, True),
+        ("2026-12-01T08:30:00+08:00", True, False),
+        ("2026-12-01T12:00:00+08:00", True, False),
+        ("unknown", True, False),
+    ],
+)
+@pytest.mark.parametrize("status", ["error", "cooldown"])
+def test_ctp_post_close_callback_keeps_failure_without_sending_alert(
+    database, status, observed_at, established_front_disconnect, suppressed
+):
+    from axile.server.db.models.supplement import NotificationEvent
+
+    engine, account = database
+    binding = service.begin_connection_instance(account)
+    error = {"reason_code": "4097", "established_front_disconnect": established_front_disconnect}
+    failure = ConnectionObservation(status, observed_at, "交易前置已断开", error)
+    service.record_connection_observation(binding, 1, failure)
+
+    with Session(engine) as session:
+        row = session.get(AccountConnectionState, 1)
+        assert row.status == status
+        assert row.error["reason_code"] == row.last_failure["error"]["reason_code"] == "4097"
+        events = session.exec(select(NotificationEvent)).all()
+        if suppressed:
+            assert events == []
+            assert "connection_event_id" not in row.error
+        else:
+            assert len(events) == 1
+            assert row.error["connection_event_id"] == events[0].id
+
+
 def test_manual_disconnect_is_not_a_system_alert(database):
     from axile.server.db.models.supplement import NotificationEvent
 
