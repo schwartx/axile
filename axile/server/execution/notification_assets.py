@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
-from typing import cast
+from datetime import timedelta
 
 import loguru
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -11,42 +10,47 @@ from sqlmodel import col, select
 
 from axile.common.trade_channel import TradeChannel
 from axile.executor.algorithms.utils.clock import clock_now
-from axile.executor.ctp_notification_valuation import (
-    NOTIFICATION_QUOTE_MAX_AGE_SECONDS,
-    NotificationReferenceQuote,
-    snapshot_reference_quotes,
-)
 from axile.server.asset_observations import valid_asset_snapshot_condition
 from axile.server.core.db import SessionLocal
-from axile.server.db.models import AccountAssetSnapshot
 from axile.server.db.models.account import AccountContext
+from axile.server.db.models.account_asset import AccountAssetSnapshot
 from axile.server.repositories import get_recent_account_asset_snapshots_for_accounts
 
 
-async def _load_ctp_reference_quotes(session: AsyncSession, account_id: int) -> dict[str, NotificationReferenceQuote]:
-    """仅扫描同账户、仍可能含有效行情的快照，并按行情时间取最新价。"""
-    now = clock_now().timestamp()
-    # 创建时间只缩小扫描范围；是否过期仍由合约行情时间决定。
-    since = datetime.fromtimestamp(now - NOTIFICATION_QUOTE_MAX_AGE_SECONDS).replace(microsecond=0).isoformat()
-    created_at = col(AccountAssetSnapshot.created_at)
+async def _load_ctp_valuation_history(session: AsyncSession, account_id: int) -> list[dict]:
+    """读取同账户最近一天的持仓参考价，不把整份历史快照传给 worker。"""
+    since = (clock_now() - timedelta(days=1)).replace(microsecond=0).isoformat()
     stream = await session.stream_scalars(
-        select(col(AccountAssetSnapshot.assets))
+        select(col(AccountAssetSnapshot.assets)["positions"])
         .where(
-            col(AccountAssetSnapshot.account_id) == account_id, created_at >= since, valid_asset_snapshot_condition()
+            col(AccountAssetSnapshot.account_id) == account_id,
+            col(AccountAssetSnapshot.created_at) >= since,
+            valid_asset_snapshot_condition(),
         )
-        .order_by(created_at.desc(), col(AccountAssetSnapshot.id).desc())
+        .order_by(col(AccountAssetSnapshot.created_at).desc(), col(AccountAssetSnapshot.id).desc())
         .execution_options(yield_per=32)
     )
-    references: dict[str, NotificationReferenceQuote] = {}
+    history = []
     try:
-        async for assets in stream:
-            for symbol, quote in snapshot_reference_quotes(assets, now=now).items():
-                previous = references.get(symbol)
-                if previous is None or quote["quote_timestamp"] > previous["quote_timestamp"]:
-                    references[symbol] = quote
+        async for positions in stream:
+            if not isinstance(positions, list):
+                continue
+            for position in positions:
+                if not isinstance(position, dict) or not position.get("market_value"):
+                    continue
+                extra = position.get("extra")
+                if isinstance(extra, dict):
+                    history.append(
+                        {
+                            "symbol": position.get("symbol"),
+                            "last_price": extra.get("last_price"),
+                            "quote_timestamp": extra.get("quote_timestamp"),
+                            "quote_update_time": extra.get("quote_update_time"),
+                        }
+                    )
     finally:
         await stream.close()
-    return references
+    return history
 
 
 async def load_notification_snapshot(account: AccountContext) -> dict[str, object] | None:
@@ -63,13 +67,13 @@ async def load_notification_snapshot(account: AccountContext) -> dict[str, objec
             result: dict[str, object] = {
                 "id": snapshot.id,
                 "created_at": snapshot.created_at,
-                "assets": cast("dict[str, object]", snapshot.assets),
+                "assets": snapshot.assets,
             }
             if account.trade_channel == TradeChannel.CTP:
                 try:
-                    result["ctp_reference_quotes"] = await _load_ctp_reference_quotes(session, account.id)
+                    result["ctp_valuation_history"] = await _load_ctp_valuation_history(session, account.id)
                 except Exception as exc:
-                    loguru.logger.opt(exception=exc).warning("飞书通知 CTP 参考价读取失败: account_id={}", account.id)
+                    loguru.logger.opt(exception=exc).warning("飞书通知参考价读取失败: account_id={}", account.id)
             return result
     except Exception as exc:
         loguru.logger.opt(exception=exc).warning("飞书通知备用资产快照读取失败: account_id={}", account.id)

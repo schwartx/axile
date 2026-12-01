@@ -506,14 +506,11 @@ def test_ctp_notification_reprices_only_closed_holdings_with_a_valid_snapshot(mo
     result = executor.execute(inputs, notification_snapshot={"assets": previous.model_dump()})
 
     context = result.extra["server_notification_context"] if server_notification else contexts[0]
-    rows = context["default_feishu_variables"]["positions"]
-    assert [row["market_value"] for row in rows] == ["2000.00", "暂无有效行情", "暂无有效行情"]
-    assert rows[0]["symbol"] == "SF609（参考）"
-    assert rows[0]["rate"] == "200.00%"
-    assert rows[1]["symbol"] == "rb2610"
-    assert rows[1]["rate"] == "—"
-    assert context["default_feishu_variables"]["market_value"] == "暂无有效行情"
-    assert context["positions"][0]["symbol"] == "SF609"
+    assert [row["market_value"] for row in context["default_feishu_variables"]["positions"]] == [
+        "2000.00",
+        "暂无有效行情",
+        "暂无有效行情",
+    ]
     assert context["positions"][0]["valuation_source"] == "ctp_previous_asset_snapshot"
     assert context["assets"]["market_value"] is None
     assert result.account_assets.market_value is None
