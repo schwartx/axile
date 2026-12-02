@@ -552,6 +552,7 @@ async def account_dashboard(sched: SchedDep, archived: bool = False, include_arc
                 "asset_observed_at": latest_snapshot["created_at"] if latest_snapshot is not None else None,
                 "previous_close": previous_close,
                 "live_daily_return": persisted.get("live_daily_return"),
+                "signal_daily_pnl": persisted.get("signal_daily_pnl"),
                 "last_is_success": latest["is_success"] if latest is not None else None,
                 "last_exec_at": latest["created_at"] if latest is not None else None,
                 "last_output_status": last_output_status,

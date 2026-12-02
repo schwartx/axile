@@ -469,6 +469,13 @@ export interface TrialLeverageOverrides {
   short_leverage?: number
 }
 
+export type SignalDailyPnl = {
+  amount: number
+  daily_return: number | null
+  baseline_at: string
+  basis: 'opening' | 'previous_mark'
+} | { unavailable_reason: 'cash_flow' }
+
 /** 仪表盘聚合中的单账户项，对应 `AccountDashboardItemPublic`。 */
 export interface AccountDashboardItem {
   archived_at?: string | null
@@ -497,6 +504,7 @@ export interface AccountDashboardItem {
   /** 该观测日之前的绩效日末权益；无观测或无更早绩效时为 null。 */
   previous_close?: number | null
   live_daily_return?: number | null
+  signal_daily_pnl?: SignalDailyPnl | null
   /** 最近一次执行是否成功（1/0）；无记录为 null。 */
   last_is_success: number | null
   last_exec_at: string | null
