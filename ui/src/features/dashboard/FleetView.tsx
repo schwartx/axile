@@ -4,6 +4,7 @@ import { ArrowUpRight, Copy, Plus } from 'lucide-react'
 import { CopyAccountDialog } from '@/features/account/CopyAccountDialog'
 import { AccountConnectionStatus } from '@/features/account/AccountConnectionStatus'
 import { AssetObservationTime } from '@/features/account/AssetObservationTime'
+import { describeLeverage } from '@/features/account/configSummary'
 import { currentHoldingPreview, formatHoldingQuantity } from '@/features/account/holdingPreview'
 import { cardPerformance, currentEquity } from '@/features/dashboard/performance'
 import { PerformanceStatus } from '@/features/dashboard/PerformanceStatus'
@@ -14,7 +15,8 @@ import { Skeleton } from '@/components/ui/Skeleton'
 import { IdentityHover } from '@/components/ui/IdentityHover'
 import { OverflowText } from '@/components/ui/OverflowText'
 import { PerformanceCurveLink } from '@/features/history/PerformanceCurveLink'
-import { portfolioQuantityUnit } from '@/features/portfolio/portfolioMarkets'
+import { portfolioMarketDescriptor, portfolioQuantityUnit } from '@/features/portfolio/portfolioMarkets'
+import { SIGNAL_CHANNEL } from '@/features/signal/signalData'
 import { INTEGRITY_ICON, INTEGRITY_TEXT_CLASS, INTEGRITY_ORDER, channelLabel } from '@/features/dashboard/display'
 import { isExecutingStatus, phaseLabel, runVerb } from '@/features/dashboard/execProgress'
 import { integrityOf, needsAdjustmentAttention, gateOf, stateVerdict, formatMoney, type Integrity } from '@/lib/derive'
@@ -26,10 +28,12 @@ function FleetCard({
   item,
   portfolioName,
   unit,
+  leverageText,
 }: {
   item: AccountDashboardItem
   portfolioName: string | null
   unit: string
+  leverageText: string
 }) {
   const navigate = useNavigate()
   const [copyOpen, setCopyOpen] = useState(false)
@@ -106,15 +110,21 @@ function FleetCard({
         </button>
       </div>
 
-      <div className="mt-2 flex min-w-0 items-center gap-2 text-[13px]">
-        <span className="shrink-0 text-ink-3">组合 ·</span>
-        {item.portfolio_id != null ? (
-          <Link to={`/portfolios/${item.portfolio_id}/edit`} onClick={event => event.stopPropagation()}
-            className="inline-flex min-w-0 items-center gap-1 text-ink-2 underline decoration-line underline-offset-4 hover:text-accent hover:decoration-current focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
-            <OverflowText text={portfolioName ?? `组合 #${item.portfolio_id}`} className="min-w-0" />
-            <ArrowUpRight size={13} className="shrink-0" aria-hidden />
-          </Link>
-        ) : <span className="text-ink-2">未绑定组合</span>}
+      <div className="mt-2 flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 text-[13px]">
+        <div className="flex min-w-0 max-w-full items-center gap-2">
+          <span className="shrink-0 text-ink-3">组合 ·</span>
+          {item.portfolio_id != null ? (
+            <Link to={`/portfolios/${item.portfolio_id}/edit`} onClick={event => event.stopPropagation()}
+              className="inline-flex min-w-0 items-center gap-1 text-ink-2 underline decoration-line underline-offset-4 hover:text-accent hover:decoration-current focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
+              <OverflowText text={portfolioName ?? `组合 #${item.portfolio_id}`} className="min-w-0" />
+              <ArrowUpRight size={13} className="shrink-0" aria-hidden />
+            </Link>
+          ) : <span className="text-ink-2">未绑定组合</span>}
+        </div>
+        <div className="flex shrink-0 items-center gap-2 whitespace-nowrap">
+          <span className="text-ink-3">杠杆 ·</span>
+          <span className="num text-ink-2">{leverageText}</span>
+        </div>
       </div>
 
       <div className="mt-3 flex items-end justify-between gap-3">
@@ -205,14 +215,26 @@ export function FleetView({
 
   return (
     <section>
-      {sorted.map(({ item }) => (
-        <FleetCard
-          key={item.account_id}
-          item={item}
-          unit={portfolioQuantityUnit(channels, item.market, item.trade_channel)}
-          portfolioName={item.portfolio_id != null ? (portfolioNames.get(item.portfolio_id) ?? null) : null}
-        />
-      ))}
+      {sorted.map(({ item }) => {
+        const channel = channels.find(({ channel }) => channel === item.trade_channel)
+        const showShort = item.trade_channel === SIGNAL_CHANNEL
+          ? portfolioMarketDescriptor(channels, item.market)?.ui.show_short_leverage ?? false
+          : channel?.ui.show_short_leverage ?? true
+        const leverageText = describeLeverage(
+          item.long_leverage ?? channel?.defaults.long_leverage ?? null,
+          item.short_leverage ?? channel?.defaults.short_leverage ?? null,
+          showShort,
+        )
+        return (
+          <FleetCard
+            key={item.account_id}
+            item={item}
+            unit={portfolioQuantityUnit(channels, item.market, item.trade_channel)}
+            portfolioName={item.portfolio_id != null ? (portfolioNames.get(item.portfolio_id) ?? null) : null}
+            leverageText={leverageText}
+          />
+        )
+      })}
     </section>
   )
 }
