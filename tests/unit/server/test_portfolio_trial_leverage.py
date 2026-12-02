@@ -43,6 +43,7 @@ def test_trial_forwards_temporary_leverage_without_changing_account_or_saving(mo
     assert runner.await_args.kwargs == {
         "leverage_overrides": {"long_leverage": 4, "short_leverage": 0},
         "trial": True,
+        "output": {},
     }
     context = runner.await_args.args[0]
     assert context.long_leverage == account["long_leverage"] == 3.0

@@ -17,6 +17,7 @@ import type {
   ExecutionSymbolSummary,
   Message,
   PortfolioAccountList,
+  PythonOutput,
   TargetWeightSnapshot,
 } from '@/types/api'
 
@@ -47,6 +48,7 @@ export interface AccountFeishuTestResult {
   message: string
   error_line?: number | null
   traceback?: string | null
+  output?: PythonOutput | null
 }
 
 /** 使用输入或已保存的 Webhook 推送样例执行结果通知卡片。 */

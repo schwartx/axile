@@ -352,6 +352,7 @@ async def test_system_notification_function(
         "message": "样例函数运行成功" if result.ok else result.error or "运行失败",
         "error_line": result.error_line,
         "traceback": getattr(result, "traceback", None),
+        "output": result.output,
     }
 
 

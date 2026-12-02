@@ -89,7 +89,7 @@ export function useCustomCalcValidation(code: string, market: string | null | un
         error_offset: null, error_type: null, error_message: message }
     },
     toEditorResult: (result) => ({ valid: result.valid, errorLine: result.error_line,
-      errorType: result.error_type, errorMessage: result.error_message, traceback: result.traceback }),
+      errorType: result.error_type, errorMessage: result.error_message, traceback: result.traceback, output: result.output }),
   })
   const { running: validating, result, editorResult, stale, run } = trial
 

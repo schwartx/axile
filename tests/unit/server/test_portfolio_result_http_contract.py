@@ -57,6 +57,24 @@ def test_sample_validation_http_keeps_success_and_structured_failure(monkeypatch
         assert body["error_message"] == body["error"]
 
 
+def test_sample_validation_preserves_stdout_and_stderr_on_failure(monkeypatch):
+    code = """\
+import logging
+
+def calculate_portfolio(context):
+    print("组合试跑")
+    logging.warning("样例日志")
+    raise RuntimeError("试跑失败")
+"""
+    with _client(monkeypatch) as client:
+        response = client.post(VALIDATE, json={"custom_calc_py_code": code, "simulation_channel": "ctp"})
+    assert response.status_code == 200
+    body = response.json()
+    assert not body["valid"]
+    assert body["output"]["stdout"] == "组合试跑\n"
+    assert "样例日志" in body["output"]["stderr"]
+
+
 def test_refresh_script_failure_keeps_400_and_does_not_write_snapshot(monkeypatch):
     save = AsyncMock(side_effect=AssertionError("failed script cannot overwrite snapshot"))
     monkeypatch.setattr(routes, "append_target_weight_snapshot", save)

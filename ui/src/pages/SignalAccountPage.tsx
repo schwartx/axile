@@ -7,15 +7,16 @@ import { Link, useNavigate } from '@/components/ui/nav'
 import { AccountOverviewConfigButton, AccountOverviewEquity, AccountOverviewIdentity, AccountOverviewPortfolio } from '@/features/account/AccountOverviewHero'
 import { AssetRefreshFeedback } from '@/features/account/AssetRefreshFeedback'
 import { describeLeverage } from '@/features/account/configSummary'
+import { AutomaticExecutionCard } from '@/features/account/AutomaticExecutionCard'
 import { HoldingsComparison } from '@/features/account/HoldingsComparison'
 import { signalHoldingPreviewRows } from '@/features/account/holdingDetailModel'
-import { formatBeijingTimestamp, formatObservedAt, formatPlannedAt, formatRecentExecution } from '@/lib/scheduleTime'
+import { formatBeijingTimestamp, formatObservedAt, formatRecentExecution } from '@/lib/scheduleTime'
 import { portfolioMarketDescriptor } from '@/features/portfolio/portfolioMarkets'
 import { describeCron } from '@/features/setup/cron'
 import { TimerQuickModal } from '@/features/setup/TimerQuickModal'
 import { getSignalConfig, getSignalRecords } from '@/features/signal/signalApi'
 import { SignalPnl } from '@/features/signal/SignalPnl'
-import { SignalOrderInstructions, SignalRecordList, SignalTargets, signalResultLabel } from '@/features/signal/SignalRecordList'
+import { SignalOrderInstructions, SignalRecordList, signalResultLabel } from '@/features/signal/SignalRecordList'
 import { deleteAccount, getAccount, getAccountAssetSnapshots, getAccountTargetSnapshot, getNextRun, refreshAccountAssets, refreshAccountTargetSnapshot, runAccountSignal, updateAccount } from '@/lib/api/accounts'
 import { currentEquity } from '@/features/dashboard/performance'
 import { usePolling } from '@/lib/hooks/usePolling'
@@ -52,9 +53,6 @@ export function SignalAccountDetail({ item }: { item: AccountDashboardItem }) {
     { queryKey: `signal-assets:${id}`, intervalMs: 15000 })
   const records = usePolling(useCallback((signal: AbortSignal) => getSignalRecords(id, { limit: 6, include_daily_pnl: false }, signal), [id]),
     { queryKey: `recent-signals:${id}`, intervalMs: 15000 })
-  const scheduledSignal = usePolling(useCallback((signal: AbortSignal) => getSignalRecords(id, {
-    limit: 1, trigger_source: 'scheduler', include_daily_pnl: false,
-  }, signal), [id]), { queryKey: `latest-scheduled-signal:${id}`, intervalMs: 15000 })
   const assetSource = assets.data?.data[0]?.assets.source
   const storedFollow = assetSource === 'signal_follow' || assetSource === 'signal_opening'
   const signalConfig = usePolling(useCallback((signal: AbortSignal) => getSignalConfig(id, signal), [id]),
@@ -139,11 +137,7 @@ export function SignalAccountDetail({ item }: { item: AccountDashboardItem }) {
   const cron = account.data?.cron_expr
   const rhythm = cron && schedule ? describeCron(schedule.kind, cron, schedule.night, account.data?.channel_options.gm) : null
   const supplement = account.data?.supplement
-  const next = item.is_scheduled ? nextRun.data?.next_execution_times[0] : null
-  const notification = account.data?.notification_state
-  const lastPushed = notification?.last_success_at
   const latestSignal = records.data?.items[0]
-  const latestScheduled = scheduledSignal.data?.items[0]
   const longLeverage = account.data?.long_leverage ?? item.long_leverage
   const shortLeverage = account.data?.short_leverage ?? item.short_leverage
 
@@ -221,7 +215,6 @@ export function SignalAccountDetail({ item }: { item: AccountDashboardItem }) {
     <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-3">
       <Card className="min-w-0 px-6 py-4 md:col-span-2">
         <HoldingsComparison
-          compact
           observation={snapshot?.calculated_at && <time dateTime={snapshot.calculated_at}
             title={formatBeijingTimestamp(snapshot.calculated_at)} className="text-[13px] text-ink-3">
             目标计算于 {formatObservedAt(snapshot.calculated_at)}
@@ -259,53 +252,18 @@ export function SignalAccountDetail({ item }: { item: AccountDashboardItem }) {
         <ErrorNotice intent="read" title="资产快照读取失败" error={assets.error} hasData={latest != null} onRetry={assets.refresh} />
       </Card>
 
-      <Card className="min-w-0 px-6 py-4">
-        <div className="mb-3 flex items-center justify-between gap-2">
-          <h3 className="text-[14px] font-semibold text-ink-2">自动执行</h3>
-          <button type="button" onClick={() => setEditing('timer')} disabled={!account.data || !market}
-            className="cursor-pointer text-[13.5px] font-semibold text-accent enabled:hover:underline disabled:cursor-default disabled:text-ink-3">
-            调整
-          </button>
-        </div>
-        <dl className="divide-y divide-line border-t border-line text-[15px]">
-          <div className="flex justify-between gap-3 py-1.5">
-            <dt className="shrink-0 text-ink-2">下次计算</dt>
-            <dd className="text-right font-medium">{next
-              ? <time dateTime={next} title={formatBeijingTimestamp(next)}>{formatPlannedAt(next)}</time>
-              : nextRun.loading && item.is_scheduled ? '读取中…'
-                : nextRun.error && item.is_scheduled ? '—' : cron && !item.is_started ? '已暂停' : '尚未排程'}</dd>
-          </div>
-          <div className="flex justify-between gap-3 py-1.5">
-            <dt className="shrink-0 text-ink-2">节奏</dt>
-            <dd className="min-w-0 text-right font-medium">{cron ? rhythm ?? '自定义节奏' : account.loading ? '读取中…' : account.error ? '—' : '未设置'}
-              {cron && supplement && ` · 补发 ${supplement.count} 次`}</dd>
-          </div>
-          <div className="flex justify-between gap-3 py-1.5">
-            <dt className="shrink-0 text-ink-2">最近推送</dt>
-            <dd className="min-w-0 text-right font-medium">
-              {notification?.last_attempt_ok === false
-                ? <span className="break-words text-warn">{notification.last_attempt_error || '上次推送失败'}</span>
-                : lastPushed ? <time dateTime={lastPushed} title={formatBeijingTimestamp(lastPushed)}>{formatObservedAt(lastPushed)}</time>
-                  : account.loading ? '读取中…' : account.error ? '—' : '暂无推送'}
-            </dd>
-          </div>
-        </dl>
-        {latestScheduled && <section className="mt-3 space-y-2 border-t border-line pt-3 text-sm">
-          <div className="flex flex-wrap items-baseline justify-between gap-x-2">
-            <h4 className="font-semibold text-ink-2">最近定时信号</h4>
-            {latestScheduled.scheduled_at && <time className="num text-xs text-ink-3" dateTime={latestScheduled.scheduled_at}
-              title={formatBeijingTimestamp(latestScheduled.scheduled_at)}>
-              {formatObservedAt(latestScheduled.scheduled_at)}
-            </time>}
-          </div>
-          {latestScheduled.status === 'SUCCEEDED' ? <SignalTargets record={latestScheduled} />
-            : <p className="break-words text-warn">{latestScheduled.error ?? '信号生成失败'}</p>}
-        </section>}
-        <ErrorNotice title="最近定时信号读取失败" intent="read" error={scheduledSignal.error}
-          hasData={latestScheduled != null} onRetry={scheduledSignal.refresh} />
-        <ErrorNotice title="账户读取失败" intent="read" error={account.error} hasData={account.data != null} onRetry={account.refresh} />
-        <ErrorNotice title="定时计划读取失败" intent="read" error={item.is_scheduled ? nextRun.error : null} hasData={nextRun.data != null} onRetry={nextRun.refresh} />
-      </Card>
+      <AutomaticExecutionCard
+        onAdjust={() => setEditing('timer')}
+        adjustDisabledReason={!account.data || !market ? '账户配置或市场能力暂不可用' : undefined}
+        rhythm={account.loading ? null : cron
+          ? `${rhythm ?? '自定义执行节奏'} · ${supplement ? `补发 ${supplement.count} 次` : '未设置补发'}`
+          : '—'}
+        lastExecutedAt={latestSignal?.created_at ?? item.last_exec_at}
+        nextRun={nextRun}
+        rhythmNotice={<ErrorNotice title="账户读取失败" intent="read" error={account.error} hasData={account.data != null} onRetry={account.refresh} />}
+        scheduleNotice={<ErrorNotice title="定时计划读取失败" intent="read" error={item.is_scheduled ? nextRun.error : null}
+          hasData={nextRun.data != null} onRetry={nextRun.refresh} />}
+      />
     </div>
     <section className="mt-6">
       <div className="mx-0.5 mb-3 flex flex-wrap items-center justify-between gap-2">

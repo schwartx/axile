@@ -1,5 +1,6 @@
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { useReadRecovery } from '@/lib/hooks/useReadRecovery'
+import type { PythonOutput } from '@/types/api'
 import { PythonCheckStatus } from '@/components/ui/PythonCheckStatus'
 import { type PythonChecks } from '@/components/ui/pythonChecks'
 import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode, type Ref } from 'react'
@@ -46,6 +47,7 @@ export interface PythonValidationState {
   errorMessage?: string | null
   traceback?: string | null
   error?: unknown
+  output?: PythonOutput | null
 }
 
 /** 暴露给外部控制的编辑器句柄（如「粘贴」按钮点击后把焦点还给代码区）。 */

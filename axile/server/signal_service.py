@@ -141,6 +141,7 @@ async def calculate_signal(
     size_weights: bool = False,
     trial: bool = False,
     settle_follow: bool = False,
+    output: dict[str, str] | None = None,
 ) -> SignalCalculation:
     """手动刷新、试跑与定时计算共用账户与行情函数。"""
     config = parse_input(SignalAccountConfig, account.account_config)
@@ -173,6 +174,7 @@ async def calculate_signal(
         size_weights=size_weights or (trial and config.quote_source.kind == "ctp"),
         follow_fee_bps=config.follow_fee_bps if ledger_enabled else None,
         settle_follow=settle_follow,
+        output=output,
     )
     if followed:
         result.assets.source = "signal_follow"

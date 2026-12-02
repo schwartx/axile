@@ -676,6 +676,7 @@ export interface TargetWeightSnapshot {
 
 /** 自定义组合脚本校验结果，对应后端 `ValidateCustomCalcResponse`。 */
 export interface ValidateCustomCalcResult {
+  output?: PythonOutput | null
   target_mode?: TargetMode
   /** 脚本是否成功执行并返回合法权重。 */
   valid: boolean
@@ -694,6 +695,8 @@ export interface ValidateCustomCalcResult {
   /** 简洁错误消息，供在出错行内联展示。 */
   error_message: string | null
 }
+
+export type PythonOutput = Partial<Record<'stdout' | 'stderr', string>>
 
 /* ============================ 执行 ============================ */
 

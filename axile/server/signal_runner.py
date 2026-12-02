@@ -17,6 +17,7 @@ from axile.channels.rebalance_signal import (
     signal_market_descriptor,
 )
 from axile.common.function_contract import accepts_context
+from axile.common.python_output import capture_python_output
 from axile.common.serialization import copy_data, parse_input
 from axile.executor.algorithms.utils.clock import clock_now_iso
 from axile.executor.models.portfolio_target import PortfolioTarget, normalize_target_weights
@@ -326,7 +327,10 @@ def _run_child(
     size_weights: bool = False,
     follow_fee_bps: float | None = None,
     settle_follow: bool = False,
+    capture_output: bool = False,
 ) -> None:
+    output: dict[str, str] | None = {} if capture_output else None
+    payload: object
     try:
         assets = _account_assets(manual_assets, account_code, metadata)
         queries = _SignalQueries(assets, quote_code, pipe, reuse_quotes=follow_fee_bps is not None)
@@ -334,16 +338,19 @@ def _run_child(
         result = SignalCalculation(queries.assets, None)
         if code is not None:
             context = _SignalContext(queries, settings=settings)
-            result.target = calculate_portfolio_target(code, context)
+            with capture_python_output(output):
+                result.target = calculate_portfolio_target(code, context)
             if size_weights and result.target.mode == "weight":
                 result.normalized_weights, result.quantities, result.sizing_prices = _size_weight_target(
                     metadata["market"], result.target.targets, context.settings, queries
                 )
             if settle_follow and follow_fee_bps is not None:
                 _settle_follow(result, queries, previous, follow_fee_bps)
-        pipe.send(result)
+        payload = result
     except BaseException as error:  # noqa: BLE001 - 子进程负责回传用户函数错误
-        pipe.send(error if isinstance(error, PortfolioFunctionError) else _error_from_exception(error))
+        payload = error if isinstance(error, PortfolioFunctionError) else _error_from_exception(error)
+    try:
+        pipe.send((payload, output) if capture_output else payload)
     finally:
         pipe.close()
 
@@ -403,6 +410,7 @@ def run_signal(
     size_weights: bool = False,
     follow_fee_bps: float | None = None,
     settle_follow: bool = False,
+    output: dict[str, str] | None = None,
 ) -> SignalCalculation:
     """用与组合试跑相同的进程隔离策略，超时后终止计算。"""
     source = config.quote_source
@@ -422,8 +430,9 @@ def run_signal(
         size_weights,
         follow_fee_bps,
         settle_follow,
+        output is not None,
     )
-    return cast(SignalCalculation, _run_isolated_signal(_run_child, args, timeout, read_quotes))
+    return cast(SignalCalculation, _run_isolated_signal(_run_child, args, timeout, read_quotes, output=output))
 
 
 def _run_isolated_signal(
@@ -431,9 +440,11 @@ def _run_isolated_signal(
     args: tuple[object, ...],
     timeout: float,
     read_quotes: QuoteReader | None = None,
+    *,
+    output: dict[str, str] | None = None,
 ) -> object:
     try:
-        return run_portfolio_child(target, args, timeout, read_quotes)
+        return run_portfolio_child(target, args, timeout, read_quotes, output=output)
     except TimeoutError as error:
         raise TimeoutError("调仓信号取数或计算超时") from error
     except (EOFError, BrokenPipeError) as error:

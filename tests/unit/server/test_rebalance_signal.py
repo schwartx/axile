@@ -421,10 +421,14 @@ def notify(context):
     assert context["targets"]["mode"] == "quantity"
     assert 100 in context["targets"]["current"].values()
     assert context["quantity_unit"] == "股"
+    print("通知试跑")
+    import sys
+    print(os.environ["AXILE_ACCOUNT_FEISHU_KEY"], file=sys.stderr)
 """
     response = client.post(url, json={**sample, "mode": "function", "draft": code, "feishu_key": "draft-key"})
     assert response.status_code == 200, response.text
     assert response.json()["ok"] is True, response.text
+    assert response.json()["output"] == {"stdout": "通知试跑\n", "stderr": "[已隐藏]\n"}
 
     response = client.post(
         url, json={**sample, "mode": "function", "draft": 'def notify(context):\n    raise RuntimeError("试跑失败")'}
@@ -614,6 +618,7 @@ def test_weight_signal_trial_and_snapshots_keep_weights_and_publish_quantities(c
     weights = {"600000.SH": 0.48, "510300.SH": -0.23}
     code = f"""
 def calculate_portfolio(context):
+    print("信号组合试跑")
     assert context.get_price("600000.SH") == 10
     assert context.settings.weight_precision == 0.1
     return {weights!r}
@@ -631,6 +636,7 @@ def calculate_portfolio(context):
     assert trial.status_code == 200, trial.text
     assert trial.json()["valid"] and trial.json()["target_mode"] == "weight"
     assert trial.json()["target"] == weights
+    assert trial.json()["output"] == {"stdout": "信号组合试跑\n", "stderr": ""}
 
     refreshed = client.post(f"{account_url}/target_snapshot/refresh")
     assert refreshed.status_code == 200, refreshed.text
@@ -667,6 +673,12 @@ def calculate_portfolio(context):
     assert target["source"] == "signal"
     (record,) = client.get(f"{account_url}/signal/records").json()["items"]
     assert record["sizing_prices"] == expected["sizing_prices"]
+    notification = client.post(
+        f"{account_url}/notification/test",
+        json={"code": 'def notify(context):\n    print("已保存账户的通知试跑")\n'},
+    )
+    assert notification.status_code == 200 and notification.json()["ok"], notification.text
+    assert notification.json()["output"] == {"stdout": "已保存账户的通知试跑\n", "stderr": ""}
     with closing(connect(native_database)) as connection:
         (notified,) = connection.execute(
             "SELECT json_extract(context,'$.targets') FROM notification_event WHERE event_type='signal.calculated'"

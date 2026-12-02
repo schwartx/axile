@@ -46,7 +46,8 @@ import { useTerminateAction } from '@/features/account/useTerminateAction'
 import { buildRecentActivity, recentRowText } from '@/features/account/recent'
 import { useServiceDisconnected } from '@/lib/errorPresentation'
 import { rebalanceHeadline, rebalanceTurnover } from '@/features/account/holdingPreview'
-import { ScheduleSummary, ScheduleTimeline, ScheduleTimelineSkeleton } from '@/features/account/ScheduleTimeline'
+import { AutomaticExecutionCard } from '@/features/account/AutomaticExecutionCard'
+import { ScheduleSummary } from '@/features/account/ScheduleTimeline'
 import {
   INTEGRITY_ICON,
   INTEGRITY_TEXT_CLASS,
@@ -731,68 +732,29 @@ export function AccountDetail({
           />
         </Card>
 
-        <Card className="px-6 py-4">
-          <div className="mb-3 flex items-center justify-between gap-2">
-            <h3 className="text-[14px] font-semibold text-ink-2">自动执行</h3>
-            <div className="flex min-w-0 items-center gap-3">
-                <button
-                type="button"
-                disabled={!scheduleKind}
-                title={!scheduleKind ? '渠道能力加载中' : undefined}
-                className="cursor-pointer text-[13.5px] font-semibold text-accent hover:underline disabled:cursor-default disabled:text-ink-3 disabled:no-underline"
-                onClick={() => setTimerOpen(true)}
-              >
-                调整
-              </button>
-            </div>
-          </div>
-          <button
-            type="button"
-            disabled={!scheduleKind}
-            title={!scheduleKind ? '渠道能力加载中' : undefined}
-            className="flex w-full cursor-pointer items-center justify-between gap-3 border-t border-line py-1.5 text-left text-[15px] first:border-t-0 disabled:cursor-default"
-            onClick={() => setTimerOpen(true)}
-          >
-            <span className="flex-none text-ink-2">节奏</span>
-            <span className="flex min-w-0 flex-1 items-center justify-end">
-              {account.loading ? (
-                <SkeletonText className="ml-auto w-28" />
-              ) : account.error && account.data === null ? (
-                <span className="ml-auto text-[14px] text-ink-3">—</span>
-              ) : (
-                <OverflowText
-                  className="min-w-0 flex-1 text-right font-medium text-ink-1"
-                  text={cronExpr ? `${cronHuman ?? '自定义执行节奏'} · ${account.data?.supplement ? `补发 ${account.data.supplement.count} 次` : '未设置补发'}` : '—'}
-                />
-              )}
-              <span className="ml-1.5 flex-none text-ink-3" aria-hidden>
-                ›
-              </span>
-            </span>
-          </button>
-          <ErrorNotice accountId={accountId} intent="read" evidence={accountEvidence} contextKey={accountId}
+        <AutomaticExecutionCard
+          onAdjust={() => setTimerOpen(true)}
+          adjustDisabledReason={!scheduleKind ? '渠道能力加载中' : undefined}
+          rhythm={account.loading ? null : cronExpr
+            ? `${cronHuman ?? '自定义执行节奏'} · ${account.data?.supplement ? `补发 ${account.data.supplement.count} 次` : '未设置补发'}`
+            : '—'}
+          lastExecutedAt={item.last_exec_at}
+          nextRun={nextRun}
+          rhythmNotice={<ErrorNotice accountId={accountId} intent="read" evidence={accountEvidence} contextKey={accountId}
             title="账户节奏加载失败"
             error={account.error} hasData={account.data != null}
             variant={account.stale ? 'stale' : 'compact'}
             updatedAt={account.updatedAt}
             onRetry={account.refresh}
-          />
-          {nextRun.loading ? (
-            <ScheduleTimelineSkeleton />
-          ) : nextRun.error && nextRun.data === null ? null : (
-            <ScheduleTimeline
-              lastExecutedAt={item.last_exec_at}
-              nextRunTimes={nextRun.data?.next_execution_times ?? []}
-            />
-          )}
-          <ErrorNotice accountId={accountId} intent="read" evidence={accountEvidence} contextKey={accountId}
+          />}
+          scheduleNotice={<ErrorNotice accountId={accountId} intent="read" evidence={accountEvidence} contextKey={accountId}
             title="自动执行计划加载失败"
             error={nextRun.error} hasData={nextRun.data != null}
             variant={nextRun.stale ? 'stale' : 'compact'}
             updatedAt={nextRun.updatedAt}
             onRetry={nextRun.refresh}
-          />
-        </Card>
+          />}
+        />
       </div>
 
       <TimerQuickModal

@@ -399,4 +399,5 @@ async def test_account_notification_function(
         "message": "已使用最近一次执行快照试跑成功" if result.ok else result.error or "运行失败",
         "error_line": getattr(result, "error_line", None),
         "traceback": getattr(result, "traceback", None),
+        "output": result.output,
     }

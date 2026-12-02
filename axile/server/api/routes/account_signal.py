@@ -183,6 +183,7 @@ async def test_signal_notification(
         "message": "函数已试跑完成。" if result.ok else result.error or "运行失败",
         "error_line": result.error_line,
         "traceback": result.traceback,
+        "output": result.output,
     }
 
 

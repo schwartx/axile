@@ -10,7 +10,7 @@ import { CircleX, TriangleAlert } from 'lucide-react'
 import type { PythonEditorKind } from '@/components/ui/pythonEditorContract'
 
 const DEFAULT_SPLIT = 0.35
-type OutputTab = 'problems' | 'result'
+type OutputTab = 'problems' | 'result' | 'output'
 
 function storedSplit(storageKey: string): number | null {
   if (typeof window === 'undefined') return null
@@ -59,7 +59,10 @@ export function PythonWorkbenchPane({
   const paneRef = useRef<HTMLDivElement>(null)
   const internalEditorRef = useRef<PythonEditorHandle>(null)
   const previousStaticCount = useRef(0)
-  const showOutputTabs = Boolean(onRun || (showProblemsRef && result))
+  const supportsOutput = kind === 'portfolio' || kind === 'account_notification' || kind === 'system_notification'
+  const showOutputTabs = Boolean(onRun || showProblemsRef)
+  const streams = (['stdout', 'stderr'] as const).filter((stream) => result?.output?.[stream])
+  const hasOutput = streams.length > 0
 
   useImperativeHandle(showProblemsRef, () => () => {
     setActiveTab('problems')
@@ -68,10 +71,10 @@ export function PythonWorkbenchPane({
 
   useEffect(() => {
     if (inputError || result) {
-      setActiveTab(inputError ? 'problems' : 'result')
+      setActiveTab(inputError ? 'problems' : result?.valid && hasOutput ? 'output' : 'result')
       setProblemsOpen(true)
     }
-  }, [inputError, result])
+  }, [inputError, result, hasOutput])
 
   const waitingForCode = skipEmptyChecks && !code.trim()
   const currentChecks = !waitingForCode && checks?.document === code ? checks : null
@@ -95,6 +98,7 @@ export function PythonWorkbenchPane({
       badge: staticProblems.length > 0 || checkFailed || quickFixFailed ? <span className="rounded-full bg-warn/15 px-1.5 text-[10px] tabular-nums text-warn">{staticProblems.length || '!'}</span> : undefined,
     },
     { value: 'result' as const, label: '试跑结果' },
+    ...(supportsOutput ? [{ value: 'output' as const, label: '输出' }] : []),
   ]
   useEffect(() => {
     if (staticProblems.length > previousStaticCount.current && !running && result == null) {
@@ -188,7 +192,7 @@ export function PythonWorkbenchPane({
         hideTitle={showOutputTabs}
         headerExtra={showOutputTabs && <Segmented size="sm" className="my-auto" value={activeTab} options={outputTabs} onChange={(tab) => { setActiveTab(tab); setProblemsOpen(true) }} />}
         statusOverride={inputError && !problemsOpen ? <span className="ml-auto self-center px-3 text-[12px] text-warn">请配置函数</span>
-          : activeTab === 'result' ? <span className="ml-auto self-center px-3 text-[12px] text-ink-3">{running ? '试跑中…' : stale ? '上次试跑结果' : result ? (result.valid ? '试跑通过' : '试跑失败') : '尚未试跑'}</span>
+          : activeTab !== 'problems' ? <span className="ml-auto self-center px-3 text-[12px] text-ink-3">{running ? '试跑中…' : stale ? '上次试跑结果' : result ? (result.valid ? '试跑通过' : '试跑失败') : '尚未试跑'}</span>
           : <span className="ml-auto self-center px-3 text-[12px] text-ink-3">{currentChecks?.lsp.status === 'disabled' ? '代码辅助需连接 Axile' : checkFailed ? '检查失败' : checkUnavailable ? '检查暂不可用' : quickFixFailed ? '快速修复暂不可用' : currentChecks?.lsp.status === 'succeeded' && currentChecks?.contract.status === 'succeeded' ? '检查完成' : '检查中…'}</span>}
         contentOverride={(
           activeTab === 'problems' ? (
@@ -210,8 +214,19 @@ export function PythonWorkbenchPane({
           ) : (
             <div className="space-y-3">
               {stale && <p className="text-[12px] text-ink-3">代码已修改，以下为旧结果</p>}
-              {!stale && result?.errorLine != null && <button type="button" className="text-[12px] text-accent" onClick={() => internalEditorRef.current?.revealLine(result.errorLine!)}>定位到第 {result.errorLine} 行</button>}
-              {result ? <PythonRunResultBody result={result} stale={stale} /> : <p className="text-[13px] text-ink-3">{running ? '试跑中…' : '尚未试跑'}</p>}
+              {running ? <p className="text-[13px] text-ink-3">试跑中…</p> : !result ? <p className="text-[13px] text-ink-3">尚未试跑</p> : activeTab === 'output' ? (
+                hasOutput ? streams.map((stream) => (
+                  <div key={stream}>
+                    <h3 className="mb-1 font-mono text-[12px] text-ink-3">{stream}</h3>
+                    <pre className="whitespace-pre-wrap wrap-break-word font-mono text-[13px] text-ink-2">{result.output?.[stream]}</pre>
+                  </div>
+                )) : <p className="text-[13px] text-ink-3">本次试跑无输出。</p>
+              ) : (
+                <>
+                  {!stale && result.errorLine != null && <button type="button" className="text-[12px] text-accent" onClick={() => internalEditorRef.current?.revealLine(result.errorLine!)}>定位到第 {result.errorLine} 行</button>}
+                  <PythonRunResultBody result={result} stale={stale} />
+                </>
+              )}
             </div>
           )
         )}

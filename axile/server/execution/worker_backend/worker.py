@@ -14,6 +14,7 @@ from typing import cast
 
 from loguru import logger
 
+from axile.common.python_output import capture_python_output
 from axile.common.serialization import from_payload, to_payload
 from axile.domain.execution import ExecutionKind
 from axile.executor.abstract_executor.base import AbstractExecutor
@@ -300,13 +301,18 @@ def _handle_calculate_portfolio(
             ),
         )
         try:
-            result = calculate_portfolio_target(code, context)
+            output: dict[str, str] | None = {} if request.payload.get("capture_output") else None
+            with capture_python_output(output):
+                result = calculate_portfolio_target(code, context)
         except PortfolioFunctionError as exc:
             result = exc
         return WorkerBackendResponse(
             request_id=request.request_id,
             kind="result",
-            output_payload={"portfolio_result": to_payload(result) if isinstance(result, PortfolioTarget) else result},
+            output_payload={
+                "portfolio_result": to_payload(result) if isinstance(result, PortfolioTarget) else result,
+                **({"output": output} if output is not None else {}),
+            },
             channel_type=account.trade_channel,
         )
     except Exception as exc:  # noqa: BLE001 - IPC 边界统一返回结构化错误

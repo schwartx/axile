@@ -1,5 +1,6 @@
 /** 首启初始化向导接口。 */
 import { apiGet, apiSend } from '@/lib/api/client'
+import type { PythonOutput } from '@/types/api'
 
 /** 初始化状态中可安全返回给浏览器的配置摘要。 */
 export interface InitStatusValues {
@@ -138,7 +139,11 @@ export function initSavePayload(values: InitValues, isEdit: boolean) {
 }
 
 export type SystemNotificationEvent = 'execution_error' | 'execution_timeout' | 'account_control.warning'
-export interface SystemNotificationTestResult extends TestResult { error_line?: number | null; traceback?: string | null }
+export interface SystemNotificationTestResult extends TestResult {
+  error_line?: number | null
+  traceback?: string | null
+  output?: PythonOutput | null
+}
 export interface SystemNotificationResult {
   finished_at: string | null
   mode: 'default' | 'function' | null

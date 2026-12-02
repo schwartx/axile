@@ -54,6 +54,7 @@ export function SignalNotificationSetup({ accountId, mode, webhook, code, name, 
     failed: (cause) => ({ ok: false, message: shortErrorReason(cause) }),
     toEditorResult: (result) => ({
       valid: result.ok, errorMessage: result.ok ? null : result.message, errorLine: result.error_line, traceback: result.traceback,
+      output: result.output,
     }),
   })
   const result = test.stale || test.running ? null : test.result

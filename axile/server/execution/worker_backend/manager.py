@@ -1294,6 +1294,7 @@ class WorkerBackendManager:
         execution_id: str | None = None,
         leverage_overrides: dict[str, float] | None = None,
         trial: bool = False,
+        output: dict[str, str] | None = None,
     ) -> PortfolioTarget:
         """正式执行使用常驻 worker；交易未就绪时仍可试跑行情逻辑。"""
         if execution_id is None:
@@ -1304,7 +1305,7 @@ class WorkerBackendManager:
             except AccountConnectionUnavailable:
                 if not trial or get_channel(str(account.trade_channel)).configure_market_data is None:
                     raise
-                return await self._calculate_market_trial(account, code, leverage_overrides)
+                return await self._calculate_market_trial(account, code, leverage_overrides, output=output)
         termination_controller = self._termination_controller(execution_id)
         request = WorkerBackendRequest(
             request_id=uuid4().hex,
@@ -1314,6 +1315,7 @@ class WorkerBackendManager:
             payload={
                 "code": code,
                 **({"trial": True} if trial else {}),
+                **({"capture_output": True} if output is not None else {}),
                 **({"leverage_overrides": leverage_overrides} if leverage_overrides else {}),
             },
         )
@@ -1329,6 +1331,8 @@ class WorkerBackendManager:
                 await self.drop_account(_require_account_id(account))
             raise WorkerBackendExecutionError.from_payload(response.error, "自定义组合函数执行失败")
         try:
+            if output is not None:
+                output.update(cast("dict[str, str]", response.output_payload["output"]))
             result = response.output_payload["portfolio_result"]
             if isinstance(result, PortfolioFunctionError):
                 raise result
@@ -1340,7 +1344,11 @@ class WorkerBackendManager:
 
     @staticmethod
     async def _calculate_market_trial(
-        account: AccountContext, code: str, leverage_overrides: dict[str, float] | None
+        account: AccountContext,
+        code: str,
+        leverage_overrides: dict[str, float] | None,
+        *,
+        output: dict[str, str] | None = None,
     ) -> PortfolioTarget:
         from axile.server.execution.execution_algorithms import resolve_account_leverages
 
@@ -1358,6 +1366,7 @@ class WorkerBackendManager:
             lambda symbols, timeout: read_market_data(
                 str(account.trade_channel), account.account_config, symbols, timeout=timeout
             ),
+            output=output,
         )
 
     async def execute_trade(
