@@ -9,12 +9,14 @@ import { withViewTransition } from '@/lib/viewTransition'
 import { shanghaiLabel } from '@/features/history/costs'
 import { Plus } from 'lucide-react'
 import { Link } from '@/components/ui/nav'
+import { useChannelCatalogStore } from '@/stores/channels'
 import { useDomainStore } from '@/stores/domain'
 import { FleetView, FleetSkeleton } from '@/features/dashboard/FleetView'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 
 /** 所有账户列表：不论几个账户都是稳定的舰队着陆页，点卡片进入单账户详情。 */
 function CurrentAccounts() {
+  const channels = useChannelCatalogStore((store) => store.channels)
   const accounts = useDomainStore((s) => s.accounts)
   const portfolios = useDomainStore((s) => s.portfolios)
   const error = useDomainStore((s) => s.accountsError)
@@ -49,7 +51,7 @@ function CurrentAccounts() {
     )
   }
 
-  return <FleetView items={accounts} portfolioNames={nameMap} />
+  return <FleetView items={accounts} portfolioNames={nameMap} channels={channels ?? []} />
 }
 
 

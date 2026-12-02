@@ -126,6 +126,7 @@ def test_dashboard_counts_off_symbols_zero_when_lots_already_match(monkeypatch):
     item = response.json()["data"][0]
     assert item["off_symbol_count"] == 0
     assert item["holdings_count"] == 4
+    assert item["positions"] == [{key: value for key, value in row.items() if key != "extra"} for row in positions]
     assert item["total_asset"] == equity
     assert item["last_output_status"] == "SUCCEEDED"
     operation.assert_awaited_once_with(
@@ -212,6 +213,7 @@ def test_dashboard_distinguishes_unknown_positions_from_flat(
     assert response.status_code == 200, response.text
     item = response.json()["data"][0]
     assert item["holdings_count"] == (0 if known else None)
+    assert item["positions"] == ([] if known else None)
     assert item["off_symbol_count"] == (len(target) if known and available else None)
     assert item["position_weights"] == []
     assert item["asset_observed_at"] == "2026-08-26T21:35:11"
@@ -264,5 +266,6 @@ def test_signal_dashboard_reconciles_saved_quantities_without_market_value(
     assert response.status_code == 200, response.text
     item = response.json()["data"][0]
     assert item["position_weights"] == []
+    assert item["positions"] == ([{"symbol": "rb2610", "volume": 2, "direction": "多头"}] if positions_known else None)
     assert item["off_symbol_count"] == expected
     assert item["signal_reconciliation_pending"] == pending

@@ -4,29 +4,32 @@ import { ArrowUpRight, Copy, Plus } from 'lucide-react'
 import { CopyAccountDialog } from '@/features/account/CopyAccountDialog'
 import { AccountConnectionStatus } from '@/features/account/AccountConnectionStatus'
 import { AssetObservationTime } from '@/features/account/AssetObservationTime'
+import { currentHoldingPreview, formatHoldingQuantity } from '@/features/account/holdingPreview'
 import { cardPerformance, currentEquity } from '@/features/dashboard/performance'
 import { PerformanceStatus } from '@/features/dashboard/PerformanceStatus'
 import { Link, useNavigate } from '@/components/ui/nav'
-import { Card } from '@/components/ui/Card'
+import { Card, Chip } from '@/components/ui/Card'
 import { NumberTicker } from '@/components/ui/NumberTicker'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { IdentityHover } from '@/components/ui/IdentityHover'
 import { OverflowText } from '@/components/ui/OverflowText'
 import { PerformanceCurveLink } from '@/features/history/PerformanceCurveLink'
-import { ExposureBar } from '@/components/viz/ExposureBar'
+import { portfolioQuantityUnit } from '@/features/portfolio/portfolioMarkets'
 import { INTEGRITY_ICON, INTEGRITY_TEXT_CLASS, INTEGRITY_ORDER, channelLabel } from '@/features/dashboard/display'
 import { isExecutingStatus, phaseLabel, runVerb } from '@/features/dashboard/execProgress'
-import { integrityOf, needsAdjustmentAttention, gateOf, stateVerdict, holdingText, type Integrity } from '@/lib/derive'
-import { displayCurrencyUnit } from '@/lib/format'
+import { integrityOf, needsAdjustmentAttention, gateOf, stateVerdict, formatMoney, type Integrity } from '@/lib/derive'
+import { displayCurrencyUnit, withCurrency } from '@/lib/format'
 import { useRunning } from '@/stores/liveExec'
-import type { AccountDashboardItem } from '@/types/api'
+import type { AccountDashboardItem, ChannelCapability } from '@/types/api'
 
 function FleetCard({
   item,
   portfolioName,
+  unit,
 }: {
   item: AccountDashboardItem
   portfolioName: string | null
+  unit: string
 }) {
   const navigate = useNavigate()
   const [copyOpen, setCopyOpen] = useState(false)
@@ -39,6 +42,7 @@ function FleetCard({
   const live = useRunning(item.account_id)
   // 当前权益来自资产查询；日涨跌由服务端按已录入出入金修正。
   const equity = currentEquity(item)
+  const holdings = currentHoldingPreview(item.positions ?? [], item.total_asset).filter(row => row.volume !== 0)
   const { pct, dayLabel } = cardPerformance(item.performance, Date.now(), {
     equity,
     observedAt: item.asset_observed_at,
@@ -133,11 +137,26 @@ function FleetCard({
       </div>
 
       <div className="mt-1 text-xs text-ink-3"><AssetObservationTime observedAt={item.asset_observed_at} /></div>
-      <div className="mt-3 flex gap-2.5 border-t border-line pt-3 text-[14.5px]">
+      <div className="mt-3 flex items-start gap-2.5 border-t border-line pt-3 text-[14.5px]">
         <span className="min-w-14 flex-none text-ink-3">当前持仓</span>
-        <span>{item.asset_observed_at ? holdingText(item.holdings_count, item.position_weights) : '持仓尚未查询'}</span>
+        {holdings.length > 0 ? (
+          <ul className="flex min-w-0 flex-wrap gap-1.5" aria-label="当前持仓">
+            {holdings.map(({ key, symbol, direction, volume, value }) => (
+              <li key={key} className="max-w-full">
+                <Chip className="inline-flex flex-wrap items-center gap-x-1.5">
+                  <span className="wrap-anywhere">{symbol}</span>
+                  <span className={`font-[550] tabular-nums ${direction === 'long' ? 'text-up' : 'text-down'}`}>
+                    {direction === 'long' ? '多' : '空'} {formatHoldingQuantity(volume)}{volume != null && unit ? ` ${unit}` : ''}
+                  </span>
+                  <span className="tabular-nums">{value == null ? '—' : withCurrency(formatMoney(Math.abs(value)), item.currency)}</span>
+                </Chip>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <span>{!item.asset_observed_at ? '持仓尚未查询' : item.positions == null ? '持仓待刷新' : '空仓'}</span>
+        )}
       </div>
-      <ExposureBar weights={item.position_weights} />
     </Card>
     <CopyAccountDialog accountId={item.account_id} name={item.name} isStarted={item.is_started} isBusy={Boolean(live)} open={copyOpen} onClose={() => setCopyOpen(false)} />
   </>
@@ -147,9 +166,11 @@ function FleetCard({
 export function FleetView({
   items,
   portfolioNames,
+  channels,
 }: {
   items: AccountDashboardItem[]
   portfolioNames: Map<number, string>
+  channels: ChannelCapability[]
 }) {
   const withIntegrity = items.map((item) => ({ item, integrity: integrityOf(item).integrity }))
   const pausedCount = items.filter((item) => !item.is_started).length
@@ -185,6 +206,7 @@ export function FleetView({
         <FleetCard
           key={item.account_id}
           item={item}
+          unit={portfolioQuantityUnit(channels, item.market, item.trade_channel)}
           portfolioName={item.portfolio_id != null ? (portfolioNames.get(item.portfolio_id) ?? null) : null}
         />
       ))}

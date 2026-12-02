@@ -559,6 +559,19 @@ async def account_dashboard(sched: SchedDep, archived: bool = False, include_arc
                 "total_asset": _safe_total_asset(assets),
                 "currency": str(currency),
                 "holdings_count": holdings_count,
+                "positions": (
+                    [
+                        {
+                            field: pos[field]
+                            for field in ("symbol", "direction", "volume", "market_value")
+                            if field in pos
+                        }
+                        for pos in positions
+                        if isinstance(pos, dict)
+                    ]
+                    if holdings_count is not None
+                    else None
+                ),
                 "position_weights": position_weights,
                 "performance": performance,
                 "asset_observed_at": latest_snapshot["created_at"] if latest_snapshot is not None else None,
