@@ -157,7 +157,7 @@ class InstrumentCatalog:
             return self._find(symbol)
 
     def configure_signal_specs(self, rows: list[Instrument], save: SaveSignalSpecs) -> None:
-        """恢复供信号使用的静态规格，交易目录继续由在线来源提供。"""
+        """恢复已保存的静态规格，交易目录继续由在线来源提供。"""
         with self._lock:
             self._signal_specs = {_signal_spec_key(row.key): row for row in rows}
             self._save_signal_specs = save
@@ -168,8 +168,18 @@ class InstrumentCatalog:
             row = self._signal_specs.get(_signal_spec_key(symbol))
             return row if row is not None and not row.expired() else None
 
+    def search_saved_futures(self, prefix: str) -> list[Instrument]:
+        """按代码前缀读取已保存的在市期货。"""
+        needle = prefix.casefold()
+        with self._lock:
+            return [
+                row
+                for row in self._signal_specs.values()
+                if row.kind == "FUTURE" and row.symbol.casefold().startswith(needle) and not row.expired()
+            ]
+
     def save_signal_specs(self, rows: list[Instrument], channel: str) -> dict[str, Any] | None:
-        """写入持久规格，并只更新信号侧的缓存。"""
+        """写入持久规格并更新对应的缓存。"""
         with self._signal_write_lock:
             with self._lock:
                 save = self._save_signal_specs if not self._closed else None

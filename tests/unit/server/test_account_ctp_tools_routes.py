@@ -2,7 +2,7 @@
 
 from threading import local
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from fastapi import FastAPI
@@ -159,15 +159,16 @@ def test_settlement_query_only_reads_and_reassembles_raw_statement(ctp_client):
     assert days == ["20261117", "", "20261116"]
 
 
-def test_margin_suggestions_only_use_cached_current_futures(monkeypatch):
+def test_rate_suggestions_only_use_saved_current_futures(monkeypatch):
     catalog = InstrumentCatalog()
     rows = [
         Instrument("SHFE", "rb2701", "FUTURE"),
         Instrument("SHFE", "rb2701C3000", "OPTION"),
         Instrument("SHFE", "rb2401", "FUTURE", expiry="20000101"),
+        Instrument("SHFE", "ao2701", "FUTURE"),
         Instrument("DCE", "i2701", "FUTURE"),
     ]
-    catalog._rows = {row.key: row for row in rows}
+    catalog.configure_signal_specs(rows, Mock())
     manager = SimpleNamespace(instrument_catalog=catalog)
     monkeypatch.setattr(instrument_catalog, "get_worker_backend_manager", lambda: manager)
     app = FastAPI()
@@ -175,13 +176,17 @@ def test_margin_suggestions_only_use_cached_current_futures(monkeypatch):
 
     with TestClient(app) as client:
         response = client.get("/instrument-catalog/search", params={"prefix": "RB"})
-        assert response.json() == {"data": [{"symbol": "rb2701", "exchange": "SHFE"}], "cache_ready": True}
-        assert client.get("/instrument-catalog/search", params={"prefix": "xx"}).json() == {
+        assert response.json() == {"data": [{"symbol": "rb2701", "exchange": "SHFE"}], "download_product": None}
+        for prefix in ("xx", "rb2401"):
+            assert client.get("/instrument-catalog/search", params={"prefix": prefix}).json() == {
+                "data": [],
+                "download_product": None,
+            }
+        assert client.get("/instrument-catalog/search", params={"prefix": "AG"}).json() == {
             "data": [],
-            "cache_ready": True,
+            "download_product": {"code": "ag", "name": "白银"},
         }
-        catalog._rows.clear()
-        assert client.get("/instrument-catalog/search", params={"prefix": "rb"}).json() == {
+        assert client.get("/instrument-catalog/search", params={"prefix": "a"}).json() == {
             "data": [],
-            "cache_ready": False,
+            "download_product": {"code": "a", "name": "豆一"},
         }

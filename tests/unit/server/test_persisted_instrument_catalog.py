@@ -99,6 +99,9 @@ def test_download_search_and_delete_saved_specs(native_database, monkeypatch):
     base = "/instrument-catalog"
 
     assert {"code": "rb", "name": "螺纹钢"} in client.get(f"{base}/products").json()
+    missing = {"data": [], "download_product": {"code": "rb", "name": "螺纹钢"}}
+    assert client.get(f"{base}/search", params={"prefix": "rb"}).json() == missing
+    worker.query_ctp_account.assert_not_awaited()
     worker.query_ctp_account.side_effect = AccountConnectionUnavailable("未连接")
     request = {"source": "ctp", "account_id": 1, "products": ["RB"]}
     assert client.post(f"{base}/download", json=request).status_code == 409
@@ -106,6 +109,10 @@ def test_download_search_and_delete_saved_specs(native_database, monkeypatch):
     worker.query_ctp_account.return_value = {"rows": [row.wire()]}
     assert client.post(f"{base}/download", json=request).json()["added"] == 1
     assert worker.query_ctp_account.await_args.args[1:] == ("query_product_instruments", ["SHFE.rb"])
+    assert client.get(f"{base}/search", params={"prefix": "RB"}).json() == {
+        "data": [{"symbol": "rb2701", "exchange": "SHFE"}],
+        "download_product": None,
+    }
 
     tq_request = {"source": "tq", "products": ["rb", "ag"]}
     assert client.post(f"{base}/download", json=tq_request).status_code == 422
@@ -134,9 +141,10 @@ def test_download_search_and_delete_saved_specs(native_database, monkeypatch):
     assert catalog.cached(row.key) == row
     assert catalog.cached_signal_specs(row.key) is None
     assert client.get(f"{base}/entries").json()["total"] == 0
+    assert client.get(f"{base}/search", params={"prefix": "rb"}).json() == missing
 
 
-def test_ctp_specs_survive_restart_and_only_restore_for_signals(native_database, monkeypatch):
+def test_ctp_specs_survive_restart_for_signals_and_search(native_database, monkeypatch):
     # Reproduce a database created by the previous 0037 build.
     with connect(native_database) as db:
         db.execute("DROP TABLE instrument_catalog")
@@ -145,6 +153,7 @@ def test_ctp_specs_survive_restart_and_only_restore_for_signals(native_database,
     backend = SimpleNamespace(instrument_catalog=InstrumentCatalog())
     monkeypatch.setattr(instrument_catalog, "database_path", lambda: str(native_database))
     monkeypatch.setattr(instrument_catalog, "get_worker_backend_manager", lambda: backend)
+    monkeypatch.setattr(catalog_routes, "get_worker_backend_manager", lambda: backend)
     monkeypatch.setattr(manager, "get_worker_backend_manager", lambda: backend)
     instrument_catalog.restore_signal_specs()
     catalog = backend.instrument_catalog
@@ -185,6 +194,12 @@ def test_ctp_specs_survive_restart_and_only_restore_for_signals(native_database,
     instrument_catalog.restore_signal_specs()
     assert backend.instrument_catalog.cached(first.key) is None
     assert backend.instrument_catalog.cached_signal_specs(option.key) is None
+    app = FastAPI()
+    app.include_router(catalog_routes.router)
+    assert TestClient(app).get("/instrument-catalog/search", params={"prefix": "m"}).json() == {
+        "data": [{"symbol": "m2701", "exchange": "DCE"}],
+        "download_product": None,
+    }
 
     pytest.importorskip("openctp_ctp")
     source = SignalQuoteSource(kind="ctp", md_front="tcp://quotes.example.test:15000")

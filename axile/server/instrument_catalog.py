@@ -21,7 +21,7 @@ _SHANGHAI = ZoneInfo("Asia/Shanghai")
 
 
 def restore_signal_specs() -> None:
-    """用已迁移的数据库初始化信号专用规格缓存。"""
+    """从已迁移的数据库恢复保存的合约规格。"""
     path = database_path()
     today = clock_now(tz=_SHANGHAI).strftime("%Y%m%d")
     rows = native_operation_sync("instrument_catalog_load", {"today": today}, database=path)
