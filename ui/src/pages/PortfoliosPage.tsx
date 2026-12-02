@@ -154,23 +154,20 @@ function CurrentPortfolios() {
   const rollup = portfolioRollup({ total: list.length, targetStates, unboundCount, targetsReady })
   const onlyArchivedFollowers = blockedFollowers.length > 0 && blockedFollowers.every(account => account.archived_at)
 
-  return (
-    <section>
-      {/* 判词与创建入口是一个左簇：按钮贴着状态句回答「要加一个在这里」，与账户舰队页摘要行同构。 */}
-      <div className="mb-4 flex flex-wrap items-center gap-3">
-        <span className={`inline-flex items-center gap-1.5 text-[19px] font-[640] ${PORTFOLIO_ROLLUP_TEXT_CLASS[rollup.key]}`}>
-          {rollup.text === '组合' ? null : <span aria-hidden>{PORTFOLIO_ROLLUP_ICON[rollup.key]}</span>}
-          {rollup.text}
-        </span>
-        <button
-          type="button"
-          onClick={() => setCreateMode('new')}
-          className="inline-flex cursor-pointer items-center gap-1.5 rounded-chip border border-line px-3 py-1.5 text-[13px] text-ink-2 transition-colors duration-150 hover:border-border-strong hover:text-ink-1 motion-reduce:transition-none"
-        >
-          <Plus size={14} aria-hidden />新建组合
-        </button>
-      </div>
+  return <>
+    <span className={`inline-flex items-center gap-1.5 text-[17px] font-[640] ${PORTFOLIO_ROLLUP_TEXT_CLASS[rollup.key]}`}>
+      {rollup.text !== '组合' && rollup.key !== 'todo' && <span aria-hidden>{PORTFOLIO_ROLLUP_ICON[rollup.key]}</span>}
+      {rollup.text}
+    </span>
+    <button
+      type="button"
+      onClick={() => setCreateMode('new')}
+      className="inline-flex cursor-pointer items-center gap-1.5 rounded-chip border border-line px-3 py-1.5 text-[13px] text-ink-2 transition-colors duration-150 hover:border-border-strong hover:text-ink-1 motion-reduce:transition-none"
+    >
+      <Plus size={14} aria-hidden />新建组合
+    </button>
 
+    <div className="mt-2 w-full">
       {portfolios == null && !portfoliosError && (
         <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,360px),1fr))] gap-4">
           {Array.from({ length: 2 }, (_, index) => (
@@ -251,8 +248,8 @@ function CurrentPortfolios() {
           : '请先在未归档账户中改绑或解绑。'}</p>
         <ErrorNotice intent="mutation" title="归档组合失败" error={archiveError} variant="compact" />
       </CenteredModal>}
-    </section>
-  )
+    </div>
+  </>
 }
 
 /** 组合列表卡。抽成组件以便每卡独立用 useViewTransitionState 挂共享名（共享元素 FLIP）。目标态由页面层统一取数后传入。 */
@@ -469,7 +466,7 @@ function TargetTimestamp({ state, snapshot }: {
     return <span className="text-[12.5px] text-ink-3">{state.kind === 'loading' ? '正在读取目标…' : state.kind === 'unavailable' ? '目标暂不可用' : '尚未计算'}</span>
   }
   return (
-    <div className="min-w-0 text-[12px] leading-relaxed text-ink-3">
+    <div className="flex min-w-0 flex-wrap gap-x-3 gap-y-0.5 text-[12px] leading-relaxed text-ink-3">
       <div>目标计算于 {formatTargetUpdatedAt(state.calculatedAt)}</div>
       <div className="[overflow-wrap:anywhere]">计算上下文：{context}</div>
     </div>
@@ -509,11 +506,11 @@ export function PortfoliosPage() {
   const archive = usePolling(useCallback((signal: AbortSignal) => getPortfolios(signal, 'archived'), []), {
     queryKey: 'archived-portfolios', intervalMs: 0, enabled: archived,
   })
-  return <section>
-    <div className="mb-4"><Segmented value={archived ? 'archived' : 'current'} size="sm" ariaLabel="组合范围"
+  return <section className="flex flex-wrap items-center gap-x-3 gap-y-2">
+    <Segmented value={archived ? 'archived' : 'current'} size="sm" ariaLabel="组合范围"
       options={[{ value: 'current', label: '当前' }, { value: 'archived', label: '已归档' }]}
-      onChange={value => withViewTransition(() => { const next = new URLSearchParams(params); if (value === 'archived') next.set('archived', '1'); else next.delete('archived'); setParams(next) })} /></div>
-    {!archived ? <CurrentPortfolios /> : <div className="space-y-3">
+      onChange={value => withViewTransition(() => { const next = new URLSearchParams(params); if (value === 'archived') next.set('archived', '1'); else next.delete('archived'); setParams(next) })} />
+    {!archived ? <CurrentPortfolios /> : <div className="mt-2 w-full space-y-3">
       <ErrorNotice intent="read" title="已归档组合加载失败" error={archive.error} onRetry={archive.refresh} />
       {archive.loading && <p className="text-sm text-ink-2">加载已归档组合…</p>}
       {archive.data?.data.length === 0 && <p className="text-sm text-ink-2">没有已归档组合。</p>}

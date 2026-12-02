@@ -7,7 +7,7 @@ const DEFAULT_SPLIT = 40
 const MIN_SPLIT = 25
 const MAX_SPLIT = 50
 
-type PreviewProps = Omit<ComponentProps<typeof HoldingsPreviewTable>, 'columnWidths' | 'onColumnWidthsChange'>
+type PreviewProps = Omit<ComponentProps<typeof HoldingsPreviewTable>, 'numericWidths' | 'onNumericWidthsChange'>
 
 export function HoldingsComparison({ observation, actions, summary, table }: {
   observation?: ReactNode
@@ -17,7 +17,7 @@ export function HoldingsComparison({ observation, actions, summary, table }: {
 }) {
   const comparison = useRef<HTMLDivElement>(null)
   const [split, setSplit] = useState(DEFAULT_SPLIT)
-  const [columnWidths, setColumnWidths] = useState<number[] | null>(null)
+  const [numericWidths, setNumericWidths] = useState<number[] | null>(null)
 
   return <>
     <div className="mb-3 flex min-h-8 min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5">
@@ -26,10 +26,10 @@ export function HoldingsComparison({ observation, actions, summary, table }: {
         {observation}
       </div>
       <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5">
-        {!!table?.holdings?.length && columnWidths && <button type="button"
+        {!!table?.holdings?.length && numericWidths && <button type="button"
           className="inline-flex min-h-6 flex-none cursor-pointer items-center rounded-md px-1.5 text-xs whitespace-nowrap text-ink-3 hover:bg-fill hover:text-ink-1 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
           onClick={event => {
-            setColumnWidths(null)
+            setNumericWidths(null)
             if (event.detail === 0) comparison.current?.querySelector<HTMLElement>('table [role="separator"]')?.focus({ preventScroll: true })
           }}>
           重置列宽
@@ -54,7 +54,7 @@ export function HoldingsComparison({ observation, actions, summary, table }: {
         <div className={`min-w-0 border-t border-line pt-3 ${table ? 'lg:mr-5' : ''}`}>{summary}</div>
         {table && <>
           <div className="min-w-0 border-t border-line lg:border-t-0 lg:pl-5">
-            <HoldingsPreviewTable {...table} columnWidths={columnWidths} onColumnWidthsChange={setColumnWidths} />
+            <HoldingsPreviewTable {...table} numericWidths={numericWidths} onNumericWidthsChange={setNumericWidths} />
           </div>
           <ResizeHandle aria-label="调整持仓摘要与表格宽度" orientation="vertical"
             value={split} min={MIN_SPLIT} max={MAX_SPLIT} step={2}

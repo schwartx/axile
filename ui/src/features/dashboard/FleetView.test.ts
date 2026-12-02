@@ -6,10 +6,25 @@ import { FleetView } from '@/features/dashboard/FleetView'
 import type { AccountDashboardItem, ChannelCapability } from '@/types/api'
 
 const channels = [
-  { channel: 'ctp', portfolio: { market_label: '期货' }, units: { quantity_label: '手' } } as ChannelCapability,
+  {
+    channel: 'ctp', market: 'ctp', portfolio: { market_label: '期货' }, units: { quantity_label: '手' },
+    defaults: { long_leverage: 1, short_leverage: 1 }, ui: { show_short_leverage: true },
+  } as ChannelCapability,
+  {
+    channel: 'gm', market: 'ashare', portfolio: { market_label: 'A股' }, units: { quantity_label: '股' },
+    defaults: { long_leverage: 1, short_leverage: 1 }, ui: { show_short_leverage: false },
+  } as ChannelCapability,
+  {
+    channel: 'rebalance_signal', supports_trading: false,
+    defaults: { long_leverage: 1.5, short_leverage: 1 }, ui: { show_short_leverage: true },
+  } as ChannelCapability,
 ]
 
-function render(positions: AccountDashboardItem['positions'], observedAt: string | null = '2026-12-02T13:50:00') {
+function render(
+  positions: AccountDashboardItem['positions'],
+  observedAt: string | null = '2026-12-02T13:50:00',
+  account: Partial<AccountDashboardItem> = {},
+) {
   const item: AccountDashboardItem = {
     account_id: 1,
     name: 'test',
@@ -30,6 +45,7 @@ function render(positions: AccountDashboardItem['positions'], observedAt: string
     last_exec_at: null,
     last_output_status: null,
     off_symbol_count: null,
+    ...account,
   }
   const router = createMemoryRouter([
     { path: '/', element: createElement(FleetView, { items: [item], portfolioNames: new Map(), channels }) },
@@ -55,4 +71,17 @@ test('账户卡区分空仓、未知和未查询的持仓', () => {
   expect(render([])).toContain('>空仓<')
   expect(render(null)).toContain('>持仓待刷新<')
   expect(render(null, null)).toContain('>持仓尚未查询<')
+})
+
+test('暂停且未绑定组合的账户仍显示配置杠杆，保留零值并读取渠道默认值', () => {
+  const html = render([], null, { trade_channel: 'ctp', long_leverage: 0, short_leverage: null })
+  expect(html).toContain('>未绑定组合<')
+  expect(html).toContain('>多 0× / 空 1×<')
+})
+
+test('调仓信号按组合市场决定是否展示空头，默认倍数来自信号渠道', () => {
+  expect(render([], null)).toContain('>多 1.5× / 空 1×<')
+  const html = render([], null, { market: 'A股' })
+  expect(html).toContain('>1.5×<')
+  expect(html).not.toContain('空 1×')
 })
