@@ -288,7 +288,7 @@ def _handle_calculate_portfolio(
         overrides = cast("dict[str, float]", request.payload.get("leverage_overrides", {}))
         reference_quote_reader = None
         session_closed_symbol = None
-        if account.trade_channel == "ctp":
+        if str(account.trade_channel) == "ctp":
             from axile.executor.ctp.ctp_execute import CTPExecutor
 
             ctp = cast(CTPExecutor, executor)
