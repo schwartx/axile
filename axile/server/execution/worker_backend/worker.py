@@ -287,13 +287,19 @@ def _handle_calculate_portfolio(
         long_leverage, short_leverage = resolve_account_leverages(account)
         overrides = cast("dict[str, float]", request.payload.get("leverage_overrides", {}))
         reference_quote_reader = None
-        if is_trial and request.payload.get("trial") is True and account.trade_channel == "ctp":
+        session_closed_symbol = None
+        if account.trade_channel == "ctp":
             from axile.executor.ctp.ctp_execute import CTPExecutor
 
-            reference_quote_reader = cast(CTPExecutor, executor).get_valuation_quote
+            ctp = cast(CTPExecutor, executor)
+            if not is_trial:
+                session_closed_symbol = ctp.closed_portfolio_symbol
+            elif request.payload.get("trial") is True:
+                reference_quote_reader = ctp.get_valuation_quote
         context = Context(
             cast("PortfolioExecutor", executor),
             reference_quote_reader=reference_quote_reader,
+            session_closed_symbol=session_closed_symbol,
             settings=ContextSettings(
                 long_leverage=overrides.get("long_leverage", long_leverage),
                 short_leverage=overrides.get("short_leverage", short_leverage),
@@ -310,7 +316,10 @@ def _handle_calculate_portfolio(
             request_id=request.request_id,
             kind="result",
             output_payload={
-                "portfolio_result": to_payload(result) if isinstance(result, PortfolioTarget) else result,
+                "portfolio_result": {"mode": result.mode, "targets": result.targets}
+                if isinstance(result, PortfolioTarget)
+                else result,
+                **({"portfolio_closed_symbols": sorted(context.closed_symbols)} if context.closed_symbols else {}),
                 **({"output": output} if output is not None else {}),
             },
             channel_type=account.trade_channel,

@@ -55,12 +55,15 @@ class Context:
         *,
         settings: ContextSettings | None = None,
         reference_quote_reader: Callable[[str], UnifiedPriceData] | None = None,
+        session_closed_symbol: Callable[[str], str | None] | None = None,
     ) -> None:
         """初始化组合上下文."""
         self._executor = executor
         self._settings = settings if settings is not None else ContextSettings()
         self._account: UnifiedAccountAssets | None = None
         self._reference_quote_reader = reference_quote_reader
+        self._session_closed_symbol = session_closed_symbol
+        self.closed_symbols: set[str] = set()
         self._quotes: dict[tuple[str, bool], UnifiedPriceData] = {}
 
     @property
@@ -100,6 +103,16 @@ class Context:
             if (symbol is None or position.symbol == symbol)
             and (direction_value is None or position.direction == direction_value)
         ]
+
+    def skip_if_session_closed(self, symbol: str) -> bool:
+        """正式 CTP 调仓确认休市时，记录本轮要保留原仓的合约。"""
+        if self._session_closed_symbol is None:
+            return False
+        closed = self._session_closed_symbol(symbol)
+        if closed is None:
+            return False
+        self.closed_symbols.add(closed)
+        return True
 
     def get_quote(self, symbol: str, *, allow_stale: bool = False) -> UnifiedPriceData:
         """获取并缓存统一行情；已连接的 CTP 账户试跑可显式使用参考价。"""

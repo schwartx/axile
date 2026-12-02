@@ -47,6 +47,7 @@ class _ResolvedRebalanceRequest:
     portfolio_id: int
     curr_target: dict[str, float]
     target_mode: TargetMode = "weight"
+    closed_symbols: list[str] | None = None
 
 
 async def _load_bound_portfolio(
@@ -176,7 +177,10 @@ async def _resolve_rebalance_request(
     portfolio = await _load_bound_portfolio(account, cast("int", account.id), execution_id)
     curr_target = await _execute_portfolio_function(account, portfolio, execution_id, logger)
     return _ResolvedRebalanceRequest(
-        portfolio_id=cast("int", portfolio.id), curr_target=curr_target.targets, target_mode=curr_target.mode
+        portfolio_id=cast("int", portfolio.id),
+        curr_target=curr_target.targets,
+        target_mode=curr_target.mode,
+        closed_symbols=curr_target.closed_symbols or None,
     )
 
 
@@ -356,12 +360,14 @@ async def _run_account_rebalance(
             curr_target = snapshot["raw_weights"]
             normalized_target = PortfolioTarget(mode=target_mode, targets=snapshot["normalized_weights"]).targets
             portfolio_id = None
+            closed_symbols = snapshot.get("portfolio_closed_symbols")
         else:
             request = await _resolve_rebalance_request(account, execution_id, logger)
             curr_target = request.curr_target
             target_mode = request.target_mode
             normalized_target = _normalize_rebalance_target(account, curr_target, target_mode=target_mode)
             portfolio_id = request.portfolio_id
+            closed_symbols = request.closed_symbols
         return await trade(
             account,
             curr_target,
@@ -371,6 +377,7 @@ async def _run_account_rebalance(
             normalized_target=normalized_target,
             portfolio_id=portfolio_id,
             target_mode=target_mode,
+            portfolio_closed_symbols=closed_symbols,
         )
 
 
@@ -383,6 +390,7 @@ async def trade(
     normalized_target: dict[str, float] | None = None,
     target_mode: TargetMode = "weight",
     portfolio_id: int | None = None,
+    portfolio_closed_symbols: list[str] | None = None,
 ) -> dict[str, Any]:
     """
     为账户执行一次调仓任务，并持久化结果.
@@ -441,6 +449,7 @@ async def trade(
     )
     standard_input.extra = {
         **standard_input.extra,
+        **({"portfolio_closed_symbols": portfolio_closed_symbols} if portfolio_closed_symbols else {}),
         "algorithm_selection": algorithm_selection,
         "pending_order_terminals": await native_operation(
             "execution_read", {"op": "pending_order_terminals", "account_id": account.id}
@@ -481,6 +490,7 @@ async def trade(
                 normalized_weights=normalized_target,
                 source="execution",
                 execution_id=execution_id,
+                **({"portfolio_closed_symbols": portfolio_closed_symbols} if portfolio_closed_symbols else {}),
             )
         output, normalized_symbol_fields = await get_worker_backend_manager().execute_trade(
             account=account,

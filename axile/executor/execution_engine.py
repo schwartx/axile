@@ -42,7 +42,7 @@ from axile.executor.models.unified_price import UnifiedPriceData, clone_price_da
 from axile.executor.order_cancellation import CancelNotAllowedError
 from axile.executor.order_terminal_audit import order_terminal_details
 from axile.executor.replay import observe, replay_enabled
-from axile.executor.session_closed import COMMON_SESSION_CLOSED, normal_session_skip
+from axile.executor.session_closed import COMMON_SESSION_CLOSED, SESSION_CLOSED_MESSAGE, normal_session_skip
 from axile.executor.termination import ExecutionTerminated
 
 if TYPE_CHECKING:
@@ -797,11 +797,13 @@ class ExecutionEngine:
     ) -> _DispatchPlanningResult:
         """为本次执行规划按品种算法计划."""
         account_assets, effective_curr_target, symbols = self._build_symbol_planning_context(standard_input)
+        closed_symbols = cast("list[str]", standard_input.extra.get("portfolio_closed_symbols", []))
         return self._build_symbol_algorithm_plans_for_symbols(
             standard_input=standard_input,
             account_assets=account_assets,
-            symbols=symbols,
+            symbols=list(dict.fromkeys([*symbols, *closed_symbols])),
             effective_curr_target=effective_curr_target,
+            closed_symbols=set(closed_symbols),
         )
 
     def _read_execution_account_assets(self, *, initial: bool) -> UnifiedAccountAssets:
@@ -833,6 +835,7 @@ class ExecutionEngine:
         account_assets: UnifiedAccountAssets,
         symbols: list[str],
         effective_curr_target: dict[str, float],
+        closed_symbols: set[str],
         planning_failures: list[AlgorithmResult] | None = None,
     ) -> _DispatchPlanningResult:
         """为明确给定的 symbol 集合组装通用算法计划。"""
@@ -840,7 +843,7 @@ class ExecutionEngine:
         planning_market_data, sizing_decisions = self._plan_target_volumes_for_symbols(
             standard_input=standard_input,
             account_assets=account_assets,
-            symbols=symbols,
+            symbols=[symbol for symbol in symbols if symbol not in closed_symbols],
             effective_curr_target=effective_curr_target,
         )
         plans: list[_PlannedSymbolAlgorithm] = []
@@ -852,6 +855,7 @@ class ExecutionEngine:
                 effective_curr_target=effective_curr_target,
                 planning_market_data=planning_market_data,
                 sizing_decisions=sizing_decisions,
+                closed_in_portfolio=symbol in closed_symbols,
             )
             if isinstance(planned, AlgorithmResult):
                 planning_failures.append(planned)
@@ -873,13 +877,18 @@ class ExecutionEngine:
         effective_curr_target: dict[str, float],
         planning_market_data: dict[str, UnifiedPriceData],
         sizing_decisions: dict[str, TargetSizingDecision],
+        closed_in_portfolio: bool,
     ) -> _PlannedSymbolAlgorithm | AlgorithmResult:
         """先换算，再按时段决定是计划下单还是 BLOCKED 带走证据."""
         resolved_algorithm = standard_input.get_resolved_symbol_algorithm(symbol)
         algorithm_name = self._get_symbol_algorithm_name(standard_input, symbol)
         sizing = sizing_decisions.get(symbol)
         target_volume = sizing.target_quantity if sizing is not None else None
-        session_block = self._symbol_session_block(symbol)
+        session_block = (
+            (COMMON_SESSION_CLOSED, SESSION_CLOSED_MESSAGE)
+            if closed_in_portfolio
+            else self._symbol_session_block(symbol)
+        )
         if session_block is not None:
             reason_code, message = session_block
             if sizing is not None:

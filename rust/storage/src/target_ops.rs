@@ -89,6 +89,12 @@ pub(crate) fn encode_snapshot_weights(
             metadata.insert(field.into(), values.clone());
         }
     }
+    if let Some(symbols) = payload
+        .get("portfolio_closed_symbols")
+        .filter(|value| value.is_array())
+    {
+        metadata.insert("portfolio_closed_symbols".into(), symbols.clone());
+    }
     head.insert("weights_metadata".into(), Value::Object(metadata));
     Ok((Value::Object(head), rows))
 }
@@ -129,7 +135,11 @@ pub(crate) fn decode_snapshot_weights(
         };
         result.insert(role.into(), value);
     }
-    for field in ["signal_quantities", "sizing_prices"] {
+    for field in [
+        "signal_quantities",
+        "sizing_prices",
+        "portfolio_closed_symbols",
+    ] {
         if let Some(values) = head["weights_metadata"].get(field) {
             result.insert(field.into(), values.clone());
         }
