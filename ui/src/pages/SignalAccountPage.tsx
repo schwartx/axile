@@ -221,6 +221,7 @@ export function SignalAccountDetail({ item }: { item: AccountDashboardItem }) {
     <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-3">
       <Card className="min-w-0 px-6 py-4 md:col-span-2">
         <HoldingsComparison
+          compact
           observation={snapshot?.calculated_at && <time dateTime={snapshot.calculated_at}
             title={formatBeijingTimestamp(snapshot.calculated_at)} className="text-[13px] text-ink-3">
             目标计算于 {formatObservedAt(snapshot.calculated_at)}
@@ -230,7 +231,7 @@ export function SignalAccountDetail({ item }: { item: AccountDashboardItem }) {
             onClick={() => void targets.recalculate()}>
             {targets.recalculating ? '计算中…' : '计算目标'}
           </button>}
-          summary={<div className="flex h-44 flex-col text-[14px] text-ink-2">
+          summary={<div className="flex max-h-44 flex-col text-[14px] text-ink-2">
             <div className="flex shrink-0 flex-wrap items-baseline gap-x-2 gap-y-0.5 text-[13px]">
               <p>{item.portfolio_id == null ? '绑定组合后可计算目标'
                 : targetCount != null ? <>目标持仓 <strong className="num text-ink-1">{targetCount}</strong> 品种</>

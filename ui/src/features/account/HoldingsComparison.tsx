@@ -9,15 +9,18 @@ const MAX_SPLIT = 50
 
 type PreviewProps = Omit<ComponentProps<typeof HoldingsPreviewTable>, 'columnWidths' | 'onColumnWidthsChange'>
 
-export function HoldingsComparison({ observation, actions, summary, table }: {
+export function HoldingsComparison({ observation, actions, summary, table, compact = false }: {
   observation?: ReactNode
   actions?: ReactNode
   summary?: ReactNode
   table?: PreviewProps
+  compact?: boolean
 }) {
   const comparison = useRef<HTMLDivElement>(null)
   const [split, setSplit] = useState(DEFAULT_SPLIT)
   const [columnWidths, setColumnWidths] = useState<number[] | null>(null)
+
+  const minHeight = compact ? '' : 'min-h-48'
 
   return <>
     <div className="mb-3 flex min-h-8 min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5">
@@ -38,7 +41,7 @@ export function HoldingsComparison({ observation, actions, summary, table }: {
       </div>
     </div>
     {table?.holdings === null ? (
-      <SkeletonGroup label="正在加载持仓与目标对照" className="grid min-h-48 gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.618fr)]">
+      <SkeletonGroup label="正在加载持仓与目标对照" className={`grid ${minHeight} gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.618fr)]`}>
         <div className="space-y-3 border-t border-line pt-3">
           <Skeleton className="h-7 w-32" />
           <Skeleton className="h-4 w-44" />
@@ -49,7 +52,7 @@ export function HoldingsComparison({ observation, actions, summary, table }: {
         </div>
       </SkeletonGroup>
     ) : (summary || table) && (
-      <div ref={comparison} className={`relative min-h-48 ${table ? 'grid gap-5 lg:grid-cols-[minmax(0,var(--holdings-split))_minmax(0,1fr)] lg:gap-0' : ''}`}
+      <div ref={comparison} className={`relative ${minHeight} ${table ? 'grid gap-5 lg:grid-cols-[minmax(0,var(--holdings-split))_minmax(0,1fr)] lg:gap-0' : ''}`}
         style={{ '--holdings-split': `${split}%` } as CSSProperties}>
         <div className={`min-w-0 border-t border-line pt-3 ${table ? 'lg:mr-5' : ''}`}>{summary}</div>
         {table && <>
