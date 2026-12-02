@@ -6,9 +6,11 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from axile.channels import get_channel
 from axile.common.serialization import to_payload
 from axile.server.api.deps import get_scheduler
 from axile.server.api.routes import account_crud
+from axile.server.target_sizing import resolve_account_target, resolve_signal_target
 from tests.unit.server.test_account_control_routes import _build_account
 
 
@@ -55,8 +57,9 @@ def _client(monkeypatch, assets, *, target=None, quantities=None, target_mode="w
         if snapshot is not None
         else {},
     }
+    account = to_payload(_build_account(), mode="json") | {"connection": {"status": "uninitialized"}}
     context = {
-        "accounts": [to_payload(_build_account(), mode="json") | {"connection": {"status": "uninitialized"}}],
+        "accounts": [account],
         "inputs": {
             "1": {
                 "observation": {"assets": assets, "created_at": "2026-08-26T21:35:11"} if assets is not None else None,
@@ -70,7 +73,7 @@ def _client(monkeypatch, assets, *, target=None, quantities=None, target_mode="w
                     "account_daily_return": None,
                     "points": [],
                 },
-                "target_evidence": evidence,
+                "target": resolve_account_target(evidence, get_channel(account["trade_channel"]).canonicalize_symbol),
                 "portfolio_id": 7,
             }
         },
@@ -136,6 +139,7 @@ def test_dashboard_counts_off_symbols_zero_when_lots_already_match(monkeypatch):
             "archived": False,
             "include_archived": False,
         },
+        account_crud.canonical_target_symbols,
     )
 
 
@@ -259,8 +263,18 @@ def test_signal_dashboard_reconciles_saved_quantities_without_market_value(
     context["accounts"][0]["trade_channel"] = account_crud.SIGNAL_CHANNEL
     stored = context["inputs"]["1"]
     stored["latest"] = None
-    stored["target_evidence"]["snapshot"].update(source="signal", execution_id=None, signal_quantities=quantities)
-    stored["target_evidence"]["executions"] = {}
+    target = {"rb2610": 2 if mode == "quantity" else 0.1}
+    stored["target"] = resolve_signal_target(
+        {
+            "account_id": 1,
+            "raw_weights": target,
+            "normalized_weights": target,
+            "target_mode": mode,
+            "calculated_at": "2026-08-26T21:35:10",
+            "source": "signal",
+            "signal_quantities": quantities,
+        }
+    )
 
     response = client.get("/account/dashboard")
     assert response.status_code == 200, response.text

@@ -48,7 +48,7 @@ required = (
     'logging_console', 'logging_archive', 'logging_span', 'logging_scope',
     'logging_invalid', 'logging_console_failed', 'logging_archive_failed',
     'ExecutionReplayWriter', 'ReplayReadOwner', 'ReplayIndex', 'execution_replay_rebuild',
-    'scan_algorithm_directory', 'transfer_data',
+    'scan_algorithm_directory', 'transfer_data', 'EvidenceZip', 'account_target_view', 'project_target_view',
 )
 missing = [name for name in required if not callable(getattr(module, name, None))]
 if missing:

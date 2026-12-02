@@ -1,6 +1,6 @@
 //! 账户配置与关联状态按业务操作提交，内部 helper 复用调用方连接。
 
-use std::path::Path;
+use std::{collections::HashMap, path::Path};
 
 use rusqlite::{
     params, params_from_iter, types::Value as SqlValue, Connection, OptionalExtension, Row,
@@ -952,7 +952,11 @@ pub fn account_archive(path: &str, request: &Value) -> Result<Value, AnalysisErr
     })
 }
 
-pub fn account_dashboard_context(path: &str, request: &Value) -> Result<Value, AnalysisError> {
+pub fn account_dashboard_context(
+    path: &str,
+    request: &Value,
+    canonicalize: Option<&crate::target_view::Canonicalize<'_>>,
+) -> Result<Value, AnalysisError> {
     crate::with_read_snapshot(Path::new(path), |connection| {
         let mut accounts = list_on(connection)?;
         accounts.retain(|account| {
@@ -972,15 +976,39 @@ pub fn account_dashboard_context(path: &str, request: &Value) -> Result<Value, A
             .collect::<Vec<_>>();
         let mut inputs =
             crate::dashboard::dashboard_inputs(connection, &ids).map_err(AnalysisError::from)?;
+        let channels: HashMap<_, _> = accounts
+            .iter()
+            .map(|account| {
+                (
+                    account["id"].as_i64().expect("account id"),
+                    account["trade_channel"].as_str().expect("account channel"),
+                )
+            })
+            .collect();
+        let pairs: Vec<_> = ids
+            .iter()
+            .filter_map(|id| {
+                let portfolio_id = inputs[id.to_string()]["portfolio_id"].as_i64()?;
+                Some(json!({"account_id":id,"portfolio_id":portfolio_id}))
+            })
+            .collect();
+        let mut targets =
+            crate::target_ops::account_targets_on(connection, &json!(pairs), canonicalize, |id| {
+                channels[&id]
+            })?;
         for account in &accounts {
+            let id = account["id"].as_i64().expect("account id");
+            let key = id.to_string();
+            let item = &mut inputs[&key];
+            item["target"] = targets
+                .remove(&key)
+                .unwrap_or_else(crate::target_view::empty);
             if account["trade_channel"] != SIGNAL_CHANNEL
                 || account["market"] != "A股"
                 || account["account_config"]["follow_target"] != true
             {
                 continue;
             }
-            let id = account["id"].as_i64().expect("account id");
-            let item = &mut inputs[id.to_string()];
             let observation = &item["observation"];
             if matches!(
                 observation["assets"]["source"].as_str(),

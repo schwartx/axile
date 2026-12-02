@@ -166,13 +166,20 @@ def test_history_sizing_does_not_cross_target_modes(monkeypatch):
         calculated_at="2026-11-06T00:00:00Z",
     )
     previous = {**current, "id": 1, "target_mode": "weight", "source": "execution", "execution_id": "old"}
-    native = AsyncMock(return_value={"1": {"snapshot": current, "previous": [previous], "executions": {}}})
+    projected = target_sizing.resolve_account_target(
+        {"snapshot": current, "previous": [previous], "executions": {}}, str
+    )
+    native = AsyncMock(return_value=projected)
     monkeypatch.setattr(target_sizing, "native_operation", native)
     public = asyncio.run(account_execution._account_target_public(account, current))
     assert public["target_mode"] == "quantity" and public["weights"] == {} and (public["quantities"] is None)
     native.assert_awaited_once_with(
-        "target_operation",
-        {"op": "account_evidence", "pairs": [{"account_id": 1, "portfolio_id": 7, "snapshot_id": 2}]},
+        "account_target_view",
+        {
+            "channel": account.trade_channel,
+            "pairs": [{"account_id": 1, "portfolio_id": 7, "snapshot_id": 2}],
+        },
+        target_sizing.canonical_target_symbols,
     )
 
 

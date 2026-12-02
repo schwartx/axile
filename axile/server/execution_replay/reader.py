@@ -508,7 +508,7 @@ def index(root: str | Path, account: int, cancel):
             db.close()
 
 
-def metadata(db, request: dict, work=lambda amount, read_bytes=0: None) -> dict:
+def metadata(db, request: dict, work=lambda amount, read_bytes=0: None, *, account_id: int | None = None):
     """仅返回直接位置和有限目录，不解释原始业务载荷。"""
     if db is None:
         if request.get("operation") == "manifest":
@@ -604,14 +604,15 @@ def metadata(db, request: dict, work=lambda amount, read_bytes=0: None) -> dict:
     }:
         from axile.server.execution_replay.raw_index import locations
 
-        result = locations(db, request)
-        return {
-            **result,
+        context = {
             "index_generation": generation,
             "recording_id": recording,
             "through_seq": through,
             "commit_id": commit,
         }
+        if account_id is not None:
+            context.update(account_id=account_id, execution_id=request["execution_id"])
+        return locations(db, request, context=context, encoded=account_id is not None)
     if request.get("operation") == "plan":
         target, cutoff = request.get("time_us"), request.get("capture_seq", 9_007_199_254_740_991)
         stream = request.get("stream")
@@ -680,7 +681,7 @@ def metadata(db, request: dict, work=lambda amount, read_bytes=0: None) -> dict:
     return dict(block)
 
 
-def read(root_path: str | Path, account: int, execution: str, request: dict):
+def read(root_path: str | Path, account: int, execution: str, request: dict, *, encode_json: bool = False):
     """返回有界响应及幂等结算函数；发送结束前保持并发额度。"""
     request = {**request, "execution_id": execution}
     is_batch = request.get("operation") == "blocks"
@@ -736,12 +737,16 @@ def read(root_path: str | Path, account: int, execution: str, request: dict):
             check()
 
         with index(root_path, account, check) as (db, directory, steps):
-            result = metadata(db, request, work)
+            result = metadata(db, request, work, account_id=account if encode_json else None)
             check()
         check()
         if not is_block:
-            result = {**result, "account_id": account, "execution_id": execution}
-            actual = len(json.dumps(result, ensure_ascii=False, separators=(",", ":")).encode())
+            if isinstance(result, bytes):
+                body = result
+            else:
+                result = {**result, "account_id": account, "execution_id": execution}
+                body = json.dumps(result, ensure_ascii=False, separators=(",", ":")).encode()
+            actual = len(body)
             if actual + index_bytes > METADATA_CREDIT:
                 raise ReadError("REPLAY_METADATA_BUDGET", 413)
             held = True
@@ -750,7 +755,7 @@ def read(root_path: str | Path, account: int, execution: str, request: dict):
                 "index_steps": root.index_steps + steps[0] + 100,
                 "session_bytes": session.total_bytes - credit + actual + index_bytes,
             }
-            return result, release, check
+            return body if encode_json else result, release, check
         rows = result if is_batch else [result]
         for row in rows:
             if not 0 < row["length"] <= MAX_BLOCK or not 0 < row["raw_length"] <= MAX_RAW:

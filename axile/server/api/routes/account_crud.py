@@ -52,7 +52,7 @@ from axile.server.execution.scheduler import delete_job
 from axile.server.integrity import plan_executable_target
 from axile.server.native_store import native_operation
 from axile.server.performance import close_before, local_time
-from axile.server.target_sizing import resolve_account_target, resolve_signal_target
+from axile.server.target_sizing import canonical_target_symbols
 from axile.server.trading_calendar import CalendarDecisionStatus, evaluate_channel_calendar_moment, schedule_windows
 
 router = APIRouter()
@@ -177,10 +177,10 @@ def _next_job_execution_times(
     return result
 
 
-async def _account_operation(name: str, request: dict[str, object]) -> Any:
+async def _account_operation(name: str, request: dict[str, object], *native_args: Any) -> Any:
     """执行完整原生账户操作，并保持路由的错误状态。"""
     try:
-        return await native_operation(name, request)
+        return await native_operation(name, request, *native_args)
     except _core.NativeError as exc:
         code, message = exc.args[:2]
         status_code = {
@@ -435,6 +435,7 @@ async def account_dashboard(sched: SchedDep, archived: bool = False, include_arc
     context = await _account_operation(
         "account_dashboard_context",
         {"live_sessions": public_session_views(), "archived": archived, "include_archived": include_archived},
+        canonical_target_symbols,
     )
     inputs = context["inputs"]
     items: list[dict[str, Any]] = []
@@ -512,12 +513,7 @@ async def account_dashboard(sched: SchedDep, archived: bool = False, include_arc
             if latest_snapshot is not None
             else None
         )
-        evidence = persisted["target_evidence"]
-        target = (
-            resolve_signal_target(evidence["snapshot"])
-            if is_signal
-            else resolve_account_target(evidence, plugin.canonicalize_symbol)
-        )
+        target = persisted["target"]
         target_mode = target["target_mode"]
         off_symbol_count = None
         if (

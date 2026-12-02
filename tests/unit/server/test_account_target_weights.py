@@ -128,7 +128,7 @@ def _build_app(data: _RouteData, monkeypatch: pytest.MonkeyPatch) -> FastAPI:
             raise HTTPException(status_code=404, detail="账户不存在")
         return from_payload(AccountSnapshot, to_payload(data.account))
 
-    async def read(name: str, request: dict[str, object]) -> dict[str, object]:
+    async def read(name: str, request: dict[str, object], *args) -> dict[str, object]:
         if name == "portfolio_operation":
             assert request == {"op": "bound_context", "account_id": 1}
             return {
@@ -136,14 +136,14 @@ def _build_app(data: _RouteData, monkeypatch: pytest.MonkeyPatch) -> FastAPI:
                 "portfolio_id": data.portfolio.id if data.portfolio else None,
                 "portfolio": to_payload(data.portfolio) if data.portfolio else None,
             }
-        assert name == "target_operation"
+        assert name == "account_target_view"
         assert data.snapshot is not None
         assert request == {
-            "op": "account_evidence",
+            "channel": "ctp",
             "pairs": [{"account_id": 1, "portfolio_id": 7, "snapshot_id": data.snapshot["id"]}],
         }
-        return {
-            "1": {
+        return target_sizing.resolve_account_target(
+            {
                 "snapshot": data.snapshot,
                 "previous": data.previous,
                 "executions": {
@@ -151,8 +151,9 @@ def _build_app(data: _RouteData, monkeypatch: pytest.MonkeyPatch) -> FastAPI:
                     for snapshot in [data.snapshot, *data.previous]
                     if snapshot["execution_id"]
                 },
-            }
-        }
+            },
+            lambda symbol: args[0]("ctp", [symbol])[symbol],
+        )
 
     monkeypatch.setattr(account_execution_routes, "get_latest_account_target_snapshot", selected_snapshot)
     monkeypatch.setattr(account_execution_routes, "append_target_weight_snapshot", appended_snapshot)

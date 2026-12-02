@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from collections import OrderedDict
+from collections import OrderedDict, defaultdict
 from threading import RLock
 from uuid import uuid4
 
 from axile.common.serialization import copy_data
 from axile.executor.algorithms.utils.clock import clock_now_iso
 from axile.executor.models.unified_order import TradeRecord, UnifiedOrder
-from axile.executor.order_observation import merge_order, merge_trade, with_trade_average
+from axile.executor.order_observation import merge_order, merge_trade, needs_trade_average, with_trade_average
 
 
 class AccountActivityBook:
@@ -61,8 +61,17 @@ class AccountActivityBook:
     def enrich_orders(self, orders: list[UnifiedOrder]) -> tuple[list[UnifiedOrder], int]:
         """同一成交快照投影所有委托，并返回对应版本。"""
         with self._lock:
-            trades = list(self._trades.values())
-            return [with_trade_average(order, trades) for order in orders], self.version
+            return self._enrich_orders(orders), self.version
+
+    def _enrich_orders(self, orders: list[UnifiedOrder]) -> list[UnifiedOrder]:
+        if len(orders) <= 1:
+            return [with_trade_average(order, self._trades.values()) for order in orders]
+        if not any(needs_trade_average(order) for order in orders):
+            return [with_trade_average(order, ()) for order in orders]
+        trades: dict[tuple[str, str], list[TradeRecord]] = defaultdict(list)
+        for trade in self._trades.values():
+            trades[trade.symbol, trade.order_id].append(trade)
+        return [with_trade_average(order, trades.get((order.symbol, order.order_id), ())) for order in orders]
 
     def record_failure(
         self,
@@ -104,11 +113,9 @@ class AccountActivityBook:
         """复制当前查询范围的观测，不触发网络请求。"""
         with self._lock:
             return {
-                "orders": [
-                    with_trade_average(o, list(self._trades.values()))
-                    for o in self._orders.values()
-                    if symbol is None or o.symbol == symbol
-                ],
+                "orders": self._enrich_orders(
+                    [o for o in self._orders.values() if symbol is None or o.symbol == symbol]
+                ),
                 "trades": [
                     copy_data(t, deep=True) for t in self._trades.values() if symbol is None or t.symbol == symbol
                 ],

@@ -7,6 +7,7 @@ use pyo3::types::{PyAny, PyBytes, PyDict, PyFloat, PyInt, PyTuple};
 use pyo3::Py;
 use rusqlite::Connection;
 use serde_json::Value;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -221,6 +222,98 @@ fn business_operation(
     json_to_py(py, &result)
 }
 
+fn with_target_canonicalizer<T>(
+    callback: Option<&Py<PyAny>>,
+    task: impl FnOnce(Option<&crate::target_view::Canonicalize<'_>>) -> Result<T, AnalysisError>,
+) -> Result<T, AnalysisError> {
+    let Some(callback) = callback else {
+        return task(None);
+    };
+    task(Some(&|channel, symbols| {
+        Python::attach(|py| {
+            callback
+                .call1(py, (channel, symbols))?
+                .extract::<HashMap<String, String>>(py)
+        })
+        .map_err(|err| AnalysisError::new("ACCOUNT_TARGET_SYMBOL", err.to_string()))
+    }))
+}
+
+#[pyfunction]
+#[pyo3(signature = (path, request_json, canonicalize=None))]
+fn account_dashboard_context(
+    py: Python<'_>,
+    path: &str,
+    request_json: &str,
+    canonicalize: Option<Py<PyAny>>,
+) -> PyResult<Py<PyAny>> {
+    let stage = "account_dashboard_context";
+    let result = py
+        .detach(|| {
+            let request = business_request(stage, request_json)?;
+            crate::logging::operation(stage, &request, || {
+                with_target_canonicalizer(canonicalize.as_ref(), |aliases| {
+                    crate::accounts::account_dashboard_context(path, &request, aliases)
+                })
+            })
+        })
+        .map_err(raise)?;
+    json_to_py(py, &result)
+}
+
+#[pyfunction]
+fn account_target_view(
+    py: Python<'_>,
+    path: &str,
+    request_json: &str,
+    canonicalize: Py<PyAny>,
+) -> PyResult<Py<PyAny>> {
+    let result = py
+        .detach(|| {
+            let request = business_request("account_target_view", request_json)?;
+            let channel = request["channel"].as_str().ok_or_else(|| {
+                AnalysisError::new("INVALID_REQUEST", "target channel must be a string")
+            })?;
+            let account_id = request["pairs"][0]["account_id"].as_i64().ok_or_else(|| {
+                AnalysisError::new("INVALID_REQUEST", "target account id must be an integer")
+            })?;
+            with_target_canonicalizer(Some(&canonicalize), |aliases| {
+                crate::with_read_snapshot(Path::new(path), |connection| {
+                    let mut targets = crate::target_ops::account_targets_on(
+                        connection,
+                        &request["pairs"],
+                        aliases,
+                        |_| channel,
+                    )?;
+                    Ok(targets
+                        .remove(&account_id.to_string())
+                        .expect("requested account target"))
+                })
+            })
+        })
+        .map_err(raise)?;
+    json_to_py(py, &result)
+}
+
+#[pyfunction]
+#[pyo3(signature = (bundle_json, channel, canonicalize=None))]
+fn project_target_view(
+    py: Python<'_>,
+    bundle_json: &str,
+    channel: &str,
+    canonicalize: Option<Py<PyAny>>,
+) -> PyResult<Py<PyAny>> {
+    let result = py
+        .detach(|| {
+            let bundle = business_request("target_operation", bundle_json)?;
+            with_target_canonicalizer(canonicalize.as_ref(), |aliases| {
+                crate::target_view::account(&bundle, channel, aliases)
+            })
+        })
+        .map_err(raise)?;
+    json_to_py(py, &result)
+}
+
 fn business_json_operation(
     py: Python<'_>,
     path: &str,
@@ -286,7 +379,6 @@ business_operations! { register_business_operations, business_operation, PyAny;
     account_update => crate::accounts::account_update,
     account_archive => crate::accounts::account_archive,
     account_delete => crate::accounts::account_delete,
-    account_dashboard_context => crate::accounts::account_dashboard_context,
     account_next_run_context => crate::accounts::account_next_run_context,
     account_latest_portfolio => crate::accounts::account_latest_portfolio,
     account_stop_for_clear => crate::accounts::account_stop_for_clear,
@@ -626,6 +718,10 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     register_json_operations(m)?;
     register_bytes_operations(m)?;
     m.add_function(wrap_pyfunction!(collect_evidence, m)?)?;
+    m.add_class::<crate::evidence_zip::EvidenceZip>()?;
+    m.add_function(wrap_pyfunction!(account_dashboard_context, m)?)?;
+    m.add_function(wrap_pyfunction!(account_target_view, m)?)?;
+    m.add_function(wrap_pyfunction!(project_target_view, m)?)?;
     m.add_function(wrap_pyfunction!(execution_notification_context, m)?)?;
     m.add_function(wrap_pyfunction!(execution_result_view, m)?)?;
     m.add("NativeError", m.py().get_type::<NativeError>())?;

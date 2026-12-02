@@ -308,14 +308,15 @@ def execution_markdown(report: dict[str, Any], rows: list[dict]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def control_summary(snapshot: EvidenceSnapshot) -> list[dict[str, Any]]:
-    """按事件事实汇总，外层撤单与原生撤单分别列示，绝不相加。"""
-    counts: Counter = Counter()
-    for item in snapshot.iter_contexts():
-        for row in item.controls:
-            if snapshot.window is not None and not snapshot.window.contains_ms(row["occurred_at_ms"]):
-                continue
+def count_controls(counts: Counter, snapshot: EvidenceSnapshot, item: ExecutionEvidence) -> None:
+    """在当前执行写出时统计导出窗口内的控制事件。"""
+    for row in item.controls:
+        if snapshot.window is None or snapshot.window.contains_ms(row["occurred_at_ms"]):
             counts[(row["control_date"], row["operation"], row["decision"], row["outcome"], row["counted"])] += 1
+
+
+def control_summary(counts: Counter) -> list[dict[str, Any]]:
+    """按事件事实汇总，外层撤单与原生撤单分别列示。"""
     return [
         {
             "control_date": key[0],

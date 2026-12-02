@@ -107,9 +107,9 @@ def test_all_account_views_use_one_recorded_quantity(
 
     native = account_crud.native_operation
 
-    async def record(name, request):
+    async def record(name, request, *args):
         calls.append(name)
-        return await native(name, request)
+        return await native(name, request, *args)
 
     monkeypatch.setattr(account_crud, "native_operation", record)
     app = FastAPI()

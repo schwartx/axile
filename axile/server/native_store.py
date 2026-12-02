@@ -10,7 +10,7 @@ from axile.common.logging import native_log_scope
 from axile.server._native import _core
 
 
-def native_operation_sync(name: str, request: object, *, database: str | None = None) -> Any:
+def native_operation_sync(name: str, request: object, *native_args: Any, database: str | None = None) -> Any:
     """序列化业务请求；事实阶段由原生编码器处理非有限数。"""
     if database is None:
         from axile.server.core.db import database_path
@@ -18,12 +18,14 @@ def native_operation_sync(name: str, request: object, *, database: str | None = 
         database = database_path()
     evidence_input = name in getattr(_core, "EVIDENCE_INPUT_STAGES", ())
     with native_log_scope(request):
-        return getattr(_core, name)(database, json.dumps(request, ensure_ascii=False, allow_nan=evidence_input))
+        return getattr(_core, name)(
+            database, json.dumps(request, ensure_ascii=False, allow_nan=evidence_input), *native_args
+        )
 
 
-async def native_operation(name: str, request: object, *, database: str | None = None) -> Any:
+async def native_operation(name: str, request: object, *native_args: Any, database: str | None = None) -> Any:
     """在线程中调用完整业务阶段，避免 SQLite 等待阻塞事件循环。"""
-    return await native_call(native_operation_sync, name, request, database=database)
+    return await native_call(native_operation_sync, name, request, *native_args, database=database)
 
 
 async def native_call(call: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:

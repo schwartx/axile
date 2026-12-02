@@ -1,5 +1,6 @@
 """账户记录的字段合并与可验证成交均价。"""
 
+from collections.abc import Iterable
 from copy import deepcopy
 from math import isclose, isfinite
 
@@ -54,13 +55,21 @@ def merge_order(previous: UnifiedOrder | None, incoming: UnifiedOrder) -> Unifie
     return result
 
 
-def with_trade_average(order: UnifiedOrder, trades: list[TradeRecord]) -> UnifiedOrder:
+def needs_trade_average(order: UnifiedOrder) -> bool:
+    """已成交但没有可信的原生均价，需要按逐笔成交核对。"""
+    return not (
+        order.filled_volume <= 0
+        or (order.extra.get("avg_price_source") != "trades" and order.avg_price > 0 and isfinite(order.avg_price))
+    )
+
+
+def with_trade_average(order: UnifiedOrder, trades: Iterable[TradeRecord]) -> UnifiedOrder:
     """仅用完整且唯一关联的逐笔成交补齐缺失均价，不修改原订单。"""
     result = copy_data(order, deep=True)
     if result.extra.get("avg_price_source") == "trades":
         result.avg_price = 0
         result.extra.pop("avg_price_source", None)
-    if result.filled_volume <= 0 or result.avg_price > 0 and isfinite(result.avg_price):
+    if not needs_trade_average(order):
         return result
     rows = [
         trade

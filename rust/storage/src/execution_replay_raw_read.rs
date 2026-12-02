@@ -2,6 +2,7 @@
 
 use pyo3::{prelude::*, types::PyBytes};
 use rusqlite::{types::Value, Connection, OpenFlags};
+use serde_json::Value as Json;
 use std::{sync::Mutex, time::Duration};
 
 use crate::execution_replay::{failure, io_error, ReplayResult};
@@ -13,6 +14,70 @@ pub(super) struct ReplayIndex {
 
 fn error(error: impl std::fmt::Display) -> crate::error::AnalysisError {
     failure("INDEX", error.to_string())
+}
+
+pub(super) fn lookup_rows(
+    connection: &Connection,
+    operation: &str,
+    input: Vec<Json>,
+) -> ReplayResult<(Vec<String>, Vec<Vec<Value>>)> {
+    if input.len() > 144 {
+        return Err(failure("BUDGET", "replay lookup parameters"));
+    }
+    let values = input
+        .into_iter()
+        .map(|v| match v {
+            Json::String(v) => Ok(Value::Text(v)),
+            Json::Number(v) => v
+                .as_i64()
+                .map(Value::Integer)
+                .ok_or_else(|| failure("INPUT", "replay lookup integer")),
+            _ => Err(failure("INPUT", "replay lookup scalar")),
+        })
+        .collect::<ReplayResult<Vec<_>>>()?;
+    let sql = crate::execution_replay_raw_queries::query(operation, values.len())
+        .map_err(|v| failure("INPUT", v))?;
+    let mut statement = connection.prepare_cached(&sql).map_err(error)?;
+    let columns = statement
+        .column_names()
+        .iter()
+        .map(|v| v.to_string())
+        .collect::<Vec<_>>();
+    let mut cursor = statement
+        .query(rusqlite::params_from_iter(values))
+        .map_err(error)?;
+    let mut rows = Vec::new();
+    let mut bytes = 0;
+    while let Some(row) = cursor.next().map_err(error)? {
+        if rows.len() == 256 {
+            return Err(failure("BUDGET", "replay lookup rows"));
+        }
+        let mut result = Vec::new();
+        for index in 0..columns.len() {
+            let value: Value = row.get(index).map_err(error)?;
+            bytes += match &value {
+                Value::Text(v) => v.len(),
+                Value::Blob(v) => v.len(),
+                _ => 8,
+            };
+            if bytes > 1024 * 1024 {
+                return Err(failure("BUDGET", "replay lookup bytes"));
+            }
+            result.push(value);
+        }
+        rows.push(result);
+    }
+    Ok((columns, rows))
+}
+
+impl ReplayIndex {
+    fn with_index<T>(&self, read: impl FnOnce(&Connection) -> ReplayResult<T>) -> ReplayResult<T> {
+        let guard = self.connection.lock().map_err(error)?;
+        let connection = guard
+            .as_ref()
+            .ok_or_else(|| failure("STOPPED", "replay index is closed"))?;
+        read(connection)
+    }
 }
 
 #[pymethods]
@@ -50,59 +115,8 @@ impl ReplayIndex {
                 if parameters.len() > 600 * 1024 {
                     return Err(failure("BUDGET", "replay lookup parameters"));
                 }
-                let input: Vec<serde_json::Value> =
-                    serde_json::from_str(parameters).map_err(error)?;
-                if input.len() > 144 {
-                    return Err(failure("BUDGET", "replay lookup parameters"));
-                }
-                let values = input
-                    .into_iter()
-                    .map(|v| match v {
-                        serde_json::Value::String(v) => Ok(Value::Text(v)),
-                        serde_json::Value::Number(v) => v
-                            .as_i64()
-                            .map(Value::Integer)
-                            .ok_or_else(|| failure("INPUT", "replay lookup integer")),
-                        _ => Err(failure("INPUT", "replay lookup scalar")),
-                    })
-                    .collect::<ReplayResult<Vec<_>>>()?;
-                let sql = crate::execution_replay_raw_queries::query(operation, values.len())
-                    .map_err(|v| failure("INPUT", v))?;
-                let guard = self.connection.lock().map_err(error)?;
-                let connection = guard
-                    .as_ref()
-                    .ok_or_else(|| failure("STOPPED", "replay index is closed"))?;
-            let mut statement = connection.prepare_cached(&sql).map_err(error)?;
-                let columns = statement
-                    .column_names()
-                    .iter()
-                    .map(|v| v.to_string())
-                    .collect::<Vec<_>>();
-                let mut cursor = statement
-                    .query(rusqlite::params_from_iter(values))
-                    .map_err(error)?;
-                let mut rows = Vec::new();
-                let mut bytes = 0;
-                while let Some(row) = cursor.next().map_err(error)? {
-                    if rows.len() == 256 {
-                        return Err(failure("BUDGET", "replay lookup rows"));
-                    }
-                    let mut result = Vec::new();
-                    for index in 0..columns.len() {
-                        let value: Value = row.get(index).map_err(error)?;
-                        bytes += match &value {
-                            Value::Text(v) => v.len(),
-                            Value::Blob(v) => v.len(),
-                            _ => 8,
-                        };
-                        if bytes > 1024 * 1024 {
-                            return Err(failure("BUDGET", "replay lookup bytes"));
-                        }
-                        result.push(value);
-                    }
-                    rows.push(result);
-                }
-                Ok((columns, rows))
+                let input = serde_json::from_str(parameters).map_err(error)?;
+                self.with_index(|connection| lookup_rows(connection, operation, input))
             })
             .map_err(crate::python::raise)?;
         let rows = rows
@@ -130,5 +144,25 @@ impl ReplayIndex {
             Ok(())
         })
         .map_err(crate::python::raise)
+    }
+
+    fn locations<'py>(
+        &self,
+        py: Python<'py>,
+        request: &str,
+        context: &str,
+    ) -> PyResult<Bound<'py, PyBytes>> {
+        let response = py
+            .detach(|| {
+                let request = serde_json::from_str(request).map_err(error)?;
+                let context: serde_json::Map<String, Json> =
+                    serde_json::from_str(context).map_err(error)?;
+                let mut page =
+                    self.with_index(|db| crate::execution_replay_pages::locations(db, &request))?;
+                page.extend(context);
+                serde_json::to_vec(&page).map_err(error)
+            })
+            .map_err(crate::python::raise)?;
+        Ok(PyBytes::new(py, &response))
     }
 }
