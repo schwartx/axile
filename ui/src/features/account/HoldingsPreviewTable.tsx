@@ -5,6 +5,7 @@ import { Skeleton } from '@/components/ui/Skeleton'
 import { formatHoldingQuantity } from '@/features/account/holdingPreview'
 import type { HoldingPreviewRow } from '@/features/account/holdingDetailModel'
 import { quantityText, targetQuantityText } from '@/features/account/sizingEvidenceModel'
+import { targetDirectionClass } from '@/features/portfolio/portfolioCardSummary'
 import { fmtMoney, withCurrency } from '@/lib/format'
 import { useLayoutEffect, useRef, useState } from 'react'
 
@@ -197,12 +198,18 @@ export function HoldingsPreviewTable({
                 const availableVolume = quantityMode ? targetQuantityText(holding.availableVolume) : formatHoldingQuantity(holding.availableVolume)
                 const needsAdjustment = quantityMode && holding.quantityTarget?.aligned === false
                 const quantities = showAvailableVolume ? `${volume}/${availableVolume}` : volume
+                const positionTone = quantityMode && signedVolume ? targetDirectionClass(signedVolume) : undefined
                 const quantitiesCell = <td className={`num h-8 ${numberClass} text-ink-2`}>
-                  <span className={numberTextClass} title={widths ? quantities : undefined}>{quantities}</span>
+                  <span className={numberTextClass} title={widths ? quantities : undefined}>
+                    {positionTone ? <span className={positionTone}>{volume}</span> : volume}
+                    {showAvailableVolume && `/${availableVolume}`}
+                  </span>
                 </td>
                 const weightValue = holding.weight == null ? '—' : holding.weight.toFixed(2)
                 const value = holding.value == null ? '—' : withCurrency(fmtMoney(holding.value), currency)
-                const targetValue = quantityMode ? quantityText(holding.quantityTarget?.target_quantity ?? holding.snapshotQuantity, quantityLabel) : weight
+                const targetQuantity = holding.quantityTarget?.target_quantity ?? holding.snapshotQuantity
+                const targetValue = quantityMode ? quantityText(targetQuantity, quantityLabel) : weight
+                const targetTone = quantityMode && targetQuantity ? targetDirectionClass(targetQuantity) : undefined
                 return (
                   <tr key={holding.key} onClick={onSelect ? () => onSelect(holding.symbol, false) : undefined}
                     className={`border-t border-line text-[13.5px] first:border-t-0 ${onSelect ? 'cursor-pointer hover:bg-fill has-[:focus-visible]:bg-fill' : ''}`}>
@@ -213,7 +220,8 @@ export function HoldingsPreviewTable({
                     </button> : <OverflowText text={holding.symbol} className="block" />}</td>
                     {quantityMode && quantitiesCell}
                     <td className={`num h-8 ${numberClass} ${needsAdjustment ? 'font-semibold text-warn' : 'text-ink-2'}`}>
-                      <span className={numberTextClass} title={widths ? targetValue : undefined}>{targetValue}</span>
+                      <span className={targetTone ? `${numberTextClass ?? ''} ${targetTone}`.trim() : numberTextClass}
+                        title={widths ? targetValue : undefined}>{targetValue}</span>
                       {needsAdjustment && <span className="sr-only"> · 待调整</span>}
                     </td>
                     {!quantityMode && quantitiesCell}

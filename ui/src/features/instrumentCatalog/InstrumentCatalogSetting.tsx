@@ -112,12 +112,9 @@ function InstrumentCatalogModal({ open, onClose }: { open: boolean; onClose: () 
     } catch (cause) { setDeleteError(cause) }
     finally { setDeleting(false) }
   }
-  const toggleDownload = <button type="button" ref={downloadTrigger} aria-expanded={showDownload} className={catalogButton} disabled={downloading}
-    onClick={() => {
-      setDownloadMounted(true); setShowDownload(value => !value); setPending(null)
-      window.requestAnimationFrame(() => downloadTrigger.current?.focus())
-    }}>
-    {showDownload ? '收起下载' : '下载合约资料'} <ChevronDown size={15} aria-hidden className={`transition-transform duration-200 motion-reduce:transition-none ${showDownload ? 'rotate-180' : ''}`} />
+  const toggleDownload = <button type="button" ref={downloadTrigger} aria-expanded={showDownload} className={`${catalogButton} w-32`} disabled={downloading}
+    onClick={() => { setDownloadMounted(true); setShowDownload(value => !value); setPending(null) }}>
+    {showDownload ? '收起下载' : '下载合约资料'} <ChevronDown size={15} aria-hidden className={`transition-transform duration-[180ms] motion-reduce:transition-none ${showDownload ? 'rotate-180' : ''}`} />
   </button>
 
   return <CenteredModal open={open} title="期货合约资料" widthClassName="w-[1040px]" onClose={close}
@@ -147,19 +144,17 @@ function InstrumentCatalogModal({ open, onClose }: { open: boolean; onClose: () 
       </div>
     </div>}>
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
-    {!showDownload && <div className="flex shrink-0 flex-wrap items-center gap-2 pb-3">
-      <div className="relative w-80 max-w-full">
+    <CatalogDownload key={String(open)} open={showDownload} load={downloadMounted} toggle={toggleDownload}
+      browseSearch={<div className="relative w-full">
         <Search size={15} aria-hidden className="pointer-events-none absolute top-2.5 left-3 text-ink-3" />
         <input ref={searchRef} type="search" aria-label="搜索合约资料" placeholder="搜索合约代码或品种，如 rb2701、螺纹钢"
           className={`${inputStyle} w-full pl-9`} value={search} maxLength={96}
           onChange={event => { setSearch(event.target.value); setSearchPage(1); setPending(null); setSearchProduct(null) }} />
-      </div>
-      {toggleDownload}
-    </div>}
-    {downloadMounted && <CatalogDownload open={showDownload} toggle={toggleDownload} onBusy={setDownloading} onSaved={text => {
-      setMessage(text); setShowDownload(false); refresh()
-      window.requestAnimationFrame(() => downloadTrigger.current?.focus())
-    }} />}
+      </div>}
+      onBusy={setDownloading} onSaved={text => {
+        setMessage(text); setShowDownload(false); refresh()
+        window.requestAnimationFrame(() => downloadTrigger.current?.focus())
+      }} />
     {loadError != null && <ErrorNotice title="读取合约资料失败" error={loadError} intent="read" variant="compact" hasData={!!data} onRetry={refresh} />}
     <div className="grid h-[clamp(18rem,54vh,32rem)] shrink-0 grid-rows-[auto_minmax(0,1fr)] overflow-hidden rounded-lg border border-line lg:grid-cols-[420px_minmax(0,1fr)] lg:grid-rows-1"
       aria-busy={waitingForPage}>
@@ -190,15 +185,7 @@ function InstrumentCatalogModal({ open, onClose }: { open: boolean; onClose: () 
           </ul>
         </div>
       </section>
-      <section id={detailId} aria-labelledby={`${detailId}-heading`} className="flex min-h-0 min-w-0 flex-col">
-        <h3 id={`${detailId}-heading`} className="flex min-h-10 shrink-0 items-center gap-2 border-b border-line px-3 text-[13px] font-medium">
-          {activeProduct ? <>
-            {activeProduct.product_name || activeProduct.product_code}
-            {activeProduct.product_name && activeProduct.product_name !== activeProduct.product_code &&
-              <span className="font-mono font-normal text-ink-2">{activeProduct.product_code}</span>}
-            <span className="ml-auto text-[12px] font-normal text-ink-2">{activeRows.length} 个合约</span>
-          </> : '合约明细'}
-        </h3>
+      <section id={detailId} aria-label={activeProduct ? `${activeProduct.product_name || activeProduct.product_code}合约明细` : '合约明细'} className="flex min-h-0 min-w-0 flex-col">
         <div ref={tableRef} className="min-h-0 flex-1 overflow-auto outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-accent"
           role="region" aria-label="已保存的期货合约资料" tabIndex={0}>
           {activeProduct ? <table className="w-full min-w-[390px] table-fixed border-separate border-spacing-0 text-left text-[13px] tabular-nums">
@@ -206,7 +193,7 @@ function InstrumentCatalogModal({ open, onClose }: { open: boolean; onClose: () 
               <col />
               <col className="w-[24%]" /><col className="w-[15%]" /><col className="w-[13%]" />
             </colgroup>
-            <thead className="sticky top-0 z-[1] bg-surface text-ink-2 [&_th]:border-b [&_th]:border-line [&_th]:px-3 [&_th]:py-2 [&_th]:font-normal">
+            <thead className="sticky top-0 z-[1] bg-surface text-ink-2 [&_th]:h-10 [&_th]:border-b [&_th]:border-line [&_th]:px-3 [&_th]:font-normal">
               <tr>
                 <th scope="col">合约</th><th scope="col">到期日</th><th scope="col">来源</th><th scope="col">操作</th>
               </tr>

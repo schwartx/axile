@@ -21,50 +21,50 @@ export function ProductPicker({ products, selected, onChange, disabled }: {
     setQuery('')
     setActive(0)
   }
-  return <div className="relative w-80 max-w-full" onBlur={event => {
+  return <div className="relative w-full" onBlur={event => {
       if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false)
     }}>
       <label htmlFor={id} className="sr-only">搜索要下载的品种</label>
       <div className={`${inputStyle} flex flex-wrap items-center gap-1.5 py-1.5 focus-within:border-accent`}>
-      <Search size={15} aria-hidden className="shrink-0 text-ink-3" />
-      {selected.map(code => <span key={code} className="inline-flex items-center gap-1 rounded bg-surface px-1.5 text-[12px]">
-        <span className="font-mono">{code}</span>
-        <button type="button" disabled={disabled} aria-label={`移除 ${code}`} className="cursor-pointer p-0.5 hover:text-ink-1 focus-visible:outline-accent"
-          onClick={() => {
-            onChange(selected.filter(item => item !== code))
-            window.requestAnimationFrame(() => input.current?.focus())
-          }}><X size={13} aria-hidden /></button>
-      </span>)}
-      <input ref={input} id={id} role="combobox" aria-autocomplete="list" aria-expanded={expanded}
-        aria-controls={expanded ? `${id}-options` : undefined}
-        aria-activedescendant={expanded ? `${id}-${matches[active]?.code}` : undefined}
-        className="min-w-20 flex-1 bg-transparent outline-none" value={query} disabled={disabled || selected.length >= 8}
-        placeholder={selected.length >= 8 ? '最多 8 个品种' : selected.length ? '添加品种' : '搜索要下载的品种，如 rb、白银'} autoComplete="off"
-        onFocus={() => setFocused(true)} onChange={event => { setQuery(event.target.value); setActive(0); setFocused(true) }}
-        onKeyDown={event => {
-          if (event.nativeEvent.isComposing || !suggestionOpen) return
-          if (event.key === 'Escape') {
-            event.preventDefault(); event.stopPropagation(); setFocused(false)
-          } else if (expanded && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
-            event.preventDefault()
-            const index = (active + (event.key === 'ArrowDown' ? 1 : -1) + matches.length) % matches.length
-            setActive(index)
-            document.getElementById(`${id}-${matches[index].code}`)?.scrollIntoView({ block: 'nearest' })
-          } else if (event.key === 'Enter') {
-            event.preventDefault()
-            if (matches[active]) pick(matches[active].code)
-          }
-        }} />
+        <Search size={15} aria-hidden className="shrink-0 text-ink-3" />
+        {selected.map(code => <span key={code} className="inline-flex items-center gap-1 rounded bg-surface px-1.5 text-[12px]">
+          <span className="font-mono">{code}</span>
+          <button type="button" disabled={disabled} aria-label={`移除 ${code}`} className="cursor-pointer p-0.5 hover:text-ink-1 focus-visible:outline-accent"
+            onClick={() => {
+              onChange(selected.filter(item => item !== code))
+              window.requestAnimationFrame(() => input.current?.focus())
+            }}><X size={13} aria-hidden /></button>
+        </span>)}
+        <input ref={input} id={id} role="combobox" aria-autocomplete="list" aria-expanded={expanded}
+          aria-controls={expanded ? `${id}-options` : undefined}
+          aria-activedescendant={expanded ? `${id}-${matches[active]?.code}` : undefined}
+          className="min-w-20 flex-1 bg-transparent outline-none" value={query} disabled={disabled || selected.length >= 8}
+          placeholder={selected.length >= 8 ? '最多 8 个品种' : selected.length ? '添加品种' : '搜索要下载的品种，如 rb、白银'} autoComplete="off"
+          onFocus={() => setFocused(true)} onChange={event => { setQuery(event.target.value); setActive(0); setFocused(true) }}
+          onKeyDown={event => {
+            if (event.nativeEvent.isComposing || !suggestionOpen) return
+            if (event.key === 'Escape') {
+              event.preventDefault(); event.stopPropagation(); setFocused(false)
+            } else if (expanded && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+              event.preventDefault()
+              const index = (active + (event.key === 'ArrowDown' ? 1 : -1) + matches.length) % matches.length
+              setActive(index)
+              document.getElementById(`${id}-${matches[index].code}`)?.scrollIntoView({ block: 'nearest' })
+            } else if (event.key === 'Enter') {
+              event.preventDefault()
+              if (matches[active]) pick(matches[active].code)
+            }
+          }} />
       </div>
       {suggestionOpen && <div
         className="absolute inset-x-0 top-full z-10 mt-1 rounded-lg border border-line bg-surface p-1 shadow-md">
-      {expanded ? <ul id={`${id}-options`} role="listbox" aria-label="品种联想" className="max-h-28 overflow-auto">
-        {matches.map(({ code, name }, index) => <li key={code} id={`${id}-${code}`} role="option"
-          aria-selected={active === index} onMouseDown={event => event.preventDefault()} onClick={() => pick(code)}
-          className="flex cursor-pointer items-center justify-between gap-3 rounded px-2 py-1.5 text-[13px] hover:bg-fill aria-selected:bg-fill">
-          <span>{name}</span><span className="font-mono text-ink-2">{code}</span>
-        </li>)}
-      </ul> : <p role="status" className="px-2 py-1.5 text-[12px] text-ink-2">没有可选的匹配品种</p>}
+        {expanded ? <ul id={`${id}-options`} role="listbox" aria-label="品种联想" className="max-h-28 overflow-auto">
+          {matches.map(({ code, name }, index) => <li key={code} id={`${id}-${code}`} role="option"
+            aria-selected={active === index} onMouseDown={event => event.preventDefault()} onClick={() => pick(code)}
+            className="flex cursor-pointer items-center justify-between gap-3 rounded px-2 py-1.5 text-[13px] hover:bg-fill aria-selected:bg-fill">
+            <span>{name}</span><span className="font-mono text-ink-2">{code}</span>
+          </li>)}
+        </ul> : <p role="status" className="px-2 py-1.5 text-[12px] text-ink-2">没有可选的匹配品种</p>}
       </div>}
     </div>
 }
