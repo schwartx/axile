@@ -2,7 +2,7 @@ import { ResizeHandle } from '@/components/ui/ResizeHandle'
 import { PythonCheckStatus } from '@/components/ui/PythonCheckStatus'
 import type { PythonChecks } from '@/components/ui/pythonChecks'
 import { useErrorPresentation } from '@/lib/errorPresentation'
-import { useEffect, useRef, useState, type Ref } from 'react'
+import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react'
 import { PythonFunctionEditor, PythonRunResultBody, type PythonEditorHandle, type PythonValidationState } from '@/components/ui/PythonFunctionEditor'
 import { PythonRunPanel } from '@/components/ui/PythonRunPanel'
 import { Segmented } from '@/components/ui/Segmented'
@@ -22,7 +22,7 @@ function storedSplit(storageKey: string): number | null {
 export function PythonWorkbenchPane({
   kind,
   code, onChange, running, runDisabled = false, stale, result, onRun, editorRef, statusTarget, compactStatus, storageKey,
-  title, dirty = false, docHref, onResizeChange, savedCode, draftKey, localOnly, inputError, onChecks, skipEmptyChecks = false,
+  title, dirty = false, docHref, onResizeChange, savedCode, draftKey, localOnly, inputError, onChecks, skipEmptyChecks = false, showProblemsRef,
 }: {
   kind: PythonEditorKind
   code: string
@@ -46,6 +46,7 @@ export function PythonWorkbenchPane({
   docHref?: string
   onResizeChange?: (resizing: boolean) => void
   onChecks?: (checks: PythonChecks) => void
+  showProblemsRef?: Ref<() => void>
 }) {
   const [problemsOpen, setProblemsOpen] = useState(false)
   const [checks, setChecks] = useState<PythonChecks | null>(null)
@@ -58,6 +59,12 @@ export function PythonWorkbenchPane({
   const paneRef = useRef<HTMLDivElement>(null)
   const internalEditorRef = useRef<PythonEditorHandle>(null)
   const previousStaticCount = useRef(0)
+  const showOutputTabs = Boolean(onRun || (showProblemsRef && result))
+
+  useImperativeHandle(showProblemsRef, () => () => {
+    setActiveTab('problems')
+    setProblemsOpen(true)
+  }, [])
 
   useEffect(() => {
     if (inputError || result) {
@@ -178,8 +185,8 @@ export function PythonWorkbenchPane({
       {!waitingForCode && <PythonRunPanel
         kind="problems"
         title="代码检查"
-        hideTitle={!!onRun}
-        headerExtra={onRun && <Segmented size="sm" className="my-auto" value={activeTab} options={outputTabs} onChange={(tab) => { setActiveTab(tab); setProblemsOpen(true) }} />}
+        hideTitle={showOutputTabs}
+        headerExtra={showOutputTabs && <Segmented size="sm" className="my-auto" value={activeTab} options={outputTabs} onChange={(tab) => { setActiveTab(tab); setProblemsOpen(true) }} />}
         statusOverride={inputError && !problemsOpen ? <span className="ml-auto self-center px-3 text-[12px] text-warn">请配置函数</span>
           : activeTab === 'result' ? <span className="ml-auto self-center px-3 text-[12px] text-ink-3">{running ? '试跑中…' : stale ? '上次试跑结果' : result ? (result.valid ? '试跑通过' : '试跑失败') : '尚未试跑'}</span>
           : <span className="ml-auto self-center px-3 text-[12px] text-ink-3">{currentChecks?.lsp.status === 'disabled' ? '代码辅助需连接 Axile' : checkFailed ? '检查失败' : checkUnavailable ? '检查暂不可用' : quickFixFailed ? '快速修复暂不可用' : currentChecks?.lsp.status === 'succeeded' && currentChecks?.contract.status === 'succeeded' ? '检查完成' : '检查中…'}</span>}

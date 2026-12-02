@@ -66,7 +66,7 @@ export function AccountEditTimerPage() {
   const readTimer = useCallback(() => {
     if (!descriptor) return null
     const saved = parseSavedTimer(descriptor.schedule.kind, acc.cron_expr ?? '', descriptor.schedule.night,
-      signal ? null : acc.supplement, acc.channel_options.gm)
+      acc.supplement, acc.channel_options.gm)
     return signal ? { ...saved, autoOn: acc.is_started && saved.autoOn } : saved
   }, [acc, descriptor, signal])
   const [timer, setTimer] = useState(readTimer)
@@ -92,7 +92,7 @@ export function AccountEditTimerPage() {
 
   const scheduleKind = descriptor.schedule.kind
   const cronNext = timerStateToCronExpr(scheduleKind, timer, descriptor.schedule.night)
-  const supplement = signal ? null : timerSupplement(timer)
+  const supplement = timerSupplement(timer)
   const gmSessions = gmTimerSessions(descriptor.channel, timer)
   const change = timerSettingsChange(signal, descriptor.channel, {
     cronExpr: acc.cron_expr ?? '', isStarted: acc.is_started, supplement: acc.supplement, channelOptions: acc.channel_options,

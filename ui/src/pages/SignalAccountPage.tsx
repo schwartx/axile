@@ -131,6 +131,7 @@ export function SignalAccountDetail({ item }: { item: AccountDashboardItem }) {
   const schedule = market?.schedule
   const cron = account.data?.cron_expr
   const rhythm = cron && schedule ? describeCron(schedule.kind, cron, schedule.night, account.data?.channel_options.gm) : null
+  const supplement = account.data?.supplement
   const next = item.is_scheduled ? nextRun.data?.next_execution_times[0] : null
   const notification = account.data?.notification_state
   const lastPushed = notification?.last_success_at
@@ -256,7 +257,8 @@ export function SignalAccountDetail({ item }: { item: AccountDashboardItem }) {
         <dl className="divide-y divide-line border-t border-line text-[15px]">
           <div className="flex justify-between gap-3 py-1.5">
             <dt className="shrink-0 text-ink-2">节奏</dt>
-            <dd className="min-w-0 text-right font-medium">{cron ? rhythm ?? '自定义节奏' : account.loading ? '读取中…' : account.error ? '—' : '未设置'}</dd>
+            <dd className="min-w-0 text-right font-medium">{cron ? rhythm ?? '自定义节奏' : account.loading ? '读取中…' : account.error ? '—' : '未设置'}
+              {cron && supplement && ` · 补发 ${supplement.count} 次`}</dd>
           </div>
           <div className="flex justify-between gap-3 py-1.5">
             <dt className="shrink-0 text-ink-2">下次计算</dt>
@@ -302,7 +304,7 @@ export function SignalAccountDetail({ item }: { item: AccountDashboardItem }) {
     </section>
     {market && account.data && <TimerQuickModal open={editing === 'timer'} accountId={id} accountName={item.name}
       tradeChannel={item.trade_channel} scheduleChannel={market.channel} isStarted={isStarted}
-      cronExpr={cron ?? ''} channelOptions={account.data.channel_options} onClose={closeSettings}
+      cronExpr={cron ?? ''} supplement={supplement} channelOptions={account.data.channel_options} onClose={closeSettings}
       onSaved={(updated) => {
         runtime.acceptSaved(updated.runtime_sync)
         void account.refresh()

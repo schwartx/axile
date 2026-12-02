@@ -360,7 +360,7 @@ def _read_channel_quotes(source: SignalQuoteSource, symbols: list[str], timeout:
             for quote in rows.values():
                 if (
                     (exchange := quote.extra.get("exchange_id"))
-                    and (instrument := catalog.cached(f"{exchange}.{quote.symbol}"))
+                    and (instrument := catalog.cached_signal_specs(f"{exchange}.{quote.symbol}"))
                     and instrument.has_specs
                 ):
                     quote.extra["volume_multiple"] = instrument.multiplier

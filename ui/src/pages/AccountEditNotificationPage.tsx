@@ -5,14 +5,13 @@ import { useOutletContext, useParams } from 'react-router'
 import { SignalAccountNotificationPage } from '@/pages/SignalAccountNotificationPage'
 import type { AccountEditContext } from '@/features/account/AccountEditGuard'
 import { SIGNAL_CHANNEL } from '@/features/signal/signalData'
-import { Select } from '@/components/ui/Select'
-import { FeishuWebhookInput } from '@/features/account/FeishuWebhookInput'
-import { extractFeishuKey } from '@/features/account/feishuUpdate'
+import { Segmented } from '@/components/ui/Segmented'
+import { FeishuRobotSettings } from '@/features/account/FeishuRobotSettings'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { assertPythonBaseline, usePythonDraft, usePythonRun, usePythonSave } from '@/components/ui/pythonWorkbenchState'
 import { NotificationWorkbench } from '@/features/notification/NotificationWorkbench'
 import { AccountPageTitle } from '@/features/account/pageHead'
-import { EditError, EditLoading, Row } from '@/features/account/editUi'
+import { EditError, EditLoading } from '@/features/account/editUi'
 import { notificationDraft } from '@/features/account/notificationDraft'
 import { NOTIFICATION_STATUS_LABEL } from '@/features/account/notificationStatus'
 import { getAccount, getDefaultAccountNotification, testAccountNotificationFunction, updateAccount, type AccountFeishuTestResult } from '@/lib/api/accounts'
@@ -59,8 +58,7 @@ function AccountNotificationEditor({ accountId }: { accountId: number }) {
     }
   }, [account.data, code, defaultCode, setCode, setSavedCode])
 
-  const [webhook, setWebhook] = useState<string | null>('')
-  const robot = webhook === null ? null : extractFeishuKey(webhook) || undefined
+  const [robot, setRobot] = useState<string | null>()
   const [eventType, setEventType] = useState<'execution.finished' | 'supplement.cancelled'>('execution.finished')
   const trial = usePythonRun<AccountFeishuTestResult>({
     code: code ?? '', contextKey: JSON.stringify([eventType, robot ?? '', robot === null]), enabled: !saveState.saving,
@@ -87,14 +85,14 @@ function AccountNotificationEditor({ accountId }: { accountId: number }) {
     const current = await getAccount(accountId)
     assertPythonBaseline(current.execution_notification_code, draftState.baseline)
     await updateAccount(accountId, { execution_notification_code: code.trim() ? code : null, feishu_key: robot })
-    setWebhook('')
+    setRobot(undefined)
     setSavedCode(code)
     toast(code.trim() ? '执行通知函数已保存' : '执行通知已关闭')
     void refreshAccounts()
     void account.refresh()
   })
   const restore = () => {
-    setWebhook('')
+    setRobot(undefined)
     draftState.restore()
     saveState.clearError()
   }
@@ -103,19 +101,17 @@ function AccountNotificationEditor({ accountId }: { accountId: number }) {
     <NotificationWorkbench
       kind="account_notification"
       storageKey={STORAGE_KEY}
-      header={<>
-        <div className="flex flex-wrap items-center gap-3"><AccountPageTitle accountId={accountId} page="执行通知函数" name={acc.name} channel={acc.trade_channel} market={acc.market} /></div>
-        <div className="mt-2 flex items-center gap-2 text-[13px] text-ink-3">试跑事件
-          <Select<typeof eventType> ariaLabel="试跑事件" appearance="inline" value={eventType} onChange={setEventType} disabled={!!busy}
-            options={[{ value: 'execution.finished', label: '执行完成' }, { value: 'supplement.cancelled', label: '补发取消' }]} />
+      header={<div className="flex flex-wrap items-center gap-3"><AccountPageTitle accountId={accountId} page="执行通知函数" name={acc.name} channel={acc.trade_channel} market={acc.market} /></div>}
+      functionStatus={savedNotificationStatus}
+      controls={<>
+        <FeishuRobotSettings accountId={accountId} configured={acc.feishu_configured} draft={robot} disabled={!!busy} onChange={setRobot} />
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3 text-[13px] text-ink-3">试跑事件
+          <Segmented<typeof eventType> radio size="sm" ariaLabel="试跑事件" value={eventType} onChange={setEventType}
+            options={[
+              { value: 'execution.finished', label: '执行完成', disabled: !!busy },
+              { value: 'supplement.cancelled', label: '补发取消', disabled: !!busy },
+            ]} />
         </div>
-        <p className="mt-2 text-[13px] text-ink-3">{savedNotificationStatus}</p>
-        <Row label="飞书 Webhook">
-          <FeishuWebhookInput value={webhook ?? ''} configured={acc.feishu_configured && webhook !== null}
-            disabled={!!busy} onChange={setWebhook} />
-          {acc.feishu_configured && <button type="button" disabled={!!busy} className="text-[13px] text-ink-2"
-            onClick={() => setWebhook(webhook === null ? '' : null)}>{webhook === null ? '撤销清除' : '清除 Webhook'}</button>}
-        </Row>
       </>}
       code={code}
       savedCode={draftState.baseline ?? ''}

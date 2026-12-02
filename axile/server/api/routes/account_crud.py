@@ -675,12 +675,15 @@ async def account_next_run_time(
     account = from_payload(Account, context["account"])
     job = sched.get_job(str(account_id))  # type: ignore[no-untyped-call]
     next_run_times = _next_job_run_times(job) if job is not None else []
+    schedule_channel = (
+        signal_market_descriptor(account.market).channel
+        if job is not None and account.trade_channel == SIGNAL_CHANNEL
+        else account.trade_channel
+    )
     next_execution_times = (
         _next_job_execution_times(
             job,
-            signal_market_descriptor(account.market).channel
-            if account.trade_channel == SIGNAL_CHANNEL
-            else account.trade_channel,
+            schedule_channel,
             gm_sessions=GMSessionSettings.from_channel_options(account.channel_options),
         )
         if job is not None
@@ -691,7 +694,7 @@ async def account_next_run_time(
 
         preview = await schedule_preview(
             SchedulePreviewRequest(
-                trade_channel=cast("TradeChannel", account.trade_channel),
+                trade_channel=cast("TradeChannel", schedule_channel),
                 cron_expr=account.cron_expr,
                 supplement=account.supplement,
                 channel_options=account.channel_options,

@@ -309,6 +309,16 @@ test('信号记录只收起无变化的零目标品种，保留清仓指示和�
   expect(scheduled).toContain('<details')
   expect(scheduled).toContain('计划时间')
   expect(scheduled).not.toContain('信号目标持仓')
+
+  const legacyFailure = renderList(false, [{ ...failed, scheduled_at: record.created_at }])
+  expect(legacyFailure).toContain('该记录未保存错误详情')
+  const failureWithDetails = { ...failed, error_details: { message: '缺少行情：IF2612', traceback: '原始调用栈' } }
+  for (const compact of [false, true]) {
+    const failureHtml = renderList(compact, [failureWithDetails])
+    expect(failureHtml).toContain('缺少行情：IF2612')
+    expect(failureHtml).toContain('查看错误详情')
+    expect(failureHtml).not.toContain('计算失败原因')
+  }
 })
 
 test('概览左栏直接显示上次信号的买卖操作与品种', () => {

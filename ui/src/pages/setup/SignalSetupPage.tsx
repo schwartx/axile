@@ -11,7 +11,7 @@ import { extractFeishuKey } from '@/features/account/feishuUpdate'
 import { leverageError } from '@/features/account/leverage'
 import { NoPortfolioButton, PortfolioChoiceList } from '@/features/portfolio/PortfolioChoiceList'
 import { portfolioMarketDescriptor, portfolioMarketOptions } from '@/features/portfolio/portfolioMarkets'
-import { defaultTimerEditorState, describeCron, timerEditorError, timerStateToCronExpr } from '@/features/setup/cron'
+import { defaultTimerEditorState, describeCron, timerEditorError, timerStateToCronExpr, timerSupplement } from '@/features/setup/cron'
 import { flowOf } from '@/features/setup/steps'
 import { TimerEditor, type TimerEditorState } from '@/features/setup/TimerEditor'
 import { WizardHeading, WizardNav, WizardPage, WizardTimerPage } from '@/features/setup/WizardNav'
@@ -138,6 +138,7 @@ export function SignalSetupPage() {
         account_control_preset: 'default',
         is_started: timer.autoOn,
         cron_expr: cron,
+        supplement: timerSupplement(timer),
         ...(gmSessions ? { channel_options: { gm: gmSessions } } : {}),
         algorithm: {},
         long_leverage: Number(leverage.long),
@@ -192,7 +193,7 @@ export function SignalSetupPage() {
                     </button>
                   </Tooltip>
                 </div>
-                {markets.length > 0 && <Segmented radio size="sm" className="justify-self-start [&>button]:min-h-7 [&>button]:text-[15px]" ariaLabel="市场"
+                {markets.length > 0 && <Segmented radio size="md" className="justify-self-start" ariaLabel="市场"
                   value={market} onChange={chooseMarket}
                   options={markets.toSorted((a, b) => Number(b.label === 'A股') - Number(a.label === 'A股'))
                     .map(({ label }) => ({ value: label, label }))} />}

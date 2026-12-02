@@ -651,6 +651,26 @@ pub fn preview(path: &str, request: &Value) -> Result<Value, AnalysisError> {
     })
 }
 
+pub(crate) fn previous_signal_targets(
+    connection: &Connection,
+    account_id: i64,
+) -> Result<Value, AnalysisError> {
+    let previous: Option<String> = connection
+        .query_row(
+            "SELECT json_extract(context,'$.targets.target_volume') FROM notification_event
+                 WHERE account_id=?1 AND event_type='signal.calculated'
+                 AND json_extract(context,'$.execution.status')='SUCCEEDED'
+                 ORDER BY sequence DESC LIMIT 1",
+            [account_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(database)?;
+    previous.map_or(Ok(Value::Null), |targets| {
+        crate::json_codec::parse(&targets).map_err(invalid)
+    })
+}
+
 pub fn signal_records(path: &str, request: &Value) -> Result<Value, AnalysisError> {
     let account_id = id(request, "account_id")?;
     let limit = id(request, "limit")?.min(100) as usize;
@@ -717,6 +737,7 @@ pub fn signal_records(path: &str, request: &Value) -> Result<Value, AnalysisErro
                 "id": event["id"], "created_at": event["created_at"],
                 "trigger_source": context["execution"]["trigger_source"],
                 "status": context["execution"]["status"], "error": context["execution"]["error"],
+                "error_details": context["error_details"],
                 "scheduled_at": context["scheduled_at"], "quantity_unit": context["quantity_unit"],
                 "targets": context["targets"]["target_volume"],
                 "node_change": context["node_change"],
@@ -837,6 +858,35 @@ mod tests {
                 let _ = std::fs::remove_file(format!("{}{suffix}", self.0));
             }
         }
+    }
+
+    #[test]
+    fn previous_signal_targets_skip_failures_and_other_accounts() {
+        let db = Database::new();
+        let connection = open_writer(Path::new(&db.0)).unwrap();
+        let previous = || previous_signal_targets(&connection, 1).unwrap();
+        assert!(previous().is_null());
+        let at = "2026-10-23T10:00:00.000000Z";
+        for (id, account, trigger, status, targets) in [
+            ("manual", 1, "manual", "SUCCEEDED", json!({"rb2610": 2})),
+            ("scheduled", 1, "scheduler", "SUCCEEDED", json!({})),
+            ("failed", 1, "scheduler", "FAILED", json!({})),
+            (
+                "other-account",
+                2,
+                "manual",
+                "SUCCEEDED",
+                json!({"rb2610": 7}),
+            ),
+        ] {
+            enqueue_in_connection(
+                &connection,
+                &json!({"id":id,"account_id":account,"event_type":"signal.calculated","created_at":at,
+                    "context":{"execution":{"status":status,"trigger_source":trigger},"targets":{"target_volume":targets}}}),
+            )
+            .unwrap();
+        }
+        assert_eq!(previous(), json!({}));
     }
 
     #[test]

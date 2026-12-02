@@ -523,7 +523,9 @@ fn commit_signal(connection: &Connection, request: &Value) -> Result<Value, Anal
     let account_id = integer(request, "account_id")?;
     let portfolio_id = integer(request, "portfolio_id")?;
     let event_id = text(&request["notification"], "id")?;
-    if signal_exists(connection, account_id, event_id)? {
+    let step_id = request["supplement_step_id"].as_str();
+    let exists = signal_exists(connection, account_id, event_id)?;
+    if exists && step_id.is_none() {
         return Ok(Value::Null);
     }
     crate::accounts::ensure_current_on(connection, account_id)?;
@@ -539,7 +541,23 @@ fn commit_signal(connection: &Connection, request: &Value) -> Result<Value, Anal
     }
     let at = text(request, "calculated_at")?;
     let mut event = request["notification"].clone();
+    if let Some(step_id) = step_id {
+        let scheduled_at = text(&event["context"], "scheduled_at")?;
+        let supplement = crate::supplements::finish_signal_step(
+            connection,
+            step_id,
+            account_id,
+            scheduled_at,
+            at,
+        )?;
+        if exists {
+            return Ok(Value::Null);
+        }
+        event["context"]["execution"]["supplements"] = json!([supplement]);
+    }
     if request["raw_weights"].is_object() {
+        event["context"]["targets"]["previous"] =
+            crate::notifications::previous_signal_targets(connection, account_id)?;
         let snapshot = append_target_snapshot(connection, request)?;
         let assets = crate::asset_ops::write_manual_snapshot(connection, account_id, at, request)?;
         event["context"]["target_snapshot_id"] = snapshot["id"].clone();

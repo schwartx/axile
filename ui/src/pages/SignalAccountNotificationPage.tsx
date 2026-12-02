@@ -56,7 +56,7 @@ export function SignalAccountNotificationPage({ id, account, onSaved }: { id: nu
     void refreshAccounts()
   })
   return <section className="flex h-full min-h-0 flex-col px-4 py-5 md:px-5">
-    <SignalNotificationSetup mode={mode} webhook={webhook} code={code} name={account.name} market={account.market}
+    <SignalNotificationSetup accountId={id} mode={mode} webhook={webhook} code={code} name={account.name} market={account.market}
       allowOff savedWebhook={baseline.feishu_configured} saving={saving}
       draftKey={draftKey('account_notification', `/accounts/${id}/edit/notification`)}
       savedCode={baseline.execution_notification_code ?? ''}

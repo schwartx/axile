@@ -15,13 +15,18 @@ export function timerSettingsChange(
 ): TimerSettingsChange | null {
   const enabledChanged = signal && next.autoOn !== (Boolean(current.isStarted) && Boolean(current.cronExpr.trim()))
   const cronChanged = (!signal || next.autoOn) && !cronExprEqual(next.cronExpr, current.cronExpr)
-  const supplementChanged = !signal && JSON.stringify(next.supplement) !== JSON.stringify(current.supplement ?? null)
+  const supplementChanged = (!signal || next.autoOn)
+    && JSON.stringify(next.supplement) !== JSON.stringify(current.supplement ?? null)
   const sessionsChanged = JSON.stringify(next.gmSessions)
     !== JSON.stringify(gmTimerSessions(scheduleChannel, { gm_sessions: current.channelOptions?.gm }))
   if (!enabledChanged && !cronChanged && !supplementChanged && !sessionsChanged) return null
 
   const patch: AccountUpdatePayload = signal
-    ? { ...(enabledChanged ? { is_started: next.autoOn } : {}), ...(cronChanged ? { cron_expr: next.cronExpr } : {}) }
+    ? {
+      ...(enabledChanged ? { is_started: next.autoOn } : {}),
+      ...(cronChanged || supplementChanged ? { cron_expr: next.cronExpr } : {}),
+      ...(supplementChanged ? { supplement: next.supplement } : {}),
+    }
     : { cron_expr: next.cronExpr, supplement: next.supplement }
   if (sessionsChanged && next.gmSessions) patch.channel_options = { ...current.channelOptions, gm: next.gmSessions }
   const message = enabledChanged ? (next.autoOn ? '已启动' : '已暂停')

@@ -42,6 +42,7 @@ export interface SignalRecord {
   trigger_source: 'manual' | 'scheduler'
   status: SignalRecordStatus
   error: string | null
+  error_details?: ({ message: string } & Record<string, unknown>) | null
   quantity_unit: string
   targets: Record<string, number>
   node_change: SignalNodeChange | null

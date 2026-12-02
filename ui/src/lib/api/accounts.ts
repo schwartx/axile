@@ -200,6 +200,10 @@ export function getAccountAssetSnapshots(
   return apiGet<AccountAssetSnapshotList>(`/account/${id}/asset_snapshots${qs ? `?${qs}` : ''}`, signal)
 }
 
+export function getAccountFeishuKey(id: number, signal: AbortSignal) {
+  return apiGet<{ feishu_key: string | null }>(`/account/${id}/feishu/key`, signal)
+}
+
 /** 账户详情。 */
 export function getAccount(id: number, signal?: AbortSignal): Promise<Account> {
   return apiGet<Account>(`/account/${id}`, signal)

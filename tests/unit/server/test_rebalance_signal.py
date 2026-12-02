@@ -23,12 +23,13 @@ from axile.executor.models.unified_account_assets import UnifiedAccountAssets
 from axile.executor.models.unified_price import UnifiedPriceData
 from axile.server import market_data, signal_runner, signal_service, tushare_quotes
 from axile.server.api.deps import get_scheduler
-from axile.server.api.routes import account_feishu, account_signal
+from axile.server.api.routes import account_crud, account_feishu, account_schedule, account_signal
 from axile.server.api.routes.account import router as account_router
 from axile.server.api.routes.portfolio import router as portfolio_router
 from axile.server.core import db
-from axile.server.execution import intents, notification_outbox, scheduler
+from axile.server.execution import intents, notification_outbox, scheduler, supplements
 from axile.server.execution.factory import create_executor_instance
+from axile.server.portfolio_function import PortfolioFunctionError
 from axile.server.repositories import get_account_snapshot
 from axile.server.signal_service import run_scheduled_signal
 from tests.sqlite_oracle import connect
@@ -462,6 +463,15 @@ def test_manual_signal_publishes_for_paused_account_without_trade_intent(client,
     assert context["execution"]["trigger_source"] == "manual"
     assert context["scheduled_at"] is None
     assert context["targets"]["target_volume"] == TARGET
+    assert context["targets"]["previous"] is None
+
+    next_signal = client.post(f"{url}/signal/run")
+    assert next_signal.status_code == 200, next_signal.text
+    with closing(connect(native_database)) as connection:
+        (next_context,) = connection.execute(
+            "SELECT context FROM notification_event WHERE id=?", (next_signal.json()["event_id"],)
+        ).fetchone()
+    assert json.loads(next_context)["targets"]["previous"] == TARGET
 
     copy = client.post(f"{url}/copy", json={"name": "备份信号账户"})
     assert copy.status_code == 201, copy.text
@@ -484,19 +494,24 @@ def test_signal_records_page_filters_saved_signals(client, monkeypatch):
     assert client.get(history).json()["items"] == []
     manual = client.post(f"{url}/signal/run")
     assert manual.status_code == 200, manual.text
-    monkeypatch.setattr("axile.server.signal_service.calculate_signal", AsyncMock(side_effect=ValueError("计算失败")))
+    traceback = 'Traceback (most recent call last):\n  File "<fetch_quotes>", line 3, in fetch_quotes\nValueError: 缺少行情：IF2612\n'
+    failure = PortfolioFunctionError("缺少行情：IF2612", formatted_traceback=traceback)
+    monkeypatch.setattr(signal_service, "calculate_signal", AsyncMock(side_effect=failure))
     asyncio.run(run_scheduled_signal(account_id, datetime.fromisoformat("2026-11-23T10:30:00+08:00")))
 
     latest = client.get(history, params={"limit": 1}).json()
     (failed,) = latest["items"]
     assert failed["trigger_source"] == "scheduler"
     assert failed["status"] == "FAILED" and failed["error"] and failed["targets"] == {}
+    assert failed["error_details"]["message"] == "缺少行情：IF2612"
+    assert failed["error_details"]["traceback"] == traceback
     assert failed["scheduled_at"] == "2026-11-23T02:30:00+00:00"
     assert failed["sizing_prices"] is None and failed["settlement_prices"] is None
     older = client.get(history, params={"before": latest["next_cursor"], "limit": 1}).json()
     (succeeded,) = older["items"]
     assert succeeded["id"] == manual.json()["event_id"]
     assert succeeded["trigger_source"] == "manual" and succeeded["status"] == "SUCCEEDED"
+    assert succeeded["error_details"] is None
     assert succeeded["targets"] == TARGET and succeeded["notification_status"] == "pending"
     assert older["next_cursor"] is None
     assert client.get(history, params={"status": "SUCCEEDED", "days": 7, "symbol": "300.sh"}).json() == older
@@ -526,6 +541,8 @@ def test_manual_signal_failure_is_recorded_without_sending_notification(client, 
     send.assert_not_called()
     (record,) = client.get(f"{url}/signal/records", params={"status": "FAILED"}).json()["items"]
     assert record["trigger_source"] == "manual" and record["error"]
+    assert record["error_details"]["technical_detail"] == "模拟行情错误"
+    assert "ValueError: 模拟行情错误" in record["error_details"]["traceback"]
     assert record["notification_status"] == "succeeded"
     assert client.get(f"{url}/target_snapshot").json()["calculated_at"] is None
 
@@ -594,7 +611,12 @@ def calculate_portfolio(context):
 
     import json
 
-    assert json.loads(notified) == {"mode": "quantity", "current": quantities, "target_volume": quantities}
+    assert json.loads(notified) == {
+        "mode": "quantity",
+        "current": quantities,
+        "previous": None,
+        "target_volume": quantities,
+    }
 
 
 @pytest.mark.parametrize("has_multiplier", [True, False])
@@ -631,7 +653,7 @@ def test_ctp_portfolio_trial_reports_missing_catalog_multiplier(client, monkeypa
     )
     monkeypatch.setattr(signal_runner, "read_configured_market_data", Mock(return_value={symbol: quote}))
     catalog = Mock()
-    catalog.cached.return_value = None
+    catalog.cached_signal_specs.return_value = None
     code = f"def calculate_portfolio(context): return {{{symbol!r}: 0.2}}"
     portfolio = create_portfolio(client, "期货", code)
     source = {"kind": "ctp", "md_front": "tcp://quotes.example.test:15000"}
@@ -643,10 +665,82 @@ def test_ctp_portfolio_trial_reports_missing_catalog_multiplier(client, monkeypa
     assert not trial.json()["valid"]
     assert "刷新共享合约目录" in trial.json()["error"]
 
-    catalog.cached.return_value = Mock(has_specs=True, multiplier=10)
+    catalog.cached_signal_specs.return_value = Mock(has_specs=True, multiplier=10)
     trial = client.post("/portfolio/validate_custom_calc", json=payload)
     assert trial.status_code == 200, trial.text
     assert trial.json()["valid"] and trial.json()["target"] == {symbol: 0.2}
+
+
+@pytest.mark.parametrize("pause_before_last", [False, True])
+def test_signal_supplements_recalculate_and_recover(client, native_database, monkeypatch, pause_before_last):
+    now = datetime.fromisoformat("2026-11-23T09:00:00+08:00")
+    for module in (scheduler, supplements, account_crud, account_schedule):
+        monkeypatch.setattr(module, "clock_now", lambda **_kwargs: now)
+    monkeypatch.setattr(supplements, "scheduler", Mock())
+    monkeypatch.setattr(signal_service, "wake_notifications", Mock())
+    calculate = AsyncMock(wraps=signal_service.calculate_signal)
+    monkeypatch.setattr(signal_service, "calculate_signal", calculate)
+    trade = AsyncMock(side_effect=AssertionError("信号不能入交易队列"))
+    monkeypatch.setattr(intents, "submit_intent", trade)
+
+    portfolio = create_portfolio(client, "A股")
+    cron = "30,42 9 * * mon-fri"
+    settings = {"count": 3, "interval_minutes": 5}
+    created = client.post(
+        "/account/", json=signal_account_payload(portfolio) | {"cron_expr": cron, "supplement": settings}
+    )
+    assert created.status_code == 201, created.text
+    account_id = created.json()["id"]
+    url = f"/account/{account_id}"
+    assert client.get(url).json()["supplement"] == settings
+    assert client.get(f"{url}/next_run_time").json()["next_execution_times"] == [
+        f"2026-11-23T09:{minute}:00+08:00" for minute in (30, 35, 40)
+    ]
+
+    now = now.replace(minute=30)
+    asyncio.run(scheduler.execute_scheduled_rebalance(account_id, now.isoformat()))
+    now = now.replace(minute=31)
+    supplements.scheduler.reset_mock()
+    asyncio.run(supplements.recover_supplements())
+    step_ids = [
+        call.kwargs["args"][0]
+        for call in supplements.scheduler.add_job.call_args_list
+        if call.args[0] is supplements.fire_step
+    ]
+    assert len(step_ids) == 2  # 09:45 已越过 09:42 的下一轮基础触发。
+
+    now = now.replace(minute=35)
+    asyncio.run(supplements.fire_step(step_ids[0]))
+    asyncio.run(supplements.fire_step(step_ids[0]))
+    assert calculate.await_count == 2
+    trade.assert_not_awaited()
+
+    if pause_before_last:
+        paused = client.patch(url, json={"is_started": False})
+        assert paused.status_code == 200, paused.text
+        assert paused.json()["supplement"] == settings
+    now = now.replace(minute=40)
+    asyncio.run(supplements.fire_step(step_ids[1]))
+    expected_indexes = [(0,), (1,)] if pause_before_last else [(0,), (1,), (2,)]
+    assert calculate.await_count == len(expected_indexes)
+    with closing(connect(native_database)) as connection:
+        last_status = "cancelled" if pause_before_last else "finished"
+        assert connection.execute("SELECT status FROM supplement_step ORDER BY [index]").fetchall() == [
+            ("finished",),
+            ("finished",),
+            (last_status,),
+        ]
+        assert connection.execute("SELECT status FROM supplement_group").fetchone() == (
+            "cancelled" if pause_before_last else "completed",
+        )
+        assert connection.execute("SELECT COUNT(*) FROM execution_intent").fetchone() == (0,)
+        assert (
+            connection.execute(
+                "SELECT json_extract(context,'$.execution.supplements[0].index') FROM notification_event "
+                "WHERE event_type='signal.calculated' ORDER BY sequence"
+            ).fetchall()
+            == expected_indexes
+        )
 
 
 def test_stock_signal_auction_options_preview_persist_and_schedule(client, monkeypatch):

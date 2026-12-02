@@ -55,6 +55,7 @@ export const INTEGRITY_ORDER: Record<Integrity, number> = {
 export const CHANNEL_TAG: Record<TradeChannel, string> = {
   ctp: 'CTP',
   gm: '掘金',
+  rebalance_signal: '调仓信号',
 }
 
 export interface AccountAssetTerms {

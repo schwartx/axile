@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'bun:test'
 
-import { accountAssetTerms, positionValueLabelOf } from '@/features/dashboard/display'
+import { accountAssetTerms, channelLabel, positionValueLabelOf } from '@/features/dashboard/display'
+
+it('渠道目录未就绪时显示调仓信号的中文名称', () => {
+  expect(channelLabel('rebalance_signal', 'A股')).toBe('调仓信号 · A股')
+})
 
 describe('accountAssetTerms', () => {
   it('uses asset terminology for the GM stock channel', () => {

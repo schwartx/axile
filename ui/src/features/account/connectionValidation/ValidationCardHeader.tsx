@@ -1,11 +1,12 @@
 import { LoaderCircle, RadioTower } from 'lucide-react'
 import { InkRewrite } from '@/components/ui/InkRewrite'
 
-export function ValidationCardHeader({ title, status, statusClassName = 'text-ink-3', statusBadge = false, action, disabled, loading, onAction }: {
+export function ValidationCardHeader({ title, status, statusClassName = 'text-ink-3', statusBadge = false, onStatusClick, action, disabled, loading, onAction }: {
   title: string
   status: string
   statusClassName?: string
   statusBadge?: boolean
+  onStatusClick?: () => void
   action: string
   disabled: boolean
   loading?: boolean
@@ -21,7 +22,10 @@ export function ValidationCardHeader({ title, status, statusClassName = 'text-in
           className={status ? 'truncate rounded-full bg-fill px-2 py-0.5 text-xs text-ink-2' : 'sr-only'}>{status}</span>}
       </div>
       {!statusBadge && status && <div role="status" className="mt-1 min-h-[18px] text-xs">
-        <InkRewrite tone="prose" text={status} textClassName={statusClassName} />
+        {onStatusClick ? <button type="button" onClick={onStatusClick}
+          className={`cursor-pointer rounded-sm underline underline-offset-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${statusClassName}`}>
+          {status}
+        </button> : <InkRewrite tone="prose" text={status} textClassName={statusClassName} />}
       </div>}
     </div>
     <button type={onAction ? 'button' : 'submit'} onClick={onAction} disabled={disabled}
