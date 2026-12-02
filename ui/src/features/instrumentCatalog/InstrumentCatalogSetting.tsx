@@ -1,9 +1,8 @@
 import { ChevronDown, Database, Search } from 'lucide-react'
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { CenteredModal } from '@/components/ui/CenteredModal'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { Row } from '@/features/account/editUi'
-import { useRemountFade } from '@/lib/viewTransition'
 import { CatalogDownload, catalogButton } from './CatalogDownload'
 import { contractKey, deleteCatalogEntry, getCatalogPage, type CatalogPage, type ContractSpec } from './catalogApi'
 import { inputStyle } from './ProductPicker'
@@ -82,10 +81,9 @@ function InstrumentCatalogModal({ open, onClose }: { open: boolean; onClose: () 
   const activeKey = preferredProduct && groups.has(preferredProduct) ? preferredProduct : groups.keys().next().value
   const activeRows = activeKey ? groups.get(activeKey) ?? [] : []
   const activeProduct = activeRows[0]
-  const detailFade = useRemountFade(activeKey)
   const selectPage = resultSearch ? setSearchPage : setBrowsePage
   const waitingForPage = loading || resultSearch !== query
-  useEffect(() => { if (tableRef.current) tableRef.current.scrollTop = 0 }, [activeKey, currentPage, resultSearch])
+  useLayoutEffect(() => { if (tableRef.current) tableRef.current.scrollTop = 0 }, [activeKey, currentPage, resultSearch])
   const refresh = () => setRevision(value => value + 1)
   const close = () => {
     setPending(null)
@@ -186,7 +184,7 @@ function InstrumentCatalogModal({ open, onClose }: { open: boolean; onClose: () 
         </div>
       </section>
       <section id={detailId} aria-label={activeProduct ? `${activeProduct.product_name || activeProduct.product_code}合约明细` : '合约明细'} className="flex min-h-0 min-w-0 flex-col">
-        <div ref={tableRef} className="min-h-0 flex-1 overflow-auto outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-accent"
+        <div ref={tableRef} className="min-h-0 flex-1 overflow-auto [scrollbar-gutter:stable] outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-accent"
           role="region" aria-label="已保存的期货合约资料" tabIndex={0}>
           {activeProduct ? <table className="w-full min-w-[390px] table-fixed border-separate border-spacing-0 text-left text-[13px] tabular-nums">
             <colgroup>
@@ -198,7 +196,7 @@ function InstrumentCatalogModal({ open, onClose }: { open: boolean; onClose: () 
                 <th scope="col">合约</th><th scope="col">到期日</th><th scope="col">来源</th><th scope="col">操作</th>
               </tr>
             </thead>
-            <tbody key={activeKey} className={`${detailFade ? 'panel-fade-in' : ''} [&_td]:border-b [&_td]:border-line [&_td]:px-3 [&_td]:py-2`}>
+            <tbody className="[&_td]:border-b [&_td]:border-line [&_td]:px-3 [&_td]:py-2">
               {activeRows.map(row => <tr key={contractKey(row)} className="hover:bg-fill">
                 <td className="[overflow-wrap:anywhere]">
                   <span className="font-mono">{contractKey(row)}</span>
