@@ -11,6 +11,8 @@ mod guards;
 mod schema;
 mod times;
 
+pub(super) use business::convert_result_ticks;
+
 type Object = Map<String, Value>;
 type Result<T> = std::result::Result<T, AnalysisError>;
 
@@ -415,6 +417,44 @@ mod tests {
             );
             let retained: i64 = connection.query_row("SELECT count(*) FROM sqlite_schema WHERE name IN ('unrelated_evidence','unrelated_write')", [], |row| row.get(0)).unwrap();
             assert_eq!(retained, 2);
+        }
+    }
+
+    #[test]
+    fn upgrade_reconciles_legacy_summary_depth_and_rejects_independent_values() {
+        use serde_json::json;
+
+        for summary_volume in [0, 9] {
+            let connection = Connection::open_in_memory().unwrap();
+            connection.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
+            crate::calendar::register_time_function(&connection).unwrap();
+            connection
+                .execute_batch(include_str!("../testdata/migration_0033.sql"))
+                .unwrap();
+            connection.execute_batch("INSERT INTO account(id,name,market,trade_channel,brokerage,created_at,updated_at) VALUES(1,'saved','FUTURES','ctp','','2026-10-28','2026-10-28');").unwrap();
+            let result = json!({"symbol_results":{"A":{"first_tick":{
+                "bid_price":100,"bid_volume":3,"bid_price_2":0,"bid_volume_2":0
+            }}}});
+            let mut summary = result.clone();
+            summary["symbol_results"]["A"]["first_tick"]["bid_volume_2"] = json!(summary_volume);
+            connection.execute("INSERT INTO executerecord(id,account_id,execution_id,is_success,created_at,raw_input,raw_result) VALUES(7,1,'saved-execution',1,'2026-10-28','{}',?1)", [result.to_string()]).unwrap();
+            connection.execute("INSERT INTO execution_artifact(execution_id,artifact_type,schema_version,content,created_at,id) VALUES('saved-execution','EXECUTION_SUMMARY',1,?1,'2026-10-28',1)", [summary.to_string()]).unwrap();
+
+            if summary_volume == 0 {
+                upgrade(&connection).unwrap();
+                let result = crate::business_detail::read_result(&connection, 1, 7).unwrap();
+                let tick = &result["symbol_results"]["A"]["first_tick"];
+                assert_eq!(tick["bids"], json!([[100.0, 3.0]]));
+                assert_eq!(
+                    tick["audit_evidence"]["unrecognized_fields"]["bid_volume_2"],
+                    0
+                );
+            } else {
+                let error = upgrade(&connection).unwrap_err();
+                assert!(error
+                    .error
+                    .contains("independent summary field symbol_results"));
+            }
         }
     }
 

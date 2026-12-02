@@ -10,6 +10,8 @@ fn represented(value: &Value, fact: &Value) -> bool {
     match value {
         Value::Object(fields) => fields.iter().all(|(key, value)| {
             represented(value, &fact[key])
+                || fact[key].is_null()
+                    && py_eq(value, &fact["audit_evidence"]["unrecognized_fields"][key])
                 || key == "error" && !value.is_null() && py_eq(value, &fact["outcome_reason"])
         }),
         Value::Array(values) => fact.as_array().is_some_and(|facts| {
@@ -165,6 +167,7 @@ pub(super) fn upgrade(connection: &Connection) -> Result<(), AnalysisError> {
         })?;
         let mut summary: Value =
             serde_json::from_str(&content).map_err(|e| invalid(e.to_string()))?;
+        super::structured::convert_result_ticks(&mut summary, false)?;
         let result = crate::business_detail::read_result(connection, account.unwrap(), record)
             .map_err(invalid)?;
         let differences = reconcile_order_times(connection, record, &mut summary, &result)?;

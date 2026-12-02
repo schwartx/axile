@@ -198,7 +198,10 @@ fn convert_tick(tick: &mut Value, downgrade: bool) -> Result<()> {
     }
     Ok(())
 }
-fn convert_result_ticks(payload: &mut Value, downgrade: bool) -> Result<()> {
+pub(in crate::migrations) fn convert_result_ticks(
+    payload: &mut Value,
+    downgrade: bool,
+) -> Result<()> {
     if let Some(ticks) = payload
         .get_mut("first_ticks")
         .and_then(Value::as_object_mut)
