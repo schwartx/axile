@@ -1,7 +1,7 @@
 """共享目录查询与落盘合约资料管理，沿用顶层 API 鉴权。"""
 
 from dataclasses import dataclass, field
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from msgspec import Meta
@@ -115,7 +115,8 @@ async def _read_ctp_products(
         raise HTTPException(409, detail="CTP 账户尚未连接，请先连接账户") from error
     except (TimeoutError, WorkerBackendExecutionError) as error:
         raise HTTPException(503, detail="CTP 柜台查询失败，请检查账户连接后重试") from error
-    return [Instrument.from_wire(row) for row in result["rows"]]
+    rows = cast(list[dict[str, object]], result["rows"])
+    return [Instrument.from_wire(row) for row in rows]
 
 
 @dataclass(kw_only=True)
