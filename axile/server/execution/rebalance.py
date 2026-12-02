@@ -409,6 +409,8 @@ async def trade(
         用于输出日志的 logger；未提供时使用全局 logger。
     portfolio_id : int | None, optional
         调仓绑定的组合；认领成功后、派发 worker 前保存目标快照。
+    portfolio_closed_symbols : list[str] | None, optional
+        组合取价前确认休市、本轮保留原仓的合约。
 
     Returns
     -------
@@ -490,7 +492,7 @@ async def trade(
                 normalized_weights=normalized_target,
                 source="execution",
                 execution_id=execution_id,
-                **({"portfolio_closed_symbols": portfolio_closed_symbols} if portfolio_closed_symbols else {}),
+                portfolio_closed_symbols=portfolio_closed_symbols,
             )
         output, normalized_symbol_fields = await get_worker_backend_manager().execute_trade(
             account=account,
