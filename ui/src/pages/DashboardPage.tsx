@@ -11,13 +11,13 @@ import { Plus } from 'lucide-react'
 import { Link } from '@/components/ui/nav'
 import { useChannelCatalogStore } from '@/stores/channels'
 import { useDomainStore } from '@/stores/domain'
-import { FleetView, FleetSkeleton } from '@/features/dashboard/FleetView'
+import { FleetView, FleetSkeleton, FleetSummary } from '@/features/dashboard/FleetView'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
+import type { AccountDashboardItem } from '@/types/api'
 
 /** 所有账户列表：不论几个账户都是稳定的舰队着陆页，点卡片进入单账户详情。 */
-function CurrentAccounts() {
+function CurrentAccounts({ accounts }: { accounts: AccountDashboardItem[] | null }) {
   const channels = useChannelCatalogStore((store) => store.channels)
-  const accounts = useDomainStore((s) => s.accounts)
   const portfolios = useDomainStore((s) => s.portfolios)
   const error = useDomainStore((s) => s.accountsError)
   const refresh = useDomainStore((s) => s.refreshAccounts)
@@ -59,15 +59,19 @@ function CurrentAccounts() {
 export function DashboardPage() {
   const [params, setParams] = useSearchParams()
   const archived = params.get('archived') === '1'
+  const accounts = useDomainStore((s) => s.accounts)
   const refresh = useDomainStore(s => s.refreshAccounts)
   const archive = usePolling(useCallback((signal: AbortSignal) => getDashboard(signal, true), []), {
     queryKey: 'archived-accounts', intervalMs: 0, enabled: archived,
   })
   return <section>
-    <div className="mb-4"><Segmented value={archived ? 'archived' : 'current'} size="sm" ariaLabel="账户范围"
-      options={[{ value: 'current', label: '当前' }, { value: 'archived', label: '已归档' }]}
-      onChange={value => withViewTransition(() => { const next = new URLSearchParams(params); if (value === 'archived') next.set('archived', '1'); else next.delete('archived'); setParams(next) })} /></div>
-    {!archived ? <CurrentAccounts /> : <div className="space-y-3">
+    <div className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2">
+      <Segmented value={archived ? 'archived' : 'current'} size="sm" ariaLabel="账户范围"
+        options={[{ value: 'current', label: '当前' }, { value: 'archived', label: '已归档' }]}
+        onChange={value => withViewTransition(() => { const next = new URLSearchParams(params); if (value === 'archived') next.set('archived', '1'); else next.delete('archived'); setParams(next) })} />
+      {!archived && accounts != null && accounts.length > 0 && <FleetSummary items={accounts} />}
+    </div>
+    {!archived ? <CurrentAccounts accounts={accounts} /> : <div className="space-y-3">
       <ErrorNotice intent="read" title="已归档账户加载失败" error={archive.error} onRetry={archive.refresh} />
       {archive.loading && <p className="text-sm text-ink-2">加载已归档账户…</p>}
       {archive.data?.data.length === 0 && <p className="text-sm text-ink-2">没有已归档账户。</p>}

@@ -162,20 +162,11 @@ function FleetCard({
   </>
 }
 
-/** 舰队总览（所有账户的着陆列表）：汇总条 + 按状态排序的账户卡。 */
-export function FleetView({
-  items,
-  portfolioNames,
-  channels,
-}: {
-  items: AccountDashboardItem[]
-  portfolioNames: Map<number, string>
-  channels: ChannelCapability[]
-}) {
-  const withIntegrity = items.map((item) => ({ item, integrity: integrityOf(item).integrity }))
+/** 当前账户的状态摘要和创建入口，放在账户范围选择器旁。 */
+export function FleetSummary({ items }: { items: AccountDashboardItem[] }) {
   const pausedCount = items.filter((item) => !item.is_started).length
   const offCount = items.filter(needsAdjustmentAttention).length
-  const unknownCount = withIntegrity.filter((x) => x.item.is_started && x.integrity === 'unknown').length
+  const unknownCount = items.filter((item) => item.is_started && integrityOf(item).integrity === 'unknown').length
   // 自动账户偏离才提醒；暂停数量作为中性上下文，避免暗示全部到位。
   const rollup: { key: Integrity; text: string } =
     offCount > 0
@@ -186,22 +177,34 @@ export function FleetView({
           ? { key: 'unknown', text: `${items.length} 个账户 · ${pausedCount} 个已暂停` }
           : { key: 'aligned', text: `${items.length} 个账户 · 全部到位 · 系统正常` }
 
+  return <>
+    <span className={`inline-flex items-center gap-1.5 text-[17px] font-[640] ${INTEGRITY_TEXT_CLASS[rollup.key]}`}>
+      {rollup.key !== 'unknown' && INTEGRITY_ICON[rollup.key]} {rollup.text}
+    </span>
+    <Link
+      to="/setup/acct/channel"
+      className="inline-flex items-center gap-1.5 rounded-chip border border-line px-3 py-1.5 text-[13px] text-ink-2 transition-colors duration-150 hover:border-border-strong hover:text-ink-1 motion-reduce:transition-none"
+    >
+      <Plus size={14} aria-hidden />新建账户
+    </Link>
+  </>
+}
+
+/** 按状态排序的账户卡。 */
+export function FleetView({
+  items,
+  portfolioNames,
+  channels,
+}: {
+  items: AccountDashboardItem[]
+  portfolioNames: Map<number, string>
+  channels: ChannelCapability[]
+}) {
+  const withIntegrity = items.map((item) => ({ item, integrity: integrityOf(item).integrity }))
   const sorted = [...withIntegrity].sort((a, b) => (a.item.is_started ? INTEGRITY_ORDER[a.integrity] : 3) - (b.item.is_started ? INTEGRITY_ORDER[b.integrity] : 3))
 
   return (
     <section>
-      {/* 摘要与创建入口是一个左簇：按钮贴着状态句回答「要加一个在这里」，不甩到宽屏右缘。 */}
-      <div className="mx-0.5 my-2 mb-6 flex flex-wrap items-center gap-3">
-        <span className={`inline-flex items-center gap-1.5 text-[17px] font-[640] ${INTEGRITY_TEXT_CLASS[rollup.key]}`}>
-          {rollup.key !== 'unknown' && INTEGRITY_ICON[rollup.key]} {rollup.text}
-        </span>
-        <Link
-          to="/setup/acct/channel"
-          className="inline-flex items-center gap-1.5 rounded-chip border border-line px-3 py-1.5 text-[13px] text-ink-2 transition-colors duration-150 hover:border-border-strong hover:text-ink-1 motion-reduce:transition-none"
-        >
-          <Plus size={14} aria-hidden />新建账户
-        </Link>
-      </div>
       {sorted.map(({ item }) => (
         <FleetCard
           key={item.account_id}
@@ -214,11 +217,10 @@ export function FleetView({
   )
 }
 
-/** 舰队冷拉骨架：汇总行 + 两张与成品同形的账户卡灰块。 */
+/** 账户列表首次加载时的卡片骨架。 */
 export function FleetSkeleton() {
   return (
     <section aria-busy="true" aria-label="账户列表加载中">
-      <Skeleton className="mx-0.5 my-2 mb-6 h-6 w-64" />
       {[0, 1].map((i) => (
         <div key={i} className="mb-4 rounded-card border border-line bg-surface px-6 py-4">
           <div className="flex items-center gap-3">
