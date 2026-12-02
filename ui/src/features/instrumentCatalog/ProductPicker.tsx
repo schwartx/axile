@@ -1,11 +1,11 @@
 import { Search, X } from 'lucide-react'
-import { useId, useRef, useState, type ReactNode } from 'react'
+import { useId, useRef, useState } from 'react'
 import type { Product } from './catalogApi'
 
 export const inputStyle = 'min-h-9 min-w-0 rounded-[9px] border border-line bg-fill px-3 py-2 text-[13px] text-ink-1 outline-none focus:border-accent'
 
-export function ProductPicker({ products, selected, onChange, disabled, action }: {
-  products: Product[]; selected: string[]; onChange: (codes: string[]) => void; disabled: boolean; action: ReactNode
+export function ProductPicker({ products, selected, onChange, disabled }: {
+  products: Product[]; selected: string[]; onChange: (codes: string[]) => void; disabled: boolean
 }) {
   const id = useId()
   const input = useRef<HTMLInputElement>(null)
@@ -21,18 +21,25 @@ export function ProductPicker({ products, selected, onChange, disabled, action }
     setQuery('')
     setActive(0)
   }
-  return <div className="min-w-0 space-y-2">
-    <div className="flex flex-wrap items-start gap-2">
-    <div className="relative min-w-40 flex-1" onBlur={event => {
+  return <div className="relative w-80 max-w-full" onBlur={event => {
       if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false)
     }}>
-      <label htmlFor={id} className="sr-only">品种</label>
-      <Search size={15} aria-hidden className="pointer-events-none absolute top-2.5 left-3 text-ink-3" />
+      <label htmlFor={id} className="sr-only">搜索要下载的品种</label>
+      <div className={`${inputStyle} flex flex-wrap items-center gap-1.5 py-1.5 focus-within:border-accent`}>
+      <Search size={15} aria-hidden className="shrink-0 text-ink-3" />
+      {selected.map(code => <span key={code} className="inline-flex items-center gap-1 rounded bg-surface px-1.5 text-[12px]">
+        <span className="font-mono">{code}</span>
+        <button type="button" disabled={disabled} aria-label={`移除 ${code}`} className="cursor-pointer p-0.5 hover:text-ink-1 focus-visible:outline-accent"
+          onClick={() => {
+            onChange(selected.filter(item => item !== code))
+            window.requestAnimationFrame(() => input.current?.focus())
+          }}><X size={13} aria-hidden /></button>
+      </span>)}
       <input ref={input} id={id} role="combobox" aria-autocomplete="list" aria-expanded={expanded}
         aria-controls={expanded ? `${id}-options` : undefined}
         aria-activedescendant={expanded ? `${id}-${matches[active]?.code}` : undefined}
-        className={`${inputStyle} w-full pl-9`} value={query} disabled={disabled || selected.length >= 8}
-        placeholder={selected.length >= 8 ? '每次最多选择 8 个品种' : '输入品种代码或名称，如 rb、白银'} autoComplete="off"
+        className="min-w-20 flex-1 bg-transparent outline-none" value={query} disabled={disabled || selected.length >= 8}
+        placeholder={selected.length >= 8 ? '最多 8 个品种' : selected.length ? '添加品种' : '搜索要下载的品种，如 rb、白银'} autoComplete="off"
         onFocus={() => setFocused(true)} onChange={event => { setQuery(event.target.value); setActive(0); setFocused(true) }}
         onKeyDown={event => {
           if (event.nativeEvent.isComposing || !suggestionOpen) return
@@ -43,11 +50,13 @@ export function ProductPicker({ products, selected, onChange, disabled, action }
             const index = (active + (event.key === 'ArrowDown' ? 1 : -1) + matches.length) % matches.length
             setActive(index)
             document.getElementById(`${id}-${matches[index].code}`)?.scrollIntoView({ block: 'nearest' })
-          } else if (event.key === 'Enter' && matches[active]) {
-            event.preventDefault(); pick(matches[active].code)
+          } else if (event.key === 'Enter') {
+            event.preventDefault()
+            if (matches[active]) pick(matches[active].code)
           }
         }} />
-      {suggestionOpen && <div data-product-suggestions
+      </div>
+      {suggestionOpen && <div
         className="absolute inset-x-0 top-full z-10 mt-1 rounded-lg border border-line bg-surface p-1 shadow-md">
       {expanded ? <ul id={`${id}-options`} role="listbox" aria-label="品种联想" className="max-h-28 overflow-auto">
         {matches.map(({ code, name }, index) => <li key={code} id={`${id}-${code}`} role="option"
@@ -58,17 +67,4 @@ export function ProductPicker({ products, selected, onChange, disabled, action }
       </ul> : <p role="status" className="px-2 py-1.5 text-[12px] text-ink-2">没有可选的匹配品种</p>}
       </div>}
     </div>
-    {action}
-    </div>
-    {!!selected.length && <ul aria-label="已选品种" className="flex flex-wrap gap-1.5">
-      {selected.map(code => <li key={code} className="inline-flex items-center gap-1.5 rounded-md bg-fill px-2 text-[12px] text-ink-2">
-        {products.find(product => product.code === code)?.name ?? code} <span className="font-mono">{code}</span>
-        <button type="button" disabled={disabled} aria-label={`移除 ${code}`} className="cursor-pointer p-1 hover:text-ink-1 focus-visible:outline-accent"
-          onClick={() => {
-            onChange(selected.filter(item => item !== code))
-            window.requestAnimationFrame(() => input.current?.focus())
-          }}><X size={13} aria-hidden /></button>
-      </li>)}
-    </ul>}
-  </div>
 }

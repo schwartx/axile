@@ -1,5 +1,5 @@
 import { Download } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { ChoiceGroup } from '@/components/ui/ChoiceGroup'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { Select } from '@/components/ui/Select'
@@ -15,7 +15,9 @@ export const catalogButton = 'inline-flex min-h-9 shrink-0 cursor-pointer items-
 const sources = [{ value: 'tq', label: '天勤' }, { value: 'ctp', label: 'CTP 账户' }] as const
 type Source = typeof sources[number]['value']
 
-export function CatalogDownload({ onSaved, onBusy }: { onSaved: (message: string) => void; onBusy: (busy: boolean) => void }) {
+export function CatalogDownload({ open, toggle, onSaved, onBusy }: {
+  open: boolean; toggle: ReactNode; onSaved: (message: string) => void; onBusy: (busy: boolean) => void
+}) {
   const [source, setSource] = useState<Source>('tq')
   const [products, setProducts] = useState<Product[]>([])
   const [selected, setSelected] = useState<string[]>([])
@@ -65,8 +67,11 @@ export function CatalogDownload({ onSaved, onBusy }: { onSaved: (message: string
     } finally { setBusy(false); onBusy(false) }
   }
 
-  return <form className="shrink-0 space-y-3 border-t border-line py-3" onSubmit={event => { event.preventDefault(); void download() }}>
+  if (!open) return null
+  return <form className="shrink-0 space-y-2 pb-3" onSubmit={event => { event.preventDefault(); void download() }}>
     <div className="flex flex-wrap items-center gap-2">
+      <ProductPicker products={products} selected={selected} onChange={setSelected} disabled={busy || !products.length} />
+      {toggle}
       <ChoiceGroup ariaLabel="资料来源" variant="compact" value={source} options={[...sources]} disabled={busy}
       onChange={value => { setSource(value); setError(null) }} />
       <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
@@ -82,16 +87,11 @@ export function CatalogDownload({ onSaved, onBusy }: { onSaved: (message: string
             <AccountConnectionStatus accountId={connectionAccount} />
           </fieldset>}
       </div>
-    </div>
-    <ProductPicker products={products} selected={selected} onChange={setSelected} disabled={busy || !products.length}
-      action={<div className="ml-auto flex min-h-9 flex-wrap items-center justify-end gap-2">
-        {connectionAccount !== null && !ready && !connectionBusy && connection.status !== 'connecting' && connection.status !== 'recovering' &&
-          <span className="text-[12px] text-ink-2">{connection.status === 'unknown' ? '等待连接状态' : '请先连接账户'}</span>}
-        <button type="submit" className={`${catalogButton} min-w-32 border-accent bg-accent-soft`}
+      <button type="submit" className={`${catalogButton} border-accent bg-accent-soft`}
           disabled={busy || !selected.length || accountId === null || (source === 'ctp' && !ready)}>
           <Download size={15} aria-hidden />{busy ? '下载中…' : selected.length ? `下载 ${selected.length} 个品种` : '下载所选品种'}
         </button>
-      </div>} />
+    </div>
     {productError != null && <ErrorNotice title="品种列表读取失败" intent="read" error={productError} variant="compact" onRetry={() => setProductRetry(value => value + 1)} />}
     {error != null && <ErrorNotice title="操作失败" intent="mutation" error={error} variant="compact" />}
   </form>
