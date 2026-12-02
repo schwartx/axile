@@ -7,10 +7,10 @@
 from __future__ import annotations
 
 import asyncio
+import ssl
 import traceback
 import uuid
 
-import aiohttp
 import loguru
 
 from axile.common.config import settings
@@ -123,6 +123,8 @@ async def get_external_ip() -> str:
     str
         获取成功时返回 IPv4 地址；所有服务都失败时返回空字符串。
     """
+    import httpx
+
     ip_services = [
         "https://ip.sb",
         "https://ifconfig.me",
@@ -131,30 +133,36 @@ async def get_external_ip() -> str:
         "http://ip.6655.com/ip.aspx",
         "https://cip.cc",
     ]
-    timeout = aiohttp.ClientTimeout(total=5)
-
     for service in ip_services:
         try:
-            async with aiohttp.ClientSession(timeout=timeout) as session:
-                async with session.get(service) as response:
-                    if response.status != 200:
-                        continue
+            async with (
+                asyncio.timeout(5),
+                httpx.AsyncClient(
+                    timeout=None,
+                    verify=ssl.create_default_context(),
+                    trust_env=False,
+                    follow_redirects=True,
+                    max_redirects=10,
+                ) as client,
+            ):
+                response = await client.get(service)
+                if response.status_code != 200:
+                    continue
 
-                    ip_text = await response.text()
-                    ip = ip_text.strip()
-                    if service == "https://cip.cc":
-                        continue
-                    if service == "http://myip.ipip.net":
-                        import re
+                ip = response.text.strip()
+                if service == "https://cip.cc":
+                    continue
+                if service == "http://myip.ipip.net":
+                    import re
 
-                        match = re.search(r"(\d+\.\d+\.\d+\.\d+)", ip)
-                        if match:
-                            ip = match.group(1)
+                    match = re.search(r"(\d+\.\d+\.\d+\.\d+)", ip)
+                    if match:
+                        ip = match.group(1)
 
-                    if ip and "." in ip and len(ip.split(".")) == 4:
-                        parts = ip.split(".")
-                        if all(part.isdigit() and 0 <= int(part) <= 255 for part in parts):
-                            return ip
+                if ip and "." in ip and len(ip.split(".")) == 4:
+                    parts = ip.split(".")
+                    if all(part.isdigit() and 0 <= int(part) <= 255 for part in parts):
+                        return ip
         except asyncio.TimeoutError:
             loguru.logger.warning(f"获取外部IP超时: {service}")
         except Exception as exc:
