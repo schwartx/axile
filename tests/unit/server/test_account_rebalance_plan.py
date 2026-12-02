@@ -38,8 +38,8 @@ def _client(monkeypatch, target, assets, *, quantities, target_mode="weight", si
     latest = AsyncMock(return_value=snapshot)
     monkeypatch.setattr(account_execution, "get_latest_account_target_snapshot", latest)
     native = AsyncMock(
-        return_value={
-            "1": {
+        return_value=target_sizing.resolve_account_target(
+            {
                 "snapshot": snapshot,
                 "previous": [],
                 "executions": {
@@ -58,8 +58,9 @@ def _client(monkeypatch, target, assets, *, quantities, target_mode="weight", si
                         },
                     }
                 },
-            }
-        }
+            },
+            str,
+        )
     )
     monkeypatch.setattr(target_sizing, "native_operation", native)
     monkeypatch.setattr(
@@ -104,8 +105,12 @@ def test_rebalance_plan_distinguishes_unknown_positions_from_flat(
     latest.assert_awaited_once_with(1, 7)
     if known:
         native.assert_awaited_once_with(
-            "target_operation",
-            {"op": "account_evidence", "pairs": [{"account_id": 1, "portfolio_id": 7, "snapshot_id": 2}]},
+            "account_target_view",
+            {
+                "channel": "ctp",
+                "pairs": [{"account_id": 1, "portfolio_id": 7, "snapshot_id": 2}],
+            },
+            target_sizing.canonical_target_symbols,
         )
     else:
         native.assert_not_awaited()

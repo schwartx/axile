@@ -25,9 +25,13 @@ pub mod dashboard;
 pub(crate) mod database_probe;
 pub mod error;
 pub(crate) mod evidence_ops;
+#[cfg(feature = "python")]
+mod evidence_zip;
 pub(crate) mod execution_ops;
 pub(crate) mod execution_reads;
 pub(crate) mod execution_replay;
+#[cfg(feature = "python")]
+mod execution_replay_pages;
 #[cfg(feature = "python")]
 mod execution_replay_python;
 mod execution_replay_raw;
@@ -74,6 +78,7 @@ pub mod submissions;
 pub(crate) mod supplements;
 pub mod symbols;
 pub(crate) mod target_ops;
+mod target_view;
 pub(crate) mod time_check;
 pub(crate) mod time_us;
 pub(crate) mod transfer_ops;

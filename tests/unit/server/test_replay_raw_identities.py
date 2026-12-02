@@ -468,6 +468,7 @@ def test_dependency_routes_are_exposed_with_the_same_frozen_context(source, monk
         ]:
             response = client.post(f"/account/executions/E/replay/raw/{operation}", json={**view, **fields})
             assert response.status_code == 200, response.text
+            assert response.headers["content-type"] == "application/json"
             assert response.json()["index_generation"] == view["index_generation"]
 
 

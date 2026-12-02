@@ -2,6 +2,7 @@
 
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde_json::{json, Map, Value};
+use std::collections::HashMap;
 use std::path::Path;
 
 use crate::business_facts_ops::encode;
@@ -188,26 +189,29 @@ fn views(connection: &Connection, heads: Vec<Value>) -> Result<Vec<Value>, Analy
         .map_err(sql)?;
     let rows = statement
         .query_map([ids], |row| {
-            Ok(json!({
-                "snapshot_id": row.get::<_, i64>(0)?,
-                "role": row.get::<_, String>(1)?,
-                "map_key": row.get::<_, String>(2)?,
-                "value": row.get::<_, Option<f64>>(3)?,
-                "audit_evidence": json_column(row, "audit_evidence")?,
-            }))
+            let snapshot_id = row.get::<_, i64>(0)?;
+            Ok((
+                snapshot_id,
+                json!({
+                    "snapshot_id": snapshot_id,
+                    "role": row.get::<_, String>(1)?,
+                    "map_key": row.get::<_, String>(2)?,
+                    "value": row.get::<_, Option<f64>>(3)?,
+                    "audit_evidence": json_column(row, "audit_evidence")?,
+                }),
+            ))
         })
-        .map_err(sql)?
-        .collect::<Result<Vec<_>, _>>()
         .map_err(sql)?;
+    let mut children = HashMap::<i64, Vec<Value>>::new();
+    for row in rows {
+        let (id, row) = row.map_err(sql)?;
+        children.entry(id).or_default().push(row);
+    }
     heads
         .into_iter()
         .map(|head| {
-            let children: Vec<_> = rows
-                .iter()
-                .filter(|row| row["snapshot_id"] == head["id"])
-                .cloned()
-                .collect();
-            snapshot_view(head, &children)
+            let rows = children.remove(&integer(&head, "id")?).unwrap_or_default();
+            snapshot_view(head, &rows)
         })
         .collect()
 }
@@ -328,50 +332,6 @@ pub(crate) fn previous_account_target_snapshots(
     views(connection, heads)
 }
 
-fn sizing_row_ready(row: &Value, mode: &str) -> bool {
-    if row["status"] != "SIZED"
-        || row
-            .get("sizing_mode")
-            .and_then(Value::as_str)
-            .unwrap_or("weight")
-            != mode
-        || !row["reason_code"].is_string()
-        || !row["target_quantity"].as_f64().is_some_and(f64::is_finite)
-    {
-        return false;
-    }
-    let numeric_fields = [
-        "account_weight",
-        "equity",
-        "reference_price",
-        "unit_multiplier",
-        "unit_notional",
-        "target_notional",
-        "raw_quantity",
-        "current_quantity",
-        "quantity_step",
-        "min_quantity",
-        "min_notional",
-    ];
-    let finite = numeric_fields.iter().all(|field| {
-        row.get(*field)
-            .is_none_or(|value| value.is_null() || value.as_f64().is_some_and(f64::is_finite))
-    });
-    // Python validates conversion payloads; ambiguous shapes must retain fallback history.
-    let conversion_ready = row.get("value_conversion").is_none_or(|value| {
-        value.is_null()
-            || (value.is_object()
-                && ["price_currency", "value_currency"]
-                    .iter()
-                    .all(|key| value[*key].as_str().is_some_and(|s| !s.is_empty()))
-                && value["rate"]
-                    .as_f64()
-                    .is_some_and(|rate| rate.is_finite() && rate > 0.0)
-                && value.get("reference").is_none_or(Value::is_object))
-    });
-    finite && conversion_ready
-}
-
 fn sizing_complete(snapshot: &Value, evidence: &Value) -> bool {
     if snapshot["source"] != "execution" || evidence["record_id"].is_null() {
         return false;
@@ -389,8 +349,38 @@ fn sizing_complete(snapshot: &Value, evidence: &Value) -> bool {
     weights
         .iter()
         .all(|(key, value)| value.as_f64().is_some_and(f64::is_finite) && rows.contains_key(key))
-        && rows.values().all(|row| sizing_row_ready(row, mode))
+        && rows
+            .values()
+            .all(|row| crate::target_view::ready_row(row, mode))
         && snapshot.get("audit_evidence").is_none()
+}
+
+fn target_history(
+    connection: &Connection,
+    account_id: i64,
+    snapshot: &Value,
+) -> Result<Vec<Value>, AnalysisError> {
+    let query = format!(
+        "SELECT {HEAD_COLUMNS} FROM target_weight_snapshot
+        WHERE account_id=?1 AND portfolio_id=?2 AND id<?3 AND target_mode=?4
+            AND normalized_weights_kind NOT IN ('null','missing') AND execution_id IS NOT NULL
+        ORDER BY id DESC LIMIT 50"
+    );
+    let mut statement = connection.prepare(&query).map_err(sql)?;
+    let heads = statement
+        .query_map(
+            params![
+                account_id,
+                integer(snapshot, "portfolio_id")?,
+                integer(snapshot, "id")?,
+                text(snapshot, "target_mode")?
+            ],
+            head,
+        )
+        .map_err(sql)?
+        .collect::<Result<_, _>>()
+        .map_err(sql)?;
+    views(connection, heads)
 }
 
 fn account_bundle(connection: &Connection, snapshot: Value) -> Result<Value, AnalysisError> {
@@ -414,27 +404,7 @@ fn account_bundle(connection: &Connection, snapshot: Value) -> Result<Value, Ana
         executions.insert(execution_id.into(), evidence);
     }
     let candidates = if load_history {
-        let query = format!(
-            "SELECT {HEAD_COLUMNS} FROM target_weight_snapshot
-            WHERE account_id=?1 AND portfolio_id=?2 AND id<?3 AND target_mode=?4
-                AND normalized_weights_kind NOT IN ('null','missing') AND execution_id IS NOT NULL
-            ORDER BY id DESC LIMIT 50"
-        );
-        let mut statement = connection.prepare(&query).map_err(sql)?;
-        let heads = statement
-            .query_map(
-                params![
-                    account_id,
-                    integer(&snapshot, "portfolio_id")?,
-                    integer(&snapshot, "id")?,
-                    text(&snapshot, "target_mode")?
-                ],
-                head,
-            )
-            .map_err(sql)?
-            .collect::<Result<_, _>>()
-            .map_err(sql)?;
-        views(connection, heads)?
+        target_history(connection, account_id, &snapshot)?
     } else {
         Vec::new()
     };
@@ -443,8 +413,7 @@ fn account_bundle(connection: &Connection, snapshot: Value) -> Result<Value, Ana
         let execution_id = text(&prior, "execution_id")?;
         let evidence =
             crate::execution_reads::target_sizing_on(connection, execution_id, Some(account_id))?;
-        // An exact match also matches after plugin canonicalization. Earlier aliases
-        // stay in order so Python can prefer a newer equivalent target.
+        // 原始证据包保留该快照之前的候选，供使用别名的调用方自行比较。
         let complete_match = prior["normalized_weights"] == snapshot["normalized_weights"]
             && sizing_complete(&prior, &evidence);
         executions.insert(execution_id.into(), evidence);
@@ -461,6 +430,45 @@ pub(crate) fn account_evidence_on(
     connection: &Connection,
     pairs: &Value,
 ) -> Result<Value, AnalysisError> {
+    map_account_targets(connection, pairs, |_, snapshot| {
+        account_bundle(connection, snapshot.clone())
+    })
+    .map(Value::Object)
+}
+
+pub(crate) fn account_targets_on<'a>(
+    connection: &Connection,
+    pairs: &Value,
+    canonicalize: Option<&crate::target_view::Canonicalize<'_>>,
+    channel: impl Fn(i64) -> &'a str,
+) -> Result<Map<String, Value>, AnalysisError> {
+    map_account_targets(connection, pairs, |account_id, snapshot| {
+        crate::target_view::project(
+            snapshot,
+            channel(account_id),
+            canonicalize,
+            || {
+                if snapshot["execution_id"].is_null()
+                    && snapshot["normalized_weights"]
+                        .as_object()
+                        .is_some_and(Map::is_empty)
+                {
+                    return Ok(Vec::new());
+                }
+                target_history(connection, account_id, snapshot)
+            },
+            |execution| {
+                crate::execution_reads::target_sizing_on(connection, execution, Some(account_id))
+            },
+        )
+    })
+}
+
+fn map_account_targets(
+    connection: &Connection,
+    pairs: &Value,
+    mut project: impl FnMut(i64, &Value) -> Result<Value, AnalysisError>,
+) -> Result<Map<String, Value>, AnalysisError> {
     let pairs = pairs
         .as_array()
         .ok_or_else(|| invalid("pairs 必须是数组"))?;
@@ -474,7 +482,7 @@ pub(crate) fn account_evidence_on(
         }
     }
     if pairs.is_empty() {
-        return Ok(json!({}));
+        return Ok(Map::new());
     }
     let query = format!("WITH pairs AS (SELECT json_extract(value,'$.account_id') AS account_id,
             json_extract(value,'$.portfolio_id') AS portfolio_id,json_extract(value,'$.snapshot_id') AS snapshot_id FROM json_each(?1))
@@ -507,12 +515,13 @@ pub(crate) fn account_evidence_on(
                     && snapshot["portfolio_id"] == pair["portfolio_id"]
             }),
         };
+        let account_id = integer(pair, "account_id")?;
         result.insert(
-            integer(pair, "account_id")?.to_string(),
-            account_bundle(connection, selected.cloned().unwrap_or(Value::Null))?,
+            account_id.to_string(),
+            project(account_id, selected.unwrap_or(&Value::Null))?,
         );
     }
-    Ok(Value::Object(result))
+    Ok(result)
 }
 
 fn signal_exists(
@@ -653,6 +662,47 @@ mod tests {
             "calculated_at":"2026-10-23T09:00:00Z"}),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn target_view_reads_only_matching_sizings_and_prefers_newer_aliases() {
+        let connection = Connection::open_in_memory().unwrap();
+        evidence_schema(&connection);
+        evidence_snapshot(&connection, 2, 7, "weight", Some("older"));
+        let aliased = evidence_snapshot(&connection, 2, 7, "weight", Some("aliased"));
+        let mismatch = evidence_snapshot(&connection, 2, 7, "weight", Some("mismatch"));
+        let current = evidence_snapshot(&connection, 2, 7, "weight", None);
+        connection.execute(
+            "UPDATE target_weight_snapshot_weight SET map_key='channel-native' WHERE snapshot_id=?1",
+            [aliased["id"].as_i64().unwrap()],
+        ).unwrap();
+        connection.execute(
+            "UPDATE target_weight_snapshot_weight SET value=2 WHERE snapshot_id=?1 AND role='normalized_weights'",
+            [mismatch["id"].as_i64().unwrap()],
+        ).unwrap();
+        // Reading either discarded execution's artifact would fail its schema version decode.
+        connection
+            .execute_batch(
+                "INSERT INTO execution_artifact VALUES
+            ('mismatch','target_snapshot','unread','{}'),('older','target_snapshot','unread','{}');
+            INSERT INTO executerecord VALUES(10,2,'aliased',NULL,NULL);",
+            )
+            .unwrap();
+        crate::business_facts_ops::result_symbols::write_result_symbols(
+            &connection, 10, &json!({"symbol_results":{"channel-native":{"sizing":{
+                "sizing_mode":"weight","status":"SIZED","reason_code":"COMMON.SIZING.EXACT","target_quantity":0
+            }}}}),
+        ).unwrap();
+        let aliases = |_: &str, names: Vec<String>| {
+            Ok(names
+                .into_iter()
+                .map(|name| (name, "native".into()))
+                .collect())
+        };
+        let pairs = json!([{"account_id":2,"portfolio_id":7,"snapshot_id":current["id"]}]);
+        let views = account_targets_on(&connection, &pairs, Some(&aliases), |_| "ctp").unwrap();
+        assert_eq!(views["2"]["sizing"]["execution_id"], "aliased");
+        assert_eq!(views["2"]["quantities"]["native"], 0.0);
     }
 
     #[test]

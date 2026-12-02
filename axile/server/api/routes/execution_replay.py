@@ -19,15 +19,15 @@ router = APIRouter()
 
 
 class _HeldResponse(Response):
-    def __init__(self, body, release, check):
+    def __init__(self, body, release, check, *, binary):
         headers = {"Cache-Control": "no-store"}
         if hasattr(check, "usage"):
             headers["X-Replay-Usage"] = json.dumps(check.usage(), separators=(",", ":"))
-        if isinstance(body, bytes):
+        if binary:
             headers["Content-Encoding"] = "identity"
         super().__init__(
-            body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode(),
-            media_type="application/octet-stream" if isinstance(body, bytes) else "application/json",
+            body,
+            media_type="application/octet-stream" if binary else "application/json",
             headers=headers,
         )
         self.release = release
@@ -92,9 +92,9 @@ async def replay_raw(execution_id: str, operation: str, request: Request):
         }:
             raise HTTPException(404, detail="REPLAY_OPERATION")
         result, release, check = await run_in_threadpool(
-            reader.read, replay_root(), account, execution_id, {**value, "operation": operation}
+            reader.read, replay_root(), account, execution_id, {**value, "operation": operation}, encode_json=True
         )
-        return _HeldResponse(result, release, check)
+        return _HeldResponse(result, release, check, binary=operation in {"block", "blocks"})
     except reader.ReadError as exc:
         raise HTTPException(exc.status, detail={"code": exc.code, "message": exc.code}) from exc
     except (ValueError, TypeError, KeyError) as exc:

@@ -277,12 +277,28 @@ fn pending_order_terminals(
     account_id: i64,
 ) -> Result<Value, AnalysisError> {
     // 阶段首批和全量快照都带 start_volume。从最近的起点按订单号折叠后续变化。
+    // 已核对的组只有出现核对后的柜台终态才可能通过末尾的 HAVING。
     let mut statement = connection.prepare(
-        "WITH checkpoints AS (
+        "WITH checked AS (
+            SELECT execution_id,symbol,max(id) AS id FROM execution_event
+            WHERE account_id=?1 AND event_type='ORDER_POSITION_RECONCILED' GROUP BY execution_id,symbol
+        ), last_exchange AS (
+            SELECT execution_id,symbol,max(id) AS id FROM execution_event
+            WHERE account_id=?1 AND event_type='ORDER_TERMINAL'
+              AND reason_family='EXCHANGE' AND status='SUCCESS'
+              AND json_type(details,'$.order.terminal_status')='text'
+            GROUP BY execution_id,symbol
+        ), settled AS MATERIALIZED (
+            SELECT c.execution_id,c.symbol FROM checked c
+            LEFT JOIN last_exchange t USING(execution_id,symbol)
+            WHERE t.id IS NULL OR t.id<=c.id
+        ), checkpoints AS (
             SELECT id,execution_id,symbol,json_extract(details,'$.start_volume') AS start_volume,
                    row_number() OVER (PARTITION BY execution_id,symbol ORDER BY id DESC) AS rank
             FROM execution_event WHERE account_id=?1 AND event_type='POSITION_CHECKPOINT'
               AND json_type(details,'$.start_volume') IN ('integer','real')
+              AND NOT EXISTS (SELECT 1 FROM settled z
+                              WHERE z.execution_id=execution_event.execution_id AND z.symbol=execution_event.symbol)
         ), changes AS (
             SELECT e.execution_id,e.algorithm,e.symbol,json_extract(o.value,'$.order_id') AS order_id,
                    s.start_volume,o.value AS body,json_type(e.details,'$.expected_volume') IS NULL AS delta,
@@ -302,6 +318,7 @@ fn pending_order_terminals(
             FROM executerecord r JOIN execution_symbol_result s ON s.record_id=r.id
             JOIN execution_order o ON o.record_id=r.id AND o.path=s.path || '/orders'
             WHERE r.account_id=?1 AND o.kind='object'
+              AND NOT EXISTS (SELECT 1 FROM settled z WHERE z.execution_id=r.execution_id AND z.symbol=s.map_key)
         ), exchange AS (
             SELECT id,execution_id,symbol,order_id,json_extract(details,'$.order') AS body,
                    json_extract(details,'$.order.filled_volume') AS filled,
@@ -310,9 +327,8 @@ fn pending_order_terminals(
             FROM execution_event WHERE account_id=?1 AND event_type='ORDER_TERMINAL'
               AND reason_family='EXCHANGE' AND status='SUCCESS'
               AND json_type(details,'$.order.terminal_status')='text'
-        ), checked AS (
-            SELECT execution_id,symbol,max(id) AS id FROM execution_event
-            WHERE account_id=?1 AND event_type='ORDER_POSITION_RECONCILED' GROUP BY execution_id,symbol
+              AND NOT EXISTS (SELECT 1 FROM settled z
+                              WHERE z.execution_id=execution_event.execution_id AND z.symbol=execution_event.symbol)
         ), candidates AS (
             SELECT execution_id,symbol,order_id,algorithm FROM current_orders
             UNION
@@ -324,6 +340,7 @@ fn pending_order_terminals(
             UNION
             SELECT p.execution_id,p.symbol,p.order_id,p.algorithm FROM execution_event p
             WHERE p.account_id=?1 AND p.event_type='ORDER_TERMINAL_PENDING'
+              AND NOT EXISTS (SELECT 1 FROM settled z WHERE z.execution_id=p.execution_id AND z.symbol=p.symbol)
               AND NOT EXISTS (
                   SELECT 1 FROM execution_event e JOIN json_each(e.details,'$.orders') o
                   WHERE e.account_id=?1 AND e.execution_id=p.execution_id AND e.symbol=p.symbol
@@ -528,6 +545,53 @@ mod tests {
             CREATE TABLE execution_input_target(input_id TEXT,role TEXT,map_key TEXT,value REAL);").unwrap();
         connection.execute_batch("CREATE TABLE execution_intent(execution_id TEXT,account_id INTEGER,kind TEXT,trigger_source TEXT,status TEXT,channel TEXT,algorithm TEXT,payload TEXT,created_at_us INTEGER,started_at_us INTEGER,finished_at_us INTEGER,error TEXT,cancel_requested_at_us INTEGER,cancel_reason TEXT,terminate_mode TEXT);").unwrap();
         connection
+    }
+
+    #[test]
+    fn settled_order_history_is_pruned_and_late_fill_still_reopens() {
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+
+        let connection = fixture();
+        connection.execute_batch(r#"
+            CREATE TABLE execution_symbol_result(record_id INTEGER,path TEXT,map_key TEXT,algorithm TEXT,audit_evidence TEXT);
+            CREATE TABLE execution_order(record_id INTEGER,path TEXT,kind TEXT,order_id TEXT,symbol TEXT,
+                direction TEXT,order_type TEXT,price REAL,volume REAL,filled_volume REAL,status TEXT,extra TEXT);
+            CREATE TABLE business_trade(record_id INTEGER,collection_path TEXT,order_id TEXT,trade_volume REAL);
+            CREATE TABLE execution_event(
+                id INTEGER PRIMARY KEY,account_id INTEGER,execution_id TEXT,symbol TEXT,
+                algorithm TEXT,order_id TEXT,event_type TEXT,reason_family TEXT,status TEXT,details TEXT
+            );
+            CREATE INDEX event_by_account ON execution_event(account_id,id);
+            CREATE INDEX event_by_type ON execution_event(event_type,id);
+            WITH RECURSIVE history(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM history WHERE n<1000),
+            evidence(ordinal,kind,body) AS (VALUES
+                (1,'POSITION_CHECKPOINT','{"start_volume":0,"expected_volume":1,"orders":[{"order_id":"o","status":"已成交","filled_volume":1}]}'),
+                (2,'ORDER_TERMINAL','{"order":{"terminal_status":"已成交","filled_volume":1}}'),
+                (3,'ORDER_POSITION_RECONCILED','{"expected_volume":1}')
+            )
+            INSERT INTO execution_event SELECT 3*n+ordinal,1,'closed'||n,'rb','SINGLE-MAKER','o',kind,'EXCHANGE','SUCCESS',body
+            FROM history CROSS JOIN evidence;
+            INSERT INTO execution_event VALUES
+                (4001,1,'late','rb','SINGLE-MAKER','o','POSITION_CHECKPOINT','EXCHANGE','SUCCESS',
+                    '{"start_volume":0,"expected_volume":0,"orders":[{"order_id":"o","status":"已撤销","filled_volume":0}]}'),
+                (4002,1,'late','rb','SINGLE-MAKER','o','ORDER_POSITION_RECONCILED','EXCHANGE','SUCCESS','{"expected_volume":0}'),
+                (4003,1,'late','rb','SINGLE-MAKER','o','ORDER_TERMINAL','EXCHANGE','SUCCESS',
+                    '{"order":{"terminal_status":"已成交","filled_volume":1}}');
+        "#).unwrap();
+        let steps = Arc::new(AtomicUsize::new(0));
+        let budget = Arc::clone(&steps);
+        connection.progress_handler(
+            100,
+            Some(move || budget.fetch_add(100, Ordering::Relaxed) >= 1_000_000),
+        );
+        let groups = pending_order_terminals(&connection, 1).unwrap();
+        assert_eq!(groups.as_array().unwrap().len(), 1);
+        assert_eq!(groups[0]["execution_id"], "late");
+        assert_eq!(groups[0]["pending"]["o"]["filled_volume"], 1);
+        assert!(steps.load(Ordering::Relaxed) < 1_000_000);
     }
 
     #[test]

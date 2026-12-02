@@ -326,7 +326,7 @@ def test_bounded_binary_batch_checks_generation_and_accounts_payload_separately(
 
 def test_send_owns_credit_until_stopped(recording):
     path, owner, token = recording
-    result, release, check = reader.read(path, 7, "E", {**token, "operation": "manifest"})
+    result, release, check = reader.read(path, 7, "E", {**token, "operation": "manifest"}, encode_json=True)
     task = owner.sessions[token["session"]].root
 
     async def exercise():
@@ -337,7 +337,9 @@ def test_send_owns_credit_until_stopped(recording):
                 entered.set()
                 await finish.wait()
 
-        response = asyncio.create_task(_HeldResponse(result, release, check)({"type": "http"}, None, send))
+        response = asyncio.create_task(
+            _HeldResponse(result, release, check, binary=False)({"type": "http"}, None, send)
+        )
         await asyncio.wait_for(entered.wait(), 1)
         receipt = owner.control(7, "E", {**token, "operation": "seal"})
         assert receipt["state"] == "stopping" and task.active == 1
@@ -431,7 +433,7 @@ def test_send_timeout_is_idle_progress_not_total_response_time(recording):
                 await asyncio.sleep(0.75)
                 sent.append(len(message["body"]))
 
-        await _HeldResponse(b"x" * (3 * 64 * 1024), release, check)({"type": "http"}, None, send)
+        await _HeldResponse(b"x" * (3 * 64 * 1024), release, check, binary=True)({"type": "http"}, None, send)
 
     asyncio.run(exercise())
     assert sent == [64 * 1024] * 3

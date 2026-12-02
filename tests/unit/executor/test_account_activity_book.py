@@ -1,5 +1,7 @@
 """账户记录跨 execution 保留、成交去重及有界缓存。"""
 
+from unittest.mock import Mock
+
 import pytest
 
 from axile.common.serialization import copy_data
@@ -42,6 +44,15 @@ def test_partial_fills_are_independent_and_queries_do_not_duplicate_callbacks():
         )
     assert len(book.snapshot()["trades"]) == 2
     assert sum(trade.trade_volume for trade in book.snapshot()["trades"]) == 2
+
+
+def test_complete_native_averages_and_unfilled_orders_do_not_read_trades(monkeypatch):
+    book = AccountActivityBook()
+    trades = Mock(wraps=book._trades)
+    monkeypatch.setattr(book, "_trades", trades)
+    orders = [order(status="已成交", filled_volume=3, avg_price=100), order("ag2612", status="待成交")]
+    assert book.enrich_orders(orders) == (orders, 0)
+    trades.values.assert_not_called()
 
 
 def test_failures_do_not_change_order_state_and_all_caches_are_bounded():
