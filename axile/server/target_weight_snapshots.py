@@ -25,6 +25,7 @@ async def append_target_weight_snapshot(
     execution_id: str | None = None,
     signal_quantities: dict[str, float] | None = None,
     sizing_prices: dict[str, float] | None = None,
+    portfolio_closed_symbols: list[str] | None = None,
 ) -> dict[str, Any]:
     """由 Rust 一次提交快照头和权重明细。"""
     return await native_operation(
@@ -41,6 +42,7 @@ async def append_target_weight_snapshot(
             "calculated_at": now_str(),
             **({"signal_quantities": signal_quantities} if signal_quantities is not None else {}),
             **({"sizing_prices": sizing_prices} if sizing_prices is not None else {}),
+            **({"portfolio_closed_symbols": portfolio_closed_symbols} if portfolio_closed_symbols else {}),
         },
     )
 

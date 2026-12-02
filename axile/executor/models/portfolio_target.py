@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal, cast
 
 from axile.common.serialization import parse_input, provided_fields, to_payload
@@ -28,6 +28,7 @@ class PortfolioTarget:
 
     mode: TargetMode = "weight"
     targets: dict[str, float]
+    closed_symbols: list[str] = field(default_factory=list)
 
     @classmethod
     def validate_targets(cls, value: object) -> dict[str, float]:
@@ -50,7 +51,7 @@ class PortfolioTarget:
     def from_result(cls, result: object) -> PortfolioTarget:
         """旧字典按权重解释，显式返回值必须完整声明口径与目标。"""
         if isinstance(result, cls):
-            result = to_payload(result)
+            return parse_input(cls, to_payload(result) | {"targets": cls.validate_targets(result.targets)})
         if not isinstance(result, dict):
             raise TypeError(f"calculate_portfolio 必须返回目标字典，实际返回 {type(result).__name__}")
         if isinstance(result.get("mode"), str) or isinstance(result.get("targets"), dict):

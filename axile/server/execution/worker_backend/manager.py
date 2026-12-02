@@ -1336,7 +1336,9 @@ class WorkerBackendManager:
             result = response.output_payload["portfolio_result"]
             if isinstance(result, PortfolioFunctionError):
                 raise result
-            return _normalize_target(result)
+            target = _normalize_target(result)
+            target.closed_symbols = cast("list[str]", response.output_payload.get("portfolio_closed_symbols", []))
+            return target
         except Exception as exc:
             if not (trial and isinstance(exc, PortfolioFunctionError) and exc.error_scope is None):
                 await self.drop_account(_require_account_id(account))

@@ -1659,6 +1659,14 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             calendar_is_open=lambda day: calendar.is_open(calendar_id, day),
         ).reason_code
 
+    def closed_portfolio_symbol(self, symbol: str) -> str | None:
+        """用合约目录确认组合标的休市，不订阅行情。"""
+        normalized = self._normalize_ctp_symbol(symbol)
+        if normalized not in self._instruments:
+            self._ensure_instrument_symbols([symbol], timeout=min(self._timeout, 3.0))
+            normalized = self._normalize_ctp_symbol(symbol)
+        return normalized if self._get_ctp_session_block_reason(normalized) == "CTP.SESSION.CLOSED" else None
+
     @override
     def _normalize_connected_standard_input(self, standard_input: UnifiedStandardInput) -> UnifiedStandardInput:
         """使用 CTP 合约目录规范化郑商所四位年份期货/期权代码。"""
