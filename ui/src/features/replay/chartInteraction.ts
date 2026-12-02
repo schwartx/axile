@@ -1,3 +1,4 @@
+import { zoomPriceAt } from '@/components/viz/canvasViewport'
 import { replayOnBookOrder, replayPriceY, replayTimeX, type ReplayChartLayout } from '@/features/replay/chartGeometry'
 import type { ReplayCursor, ReplayOrder, ReplayProjection, ReplayRange, ReplayTrade } from '@/features/replay/types'
 import type { ReplayPriceView } from '@/features/replay/chartGeometry'
@@ -32,11 +33,7 @@ export function zoomReplayTime(view: ReplayRange, factor: number, anchor: number
   return clampReplayView({ start_us: anchor - duration * ratio, end_us: anchor + duration * (1 - ratio) }, bounds)
 }
 
-export function zoomReplayPriceAt(view: ReplayPriceView, factor: number, anchor: number): ReplayPriceView {
-  const span = Math.max(view.tick * 4, (view.max - view.min) * factor)
-  const ratio = (anchor - view.min) / (view.max - view.min)
-  return { ...view, min: anchor - span * ratio, max: anchor + span * (1 - ratio) }
-}
+export const zoomReplayPriceAt: (view: ReplayPriceView, factor: number, anchor: number) => ReplayPriceView = zoomPriceAt
 
 export function replayOrderCommands(order: ReplayOrder, projection: ReplayProjection) {
   const linked = projection.commands.filter(command => command.order_id === order.order_id && command.symbol === order.symbol)

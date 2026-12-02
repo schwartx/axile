@@ -1,9 +1,11 @@
 import type { Viewport } from '@/features/history/chartModel'
 import { clampViewport } from '@/features/history/chartModel'
 import type { TimeScale } from '@/features/history/timeScale'
+import { timeAtX, timeX, valueY, type PlotBounds } from './canvasViewport'
+
+export { keyboardPoint, prepareCanvas, timeAtX, timeX, valueY, type PlotBounds } from './canvasViewport'
 
 export interface CanvasTheme { bg: string; surface: string; ink: string; muted: string; line: string; accent: string; warn: string; fill: string; font: string }
-export interface PlotBounds { left: number; right: number; top: number; bottom: number }
 export interface ValueAxis { min: number; max: number; step: number; ticks: number[] }
 export interface ChartSeries {
   values: (number | null | undefined)[]
@@ -19,44 +21,12 @@ export function readCanvasTheme(element: HTMLElement): CanvasTheme {
   return { bg: color('bg'), surface: color('surface'), ink: color('ink-2'), muted: color('ink-3'), line: color('line'), accent: color('accent'), warn: color('warn'), fill: color('fill'), font: css.fontFamily }
 }
 
-export function prepareCanvas(canvas: HTMLCanvasElement, width: number, height: number): CanvasRenderingContext2D | null {
-  const ratio = window.devicePixelRatio || 1
-  const w = Math.round(width * ratio), h = Math.round(height * ratio)
-  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h }
-  const ctx = canvas.getContext('2d')
-  if (!ctx) return null
-  ctx.setTransform(ratio, 0, 0, ratio, 0, 0)
-  ctx.clearRect(0, 0, width, height)
-  return ctx
-}
-
-export function timeX(time: number, plot: PlotBounds, view: Viewport, scale?: TimeScale) {
-  const project = scale?.project ?? ((value: number) => value)
-  return plot.left + (project(time) - project(view.start)) / (project(view.end) - project(view.start) || 1) * (plot.right - plot.left)
-}
-
-export function timeAtX(x: number, plot: PlotBounds, view: Viewport, scale?: TimeScale) {
-  const project = scale?.project ?? ((value: number) => value)
-  const invert = scale?.invert ?? ((value: number) => value)
-  return invert(project(view.start) + (x - plot.left) / (plot.right - plot.left || 1) * (project(view.end) - project(view.start)))
-}
-
-export const valueY = (value: number, axis: ValueAxis, plot: PlotBounds) => plot.top + (axis.max - value) / (axis.max - axis.min || 1) * (plot.bottom - plot.top)
-
 export function zoomTimeViewport(view: Viewport, factor: number, anchor: number, times: number[], scale: TimeScale) {
   const center = scale.project(anchor)
   return clampViewport({
     start: scale.invert(center + (scale.project(view.start) - center) * factor),
     end: scale.invert(center + (scale.project(view.end) - center) * factor),
   }, times)
-}
-
-export function keyboardPoint(key: string, current: number, count: number): number | null {
-  if (!count) return null
-  if (key === 'Home') return 0
-  if (key === 'End') return count - 1
-  if (key === 'ArrowLeft' || key === 'ArrowRight') return Math.max(0, Math.min(count - 1, current + (key === 'ArrowLeft' ? -1 : 1)))
-  return null
 }
 
 export function canvasLine(ctx: CanvasRenderingContext2D, x1: number, y1: number, x2: number, y2: number, color: string) {

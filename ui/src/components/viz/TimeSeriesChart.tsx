@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState, type ComponentProps, type CSSProperties, type ReactNode, type RefObject } from 'react'
 import { keyboardPoint, prepareCanvas, readCanvasTheme, timeAtX, type CanvasTheme, type PlotBounds } from '@/components/viz/chartCanvas'
+import { observeCanvasSurface, wheelZoomFactor } from '@/components/viz/canvasViewport'
 import { ChartIntervalHighlight } from '@/components/viz/ChartIntervalHighlight'
 import type { ChartSelection, Viewport } from '@/features/history/chartModel'
 import type { TimeScale } from '@/features/history/timeScale'
@@ -51,14 +52,7 @@ export function TimeSeriesChart({ height, label, surfaceRef, overlayRef, onResiz
       const next = { width: Math.max(240, element.clientWidth), revision: ++revision }
       setSize(next); onResize?.(next)
     }
-    measure()
-    const resize = new ResizeObserver(measure); resize.observe(element)
-    const mutation = new MutationObserver(measure); mutation.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'style'] })
-    window.addEventListener('resize', measure)
-    document.fonts.addEventListener('loadingdone', measure)
-    let disposed = false
-    void document.fonts.ready.then(() => { if (!disposed) measure() })
-    return () => { disposed = true; resize.disconnect(); mutation.disconnect(); window.removeEventListener('resize', measure); document.fonts.removeEventListener('loadingdone', measure) }
+    return observeCanvasSurface(element, measure)
   }, [surface, onResize])
 
   useLayoutEffect(() => {
@@ -102,7 +96,7 @@ export function TimeSeriesChart({ height, label, surfaceRef, overlayRef, onResiz
       const nav = wheelZoom.current, width = element.clientWidth
       const x = event.clientX - element.getBoundingClientRect().left
       const anchor = timeAtX(x, nav.plot(width), nav.viewport, nav.scale)
-      nav.onZoom(Math.exp(Math.max(-100, Math.min(100, event.deltaY)) * 0.003), anchor)
+      nav.onZoom(wheelZoomFactor(event.deltaY), anchor)
     }
     element.addEventListener('wheel', wheel, { passive: false })
     return () => element.removeEventListener('wheel', wheel)
