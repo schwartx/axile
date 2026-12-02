@@ -14,6 +14,7 @@ mod execution_views;
 pub(crate) mod legacy_result;
 mod private;
 mod quantity_targets;
+mod single_maker;
 mod structured;
 
 pub const PUBLIC_HEAD: &str = "0037";
@@ -616,6 +617,7 @@ pub fn migration_upgrade(path: &str, request: &Value) -> Result<Value, AnalysisE
             structured::install_target_query_index(connection)?;
         }
         if current.public == PUBLIC_HEAD_NUMBER {
+            single_maker::upgrade(connection)?;
             // 目录是可重建的缓存，现有 0037 数据库也可直接补装。
             connection
                 .execute_batch(include_str!("migrations/instrument_catalog.sql"))

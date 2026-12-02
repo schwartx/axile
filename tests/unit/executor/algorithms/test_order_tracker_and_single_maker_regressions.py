@@ -57,7 +57,7 @@ def test_gm_auction_keeps_algorithm_parameters_and_wait_budget(monkeypatch):
     assert submit.call_args.args[3] == OrderType.LIMIT
     assert submit.call_args.kwargs["leg_timeout_seconds"] == 60
     assert submit.call_args.kwargs["deadline"] == 60
-    tracker.wait_for_completion.assert_called_once_with(timeout=60)
+    tracker.wait_for_completion.assert_called_once_with(timeout=60, settle_on_timeout=True)
 
 
 class _SingleMakerExecutor:
@@ -285,11 +285,6 @@ def _patch_single_maker_dependencies(
     tracker.get_all_orders.return_value = []
 
     monkeypatch.setattr(single_maker_impl, "setup_order_tracker", lambda *_args, **_kwargs: tracker)
-    monkeypatch.setattr(
-        single_maker_impl,
-        "determine_order_price",
-        lambda *_args, **_kwargs: (OrderType.LIMIT, 100.0),
-    )
 
     def _raise_submit(*_args: object, **_kwargs: object) -> list[UnifiedOrder]:
         raise submit_side_effect
@@ -749,20 +744,19 @@ def test_single_maker_skips_on_invalid_book_by_default(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """盘口无效 + 默认 on_missing_book=skip → 不下任何单，返回 NOOP，记 missing_book。"""
-    tracker = MagicMock()
-    tracker.get_all_orders.return_value = []
-    tracker.get_all_trades.return_value = []
-    monkeypatch.setattr(single_maker_impl, "setup_order_tracker", lambda *_a, **_k: tracker)
-    monkeypatch.setattr(single_maker_impl, "teardown_order_tracker", lambda *_a, **_k: None)
-
-    submit_calls: list[object] = []
-    monkeypatch.setattr(
-        single_maker_impl,
-        "submit_and_track_split_orders",
-        lambda *args, **kwargs: submit_calls.append((args, kwargs)),
-    )
+    from axile.common.order_param_model import OrderParamModel
 
     executor = _SingleMakerExecutor()
+    executor.order_param_model = OrderParamModel.DIRECTIONAL
+    executor.place_order = MagicMock()
+    for name in (
+        "register_order_callback",
+        "unregister_order_callback",
+        "register_trade_callback",
+        "unregister_trade_callback",
+    ):
+        setattr(executor, name, MagicMock())
+    executor.get_min_notional = lambda: None
     monkeypatch.setattr(executor, "get_market_data", _invalid_book_tick)
     algorithm_input = AlgorithmInput(
         symbol="rb2610",
@@ -776,7 +770,7 @@ def test_single_maker_skips_on_invalid_book_by_default(
         algorithm_input,
     )
 
-    assert submit_calls == []
+    executor.place_order.assert_not_called()
     assert result.status == ExecutionStatus.BLOCKED
     result_memory = cast("dict[str, Any]", result.memory)
     execution_details = cast("dict[str, Any]", result_memory["execution_details"])
@@ -797,8 +791,7 @@ def test_single_maker_market_order_on_invalid_book(
     captured: dict[str, object] = {}
 
     def _spy_submit(*args: object, **_kwargs: object) -> UnifiedOrder:
-        captured["order_type"] = args[3]
-        captured["price"] = args[5]
+        captured["order_type"], captured["price"], _ = _kwargs["pricing"](False)
         return UnifiedOrder(
             order_id="mkt-1",
             symbol="rb2610",

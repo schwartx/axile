@@ -11,11 +11,11 @@ from axile.common.serialization import copy_data, to_payload
 from axile.common.trade_channel import TradeChannel
 from axile.domain.execution import ExecutionEventStatus, ExecutionEventType, ExecutionKind, ExecutionReasonFamily
 from axile.executor.algorithms.core.base import AlgorithmInput
-from axile.executor.algorithms.defaults.ctp_target_pos_task.impl import _place_volume_slices
 from axile.executor.algorithms.defaults.single_maker import impl as single_maker
 from axile.executor.algorithms.defaults.twap import impl as twap
 from axile.executor.algorithms.utils import order_helper
 from axile.executor.algorithms.utils.final_position import read_final_position, save_position_checkpoint
+from axile.executor.algorithms.utils.order_helper import _place_offset_leg
 from axile.executor.algorithms.utils.order_tracker import OrderTracker
 from axile.executor.algorithms.utils.outcome import summarize_outcome
 from axile.executor.constants.order_status import OrderStatus
@@ -23,7 +23,7 @@ from axile.executor.execution_runtime import ExecutionRuntime, ExecutionRuntimeB
 from axile.executor.models.execution_result import AlgorithmResult
 from axile.executor.models.unified_account_assets import PositionDirection
 from axile.executor.models.unified_input_accounts import GMAccountConfig
-from axile.executor.models.unified_order import OrderDirection, TradeRecord
+from axile.executor.models.unified_order import OrderDirection, OrderType, TradeRecord
 from axile.executor.order_cancellation import CancellationResult, CancelRequestStatus, OrderCancellation
 from axile.executor.order_terminal_audit import order_terminal_details
 from axile.executor.termination import ExecutionTerminated, ExecutionTerminationController
@@ -1083,6 +1083,7 @@ def test_restart_after_second_ctp_slice_is_accepted(native_database, monkeypatch
     monkeypatch.setattr("axile.server.core.db.database_path", lambda: str(native_database))
     executor = _SingleMakerExecutor()
     executor.has_audit_sink = True
+    executor.get_min_notional = lambda: None
     runtime = Mock()
     audit = ServerExecutionAuditSink()
     attach_audit(runtime, audit, "split-close", 1)
@@ -1111,8 +1112,21 @@ def test_restart_after_second_ctp_slice_is_accepted(native_database, monkeypatch
     executor.place_order = Mock(side_effect=place)
     executor.emit_audit_event = write
     with pytest.raises(WorkerStopped):
-        _place_volume_slices(
-            executor, OrderDirection.SELL, 800, "ACTIVE", offset_flag="1", trade_rule={}, tracker=tracker
+        _place_offset_leg(
+            executor,
+            tracker,
+            OrderDirection.SELL,
+            OrderType.LIMIT,
+            800,
+            99,
+            100,
+            900,
+            {"offset_flag": "close", "trade_rule": {}},
+            float("inf"),
+            executor.get_account_assets(),
+            pricing=None,
+            closing=True,
+            slice_target=None,
         )
 
     if record_first_slice:

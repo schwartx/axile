@@ -100,8 +100,8 @@ def _isolated_registry(monkeypatch: pytest.MonkeyPatch):
     registry._reset_registry_for_tests()
 
 
-def test_builtin_channels_have_stable_order_and_descriptor_shape() -> None:
-    plugins = list_channels()
+def test_builtin_trading_channels_have_stable_order_and_descriptor_shape() -> None:
+    plugins = [plugin for plugin in list_channels() if plugin.descriptor.channel != "rebalance_signal"]
 
     assert all(plugin.execution_backend == "process" for plugin in plugins)
     assert [plugin.descriptor.channel for plugin in plugins] == ["ctp", "gm", "tq"]
@@ -115,13 +115,13 @@ def test_builtin_channels_have_stable_order_and_descriptor_shape() -> None:
     assert [window.end for window in plugins[1].descriptor.schedule.windows] == ["09:25", "11:30", "15:00"]
     assert plugins[1].descriptor.schedule.night is None
     assert plugins[0].descriptor.account_form.fields
-    assert plugins[0].descriptor.defaults.trade_algorithm.method == "TARGET-POS-TASK"
+    assert plugins[0].descriptor.defaults.trade_algorithm.method == "SINGLE-MAKER"
     assert plugins[0].descriptor.portfolio.market_label == "期货"
     assert plugins[0].descriptor.portfolio.example_symbols == ("rb2610", "ag2612")
     assert plugins[0].descriptor.units.quantity_label == "手"
     assert plugins[1].descriptor.units.quantity_label == "股"
     assert plugins[1].descriptor.ui.show_short_leverage is False
-    assert plugins[2].descriptor.defaults.trade_algorithm.method == "TARGET-POS-TASK"
+    assert plugins[2].descriptor.defaults.trade_algorithm.method == "SINGLE-MAKER"
     assert plugins[1].descriptor.portfolio.market_label == "A股"
     assert plugins[1].descriptor.portfolio.example_symbols == ("600000.SH", "000001.SZ")
     assert plugins[2].descriptor.portfolio == plugins[0].descriptor.portfolio

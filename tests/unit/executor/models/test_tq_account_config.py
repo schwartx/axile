@@ -53,5 +53,5 @@ def test_unified_input_uses_tq_plugin_defaults() -> None:
     )
 
     assert isinstance(standard_input.account_config, TQAccountConfig)
-    assert standard_input.algorithm == {"method": "TARGET-POS-TASK", "params": {}}
-    assert get_algorithm_metadata("TARGET-POS-TASK").channels == frozenset({"ctp", "tq"})
+    assert standard_input.algorithm == {"method": "SINGLE-MAKER", "params": {}}
+    assert get_algorithm_metadata("SINGLE-MAKER").channels is None

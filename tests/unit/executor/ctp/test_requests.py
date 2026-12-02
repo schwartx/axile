@@ -16,7 +16,7 @@ from axile.executor.account_control.guard import AccountControlGuard
 from axile.executor.account_control.models import AccountControlDecision
 from axile.executor.account_control.presets import resolve_account_control_policy
 from axile.executor.account_control.snapshot import AccountControlCounterSnapshot
-from axile.executor.algorithms.defaults.ctp_target_pos_task.impl import _place_volume_slices
+from axile.executor.algorithms.defaults.single_maker.impl import SingleMakerParams, _price_leg
 from axile.executor.algorithms.utils.clock import get_default_clock
 from axile.executor.ctp.ctp_execute import (
     CTPExecutor,
@@ -34,6 +34,7 @@ from axile.executor.ctp.requests import (
 )
 from axile.executor.ctp.spi import MarketSpi
 from axile.executor.execution_session import ExecutionSession
+from axile.executor.market_data_validation import MarketDataUnavailableError
 from axile.executor.models.unified_account_assets import UnifiedAccountAssets
 from axile.executor.models.unified_input import CTPAccountConfig, UnifiedStandardInput
 from axile.executor.models.unified_order import OrderDirection, OrderType
@@ -606,23 +607,25 @@ def test_target_limit_uses_tick_published_during_pending_write(config, monkeypat
                 callbacks.submit(MarketSpi(executor).OnRtnDepthMarketData, row).result(timeout=2)
 
         executor.order_submission_recorder = OrderSubmissionRecorder(1, sink)
-        orders, submitted = _place_volume_slices(
-            ExecutionSession(executor, "ag2612"), OrderDirection.BUY, 1, "PASSIVE", offset_flag="0", trade_rule=None
-        )
+        session = ExecutionSession(executor, "ag2612")
+        order_type, price, kwargs = _price_leg(session, OrderDirection.BUY, SingleMakerParams(), "PASSIVE", False)
+        if new_tick:
+            order = session.place_order(OrderDirection.BUY, order_type, 1, price, **kwargs)
+        else:
+            with pytest.raises(MarketDataUnavailableError):
+                session.place_order(OrderDirection.BUY, order_type, 1, price, **kwargs)
 
     native = [data for _, data in observations if data.get("phase") in {"native_request", "native_return"}]
     if new_tick:
         executor._trader_api.ReqOrderInsert.assert_called_once()
         request = executor._trader_api.ReqOrderInsert.call_args.args[0]
-        assert request.LimitPrice == orders[0].price == 3037
-        assert submitted == 1
+        assert request.LimitPrice == order.price == 3037
         assert [event["phase"] for event in native] == ["native_request", "native_return"]
         assert all(event["price"] == 3037 for event in native)
         assert facts[-1].send_status == "accepted"
     else:
         executor._trader_api.ReqOrderInsert.assert_not_called()
-        assert not native and not orders and not executor._order_keys
-        assert submitted == 0
+        assert not native and not executor._order_keys
         assert facts[-1].send_status == "not_sent"
         assert facts[-1].return_code is None
         assert audit.call_args.kwargs["reason_code"] == "COMMON.MARKET_DATA.UNAVAILABLE"

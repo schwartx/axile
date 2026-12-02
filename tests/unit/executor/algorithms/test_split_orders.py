@@ -17,6 +17,7 @@ from axile.executor.algorithms.utils.order_tracker import ChaseConfig, OrderTrac
 from axile.executor.constants.order_status import OrderStatus
 from axile.executor.models.unified_account_assets import PositionDirection, UnifiedAccountAssets
 from axile.executor.models.unified_order import OrderDirection, OrderType, UnifiedOrder
+from axile.executor.models.unified_price import UnifiedPriceData
 
 
 class _FakeTracker:
@@ -40,8 +41,8 @@ class _FakeTracker:
     ) -> float:
         return current
 
-    def wait_for_completion(self, timeout: float | None = None) -> bool:
-        _ = timeout
+    def wait_for_completion(self, timeout: float | None = None, *, settle_on_timeout: bool = False) -> bool:
+        _ = timeout, settle_on_timeout
         self.wait_calls += 1
         return True
 
@@ -275,8 +276,13 @@ def test_real_algorithm_split_keeps_pricing_evidence_during_refresh(monkeypatch,
 
     assert refreshed
     assert len(evidence) >= 2
-    assert evidence[0][0] == evidence[1][0] == original_quote.bids[0][0]
-    assert evidence[0][1] == evidence[1][1] == original_quote
+    assert evidence[0] == (original_quote.bids[0][0], original_quote)
+    if algorithm == "SINGLE-MAKER":
+        assert evidence[1][0] == evidence[1][1].bids[0][0] == 199
+        assert len(owner.submissions) == 2
+        assert result.reason_code is None
+        return
+    assert evidence[1] == evidence[0]
     if expire:
         assert len(owner.submissions) == 1
         assert result.reason_code == MarketDataUnavailableError.reason_code
@@ -756,3 +762,39 @@ def test_fractional_quantity_is_preserved_without_integer_lot_bounds(bounds):
     executor.get_order_volume_bounds.return_value = bounds
     orders = _submit(executor, _FakeTracker(), OrderDirection.BUY, 0.5, target=0.5, current=0)
     assert [order.volume for order in orders] == [0.5]
+
+
+@pytest.mark.parametrize("remaining", [0, 1, 2])
+def test_directional_single_maker_prices_close_and_open_separately(remaining):
+    from axile.executor.algorithms.defaults.single_maker.impl import SingleMakerParams, _price_leg
+
+    executor = _make_executor(OrderParamModel.DIRECTIONAL)
+    executor.get_market_data.return_value = UnifiedPriceData(
+        symbol=executor.symbol, last_price=100, bids=[(99, 1)], asks=[(101, 1)], volume=0, timestamp=1, update_time=""
+    )
+    executor.get_current_volume.side_effect = [2.0, float(remaining), 0.0]
+    tracker = _FakeTracker()
+    params = SingleMakerParams(close_order_type="MARKET", open_order_type="LIMIT")
+
+    submit_and_track_split_orders(
+        executor,
+        tracker,
+        OrderDirection.SELL,
+        OrderType.LIMIT,
+        5,
+        0,
+        -3,
+        2,
+        pricing=lambda closing: _price_leg(executor, OrderDirection.SELL, params, "ACTIVE", closing),
+    )
+
+    expected = [(OrderType.MARKET, 2, 0)]
+    if remaining == 1:
+        expected.append((OrderType.MARKET, 1, 0))
+    if remaining < 2:
+        expected.append((OrderType.LIMIT, 3, 99))
+    assert [call.args[1:4] for call in executor.place_order.call_args_list] == expected
+    assert tracker.wait_calls == len(expected)
+    assert [kwargs["chase_enabled"] for _, kwargs in tracker.orders] == [
+        order_type == OrderType.LIMIT for order_type, _, _ in expected
+    ]

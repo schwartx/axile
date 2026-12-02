@@ -3,6 +3,7 @@
 提供算法中通用的订单操作工具函数，减少代码重复。
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -470,6 +471,8 @@ def submit_and_track_order(
         current_volume=float(current_volume),
         position_side=position_side if isinstance(position_side, str) else None,
         offset_flag=offset_flag if isinstance(offset_flag, str) else None,
+        trade_rule=cast("dict[str, Any] | None", kwargs.get("trade_rule")),
+        chase_enabled=order_type == OrderType.LIMIT,
         submission_deadline=deadline,
     )
 
@@ -500,6 +503,7 @@ def submit_and_track_order(
 
 
 _OFFSET_SPLIT_MAX_LEGS = 4
+LegPricing = Callable[[bool], tuple[OrderType, float, dict[str, object]]]
 
 
 def _resolve_order_param_model(executor: ExecutorProtocol) -> OrderParamModel:
@@ -599,6 +603,10 @@ def _place_offset_leg(
     leg_kwargs: dict[str, object],
     deadline: float,
     account_assets: UnifiedAccountAssets,
+    *,
+    pricing: LegPricing | None,
+    closing: bool,
+    slice_target: float | None,
 ) -> list[UnifiedOrder]:
     """
     提交单条拆单腿；超过渠道单笔上限时按上限分段顺序提交.
@@ -615,29 +623,36 @@ def _place_offset_leg(
     if leg_kwargs.get("position_side") and callable(planner) and "offset_flag" not in leg_kwargs:
         plan = cast("list[tuple[float, dict[str, object]]]", planner(direction, volume, account_assets))
     trade_rule = cast("dict[str, object] | None", leg_kwargs.get("trade_rule"))
-    chunks = [
-        (chunk, extra) for quantity, extra in plan for chunk in _leg_chunks(executor, order_type, quantity, trade_rule)
-    ]
     leg_order_ids: set[str] = set()
-    for chunk, extra in chunks:
-        order = submit_and_track_order(
-            executor,
-            tracker,
-            direction,
-            order_type,
-            chunk,
-            price,
-            target_volume=target_volume,
-            current_volume=current_volume,
-            deadline=deadline,
-            slice_target=None,
-            leg_order_ids=leg_order_ids,
-            **{**leg_kwargs, **extra},
-        )
-        if order is None:
-            break
-        orders.append(order)
-        leg_order_ids.add(order.order_id)
+    for quantity, extra in plan:
+        is_close = closing and extra.get("offset_flag") not in {"open", "0"}
+        leg_type, leg_price, quote_kwargs = pricing(is_close) if pricing else (order_type, price, {})
+        chunks = list(reversed(_leg_chunks(executor, leg_type, quantity, trade_rule)))
+        while chunks:
+            chunk = chunks.pop()
+            order = submit_and_track_order(
+                executor,
+                tracker,
+                direction,
+                leg_type,
+                chunk,
+                leg_price,
+                target_volume=target_volume,
+                current_volume=current_volume,
+                deadline=deadline,
+                slice_target=slice_target,
+                leg_order_ids=leg_order_ids,
+                **{**leg_kwargs, **extra, **quote_kwargs},
+            )
+            if order is None:
+                return orders
+            orders.append(order)
+            leg_order_ids.add(order.order_id)
+            if chunks and pricing:
+                next_type, leg_price, quote_kwargs = pricing(is_close)
+                if next_type != leg_type:
+                    chunks = list(reversed(_leg_chunks(executor, next_type, sum(chunks), trade_rule)))
+                    leg_type = next_type
     return orders
 
 
@@ -653,6 +668,9 @@ def _submit_close_open_orders(
     account_assets: UnifiedAccountAssets,
     deadline: float,
     kwargs: dict[str, object],
+    pricing: LegPricing | None = None,
+    *,
+    directional: bool = False,
 ) -> list[UnifiedOrder]:
     """
     按持仓侧或开平标志先平后开，并遵守本次调用的数量额度.
@@ -673,8 +691,14 @@ def _submit_close_open_orders(
         if remaining <= 0 or clock.time() >= deadline:
             break
         tracker.assert_ready_for_submission()
-        intent = determine_close_intent(executor, direction, account_assets)
-        leg_volume = min(remaining, intent.opposite_volume) if intent.opposite_volume > 0 else remaining
+        if directional:
+            opposite = max(0.0, -current_volume if direction == OrderDirection.BUY else current_volume)
+            intent = CloseIntent({}, opposite)
+        else:
+            intent = determine_close_intent(executor, direction, account_assets)
+        closing = intent.opposite_volume > 0
+        leg_volume = min(remaining, intent.opposite_volume) if closing else remaining
+        leg_target = current_volume + (leg_volume if direction == OrderDirection.BUY else -leg_volume)
         leg_orders = _place_offset_leg(
             executor,
             tracker,
@@ -687,18 +711,30 @@ def _submit_close_open_orders(
             {**kwargs, **intent.kwargs},
             deadline,
             account_assets,
+            pricing=pricing,
+            closing=closing,
+            slice_target=leg_target if directional else None,
         )
         if not leg_orders:
             executor.logger.info(f"{symbol} 拆单第 {leg_index + 1} 腿无可执行量,停止拆单")
             break
         orders.extend(leg_orders)
         # 超时撤单仅表示请求已发出；绝不能据此重算余量并提交替代单。
-        if not tracker.wait_for_completion(timeout=max(0.0, deadline - clock.time())):
+        wait = max(0.0, deadline - clock.time())
+        completed = (
+            tracker.wait_for_completion(timeout=wait, settle_on_timeout=True)
+            if pricing
+            else tracker.wait_for_completion(timeout=wait)
+        )
+        if not completed or (pricing is not None and not closing):
             break
         account_assets = executor.get_account_assets()
-        current_volume = executor.get_current_volume(account_assets)
-        if tracker.position_for_submission(current_volume, direction, needs_position_detail=True) is None:
+        position = tracker.position_for_submission(
+            executor.get_current_volume(account_assets), direction, needs_position_detail=not directional
+        )
+        if position is None or (pricing is not None and position == current_volume):
             break
+        current_volume = position
         remaining = min(
             _remaining_toward_target(direction, target_volume, current_volume),
             _remaining_toward_target(direction, slice_target, current_volume),
@@ -719,6 +755,8 @@ def submit_and_track_split_orders(
     current_volume: float,
     leg_timeout_seconds: float = 60.0,
     deadline: float | None = None,
+    *,
+    pricing: LegPricing | None = None,
     **kwargs: object,
 ) -> list[UnifiedOrder]:
     """
@@ -747,9 +785,10 @@ def submit_and_track_split_orders(
         本次拆单共享的等待时间额度，后续腿仅使用剩余时间。
     deadline : float | None, default=None
         调用方提供的绝对截止时间，与外层等待共用；缺省时按时间额度计算。
+    pricing : LegPricing | None, default=None
+        按开平意图解析单笔订单的类型、价格及行情证据。
     **kwargs : object
-        额外的下单参数，例如 ``trade_rule``；``market_data`` 应为实际定价使用的快照，
-        整次拆单复用其冻结副本，不随追单刷新变更。
+        额外的下单参数，例如 ``trade_rule`` 或预先冻结的 ``market_data``。
 
     Returns
     -------
@@ -793,6 +832,22 @@ def submit_and_track_split_orders(
     )
     if volume <= 0 or get_default_clock().time() >= deadline:
         return []
+    if pricing is not None:
+        return _submit_close_open_orders(
+            executor,
+            tracker,
+            direction,
+            order_type,
+            volume,
+            price,
+            target_volume,
+            current_volume,
+            account_assets,
+            deadline,
+            kwargs,
+            pricing,
+            directional=model == OrderParamModel.DIRECTIONAL,
+        )
     if model is OrderParamModel.POSITION_SIDE:
         intent = determine_close_intent(executor, direction, account_assets)
         if 0 < intent.opposite_volume < volume:

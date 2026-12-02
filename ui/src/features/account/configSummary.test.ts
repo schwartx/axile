@@ -49,7 +49,7 @@ describe('配置摘要缓存', () => {
     forbidden_symbols: ['rb2610'],
     risk_symbols: null,
     algorithm: { method: 'TWAP', params: {} },
-    empty_positions_algorithm: { method: 'TARGET-POS-TASK', params: {} },
+    empty_positions_algorithm: { method: 'SINGLE-MAKER', params: {} },
   } as unknown as Account
 
   it('未写入时读出 null；写入后按真源计算四项', () => {
@@ -59,7 +59,7 @@ describe('配置摘要缓存', () => {
       leverage: '多 3× / 空 2×',
       symbols: '禁投 1',
       algorithm: 'TWAP',
-      emptyAlgorithm: 'TARGET-POS-TASK',
+      emptyAlgorithm: 'SINGLE-MAKER',
     })
   })
 

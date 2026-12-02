@@ -20,12 +20,12 @@
     )
 """
 
+import math
 from dataclasses import dataclass, field
 from typing import Annotated, Any, Literal
 
 from msgspec import Meta
 
-from axile.domain.execution import ExecutionReasonFamily
 from axile.executor.algorithms.common.params import BaseAlgorithmParams, ChaseParamsMixin
 from axile.executor.algorithms.core.base import (
     ALL_ORDER_PARAM_MODELS,
@@ -41,7 +41,6 @@ from axile.executor.algorithms.exceptions import (
     format_exception_message,
 )
 from axile.executor.algorithms.utils import (
-    determine_order_price,
     get_default_clock,
     setup_order_tracker,
     submit_and_track_split_orders,
@@ -51,7 +50,8 @@ from axile.executor.algorithms.utils.final_position import read_final_position
 from axile.executor.algorithms.utils.order_tracker import ChaseConfig, OrderTracker
 from axile.executor.algorithms.utils.outcome import summarize_outcome
 from axile.executor.algorithms.utils.trading import create_unconfirmed_start_result
-from axile.executor.models.execution_result import ExecutionStatus
+from axile.executor.execution_session import ExecutionSession
+from axile.executor.market_data_validation import MarketDataUnavailableError
 from axile.executor.models.unified_account_assets import UnifiedAccountAssets, is_degraded_snapshot_source
 from axile.executor.models.unified_price import UnifiedPriceData, clone_price_data
 from axile.executor.termination import ExecutionTerminated
@@ -73,16 +73,42 @@ class SingleMakerParams(BaseAlgorithmParams, ChaseParamsMixin):
             },
         ),
     ] = field(default="ACTIVE")
+    close_order_type: Annotated[
+        Literal["LIMIT", "MARKET"],
+        Meta(
+            title="平仓订单",
+            extra_json_schema={
+                "x-order": 11,
+                "x-control": "choice",
+                "x-enum-labels": {"LIMIT": "限价", "MARKET": "市价"},
+            },
+        ),
+    ] = "LIMIT"
+    open_order_type: Annotated[
+        Literal["LIMIT", "MARKET"],
+        Meta(
+            title="开仓订单",
+            extra_json_schema={
+                "x-order": 12,
+                "x-control": "choice",
+                "x-enum-labels": {"LIMIT": "限价", "MARKET": "市价"},
+            },
+        ),
+    ] = "LIMIT"
     on_missing_book: Annotated[
-        Literal["skip", "market"],
+        Literal["skip", "last", "market"],
         Meta(
             title="盘口缺失处理",
-            description="盘口无效时可跳过或请求市价单。",
+            description="所需盘口缺失时可跳过、用最新成交价挂限价单或请求市价单。",
             extra_json_schema={
                 "x-order": 30,
                 "x-control": "cards",
-                "x-option-descriptions": {"skip": "跳过本次下单。", "market": "提交市价单，成交价格由市场决定。"},
-                "x-enum-labels": {"skip": "跳过", "market": "市价单"},
+                "x-option-descriptions": {
+                    "skip": "跳过本次下单。",
+                    "last": "按最新成交价提交限价单。",
+                    "market": "提交市价单，成交价格由市场决定。",
+                },
+                "x-enum-labels": {"skip": "跳过", "last": "最新成交价", "market": "市价单"},
             },
         ),
     ] = field(default="skip")
@@ -102,71 +128,62 @@ class SingleMakerParams(BaseAlgorithmParams, ChaseParamsMixin):
         super().validate()
 
 
-def _resolve_pricing_on_book(
-    direction: OrderDirection,
-    market_data: UnifiedPriceData | None,
-    params: SingleMakerParams,
-) -> tuple[OrderType, float] | None:
-    """
-    结合盘口有效性与 ``on_missing_book`` 策略推导挂价.
-
-    Parameters
-    ----------
-    direction : OrderDirection
-        订单方向。
-    market_data : UnifiedPriceData | None
-        当前品种盘口快照。
-    params : SingleMakerParams
-        算法参数。
-
-    Returns
-    -------
-    tuple[OrderType, float] | None
-        ``(order_type, price)``；盘口无效且未显式请求市价时返回 ``None``。
-    """
-    if market_data is not None and market_data.book_valid:
-        pricing = determine_order_price(direction, market_data, price_strategy=params.price_strategy)
-        if pricing[0] != OrderType.MARKET:
-            return pricing
-    if params.on_missing_book == "market":
-        return OrderType.MARKET, 0.0
-    return None
+def _limit_price(
+    quote: UnifiedPriceData | None, direction: OrderDirection, price_strategy: str, on_missing_book: str
+) -> float:
+    """选择限价单使用的一档盘口或最新成交价。"""
+    if quote is None:
+        return 0.0
+    use_bid = (direction == OrderDirection.BUY) == (price_strategy == "PASSIVE")
+    levels = quote.bids if use_bid else quote.asks
+    if levels and (quote.book_valid or on_missing_book == "last"):
+        price = float(levels[0][0])
+        if math.isfinite(price) and price > 0:
+            return price
+    if on_missing_book == "last" and math.isfinite(quote.last_price) and quote.last_price > 0:
+        return quote.last_price
+    return 0.0
 
 
-def _missing_book_result(
+def _read_quote(executor: ExecutorProtocol) -> UnifiedPriceData | None:
+    """区分行情查询超时和报单受理超时。"""
+    try:
+        return clone_price_data(executor.get_market_data())
+    except TimeoutError as exc:
+        raise MarketDataUnavailableError(executor.symbol, "行情等待超时，本笔未提交") from exc
+
+
+def _price_leg(
     executor: ExecutorProtocol,
-    account_assets: UnifiedAccountAssets,
-    algorithm_name: str,
-    symbol: str,
-    target_volume: float,
-    first_tick: UnifiedPriceData | None,
-    execution_memory: dict[str, Any],
-    chase_config: ChaseConfig | None,
-) -> AlgorithmResult:
-    """盘口无效且未请求市价时构造本轮阻断结果。"""
-    executor.logger.warning(f"{symbol} 盘口买卖一无效，本轮不下单")
-    execution_memory[f"{symbol}_skipped"] = "missing_book"
-    return AlgorithmResult(
-        orders=[],
-        trades=[],
-        account_assets=account_assets,
-        target_volume=target_volume,
-        first_tick=first_tick,
-        status=ExecutionStatus.BLOCKED,
-        error="盘口买卖一无效，本轮未执行",
-        reason_code="COMMON.MARKET_DATA.UNAVAILABLE",
-        reason_family=ExecutionReasonFamily.MARKET_RULE,
-        memory={
-            "algorithm": algorithm_name,
-            "target_volume": target_volume,
-            "execution_details": execution_memory,
-            "symbols_processed": 1,
-            "orders_generated": 0,
-            "trades_generated": 0,
-            "total_asset": account_assets.total_asset,
-            "chase_enabled": chase_config is not None,
-        },
-    )
+    direction: OrderDirection,
+    params: SingleMakerParams,
+    price_strategy: str,
+    closing: bool,
+) -> tuple[OrderType, float, dict[str, object]]:
+    """按本腿开平类型选择行情和下单参数。"""
+    requested_type = params.close_order_type if closing else params.open_order_type
+    if requested_type == "MARKET":
+        return OrderType.MARKET, 0.0, {"market_data": _read_quote(executor)}
+
+    def limit_price(quote: UnifiedPriceData | None) -> float:
+        return _limit_price(quote, direction, price_strategy, params.on_missing_book)
+
+    if (
+        isinstance(executor, ExecutionSession)
+        and executor.supports_quote_at_send
+        and params.on_missing_book != "market"
+    ):
+        kwargs: dict[str, object] = {"quote_price": limit_price}
+        if not closing:
+            kwargs["offset_flag"] = "open"
+        return OrderType.LIMIT, 0.0, kwargs
+    quote = _read_quote(executor)
+    price = limit_price(quote)
+    if price > 0:
+        return OrderType.LIMIT, price, {"market_data": quote}
+    if params.on_missing_book == "market":
+        return OrderType.MARKET, 0.0, {"market_data": quote}
+    raise MarketDataUnavailableError(executor.symbol, "所需盘口报价不可用，本笔未提交")
 
 
 def _record_submit_failure(
@@ -180,6 +197,8 @@ def _record_submit_failure(
     tracker.record_exception(exc, "报单")
     error_message = format_exception_message(exc)
     executor.logger.error(f"{symbol} 下单失败: {error_message}")
+    if isinstance(exc, MarketDataUnavailableError):
+        execution_memory[f"{symbol}_skipped"] = "missing_book"
     execution_memory[f"{symbol}_error"] = error_message
 
 
@@ -237,12 +256,7 @@ def single_maker_callback(
     log_debug(f"账户总资产: {account_assets.total_asset:.2f}")
 
     symbol = algorithm_input.symbol
-    market_data = clone_price_data(executor.get_market_data())
-    if market_data:
-        log_debug(f"获取到 {symbol} 的价格数据")
-
     target_volume = algorithm_input.target_volume
-    first_tick = clone_price_data(market_data)
     # 初始快照降级时尚未产生订单，直接交还上层；不能把未知持仓当成零去比较目标并下单。
     if is_degraded_snapshot_source(account_assets.source):
         return create_unconfirmed_start_result(
@@ -250,6 +264,10 @@ def single_maker_callback(
         )
     current_volume = executor.get_current_volume(account_assets)
     final_volume = current_volume
+    market_data = _read_quote(executor)
+    first_tick = clone_price_data(market_data)
+    if market_data:
+        log_debug(f"获取到 {symbol} 的价格数据")
 
     # 使用工具函数设置订单跟踪器
     tracker = setup_order_tracker(executor, market_data, chase_config)
@@ -265,19 +283,10 @@ def single_maker_callback(
         if target_volume != current_volume:
             direction = OrderDirection.BUY if target_volume > current_volume else OrderDirection.SELL
             needed_volume = abs(target_volume - current_volume)
-            pricing = _resolve_pricing_on_book(direction, market_data, params)
-            if pricing is None:
-                return _missing_book_result(
-                    executor,
-                    account_assets,
-                    algorithm_name,
-                    symbol,
-                    target_volume,
-                    first_tick,
-                    execution_memory,
-                    chase_config,
-                )
-            order_type, price = pricing
+            price_strategy = str(algorithm_input.trade_rule.get("price", params.price_strategy)).upper()
+
+            def price_leg(closing: bool) -> tuple[OrderType, float, dict[str, object]]:
+                return _price_leg(executor, direction, params, price_strategy, closing)
 
             executor.logger.info(
                 f"{symbol} {direction.value} {needed_volume}, 当前={current_volume}, 目标={target_volume}"
@@ -290,14 +299,15 @@ def single_maker_callback(
                     executor,
                     tracker,
                     direction,
-                    order_type,
+                    OrderType.LIMIT,
                     needed_volume,
-                    price,
+                    0.0,
                     target_volume=float(target_volume),
                     current_volume=float(current_volume),
                     leg_timeout_seconds=max_wait_seconds,
                     deadline=deadline,
-                    market_data=market_data,
+                    pricing=price_leg,
+                    trade_rule=algorithm_input.trade_rule,
                 )
                 if not orders:
                     execution_memory[f"{symbol}_skipped"] = "no_order_submitted"
@@ -308,6 +318,8 @@ def single_maker_callback(
                         "diff": target_volume - current_volume,
                         "direction": direction.value,
                         "volume": needed_volume,
+                        "close_order_type": params.close_order_type,
+                        "open_order_type": params.open_order_type,
                         "order_id": orders[0].order_id,
                         "order_ids": [order.order_id for order in orders],
                     }
@@ -319,7 +331,7 @@ def single_maker_callback(
                 _record_submit_failure(executor, tracker, execution_memory, symbol, e)
 
             # 等待订单完成
-            tracker.wait_for_completion(timeout=max(0.0, deadline - get_default_clock().time()))
+            tracker.wait_for_completion(timeout=max(0.0, deadline - get_default_clock().time()), settle_on_timeout=True)
 
             # 重新获取账户资产
             account_assets, final_volume, explicit_error = read_final_position(

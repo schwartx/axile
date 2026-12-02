@@ -66,9 +66,8 @@ def calculate_portfolio(context: Context) -> dict[str, float]:
 
 ## 6. 查看交易方式
 
-天勤期货默认使用“期货目标持仓”算法。检查报价方式、平仓规则和最大等待时间。其他算法见[执行算法参考](/reference/algorithms)。
+天勤期货默认使用“单边挂单”算法。检查报价方式、开平仓订单类型和最大等待时间。其他算法见[执行算法参考](/reference/algorithms)。
 
-![期货目标持仓的交易方式设置](../assets/screenshots/03-first-portfolio/06-trading-method.png)
 
 <p class="caption">算法等待到期不保证目标全部完成。实际结果需要在执行详情中确认。</p>
 

@@ -6,16 +6,6 @@ export type { AlgorithmRef } from '@/types/api'
 
 export const SINGLE_MAKER_DEFAULT_PARAMS: Readonly<Record<string, unknown>> = {
   price_strategy: 'ACTIVE',
-  max_wait_seconds: 60,
-  chase_enabled: false,
-  chase_ticks: 1,
-  max_chase_count: 5,
-  chase_interval: 5,
-  on_missing_book: 'skip',
-}
-
-export const TARGET_POS_DEFAULT_PARAMS: Readonly<Record<string, unknown>> = {
-  price_strategy: 'PASSIVE',
   close_order_type: 'LIMIT',
   open_order_type: 'LIMIT',
   max_wait_seconds: 60,
@@ -23,6 +13,7 @@ export const TARGET_POS_DEFAULT_PARAMS: Readonly<Record<string, unknown>> = {
   chase_ticks: 1,
   max_chase_count: 5,
   chase_interval: 5,
+  on_missing_book: 'skip',
 }
 
 export const TWAP_DEFAULT_PARAMS: Readonly<Record<string, unknown>> = {
@@ -45,7 +36,6 @@ const DEFAULT_PARAMS_BY_METHOD: Readonly<Record<string, Readonly<Record<string, 
   'SINGLE-MAKER': SINGLE_MAKER_DEFAULT_PARAMS,
   TWAP: TWAP_DEFAULT_PARAMS,
   POV: POV_DEFAULT_PARAMS,
-  'TARGET-POS-TASK': TARGET_POS_DEFAULT_PARAMS,
 }
 
 /**
@@ -65,15 +55,15 @@ export function validateAlgorithmParams(params: Record<string, unknown>, method?
   if (has('price_strategy') && params.price_strategy !== 'PASSIVE' && params.price_strategy !== 'ACTIVE') {
     return `下单价格（price_strategy）必须是 PASSIVE 或 ACTIVE`
   }
-  if (method === 'TARGET-POS-TASK') {
+  if (method === 'SINGLE-MAKER') {
     for (const key of ['close_order_type', 'open_order_type'] as const) {
       if (has(key) && params[key] !== 'LIMIT' && params[key] !== 'MARKET') {
         return `${key === 'close_order_type' ? '平仓订单' : '开仓订单'}（${key}）必须是 LIMIT 或 MARKET`
       }
     }
   }
-  if (has('on_missing_book') && !['skip', 'active', 'market'].includes(String(params.on_missing_book))) {
-    return `盘口缺失策略（on_missing_book）必须是 skip、active 或 market`
+  if (has('on_missing_book') && !['skip', 'last', 'market'].includes(String(params.on_missing_book))) {
+    return `盘口缺失策略（on_missing_book）必须是 skip、last 或 market`
   }
   if (has('chase_enabled') && typeof params.chase_enabled !== 'boolean') {
     return `追单开关（chase_enabled）必须是布尔值`
