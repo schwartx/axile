@@ -191,6 +191,24 @@ def resolve_account_target(bundle: dict[str, Any], canonicalize: Callable[[str],
     )
 
 
+def resolve_signal_target(snapshot: dict[str, Any] | None) -> dict[str, Any]:
+    """读取信号快照自带的目标数量，供总览和账户详情共用。"""
+    if snapshot is None:
+        return target_snapshot_public(None, weight_kind="normalized")
+    targets = snapshot["normalized_weights"]
+    quantity_mode = snapshot.get("target_mode") == "quantity"
+    quantities = targets if quantity_mode else snapshot.get("signal_quantities")
+    return target_snapshot_public(
+        snapshot,
+        weight_kind="normalized",
+        quantities=quantities
+        if _valid_targets(targets) and _valid_targets(quantities) and targets.keys() <= quantities.keys()
+        else None,
+        strategy_weights=snapshot["raw_weights"],
+        account_weights=targets,
+    )
+
+
 async def read_account_target(account: object, snapshot: dict[str, Any] | None) -> dict[str, Any]:
     """按确切目标快照读取事实，避免刷新响应混入后来的目标。"""
     if snapshot is None:
@@ -200,14 +218,7 @@ async def read_account_target(account: object, snapshot: dict[str, Any] | None) 
 
     channel = getattr(account, "trade_channel")
     if channel == SIGNAL_CHANNEL:
-        quantity_mode = snapshot.get("target_mode") == "quantity"
-        return target_snapshot_public(
-            snapshot,
-            weight_kind="normalized",
-            quantities=snapshot["normalized_weights"] if quantity_mode else snapshot.get("signal_quantities"),
-            strategy_weights=snapshot["raw_weights"],
-            account_weights=snapshot["normalized_weights"],
-        )
+        return resolve_signal_target(snapshot)
     bundles = await native_operation(
         "target_operation",
         {

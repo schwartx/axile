@@ -4,6 +4,7 @@
  * 后端不下发「到位/背离」verdict，也无手续费汇总（见方案已知缺口）；这里用
  * 现有字段做诚实的粗粒度派生：能确定的说确定，不能确定的不编。
  */
+import { SIGNAL_CHANNEL } from '@/features/signal/signalData'
 import { formatPlannedAt } from '@/lib/scheduleTime'
 import type { AccountAssets, AccountDashboardItem, AccountRebalancePlan, ExecuteRecord, LatestWeights, Position } from '@/types/api'
 
@@ -64,6 +65,8 @@ export interface GateStatus {
  */
 export function integrityOf(item: AccountDashboardItem): IntegrityStatus {
   if (item.off_symbol_count == null) {
+    if (item.signal_reconciliation_pending === 'positions') return { integrity: 'unknown', text: '持仓待查询' }
+    if (item.signal_reconciliation_pending === 'target') return { integrity: 'unknown', text: '等待目标数量' }
     if (item.last_exec_at == null) return { integrity: 'unknown', text: '等待首次对账' }
     if (item.asset_observed_at == null) return { integrity: 'unknown', text: '持仓待查询' }
     return { integrity: 'unknown', text: '等待目标与持仓对账' }
@@ -123,6 +126,9 @@ export function stateVerdict(item: AccountDashboardItem, showOffCount = true): S
   if (gateOf(item).gate === 'paused') {
     const pausedText = showOffCount ? `${item.off_symbol_count} 只偏离目标 · 账户已暂停` : '偏离目标 · 账户已暂停'
     return { integrity, text: pausedText, loud: false }
+  }
+  if (item.trade_channel === SIGNAL_CHANNEL) {
+    return { integrity, text: showOffCount ? text : '偏离目标', loud: false }
   }
   if (item.last_output_status === 'BLOCKED') {
     const next = item.next_run_time ? formatPlannedAt(item.next_run_time) : null

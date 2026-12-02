@@ -20,7 +20,6 @@ import { deleteAccount, getAccount, getAccountAssetSnapshots, getAccountTargetSn
 import { currentEquity } from '@/features/dashboard/performance'
 import { usePolling } from '@/lib/hooks/usePolling'
 import { useTargetSnapshot } from '@/lib/hooks/useTargetSnapshot'
-import { shanghaiLabel } from '@/features/history/costs'
 import { useChannelCatalogStore, useChannelDescriptor } from '@/stores/channels'
 import { useDomainStore } from '@/stores/domain'
 import { useToastStore } from '@/stores/ui'
@@ -269,11 +268,6 @@ export function SignalAccountDetail({ item }: { item: AccountDashboardItem }) {
         </div>
         <dl className="divide-y divide-line border-t border-line text-[15px]">
           <div className="flex justify-between gap-3 py-1.5">
-            <dt className="shrink-0 text-ink-2">节奏</dt>
-            <dd className="min-w-0 text-right font-medium">{cron ? rhythm ?? '自定义节奏' : account.loading ? '读取中…' : account.error ? '—' : '未设置'}
-              {cron && supplement && ` · 补发 ${supplement.count} 次`}</dd>
-          </div>
-          <div className="flex justify-between gap-3 py-1.5">
             <dt className="shrink-0 text-ink-2">下次计算</dt>
             <dd className="text-right font-medium">{next
               ? <time dateTime={next} title={formatBeijingTimestamp(next)}>{formatPlannedAt(next)}</time>
@@ -281,11 +275,16 @@ export function SignalAccountDetail({ item }: { item: AccountDashboardItem }) {
                 : nextRun.error && item.is_scheduled ? '—' : cron && !item.is_started ? '已暂停' : '尚未排程'}</dd>
           </div>
           <div className="flex justify-between gap-3 py-1.5">
+            <dt className="shrink-0 text-ink-2">节奏</dt>
+            <dd className="min-w-0 text-right font-medium">{cron ? rhythm ?? '自定义节奏' : account.loading ? '读取中…' : account.error ? '—' : '未设置'}
+              {cron && supplement && ` · 补发 ${supplement.count} 次`}</dd>
+          </div>
+          <div className="flex justify-between gap-3 py-1.5">
             <dt className="shrink-0 text-ink-2">最近推送</dt>
             <dd className="min-w-0 text-right font-medium">
               {notification?.last_attempt_ok === false
                 ? <span className="break-words text-warn">{notification.last_attempt_error || '上次推送失败'}</span>
-                : lastPushed ? <time dateTime={lastPushed} title={formatBeijingTimestamp(lastPushed)}>{shanghaiLabel(lastPushed)}</time>
+                : lastPushed ? <time dateTime={lastPushed} title={formatBeijingTimestamp(lastPushed)}>{formatObservedAt(lastPushed)}</time>
                   : account.loading ? '读取中…' : account.error ? '—' : '暂无推送'}
             </dd>
           </div>
@@ -293,8 +292,9 @@ export function SignalAccountDetail({ item }: { item: AccountDashboardItem }) {
         {latestScheduled && <section className="mt-3 space-y-2 border-t border-line pt-3 text-sm">
           <div className="flex flex-wrap items-baseline justify-between gap-x-2">
             <h4 className="font-semibold text-ink-2">最近定时信号</h4>
-            {latestScheduled.scheduled_at && <time className="num text-xs text-ink-3" dateTime={latestScheduled.scheduled_at}>
-              {shanghaiLabel(latestScheduled.scheduled_at).slice(5, 16)}
+            {latestScheduled.scheduled_at && <time className="num text-xs text-ink-3" dateTime={latestScheduled.scheduled_at}
+              title={formatBeijingTimestamp(latestScheduled.scheduled_at)}>
+              {formatObservedAt(latestScheduled.scheduled_at)}
             </time>}
           </div>
           {latestScheduled.status === 'SUCCEEDED' ? <SignalTargets record={latestScheduled} />

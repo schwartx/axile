@@ -118,7 +118,7 @@ def plan_executable_target(
         raise ValueError("目标数量必须完整且为有限数值")
 
     cur_lots: dict[str, float] = {}
-    cur_mv: dict[str, float] = {}
+    cur_mv: dict[str, float | None] = {}
     for position in positions:
         if not isinstance(position, dict) or not isinstance(position.get("symbol"), str):
             return ExecutableTarget(weights, quantities, None)
@@ -127,10 +127,15 @@ def plan_executable_target(
         if lots is None:
             return ExecutableTarget(weights, quantities, None)
         cur_lots[symbol] = cur_lots.get(symbol, 0.0) + lots
-        market_value = 0.0 if target_mode == "quantity" else abs(float(position.get("market_value") or 0.0))
-        cur_mv[symbol] = cur_mv.get(symbol, 0.0) + (
-            -market_value if _is_short(position.get("direction")) else market_value
-        )
+        market_value = position.get("market_value")
+        previous_value = cur_mv.get(symbol, 0.0)
+        if target_mode == "weight":
+            if previous_value is None or not isinstance(market_value, (int, float)):
+                cur_mv[symbol] = None
+            else:
+                cur_mv[symbol] = previous_value + (
+                    -abs(market_value) if _is_short(position.get("direction")) else abs(market_value)
+                )
 
     rows = []
     for symbol in weights.keys() | quantities.keys() | cur_lots.keys():
@@ -138,10 +143,15 @@ def plan_executable_target(
         target = quantities.get(symbol, 0.0)
         aligned = abs(current - target) <= _QTY_EPS
         action, side = _action(current, target, aligned)
+        market_value = cur_mv.get(symbol, 0.0)
         rows.append(
             ExecutableTargetRow(
                 symbol,
-                None if target_mode == "quantity" else cur_mv.get(symbol, 0.0) / equity if equity > 0 else 0.0,
+                None
+                if target_mode == "quantity" or market_value is None
+                else market_value / equity
+                if equity > 0
+                else 0.0,
                 None if target_mode == "quantity" else weights.get(symbol, 0.0),
                 current,
                 target,

@@ -512,6 +512,7 @@ export interface AccountDashboardItem {
   last_output_status?: string | null
   /** 持仓相对目标待调整品种数；缺快照或目标为 null，不无证推定 0。 */
   off_symbol_count?: number | null
+  signal_reconciliation_pending?: 'positions' | 'target' | null
   /** 当前在途执行标识（取自后端并发锁，唯一真源）；无在途执行为 null。 */
   running_execution_id?: string | null
   /** 在途执行种类（rebalance/clear_positions 等）；无在途执行为 null。 */

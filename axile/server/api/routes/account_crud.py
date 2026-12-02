@@ -52,7 +52,7 @@ from axile.server.execution.scheduler import delete_job
 from axile.server.integrity import plan_executable_target
 from axile.server.native_store import native_operation
 from axile.server.performance import close_before, local_time
-from axile.server.target_sizing import resolve_account_target
+from axile.server.target_sizing import resolve_account_target, resolve_signal_target
 from axile.server.trading_calendar import CalendarDecisionStatus, evaluate_channel_calendar_moment, schedule_windows
 
 router = APIRouter()
@@ -457,7 +457,8 @@ async def account_dashboard(sched: SchedDep, archived: bool = False, include_arc
         )
         plugin = get_channel(str(account["trade_channel"]))
         currency = plugin.descriptor.currency
-        if account["trade_channel"] == SIGNAL_CHANNEL:
+        is_signal = account["trade_channel"] == SIGNAL_CHANNEL
+        if is_signal:
             currency = assets.get("currency") or (account["account_config"].get("manual_assets") or {}).get(
                 "currency", ""
             )
@@ -511,13 +512,18 @@ async def account_dashboard(sched: SchedDep, archived: bool = False, include_arc
             if latest_snapshot is not None
             else None
         )
-        target = resolve_account_target(persisted["target_evidence"], plugin.canonicalize_symbol)
+        evidence = persisted["target_evidence"]
+        target = (
+            resolve_signal_target(evidence["snapshot"])
+            if is_signal
+            else resolve_account_target(evidence, plugin.canonicalize_symbol)
+        )
         target_mode = target["target_mode"]
         off_symbol_count = None
         if (
             latest_snapshot is not None
             and isinstance(raw_positions, list)
-            and (valuation_complete or target_mode == "quantity")
+            and (holdings_count is not None if is_signal else valuation_complete or target_mode == "quantity")
             and target["quantities"] is not None
         ):
             off_symbol_count = plan_executable_target(
@@ -528,6 +534,12 @@ async def account_dashboard(sched: SchedDep, archived: bool = False, include_arc
                 target_mode=target_mode,
                 canonicalize_symbol=plugin.canonicalize_symbol,
             ).off_symbol_count
+
+        signal_reconciliation_pending = None
+        if is_signal and off_symbol_count is None:
+            signal_reconciliation_pending = (
+                "target" if holdings_count is not None and target["quantities"] is None else "positions"
+            )
 
         items.append(
             {
@@ -557,6 +569,7 @@ async def account_dashboard(sched: SchedDep, archived: bool = False, include_arc
                 "last_exec_at": latest["created_at"] if latest is not None else None,
                 "last_output_status": last_output_status,
                 "off_symbol_count": off_symbol_count,
+                "signal_reconciliation_pending": signal_reconciliation_pending,
                 "running_execution_id": running_execution_id,
                 "running_kind": running_kind,
                 "running_phase": running_phase,

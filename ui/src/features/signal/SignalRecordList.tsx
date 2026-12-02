@@ -327,7 +327,9 @@ export function SignalTargets({ record, detailed = false }: { record: SignalReco
   const symbols = [...new Set([...Object.keys(targets), ...Object.keys(changes ?? {}), ...Object.keys(adjustments ?? {})])]
   const relevantSymbols = detailed ? symbols.filter(symbol =>
     (targets[symbol] ?? 0) !== 0 || (changes?.[symbol]?.delta ?? 0) !== 0 || (adjustments?.[symbol]?.delta ?? 0) !== 0
-  ) : symbols
+  ) : changes ? Object.keys(changes).filter(symbol => changes[symbol].delta !== 0) : symbols
+  const unchanged = !detailed && changes != null && relevantSymbols.length === 0
+  const followed = !detailed && !ledger && record.followed_target
   const visibleSymbols = view === 'all' ? symbols : relevantSymbols
   const hasHiddenSymbols = symbols.length > relevantSymbols.length
   const nodeNote = node?.status === 'first' ? '首次生成'
@@ -347,7 +349,7 @@ export function SignalTargets({ record, detailed = false }: { record: SignalReco
       {detailed && <JournalEvidenceHeader label={adjustmentNote ?? '信号目标持仓'}
         actions={hasHiddenSymbols && <Segmented size="sm" ariaLabel="信号品种范围" value={view}
           onChange={setView} options={[{ value: 'signal', label: '本次信号' }, { value: 'all', label: '全部品种' }]} />} />}
-      <div className="overflow-x-auto">
+      {!unchanged && <div className="overflow-x-auto">
         {visibleSymbols.length ? <JournalEvidenceTable label={settled ? '信号结转明细' : '信号目标持仓'} className={detailed ? undefined : 'w-full max-w-lg text-left'}>
           <thead className="border-b border-line text-xs text-ink-3">
             <tr>
@@ -415,13 +417,16 @@ export function SignalTargets({ record, detailed = false }: { record: SignalReco
             })}
           </tbody>
         </JournalEvidenceTable> : <p className="text-ink-3">目标为空仓</p>}
-      </div>
-      {nodeNote && <p className="text-xs text-ink-3">{nodeNote}</p>}
+      </div>}
+      {unchanged ? <p className="text-xs text-ink-3">
+        {Object.keys(targets).length ? `${Object.keys(targets).length} 个品种无变化` : '目标为空仓 · 较上一节点无变化'}
+        {followed && ' · 已结转为信号持仓'}
+      </p> : nodeNote && <p className="text-xs text-ink-3">{nodeNote}</p>}
       {!detailed && adjustmentNote && <p className="text-xs text-ink-3">{adjustmentNote}</p>}
     </div>
     {!detailed && (ledger ? <div className="space-y-1 pt-2 text-xs text-ink-3">
       <p>{signalLedgerStatus(ledger)}</p>
       <p className="num">权益 ¥{quantity(ledger.equity)} · 可用资金 ¥{quantity(ledger.cash)} · 手续费 ¥{quantity(ledger.fee)}</p>
-    </div> : record.followed_target && <p className="text-xs text-ink-3">已结转为信号持仓</p>)}
+    </div> : followed && !unchanged && <p className="text-xs text-ink-3">已结转为信号持仓</p>)}
   </div>
 }

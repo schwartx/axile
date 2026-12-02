@@ -306,7 +306,16 @@ test('信号记录只收起无变化的零目标品种，保留清仓指示和�
   expect(unsettled).not.toContain('>手续费</th>')
   expect(unsettled).not.toContain('13.31%')
   const scheduledTargets = renderToStaticMarkup(createElement(SignalTargets, { record }))
-  expect(scheduledTargets).toContain('000001.SZ')
+  expect(scheduledTargets).toContain('600036.SH')
+  expect(scheduledTargets).not.toContain('000002.SZ')
+  const unchangedTargets = renderToStaticMarkup(createElement(SignalTargets, {
+    record: {
+      ...record, targets: { c2701: 3, m2701: 1 }, node_change: { status: 'compared', changes: {} },
+      adjustment: null, follow_ledger: null,
+    },
+  }))
+  expect(unchangedTargets).toContain('2 个品种无变化 · 已结转为信号持仓')
+  expect(unchangedTargets).not.toContain('<table')
   expect(scheduledTargets).toContain('¥31.35')
 
   const renderList = (compact: boolean, items: SignalRecord[]) => renderToStaticMarkup(createElement(SignalRecordList, {

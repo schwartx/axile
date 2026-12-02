@@ -202,3 +202,11 @@ test('运行账户数据不足时说明等待阶段，不暗示异常', () => {
   expect(stateVerdict(item({ off_symbol_count: null, last_exec_at: 't', asset_observed_at: 't' })).text)
     .toBe('等待目标与持仓对账')
 })
+
+
+test('调仓信号显示缺少的对账数据和待调整品种数', () => {
+  const signal = item({ trade_channel: 'rebalance_signal' })
+  expect(stateVerdict({ ...signal, signal_reconciliation_pending: 'positions' }).text).toBe('持仓待查询')
+  expect(stateVerdict({ ...signal, signal_reconciliation_pending: 'target' }).text).toBe('等待目标数量')
+  expect(stateVerdict({ ...signal, off_symbol_count: 2 }).text).toBe('2 只待调整')
+})

@@ -228,3 +228,41 @@ def test_quantity_dashboard_uses_frozen_rounded_quantity(monkeypatch):
     response = client.get("/account/dashboard")
     assert response.status_code == 200, response.text
     assert response.json()["data"][0]["off_symbol_count"] == 0
+
+
+@pytest.mark.parametrize(
+    ("mode", "quantities", "positions_known", "expected", "pending"),
+    [
+        ("weight", {"rb2610": 2}, True, 0, None),
+        ("weight", {"rb2610": 3}, True, 1, None),
+        ("quantity", None, True, 0, None),
+        ("weight", None, True, None, "target"),
+        ("weight", {"rb2610": 2}, False, None, "positions"),
+    ],
+)
+def test_signal_dashboard_reconciles_saved_quantities_without_market_value(
+    monkeypatch, mode, quantities, positions_known, expected, pending
+):
+    client, operation = _client(
+        monkeypatch,
+        {
+            "total_asset": 100_000,
+            "positions": [{"symbol": "rb2610", "volume": 2, "direction": "多头"}],
+            "extra": {"positions_known": positions_known},
+        },
+        target={"rb2610": 2 if mode == "quantity" else 0.1},
+        target_mode=mode,
+    )
+    context = operation.return_value
+    context["accounts"][0]["trade_channel"] = account_crud.SIGNAL_CHANNEL
+    stored = context["inputs"]["1"]
+    stored["latest"] = None
+    stored["target_evidence"]["snapshot"].update(source="signal", execution_id=None, signal_quantities=quantities)
+    stored["target_evidence"]["executions"] = {}
+
+    response = client.get("/account/dashboard")
+    assert response.status_code == 200, response.text
+    item = response.json()["data"][0]
+    assert item["position_weights"] == []
+    assert item["off_symbol_count"] == expected
+    assert item["signal_reconciliation_pending"] == pending

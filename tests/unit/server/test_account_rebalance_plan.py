@@ -13,7 +13,7 @@ from axile.server.db.models.account import AccountSnapshot
 from tests.unit.server.test_account_control_routes import _build_account
 
 
-def _client(monkeypatch, target, assets, *, quantities, target_mode="weight"):
+def _client(monkeypatch, target, assets, *, quantities, target_mode="weight", signal=False):
     snapshot = {
         "id": 2,
         "account_id": 1,
@@ -25,10 +25,14 @@ def _client(monkeypatch, target, assets, *, quantities, target_mode="weight"):
         "execution_id": "frozen",
         "calculated_at": "2026-08-26T21:35:10",
     }
+    account = to_payload(_build_account())
+    if signal:
+        account["trade_channel"] = account_execution.SIGNAL_CHANNEL
+        snapshot.update(source="signal", execution_id=None, signal_quantities=quantities)
     monkeypatch.setattr(
         account_execution,
         "_get_account_or_404",
-        AsyncMock(return_value=from_payload(AccountSnapshot, to_payload(_build_account()))),
+        AsyncMock(return_value=from_payload(AccountSnapshot, account)),
     )
     monkeypatch.setattr(account_execution, "get_latest_portfolio_id_by_account_id", AsyncMock(return_value=7))
     latest = AsyncMock(return_value=snapshot)
@@ -124,3 +128,24 @@ def test_quantity_rebalance_plan_uses_frozen_rounded_quantity(monkeypatch):
     assert plan["off_symbol_count"] == 0
     assert plan["rows"][0]["target_quantity"] == 0.02
     assert plan["rows"][0]["action"] == "aligned"
+
+
+def test_signal_rebalance_plan_compares_quantities_without_market_value(monkeypatch):
+    client, _, native = _client(
+        monkeypatch,
+        {"rb2610": 0.1},
+        {
+            "total_asset": 100_000,
+            "positions": [{"symbol": "rb2610", "volume": 2, "direction": "多头"}],
+            "extra": {"positions_known": True},
+        },
+        quantities={"rb2610": 3},
+        signal=True,
+    )
+    response = client.get("/account/1/rebalance_plan")
+    assert response.status_code == 200, response.text
+    plan = response.json()
+    assert plan["off_symbol_count"] == 1
+    assert plan["rows"][0]["current_weight"] is None
+    assert plan["rows"][0]["target_quantity"] == 3
+    native.assert_not_awaited()
