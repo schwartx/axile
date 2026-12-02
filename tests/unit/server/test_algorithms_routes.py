@@ -33,7 +33,7 @@ def test_parameter_controls_keep_wire_contract(client):
     """组件提示覆盖内置算法；快捷值有效且不缩窄参与率精度。"""
     items = client.get("/api/v1/algorithms").json()
     for item in items:
-        if item["name"] not in {"TWAP", "POV", "SINGLE-MAKER", "TARGET-POS-TASK", "CTP_OPTION_EXERCISE"}:
+        if item["name"] not in {"TWAP", "POV", "SINGLE-MAKER", "CTP_OPTION_EXERCISE"}:
             continue
         fields = item["params_schema"]["properties"]
         for field in fields.values():
@@ -50,3 +50,14 @@ def test_parameter_controls_keep_wire_contract(client):
     assert "x-slider-min" not in rate
     assert "x-slider-max" not in rate
     assert "multipleOf" not in rate
+
+
+def test_single_maker_replaces_futures_algorithm_with_shared_options(client):
+    items = {item["name"]: item for item in client.get("/api/v1/algorithms").json()}
+    assert "TARGET-POS-TASK" not in items
+    maker = items["SINGLE-MAKER"]
+    assert maker["label"] == "单边挂单"
+    assert maker["channels"] is None
+    fields = maker["params_schema"]["properties"]
+    assert fields["close_order_type"]["enum"] == fields["open_order_type"]["enum"] == ["LIMIT", "MARKET"]
+    assert fields["on_missing_book"]["enum"] == ["skip", "last", "market"]

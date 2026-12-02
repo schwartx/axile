@@ -5,17 +5,12 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from axile.common.order_param_model import OrderParamModel
 from axile.common.serialization import copy_data, to_payload
 from axile.common.trade_channel import TradeChannel
 from axile.executor.abstract_executor.capability import AbstractExecutorCapabilityMixin
 from axile.executor.algorithms.core.base import AlgorithmInput, ExecutorProtocol
-from axile.executor.algorithms.defaults.ctp_target_pos_task.impl import (
-    CTPTargetPosTaskParams,
-    _calculate_order_price,
-    _extract_ctp_position_details,
-    _place_volume_slices,
-    ctp_target_pos_task_algorithm,
-)
+from axile.executor.algorithms.defaults.single_maker.impl import SingleMakerParams, _limit_price, single_maker_callback
 from axile.executor.algorithms.utils.order_tracker import OrderTracker
 from axile.executor.constants.order_status import OrderStatus
 from axile.executor.ctp.converters import account_to_unified
@@ -29,147 +24,6 @@ from axile.executor.models.unified_order import OrderDirection, OrderType, Trade
 from axile.executor.models.unified_price import UnifiedPriceData
 from axile.executor.termination import ExecutionTerminated
 from tests.fixtures.algorithm_fakes import ClockStub
-
-
-def test_ctp_split_failure_keeps_already_submitted_order():
-    executor = MagicMock()
-    executor.get_market_data.return_value = _FuturesExecutor(TradeChannel("ctp")).get_market_data()
-    executor.get_order_volume_bounds.return_value = (1, 1)
-    order = UnifiedOrder(
-        order_id="first",
-        symbol="A",
-        direction=OrderDirection.BUY,
-        order_type=OrderType.LIMIT,
-        volume=1,
-        price=10,
-        status=OrderStatus.PENDING,
-    )
-    executor.place_order.side_effect = [order, RuntimeError("native reject")]
-    tracker = OrderTracker(executor)
-    tracker.add_order = MagicMock(wraps=tracker.add_order)
-    orders, submitted = _place_volume_slices(
-        executor, OrderDirection.BUY, 2, "PASSIVE", offset_flag="0", trade_rule={}, tracker=tracker
-    )
-    assert orders == [order]
-    assert submitted == 1
-    tracker.add_order.assert_called_once()
-    assert tracker.explicit_error == "报单失败，具体原因未确认"
-
-
-def _native_book(reverse_rows=False, reverse_positions=False, split=False):
-    rows = []
-    for direction, total, today in (("2", 5, 2), ("3", 3, 1)):
-        quantities = [(today, today), (total - today, 0)] if split else [(total, today)]
-        for volume, td_volume in quantities:
-            rows.append(
-                {
-                    "InstrumentID": "rb2610",
-                    "PosiDirection": direction,
-                    "Position": volume,
-                    "TodayPosition": td_volume,
-                    "YdPosition": total + 4,
-                }
-            )
-    if reverse_rows:
-        rows.reverse()
-    book = account_to_unified({}, rows, {})
-    if reverse_positions:
-        book.positions.reverse()
-    return book
-
-
-@pytest.mark.parametrize("reverse_rows", [False, True])
-@pytest.mark.parametrize("reverse_positions", [False, True])
-@pytest.mark.parametrize("split", [False, True])
-@pytest.mark.parametrize("target", [2, 4])
-def test_production_positions_aggregate_and_reach_target(reverse_rows, reverse_positions, split, target):
-    book = _native_book(reverse_rows, reverse_positions, split)
-    detail = _extract_ctp_position_details(book, ["rb2610"])["rb2610"]
-    assert (detail.long_total, detail.short_total, detail.net_position) == (5, 3, 2)
-    assert detail.net_position == AbstractExecutorCapabilityMixin().get_current_volume("rb2610", book)
-    assert (detail.long_today, detail.long_yesterday, detail.short_today, detail.short_yesterday) == (2, 3, 1, 2)
-    executor = _FuturesExecutor(TradeChannel("ctp"))
-    executor.get_account_assets = lambda: book
-    result = ctp_target_pos_task_algorithm(
-        cast("ExecutorProtocol", executor),
-        AlgorithmInput(
-            symbol="rb2610",
-            target_volume=target,
-            trade_rule={},
-            params=CTPTargetPosTaskParams(max_wait_seconds=1),
-        ),
-    )
-    assert result.status == (ExecutionStatus.NOOP if target == 2 else ExecutionStatus.SUCCEEDED)
-    assert result.final_volume == (2 if target == 2 else None)
-    if target != 2:
-        assert result.expected_volume == target
-        assert result.position_confirmed is False
-    assert result.memory["current_net_position"] == result.memory["final_net_position"] == 2
-    assert result.memory["execution_details"]["rb2610_adjustment"]["current_net"] == 2
-    assert [(order.direction, order.volume, order.extra["offset_flag"]) for order in executor.orders] == (
-        [] if target == 2 else [(OrderDirection.BUY, 2, "4")]
-    )
-
-
-def test_final_check_does_not_accept_first_direction_as_net():
-    book = _native_book()
-    executor = _FuturesExecutor(TradeChannel("ctp"))
-    executor.get_account_assets = lambda: book
-    result = ctp_target_pos_task_algorithm(
-        cast("ExecutorProtocol", executor),
-        AlgorithmInput(
-            symbol="rb2610",
-            target_volume=5,
-            trade_rule={},
-            params=CTPTargetPosTaskParams(max_wait_seconds=1),
-        ),
-    )
-    assert result.status == ExecutionStatus.SUCCEEDED
-    assert result.memory["final_net_position"] == 2
-    assert result.memory["target_reached"] is False
-    assert result.final_volume is None
-    assert result.expected_volume == 5
-    assert result.position_confirmed is False
-
-
-@pytest.mark.parametrize("indices,expected", [([], (0, 0, 0)), ([0], (5, 0, 5)), ([1], (0, 3, -3))])
-def test_position_aggregation_boundaries(indices, expected):
-    book = _native_book()
-    selected = [book.positions[index] for index in indices]
-    selected.append(copy_data(book.positions[0], update={"symbol": "other"}))
-    book.positions = selected
-    detail = _extract_ctp_position_details(book, ["rb2610"])["rb2610"]
-    assert (detail.long_total, detail.short_total, detail.net_position) == expected
-
-
-@pytest.mark.parametrize(
-    "extra",
-    [
-        {"long_td": 6, "long_yd": 0},
-        {"long_td": 2, "long_yd": 2},
-        {"long_td": -1, "long_yd": 6},
-        {"long_td": 2.5, "long_yd": 2.5},
-        {"long_td": 2, "long_yd": 3, "long_total": 8},
-        {},
-    ],
-)
-def test_inconsistent_position_blocks_orders(extra):
-    book = _native_book()
-    book.positions[0].extra = extra
-    executor = _FuturesExecutor(TradeChannel("ctp"))
-    executor.get_account_assets = lambda: book
-    result = ctp_target_pos_task_algorithm(
-        cast("ExecutorProtocol", executor),
-        AlgorithmInput(
-            symbol="rb2610",
-            target_volume=8,
-            trade_rule={},
-            params=CTPTargetPosTaskParams(max_wait_seconds=1),
-        ),
-    )
-    assert result.status == ExecutionStatus.FAILED
-    assert result.error
-    assert executor.orders == []
 
 
 def test_converter_rejects_today_exceeding_total():
@@ -189,6 +43,20 @@ def test_converter_rejects_invalid_position_quantity(field, value):
 
 
 class _FuturesExecutor:
+    order_param_model = OrderParamModel.OFFSET
+
+    def get_current_volume(self, assets):
+        return AbstractExecutorCapabilityMixin().get_current_volume(self.symbol, assets)
+
+    def get_positions(self, assets):
+        return AbstractExecutorCapabilityMixin().get_positions_for_symbol(self.symbol, assets)
+
+    def get_min_notional(self):
+        return None
+
+    def emit_audit_event(self, **_kwargs):
+        return True
+
     def __init__(self, channel_type: TradeChannel) -> None:
         self.channel_type = channel_type
         self.symbol = "rb2610"
@@ -256,7 +124,8 @@ class _FuturesExecutor:
         **kwargs: object,
     ) -> UnifiedOrder:
         lots = int(volume)
-        offset = str(kwargs.get("offset_flag", "0"))
+        raw_offset = str(kwargs.get("offset_flag", "open"))
+        offset = {"open": "0", "close": "1", "close_today": "3", "close_yesterday": "4"}.get(raw_offset, raw_offset)
         side = "short" if direction is OrderDirection.BUY else "long"
         if offset in {"4", "3"}:
             field = f"{side}_{'yesterday' if offset == '4' else 'today'}"
@@ -362,7 +231,7 @@ class _FreshQuoteExecutor(_FuturesExecutor):
         error = market_data_error(quote, now=self.clock.time(), max_age=5, purpose=purpose)
         if error:
             raise MarketDataUnavailableError(self.symbol, error)
-        expected = _calculate_order_price(quote, self.price_strategy, direction) if order_type == OrderType.LIMIT else 0
+        expected = _limit_price(quote, direction, self.price_strategy, "last") if order_type == OrderType.LIMIT else 0
         assert price == expected
         order = super().place_order(direction, order_type, volume, price, **kwargs)
         self.clock.sleep(6)
@@ -372,16 +241,17 @@ class _FreshQuoteExecutor(_FuturesExecutor):
 @pytest.mark.parametrize("channel", [TradeChannel("ctp"), TradeChannel("tq")])
 @pytest.mark.parametrize("price_strategy", ["PASSIVE", "ACTIVE"])
 @pytest.mark.parametrize("close_order_type", ["LIMIT", "MARKET"])
-def test_target_reprices_each_slice_after_slow_position_queries(channel, price_strategy, close_order_type):
+def test_target_reprices_each_slice_after_slow_position_queries(channel, price_strategy, close_order_type, monkeypatch):
     executor = _FreshQuoteExecutor(channel, price_strategy)
+    monkeypatch.setattr("axile.executor.algorithms.utils.clock._default_clock", executor.clock)
     executor.short_yesterday = 2
-    result = ctp_target_pos_task_algorithm(
+    result = single_maker_callback(
         cast("ExecutorProtocol", executor),
         AlgorithmInput(
             symbol=executor.symbol,
             target_volume=2,
             trade_rule={"price": price_strategy},
-            params=CTPTargetPosTaskParams(close_order_type=close_order_type, max_wait_seconds=1),
+            params=SingleMakerParams(close_order_type=close_order_type, max_wait_seconds=60),
         ),
     )
 
@@ -395,22 +265,22 @@ def test_target_reprices_each_slice_after_slow_position_queries(channel, price_s
 
 
 def test_target_quote_loss_keeps_submitted_close_and_blocks_open(monkeypatch):
-    executor = _FreshQuoteExecutor(TradeChannel("ctp"))
+    executor = _FreshQuoteExecutor(TradeChannel("ctp"), "ACTIVE")
     get_quote = executor.get_market_data
     monkeypatch.setattr(executor, "get_market_data", lambda: None if executor.orders else get_quote())
-    result = ctp_target_pos_task_algorithm(
+    result = single_maker_callback(
         cast("ExecutorProtocol", executor),
-        AlgorithmInput(symbol=executor.symbol, target_volume=1, trade_rule={}, params=CTPTargetPosTaskParams()),
+        AlgorithmInput(symbol=executor.symbol, target_volume=1, trade_rule={}, params=SingleMakerParams()),
     )
 
     assert result.status == ExecutionStatus.PARTIAL
     assert result.final_volume == -1
     assert [order.extra["offset_flag"] for order in result.orders] == ["4"]
-    assert "缺少有效行情" in result.error
+    assert "盘口报价不可用" in result.error
 
 
 def test_target_send_wait_still_rejects_expired_quote_without_retry(monkeypatch):
-    executor = _FreshQuoteExecutor(TradeChannel("ctp"))
+    executor = _FreshQuoteExecutor(TradeChannel("ctp"), "ACTIVE")
     place = executor.place_order
 
     def delayed_send(*args, **kwargs):
@@ -419,9 +289,9 @@ def test_target_send_wait_still_rejects_expired_quote_without_retry(monkeypatch)
         return place(*args, **kwargs)
 
     monkeypatch.setattr(executor, "place_order", delayed_send)
-    result = ctp_target_pos_task_algorithm(
+    result = single_maker_callback(
         cast("ExecutorProtocol", executor),
-        AlgorithmInput(symbol=executor.symbol, target_volume=1, trade_rule={}, params=CTPTargetPosTaskParams()),
+        AlgorithmInput(symbol=executor.symbol, target_volume=1, trade_rule={}, params=SingleMakerParams()),
     )
 
     assert result.status == ExecutionStatus.BLOCKED
@@ -432,7 +302,7 @@ def test_target_send_wait_still_rejects_expired_quote_without_retry(monkeypatch)
 
 @pytest.mark.parametrize("submitted_first", [False, True])
 def test_target_quote_timeout_is_known_unsubmitted(monkeypatch, submitted_first):
-    executor = _FreshQuoteExecutor(TradeChannel("ctp"))
+    executor = _FreshQuoteExecutor(TradeChannel("ctp"), "ACTIVE")
     get_quote = executor.get_market_data
 
     def timed_out_quote():
@@ -443,9 +313,9 @@ def test_target_quote_timeout_is_known_unsubmitted(monkeypatch, submitted_first)
     monkeypatch.setattr(executor, "get_market_data", timed_out_quote)
     place = MagicMock(wraps=executor.place_order)
     monkeypatch.setattr(executor, "place_order", place)
-    result = ctp_target_pos_task_algorithm(
+    result = single_maker_callback(
         cast("ExecutorProtocol", executor),
-        AlgorithmInput(symbol=executor.symbol, target_volume=1, trade_rule={}, params=CTPTargetPosTaskParams()),
+        AlgorithmInput(symbol=executor.symbol, target_volume=1, trade_rule={}, params=SingleMakerParams()),
     )
 
     assert result.status == (ExecutionStatus.PARTIAL if submitted_first else ExecutionStatus.BLOCKED)
@@ -456,12 +326,12 @@ def test_target_quote_timeout_is_known_unsubmitted(monkeypatch, submitted_first)
 
 
 def test_target_submit_timeout_keeps_unknown_acceptance(monkeypatch):
-    executor = _FreshQuoteExecutor(TradeChannel("ctp"))
+    executor = _FreshQuoteExecutor(TradeChannel("ctp"), "ACTIVE")
     place = MagicMock(side_effect=TimeoutError("报单等待超时"))
     monkeypatch.setattr(executor, "place_order", place)
-    result = ctp_target_pos_task_algorithm(
+    result = single_maker_callback(
         cast("ExecutorProtocol", executor),
-        AlgorithmInput(symbol=executor.symbol, target_volume=1, trade_rule={}, params=CTPTargetPosTaskParams()),
+        AlgorithmInput(symbol=executor.symbol, target_volume=1, trade_rule={}, params=SingleMakerParams()),
     )
 
     assert result.status == ExecutionStatus.FAILED
@@ -471,19 +341,19 @@ def test_target_submit_timeout_keeps_unknown_acceptance(monkeypatch):
 
 
 @pytest.mark.parametrize("channel", [TradeChannel("ctp"), TradeChannel("tq")])
-def test_target_pos_task_uses_same_close_then_open_flow(channel: TradeChannel) -> None:
+def test_single_maker_uses_same_close_then_open_flow(channel: TradeChannel) -> None:
     executor = _FuturesExecutor(channel)
     algorithm_input = AlgorithmInput(
         symbol="rb2610",
         target_volume=1,
         trade_rule={"price": "PASSIVE"},
-        params=CTPTargetPosTaskParams(max_wait_seconds=1),
+        params=SingleMakerParams(max_wait_seconds=1),
     )
 
-    result = ctp_target_pos_task_algorithm(cast("ExecutorProtocol", executor), algorithm_input)
+    result = single_maker_callback(cast("ExecutorProtocol", executor), algorithm_input)
 
     assert result.status == ExecutionStatus.SUCCEEDED
-    assert result.memory["target_reached"] is True
+    assert result.final_volume == 1
     assert [order.extra["offset_flag"] for order in executor.orders] == ["4", "3", "0"]
     assert executor.short_yesterday == executor.short_today == 0
     assert executor.long_today == 1
@@ -494,8 +364,8 @@ def test_target_pos_task_uses_same_close_then_open_flow(channel: TradeChannel) -
     assert [trade.order_id for trade in result.trades] == [order.order_id for order in executor.orders]
 
 
-def test_target_pos_task_params_expose_execution_defaults() -> None:
-    params = CTPTargetPosTaskParams()
+def test_single_maker_params_expose_execution_defaults() -> None:
+    params = SingleMakerParams()
 
     assert to_payload(params) == {
         "chase_enabled": False,
@@ -504,22 +374,25 @@ def test_target_pos_task_params_expose_execution_defaults() -> None:
         "chase_interval": 5.0,
         "market_fallback_enabled": True,
         "max_wait_seconds": 60,
-        "price_strategy": "PASSIVE",
+        "price_strategy": "ACTIVE",
+        "on_missing_book": "skip",
         "close_order_type": "LIMIT",
         "open_order_type": "LIMIT",
     }
 
 
 @pytest.mark.parametrize("channel", [TradeChannel("ctp"), TradeChannel("tq")])
-def test_target_pos_task_market_close_keeps_offsets_and_limit_open(channel: TradeChannel) -> None:
+def test_single_maker_market_close_keeps_offsets_and_limit_open(channel: TradeChannel) -> None:
     executor = _FuturesExecutor(channel)
-    result = ctp_target_pos_task_algorithm(
+    result = single_maker_callback(
         cast("ExecutorProtocol", executor),
         AlgorithmInput(
             symbol="rb2610",
             target_volume=1,
             trade_rule={},
-            params=CTPTargetPosTaskParams(close_order_type="MARKET", chase_enabled=True, max_wait_seconds=1),
+            params=SingleMakerParams(
+                close_order_type="MARKET", price_strategy="PASSIVE", chase_enabled=True, max_wait_seconds=1
+            ),
         ),
     )
 
@@ -533,17 +406,17 @@ def test_target_pos_task_market_close_keeps_offsets_and_limit_open(channel: Trad
 
 
 @pytest.mark.parametrize("channel", [TradeChannel("ctp"), TradeChannel("tq")])
-def test_target_pos_task_market_open_does_not_require_quote(channel: TradeChannel) -> None:
+def test_single_maker_market_open_does_not_require_quote(channel: TradeChannel) -> None:
     executor = _FuturesExecutor(channel)
     executor.short_today = executor.short_yesterday = 0
     executor.get_market_data = lambda: None
-    result = ctp_target_pos_task_algorithm(
+    result = single_maker_callback(
         cast("ExecutorProtocol", executor),
         AlgorithmInput(
             symbol="rb2610",
             target_volume=1,
             trade_rule={},
-            params=CTPTargetPosTaskParams(open_order_type="MARKET", max_wait_seconds=1),
+            params=SingleMakerParams(open_order_type="MARKET", max_wait_seconds=1),
         ),
     )
 
@@ -553,74 +426,36 @@ def test_target_pos_task_market_open_does_not_require_quote(channel: TradeChanne
     ]
 
 
-def test_target_pos_task_missing_quote_fails_limit_without_order() -> None:
+def test_single_maker_missing_quote_fails_limit_without_order() -> None:
     executor = _FuturesExecutor(TradeChannel("ctp"))
     executor.get_market_data = lambda: None
-    result = ctp_target_pos_task_algorithm(
+    result = single_maker_callback(
         cast("ExecutorProtocol", executor),
-        AlgorithmInput(symbol="rb2610", target_volume=1, trade_rule={}, params=CTPTargetPosTaskParams()),
+        AlgorithmInput(symbol="rb2610", target_volume=1, trade_rule={}, params=SingleMakerParams()),
     )
 
-    assert result.status == ExecutionStatus.FAILED
-    assert "缺少有效行情" in (result.error or "")
+    assert result.status == ExecutionStatus.BLOCKED
+    assert "盘口报价不可用" in (result.error or "")
     assert executor.orders == []
 
 
-def test_target_pos_task_market_close_then_missing_quote_stops_limit_open() -> None:
+def test_single_maker_market_close_then_missing_quote_stops_limit_open() -> None:
     executor = _FuturesExecutor(TradeChannel("ctp"))
     executor.get_market_data = lambda: None
-    result = ctp_target_pos_task_algorithm(
+    result = single_maker_callback(
         cast("ExecutorProtocol", executor),
         AlgorithmInput(
             symbol="rb2610",
             target_volume=1,
             trade_rule={},
-            params=CTPTargetPosTaskParams(close_order_type="MARKET", max_wait_seconds=1),
+            params=SingleMakerParams(close_order_type="MARKET", max_wait_seconds=1),
         ),
     )
 
     assert result.status == ExecutionStatus.PARTIAL
-    assert "开仓缺少有效行情" in (result.error or "")
+    assert "盘口报价不可用" in (result.error or "")
     assert [order.extra["offset_flag"] for order in executor.orders] == ["4", "3"]
     assert all(order.order_type == OrderType.MARKET for order in executor.orders)
-
-
-def test_target_pos_task_market_slices_use_market_bounds() -> None:
-    executor = MagicMock()
-    executor.get_order_volume_bounds.return_value = (1, 2)
-    executor.place_order.side_effect = [
-        UnifiedOrder(
-            order_id=str(index),
-            symbol="rb2610",
-            direction=OrderDirection.BUY,
-            order_type=OrderType.MARKET,
-            volume=2,
-            price=0,
-            status=OrderStatus.PENDING,
-        )
-        for index in range(2)
-    ]
-    tracker = OrderTracker(executor)
-    tracker.add_order = MagicMock(wraps=tracker.add_order)
-    orders, submitted = _place_volume_slices(
-        executor,
-        OrderDirection.BUY,
-        4,
-        "PASSIVE",
-        offset_flag="4",
-        trade_rule={},
-        tracker=tracker,
-        order_type=OrderType.MARKET,
-    )
-
-    assert submitted == 4
-    assert len(orders) == 2
-    executor.get_order_volume_bounds.assert_called_once_with(OrderType.MARKET, {})
-    assert all(call.kwargs["chase_enabled"] is False for call in tracker.add_order.call_args_list)
-    assert [call.kwargs["details"]["order"]["order_type"] for call in executor.emit_audit_event.call_args_list] == [
-        "MARKET",
-        "MARKET",
-    ]
 
 
 @pytest.mark.parametrize(
@@ -632,64 +467,64 @@ def test_target_pos_task_market_slices_use_market_bounds() -> None:
         ("ACTIVE", OrderDirection.SELL, 3199),
     ],
 )
-def test_target_pos_task_price_strategy_uses_expected_book_side(
+def test_single_maker_price_strategy_uses_expected_book_side(
     price_strategy: str,
     direction: OrderDirection,
     expected: float,
 ) -> None:
     market_data = _FuturesExecutor(TradeChannel("ctp")).get_market_data()
 
-    assert _calculate_order_price(market_data, price_strategy, direction) == expected
+    assert _limit_price(market_data, direction, price_strategy, "skip") == expected
 
 
-def test_target_pos_task_active_price_falls_back_to_last_price() -> None:
+def test_single_maker_active_price_falls_back_to_last_price() -> None:
     market_data = copy_data(_FuturesExecutor(TradeChannel("ctp")).get_market_data(), update={"asks": []})
 
-    assert _calculate_order_price(market_data, "ACTIVE", OrderDirection.BUY) == 3200
+    assert _limit_price(market_data, OrderDirection.BUY, "ACTIVE", "last") == 3200
 
 
 @pytest.mark.parametrize("channel", [TradeChannel("ctp"), TradeChannel("tq")])
-def test_target_pos_task_uses_account_close_policy(channel: TradeChannel) -> None:
+def test_single_maker_uses_account_close_policy(channel: TradeChannel) -> None:
     executor = _FuturesExecutor(channel)
     executor.close_policy = FuturesClosePolicy(fallback="today_first")
     algorithm_input = AlgorithmInput(
         symbol="rb2610",
         target_volume=1,
         trade_rule={},
-        params=CTPTargetPosTaskParams(
+        params=SingleMakerParams(
             max_wait_seconds=1,
             price_strategy="ACTIVE",
         ),
     )
 
-    result = ctp_target_pos_task_algorithm(cast("ExecutorProtocol", executor), algorithm_input)
+    result = single_maker_callback(cast("ExecutorProtocol", executor), algorithm_input)
 
     assert result.status == ExecutionStatus.SUCCEEDED
     assert [order.extra["offset_flag"] for order in executor.orders] == ["3", "4", "0"]
     assert [order.price for order in executor.orders] == [3201, 3201, 3201]
 
 
-def test_target_pos_task_uses_product_rule_over_default() -> None:
+def test_single_maker_uses_product_rule_over_default() -> None:
     executor = _FuturesExecutor(TradeChannel("ctp"))
     executor.close_policy = FuturesClosePolicy(fallback="today_first", overrides={"RB": "yesterday_first"})
     algorithm_input = AlgorithmInput(
         symbol="rb2610",
         target_volume=1,
         trade_rule={"price": "PASSIVE"},
-        params=CTPTargetPosTaskParams(
+        params=SingleMakerParams(
             max_wait_seconds=1,
             price_strategy="ACTIVE",
         ),
     )
 
-    result = ctp_target_pos_task_algorithm(cast("ExecutorProtocol", executor), algorithm_input)
+    result = single_maker_callback(cast("ExecutorProtocol", executor), algorithm_input)
 
     assert result.status == ExecutionStatus.SUCCEEDED
     assert [order.extra["offset_flag"] for order in executor.orders] == ["4", "3", "0"]
     assert [order.price for order in executor.orders] == [3199, 3199, 3199]
 
 
-def test_target_pos_task_propagates_session_recovery_from_final_account_query() -> None:
+def test_single_maker_propagates_session_recovery_from_final_account_query() -> None:
     class _RecoveryExecutor(_FuturesExecutor):
         def __init__(self) -> None:
             super().__init__(TradeChannel("ctp"))
@@ -704,29 +539,27 @@ def test_target_pos_task_propagates_session_recovery_from_final_account_query() 
     executor = _RecoveryExecutor()
     algorithm_input = AlgorithmInput(
         symbol="rb2610",
-        target_volume=-2,
+        target_volume=0,
         trade_rule={},
-        params=CTPTargetPosTaskParams(max_wait_seconds=1),
+        params=SingleMakerParams(max_wait_seconds=1),
     )
 
     with pytest.raises(CtpSessionRecoveryRequired, match="return_code=-2"):
-        ctp_target_pos_task_algorithm(cast("ExecutorProtocol", executor), algorithm_input)
+        single_maker_callback(cast("ExecutorProtocol", executor), algorithm_input)
 
     assert executor.account_asset_calls == 2
 
 
 @pytest.mark.parametrize("source", ["unavailable", "assumed", "error"])
-def test_target_pos_task_does_not_trade_when_start_snapshot_is_unknown(source):
+def test_single_maker_does_not_trade_when_start_snapshot_is_unknown(source):
     executor = _FuturesExecutor(TradeChannel("ctp"))
     executor.get_account_assets = MagicMock(
         return_value=copy_data(UnifiedAccountAssets.unavailable(), update={"source": source})
     )
     executor.place_order = MagicMock()
-    result = ctp_target_pos_task_algorithm(
+    result = single_maker_callback(
         cast("ExecutorProtocol", executor),
-        AlgorithmInput(
-            symbol="rb2610", target_volume=0, trade_rule={}, params=CTPTargetPosTaskParams(max_wait_seconds=1)
-        ),
+        AlgorithmInput(symbol="rb2610", target_volume=0, trade_rule={}, params=SingleMakerParams(max_wait_seconds=1)),
     )
     assert result.status == ExecutionStatus.FAILED
     assert result.error == "初始持仓尚未确认"
@@ -734,7 +567,7 @@ def test_target_pos_task_does_not_trade_when_start_snapshot_is_unknown(source):
     executor.place_order.assert_not_called()
 
 
-def test_target_pos_task_forwards_tracker_cancel_error(monkeypatch):
+def test_single_maker_forwards_tracker_cancel_error(monkeypatch):
     executor = _FuturesExecutor(TradeChannel("ctp"))
     tracker = OrderTracker(executor)
     tracker.get_pending_count = MagicMock(return_value=1)
@@ -752,34 +585,30 @@ def test_target_pos_task_forwards_tracker_cancel_error(monkeypatch):
 
     tracker.wait_for_completion.side_effect = wait_and_fail
     monkeypatch.setattr(
-        "axile.executor.algorithms.defaults.ctp_target_pos_task.impl.setup_order_tracker",
+        "axile.executor.algorithms.defaults.single_maker.impl.setup_order_tracker",
         lambda *args, **kwargs: tracker,
     )
     monkeypatch.setattr(
-        "axile.executor.algorithms.defaults.ctp_target_pos_task.impl.teardown_order_tracker",
+        "axile.executor.algorithms.defaults.single_maker.impl.teardown_order_tracker",
         lambda *args, **kwargs: None,
     )
-    result = ctp_target_pos_task_algorithm(
+    result = single_maker_callback(
         cast("ExecutorProtocol", executor),
-        AlgorithmInput(
-            symbol="rb2610", target_volume=0, trade_rule={}, params=CTPTargetPosTaskParams(max_wait_seconds=1)
-        ),
+        AlgorithmInput(symbol="rb2610", target_volume=0, trade_rule={}, params=SingleMakerParams(max_wait_seconds=1)),
     )
     assert result.error == "撤单失败，订单终态尚未确认"
     assert result.status == ExecutionStatus.PARTIAL
 
 
 @pytest.mark.parametrize("source", ["unavailable", "assumed", "error"])
-def test_target_pos_task_does_not_claim_flat_when_final_snapshot_is_unavailable(source):
+def test_single_maker_does_not_claim_flat_when_final_snapshot_is_unavailable(source):
     executor = _FuturesExecutor(TradeChannel("ctp"))
     initial = executor.get_account_assets()
     unavailable = copy_data(UnifiedAccountAssets.unavailable(), update={"source": source})
     executor.get_account_assets = MagicMock(side_effect=[initial, initial, unavailable])
-    result = ctp_target_pos_task_algorithm(
+    result = single_maker_callback(
         cast("ExecutorProtocol", executor),
-        AlgorithmInput(
-            symbol="rb2610", target_volume=0, trade_rule={}, params=CTPTargetPosTaskParams(max_wait_seconds=1)
-        ),
+        AlgorithmInput(symbol="rb2610", target_volume=0, trade_rule={}, params=SingleMakerParams(max_wait_seconds=1)),
     )
     assert result.status == ExecutionStatus.SUCCEEDED
     assert result.expected_volume == 0
@@ -792,7 +621,7 @@ def test_target_pos_task_does_not_claim_flat_when_final_snapshot_is_unavailable(
 
 @pytest.mark.parametrize("stage", ["submit", "final_query"])
 @pytest.mark.parametrize("error_type", [ExecutionTerminated, MemoryError])
-def test_target_pos_task_propagates_interruptions(monkeypatch, stage, error_type):
+def test_single_maker_propagates_interruptions(monkeypatch, stage, error_type):
     executor = _FuturesExecutor(TradeChannel("ctp"))
     error = (
         ExecutionTerminated(reason="stop", mode="cancel_pending", cancel_failed_order_ids=["pending"])
@@ -805,10 +634,10 @@ def test_target_pos_task_propagates_interruptions(monkeypatch, stage, error_type
     else:
         monkeypatch.setattr(executor, "get_account_assets", MagicMock(side_effect=[initial, initial, error, initial]))
     with pytest.raises(error_type) as raised:
-        ctp_target_pos_task_algorithm(
+        single_maker_callback(
             cast("ExecutorProtocol", executor),
             AlgorithmInput(
-                symbol="rb2610", target_volume=0, trade_rule={}, params=CTPTargetPosTaskParams(max_wait_seconds=1)
+                symbol="rb2610", target_volume=0, trade_rule={}, params=SingleMakerParams(max_wait_seconds=1)
             ),
         )
     assert raised.value is error

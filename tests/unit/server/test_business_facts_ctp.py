@@ -139,7 +139,7 @@ def test_ctp_execution_preserves_natural_time_identity_offset_and_frozen_values(
         "symbol_results": {
             "rb2611": {
                 "symbol": "rb2611",
-                "algorithm": "TARGET-POS-TASK",
+                "algorithm": "SINGLE-MAKER",
                 "status": "PARTIAL",
                 "target_volume": -2,
                 "final_volume": 1,
@@ -227,7 +227,7 @@ def test_ctp_targets_keep_lots_zero_short_and_close_policy_input_semantics(nativ
         "execution_timeout": 180,
         "curr_target": {"rb2611": -2, "hc2611": 0},
         "last_target": {"rb2611": 3.0},
-        "algorithm": {"method": "TARGET-POS-TASK", "params": {"chase_enabled": False}},
+        "algorithm": {"method": "SINGLE-MAKER", "params": {"chase_enabled": False}},
         "trade_rules": {"rb2611": {"sizing_mode": "lots", "offset_priority": "昨今", "contract_multiplier": 10}},
         "futures_close_policy": {"mode": "fee", "rules": {"SHFE.rb": "今昨"}},
         "forbidden_symbols": [],

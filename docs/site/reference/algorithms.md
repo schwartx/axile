@@ -8,8 +8,7 @@
 
 | 算法 | 用途 | 需要理解的边界 |
 | --- | --- | --- |
-| TARGET-POS-TASK | 期货目标持仓，适用于 CTP 与天勤 | 开平仓顺序、报价、等待与追单 |
-| SINGLE-MAKER | 单边挂单，可按条件撤单追价 | 主动报价仍可能留下剩量 |
+| SINGLE-MAKER | 单边挂单，开平仓可分别选择限价或市价，可按条件撤单追价 | 主动报价仍可能留下剩量 |
 | TWAP | 按时间安排拆单 | 前片欠量滚入后片，计划时长不是严格截止时间 |
 | POV | 按收到的增量成交量与参与率跟单 | 无量等待；到期补单可能不再受参与率约束 |
 | CTP_OPTION_EXERCISE | CTP 期权行权、放弃或自对冲指令 | 独立指令用途，不用于账户主交易或清仓槽位 |
@@ -90,7 +89,6 @@ algorithm = {
 
 ## 继续阅读现有实现
 
-- [期货目标持仓](https://github.com/zengbin93/axile/blob/main/axile/executor/algorithms/defaults/ctp_target_pos_task/README.md)
 - [单边挂单](https://github.com/zengbin93/axile/blob/main/axile/executor/algorithms/defaults/single_maker/README.md)
 - [TWAP](https://github.com/zengbin93/axile/blob/main/axile/executor/algorithms/defaults/twap/README.md)
 - [POV](https://github.com/zengbin93/axile/blob/main/axile/executor/algorithms/defaults/pov/README.md)

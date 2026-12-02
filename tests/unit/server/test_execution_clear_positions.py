@@ -85,7 +85,7 @@ def test_empty_positions_uses_default_algorithm_when_not_provided(
 
     _ = asyncio.run(clear_positions_execution._run_clear_positions(account, execution_id="exec-empty-algorithm"))
 
-    assert fake_executor.empty_kwargs["algorithm"] == {"method": "TARGET-POS-TASK", "params": {}}
+    assert fake_executor.empty_kwargs["algorithm"] == {"method": "SINGLE-MAKER", "params": {}}
     result = captured["result"]
     assert isinstance(result, dict)
     assert result["memory"]["ts"] == "2026-03-11T21:20:13"

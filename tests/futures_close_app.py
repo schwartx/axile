@@ -39,7 +39,7 @@ def reset():
             remark=None,
             brokerage="fixture",
             weight_precision=0.01,
-            algorithm={"method": "TARGET-POS-TASK", "params": {}},
+            algorithm={"method": "SINGLE-MAKER", "params": {}},
             feishu_key=None,
             trade_rules=None,
             forbidden_symbols=None,

@@ -252,8 +252,8 @@ def test_algorithm_keeps_tracker_cancel_error(monkeypatch, module):
     tracker.explicit_error = None
     tracker.explicit_blocked_error = None
 
-    def wait_and_fail(timeout):
-        _ = timeout
+    def wait_and_fail(timeout, *, settle_on_timeout=False):
+        _ = timeout, settle_on_timeout
         tracker.explicit_error = "撤单失败，订单终态尚未确认"
         raise RuntimeError("部分订单撤销失败: 1")
 

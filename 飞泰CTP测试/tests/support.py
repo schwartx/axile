@@ -221,7 +221,7 @@ class OfflineApi(Api):
             "name": config.account_name,
             "trade_channel": "ctp",
             "is_started": False,
-            "algorithm": {"method": "TARGET-POS-TASK"},
+            "algorithm": {"method": "SINGLE-MAKER"},
             "trade_rules": {},
             "portfolio_id": 4,
             "long_leverage": 1,

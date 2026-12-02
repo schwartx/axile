@@ -46,7 +46,7 @@ def tq_historical_payloads() -> tuple[dict[str, object], dict[str, object]]:
         "channel_type": "tq",
         "curr_target": {"rb2701": -2, "ag2612": 0.0},
         "last_target": {},
-        "algorithm": {"method": "TARGET-POS-TASK", "params": {"max_wait_seconds": 60}},
+        "algorithm": {"method": "SINGLE-MAKER", "params": {"max_wait_seconds": 60}},
         "trade_rules": {"rb2701": {"sizing_mode": "lots", "price": "PASSIVE", "offset_priority": "昨今"}},
         "forbidden_symbols": [],
         "risk_symbols": None,
@@ -60,7 +60,7 @@ def tq_historical_payloads() -> tuple[dict[str, object], dict[str, object]]:
         "symbol_results": {
             "rb2701": {
                 "symbol": "rb2701",
-                "algorithm": "TARGET-POS-TASK",
+                "algorithm": "SINGLE-MAKER",
                 "status": "SUCCEEDED",
                 "target_volume": -2,
                 "final_volume": -2.0,

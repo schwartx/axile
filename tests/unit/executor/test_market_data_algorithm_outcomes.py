@@ -9,7 +9,6 @@ from axile.common.serialization import copy_data, to_payload
 from axile.domain.execution import ExecutionReasonFamily
 from axile.executor import execution_engine as engine_module
 from axile.executor.algorithms.core.base import AlgorithmInput, resolve_algorithm
-from axile.executor.algorithms.defaults.ctp_target_pos_task.impl import CTPTargetPosTaskParams
 from axile.executor.algorithms.defaults.pov.impl import PovParams
 from axile.executor.algorithms.defaults.single_maker.impl import SingleMakerParams
 from axile.executor.algorithms.defaults.twap.impl import TwapParams
@@ -31,7 +30,6 @@ ALGORITHMS = [
     ("SINGLE-MAKER", SingleMakerParams(max_wait_seconds=30, chase_enabled=False)),
     ("TWAP", TwapParams(total_duration=30, slices=1, max_wait_seconds=30)),
     ("POV", PovParams(participation_rate=1, interval_seconds=1, max_duration=1, complete_on_timeout=False)),
-    ("TARGET-POS-TASK", CTPTargetPosTaskParams(max_wait_seconds=30, chase_enabled=False)),
 ]
 
 

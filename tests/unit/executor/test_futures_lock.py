@@ -14,7 +14,7 @@ from axile.executor.models.execution_result import ExecutionStatus
 from axile.executor.models.unified_input import UnifiedStandardInput
 from axile.executor.models.unified_order import OrderDirection, UnifiedOrder
 from tests.fixtures.algorithm_fakes import ClockStub
-from tests.unit.executor.algorithms.test_target_pos_task_channels import _FuturesExecutor
+from tests.unit.executor.algorithms.test_single_maker_futures import _FuturesExecutor
 from tests.unit.executor.test_base_executor_symbol_dispatch import _TestExecutor
 
 
@@ -83,7 +83,7 @@ class _LockExecutor(FuturesCloseRuntimeMixin, _TestExecutor):
         return []
 
 
-def run(executor, target, algorithm="TARGET-POS-TASK", enabled=True, params=None, trade_rules=None, **extra):
+def run(executor, target, algorithm="SINGLE-MAKER", enabled=True, params=None, trade_rules=None, **extra):
     from axile.executor.algorithms.core.loader import load_default_algorithms
 
     load_default_algorithms()
@@ -117,7 +117,7 @@ def clock(monkeypatch):
     return clock
 
 
-@pytest.mark.parametrize("algorithm", ["TARGET-POS-TASK", "SINGLE-MAKER", "TWAP", "POV"])
+@pytest.mark.parametrize("algorithm", ["SINGLE-MAKER", "TWAP", "POV"])
 @pytest.mark.parametrize(
     "positions,target,expected",
     [
@@ -148,7 +148,7 @@ def test_algorithms_share_lock_and_unlock(algorithm, positions, target, expected
     assert len(executor.book.orders) == count
 
 
-@pytest.mark.parametrize("algorithm", ["TARGET-POS-TASK", "SINGLE-MAKER", "TWAP", "POV"])
+@pytest.mark.parametrize("algorithm", ["SINGLE-MAKER", "TWAP", "POV"])
 def test_next_day_cleanup_and_clear_bypass(algorithm):
     executor = _LockExecutor()
     assert run(executor, 0, algorithm).success
@@ -207,7 +207,7 @@ def test_rejected_unlock_stops_following_legs_and_keeps_evidence(target):
     assert executor.book.orders[0].extra["offset_flag"] == "1"
 
 
-@pytest.mark.parametrize("algorithm", ["TARGET-POS-TASK", "SINGLE-MAKER", "TWAP", "POV"])
+@pytest.mark.parametrize("algorithm", ["SINGLE-MAKER", "TWAP", "POV"])
 def test_quote_block_during_unlock_preserves_reason(algorithm):
     executor = _LockExecutor((0, 1, 0, 1))
     original = executor.get_market_data
@@ -245,6 +245,7 @@ def test_new_today_position_stops_stale_unlock_before_sending():
 
 def test_partial_hedge_retries_only_missing_lots():
     executor = _LockExecutor()
+    executor.get_order_volume_bounds = lambda *_: (1, 1)
     original = executor.book.place_order
 
     def fail_second(*args, **kwargs):
@@ -307,7 +308,7 @@ def test_converted_open_uses_open_order_type():
     assert executor.book.orders[0].order_type == OrderType.MARKET
 
 
-@pytest.mark.parametrize("algorithm", ["TARGET-POS-TASK", "SINGLE-MAKER", "TWAP", "POV"])
+@pytest.mark.parametrize("algorithm", ["SINGLE-MAKER", "TWAP", "POV"])
 def test_quote_failure_after_first_unlock_keeps_partial_progress(algorithm):
     executor = _LockExecutor((0, 1, 0, 1))
     original = executor.get_market_data
@@ -401,7 +402,7 @@ def test_clear_cancels_frozen_orders_before_planning_actual_closes(channel):
         executor.account_config = TQAccountConfig(account_mode="kq", tq_username="test", tq_password="test")
     result = executor.empty_positions(
         cleanup=False,
-        algorithm={"method": "TARGET-POS-TASK", "params": {"max_wait_seconds": 1}},
+        algorithm={"method": "SINGLE-MAKER", "params": {"max_wait_seconds": 1}},
         futures_close_policy={"avoid_close_today": ["IF"]},
     )
     assert result.success
@@ -410,7 +411,7 @@ def test_clear_cancels_frozen_orders_before_planning_actual_closes(channel):
     assert not executor.get_account_assets().positions
 
 
-@pytest.mark.parametrize("algorithm", ["TARGET-POS-TASK", "SINGLE-MAKER"])
+@pytest.mark.parametrize("algorithm", ["SINGLE-MAKER"])
 def test_clear_can_close_available_lots_while_previous_chunks_are_frozen(algorithm):
     executor = _LockExecutor((1, 0, 6, 0))
     executor.get_order_volume_bounds = lambda *args: (1, 2)

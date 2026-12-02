@@ -3,7 +3,6 @@
 import pytest
 
 from axile.common.serialization import copy_data, parse_input
-from axile.executor.algorithms.defaults.ctp_target_pos_task.impl import CTPTargetPosTaskParams
 from axile.executor.algorithms.defaults.single_maker.impl import SingleMakerParams
 from axile.executor.algorithms.utils.order_tracker import ChaseConfig
 from axile.executor.constants.order_status import OrderStatus
@@ -12,7 +11,7 @@ from axile.executor.models.unified_order import OrderType, TradeRecord
 from tests.fixtures.algorithm_fakes import ClockStub, build_fallback_tracker
 
 
-@pytest.mark.parametrize("params_class", [SingleMakerParams, CTPTargetPosTaskParams])
+@pytest.mark.parametrize("params_class", [SingleMakerParams, SingleMakerParams])
 def test_can_chase_to_limit_without_market_fallback(monkeypatch, params_class):
     params = parse_input(
         params_class,

@@ -62,7 +62,7 @@ def audited_executor(monkeypatch):
 
 def bind_execution(instance, sink, execution_id):
     instance.clear_execution_runtime()
-    instance.set_audit_context({"execution_id": execution_id, "account_id": 2, "algorithm": "TARGET-POS-TASK"})
+    instance.set_audit_context({"execution_id": execution_id, "account_id": 2, "algorithm": "SINGLE-MAKER"})
     instance.set_audit_sink(sink)
     runtime = instance.prepare_execution_runtime()
     runtime.reset_for_execute(execution_timeout=180)
@@ -98,7 +98,7 @@ def test_terminal_callback_emits_confirmed_state_and_volume(audited_executor, le
     assert event["reason_code"] == "COMMON.ORDER_TERMINAL"
     assert event["execution_id"] == "execution-A"
     assert event["account_id"] == 2
-    assert event["algorithm"] == "TARGET-POS-TASK"
+    assert event["algorithm"] == "SINGLE-MAKER"
     assert event["symbol"] == "rb2610"
     assert event["order_id"] == order.order_id
     assert event["details"]["order"]["terminal_status"] == expected
@@ -196,7 +196,7 @@ def test_late_callback_keeps_original_execution_sink_and_sequence(audited_execut
     assert len(original_sink.events) == len(next_sink.events) == 1
     assert original_sink.events[0]["execution_id"] == "execution-A"
     assert original_sink.events[0]["account_id"] == 2
-    assert original_sink.events[0]["algorithm"] == "TARGET-POS-TASK"
+    assert original_sink.events[0]["algorithm"] == "SINGLE-MAKER"
     assert original_sink.events[0]["order_id"] == old_order.order_id
     assert original_sink.events[0]["seq"] == 2
     assert next_sink.events[0]["execution_id"] == "execution-B"
