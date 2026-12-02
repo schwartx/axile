@@ -137,8 +137,6 @@ class AccountBase:
         if self.trade_channel == SIGNAL_CHANNEL:
             if self.algorithm or self.empty_positions_algorithm or self.algorithm_schedule or self.product_algorithms:
                 raise ValueError("调仓信号账户不支持配置交易算法")
-            if self.supplement is not None:
-                raise ValueError("调仓信号账户不支持交易补发")
         elif "algorithm" in provided_fields(self):
             object.__setattr__(self, "algorithm", self._check_algorithm_field(self.algorithm))
         if "empty_positions_algorithm" in provided_fields(self):

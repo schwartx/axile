@@ -2,15 +2,18 @@ import { useId, useRef, useState, type ReactNode } from 'react'
 import { ChevronDown, Maximize } from 'lucide-react'
 import { CenteredModal } from '@/components/ui/CenteredModal'
 import { EdgeScrollHint } from '@/components/ui/EdgeScrollHint'
+import { ErrorDetailsModal } from '@/components/ui/ErrorDetailsModal'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { JournalEvidenceHeader, JournalEvidenceTable, JournalField as Field, JournalHeader, JournalRecordRow } from '@/components/ui/JournalRecord'
 import { Segmented } from '@/components/ui/Segmented'
 import { shanghaiLabel } from '@/features/history/costs'
 import { useScrollEdges } from '@/hooks/useScrollEdges'
+import { errorInfoFromEntries, errorValueText, shortErrorReason, type ErrorInfo } from '@/lib/errorInfo'
 import type { PollingState } from '@/lib/hooks/usePolling'
 import { formatObservedAt } from '@/lib/scheduleTime'
 import type { SignalRecord, SignalRecords } from './signalApi'
+import { SignalPnl } from './SignalPnl'
 
 const COLUMNS = 'grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 sm:grid-cols-[11rem_minmax(0,1fr)_7rem_6rem]'
 const NOTIFICATION_LABELS: Record<SignalRecord['notification_status'], string> = {
@@ -59,19 +62,21 @@ function SignalJournalRows({ records }: { records: SignalRecord[] }) {
 function SignalJournalRow({ record, open, onToggle }: { record: SignalRecord; open: boolean; onToggle: () => void }) {
   const panelId = useId()
   const failed = record.status === 'FAILED'
+  const error = record.error_details ? shortErrorReason(record.error_details) : record.error
   const ledger = record.follow_ledger
   const notificationFailed = record.notification_status === 'failed'
-  const expandable = !failed || !!record.scheduled_at || !!record.notification_error
+  const expandable = !failed || !!record.scheduled_at || !!record.notification_error || !!record.error_details
   const detail = expandable && <div className="space-y-2 text-xs">
     <SignalRecordDiagnostics record={record} showError={!failed} />
     {ledger && ledger.status !== 'settled' && <p className="text-warn">{signalLedgerStatus(ledger)}</p>}
+    {ledger && <div className="text-[13px]"><SignalPnl pnl={record.daily_pnl} /></div>}
     {!failed && <SignalTargets record={record} detailed />}
   </div>
   return <JournalRecordRow panelId={panelId} open={open} onToggle={expandable ? onToggle : undefined} details={detail}
     time={<time dateTime={record.created_at}>{shanghaiLabel(record.created_at)}</time>}>
     <span className="col-span-2 min-w-0 break-words text-ink-2 xl:col-span-1">
       {signalSummary(record)}<SignalOrderCount record={record} />
-      {failed && record.error && <span className="mt-1 block text-xs text-warn">{record.error}</span>}
+      {failed && error && <span className="mt-1 block text-xs text-warn">{error}</span>}
     </span>
     <span className={failed || (ledger && ledger.status !== 'settled') ? 'text-warn' : 'text-ink-2'}>{signalResultLabel(record)}</span>
     <Field label="权益 ¥"><span className="num">{ledger ? quantity(ledger.equity) : '—'}</span></Field>
@@ -116,7 +121,7 @@ function RecentSignalRow({ record }: { record: SignalRecord }) {
       <span className="sm:sr-only">通知</span>{notification}
     </span>
   </>
-  if (!record.scheduled_at && !record.error && !record.notification_error) return <div className={columns}>{cells}</div>
+  if (!record.scheduled_at && !record.error && !record.error_details && !record.notification_error) return <div className={columns}>{cells}</div>
   return <details className="group open:bg-surface">
     <summary className={`${columns} relative cursor-pointer list-none hover:bg-bg-subtle focus-visible:outline-offset-[-2px] group-open:bg-bg-subtle [&::-webkit-details-marker]:hidden`}>
       <ChevronDown aria-hidden size={14} className="absolute top-3.5 left-3 -rotate-90 text-ink-3 group-open:rotate-180" />
@@ -129,12 +134,29 @@ function RecentSignalRow({ record }: { record: SignalRecord }) {
 }
 
 function SignalRecordDiagnostics({ record, showError = true }: { record: SignalRecord; showError?: boolean }) {
+  const [selection, setSelection] = useState<ErrorInfo | null>(null)
+  const details = record.error_details
+  const openDetails = () => {
+    if (!details) return
+    setSelection(errorInfoFromEntries(details.message, [
+      { label: '信号记录', value: record.id },
+      { label: '生成时间', value: shanghaiLabel(record.created_at) },
+    ], Object.entries(details).map(([label, value]) => ({ label, value: errorValueText(value) }))))
+  }
   return <>
     {record.scheduled_at && <p className="mb-2 text-ink-3">
       计划时间 <time className="num" dateTime={record.scheduled_at}>{shanghaiLabel(record.scheduled_at)}</time>
     </p>}
-    {showError && record.error && <p className="mb-2 break-words text-warn">{record.error}</p>}
+    {showError && (details || record.error) && <p className="mb-2 break-words text-warn">
+      {details ? shortErrorReason(details) : record.error}
+    </p>}
+    {details ? <button type="button" aria-haspopup="dialog" onClick={openDetails}
+      className="cursor-pointer rounded-sm text-accent hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
+      查看错误详情
+    </button> : record.status === 'FAILED' && <p className="text-ink-3">该记录未保存错误详情</p>}
     {record.notification_error && <p className="mb-2 break-words text-warn">通知：{record.notification_error}</p>}
+    {selection && <ErrorDetailsModal selection={{ title: '信号生成错误详情', info: selection }}
+      onClose={() => setSelection(null)} copyLabel="复制全部" />}
   </>
 }
 
@@ -164,17 +186,38 @@ function orderInstructionNote(adjustment: NonNullable<SignalRecord['adjustment']
   if (adjustment.status === 'unknown') return '持仓未知，无法生成下单指示'
   if (adjustment.status === 'unsupported') return '含空头持仓，无法生成 A 股下单指示'
   if (adjustment.status === 'compared' && !Object.keys(adjustment.changes).length) return '无需下单'
-  return adjustment.basis === 'signal_holdings' ? '按结转前信号持仓' : '按生成时的实际持仓'
+  return adjustment.basis === 'signal_holdings' ? '按调仓前持仓计算' : '按生成时的实际持仓'
 }
 
-type SignalOrderRecord = Pick<SignalRecord, 'adjustment' | 'created_at' | 'quantity_unit' | 'settlement_prices' | 'follow_ledger'>
-
-function signalOrderAmount(delta: number | undefined, settlementPrice: number | undefined) {
-  return delta && settlementPrice != null ? Math.abs(delta) * settlementPrice : null
-}
+type SignalOrderRecord = Pick<SignalRecord, 'adjustment' | 'created_at' | 'quantity_unit' | 'settlement_prices' | 'order_amounts' | 'follow_ledger'>
 
 function signalAmountText(amount: number | null | undefined) {
   return amount == null ? '—' : amount.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+}
+
+function allocateSignalFees(
+  adjustments: Record<string, { delta: number }>,
+  prices: Record<string, number> | null | undefined,
+  totalFee: number,
+) {
+  const orders = Object.entries(adjustments)
+    .filter(([, { delta }]) => delta !== 0)
+    .map(([symbol, { delta }]) => {
+      const price = prices?.[symbol]
+      return { symbol, amount: price == null ? null : Math.abs(delta) * price }
+    })
+  if (orders.some(({ amount }) => amount == null)) return null
+
+  const totalAmount = orders.reduce((sum, { amount }) => sum + (amount ?? 0), 0)
+  const totalCents = Math.round(totalFee * 100)
+  // Split the rounded ledger fee by notional and give spare cents to the largest remainders.
+  const shares = orders.map(({ symbol, amount }) => {
+    const exact = totalCents * (amount ?? 0) / totalAmount
+    const cents = Math.floor(exact)
+    return { symbol, cents, remainder: exact - cents }
+  }).sort((a, b) => b.remainder - a.remainder || a.symbol.localeCompare(b.symbol))
+  const spareCents = totalCents - shares.reduce((sum, { cents }) => sum + cents, 0)
+  return new Map(shares.map(({ symbol, cents }, index) => [symbol, (cents + (index < spareCents ? 1 : 0)) / 100]))
 }
 
 export function SignalOrderEvidence({ record, orders }: { record: SignalOrderRecord; orders: [string, { delta: number }][] }) {
@@ -182,7 +225,7 @@ export function SignalOrderEvidence({ record, orders }: { record: SignalOrderRec
   const estimate = ledger?.status === 'insufficient_cash'
   const rows = orders.map(([symbol, { delta }]) => {
     const price = prices?.[symbol]
-    return { symbol, delta, price, amount: signalOrderAmount(delta, price) }
+    return { symbol, delta, price, amount: record.order_amounts?.[symbol] }
   })
   const totals: Record<'buy' | 'sell', number | null> = { buy: 0, sell: 0 }
   for (const row of rows) {
@@ -197,7 +240,7 @@ export function SignalOrderEvidence({ record, orders }: { record: SignalOrderRec
         <thead className="border-b border-line text-ink-3">
           <tr>
             <th scope="col">品种</th><th scope="col">买卖与股数</th>
-            <th scope="col" className="text-right">结转价（¥）</th>
+            <th scope="col" className="text-right">参考价（¥）</th>
             <th scope="col" className="text-right">{estimate ? '测算金额' : '金额'}（¥）</th>
           </tr>
         </thead>
@@ -284,14 +327,20 @@ export function SignalTargets({ record, detailed = false }: { record: SignalReco
   const symbols = [...new Set([...Object.keys(targets), ...Object.keys(changes ?? {}), ...Object.keys(adjustments ?? {})])]
   const relevantSymbols = detailed ? symbols.filter(symbol =>
     (targets[symbol] ?? 0) !== 0 || (changes?.[symbol]?.delta ?? 0) !== 0 || (adjustments?.[symbol]?.delta ?? 0) !== 0
-  ) : symbols
+  ) : changes ? Object.keys(changes).filter(symbol => changes[symbol].delta !== 0) : symbols
+  const unchanged = !detailed && changes != null && relevantSymbols.length === 0
+  const followed = !detailed && !ledger && record.followed_target
   const visibleSymbols = view === 'all' ? symbols : relevantSymbols
   const hasHiddenSymbols = symbols.length > relevantSymbols.length
   const nodeNote = node?.status === 'first' ? '首次生成'
     : node?.status === 'missing' ? '上一节点无结果'
       : changes && !Object.keys(changes).length ? '较上一节点无变化' : null
   const orderInstructions = adjustment?.kind === 'order'
-  const showSettlement = detailed && orderInstructions
+  const showOrders = detailed && orderInstructions
+  const settled = showOrders && ledger?.status === 'settled'
+  const fees = settled && adjustments ? allocateSignalFees(adjustments, settlementPrices, ledger.fee) : null
+  const estimated = ledger != null && ledger.status !== 'settled'
+  const priceLabel = estimated ? '测算价' : '参考价'
   const adjustmentNote = orderInstructions ? orderInstructionNote(adjustment)
     : adjustment?.status === 'unknown' ? '实仓未知，待调整不可用'
       : adjustments && !Object.keys(adjustments).length ? '实仓已对齐目标' : null
@@ -300,57 +349,84 @@ export function SignalTargets({ record, detailed = false }: { record: SignalReco
       {detailed && <JournalEvidenceHeader label={adjustmentNote ?? '信号目标持仓'}
         actions={hasHiddenSymbols && <Segmented size="sm" ariaLabel="信号品种范围" value={view}
           onChange={setView} options={[{ value: 'signal', label: '本次信号' }, { value: 'all', label: '全部品种' }]} />} />}
-      <div className="overflow-x-auto">
-        {visibleSymbols.length ? <JournalEvidenceTable label="信号目标持仓" className={detailed ? undefined : 'w-full max-w-lg text-left'}>
+      {!unchanged && <div className="overflow-x-auto">
+        {visibleSymbols.length ? <JournalEvidenceTable label={settled ? '信号结转明细' : '信号目标持仓'} className={detailed ? undefined : 'w-full max-w-lg text-left'}>
           <thead className="border-b border-line text-xs text-ink-3">
             <tr>
               <th scope="col" className="py-1.5 pr-3 font-medium">品种</th>
-              <th scope="col" className="whitespace-nowrap py-1.5 text-right font-medium">目标（{unit}）</th>
-              {node && <th scope="col" className="whitespace-nowrap py-1.5 pl-3 text-right font-medium">较上一节点</th>}
-              {adjustment && <th scope="col" className="whitespace-nowrap py-1.5 pl-3 text-right font-medium">{orderInstructions ? '下单指示' : '待调整'}</th>}
-              {detailed && <th scope="col" className="text-right font-medium">换算价</th>}
-              {showSettlement && <>
-                <th scope="col" className="text-right font-medium">结转价（¥）</th>
-                <th scope="col" className="text-right font-medium">{ledger?.status === 'insufficient_cash' ? '测算金额' : '金额'}（¥）</th>
+              {showOrders && <>
+                <th scope="col" className="font-medium">本次调仓</th>
+                <th scope="col" className="text-right font-medium">{priceLabel}</th>
+                <th scope="col" className="text-right font-medium">{estimated ? '测算金额' : '调仓金额'}</th>
+                {settled && <th scope="col" className="text-right font-medium" title="按各品种调仓金额分摊本次手续费">手续费</th>}
               </>}
+              <th scope="col" className="whitespace-nowrap py-1.5 text-right font-medium">
+                {settled ? '调仓后持仓' : showOrders ? '目标持仓' : `目标（${unit}）`}
+              </th>
+              {node && <th scope="col" className="whitespace-nowrap py-1.5 pl-3 text-right font-medium">较上一节点</th>}
+              {!showOrders && adjustment && <th scope="col" className="whitespace-nowrap py-1.5 pl-3 text-right font-medium">{orderInstructions ? '下单指示' : '待调整'}</th>}
+              {detailed && !showOrders && <th scope="col" className="text-right font-medium">换算价</th>}
             </tr>
           </thead>
           <tbody className="divide-y divide-line">
             {visibleSymbols.map(symbol => {
               const change = changes?.[symbol]
               const pending = adjustments?.[symbol]
+              const delta = pending?.delta ?? 0
               const sizingPrice = sizingPrices?.[symbol]
               const settlementPrice = settlementPrices?.[symbol]
+              const amount = record.order_amounts?.[symbol]
+              const fee = adjustments && delta === 0 ? 0 : fees?.get(symbol)
+              const target = targets[symbol] ?? 0
+              const weight = settled && ledger.equity > 0
+                ? target === 0 ? 0 : settlementPrice == null ? null : target * settlementPrice / ledger.equity * 100
+                : null
+              const order = <>
+                {pending && <span className="sr-only">生成时持仓 {quantity(pending.before)}，</span>}
+                {orderInstructions ? <SignalOrderQuantity delta={delta} unit={unit} badge={detailed} />
+                  : adjustments ? quantity(delta, true) : '—'}
+              </>
               return <tr key={symbol}>
                 <th scope="row" className="py-1.5 pr-3 text-left font-medium [overflow-wrap:anywhere]">{symbol}</th>
-                <td className="num py-1.5 text-right">{quantity(targets[symbol] ?? 0)}</td>
+                {showOrders && <>
+                  <td className="num">{adjustments && delta === 0
+                    ? <span className="text-ink-3">无需调仓</span> : order}</td>
+                  <td className="num text-right">
+                    {settlementPrice != null && <span>¥{quantity(settlementPrice)}</span>}
+                    {sizingPrice != null && sizingPrice !== settlementPrice && (
+                      <span className="block text-ink-3">换算价 ¥{quantity(sizingPrice)}</span>
+                    )}
+                    {settlementPrice == null && sizingPrice == null && '—'}
+                  </td>
+                  <td className="num text-right">{amount == null ? '—' : `¥${signalAmountText(amount)}`}</td>
+                  {settled && <td className="num text-right">{fee == null ? '—' : `¥${signalAmountText(fee)}`}</td>}
+                </>}
+                <td className="num py-1.5 text-right">
+                  {settled && target === 0 && delta < 0 ? '已清仓' : showOrders ? `${quantity(target)} ${unit}` : quantity(target)}
+                  {weight != null && <span className="text-ink-2"> · {weight === 0 ? '0' : weight.toFixed(2)}%</span>}
+                </td>
                 {node && <td className="num whitespace-nowrap py-1.5 pl-3 text-right">
                   {change && detailed && <span className="mr-2 text-xs text-ink-3">
                     {quantity(change.before)} → {quantity(change.after)}
                   </span>}
                   {changes ? quantity(change?.delta ?? 0, true) : '—'}
                 </td>}
-                {adjustment && <td className="num whitespace-nowrap py-1.5 pl-3 text-right">
-                  {pending && <span className="sr-only">生成时持仓 {quantity(pending.before)}，</span>}
-                  {orderInstructions ? <SignalOrderQuantity delta={pending?.delta ?? 0} unit={unit} badge={detailed} />
-                    : adjustments ? quantity(pending?.delta ?? 0, true) : '—'}
-                </td>}
-                {detailed && <td className="num text-right">{sizingPrice == null ? '—' : quantity(sizingPrice)}</td>}
-                {showSettlement && <>
-                  <td className="num text-right">{settlementPrice == null ? '—' : quantity(settlementPrice)}</td>
-                  <td className="num text-right">{signalAmountText(signalOrderAmount(pending?.delta, settlementPrice))}</td>
-                </>}
+                {!showOrders && adjustment && <td className="num whitespace-nowrap py-1.5 pl-3 text-right">{order}</td>}
+                {detailed && !showOrders && <td className="num text-right">{sizingPrice == null ? '—' : quantity(sizingPrice)}</td>}
               </tr>
             })}
           </tbody>
         </JournalEvidenceTable> : <p className="text-ink-3">目标为空仓</p>}
-      </div>
-      {nodeNote && <p className="text-xs text-ink-3">{nodeNote}</p>}
+      </div>}
+      {unchanged ? <p className="text-xs text-ink-3">
+        {Object.keys(targets).length ? `${Object.keys(targets).length} 个品种无变化` : '目标为空仓 · 较上一节点无变化'}
+        {followed && ' · 已结转为信号持仓'}
+      </p> : nodeNote && <p className="text-xs text-ink-3">{nodeNote}</p>}
       {!detailed && adjustmentNote && <p className="text-xs text-ink-3">{adjustmentNote}</p>}
     </div>
     {!detailed && (ledger ? <div className="space-y-1 pt-2 text-xs text-ink-3">
       <p>{signalLedgerStatus(ledger)}</p>
       <p className="num">权益 ¥{quantity(ledger.equity)} · 可用资金 ¥{quantity(ledger.cash)} · 手续费 ¥{quantity(ledger.fee)}</p>
-    </div> : record.followed_target && <p className="text-xs text-ink-3">已结转为信号持仓</p>)}
+    </div> : followed && !unchanged && <p className="text-xs text-ink-3">已结转为信号持仓</p>)}
   </div>
 }

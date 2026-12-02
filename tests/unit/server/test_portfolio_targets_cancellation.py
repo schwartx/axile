@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -25,7 +26,8 @@ def test_calculate_portfolio_reraises_cancellation(monkeypatch: pytest.MonkeyPat
     )
 
     async def scenario() -> Any:
-        return await calculate_portfolio_for_account(object(), "def target(ctx): return {}", execution_id="exec-1")
+        account = SimpleNamespace(trade_channel="ctp")
+        return await calculate_portfolio_for_account(account, "def target(ctx): return {}", execution_id="exec-1")
 
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(scenario())
@@ -49,7 +51,7 @@ def test_portfolio_target_preserves_structured_errors_and_wraps_getter_failures(
 
     monkeypatch.setattr("axile.server.execution.worker_backend.manager.get_worker_backend_manager", getter)
     with pytest.raises(PortfolioFunctionError) as caught:
-        asyncio.run(calculate_portfolio_for_account(object(), "code"))
+        asyncio.run(calculate_portfolio_for_account(SimpleNamespace(trade_channel="ctp"), "code"))
     if structured:
         assert caught.value is error and caught.value.error_line == 4
     else:

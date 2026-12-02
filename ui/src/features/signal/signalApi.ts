@@ -1,5 +1,6 @@
 import { apiGet, apiSend } from '@/lib/api/client'
 import type { AccountFeishuTestResult } from '@/lib/api/accounts'
+import type { SignalDailyPnl } from '@/types/api'
 import type { SignalAssetSnapshot, SignalQuoteSource, SignalConfig } from './signalData'
 
 export interface SignalQuoteTestResult {
@@ -42,6 +43,7 @@ export interface SignalRecord {
   trigger_source: 'manual' | 'scheduler'
   status: SignalRecordStatus
   error: string | null
+  error_details?: ({ message: string } & Record<string, unknown>) | null
   quantity_unit: string
   targets: Record<string, number>
   node_change: SignalNodeChange | null
@@ -49,6 +51,8 @@ export interface SignalRecord {
   followed_target: boolean | null
   sizing_prices?: Record<string, number> | null
   settlement_prices?: Record<string, number> | null
+  order_amounts?: Record<string, number>
+  daily_pnl?: SignalDailyPnl | null
   follow_ledger?: {
     status: 'settled' | 'insufficient_cash' | 'long_only'
     cash: number
@@ -71,6 +75,7 @@ export function getSignalRecords(accountId: number, options: {
   status?: SignalRecordStatus | null
   symbol?: string
   trigger_source?: SignalRecord['trigger_source']
+  include_daily_pnl?: boolean
 }, signal: AbortSignal) {
   const query = new URLSearchParams()
   for (const [key, value] of Object.entries(options)) {

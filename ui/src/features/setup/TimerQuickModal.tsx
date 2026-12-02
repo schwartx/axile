@@ -81,6 +81,8 @@ function draftFromCron(
       ...base,
       autoOn,
       gm_sessions: parsed.gm_sessions,
+      supN: parsed.supN,
+      supM: parsed.supM,
       timerTab: 'quick',
       rawCron: '',
     },
@@ -154,7 +156,7 @@ function TimerQuickModalReady({
   }
 
   const cronNext = fromComplex && state.autoOn ? cronExpr : timerStateToCronExpr(market, state, nightSchedule)
-  const nextSupplement = useMemo(() => signal ? null : timerSupplement({ autoOn: state.autoOn, supN: state.supN, supM: state.supM }), [signal, state.autoOn, state.supN, state.supM])
+  const nextSupplement = useMemo(() => timerSupplement({ autoOn: state.autoOn, supN: state.supN, supM: state.supM }), [state.autoOn, state.supN, state.supM])
   const nextSessions = useMemo(() => gmTimerSessions(scheduleChannel, { gm_sessions: state.gm_sessions }), [scheduleChannel, state.gm_sessions])
   const change = timerSettingsChange(signal, scheduleChannel, { cronExpr, isStarted, supplement, channelOptions },
     { cronExpr: cronNext, autoOn: state.autoOn, supplement: nextSupplement, gmSessions: nextSessions })
@@ -178,7 +180,7 @@ function TimerQuickModalReady({
 
   const save = () => {
     if (validationError || !change) return
-    if (fromComplex && state.supN > 0) {
+    if (!signal && fromComplex && change.patch.supplement) {
       toast('请先选择并确认基础节奏，再启用独立补发')
       return
     }
@@ -296,12 +298,12 @@ function TimerQuickModalReady({
 
                 <GMSessionControls channel={scheduleChannel} signalOnly={signal} value={state.gm_sessions} onChange={(gm_sessions) => patch({ gm_sessions })} />
 
-                {!signal && <SupplementControls
+                <SupplementControls
                   supN={state.supN}
                   supM={state.supM}
                   onN={(supN) => patch({ supN })}
                   onM={(supM) => patch({ supM })}
-                />}
+                />
               </div>
 
               <div className="min-w-0 border-t border-line pt-4 md:border-t-0 md:border-l md:pt-0 md:pl-6">

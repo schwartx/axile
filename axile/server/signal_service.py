@@ -23,6 +23,7 @@ from axile.executor.models.unified_account_assets import Position, PositionDirec
 from axile.server.context import ContextSettings
 from axile.server.cron import SCHEDULER_TIMEZONE, is_blank_cron_expr, parse_cron_expr
 from axile.server.db.models.account import Account, AccountContext
+from axile.server.error_details import exception_details
 from axile.server.execution.execution_algorithms import resolve_account_leverages
 from axile.server.execution.notification_outbox import wake_notifications
 from axile.server.native_store import native_operation
@@ -140,6 +141,7 @@ async def calculate_signal(
     size_weights: bool = False,
     trial: bool = False,
     settle_follow: bool = False,
+    output: dict[str, str] | None = None,
 ) -> SignalCalculation:
     """手动刷新、试跑与定时计算共用账户与行情函数。"""
     config = parse_input(SignalAccountConfig, account.account_config)
@@ -149,13 +151,11 @@ async def calculate_signal(
         previous = await _latest_signal_record(account.id, followed=not ledger_enabled, ledger=ledger_enabled)
         if previous is not None:
             followed = True
-            updates = {"positions": _followed_positions(previous["targets"])}
-            if ledger_enabled:
-                ledger = previous["follow_ledger"]
-                updates = {
-                    "positions": _followed_positions(ledger["positions"]),
-                    "available_cash": ledger["cash"],
-                }
+            ledger = previous["follow_ledger"] if ledger_enabled else None
+            positions = ledger["positions"] if ledger is not None else previous["targets"]
+            updates = {"positions": _followed_positions(positions)}
+            if ledger is not None:
+                updates["available_cash"] = ledger["cash"]
             config = copy_data(config, update={"manual_assets": copy_data(config.manual_assets, update=updates)})
     long_leverage, short_leverage = resolve_account_leverages(account)
     overrides = leverage_overrides or {}
@@ -174,6 +174,7 @@ async def calculate_signal(
         size_weights=size_weights or (trial and config.quote_source.kind == "ctp"),
         follow_fee_bps=config.follow_fee_bps if ledger_enabled else None,
         settle_follow=settle_follow,
+        output=output,
     )
     if followed:
         result.assets.source = "signal_follow"
@@ -229,7 +230,7 @@ def _signal_notification(
             "currency": assets.currency,
             "update_time": assets.update_time,
         },
-        "targets": {"mode": "quantity", "current": targets, "target_volume": targets},
+        "targets": {"mode": "quantity", "current": targets, "previous": None, "target_volume": targets},
         "positions": positions,
         "orders": [],
         "trades": [],
@@ -239,7 +240,7 @@ def _signal_notification(
     }
 
 
-def signal_notification_sample(name: str, market: str, at: str) -> tuple[dict[str, object], dict[str, float], str]:
+def signal_notification_sample(name: str, market: str, at: str) -> dict[str, object]:
     """从已选市场生成测试卡片与通知函数共用的样例。"""
     descriptor = signal_market_descriptor(market)
     assert descriptor.portfolio is not None
@@ -257,10 +258,24 @@ def signal_notification_sample(name: str, market: str, at: str) -> tuple[dict[st
     context = _signal_notification(
         {"account_id": None, "name": name, "market": market}, "signal:test", at, at, result, is_test=True
     )
-    return context, targets, descriptor.units.quantity_label
+    if descriptor.market == "ashare":
+        context["adjustment"] = _adjustment(assets, targets, stock_orders=True)
+        context["settlement_prices"] = dict.fromkeys(targets, 10.0)
+        context["follow_ledger"] = {
+            "status": "settled",
+            "equity": 10_000,
+            "cash": 10_000 - 10 * sum(targets.values()),
+            "positions": targets,
+            "fee": 0,
+            "fee_bps": 0,
+        }
+        context["followed_target"] = True
+    return context
 
 
-async def run_scheduled_signal(account_id: int, scheduled_at: datetime) -> None:
+async def run_scheduled_signal(
+    account_id: int, scheduled_at: datetime, *, supplement_step_id: str | None = None
+) -> bool:
     """按定时触发生成信号，忽略已经暂停或归档的账户。"""
     account = await get_account(account_id)
     if (
@@ -269,10 +284,13 @@ async def run_scheduled_signal(account_id: int, scheduled_at: datetime) -> None:
         and account.is_started
         and account.trade_channel == SIGNAL_CHANNEL
     ):
-        await publish_account_signal(account, scheduled_at)
+        return await publish_account_signal(account, scheduled_at, supplement_step_id=supplement_step_id) is not None
+    return False
 
 
-async def publish_account_signal(account: Account, scheduled_at: datetime | None = None) -> dict[str, str] | None:
+async def publish_account_signal(
+    account: Account, scheduled_at: datetime | None = None, *, supplement_step_id: str | None = None
+) -> dict[str, str] | None:
     """计算并原子保存目标快照、资产快照和待发通知。"""
     from axile.server.execution.registry import clear_account_asset_refresh, try_register_account_asset_refresh
 
@@ -284,8 +302,12 @@ async def publish_account_signal(account: Account, scheduled_at: datetime | None
     try:
         planned = scheduled_at.astimezone(UTC).isoformat() if scheduled_at is not None else None
         event_id = f"signal:{account_id}:{planned or uuid4()}"
-        if planned is not None and await native_operation(
-            "target_operation", {"op": "signal_exists", "account_id": account_id, "event_id": event_id}
+        if (
+            planned is not None
+            and supplement_step_id is None
+            and await native_operation(
+                "target_operation", {"op": "signal_exists", "account_id": account_id, "event_id": event_id}
+            )
         ):
             wake_notifications(account_id)
             return {"event_id": event_id, "message": "信号已生成"}
@@ -312,6 +334,8 @@ async def publish_account_signal(account: Account, scheduled_at: datetime | None
             result,
             trigger_source="manual" if scheduled_at is None else "scheduler",
         )
+        if failure is not None:
+            context["error_details"] = exception_details(failure)
         message = "信号已生成"
         assets = result.assets if result is not None else None
         if result is not None and assets is not None:
@@ -353,6 +377,7 @@ async def publish_account_signal(account: Account, scheduled_at: datetime | None
                 "portfolio_id": portfolio_id,
                 "revision": account.runtime_sync.revision if account.runtime_sync is not None else None,
                 "source": "signal",
+                "supplement_step_id": supplement_step_id,
                 **(result.snapshot_fields() if result is not None else {"raw_weights": None}),
                 "calculated_at": at,
                 "account_assets": to_payload(assets, mode="json") if assets is not None else None,

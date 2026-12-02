@@ -10,6 +10,7 @@ from typing import cast
 
 from axile.channels.market_data import MarketDataUnavailable
 from axile.channels.simulation import SimulationAccount
+from axile.common.python_output import capture_python_output
 from axile.common.serialization import copy_data, to_payload
 from axile.executor.algorithms.utils.clock import clock_monotonic
 from axile.executor.models.portfolio_target import PortfolioTarget
@@ -91,18 +92,24 @@ def _run_sample_portfolio_child(
     settings: ContextSettings,
     simulation_account: SimulationAccount | None,
     read_market: bool,
+    capture_output: bool,
 ) -> None:
     """在子进程内构造独立账户快照并返回函数结果载荷。"""
+    output: dict[str, str] | None = {} if capture_output else None
+    payload: object
     try:
         executor: PortfolioExecutor | None = None
         if simulation_account is not None:
             executor = SimulationPortfolioExecutor(simulation_account)
         elif read_market:
             executor = _MarketPortfolioExecutor(connection)
-        result = calculate_portfolio_target(code, Context(executor, settings=settings))
-        connection.send(to_payload(result))
+        with capture_python_output(output):
+            result = calculate_portfolio_target(code, Context(executor, settings=settings))
+        payload = to_payload(result)
     except BaseException as exc:  # noqa: BLE001 - 子进程边界统一回传结构化错误
-        connection.send(exc if isinstance(exc, PortfolioFunctionError) else _error_from_exception(exc))
+        payload = exc if isinstance(exc, PortfolioFunctionError) else _error_from_exception(exc)
+    try:
+        connection.send((payload, output) if capture_output else payload)
     finally:
         connection.close()
 
@@ -128,6 +135,7 @@ def calculate_sample_portfolio(
     timeout: float = PORTFOLIO_FUNCTION_TIMEOUT_SECONDS,
     leverage_overrides: dict[str, float] | None = None,
     simulation_account: SimulationAccount | None = None,
+    output: dict[str, str] | None = None,
 ) -> PortfolioTarget:
     """在一次性子进程中试跑；保留无账户内部调用兼容，不用于正式目标保存。"""
     values = (
@@ -136,7 +144,9 @@ def calculate_sample_portfolio(
         else {}
     )
     values.update(leverage_overrides or {})
-    return _run_portfolio(code, ContextSettings(**values), timeout=timeout, simulation_account=simulation_account)
+    return _run_portfolio(
+        code, ContextSettings(**values), timeout=timeout, simulation_account=simulation_account, output=output
+    )
 
 
 def calculate_market_portfolio(
@@ -145,9 +155,10 @@ def calculate_market_portfolio(
     read_quotes: QuoteReader,
     *,
     timeout: float = PORTFOLIO_FUNCTION_TIMEOUT_SECONDS,
+    output: dict[str, str] | None = None,
 ) -> PortfolioTarget:
     """在独立子进程按需取行情，复用主服务的行情源和配置。"""
-    return _run_portfolio(code, settings, timeout=timeout, read_quotes=read_quotes)
+    return _run_portfolio(code, settings, timeout=timeout, read_quotes=read_quotes, output=output)
 
 
 def _quote_reply(
@@ -177,14 +188,16 @@ def _run_portfolio(
     timeout: float,
     simulation_account: SimulationAccount | None = None,
     read_quotes: QuoteReader | None = None,
+    output: dict[str, str] | None = None,
 ) -> PortfolioTarget:
     try:
         payload = run_portfolio_child(
             _run_sample_portfolio_child,
-            (code, settings, copy_data(simulation_account, deep=True), read_quotes is not None),
+            (code, settings, copy_data(simulation_account, deep=True), read_quotes is not None, output is not None),
             timeout,
             read_quotes,
             name="axile-portfolio-trial",
+            output=output,
         )
     except TimeoutError:
         raise _error_from_exception(TimeoutError(f"自定义组合函数执行超时（{timeout:g}s）")) from None
@@ -200,6 +213,7 @@ def run_portfolio_child(
     read_quotes: QuoteReader | None = None,
     *,
     name: str | None = None,
+    output: dict[str, str] | None = None,
 ) -> object:
     """执行子进程并按需转发取价请求，超时或失败时回收进程。"""
     context = get_context("spawn")
@@ -217,6 +231,9 @@ def run_portfolio_child(
                     break
                 parent.send(_quote_reply(payload, read_quotes, remaining))
                 continue
+            if output is not None:
+                payload, captured = cast("tuple[object, dict[str, str]]", payload)
+                output.update(captured)
             if isinstance(payload, PortfolioFunctionError):
                 raise payload
             return payload

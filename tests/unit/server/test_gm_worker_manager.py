@@ -1103,14 +1103,20 @@ def test_calculate_portfolio_opt_in_to_reference_quote_only_in_trial(monkeypatch
         lambda account_id, request, *args: worker._handle_calculate_portfolio(request, state),
     )
     code = (
+        "from loguru import logger\n"
         "def calculate_portfolio(context):\n"
+        "    print('常驻组合试跑')\n"
+        "    logger.warning('组合日志')\n"
         "    reference = context.get_quote('rb2701', allow_stale=True)\n"
         "    current = context.get_quote('rb2701')\n"
         "    return {'rb2701': reference.last_price / current.last_price}\n"
     )
     try:
-        target = asyncio.run(manager.calculate_portfolio(build_account(), code, trial=trial))
+        output = {}
+        target = asyncio.run(manager.calculate_portfolio(build_account(), code, trial=trial, output=output))
         assert target.targets == {"rb2701": 3000 / 3036 if trial else 1.0}
+        assert output["stdout"] == "常驻组合试跑\n"
+        assert "组合日志" in output["stderr"]
     finally:
         manager.close()
 

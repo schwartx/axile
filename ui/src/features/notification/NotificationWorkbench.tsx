@@ -8,10 +8,11 @@ import { PythonWorkbenchPane } from '@/components/ui/PythonWorkbenchPane'
 import { WorkbenchPanel } from '@/components/ui/WorkbenchPanel'
 import type { PythonSaveAction } from '@/components/ui/pythonSaveAction'
 
-export function NotificationWorkbench({ kind, storageKey, header, controls, code, savedCode, onChange, defaultCode, onReset, running, result, message, stale, onRun, saveAction, docHref, runDisabled = false }: {
+export function NotificationWorkbench({ kind, storageKey, header, functionStatus, controls, code, savedCode, onChange, defaultCode, onReset, running, result, message, stale, onRun, saveAction, docHref, runDisabled = false }: {
   kind: 'account_notification' | 'system_notification'
   storageKey: string
   header: ReactNode
+  functionStatus?: string
   controls?: ReactNode
   code: string
   savedCode?: string
@@ -45,12 +46,13 @@ export function NotificationWorkbench({ kind, storageKey, header, controls, code
         <div className={`grid min-h-0 content-start transition-[grid-template-rows] duration-200 motion-reduce:transition-none ${resizing ? '!transition-none' : ''}`} style={{ gridTemplateRows: resultOpen ? 'auto minmax(0,0fr) 36px minmax(0,1fr)' : 'auto minmax(0,1fr) 36px minmax(0,0fr)' }}>
           <aside className="flex min-h-0 w-full flex-col overflow-y-auto border-line bg-surface px-3 py-2.5 md:border-r">
             {header}
-            <div className="mt-2 flex gap-3 text-[13px]">
+            <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px]">
+              {functionStatus && <span className="mr-auto text-ink-3">{functionStatus}</span>}
               <button type="button" className="cursor-pointer text-accent disabled:opacity-45" disabled={defaultCode === null || busy} onClick={onReset}>重置为默认</button>
               <button type="button" className="cursor-pointer text-ink-2 disabled:opacity-45" disabled={!code.trim() || busy} onClick={() => onChange('')}>清空函数</button>
             </div>
             {controls}
-            <button type="button" title="试跑会执行代码，可能向外发送消息" className="mt-4 inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-[6px] border-0 bg-ink-1 px-3 py-1.5 text-[14px] font-[550] text-surface disabled:cursor-default disabled:opacity-45" disabled={!code.trim() || busy} onClick={run}>
+            <button type="button" title="试跑会执行代码，可能向外发送消息" className={`${functionStatus ? 'mt-2' : 'mt-4'} inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-[6px] border-0 bg-ink-1 px-3 py-1.5 text-[14px] font-[550] text-surface disabled:cursor-default disabled:opacity-45`} disabled={!code.trim() || busy} onClick={run}>
               <Play size={14} aria-hidden /> <InkRewrite text={running ? '试跑中…' : '试跑函数'} tone="label" textClassName="text-surface" />
             </button>
           </aside>
@@ -61,7 +63,7 @@ export function NotificationWorkbench({ kind, storageKey, header, controls, code
               <InkRewrite text={style.body} tone="label" textClassName={style.text} />
             </span>
           )}>
-            {message ? <p className={`text-[13.5px] ${result?.valid ? 'text-ink-2' : 'text-warn'}`} role="status">{message}</p> : <p className="text-[13.5px] text-ink-3">尚未试跑</p>}
+            {message ? <p className={`text-[13.5px] ${result?.valid ? 'text-ink-2' : 'text-warn'}`} role="status">{message}</p> : kind === 'system_notification' && <p className="text-[13.5px] text-ink-3">尚未试跑</p>}
           </WorkbenchPanel>
         </div>
       )}

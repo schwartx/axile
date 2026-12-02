@@ -8,10 +8,13 @@ on:
 
 permissions:
   contents: read
-  actions: read
 
 jobs:
+  build:
+    uses: ./.github/workflows/build.yml
+
   wheel:
+    needs: build
     strategy:
       fail-fast: false
       matrix:
@@ -45,32 +48,13 @@ jobs:
 
     - uses: astral-sh/setup-uv@v6
 
-    - name: Find the exact successful quality run
-      id: quality
-      uses: actions/github-script@v7
-      with:
-        script: |
-          const { data } = await github.rest.actions.listWorkflowRuns({
-            ...context.repo, workflow_id: 'code-quality.yml', head_sha: context.sha,
-            event: 'push', per_page: 1,
-          });
-          const run = data.workflow_runs[0];
-          if (!run || run.head_sha !== context.sha || run.status !== 'completed' || run.conclusion !== 'success') {
-            throw new Error(`No successful Code Quality push run for ${context.sha}`);
-          }
-          core.setOutput('run-id', run.id);
-
     - uses: actions/download-artifact@v4
       with:
-        github-token: ${{ github.token }}
-        run-id: ${{ steps.quality.outputs.run-id }}
         name: axile-native-core-${{ matrix.platform }}
         path: axile/server/_native
 
     - uses: actions/download-artifact@v4
       with:
-        github-token: ${{ github.token }}
-        run-id: ${{ steps.quality.outputs.run-id }}
         name: axile-web-ui
         path: axile/server/_static
 

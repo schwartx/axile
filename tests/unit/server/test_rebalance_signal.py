@@ -16,19 +16,24 @@ from axile.channels import ChannelPortfolioPreset, ChannelSchedule, get_channel,
 from axile.channels.market_data import MarketDataUnavailable
 from axile.channels.rebalance_signal import SIGNAL_CHANNEL
 from axile.common import feishu
-from axile.common.default_account_notification import SIGNAL_NOTIFICATION_CODE, build_signal_feishu_card
+from axile.common.default_account_notification import (
+    SIGNAL_NOTIFICATION_CODE,
+    build_signal_feishu_card,
+    signal_order_amount,
+)
 from axile.executor import gm_market_data
 from axile.executor.gm_market_data import GMMarketData, GMMarketDataConfig
 from axile.executor.models.unified_account_assets import UnifiedAccountAssets
 from axile.executor.models.unified_price import UnifiedPriceData
 from axile.server import market_data, signal_runner, signal_service, tushare_quotes
 from axile.server.api.deps import get_scheduler
-from axile.server.api.routes import account_feishu, account_signal
+from axile.server.api.routes import account_crud, account_feishu, account_schedule, account_signal
 from axile.server.api.routes.account import router as account_router
 from axile.server.api.routes.portfolio import router as portfolio_router
 from axile.server.core import db
-from axile.server.execution import intents, notification_outbox, scheduler
+from axile.server.execution import intents, notification_outbox, scheduler, supplements
 from axile.server.execution.factory import create_executor_instance
+from axile.server.portfolio_function import PortfolioFunctionError
 from axile.server.repositories import get_account_snapshot
 from axile.server.signal_service import run_scheduled_signal
 from tests.sqlite_oracle import connect
@@ -307,22 +312,69 @@ def test_signal_card_distinguishes_empty_missing_and_failed_targets():
         ({}, "行情读取失败", "行情读取失败"),
     ]:
         card = build_signal_feishu_card("示例", targets, "股", error)
-        status = "调仓信号失败" if error else "调仓信号"
-        assert card["header"]["title"]["content"] == "示例"
+        status = "信号生成失败" if error else "信号已生成"
+        assert card["header"]["title"]["content"] == "示例 · 调仓信号"
         assert card["header"]["subtitle"]["content"] == status
         assert card["body"]["elements"][0]["text"]["content"] == message
 
     card = build_signal_feishu_card("示例", {"TEST": -1234.56789}, "手", at="2026-11-27T01:30:00+00:00")
-    assert card["header"]["subtitle"]["content"] == "调仓信号"
-    assert card["body"]["elements"][-1]["content"] == "2026-11-27 09:30"
+    assert card["header"]["subtitle"]["content"] == "11-27 09:30 · 信号已生成"
     assert signal_card_targets(card) == {"TEST": "-1,234.56789 手"}
 
 
+def test_signal_card_keeps_odd_lots_and_limits_long_details():
+    import json
+
+    targets = {"000001.SZ": 150, **{f"{key:06d}.SH": 200 for key in range(100)}}
+    adjustment = {
+        "kind": "order",
+        "status": "compared",
+        "changes": {symbol: {"delta": quantity} for symbol, quantity in targets.items()},
+    }
+    card = build_signal_feishu_card(
+        "长名单",
+        targets,
+        "股",
+        market="A股",
+        adjustment=adjustment,
+        settlement_prices=dict.fromkeys(targets, 1.235),
+        follow_ledger={"status": "settled", "equity": 100_000, "cash": 75_113.75},
+    )
+    details = signal_card_panel(card, "调仓明细")["elements"]
+    assert "买入 +150 股" in details[0]["columns"][1]["elements"][0]["content"]
+    assert "¥1.235 · 金额 ¥185.25" in details[1]["content"]
+    assert details[-1]["text"]["content"].startswith("另有 ")
+    assert len(json.dumps({"msg_type": "interactive", "card": card}).encode()) <= 19_000
+
+
+def test_signal_card_amount_matches_half_cent_projection():
+    price = 1.225
+    amount = signal_order_amount(1, price)
+    assert str(amount) == "1.23"
+    card = build_signal_feishu_card(
+        "示例",
+        {"ETF": 1},
+        "股",
+        market="A股",
+        adjustment={"status": "compared", "kind": "order", "changes": {"ETF": {"delta": 1}}},
+        settlement_prices={"ETF": price},
+    )
+    details = signal_card_panel(card, "调仓明细")["elements"]
+    assert "¥1.225 · 金额 ¥1.23" in details[1]["content"]
+
+
+def signal_card_panel(card, title):
+    return next(
+        element
+        for element in card["body"]["elements"]
+        if element["tag"] == "collapsible_panel" and element["header"]["title"]["content"].startswith(title)
+    )
+
+
 def signal_card_targets(card):
-    columns = next(element["columns"] for element in card["body"]["elements"] if element["tag"] == "column_set")
-    symbols = columns[0]["elements"][0]["text"]["content"].splitlines()
-    quantities = columns[1]["elements"][0]["content"].splitlines()
-    return dict(zip(symbols, quantities, strict=True))
+    return dict(
+        element["text"]["content"].split(" · ", 1) for element in signal_card_panel(card, "目标持仓")["elements"]
+    )
 
 
 def test_signal_notification_tests_use_sample_without_saved_account(client, monkeypatch):
@@ -337,11 +389,23 @@ def test_signal_notification_tests_use_sample_without_saved_account(client, monk
     card, key = sender.call_args.args
     assert key == "draft-key"
     assert card["config"]["width_mode"] == "compact"
-    assert card["header"]["title"]["content"] == "【测试】草稿账户"
-    section, positions, _timestamp = card["body"]["elements"]
-    assert section["content"] == "**目标持仓**"
-    assert positions["columns"][1]["elements"][0]["text_align"] == "right"
-    assert list(signal_card_targets(card).values()) == ["100 股", "100 股"]
+    assert card["header"]["title"]["content"] == "【测试】草稿账户 · 调仓信号"
+    assets, details = card["body"]["elements"]
+    assert assets["text"]["content"].replace(" ", " ") == "权益 10,000 · 可用资金 8,000 · 总仓位 20.00%"
+    assert details["expanded"] is True
+    assert [element["tag"] for element in details["elements"]] == [
+        "column_set",
+        "markdown",
+        "hr",
+        "column_set",
+        "markdown",
+    ]
+    instruction = details["elements"][0]["columns"][1]["elements"][0]
+    assert instruction["text_align"] == "right"
+    assert "买入 +1 手" in instruction["content"]
+    assert "¥10.00 · 金额 ¥1,000 · 权重 10.00%" in details["elements"][1]["content"]
+    assert "手续费" not in str(card)
+    assert "买入 2 项" not in str(card)
 
     sender.side_effect = RuntimeError("机器人拒绝 draft-key")
     response = client.post(url, json=webhook)
@@ -357,10 +421,14 @@ def notify(context):
     assert context["targets"]["mode"] == "quantity"
     assert 100 in context["targets"]["current"].values()
     assert context["quantity_unit"] == "股"
+    print("通知试跑")
+    import sys
+    print(os.environ["AXILE_ACCOUNT_FEISHU_KEY"], file=sys.stderr)
 """
     response = client.post(url, json={**sample, "mode": "function", "draft": code, "feishu_key": "draft-key"})
     assert response.status_code == 200, response.text
     assert response.json()["ok"] is True, response.text
+    assert response.json()["output"] == {"stdout": "通知试跑\n", "stderr": "[已隐藏]\n"}
 
     response = client.post(
         url, json={**sample, "mode": "function", "draft": 'def notify(context):\n    raise RuntimeError("试跑失败")'}
@@ -428,9 +496,9 @@ def test_signal_schedule_persists_complete_targets_once_and_rejects_trade(client
     exec(SIGNAL_NOTIFICATION_CODE, namespace)  # noqa: S102 - 检查内置卡片实际发送数据
     namespace["notify"](context)
     card = sender.call_args.args[0]
-    assert card["header"]["title"]["content"] == "离线信号"
-    assert card["header"]["subtitle"]["content"].endswith(" · 定时生成")
-    assert signal_card_targets(card) == {symbol: f"{quantity} 股" for symbol, quantity in TARGET.items()}
+    assert card["header"]["title"]["content"] == "离线信号 · 调仓信号"
+    assert "定时生成" in card["header"]["subtitle"]["content"]
+    assert signal_card_targets(card) == {symbol: f"{quantity // 100} 手" for symbol, quantity in TARGET.items()}
 
 
 def test_manual_signal_publishes_for_paused_account_without_trade_intent(client, native_database, monkeypatch):
@@ -462,6 +530,15 @@ def test_manual_signal_publishes_for_paused_account_without_trade_intent(client,
     assert context["execution"]["trigger_source"] == "manual"
     assert context["scheduled_at"] is None
     assert context["targets"]["target_volume"] == TARGET
+    assert context["targets"]["previous"] is None
+
+    next_signal = client.post(f"{url}/signal/run")
+    assert next_signal.status_code == 200, next_signal.text
+    with closing(connect(native_database)) as connection:
+        (next_context,) = connection.execute(
+            "SELECT context FROM notification_event WHERE id=?", (next_signal.json()["event_id"],)
+        ).fetchone()
+    assert json.loads(next_context)["targets"]["previous"] == TARGET
 
     copy = client.post(f"{url}/copy", json={"name": "备份信号账户"})
     assert copy.status_code == 201, copy.text
@@ -484,19 +561,24 @@ def test_signal_records_page_filters_saved_signals(client, monkeypatch):
     assert client.get(history).json()["items"] == []
     manual = client.post(f"{url}/signal/run")
     assert manual.status_code == 200, manual.text
-    monkeypatch.setattr("axile.server.signal_service.calculate_signal", AsyncMock(side_effect=ValueError("计算失败")))
+    traceback = 'Traceback (most recent call last):\n  File "<fetch_quotes>", line 3, in fetch_quotes\nValueError: 缺少行情：IF2612\n'
+    failure = PortfolioFunctionError("缺少行情：IF2612", formatted_traceback=traceback)
+    monkeypatch.setattr(signal_service, "calculate_signal", AsyncMock(side_effect=failure))
     asyncio.run(run_scheduled_signal(account_id, datetime.fromisoformat("2026-11-23T10:30:00+08:00")))
 
     latest = client.get(history, params={"limit": 1}).json()
     (failed,) = latest["items"]
     assert failed["trigger_source"] == "scheduler"
     assert failed["status"] == "FAILED" and failed["error"] and failed["targets"] == {}
+    assert failed["error_details"]["message"] == "缺少行情：IF2612"
+    assert failed["error_details"]["traceback"] == traceback
     assert failed["scheduled_at"] == "2026-11-23T02:30:00+00:00"
     assert failed["sizing_prices"] is None and failed["settlement_prices"] is None
     older = client.get(history, params={"before": latest["next_cursor"], "limit": 1}).json()
     (succeeded,) = older["items"]
     assert succeeded["id"] == manual.json()["event_id"]
     assert succeeded["trigger_source"] == "manual" and succeeded["status"] == "SUCCEEDED"
+    assert succeeded["error_details"] is None
     assert succeeded["targets"] == TARGET and succeeded["notification_status"] == "pending"
     assert older["next_cursor"] is None
     assert client.get(history, params={"status": "SUCCEEDED", "days": 7, "symbol": "300.sh"}).json() == older
@@ -526,6 +608,8 @@ def test_manual_signal_failure_is_recorded_without_sending_notification(client, 
     send.assert_not_called()
     (record,) = client.get(f"{url}/signal/records", params={"status": "FAILED"}).json()["items"]
     assert record["trigger_source"] == "manual" and record["error"]
+    assert record["error_details"]["technical_detail"] == "模拟行情错误"
+    assert "ValueError: 模拟行情错误" in record["error_details"]["traceback"]
     assert record["notification_status"] == "succeeded"
     assert client.get(f"{url}/target_snapshot").json()["calculated_at"] is None
 
@@ -534,6 +618,7 @@ def test_weight_signal_trial_and_snapshots_keep_weights_and_publish_quantities(c
     weights = {"600000.SH": 0.48, "510300.SH": -0.23}
     code = f"""
 def calculate_portfolio(context):
+    print("信号组合试跑")
     assert context.get_price("600000.SH") == 10
     assert context.settings.weight_precision == 0.1
     return {weights!r}
@@ -551,6 +636,7 @@ def calculate_portfolio(context):
     assert trial.status_code == 200, trial.text
     assert trial.json()["valid"] and trial.json()["target_mode"] == "weight"
     assert trial.json()["target"] == weights
+    assert trial.json()["output"] == {"stdout": "信号组合试跑\n", "stderr": ""}
 
     refreshed = client.post(f"{account_url}/target_snapshot/refresh")
     assert refreshed.status_code == 200, refreshed.text
@@ -577,9 +663,9 @@ def calculate_portfolio(context):
     tested = client.post(f"{account_url}/feishu/test", json={"feishu_key": "fixture-key"})
     assert tested.status_code == 200 and tested.json()["ok"], tested.text
     (card, _key) = sender.call_args.args
-    assert card["header"]["title"]["content"] == "【测试】离线信号"
-    assert card["header"]["subtitle"]["content"] == "调仓信号 · A股"
-    assert signal_card_targets(card) == {symbol: f"{quantity:g} 股" for symbol, quantity in quantities.items()}
+    assert card["header"]["title"]["content"] == "【测试】离线信号 · 调仓信号"
+    assert card["header"]["subtitle"]["content"].startswith("A股 · ")
+    assert signal_card_targets(card) == {symbol: f"{quantity / 100:g} 手" for symbol, quantity in quantities.items()}
 
     asyncio.run(run_scheduled_signal(account_id, datetime.fromisoformat("2026-11-23T10:30:00+08:00")))
     target = client.get(f"{account_url}/target_snapshot").json()
@@ -587,6 +673,12 @@ def calculate_portfolio(context):
     assert target["source"] == "signal"
     (record,) = client.get(f"{account_url}/signal/records").json()["items"]
     assert record["sizing_prices"] == expected["sizing_prices"]
+    notification = client.post(
+        f"{account_url}/notification/test",
+        json={"code": 'def notify(context):\n    print("已保存账户的通知试跑")\n'},
+    )
+    assert notification.status_code == 200 and notification.json()["ok"], notification.text
+    assert notification.json()["output"] == {"stdout": "已保存账户的通知试跑\n", "stderr": ""}
     with closing(connect(native_database)) as connection:
         (notified,) = connection.execute(
             "SELECT json_extract(context,'$.targets') FROM notification_event WHERE event_type='signal.calculated'"
@@ -594,7 +686,12 @@ def calculate_portfolio(context):
 
     import json
 
-    assert json.loads(notified) == {"mode": "quantity", "current": quantities, "target_volume": quantities}
+    assert json.loads(notified) == {
+        "mode": "quantity",
+        "current": quantities,
+        "previous": None,
+        "target_volume": quantities,
+    }
 
 
 @pytest.mark.parametrize("has_multiplier", [True, False])
@@ -614,39 +711,123 @@ def test_futures_weight_signal_requires_contract_multiplier_on_publication(clien
         assert "缺少有效合约乘数" in response.text
 
 
-def test_ctp_portfolio_trial_reports_missing_catalog_multiplier(client, monkeypatch):
+@pytest.mark.parametrize("symbol", ["SR701", "sr701", "sr2701"])
+def test_ctp_portfolio_trial_reports_missing_catalog_multiplier(client, monkeypatch, symbol):
     pytest.importorskip("openctp_ctp")
+    from axile.executor.ctp.market_data import CtpMarketData, CtpMarketDataConfig
+    from axile.executor.instrument_catalog import InstrumentCatalog
+    from axile.executor.instrument_catalog_records import Instrument
     from axile.server.execution.worker_backend import manager
 
-    symbol = "rb2701"
+    front = "tcp://quotes.example.test:15000"
     quote = UnifiedPriceData(
-        symbol=symbol,
+        symbol="SR701",
         last_price=10,
         bids=[],
         asks=[],
         volume=1,
         timestamp=1795417200000,
         update_time="2026-11-23T15:00:00+08:00",
-        extra={"exchange_id": "SHFE"},
+        extra={"exchange_id": "", "trading_day": "20261123"},
     )
-    monkeypatch.setattr(signal_runner, "read_configured_market_data", Mock(return_value={symbol: quote}))
-    catalog = Mock()
-    catalog.cached.return_value = None
+    market_data = CtpMarketData(CtpMarketDataConfig.from_front(front))
+    market_data._normalize_quote(quote)
+    read = Mock(return_value={quote.symbol: quote})
+    monkeypatch.setattr(market_data, "_read", read)
+    monkeypatch.setattr(
+        signal_runner,
+        "read_configured_market_data",
+        lambda _source, symbols, **kwargs: market_data.snapshot(symbols, **kwargs),
+    )
+    catalog = InstrumentCatalog()
     code = f"def calculate_portfolio(context): return {{{symbol!r}: 0.2}}"
     portfolio = create_portfolio(client, "期货", code)
-    source = {"kind": "ctp", "md_front": "tcp://quotes.example.test:15000"}
+    source = {"kind": "ctp", "md_front": front}
     account_id = create_signal_account(client, portfolio, source, market="期货")["id"]
     monkeypatch.setattr(manager, "get_worker_backend_manager", Mock(return_value=Mock(instrument_catalog=catalog)))
     payload = {"account_id": account_id, "custom_calc_py_code": code}
     trial = client.post("/portfolio/validate_custom_calc", json=payload)
     assert trial.status_code == 200, trial.text
     assert not trial.json()["valid"]
-    assert "刷新共享合约目录" in trial.json()["error"]
+    assert "期货合约资料" in trial.json()["error"]
 
-    catalog.cached.return_value = Mock(has_specs=True, multiplier=10)
+    catalog.configure_signal_specs([Instrument("CZCE", "SR701", "FUTURE", 10, 1)], Mock())
     trial = client.post("/portfolio/validate_custom_calc", json=payload)
     assert trial.status_code == 200, trial.text
     assert trial.json()["valid"] and trial.json()["target"] == {symbol: 0.2}
+    assert read.call_args.args[0] == {"SR701"}
+
+
+@pytest.mark.parametrize("pause_before_last", [False, True])
+def test_signal_supplements_recalculate_and_recover(client, native_database, monkeypatch, pause_before_last):
+    now = datetime.fromisoformat("2026-11-23T09:00:00+08:00")
+    for module in (scheduler, supplements, account_crud, account_schedule):
+        monkeypatch.setattr(module, "clock_now", lambda **_kwargs: now)
+    monkeypatch.setattr(supplements, "scheduler", Mock())
+    monkeypatch.setattr(signal_service, "wake_notifications", Mock())
+    calculate = AsyncMock(wraps=signal_service.calculate_signal)
+    monkeypatch.setattr(signal_service, "calculate_signal", calculate)
+    trade = AsyncMock(side_effect=AssertionError("信号不能入交易队列"))
+    monkeypatch.setattr(intents, "submit_intent", trade)
+
+    portfolio = create_portfolio(client, "A股")
+    cron = "30,42 9 * * mon-fri"
+    settings = {"count": 3, "interval_minutes": 5}
+    created = client.post(
+        "/account/", json=signal_account_payload(portfolio) | {"cron_expr": cron, "supplement": settings}
+    )
+    assert created.status_code == 201, created.text
+    account_id = created.json()["id"]
+    url = f"/account/{account_id}"
+    assert client.get(url).json()["supplement"] == settings
+    assert client.get(f"{url}/next_run_time").json()["next_execution_times"] == [
+        f"2026-11-23T09:{minute}:00+08:00" for minute in (30, 35, 40)
+    ]
+
+    now = now.replace(minute=30)
+    asyncio.run(scheduler.execute_scheduled_rebalance(account_id, now.isoformat()))
+    now = now.replace(minute=31)
+    supplements.scheduler.reset_mock()
+    asyncio.run(supplements.recover_supplements())
+    step_ids = [
+        call.kwargs["args"][0]
+        for call in supplements.scheduler.add_job.call_args_list
+        if call.args[0] is supplements.fire_step
+    ]
+    assert len(step_ids) == 2  # 09:45 已越过 09:42 的下一轮基础触发。
+
+    now = now.replace(minute=35)
+    asyncio.run(supplements.fire_step(step_ids[0]))
+    asyncio.run(supplements.fire_step(step_ids[0]))
+    assert calculate.await_count == 2
+    trade.assert_not_awaited()
+
+    if pause_before_last:
+        paused = client.patch(url, json={"is_started": False})
+        assert paused.status_code == 200, paused.text
+        assert paused.json()["supplement"] == settings
+    now = now.replace(minute=40)
+    asyncio.run(supplements.fire_step(step_ids[1]))
+    expected_indexes = [(0,), (1,)] if pause_before_last else [(0,), (1,), (2,)]
+    assert calculate.await_count == len(expected_indexes)
+    with closing(connect(native_database)) as connection:
+        last_status = "cancelled" if pause_before_last else "finished"
+        assert connection.execute("SELECT status FROM supplement_step ORDER BY [index]").fetchall() == [
+            ("finished",),
+            ("finished",),
+            (last_status,),
+        ]
+        assert connection.execute("SELECT status FROM supplement_group").fetchone() == (
+            "cancelled" if pause_before_last else "completed",
+        )
+        assert connection.execute("SELECT COUNT(*) FROM execution_intent").fetchone() == (0,)
+        assert (
+            connection.execute(
+                "SELECT json_extract(context,'$.execution.supplements[0].index') FROM notification_event "
+                "WHERE event_type='signal.calculated' ORDER BY sequence"
+            ).fetchall()
+            == expected_indexes
+        )
 
 
 def test_stock_signal_auction_options_preview_persist_and_schedule(client, monkeypatch):
@@ -941,6 +1122,10 @@ def calculate_portfolio(context):
     config = client.get(f"{url}/signal-config").json()["account_config"]
     assert config["follow_target"] is True
     assert config["follow_fee_bps"] == 5
+    (opening,) = client.get(f"{url}/asset_snapshots").json()["data"]
+    assert opening["assets"]["source"] == "signal_opening"
+    assert opening["assets"]["total_asset"] == 10000
+    assert opening["assets"]["available_cash"] == 10000
 
     def run(clock, day="23"):
         asyncio.run(run_scheduled_signal(account_id, datetime.fromisoformat(f"2026-11-{day}T{clock}:00+08:00")))
@@ -964,14 +1149,27 @@ def calculate_portfolio(context):
     assert (assets["available_cash"], assets["total_asset"]) == (1996, 9996)
     (record,) = client.get(f"{url}/signal/records").json()["items"]
     assert record["node_change"] is None
+    assert record["order_amounts"] == {symbol: quantity * 10 for symbol, quantity in TARGET.items()}
+    (summary,) = client.get(f"{url}/signal/records", params={"include_daily_pnl": "false"}).json()["items"]
+    assert summary == record | {"daily_pnl": None}
     assert record["adjustment"] == {
         "kind": "order",
         "basis": "signal_holdings",
         "status": "compared",
         "changes": {symbol: {"before": 0, "after": quantity, "delta": quantity} for symbol, quantity in TARGET.items()},
     }
-    card = build_signal_feishu_card("示例", TARGET, "股", adjustment=record["adjustment"])
-    assert "600000.SH  买入 300 股" in card["body"]["elements"][1]["text"]["content"]
+    sender = Mock()
+    monkeypatch.setattr(account_feishu, "push_feishu_card", sender)
+    request = client.post(f"{url}/feishu/test", json={"feishu_key": "offline"})
+    assert request.status_code == 200 and request.json()["ok"], request.text
+    card, _key = sender.call_args.args
+    assert card["header"]["title"]["content"].startswith("【测试】")
+    assert card["body"]["elements"][0]["text"]["content"].replace(" ", " ") == (
+        "权益 9,996 · 可用资金 1,996 · 总仓位 80.03%"
+    )
+    details = signal_card_panel(card, "调仓明细")["elements"]
+    assert "买入 +3 手" in details[0]["columns"][1]["elements"][0]["content"]
+    assert "¥10.00 · 金额 ¥3,000 · 权重 30.01%" in details[1]["content"]
     assert record["follow_ledger"] == {
         "status": "settled",
         "positions": TARGET,
@@ -980,6 +1178,16 @@ def calculate_portfolio(context):
         "fee": 4,
         "fee_bps": 5,
     }
+    assert record["daily_pnl"] == {
+        "amount": -4,
+        "daily_return": pytest.approx(-0.0004),
+        "baseline_at": opening["created_at"],
+        "basis": "opening",
+    }
+    dashboard = client.get("/account/dashboard").json()["data"]
+    assert (
+        next(item for item in dashboard if item["account_id"] == account_id)["signal_daily_pnl"] == record["daily_pnl"]
+    )
     started = client.patch(url, json={"is_started": True})
     assert started.status_code == 200, started.text
     run("09:30")
@@ -1040,7 +1248,9 @@ def calculate_portfolio(context):
     assert record["settlement_prices"] == dict.fromkeys(TARGET, 12)
     assert records[-1]["settlement_prices"] == dict.fromkeys(TARGET, 10)
     card = build_signal_feishu_card("示例", {}, "股", adjustment=record["adjustment"])
-    assert "510300.SH  卖出 500 股" in card["body"]["elements"][1]["text"]["content"]
+    details = signal_card_panel(card, "调仓明细")["elements"]
+    assert "卖出 -500 股" in str(details)
+    assert "参考价 — · 金额 —" in str(details)
     assert record["follow_ledger"] == {
         "status": "settled",
         "positions": {},
@@ -1080,7 +1290,7 @@ def test_signal_function_reports_adjustment_separately_from_target_change():
         symbol: {"before": 0, "after": quantity, "delta": quantity} for symbol, quantity in TARGET.items()
     }
     card = build_signal_feishu_card("示例", TARGET, "股", adjustment=adjustment)
-    assert card["body"]["elements"][0]["content"] == "**待调整**"
+    assert signal_card_panel(card, "待调整")["elements"]
     assert signal_card_targets(card) == {symbol: f"{quantity} 股" for symbol, quantity in TARGET.items()}
 
 

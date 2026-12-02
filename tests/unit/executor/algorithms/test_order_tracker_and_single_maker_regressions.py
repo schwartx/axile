@@ -348,6 +348,11 @@ def test_order_tracker_keeps_trade_records_separate_when_trade_callback_precedes
         )
     )
 
+    tracked_order = tracker.pending_orders["gm-cl-1"]
+    assert tracked_order.filled_volume == pytest.approx(0.0)
+    assert tracked_order.avg_price == pytest.approx(0.0)
+    assert [trade.trade_id for trade in tracker.get_order_trades("gm-cl-1")] == ["exec-1"]
+
     tracker.on_order_update(
         UnifiedOrder.create(
             order_id="gm-cl-1",
@@ -368,42 +373,6 @@ def test_order_tracker_keeps_trade_records_separate_when_trade_callback_precedes
     assert completed_order.status == OrderStatus.CANCELED
     assert completed_order.filled_volume == pytest.approx(0.0)
     assert completed_order.remaining_volume == pytest.approx(100.0)
-    assert [trade.trade_id for trade in tracker.get_order_trades("gm-cl-1")] == ["exec-1"]
-
-
-def test_order_tracker_trade_callback_does_not_mutate_order_fill_snapshot() -> None:
-    executor = _RefreshingExecutor([])
-    tracker = OrderTracker(executor=cast("ExecutorProtocol", executor))
-    order = UnifiedOrder(
-        order_id="gm-cl-1",
-        symbol="SHSE.600000",
-        direction=OrderDirection.BUY,
-        order_type=OrderType.LIMIT,
-        volume=100.0,
-        price=12.3,
-        status=OrderStatus.PARTIALLY_FILLED,
-        filled_volume=0.0,
-        avg_price=0.0,
-    )
-    tracker.add_order(order)
-
-    tracker.on_trade_record(
-        TradeRecord.create(
-            trade_id="exec-1",
-            trade_time="2026-03-23T10:00:00",
-            trade_volume=40.0,
-            trade_price=12.3,
-            extra={
-                "symbol": "SHSE.600000",
-                "cl_ord_id": "gm-cl-1",
-                "exchange_order_id": "1001",
-            },
-        )
-    )
-
-    tracked_order = tracker.pending_orders["gm-cl-1"]
-    assert tracked_order.filled_volume == pytest.approx(0.0)
-    assert tracked_order.avg_price == pytest.approx(0.0)
     assert [trade.trade_id for trade in tracker.get_order_trades("gm-cl-1")] == ["exec-1"]
 
 

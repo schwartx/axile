@@ -1,11 +1,11 @@
-import { EdgeScrollHint } from '@/components/ui/EdgeScrollHint'
+import { EdgeScrollHints } from '@/components/ui/EdgeScrollHint'
 import { OverflowText } from '@/components/ui/OverflowText'
 import { ResizeHandle } from '@/components/ui/ResizeHandle'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { formatHoldingQuantity } from '@/features/account/holdingPreview'
 import type { HoldingPreviewRow } from '@/features/account/holdingDetailModel'
 import { quantityText, targetQuantityText } from '@/features/account/sizingEvidenceModel'
-import { useScrollEdges } from '@/hooks/useScrollEdges'
+import { targetDirectionClass } from '@/features/portfolio/portfolioCardSummary'
 import { fmtMoney, withCurrency } from '@/lib/format'
 import { useLayoutEffect, useRef, useState } from 'react'
 
@@ -48,6 +48,7 @@ export function HoldingsPreviewTable({
   quantityMode = false,
   quantityLabel = '',
   showAvailableVolume = true,
+  showWeight = false,
   onSelect,
   columnWidths = null,
   onColumnWidthsChange,
@@ -60,12 +61,12 @@ export function HoldingsPreviewTable({
   quantityMode?: boolean
   quantityLabel?: string
   showAvailableVolume?: boolean
+  showWeight?: boolean
   onSelect?: (symbol: string, keyboardOpened: boolean) => void
   columnWidths?: number[] | null
   onColumnWidthsChange?: (widths: number[]) => void
 }) {
   const viewport = useRef<HTMLDivElement>(null)
-  const edges = useScrollEdges(viewport)
   const table = useRef<HTMLTableElement>(null)
   const headerRow = useRef<HTMLTableRowElement>(null)
   const dragStart = useRef<{ x: number; width: number } | null>(null)
@@ -75,6 +76,7 @@ export function HoldingsPreviewTable({
   const volumeLabel = showAvailableVolume ? '持仓/可用' : '持仓'
   const headers = ['品种', quantityMode ? volumeLabel : '仓位', quantityMode ? '目标' : volumeLabel]
   if (positionValueLabel) headers.push(positionValueLabel)
+  if (showWeight) headers.push('仓位 %')
   const widths = canResize && columnWidths?.length === headers.length ? columnWidths : null
   const numberClass = `${PREVIEW_NUMBER} ${widths ? 'pl-2' : 'pl-4'}`
   const numberTextClass = widths ? 'block truncate' : undefined
@@ -95,7 +97,7 @@ export function HoldingsPreviewTable({
     measure()
     for (const cell of row.cells) observer.observe(cell, { box: 'border-box' })
     return () => observer.disconnect()
-  }, [canResize, holdings, currency, quantityMode, quantityLabel, showAvailableVolume, positionValueLabel, widths])
+  }, [canResize, holdings, currency, quantityMode, quantityLabel, showAvailableVolume, positionValueLabel, showWeight, widths])
 
   const moveBoundary = (index: number, width: number) => {
     if (width === columns[index].width) return
@@ -175,9 +177,9 @@ export function HoldingsPreviewTable({
                   <td className={`h-8 ${numberClass}`}>
                     <Skeleton className="ml-auto h-3 w-12" />
                   </td>
-                  {positionValueLabel && <td className={`h-8 ${numberClass}`}>
+                  {headers.slice(3).map(label => <td key={label} className={`h-8 ${numberClass}`}>
                     <Skeleton className="ml-auto h-3 w-14" />
-                  </td>}
+                  </td>)}
                 </tr>
               ))
             ) : holdings.length === 0 ? (
@@ -196,11 +198,18 @@ export function HoldingsPreviewTable({
                 const availableVolume = quantityMode ? targetQuantityText(holding.availableVolume) : formatHoldingQuantity(holding.availableVolume)
                 const needsAdjustment = quantityMode && holding.quantityTarget?.aligned === false
                 const quantities = showAvailableVolume ? `${volume}/${availableVolume}` : volume
+                const positionTone = quantityMode && signedVolume ? targetDirectionClass(signedVolume) : undefined
                 const quantitiesCell = <td className={`num h-8 ${numberClass} text-ink-2`}>
-                  <span className={numberTextClass} title={widths ? quantities : undefined}>{quantities}</span>
+                  <span className={numberTextClass} title={widths ? quantities : undefined}>
+                    {positionTone ? <span className={positionTone}>{volume}</span> : volume}
+                    {showAvailableVolume && `/${availableVolume}`}
+                  </span>
                 </td>
+                const weightValue = holding.weight == null ? '—' : holding.weight.toFixed(2)
                 const value = holding.value == null ? '—' : withCurrency(fmtMoney(holding.value), currency)
-                const targetValue = quantityMode ? quantityText(holding.quantityTarget?.target_quantity ?? holding.snapshotQuantity, quantityLabel) : weight
+                const targetQuantity = holding.quantityTarget?.target_quantity ?? holding.snapshotQuantity
+                const targetValue = quantityMode ? quantityText(targetQuantity, quantityLabel) : weight
+                const targetTone = quantityMode && targetQuantity ? targetDirectionClass(targetQuantity) : undefined
                 return (
                   <tr key={holding.key} onClick={onSelect ? () => onSelect(holding.symbol, false) : undefined}
                     className={`border-t border-line text-[13.5px] first:border-t-0 ${onSelect ? 'cursor-pointer hover:bg-fill has-[:focus-visible]:bg-fill' : ''}`}>
@@ -211,12 +220,16 @@ export function HoldingsPreviewTable({
                     </button> : <OverflowText text={holding.symbol} className="block" />}</td>
                     {quantityMode && quantitiesCell}
                     <td className={`num h-8 ${numberClass} ${needsAdjustment ? 'font-semibold text-warn' : 'text-ink-2'}`}>
-                      <span className={numberTextClass} title={widths ? targetValue : undefined}>{targetValue}</span>
+                      <span className={targetTone ? `${numberTextClass ?? ''} ${targetTone}`.trim() : numberTextClass}
+                        title={widths ? targetValue : undefined}>{targetValue}</span>
                       {needsAdjustment && <span className="sr-only"> · 待调整</span>}
                     </td>
                     {!quantityMode && quantitiesCell}
                     {positionValueLabel && <td className={`num h-8 ${numberClass} font-medium text-ink-1`}>
                       <span className={numberTextClass} title={widths ? value : undefined}>{value}</span>
+                    </td>}
+                    {showWeight && <td className={`num h-8 ${numberClass} text-ink-2`}>
+                      <span className={numberTextClass} title={widths ? weightValue : undefined}>{weightValue}</span>
                     </td>}
                   </tr>
                 )
@@ -226,10 +239,7 @@ export function HoldingsPreviewTable({
         </table>
         {guide && <div aria-hidden="true" className="pointer-events-none absolute z-[2] w-px bg-accent" style={guide} />}
       </div>
-      {!!holdings?.length && <div className="pointer-events-none absolute top-8 right-3 bottom-0 left-0">
-        <EdgeScrollHint edge="up" visible={edges.up} target={viewport} label="持仓表" />
-        <EdgeScrollHint edge="down" visible={edges.down} target={viewport} label="持仓表" />
-      </div>}
+      {!!holdings?.length && <EdgeScrollHints target={viewport} label="持仓表" stickyHeader />}
     </div>
   )
 }

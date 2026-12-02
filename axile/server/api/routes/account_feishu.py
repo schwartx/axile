@@ -7,11 +7,15 @@ from copy import deepcopy
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal, NamedTuple
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 from loguru import logger
 
-from axile.channels.rebalance_signal import SIGNAL_CHANNEL
-from axile.common.default_account_notification import DEFAULT_ACCOUNT_NOTIFICATION_CODE, build_signal_feishu_card
+from axile.channels.rebalance_signal import SIGNAL_CHANNEL, SIGNAL_EVENT
+from axile.common.default_account_notification import (
+    DEFAULT_ACCOUNT_NOTIFICATION_CODE,
+    build_signal_feishu_card,
+    build_signal_feishu_context_card,
+)
 from axile.common.feishu import push_feishu_card
 from axile.common.serialization import provided_fields
 from axile.executor.algorithms.utils import clock_now
@@ -37,6 +41,14 @@ from axile.server.target_sizing import read_account_target
 from axile.server.target_weight_snapshots import get_latest_account_target_snapshot
 
 router = APIRouter()
+
+
+@router.get("/{account_id}/feishu/key", response_model=None)
+async def get_account_feishu_key(account_id: int, response: Response) -> dict[str, str | None]:
+    """供账户机器人设置弹窗按需读取当前 Key。"""
+    account = await _get_account_or_404(account_id)
+    response.headers["Cache-Control"] = "no-store"
+    return {"feishu_key": account.feishu_key}
 
 
 @router.get("/{account_id}/notification/default", response_model=None)
@@ -256,6 +268,9 @@ async def _build_test_card(
     if account.trade_channel == SIGNAL_CHANNEL:
         from axile.server.signal_service import signal_quantity_unit
 
+        context = await _load_notification_preview_context(account)
+        if context is not None and context.get("event_type") == SIGNAL_EVENT:
+            return build_signal_feishu_context_card(context)
         signal = (
             await get_latest_account_target_snapshot(account_id, account.portfolio_id)
             if account.portfolio_id is not None
@@ -296,9 +311,11 @@ async def test_account_feishu(
     key = payload.feishu_key.strip() or account.feishu_key or ""
     if not key:
         return {"ok": False, "message": "请先配置飞书 Webhook", "error_line": None, "traceback": None}
-    card = await _build_test_card(account)
     try:
+        card = await _build_test_card(account)
         await asyncio.to_thread(push_feishu_card, card, key)
+    except HTTPException:
+        raise
     except Exception as exc:  # noqa: BLE001 - 统一转为可展示的联通测试结果
         return {
             "ok": False,
@@ -311,8 +328,8 @@ async def test_account_feishu(
 
 async def _load_notification_preview_context(
     account: AccountContext,
-) -> dict[str, Any]:
-    """复用最近一次执行的脱敏通知快照，不连接渠道或模拟成交。"""
+) -> dict[str, Any] | None:
+    """读取最近的脱敏通知快照并为测试添加标记。"""
     try:
         preview = await native_operation(
             "notifications_preview", {"account_id": account.id, "now": clock_now().isoformat()}
@@ -320,7 +337,7 @@ async def _load_notification_preview_context(
     except _core.NativeError as exc:
         raise ValueError(str(exc.args[1])) from exc
     if preview is None:
-        raise ValueError("当前账户暂无执行记录，无法试跑通知")
+        return None
     record = preview["record"]
     context = deepcopy(preview["context"])
     context["is_test"] = True
@@ -348,6 +365,8 @@ async def test_account_notification_function(
         return {"ok": False, "message": "请返回基本信息页配置飞书 Webhook", "error_line": None, "traceback": None}
     try:
         context = await _load_notification_preview_context(account)
+        if context is None:
+            raise ValueError("当前账户暂无执行记录，无法试跑通知")
     except ValueError as exc:
         return {
             "ok": False,
@@ -380,4 +399,5 @@ async def test_account_notification_function(
         "message": "已使用最近一次执行快照试跑成功" if result.ok else result.error or "运行失败",
         "error_line": getattr(result, "error_line", None),
         "traceback": getattr(result, "traceback", None),
+        "output": result.output,
     }

@@ -58,6 +58,28 @@ class FakeApi(CatalogApiMixin):
         self.closed = True
 
 
+def test_product_specs_query_batches_codes_and_reads_static_info():
+    class ProductApi(FakeApi):
+        async def query_quotes(self, **filters):
+            assert threading.get_ident() == self.owner
+            assert filters == {"ins_class": "FUTURE", "product_id": ["rb", "ag"], "expired": False}
+            return ["SHFE.rb2701", "SHFE.ag2701"]
+
+        async def query_symbol_info(self, symbols):
+            assert threading.get_ident() == self.owner
+            assert symbols == ["SHFE.rb2701", "SHFE.ag2701"]
+            return SimpleNamespace(to_dict=lambda **_kwargs: [{"instrument_id": symbol} for symbol in symbols])
+
+    runtime = TQRuntime(ProductApi, market_only=True)
+    try:
+        assert runtime.query_product_info(["rb", "ag"], 2) == [
+            {"instrument_id": "SHFE.rb2701"},
+            {"instrument_id": "SHFE.ag2701"},
+        ]
+    finally:
+        runtime.close()
+
+
 def test_independent_tq_market_data_uses_only_tq_auth_and_recovers_fresh_quotes(monkeypatch):
     logged_in = threading.Event()
     auth_calls = []

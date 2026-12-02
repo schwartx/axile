@@ -423,7 +423,8 @@ fn move_public(
             cash_flow_downgrade_check(connection)?;
             connection
                 .execute_batch(
-                    "DROP TABLE account_cash_flow_revision; DROP TABLE account_cash_flow;",
+                    "DROP TABLE IF EXISTS instrument_catalog;
+                     DROP TABLE account_cash_flow_revision; DROP TABLE account_cash_flow;",
                 )
                 .map_err(sql)?;
             current.public = ARCHIVAL_REVISION;
@@ -613,6 +614,12 @@ pub fn migration_upgrade(path: &str, request: &Value) -> Result<Value, AnalysisE
         if current.public >= STRUCTURED_REVISION {
             // 已有 0034 数据库也需补齐索引，无需重建业务事实。
             structured::install_target_query_index(connection)?;
+        }
+        if current.public == PUBLIC_HEAD_NUMBER {
+            // 目录是可重建的缓存，现有 0037 数据库也可直接补装。
+            connection
+                .execute_batch(include_str!("migrations/instrument_catalog.sql"))
+                .map_err(sql)?;
         }
         if crosses_structured {
             connection

@@ -9,10 +9,12 @@ import { WizardHeading } from '@/features/setup/WizardNav'
 function renderEditor(
   layout: 'page' | 'step',
   leading?: ReturnType<typeof createElement>,
+  tradeChannel = 'ctp',
 ) {
   return renderToStaticMarkup(
     createElement(TimerEditor, {
-      tradeChannel: 'ctp',
+      tradeChannel,
+      scheduleChannel: 'ctp',
       scheduleKind: 'cn_futures',
       value: defaultTimerEditorState('cn_futures'),
       layout,
@@ -46,6 +48,12 @@ test('向导标题作为 leading 与预览顶对齐，走同一套右栏卡片',
   expect(html).toContain('min-[1120px]:grid-cols-[minmax(0,1fr)_clamp(360px,33%,520px)]')
   expect(html).toContain('<aside')
   expect(html).not.toContain('border-y border-line')
+})
+
+test('调仓信号账户可以调整补发次数', () => {
+  const signal = renderEditor('page', undefined, 'rebalance_signal')
+  expect(signal).toContain('aria-label="补发设置"')
+  expect(signal).toContain('aria-label="下一档补发次数" class=')
 })
 
 test('step 布局预览沉底，没有右栏网格', () => {

@@ -262,6 +262,9 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 
     ensure_native_capabilities()
     await asyncio.to_thread(initialize_database)
+    from axile.server.instrument_catalog import restore_signal_specs
+
+    await asyncio.to_thread(restore_signal_specs)
     analysis = AnalysisManager()
     from axile.server.account_control.monitor import monitor, recover_sessions
     from axile.server.connection_state import recover_connection_sessions

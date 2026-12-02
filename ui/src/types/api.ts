@@ -469,6 +469,13 @@ export interface TrialLeverageOverrides {
   short_leverage?: number
 }
 
+export type SignalDailyPnl = {
+  amount: number
+  daily_return: number | null
+  baseline_at: string
+  basis: 'opening' | 'previous_mark'
+} | { unavailable_reason: 'cash_flow' }
+
 /** 仪表盘聚合中的单账户项，对应 `AccountDashboardItemPublic`。 */
 export interface AccountDashboardItem {
   archived_at?: string | null
@@ -487,6 +494,8 @@ export interface AccountDashboardItem {
   total_asset: number
   currency: string
   holdings_count: number | null
+  /** 最近一次资产观测的持仓摘要，null 表示尚未获得持仓。 */
+  positions: Position[] | null
   /** 各持仓市值绝对值降序（最多 12），用于敞口条。 */
   position_weights: number[]
   /** 已发布的全区间绩效；金额、日收益与曲线同版。 */
@@ -497,6 +506,7 @@ export interface AccountDashboardItem {
   /** 该观测日之前的绩效日末权益；无观测或无更早绩效时为 null。 */
   previous_close?: number | null
   live_daily_return?: number | null
+  signal_daily_pnl?: SignalDailyPnl | null
   /** 最近一次执行是否成功（1/0）；无记录为 null。 */
   last_is_success: number | null
   last_exec_at: string | null
@@ -504,6 +514,7 @@ export interface AccountDashboardItem {
   last_output_status?: string | null
   /** 持仓相对目标待调整品种数；缺快照或目标为 null，不无证推定 0。 */
   off_symbol_count?: number | null
+  signal_reconciliation_pending?: 'positions' | 'target' | null
   /** 当前在途执行标识（取自后端并发锁，唯一真源）；无在途执行为 null。 */
   running_execution_id?: string | null
   /** 在途执行种类（rebalance/clear_positions 等）；无在途执行为 null。 */
@@ -667,6 +678,7 @@ export interface TargetWeightSnapshot {
 
 /** 自定义组合脚本校验结果，对应后端 `ValidateCustomCalcResponse`。 */
 export interface ValidateCustomCalcResult {
+  output?: PythonOutput | null
   target_mode?: TargetMode
   /** 脚本是否成功执行并返回合法权重。 */
   valid: boolean
@@ -685,6 +697,8 @@ export interface ValidateCustomCalcResult {
   /** 简洁错误消息，供在出错行内联展示。 */
   error_message: string | null
 }
+
+export type PythonOutput = Partial<Record<'stdout' | 'stderr', string>>
 
 /* ============================ 执行 ============================ */
 

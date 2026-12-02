@@ -14,6 +14,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 from axile.common.function_contract import accepts_context, has_generator_yield
+from axile.common.python_output import capture_python_output
 
 NOTIFICATION_FUNCTION_TIMEOUT_SECONDS = 15
 _REQUIREMENTS = frozenset({"daily_return", "supplement_history"})
@@ -27,6 +28,7 @@ class NotificationFunctionResult:
     error: str | None = None
     error_line: int | None = None
     traceback: str | None = None
+    output: dict[str, str] | None = None
 
 
 def validate_notification_function(code: str) -> tuple[str, ...]:
@@ -112,11 +114,18 @@ def run_notification_function(
             },
         )
         response = json.loads(process.stdout)
+        output = response.get("output")
+        if output is not None:
+            for stream in ("stdout", "stderr"):
+                for secret in (feishu_key, system_feishu_key):
+                    if secret:
+                        output[stream] = output[stream].replace(secret, "[已隐藏]")
         return NotificationFunctionResult(
             ok=bool(response.get("ok")),
             error=str(response.get("error")) if response.get("error") else None,
             error_line=response.get("error_line") if isinstance(response.get("error_line"), int) else None,
             traceback=response.get("traceback") if isinstance(response.get("traceback"), str) else None,
+            output=output,
         )
     except subprocess.TimeoutExpired as exc:
         return NotificationFunctionResult(
@@ -162,10 +171,13 @@ def _run_child() -> None:
     """从标准输入读取事件，在子进程内执行用户函数。"""
     import contextlib
 
+    output: dict[str, str] | None = None
     try:
         request = json.load(sys.stdin)
+        if request["context"].get("is_test"):
+            output = {}
         namespace: dict[str, object] = {}
-        with contextlib.redirect_stdout(sys.stderr):
+        with contextlib.redirect_stdout(sys.stderr), capture_python_output(output):
             exec(compile(request["code"], "<notification>", "exec"), namespace)  # noqa: S102
             function = namespace["notify"]
             _invoke_notification(function, request["context"])
@@ -185,6 +197,8 @@ def _run_child() -> None:
             "error_line": line,
             "traceback": "".join(traceback.format_exception(exc)),
         }
+    if output is not None:
+        payload["output"] = output
     sys.stdout.write(json.dumps(payload, ensure_ascii=False))
 
 

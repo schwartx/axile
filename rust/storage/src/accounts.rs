@@ -464,6 +464,26 @@ fn insert_on(connection: &Connection, data: &Value, now: &str) -> Result<i64, An
     }
     connection.execute("INSERT INTO account_settings(account_id,connection,execution,schedule,notification,backtest) VALUES(?1,?2,?3,?4,?5,?6)", params_from_iter(arguments)).map_err(sql)?;
     append_binding_on(connection, account_id, portfolio_id, now)?;
+    let config = &data["account_config"];
+    if data["trade_channel"] == SIGNAL_CHANNEL
+        && data["market"] == "A股"
+        && config["follow_target"] == true
+    {
+        let mut assets = config["manual_assets"].clone();
+        let positions_known = assets["positions"].is_array();
+        if !positions_known {
+            assets["positions"] = json!([]);
+        }
+        assets["source"] = json!("signal_opening");
+        assets["update_time"] = json!(now);
+        assets["extra"] = json!({"positions_known": positions_known});
+        crate::asset_ops::write_manual_snapshot(
+            connection,
+            account_id,
+            now,
+            &json!({"account_assets": assets}),
+        )?;
+    }
     Ok(account_id)
 }
 
@@ -950,8 +970,32 @@ pub fn account_dashboard_context(path: &str, request: &Value) -> Result<Value, A
             .iter()
             .filter_map(|account| account["id"].as_i64())
             .collect::<Vec<_>>();
-        let inputs =
+        let mut inputs =
             crate::dashboard::dashboard_inputs(connection, &ids).map_err(AnalysisError::from)?;
+        for account in &accounts {
+            if account["trade_channel"] != SIGNAL_CHANNEL
+                || account["market"] != "A股"
+                || account["account_config"]["follow_target"] != true
+            {
+                continue;
+            }
+            let id = account["id"].as_i64().expect("account id");
+            let item = &mut inputs[id.to_string()];
+            let observation = &item["observation"];
+            if matches!(
+                observation["assets"]["source"].as_str(),
+                Some("signal_follow" | "signal_opening")
+            ) {
+                let (Some(at), Some(equity)) = (
+                    observation["created_at"].as_str(),
+                    observation["assets"]["total_asset"].as_f64(),
+                ) else {
+                    continue;
+                };
+                item["signal_daily_pnl"] =
+                    crate::cash_flows::SignalDailyPnl::new(connection, id)?.evaluate(at, equity)?;
+            }
+        }
         Ok(json!({"accounts": accounts, "inputs": inputs}))
     })
 }

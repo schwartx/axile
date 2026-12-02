@@ -448,11 +448,7 @@ export function TimerEditor({ tradeChannel, scheduleChannel = tradeChannel, sche
       <GMSessionControls channel={scheduleChannel} signalOnly={signalChannel} value={gmSessions}
         onChange={(gm_sessions) => patch({ gm_sessions })} />
 
-      {!signalChannel && <div
-        className={`grid transition-[grid-template-rows] ${MOTION_LAYOUT} ${
-          'grid-rows-[1fr]'
-        }`}
-      >
+      <div className={`grid grid-rows-[1fr] transition-[grid-template-rows] ${MOTION_LAYOUT}`}>
         <div className="min-h-0 overflow-hidden">
           <SupplementControls
             supN={v.supN}
@@ -461,7 +457,7 @@ export function TimerEditor({ tradeChannel, scheduleChannel = tradeChannel, sche
             onM={(supM) => patch({ supM })}
           />
         </div>
-      </div>}
+      </div>
     </>
   )
 

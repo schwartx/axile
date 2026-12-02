@@ -50,6 +50,7 @@ pub(crate) mod fact_sizing;
 pub(crate) mod fact_ticks;
 pub(crate) mod fact_trades;
 pub(crate) mod fact_transactions;
+pub(crate) mod instrument_catalog;
 pub(crate) mod intents;
 pub mod journal;
 pub(crate) mod json_codec;

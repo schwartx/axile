@@ -18,7 +18,7 @@ from axile.executor.ctp.converters import quote_to_unified
 from axile.executor.ctp.quote_time import resolve_quote_time, resolve_quote_trading_day
 from axile.executor.ctp_input_validation import validate_credential, validate_instrument
 from axile.executor.ctp_product_sessions import CTP_PRODUCT_SESSIONS, get_ctp_product_sessions
-from axile.executor.instrument_catalog_records import EXCHANGES
+from axile.executor.instrument_catalog_records import EXCHANGES, normalize_catalog_symbol
 from axile.executor.models.unified_input_accounts import validate_connection_endpoint
 from axile.executor.models.unified_price import UnifiedPriceData
 from axile.executor.trading_calendar import CHINA_CALENDAR_ID, ShinnyTradingCalendar
@@ -96,7 +96,17 @@ class CtpMarketData(md.CThostFtdcMdSpi):
         for raw in symbols:
             prefix, dot, code = raw.partition(".")
             exchange = prefix.upper() if dot and prefix.upper() in EXCHANGES else ""
-            requests[raw] = (exchange, validate_instrument(code if exchange else raw))
+            symbol = validate_instrument(code if exchange else raw)
+            product = symbol.rstrip("0123456789")
+            native_product = next(
+                (
+                    name
+                    for venue, name in CTP_PRODUCT_SESSIONS
+                    if name.lower() == product.lower() and (not exchange or venue == exchange)
+                ),
+                product,
+            )
+            requests[raw] = (exchange, normalize_catalog_symbol(native_product + symbol[len(product) :]))
         requested = {symbol for _, symbol in requests.values()}
         if not requested:
             return {}
@@ -296,10 +306,10 @@ class CtpMarketData(md.CThostFtdcMdSpi):
         exchange = quote.extra["exchange_id"]
         product = quote.symbol.rstrip("0123456789").lower()
         if not exchange:
-            matches = {venue for venue, code in CTP_PRODUCT_SESSIONS if code == product}
+            matches = {venue for venue, code in CTP_PRODUCT_SESSIONS if code.lower() == product}
             if len(matches) == 1:
                 exchange = quote.extra["exchange_id"] = matches.pop()
-        sessions = get_ctp_product_sessions(exchange, product)
+        sessions = get_ctp_product_sessions(exchange, product) or get_ctp_product_sessions(exchange, product.upper())
         calendar = self._calendar
 
         def is_open(day) -> bool | None:

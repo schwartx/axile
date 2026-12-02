@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from fastapi import Response
 
 from axile.common.default_account_notification import DEFAULT_ACCOUNT_NOTIFICATION_CODE
 from axile.common.serialization import parse_input
@@ -12,6 +13,16 @@ from axile.executor.feishu_notifications import build_execution_notification_con
 from axile.executor.models.unified_account_assets import Position, PositionDirection, UnifiedAccountAssets
 from axile.server.api.routes import account_feishu
 from tests.unit.server._execution_test_support import build_account
+
+
+@pytest.mark.parametrize("key", ["example-key", None])
+def test_get_account_feishu_key(monkeypatch, key):
+    lookup = AsyncMock(return_value=SimpleNamespace(feishu_key=key))
+    monkeypatch.setattr(account_feishu, "_get_account_or_404", lookup)
+    response = Response()
+    assert asyncio.run(account_feishu.get_account_feishu_key(7, response)) == {"feishu_key": key}
+    lookup.assert_awaited_once_with(7)
+    assert response.headers["Cache-Control"] == "no-store"
 
 
 @pytest.mark.parametrize(
@@ -58,7 +69,22 @@ def test_notification_preview_uses_native_context(monkeypatch) -> None:
     assert context["positions"][0]["market_value"] == 35000
     assert len(context["trades"]) == 2
     assert context["execution"]["id"] == "historical"
+    assert context["is_test"] and context["execution"]["is_test"]
     assert "supplements" not in context["execution"]
+
+
+def test_notification_function_trial_reports_missing_preview(monkeypatch):
+    account = build_account()
+    monkeypatch.setattr(account_feishu, "_get_account_or_404", AsyncMock(return_value=account))
+    monkeypatch.setattr(account_feishu, "native_operation", AsyncMock(return_value=None))
+    result = asyncio.run(
+        account_feishu.test_account_notification_function(
+            account.id,
+            parse_input(account_feishu.AccountNotificationFunctionTestRequest, {"code": "def notify(context): pass"}),
+        )
+    )
+    assert result["ok"] is False
+    assert result["message"] == "当前账户暂无执行记录，无法试跑通知"
 
 
 def _sample_assets() -> UnifiedAccountAssets:

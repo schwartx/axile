@@ -76,6 +76,18 @@ def test_ctp_demand_query_is_scoped_to_the_missing_contract():
     assert request.ProductID == ""
 
 
+def test_ctp_product_query_filters_to_requested_futures():
+    executor = CTPExecutor(TradeChannel("ctp"))
+    future = _row()
+    future.ProductID = "rb"
+    option = SimpleNamespace(**{**vars(future), "InstrumentID": "rb2701-C-3000", "ProductClass": "2"})
+    other = SimpleNamespace(**{**vars(future), "InstrumentID": "ag2701", "ProductID": "ag"})
+    executor._query = Mock(return_value=[future, option, other])
+    assert [row.key for row in executor._query_catalog(["SHFE.rb"], 5, by_product=True)] == ["SHFE.rb2701"]
+    name, field = executor._query.call_args.args
+    assert (name, field.ExchangeID, field.ProductID, field.InstrumentID) == ("ReqQryInstrument", "SHFE", "rb", "")
+
+
 def test_ctp_occupied_query_lock_has_a_short_wait_limit(monkeypatch):
     executor = CTPExecutor(TradeChannel("ctp"))
     monkeypatch.setattr(executor, "_catalog_checkpoint", lambda: None)

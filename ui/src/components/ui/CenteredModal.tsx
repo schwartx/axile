@@ -2,10 +2,16 @@ import { ModalContentContext } from '@/components/ui/modalContext'
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 
+const openModals: HTMLDivElement[] = []
+
+function updateModalInteraction() {
+  for (const modal of openModals) modal.inert = modal !== openModals.at(-1)
+}
+
 /** 居中弹窗共用外壳：遮罩、开关过渡、标题、关闭图标与焦点管理。 */
 export function CenteredModal({ open, title, titleSuffix, subtitle, ariaLabel, onClose, closeDisabled = false, restoreFocus = true, widthClassName = 'w-[480px]', scrollBody = true, footer, children }: {
   open: boolean
-  title: string
+  title?: string
   titleSuffix?: ReactNode
   subtitle?: ReactNode
   ariaLabel?: string
@@ -20,7 +26,24 @@ export function CenteredModal({ open, title, titleSuffix, subtitle, ariaLabel, o
   children: ReactNode
 }) {
   const titleId = useId()
+  const [host] = useState(() => document.createElement('div'))
   const [present, setPresent] = useState(open)
+  const previousFocus = useRef<HTMLElement | null>(null)
+  useLayoutEffect(() => () => host.remove(), [host])
+  useLayoutEffect(() => {
+    if (!open) return
+    previousFocus.current = document.activeElement as HTMLElement | null
+    // 遮罩和面板组成同一个堆叠层，按打开顺序放到最前面。
+    host.className = 'relative z-[36]'
+    document.body.append(host)
+    openModals.push(host)
+    updateModalInteraction()
+    return () => {
+      openModals.splice(openModals.indexOf(host), 1)
+      host.inert = true
+      updateModalInteraction()
+    }
+  }, [host, open])
   useLayoutEffect(() => {
     if (open) { setPresent(true); return }
     const timer = window.setTimeout(() => setPresent(false), 150)
@@ -31,10 +54,10 @@ export function CenteredModal({ open, title, titleSuffix, subtitle, ariaLabel, o
   useEffect(() => { handlers.current = { onClose, closeDisabled } }, [onClose, closeDisabled])
   useEffect(() => {
     if (!open) return
-    const previous = document.activeElement as HTMLElement | null
+    const previous = previousFocus.current
     const panel = panelRef.current
     const focusInside = () => {
-      if (panel && !panel.contains(document.activeElement)) panel.focus({ preventScroll: true })
+      if (openModals.at(-1) === host && panel && !panel.contains(document.activeElement)) panel.focus({ preventScroll: true })
     }
     focusInside()
     // visibility 过渡的首帧可能拒绝 focus；下一帧补入，但不打断已进入弹窗的操作。
@@ -44,7 +67,7 @@ export function CenteredModal({ open, title, titleSuffix, subtitle, ariaLabel, o
     }
     panel?.addEventListener('transitionend', afterTransition)
     const keydown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented) return
+      if (event.defaultPrevented || openModals.at(-1) !== host) return
       if (event.key === 'Escape') {
         event.preventDefault()
         event.stopPropagation()
@@ -66,10 +89,11 @@ export function CenteredModal({ open, title, titleSuffix, subtitle, ariaLabel, o
       window.cancelAnimationFrame(focusFrame)
       panel?.removeEventListener('transitionend', afterTransition)
       document.removeEventListener('keydown', keydown)
-      if (restoreFocus) previous?.focus({ preventScroll: true })
-      else previous?.blur()
+      const top = openModals.at(-1)
+      if (restoreFocus && (!top || top === host || top.contains(previous))) previous?.focus({ preventScroll: true })
+      else if (!restoreFocus) previous?.blur()
     }
-  }, [open, restoreFocus])
+  }, [host, open, restoreFocus])
   const close = () => { if (!closeDisabled) onClose() }
   return createPortal(<ModalContentContext.Provider value={true}><div onClick={(event) => event.stopPropagation()}>
     <div
@@ -89,14 +113,14 @@ export function CenteredModal({ open, title, titleSuffix, subtitle, ariaLabel, o
       className={`fixed left-1/2 top-1/2 z-[36] flex max-h-[86vh] ${widthClassName} max-w-[92vw] -translate-x-1/2 flex-col rounded-[18px] bg-surface text-ink-1 shadow-[0_24px_60px_rgba(0,0,0,0.24)] outline-none transition-all duration-150 motion-reduce:transition-none ${open ? 'visible -translate-y-1/2 opacity-100' : 'pointer-events-none invisible -translate-y-[46%] opacity-0'}`}
     >
       <div className="flex shrink-0 items-start justify-between px-[22px] pt-5 pb-3">
-        <div className="min-w-0">
-          <h2 id={titleId} className="text-[18px] font-[640] [overflow-wrap:anywhere]">{title}{titleSuffix}</h2>
+        {(title || titleSuffix || subtitle) && <div className="min-w-0">
+          {(title || titleSuffix) && <h2 id={titleId} className="text-[18px] font-[640] [overflow-wrap:anywhere]">{title}{titleSuffix}</h2>}
           {subtitle && <div className="mt-1 text-[14px] text-ink-2">{subtitle}</div>}
-        </div>
-        <button type="button" className="cursor-pointer text-[21px] leading-none text-ink-3 hover:text-ink-1 disabled:cursor-default" onClick={close} disabled={closeDisabled} aria-label="关闭">✕</button>
+        </div>}
+        <button type="button" className="ml-auto cursor-pointer text-[21px] leading-none text-ink-3 hover:text-ink-1 disabled:cursor-default" onClick={close} disabled={closeDisabled} aria-label="关闭">✕</button>
       </div>
       <div className={`min-h-0 flex-1 px-[22px] pb-2 ${scrollBody ? 'overflow-y-auto' : 'flex flex-col overflow-hidden'}`}>{present && children}</div>
       {present && footer && <div className="shrink-0">{footer}</div>}
     </div>
-  </div></ModalContentContext.Provider>, document.body)
+  </div></ModalContentContext.Provider>, host)
 }

@@ -99,16 +99,16 @@ async def execute_scheduled_rebalance(account_id: int, scheduled_at: str | None 
         account_logger.info("排程跳过", reason_code=reason_code)
         return
 
-    if channel == SIGNAL_CHANNEL:
-        from axile.server.signal_service import run_scheduled_signal
-
-        await run_scheduled_signal(account_id, triggered_at)
-        return
-
     if account["supplement"] is not None:
         from axile.server.execution.supplements import create_group
 
         await create_group(account_id, triggered_at)
+        return
+
+    if channel == SIGNAL_CHANNEL:
+        from axile.server.signal_service import run_scheduled_signal
+
+        await run_scheduled_signal(account_id, triggered_at)
         return
 
     from axile.domain.execution import ExecutionKind

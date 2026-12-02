@@ -1,13 +1,12 @@
 import { Check } from 'lucide-react'
-import { useState, type ReactNode } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import { Card } from '@/components/ui/Card'
 import { ChoiceGroup } from '@/components/ui/ChoiceGroup'
 import { PythonWorkbenchPane } from '@/components/ui/PythonWorkbenchPane'
 import { checksAreEmpty, type PythonChecks } from '@/components/ui/pythonChecks'
 import { usePythonRun } from '@/components/ui/pythonWorkbenchState'
 import { ValidationCardHeader } from '@/features/account/connectionValidation/ValidationCardHeader'
-import { Row } from '@/features/account/editUi'
-import { FeishuWebhookInput } from '@/features/account/FeishuWebhookInput'
+import { FeishuRobotSettings } from '@/features/account/FeishuRobotSettings'
 import { extractFeishuKey } from '@/features/account/feishuUpdate'
 import type { AccountFeishuTestResult } from '@/lib/api/accounts'
 import { shortErrorReason } from '@/lib/errorInfo'
@@ -16,8 +15,9 @@ import { SignalSetupColumns } from './SignalSetupColumns'
 
 export type SignalNotificationMode = 'feishu' | 'function' | 'off'
 
-export function SignalNotificationSetup({ mode, webhook, code, name, market, heading, footer, onModeChange, allowOff = false, savedWebhook = false,
+export function SignalNotificationSetup({ accountId, mode, webhook, code, name, market, heading, footer, onModeChange, allowOff = false, savedWebhook = false,
   saving = false, draftKey = 'signal:setup:notify', savedCode = '', testDraft, onWebhookChange, onCodeChange }: {
+  accountId?: number
   mode: SignalNotificationMode
   webhook: string | null
   code: string
@@ -38,6 +38,7 @@ export function SignalNotificationSetup({ mode, webhook, code, name, market, hea
   const [editorStatus, setEditorStatus] = useState<HTMLDivElement | null>(null)
   const [checks, setChecks] = useState<PythonChecks | null>(null)
   const [revision, setRevision] = useState(0)
+  const showProblemsRef = useRef<() => void>(null)
   const key = extractFeishuKey(webhook ?? '')
   const custom = mode === 'function'
   const off = mode === 'off'
@@ -53,6 +54,7 @@ export function SignalNotificationSetup({ mode, webhook, code, name, market, hea
     failed: (cause) => ({ ok: false, message: shortErrorReason(cause) }),
     toEditorResult: (result) => ({
       valid: result.ok, errorMessage: result.ok ? null : result.message, errorLine: result.error_line, traceback: result.traceback,
+      output: result.output,
     }),
   })
   const result = test.stale || test.running ? null : test.result
@@ -63,10 +65,18 @@ export function SignalNotificationSetup({ mode, webhook, code, name, market, hea
     : diagnosticCount ? `${diagnosticCount} 条诊断`
     : checksUnavailable ? '检查暂不可用'
     : checksAreEmpty(currentChecks) ? '代码检查通过' : '检查中…'
+  const robotSettings = <FeishuRobotSettings accountId={accountId} configured={savedWebhook} inline={!custom}
+    draft={webhook === null ? null : key || undefined} disabled={saving || test.running}
+    onChange={(value) => {
+      setRevision((current) => current + 1)
+      onWebhookChange(value)
+    }} />
   const sidebar = !off && <aside aria-label="通知测试">
+    {custom && <div className="mb-2">{robotSettings}</div>}
     <Card className="p-3.5">
       <ValidationCardHeader title="通知测试" status={custom ? codeStatus : ''}
         statusClassName={diagnosticCount > 0 || checksUnavailable ? 'text-warn' : undefined}
+        onStatusClick={diagnosticCount > 0 ? () => showProblemsRef.current?.() : undefined}
         action={test.running ? '测试中…' : custom ? '试跑通知' : '发送测试卡片'}
         disabled={!test.canRun} loading={test.running} onAction={() => void test.run()} />
       <div role="status" className="mt-3 border-t border-line pt-3 text-[13px] leading-5">
@@ -109,17 +119,7 @@ export function SignalNotificationSetup({ mode, webhook, code, name, market, hea
     </div>
     <SignalSetupColumns sidebar={sidebar} footer={typeof footer === 'function' ? footer(test.running) : footer}>
       {off && <p className="text-[14px] text-ink-2">关闭推送后仍可执行调仓信号。</p>}
-      {!off && <Row label="飞书 Webhook">
-        <FeishuWebhookInput value={webhook ?? ''} configured={savedWebhook && webhook !== null} required={!custom && !savedWebhook} disabled={saving || test.running} onChange={(next) => {
-          setRevision((value) => value + 1)
-          onWebhookChange(next)
-        }} />
-        {custom && savedWebhook && <button type="button" disabled={saving || test.running} className="text-[13px] text-ink-2"
-          onClick={() => {
-            setRevision((value) => value + 1)
-            onWebhookChange(webhook === null ? '' : null)
-          }}>{webhook === null ? '撤销清除' : '清除 Webhook'}</button>}
-      </Row>}
+      {mode === 'feishu' && <div className="w-full max-w-lg rounded-xl bg-bg-subtle p-4">{robotSettings}</div>}
       {custom && <div className="grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)_auto] overflow-hidden rounded-[8px] border border-line max-lg:min-h-72">
         <PythonWorkbenchPane kind="account_notification" title="通知函数" code={code} savedCode={savedCode}
           draftKey={draftKey} storageKey="axile.signalNotification.editorSplit" docHref="/docs/notification"
@@ -128,7 +128,7 @@ export function SignalNotificationSetup({ mode, webhook, code, name, market, hea
             setRevision((value) => value + 1)
             onCodeChange(next)
           }} onChecks={setChecks} editorRef={null} statusTarget={editorStatus} compactStatus={false}
-          running={test.running} stale={false} result={result ? test.editorResult : null} skipEmptyChecks />
+          running={test.running} stale={false} result={result ? test.editorResult : null} showProblemsRef={showProblemsRef} skipEmptyChecks />
         <div ref={setEditorStatus} />
       </div>}
     </SignalSetupColumns>

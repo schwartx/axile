@@ -46,3 +46,17 @@ test('未就绪的对账不显示空仓或无需下单', () => {
 test('真实空目标和空仓仍显示空仓', () => {
   expect(render({ ...plan, rows: [] })).toContain('当前空仓，且无目标持仓')
 })
+
+
+test('市值不可用时仍展示已对账的持仓数量', () => {
+  const html = render({
+    ...plan,
+    rows: [{ ...plan.rows[0], symbol: 'rb2610', current_weight: null, current_quantity: 2,
+      target_quantity: 3, aligned: false, action: 'increase', side: 'buy' }],
+    off_symbol_count: 1,
+  })
+  expect(html).toContain('rb2610')
+  expect(html).toContain('持有 1 只')
+  expect(html).toContain('待调整')
+  expect(html).not.toContain('当前空仓')
+})

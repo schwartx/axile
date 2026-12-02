@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Response, status
 from loguru import logger
 
 from axile.channels import get_channel
+from axile.channels.rebalance_signal import SIGNAL_CHANNEL
 from axile.common.serialization import from_payload
 from axile.common.trade_channel import TradeChannel
 from axile.domain.execution import ExecutionTaskStatus
@@ -79,13 +80,19 @@ async def account_rebalance_plan(account_id: int) -> dict[str, Any]:
     assets = assets_snapshot["assets"]
     total_asset = assets.get("total_asset")
     positions = assets.get("positions")
-    if not isinstance(positions, list) or (
-        mode == "weight"
-        and (
-            isinstance(total_asset, bool)
-            or not isinstance(total_asset, (int, float))
-            or not math.isfinite(total_asset)
-            or any(not isinstance(pos, dict) or pos.get("market_value") is None for pos in positions)
+    is_signal = account.trade_channel == SIGNAL_CHANNEL
+    if (
+        not isinstance(positions, list)
+        or (is_signal and not (assets.get("extra") or {}).get("positions_known"))
+        or (
+            not is_signal
+            and mode == "weight"
+            and (
+                isinstance(total_asset, bool)
+                or not isinstance(total_asset, (int, float))
+                or not math.isfinite(total_asset)
+                or any(not isinstance(pos, dict) or pos.get("market_value") is None for pos in positions)
+            )
         )
     ):
         return {

@@ -258,6 +258,19 @@ class _ChaseExecutor(_FakeExecutor):
         return True
 
 
+def _wide_spread_price(symbol: str) -> UnifiedPriceData:
+    """构造触发追价的盘口（ask 11.0 显著高于挂单价 10.0）。"""
+    return UnifiedPriceData(
+        symbol=symbol,
+        last_price=10.9,
+        asks=[(11.0, 100.0)],
+        bids=[(10.9, 100.0)],
+        volume=1000.0,
+        timestamp=int(time.time() * 1000),
+        update_time="2026-07-14T23:00:00",
+    )
+
+
 def test_check_and_chase_emits_chase_event() -> None:
     """追价重挂应补发 ORDER_SUBMITTED + ``COMMON.ORDER_CHASE`` 审计事件。"""
     executor = _ChaseExecutor()
@@ -268,19 +281,11 @@ def test_check_and_chase_emits_chase_event() -> None:
     executor.tracker = tracker
     order = _build_pending_order("gm-order-1")
     tracker.add_order(order, direction=OrderDirection.BUY)
-    # 盘口显著偏离挂单价（ask 11.0 > 挂单 10.0），触发追价；BUY 追向 bid=10.9。
-    tracker.latest_prices[order.symbol] = UnifiedPriceData(
-        symbol=order.symbol,
-        last_price=10.9,
-        asks=[(11.0, 100.0)],
-        bids=[(10.9, 100.0)],
-        volume=1000.0,
-        timestamp=int(time.time() * 1000),
-        update_time="2026-07-14T23:00:00",
-    )
+    tracker.latest_prices[order.symbol] = _wide_spread_price(order.symbol)
 
     tracker._check_and_chase()
 
+    assert executor._placed == 1, "撤单已确认却没有换单"
     chase = [e for e in executor.emitted if e.get("reason_code") == "COMMON.ORDER_CHASE"]
     assert len(chase) == 1
     details = chase[0]["details"]["chase"]
@@ -967,20 +972,7 @@ class _UnconfirmedCancelExecutor(_ChaseExecutor):
         return True  # 仅提交成功，不推终态
 
 
-def _wide_spread_price(symbol: str) -> UnifiedPriceData:
-    """构造触发追价的盘口（ask 11.0 显著高于挂单价 10.0）。"""
-    return UnifiedPriceData(
-        symbol=symbol,
-        last_price=10.9,
-        asks=[(11.0, 100.0)],
-        bids=[(10.9, 100.0)],
-        volume=1000.0,
-        timestamp=int(time.time() * 1000),
-        update_time="2026-07-14T23:00:00",
-    )
-
-
-def test_chase_skipped_when_cancel_unconfirmed() -> None:
+def test_chase_preserves_old_order_when_cancel_unconfirmed() -> None:
     """核心回归：撤单未确认时**不得**下新单。
 
     GM 的 ``cancel_order`` 返回 True 只代表请求已提交。若据此立即下新单，
@@ -1002,41 +994,10 @@ def test_chase_skipped_when_cancel_unconfirmed() -> None:
     chase = [e for e in executor.emitted if e.get("reason_code") == "COMMON.ORDER_CHASE"]
     assert chase == [], "未换单却补发了追价事件"
 
-
-def test_chase_emits_warning_when_cancel_unconfirmed() -> None:
-    """放弃换单必须留下审计痕迹，否则「少挂一单」会变成静默行为。"""
-    executor = _UnconfirmedCancelExecutor()
-    tracker = OrderTracker(
-        executor=executor,
-        chase_config=ChaseConfig(enabled=True, ticks=1, max_count=5, interval=0.0, cancel_confirm_timeout=0.05),
-    )
-    executor.tracker = tracker
-    order = _build_pending_order("gm-unconfirmed-2")
-    tracker.add_order(order, direction=OrderDirection.BUY)
-    tracker.latest_prices[order.symbol] = _wide_spread_price(order.symbol)
-
-    tracker._check_and_chase()
-
     warnings = [e for e in executor.emitted if e.get("reason_code") == "COMMON.ORDER_CHASE_CANCEL_UNCONFIRMED"]
     assert len(warnings) == 1
-    assert warnings[0]["order_id"] == "gm-unconfirmed-2"
-
-
-def test_chase_leaves_old_order_pending_when_cancel_unconfirmed() -> None:
-    """放弃换单后旧单应保持在场，且不残留「换单进行中」标记。"""
-    executor = _UnconfirmedCancelExecutor()
-    tracker = OrderTracker(
-        executor=executor,
-        chase_config=ChaseConfig(enabled=True, ticks=1, max_count=5, interval=0.0, cancel_confirm_timeout=0.05),
-    )
-    executor.tracker = tracker
-    order = _build_pending_order("gm-unconfirmed-3")
-    tracker.add_order(order, direction=OrderDirection.BUY)
-    tracker.latest_prices[order.symbol] = _wide_spread_price(order.symbol)
-
-    tracker._check_and_chase()
-
-    assert "gm-unconfirmed-3" in tracker.pending_orders, "旧单不应被摘除"
+    assert warnings[0]["order_id"] == order.order_id
+    assert order.order_id in tracker.pending_orders, "旧单不应被摘除"
     assert tracker._chasing_order_id is None, "残留的换单标记会永久压住 all_done 信号"
 
 
@@ -1095,23 +1056,6 @@ def test_tracker_propagates_interruptions_without_continuing_orders(monkeypatch,
     assert executor._placed == 0
     assert tracker._chasing_order_id is None
     assert not tracker._fallback_submitting
-
-
-def test_chase_proceeds_when_cancel_confirmed() -> None:
-    """同步确认撤单的渠道必须照常换单，不受本次改动影响。"""
-    executor = _ChaseExecutor()
-    tracker = OrderTracker(
-        executor=executor,
-        chase_config=ChaseConfig(enabled=True, ticks=1, max_count=5, interval=0.0),
-    )
-    executor.tracker = tracker
-    order = _build_pending_order("external-order-1")
-    tracker.add_order(order, direction=OrderDirection.BUY)
-    tracker.latest_prices[order.symbol] = _wide_spread_price(order.symbol)
-
-    tracker._check_and_chase()
-
-    assert executor._placed == 1, "撤单已确认却没有换单"
 
 
 def test_one_order_chase_success_does_not_clear_another_failure(monkeypatch):

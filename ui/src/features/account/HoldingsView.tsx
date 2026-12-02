@@ -142,7 +142,8 @@ export function HoldingsView({
 }) {
   const plan = rebalancePlanOfServer(executablePlan)
   const quantityMode = executablePlan?.target_mode === 'quantity'
-  const rows = quantityMode ? executablePlan.rows.map(row => ({
+  const showQuantity = quantityMode || executablePlan?.rows.some(row => row.current_weight == null)
+  const rows = showQuantity && executablePlan ? executablePlan.rows.map(row => ({
     symbol: row.symbol, cur: row.current_quantity, tgt: row.target_quantity,
     action: row.aligned ? 'aligned' as const : row.action,
   })) : plan.rows
@@ -154,9 +155,9 @@ export function HoldingsView({
     return row.action === 'aligned' && isQuantizedZero(evidence)
   }).length
   const ordinaryAligned = rows.filter(row => row.action === 'aligned').length - quantizedAligned
-  const heldCount = quantityMode ? rows.filter(row => Math.abs(row.cur ?? 0) > QTY_EPS).length
+  const heldCount = showQuantity ? rows.filter(row => Math.abs(row.cur ?? 0) > QTY_EPS).length
     : positions.filter((position) => Math.abs(signedPositionQuantity(position) ?? 0) > QTY_EPS).length
-  const holdingsUnknown = quantityMode && rows.some(row => row.cur == null)
+  const holdingsUnknown = showQuantity && rows.some(row => row.cur == null)
 
   if (executablePlan?.off_symbol_count == null) {
     return <p className="text-[14px] text-ink-2">持仓与目标数量尚未就绪，暂不判断调仓状态。</p>
@@ -167,7 +168,7 @@ export function HoldingsView({
   }
 
   return (
-    <section aria-label={quantityMode ? '目标数量与持仓' : '目标权重与持仓'}>
+    <section aria-label={showQuantity ? '目标数量与持仓' : '目标权重与持仓'}>
       <div className="text-[14px] text-ink-2">
         {rows.length} 只
         {ordinaryAligned > 0 && <span> · {ordinaryAligned} 到位</span>}
@@ -181,7 +182,7 @@ export function HoldingsView({
             {currency && ` ${displayCurrencyUnit(currency)}`}
           </>
         )}
-        {quantityMode ? <span> · 数量标尺逐品种缩放，不代表资金权重</span>
+        {showQuantity ? <span> · 数量标尺逐品种缩放，不代表资金权重</span>
           : <> · 净敞口 {signedPct(plan.netExposure)} → 目标 {signedPct(plan.targetNet)}</>}
       </div>
 
@@ -194,11 +195,11 @@ export function HoldingsView({
 
       {rows.map((row) => {
         const evidence = sizing?.rows[row.symbol]
-        const current = quantityMode ? row.cur : actual.get(row.symbol) ?? 0
+        const current = showQuantity ? row.cur : actual.get(row.symbol) ?? 0
         const aligned = row.action === 'aligned'
         const quantized = isQuantizedZero(evidence)
         const actualText = quantityText(current, quantityLabel)
-        const state = quantityMode && (row.cur == null || row.tgt == null) ? '待确认'
+        const state = showQuantity && (row.cur == null || row.tgt == null) ? '待确认'
           : aligned ? (quantized ? '无需下单' : '到位') : '待调整'
 
         return (
@@ -214,8 +215,8 @@ export function HoldingsView({
               </button> : <OverflowText className="text-[14px] font-medium" text={row.symbol} />}
             </div>
             <div className="min-w-0 self-center">
-              <PositionRuler row={row} scale={quantityMode ? Math.max(Math.abs(row.cur ?? 0), Math.abs(row.tgt ?? 0)) : scale}
-                quantityLabel={quantityMode ? quantityLabel : undefined} />
+              <PositionRuler row={row} scale={showQuantity ? Math.max(Math.abs(row.cur ?? 0), Math.abs(row.tgt ?? 0)) : scale}
+                quantityLabel={showQuantity ? quantityLabel : undefined} />
             </div>
             <div className="col-start-2 min-w-0 md:col-start-auto">
               {available && evidence ? (
@@ -225,7 +226,7 @@ export function HoldingsView({
                   {quantityMode ? quantityText(evidence?.raw_quantity ?? rawTargets[row.symbol], quantityLabel) : weightText(target[row.symbol] ?? 0)}
                   <span className="text-ink-3">
                     {' → '}
-                    {quantityMode ? quantityText(row.tgt, quantityLabel) : executableTargetFallbackText(sizing?.status, evidence, quantityLabel)}
+                    {showQuantity ? quantityText(row.tgt, quantityLabel) : executableTargetFallbackText(sizing?.status, evidence, quantityLabel)}
                   </span>
                 </div>
               )}

@@ -7,6 +7,7 @@ from datetime import datetime
 from typing import Any
 
 from axile.channels.gm_sessions import GMSessionSettings
+from axile.channels.rebalance_signal import SIGNAL_CHANNEL, signal_market_descriptor
 from axile.common.serialization import to_payload
 from axile.domain.execution import ExecutionKind, ExecutionTaskStatus
 from axile.executor.algorithms.utils.clock import clock_now
@@ -62,22 +63,16 @@ async def create_group(account_id: int, base: datetime) -> None:
             return
         if is_blank_cron_expr(account.cron_expr):
             return
-        trigger = combine_cron_triggers(
-            effective_triggers(
-                account.cron_expr,
-                account.trade_channel,
-                GMSessionSettings.from_channel_options(account.channel_options),
-            )
+        channel = (
+            signal_market_descriptor(account.market).channel
+            if account.trade_channel == SIGNAL_CHANNEL
+            else account.trade_channel
         )
+        sessions = GMSessionSettings.from_channel_options(account.channel_options)
+        trigger = combine_cron_triggers(effective_triggers(account.cron_expr, channel, sessions))
         if trigger.get_next_fire_time(None, base) != base:
             return
-        planned, expires = plan_supplements(
-            account.trade_channel,
-            account.cron_expr,
-            account.supplement,
-            base,
-            GMSessionSettings.from_channel_options(account.channel_options),
-        )
+        planned, expires = plan_supplements(channel, account.cron_expr, account.supplement, base, sessions)
         group = {
             "id": new_execution_id(),
             "account_id": account_id,
@@ -146,11 +141,18 @@ async def fire_step(step_id: str) -> None:
         return
     group = snapshot["group"]
     sessions = GMSessionSettings.from_channel_options(snapshot["channel_options"])
-    context = calendar_context(snapshot["channel"], sessions)
-    status = context["calendar_status_by_channel"].get(snapshot["channel"])
+    channel = snapshot["channel"]
+    calendar_channel = signal_market_descriptor(snapshot["market"]).channel if channel == SIGNAL_CHANNEL else channel
+    context = calendar_context(calendar_channel, sessions)
+    status = context["calendar_status_by_channel"].get(calendar_channel)
     if status in {CalendarDecisionStatus.AVAILABLE_CLOSED, CalendarDecisionStatus.UNAVAILABLE}:
         await cancel_groups(group["account_id"], "schedule_interrupted", group_id=group["id"])
         return
+    if channel == SIGNAL_CHANNEL:
+        context["calendar_status_by_channel"] = {channel: status}
+        await fire_signal_step(snapshot["step"], group["account_id"], context)
+        return
+
     try:
         result = await submit_intent(
             group["account_id"],
@@ -164,6 +166,25 @@ async def fire_step(step_id: str) -> None:
         return
     if result.outcome == "skipped_busy":
         await cancel_groups(group["account_id"], "schedule_interrupted", group_id=group["id"])
+
+
+async def fire_signal_step(step: dict[str, Any], account_id: int, context: dict[str, Any]) -> None:
+    """认领补发后重新计算信号；失败或取消时释放已认领步骤。"""
+    from axile.server.signal_service import run_scheduled_signal
+
+    step_id = step["id"]
+    if not await native_operation("supplement_signal_step", {"step_id": step_id, **context}):
+        return
+    published = False
+    try:
+        published = await run_scheduled_signal(
+            account_id, datetime.fromisoformat(step["scheduled_at"]), supplement_step_id=step_id
+        )
+    finally:
+        if not published and await native_operation(
+            "supplement_signal_step", {"step_id": step_id, "cancel": True, "now": clock_now().isoformat()}
+        ):
+            await _after_cancel(account_id)
 
 
 async def cancel_groups(account_id: int, reason: str, *, group_id: str | None = None) -> bool:

@@ -32,7 +32,7 @@ export function SystemEditNotificationPage() {
     code: draft?.code ?? '', contextKey: JSON.stringify([key, sample, draft?.mode, state.configured]), enabled: !state.saveState.saving && !loading,
     execute: (code) => testSystemNotificationFunction(code, key, sample),
     failed: (cause) => ({ ok: false, message: cause instanceof Error ? cause.message : String(cause) }),
-    toEditorResult: (result) => ({ valid: result.ok, errorMessage: result.ok ? null : result.message, errorLine: result.error_line, traceback: result.traceback }),
+    toEditorResult: (result) => ({ valid: result.ok, errorMessage: result.ok ? null : result.message, errorLine: result.error_line, traceback: result.traceback, output: result.output }),
   })
   if (state.loadError && !draft) return <ErrorNotice intent="read" title="系统告警配置读取失败" error={state.loadError} onRetry={() => void state.reload()} />
   if (templateError && defaultCode === null) return <ErrorNotice intent="read" title="系统告警模板读取失败" error={templateError} onRetry={() => void loadTemplate()} />

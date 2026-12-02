@@ -17,6 +17,7 @@ import type {
   ExecutionSymbolSummary,
   Message,
   PortfolioAccountList,
+  PythonOutput,
   TargetWeightSnapshot,
 } from '@/types/api'
 
@@ -47,6 +48,7 @@ export interface AccountFeishuTestResult {
   message: string
   error_line?: number | null
   traceback?: string | null
+  output?: PythonOutput | null
 }
 
 /** 使用输入或已保存的 Webhook 推送样例执行结果通知卡片。 */
@@ -198,6 +200,10 @@ export function getAccountAssetSnapshots(
   if (params.limit != null) q.set('limit', String(params.limit))
   const qs = q.toString()
   return apiGet<AccountAssetSnapshotList>(`/account/${id}/asset_snapshots${qs ? `?${qs}` : ''}`, signal)
+}
+
+export function getAccountFeishuKey(id: number, signal: AbortSignal) {
+  return apiGet<{ feishu_key: string | null }>(`/account/${id}/feishu/key`, signal)
 }
 
 /** 账户详情。 */

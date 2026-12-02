@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { holdingText, integrityOf, needsAdjustmentAttention, gateOf, observedTotalAsset, positionsOf, rebalancePlan, stateVerdict } from './derive'
+import { integrityOf, needsAdjustmentAttention, gateOf, observedTotalAsset, positionsOf, rebalancePlan, stateVerdict } from './derive'
 import type { AccountDashboardItem, ExecuteRecord, Position } from '../types/api'
 
 /** 造一个仪表盘项；只填两轴关心的字段，其余给中性占位。 */
@@ -17,6 +17,7 @@ function item(over: Partial<AccountDashboardItem>): AccountDashboardItem {
     total_asset: 0,
     currency: 'CNY',
     holdings_count: 0,
+    positions: [],
     position_weights: [],
     last_is_success: null,
     last_exec_at: null,
@@ -44,11 +45,6 @@ test('无记录且无数 → 未知（不无证推定良好）', () => {
 
 test('有执行但无数 → 未知', () => {
   expect(integrityOf(item({ last_is_success: 0, last_exec_at: '2026-07-21T12:00:00', off_symbol_count: null })).integrity).toBe('unknown')
-})
-
-test('持仓未知不显示为空仓，真实零持仓仍显示空仓', () => {
-  expect(holdingText(null, [])).toBe('持仓待刷新')
-  expect(holdingText(0, [])).toBe('空仓')
 })
 
 // ── 档位（模式轴）：只由 is_started 派生 ──
@@ -201,4 +197,12 @@ test('运行账户数据不足时说明等待阶段，不暗示异常', () => {
   expect(stateVerdict(item({ off_symbol_count: null, last_exec_at: 't' })).text).toBe('持仓待查询')
   expect(stateVerdict(item({ off_symbol_count: null, last_exec_at: 't', asset_observed_at: 't' })).text)
     .toBe('等待目标与持仓对账')
+})
+
+
+test('调仓信号显示缺少的对账数据和待调整品种数', () => {
+  const signal = item({ trade_channel: 'rebalance_signal' })
+  expect(stateVerdict({ ...signal, signal_reconciliation_pending: 'positions' }).text).toBe('持仓待查询')
+  expect(stateVerdict({ ...signal, signal_reconciliation_pending: 'target' }).text).toBe('等待目标数量')
+  expect(stateVerdict({ ...signal, off_symbol_count: 2 }).text).toBe('2 只待调整')
 })

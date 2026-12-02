@@ -522,9 +522,24 @@ def _unavailable_sizing_evidence(execution_id: str, *, symbol: str = "TA701") ->
     ]
 
 
-def test_account_target_snapshot_falls_back_to_same_weight_complete_sizing(monkeypatch) -> None:
-    """最新 BLOCKED 没手数时，沿用同一套权重上一次完整换算."""
-    artifacts = _empty_result_evidence("exec-blocked") + _complete_sizing_evidence("exec-sized")
+@pytest.mark.parametrize(
+    ("current_evidence", "raw_weight", "weight", "quantities", "sizing_status", "sizing_execution"),
+    [
+        pytest.param(
+            _empty_result_evidence, -0.1067, -0.32, {"TA701": -1.0}, "available", "exec-sized", id="same-weight"
+        ),
+        pytest.param(
+            _empty_result_evidence, -0.2, -0.6, None, "pending_execution", "exec-current", id="changed-weight"
+        ),
+        pytest.param(
+            _unavailable_sizing_evidence, -0.1067, -0.32, {"TA701": -1.0}, "available", "exec-sized", id="null-quantity"
+        ),
+    ],
+)
+def test_account_target_snapshot_reuses_complete_sizing_for_same_weights(
+    monkeypatch, current_evidence, raw_weight, weight, quantities, sizing_status, sizing_execution
+) -> None:
+    artifacts = current_evidence("exec-current") + _complete_sizing_evidence("exec-sized")
     session = _RouteData(_build_account(), _build_portfolio(), artifacts)
     _patch_resolution(monkeypatch, portfolio_id=7, raw_target={})
 
@@ -533,10 +548,10 @@ def test_account_target_snapshot_falls_back_to_same_weight_complete_sizing(monke
             id=20,
             portfolio_id=7,
             account_id=1,
-            raw_weights={"TA2701": -0.1067},
-            normalized_weights={"TA2701": -0.32},
+            raw_weights={"TA2701": raw_weight},
+            normalized_weights={"TA2701": weight},
             source="execution",
-            execution_id="exec-blocked",
+            execution_id="exec-current",
             calculated_at="2026-09-17T11:34:00",
         )
 
@@ -556,89 +571,14 @@ def test_account_target_snapshot_falls_back_to_same_weight_complete_sizing(monke
     monkeypatch.setattr(account_execution_routes, "get_latest_account_target_snapshot", fake_latest)
 
     body = TestClient(_build_app(session, monkeypatch)).get("/account/1/target_snapshot").json()
-    assert body["weights"] == {"TA701": -0.32}
-    assert body["quantities"] == {"TA701": -1.0}
-    assert body["sizing"]["status"] == "available"
-    assert body["sizing"]["execution_id"] == "exec-sized"
-    assert body["sizing"]["calculated_at"] == "2026-09-17T11:19:00"
-    assert body["execution_id"] == "exec-blocked"
+    assert body["weights"] == {"TA701": weight}
+    assert body["quantities"] == quantities
+    assert body["sizing"]["status"] == sizing_status
+    assert body["sizing"]["execution_id"] == sizing_execution
+    if sizing_execution == "exec-sized":
+        assert body["sizing"]["calculated_at"] == "2026-09-17T11:19:00"
+    assert body["execution_id"] == "exec-current"
     assert body["calculated_at"] == "2026-09-17T11:34:00"
-
-
-def test_account_target_snapshot_does_not_reuse_lots_when_weights_changed(monkeypatch) -> None:
-    artifacts = _empty_result_evidence("exec-blocked") + _complete_sizing_evidence("exec-sized")
-    session = _RouteData(_build_account(), _build_portfolio(), artifacts)
-    _patch_resolution(monkeypatch, portfolio_id=7, raw_target={})
-
-    async def fake_latest(_account_id: int, _portfolio_id: int) -> dict[str, object]:
-        return dict(
-            id=20,
-            portfolio_id=7,
-            account_id=1,
-            raw_weights={"TA2701": -0.2},
-            normalized_weights={"TA2701": -0.6},
-            source="execution",
-            execution_id="exec-blocked",
-            calculated_at="2026-09-17T11:34:00",
-        )
-
-    session.previous = [
-        dict(
-            id=19,
-            portfolio_id=7,
-            account_id=1,
-            raw_weights={"TA2701": -0.1067},
-            normalized_weights={"TA2701": -0.32},
-            source="execution",
-            execution_id="exec-sized",
-            calculated_at="2026-09-17T11:19:00",
-        )
-    ]
-
-    monkeypatch.setattr(account_execution_routes, "get_latest_account_target_snapshot", fake_latest)
-
-    body = TestClient(_build_app(session, monkeypatch)).get("/account/1/target_snapshot").json()
-    assert body["quantities"] is None
-    assert body["sizing"]["status"] == "pending_execution"
-    assert body["sizing"]["execution_id"] == "exec-blocked"
-
-
-def test_account_target_snapshot_falls_back_when_current_quantities_are_null(monkeypatch) -> None:
-    artifacts = _unavailable_sizing_evidence("exec-now") + _complete_sizing_evidence("exec-sized")
-    session = _RouteData(_build_account(), _build_portfolio(), artifacts)
-    _patch_resolution(monkeypatch, portfolio_id=7, raw_target={})
-
-    async def fake_latest(_account_id: int, _portfolio_id: int) -> dict[str, object]:
-        return dict(
-            id=20,
-            portfolio_id=7,
-            account_id=1,
-            raw_weights={"TA2701": -0.1067},
-            normalized_weights={"TA2701": -0.32},
-            source="execution",
-            execution_id="exec-now",
-            calculated_at="2026-09-17T11:34:00",
-        )
-
-    session.previous = [
-        dict(
-            id=19,
-            portfolio_id=7,
-            account_id=1,
-            raw_weights={"TA2701": -0.1067},
-            normalized_weights={"TA2701": -0.32},
-            source="execution",
-            execution_id="exec-sized",
-            calculated_at="2026-09-17T11:19:00",
-        )
-    ]
-
-    monkeypatch.setattr(account_execution_routes, "get_latest_account_target_snapshot", fake_latest)
-
-    body = TestClient(_build_app(session, monkeypatch)).get("/account/1/target_snapshot").json()
-    assert body["quantities"] == {"TA701": -1.0}
-    assert body["sizing"]["status"] == "available"
-    assert body["sizing"]["execution_id"] == "exec-sized"
 
 
 def test_account_target_snapshot_keeps_unavailable_without_complete_history(monkeypatch) -> None:

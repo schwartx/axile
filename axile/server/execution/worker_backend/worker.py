@@ -14,6 +14,7 @@ from typing import cast
 
 from loguru import logger
 
+from axile.common.python_output import capture_python_output
 from axile.common.serialization import from_payload, to_payload
 from axile.domain.execution import ExecutionKind
 from axile.executor.abstract_executor.base import AbstractExecutor
@@ -192,11 +193,19 @@ def _handle_account_read(
             "query_commission_rates",
             "query_settlement_info",
             "query_valuation_quotes",
+            "query_product_instruments",
         }:
             from axile.executor.ctp.ctp_execute import CTPExecutor
 
             ctp = cast(CTPExecutor, executor)
-            if request.command == "query_valuation_quotes":
+            if request.command == "query_product_instruments":
+                rows = ctp._query_catalog(
+                    cast(list[str], request.payload["argument"]),
+                    cast(float, request.payload["timeout_seconds"]),
+                    by_product=True,
+                )
+                output = {"rows": [row.wire() for row in rows]}
+            elif request.command == "query_valuation_quotes":
                 deadline = clock_monotonic() + cast(float, request.payload["timeout_seconds"])
                 output = {}
                 for symbol in cast(list[str], request.payload["argument"]):
@@ -292,13 +301,18 @@ def _handle_calculate_portfolio(
             ),
         )
         try:
-            result = calculate_portfolio_target(code, context)
+            output: dict[str, str] | None = {} if request.payload.get("capture_output") else None
+            with capture_python_output(output):
+                result = calculate_portfolio_target(code, context)
         except PortfolioFunctionError as exc:
             result = exc
         return WorkerBackendResponse(
             request_id=request.request_id,
             kind="result",
-            output_payload={"portfolio_result": to_payload(result) if isinstance(result, PortfolioTarget) else result},
+            output_payload={
+                "portfolio_result": to_payload(result) if isinstance(result, PortfolioTarget) else result,
+                **({"output": output} if output is not None else {}),
+            },
             channel_type=account.trade_channel,
         )
     except Exception as exc:  # noqa: BLE001 - IPC 边界统一返回结构化错误
@@ -683,6 +697,7 @@ def _handle_worker_request(
         "query_commission_rates",
         "query_settlement_info",
         "query_valuation_quotes",
+        "query_product_instruments",
     }:
         return _handle_account_read(request, state)
     if request.command == "calculate_portfolio":

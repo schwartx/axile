@@ -109,10 +109,15 @@ def test_clear_positions_request_accepts_database_trade_channel_string(monkeypat
     assert cast("dict[str, object]", audit)["channel"] == "gm"
 
 
-def test_empty_positions_uses_account_level_algorithm_when_present(
+@pytest.mark.parametrize(
+    ("override", "expected_wait"),
+    [pytest.param(None, 90, id="account"), pytest.param(30, 30, id="override")],
+)
+def test_empty_positions_prefers_explicit_algorithm_over_account_setting(
     monkeypatch: pytest.MonkeyPatch,
+    override: int | None,
+    expected_wait: int,
 ) -> None:
-    """配置了账户级清仓算法时，应优先使用该算法。"""
     account = build_account(
         empty_positions_algorithm={
             "method": "SINGLE-MAKER",
@@ -136,13 +141,16 @@ def test_empty_positions_uses_account_level_algorithm_when_present(
     monkeypatch.setattr(worker_state, "build_account_control_guard", noop_account_control_guard)
     monkeypatch.setattr(clear_positions_execution, "append_execute_record_from_output", fake_append_output_record)
 
-    _ = asyncio.run(
-        clear_positions_execution._run_clear_positions(account, execution_id="exec-empty-account-algorithm")
+    algorithm = None if override is None else {"method": "SINGLE-MAKER", "params": {"max_wait_seconds": override}}
+    asyncio.run(
+        clear_positions_execution._run_clear_positions(
+            account, execution_id=f"exec-empty-algorithm-{expected_wait}", algorithm=algorithm
+        )
     )
 
     assert fake_executor.empty_kwargs["algorithm"] == {
         "method": "SINGLE-MAKER",
-        "params": {"max_wait_seconds": 90},
+        "params": {"max_wait_seconds": expected_wait},
     }
 
 
@@ -293,50 +301,6 @@ def test_empty_positions_wraps_worker_failure_with_error_record(
     assert captured_error_record["execution_id"] == "exec-empty-worker-failed-1"
     assert captured_error_record["raw_result"]["technical_detail"] == "worker exploded"
     assert "RuntimeError: worker exploded" in captured_error_record["raw_result"]["traceback"]
-
-
-def test_empty_positions_uses_custom_algorithm_when_provided(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """显式提供的清仓算法应优先于默认算法。"""
-    account = build_account(
-        empty_positions_algorithm={
-            "method": "SINGLE-MAKER",
-            "params": {"max_wait_seconds": 90},
-        }
-    )
-    fake_executor = FakeExecutor()
-
-    async def fake_append_output_record(
-        *,
-        account: object,
-        raw_input: object,
-        output: object,
-        execution_id: str | None = None,
-        execution_kind: object = None,
-    ) -> dict[str, object]:
-        _ = account, raw_input, execution_id
-        return {"record_id": 104, "is_success": 1}
-
-    monkeypatch.setattr(worker_state, "create_executor_instance", lambda _account, **kwargs: fake_executor)
-    monkeypatch.setattr(worker_state, "build_account_control_guard", noop_account_control_guard)
-    monkeypatch.setattr(clear_positions_execution, "append_execute_record_from_output", fake_append_output_record)
-
-    asyncio.run(
-        clear_positions_execution._run_clear_positions(
-            account,
-            execution_id="exec-empty-custom-algorithm",
-            algorithm={
-                "method": "SINGLE-MAKER",
-                "params": {"max_wait_seconds": 90},
-            },
-        )
-    )
-
-    assert fake_executor.empty_kwargs["algorithm"] == {
-        "method": "SINGLE-MAKER",
-        "params": {"max_wait_seconds": 90},
-    }
 
 
 def test_empty_positions_binds_account_control_guard(

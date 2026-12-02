@@ -100,11 +100,11 @@ fn account_schedule(
     account_id: i64,
 ) -> Result<Option<Value>, AnalysisError> {
     let row = connection.query_row(
-        "SELECT a.trade_channel,a.portfolio_id,s.schedule FROM account a JOIN account_settings s ON s.account_id=a.id WHERE a.id=?1",
+        "SELECT a.trade_channel,a.portfolio_id,s.schedule,a.market FROM account a JOIN account_settings s ON s.account_id=a.id WHERE a.id=?1",
         [account_id],
-        |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<i64>>(1)?, row.get::<_, String>(2)?)),
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<i64>>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?)),
     ).optional().map_err(database)?;
-    row.map(|(channel, portfolio, schedule)| {
+    row.map(|(channel, portfolio, schedule, market)| {
         let mut schedule: Value =
             serde_json::from_str(&schedule).map_err(|error| invalid(error.to_string()))?;
         crate::accounts::normalize_schedule(
@@ -112,7 +112,7 @@ fn account_schedule(
                 .as_object_mut()
                 .ok_or_else(|| invalid("排程配置必须是对象"))?,
         )?;
-        Ok(json!({"trade_channel":channel,"portfolio_id":portfolio,"schedule":schedule}))
+        Ok(json!({"trade_channel":channel,"portfolio_id":portfolio,"schedule":schedule,"market":market}))
     })
     .transpose()
 }
@@ -282,9 +282,87 @@ pub fn step(path: &str, request: &Value) -> Result<Value, AnalysisError> {
         };
         let account = account_schedule(connection, integer(&group, "account_id")?)?;
         Ok(
-            json!({"step":step,"group":group,"channel":account.as_ref().map(|account| &account["trade_channel"]),"channel_options":account.as_ref().map(|account| &account["schedule"]["channel_options"])}),
+            json!({"step":step,"group":group,"channel":account.as_ref().map(|account| &account["trade_channel"]),"market":account.as_ref().map(|account| &account["market"]),"channel_options":account.as_ref().map(|account| &account["schedule"]["channel_options"])}),
         )
     })
+}
+
+pub fn signal_step(path: &str, request: &Value) -> Result<Value, AnalysisError> {
+    write(path, |connection| {
+        let id = text(request, "step_id")?;
+        let Some(step) = load(connection, "supplement_step", "id", &json!(id))? else {
+            return Ok(json!(false));
+        };
+        let now = text(request, "now")?;
+        if request["cancel"] == true {
+            let changed = connection.execute(
+                "UPDATE supplement_step SET status='cancelled' WHERE id=?1 AND status='running' AND execution_id IS NULL",
+                [id],
+            ).map_err(database)?;
+            if changed == 0 {
+                return Ok(json!(false));
+            }
+            let group = load(connection, "supplement_group", "id", &step["group_id"])?
+                .ok_or_else(|| invalid("supplement group does not exist"))?;
+            cancel_groups_in_connection(
+                connection,
+                integer(&group, "account_id")?,
+                "schedule_interrupted",
+                Some(text(&group, "id")?),
+                now,
+            )?;
+            return Ok(json!(true));
+        }
+        if moment(text(&step, "scheduled_at")?)? > moment(now)?
+            || runnable_group(connection, &step, request, true)?.is_none()
+        {
+            return Ok(json!(false));
+        }
+        connection
+            .execute(
+                "UPDATE supplement_step SET status='running' WHERE id=?1",
+                [id],
+            )
+            .map_err(database)?;
+        Ok(json!(true))
+    })
+}
+
+pub(crate) fn finish_signal_step(
+    connection: &Connection,
+    id: &str,
+    account_id: i64,
+    scheduled_at: &str,
+    now: &str,
+) -> Result<Value, AnalysisError> {
+    let step = load(connection, "supplement_step", "id", &json!(id))?
+        .ok_or_else(|| invalid("supplement step does not exist"))?;
+    let group_id = text(&step, "group_id")?;
+    let mut group = load(connection, "supplement_group", "id", &step["group_id"])?
+        .ok_or_else(|| invalid("supplement group does not exist"))?;
+    if step["status"] != "running"
+        || !step["execution_id"].is_null()
+        || integer(&group, "account_id")? != account_id
+        || moment(text(&step, "scheduled_at")?)? != moment(scheduled_at)?
+    {
+        return Err(invalid("signal supplement does not match the claimed step"));
+    }
+    connection
+        .execute(
+            "UPDATE supplement_step SET status='finished' WHERE id=?1",
+            [id],
+        )
+        .map_err(database)?;
+    settle_groups(connection, account_id, now)?;
+    group["status"] = connection
+        .query_row(
+            "SELECT status FROM supplement_group WHERE id=?1",
+            [group_id],
+            |row| row.get::<_, String>(0),
+        )
+        .map(Value::String)
+        .map_err(database)?;
+    Ok(supplement_context(&group, &step))
 }
 
 pub fn has_execution_steps(path: &str, request: &Value) -> Result<Value, AnalysisError> {
@@ -408,6 +486,11 @@ pub(crate) fn settle_groups(
             group["status"] = json!("completed")
         } else {
             group["status"] = json!("cancelled");
+        }
+        if group["status"] == "cancelled"
+            && !account_schedule(connection, account_id)?
+                .is_some_and(|account| account["trade_channel"] == crate::accounts::SIGNAL_CHANNEL)
+        {
             let event_id = format!("supplement:{group_id}:cancelled");
             let last = rows(connection,"SELECT n.* FROM notification_event n WHERE n.account_id=?1 AND EXISTS (SELECT 1 FROM supplement_step s WHERE s.group_id=?2 AND n.id='execution:'||s.execution_id) ORDER BY n.sequence DESC LIMIT 1",params![account_id,group_id],"notification_event")?.into_iter().next();
             let snapshot = last.as_ref().filter(|last| {
@@ -579,8 +662,16 @@ fn recover_in_connection(connection: &Connection, request: &Value) -> Result<Val
             accounts.push(account_id)
         }
         let group_id = text(&group, "id")?;
+        // 信号步骤没有交易 intent，重启后已认领的旧计算无法继续。
+        connection.execute(
+            "UPDATE supplement_step SET status='cancelled' WHERE group_id=?1 AND status='running' AND execution_id IS NULL",
+            [group_id],
+        ).map_err(database)?;
         let mut last_missed = false;
         for step in steps_for_group(connection, group_id)? {
+            if step["status"] == "cancelled" && step["index"] == group["effective_count"] {
+                last_missed = true;
+            }
             if !matches!(step["status"].as_str(), Some("pending" | "queued"))
                 || moment(text(&step, "scheduled_at")?)? > moment(now)?
             {
@@ -775,14 +866,14 @@ mod tests {
         let connection = Connection::open_in_memory().unwrap();
         connection.execute_batch(
             "PRAGMA foreign_keys=ON;
-             CREATE TABLE account(id INTEGER PRIMARY KEY,name TEXT,trade_channel TEXT,portfolio_id INTEGER);
+             CREATE TABLE account(id INTEGER PRIMARY KEY,name TEXT,trade_channel TEXT,portfolio_id INTEGER,market TEXT);
              CREATE TABLE account_settings(account_id INTEGER PRIMARY KEY,schedule JSON);
              CREATE TABLE supplement_group(id TEXT PRIMARY KEY,account_id INTEGER,fingerprint TEXT,base_scheduled_at_us INTEGER,expires_at_us INTEGER,configured_count INTEGER,effective_count INTEGER,status TEXT,end_reason TEXT,cancel_requested_at_us INTEGER,UNIQUE(account_id,fingerprint,base_scheduled_at_us));
              CREATE TABLE supplement_step(id TEXT PRIMARY KEY,group_id TEXT,\"index\" INTEGER,scheduled_at_us INTEGER,status TEXT,execution_id TEXT,UNIQUE(group_id,\"index\"));
              CREATE TABLE execution_intent(id INTEGER PRIMARY KEY,execution_id TEXT UNIQUE,account_id INTEGER,kind TEXT,trigger_source TEXT,status TEXT,payload JSON,algorithm TEXT,started_at_us INTEGER,finished_at_us INTEGER,error TEXT,cancel_requested_at_us INTEGER,cancel_reason TEXT);
              CREATE TABLE notification_event(sequence INTEGER PRIMARY KEY,id TEXT UNIQUE,account_id INTEGER REFERENCES account(id),created_at_us INTEGER,event_type TEXT,context JSON,status TEXT,finished_at_us INTEGER,error TEXT);
              CREATE TABLE executerecord(id INTEGER PRIMARY KEY,account_id INTEGER,execution_id TEXT);
-             INSERT INTO account VALUES(1,'test','ctp',1);",
+             INSERT INTO account VALUES(1,'test','ctp',1,'期货');",
         ).unwrap();
         connection
             .execute("INSERT INTO account_settings VALUES(1,?1)", [SCHEDULE])

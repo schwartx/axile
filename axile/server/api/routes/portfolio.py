@@ -222,6 +222,7 @@ async def _run_custom_calc_validation(
     trial: bool = False,
 ) -> dict[str, Any]:
     """在给定上下文中试跑自定义组合函数并返回结构化结果."""
+    output: dict[str, str] = {}
     try:
         if account is None:
             result = await asyncio.to_thread(
@@ -229,6 +230,7 @@ async def _run_custom_calc_validation(
                 custom_calc_py_code,
                 leverage_overrides=leverage_overrides,
                 simulation_account=simulation_account,
+                output=output,
             )
         else:
             result = await calculate_portfolio_for_account(
@@ -236,6 +238,7 @@ async def _run_custom_calc_validation(
                 custom_calc_py_code,
                 leverage_overrides=leverage_overrides,
                 trial=trial,
+                output=output,
             )
     except BaseException as exc:  # noqa: BLE001 - 校验接口统一返回执行器与 IPC 错误
         error = exc if isinstance(exc, PortfolioFunctionError) else _error_from_exception(exc)
@@ -249,6 +252,7 @@ async def _run_custom_calc_validation(
             "error_offset": error.error_offset,
             "error_type": error.error_type,
             "error_message": error.error_message,
+            "output": output,
         }
     target = PortfolioTarget.from_result(result)
     return {
@@ -261,6 +265,7 @@ async def _run_custom_calc_validation(
         "error_offset": None,
         "error_type": None,
         "error_message": None,
+        "output": output,
     }
 
 
