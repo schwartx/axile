@@ -20,20 +20,30 @@ def test_release_verification_config_preserves_platform_paths(runtime):
     assert parsed["app_log_dir"] == str(runtime / "logs")
 
 
-def test_release_requires_both_platforms_and_reuses_shared_ui():
+def test_release_builds_both_platforms_without_automatic_next_quality_checks():
     quality = yaml.safe_load((ROOT / ".github/workflows/code-quality.yml").read_text(encoding="utf-8"))
+    build = yaml.safe_load((ROOT / ".github/workflows/build.yml").read_text(encoding="utf-8"))
+    docs = yaml.safe_load((ROOT / ".github/workflows/docs.yml").read_text(encoding="utf-8"))
     release = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8"))
+    platform_jobs = (build["jobs"]["native"], quality["jobs"]["smoke"], release["jobs"]["wheel"])
     expected = {("ubuntu-latest", "linux-x86_64"), ("windows-latest", "windows-x86_64")}
-    for job in (quality["jobs"]["native"], quality["jobs"]["smoke"], release["jobs"]["wheel"]):
+    for job in platform_jobs:
         assert {(item["os"], item["platform"]) for item in job["strategy"]["matrix"]["include"]} == expected
         assert job["runs-on"] == "${{ matrix.os }}"
-    assert quality["jobs"]["editor-ui"]["runs-on"] == "ubuntu-latest"
+    assert quality[True]["push"]["branches"] == ["main", "develop"]
+    assert quality[True]["pull_request"]["branches"] == ["main", "develop"]
+    assert "workflow_dispatch" in quality[True]
+    assert build[True] == {"workflow_call": None}
+    assert docs[True]["pull_request"]["branches-ignore"] == ["next"]
+    assert build["jobs"]["editor-ui"]["runs-on"] == "ubuntu-latest"
+    assert release["jobs"]["build"]["uses"] == "./.github/workflows/build.yml"
+    assert release["jobs"]["wheel"]["needs"] == "build"
     assert "needs" not in quality["jobs"]["lint"]
     wheel_steps = release["jobs"]["wheel"]["steps"]
     assert "--plat manylinux_2_28_x86_64" in next(
         step["run"] for step in wheel_steps if step.get("name") == "Audit and repair Linux wheel"
     )
-    for job in (quality["jobs"]["native"], quality["jobs"]["smoke"], release["jobs"]["wheel"]):
+    for job in platform_jobs:
         linux, windows = job["strategy"]["matrix"]["include"]
         assert linux["container"].startswith("quay.io/pypa/manylinux_2_28_x86_64@sha256:")
         assert windows["container"] == ""
@@ -43,12 +53,9 @@ def test_release_requires_both_platforms_and_reuses_shared_ui():
         step for step in wheel_steps if step.get("name") == "Verify installed wheel in a clean environment"
     )
     assert verification["env"]["PYTHONIOENCODING"] == "utf-8"
-    lookup = next(step for step in wheel_steps if step.get("id") == "quality")
-    assert "head_sha: context.sha" in lookup["with"]["script"]
-    assert "run.conclusion !== 'success'" in lookup["with"]["script"]
     downloads = [step["with"] for step in wheel_steps if step.get("uses") == "actions/download-artifact@v4"]
     assert {item["name"] for item in downloads} == {"axile-native-core-${{ matrix.platform }}", "axile-web-ui"}
-    assert all(item["run-id"] == "${{ steps.quality.outputs.run-id }}" for item in downloads)
+    assert all("run-id" not in item for item in downloads)
     assert any(
         step.get("if") == "runner.os == 'Windows'" and "delvewheel repair" in step.get("run", "")
         for step in wheel_steps

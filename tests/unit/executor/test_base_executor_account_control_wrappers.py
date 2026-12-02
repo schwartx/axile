@@ -456,29 +456,11 @@ def test_cancel_order_submission_retains_runtime_pending_order() -> None:
     assert invalidated == ["SHSE.600000"]
 
 
-def test_passive_order_update_patches_runtime_without_trade_invalidation() -> None:
-    """被动 order update 未体现成交推进时，应只 patch pending snapshot。"""
-    executor = _WrapperExecutor(_build_guard({"query_order": {"per_day": 1}}))
-    applied_orders: list[UnifiedOrder] = []
-    invalidated_trades: list[tuple[str | None, str | None]] = []
-
-    class _Runtime:
-        def apply_pending_order_update(self, order: UnifiedOrder) -> None:
-            applied_orders.append(order)
-
-        def invalidate_trades(self, symbol: str | None = None, order_id: str | None = None) -> None:
-            invalidated_trades.append((symbol, order_id))
-
-    executor.set_active_execution_query_runtime(_Runtime())
-    order = _make_pending_order("SHSE.600000", "order-1")
-
-    executor.get_execution_query_runtime_bridge().handle_order_update(order)
-
-    assert applied_orders == [order]
-    assert invalidated_trades == []
-
-
-def test_filled_order_update_patches_runtime_without_trade_invalidation() -> None:
+@pytest.mark.parametrize(
+    ("status", "filled_volume"),
+    [pytest.param("待成交", 0.0, id="pending"), pytest.param("部分成交", 50, id="partially-filled")],
+)
+def test_order_update_patches_runtime_without_trade_invalidation(status: str, filled_volume: float) -> None:
     """order update 即便体现成交推进，也只属于订单域，不应触碰 trades snapshot。"""
     executor = _WrapperExecutor(_build_guard({"query_order": {"per_day": 1}}))
     applied_orders: list[UnifiedOrder] = []
@@ -493,8 +475,8 @@ def test_filled_order_update_patches_runtime_without_trade_invalidation() -> Non
 
     executor.set_active_execution_query_runtime(_Runtime())
     order = _make_pending_order("SHSE.600000", "order-1")
-    order.status = "部分成交"
-    order.filled_volume = 50
+    order.status = status
+    order.filled_volume = filled_volume
 
     executor.get_execution_query_runtime_bridge().handle_order_update(order)
 
