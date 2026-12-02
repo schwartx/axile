@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime, time
+from functools import lru_cache
 from typing import Protocol
 
 from shinny_calendar import CalendarUtility
@@ -23,14 +24,15 @@ class ShinnyTradingCalendar:
     """直接读取 Shinny 内置中国节假日数据的只读日历。"""
 
     def __init__(self) -> None:
-        self._calendar = CalendarUtility()
+        # 夜盘行情反复查询同几个自然日，内置日历在实例存续期间固定。
+        self._trading_day = lru_cache(maxsize=32)(CalendarUtility().trading_day)
 
     def is_open(self, calendar_id: str, day: date) -> bool | None:
         """判断 ``china`` 日历中的自然日是否为交易日。"""
         if calendar_id != CHINA_CALENDAR_ID or not SHINNY_COVERAGE_START <= day <= SHINNY_COVERAGE_END:
             return None
         moment = datetime.combine(day, time.min)
-        return self._calendar.trading_day(moment) == day
+        return self._trading_day(moment) == day
 
 
 __all__ = [

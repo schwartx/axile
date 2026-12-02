@@ -104,3 +104,18 @@ def test_block_still_applies_in_last_submillisecond_of_window():
     guard._clock = lambda: datetime(2026, 9, 14, 21, 45, 59, 999999)
     with pytest.raises(AccountControlBlockedError):
         guard.begin_operation("place_order")
+
+
+def test_symbol_block_takes_precedence_over_account_wait():
+    guard = make_guard({"per_day": {"limit": 1, "on_trigger": "wait"}})
+    data = to_payload(guard.policy, mode="json")
+    data["operations"]["place_order"]["symbol"] = {"per_minute": {"limit": 1, "on_trigger": "block"}}
+    guard.policy = from_payload(AccountControlPolicy, data)
+
+    guard.begin_operation("place_order", symbol="rb2610")
+    with pytest.raises(AccountControlBlockedError) as caught:
+        guard.begin_operation("place_order", symbol="rb2610")
+
+    hit = caught.value.details
+    assert hit is not None
+    assert (hit.scope_type, hit.scope_symbol, hit.rule_kind) == ("symbol", "rb2610", "per_minute")

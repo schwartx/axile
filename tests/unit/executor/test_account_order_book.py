@@ -4,9 +4,9 @@ from axile.executor.account_orders import AccountOrderBook
 from axile.executor.models.unified_order import UnifiedOrder
 
 
-def order(*, filled=0, status="待成交", symbol="rb2610"):
+def order(*, filled=0, status="待成交", symbol="rb2610", order_id="one"):
     return UnifiedOrder(
-        order_id="one",
+        order_id=order_id,
         symbol=symbol,
         direction="BUY",
         order_type="LIMIT",
@@ -43,6 +43,26 @@ def test_disconnect_during_query_cannot_restore_complete():
     assert not book.snapshot()["complete"]
     book.replace([order()], book.begin_sync())
     assert book.snapshot()["complete"]
+
+
+def test_terminal_eviction_preserves_baseline_and_callback_order():
+    book = AccountOrderBook()
+    terminals = [order(order_id=str(i), filled=1, status="已撤销") for i in range(4096)]
+    active = order(order_id="active")
+    # The complete query determines the retained terminal order.
+    book.replace([active, *terminals], book.begin_sync())
+    # Only a changed terminal callback refreshes its position in that order.
+    book.apply(order(order_id="0", filled=2, status="已撤销"))
+    book.apply(terminals[1])
+    book.apply(order(order_id="new", filled=3, status="已成交"))
+
+    assert book.terminal_order(active.symbol, "1") is None
+    refreshed = book.terminal_order(active.symbol, "0")
+    assert refreshed is not None and refreshed.filled_volume == 2
+    assert not book.apply(order(order_id="0"))
+    snapshot = book.snapshot()
+    assert [row.order_id for row in snapshot["resolved"][-2:]] == ["0", "new"]
+    assert snapshot["data"] == [active]
 
 
 def test_overlapping_full_query_cannot_replace_a_baseline_already_installed():

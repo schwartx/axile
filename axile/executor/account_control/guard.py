@@ -14,6 +14,7 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from functools import partial
 from threading import RLock, local
 from typing import Callable
 from uuid import uuid4
@@ -37,7 +38,6 @@ from axile.executor.account_control.models import (
     AccountControlScopePolicy,
     AccountControlScopeType,
     AccountControlSource,
-    AccountControlTriggerBehavior,
 )
 from axile.executor.account_control.quota_state import (
     AccountControlQueuedRequest as _QueuedRequest,
@@ -53,6 +53,7 @@ from axile.executor.account_control.snapshot import (
 from axile.executor.account_control.warnings import AccountControlQuotaWarning
 from axile.executor.algorithms.utils.clock import Clock, clock_now, get_default_clock
 from axile.executor.termination_cleanup import cleanup_guard_allowed
+from axile.server._native import _core
 
 type AccountCounterKey = tuple[str, AccountControlBucketType, str, str]
 type SymbolCounterKey = tuple[str, str, AccountControlBucketType, str, str]
@@ -962,65 +963,39 @@ class AccountControlGuard:
         context: AccountControlEvaluationContext,
     ) -> AccountControlEnforcementDecision:
         assert self.policy is not None
-        operation_policy = self.policy.operation(operation) or AccountControlOperationPolicy()
-        decisions = [
-            self._check_scope_limits(
-                operation=operation,
-                scope_policy=operation_policy.account,
-                scope_key=operation,
-                context=context,
-                symbol=None,
-                message_symbol=symbol,
-                is_group=False,
-            )
-        ]
-
-        effective_symbol_scope = self._get_effective_symbol_scope(operation=operation, symbol=symbol)
-        if symbol is not None and effective_symbol_scope is not None:
-            decisions.append(
-                self._check_scope_limits(
-                    operation=operation,
-                    scope_policy=effective_symbol_scope,
-                    scope_key=operation,
-                    context=context,
-                    symbol=symbol,
-                    message_symbol=symbol,
-                    is_group=False,
-                )
-            )
-
-        for group_key in self._get_operation_group_keys(operation):
-            group_policy = self.policy.group(group_key)
-            if group_policy is None:
-                continue
-            decisions.append(
-                self._check_scope_limits(
-                    operation=operation,
-                    scope_policy=group_policy,
-                    scope_key=group_key,
-                    context=context,
-                    symbol=None,
-                    message_symbol=symbol,
-                    is_group=True,
-                )
-            )
-
-        return self._combine_decisions(decisions)
-
-    def _combine_decisions(
-        self,
-        decisions: list[AccountControlEnforcementDecision],
-    ) -> AccountControlEnforcementDecision:
-        max_wait: AccountControlEnforcementDecision | None = None
-        for decision in decisions:
-            if decision.kind == "block":
-                return decision
-            if decision.kind == "wait":
-                if max_wait is None or decision.wait_ms > max_wait.wait_ms:
-                    max_wait = decision
-        if max_wait is not None:
-            return max_wait
-        return AccountControlEnforcementDecision.allow()
+        matched = _core.evaluate_control_rules(
+            self.policy,
+            operation,
+            symbol,
+            self._get_operation_group_keys(operation),
+            partial(self._rule_measurement, context=context),
+        )
+        if matched is None:
+            return AccountControlEnforcementDecision.allow()
+        scope, scope_key, (rule_kind, limit, current, block, wait_ms) = matched
+        action = "block" if block else "wait"
+        detail = self._build_hit(
+            rule_kind=rule_kind,
+            scope_key=scope_key,
+            symbol=symbol if scope == "symbol" else None,
+            is_group=scope == "group",
+            operation=operation,
+            current=current,
+            limit=limit,
+            action=action,
+            context=context,
+            message_symbol=symbol,
+            wait_ms=wait_ms,
+        )
+        return AccountControlEnforcementDecision(
+            kind=action,
+            wait_ms=0 if block else wait_ms,
+            message=detail.message() if block else None,
+            outcome="policy_blocked" if block else None,
+            hit_scope=scope_key,
+            hit_rule=rule_kind,
+            details=detail,
+        )
 
     def _get_effective_symbol_scope(
         self,
@@ -1032,65 +1007,6 @@ class AccountControlGuard:
             return None
         operation_policy = self.policy.operation(operation)
         return None if operation_policy is None else operation_policy.symbol
-
-    def _check_scope_limits(
-        self,
-        *,
-        operation: str,
-        scope_policy: AccountControlScopePolicy,
-        scope_key: str,
-        context: AccountControlEvaluationContext,
-        symbol: str | None,
-        message_symbol: str | None,
-        is_group: bool,
-    ) -> AccountControlEnforcementDecision:
-        decisions = []
-        for rule_kind in ("per_day", "per_minute", "min_interval_ms"):
-            rule = getattr(scope_policy, rule_kind)
-            if rule is None:
-                continue
-            current, wait_ms = self._rule_measurement(
-                rule_kind=rule_kind,
-                limit=rule.limit,
-                context=context,
-                scope_key=scope_key,
-                symbol=symbol,
-                is_group=is_group,
-            )
-            if current is None:
-                continue
-            action = "block" if rule.on_trigger == AccountControlTriggerBehavior.BLOCK else "wait"
-            # 保持分钟零额度的既有直接阻断行为。
-            if rule_kind == "per_minute" and rule.limit == 0:
-                action = "block"
-            if action == "wait" and wait_ms <= 0:
-                continue
-            detail = self._build_hit(
-                rule_kind=rule_kind,
-                scope_key=scope_key,
-                symbol=symbol,
-                is_group=is_group,
-                operation=operation,
-                current=current,
-                limit=rule.limit,
-                action=action,
-                context=context,
-                message_symbol=message_symbol,
-                wait_ms=wait_ms,
-            )
-            decision = AccountControlEnforcementDecision(
-                kind=action,
-                wait_ms=wait_ms if action == "wait" else 0,
-                message=detail.message() if action == "block" else None,
-                outcome="policy_blocked" if action == "block" else None,
-                hit_scope=scope_key,
-                hit_rule=rule_kind,
-                details=detail,
-            )
-            if rule_kind == "per_day" or action == "block":
-                return decision
-            decisions.append(decision)
-        return self._combine_decisions(decisions)
 
     def _build_hit(
         self,
@@ -1140,13 +1056,13 @@ class AccountControlGuard:
 
     def _rule_measurement(
         self,
-        *,
         rule_kind: str,
         limit: int,
-        context: AccountControlEvaluationContext,
         scope_key: str,
         symbol: str | None,
         is_group: bool,
+        *,
+        context: AccountControlEvaluationContext,
     ) -> tuple[int | None, int]:
         """在评估锁内读取触发值，格式化阶段不再读取可变计数。"""
         if rule_kind == "min_interval_ms":
