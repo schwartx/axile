@@ -40,12 +40,15 @@ test('持仓预览默认填满表格，有品种时提供三个列宽分隔条',
   }
   expect(html).not.toContain('rounded-full ring-2 ring-surface')
   expect(html).toMatch(/<thead class="sticky top-0 /)
-  expect(html).not.toContain('滚动持仓表')
+  expect(html).toContain('quiet-scrollbar')
+  expect(html).toMatch(/aria-label="向上滚动持仓表" tabindex="-1"/)
+  expect(html).toMatch(/aria-label="向下滚动持仓表" tabindex="-1"/)
+  expect(renderPreview([])).not.toContain('滚动持仓表')
   expect(renderPreview(null)).not.toContain('role="separator"')
   expect(renderPreview([])).not.toContain('role="separator"')
   expect(renderPreview(holdings, [100, 80])).toContain('class="w-full table-auto')
   const manual = renderPreview(holdings, [100, 80, 96])
-  expect(manual).toContain('width:max(100%, calc(5rem + 276px))')
+  expect(manual).toContain('width:max(100%, calc(7rem + 276px))')
   expect(manual).toContain('<colgroup><col/><col style="width:100px"/><col style="width:80px"/><col style="width:96px"/></colgroup>')
 })
 

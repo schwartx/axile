@@ -14,7 +14,6 @@ import { AccountControlSummary } from '@/features/account/ControlMonitor'
 import { CurrentOrdersButton, CurrentOrdersDialog } from '@/features/account/CurrentOrders'
 import { useCurrentOrders } from '@/features/account/useCurrentOrders'
 import { HoldingsComparison } from '@/features/account/HoldingsComparison'
-import { HoldingsPreviewTable } from '@/features/account/HoldingsPreviewTable'
 import { HoldingDetailDialog } from '@/features/account/HoldingDetailDialog'
 import { holdingPreviewRows } from '@/features/account/holdingDetailModel'
 import { NotificationIndicator } from '@/features/account/NotificationIndicator'
@@ -975,17 +974,7 @@ export function AccountDetailSkeleton() {
       </Card>
       <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-3">
         <Card className="min-h-[190px] px-6 py-4 md:col-span-2">
-          <Skeleton className="h-4 w-24" />
-          <div className="mt-4 grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.618fr)]">
-            <div className="space-y-3 border-t border-line pt-3">
-              <Skeleton className="h-7 w-32" />
-              <Skeleton className="h-4 w-44" />
-              <Skeleton className="h-2 w-full" />
-            </div>
-            <div className="min-w-0 border-t border-line lg:border-t-0 lg:border-l lg:pl-5">
-              <HoldingsPreviewTable holdings={null} positionValueLabel="货值" />
-            </div>
-          </div>
+          <HoldingsComparison table={{ holdings: null, positionValueLabel: '货值' }} />
         </Card>
         <Card className="min-h-[190px] px-6 py-4">
           <Skeleton className="h-4 w-24" />
