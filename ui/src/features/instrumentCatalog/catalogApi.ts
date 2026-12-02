@@ -4,7 +4,7 @@ export interface Product { code: string; name: string }
 export interface ContractSpec {
   exchange: string
   symbol: string
-  product_id: string | null
+  product_code: string
   product_name: string
   kind: string
   multiplier: number
@@ -13,7 +13,7 @@ export interface ContractSpec {
   source: string
 }
 
-export interface CatalogPage { rows: ContractSpec[]; page: number; page_size: number; total: number }
+export interface CatalogPage { rows: ContractSpec[]; page: number; page_size: number; total: number; group_total: number }
 type Download = { source: 'ctp' | 'tq'; account_id: number; products: string[] }
 
 const path = '/instrument-catalog'

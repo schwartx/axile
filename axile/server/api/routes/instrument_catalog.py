@@ -46,12 +46,12 @@ def list_products() -> list[dict[str, str]]:
 
 @router.get("/entries", response_model=None)
 async def list_entries(search: Annotated[str, Query(max_length=96)] = "", page: Annotated[int, Query(ge=1)] = 1):
-    """分页读取已保存的合约资料。"""
+    """按完整品种分页读取已保存的合约资料。"""
     search = search.strip()
     products = [code for code, (_, _, name) in PRODUCTS.items() if search and search.casefold() in name.casefold()]
     result = await native_operation("instrument_catalog_list", {"search": search, "page": page, "products": products})
     for row in result["rows"]:
-        code = (row["product_id"] or "").lower()
+        code = row["product_code"]
         row["product_name"] = PRODUCTS.get(code, ("", "", code))[2]
     return result
 

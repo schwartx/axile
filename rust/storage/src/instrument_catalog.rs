@@ -36,23 +36,35 @@ pub(crate) fn list(path: &str, request: &Value) -> Result<Value, AnalysisError> 
     let search = request["search"].as_str().unwrap_or_default();
     let products = request["products"].to_string();
     let page = request["page"].as_i64().unwrap_or(1).max(1);
-    const PAGE_SIZE: i64 = 25;
-    const FILTER: &str = "FROM instrument_catalog
+    const PAGE_SIZE: i64 = 10;
+    const MATCHED: &str = "WITH catalog AS (
+        SELECT *, lower(coalesce(
+            nullif(rtrim(substr(underlying_instr_id, instr(underlying_instr_id, '.')+1),'0123456789'),''),
+            nullif(product_id,''), rtrim(symbol,'0123456789')
+        )) AS product_code FROM instrument_catalog
+    ), matched AS (
+        SELECT * FROM catalog
         WHERE instr(lower(exchange||'.'||symbol),lower(?1))>0
+           OR instr(product_code,lower(?1))>0
            OR instr(lower(coalesce(product_id,'')),lower(?1))>0
-           OR lower(product_id) IN (SELECT value FROM json_each(?2))";
+           OR product_code IN (SELECT value FROM json_each(?2))
+    ), groups AS (SELECT DISTINCT exchange,product_code FROM matched)";
     crate::with_read_snapshot(Path::new(path), |connection| {
-        let total: i64 = connection
+        let (total, group_total): (i64, i64) = connection
             .query_row(
-                &format!("SELECT COUNT(*) {FILTER}"),
+                &format!("{MATCHED} SELECT (SELECT count(*) FROM matched), (SELECT count(*) FROM groups)"),
                 params![search, products],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .map_err(sql)?;
-        let page = page.min(((total + PAGE_SIZE - 1) / PAGE_SIZE).max(1));
+        let page = page.min(((group_total + PAGE_SIZE - 1) / PAGE_SIZE).max(1));
         let mut statement = connection.prepare(&format!(
-            "SELECT exchange,symbol,kind,expiry,multiplier,tick,product_id,source,updated_at_us {FILTER}
-             ORDER BY exchange,symbol LIMIT ?3 OFFSET ?4"
+            "{MATCHED}, selected AS (
+                SELECT * FROM groups ORDER BY product_code,exchange LIMIT ?3 OFFSET ?4
+             )
+             SELECT exchange,symbol,kind,expiry,multiplier,tick,product_id,source,updated_at_us,product_code
+             FROM matched JOIN selected USING(exchange,product_code)
+             ORDER BY product_code,exchange,expiry='',expiry,symbol"
         )).map_err(sql)?;
         let rows = statement.query_map(params![search, products, PAGE_SIZE, (page - 1) * PAGE_SIZE], |row| {
             Ok(json!({
@@ -61,9 +73,12 @@ pub(crate) fn list(path: &str, request: &Value) -> Result<Value, AnalysisError> 
                 "multiplier": row.get::<_, f64>(4)?, "tick": row.get::<_, f64>(5)?,
                 "product_id": row.get::<_, Option<String>>(6)?, "source": row.get::<_, String>(7)?,
                 "updated_at_us": row.get::<_, i64>(8)?,
+                "product_code": row.get::<_, String>(9)?,
             }))
         }).map_err(sql)?.collect::<Result<Vec<_>, _>>().map_err(sql)?;
-        Ok(json!({"rows": rows, "total": total, "page": page, "page_size": PAGE_SIZE}))
+        Ok(
+            json!({"rows": rows, "total": total, "group_total": group_total, "page": page, "page_size": PAGE_SIZE}),
+        )
     })
 }
 

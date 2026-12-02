@@ -1,13 +1,14 @@
 import { ChevronDown, Database, Search } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { CenteredModal } from '@/components/ui/CenteredModal'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { Row } from '@/features/account/editUi'
+import { useRemountFade } from '@/lib/viewTransition'
 import { CatalogDownload, catalogButton } from './CatalogDownload'
 import { contractKey, deleteCatalogEntry, getCatalogPage, type CatalogPage, type ContractSpec } from './catalogApi'
 import { inputStyle } from './ProductPicker'
 
-const kinds: Record<string, string> = { FUTURE: '期货', OPTION: '期权', COMBINE: '组合' }
+const kinds: Record<string, string> = { OPTION: '期权', COMBINE: '组合' }
 const sources: Record<string, string> = { ctp: 'CTP', tq: '天勤' }
 
 export function InstrumentCatalogSetting() {
@@ -22,8 +23,13 @@ export function InstrumentCatalogSetting() {
 }
 
 function InstrumentCatalogModal({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const detailId = useId()
   const [search, setSearch] = useState('')
-  const [page, setPage] = useState(1)
+  const [resultSearch, setResultSearch] = useState('')
+  const [browseProduct, setBrowseProduct] = useState<string | null>(null)
+  const [searchProduct, setSearchProduct] = useState<string | null>(null)
+  const [browsePage, setBrowsePage] = useState(1)
+  const [searchPage, setSearchPage] = useState(1)
   const [data, setData] = useState<CatalogPage | null>(null)
   const [loading, setLoading] = useState(false)
   const [revision, setRevision] = useState(0)
@@ -36,9 +42,12 @@ function InstrumentCatalogModal({ open, onClose }: { open: boolean; onClose: () 
   const [loadError, setLoadError] = useState<unknown>(null)
   const [deleteError, setDeleteError] = useState<unknown>(null)
   const searchRef = useRef<HTMLInputElement>(null)
+  const tableRef = useRef<HTMLDivElement>(null)
   const downloadTrigger = useRef<HTMLButtonElement>(null)
   const cancelRef = useRef<HTMLButtonElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
+  const query = search.trim()
+  const page = query ? searchPage : browsePage
 
   useEffect(() => {
     if (!open) return
@@ -46,17 +55,38 @@ function InstrumentCatalogModal({ open, onClose }: { open: boolean; onClose: () 
     setLoading(true)
     setLoadError(null)
     const timer = window.setTimeout(() => {
-      void getCatalogPage(search.trim(), page, controller.signal).then(setData, cause => {
+      void getCatalogPage(query, page, controller.signal).then(result => {
+        if (controller.signal.aborted) return
+        setData(result)
+        setResultSearch(query)
+      }, cause => {
         if (!controller.signal.aborted) setLoadError(cause)
       }).finally(() => { if (!controller.signal.aborted) setLoading(false) })
-    }, search ? 150 : 0)
+    }, query ? 150 : 0)
     return () => { window.clearTimeout(timer); controller.abort() }
-  }, [open, page, revision, search])
+  }, [open, page, revision, query])
 
   useEffect(() => { if (pending) cancelRef.current?.focus() }, [pending])
 
   const currentPage = data?.page ?? 1
-  const pages = data ? Math.max(1, Math.ceil(data.total / data.page_size)) : 1
+  const pages = data ? Math.max(1, Math.ceil(data.group_total / data.page_size)) : 1
+  const groups = new Map<string, ContractSpec[]>()
+  for (const row of data?.rows ?? []) {
+    const key = `${row.exchange}.${row.product_code}`
+    const contracts = groups.get(key)
+    if (contracts) contracts.push(row)
+    else groups.set(key, [row])
+  }
+  const preferredProduct = resultSearch ? searchProduct : browseProduct
+  const activeKey = preferredProduct && groups.has(preferredProduct) ? preferredProduct : groups.keys().next().value
+  const activeRows = activeKey ? groups.get(activeKey) ?? [] : []
+  const activeProduct = activeRows[0]
+  const hasMixedMultipliers = activeRows.some(row => row.multiplier !== activeProduct.multiplier)
+  const hasMixedTicks = activeRows.some(row => row.tick !== activeProduct.tick)
+  const detailFade = useRemountFade(activeKey)
+  const selectPage = resultSearch ? setSearchPage : setBrowsePage
+  const waitingForPage = loading || resultSearch !== query
+  useEffect(() => { if (tableRef.current) tableRef.current.scrollTop = 0 }, [activeKey, currentPage, resultSearch])
   const refresh = () => setRevision(value => value + 1)
   const close = () => {
     setPending(null)
@@ -100,13 +130,13 @@ function InstrumentCatalogModal({ open, onClose }: { open: boolean; onClose: () 
       {deleteError != null && <ErrorNotice title="删除合约资料失败" error={deleteError} intent="mutation" variant="compact" />}
       {message && <p role="status" className="text-[13px] text-ink-2">{message}</p>}
       <div className="flex flex-wrap items-center justify-between gap-2 text-[13px] text-ink-2">
-        <span aria-live="polite">{data ? `共 ${data.total} 条` : loading ? '读取中…' : ''}</span>
+        <span aria-live="polite">{data ? `共 ${data.group_total} 个品种 · ${data.total} 个合约` : loading ? '读取中…' : ''}</span>
         {pages > 1 && <div className="flex items-center gap-2 tabular-nums">
-          <button type="button" className={catalogButton} disabled={loading || currentPage <= 1}
-            onClick={() => setPage(currentPage - 1)}>上一页</button>
+          <button type="button" className={catalogButton} disabled={waitingForPage || currentPage <= 1}
+            onClick={() => selectPage(currentPage - 1)}>上一页</button>
           <span>{currentPage} / {pages}</span>
-          <button type="button" className={catalogButton} disabled={loading || currentPage >= pages}
-            onClick={() => setPage(currentPage + 1)}>下一页</button>
+          <button type="button" className={catalogButton} disabled={waitingForPage || currentPage >= pages}
+            onClick={() => selectPage(currentPage + 1)}>下一页</button>
         </div>}
       </div>
     </div>}>
@@ -116,7 +146,7 @@ function InstrumentCatalogModal({ open, onClose }: { open: boolean; onClose: () 
         <Search size={15} aria-hidden className="pointer-events-none absolute top-2.5 left-3 text-ink-3" />
         <input ref={searchRef} type="search" aria-label="搜索合约资料" placeholder="搜索合约代码或品种，如 rb2701、螺纹钢"
           className={`${inputStyle} w-full pl-9`} value={search} maxLength={96}
-          onChange={event => { setSearch(event.target.value); setPage(1); setPending(null) }} />
+          onChange={event => { setSearch(event.target.value); setSearchPage(1); setPending(null); setSearchProduct(null) }} />
       </div>
       <button type="button" ref={downloadTrigger} aria-expanded={showDownload} aria-controls="catalog-download" className={catalogButton} disabled={downloading}
         onClick={() => { setDownloadMounted(true); setShowDownload(value => !value); setPending(null) }}>
@@ -133,29 +163,76 @@ function InstrumentCatalogModal({ open, onClose }: { open: boolean; onClose: () 
       </div>
     </div>
     {loadError != null && <ErrorNotice title="读取合约资料失败" error={loadError} intent="read" variant="compact" hasData={!!data} onRetry={refresh} />}
-    <div className="min-h-36 flex-1 overflow-auto rounded-lg border border-line outline-none focus-visible:ring-1 focus-visible:ring-accent"
-      role="region" aria-label="已保存的期货合约资料" aria-busy={loading} tabIndex={0}>
-      <table className="w-full min-w-[650px] border-separate border-spacing-0 text-left text-[13px] tabular-nums">
-        <thead className="sticky top-0 bg-surface text-ink-2 [&_th]:border-b [&_th]:border-line [&_th]:px-3 [&_th]:py-2 [&_th]:font-normal">
-          <tr><th scope="col">合约</th><th scope="col">品种</th><th scope="col">类型</th><th scope="col" className="text-right">乘数</th>
-            <th scope="col" className="text-right">最小价位</th><th scope="col">到期日</th><th scope="col">来源</th><th scope="col">操作</th></tr>
-        </thead>
-        <tbody className="[&_td]:border-b [&_td]:border-line [&_td]:px-3 [&_td]:py-2 [&_tr:last-child_td]:border-b-0">
-          {data?.rows.map(row => <tr key={contractKey(row)} className="hover:bg-fill">
-            <td className="font-mono whitespace-nowrap">{contractKey(row)}</td><td>{row.product_name || row.product_id || '—'}</td>
-            <td>{kinds[row.kind] ?? row.kind}</td><td className="text-right">{row.multiplier}</td><td className="text-right">{row.tick}</td>
-            <td className="whitespace-nowrap">{row.expiry ? `${row.expiry.slice(0, 4)}-${row.expiry.slice(4, 6)}-${row.expiry.slice(6, 8)}` : '—'}</td>
-            <td>{sources[row.source] ?? row.source}</td><td>
-              <button type="button" aria-label={`删除 ${contractKey(row)}`} disabled={deleting || downloading || loading}
-                className="cursor-pointer rounded px-1 py-1 text-ink-2 hover:text-warn focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-default disabled:opacity-45"
-                onClick={event => { trigger.current = event.currentTarget; setDeleteError(null); setShowDownload(false); setMessage(''); setPending(row) }}>删除</button>
-            </td>
-          </tr>)}
-        </tbody>
-      </table>
-      {!data?.rows.length && loadError == null && <p className="sticky left-0 py-12 text-center text-[13px] text-ink-2">
-        {loading ? '正在读取合约资料…' : search ? '没有匹配的合约' : '还没有合约资料，可按品种下载。'}
-      </p>}
+    <div className="grid h-[clamp(18rem,54vh,32rem)] shrink-0 grid-rows-[auto_minmax(0,1fr)] overflow-hidden rounded-lg border border-line lg:grid-cols-[220px_minmax(0,1fr)] lg:grid-rows-1"
+      aria-busy={waitingForPage}>
+      <section aria-label="品种总览" className="flex max-h-36 min-h-0 min-w-0 flex-col border-b border-line lg:max-h-none lg:border-r lg:border-b-0">
+        <h3 className="flex min-h-10 shrink-0 items-center border-b border-line px-3 text-[13px] font-medium text-ink-2">品种</h3>
+        <ul className="min-h-0 flex-1 space-y-0.5 overflow-y-auto p-1.5">
+          {Array.from(groups, ([key, rows]) => {
+            const { product_name: name, product_code: code } = rows[0]
+            return <li key={key}>
+              <button type="button" aria-pressed={activeKey === key} aria-controls={detailId}
+                onClick={() => (resultSearch ? setSearchProduct : setBrowseProduct)(key)}
+                className="flex w-full cursor-pointer items-center gap-1.5 rounded px-2 py-2 text-left text-[13px] text-ink-2 transition-colors hover:bg-fill focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent aria-pressed:bg-accent-soft aria-pressed:text-ink-1 motion-reduce:transition-none">
+                <span className="min-w-0 truncate font-medium">{name || code}</span>
+                {name && name !== code && <span className="shrink-0 font-mono text-ink-2">{code}</span>}
+                <span className="ml-auto shrink-0 pl-1 text-[12px] text-ink-2">{rows.length} 个合约</span>
+              </button>
+            </li>
+          })}
+        </ul>
+      </section>
+      <section id={detailId} aria-labelledby={`${detailId}-heading`} className="flex min-h-0 min-w-0 flex-col">
+        <div className="flex min-h-10 shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b border-line px-3 py-2">
+          <h3 id={`${detailId}-heading`} className="text-[13px] font-medium">
+            {activeProduct ? activeProduct.product_name || activeProduct.product_code : '合约明细'}
+            {activeProduct?.product_name && activeProduct.product_name !== activeProduct.product_code &&
+              <span className="ml-2 font-mono font-normal text-ink-2">{activeProduct.product_code}</span>}
+          </h3>
+          {activeProduct && <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px] text-ink-2 tabular-nums">
+            {!hasMixedMultipliers && <span>乘数 {activeProduct.multiplier}</span>}
+            {!hasMixedTicks && <span>最小价位 {activeProduct.tick}</span>}
+            <span>{activeRows.length} 个合约</span>
+          </div>}
+        </div>
+        <div ref={tableRef} className="min-h-0 flex-1 overflow-auto outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-accent"
+          role="region" aria-label="已保存的期货合约资料" tabIndex={0}>
+          {activeProduct ? <table className={`w-full table-fixed border-separate border-spacing-0 text-left text-[13px] tabular-nums ${hasMixedMultipliers || hasMixedTicks ? 'min-w-[550px]' : 'min-w-[390px]'}`}>
+            <colgroup>
+              <col />
+              {hasMixedMultipliers && <col className="w-[12%]" />}
+              {hasMixedTicks && <col className="w-[14%]" />}
+              <col className="w-[24%]" /><col className="w-[15%]" /><col className="w-[13%]" />
+            </colgroup>
+            <thead className="sticky top-0 z-[1] bg-surface text-ink-2 [&_th]:border-b [&_th]:border-line [&_th]:px-3 [&_th]:py-2 [&_th]:font-normal">
+              <tr>
+                <th scope="col">合约</th>
+                {hasMixedMultipliers && <th scope="col" className="text-right">乘数</th>}
+                {hasMixedTicks && <th scope="col" className="text-right">最小价位</th>}
+                <th scope="col">到期日</th><th scope="col">来源</th><th scope="col">操作</th>
+              </tr>
+            </thead>
+            <tbody key={activeKey} className={`${detailFade ? 'panel-fade-in' : ''} [&_td]:border-b [&_td]:border-line [&_td]:px-3 [&_td]:py-2`}>
+              {activeRows.map(row => <tr key={contractKey(row)} className="hover:bg-fill">
+                <td className="[overflow-wrap:anywhere]">
+                  <span className="font-mono">{contractKey(row)}</span>
+                  {row.kind !== 'FUTURE' && <span className="ml-2 text-[12px] text-ink-2">{kinds[row.kind] ?? row.kind}</span>}
+                </td>
+                {hasMixedMultipliers && <td className="text-right">{row.multiplier}</td>}
+                {hasMixedTicks && <td className="text-right">{row.tick}</td>}
+                <td className="whitespace-nowrap">{row.expiry ? `${row.expiry.slice(0, 4)}-${row.expiry.slice(4, 6)}-${row.expiry.slice(6, 8)}` : '—'}</td>
+                <td>{sources[row.source] ?? row.source}</td><td>
+                  <button type="button" aria-label={`删除 ${contractKey(row)}`} disabled={deleting || downloading || waitingForPage}
+                    className="cursor-pointer rounded px-1 py-1 text-ink-2 hover:text-warn focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-default disabled:opacity-45"
+                    onClick={event => { trigger.current = event.currentTarget; setDeleteError(null); setShowDownload(false); setMessage(''); setPending(row) }}>删除</button>
+                </td>
+              </tr>)}
+            </tbody>
+          </table> : loadError == null && <p className="py-12 text-center text-[13px] text-ink-2">
+            {loading ? '正在读取合约资料…' : query ? '没有匹配的合约' : '还没有合约资料，可按品种下载。'}
+          </p>}
+        </div>
+      </section>
     </div>
     </div>
   </CenteredModal>

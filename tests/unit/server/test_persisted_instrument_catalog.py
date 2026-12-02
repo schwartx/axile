@@ -15,8 +15,55 @@ from axile.server.api.routes import instrument_catalog as catalog_routes
 from axile.server.core import db as server_db
 from axile.server.execution.resident_connection import AccountConnectionUnavailable
 from axile.server.execution.worker_backend import manager
-from tests.conftest import initialize_native_database
+from tests.conftest import initialize_native_database, native_store_call
 from tests.sqlite_oracle import connect
+
+
+def test_catalog_pages_preserve_complete_products_and_match_contracts(native_database):
+    def spec(symbol, product_id, expiry, *, underlying=None):
+        return {
+            "exchange": "SHFE",
+            "symbol": symbol,
+            "kind": "OPTION" if underlying else "FUTURE",
+            "expiry": expiry,
+            "multiplier": 10,
+            "tick": 1,
+            "product_id": product_id,
+            "underlying_instr_id": underlying,
+        }
+
+    rows = [spec(f"p{code}2701", f"p{code}", "20990201") for code in "abcdefghij"]
+    rows.extend(
+        [
+            spec("rb2701", "RB", "20990201"),
+            spec("rb2702", "rb", "20990101"),
+            spec("rb2701-C-3000", "rb_o", "20990115", underlying="SHFE.rb2701"),
+            spec("rb2703", None, ""),
+        ]
+    )
+    native_store_call(native_database, "instrument_catalog_save", {"rows": rows, "source": "ctp", "updated_at_us": 1})
+
+    def read(page, search="", products=()):
+        return native_store_call(
+            native_database,
+            "instrument_catalog_list",
+            {
+                "page": page,
+                "search": search,
+                "products": products,
+            },
+        )
+
+    first, second = read(1), read(2)
+    assert (first["group_total"], first["total"], len(first["rows"])) == (11, 14, 10)
+    assert [(row["product_code"], row["symbol"]) for row in second["rows"]] == [
+        ("rb", "rb2702"),
+        ("rb", "rb2701-C-3000"),
+        ("rb", "rb2701"),
+        ("rb", "rb2703"),
+    ]
+    assert len(read(1, "螺纹钢", ("rb",))["rows"]) == 4
+    assert [row["symbol"] for row in read(1, "SHFE.rb2702")["rows"]] == ["rb2702"]
 
 
 def test_download_search_and_delete_saved_specs(native_database, monkeypatch):
