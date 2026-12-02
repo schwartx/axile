@@ -1,20 +1,121 @@
-"""服务级内存合约目录管理接口，沿用顶层 API 鉴权。"""
+"""共享目录查询与落盘合约资料管理，沿用顶层 API 鉴权。"""
 
 from dataclasses import dataclass, field
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from msgspec import Meta
 
 from axile.common.serialization import provided_fields
 from axile.executor.instrument_catalog import CatalogError
+from axile.executor.instrument_catalog_records import EXCHANGES, Instrument
+from axile.executor.tq.market_data import TQMarketDataConfig
 from axile.server.api.inputs import json_body
 from axile.server.api.routes.account_support import ensure_account_current
+from axile.server.db.models import AccountSnapshot
 from axile.server.execution.resident_connection import AccountConnectionUnavailable
-from axile.server.execution.worker_backend.manager import get_worker_backend_manager
+from axile.server.execution.worker_backend.manager import (
+    WorkerBackendExecutionError,
+    WorkerBackendManager,
+    get_worker_backend_manager,
+)
+from axile.server.futures_products import PRODUCTS
+from axile.server.instrument_catalog import delete_signal_spec, fetch_tq_specs
+from axile.server.native_store import native_call, native_operation
 from axile.server.repositories import get_account_snapshot
 
 router = APIRouter(prefix="/instrument-catalog", tags=["instrument-catalog"])
+
+
+@dataclass(kw_only=True)
+class InstrumentDownload:
+    """所选来源与按代码标识的下载品种。"""
+
+    source: Literal["ctp", "tq"]
+    products: Annotated[list[str], Meta(min_length=1, max_length=8)]
+    account_id: Annotated[int, Meta(ge=1)]
+
+    __forbid_unknown__ = True
+
+
+@router.get("/products")
+def list_products() -> list[dict[str, str]]:
+    """提供本地联想清单，交易所由服务按品种解析。"""
+    return [{"code": code, "name": name} for code, (_, _, name) in PRODUCTS.items()]
+
+
+@router.get("/entries", response_model=None)
+async def list_entries(search: Annotated[str, Query(max_length=96)] = "", page: Annotated[int, Query(ge=1)] = 1):
+    """分页读取已保存的合约资料。"""
+    search = search.strip()
+    products = [code for code, (_, _, name) in PRODUCTS.items() if search and search.casefold() in name.casefold()]
+    result = await native_operation("instrument_catalog_list", {"search": search, "page": page, "products": products})
+    for row in result["rows"]:
+        code = (row["product_id"] or "").lower()
+        row["product_name"] = PRODUCTS.get(code, ("", "", code))[2]
+    return result
+
+
+@router.delete("/entries/{exchange}/{symbol}")
+async def delete_entry(
+    exchange: Annotated[str, Path(min_length=1, max_length=8)],
+    symbol: Annotated[str, Path(pattern=r"^[A-Za-z0-9_ .&+-]{1,96}$")],
+) -> dict[str, bool]:
+    """删除本地保存资料，在线交易目录可继续按需查询。"""
+    if exchange not in EXCHANGES:
+        raise HTTPException(422, detail="不支持的交易所代码")
+    return {"deleted": await native_call(delete_signal_spec, exchange, symbol)}
+
+
+@router.post("/download", response_model=None)
+async def download_instruments(request: Annotated[InstrumentDownload, Depends(json_body(InstrumentDownload))]):
+    """按品种从所选来源查询在市期货，再用一次事务保存有效规格。"""
+    codes = list(dict.fromkeys(item.strip().lower() for item in request.products))
+    if any(code not in PRODUCTS for code in codes):
+        raise HTTPException(422, detail="请选择有效的期货品种")
+    products = [".".join(PRODUCTS[code][:2]) for code in codes]
+    account = await get_account_snapshot(request.account_id)
+    if account is None or account.trade_channel != request.source or account.archived_at:
+        channel = "CTP" if request.source == "ctp" else "天勤"
+        raise HTTPException(422, detail=f"请选择有效的 {channel} 账户")
+    manager = get_worker_backend_manager()
+    if request.source == "ctp":
+        rows = await _read_ctp_products(manager, account, products)
+    else:
+        try:
+            config = TQMarketDataConfig.from_account_config(account.account_config)
+        except ValueError as error:
+            raise HTTPException(422, detail="所选天勤账户缺少有效的快期登录配置") from error
+        try:
+            rows = await native_call(fetch_tq_specs, config, products)
+        except Exception as error:  # noqa: BLE001 - SDK 异常可能包含认证响应，不向浏览器透传
+            raise HTTPException(503, detail="天勤合约资料查询失败，请检查快期账号、行情服务和网络") from error
+    rows = list({row.key: row for row in rows if row.has_specs and not row.expired()}.values())
+    if not rows:
+        raise HTTPException(404, detail="所选品种没有返回有效的在市期货规格")
+    result = await native_call(manager.instrument_catalog.save_signal_specs, rows, request.source)
+    if result is None:
+        raise HTTPException(503, detail="合约资料保存失败，请稍后重试")
+    received = {str(row.extra.get("ProductID") or "").lower() for row in rows}
+    return {
+        "added": result["added"],
+        "updated": result["updated"],
+        "kept": len(result["kept"]),
+        "missing": [code for code in codes if code not in received],
+    }
+
+
+async def _read_ctp_products(
+    manager: WorkerBackendManager, account: AccountSnapshot, products: list[str]
+) -> list[Instrument]:
+    ensure_account_current(account)
+    try:
+        result = await manager.query_ctp_account(account, "query_product_instruments", products, timeout_seconds=20)
+    except AccountConnectionUnavailable as error:
+        raise HTTPException(409, detail="CTP 账户尚未连接，请先连接账户") from error
+    except (TimeoutError, WorkerBackendExecutionError) as error:
+        raise HTTPException(503, detail="CTP 柜台查询失败，请检查账户连接后重试") from error
+    return [Instrument.from_wire(row) for row in result["rows"]]
 
 
 @dataclass(kw_only=True)

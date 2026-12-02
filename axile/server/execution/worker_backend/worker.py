@@ -192,11 +192,19 @@ def _handle_account_read(
             "query_commission_rates",
             "query_settlement_info",
             "query_valuation_quotes",
+            "query_product_instruments",
         }:
             from axile.executor.ctp.ctp_execute import CTPExecutor
 
             ctp = cast(CTPExecutor, executor)
-            if request.command == "query_valuation_quotes":
+            if request.command == "query_product_instruments":
+                rows = ctp._query_catalog(
+                    cast(list[str], request.payload["argument"]),
+                    cast(float, request.payload["timeout_seconds"]),
+                    by_product=True,
+                )
+                output = {"rows": [row.wire() for row in rows]}
+            elif request.command == "query_valuation_quotes":
                 deadline = clock_monotonic() + cast(float, request.payload["timeout_seconds"])
                 output = {}
                 for symbol in cast(list[str], request.payload["argument"]):
@@ -683,6 +691,7 @@ def _handle_worker_request(
         "query_commission_rates",
         "query_settlement_info",
         "query_valuation_quotes",
+        "query_product_instruments",
     }:
         return _handle_account_read(request, state)
     if request.command == "calculate_portfolio":

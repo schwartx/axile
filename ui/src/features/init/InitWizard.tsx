@@ -14,6 +14,7 @@ import { SettingsSaveBar } from '@/components/ui/SettingsSaveBar'
 import { AlgorithmExtensions } from '@/features/init/AlgorithmExtensions'
 import { BrowserTitleSetting } from '@/features/init/BrowserTitleSetting'
 import { DataTransferSetting } from '@/features/transfer/DataTransferSetting'
+import { InstrumentCatalogSetting } from '@/features/instrumentCatalog/InstrumentCatalogSetting'
 import {
   normalizeStringList,
 } from '@/components/ui/stringList'
@@ -575,6 +576,7 @@ export function InitWizard({
                     </div>
                   </Row>
                   <DataTransferSetting />
+                  <InstrumentCatalogSetting />
                 </Section>
 
                 <Section label="运行与日志">

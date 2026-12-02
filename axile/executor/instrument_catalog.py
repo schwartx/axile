@@ -16,7 +16,7 @@ from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_iso
 from axile.executor.instrument_catalog_records import Instrument, normalize_catalog_symbol
 
 type Query = Callable[[list[str] | None, float | None], list[Instrument]]
-type SaveSignalSpecs = Callable[[list[Instrument], str], bool]
+type SaveSignalSpecs = Callable[[list[Instrument], str], dict[str, Any] | None]
 
 
 class CatalogError(RuntimeError):
@@ -167,16 +167,27 @@ class InstrumentCatalog:
             row = self._signal_specs.get(normalize_catalog_symbol(symbol))
             return row if row is not None and not row.expired() else None
 
-    def _persist_signal_specs(self, rows: list[Instrument], channel: str) -> None:
-        if channel != "ctp" or self._save_signal_specs is None:
-            return
+    def save_signal_specs(self, rows: list[Instrument], channel: str) -> dict[str, Any] | None:
+        """写入持久规格，并只更新信号侧的缓存。"""
         with self._signal_write_lock:
             with self._lock:
-                if self._closed:
-                    return
-            if self._save_signal_specs(rows, channel):
+                save = self._save_signal_specs if not self._closed else None
+            if save is None:
+                return None
+            receipt = save(rows, channel)
+            if receipt is not None:
+                kept = set(receipt["kept"])
                 with self._lock:
-                    self._signal_specs.update((row.key, row) for row in rows)
+                    self._signal_specs.update((row.key, row) for row in rows if row.key not in kept)
+            return receipt
+
+    def delete_signal_spec(self, key: str, delete: Callable[[], bool]) -> bool:
+        """删除与入库串行，避免已删除规格被较早的内存写入恢复。"""
+        with self._signal_write_lock:
+            deleted = delete()
+            with self._lock:
+                self._signal_specs.pop(key, None)
+            return deleted
 
     def _find(self, symbol: str) -> Instrument | None:
         symbol = normalize_catalog_symbol(symbol)
@@ -418,7 +429,8 @@ class InstrumentCatalog:
                         if row.has_specs or current is None or not current.has_specs:
                             self._rows[row.key] = row
             attempt.rows = rows
-            self._persist_signal_specs(rows, channel)
+            if channel == "ctp" and self._save_signal_specs is not None:
+                self.save_signal_specs(rows, channel)
         except Exception as exc:
             attempt.error = exc
         finally:
@@ -467,7 +479,8 @@ class InstrumentCatalog:
                 if self._closed:
                     raise CatalogError("合约目录已关闭")
                 self._rows = {row.key: row for row in rows}
-            self._persist_signal_specs(rows, channel)
+            if channel == "ctp" and self._save_signal_specs is not None:
+                self.save_signal_specs(rows, channel)
             with self._lock:
                 task.update(status="succeeded", phase="ready", records=len(self._rows))
                 self._last_success, self._last_error = clock_now_iso(), None

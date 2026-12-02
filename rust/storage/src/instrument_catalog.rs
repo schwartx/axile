@@ -32,6 +32,52 @@ fn sql(error: rusqlite::Error) -> AnalysisError {
     AnalysisError::caused_by("INSTRUMENT_CATALOG_SQL", error)
 }
 
+pub(crate) fn list(path: &str, request: &Value) -> Result<Value, AnalysisError> {
+    let search = request["search"].as_str().unwrap_or_default();
+    let products = request["products"].to_string();
+    let page = request["page"].as_i64().unwrap_or(1).max(1);
+    const PAGE_SIZE: i64 = 25;
+    const FILTER: &str = "FROM instrument_catalog
+        WHERE instr(lower(exchange||'.'||symbol),lower(?1))>0
+           OR instr(lower(coalesce(product_id,'')),lower(?1))>0
+           OR lower(product_id) IN (SELECT value FROM json_each(?2))";
+    crate::with_read_snapshot(Path::new(path), |connection| {
+        let total: i64 = connection
+            .query_row(
+                &format!("SELECT COUNT(*) {FILTER}"),
+                params![search, products],
+                |r| r.get(0),
+            )
+            .map_err(sql)?;
+        let page = page.min(((total + PAGE_SIZE - 1) / PAGE_SIZE).max(1));
+        let mut statement = connection.prepare(&format!(
+            "SELECT exchange,symbol,kind,expiry,multiplier,tick,product_id,source,updated_at_us {FILTER}
+             ORDER BY exchange,symbol LIMIT ?3 OFFSET ?4"
+        )).map_err(sql)?;
+        let rows = statement.query_map(params![search, products, PAGE_SIZE, (page - 1) * PAGE_SIZE], |row| {
+            Ok(json!({
+                "exchange": row.get::<_, String>(0)?, "symbol": row.get::<_, String>(1)?,
+                "kind": row.get::<_, String>(2)?, "expiry": row.get::<_, String>(3)?,
+                "multiplier": row.get::<_, f64>(4)?, "tick": row.get::<_, f64>(5)?,
+                "product_id": row.get::<_, Option<String>>(6)?, "source": row.get::<_, String>(7)?,
+                "updated_at_us": row.get::<_, i64>(8)?,
+            }))
+        }).map_err(sql)?.collect::<Result<Vec<_>, _>>().map_err(sql)?;
+        Ok(json!({"rows": rows, "total": total, "page": page, "page_size": PAGE_SIZE}))
+    })
+}
+
+pub(crate) fn delete(path: &str, request: &Value) -> Result<Value, AnalysisError> {
+    let connection = writer_scope::open_writer(Path::new(path))?;
+    let removed = connection
+        .execute(
+            "DELETE FROM instrument_catalog WHERE exchange=?1 AND symbol=?2",
+            params![request["exchange"].as_str(), request["symbol"].as_str()],
+        )
+        .map_err(sql)?;
+    Ok(json!(removed != 0))
+}
+
 pub(crate) fn load(path: &str, request: &Value) -> Result<Value, AnalysisError> {
     let today = request["today"]
         .as_str()
@@ -76,11 +122,21 @@ pub(crate) fn save(path: &str, request: &Value) -> Result<Value, AnalysisError> 
                  ON CONFLICT(exchange,symbol) DO UPDATE SET
                     kind=excluded.kind,expiry=excluded.expiry,multiplier=excluded.multiplier,tick=excluded.tick,
                     underlying_instr_id=excluded.underlying_instr_id,product_id=excluded.product_id,
-                    source=excluded.source,updated_at_us=excluded.updated_at_us",
+                    source=excluded.source,updated_at_us=excluded.updated_at_us
+                 WHERE instrument_catalog.source<>'ctp' OR excluded.source='ctp'",
             )
             .map_err(sql)?;
+        let mut existing = connection
+            .prepare_cached(
+                "SELECT EXISTS(SELECT 1 FROM instrument_catalog WHERE exchange=?1 AND symbol=?2)",
+            )
+            .map_err(sql)?;
+        let (mut added, mut updated, mut kept) = (0, 0, Vec::new());
         for row in request.rows {
-            statement
+            let found: bool = existing
+                .query_row(params![row.exchange, row.symbol], |row| row.get(0))
+                .map_err(sql)?;
+            let changed = statement
                 .execute(params![
                     row.exchange,
                     row.symbol,
@@ -94,7 +150,14 @@ pub(crate) fn save(path: &str, request: &Value) -> Result<Value, AnalysisError> 
                     request.updated_at_us,
                 ])
                 .map_err(sql)?;
+            if changed == 0 {
+                kept.push(format!("{}.{}", row.exchange, row.symbol));
+            } else if found {
+                updated += 1;
+            } else {
+                added += 1;
+            }
         }
-        Ok(Value::Null)
+        Ok(json!({"added": added, "updated": updated, "kept": kept}))
     })
 }

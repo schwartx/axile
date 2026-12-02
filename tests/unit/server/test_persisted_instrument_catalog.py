@@ -1,16 +1,89 @@
 import time
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
 from axile.channels.rebalance_signal import SignalAccountConfig, SignalAssets, SignalQuoteSource
 from axile.executor.instrument_catalog import InstrumentCatalog
 from axile.executor.instrument_catalog_records import Instrument
 from axile.executor.models.unified_price import UnifiedPriceData
 from axile.server import instrument_catalog, signal_runner
+from axile.server.api.routes import instrument_catalog as catalog_routes
+from axile.server.core import db as server_db
+from axile.server.execution.resident_connection import AccountConnectionUnavailable
 from axile.server.execution.worker_backend import manager
 from tests.conftest import initialize_native_database
 from tests.sqlite_oracle import connect
+
+
+def test_download_search_and_delete_saved_specs(native_database, monkeypatch):
+    catalog = InstrumentCatalog()
+    worker = SimpleNamespace(instrument_catalog=catalog, query_ctp_account=AsyncMock())
+    for module in (instrument_catalog, catalog_routes):
+        monkeypatch.setattr(module, "get_worker_backend_manager", lambda: worker)
+    monkeypatch.setattr(instrument_catalog, "database_path", lambda: str(native_database))
+    monkeypatch.setattr(server_db, "database_path", lambda: str(native_database))
+    accounts = {
+        1: SimpleNamespace(trade_channel="ctp", archived_at=None),
+        2: SimpleNamespace(
+            trade_channel="tq",
+            archived_at=None,
+            account_config={"tq_username": "fixture", "tq_password": "fixture-password"},
+        ),
+        3: SimpleNamespace(trade_channel="tq", archived_at="2026-12-01"),
+        4: SimpleNamespace(trade_channel="tq", archived_at=None, account_config={}),
+    }
+    monkeypatch.setattr(
+        catalog_routes,
+        "get_account_snapshot",
+        AsyncMock(side_effect=accounts.get),
+    )
+    monkeypatch.setattr(catalog_routes, "ensure_account_current", Mock())
+    instrument_catalog.restore_signal_specs()
+    row = Instrument("SHFE", "rb2701", "FUTURE", 10, 1, "20990101", {"ProductID": "rb"})
+    tq = Mock(return_value=[Instrument("SHFE", "rb2701", "FUTURE", 20, 1, "20990101", {"ProductID": "rb"})])
+    monkeypatch.setattr(catalog_routes, "fetch_tq_specs", tq)
+    app = FastAPI()
+    app.include_router(catalog_routes.router)
+    client = TestClient(app)
+    base = "/instrument-catalog"
+
+    assert {"code": "rb", "name": "螺纹钢"} in client.get(f"{base}/products").json()
+    worker.query_ctp_account.side_effect = AccountConnectionUnavailable("未连接")
+    request = {"source": "ctp", "account_id": 1, "products": ["RB"]}
+    assert client.post(f"{base}/download", json=request).status_code == 409
+    worker.query_ctp_account.side_effect = None
+    worker.query_ctp_account.return_value = {"rows": [row.wire()]}
+    assert client.post(f"{base}/download", json=request).json()["added"] == 1
+    assert worker.query_ctp_account.await_args.args[1:] == ("query_product_instruments", ["SHFE.rb"])
+
+    tq_request = {"source": "tq", "products": ["rb", "ag"]}
+    assert client.post(f"{base}/download", json=tq_request).status_code == 422
+    for account_id in (1, 3, 4, 99):
+        assert client.post(f"{base}/download", json={**tq_request, "account_id": account_id}).status_code == 422
+    assert (
+        client.post(f"{base}/download", json={**tq_request, "account_id": 2, "tq_password": "from browser"}).status_code
+        == 422
+    )
+    tq.assert_not_called()
+
+    result = client.post(f"{base}/download", json={**tq_request, "account_id": 2})
+    assert result.status_code == 200, result.text
+    assert result.json() == {"added": 0, "updated": 0, "kept": 1, "missing": ["ag"]}
+    config = tq.call_args.args[0]
+    assert (config.username, config.password) == ("fixture", "fixture-password")
+    assert tq.call_args.args[1] == ["SHFE.rb", "SHFE.ag"]
+    assert worker.query_ctp_account.await_count == 2
+    assert catalog.cached_signal_specs(row.key).multiplier == 10
+    for search in ("螺纹钢", "RB", "SHFE.rb2701"):
+        page = client.get(f"{base}/entries", params={"search": search, "page": 3}).json()
+        assert (page["page"], page["total"], page["rows"][0]["source"]) == (1, 1, "ctp")
+    assert client.delete(f"{base}/entries/SHFE/rb2701").json() == {"deleted": True}
+    assert catalog.cached_signal_specs(row.key) is None
+    assert client.get(f"{base}/entries").json()["total"] == 0
 
 
 def test_ctp_specs_survive_restart_and_only_restore_for_signals(native_database, monkeypatch):

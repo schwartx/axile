@@ -274,6 +274,8 @@ business_operations! { register_business_operations, business_operation, PyAny;
     migration_downgrade => crate::migrations::migration_downgrade,
     instrument_catalog_load => crate::instrument_catalog::load,
     instrument_catalog_save => crate::instrument_catalog::save,
+    instrument_catalog_list => crate::instrument_catalog::list,
+    instrument_catalog_delete => crate::instrument_catalog::delete,
     database_probe => crate::database_probe::probe,
     account_get => crate::accounts::account_get,
     account_public => crate::accounts::account_public,

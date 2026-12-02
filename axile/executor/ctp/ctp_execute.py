@@ -654,7 +654,9 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         result["positions"] = symbols
         return result
 
-    def _query_catalog(self, symbols: list[str] | None, timeout: float | None) -> list[Instrument]:
+    def _query_catalog(
+        self, symbols: list[str] | None, timeout: float | None, *, by_product: bool = False
+    ) -> list[Instrument]:
         """复用当前会话；全量发一次，按需由 CTP 逐个指定合约。"""
         if symbols is not None:
             for item in symbols:
@@ -674,17 +676,31 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
                 request = td.CThostFtdcQryInstrumentField()
                 if symbol is not None:
                     exchange, separator, local = symbol.partition(".")
-                    request.InstrumentID = local if separator else exchange
+                    if by_product:
+                        request.ProductID = local
+                    else:
+                        request.InstrumentID = local if separator else exchange
                     if separator:
                         request.ExchangeID = exchange
                 response_timeout = catalog_remaining(state.deadline)
                 rows = self._query("ReqQryInstrument", request, timeout=response_timeout)
                 catalog_remaining(state.deadline)
-                records.extend(
-                    record
-                    for row in rows
-                    if (record := from_ctp(vars(row))) is not None and (symbols is not None or record.kind != "COMBINE")
-                )
+                converted = (from_ctp(vars(row)) for row in rows)
+                if by_product:
+                    records.extend(
+                        record
+                        for record in converted
+                        if record is not None
+                        and record.kind == "FUTURE"
+                        and record.exchange == request.ExchangeID
+                        and record.extra.get("ProductID") == request.ProductID
+                    )
+                else:
+                    records.extend(
+                        record
+                        for record in converted
+                        if record is not None and (symbols is not None or record.kind != "COMBINE")
+                    )
             return records
         finally:
             state.active = False

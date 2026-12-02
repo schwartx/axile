@@ -8,7 +8,7 @@ import queue
 import re
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Literal, TypeVar, cast
@@ -336,15 +336,36 @@ class TQRuntime:
 
     def query_catalog(self, symbols: list[str] | None, timeout: float | None) -> list[Instrument]:
         """在 owner 协程内查询基础资料，调用线程只等待有界结果。"""
+        return self._catalog_command(lambda api, deadline: self._query_catalog_async(api, symbols, deadline), timeout)
+
+    def query_product_info(self, products: list[str], timeout: float) -> list[dict]:
+        """批量读取在市期货静态规格，无需建立逐合约行情订阅。"""
+
+        async def request(api: object, deadline: float) -> list[dict]:
+            symbols = await self._sdk_result(
+                getattr(api, "query_quotes")(ins_class="FUTURE", product_id=products, expired=False)
+            )
+            if not symbols:
+                return []
+            if clock_monotonic() >= deadline:
+                raise TimeoutError("天勤合约资料查询超时")
+            frame = await self._sdk_result(getattr(api, "query_symbol_info")(list(symbols)))
+            return frame.to_dict(orient="records")
+
+        return self._catalog_command(request, timeout)
+
+    def _catalog_command(
+        self, operation: Callable[[object, float], Awaitable[list[T]]], timeout: float | None
+    ) -> list[T]:
         timeout = self._command_timeout if timeout is None else timeout
         done = threading.Event()
-        result: list[Instrument] = []
+        result: list[T] = []
         errors: list[Exception] = []
         deadline = clock_monotonic() + timeout
 
         async def collect(api: object) -> None:
             try:
-                result.extend(await self._query_catalog_async(api, symbols, deadline))
+                result.extend(await operation(api, deadline))
             except Exception as exc:
                 errors.append(exc)
             finally:
