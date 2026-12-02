@@ -205,7 +205,7 @@ def _size_weight_target(
             ):
                 raise ValueError(
                     f"{symbol} 缺少有效合约乘数，无法换算目标手数。"
-                    "使用 CTP 独立行情时，可通过已连接的期货账户刷新共享合约目录，或让组合返回数量目标。"
+                    "使用 CTP 独立行情时，请在「期货合约资料」中下载对应品种。"
                 )
             unit_value *= multiplier
         if channel.quantize_target_quantity is not None:

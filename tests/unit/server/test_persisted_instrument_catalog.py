@@ -128,7 +128,10 @@ def test_download_search_and_delete_saved_specs(native_database, monkeypatch):
     for search in ("螺纹钢", "RB", "SHFE.rb2701"):
         page = client.get(f"{base}/entries", params={"search": search, "page": 3}).json()
         assert (page["page"], page["total"], page["rows"][0]["source"]) == (1, 1, "ctp")
+    catalog.register("connected", lambda _symbols, _timeout: [row], channel="ctp")
+    assert catalog.ensure([row.key], require_specs=True) == {row.key: row}
     assert client.delete(f"{base}/entries/SHFE/rb2701").json() == {"deleted": True}
+    assert catalog.cached(row.key) == row
     assert catalog.cached_signal_specs(row.key) is None
     assert client.get(f"{base}/entries").json()["total"] == 0
 

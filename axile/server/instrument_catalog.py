@@ -99,6 +99,5 @@ def fetch_tq_specs(config: TQMarketDataConfig, products: list[str]) -> list[Inst
             datetime.fromtimestamp(delivery, _SHANGHAI).strftime("%Y%m%d") if isfinite(delivery) else "",
             {"ProductID": product},
         )
-        if record.has_specs and not record.expired():
-            specs.append(record)
+        specs.append(record)
     return specs

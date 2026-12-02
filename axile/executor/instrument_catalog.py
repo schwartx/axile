@@ -19,6 +19,10 @@ type Query = Callable[[list[str] | None, float | None], list[Instrument]]
 type SaveSignalSpecs = Callable[[list[Instrument], str], dict[str, Any] | None]
 
 
+def _signal_spec_key(symbol: str) -> str:
+    return normalize_catalog_symbol(symbol.upper())
+
+
 class CatalogError(RuntimeError):
     """必要资料不可用时在下单前终止执行。"""
 
@@ -155,16 +159,13 @@ class InstrumentCatalog:
     def configure_signal_specs(self, rows: list[Instrument], save: SaveSignalSpecs) -> None:
         """恢复供信号使用的静态规格，交易目录继续由在线来源提供。"""
         with self._lock:
-            self._signal_specs = {row.key: row for row in rows}
+            self._signal_specs = {_signal_spec_key(row.key): row for row in rows}
             self._save_signal_specs = save
 
     def cached_signal_specs(self, symbol: str) -> Instrument | None:
-        """优先用在线完整记录，再查持久缓存；调用方提供交易所限定代码。"""
+        """只读取已保存的规格；调用方提供交易所限定代码。"""
         with self._lock:
-            row = self._find(symbol)
-            if row is not None and row.has_specs:
-                return row
-            row = self._signal_specs.get(normalize_catalog_symbol(symbol))
+            row = self._signal_specs.get(_signal_spec_key(symbol))
             return row if row is not None and not row.expired() else None
 
     def save_signal_specs(self, rows: list[Instrument], channel: str) -> dict[str, Any] | None:
@@ -178,7 +179,7 @@ class InstrumentCatalog:
             if receipt is not None:
                 kept = set(receipt["kept"])
                 with self._lock:
-                    self._signal_specs.update((row.key, row) for row in rows if row.key not in kept)
+                    self._signal_specs.update((_signal_spec_key(row.key), row) for row in rows if row.key not in kept)
             return receipt
 
     def delete_signal_spec(self, key: str, delete: Callable[[], bool]) -> bool:
@@ -186,7 +187,7 @@ class InstrumentCatalog:
         with self._signal_write_lock:
             deleted = delete()
             with self._lock:
-                self._signal_specs.pop(key, None)
+                self._signal_specs.pop(_signal_spec_key(key), None)
             return deleted
 
     def _find(self, symbol: str) -> Instrument | None:

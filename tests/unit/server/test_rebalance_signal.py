@@ -711,39 +711,51 @@ def test_futures_weight_signal_requires_contract_multiplier_on_publication(clien
         assert "缺少有效合约乘数" in response.text
 
 
-def test_ctp_portfolio_trial_reports_missing_catalog_multiplier(client, monkeypatch):
+@pytest.mark.parametrize("symbol", ["SR701", "sr701", "sr2701"])
+def test_ctp_portfolio_trial_reports_missing_catalog_multiplier(client, monkeypatch, symbol):
     pytest.importorskip("openctp_ctp")
+    from axile.executor.ctp.market_data import CtpMarketData, CtpMarketDataConfig
+    from axile.executor.instrument_catalog import InstrumentCatalog
+    from axile.executor.instrument_catalog_records import Instrument
     from axile.server.execution.worker_backend import manager
 
-    symbol = "rb2701"
+    front = "tcp://quotes.example.test:15000"
     quote = UnifiedPriceData(
-        symbol=symbol,
+        symbol="SR701",
         last_price=10,
         bids=[],
         asks=[],
         volume=1,
         timestamp=1795417200000,
         update_time="2026-11-23T15:00:00+08:00",
-        extra={"exchange_id": "SHFE"},
+        extra={"exchange_id": "", "trading_day": "20261123"},
     )
-    monkeypatch.setattr(signal_runner, "read_configured_market_data", Mock(return_value={symbol: quote}))
-    catalog = Mock()
-    catalog.cached_signal_specs.return_value = None
+    market_data = CtpMarketData(CtpMarketDataConfig.from_front(front))
+    market_data._normalize_quote(quote)
+    read = Mock(return_value={quote.symbol: quote})
+    monkeypatch.setattr(market_data, "_read", read)
+    monkeypatch.setattr(
+        signal_runner,
+        "read_configured_market_data",
+        lambda _source, symbols, **kwargs: market_data.snapshot(symbols, **kwargs),
+    )
+    catalog = InstrumentCatalog()
     code = f"def calculate_portfolio(context): return {{{symbol!r}: 0.2}}"
     portfolio = create_portfolio(client, "期货", code)
-    source = {"kind": "ctp", "md_front": "tcp://quotes.example.test:15000"}
+    source = {"kind": "ctp", "md_front": front}
     account_id = create_signal_account(client, portfolio, source, market="期货")["id"]
     monkeypatch.setattr(manager, "get_worker_backend_manager", Mock(return_value=Mock(instrument_catalog=catalog)))
     payload = {"account_id": account_id, "custom_calc_py_code": code}
     trial = client.post("/portfolio/validate_custom_calc", json=payload)
     assert trial.status_code == 200, trial.text
     assert not trial.json()["valid"]
-    assert "刷新共享合约目录" in trial.json()["error"]
+    assert "期货合约资料" in trial.json()["error"]
 
-    catalog.cached_signal_specs.return_value = Mock(has_specs=True, multiplier=10)
+    catalog.configure_signal_specs([Instrument("CZCE", "SR701", "FUTURE", 10, 1)], Mock())
     trial = client.post("/portfolio/validate_custom_calc", json=payload)
     assert trial.status_code == 200, trial.text
     assert trial.json()["valid"] and trial.json()["target"] == {symbol: 0.2}
+    assert read.call_args.args[0] == {"SR701"}
 
 
 @pytest.mark.parametrize("pause_before_last", [False, True])
