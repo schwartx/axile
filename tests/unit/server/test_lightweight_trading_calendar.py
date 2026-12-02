@@ -1,11 +1,13 @@
 """渠道轻量交易日历决策测试。"""
 
 from datetime import date, datetime
+from unittest.mock import Mock
 from zoneinfo import ZoneInfo
 
 import pytest
 
 from axile.common.trade_channel import TradeChannel
+from axile.executor.trading_calendar import ShinnyTradingCalendar
 from axile.server.trading_calendar import (
     CalendarDecisionStatus,
     CalendarUnavailableReason,
@@ -38,6 +40,18 @@ def test_calendar_uncovered_and_read_failure_are_distinct() -> None:
     assert uncovered.unavailable_reason is CalendarUnavailableReason.UNCOVERED
     assert failed.status is CalendarDecisionStatus.UNAVAILABLE
     assert failed.unavailable_reason is CalendarUnavailableReason.READ_FAILED
+
+
+def test_shinny_calendar_reuses_closed_day_lookup(monkeypatch) -> None:
+    utility = Mock()
+    utility.trading_day.return_value = date(2026, 9, 14)
+    monkeypatch.setattr("axile.executor.trading_calendar.CalendarUtility", lambda: utility)
+    calendar = ShinnyTradingCalendar()
+
+    for _ in range(3):
+        assert calendar.is_open("china", date(2026, 9, 13)) is False
+    assert calendar.is_open("china", date(2027, 1, 1)) is None
+    utility.trading_day.assert_called_once_with(datetime(2026, 9, 13))
 
 
 def test_friday_night_maps_to_monday_trading_day() -> None:

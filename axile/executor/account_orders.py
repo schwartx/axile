@@ -21,6 +21,7 @@ class AccountOrderBook:
         self.activity = AccountActivityBook()
         self._lock = RLock()
         self._orders: OrderedDict[tuple[str, str], UnifiedOrder] = OrderedDict()
+        self._terminal_keys: OrderedDict[tuple[str, str], None] = OrderedDict()
         self._changed: dict[tuple[str, str], int] = {}
         self._metadata: OrderedDict[tuple[str, str], dict[str, Any]] = OrderedDict()
         self.version = 0
@@ -50,8 +51,9 @@ class AccountOrderBook:
             key = order.symbol, order.order_id
             previous = self._orders.get(key)
             value = merge_order(previous, order)
+            completed = value.is_completed()
             if previous is not None:
-                if previous.is_completed() and not value.is_completed():
+                if key in self._terminal_keys and not completed:
                     return False
                 if value.filled_volume < previous.filled_volume:
                     return False
@@ -63,7 +65,10 @@ class AccountOrderBook:
             self.activity.observe_order(value)
             self._orders.move_to_end(key)
             self._changed[key] = self.version
-            self._trim()
+            if completed:
+                self._terminal_keys[key] = None
+                self._terminal_keys.move_to_end(key)
+                self._trim()
             return True
 
     def replace(self, orders: list[UnifiedOrder], watermark: int, *, drop_missing: bool = False) -> None:
@@ -84,6 +89,9 @@ class AccountOrderBook:
                     incoming[key] = copy_data(previous, update={"status": "状态未知"}, deep=True)
             self._orders = OrderedDict(
                 (key, merge_order(self._orders.get(key), value)) for key, value in incoming.items()
+            )
+            self._terminal_keys = OrderedDict.fromkeys(
+                key for key, order in self._orders.items() if order.is_completed()
             )
             for order in self._orders.values():
                 self.activity.observe_order(order)
@@ -153,7 +161,7 @@ class AccountOrderBook:
             return deepcopy(values[0])
 
     def _trim(self) -> None:
-        ended = [key for key, order in self._orders.items() if order.is_completed()]
-        for key in ended[:-4096]:
-            self._orders.pop(key, None)
+        while len(self._terminal_keys) > 4096:
+            key, _ = self._terminal_keys.popitem(last=False)
+            del self._orders[key]
             self._changed.pop(key, None)
