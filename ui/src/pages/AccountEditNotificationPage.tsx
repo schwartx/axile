@@ -6,12 +6,13 @@ import { SignalAccountNotificationPage } from '@/pages/SignalAccountNotification
 import type { AccountEditContext } from '@/features/account/AccountEditGuard'
 import { SIGNAL_CHANNEL } from '@/features/signal/signalData'
 import { Select } from '@/components/ui/Select'
-import { FeishuRobotSettings } from '@/features/account/FeishuRobotSettings'
+import { FeishuWebhookInput } from '@/features/account/FeishuWebhookInput'
+import { extractFeishuKey } from '@/features/account/feishuUpdate'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { assertPythonBaseline, usePythonDraft, usePythonRun, usePythonSave } from '@/components/ui/pythonWorkbenchState'
 import { NotificationWorkbench } from '@/features/notification/NotificationWorkbench'
 import { AccountPageTitle } from '@/features/account/pageHead'
-import { EditError, EditLoading } from '@/features/account/editUi'
+import { EditError, EditLoading, Row } from '@/features/account/editUi'
 import { notificationDraft } from '@/features/account/notificationDraft'
 import { NOTIFICATION_STATUS_LABEL } from '@/features/account/notificationStatus'
 import { getAccount, getDefaultAccountNotification, testAccountNotificationFunction, updateAccount, type AccountFeishuTestResult } from '@/lib/api/accounts'
@@ -58,7 +59,8 @@ function AccountNotificationEditor({ accountId }: { accountId: number }) {
     }
   }, [account.data, code, defaultCode, setCode, setSavedCode])
 
-  const [robot, setRobot] = useState<string | null>()
+  const [webhook, setWebhook] = useState<string | null>('')
+  const robot = webhook === null ? null : extractFeishuKey(webhook) || undefined
   const [eventType, setEventType] = useState<'execution.finished' | 'supplement.cancelled'>('execution.finished')
   const trial = usePythonRun<AccountFeishuTestResult>({
     code: code ?? '', contextKey: JSON.stringify([eventType, robot ?? '', robot === null]), enabled: !saveState.saving,
@@ -85,14 +87,14 @@ function AccountNotificationEditor({ accountId }: { accountId: number }) {
     const current = await getAccount(accountId)
     assertPythonBaseline(current.execution_notification_code, draftState.baseline)
     await updateAccount(accountId, { execution_notification_code: code.trim() ? code : null, feishu_key: robot })
-    setRobot(undefined)
+    setWebhook('')
     setSavedCode(code)
     toast(code.trim() ? '执行通知函数已保存' : '执行通知已关闭')
     void refreshAccounts()
     void account.refresh()
   })
   const restore = () => {
-    setRobot(undefined)
+    setWebhook('')
     draftState.restore()
     saveState.clearError()
   }
@@ -108,7 +110,12 @@ function AccountNotificationEditor({ accountId }: { accountId: number }) {
             options={[{ value: 'execution.finished', label: '执行完成' }, { value: 'supplement.cancelled', label: '补发取消' }]} />
         </div>
         <p className="mt-2 text-[13px] text-ink-3">{savedNotificationStatus}</p>
-        <FeishuRobotSettings configured={acc.feishu_configured} draft={robot} disabled={!!busy} onChange={setRobot} />
+        <Row label="飞书 Webhook">
+          <FeishuWebhookInput value={webhook ?? ''} configured={acc.feishu_configured && webhook !== null}
+            disabled={!!busy} onChange={setWebhook} />
+          {acc.feishu_configured && <button type="button" disabled={!!busy} className="text-[13px] text-ink-2"
+            onClick={() => setWebhook(webhook === null ? '' : null)}>{webhook === null ? '撤销清除' : '清除 Webhook'}</button>}
+        </Row>
       </>}
       code={code}
       savedCode={draftState.baseline ?? ''}

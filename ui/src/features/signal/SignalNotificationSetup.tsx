@@ -7,7 +7,6 @@ import { checksAreEmpty, type PythonChecks } from '@/components/ui/pythonChecks'
 import { usePythonRun } from '@/components/ui/pythonWorkbenchState'
 import { ValidationCardHeader } from '@/features/account/connectionValidation/ValidationCardHeader'
 import { Row } from '@/features/account/editUi'
-import { FeishuRobotSettings } from '@/features/account/FeishuRobotSettings'
 import { FeishuWebhookInput } from '@/features/account/FeishuWebhookInput'
 import { extractFeishuKey } from '@/features/account/feishuUpdate'
 import type { AccountFeishuTestResult } from '@/lib/api/accounts'
@@ -65,11 +64,6 @@ export function SignalNotificationSetup({ mode, webhook, code, name, market, hea
     : checksUnavailable ? '检查暂不可用'
     : checksAreEmpty(currentChecks) ? '代码检查通过' : '检查中…'
   const sidebar = !off && <aside aria-label="通知测试">
-    {custom && <div className="mb-2"><FeishuRobotSettings configured={savedWebhook} draft={webhook === null ? null : key || undefined}
-      disabled={saving || test.running} onChange={(value) => {
-        setRevision((current) => current + 1)
-        onWebhookChange(value)
-      }} /></div>}
     <Card className="p-3.5">
       <ValidationCardHeader title="通知测试" status={custom ? codeStatus : ''}
         statusClassName={diagnosticCount > 0 || checksUnavailable ? 'text-warn' : undefined}
@@ -115,11 +109,16 @@ export function SignalNotificationSetup({ mode, webhook, code, name, market, hea
     </div>
     <SignalSetupColumns sidebar={sidebar} footer={typeof footer === 'function' ? footer(test.running) : footer}>
       {off && <p className="text-[14px] text-ink-2">关闭推送后仍可执行调仓信号。</p>}
-      {mode === 'feishu' && <Row label="飞书 Webhook">
-        <FeishuWebhookInput value={webhook ?? ''} configured={savedWebhook && webhook !== null} required={!savedWebhook} onChange={(next) => {
+      {!off && <Row label="飞书 Webhook">
+        <FeishuWebhookInput value={webhook ?? ''} configured={savedWebhook && webhook !== null} required={!custom && !savedWebhook} disabled={saving || test.running} onChange={(next) => {
           setRevision((value) => value + 1)
           onWebhookChange(next)
         }} />
+        {custom && savedWebhook && <button type="button" disabled={saving || test.running} className="text-[13px] text-ink-2"
+          onClick={() => {
+            setRevision((value) => value + 1)
+            onWebhookChange(webhook === null ? '' : null)
+          }}>{webhook === null ? '撤销清除' : '清除 Webhook'}</button>}
       </Row>}
       {custom && <div className="grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)_auto] overflow-hidden rounded-[8px] border border-line max-lg:min-h-72">
         <PythonWorkbenchPane kind="account_notification" title="通知函数" code={code} savedCode={savedCode}
