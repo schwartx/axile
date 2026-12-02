@@ -307,24 +307,25 @@
    * 操作（hover / 键盘 focus）时才显示位置提示。滚动本身就是唯一连续性。
    */
   .quiet-scrollbar {
+    --quiet-scrollbar-thumb: transparent;
     scrollbar-width: auto;
     scrollbar-color: auto;
+  }
+  .quiet-scrollbar:hover,
+  .quiet-scrollbar:focus-visible,
+  .quiet-scrollbar:focus-within {
+    --quiet-scrollbar-thumb: rgba(26, 36, 48, 0.28);
+  }
+  .dark .quiet-scrollbar:hover,
+  .dark .quiet-scrollbar:focus-visible,
+  .dark .quiet-scrollbar:focus-within {
+    --quiet-scrollbar-thumb: rgba(255, 255, 255, 0.3);
   }
   /* Chromium 的非 auto 标准属性会覆盖下面的无箭头样式。 */
   @supports not selector(::-webkit-scrollbar) {
     .quiet-scrollbar {
       scrollbar-width: thin;
-      scrollbar-color: transparent transparent;
-    }
-    .quiet-scrollbar:hover,
-    .quiet-scrollbar:focus-visible,
-    .quiet-scrollbar:focus-within {
-      scrollbar-color: rgba(26, 36, 48, 0.28) transparent;
-    }
-    .dark .quiet-scrollbar:hover,
-    .dark .quiet-scrollbar:focus-visible,
-    .dark .quiet-scrollbar:focus-within {
-      scrollbar-color: rgba(255, 255, 255, 0.3) transparent;
+      scrollbar-color: var(--quiet-scrollbar-thumb) transparent;
     }
   }
   .quiet-scrollbar::-webkit-scrollbar {
@@ -337,19 +338,8 @@
     height: 0;
   }
   .quiet-scrollbar::-webkit-scrollbar-thumb {
-    background: transparent;
+    background: var(--quiet-scrollbar-thumb);
     border: 2px solid transparent;
-  }
-  .quiet-scrollbar:hover::-webkit-scrollbar-thumb,
-  .quiet-scrollbar:focus-visible::-webkit-scrollbar-thumb,
-  .quiet-scrollbar:focus-within::-webkit-scrollbar-thumb {
-    background: rgba(26, 36, 48, 0.28);
-    background-clip: padding-box;
-  }
-  .dark .quiet-scrollbar:hover::-webkit-scrollbar-thumb,
-  .dark .quiet-scrollbar:focus-visible::-webkit-scrollbar-thumb,
-  .dark .quiet-scrollbar:focus-within::-webkit-scrollbar-thumb {
-    background: rgba(255, 255, 255, 0.3);
     background-clip: padding-box;
   }
 }

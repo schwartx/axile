@@ -1,3 +1,4 @@
+import { EdgeScrollHints } from '@/components/ui/EdgeScrollHint'
 import { OverflowText } from '@/components/ui/OverflowText'
 import { ResizeHandle } from '@/components/ui/ResizeHandle'
 import { Skeleton } from '@/components/ui/Skeleton'
@@ -11,14 +12,13 @@ import { useLayoutEffect, useRef, useState } from 'react'
 /**
  * 账户详情「持仓 vs 目标」右栏的当前持仓快照。
  *
- * 默认按内容排版，品种列吸收剩余空间。拖动时相邻两列互相让宽。
+ * 默认按内容排版。手动调整后锁定数字列，品种列随容器伸缩。
  */
-const SYMBOL_MIN_WIDTH = '5rem'
+const SYMBOL_MIN_WIDTH = '7rem'
 const SYMBOL_CELL = 'pr-2 text-left'
 const PREVIEW_NUMBER = 'whitespace-nowrap pl-3 pr-2 text-right'
 
-function textWidth(element: Element) {
-  const range = document.createRange()
+function textWidth(range: Range, element: Element) {
   range.selectNodeContents(element)
   return range.getBoundingClientRect().width
 }
@@ -58,7 +58,7 @@ export function HoldingsPreviewTable({
   const headerRow = useRef<HTMLTableRowElement>(null)
   const dragStart = useRef<{ x: number; width: number } | null>(null)
   const [guide, setGuide] = useState<{ left: number; top: number; height: number } | null>(null)
-  const [columns, setColumns] = useState<{ width: number; min: number }[]>([])
+  const [columns, setColumns] = useState<{ width: number; min: number; fit: number }[]>([])
   const canResize = !!holdings?.length && !!onNumericWidthsChange
   const volumeLabel = showAvailableVolume ? '持仓/可用' : '持仓'
   const headers = ['品种', quantityMode ? volumeLabel : '仓位', quantityMode ? '目标' : volumeLabel]
@@ -69,36 +69,36 @@ export function HoldingsPreviewTable({
 
   useLayoutEffect(() => {
     const row = headerRow.current
-    if (!canResize || !row) return
+    const body = table.current?.tBodies[0]
+    if (!canResize || !row || !body) return
 
+    const range = document.createRange()
+    const fits = Array.from(row.cells, (cell, index) => {
+      const style = getComputedStyle(cell)
+      let width = textWidth(range, cell.firstElementChild!)
+      for (const bodyRow of body.rows) {
+        const bodyCell = bodyRow.cells[index]
+        const content = index === 0 ? bodyCell.querySelector('.overflow-text-static')! : bodyCell.firstElementChild!
+        width = Math.max(width, textWidth(range, content))
+      }
+      const fit = Math.ceil(width + horizontalPadding(style))
+      return { fit, min: index === 0 ? parseFloat(style.minWidth) : fit }
+    })
     const measure = () => {
       const next = Array.from(row.cells, (cell, index) => {
-        const style = getComputedStyle(cell)
         const width = cell.getBoundingClientRect().width
-        const min = index === 0 ? parseFloat(style.minWidth)
-          : Math.ceil(textWidth(cell.firstElementChild!) + horizontalPadding(style))
-        return { width, min: Math.min(width, min) }
+        const { fit, min } = fits[index]
+        return { width, fit, min: Math.min(width, min) }
       })
-      setColumns(current => current.length === next.length && next.every(({ width, min }, index) =>
-        current[index].width === width && current[index].min === min)
+      setColumns(current => current.length === next.length && next.every(({ width, min, fit }, index) =>
+        current[index].width === width && current[index].min === min && current[index].fit === fit)
         ? current : next)
     }
     const observer = new ResizeObserver(measure)
     measure()
     for (const cell of row.cells) observer.observe(cell, { box: 'border-box' })
     return () => observer.disconnect()
-  }, [canResize, quantityMode, volumeLabel, positionValueLabel, showWeight])
-
-  const fitWidth = (index: number) => {
-    const cell = headerRow.current!.cells[index]
-    let width = textWidth(cell.firstElementChild!)
-    for (const row of table.current!.tBodies[0].rows) {
-      const bodyCell = row.cells[index]
-      const content = index === 0 ? bodyCell.querySelector('.overflow-text-static')! : bodyCell.firstElementChild!
-      width = Math.max(width, textWidth(content))
-    }
-    return Math.ceil(width + horizontalPadding(getComputedStyle(cell)))
-  }
+  }, [canResize, currency, holdings, quantityMode, quantityLabel, volumeLabel, positionValueLabel, showWeight])
 
   const moveBoundary = (index: number, width: number) => {
     if (width === columns[index].width) return
@@ -119,12 +119,13 @@ export function HoldingsPreviewTable({
   }
 
   return (
+    <div className="relative min-w-0">
       <div
         ref={viewport}
         tabIndex={0}
         role="region"
         aria-label="持仓表"
-        className="relative h-48 min-w-0 overflow-auto overscroll-contain scroll-pt-8 pr-1 [scrollbar-gutter:stable] focus-visible:outline focus-visible:outline-1 focus-visible:outline-offset-2 focus-visible:outline-line"
+        className="quiet-scrollbar relative h-48 min-w-0 overflow-auto overscroll-contain scroll-pt-8 pr-1 [scrollbar-gutter:stable] focus-visible:outline focus-visible:outline-1 focus-visible:outline-offset-2 focus-visible:outline-line"
       >
         <table ref={table} aria-label={quantityMode ? '目标数量与持仓' : '当前持仓'}
           className={`${widths ? 'table-fixed' : 'w-full table-auto'} border-separate border-spacing-0`}
@@ -141,7 +142,7 @@ export function HoldingsPreviewTable({
                 const min = column?.min ?? 0
                 const max = currentWidth + (neighbor ? neighbor.width - neighbor.min : 0)
                 const clamp = (width: number) => Math.min(max, Math.max(min, width))
-                const cellClass = index === 0 ? `${SYMBOL_CELL} ${widths ? '' : 'w-full'}` : PREVIEW_NUMBER
+                const cellClass = index === 0 ? SYMBOL_CELL : PREVIEW_NUMBER
                 return <th key={label} scope="col"
                   style={index === 0 ? { minWidth: SYMBOL_MIN_WIDTH } : undefined}
                   className={`relative h-8 whitespace-nowrap border-b border-line align-middle font-medium ${cellClass}`}>
@@ -162,7 +163,7 @@ export function HoldingsPreviewTable({
                     }}
                     onChange={next => previewBoundary(resizeIndex, next)}
                     onCommit={next => moveBoundary(resizeIndex, next)}
-                    onReset={() => moveBoundary(resizeIndex, clamp(fitWidth(resizeIndex)))}
+                    onReset={() => moveBoundary(resizeIndex, clamp(column.fit))}
                   />}
                 </th>
               })}
@@ -172,7 +173,7 @@ export function HoldingsPreviewTable({
             {holdings == null ? (
               Array.from({ length: 5 }, (_, index) => (
                 <tr key={index} className="border-t border-line first:border-t-0">
-                  <td className={`h-8 w-full max-w-0 ${SYMBOL_CELL}`}>
+                  <td className={`h-8 max-w-0 ${SYMBOL_CELL}`}>
                     <Skeleton className="h-3 w-12" />
                   </td>
                   <td className={`h-8 ${PREVIEW_NUMBER}`}>
@@ -217,7 +218,7 @@ export function HoldingsPreviewTable({
                 return (
                   <tr key={holding.key} onClick={onSelect ? () => onSelect(holding.symbol, false) : undefined}
                     className={`border-t border-line text-[13.5px] first:border-t-0 ${onSelect ? 'cursor-pointer hover:bg-fill has-[:focus-visible]:bg-fill' : ''}`}>
-                    <td className={`h-8 ${widths ? '' : 'w-full max-w-0'} ${SYMBOL_CELL} text-[14px] font-[560] text-ink-1`}>{onSelect ? <button type="button" aria-haspopup="dialog" aria-label={`查看 ${holding.symbol} 持仓与目标`}
+                    <td className={`h-8 max-w-0 ${SYMBOL_CELL} text-[14px] font-[560] text-ink-1`}>{onSelect ? <button type="button" aria-haspopup="dialog" aria-label={`查看 ${holding.symbol} 持仓与目标`}
                       onClick={event => { event.stopPropagation(); onSelect(holding.symbol, event.detail === 0) }}
                       className="block min-h-8 w-full cursor-pointer text-left focus-visible:rounded-sm focus-visible:outline-2 focus-visible:outline-accent">
                       <OverflowText text={holding.symbol} className="block" />
@@ -243,6 +244,8 @@ export function HoldingsPreviewTable({
         </table>
         {guide && <div aria-hidden="true" className="pointer-events-none absolute z-[2] w-px bg-accent" style={guide} />}
       </div>
+      {!!holdings?.length && <EdgeScrollHints target={viewport} label="持仓表" stickyHeader />}
+    </div>
   )
 }
 
