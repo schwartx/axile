@@ -78,6 +78,22 @@ def test_removed_symbol_needs_closing():
     assert (plan.rows[0].action, plan.rows[0].side) == ("close", "buy")
 
 
+def test_partial_target_preserves_known_quantity_and_real_close():
+    positions = [
+        {"symbol": "c2701", "volume": 3, "direction": "多头"},
+        {"symbol": "m2701", "volume": 1, "direction": "空头"},
+        {"symbol": "rb2705", "volume": 2, "direction": "多头"},
+    ]
+    plan = plan_executable_target(
+        positions, {}, {"c2701": 3}, 1_000_000, target_mode="quantity", closed_symbols=["rb2705"]
+    )
+    assert plan.off_symbol_count == 1
+    assert [(row.symbol, row.target_quantity, row.action) for row in plan.rows] == [
+        ("m2701", 0, "close"),
+        ("c2701", 3, "aligned"),
+    ]
+
+
 def test_empty_target_and_book_are_ready():
     plan = _plan([], {}, {})
     assert plan.off_symbol_count == 0

@@ -78,8 +78,10 @@ fn public(
         "execution_id": snapshot["execution_id"],
         "context_account_id": snapshot["account_id"],
     });
-    if let Some(prices) = snapshot.get("sizing_prices") {
-        view["sizing_prices"] = prices.clone();
+    for field in ["sizing_prices", "portfolio_closed_symbols"] {
+        if let Some(value) = snapshot.get(field) {
+            view[field] = value.clone();
+        }
     }
     view
 }

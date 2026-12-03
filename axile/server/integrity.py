@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
 from axile.channels.contracts import CanonicalizeSymbol
@@ -84,6 +84,7 @@ def plan_executable_target(
     *,
     canonicalize_symbol: CanonicalizeSymbol = lambda symbol: symbol,
     target_mode: TargetMode = "weight",
+    closed_symbols: Iterable[str] = (),
 ) -> ExecutableTarget:
     """比较已记录的目标数量与实际净仓；权重仅用于展示。
 
@@ -95,6 +96,8 @@ def plan_executable_target(
         账户口径目标权重，用于展示。
     target_quantities : Mapping[str, float]
         同一份完整换算证据中的目标数量，必须覆盖全部目标品种。
+    closed_symbols : Iterable[str]
+        目标计算前因休市跳过的合约，缺失数量不能视为零仓。
     equity : float
         账户总权益，用于计算展示权重。
     canonicalize_symbol : CanonicalizeSymbol
@@ -138,7 +141,8 @@ def plan_executable_target(
                 )
 
     rows = []
-    for symbol in weights.keys() | quantities.keys() | cur_lots.keys():
+    closed = {canonicalize_symbol(symbol) for symbol in closed_symbols}
+    for symbol in (weights.keys() | quantities.keys() | cur_lots.keys()) - closed:
         current = cur_lots.get(symbol, 0.0)
         target = quantities.get(symbol, 0.0)
         aligned = abs(current - target) <= _QTY_EPS
@@ -168,4 +172,5 @@ def plan_executable_target(
         ),
         reverse=True,
     )
-    return ExecutableTarget(weights, quantities, sum(not row.aligned for row in rows), tuple(rows))
+    off = sum(not row.aligned for row in rows)
+    return ExecutableTarget(weights, quantities, None if closed and off == 0 else off, tuple(rows))
