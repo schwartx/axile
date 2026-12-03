@@ -52,6 +52,8 @@ MODULE_LOG_LEVELS = {
     "asyncio": logging.WARNING,
     "threading": logging.WARNING,
     "urllib3": logging.WARNING,
+    "httpx": logging.WARNING,
+    "httpcore": logging.WARNING,
     "uvicorn.access": logging.WARNING,
     "starlette.middleware.errors": logging.WARNING,
     "sqlalchemy": logging.WARNING,

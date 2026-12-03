@@ -1,3 +1,4 @@
+import { priceTicks, timeAtX, timeX, valueAtY } from '@/components/viz/canvasViewport'
 import type { ReplayGap, ReplayOrder, ReplayQuote, ReplayRange, ReplayTrade } from '@/features/replay/types'
 
 export interface ReplayChartLayout { left: number; right: number; top: number; bottom: number; priceX: number; cobX: number; ordX: number; columns: boolean }
@@ -23,29 +24,23 @@ export function replayChartLayout(width: number, height: number, priceAxisWidth 
 }
 
 /** 坐标刻度使用规整间隔，按序号计算以避免反复累加浮点价差。 */
-export function replayPriceTicks(view: ReplayPriceView, height: number): number[] {
-  const spacing = Math.max(view.tick, (view.max - view.min) / Math.max(2, Math.floor(height / 24)))
-  const magnitude = 10 ** Math.floor(Math.log10(spacing))
-  const step = [1, 2, 5, 10].find(value => value * magnitude >= spacing)! * magnitude
-  const first = Math.ceil(view.min / step), last = Math.floor(view.max / step)
-  return Array.from({ length: Math.max(0, last - first + 1) }, (_, index) => Number(((first + index) * step).toPrecision(15)))
-}
+export const replayPriceTicks = priceTicks
 
 export function replayPriceY(price: number, view: ReplayPriceView, layout: ReplayChartLayout): number {
   return layout.top + (view.max - price) / (view.max - view.min) * (layout.bottom - layout.top)
 }
 
 export function replayYPrice(y: number, view: ReplayPriceView, layout: ReplayChartLayout): number {
-  return view.max - (y - layout.top) / (layout.bottom - layout.top) * (view.max - view.min)
+  return valueAtY(y, view, layout)
 }
 
 export function replayTimeX(timeUs: number, range: ReplayRange, layout: ReplayChartLayout): number {
-  return layout.left + (timeUs - range.start_us) / (range.end_us - range.start_us) * (layout.right - layout.left)
+  return timeX(timeUs, layout, { start: range.start_us, end: range.end_us })
 }
 
 export function replayXTime(x: number, range: ReplayRange, layout: ReplayChartLayout): number {
-  const ratio = Math.max(0, Math.min(1, (x - layout.left) / (layout.right - layout.left)))
-  return Math.min(range.end_us - 1, Math.round(range.start_us + ratio * (range.end_us - range.start_us)))
+  const time = Math.round(timeAtX(x, layout, { start: range.start_us, end: range.end_us }))
+  return Math.max(range.start_us, Math.min(range.end_us - 1, time))
 }
 
 export function depthGap(gaps: ReplayGap[], timeUs: number, symbol: string): boolean {

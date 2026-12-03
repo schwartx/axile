@@ -10,13 +10,13 @@ Notes
 import asyncio
 import os
 import signal
+import ssl
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Any, Literal
 from urllib.parse import parse_qsl, urlsplit
 from zoneinfo import ZoneInfo
 
-import aiohttp
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response, status
 from loguru import logger
 from msgspec import Meta
@@ -227,14 +227,25 @@ async def test_feishu(payload: Annotated[FeishuTestRequest, Depends(json_body(Fe
     if not key:
         return {"ok": False, "message": "请先填写飞书机器人 key"}
 
+    import httpx
+
     data = {"msg_type": "interactive", "card": build_test_card()}
     try:
-        timeout = aiohttp.ClientTimeout(total=_HTTP_TIMEOUT_SECONDS)
-        async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.post(f"{_FEISHU_HOOK_BASE}{key}", json=data) as res:
-                result = await res.json()
+        async with (
+            asyncio.timeout(_HTTP_TIMEOUT_SECONDS),
+            httpx.AsyncClient(
+                timeout=None,
+                verify=ssl.create_default_context(),
+                trust_env=False,
+                follow_redirects=True,
+                max_redirects=10,
+            ) as client,
+        ):
+            response = await client.post(f"{_FEISHU_HOOK_BASE}{key}", json=data)
+            result = response.json()
     except Exception as exc:  # noqa: BLE001 - 网络/解析异常统一转为失败结果
-        return {"ok": False, "message": f"推送失败：{exc}"}
+        detail = str(exc).replace(key, "[已隐藏]")
+        return {"ok": False, "message": f"推送失败：{detail}"}
 
     ok = isinstance(result, dict) and (result.get("code") == 0 or result.get("StatusMessage") == "success")
     if ok:

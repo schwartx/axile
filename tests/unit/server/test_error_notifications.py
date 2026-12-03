@@ -2,6 +2,7 @@
 
 import asyncio
 
+import httpx
 import pytest
 
 from axile.server import error_notifications
@@ -10,6 +11,28 @@ from axile.server import error_notifications
 @pytest.fixture(autouse=True)
 def isolate_notification_state(monkeypatch):
     monkeypatch.setattr(error_notifications, "record_system_notification_result", lambda _state: None)
+
+
+def test_external_ip_falls_back_and_follows_redirects(monkeypatch: pytest.MonkeyPatch) -> None:
+    """外部探测保留故障回退与重定向。"""
+    paths = []
+    async_client = httpx.AsyncClient
+
+    async def respond(request: httpx.Request) -> httpx.Response:
+        paths.append((request.url.host, request.url.path))
+        if request.url.host == "ip.sb":
+            raise httpx.ConnectError("probe unavailable")
+        if request.url.path == "/":
+            return httpx.Response(302, headers={"Location": "/ip"})
+        return httpx.Response(200, text="192.0.2.5")
+
+    def make_client(**kwargs):
+        assert kwargs["trust_env"] is False
+        return async_client(transport=httpx.MockTransport(respond), **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", make_client)
+    assert asyncio.run(error_notifications.get_external_ip()) == "192.0.2.5"
+    assert paths == [("ip.sb", "/"), ("ifconfig.me", "/"), ("ifconfig.me", "/ip")]
 
 
 def test_send_feishu_error_logs_sender_failure(monkeypatch: pytest.MonkeyPatch) -> None:

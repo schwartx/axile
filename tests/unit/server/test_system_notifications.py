@@ -7,6 +7,7 @@ import sqlite3
 import urllib.request
 from contextlib import closing
 
+import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -120,26 +121,40 @@ def test_default_function_template_formats_quota_card_without_exception(monkeypa
 
 def test_default_trial_can_use_saved_key(client, monkeypatch):
     captured = []
+    async_client = httpx.AsyncClient
 
-    class Response:
-        async def __aenter__(self):
-            return self
+    async def respond(request: httpx.Request) -> httpx.Response:
+        captured.append(request)
+        return httpx.Response(200, json={"code": 0})
 
-        async def __aexit__(self, *args):
-            return False
+    def make_client(**kwargs):
+        assert kwargs["trust_env"] is False
+        return async_client(transport=httpx.MockTransport(respond), **kwargs)
 
-        async def json(self):
-            return {"code": 0}
-
-    class Session(Response):
-        def post(self, url, json):
-            captured.append(url)
-            return Response()
-
-    monkeypatch.setattr(init_module.aiohttp, "ClientSession", lambda **kwargs: Session())
+    monkeypatch.setattr(httpx, "AsyncClient", make_client)
     assert client.post("/api/v1/init/test-feishu", json={"key": None}).json()["ok"]
-    assert captured[0].endswith("/saved-key")
     assert not client.post("/api/v1/init/test-feishu", json={"key": ""}).json()["ok"]
+    (request,) = captured
+    assert request.method == "POST"
+    assert request.url.path.endswith("/saved-key")
+    payload = json.loads(request.content)
+    assert payload["msg_type"] == "interactive"
+    assert payload["card"]["header"]["title"]["content"] == "🔔 axile 告警联通测试"
+
+
+def test_feishu_trial_redacts_webhook_key_on_failure(client, monkeypatch):
+    async_client = httpx.AsyncClient
+
+    async def fail(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError(f"request failed for {request.url}", request=request)
+
+    monkeypatch.setattr(
+        httpx, "AsyncClient", lambda **kwargs: async_client(transport=httpx.MockTransport(fail), **kwargs)
+    )
+    response = client.post("/api/v1/init/test-feishu", json={"key": "private-hook"}).json()
+    assert not response["ok"]
+    assert "[已隐藏]" in response["message"]
+    assert "private-hook" not in response["message"]
 
 
 def test_latest_result_is_persistent_and_older_completions_cannot_overwrite(client, monkeypatch, native_database):

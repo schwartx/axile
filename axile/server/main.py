@@ -30,8 +30,7 @@ _LOOPBACK_ALIASES = frozenset({"localhost"})
 if sys.platform == "win32":
     import asyncio
 
-    # NOTE: Windows 下 uvicorn 配合 aiohttp 仍可能踩到 ProactorEventLoop 的
-    # 兼容性问题，这里统一切回 Selector 策略以保持服务端行为稳定。
+    # 保留 Windows 上服务端现有的 Selector 事件循环策略。
     asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
 
