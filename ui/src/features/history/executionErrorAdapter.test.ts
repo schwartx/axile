@@ -39,6 +39,11 @@ test('event-only catalog evidence preserves phase reason symbols and elapsed tim
   expect(info.text).toContain(raw)
   expect(catalogEvidence({ ...event, event_type: 'instruments_failed' })?.label).toContain('合约资料失败')
 })
+test('catalog evidence formats milliseconds and omits the repeated phase label', () => {
+  const item = catalogEvidence({ id: 2, event_type: 'instruments_ready', reason_code: 'CATALOG.READY',
+    details: { message: '合约资料就绪', symbols: ['c2701', 'm2701'], elapsed_seconds: 0.030999999959021807 } } as unknown as ExecutionEvent)
+  expect(item?.value).toBe('原因代码：CATALOG.READY\n品种：c2701、m2701\n耗时：31 毫秒')
+})
 test('missing historical originals are explicitly described', () => {
   expect(buildExecutionErrorInfo({ accountId: 7 }).text).toContain('历史未保存的内容无法补回')
 })

@@ -353,6 +353,24 @@ class TestSubmitAndTrackOrderProjection:
         assert tracker.add_order.call_args.args == (order,)
         assert tracker.add_order.call_args.kwargs["position_side"] == "LONG"
 
+    def test_submission_audit_uses_channel_price(self):
+        executor = self._executor(min_notional=0.0)
+        order = Mock(order_id="oid", price=101.0, extra={})
+        executor.place_order.return_value = order
+
+        submit_and_track_order(
+            executor,
+            MagicMock(),
+            OrderDirection.SELL,
+            OrderType.LIMIT,
+            1.0,
+            0.0,
+            target_volume=-1.0,
+            current_volume=0.0,
+        )
+
+        assert executor.emit_audit_event.call_args.kwargs["details"]["order"]["price"] == 101.0
+
     def test_pure_reduce_injects_reduce_only(self):
         """纯减仓 sub-min 应注入 reduce_only 后照常下单."""
         executor = self._executor()

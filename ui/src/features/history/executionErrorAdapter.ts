@@ -1,3 +1,4 @@
+import { formatDuration } from '@/components/ui/duration'
 import { errorValueText, shortErrorReason, type ErrorEvidence, type ErrorInfo } from '@/lib/errorInfo'
 import type { ExecuteRecord, ExecutionEvent, ExecutionArtifact, ExecutionStatus } from '@/types/api'
 
@@ -60,11 +61,15 @@ export function catalogEvidence(event: ExecutionEvent): ErrorEvidence | null {
   const label = catalogLabels[event.event_type]
   if (!label) return null
   const d = event.details
+  const elapsed = d.elapsed_seconds
+  const duration = typeof elapsed === 'number'
+    ? elapsed > 0 && elapsed < 1 ? `${Math.round(elapsed * 1000)} 毫秒` : formatDuration(elapsed, elapsed % 1 === 0 ? 0 : 2)
+    : null
   return { label: `${label} · 事件 ${event.id ?? event.seq}`, value: [
-    d.message == null ? null : errorValueText(d.message),
+    d.message == null || d.message === label ? null : errorValueText(d.message),
     `原因代码：${event.reason_code}`,
-    d.symbols == null ? null : `品种：${errorValueText(d.symbols)}`,
-    d.elapsed_seconds == null ? null : `耗时：${d.elapsed_seconds} 秒`,
+    d.symbols == null ? null : `品种：${Array.isArray(d.symbols) ? d.symbols.join('、') : errorValueText(d.symbols)}`,
+    duration == null ? null : `耗时：${duration}`,
   ].filter(item => item != null).join('\n') }
 }
 

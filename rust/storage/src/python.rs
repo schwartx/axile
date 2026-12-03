@@ -188,6 +188,7 @@ fn execution_result_view(py: Python<'_>, request_json: &str) -> PyResult<Py<PyAn
             Ok(crate::execution_view::build(
                 &request["result"],
                 &request["before_account_assets"],
+                crate::execution_view::OrderPrices::Confirmed,
             ))
         })
         .map_err(raise)?;
