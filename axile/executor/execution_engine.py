@@ -318,8 +318,15 @@ class ExecutionEngine:
             return
         captured_at, quotes = self._reference_quotes
         first_ticks = output.first_ticks
+        # 休市结果携带的缓存盘口可以保留，但不能决定本轮回放的时间基准。
         first_tick_time = min(
-            (tick.timestamp for tick in first_ticks.values() if tick.book_valid and tick.timestamp > 0),
+            (
+                tick.timestamp
+                for symbol, tick in first_ticks.items()
+                if output.symbol_results[symbol].reason_code != COMMON_SESSION_CLOSED
+                and tick.book_valid
+                and tick.timestamp > 0
+            ),
             default=None,
         )
         references = {}

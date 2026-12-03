@@ -16,6 +16,7 @@ from axile.executor.models.unified_account_assets import PositionDirection
 from axile.executor.models.unified_input import UnifiedStandardInput
 from axile.executor.models.unified_input_accounts import GMAccountConfig
 from axile.executor.models.unified_order import OrderDirection, OrderType, TradeRecord, UnifiedOrder
+from axile.executor.session_closed import COMMON_SESSION_CLOSED, SESSION_CLOSED_MESSAGE
 from tests.unit.executor.test_base_executor_symbol_dispatch import _assets, _price, _TestExecutor
 
 SELL = "rb2610"
@@ -85,7 +86,7 @@ def buy_result():
     return result(symbol=BUY, start=0, observed=1400, target=1400, filled=1400, direction=OrderDirection.BUY)
 
 
-@pytest.mark.parametrize("reference", ["missing", "fresh", "stale", "late_order"])
+@pytest.mark.parametrize("reference", ["missing", "fresh", "stale", "late_order", "closed_symbol"])
 def test_common_planning_does_not_wait_for_unchanged_quantity_quote(monkeypatch, reference):
     e = engine([assets(sell=900, buy=1), assets(buy=1)], "external-plugin")
     owner = e._owner
@@ -94,9 +95,21 @@ def test_common_planning_does_not_wait_for_unchanged_quantity_quote(monkeypatch,
     reference_age = 11_000 if reference == "stale" else 1000
     cached = replace(_price(BUY), timestamp=order_quote.timestamp - reference_age)
 
+    targets = {SELL: 500, BUY: 1}
+    closed = "hc2610"
+    if reference == "closed_symbol":
+        targets[closed] = 1
+        closed_quote = replace(_price(closed), timestamp=order_quote.timestamp - 60_000)
+        monkeypatch.setattr(owner, "_quotes", {closed: closed_quote}, raising=False)
+        monkeypatch.setattr(
+            e,
+            "_symbol_session_block",
+            lambda symbol: (COMMON_SESSION_CLOSED, SESSION_CLOSED_MESSAGE) if symbol == closed else None,
+        )
+
     def planning_quotes(symbols, reference_symbols, capture):
         assert symbols == [SELL]
-        assert reference_symbols == (SELL, BUY)
+        assert reference_symbols == tuple(targets)
         market_data = owner.get_market_data(symbols)
         capture(now, {} if reference == "missing" else {BUY: cached})
         return market_data
@@ -116,14 +129,18 @@ def test_common_planning_does_not_wait_for_unchanged_quantity_quote(monkeypatch,
     )
     monkeypatch.setattr(e, "_run_prepared_symbol_algorithms", dispatch)
 
-    output = e.run(replace(inputs(e), target_mode="quantity", curr_target={SELL: 500, BUY: 1}))
+    output = e.run(replace(inputs(e), target_mode="quantity", curr_target=targets))
+
+    if reference == "closed_symbol":
+        assert output.symbol_results[closed].reason_code == COMMON_SESSION_CLOSED
+        assert output.first_ticks[closed] == closed_quote
 
     assert owner.market_data_requests == [[SELL]]
     assert output.symbol_results[SELL].status == ExecutionStatus.SUCCEEDED
     noop = output.symbol_results[BUY]
     assert noop.status == ExecutionStatus.NOOP
     assert noop.sizing is not None and noop.sizing.target_quantity == 1
-    if reference == "fresh":
+    if reference in {"fresh", "closed_symbol"}:
         assert output.extra["replay_reference_quotes"] == {
             BUY: {"price": cached.last_price, "timestamp": cached.timestamp}
         }
