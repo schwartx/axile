@@ -131,7 +131,9 @@ export interface HoldingTarget {
 
 /** 目标只认冻结的换算结果；对照接口按行情估算的数量不充当执行记录。 */
 export function holdingTarget(target: TargetWeightSnapshot | null, symbol: string): HoldingTarget {
-  if (!target?.calculated_at) return { weight: null, quantity: null, evidence: null }
+  if (!target?.calculated_at || target.portfolio_closed_symbols?.some(closed => sameHoldingSymbol(closed, symbol))) {
+    return { weight: null, quantity: null, evidence: null }
+  }
   const evidence = symbolEntry(target.sizing?.rows, symbol) ?? null
   if (target.target_mode === 'quantity') {
     const raw = finite(symbolEntry(target.raw_targets, symbol) ?? 0)

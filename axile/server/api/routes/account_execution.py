@@ -119,6 +119,7 @@ async def account_rebalance_plan(account_id: int) -> dict[str, Any]:
         float(total_asset) if isinstance(total_asset, (int, float)) else 0.0,
         target_mode=mode,
         canonicalize_symbol=plugin.canonicalize_symbol,
+        closed_symbols=public_target.get("portfolio_closed_symbols", ()),
     )
     return {
         "rows": [

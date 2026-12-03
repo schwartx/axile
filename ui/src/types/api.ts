@@ -661,6 +661,8 @@ export interface TargetSizing {
 export type TargetMode = 'weight' | 'quantity'
 
 export interface TargetWeightSnapshot {
+  /** 因休市从这份计算中跳过的合约。 */
+  portfolio_closed_symbols?: string[]
   target_mode?: TargetMode
   raw_targets?: LatestWeights
   weights: LatestWeights

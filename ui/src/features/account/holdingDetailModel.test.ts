@@ -50,6 +50,12 @@ describe('品种身份与持仓入口', () => {
 })
 
 describe('目标依据', () => {
+  it('休市跳过的合约没有目标手数，完整目标省略的合约按零手', () => {
+    const partial: TargetWeightSnapshot = { ...target, target_mode: 'quantity', raw_targets: {},
+      portfolio_closed_symbols: ['DCE.c2611'] }
+    expect(holdingTarget(partial, 'c2611').quantity).toBeNull()
+    expect(holdingTarget(partial, 'm2701').quantity).toBe(0)
+  })
   it('优先冻结的目标数量，不使用最新市值重新计算', () => {
     expect(holdingTarget(target, 'DCE.c2611').quantity).toBe(-20)
     expect(holdingTarget({ ...target, quantities: { c2611: -99 } }, 'c2611').quantity).toBe(-20)

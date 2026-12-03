@@ -237,6 +237,7 @@ export function AccountDetail({
       ? '暂无有效行情 · 偏离未计算'
       : rebalanceHeadline(comparison.data, holdingsCount)
   const targetCount = weights.data ? portfolioTargetSummary(weights.data).activeCount : 0
+  const closedTargetCount = weights.data?.portfolio_closed_symbols?.length ?? 0
   const currentHoldings = holdingPreviewRows(positions, observedTotalAsset(latestAssets, item.total_asset), weights.data, positionsObserved, quantityComparison?.rows)
   const state = stateVerdict({ ...item, is_started: isStarted }, false)
   const gate = gateOf({ ...item, is_started: isStarted })
@@ -683,7 +684,8 @@ export function AccountDetail({
                 {driftHeadline}
               </div>
               <div className="mt-1.5 text-[14px] text-ink-2">
-                当前 {!latestAssets ? '尚未查询' : holdingsCount == null ? '待刷新' : holdingsCount === 0 ? '空仓' : `${holdingsCount} 只`} · 目标 {weights.data?.calculated_at ? `${targetCount} 只` : '尚未计算'}
+                当前 {!latestAssets ? '尚未查询' : holdingsCount == null ? '待刷新' : holdingsCount === 0 ? '空仓' : `${holdingsCount} 只`} · 目标 {targetCount > 0 || (weights.data?.calculated_at && !closedTargetCount) ? `${targetCount} 只` : '尚未计算'}
+                {closedTargetCount > 0 && ` · ${closedTargetCount} 只休市跳过`}
               </div>
               {plan.off > 0 && (
                 <>

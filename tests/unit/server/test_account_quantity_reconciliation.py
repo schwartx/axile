@@ -18,9 +18,12 @@ from tests.unit.server._execution_test_support import build_account
 
 @pytest.mark.parametrize("mode", ["weight", "quantity"])
 @pytest.mark.parametrize("reuse_previous", [False, True])
-@pytest.mark.parametrize("ready,current,expected", [(True, 0, 0), (True, 1, 1), (False, 0, None)])
+@pytest.mark.parametrize(
+    "ready,current,expected,closed",
+    [(True, 0, 0, False), (True, 1, 1, False), (False, 0, None, False), (True, 1, None, True)],
+)
 def test_all_account_views_use_one_recorded_quantity(
-    native_database, monkeypatch, mode, reuse_previous, ready, current, expected
+    native_database, monkeypatch, mode, reuse_previous, ready, current, expected, closed
 ):
     path = native_database
     monkeypatch.setattr(db, "database_path", lambda: str(path))
@@ -36,7 +39,8 @@ def test_all_account_views_use_one_recorded_quantity(
         (to_us(stamp), to_us(stamp)),
     )
     sql(path, "INSERT INTO portfolioaccount(account_id,portfolio_id,created_at_us) VALUES(1,7,?)", (to_us(stamp),))
-    raw = {"SM2701": 0.02}
+    raw = {} if closed else {"SM2701": 0.02}
+    metadata = {"portfolio_closed_symbols": ["SM2701"]} if closed else {}
     native_store_call(
         path,
         "target_operation",
@@ -50,13 +54,16 @@ def test_all_account_views_use_one_recorded_quantity(
             "source": "execution",
             "execution_id": "sized",
             "calculated_at": stamp,
+            **metadata,
         },
     )
     persist_result(
         path,
         {
             "status": "NOOP",
-            "symbol_results": {
+            "symbol_results": {}
+            if closed
+            else {
                 "SM701": {
                     "status": "NOOP",
                     "sizing": {
@@ -86,6 +93,7 @@ def test_all_account_views_use_one_recorded_quantity(
                 "target_mode": mode,
                 "source": "manual",
                 "calculated_at": stamp,
+                **metadata,
             },
         )
     native_store_call(
@@ -119,13 +127,17 @@ def test_all_account_views_use_one_recorded_quantity(
         target = client.get("/account/1/target_snapshot")
         assert target.status_code == 200, target.text
         target = target.json()
-        assert target["quantities"] == ({"SM701": 0} if ready else None)
+        if closed:
+            assert target["quantities"] == (None if reuse_previous else {})
+        else:
+            assert target["quantities"] == ({"SM701": 0} if ready else None)
+        assert target.get("portfolio_closed_symbols") == (["SM2701"] if closed else None)
         plan = client.get("/account/1/rebalance_plan")
         assert plan.status_code == 200, plan.text
         plan = plan.json()
         assert plan["target_mode"] == mode
         assert plan["off_symbol_count"] == expected
-        if ready:
+        if ready and not closed:
             assert plan["rows"][0]["target_quantity"] == 0
             assert plan["rows"][0]["action"] == ("aligned" if current == 0 else "close")
         else:

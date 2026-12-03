@@ -43,6 +43,12 @@ test('未就绪的对账不显示空仓或无需下单', () => {
   }
 })
 
+test('部分目标未计算时仍展示可对账的行', () => {
+  const html = render({ ...plan, off_symbol_count: null })
+  expect(html).toContain('SM701')
+  expect(html).toContain('无需下单')
+})
+
 test('真实空目标和空仓仍显示空仓', () => {
   expect(render({ ...plan, rows: [] })).toContain('当前空仓，且无目标持仓')
 })

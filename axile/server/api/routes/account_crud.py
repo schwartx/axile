@@ -529,6 +529,7 @@ async def account_dashboard(sched: SchedDep, archived: bool = False, include_arc
                 _safe_total_asset(assets),
                 target_mode=target_mode,
                 canonicalize_symbol=plugin.canonicalize_symbol,
+                closed_symbols=target.get("portfolio_closed_symbols", ()),
             ).off_symbol_count
 
         signal_reconciliation_pending = None
