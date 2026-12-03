@@ -177,6 +177,16 @@ test('权重模式的买卖统计与百分比行保留', () => {
   expect(html).not.toContain('逐品种缩放')
 })
 
+test('仓位百分比整段使用对应的多空方向色', () => {
+  const holdings = holdingPreviewRows([
+    { symbol: 'm2701', direction: '空头', volume: 2, market_value: 58900 },
+    { symbol: 'c2701', direction: '多头', volume: 2, market_value: 39500 },
+  ], 100000, null, true)
+  const html = renderToStaticMarkup(createElement(HoldingsComparison, { table: { holdings } }))
+  expect(html).toContain('class="text-down">空58.9%</span>')
+  expect(html).toContain('class="text-up">多39.5%</span>')
+})
+
 test('数量和市值并列显示同一快照的仓位', () => {
   const holdings = signalHoldingPreviewRows([
     { symbol: '600036.SH', direction: '多头', volume: 200, available_volume: 200, market_value: 8528 },

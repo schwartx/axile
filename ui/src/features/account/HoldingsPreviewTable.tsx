@@ -214,7 +214,8 @@ export function HoldingsPreviewTable({
                 const value = holding.value == null ? '—' : withCurrency(fmtMoney(holding.value), currency)
                 const targetQuantity = holding.quantityTarget?.target_quantity ?? holding.snapshotQuantity
                 const targetValue = quantityMode ? quantityText(targetQuantity, quantityLabel) : weight
-                const targetTone = quantityMode && targetQuantity ? targetDirectionClass(targetQuantity) : undefined
+                const directionValue = quantityMode ? targetQuantity : holding.weight
+                const targetTone = directionValue ? targetDirectionClass(directionValue) : undefined
                 return (
                   <tr key={holding.key} onClick={onSelect ? () => onSelect(holding.symbol, false) : undefined}
                     className={`border-t border-line text-[13.5px] first:border-t-0 ${onSelect ? 'cursor-pointer hover:bg-fill has-[:focus-visible]:bg-fill' : ''}`}>
