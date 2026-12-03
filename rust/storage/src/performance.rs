@@ -660,6 +660,7 @@ mod tests {
              CREATE TABLE business_asset_binding(record_id INTEGER,path TEXT,asset_id TEXT);
              CREATE TABLE business_asset_snapshot(asset_id TEXT,total_asset REAL,observation_valid INTEGER);
              CREATE TABLE execution_symbol_result(record_id INTEGER,path TEXT,map_key TEXT,ordinal INTEGER,tick_recorded INTEGER,sizing_recorded INTEGER);
+             CREATE TABLE execution_extension(record_id INTEGER,extra JSON);
              CREATE TABLE execution_symbol_tick(record_id INTEGER,path TEXT,map_key TEXT,ordinal INTEGER,bids JSON,asks JSON,last_price REAL,book_valid INTEGER);
              CREATE TABLE execution_symbol_sizing(record_id INTEGER,path TEXT,sizing_mode TEXT,status TEXT,target_quantity REAL,equity REAL,unit_notional REAL,reference_price REAL,unit_multiplier REAL,conversion_recorded INTEGER);
              CREATE TABLE execution_symbol_conversion(record_id INTEGER,path TEXT,rate REAL);
@@ -1064,6 +1065,56 @@ mod tests {
         assert_eq!(result["30"]["observation_count"], 3);
         assert_eq!(result["30"]["skips"]["missing_ticks"], 1);
         assert_eq!(result["all"]["baseline"], "2026-01-01T02:00:00.000000Z");
+    }
+
+    #[test]
+    fn settlement_reference_closes_previous_replay_symbol() {
+        let connection = fixture();
+        insert(
+            &connection,
+            1,
+            "2026-01-01T10:00:00",
+            Some(100.0),
+            true,
+            Some(10.0),
+        );
+        insert(
+            &connection,
+            2,
+            "2026-01-02T10:00:00",
+            Some(100.0),
+            true,
+            None,
+        );
+        connection
+            .execute_batch(
+                "UPDATE execution_input_target SET map_key='B' WHERE input_id='2';
+             INSERT INTO execution_symbol_tick VALUES(2,'/first_ticks/B','B',0,NULL,NULL,20,1);",
+            )
+            .unwrap();
+        assert_eq!(
+            calculate(&connection, true)["all"]["skips"]["missing_ticks"],
+            1
+        );
+        connection
+            .execute(
+                "INSERT INTO execution_extension VALUES(2,?1)",
+                [serde_json::json!({"replay_reference_quotes":{
+                    "A":{"price":11,"timestamp":1767319199000i64},
+                    "B":{"price":500,"timestamp":1767319199000i64}
+                }})
+                .to_string()],
+            )
+            .unwrap();
+        let observation = crate::fact_observation::ObservationReader::new(&connection)
+            .unwrap()
+            .read(1, 2)
+            .unwrap();
+        assert_eq!(observation.prices["A"], 11.0);
+        assert_eq!(observation.prices["B"], 20.0);
+        let result = calculate(&connection, true);
+        assert_eq!(result["all"]["used_record_count"], 2);
+        assert_eq!(result["all"]["target_used_record_count"], 2);
     }
 
     #[test]

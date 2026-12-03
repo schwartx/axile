@@ -141,13 +141,17 @@ def _handle_prepare(request: WorkerBackendRequest, state: _WorkerBackendState) -
         _clear_worker_termination(state, request.execution_id)
 
 
-def _capture_before_account_snapshot(executor: object) -> dict[str, object] | None:
+def _capture_before_account_snapshot(
+    executor: object, *, standard_input: UnifiedStandardInput | None = None
+) -> dict[str, object] | None:
     """执行前拉取一次账户快照作为对账基线（worker 同步路径）.
 
     Parameters
     ----------
     executor : object
         已就绪的执行器实例。
+    standard_input : UnifiedStandardInput or None
+        调仓输入，供渠道选择账户快照的取价方式。
 
     Returns
     -------
@@ -159,7 +163,10 @@ def _capture_before_account_snapshot(executor: object) -> dict[str, object] | No
     if not callable(get_account_assets):
         return None
     try:
-        assets = cast(UnifiedAccountAssets, get_account_assets())
+        if standard_input is not None and isinstance(executor, AbstractExecutor):
+            assets = executor._get_pre_execute_account_assets(standard_input)
+        else:
+            assets = cast(UnifiedAccountAssets, get_account_assets())
     except Exception as exc:  # noqa: BLE001
         if bool(getattr(exc, "requires_session_recovery", False)):
             raise
@@ -381,7 +388,7 @@ def _execute_trade_with_audit(
         )
 
     if started is None:
-        write_audit(_capture_before_account_snapshot(executor))
+        write_audit(_capture_before_account_snapshot(executor, standard_input=standard_input))
         return cast(UnifiedStandardOutput, execute(standard_input, cleanup=False, retain_runtime=True, **options))
 
     audit_attempted = False

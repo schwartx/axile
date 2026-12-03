@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import math
 import os
+from collections.abc import Callable
 from typing import TYPE_CHECKING, cast
 
 from axile.channels import get_channel
@@ -63,6 +64,33 @@ class AbstractExecutorCapabilityMixin:
     def market_data_now(self) -> float:
         """返回行情校验时钟；仿真渠道覆盖为回放时间。"""
         return get_default_clock().time()
+
+    def _get_planning_market_data(
+        self,
+        symbols: list[str],
+        reference_symbols: tuple[str, ...],
+        capture_references: Callable[[float, dict[str, UnifiedPriceData]], None],
+    ) -> dict[str, UnifiedPriceData]:
+        """获取必需报价；渠道可以回调交付采样时刻和已有参考价，无需等待参考价。"""
+        return dict(_executor(self).get_market_data(symbols)) if symbols else {}
+
+    def _calculate_quantity_without_market_data(
+        self, target: float, assets: UnifiedAccountAssets, trade_rule: dict[str, object], *, symbol: str
+    ) -> TargetSizingDecision | None:
+        """仅在渠道可完全依靠已有资料换算目标数量时返回定量结果。"""
+        return None
+
+    def _price_quantity_from_reference(
+        self, target: float, quote: UnifiedPriceData, assets: UnifiedAccountAssets, trade_rule: dict[str, object]
+    ) -> TargetSizingDecision:
+        """用冻结参考价补齐定手数的金额证据。"""
+        return _executor(self)._calculate_generic_sizing(
+            target, quote.last_price, assets, trade_rule, symbol=quote.symbol
+        )
+
+    def _get_pre_execute_account_assets(self, standard_input: UnifiedStandardInput) -> UnifiedAccountAssets:
+        """读取本次调仓开始前的账户证据。"""
+        return _executor(self).get_account_assets()
 
     def market_data_error(
         self, quote: UnifiedPriceData | None, *, purpose: MarketDataPurpose = "order", now: float | None = None

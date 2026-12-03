@@ -307,6 +307,19 @@ class TQRuntime:
             raise RuntimeError(f"TQ 行情订阅失败 {symbol}: {error}") from error
         raise TimeoutError(f"TQ 首次行情订阅超时: {symbol}")
 
+    def cached_quote_snapshots(self, symbols: list[str]) -> dict[str, dict[str, object]]:
+        """仅读取已经收到的持仓行情，忙时保留缺价。"""
+        if not symbols or not self._quote_condition.acquire(blocking=False):
+            return {}
+        try:
+            return {
+                symbol: deepcopy(state.snapshot)
+                for symbol in symbols
+                if (state := self._subscriptions.get(symbol)) is not None and state.snapshot is not None
+            }
+        finally:
+            self._quote_condition.release()
+
     def close(self) -> None:
         """停止事件泵并关闭 TqApi."""
         if self._stopped.is_set():

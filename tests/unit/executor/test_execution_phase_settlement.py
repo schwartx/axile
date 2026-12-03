@@ -1,6 +1,7 @@
 """复用已有账户查询统一阶段与收尾结果，保持各渠道正常调度路径。"""
 
 import json
+from dataclasses import replace
 from unittest.mock import Mock
 
 import pytest
@@ -15,7 +16,7 @@ from axile.executor.models.unified_account_assets import PositionDirection
 from axile.executor.models.unified_input import UnifiedStandardInput
 from axile.executor.models.unified_input_accounts import GMAccountConfig
 from axile.executor.models.unified_order import OrderDirection, OrderType, TradeRecord, UnifiedOrder
-from tests.unit.executor.test_base_executor_symbol_dispatch import _assets, _TestExecutor
+from tests.unit.executor.test_base_executor_symbol_dispatch import _assets, _price, _TestExecutor
 
 SELL = "rb2610"
 BUY = "ag2612"
@@ -82,6 +83,53 @@ def inputs(e, buy=True, sell_target=500):
 
 def buy_result():
     return result(symbol=BUY, start=0, observed=1400, target=1400, filled=1400, direction=OrderDirection.BUY)
+
+
+@pytest.mark.parametrize("reference", ["missing", "fresh", "stale", "late_order"])
+def test_common_planning_does_not_wait_for_unchanged_quantity_quote(monkeypatch, reference):
+    e = engine([assets(sell=900, buy=1), assets(buy=1)], "external-plugin")
+    owner = e._owner
+    now = owner.market_data_now()
+    order_quote = replace(_price(SELL), timestamp=int(now * 1000))
+    reference_age = 11_000 if reference == "stale" else 1000
+    cached = replace(_price(BUY), timestamp=order_quote.timestamp - reference_age)
+
+    def planning_quotes(symbols, reference_symbols, capture):
+        assert symbols == [SELL]
+        assert reference_symbols == (SELL, BUY)
+        market_data = owner.get_market_data(symbols)
+        capture(now, {} if reference == "missing" else {BUY: cached})
+        return market_data
+
+    def dispatch(tasks):
+        assert [task.symbol for task in tasks] == [SELL]
+        reduction = result()
+        delay = 20_000 if reference == "late_order" else 0
+        reduction.first_tick = replace(order_quote, timestamp=order_quote.timestamp + delay)
+        return [reduction]
+
+    monkeypatch.setattr(owner, "_get_planning_market_data", planning_quotes)
+    monkeypatch.setattr(
+        owner,
+        "_calculate_quantity_without_market_data",
+        lambda target, assets, rule, *, symbol: owner._calculate_generic_sizing(target, 0, assets, rule, symbol=symbol),
+    )
+    monkeypatch.setattr(e, "_run_prepared_symbol_algorithms", dispatch)
+
+    output = e.run(replace(inputs(e), target_mode="quantity", curr_target={SELL: 500, BUY: 1}))
+
+    assert owner.market_data_requests == [[SELL]]
+    assert output.symbol_results[SELL].status == ExecutionStatus.SUCCEEDED
+    noop = output.symbol_results[BUY]
+    assert noop.status == ExecutionStatus.NOOP
+    assert noop.sizing is not None and noop.sizing.target_quantity == 1
+    if reference == "fresh":
+        assert output.extra["replay_reference_quotes"] == {
+            BUY: {"price": cached.last_price, "timestamp": cached.timestamp}
+        }
+        assert noop.sizing.unit_notional == cached.last_price
+    else:
+        assert "replay_reference_quotes" not in output.extra
 
 
 @pytest.mark.parametrize("channel", ["gm", "ctp", "tq", "external-plugin"])

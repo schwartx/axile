@@ -148,6 +148,37 @@ def test_local_inputs_are_complete_readonly_pages_bound_to_revision_and_range(ac
         query(account, "inputs", kind=kind, cursor=first["next_cursor"])
 
 
+@pytest.mark.parametrize("cached", [True, False])
+def test_settlement_reference_roundtrips_and_completes_incremental_replay(account, cached):
+    append(account, 1)
+    update(account)
+    reference = {"A": {"price": 102, "timestamp": 1767315599000}} if cached else {}
+    persist_record_fixture(
+        account,
+        {
+            "account_id": 1,
+            "execution_id": "switch",
+            "created_at": "2026-01-02T09:00:00",
+            "is_success": 1,
+            "input_id": "input-switch",
+            "result_input_id": "out-switch",
+            "raw_input": {"curr_target": {"B": 1}},
+            "raw_result": {
+                "status": "SUCCEEDED",
+                "account_assets": {"total_asset": 102, "source": "real", "currency": "CNY", "positions": []},
+                "symbol_results": {"B": {"status": "SUCCEEDED", "first_tick": {"last_price": 200}}},
+                "extra": {"replay_reference_quotes": reference},
+            },
+        },
+    )
+    update(account)
+    result = query(account, range="all")["result"]
+    assert result["skips"]["missing_ticks"] == int(not cached)
+    assert result["used_record_count"] == 1 + int(cached)
+    inputs = query(account, "inputs", range="all", kind="fees")
+    assert inputs["records"][-1]["observation"]["prices"] == ({"A": 102, "B": 200} if cached else {"B": 200})
+
+
 def test_local_input_observations_deduplicate_time_but_keep_all_cost_trades(account):
     append(account, 1)
     append(account, 2)
