@@ -32,6 +32,13 @@ describe('buildSymbolActionStream', () => {
     ], 'rb2610')
     expect(lines[0]?.text).toBe('市价下单 买 2')
   })
+  it('旧限价事件的零价用同订单已确认的限价补足', () => {
+    const events = [ev({ order_id: 'o1', details: { order: { direction: 'SELL', order_type: 'LIMIT', volume: 1, price: 0 } } })]
+    const orders = [{ order_id: 'o1', side: 'sell' as const, order_type: 'LIMIT', price: 3243, volume: 1, filled_volume: 1,
+      avg_price: 3243, client_order_id: null, status: '已成交', trades: [] }]
+    expect(buildSymbolActionStream(events, 'rb2610', { quantityLabel: '手' }, orders)[0]?.text).toBe('挂单 卖 1 手 @3,243')
+    expect(buildSymbolActionStream(events, 'rb2610', { quantityLabel: '手' })[0]?.text).toBe('挂单 卖 1 手')
+  })
   it.each(['部分成交', '待成交', '已报', 'CLOSED', 'FILLED', 'UNKNOWN'])('订单状态精确回放，不把 %s 判作全部成交', status => {
     const lines = buildSymbolActionStream([ev({ event_type: 'order_terminal', details: { order: { terminal_status: status, volume: 2, filled_volume: 1 } } })], 'rb2610')
     expect(lines[0].text).toContain(status)

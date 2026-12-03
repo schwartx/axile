@@ -14,7 +14,7 @@ import { executionOutcome } from '@/features/account/executionOutcome'
 import { eventError } from '@/features/account/executionRows'
 import { executionReasonText } from '@/features/account/executionReason'
 import { displayCurrencyUnit } from '@/lib/format'
-import type { ExecutionEvent } from '@/types/api'
+import type { ExecOrder, ExecutionEvent } from '@/types/api'
 
 /** 动作流的一行：一条事件渲染成的动词句。 */
 export interface ActionLine {
@@ -116,7 +116,7 @@ function decisionText(e: ExecutionEvent, units: ActionDisplayUnits): string {
 }
 
 /** 单条 `order_submitted` → 文案（普通挂单 / 市价兜底）。 */
-function submitText(e: ExecutionEvent, units: ActionDisplayUnits): string {
+function submitText(e: ExecutionEvent, units: ActionDisplayUnits, orders: readonly ExecOrder[]): string {
   const details = asDict(e.details)
   const fallback = asDict(details?.fallback)
   if (fallback) {
@@ -128,7 +128,11 @@ function submitText(e: ExecutionEvent, units: ActionDisplayUnits): string {
   const side = sideText(asStr(order?.direction))
   const vol = fmtQty(asNum(order?.volume), units)
   const isMarket = asStr(order?.order_type).toUpperCase() === 'MARKET'
-  const price = fmtPrice(asNum(order?.price), units)
+  const submittedPrice = asNum(order?.price)
+  const recordedPrice = submittedPrice === 0 && e.order_id
+    ? orders.find(item => item.order_id === e.order_id)?.price
+    : submittedPrice
+  const price = fmtPrice(recordedPrice || null, units)
   const tail = [side, vol].filter(Boolean).join(' ')
   if (isMarket) return `市价下单${tail ? ` ${tail}` : ''}`
   return `挂单${tail ? ` ${tail}` : ''}${price ? ` @${price}` : ''}`
@@ -196,7 +200,7 @@ function closePolicyText(e: ExecutionEvent): string {
 }
 
 /** 一条事件 → 动作流文案与断点标记（symbol=null 为生命周期骨干行）。 */
-function lineOf(e: ExecutionEvent, units: ActionDisplayUnits): { text: string; broken: boolean; good?: boolean } {
+function lineOf(e: ExecutionEvent, units: ActionDisplayUnits, orders: readonly ExecOrder[]): { text: string; broken: boolean; good?: boolean } {
   const err = eventError(e)
   switch (e.event_type) {
     case 'execution_started':
@@ -214,7 +218,7 @@ function lineOf(e: ExecutionEvent, units: ActionDisplayUnits): { text: string; b
     case 'symbol_skipped':
       return { text: `跳过 · ${err || executionReasonText(e.reason_code, '未执行')}`, broken: true }
     case 'order_submitted':
-      return isChase(e) ? { text: chaseText(e, units), broken: false } : { text: submitText(e, units), broken: false }
+      return isChase(e) ? { text: chaseText(e, units), broken: false } : { text: submitText(e, units, orders), broken: false }
     case 'order_acknowledged':
       return { text: '已受理', broken: false }
     case 'order_terminal':
@@ -247,12 +251,14 @@ function causalRank(e: ExecutionEvent): number {
  * @param events - 整条执行的事件流（`GET .../events`）。
  * @param symbol - 目标品种。
  * @param units - 渠道声明的数量与价格展示单位。
+ * @param orders - 同一品种的订单记录，用于补足旧事件中的定价占位值。
  * @returns 该品种的动作行：决策置顶，其余按 (ts, seq)，追价撤旧单终态已抑制。
  */
 export function buildSymbolActionStream(
   events: ExecutionEvent[],
   symbol: string,
   units: ActionDisplayUnits = {},
+  orders: readonly ExecOrder[] = [],
 ): ActionLine[] {
   const scoped = events.filter((e) => e.symbol === symbol)
 
@@ -275,7 +281,7 @@ export function buildSymbolActionStream(
   })
 
   return sorted.map((e, i) => {
-    const { text, broken, good } = lineOf(e, units)
+    const { text, broken, good } = lineOf(e, units, orders)
     return { key: `${e.seq}-${i}`, time: hhmmss(e.ts_local_created), symbol: null, text, status: e.status, broken, good: good ?? false }
   })
 }

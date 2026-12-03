@@ -4,6 +4,13 @@ use std::collections::HashMap;
 
 const EPS: f64 = 1e-9;
 
+#[derive(Clone, Copy)]
+pub(crate) enum OrderPrices {
+    Confirmed,
+    // 0034 需要用旧口径核验升级前已冻结的摘要。
+    Legacy,
+}
+
 fn number(value: &Value) -> Option<f64> {
     value
         .as_f64()
@@ -85,23 +92,45 @@ fn side(direction: &Value) -> &'static str {
     }
 }
 
-fn filled(orders: &Value) -> (f64, Option<f64>, f64, Option<f64>) {
-    let (mut quantity, mut value, mut native) = (0.0, Some(0.0), 0.0);
-    for order in array(orders).iter().filter(|o| o.is_object()) {
-        let sign = if side(&order["direction"]) == "sell" {
-            -1.0
-        } else {
-            1.0
-        };
-        let volume = sign * number(&order["filled_volume"]).unwrap_or(0.0).abs();
-        let amount = volume * number(&order["avg_price"]).unwrap_or(0.0);
-        quantity += volume;
-        native += amount;
-        value = value
-            .zip(converted(Some(amount), &order["value_conversion"]))
-            .map(|(a, b)| a + b);
+fn order_average(order: &Value, trades: &[Value]) -> Option<f64> {
+    if let Some(price) = number(&order["avg_price"]).filter(|price| *price > 0.0) {
+        return Some(price);
     }
-    let average = (quantity.abs() > EPS).then(|| native.abs() / quantity.abs());
+
+    let filled = number(&order["filled_volume"])?.abs();
+    let (mut quantity, mut value) = (0.0, 0.0);
+    for trade in trades {
+        let volume = number(&trade["volume"])?.abs();
+        let price = number(&trade["price"]).filter(|price| *price > 0.0)?;
+        quantity += volume;
+        value += volume * price;
+    }
+    // 不完整的成交明细不能代表整笔委托的均价。
+    (quantity > EPS && (quantity - filled).abs() <= EPS).then(|| value / quantity)
+}
+
+fn filled(orders: &[Value], prices: OrderPrices) -> (f64, Option<f64>, Option<f64>, Option<f64>) {
+    let (mut quantity, mut value, mut native) = (0.0, Some(0.0), Some(0.0));
+    for order in orders {
+        let sign = if order["side"] == "sell" { -1.0 } else { 1.0 };
+        let volume = sign * number(&order["filled_volume"]).unwrap_or(0.0).abs();
+        if volume == 0.0 && matches!(prices, OrderPrices::Confirmed) {
+            continue;
+        }
+        let average = number(&order["avg_price"]);
+        let amount = match prices {
+            OrderPrices::Confirmed => average.map(|price| volume * price),
+            OrderPrices::Legacy => Some(volume * average.unwrap_or(0.0)),
+        };
+        quantity += volume;
+        native = native.zip(amount).map(|(sum, amount)| sum + amount);
+        value = value
+            .zip(converted(amount, &order["value_conversion"]))
+            .map(|(sum, amount)| sum + amount);
+    }
+    let average = native
+        .filter(|_| quantity.abs() > EPS)
+        .map(|amount| amount.abs() / quantity.abs());
     (quantity, value, native, average)
 }
 
@@ -122,7 +151,7 @@ fn order_id(value: &Value) -> String {
     }
 }
 
-fn orders_tree(result: &Value) -> Vec<Value> {
+fn orders_tree(result: &Value, prices: OrderPrices) -> Vec<Value> {
     let mut by_order: HashMap<String, Vec<Value>> = HashMap::new();
     for trade in array(&result["trades"]).iter().filter(|t| t.is_object()) {
         let (fee, asset) = fee(trade);
@@ -140,14 +169,21 @@ fn orders_tree(result: &Value) -> Vec<Value> {
         .filter(|o| o.is_object())
         .map(|order| {
             let id = order_id(order);
+            let trades = by_order.get(&id).map(Vec::as_slice).unwrap_or(&[]);
+            let average = match prices {
+                OrderPrices::Confirmed => {
+                    order_average(order, if id.is_empty() { &[] } else { trades })
+                }
+                OrderPrices::Legacy => number(&order["avg_price"]),
+            };
             json!({
                 "order_id":id,"side":side(&order["direction"]),
                 "order_type":text(&order["order_type"]).rsplit('.').next().unwrap_or(""),
-                "price":number(&order["price"]),"avg_price":number(&order["avg_price"]),
+                "price":number(&order["price"]),"avg_price":average,
                 "value_conversion":order["value_conversion"],"volume":number(&order["volume"]),
                 "filled_volume":number(&order["filled_volume"]),"status":text(&order["status"]),
                 "client_order_id":order["extra"]["client_order_id"].as_str(),
-                "trades":by_order.get(&id).cloned().unwrap_or_default()
+                "trades":trades
             })
         })
         .collect()
@@ -215,9 +251,11 @@ fn symbol_row(
     before: Option<f64>,
     after: Option<f64>,
     currency: &Value,
+    prices: OrderPrices,
 ) -> Value {
     let target = number(&result["target_volume"]);
-    let (filled, value, native, average) = filled(&result["orders"]);
+    let orders = orders_tree(result, prices);
+    let (filled, value, native, average) = filled(&orders, prices);
     let moved = after.zip(before).map(|(a, b)| a - b);
     let (ratio, reached) = match target.zip(after) {
         Some((target, after)) if target.abs() <= EPS => {
@@ -246,10 +284,10 @@ fn symbol_row(
         "filled_native_value":native,"native_currency":currency_or("price_currency"),"avg_price":average,
         "before":before,"after":after,"moved":moved,"drift":moved.map(|m|m-filled),
         "attained_ratio":ratio,"reached":reached,"sizing":sizing,"tca":tca(result,average,filled<0.0),
-        "orders":orders_tree(result)})
+        "orders":orders})
 }
 
-pub(crate) fn reconciliation(result: &Value, before: &Value) -> Value {
+fn reconciliation(result: &Value, before: &Value, prices: OrderPrices) -> Value {
     let after = &result["account_assets"];
     let before_positions = positions(before);
     let after_positions = positions(after);
@@ -264,7 +302,14 @@ pub(crate) fn reconciliation(result: &Value, before: &Value) -> Value {
             } else {
                 observed(after, &after_positions, symbol).or_else(|| number(&value["final_volume"]))
             };
-            let mut row = symbol_row(symbol, value, before_qty, after_qty, &after["currency"]);
+            let mut row = symbol_row(
+                symbol,
+                value,
+                before_qty,
+                after_qty,
+                &after["currency"],
+                prices,
+            );
             row["position_observed"] = json!(observed(after, &after_positions, symbol));
             symbols.push(row);
         }
@@ -273,7 +318,7 @@ pub(crate) fn reconciliation(result: &Value, before: &Value) -> Value {
         "source_before":source(before),"source_after":source(after)},"symbols":symbols})
 }
 
-pub(crate) fn build(result: &Value, before: &Value) -> Value {
+pub(crate) fn build(result: &Value, before: &Value, prices: OrderPrices) -> Value {
     let before = if before.is_null() {
         &result["before_account_assets"]
     } else {
@@ -285,7 +330,7 @@ pub(crate) fn build(result: &Value, before: &Value) -> Value {
         before
     };
     let mut view = json!({"success":result["success"],"execution_time":result["execution_time"],
-        "summary":{},"outcome_symbols":[],"reconciliation":reconciliation(result,before)});
+        "summary":{},"outcome_symbols":[],"reconciliation":reconciliation(result,before,prices)});
     for key in [
         "status",
         "error",
@@ -334,6 +379,47 @@ mod tests {
     use super::*;
 
     #[test]
+    fn fills_price_a_zero_average_order_only_when_trade_details_cover_it() {
+        let mut result = json!({
+            "target_volume": -2,
+            "orders": [{"order_id": "o1", "direction": "SELL", "volume": 2, "filled_volume": 2, "avg_price": 0}],
+            "trades": [
+                {"order_id": "o1", "trade_volume": 1, "trade_price": 101},
+                {"order_id": "o1", "trade_volume": 1, "trade_price": 103}
+            ],
+            "first_tick": {"bids": [[99, 1]], "asks": [[101, 1]]}
+        });
+        let row = symbol_row(
+            "A",
+            &result,
+            Some(0.0),
+            Some(-2.0),
+            &json!("CNY"),
+            OrderPrices::Confirmed,
+        );
+        assert_eq!(row["filled"], -2.0);
+        assert_eq!(row["avg_price"], 102.0);
+        assert_eq!(row["filled_value"], -204.0);
+        assert_eq!(row["tca"]["slippage_bps"], 200.0);
+        assert_eq!(row["tca"]["liquidity"], "passive");
+
+        result["trades"].as_array_mut().unwrap().pop();
+        let row = symbol_row(
+            "A",
+            &result,
+            Some(0.0),
+            Some(-2.0),
+            &json!("CNY"),
+            OrderPrices::Confirmed,
+        );
+        assert_eq!(row["filled"], -2.0);
+        assert!(row["avg_price"].is_null());
+        assert!(row["filled_value"].is_null());
+        assert!(row["tca"]["slippage_bps"].is_null());
+        assert!(row["tca"]["liquidity"].is_null());
+    }
+
+    #[test]
     fn unconfirmed_position_hides_attainment_but_preserves_fills() {
         let view = reconciliation(
             &json!({
@@ -351,6 +437,7 @@ mod tests {
                 }
             }),
             &json!({"source": "real", "positions": []}),
+            OrderPrices::Confirmed,
         );
         let pending = &view["symbols"][0];
         assert_eq!(pending["filled"], 1000.0);

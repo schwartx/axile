@@ -113,6 +113,7 @@ export interface ExecutionHeader {
 
 /** 目标变化段：回答「为什么调仓」。 */
 export interface TargetChange {
+  quantityMode: boolean
   rows: { symbol: string; last: number | null; curr: number; strategy: number | null }[]
   algorithm: string | null
   algoParams: string | null
@@ -518,6 +519,7 @@ function buildTargetChange(artifacts: ExecutionArtifact[]): TargetChange | null 
   const risk = Array.isArray(stdInput?.risk_symbols) ? (stdInput.risk_symbols as string[]) : []
   return {
     rows,
+    quantityMode: (target?.target_mode ?? stdInput?.target_mode) === 'quantity',
     algorithm: asStr(algo?.method) || null,
     algoParams: algoParamsText(asDict(algo?.params)),
     algorithmSelection: selection

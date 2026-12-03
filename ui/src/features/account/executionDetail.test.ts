@@ -310,6 +310,13 @@ describe('formatOrderTradeCounts', () => {
 })
 
 describe('buildExecutionDetail · 目标变化', () => {
+  it('从冻结输入识别手数模式', () => {
+    const { events, artifacts, summary } = baseFixture()
+    const input = artifacts.find(artifact => artifact.artifact_type === 'standard_input')!.content.input as Record<string, unknown>
+    expect(buildExecutionDetail(events, artifacts, null, summary).targetChange?.quantityMode).toBe(false)
+    input.target_mode = 'quantity'
+    expect(buildExecutionDetail(events, artifacts, null, summary).targetChange?.quantityMode).toBe(true)
+  })
   it('解释本次命中的时段，历史记录不按当前配置推算', () => {
     const { events, artifacts, summary } = baseFixture()
     const standardInput = artifacts.find(artifact => artifact.artifact_type === 'standard_input')!

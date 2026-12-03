@@ -171,7 +171,11 @@ pub(super) fn upgrade(connection: &Connection) -> Result<(), AnalysisError> {
         let result = crate::business_detail::read_result(connection, account.unwrap(), record)
             .map_err(invalid)?;
         let differences = reconcile_order_times(connection, record, &mut summary, &result)?;
-        let view = crate::execution_view::build(&result, &before_assets(connection, &execution)?);
+        let view = crate::execution_view::build(
+            &result,
+            &before_assets(connection, &execution)?,
+            crate::execution_view::OrderPrices::Legacy,
+        );
         let object = summary
             .as_object()
             .ok_or_else(|| invalid(format!("0034: {execution}: invalid summary")))?;

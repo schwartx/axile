@@ -459,6 +459,39 @@ mod tests {
     }
 
     #[test]
+    fn upgrade_accepts_a_saved_summary_with_legacy_zero_average() {
+        let connection = Connection::open_in_memory().unwrap();
+        connection.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
+        crate::calendar::register_time_function(&connection).unwrap();
+        connection
+            .execute_batch(include_str!("../testdata/migration_0033.sql"))
+            .unwrap();
+        connection.execute_batch("INSERT INTO account(id,name,market,trade_channel,brokerage,created_at,updated_at) VALUES(1,'saved','FUTURES','ctp','','2026-10-28','2026-10-28');").unwrap();
+        let result = serde_json::json!({"symbol_results":{"A":{
+            "orders":[{"order_id":"o1","direction":"SELL","filled_volume":1,"avg_price":0}],
+            "trades":[{"order_id":"o1","trade_volume":1,"trade_price":102}],
+            "first_tick":{"bids":[[99,1]],"asks":[[101,1]]}
+        }}});
+        let summary = serde_json::json!({"reconciliation":{"symbols":[
+            {"symbol":"A","avg_price":0,"tca":{"slippage_bps":-10000,"liquidity":"aggressive"}}
+        ]}});
+        connection.execute("INSERT INTO executerecord(id,account_id,execution_id,is_success,created_at,raw_input,raw_result) VALUES(7,1,'saved-execution',1,'2026-10-28','{}',?1)", [result.to_string()]).unwrap();
+        connection.execute("INSERT INTO execution_artifact(execution_id,artifact_type,schema_version,content,created_at,id) VALUES('saved-execution','EXECUTION_SUMMARY',1,?1,'2026-10-28',1)", [summary.to_string()]).unwrap();
+
+        upgrade(&connection).unwrap();
+        let result = crate::business_detail::read_result(&connection, 1, 7).unwrap();
+        let corrected = crate::execution_view::build(
+            &result,
+            &Value::Null,
+            crate::execution_view::OrderPrices::Confirmed,
+        );
+        assert_eq!(
+            corrected["reconciliation"]["symbols"][0]["avg_price"],
+            102.0
+        );
+    }
+
+    #[test]
     fn new_database_builds_only_final_schema_and_enforces_fact_ownership() {
         let connection = Connection::open_in_memory().unwrap();
         crate::calendar::register_time_function(&connection).unwrap();

@@ -1066,9 +1066,9 @@ export interface SymbolReconciliation {
   /** 本次账户币种带号成交金额（买正卖负）；换算不可读时为空。 */
   filled_value: number | null
   value_currency?: string | null
-  filled_native_value?: number
+  filled_native_value?: number | null
   native_currency?: string | null
-  /** 本次原生币种成交加权均价；无成交时为 `null`。 */
+  /** 本次原生币种成交加权均价；无成交或缺少成交价时为 `null`。 */
   avg_price: number | null
   /** 执行前带号持仓。 */
   before: number | null

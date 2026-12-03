@@ -15,7 +15,7 @@ import { readEvidencePages, type EvidencePage } from '@/features/history/executi
 import { ErrorCopyButton } from '@/components/ui/ErrorDetailsContent'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { SizingEvidence } from '@/features/account/SizingEvidence'
-import { weightText } from '@/features/account/sizingEvidenceModel'
+import { quantityText, weightText } from '@/features/account/sizingEvidenceModel'
 import { usePolling } from '@/lib/hooks/usePolling'
 import { getExecutionDetail, getExecutionArtifacts, getExecutionEvents, getExecutionStatus } from '@/lib/api/executions'
 import { shortErrorReason } from '@/lib/errorInfo'
@@ -205,9 +205,12 @@ function SnapshotNote({ m, assetLabel }: { m: ExecutionDetailModel; assetLabel: 
 }
 
 /** ② 目标变化段：回答「为什么调」。 */
-function TargetChangeView({ m }: { m: ExecutionDetailModel }) {
+function TargetChangeView({ m, units }: { m: ExecutionDetailModel; units: DisplayUnits }) {
   const tc = m.targetChange
   if (!tc) return null
+  const targetText = (value: number) => tc.quantityMode
+    ? quantityText(value, units.quantity_label)
+    : weightText(value)
   return (
     <div className="mb-4">
       <div className="mb-2 text-xs font-semibold tracking-wide text-ink-3">目标变化</div>
@@ -217,13 +220,13 @@ function TargetChangeView({ m }: { m: ExecutionDetailModel }) {
             {r.symbol}{' '}
             {r.strategy != null ? (
               <>
-                <span className="text-ink-3">策略 {weightText(r.strategy)} → </span>
-                <span>账户 {weightText(r.curr)}</span>
+                <span className="text-ink-3">策略 {targetText(r.strategy)} → </span>
+                <span>账户 {targetText(r.curr)}</span>
               </>
             ) : (
               <>
-                {r.last != null && <span className="text-ink-3">{weightText(r.last)} → </span>}
-                <span>{weightText(r.curr)}</span>
+                {r.last != null && <span className="text-ink-3">{targetText(r.last)} → </span>}
+                <span>{targetText(r.curr)}</span>
               </>
             )}
           </span>
@@ -674,7 +677,7 @@ export function ExecutionDetailPage() {
         <ErrorNotice intent="read" title="执行证据加载失败" error={detail.error ?? artifacts.error ?? artifacts.data?.error} contextKey={executionId} onRetry={() => { void detail.refresh(); void artifacts.refresh() }} />
         {model && (
           <>
-            <TargetChangeView m={model} />
+            <TargetChangeView m={model} units={quantityDisplayUnits(units)} />
             {model.symbols.length > 0 && !sessionClosed ? (
               <>
                 <div className="mb-2 text-xs font-semibold tracking-wide text-ink-3">{active ? '逐只执行进展' : '逐只结果'}</div>
@@ -690,7 +693,7 @@ export function ExecutionDetailPage() {
                         quantityLabel: symbolUnits.quantity_label,
                         quantityMaxDecimals: symbolUnits.quantity_max_decimals,
                         priceLabel: symbolUnits.price_label || currency,
-                      })}
+                      }, s.orders)}
                     />
                   )
                 })}

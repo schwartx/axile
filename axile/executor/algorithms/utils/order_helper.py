@@ -492,12 +492,12 @@ def submit_and_track_order(
                 "direction": direction.value,
                 "order_type": order_type.value,
                 "volume": float(volume),
-                "price": float(price),
+                "price": float(order.price),
             }
         },
     )
 
-    executor.logger.debug(f"订单已提交: {symbol} {direction.value} {volume} @{price}, 订单ID: {order.order_id}")
+    executor.logger.debug(f"订单已提交: {symbol} {direction.value} {volume} @{order.price}, 订单ID: {order.order_id}")
 
     return order
 
