@@ -553,6 +553,7 @@ async def account_dashboard(sched: SchedDep, archived: bool = False, include_arc
                 "is_scheduled": job is not None,
                 "next_run_time": next_run.isoformat() if next_run is not None else None,
                 "total_asset": _safe_total_asset(assets),
+                "available_cash": assets.get("available_cash"),
                 "currency": str(currency),
                 "holdings_count": holdings_count,
                 "positions": (

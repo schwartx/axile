@@ -494,6 +494,8 @@ export interface AccountDashboardItem {
   total_asset: number
   currency: string
   holdings_count: number | null
+  /** 与 total_asset 来自同一资产观测。 */
+  available_cash?: number | null
   /** 最近一次资产观测的持仓摘要，null 表示尚未获得持仓。 */
   positions: Position[] | null
   /** 各持仓市值绝对值降序（最多 12），用于敞口条。 */
