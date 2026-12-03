@@ -128,7 +128,7 @@ test.each([[true, 'trade'], [false, 'trade'], [true, 'empty'], [false, 'empty']]
     expect(patches.at(-1)).toEqual({ product_algorithms: { ag: { algorithm: { method: 'TWAP', params: { slices: 3 } },
       algorithm_schedule: [{ start: '09:30', end: '10:00', algorithm: { method: 'TWAP', params: { slices: 4 } } }] } } });
     expect(bar().props.changes).toEqual([]);
-    picker().props.onRestoreDefault(); nodes = all(render());
+    product().props.onRestoreDefault(); nodes = all(render());
     expect(picker().props.value).toBe('');
     bar().props.onSave(); await new Promise(resolve => setImmediate(resolve)); nodes = all(render());
     expect(patches.at(-1)).toEqual({ product_algorithms: {} });

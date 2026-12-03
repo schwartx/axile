@@ -247,39 +247,41 @@ function AccountAlgorithmForm({ accountId }: { accountId: number }) {
     saving={saving} error={saveError} />
 
   return (
-    <section aria-label="执行算法设置" className="grid h-full min-h-0 min-w-0 grid-rows-[auto_minmax(0,1fr)_auto] gap-y-2 px-4 pt-4 md:px-5">
-      <header>
-        {title}
-        <fieldset aria-label="通用" disabled={saving} className="mt-3 flex flex-wrap items-start gap-x-3 gap-y-2 border-y border-line py-2">
-          <span className="inline-flex min-h-8 items-center text-sm font-semibold">通用</span>
-          <div role="group" aria-label="执行超时" className="flex min-h-8 flex-wrap items-center gap-x-2">
-            <label htmlFor="algorithm-execution-timeout" className="shrink-0 text-xs text-ink-2">执行超时</label>
-            <ExecutionTimeoutInput size="sm" id="algorithm-execution-timeout" describedBy="algorithm-execution-timeout-help"
-              value={executionTimeout} invalid={Boolean(timeoutErr)}
-              onChange={value => { setSaveError(null); setExecutionTimeout(value) }} />
-            <p id="algorithm-execution-timeout-help" role={timeoutErr ? 'alert' : undefined}
-              className={timeoutErr ? 'w-full text-xs text-warn' : 'sr-only'}>
-              {timeoutErr ?? '单次执行总上限，各品种共用。'}
-            </p>
-          </div>
-          <div role="group" aria-label="执行回放录制" className="grid min-h-8 grid-cols-[auto_auto_auto] items-center gap-x-1.5">
-            <span className="text-xs text-ink-2">回放录制</span>
-            <Toggle on={replayRecording} onClick={() => { setSaveError(null); setReplayRecording(!replayRecording) }} ariaLabel="记录执行回放" />
-            <Tooltip arrow content="记录行情、委托和成交，保存后对后续执行生效。">
-              <button type="button" aria-label="执行回放录制说明" className="inline-flex size-6 items-center justify-center rounded-chip text-ink-3 hover:bg-fill focus-visible:outline-2 focus-visible:outline-accent">
-                <Info size={14} aria-hidden />
-              </button>
-            </Tooltip>
-            <ReplayRecordingStatus accountId={accountId} savedEnabled={acc.replay_recording_enabled ?? false} />
-          </div>
-          {descriptor.futures_close && <div className="ml-auto flex min-h-8 items-center gap-2">
-            <span className="shrink-0 text-xs text-ink-2">平仓规则</span>
-            <FuturesClosePolicyEditor compact value={closePolicy} capability={descriptor.futures_close}
-              onChange={value => { setSaveError(null); setClosePolicy(value) }} />
-          </div>}
-        </fieldset>
-        <RuntimeSyncStatus runtime={runtime} disabled={saving} accountId={accountId} />
-        <fieldset disabled={saving}>
+    <section aria-label="执行算法设置" className="grid h-full min-h-0 min-w-0 grid-rows-[auto_auto_minmax(0,1fr)_auto] gap-y-2 px-4 pt-4 md:px-5 min-[900px]:grid-cols-[minmax(0,3fr)_minmax(280px,2fr)] min-[900px]:grid-rows-[auto_auto_auto_auto_minmax(0,1fr)_auto] min-[900px]:gap-x-5 min-[900px]:gap-y-0">
+      <header className="min-[900px]:col-span-2 min-[900px]:mb-2">{title}</header>
+      <div className="min-w-0 min-[900px]:contents">
+        <div className="min-w-0 min-[900px]:col-start-2 min-[900px]:row-start-2">
+          <fieldset aria-label="通用" disabled={saving} className="flex flex-wrap items-start justify-between gap-x-3 gap-y-2 border-y border-line py-2">
+            <span className="inline-flex min-h-8 items-center text-sm font-semibold">通用</span>
+            <div role="group" aria-label="执行超时" className="flex min-h-8 flex-wrap items-center gap-x-2">
+              <label htmlFor="algorithm-execution-timeout" className="shrink-0 text-xs text-ink-2">执行超时</label>
+              <ExecutionTimeoutInput size="sm" id="algorithm-execution-timeout" describedBy="algorithm-execution-timeout-help"
+                value={executionTimeout} invalid={Boolean(timeoutErr)}
+                onChange={value => { setSaveError(null); setExecutionTimeout(value) }} />
+              <p id="algorithm-execution-timeout-help" role={timeoutErr ? 'alert' : undefined}
+                className={timeoutErr ? 'w-full text-xs text-warn' : 'sr-only'}>
+                {timeoutErr ?? '单次执行总上限，各品种共用。'}
+              </p>
+            </div>
+            <div role="group" aria-label="执行回放录制" className="grid min-h-8 grid-cols-[auto_auto_auto] items-center gap-x-1.5">
+              <span className="text-xs text-ink-2">回放录制</span>
+              <Toggle on={replayRecording} onClick={() => { setSaveError(null); setReplayRecording(!replayRecording) }} ariaLabel="记录执行回放" />
+              <Tooltip arrow content="记录行情、委托和成交，保存后对后续执行生效。">
+                <button type="button" aria-label="执行回放录制说明" className="inline-flex size-6 items-center justify-center rounded-chip text-ink-3 hover:bg-fill focus-visible:outline-2 focus-visible:outline-accent">
+                  <Info size={14} aria-hidden />
+                </button>
+              </Tooltip>
+              <ReplayRecordingStatus accountId={accountId} savedEnabled={acc.replay_recording_enabled ?? false} />
+            </div>
+            {descriptor.futures_close && <div className="flex min-h-8 items-center gap-2">
+              <span className="shrink-0 text-xs text-ink-2">平仓规则</span>
+              <FuturesClosePolicyEditor compact value={closePolicy} capability={descriptor.futures_close}
+                onChange={value => { setSaveError(null); setClosePolicy(value) }} />
+            </div>}
+          </fieldset>
+          <RuntimeSyncStatus runtime={runtime} disabled={saving} accountId={accountId} />
+        </div>
+        <fieldset disabled={saving} className="min-w-0 min-[900px]:col-start-2 min-[900px]:row-start-4 min-[900px]:mb-2">
           <AlgorithmScopePicker key={inputRevision} channel={acc.trade_channel} capability={descriptor.algorithm_scope} products={Object.keys(products)} value={scope}
             onChange={value => withViewTransition(() => setScope(value), 'algorithm-config')}
             onAdd={key => {
@@ -287,19 +289,13 @@ function AccountAlgorithmForm({ accountId }: { accountId: number }) {
                 algorithm: structuredClone(trade), schedule: algorithmScheduleDraft(scheduleValue),
               } }))
               setScope(key); setSaveError(null)
-            }}
-            onRestoreDefault={() => withViewTransition(() => {
-              setProducts(previous => Object.fromEntries(Object.entries(previous).filter(([name]) => name !== scope)))
-              setScope(''); setSaveError(null)
-            }, 'algorithm-config', () => {
-              document.querySelector<HTMLButtonElement>('[aria-label="调仓算法范围"] button[aria-pressed="true"]')?.focus({ preventScroll: true })
-            })} />
+            }} />
         </fieldset>
-      </header>
+      </div>
 
-      <fieldset disabled={saving} className="min-h-0 min-w-0 overflow-hidden" inert={saving}>
-        <div className="h-full min-h-0">
-          <div className={scope === '' ? 'h-full' : 'hidden'} inert={scope !== ''}>
+      <fieldset disabled={saving} className="min-h-0 min-w-0 overflow-hidden min-[900px]:contents" inert={saving}>
+        <div className="h-full min-h-0 min-[900px]:contents">
+          <div className={scope === '' ? 'h-full min-[900px]:contents' : 'hidden'} inert={scope !== ''}>
             <AlgorithmWorkbench
               channel={acc.trade_channel} trade={trade} empty={empty} schedule={schedule} showEmpty
               initialSlot={activeSlot} tradeNameVt={tradeNameVt} emptyNameVt={emptyNameVt}
@@ -308,9 +304,15 @@ function AccountAlgorithmForm({ accountId }: { accountId: number }) {
               onScheduleChange={value => { setSaveError(null); setSchedule(value) }}
               errors={editorErrors} onValidationError={setEditorError} saveBar={null} footer={null} />
           </div>
-          {Object.entries(products).map(([key, profile]) => <div key={key} className={scope === key ? 'h-full' : 'hidden'} inert={scope !== key}>
+          {Object.entries(products).map(([key, profile]) => <div key={key} className={scope === key ? 'h-full min-[900px]:contents' : 'hidden'} inert={scope !== key}>
             <AlgorithmWorkbench channel={acc.trade_channel} trade={profile.algorithm} empty={null} schedule={profile.schedule}
-              showEmpty={false}
+              showEmpty={false} product={key}
+              onRestoreDefault={() => withViewTransition(() => {
+                setProducts(previous => Object.fromEntries(Object.entries(previous).filter(([name]) => name !== key)))
+                setScope(''); setSaveError(null)
+              }, 'algorithm-config', () => {
+                document.querySelector<HTMLButtonElement>('[aria-label="调仓算法范围"] button[aria-pressed="true"]')?.focus({ preventScroll: true })
+              })}
               onTradeChange={algorithm => updateProduct(key, { algorithm })} onEmptyChange={() => {}}
               onScheduleChange={value => updateProduct(key, { schedule: value })}
               errors={{ ...editorErrors, trade: editorErrors[`product:${key}`] }}
@@ -319,7 +321,7 @@ function AccountAlgorithmForm({ accountId }: { accountId: number }) {
           </div>)}
         </div>
       </fieldset>
-      <div className="pb-3" aria-label="保存全部算法设置">{saveBar}</div>
+      <div className="pb-3 min-[900px]:col-start-2 min-[900px]:row-start-6" aria-label="保存全部算法设置">{saveBar}</div>
     </section>
   )
 }

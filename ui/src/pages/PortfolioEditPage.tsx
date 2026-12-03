@@ -245,8 +245,8 @@ export function PortfolioEditPage() {
   }
 
   // 七条轨道始终同构：控制区 / 弹性留白 / 结果标题 / 结果正文 / 分隔条 / 跟随账户标题 / 跟随账户正文。
-  // 正文高度由内容驱动：有真内容（权重列表 / 跟随账户）的轨道才 fr 分高，否则 auto 贴
-  // 内容一行、剩余空间沉底；弹性留白只在两侧都不分高时 1fr（把面板钉在列底，与双收起的
+  // 有目标结果、多条跟随账户或批量执行结果时，展开的对应正文轨道才用 fr 分高；
+  // 单条跟随账户等简短内容用 auto 贴合内容。弹性留白只在两侧都不分高时 1fr（把面板钉在列底，与双收起的
   // 待遇一致），其余时间 0fr 让位。标题的固定 36px 与正文轨分离，避免 minmax 在触及下限
   // 时切换算法造成高度回弹。
   // 生效 tab 的加载骨架 / 错误提示属占位内容，同样占位分高；空仓与未试跑只有一行文案。
@@ -264,7 +264,7 @@ export function PortfolioEditPage() {
   const trialContentful = Boolean(calc.result?.valid && calc.result?.target)
   const resultContentful = effectiveContentful || trialContentful
   const resultFr = resultOpen && resultContentful
-  const followersFr = followersOpen && followers.length > 0
+  const followersFr = followersOpen && (followers.length > 1 || batchResults.length > 0)
   const inspectorRows = `auto minmax(0, ${resultFr || followersFr ? '0fr' : '1fr'}) 36px ${
     !resultOpen ? 'minmax(0, 0fr)' : resultFr ? `minmax(0, ${followersFr ? panelSplit : 1}fr)` : 'auto'
   } ${resultFr && followersFr ? '5px' : '0px'} 36px ${
