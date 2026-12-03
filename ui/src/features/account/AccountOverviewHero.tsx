@@ -65,11 +65,36 @@ export function AccountOverviewPortfolio({ portfolioId, portfolioName, editTo, s
   )
 }
 
+export function AccountFunds({ equity, availableCash, currency }: {
+  equity: number | null
+  availableCash: number | null
+  currency: string
+}) {
+  const usage = equity != null && equity > 0 && availableCash != null ? (equity - availableCash) / equity : null
+  return (
+    <div className="mt-1.5 flex flex-wrap items-baseline gap-x-5 gap-y-1 text-[13px] text-ink-2">
+      <span className="inline-flex items-baseline gap-1.5 whitespace-nowrap">
+        可用资金
+        <span className="num text-[14.5px] font-medium text-ink-1">
+          {availableCash == null ? '—' : `${availableCash.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${displayCurrencyUnit(currency)}`}
+        </span>
+      </span>
+      <Tooltip content="（总权益 − 可用资金）÷ 总权益 × 100%">
+        <span tabIndex={0} className="inline-flex items-baseline gap-1.5 whitespace-nowrap rounded-sm focus-visible:outline-2 focus-visible:outline-accent">
+          资金使用率
+          <span className="num text-[14.5px] font-medium text-ink-1">{usage == null ? '—' : `${(usage * 100).toFixed(1)}%`}</span>
+        </span>
+      </Tooltip>
+    </div>
+  )
+}
+
 export function AccountOverviewEquity({
-  accountId, equity, currency, observedAt, summary, refreshing, refreshDisabledReason, onRefresh, feedback,
+  accountId, equity, availableCash, currency, observedAt, summary, refreshing, refreshDisabledReason, onRefresh, feedback,
 }: {
   accountId: number
   equity: number | null
+  availableCash?: number | null
   currency: string
   observedAt?: string | null
   summary?: ReactNode
@@ -89,6 +114,7 @@ export function AccountOverviewEquity({
         {summary}
         <CashFlowPanel key={accountId} accountId={accountId} />
       </div>
+      {availableCash !== undefined && <AccountFunds equity={equity} availableCash={availableCash} currency={currency} />}
       <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-ink-3">
         <span><AssetObservationTime observedAt={observedAt} /></span>
         <Tooltip content={refreshLabel}>

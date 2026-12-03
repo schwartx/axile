@@ -479,6 +479,7 @@ export function AccountDetail({
           editTo={`/accounts/${accountId}/edit/portfolio`} />
         <div className="mt-2 flex flex-wrap items-end gap-x-6 gap-y-2">
           <AccountOverviewEquity accountId={accountId} equity={equity} currency={item.currency}
+            availableCash={item.available_cash ?? null}
             observedAt={item.asset_observed_at}
             refreshing={refreshingAssets || connectedAssets.refreshing}
             refreshDisabledReason={connection.status !== 'ready' ? '连接账户后可刷新资产' : undefined}

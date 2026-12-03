@@ -158,9 +158,10 @@ def test_dashboard_includes_configured_leverages(monkeypatch, long_leverage, sho
     "assets",
     [
         None,
-        {"total_asset": 0, "positions": []},
+        {"total_asset": 0, "available_cash": 0, "positions": []},
         {
             "total_asset": 1000,
+            "available_cash": 724.25,
             "positions": [{"symbol": str(i), "volume": 1, "market_value": -i} for i in range(1, 15)],
         },
     ],
@@ -187,6 +188,7 @@ def test_dashboard_empty_zero_and_top_twelve(monkeypatch, assets):
     assert item["holdings_count"] == (None if assets is None else 14 if assets["positions"] else 0)
     assert item["position_weights"] == (list(range(14, 2, -1)) if assets and assets["positions"] else [])
     assert (item["asset_observed_at"] is None) == (assets is None)
+    assert item["available_cash"] == (assets or {}).get("available_cash")
     assert "assets" not in item and "target_weights" not in item
 
 
