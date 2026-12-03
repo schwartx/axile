@@ -27,6 +27,7 @@ from axile.executor.models.unified_input import UnifiedStandardInput
 from axile.executor.models.unified_output import UnifiedStandardOutput
 from axile.executor.session_closed import session_closed_scope
 from axile.executor.termination import ExecutionTerminated
+from axile.server._native import _core
 from axile.server.context import Context, ContextSettings, PortfolioExecutor
 from axile.server.db.models import now_str
 from axile.server.db.models.account import AccountSnapshot
@@ -66,6 +67,7 @@ from axile.server.execution.worker_backend.worker_state import (
     _resolve_prepared_executor,
     _WorkerBackendState,
 )
+from axile.server.native_store import native_operation_sync
 from axile.server.portfolio_function import PortfolioFunctionError, calculate_portfolio_target
 from axile.server.portfolio_runner import PORTFOLIO_FUNCTION_TIMEOUT_SECONDS
 
@@ -418,6 +420,33 @@ def _execute_trade_with_audit(
     return output
 
 
+def _record_cached_replay_reference_quotes(
+    output: UnifiedStandardOutput,
+    executor: object,
+    account_id: int,
+    targets: tuple[str, ...],
+) -> None:
+    """在交易返回后补充参考价，不改变品种执行结果。"""
+    read_cache = getattr(executor, "cached_replay_reference_quotes", None)
+    if read_cache is None:
+        return
+    cached = read_cache({symbol for symbol, tick in output.first_ticks.items() if tick.book_valid})
+    if not cached:
+        return
+    symbols = set(targets)
+    if cached.keys() - symbols:
+        try:
+            symbols.update(
+                native_operation_sync("execution_read", {"op": "replay_reference_symbols", "account_id": account_id})
+            )
+        except _core.NativeError as exc:
+            # 参考价是可选证据，读取失败不能覆盖已完成的交易结果。
+            logger.warning("读取回测参考合约失败 account_id={}: {}", account_id, exc)
+    quotes = {symbol: quote for symbol, quote in cached.items() if symbol in symbols}
+    if quotes:
+        output.extra["replay_reference_quotes"] = quotes
+
+
 def _handle_execute_trade(
     request: WorkerBackendRequest,
     state: _WorkerBackendState,
@@ -484,6 +513,9 @@ def _handle_execute_trade(
             notification_snapshot=notification_snapshot,
         )
         replay_end_reason = str(output.status)
+        _record_cached_replay_reference_quotes(
+            output, executor, cast(int, account.id), tuple(standard_input.curr_target)
+        )
         result = _dump_output_payload(output)
         if session_closed_scope(result) != "all":
             state.progress.report(request.execution_id, "settling")
@@ -600,6 +632,7 @@ def _handle_empty_positions(
             ),
         )
         replay_end_reason = str(output.status)
+        _record_cached_replay_reference_quotes(output, executor, cast(int, account.id), symbols)
         result = _dump_output_payload(output)
         if session_closed_scope(result) != "all":
             state.progress.report(request.execution_id, "settling")

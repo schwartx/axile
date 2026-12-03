@@ -2048,6 +2048,30 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             diagnostics = {symbol: self._quote_diagnostic(symbol) for symbol in symbols}
         raise TimeoutError(f"行情等待超时: {symbols}; {diagnostics}")
 
+    def cached_replay_reference_quotes(self, exclude: set[str]) -> dict[str, dict[str, float | int]]:
+        """在执行收尾读取已有盘口，行情回调持锁时直接跳过。"""
+        if not self._lock.acquire(blocking=False):
+            return {}
+        try:
+            if self._closed or self._invalid_reason or self._market_status != "ready":
+                return {}
+            quotes = tuple(self._quotes.items())
+            trading_day = self._trading_day
+        finally:
+            self._lock.release()
+        now = get_default_clock().time()
+        return {
+            symbol: {"price": quote.last_price, "timestamp": quote.timestamp}
+            for symbol, quote in quotes
+            if symbol not in exclude
+            and quote.book_valid
+            and quote.timestamp <= now * 1000
+            and fresh_valuation_quote_error(
+                quote, now=now, trading_day=trading_day, max_age=DEFAULT_QUOTE_MAX_AGE_SECONDS
+            )
+            is None
+        }
+
     def _quote_diagnostic(self, symbol):
         quote = self._quotes.get(symbol)
         return {

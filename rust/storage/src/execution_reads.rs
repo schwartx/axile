@@ -216,6 +216,26 @@ fn last_target(connection: &Connection, request: &Value) -> Result<Value, Analys
     }
 }
 
+/// 已回放的持仓，加上尚未进入所有回放窗口的目标。
+fn replay_reference_symbols(connection: &Connection, account: i64) -> Result<Value, AnalysisError> {
+    let mut statement = connection
+        .prepare(
+            "SELECT symbol FROM analysis_replay_position WHERE account_id=?1
+         UNION
+         SELECT t.map_key FROM executerecord e
+         JOIN execution_input_target t ON t.input_id=e.input_id
+         WHERE e.account_id=?1 AND e.result_staged=0 AND t.role='curr_target' AND t.value!=0
+           AND e.id>COALESCE((SELECT min(max_id) FROM analysis_state WHERE account_id=?1),0)",
+        )
+        .map_err(sql)?;
+    let symbols = statement
+        .query_map([account], |row| row.get::<_, String>(0))
+        .map_err(sql)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(sql)?;
+    Ok(json!(symbols))
+}
+
 pub(crate) fn target_sizing_on(
     connection: &Connection,
     execution_id: &str,
@@ -522,12 +542,29 @@ fn read_on(connection: &Connection, request: &Value) -> Result<Value, AnalysisEr
             },
         ),
         "last_target" => last_target(connection, request),
+        "replay_reference_symbols" => {
+            replay_reference_symbols(connection, integer(request, "account_id")?)
+        }
         _ => Err(invalid("未知执行读取阶段")),
     }
 }
 
 pub fn execution_read(path: &str, request: &Value) -> Result<Value, AnalysisError> {
     let mut connection = storage_connection::open_reader(Path::new(path))?;
+    if request["op"] == "replay_reference_symbols" {
+        // Optional settlement evidence must not queue behind a database writer.
+        let timeout: i64 = connection
+            .pragma_query_value(None, "busy_timeout", |row| row.get(0))
+            .map_err(sql)?;
+        connection
+            .busy_timeout(std::time::Duration::ZERO)
+            .map_err(sql)?;
+        let result = read_on(&connection, request);
+        connection
+            .busy_timeout(std::time::Duration::from_millis(timeout as u64))
+            .map_err(sql)?;
+        return result;
+    }
     let transaction = connection.transaction().map_err(sql)?;
     read_on(&transaction, request)
 }
@@ -535,6 +572,28 @@ pub fn execution_read(path: &str, request: &Value) -> Result<Value, AnalysisErro
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replay_reference_symbols_include_replay_positions_and_pending_targets() {
+        let connection = Connection::open_in_memory().unwrap();
+        connection.execute_batch(
+            "CREATE TABLE analysis_state(account_id INTEGER, max_id INTEGER);
+             CREATE TABLE analysis_replay_position(account_id INTEGER, symbol TEXT);
+             CREATE TABLE executerecord(id INTEGER, account_id INTEGER, input_id TEXT, result_staged INTEGER);
+             CREATE TABLE execution_input_target(input_id TEXT, role TEXT, map_key TEXT, value REAL);
+             INSERT INTO analysis_state VALUES(1,4);
+             INSERT INTO analysis_replay_position VALUES(1,'m2701'),(2,'other_replay');
+             INSERT INTO executerecord VALUES(3,1,'old',0),(5,1,'new',0),(6,1,'staged',1),(7,2,'other',0);
+             INSERT INTO execution_input_target VALUES
+                ('old','curr_target','archived',1),('new','curr_target','c2701',2),
+                ('new','curr_target','zero',0),('staged','curr_target','staged',1),
+                ('other','curr_target','other',1);",
+        ).unwrap();
+        assert_eq!(
+            replay_reference_symbols(&connection, 1).unwrap(),
+            json!(["c2701", "m2701"])
+        );
+    }
 
     fn fixture() -> Connection {
         let connection = Connection::open_in_memory().unwrap();

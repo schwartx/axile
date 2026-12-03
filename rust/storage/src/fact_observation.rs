@@ -11,6 +11,7 @@ pub(crate) struct ObservationReader<'a> {
     snapshot_weights: Statement<'a>,
     assets: Statement<'a>,
     ticks: TickReader<'a>,
+    reference_quotes: Statement<'a>,
     sizing: SizingReader<'a>,
 }
 
@@ -23,6 +24,13 @@ impl<'a> ObservationReader<'a> {
             snapshot_weights: connection.prepare("SELECT map_key,value FROM target_weight_snapshot_weight WHERE snapshot_id=?1 AND role='normalized_weights' ORDER BY map_key")?,
             assets: connection.prepare("SELECT a.total_asset FROM business_asset_binding b JOIN business_asset_snapshot a ON a.asset_id=b.asset_id WHERE b.record_id=?1 AND b.path='/account_assets' AND a.observation_valid=1")?,
             ticks: TickReader::new(connection)?,
+            reference_quotes: connection.prepare(
+                "SELECT q.key, json_extract(q.value,'$.price')
+                 FROM execution_extension e, json_each(e.extra,'$.replay_reference_quotes') q
+                 WHERE e.record_id=?1 AND q.type='object'
+                   AND json_type(q.value,'$.price') IN ('integer','real')
+                   AND json_extract(q.value,'$.timestamp')>0",
+            )?,
             sizing: SizingReader::new(connection)?,
         })
     }
@@ -101,6 +109,25 @@ impl<'a> ObservationReader<'a> {
             .optional()
             .map_err(|error| error.to_string())?
             .flatten();
+        let mut prices: BTreeMap<_, _> = self
+            .ticks
+            .read(record)
+            .map_err(|error| error.to_string())?
+            .into_iter()
+            .filter_map(|(symbol, prices)| prices.replay.map(|price| (symbol, price)))
+            .collect();
+        for quote in self
+            .reference_quotes
+            .query_map([record], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, f64>(1)?))
+            })
+            .map_err(|error| error.to_string())?
+        {
+            let (symbol, price) = quote.map_err(|error| error.to_string())?;
+            if price.is_finite() && price > 0.0 {
+                prices.entry(symbol).or_insert(price);
+            }
+        }
         Ok(Observation {
             id: record,
             execution_id,
@@ -112,13 +139,7 @@ impl<'a> ObservationReader<'a> {
             target_quantities,
             sizing_fallback,
             quantity_target,
-            prices: self
-                .ticks
-                .read(record)
-                .map_err(|error| error.to_string())?
-                .into_iter()
-                .filter_map(|(symbol, prices)| prices.replay.map(|price| (symbol, price)))
-                .collect(),
+            prices,
         })
     }
 }
@@ -190,6 +211,7 @@ mod tests {
              CREATE TABLE business_asset_binding(record_id INTEGER,path TEXT,asset_id TEXT);
              CREATE TABLE business_asset_snapshot(asset_id TEXT,total_asset REAL,observation_valid INTEGER);
              CREATE TABLE execution_symbol_result(record_id INTEGER,path TEXT,map_key TEXT,ordinal INTEGER);
+             CREATE TABLE execution_extension(record_id INTEGER,extra JSON);
              CREATE TABLE execution_symbol_tick(record_id INTEGER,path TEXT,map_key TEXT,ordinal INTEGER,bids JSON,asks JSON,last_price REAL,book_valid INTEGER);
              CREATE TABLE execution_symbol_sizing(record_id INTEGER,path TEXT,sizing_mode TEXT,status TEXT,target_quantity REAL,equity REAL,unit_notional REAL,reference_price REAL,unit_multiplier REAL,conversion_recorded INTEGER);
              CREATE TABLE execution_symbol_conversion(record_id INTEGER,path TEXT,rate REAL);

@@ -7,8 +7,10 @@ import pytest
 from axile.common.serialization import to_payload
 from axile.common.trade_channel import TradeChannel
 from axile.domain.execution import ExecutionArtifactType, ExecutionEventType
+from axile.executor.algorithms.utils.clock import get_default_clock
 from axile.executor.ctp.ctp_execute import CTPExecutor, CtpSessionRecoveryRequired
 from axile.executor.models.unified_account_assets import Position, PositionDirection, UnifiedAccountAssets
+from axile.executor.models.unified_price import UnifiedPriceData
 from axile.executor.termination import ExecutionTerminated
 from axile.server.execution.worker_backend import worker, worker_audit
 from axile.server.execution.worker_backend.protocol import WorkerBackendRequest
@@ -16,7 +18,16 @@ from tests.unit.server._execution_test_support import build_account, capture_wor
 
 
 @pytest.mark.parametrize(
-    "case", ["dispatch", "fact_write_failed", "audit_batch_failed", "closed", "terminated", "recovery"]
+    "case",
+    [
+        "dispatch",
+        "dispatch_without_reference",
+        "fact_write_failed",
+        "audit_batch_failed",
+        "closed",
+        "terminated",
+        "recovery",
+    ],
 )
 def test_ctp_worker_freezes_planning_assets_before_dispatch(monkeypatch, case):
     account = to_payload(build_account(), mode="json")
@@ -33,6 +44,30 @@ def test_ctp_worker_freezes_planning_assets_before_dispatch(monkeypatch, case):
             Position(symbol="rb2610", direction=PositionDirection.LONG, volume=1, available_volume=1, market_value=100)
         ],
     )
+
+    now = get_default_clock().time()
+    if case == "dispatch":
+        executor._trading_day = "20261203"
+        executor._market_status = "ready"
+        executor._quotes["m2701"] = UnifiedPriceData(
+            symbol="m2701",
+            last_price=3100,
+            bids=[(3099, 1)],
+            asks=[(3101, 1)],
+            volume=0,
+            timestamp=int(now * 1000),
+            update_time="",
+            extra={"trading_day": "20261203", "received_at": now},
+        )
+
+    def read_reference_symbols(name, request):
+        assert name == "execution_read"
+        assert request == {"op": "replay_reference_symbols", "account_id": account["id"]}
+        assert calls[-1] == "dispatch"
+        calls.append("reference")
+        return ["m2701"]
+
+    monkeypatch.setattr(worker, "native_operation_sync", read_reference_symbols)
 
     def prepare_catalog(_standard_input, *, include_account_symbols):
         assert not include_account_symbols
@@ -108,13 +143,22 @@ def test_ctp_worker_freezes_planning_assets_before_dispatch(monkeypatch, case):
     )
 
     expected = {
-        "dispatch": ["catalog", "assets", "freeze", "dispatch"],
+        "dispatch": ["catalog", "assets", "freeze", "dispatch", "reference"],
+        "dispatch_without_reference": ["catalog", "assets", "freeze", "dispatch"],
         "terminated": ["catalog", "freeze"],
     }
     assert calls == expected.get(case, ["catalog", "assets", "freeze"])
-    if case in {"dispatch", "closed"}:
+    if case in {"dispatch", "dispatch_without_reference", "closed"}:
         assert response.kind == "result", response.error
         assert frozen == [to_payload(assets, mode="json")]
+        assert response.output_payload is not None
+        if case == "dispatch":
+            assert response.output_payload["extra"]["replay_reference_quotes"] == {
+                "m2701": {"price": 3100, "timestamp": int(now * 1000)},
+            }
+            assert set(response.output_payload["symbol_results"]) == {"rb2610"}
+        else:
+            assert "replay_reference_quotes" not in response.output_payload["extra"]
         if case == "closed":
             assert response.output_payload["reason_code"] == "COMMON.SESSION.CLOSED"
     elif case == "terminated":
