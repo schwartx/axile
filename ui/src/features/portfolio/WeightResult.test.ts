@@ -17,8 +17,8 @@ test('期货试跑用多空和手表达目标持仓', () => {
   const html = renderToStaticMarkup(createElement(WeightResult, {
     mode: 'quantity', quantityUnit: '手', target: { FG701: 2, MA701: -1, SM701: -1 },
   }))
-  expect(html).toContain('多 2 手')
-  expect(html).toContain('空 1 手')
+  expect(html).toMatch(/class="[^"\n]*\btext-up\b[^"]*">多 2 手</)
+  expect(html).toMatch(/class="[^"\n]*\btext-down\b[^"]*">空 1 手</)
   expect(html).toContain('个目标品种')
   expect(html).not.toContain('品种数量')
   expect(html).not.toContain('返回数量')

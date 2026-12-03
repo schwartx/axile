@@ -2,7 +2,7 @@ import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { useReadRecovery } from '@/lib/hooks/useReadRecovery'
 import type { PythonOutput } from '@/types/api'
 import { PythonCheckStatus } from '@/components/ui/PythonCheckStatus'
-import { type PythonChecks } from '@/components/ui/pythonChecks'
+import { disabledSource, type PythonChecks } from '@/components/ui/pythonChecks'
 import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode, type Ref } from 'react'
 import { createPortal } from 'react-dom'
 import { python } from '@codemirror/lang-python'
@@ -106,6 +106,8 @@ export function PythonRunResultBody({
   )
 }
 
+const codeAssistanceKey = 'axon:python-editor-code-assistance'
+
 /**
  * 代码 + 试跑 console，两种布局：
  *
@@ -204,7 +206,17 @@ export function PythonFunctionEditor({
   const [checks, setChecks] = useState<PythonChecks | null>(null)
   const checksCallback = useRef(onChecks)
   checksCallback.current = onChecks
-  const [languageStatus, setLanguageStatus] = useState<LanguageStatus>(localOnly ? 'disabled' : 'connecting')
+  const [codeAssistance, setCodeAssistance] = useState(() => {
+    try { return localStorage.getItem(codeAssistanceKey) !== 'false' } catch { return true }
+  })
+  const [languageStatus, setLanguageStatus] = useState<LanguageStatus>('disabled')
+  const toggleCodeAssistance = () => {
+    const enabled = !codeAssistance
+    setCodeAssistance(enabled)
+    try { localStorage.setItem(codeAssistanceKey, String(enabled)) } catch { /* 仍在当前编辑器生效。 */ }
+    setMenu(null)
+    view?.focus()
+  }
   const [languageClient, setLanguageClient] = useState<LSPClient | null>(null)
   const [position, setPosition] = useState({ line: 1, column: 1 })
   const [symbols, setSymbols] = useState<DocumentSymbols | null>(null)
@@ -237,7 +249,7 @@ export function PythonFunctionEditor({
     return connectPython(view, languageSlot, kind, (status) => {
       setLanguageStatus(status)
       if (status !== 'ready') setSymbols(null)
-      if (status === 'reconnecting') {
+      if (status === 'reconnecting' || status === 'disabled') {
         const restoreFocus = Array.from(sourceViews.current.values()).some((source) => source.hasFocus)
         pendingSourceViews.current.forEach((pending) => pending.forEach((resolve) => resolve(null)))
         pendingSourceViews.current.clear()
@@ -259,12 +271,12 @@ export function PythonFunctionEditor({
       if (existing) { resolve(existing); return }
       pendingSourceViews.current.set(uri, [...(pendingSourceViews.current.get(uri) ?? []), resolve])
       setSourceTabs((tabs) => tabs.some((tab) => tab.uri === uri) ? tabs : [...tabs, { uri, code }])
-    }), (next) => setSymbols(next), setLanguageClient, (next) => { setChecks(next); checksCallback.current?.(next) }, skipEmptyChecks)
-  }, [view, languageSlot, kind, localOnly, skipEmptyChecks])
+    }), (next) => setSymbols(next), setLanguageClient, (next) => { setChecks(next); checksCallback.current?.(next) }, skipEmptyChecks, codeAssistance)
+  }, [view, languageSlot, kind, localOnly, skipEmptyChecks, codeAssistance])
 
   useEffect(() => {
     if (!localOnly) return
-    const source = { status: 'disabled' as const, diagnostics: [], error: null }
+    const source = disabledSource()
     const next: PythonChecks = { document: code, version: 0, generation: 0, lsp: source, contract: source, quickFixError: null }
     setChecks(next); checksCallback.current?.(next)
   }, [localOnly, code])
@@ -300,7 +312,7 @@ export function PythonFunctionEditor({
 
   formatRef.current = () => {
     const editor = cmRef.current?.view
-    if (!editor || disabled || formattingRef.current || languageStatus !== 'ready') return
+    if (!editor || disabled || formattingRef.current || localOnly) return
     const before = editor.state.doc
     formattingRef.current = true
     setFormatting(true)
@@ -471,7 +483,7 @@ export function PythonFunctionEditor({
   const actions = ['查找 / 替换', '撤销', '重做', '定义', '引用', '重命名', '快速修复']
   const sourceActions = ['查找', '定义', '引用']
   const actionDisabled = (name: string) => sourceTab ? ['定义', '引用'].includes(name) && !plugin?.client.connected
-    : name === '格式化' && (formatting || languageStatus !== 'ready') ? true : name === '开发文档 ↗' ? false : ['定义', '引用', '重命名', '快速修复'].includes(name) ? languageStatus !== 'ready' || (disabled && ['重命名', '快速修复'].includes(name)) : disabled && name !== '查找 / 替换'
+    : name === '格式化' && (formatting || localOnly) ? true : name === '开发文档 ↗' ? false : ['定义', '引用', '重命名', '快速修复'].includes(name) ? languageStatus !== 'ready' || (disabled && ['重命名', '快速修复'].includes(name)) : disabled && name !== '查找 / 替换'
   const workbenchHeader = (
     <div className="@container flex h-8 min-w-0 items-center gap-1 border-b border-line bg-surface px-3 text-[12px] text-ink-2">
       {sourceTab ? <>
@@ -499,6 +511,13 @@ export function PythonFunctionEditor({
       </>}
     </div>
   )
+  const assistanceToggle = (inMenu: boolean) => <button type="button"
+    role={inMenu ? 'menuitemcheckbox' : undefined} aria-checked={inMenu ? codeAssistance : undefined}
+    aria-pressed={inMenu ? undefined : codeAssistance}
+    className={`${toolbarActionClass} ${inMenu ? 'flex w-full items-center justify-between gap-4 py-1.5 text-left' : ''}`}
+    onClick={toggleCodeAssistance}>
+    <span>代码辅助</span>{inMenu && <span aria-hidden>{codeAssistance ? '开' : '关'}</span>}
+  </button>
   const popup = menu && createPortal(<div ref={menuRef} tabIndex={-1} onKeyDown={(event) => {
     if (event.key === 'Escape') { setMenu(null); editor?.focus() }
     if (menu.kind === 'actions' && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
@@ -507,13 +526,14 @@ export function PythonFunctionEditor({
       buttons[(buttons.indexOf(document.activeElement as HTMLButtonElement) + buttons.length + (event.key === 'ArrowDown' ? 1 : -1)) % buttons.length]?.focus()
     }
   }} style={{ left: Math.max(8, menu.x), top: Math.max(8, menu.y) }} role={menu.kind === 'actions' ? 'menu' : undefined} className={`fixed z-[100] max-h-[65vh] overflow-auto rounded-md border border-line bg-surface p-1 text-[12px] text-ink-1 shadow-lg ${menu.kind === 'symbols' ? 'w-[min(18rem,calc(100vw-16px))]' : 'w-[min(15rem,calc(100vw-16px))]'}`}>
-    {menu.kind === 'symbols' ? <PythonSymbolTree key={`${menu.x}:${menu.y}`} symbols={roots} activePath={cursor ? symbolPath(activeSymbols, cursor.line, cursor.character) : []} onJump={jumpSymbol} /> : <>{(sourceTab ? sourceActions : [...actions, '粘贴', '格式化', ...(docHref ? ['开发文档 ↗'] : [])]).map((name) => <button key={name} role="menuitem" disabled={actionDisabled(name)} className={`${toolbarActionClass} flex w-full items-center justify-between gap-4 py-1.5 text-left`} onClick={() => name === '开发文档 ↗' ? window.open(docHref!, '_blank', 'noopener') : command(name)}><span>{name}</span>{shortcutHint(name)}</button>)}<div className="border-t border-line px-2 py-1 text-ink-3">Python · 4 空格</div></>}
+    {menu.kind === 'symbols' ? <PythonSymbolTree key={`${menu.x}:${menu.y}`} symbols={roots} activePath={cursor ? symbolPath(activeSymbols, cursor.line, cursor.character) : []} onJump={jumpSymbol} /> : <>{(sourceTab ? sourceActions : [...actions, '粘贴', '格式化', ...(docHref ? ['开发文档 ↗'] : [])]).map((name) => <button key={name} role="menuitem" disabled={actionDisabled(name)} className={`${toolbarActionClass} flex w-full items-center justify-between gap-4 py-1.5 text-left`} onClick={() => name === '开发文档 ↗' ? window.open(docHref!, '_blank', 'noopener') : command(name)}><span>{name}</span>{shortcutHint(name)}</button>)}{!sourceTab && !localOnly && assistanceToggle(true)}<div className="border-t border-line px-2 py-1 text-ink-3">Python · 4 空格</div></>}
   </div>, document.body)
   const tools = (
     <div className="flex flex-none flex-wrap items-center gap-1 border-b border-line bg-surface px-3 py-1.5 text-[12px] text-ink-2" aria-label="编辑操作">
       {[actions[0], '格式化', ...actions.slice(1)].map((name) => <button key={name} type="button" className={`${toolbarActionClass} inline-flex items-center gap-2`} disabled={actionDisabled(name)} onClick={() => command(name)}>
         <span>{name === '格式化' && formatting ? '格式化中…' : name}</span>{shortcutHint(name)}
       </button>)}
+      {!localOnly && assistanceToggle(false)}
     </div>
   )
   const assistance = (
@@ -539,7 +559,7 @@ export function PythonFunctionEditor({
       pendingSourceViews.current.delete(tab.uri)
     }} />
   </div>)
-  const analyzerLabel = localOnly ? '本地编辑' : languageStatus === 'ready' ? '服务端代码辅助' : languageStatus === 'connecting' ? '正在连接代码分析器…' : '正在重连代码分析器…'
+  const analyzerLabel = localOnly ? '本地编辑' : !codeAssistance ? '代码辅助已关闭' : languageStatus === 'ready' ? '服务端代码辅助' : languageStatus !== 'reconnecting' ? '正在连接代码分析器…' : '正在重连代码分析器…'
   const analyzerStatus = <span role="status" aria-label="代码分析器" data-state={languageStatus} className={languageStatus === 'reconnecting' ? 'text-warn' : ''}><InkRewrite text={analyzerLabel} tone="label" /></span>
   const draftIndicator = <a href={`/editor?draft=${encodeURIComponent(localDraft.key)}`} className="text-ink-3 hover:text-ink-1" title={`${offlineStatus} · 打开本地草稿工作台`} aria-label="本地草稿" aria-description={offlineStatus}>{localDraft.error ? '本地保存失败' : localDraft.status}</a>
   const draftNotice = (localDraft.error || localDraft.recovery) && <div role="alert" className="flex flex-wrap items-center gap-3 border-b border-line bg-surface px-3 py-2 text-[12px] text-warn">

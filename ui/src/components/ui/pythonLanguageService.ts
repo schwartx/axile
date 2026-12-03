@@ -1,8 +1,8 @@
-import { checkingSource, checkSource, setPythonQuickFixError, type PythonChecks, type PythonCheckSource } from '@/components/ui/pythonChecks'
+import { checkingSource, disabledSource, checkSource, setPythonQuickFixError, type PythonChecks, type PythonCheckSource } from '@/components/ui/pythonChecks'
 import { beginPythonQuickFixRequest, readPythonCodeActions } from '@/components/ui/pythonQuickFixRequests'
 import { Compartment, Text } from '@codemirror/state'
 import { EditorView, ViewPlugin, keymap, showDialog, type ViewUpdate } from '@codemirror/view'
-import { linter, forceLinting, type Diagnostic } from '@codemirror/lint'
+import { linter, forceLinting, forEachDiagnostic, setDiagnostics, type Diagnostic } from '@codemirror/lint'
 import { LSPClient, LSPPlugin, serverCompletion, signatureHelp, jumpToDefinitionKeymap, findReferencesKeymap, type WorkspaceFile } from '@codemirror/lsp-client'
 import DOMPurify from 'dompurify'
 import { pythonHover } from '@/components/ui/pythonHover'
@@ -25,6 +25,7 @@ export function connectPython(
   onClient?: (client: LSPClient | null) => void,
   onChecks?: (checks: PythonChecks) => void,
   skipEmptyChecks = false,
+  lspEnabled = true,
 ) {
   let disposed = false
   let socket: WebSocket | null = null
@@ -42,6 +43,7 @@ export function connectPython(
     const line = doc.line(Math.min(Math.max(position.line + 1, 1), doc.lines))
     return Math.min(line.to, line.from + Math.max(position.character, 0))
   }
+  const lspStatus = lspEnabled ? checkingSource : disabledSource
   const analysis = (active: LSPClient | null, uri: string) => linter(async (editor): Promise<Diagnostic[]> => {
     const plugin = LSPPlugin.get(editor)
     const doc = editor.state.doc
@@ -50,7 +52,7 @@ export function connectPython(
     const document = doc.toString()
     if (skipEmptyChecks && !document.trim()) return []
     const version = documentVersion
-    const initial: PythonChecks = { document, version, generation, lsp: checkingSource(), contract: checkingSource(), quickFixError: null }
+    const initial: PythonChecks = { document, version, generation, lsp: lspStatus(), contract: checkingSource(), quickFixError: null }
     publishChecks(initial)
     const current = () => !disposed && editor.state.doc === doc && generation === analysisGeneration
     const updateChecks = (patch: Partial<PythonChecks>) => {
@@ -64,17 +66,17 @@ export function connectPython(
         updateChecks({ [source]: checkSource({ status: 'rejected', reason }) })
         throw reason
       })
-      const tyRead = Promise.resolve().then(() => {
+      const tyRead = () => Promise.resolve().then(() => {
         if (!active?.connected) throw connectionError
         active.sync()
         return active.request<object, { items?: ProtocolDiagnostic[] }>('textDocument/diagnostic', { textDocument: { uri } })
       })
       const [tyResult, contractResult] = await Promise.allSettled([
-        observe('lsp', tyRead, value => value.items ?? []),
+        lspEnabled ? observe('lsp', tyRead(), value => value.items ?? []) : null,
         observe('contract', checkPythonContract(document, kind), value => value.diagnostics),
       ])
       if (disposed || editor.state.doc !== doc || generation !== analysisGeneration) return []
-      const tyItems = tyResult.status === 'fulfilled' ? tyResult.value.items ?? [] : []
+      const tyItems = tyResult.status === 'fulfilled' ? tyResult.value?.items ?? [] : []
       const contractItems = contractResult.status === 'fulfilled' ? contractResult.value.diagnostics : []
       const actionResult = tyItems.length && active && plugin && quickFixCurrent() ? await readPythonCodeActions(active, {
         textDocument: { uri },
@@ -86,7 +88,7 @@ export function connectPython(
       return [...tyItems, ...contractItems].map((item) => {
         const isContract = 'source' in item && item.source === '入口契约'
         const canFix = !editor.state.readOnly && (isContract
-          ? item.severity === 3 && (contractResult.status === 'fulfilled' && contractResult.value.fixes.some((fix) => fix.edits[0]?.range.start.line === item.range.start.line))
+          ? !!active && item.severity === 3 && (contractResult.status === 'fulfilled' && contractResult.value.fixes.some((fix) => fix.edits[0]?.range.start.line === item.range.start.line))
           : actionResult.actions.some((action) => actionTargetsDiagnostic(action, item)))
         return {
           from: offset(doc, item.range.start),
@@ -100,14 +102,14 @@ export function connectPython(
     } catch (cause) {
       if (!disposed && editor.state.doc === doc && generation === analysisGeneration) {
         const failed = checkSource({ status: 'rejected', reason: cause })
-        updateChecks({ lsp: failed, contract: failed })
+        updateChecks({ lsp: lspEnabled ? failed : disabledSource(), contract: failed })
       }
       return []
     }
   }, {
     delay: 350,
     // 诊断仍留在问题列表和代码标记中；悬停内容统一由 pythonHover 渲染。
-    tooltipFilter: () => [],
+    tooltipFilter: lspEnabled ? () => [] : undefined,
   })
   const watcher = ViewPlugin.fromClass(class {
     update(update: ViewUpdate) {
@@ -120,7 +122,7 @@ export function connectPython(
       documentVersion += 1
       analysisGeneration += 1
       queueMicrotask(() => {
-        if (!disposed && view.state.doc === update.state.doc) publishChecks({ document: update.state.doc.toString(), version: documentVersion, generation: analysisGeneration, lsp: checkingSource(), contract: checkingSource(), quickFixError: null })
+        if (!disposed && view.state.doc === update.state.doc) publishChecks({ document: update.state.doc.toString(), version: documentVersion, generation: analysisGeneration, lsp: lspStatus(), contract: checkingSource(), quickFixError: null })
       })
     }
   })
@@ -216,7 +218,9 @@ export function connectPython(
       timer = setTimeout(connect, Math.min(1000 * 2 ** failures++, 15000))
     }
   }
-  connect()
+  if (lspEnabled) connect()
+  else onStatus('disabled')
+  forceLinting(view)
   return () => {
     disposed = true
     analysisGeneration += 1
@@ -225,7 +229,11 @@ export function connectPython(
     clearTimeout(watchdog)
     client?.disconnect()
     socket?.close()
-    view.dispatch({ effects: slot.reconfigure([]) })
+    const diagnostics: Diagnostic[] = []
+    forEachDiagnostic(view.state, (diagnostic, from, to) => {
+      if (diagnostic.source === '试跑') diagnostics.push({ ...diagnostic, from, to })
+    })
+    view.dispatch({ effects: slot.reconfigure([]) }, setDiagnostics(view.state, diagnostics))
   }
 }
 

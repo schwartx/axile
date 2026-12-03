@@ -2,10 +2,9 @@
  * 品种权重条形列表（纯 DOM，无图表库）。
  *
  * 每行 = 品种 + 行内条 + 数值。条长按 |w| / max|w| 归一，满宽者为最大权重；
- * 大小关系走条长（前注意加工），数字只承载精确值。
+ * 大小关系走条长，读数提供精确值。
  *
- * 颜色纪律：权重是持仓配置而非盈亏/偏离，全中性 ink；多空以明度区分
- * （空头更浅），不碰红绿色相；数量模式用「多 / 空」直接说明方向。
+ * 颜色纪律：权重读数与条形使用中性色；数量读数用「多 / 空」及行情色表达方向。
  *
  * 动效纪律：条宽 200ms 布局流过渡（同一品种的条还是那条条），首帧就位，
  * 不入场表演；reduce 偏好下关闭。
@@ -41,7 +40,7 @@ export function WeightBars({ weights, format = 'percent', quantityUnit = '', cla
               style={{ width: `${((Math.abs(w) / max) * 100).toFixed(2)}%` }}
             />
           </div>
-          <span className="num whitespace-nowrap text-right font-medium text-ink-1">
+          <span className={`num whitespace-nowrap text-right font-medium ${format !== 'quantity' ? 'text-ink-1' : w > 0 ? 'text-up' : 'text-down'}`}>
             {format === 'quantity'
               ? `${w < 0 ? '空' : '多'} ${Math.abs(w).toLocaleString('en-US', { maximumSignificantDigits: 15, useGrouping: false })}${quantityUnit ? ` ${quantityUnit}` : ''}`
               : format === 'raw' ? w.toFixed(4) : `${(w * 100).toFixed(1)}%`}

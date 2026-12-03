@@ -335,10 +335,11 @@ export interface AlgorithmEditorProps {
   onChange: (value: AlgorithmRef | null) => void
   allowClear?: boolean
   onValidationError?: (error: string | null) => void
+  headerAction?: ReactNode
   nameVtName?: string
 }
 
-export function AlgorithmEditor({ slot, channel, value, onChange, allowClear, onValidationError, nameVtName }: AlgorithmEditorProps) {
+export function AlgorithmEditor({ slot, channel, value, onChange, allowClear, onValidationError, nameVtName, headerAction }: AlgorithmEditorProps) {
   useReadRecovery(() => algorithmCatalog.load())
   const catalog = useSyncExternalStore(algorithmCatalog.subscribe, algorithmCatalog.getSnapshot, algorithmCatalog.getSnapshot)
   useEffect(() => {
@@ -381,6 +382,7 @@ export function AlgorithmEditor({ slot, channel, value, onChange, allowClear, on
             {fallback && JSON.stringify(value) !== JSON.stringify(fallback) && <button type="button" className="text-sm text-ink-3 hover:text-ink-1"
               onClick={() => onChange(structuredClone(fallback))}>恢复默认</button>}
             {allowClear && <button type="button" className="text-sm text-ink-3 hover:text-warn" onClick={() => onChange(null)}>清除</button>}
+            {headerAction}
           </div>
           <MethodParamsStage method={value.method}>
             <p className="mb-3 max-w-[720px] whitespace-pre-line text-sm leading-relaxed text-ink-2">{info?.description || '说明暂不可用'}</p>
