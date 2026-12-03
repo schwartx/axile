@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from enum import StrEnum
@@ -33,6 +34,7 @@ from axile.executor.models.unified_account_assets import UnifiedAccountAssets
 from axile.executor.models.unified_callback import OrderUpdateCallback, PriceDataCallback, TradeRecordCallback
 from axile.executor.models.unified_input import AccountConfig, TQAccountConfig, UnifiedStandardInput
 from axile.executor.models.unified_order import OrderDirection, OrderType, TradeRecord, UnifiedOrder
+from axile.executor.models.unified_output import UnifiedStandardOutput
 from axile.executor.models.unified_price import UnifiedPriceData
 from axile.executor.order_submission_context import get_order_submission_context, get_order_submission_validator
 from axile.executor.order_terminal_audit import OrderTerminalAudit
@@ -153,6 +155,16 @@ class TQTradingTimeCheck:
 class TQExecutionEngine(ExecutionEngine):
     """TQ 品种时段筛选编排器。"""
 
+    @override
+    def run(self, standard_input: UnifiedStandardInput) -> UnifiedStandardOutput:
+        executor = cast("TQExecutor", self._owner)
+        previous = executor._position_valuation_cache_only
+        executor._position_valuation_cache_only = standard_input.target_mode == "quantity"
+        try:
+            return super().run(standard_input)
+        finally:
+            executor._position_valuation_cache_only = previous
+
     def _symbol_session_block(self, symbol: str) -> tuple[str, str] | None:
         check = cast("TQExecutor", self._owner)._check_symbol_trading_time(symbol)
         if check.status is TQTradingTimeStatus.CLOSED:
@@ -182,6 +194,7 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
         self._lock = threading.RLock()
         self._monitoring = False
         self._closed = False
+        self._position_valuation_cache_only = False
         super().__init__(TradeChannel("tq"), account_config)
 
     def _config(self) -> TQAccountConfig:
@@ -432,6 +445,15 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
 
     @override
     def get_account_assets(self) -> UnifiedAccountAssets:
+        return self._get_account_assets(valuation_cache_only=self._position_valuation_cache_only)
+
+    @override
+    def _get_pre_execute_account_assets(self, standard_input: UnifiedStandardInput) -> UnifiedAccountAssets:
+        if standard_input.target_mode == "quantity":
+            return self._get_account_assets(valuation_cache_only=True)
+        return super()._get_pre_execute_account_assets(standard_input)
+
+    def _get_account_assets(self, *, valuation_cache_only: bool) -> UnifiedAccountAssets:
         runtime = self._require_runtime()
         receipt = recording.capture_receipt(self)
 
@@ -459,8 +481,13 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
             return account, positions
 
         account, positions = runtime.call(query)
-        self._ensure_instrument_symbols(list(positions))
-        quotes = runtime.quote_snapshots(list(positions)) if positions else {}
+        symbols = list(positions)
+        self._ensure_instrument_symbols(symbols)
+        # 权益和手数来自账户快照，定手数执行无需等待持仓市值的行情。
+        if valuation_cache_only:
+            quotes = runtime.cached_quote_snapshots(symbols)
+        else:
+            quotes = runtime.quote_snapshots(symbols) if symbols else {}
         return account_to_unified(account, positions, runtime.resolver, quotes)
 
     def _quote_snapshot(self, symbol: str) -> dict[str, object]:
@@ -478,6 +505,23 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
     def _market_data_matches_order_symbol(self, symbol: str, quote: UnifiedPriceData) -> bool:
         native_symbol, quote_symbol = self._market_data_order_symbols(symbol)
         return quote.symbol == quote_symbol and quote.extra.get("tq_symbol") == native_symbol
+
+    @override
+    def _get_planning_market_data(
+        self,
+        symbols: list[str],
+        reference_symbols: tuple[str, ...],
+        capture_references: Callable[[float, dict[str, UnifiedPriceData]], None],
+    ) -> dict[str, UnifiedPriceData]:
+        market_data = super()._get_planning_market_data(symbols, reference_symbols, capture_references)
+        if reference_symbols and self._require_runtime().market_synchronized:
+            references = {
+                symbol: quote
+                for symbol in reference_symbols
+                if symbol not in market_data and (quote := self._quotes.get(symbol)) is not None
+            }
+            capture_references(self.market_data_now(), market_data | references)
+        return market_data
 
     @override
     def get_market_data(self, symbols: list[str]) -> dict[str, UnifiedPriceData]:
@@ -732,6 +776,48 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
         return tick if tick > 0 else None
 
     @override
+    def _calculate_quantity_without_market_data(
+        self, target: float, assets: UnifiedAccountAssets, trade_rule: dict[str, object], *, symbol: str
+    ) -> TargetSizingDecision | None:
+        if not float(target).is_integer():
+            return None
+        return self._build_lot_sizing(target, 0.0, 0.0, assets, symbol=symbol, mode="quantity")
+
+    @override
+    def _price_quantity_from_reference(
+        self, target: float, quote: UnifiedPriceData, assets: UnifiedAccountAssets, trade_rule: dict[str, object]
+    ) -> TargetSizingDecision:
+        return self._build_lot_sizing(
+            target,
+            quote.last_price,
+            quote.extra.get("volume_multiple", 0),
+            assets,
+            symbol=quote.symbol,
+            mode="quantity",
+        )
+
+    @staticmethod
+    def _build_lot_sizing(
+        raw: float, price: float, multiplier: float, assets: UnifiedAccountAssets, *, symbol: str, mode: str
+    ) -> TargetSizingDecision:
+        target = float(int(raw))
+        unit_notional = price * multiplier if price > 0 and multiplier > 0 else None
+        return TargetSizingDecision(
+            symbol=symbol,
+            sizing_mode=mode,
+            reason_code="COMMON.SIZING.EXACT" if target == raw else "COMMON.SIZING.QUANTIZED",
+            account_weight=raw if mode == "lots" else 0.0,
+            equity=assets.total_asset,
+            reference_price=price if unit_notional is not None else None,
+            unit_notional=unit_notional,
+            target_notional=abs(target) * unit_notional if unit_notional is not None else None,
+            raw_quantity=raw,
+            target_quantity=target,
+            quantity_step=1.0,
+            min_quantity=1.0,
+        )
+
+    @override
     def _calculate_generic_sizing(
         self,
         weight: float,
@@ -746,24 +832,14 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
         if sizing_mode in {"lots", "quantity"}:
             if sizing_mode == "quantity" and not float(weight).is_integer():
                 raise ValueError(f"{symbol} 的目标手数必须为整数: {weight}")
-            target = float(int(weight))
-            reason = "COMMON.SIZING.EXACT" if target == weight else "COMMON.SIZING.QUANTIZED"
             quote = self._quote_snapshot(symbol) if symbol and sizing_mode == "quantity" else {}
-            multiplier = quote.get("volume_multiple", 0)
-            unit_notional = price * multiplier if price > 0 and multiplier > 0 else None
-            return TargetSizingDecision(
+            return self._build_lot_sizing(
+                weight,
+                price,
+                cast(float, quote.get("volume_multiple", 0)),
+                account_assets,
                 symbol=symbol or "",
-                sizing_mode=sizing_mode,
-                reason_code=reason,
-                account_weight=weight if sizing_mode == "lots" else 0.0,
-                equity=account_assets.total_asset,
-                reference_price=price if unit_notional is not None else None,
-                unit_notional=unit_notional,
-                target_notional=abs(target) * unit_notional if unit_notional is not None else None,
-                raw_quantity=weight,
-                target_quantity=target,
-                quantity_step=1.0,
-                min_quantity=1.0,
+                mode=sizing_mode,
             )
         if not symbol or price <= 0:
             return TargetSizingDecision(

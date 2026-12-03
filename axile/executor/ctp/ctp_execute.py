@@ -2028,9 +2028,38 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         }.get(error, "行情校验未通过")
 
     @override
-    def get_market_data(self, symbols):
-        """等待当前会话订阅确认及有效行情。"""
+    def _get_planning_market_data(
+        self,
+        symbols: list[str],
+        reference_symbols: tuple[str, ...],
+        capture_references: Callable[[float, dict[str, UnifiedPriceData]], None],
+    ) -> dict[str, UnifiedPriceData]:
+        if not reference_symbols:
+            return super()._get_planning_market_data(symbols, reference_symbols, capture_references)
+
+        def capture(market_data: dict[str, UnifiedPriceData]) -> None:
+            now = self.market_data_now()
+            cached = {
+                symbol: quote
+                for symbol in reference_symbols
+                if symbol not in market_data and (quote := self._quotes.get(symbol)) is not None
+            }
+            capture_references(now, market_data | cached)
+
+        return self.get_market_data(symbols, _on_ready=capture)
+
+    @override
+    def get_market_data(
+        self, symbols: list[str], *, _on_ready: Callable[[dict[str, UnifiedPriceData]], None] | None = None
+    ) -> dict[str, UnifiedPriceData]:
+        """等待必需行情，并在同一次持锁期间读取已有的参考报价。"""
         if not symbols:
+            if _on_ready is not None and self._lock.acquire(blocking=False):
+                try:
+                    if not self._closed and not self._invalid_reason and self._market_status == "ready":
+                        _on_ready({})
+                finally:
+                    self._lock.release()
             return {}
         self.initialize_websocket(symbols)
         deadline = clock_monotonic() + self._timeout
@@ -2042,35 +2071,14 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
                 if errors:
                     raise CtpRequestError(f"行情订阅失败: {errors}")
                 if all(x in self._subscription_acks and self._quote_error(x) is None for x in symbols):
-                    return {x: self._quotes[x] for x in symbols}
+                    market_data = {x: self._quotes[x] for x in symbols}
+                    if _on_ready is not None:
+                        _on_ready(market_data)
+                    return market_data
             get_default_clock().sleep(0.05)
         with self._lock:
             diagnostics = {symbol: self._quote_diagnostic(symbol) for symbol in symbols}
         raise TimeoutError(f"行情等待超时: {symbols}; {diagnostics}")
-
-    def cached_replay_reference_quotes(self, exclude: set[str]) -> dict[str, dict[str, float | int]]:
-        """在执行收尾读取已有盘口，行情回调持锁时直接跳过。"""
-        if not self._lock.acquire(blocking=False):
-            return {}
-        try:
-            if self._closed or self._invalid_reason or self._market_status != "ready":
-                return {}
-            quotes = tuple(self._quotes.items())
-            trading_day = self._trading_day
-        finally:
-            self._lock.release()
-        now = get_default_clock().time()
-        return {
-            symbol: {"price": quote.last_price, "timestamp": quote.timestamp}
-            for symbol, quote in quotes
-            if symbol not in exclude
-            and quote.book_valid
-            and quote.timestamp <= now * 1000
-            and fresh_valuation_quote_error(
-                quote, now=now, trading_day=trading_day, max_age=DEFAULT_QUOTE_MAX_AGE_SECONDS
-            )
-            is None
-        }
 
     def _quote_diagnostic(self, symbol):
         quote = self._quotes.get(symbol)
@@ -2548,6 +2556,14 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             order_type,
             trade_rule if isinstance(trade_rule, dict) else None,
         )
+
+    @override
+    def _calculate_quantity_without_market_data(
+        self, target: float, assets: UnifiedAccountAssets, trade_rule: dict[str, object], *, symbol: str
+    ) -> TargetSizingDecision | None:
+        if not float(target).is_integer():
+            return None
+        return self._calculate_generic_sizing(target, 0.0, assets, trade_rule, symbol=symbol)
 
     @override
     def _calculate_generic_sizing(

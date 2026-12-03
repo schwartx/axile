@@ -27,14 +27,19 @@ from axile.executor.execution_runtime import ExecutionRuntime
 from axile.executor.execution_session import ExecutionSession
 from axile.executor.futures_close_policy import futures_product
 from axile.executor.futures_close_runtime import FuturesCloseRuntimeMixin
-from axile.executor.market_data_validation import MarketDataUnavailableError
+from axile.executor.market_data_validation import DEFAULT_QUOTE_MAX_AGE_SECONDS, MarketDataUnavailableError
 from axile.executor.models.execution_result import (
     AlgorithmResult,
     ExecutionStatus,
     TargetSizingDecision,
+    TargetSizingStatus,
     is_success_status,
 )
-from axile.executor.models.unified_account_assets import UnifiedAccountAssets, is_degraded_snapshot_source
+from axile.executor.models.unified_account_assets import (
+    PositionDirection,
+    UnifiedAccountAssets,
+    is_degraded_snapshot_source,
+)
 from axile.executor.models.unified_input import UnifiedStandardInput
 from axile.executor.models.unified_order import UnifiedOrder
 from axile.executor.models.unified_output import UnifiedStandardOutput
@@ -273,11 +278,15 @@ class ExecutionEngine:
         self._runtime = runtime or owner.require_execution_runtime()
         self._account_snapshot: tuple[UnifiedAccountAssets, str | None] | None = None
         self._resolved_positions: dict[str, float] = {}
+        self._reference_quotes: tuple[float, dict[str, UnifiedPriceData]] | None = None
+        self._quantity_only: tuple[UnifiedAccountAssets, dict[str, TargetSizingDecision]] | None = None
         self.on_planning_assets: Callable[[UnifiedAccountAssets], None] | None = None
 
     def run(self, standard_input: UnifiedStandardInput) -> UnifiedStandardOutput:
         """执行通用编排流程."""
         self._resolved_positions = {}
+        self._reference_quotes = None
+        self._quantity_only = None
         results = self._run_symbol_algorithms(standard_input)
         by_symbol = {result.symbol: result for result in results}
         for symbol, expected in self._resolved_positions.items():
@@ -300,7 +309,52 @@ class ExecutionEngine:
                 by_symbol[symbol].expected_volume = expected
                 by_symbol[symbol].position_confirmed = True
         self._remember_unconfirmed_positions(results)
-        return self._create_standard_output_from_results(standard_input, results)
+        output = self._create_standard_output_from_results(standard_input, results)
+        self._attach_replay_references(standard_input, output)
+        return output
+
+    def _attach_replay_references(self, standard_input: UnifiedStandardInput, output: UnifiedStandardOutput) -> None:
+        if self._reference_quotes is None:
+            return
+        captured_at, quotes = self._reference_quotes
+        first_ticks = output.first_ticks
+        first_tick_time = min(
+            (tick.timestamp for tick in first_ticks.values() if tick.book_valid and tick.timestamp > 0),
+            default=None,
+        )
+        references = {}
+        for symbol, quote in quotes.items():
+            if (symbol in first_ticks and first_ticks[symbol].book_valid) or not quote.book_valid:
+                continue
+            if (
+                quote.timestamp > captured_at * 1000
+                or self._owner.market_data_error(quote, purpose="sizing", now=captured_at) is not None
+            ):
+                continue
+            if first_tick_time is not None and not (
+                0 <= first_tick_time - quote.timestamp <= DEFAULT_QUOTE_MAX_AGE_SECONDS * 1000
+            ):
+                continue
+            references[symbol] = {"price": quote.last_price, "timestamp": quote.timestamp}
+            self._price_unchanged_quantity(standard_input, symbol, quote)
+        if references:
+            output.extra["replay_reference_quotes"] = references
+
+    def _price_unchanged_quantity(
+        self, standard_input: UnifiedStandardInput, symbol: str, quote: UnifiedPriceData
+    ) -> None:
+        if self._quantity_only is None:
+            return
+        assets, unchanged = self._quantity_only
+        sizing = unchanged.get(symbol)
+        if sizing is None or sizing.raw_quantity is None:
+            return
+        rule = {**standard_input.trade_rules.get(symbol, {}), "sizing_mode": "quantity"}
+        priced = self._owner._price_quantity_from_reference(sizing.raw_quantity, quote, assets, rule)
+        sizing.reference_price = priced.reference_price
+        sizing.unit_multiplier = priced.unit_multiplier
+        sizing.unit_notional = priced.unit_notional
+        sizing.target_notional = priced.target_notional
 
     def _remember_unconfirmed_positions(self, results: list[AlgorithmResult]) -> None:
         """保留已成交但尚待渠道核对的持仓，阻止后续报单。"""
@@ -845,6 +899,7 @@ class ExecutionEngine:
             account_assets=account_assets,
             symbols=[symbol for symbol in symbols if symbol not in closed_symbols],
             effective_curr_target=effective_curr_target,
+            reference_symbols=tuple(symbols),
         )
         plans: list[_PlannedSymbolAlgorithm] = []
         for symbol in symbols:
@@ -976,11 +1031,13 @@ class ExecutionEngine:
             standard_input.risk_symbols,
         )
 
-    def _planning_market_data(self, symbols: list[str]) -> dict[str, UnifiedPriceData]:
+    def _planning_market_data(
+        self, symbols: list[str], reference_symbols: tuple[str, ...]
+    ) -> dict[str, UnifiedPriceData]:
         """可下单品种走阻塞行情；时段阻断品种只 peek 缓存，避免 CTP 等全列表合法盘口."""
         blocking = [symbol for symbol in symbols if self._symbol_session_block(symbol) is None]
         blocked = [symbol for symbol in symbols if symbol not in set(blocking)]
-        market_data = dict(self._owner.get_market_data(blocking)) if blocking else {}
+        market_data = self._owner._get_planning_market_data(blocking, reference_symbols, self._capture_reference_quotes)
         cached = getattr(self._owner, "_quotes", None)
         if not isinstance(cached, dict):
             return market_data
@@ -990,6 +1047,9 @@ class ExecutionEngine:
                 market_data[symbol] = quote
         return market_data
 
+    def _capture_reference_quotes(self, captured_at: float, quotes: dict[str, UnifiedPriceData]) -> None:
+        self._reference_quotes = captured_at, quotes
+
     def _plan_target_volumes_for_symbols(
         self,
         *,
@@ -997,21 +1057,34 @@ class ExecutionEngine:
         account_assets: UnifiedAccountAssets,
         symbols: list[str],
         effective_curr_target: dict[str, float] | None = None,
+        reference_symbols: tuple[str, ...] = (),
     ) -> tuple[dict[str, UnifiedPriceData], dict[str, TargetSizingDecision]]:
         """基于指定账户快照为一组品种规划目标数量."""
         if not symbols:
+            if reference_symbols:
+                self._planning_market_data([], reference_symbols)
             return {}, {}
 
         current_target = effective_curr_target or self._build_effective_curr_target(standard_input, account_assets)
         scoped_curr_target = {symbol: current_target[symbol] for symbol in symbols if symbol in current_target}
-        scoped_last_target = {
-            symbol: weight for symbol, weight in standard_input.last_target.items() if symbol in set(symbols)
-        }
         trade_rules = standard_input.trade_rules
+        unchanged = {}
         if standard_input.target_mode == "quantity":
             trade_rules = {symbol: {**trade_rules.get(symbol, {}), "sizing_mode": "quantity"} for symbol in symbols}
+            if reference_symbols and not is_degraded_snapshot_source(account_assets.source):
+                unchanged = self._size_unchanged_quantities(scoped_curr_target, account_assets, trade_rules)
+        if unchanged:
+            self._quantity_only = account_assets, unchanged
+            symbols = [symbol for symbol in symbols if symbol not in unchanged]
+            scoped_curr_target = {
+                symbol: scoped_curr_target[symbol] for symbol in symbols if symbol in scoped_curr_target
+            }
+        scoped_symbols = set(symbols)
+        scoped_last_target = {
+            symbol: weight for symbol, weight in standard_input.last_target.items() if symbol in scoped_symbols
+        }
         quote_symbols = self._planning_quote_symbols(symbols, scoped_curr_target, account_assets, trade_rules)
-        planning_market_data = self._planning_market_data(quote_symbols)
+        planning_market_data = self._planning_market_data(quote_symbols, reference_symbols)
         sizing_decisions = self._owner.calculate_target_sizing(
             scoped_curr_target,
             account_assets,
@@ -1020,7 +1093,26 @@ class ExecutionEngine:
             scoped_last_target,
             standard_input.forbidden_symbols,
         )
+        sizing_decisions.update(unchanged)
         return planning_market_data, sizing_decisions
+
+    def _size_unchanged_quantities(
+        self, targets: dict[str, float], assets: UnifiedAccountAssets, rules: dict[str, TradeRule]
+    ) -> dict[str, TargetSizingDecision]:
+        """跳过可信单边持仓已经满足的定手数目标。"""
+        unchanged = {}
+        for symbol, raw in targets.items():
+            if not raw:
+                continue
+            sizing = self._owner._calculate_quantity_without_market_data(raw, assets, rules[symbol], symbol=symbol)
+            if sizing is None or sizing.status != TargetSizingStatus.SIZED or sizing.target_quantity is None:
+                continue
+            target = sizing.target_quantity
+            direction = PositionDirection.LONG if target > 0 else PositionDirection.SHORT
+            held = [position for position in assets.positions if position.symbol == symbol and position.volume != 0]
+            if all(position.direction == direction for position in held) and sum(p.volume for p in held) == abs(target):
+                unchanged[symbol] = sizing
+        return unchanged
 
     @staticmethod
     def _planning_quote_symbols(

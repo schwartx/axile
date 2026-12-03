@@ -152,8 +152,6 @@ def test_local_inputs_are_complete_readonly_pages_bound_to_revision_and_range(ac
 def test_settlement_reference_roundtrips_and_completes_incremental_replay(account, cached):
     append(account, 1)
     update(account)
-    candidate = native_store_call(account, "execution_read", {"op": "replay_reference_symbols", "account_id": 1})
-    assert candidate == ["A"]
     reference = {"A": {"price": 102, "timestamp": 1767315599000}} if cached else {}
     persist_record_fixture(
         account,

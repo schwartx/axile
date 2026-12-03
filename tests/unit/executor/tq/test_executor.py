@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Coroutine
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import date, timedelta
 from threading import Event
 from types import SimpleNamespace
@@ -16,8 +17,9 @@ from axile.executor.algorithms.utils.order_tracker import OrderTracker
 from axile.executor.execution_session import ExecutionSession
 from axile.executor.instrument_catalog import InstrumentCatalog, LocalInstrumentCatalogProvider
 from axile.executor.instrument_catalog_records import Instrument
+from axile.executor.models.execution_result import AlgorithmResult, ExecutionStatus
 from axile.executor.models.unified_account_assets import UnifiedAccountAssets
-from axile.executor.models.unified_input import TQAccountConfig
+from axile.executor.models.unified_input import TQAccountConfig, UnifiedStandardInput
 from axile.executor.models.unified_order import OrderDirection, OrderType
 from axile.executor.termination import ExecutionTerminated
 from axile.executor.tq import TQExecutor
@@ -351,6 +353,87 @@ def test_executor_uses_contract_multiplier_and_rejects_fractional_lots(
     assert instance._calculate_generic_volume(0.32, 3200, assets, {}, symbol="rb2610") == 10
     with pytest.raises(ValueError, match="正整数手"):
         instance._place_order_impl("rb2610", OrderDirection.BUY, OrderType.LIMIT, 1.5, 3200)
+
+
+@pytest.mark.parametrize("cached", [False, True])
+def test_quantity_execution_never_waits_for_unchanged_tq_position(executor, monkeypatch, cached):
+    from axile.server.execution.worker_backend.worker import _capture_before_account_snapshot
+
+    instance, api = executor
+    runtime = instance._require_runtime()
+    api.futures = ["SHFE.rb2610", "SHFE.ag2612"]
+    native_positions = api.get_position()
+    native_positions["SHFE.ag2612"] = SimpleNamespace(
+        pos_long_today=2, pos_long_his=0, pos_short_today=0, pos_short_his=0, volume_long_frozen=0
+    )
+    monkeypatch.setattr(api, "get_position", lambda: native_positions)
+    now = instance.market_data_now()
+    subscriptions = []
+
+    async def quote(symbol):
+        subscriptions.append(symbol)
+        return {
+            **api.quote,
+            "instrument_id": symbol.split(".")[1],
+            "volume_multiple": 10 if symbol == "SHFE.rb2610" else 15,
+            "datetime": int((now - (1 if symbol == "SHFE.rb2610" else 0)) * 1_000_000_000),
+        }
+
+    monkeypatch.setattr(api, "get_quote", quote)
+    if cached:
+        instance.get_market_data(["rb2610"])
+    waiting = runtime.quote_snapshots
+    batches = []
+
+    def required_quotes(symbols, **kwargs):
+        assert symbols == ["SHFE.ag2612"]
+        batches.append(symbols)
+        return waiting(symbols, **kwargs)
+
+    monkeypatch.setattr(runtime, "quote_snapshots", required_quotes)
+    monkeypatch.setattr(instance, "_check_trading_time", lambda: True)
+    monkeypatch.setattr(
+        instance, "_check_symbol_trading_time", lambda _symbol: TQTradingTimeCheck(TQTradingTimeStatus.OPEN)
+    )
+    monkeypatch.setattr(instance, "cancel_all_orders", lambda: {})
+    trade_symbols = []
+
+    def algorithm(session, value):
+        trade_symbols.append(value.symbol)
+        assert session.get_account_assets().total_asset == 1_000_000
+        native_positions["SHFE.ag2612"].pos_long_today = 1
+        if cached:
+            m = instance._quotes["rb2610"]
+            instance._quotes["rb2610"] = replace(m, extra={**m.extra, "volume_multiple": 99})
+        return AlgorithmResult(
+            symbol=value.symbol, target_volume=value.target_volume, first_tick=session.get_market_data()
+        )
+
+    monkeypatch.setattr("axile.executor.execution_engine.resolve_algorithm", lambda *_args: algorithm)
+    standard_input = UnifiedStandardInput(
+        channel_type=instance.channel_type,
+        account_config=instance.account_config,
+        curr_target={"rb2610": 3, "ag2612": 1},
+        target_mode="quantity",
+    )
+    before = _capture_before_account_snapshot(instance, standard_input=standard_input)
+    assert before is not None and before["total_asset"] == 1_000_000
+    assert before["positions"][0]["volume"] == 3
+
+    output = instance.execute(standard_input, cleanup=False)
+
+    assert batches and trade_symbols == ["ag2612"]
+    assert subscriptions == (["SHFE.rb2610"] if cached else []) + ["SHFE.ag2612"]
+    assert output.symbol_results["ag2612"].status == ExecutionStatus.SUCCEEDED
+    noop = output.symbol_results["rb2610"]
+    assert noop.status == ExecutionStatus.NOOP
+    assert noop.sizing is not None and noop.sizing.target_quantity == 3
+    if cached:
+        assert noop.sizing.unit_notional == 32_000
+        assert output.extra["replay_reference_quotes"]["rb2610"]["price"] == 3200
+    else:
+        assert noop.sizing.unit_notional is None
+        assert "replay_reference_quotes" not in output.extra
 
 
 def test_stale_market_refresh_reuses_snapshot_and_remains_stale(executor: tuple[TQExecutor, FakeApi]) -> None:

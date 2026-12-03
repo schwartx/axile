@@ -27,7 +27,6 @@ from axile.executor.models.unified_input import UnifiedStandardInput
 from axile.executor.models.unified_output import UnifiedStandardOutput
 from axile.executor.session_closed import session_closed_scope
 from axile.executor.termination import ExecutionTerminated
-from axile.server._native import _core
 from axile.server.context import Context, ContextSettings, PortfolioExecutor
 from axile.server.db.models import now_str
 from axile.server.db.models.account import AccountSnapshot
@@ -67,7 +66,6 @@ from axile.server.execution.worker_backend.worker_state import (
     _resolve_prepared_executor,
     _WorkerBackendState,
 )
-from axile.server.native_store import native_operation_sync
 from axile.server.portfolio_function import PortfolioFunctionError, calculate_portfolio_target
 from axile.server.portfolio_runner import PORTFOLIO_FUNCTION_TIMEOUT_SECONDS
 
@@ -143,13 +141,17 @@ def _handle_prepare(request: WorkerBackendRequest, state: _WorkerBackendState) -
         _clear_worker_termination(state, request.execution_id)
 
 
-def _capture_before_account_snapshot(executor: object) -> dict[str, object] | None:
+def _capture_before_account_snapshot(
+    executor: object, *, standard_input: UnifiedStandardInput | None = None
+) -> dict[str, object] | None:
     """执行前拉取一次账户快照作为对账基线（worker 同步路径）.
 
     Parameters
     ----------
     executor : object
         已就绪的执行器实例。
+    standard_input : UnifiedStandardInput or None
+        调仓输入，供渠道选择账户快照的取价方式。
 
     Returns
     -------
@@ -161,7 +163,10 @@ def _capture_before_account_snapshot(executor: object) -> dict[str, object] | No
     if not callable(get_account_assets):
         return None
     try:
-        assets = cast(UnifiedAccountAssets, get_account_assets())
+        if standard_input is not None and isinstance(executor, AbstractExecutor):
+            assets = executor._get_pre_execute_account_assets(standard_input)
+        else:
+            assets = cast(UnifiedAccountAssets, get_account_assets())
     except Exception as exc:  # noqa: BLE001
         if bool(getattr(exc, "requires_session_recovery", False)):
             raise
@@ -383,7 +388,7 @@ def _execute_trade_with_audit(
         )
 
     if started is None:
-        write_audit(_capture_before_account_snapshot(executor))
+        write_audit(_capture_before_account_snapshot(executor, standard_input=standard_input))
         return cast(UnifiedStandardOutput, execute(standard_input, cleanup=False, retain_runtime=True, **options))
 
     audit_attempted = False
@@ -418,33 +423,6 @@ def _execute_trade_with_audit(
     if not audit_attempted and not write_audit(_capture_before_account_snapshot(executor)):
         raise RuntimeError("休市调仓审计未完整写入")
     return output
-
-
-def _record_cached_replay_reference_quotes(
-    output: UnifiedStandardOutput,
-    executor: object,
-    account_id: int,
-    targets: tuple[str, ...],
-) -> None:
-    """在交易返回后补充参考价，不改变品种执行结果。"""
-    read_cache = getattr(executor, "cached_replay_reference_quotes", None)
-    if read_cache is None:
-        return
-    cached = read_cache({symbol for symbol, tick in output.first_ticks.items() if tick.book_valid})
-    if not cached:
-        return
-    symbols = set(targets)
-    if cached.keys() - symbols:
-        try:
-            symbols.update(
-                native_operation_sync("execution_read", {"op": "replay_reference_symbols", "account_id": account_id})
-            )
-        except _core.NativeError as exc:
-            # 参考价是可选证据，读取失败不能覆盖已完成的交易结果。
-            logger.warning("读取回测参考合约失败 account_id={}: {}", account_id, exc)
-    quotes = {symbol: quote for symbol, quote in cached.items() if symbol in symbols}
-    if quotes:
-        output.extra["replay_reference_quotes"] = quotes
 
 
 def _handle_execute_trade(
@@ -513,9 +491,6 @@ def _handle_execute_trade(
             notification_snapshot=notification_snapshot,
         )
         replay_end_reason = str(output.status)
-        _record_cached_replay_reference_quotes(
-            output, executor, cast(int, account.id), tuple(standard_input.curr_target)
-        )
         result = _dump_output_payload(output)
         if session_closed_scope(result) != "all":
             state.progress.report(request.execution_id, "settling")
@@ -632,7 +607,6 @@ def _handle_empty_positions(
             ),
         )
         replay_end_reason = str(output.status)
-        _record_cached_replay_reference_quotes(output, executor, cast(int, account.id), symbols)
         result = _dump_output_payload(output)
         if session_closed_scope(result) != "all":
             state.progress.report(request.execution_id, "settling")

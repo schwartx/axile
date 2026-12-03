@@ -11,12 +11,13 @@ from axile.common.trade_channel import TradeChannel
 from axile.domain.execution import ExecutionReasonFamily
 from axile.executor.abstract_executor.base import AbstractExecutor
 from axile.executor.algorithms.utils.clock import clock_now_ms
-from axile.executor.ctp.ctp_execute import CtpExecutionEngine
+from axile.executor.ctp.ctp_execute import CtpExecutionEngine, CTPExecutor
 from axile.executor.models.execution_result import AlgorithmResult, ExecutionStatus, TargetSizingStatus
 from axile.executor.models.unified_account_assets import Position, PositionDirection, UnifiedAccountAssets
 from axile.executor.models.unified_input import CTPAccountConfig, UnifiedStandardInput
 from axile.executor.models.unified_order import OrderDirection, OrderStatus, OrderType, TradeRecord, UnifiedOrder
 from axile.executor.models.unified_price import UnifiedPriceData
+from tests.unit.executor.ctp._quote_test_support import fresh_quote
 
 
 class _CtpSessionExecutor(AbstractExecutor):
@@ -171,6 +172,32 @@ def _input() -> UnifiedStandardInput:
         curr_target={"IF2609": 0.1, "ag2612": 0.2},
         algorithm={"method": "SINGLE-MAKER"},
     )
+
+
+def test_ctp_reads_reference_cache_with_required_quote_lock(monkeypatch):
+    executor = CTPExecutor(TradeChannel("ctp"))
+    executor._market_status = "ready"
+    executor._trading_day = "20261203"
+    executor._quotes = {symbol: fresh_quote(symbol, executor._trading_day) for symbol in ("m2701", "c2701")}
+    captured = []
+
+    def subscribe(symbols):
+        assert symbols == ["c2701"]
+        executor._subscription_acks.update(symbols)
+
+    def capture(now, quotes):
+        assert executor._lock._is_owned()
+        assert now >= quotes["m2701"].extra["received_at"]
+        captured.append(quotes)
+
+    monkeypatch.setattr(executor, "initialize_websocket", subscribe)
+    monkeypatch.setattr(executor, "_require_session_ready", lambda: None)
+    monkeypatch.setattr(executor, "get_tick_size", lambda _symbol: 1)
+
+    quotes = executor._get_planning_market_data(["c2701"], ("m2701", "c2701"), capture)
+
+    assert list(quotes) == ["c2701"]
+    assert captured == [executor._quotes]
 
 
 def test_ctp_engine_only_queries_and_dispatches_session_allowed_symbols(monkeypatch: pytest.MonkeyPatch) -> None:
