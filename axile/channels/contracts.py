@@ -192,6 +192,7 @@ class ChannelUi:
     short_leverage_label: str = "做空杠杆"
     show_short_leverage: bool = True
     position_value_label: str = "市值"
+    position_value_decimals: int = 0
 
 
 @dataclass(kw_only=True, frozen=True)

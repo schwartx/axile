@@ -148,9 +148,7 @@ export function barColor(i: number): string {
 }
 
 /** 金额格式化：按数量级选精度，保留千分位与等宽。 */
-export function formatMoney(v: number): string {
-  const abs = Math.abs(v)
-  const digits = abs >= 1000 ? 2 : abs >= 1 ? 2 : 4
+export function formatMoney(v: number, digits = Math.abs(v) >= 1 ? 2 : 4): string {
   return v.toLocaleString('zh-CN', {
     minimumFractionDigits: digits,
     maximumFractionDigits: digits,

@@ -11,6 +11,9 @@ const channels = [
     defaults: { long_leverage: 1, short_leverage: 1 }, ui: { show_short_leverage: true },
   } as ChannelCapability,
   {
+    channel: 'binance', ui: { position_value_decimals: 3 }, defaults: {}, units: {}, portfolio: {},
+  } as ChannelCapability,
+  {
     channel: 'gm', market: 'ashare', portfolio: { market_label: 'A股' }, units: { quantity_label: '股' },
     defaults: { long_leverage: 1, short_leverage: 1 }, ui: { show_short_leverage: false },
   } as ChannelCapability,
@@ -64,7 +67,12 @@ test('账户卡显示实际多空持仓及市值，无估值时仍显示数量',
   ])
   const list = html.match(/<ul[^>]+aria-label="当前持仓"[^>]*>(.*?)<\/ul>/)?.[1] ?? ''
   expect(list.match(/<li /g)).toHaveLength(2)
-  expect(list.replace(/<[^>]+>/g, ' ')).toMatch(/c2701\s+多 3 手\s+￥12,500\.00\s+c2701\s+空 1 手\s+—/)
+  expect(list.replace(/<[^>]+>/g, ' ')).toMatch(/c2701\s+多 3 手\s+￥12,500\s+c2701\s+空 1 手\s+—/)
+})
+
+test('渠道指定三位小数时持仓市值补足三位', () => {
+  const html = render([{ symbol: 'BTC', direction: '多头', volume: 1, market_value: 12.34 }], null, { trade_channel: 'binance' })
+  expect(html).toContain('￥12.340')
 })
 
 test('账户卡区分空仓、未知和未查询的持仓', () => {
