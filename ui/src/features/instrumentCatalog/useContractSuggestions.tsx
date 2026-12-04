@@ -1,6 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 
+import { useSuggestionPosition } from '@/components/ui/useSuggestionPosition'
 import { downloadSpecs, searchSavedFutures, type CatalogSearch } from '@/features/instrumentCatalog/catalogApi'
 
 const exchanges: Record<string, string> = { SHFE: '上期所', DCE: '大商所', CZCE: '郑商所', CFFEX: '中金所', INE: '上期能源', GFEX: '广期所' }
@@ -24,34 +25,7 @@ export function useContractSuggestions(
   const downloadProduct = currentSuggestions?.download_product
   const expanded = open && candidates.length > 0
 
-  useLayoutEffect(() => {
-    const anchor = input.current
-    const popup = list.current
-    if (!anchor || !popup) return
-    const place = () => {
-      const { left, top, bottom, width } = anchor.getBoundingClientRect()
-      const gap = 6
-      const margin = 8
-      const maxHeight = 192
-      const below = window.innerHeight - bottom - gap - margin
-      const above = top - gap - margin
-      const flip = below < Math.min(maxHeight, popup.scrollHeight) && above > below
-      Object.assign(popup.style, {
-        left: `${left}px`,
-        width: `${width}px`,
-        top: flip ? 'auto' : `${bottom + gap}px`,
-        bottom: flip ? `${window.innerHeight - top + gap}px` : 'auto',
-        maxHeight: `${Math.min(maxHeight, flip ? above : below)}px`,
-      })
-    }
-    place()
-    window.addEventListener('resize', place)
-    window.addEventListener('scroll', place, true)
-    return () => {
-      window.removeEventListener('resize', place)
-      window.removeEventListener('scroll', place, true)
-    }
-  })
+  useSuggestionPosition(input, list)
 
   useEffect(() => {
     if (accountId === undefined || !open || !validPrefix.test(prefix)) return

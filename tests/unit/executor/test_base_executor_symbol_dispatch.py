@@ -232,6 +232,31 @@ def _assets(
     )
 
 
+def test_product_controls_apply_to_all_months_and_preserve_legacy_contracts():
+    from axile.executor.execution_engine import ExecutionEngine
+
+    assets = _assets(positions=[("c2703", 1, PositionDirection.LONG), ("m2703", 1, PositionDirection.SHORT)])
+    executor = _TestExecutor(account_assets_snapshots=[assets])
+    standard = UnifiedStandardInput(
+        channel_type=TradeChannel("ctp"),
+        account_config=executor.account_config,
+        curr_target=dict.fromkeys(["c2701", "m2701", "rb2701", "rb2705", "cs2701"], 0.2),
+        last_target={"c2705": 0.1},
+        forbidden_symbols=["DCE.c", "rb2701"],
+        risk_symbols=["DCE.m"],
+    )
+    engine = ExecutionEngine(executor)
+    assert engine._build_effective_curr_target(standard, assets) == {
+        "m2701": 0,
+        "m2703": 0,
+        "rb2705": 0.2,
+        "cs2701": 0.2,
+    }
+    planning = engine._build_symbol_algorithm_plans(standard)
+    planned = {plan.symbol for plan in planning.plans} | {row.symbol for row in planning.planning_failures}
+    assert planned == {"m2701", "m2703", "rb2705", "cs2701"}
+
+
 def test_unrecognized_product_blocks_execution_before_dispatch(monkeypatch):
     from axile.executor import execution_engine
 

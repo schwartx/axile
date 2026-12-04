@@ -102,7 +102,7 @@ def test_normalizes_all_standard_input_symbol_fields_without_mutating_source() -
         symbol_algorithms={"CF2701": {"method": "SINGLE-MAKER", "params": {}}},
         trade_rules={"CZCE.CF2701": {"min_notional": 100}},
         forbidden_symbols=["CF2701", "CF701"],
-        risk_symbols=["CZCE.CF2701"],
+        risk_symbols=["CZCE.CF2701", "SHFE.rb"],
     )
 
     normalized = resolver.normalize_input(standard_input)
@@ -112,7 +112,7 @@ def test_normalizes_all_standard_input_symbol_fields_without_mutating_source() -
     assert list(normalized.symbol_algorithms) == ["CF701"]
     assert normalized.trade_rules == {"CF701": {"min_notional": 100}}
     assert normalized.forbidden_symbols == ["CF701"]
-    assert normalized.risk_symbols == ["CF701"]
+    assert normalized.risk_symbols == ["CF701", "SHFE.rb"]
     assert standard_input.curr_target == {"CF2701": 0.2}
 
 

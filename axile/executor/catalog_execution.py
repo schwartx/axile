@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
+from axile.channels.algorithm_scopes import is_futures_product_scope
 from axile.domain.execution import ExecutionEventStatus, ExecutionEventType, ExecutionReasonFamily
 from axile.executor.algorithms.utils.clock import clock_monotonic
 from axile.executor.futures_close_runtime import FuturesCloseRuntimeMixin
@@ -158,10 +159,13 @@ class CatalogExecutionMixin(FuturesCloseRuntimeMixin):
             standard_input.last_target,
             standard_input.trade_rules,
             standard_input.symbol_algorithms,
-            standard_input.forbidden_symbols,
-            standard_input.risk_symbols,
         ):
             symbols.extend(values)
+        symbols.extend(
+            code
+            for code in (*standard_input.forbidden_symbols, *standard_input.risk_symbols)
+            if not is_futures_product_scope(code)
+        )
         started = clock_monotonic()
         self._catalog_prepare_deadline = None if self._catalog_requires_specs else started + 15.0
         self._catalog_event(ExecutionEventType.INSTRUMENTS_WAITING, symbols, started)

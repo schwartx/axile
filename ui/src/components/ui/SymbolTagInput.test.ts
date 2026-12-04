@@ -30,9 +30,9 @@ describe('appendUniqueSymbols', () => {
   })
 })
 
-it('只有接入 CTP 账户的标签输入框启用合约联想', () => {
+it('品种控制使用品种联想，普通标签输入框保持原样', () => {
   const props = { id: 'symbols', value: [], placeholder: '输入品种', onChange: () => {} }
-  const render = (ctpAccountId?: number) => renderToStaticMarkup(createElement(SymbolTagInput, { ...props, ctpAccountId }))
-  expect(render(1)).toContain('aria-autocomplete="list"')
+  const render = (channel?: string) => renderToStaticMarkup(createElement(SymbolTagInput, { ...props, productControl: channel ? { channel, products: [], onEditing: () => {} } : undefined }))
+  expect(render('ctp')).toContain('aria-autocomplete="list"')
   expect(render()).not.toContain('role="combobox"')
 })

@@ -545,8 +545,10 @@ class ExecutionEngine:
         assets, snapshot_error = self._account_snapshot
         if snapshot_error:
             return
-        planned = {row.symbol for row in results} | set(standard_input.forbidden_symbols)
+        planned = {row.symbol for row in results}
         for symbol in sorted({pos.symbol for pos in assets.positions if pos.volume > 0} - planned):
+            if standard_input.matches_symbol_control(symbol, standard_input.forbidden_symbols):
+                continue
             results.append(
                 self._build_failed_algorithm_result(
                     symbol=symbol,
@@ -900,6 +902,11 @@ class ExecutionEngine:
         planning_failures: list[AlgorithmResult] | None = None,
     ) -> _DispatchPlanningResult:
         """为明确给定的 symbol 集合组装通用算法计划。"""
+        symbols = [
+            symbol
+            for symbol in symbols
+            if not standard_input.matches_symbol_control(symbol, standard_input.forbidden_symbols)
+        ]
         planning_failures = list(planning_failures or [])
         planning_market_data, sizing_decisions = self._plan_target_volumes_for_symbols(
             standard_input=standard_input,
@@ -1001,13 +1008,14 @@ class ExecutionEngine:
         sizing.current_quantity = current_volume
         trade_rule = dict(standard_input.trade_rules.get(symbol, {}))
         futures_supported = isinstance(self._owner, FuturesCloseRuntimeMixin)
+        risk_symbol = standard_input.matches_symbol_control(symbol, standard_input.risk_symbols)
         avoid_close_today = (
             futures_supported
             and futures_product(symbol) in standard_input.futures_close_policy.avoid_close_today
-            and symbol not in standard_input.risk_symbols
+            and not risk_symbol
         )
         close_all_positions = futures_supported and (
-            standard_input.extra.get("close_all_positions") is True or symbol in standard_input.risk_symbols
+            standard_input.extra.get("close_all_positions") is True or risk_symbol
         )
         avoid_close_today = avoid_close_today and not close_all_positions
         trade_rule.pop("avoid_close_today", None)
@@ -1032,10 +1040,19 @@ class ExecutionEngine:
         account_assets: UnifiedAccountAssets,
     ) -> dict[str, float]:
         """基于账户快照应用风控后的有效目标权重."""
+        symbols = set(standard_input.curr_target) | {position.symbol for position in account_assets.positions}
         return account_assets.update_curr_target(
             standard_input.curr_target,
-            standard_input.forbidden_symbols,
-            standard_input.risk_symbols,
+            [
+                symbol
+                for symbol in symbols
+                if standard_input.matches_symbol_control(symbol, standard_input.forbidden_symbols)
+            ],
+            [
+                symbol
+                for symbol in symbols
+                if standard_input.matches_symbol_control(symbol, standard_input.risk_symbols)
+            ],
         )
 
     def _planning_market_data(

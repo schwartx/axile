@@ -13,6 +13,7 @@ from msgspec import UNSET, Meta
 from starlette.concurrency import run_in_threadpool
 
 from axile.channels import get_channel, list_channels
+from axile.channels.algorithm_scopes import normalize_algorithm_scopes
 from axile.channels.gm_sessions import GMSessionSettings
 from axile.channels.rebalance_signal import (
     SIGNAL_CHANNEL,
@@ -235,6 +236,23 @@ def _resolve_next_account_control_binding(
     return next_trade_channel, next_preset
 
 
+def _normalize_futures_controls(data: dict[str, Any], channel: str, previous: Account | None = None) -> None:
+    """新增名单项使用分品种校验，保留原栏已有合约的精确范围。"""
+    if channel not in {"ctp", "tq"}:
+        return
+    for field in ("forbidden_symbols", "risk_symbols"):
+        if not data.get(field):
+            continue
+        existing = set(getattr(previous, field, None) or [])
+        normalized = []
+        for code in data[field]:
+            if code not in existing:
+                code = next(iter(normalize_algorithm_scopes(get_channel(channel), {code: None})))
+            if code not in normalized:
+                normalized.append(code)
+        data[field] = normalized
+
+
 def _build_account_update_data(account: AccountUpdate) -> dict[str, object]:
     """
     将账户更新请求转换为可直接持久化的字段映射.
@@ -292,10 +310,12 @@ async def create_account(
             code = None
         if code is None and account.feishu_key and "execution_notification_code" not in provided_fields(account):
             code = DEFAULT_ACCOUNT_NOTIFICATION_CODE
+        account_data = to_payload(account, mode="json")
+        _normalize_futures_controls(account_data, account.trade_channel)
         saved = await _account_operation(
             "account_create",
             {
-                "account": to_payload(account, mode="json")
+                "account": account_data
                 | {
                     "account_config": account_config,
                     "execution_notification_code": code,
@@ -822,6 +842,7 @@ async def _update_account(
         _check_algorithm_channel_compat(next_empty_algorithm, str(next_trade_channel), "清仓算法")
 
         data = _build_account_update_data(account)
+        _normalize_futures_controls(data, next_trade_channel, db_account)
         if "supplement" in data and data["supplement"] is not None and "cron_expr" not in data:
             raise ValueError("启用或修改补发时必须同时提交基础 cron_expr")
         if (

@@ -40,6 +40,15 @@ def _seed_account_control_registry() -> None:
     registry.freeze()
 
 
+def test_new_futures_controls_use_algorithm_scopes_and_preserve_saved_contracts():
+    previous = _build_account(forbidden_symbols=["c2701"])
+    patch = {"forbidden_symbols": ["c2701", "c", "DCE.c"], "risk_symbols": ["ag"]}
+    account_crud_routes._normalize_futures_controls(patch, "ctp", previous)
+    assert patch == {"forbidden_symbols": ["c2701", "DCE.c"], "risk_symbols": ["SHFE.ag"]}
+    with pytest.raises(ValueError, match="品种代码格式"):
+        account_crud_routes._normalize_futures_controls({"risk_symbols": ["c2701"]}, "ctp", previous)
+
+
 class _Scheduler:
     def get_job(self, _job_id: str) -> None:
         return None

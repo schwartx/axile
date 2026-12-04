@@ -33,6 +33,12 @@ def futures_algorithm_scope(symbol: str) -> str:
     return f"{market}.{code}"
 
 
+def is_futures_product_scope(code: str) -> bool:
+    """识别分品种校验返回的规范键，旧月份代码仍按合约处理。"""
+    exchange, _, product = code.partition(".")
+    return (exchange, product) in CTP_PRODUCT_SESSIONS
+
+
 def gm_algorithm_scope(symbol: str) -> str:
     """复用掘金代码转换，统一使用 Axile 的完整证券代码。"""
     from axile.common.gm_symbols import GM_SYMBOL_RESOLVER

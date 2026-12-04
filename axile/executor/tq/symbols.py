@@ -6,6 +6,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import TypeVar
 
+from axile.channels.algorithm_scopes import is_futures_product_scope
 from axile.channels.cn_futures import canonicalize_cn_futures_symbol, czce_is_option_instrument
 from axile.common.serialization import copy_data
 from axile.executor.algorithms.utils.clock import clock_now
@@ -154,7 +155,11 @@ class TQSymbolResolver:
         return normalized
 
     def _normalize_list(self, values: list[str]) -> list[str]:
-        return list(dict.fromkeys(self.to_axile(self.to_tq(symbol)) for symbol in values))
+        return list(
+            dict.fromkeys(
+                symbol if is_futures_product_scope(symbol) else self.to_axile(self.to_tq(symbol)) for symbol in values
+            )
+        )
 
 
 __all__ = ["TQInstrument", "TQSymbolResolver"]

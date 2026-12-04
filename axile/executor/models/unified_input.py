@@ -367,6 +367,20 @@ class UnifiedStandardInput:
         """
         self.algorithm = self._parse_algorithm_config_params(self.algorithm, algorithm_name)
 
+    def matches_symbol_control(self, symbol: str, codes: list[str]) -> bool:
+        """历史合约名单精确匹配；新期货品种键沿用分品种算法的合约归属。"""
+        if symbol in codes:
+            return True
+        if not codes or self.channel_type not in {"ctp", "tq"}:
+            return False
+        from axile.channels.algorithm_scopes import futures_algorithm_scope
+
+        try:
+            return futures_algorithm_scope(symbol) in codes
+        except ValueError:
+            # 期权、组合等没有期货算法品种，只参与上面的合约精确匹配。
+            return False
+
     def get_symbol_algorithm(self, symbol: str) -> TradeAlgorithm:
         """
         返回指定品种的最终算法配置.
