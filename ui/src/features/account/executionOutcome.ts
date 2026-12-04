@@ -110,7 +110,7 @@ export function executionRecordSummary(value: unknown, recordedTradeCount?: numb
   const tradeCount = recordedTradeCount === undefined ? view.tradeCount : recordedTradeCount
   return [
     fieldOf(record, raw, 'execution_kind') === 'clear_positions' ? '清仓' : '调仓',
-    view.symbolCount ? `涉及 ${view.symbolCount} 个品种` : '',
+    view.symbolCount ? `${view.symbolCount} 个品种` : '',
     tradeCount == null ? '成交信息未获取' : tradeCount ? `${tradeCount} 笔成交` : '未记录成交',
   ].filter(Boolean).join(' · ')
 }

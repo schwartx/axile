@@ -23,6 +23,7 @@ class PortfolioFunctionError(ValueError):
         error_message: str | None = None,
         formatted_traceback: str | None = None,
         error_scope: str | None = None,
+        diagnostics: object = None,
     ) -> None:
         super().__init__(message)
         self.error_line: int | None = error_line
@@ -31,6 +32,7 @@ class PortfolioFunctionError(ValueError):
         self.error_message: str | None = error_message
         self.formatted_traceback: str | None = formatted_traceback
         self.error_scope = error_scope
+        self.diagnostics = diagnostics
 
 
 def _error_from_exception(exc: BaseException) -> PortfolioFunctionError:
@@ -54,6 +56,7 @@ def _error_from_exception(exc: BaseException) -> PortfolioFunctionError:
         error_message=message,
         formatted_traceback=getattr(exc, "formatted_traceback", None) or "".join(traceback.format_exception(exc)),
         error_scope=connection_error_scope(exc),
+        diagnostics=getattr(exc, "diagnostics", None),
     )
 
 

@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 use crate::error::AnalysisError;
 
 mod archival;
+mod ctp_multiplier;
 mod error_patch;
 mod execution_views;
 pub(crate) mod legacy_result;
@@ -17,7 +18,7 @@ mod quantity_targets;
 mod single_maker;
 mod structured;
 
-pub const PUBLIC_HEAD: &str = "0037";
+pub const PUBLIC_HEAD: &str = "0038";
 pub const PRIVATE_HEAD: &str = "axon_0001";
 
 const PUBLIC_VERSION_TABLE: &str = "alembic_version";
@@ -27,7 +28,8 @@ const BASELINE_REVISION: u32 = 33;
 const STRUCTURED_REVISION: u32 = 34;
 const QUANTITY_REVISION: u32 = 35;
 const ARCHIVAL_REVISION: u32 = 36;
-const PUBLIC_HEAD_NUMBER: u32 = 37;
+const CASH_FLOW_REVISION: u32 = 37;
+const PUBLIC_HEAD_NUMBER: u32 = 38;
 
 fn invalid(message: impl Into<String>) -> AnalysisError {
     AnalysisError::new("MIGRATION_VALUE", message)
@@ -102,6 +104,7 @@ impl<'a> Policy<'a> {
                             | STRUCTURED_REVISION
                             | QUANTITY_REVISION
                             | ARCHIVAL_REVISION
+                            | CASH_FLOW_REVISION
                             | PUBLIC_HEAD_NUMBER
                     )
                 })
@@ -124,9 +127,11 @@ impl<'a> Policy<'a> {
 
     fn target_error(&self) -> AnalysisError {
         if self.codes.is_some() {
-            invalid("supported targets: public 0033/0034/0035/0036/0037, private base/axon_0001")
+            invalid(
+                "supported targets: public 0033/0034/0035/0036/0037/0038, private base/axon_0001",
+            )
         } else {
-            invalid("supported targets: public 0033/0034/0035/0036/0037")
+            invalid("supported targets: public 0033/0034/0035/0036/0037/0038")
         }
     }
 }
@@ -299,7 +304,7 @@ fn state(connection: Option<&Connection>) -> Result<State, AnalysisError> {
             if number >= ARCHIVAL_REVISION {
                 archival::validate(connection)?;
             }
-            if number == PUBLIC_HEAD_NUMBER {
+            if number >= CASH_FLOW_REVISION {
                 connection
                     .prepare("SELECT id FROM account_cash_flow_revision LIMIT 0")
                     .map_err(sql)?;
@@ -392,9 +397,10 @@ fn move_public(
     current: &mut State,
     target: u32,
     upgrade: bool,
-) -> Result<(), AnalysisError> {
+) -> Result<Option<Value>, AnalysisError> {
+    let mut report = None;
     if current.public == target {
-        return Ok(());
+        return Ok(None);
     }
     if upgrade {
         if target >= STRUCTURED_REVISION && current.public < STRUCTURED_REVISION {
@@ -413,14 +419,22 @@ fn move_public(
             archival::upgrade(connection)?;
             current.public = ARCHIVAL_REVISION;
         }
-        if current.public == ARCHIVAL_REVISION && target == PUBLIC_HEAD_NUMBER {
+        if current.public == ARCHIVAL_REVISION && target >= CASH_FLOW_REVISION {
             connection
                 .execute_batch(include_str!("migrations/cash_flows.sql"))
                 .map_err(sql)?;
+            current.public = CASH_FLOW_REVISION;
+        }
+        if current.public == CASH_FLOW_REVISION && target == PUBLIC_HEAD_NUMBER {
+            report = Some(ctp_multiplier::backfill(connection)?);
             current.public = PUBLIC_HEAD_NUMBER;
         }
     } else {
-        if current.public == PUBLIC_HEAD_NUMBER && target < PUBLIC_HEAD_NUMBER {
+        // 0037 already supports the repaired values; retain verified facts on downgrade.
+        if current.public == PUBLIC_HEAD_NUMBER {
+            current.public = CASH_FLOW_REVISION;
+        }
+        if current.public == CASH_FLOW_REVISION && target < CASH_FLOW_REVISION {
             cash_flow_downgrade_check(connection)?;
             connection
                 .execute_batch(
@@ -445,7 +459,7 @@ fn move_public(
     }
     if current.public != target {
         return Err(invalid(
-            "supported migration paths: empty/0033/0034/0035/0036 to 0037, 0037 to 0036/0035/0034/0033",
+            "supported migration paths: empty/0033/0034/0035/0036 to 0038, 0038 to 0037/0036/0035/0034/0033",
         ));
     }
     current.public = target;
@@ -453,7 +467,8 @@ fn move_public(
         connection,
         PUBLIC_VERSION_TABLE,
         Some(&format!("{target:04}")),
-    )
+    )?;
+    Ok(report)
 }
 
 fn state_json(current: State) -> Value {
@@ -531,7 +546,7 @@ fn scan(
     policy: &Policy<'_>,
     result: &mut Value,
 ) -> Result<(), AnalysisError> {
-    if current.public == PUBLIC_HEAD_NUMBER && targets.public < PUBLIC_HEAD_NUMBER {
+    if current.public >= CASH_FLOW_REVISION && targets.public < CASH_FLOW_REVISION {
         cash_flow_downgrade_check(connection)?;
     }
     if current.public >= ARCHIVAL_REVISION && targets.public < ARCHIVAL_REVISION {
@@ -567,7 +582,7 @@ pub fn migration_upgrade(path: &str, request: &Value) -> Result<Value, AnalysisE
         let current = state(connection)?;
         if current.public == 0 && targets.public < STRUCTURED_REVISION {
             return Err(invalid(
-                "empty databases can only be initialized at 0034/0035/0036/0037",
+                "empty databases can only be initialized at 0034/0035/0036/0037/0038",
             ));
         }
         if current.public == BASELINE_REVISION && targets.public >= STRUCTURED_REVISION {
@@ -598,9 +613,11 @@ pub fn migration_upgrade(path: &str, request: &Value) -> Result<Value, AnalysisE
         } else {
             None
         };
-        if current.public == 0 {
-            move_public(connection, &mut current, targets.public, true)?;
-        }
+        let initial_report = if current.public == 0 {
+            move_public(connection, &mut current, targets.public, true)?
+        } else {
+            None
+        };
         if !current.private && targets.private == Some(true) {
             private::patch_errors(
                 connection,
@@ -611,12 +628,13 @@ pub fn migration_upgrade(path: &str, request: &Value) -> Result<Value, AnalysisE
             stamp(connection, PRIVATE_VERSION_TABLE, Some(PRIVATE_HEAD))?;
             current.private = true;
         }
-        move_public(connection, &mut current, targets.public, true)?;
+        let report =
+            move_public(connection, &mut current, targets.public, true)?.or(initial_report);
         if current.public >= STRUCTURED_REVISION {
             // 已有 0034 数据库也需补齐索引，无需重建业务事实。
             structured::install_target_query_index(connection)?;
         }
-        if current.public == PUBLIC_HEAD_NUMBER {
+        if current.public >= CASH_FLOW_REVISION {
             single_maker::upgrade(connection)?;
             // 目录是可重建的缓存，现有 0037 数据库也可直接补装。
             connection
@@ -630,6 +648,9 @@ pub fn migration_upgrade(path: &str, request: &Value) -> Result<Value, AnalysisE
         }
         let mut result = result_json(current, targets);
         result["dependency_satisfied"] = json!(true);
+        if let Some(report) = report {
+            result["ctp_multipliers"] = report;
+        }
         if let Some(backup) = backup {
             result["backup"] = json!(backup);
         }
@@ -784,7 +805,7 @@ mod tests {
         for _ in 0..2 {
             assert_eq!(
                 migration_upgrade(path.as_str(), &json!({})).unwrap()["public"],
-                "0037"
+                PUBLIC_HEAD
             );
             assert_eq!(index_count(), 1);
         }
@@ -1006,14 +1027,14 @@ mod tests {
 
     #[test]
     fn targets_only_allow_the_published_baseline_and_final_revision() {
-        for target in ["0033", "0034", "0035", "0036", "0037", "head"] {
+        for target in ["0033", "0034", "0035", "0036", "0037", "0038", "head"] {
             let request = dual_request(target, "head");
             assert!(Policy::parse(&request)
                 .unwrap()
                 .targets(&request, true)
                 .is_ok());
         }
-        for target in ["base", "0001", "0032", "0038", "0039"] {
+        for target in ["base", "0001", "0032", "0039"] {
             let request = dual_request(target, "base");
             assert!(Policy::parse(&request)
                 .unwrap()

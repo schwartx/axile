@@ -1,3 +1,4 @@
+import { historicalDiagnostic } from './historicalDiagnostic'
 import { formatDuration } from '@/components/ui/duration'
 import { errorValueText, shortErrorReason, type ErrorEvidence, type ErrorInfo } from '@/lib/errorInfo'
 import type { ExecuteRecord, ExecutionEvent, ExecutionArtifact, ExecutionStatus } from '@/types/api'
@@ -40,7 +41,11 @@ const knownFields = ['error', 'technical_detail', 'traceback', 'formatted_traceb
 function errorFields(value: unknown, label: string, nested = false): ErrorEvidence[] {
   const source = dict(value)
   const fields = nested ? [...knownFields, 'message', 'details'] : knownFields
-  const own = fields.flatMap(key => source[key] != null && source[key] !== '' ? [{ label: `${label} · ${key}`, value: errorValueText(source[key]) }] : [])
+  const own: ErrorEvidence[] = fields.flatMap(key => {
+    const value = source[key]
+    if (value == null || value === '') return []
+    return [{ label: `${label} · ${key}`, value: errorValueText(value), ...(typeof value === 'object' ? { structured: value } : key === 'technical_detail' && typeof value === 'string' ? historicalDiagnostic(value) : undefined) }]
+  })
   if (!nested) {
     for (const key of ['error', 'technical_detail']) {
       if (typeof source[key] === 'object' && source[key] != null) own.push(...errorFields(source[key], `${label} · ${key}`, true))
@@ -102,5 +107,5 @@ export function buildExecutionErrorInfo(input: {
   for (const artifact of input.artifacts ?? []) details.push(...errorFields(artifact.content, `附件 ${artifact.id} · ${artifact.artifact_type}`))
   if (!details.length) details.push({ label: '已保存内容', value: '现有记录、事件和附件没有保存错误原文或 traceback。历史未保存的内容无法补回。' })
   const text = [...evidence.map(({ label, value }) => `${label}：${value}`), ...details.map(({ label, value }) => `${label}\n${value}`)].join('\n\n')
-  return { evidence, details, text, message: shortErrorReason(details[0]?.value) }
+  return { evidence, details, text, message: shortErrorReason(details.find(({ label }) => !label.endsWith('根值（非对象）'))?.value ?? '未保存错误说明') }
 }

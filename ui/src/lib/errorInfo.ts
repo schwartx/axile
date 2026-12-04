@@ -3,6 +3,8 @@ import { ApiError } from '@/lib/api/client'
 export interface ErrorEvidence {
   label: string
   value: string
+  prefix?: string
+  structured?: object
 }
 
 export interface ErrorInfo {

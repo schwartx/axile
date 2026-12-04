@@ -127,7 +127,7 @@ def test_downgrade_refuses_losing_cash_flow_history(account):
     call(account, "create", **flow())
     with pytest.raises(require_native_store().NativeError, match="降级会丢失"):
         native_store_call(account, "migration_downgrade", {"public": "0036"})
-    assert native_store_call(account, "migration_current", {})["public"] == "0037"
+    assert native_store_call(account, "migration_current", {})["public"] == "0038"
     assert call(account, "list")["total"] == 1
 
 
@@ -153,7 +153,7 @@ def test_empty_upgrade_downgrade_and_repeat(native_database):
     native_store_call(native_database, "migration_downgrade", {"public": "0036"})
     assert native_store_call(native_database, "migration_current", {})["public"] == "0036"
     for _ in range(2):
-        assert native_store_call(native_database, "migration_upgrade", {})["public"] == "0037"
+        assert native_store_call(native_database, "migration_upgrade", {})["public"] == "0038"
 
 
 def test_edit_manual_into_existing_channel_amount_requires_confirmation(account):

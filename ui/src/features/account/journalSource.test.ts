@@ -84,7 +84,7 @@ test('snapshot execution status preserves blocked and partial outcomes before is
 
 test('裁剪后的绩效投影使用独立统计，成交分页不影响整次执行摘要', () => {
   const row = snapshotExecution({ key: '5', record: { id: 5, execution_id: record.execution_id, created_at: record.created_at, is_success: 1, raw_result: { status: 'SUCCEEDED', symbol_results: { A: { status: 'SUCCEEDED' }, B: { status: 'SUCCEEDED' } } } }, tradeCount: 1000, symbolCount: 1, noop: false, summary: summarizeCosts([]) })
-  expect(row.description).toBe('调仓 · 涉及 2 个品种 · 1000 笔成交')
+  expect(row.description).toBe('调仓 · 2 个品种 · 1000 笔成交')
   expect(row.trades).toEqual([])
 })
 
@@ -102,7 +102,7 @@ test('普通列表与快照列表摘要显示执行规模，状态列单独显�
     noop: false, symbolCount: 99, summary: summarizeCosts([]), tradeCount: 4, reason: '调仓完成',
   })
   for (const row of [live, snapshot]) {
-    expect(row.description).toBe('调仓 · 涉及 3 个品种 · 4 笔成交')
+    expect(row.description).toBe('调仓 · 3 个品种 · 4 笔成交')
     expect(row.status).toBe('调仓完成')
   }
 })

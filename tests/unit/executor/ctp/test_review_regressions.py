@@ -49,6 +49,15 @@ def test_sizing_refreshes_price_when_callback_updates_planning_snapshot(broker):
     assert original.last_price == 9000
 
 
+@pytest.mark.parametrize("mode", ["lots", "quantity"])
+def test_ctp_lot_sizing_records_multiplier(broker, mode):
+    executor = broker.executor
+    assets = executor._recovery_snapshot["assets"]
+    result = executor._calculate_generic_sizing(2, 9000, assets, {"sizing_mode": mode}, symbol="ag2612")
+    assert result.unit_multiplier == 15
+    assert result.unit_notional == 135_000
+
+
 def test_sizing_does_not_refresh_from_stale_cache(broker):
     executor = broker.executor
     planning = executor.get_market_data(["ag2612"])

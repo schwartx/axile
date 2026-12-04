@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test'
-import { activityWindowQuery, groupJournalExecutions, journalExecutions, journalWindow, loadJournal, matchesJournalStatus } from '@/features/account/executionJournal'
+import { activityWindowQuery, groupJournalExecutions, journalExecutions, journalWindow, loadJournal, matchesJournalStatus, quietJournal } from '@/features/account/executionJournal'
 import { summarizeCosts } from '@/features/history/costs'
 import type { AccountActivity, ActivityExecutionRecord } from '@/lib/api/accounts'
 
@@ -77,7 +77,7 @@ it('uses the list summary when the activity payload has no fill JSON', () => {
   expect(row.trades).toEqual([])
   expect(row.summary).toEqual(summary)
   expect(row.durationSec).toBe(1.5)
-  expect(row.description).toBe('调仓 · 涉及 1 个品种 · 4 笔成交')
+  expect(row.description).toBe('调仓 · 1 个品种 · 4 笔成交')
 })
 
 it('encodes the journal window as Shanghai naive since/until', () => {
@@ -130,4 +130,22 @@ describe('折叠重复记录', () => {
 
 it('rejects overflow calendar dates', () => {
   expect(journalWindow('custom', '2026-02-30', '2026-03-01')).toBeNull()
+})
+
+it('按上海日期分别收起无需调仓和休市，保留异常、原顺序和只有静默记录的日期', () => {
+  const rows = journalExecutions([
+    execution(1, { status: 'NOOP', reason_code: 'COMMON.SESSION.CLOSED' }),
+    execution(2, { status: 'NOOP' }), execution(3, { status: 'FAILED' }),
+    execution(4, { status: 'NOOP', trade_count: null }),
+  ])
+  rows[0].time = '2026-09-07T16:00:00Z'
+  const closed = quietJournal(rows, true, new Set())
+  expect([...closed.counts]).toEqual([
+    ['2026-09-08', { noop: 0, closed: 1 }], ['2026-09-07', { noop: 1, closed: 0 }],
+  ])
+  const shown = (result: ReturnType<typeof quietJournal>) => result.groups.flat().filter(row => !result.placeholders.has(row.key))
+  expect(shown(closed)).toEqual(rows.slice(2))
+  expect(shown(quietJournal(rows, true, new Set(['2026-09-07'])))).toEqual(rows.slice(1))
+  expect(shown(quietJournal(rows, false, new Set([''])))).toEqual(rows)
+  expect(shown(quietJournal(rows, true, new Set(), 2))).toEqual(rows.slice(1))
 })

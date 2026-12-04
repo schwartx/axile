@@ -24,8 +24,8 @@ module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 if getattr(module, 'ANALYSIS_FACT_SCHEMA', None) != 42:
     raise RuntimeError('Native extension requires analysis fact schema 42')
-if getattr(module, 'PUBLIC_HEAD', None) != '0037':
-    raise RuntimeError('Native extension requires public migration head 0037')
+if getattr(module, 'PUBLIC_HEAD', None) != '0038':
+    raise RuntimeError('Native extension requires public migration head 0038')
 if getattr(module, 'EXECUTION_REPLAY_SCHEMA', None) != 2:
     raise RuntimeError('Native extension requires execution replay schema 2')
 if getattr(module, 'TRANSFER_PACKAGE_VERSION', None) != 1:

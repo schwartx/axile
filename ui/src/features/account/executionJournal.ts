@@ -3,7 +3,7 @@ import type { ExecuteRecord } from '@/types/api'
 import type { AccountActivity } from '@/lib/api/accounts'
 import { buildRecentActivity, recentRowText } from '@/features/account/recent'
 import { dict } from '@/features/account/executionValues'
-import { summarizeCosts, shanghaiTime, type CostTrade, type CostSummary } from '@/features/history/costs'
+import { summarizeCosts, shanghaiLabel, shanghaiTime, type CostTrade, type CostSummary } from '@/features/history/costs'
 export { activityWindowQuery, loadJournal, type TimeWindow } from '@/features/account/journalActivity'
 export { dict, number, sideOf } from '@/features/account/executionValues'
 
@@ -73,6 +73,36 @@ export function groupJournalExecutions(rows: JournalExecution[], timeline: Journ
     else groups.push([row])
   }
   return groups
+}
+
+export interface QuietCounts { noop: number; closed: number }
+
+/** 先按完整筛选结果计数，再分页；只有静默记录的日期也保留展开入口。 */
+export function quietJournal(rows: JournalExecution[], byDay: boolean, revealed: ReadonlySet<string>, selectedRecord?: number | null) {
+  const counts = new Map<string, QuietCounts>()
+  const groups: JournalExecution[][] = []
+  const placeholders = new Set<string>()
+  let previousDay: string | undefined
+  for (const row of rows) {
+    const day = byDay ? shanghaiLabel(row.time).slice(0, 10) : ''
+    const first = day !== previousDay
+    previousDay = day
+    if (row.repeatKey && !row.warning && !(selectedRecord != null && row.recordId === selectedRecord)) {
+      const totals = counts.get(day) ?? { noop: 0, closed: 0 }
+      if (row.repeatKey.startsWith('skip:') || row.status === '非交易时段 · 本次已跳过') totals.closed++
+      else totals.noop++
+      counts.set(day, totals)
+      if (!revealed.has(day)) {
+        if (byDay && first) {
+          placeholders.add(row.key)
+          groups.push([row])
+        }
+        continue
+      }
+    }
+    groups.push([row])
+  }
+  return { counts, groups, placeholders }
 }
 
 /** 每次执行保留原始身份；重复段仅在展示层折叠。 */
