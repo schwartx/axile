@@ -2591,6 +2591,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
                 account_weight=weight if sizing_mode == "lots" else 0.0,
                 equity=account_assets.total_asset,
                 reference_price=price if unit_notional is not None else None,
+                unit_multiplier=float(multiplier) if multiplier > 0 else None,
                 unit_notional=unit_notional,
                 target_notional=abs(target) * unit_notional if unit_notional is not None else None,
                 raw_quantity=weight,

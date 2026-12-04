@@ -93,7 +93,7 @@ function TradeList({ accountId, scope, trades, expansion, update, currency, unit
   const pending = scope ? poll.loading : !!loading
   return <div className="py-3" data-testid="journal-trades">
     <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs text-ink-3"><span>{scoped ? '区间内成交' : '逐笔成交'} · {(scope && !poll.data) || pending ? (!side ? knownCount : null) ?? '—' : count} 笔</span>
-      <Segmented size="sm" ariaLabel="成交方向" value={expansion.side} options={SIDES} onChange={side => update({ ...expansion, side, count: 20, cursors: [undefined] })} /></div>
+      <Segmented className="[&_button]:min-h-6!" size="sm" ariaLabel="成交方向" value={expansion.side} options={SIDES} onChange={side => update({ ...expansion, side, count: 20, cursors: [undefined] })} /></div>
     <ErrorNotice intent="read" title="成交读取失败" hasData={poll.data != null} error={poll.error} onRetry={poll.refresh} />
     {pending && <p role="status" className="sr-only">成交读取中</p>}
     <TradeTable pending={pending} trades={shown} currency={currency} units={units} detailLink={detailLink} />
@@ -128,16 +128,22 @@ function ExecutionExpansion({ row, accountId, scope, expansion, update, currency
 }
 interface RowProps { row: JournalExecution; accountId: number; scope?: SnapshotScope; expansion: Expansion; update: (next: Expansion) => void; currency: string; units?: Units; detailLink: DetailLink; liveWindow?: LiveWindow }
 type ExpandableRowProps = Omit<RowProps, 'update' | 'expansion'> & { expansions: Expansions }
-function JournalTime({ start, end }: { start: string; end?: string }) {
+function JournalTime({ start, end, grouped }: { start: string; end?: string; grouped: boolean }) {
   const first = shanghaiLabel(start), last = end ? shanghaiLabel(end) : ''
   const currentYear = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 4)
   const showYear = first.slice(0, 4) !== currentYear || (last && last.slice(0, 4) !== currentYear)
   const dateTime = (value: string) => showYear ? value : value.slice(5)
+  if (grouped) {
+    const crossDay = last && first.slice(0, 10) !== last.slice(0, 10)
+    return <span title={last ? `${first} 至 ${last}` : first}>{crossDay
+      ? <>{last.slice(11)}<span className="block text-ink-3">自 {dateTime(first)}</span></>
+      : <>{first.slice(11)}{last && ` 至 ${last.slice(11)}`}</>}</span>
+  }
   return <span title={last ? `${first} 至 ${last}` : first}>{dateTime(first)}{last && (
     first.slice(0, 10) === last.slice(0, 10) ? `–${last.slice(11)}` : <span className="block">至 {dateTime(last)}</span>
   )}</span>
 }
-export function ExecutionGroup({ expansions, ...props }: ExpandableRowProps) {
+export function ExecutionGroup({ expansions, grouped, ...props }: ExpandableRowProps & { grouped: boolean }) {
   const { row, scope } = props
   const { expansion, update } = useRowExpansion(expansions, row.key)
   const [closing, setClosing] = useState(false)
@@ -152,7 +158,7 @@ export function ExecutionGroup({ expansions, ...props }: ExpandableRowProps) {
   }
   const panel = `execution-panel-${row.key}`
   const expandable = row.recordId != null || !!row.executionId || row.trades.length > 0
-  return <JournalRecordRow recordId={row.recordId ?? undefined} rowLayout={rowLayout} time={<JournalTime start={row.time} />} panelId={panel} open={expansion.open} panelDuration={expansion.open ? 180 : 140}
+  return <JournalRecordRow recordId={row.recordId ?? undefined} rowLayout={rowLayout} time={<JournalTime start={row.time} grouped={grouped} />} panelId={panel} open={expansion.open} panelDuration={expansion.open ? 180 : 140}
     label={`${expansion.open ? '收起' : '展开'}执行 ${row.recordId ?? row.key}`}
     onToggle={expandable ? toggle : undefined}
     details={<>{(expansion.open || closing) && <ExecutionExpansion {...props} expansion={closing ? { ...expansion, open: true } : expansion} update={update} />}</>}>
@@ -162,8 +168,8 @@ export function ExecutionGroup({ expansions, ...props }: ExpandableRowProps) {
   </JournalRecordRow>
 }
 
-export function RepeatedExecutionGroup({ rows, folded, expansions, children }: {
-  rows: JournalExecution[]; folded: boolean; expansions: Expansions; children: () => ReactNode
+export function RepeatedExecutionGroup({ rows, folded, grouped, expansions, children }: {
+  rows: JournalExecution[]; folded: boolean; grouped: boolean; expansions: Expansions; children: () => ReactNode
 }) {
   const row = rows[0], last = rows.at(-1)!
   const { expansion, update } = useRowExpansion(expansions, `repeat:${row.key}`)
@@ -173,7 +179,7 @@ export function RepeatedExecutionGroup({ rows, folded, expansions, children }: {
     <div inert={!folded} className={`grid transition-[grid-template-rows,visibility] duration-200 motion-reduce:transition-none ${folded ? 'grid-rows-[1fr]' : 'invisible grid-rows-[0fr]'}`}><div className="min-h-0 overflow-hidden">
       <button type="button" aria-expanded={open} aria-controls={panel} aria-label={`${open ? '收起' : '展开'}重复记录 ${row.recordId ?? row.key}`} onClick={() => update({ ...expansion, open: !open })}
         className={`${rowLayout} w-full items-baseline border-b border-line px-3 text-left text-[13px] hover:bg-bg-subtle`}>
-        <span className="flex min-w-0 items-start gap-1 num text-xs text-ink-3"><ChevronDown size={14} aria-hidden className={`mt-0.5 shrink-0 transition-transform duration-200 motion-reduce:transition-none ${open ? 'rotate-180' : ''}`} /><JournalTime start={last.time} end={row.time} /></span>
+        <span className="flex min-w-0 items-start gap-1 num text-xs text-ink-3"><ChevronDown size={14} aria-hidden className={`mt-0.5 shrink-0 transition-transform duration-200 motion-reduce:transition-none ${open ? 'rotate-180' : ''}`} /><JournalTime start={last.time} end={row.time} grouped={grouped} /></span>
         <span className="col-span-2 min-w-0 text-ink-2 xl:col-span-1">连续 {rows.length} 次</span>
         <span className="text-ink-2">{row.recordId == null ? row.description : row.status}</span>
         <Field label="成交额">—</Field><Field label="滑点损耗 BP">—</Field><Field label="滑点成本">—</Field><Field label="耗时">—</Field>
