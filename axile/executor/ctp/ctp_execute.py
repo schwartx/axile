@@ -1216,7 +1216,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
                 "scope": "market_data",
                 "available": connected,
                 "reason": "market_transport_connected" if connected else "market_transport_disconnected",
-                "native_reason": native_reason,
+                "details": {"native_reason": native_reason},
             },
         )
 

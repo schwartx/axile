@@ -8,8 +8,10 @@ from openctp_ctp import thosttraderapi as td
 
 from axile.common.serialization import to_payload
 from axile.executor.ctp import replay
-from axile.executor.replay import set_replay_observer
+from axile.executor.replay import observe, set_replay_observer
+from axile.server.execution_replay.recorder import ReplayRecorder
 from tests.unit.executor.ctp.test_connection_recovery import ScriptedBroker
+from tests.unit.server.test_execution_replay_recorder import FakeWriter, eventually
 
 
 @pytest.fixture
@@ -225,6 +227,27 @@ def test_normalization_failure_marks_connection_unavailable_without_raising():
     replay.capture(owner, "/order", broken)
     assert observed[-1][1]["available"] is False
     assert observed[-1][1]["reason"] == "normalization_failed"
+
+
+def test_market_reconnection_keeps_recording_quotes(broker, tmp_path):
+    writer = FakeWriter()
+    recorder = ReplayRecorder(17, tmp_path, writer_factory=lambda *_: writer)
+    executor = broker.executor
+    recorder.attach(executor)
+    recorder.configure(True, 1)
+    try:
+        eventually(lambda: recorder.status()["state"] == "recording")
+        recorder.begin_execution("execution", ["ag2612"])
+        executor._capture_market_connection(False, 4097)
+        executor._capture_market_connection(True)
+        observe(executor, "/quote/ag2612", {"symbol": "ag2612", "bids": [], "asks": []})
+        assert recorder.status()["state"] == "recording"
+    finally:
+        recorder.close()
+
+    connections = [message["data"] for message in writer.messages if message["data"].get("source") == "ctp.market_data"]
+    assert [data["details"]["native_reason"] for data in connections] == [4097, None]
+    assert writer.messages[-1]["topic"] == "/quote/ag2612"
 
 
 def test_source_observations_fit_the_real_freeze_boundary(broker):
