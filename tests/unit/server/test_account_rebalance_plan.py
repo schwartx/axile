@@ -13,7 +13,7 @@ from axile.server.db.models.account import AccountSnapshot
 from tests.unit.server.test_account_control_routes import _build_account
 
 
-def _client(monkeypatch, target, assets, *, quantities, target_mode="weight", signal=False):
+def _client(monkeypatch, target, assets, *, quantities, target_mode="weight", signal=False, reference_quotes=None):
     snapshot = {
         "id": 2,
         "account_id": 1,
@@ -29,6 +29,8 @@ def _client(monkeypatch, target, assets, *, quantities, target_mode="weight", si
     if signal:
         account["trade_channel"] = account_execution.SIGNAL_CHANNEL
         snapshot.update(source="signal", execution_id=None, signal_quantities=quantities)
+    if reference_quotes is not None:
+        snapshot.update(source="manual", execution_id=None, reference_quotes=reference_quotes)
     monkeypatch.setattr(
         account_execution,
         "_get_account_or_404",
@@ -133,6 +135,38 @@ def test_quantity_rebalance_plan_uses_frozen_rounded_quantity(monkeypatch):
     assert plan["off_symbol_count"] == 0
     assert plan["rows"][0]["target_quantity"] == 0.02
     assert plan["rows"][0]["action"] == "aligned"
+
+
+def test_manual_ctp_quantity_plan_compares_holdings_before_execution(monkeypatch):
+    quote_time = "2026-12-04T15:03:57.808000+08:00"
+    client, _, native = _client(
+        monkeypatch,
+        {"DCE.c2701": 3},
+        {"positions": [{"symbol": "c2701", "volume": 2, "direction": "多头"}]},
+        quantities=None,
+        target_mode="quantity",
+        reference_quotes={"DCE.c2701": {"symbol": "c2701", "update_time": quote_time}},
+    )
+
+    response = client.get("/account/1/rebalance_plan")
+    assert response.status_code == 200, response.text
+    plan = response.json()
+    assert plan["strategy_quantity"] is True
+    assert plan["off_symbol_count"] == 1
+    assert plan["rows"] == [
+        {
+            "symbol": "c2701",
+            "current_weight": None,
+            "target_weight": None,
+            "current_quantity": 2,
+            "target_quantity": 3,
+            "action": "increase",
+            "side": "buy",
+            "aligned": False,
+            "reference_quote_time": quote_time,
+        }
+    ]
+    native.assert_not_awaited()
 
 
 def test_signal_rebalance_plan_compares_quantities_without_market_value(monkeypatch):

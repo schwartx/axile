@@ -546,13 +546,14 @@ export interface AccountDashboard {
   data: AccountDashboardItem[]
 }
 
-/** 服务端按渠道可执行规则计算的账户持仓对照。 */
+/** 服务端计算的账户持仓与目标对照。 */
 export interface AccountRebalancePlanRow {
   symbol: string
   current_weight: number | null
   target_weight: number | null
   current_quantity: number | null
   target_quantity: number | null
+  reference_quote_time?: string
   action: 'aligned' | 'increase' | 'reduce' | 'open' | 'close' | 'flip'
   side: 'buy' | 'sell' | 'none'
   aligned: boolean
@@ -560,6 +561,7 @@ export interface AccountRebalancePlanRow {
 
 export interface AccountRebalancePlan {
   target_mode?: TargetMode
+  strategy_quantity?: boolean
   rows: AccountRebalancePlanRow[]
   off_symbol_count: number | null
   observed_at: string | null

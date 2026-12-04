@@ -7,6 +7,7 @@ import type { HoldingPreviewRow } from '@/features/account/holdingDetailModel'
 import { quantityText, targetQuantityText } from '@/features/account/sizingEvidenceModel'
 import { targetDirectionClass } from '@/features/portfolio/portfolioCardSummary'
 import { fmtMoney, withCurrency } from '@/lib/format'
+import { formatBeijingTimestamp } from '@/lib/scheduleTime'
 import { useLayoutEffect, useRef, useState } from 'react'
 
 /**
@@ -33,6 +34,7 @@ export function HoldingsPreviewTable({
   currency = '',
   positionValueLabel,
   quantityMode = false,
+  strategyQuantity = false,
   quantityLabel = '',
   showAvailableVolume = true,
   showWeight = false,
@@ -46,6 +48,7 @@ export function HoldingsPreviewTable({
   currency?: string
   positionValueLabel?: string
   quantityMode?: boolean
+  strategyQuantity?: boolean
   quantityLabel?: string
   showAvailableVolume?: boolean
   showWeight?: boolean
@@ -61,7 +64,7 @@ export function HoldingsPreviewTable({
   const [columns, setColumns] = useState<{ width: number; min: number; fit: number }[]>([])
   const canResize = !!holdings?.length && !!onNumericWidthsChange
   const volumeLabel = showAvailableVolume ? '持仓/可用' : '持仓'
-  const headers = ['品种', quantityMode ? volumeLabel : '仓位', quantityMode ? '目标' : volumeLabel]
+  const headers = ['品种', quantityMode ? volumeLabel : '仓位', quantityMode ? (strategyQuantity ? '策略目标' : '目标') : volumeLabel]
   if (positionValueLabel) headers.push(positionValueLabel)
   if (showWeight) headers.push('仓位 %')
   const widths = canResize && numericWidths?.length === headers.length - 1 ? numericWidths : null
@@ -98,7 +101,7 @@ export function HoldingsPreviewTable({
     measure()
     for (const cell of row.cells) observer.observe(cell, { box: 'border-box' })
     return () => observer.disconnect()
-  }, [canResize, currency, holdings, quantityMode, quantityLabel, volumeLabel, positionValueLabel, showWeight])
+  }, [canResize, currency, holdings, quantityMode, strategyQuantity, quantityLabel, volumeLabel, positionValueLabel, showWeight])
 
   const moveBoundary = (index: number, width: number) => {
     if (width === columns[index].width) return
@@ -214,6 +217,8 @@ export function HoldingsPreviewTable({
                 const value = holding.value == null ? '—' : withCurrency(fmtMoney(holding.value), currency)
                 const targetQuantity = holding.quantityTarget?.target_quantity ?? holding.snapshotQuantity
                 const targetValue = quantityMode ? quantityText(targetQuantity, quantityLabel) : weight
+                const referenceTime = holding.quantityTarget?.reference_quote_time
+                const referenceLabel = referenceTime ? `参考价 ${formatBeijingTimestamp(referenceTime)}` : undefined
                 const directionValue = quantityMode ? targetQuantity : holding.weight
                 const targetTone = directionValue ? targetDirectionClass(directionValue) : undefined
                 return (
@@ -227,7 +232,8 @@ export function HoldingsPreviewTable({
                     {quantityMode && quantitiesCell}
                     <td className={`num h-8 ${PREVIEW_NUMBER} ${needsAdjustment ? 'font-semibold text-warn' : 'text-ink-2'}`}>
                       <span className={targetTone ? `${numberTextClass ?? ''} ${targetTone}`.trim() : numberTextClass}
-                        title={widths ? targetValue : undefined}>{targetValue}</span>
+                        title={referenceLabel ? `${targetValue} · ${referenceLabel}` : widths ? targetValue : undefined}>{targetValue}</span>
+                      {referenceLabel && <span className="sr-only"> · {referenceLabel}</span>}
                       {needsAdjustment && <span className="sr-only"> · 待调整</span>}
                     </td>
                     {!quantityMode && quantitiesCell}

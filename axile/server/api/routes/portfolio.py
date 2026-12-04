@@ -178,6 +178,7 @@ async def resolve_target_snapshot_fields(portfolio: Portfolio, account: AccountC
         "target_mode": raw_target.mode,
         "raw_weights": raw_target.targets,
         "normalized_weights": _normalize_rebalance_target(account, raw_target.targets, target_mode=raw_target.mode),
+        **({"reference_quotes": raw_target.reference_quotes} if raw_target.reference_quotes else {}),
     }
 
 

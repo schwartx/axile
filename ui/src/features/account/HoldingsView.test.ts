@@ -66,3 +66,17 @@ test('市值不可用时仍展示已对账的持仓数量', () => {
   expect(html).toContain('待调整')
   expect(html).not.toContain('当前空仓')
 })
+
+test('手动重算展示策略数量、手数差和参考行情时间', () => {
+  const html = render({
+    ...plan,
+    target_mode: 'quantity', strategy_quantity: true, off_symbol_count: 1,
+    rows: [{ ...plan.rows[0], symbol: 'c2701', current_quantity: 2, target_quantity: 3,
+      current_weight: null, target_weight: null, aligned: false, action: 'increase', side: 'buy',
+      reference_quote_time: '2026-12-04T15:03:57.808000+08:00' }],
+  })
+  expect(html).toContain('策略目标')
+  expect(html).toContain('差 +1手')
+  expect(html).toContain('15:03:57')
+  expect(html).not.toContain('可执行目标')
+})

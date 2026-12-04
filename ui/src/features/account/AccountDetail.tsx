@@ -711,6 +711,7 @@ export function AccountDetail({
               currency: item.currency,
               positionValueLabel,
               quantityMode: quantityTarget,
+              strategyQuantity: quantityComparison?.strategy_quantity,
               quantityLabel: channelDescriptor?.units?.quantity_label,
             } : undefined}
           />

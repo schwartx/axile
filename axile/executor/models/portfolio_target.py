@@ -29,6 +29,7 @@ class PortfolioTarget:
     mode: TargetMode = "weight"
     targets: dict[str, float]
     closed_symbols: list[str] = field(default_factory=list)
+    reference_quotes: dict[str, dict[str, str]] = field(default_factory=dict)
 
     @classmethod
     def validate_targets(cls, value: object) -> dict[str, float]:
