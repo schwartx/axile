@@ -84,7 +84,7 @@ pub(crate) fn encode_snapshot_weights(
         };
         head.insert(format!("{role}_kind"), json!(kind));
     }
-    for field in ["signal_quantities", "sizing_prices"] {
+    for field in ["signal_quantities", "sizing_prices", "reference_quotes"] {
         if let Some(values) = payload.get(field).filter(|value| value.is_object()) {
             metadata.insert(field.into(), values.clone());
         }
@@ -139,6 +139,7 @@ pub(crate) fn decode_snapshot_weights(
         "signal_quantities",
         "sizing_prices",
         "portfolio_closed_symbols",
+        "reference_quotes",
     ] {
         if let Some(values) = head["weights_metadata"].get(field) {
             result.insert(field.into(), values.clone());
@@ -1093,5 +1094,23 @@ mod tests {
             .unwrap();
         assert_eq!(restored["target_mode"], "quantity");
         assert_eq!(restored["raw_weights"]["XAUUSD"], 0.015);
+    }
+
+    #[test]
+    fn manual_target_snapshot_preserves_reference_quote_evidence() {
+        let connection = Connection::open_in_memory().unwrap();
+        schema(&connection);
+        let quotes = json!({"DCE.c2701":{"symbol":"c2701","update_time":"2026-12-04T15:03:57.808000+08:00"}});
+        append_target_snapshot(
+            &connection,
+            &json!({"portfolio_id":7,"account_id":2,
+            "target_mode":"quantity","raw_weights":{"c2701":3},"normalized_weights":{"c2701":3},
+            "source":"manual","calculated_at":"2026-12-04T07:15:12Z","reference_quotes":quotes}),
+        )
+        .unwrap();
+        let restored = latest_account_target_snapshot(&connection, 2, 7)
+            .unwrap()
+            .unwrap();
+        assert_eq!(restored["reference_quotes"], quotes);
     }
 }

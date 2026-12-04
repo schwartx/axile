@@ -1338,6 +1338,9 @@ class WorkerBackendManager:
                 raise result
             target = _normalize_target(result)
             target.closed_symbols = cast("list[str]", response.output_payload.get("portfolio_closed_symbols", []))
+            target.reference_quotes = cast(
+                "dict[str, dict[str, str]]", response.output_payload.get("reference_quotes", {})
+            )
             return target
         except Exception as exc:
             if not (trial and isinstance(exc, PortfolioFunctionError) and exc.error_scope is None):

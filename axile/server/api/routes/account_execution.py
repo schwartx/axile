@@ -54,7 +54,7 @@ router = APIRouter()
 
 @router.get("/{account_id}/rebalance_plan", response_model=None)
 async def account_rebalance_plan(account_id: int) -> dict[str, Any]:
-    """按当前渠道可执行规则返回账户持仓对照，不在前端重算偏离."""
+    """对照账户持仓与手动计算的 CTP 策略数量或已冻结的执行数量。"""
     account = await _get_account_or_404(account_id)
     portfolio_id = await get_latest_portfolio_id_by_account_id(account_id)
     if portfolio_id is None:
@@ -103,8 +103,10 @@ async def account_rebalance_plan(account_id: int) -> dict[str, Any]:
             "target_calculated_at": snapshot["calculated_at"],
         }
     plugin = get_channel(account.trade_channel)
-    public_target = await _account_target_public(account, snapshot)
-    if public_target["quantities"] is None:
+    strategy_quantity = account.trade_channel == "ctp" and mode == "quantity" and snapshot["source"] == "manual"
+    public_target = {} if strategy_quantity else await _account_target_public(account, snapshot)
+    quantities = target if strategy_quantity else public_target["quantities"]
+    if quantities is None:
         return {
             "rows": [],
             "target_mode": mode,
@@ -112,15 +114,22 @@ async def account_rebalance_plan(account_id: int) -> dict[str, Any]:
             "observed_at": assets_snapshot["created_at"],
             "target_calculated_at": snapshot["calculated_at"],
         }
+    reference_quotes = snapshot.get("reference_quotes", {})
+
+    def canonicalize(symbol: str) -> str:
+        quote = reference_quotes.get(symbol)
+        return plugin.canonicalize_symbol(quote["symbol"] if quote else symbol)
+
     plan = plan_executable_target(
         positions,
-        public_target["weights"],
-        public_target["quantities"],
+        public_target.get("weights", {}),
+        quantities,
         float(total_asset) if isinstance(total_asset, (int, float)) else 0.0,
         target_mode=mode,
-        canonicalize_symbol=plugin.canonicalize_symbol,
+        canonicalize_symbol=canonicalize,
         closed_symbols=public_target.get("portfolio_closed_symbols", ()),
     )
+    reference_quote_times = {canonicalize(symbol): quote["update_time"] for symbol, quote in reference_quotes.items()}
     return {
         "rows": [
             {
@@ -132,10 +141,16 @@ async def account_rebalance_plan(account_id: int) -> dict[str, Any]:
                 "action": row.action,
                 "side": row.side,
                 "aligned": row.aligned,
+                **(
+                    {"reference_quote_time": reference_quote_times[row.symbol]}
+                    if row.symbol in reference_quote_times
+                    else {}
+                ),
             }
             for row in plan.rows
         ],
         "target_mode": mode,
+        **({"strategy_quantity": True} if strategy_quantity else {}),
         "off_symbol_count": plan.off_symbol_count,
         "observed_at": assets_snapshot["created_at"],
         "target_calculated_at": snapshot["calculated_at"],

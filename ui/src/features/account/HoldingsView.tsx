@@ -4,10 +4,12 @@ import {
   executableTargetFallbackText,
   isQuantizedZero,
   quantityText,
+  targetQuantityText,
   weightText,
 } from '@/features/account/sizingEvidenceModel'
 import { rebalancePlanOfServer, type RebalanceRow } from '@/lib/derive'
 import { displayCurrencyUnit, fmtMoney, signedPct } from '@/lib/format'
+import { formatObservedAt } from '@/lib/scheduleTime'
 import type { AccountRebalancePlan, LatestWeights, Position, TargetSizing } from '@/types/api'
 
 const QTY_EPS = 1e-9
@@ -142,16 +144,18 @@ export function HoldingsView({
 }) {
   const plan = rebalancePlanOfServer(executablePlan)
   const quantityMode = executablePlan?.target_mode === 'quantity'
+  const strategyQuantity = executablePlan?.strategy_quantity === true
   const showQuantity = quantityMode || executablePlan?.rows.some(row => row.current_weight == null)
   const rows = showQuantity && executablePlan ? executablePlan.rows.map(row => ({
     symbol: row.symbol, cur: row.current_quantity, tgt: row.target_quantity,
     action: row.aligned ? 'aligned' as const : row.action,
+    referenceQuoteTime: row.reference_quote_time,
   })) : plan.rows
   const scale = plan.rows.reduce((max, row) => Math.max(max, Math.abs(row.cur), Math.abs(row.tgt)), 0)
   const actual = currentQuantities(positions)
-  const available = sizing?.status === 'available'
+  const available = !strategyQuantity && sizing?.status === 'available'
   const quantizedAligned = rows.filter((row) => {
-    const evidence = sizing?.rows[row.symbol]
+    const evidence = strategyQuantity ? undefined : sizing?.rows[row.symbol]
     return row.action === 'aligned' && isQuantizedZero(evidence)
   }).length
   const ordinaryAligned = rows.filter(row => row.action === 'aligned').length - quantizedAligned
@@ -189,18 +193,20 @@ export function HoldingsView({
       <div className="hidden grid-cols-[minmax(88px,0.55fr)_minmax(220px,1.2fr)_minmax(240px,1.45fr)_minmax(140px,0.8fr)] gap-4 py-1.5 text-[12px] text-ink-3 md:grid">
         <span>代码</span>
         <span className="text-center">空 ◄ 0 ► 多</span>
-        <span>{quantityMode ? '数量目标 → 可执行目标' : '账户目标 → 可执行目标'}</span>
+        <span>{strategyQuantity ? '策略目标' : quantityMode ? '数量目标 → 可执行目标' : '账户目标 → 可执行目标'}</span>
         <span className="text-right">实际持仓</span>
       </div>
 
       {rows.map((row) => {
-        const evidence = sizing?.rows[row.symbol]
+        const evidence = strategyQuantity ? undefined : sizing?.rows[row.symbol]
         const current = showQuantity ? row.cur : actual.get(row.symbol) ?? 0
         const aligned = row.action === 'aligned'
         const quantized = isQuantizedZero(evidence)
         const actualText = quantityText(current, quantityLabel)
         const state = showQuantity && (row.cur == null || row.tgt == null) ? '待确认'
           : aligned ? (quantized ? '无需下单' : '到位') : '待调整'
+        const difference = strategyQuantity && row.cur != null && row.tgt != null ? row.tgt - row.cur : null
+        const referenceQuoteTime = 'referenceQuoteTime' in row ? row.referenceQuoteTime : undefined
 
         return (
           <div
@@ -219,7 +225,15 @@ export function HoldingsView({
                 quantityLabel={showQuantity ? quantityLabel : undefined} />
             </div>
             <div className="col-start-2 min-w-0 md:col-start-auto">
-              {available && evidence ? (
+              {strategyQuantity ? (
+                <div className="num min-h-8 py-1.5 text-[13.5px] text-ink-2">
+                  {quantityText(row.tgt, quantityLabel)}
+                  {difference != null && <span> · 差 {difference < 0 ? '−' : difference > 0 ? '+' : ''}{targetQuantityText(difference, quantityLabel)}</span>}
+                  {referenceQuoteTime && <time className="block text-[12.5px]" dateTime={referenceQuoteTime}>
+                    参考价 {formatObservedAt(referenceQuoteTime, undefined, 'second')}
+                  </time>}
+                </div>
+              ) : available && evidence ? (
                 <SizingEvidence row={evidence} quantityLabel={quantityLabel} currency={currency} />
               ) : (
                 <div className="num min-h-8 py-1.5 text-[13.5px] text-ink-2">

@@ -114,7 +114,7 @@ export function AccountHoldingsPage() {
             readError={weights.error}
             disabled={connection.status !== 'ready' || isExecutingStatus(running?.status) || portfolioId == null}
             disabledReason={connection.status !== 'ready' ? '连接账户后可重新计算' : isExecutingStatus(running?.status) ? '账户正在执行，结束后可重新计算' : portfolioId == null ? '账户未绑定组合' : undefined}
-            onRecalculate={() => void weights.recalculate().then(() => account.refresh())}
+            onRecalculate={() => void weights.recalculate().then(() => Promise.all([refreshComparison(), account.refresh()]))}
           />
         </div>
         {(!snapshots.data || !weights.data || !comparison.data) && (snapshots.loading || weights.loading || comparison.loading) ? (

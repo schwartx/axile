@@ -265,12 +265,12 @@ def _handle_calculate_portfolio(
     account = from_payload(AccountSnapshot, request.account_payload)
     executor = None
     calculation_finished = threading.Event()
-    is_trial = request.execution_id is None
+    is_account_operation = request.execution_id is None
     try:
         executor = _resolve_prepared_executor(
             state=state,
             account=account,
-            execution_id=request.request_id if is_trial else request.execution_id,
+            execution_id=request.request_id if is_account_operation else request.execution_id,
             audit_context={
                 "execution_id": request.execution_id,
                 "account_id": account.id,
@@ -278,10 +278,10 @@ def _handle_calculate_portfolio(
                 "trigger_source": "portfolio_calculation",
             },
             context_kind=AccountControlContextKind.ACCOUNT_OPERATION
-            if is_trial
+            if is_account_operation
             else AccountControlContextKind.EXECUTION,
-            source=AccountControlSource.ACCOUNT_ASSETS if is_trial else AccountControlSource.ALGORITHM,
-            allow_connect=not is_trial,
+            source=AccountControlSource.ACCOUNT_ASSETS if is_account_operation else AccountControlSource.ALGORITHM,
+            allow_connect=not is_account_operation,
         )
         code = str(request.payload.get("code", ""))
         watchdog = threading.Thread(
@@ -299,13 +299,14 @@ def _handle_calculate_portfolio(
             from axile.executor.ctp.ctp_execute import CTPExecutor
 
             ctp = cast(CTPExecutor, executor)
-            if not is_trial:
-                session_closed_symbol = ctp.closed_portfolio_symbol
-            elif request.payload.get("trial") is True:
+            if is_account_operation:
                 reference_quote_reader = ctp.get_valuation_quote
+            else:
+                session_closed_symbol = ctp.closed_portfolio_symbol
         context = Context(
             cast("PortfolioExecutor", executor),
             reference_quote_reader=reference_quote_reader,
+            use_reference_quotes=reference_quote_reader is not None and request.payload.get("trial") is not True,
             session_closed_symbol=session_closed_symbol,
             settings=ContextSettings(
                 long_leverage=overrides.get("long_leverage", long_leverage),
@@ -319,6 +320,7 @@ def _handle_calculate_portfolio(
                 result = calculate_portfolio_target(code, context)
         except PortfolioFunctionError as exc:
             result = exc
+        reference_quotes = context.reference_quotes
         return WorkerBackendResponse(
             request_id=request.request_id,
             kind="result",
@@ -327,6 +329,7 @@ def _handle_calculate_portfolio(
                 if isinstance(result, PortfolioTarget)
                 else result,
                 **({"portfolio_closed_symbols": sorted(context.closed_symbols)} if context.closed_symbols else {}),
+                **({"reference_quotes": reference_quotes} if reference_quotes else {}),
                 **({"output": output} if output is not None else {}),
             },
             channel_type=account.trade_channel,

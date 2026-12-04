@@ -55,6 +55,7 @@ class Context:
         *,
         settings: ContextSettings | None = None,
         reference_quote_reader: Callable[[str], UnifiedPriceData] | None = None,
+        use_reference_quotes: bool = False,
         session_closed_symbol: Callable[[str], str | None] | None = None,
     ) -> None:
         """初始化组合上下文."""
@@ -62,6 +63,7 @@ class Context:
         self._settings = settings if settings is not None else ContextSettings()
         self._account: UnifiedAccountAssets | None = None
         self._reference_quote_reader = reference_quote_reader
+        self._use_reference_quotes = use_reference_quotes
         self._session_closed_symbol = session_closed_symbol
         self.closed_symbols: set[str] = set()
         self._quotes: dict[tuple[str, bool], UnifiedPriceData] = {}
@@ -115,8 +117,8 @@ class Context:
         return True
 
     def get_quote(self, symbol: str, *, allow_stale: bool = False) -> UnifiedPriceData:
-        """获取并缓存统一行情；已连接的 CTP 账户试跑可显式使用参考价。"""
-        read_reference = self._reference_quote_reader if allow_stale else None
+        """获取并缓存统一行情；CTP 手动重算统一使用参考价。"""
+        read_reference = self._reference_quote_reader if self._use_reference_quotes or allow_stale else None
         use_reference = read_reference is not None
         cached = self._quotes.get((symbol, use_reference))
         if cached is not None:
@@ -134,6 +136,15 @@ class Context:
         self._quotes[symbol, use_reference] = quote
         self._quotes[quote.symbol, use_reference] = quote
         return quote
+
+    @property
+    def reference_quotes(self) -> dict[str, dict[str, str]]:
+        """保留本次读取的参考行情时间和已确认的合约代码。"""
+        return {
+            symbol: {"symbol": quote.symbol, "update_time": quote.update_time}
+            for (symbol, reference), quote in self._quotes.items()
+            if reference
+        }
 
     def get_price(self, symbol: str) -> float:
         """返回指定标的的最新价."""

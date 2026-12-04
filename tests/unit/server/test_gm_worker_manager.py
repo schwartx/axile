@@ -1000,7 +1000,7 @@ def test_calculate_worker_keeps_script_and_prepare_error_channels(monkeypatch, m
     watches = []
     finalized = []
     prepared = []
-    executor = object()
+    executor = SimpleNamespace(get_valuation_quote=None, closed_portfolio_symbol=None)
 
     class Watchdog:
         def __init__(self, *, args, **kwargs):
@@ -1075,8 +1075,8 @@ def test_calculate_worker_keeps_script_and_prepare_error_channels(monkeypatch, m
             assert again.output_payload["portfolio_result"]["targets"]["short"] == 0.5
 
 
-@pytest.mark.parametrize("trial", [False, True])
-def test_calculate_portfolio_opt_in_to_reference_quote_only_in_trial(monkeypatch, trial):
+@pytest.mark.parametrize("mode", ["trial", "refresh", "gm_refresh", "execution_open", "execution_closed"])
+def test_calculate_portfolio_reference_quote_for_trial_and_refresh(monkeypatch, mode):
     pytest.importorskip("openctp_ctp")
     from axile.executor.ctp.ctp_execute import CTPExecutor
     from axile.server.execution.worker_backend import worker
@@ -1084,13 +1084,22 @@ def test_calculate_portfolio_opt_in_to_reference_quote_only_in_trial(monkeypatch
     from tests.unit.executor.ctp._quote_test_support import fresh_quote
 
     executor = CTPExecutor(TradeChannel("ctp"))
-    current = fresh_quote("rb2701", "20261124")
-    reference = fresh_quote("rb2701", "20261124")
+    current = fresh_quote("c2701", "20261204")
+    reference = fresh_quote("c2701", "20261204")
     reference.timestamp -= 30 * 60 * 1000
+    reference.update_time = datetime.fromtimestamp(reference.timestamp / 1000, tz=ZoneInfo("Asia/Shanghai")).isoformat()
     reference.last_price = 3000
     executor._valuation_quotes[reference.symbol] = reference
     monkeypatch.setattr(executor, "_require_session_ready", lambda: None)
-    monkeypatch.setattr(executor, "get_market_data", lambda symbols: {symbol: current for symbol in symbols})
+
+    def market_data(symbols):
+        assert mode != "refresh", "手动重算不得等待实时行情"
+        return {symbol: current for symbol in symbols}
+
+    monkeypatch.setattr(executor, "get_market_data", market_data)
+    monkeypatch.setattr(
+        executor, "closed_portfolio_symbol", lambda symbol: symbol if mode == "execution_closed" else None
+    )
     monkeypatch.setattr(worker, "_resolve_prepared_executor", lambda **kwargs: executor)
     monkeypatch.setattr(worker, "_finalize_with_orders", lambda *args: None)
 
@@ -1107,14 +1116,32 @@ def test_calculate_portfolio_opt_in_to_reference_quote_only_in_trial(monkeypatch
         "def calculate_portfolio(context):\n"
         "    print('常驻组合试跑')\n"
         "    logger.warning('组合日志')\n"
-        "    reference = context.get_quote('rb2701', allow_stale=True)\n"
-        "    current = context.get_quote('rb2701')\n"
-        "    return {'rb2701': reference.last_price / current.last_price}\n"
+        "    if context.skip_if_session_closed('c2701'):\n"
+        "        return {}\n"
+        "    reference = context.get_quote('c2701', allow_stale=True)\n"
+        "    default = context.get_quote('c2701')\n"
+        "    strict = context.get_quote('c2701', allow_stale=False)\n"
+        "    return {'reference': reference.last_price, 'default': default.last_price, 'strict': strict.last_price}\n"
     )
     try:
         output = {}
-        target = asyncio.run(manager.calculate_portfolio(build_account(), code, trial=trial, output=output))
-        assert target.targets == {"rb2701": 3000 / 3036 if trial else 1.0}
+        target = asyncio.run(
+            manager.calculate_portfolio(
+                build_account(trade_channel=TradeChannel("gm" if mode == "gm_refresh" else "ctp")),
+                code,
+                trial=mode == "trial",
+                execution_id="execution" if mode.startswith("execution_") else None,
+                output=output,
+            )
+        )
+        uses_reference = mode in {"trial", "refresh"}
+        default_price = 3000 if mode == "refresh" else 3036
+        expected = {"reference": 3000 if uses_reference else 3036, "default": default_price, "strict": default_price}
+        assert target.targets == ({} if mode == "execution_closed" else expected)
+        assert target.closed_symbols == (["c2701"] if mode == "execution_closed" else [])
+        assert target.reference_quotes == (
+            {"c2701": {"symbol": "c2701", "update_time": reference.update_time}} if uses_reference else {}
+        )
         assert output["stdout"] == "常驻组合试跑\n"
         assert "组合日志" in output["stderr"]
     finally:
