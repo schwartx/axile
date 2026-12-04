@@ -82,9 +82,9 @@ export function JournalEvidenceHeader({ label, actions }: { label: ReactNode; ac
   return <div className="mb-2 flex flex-wrap items-center justify-between gap-2"><span className="text-sm">{label}</span>{actions}</div>
 }
 
-export function JournalLoadingRow({ columns, twoLines = false }: { columns: number; twoLines?: boolean }) {
+export function JournalLoadingRow({ columns }: { columns: number }) {
   return <tr aria-hidden className="border-t border-line">{Array.from({ length: columns }, (_, i) =>
-    <td key={i}><span className="inline-block h-2 w-12 max-w-full rounded bg-fill align-middle" />{twoLines && i === 0 && <small className="block">&nbsp;</small>}</td>)}</tr>
+    <td key={i}><span className="inline-block h-2 w-12 max-w-full rounded bg-fill align-middle" /></td>)}</tr>
 }
 
 export function JournalEvidenceTable({ label, className, children }: { label?: string; className?: string; children: ReactNode }) {
