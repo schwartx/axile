@@ -250,27 +250,34 @@ class Readers:
             return
         try:
             Path(path).mkdir(parents=True, exist_ok=True)
-            self._owner = _core.ReplayReadOwner(path)
+            owner = _core.ReplayReadOwner(path)
         except (OSError, _core.NativeError) as exc:
             raise ReadError("REPLAY_READ_OWNER_UNAVAILABLE", 503) from exc
-        self._owner_root = path
         secret_path = Path(path) / ".read-proof-v2"
+        flags = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
         try:
-            fd = os.open(secret_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+            fd = os.open(secret_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | flags, 0o600)
         except FileExistsError:
-            fd = os.open(secret_path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+            fd = os.open(secret_path, os.O_RDONLY | flags)
             try:
-                self._secret = os.read(fd, 33)
-                if len(self._secret) != 32:
-                    raise ReadError("REPLAY_STOP_PROOF")
+                secret = os.read(fd, 65)
             finally:
                 os.close(fd)
+            if len(secret) > 32:
+                # Older Windows writers could expand each LF to CRLF.
+                legacy = secret.replace(b"\r\n", b"\n")
+                if legacy.replace(b"\n", b"\r\n") == secret:
+                    secret = legacy
+            if len(secret) != 32:
+                raise ReadError("REPLAY_STOP_PROOF")
+            self._secret = secret
         else:
             try:
                 os.write(fd, self._secret)
                 os.fsync(fd)
             finally:
                 os.close(fd)
+        self._owner, self._owner_root = owner, path
 
     def _expire(self) -> None:
         for sid, session in list(self.sessions.items()):

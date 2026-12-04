@@ -97,6 +97,31 @@ def test_startup_reads_immediately_with_account_rate_and_owner_fences(monkeypatc
     second.release(session, task, 1, 1, 100)
 
 
+@pytest.mark.parametrize("legacy", [False, True])
+def test_stop_proof_survives_reader_restart(tmp_path, legacy):
+    secret = b"\x1a\r\n" + b"x" * 29
+    proof_path = tmp_path / ".read-proof-v2"
+    first = Readers()
+    first._secret = secret
+    token = first.open(7, "E", tmp_path)
+    del first
+    assert proof_path.read_bytes() == secret
+    if legacy:
+        proof_path.write_bytes(secret.replace(b"\n", b"\r\n"))
+
+    second = Readers()
+    second.open(7, "E", tmp_path)
+    assert second.control(7, "E", {**token, "operation": "status"})["old_owner_stopped"]
+
+
+def test_invalid_stop_proof_never_publishes_read_owner(tmp_path):
+    (tmp_path / ".read-proof-v2").write_bytes(b"too short")
+    readers = Readers()
+    for _ in range(2):
+        with pytest.raises(ReadError, match="REPLAY_STOP_PROOF"):
+            readers.open(7, "E", tmp_path)
+
+
 def test_account_index_work_is_not_reset_by_new_session(owner, monkeypatch):
     readers, _, token = owner
     monkeypatch.setattr(reader, "WINDOW_INDEX_STEPS", 200_000)
