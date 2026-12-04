@@ -295,6 +295,38 @@ def test_check_and_chase_emits_chase_event() -> None:
     assert details["prev_order_id"] == "gm-order-1"
 
 
+@pytest.mark.parametrize(
+    ("direction", "bid", "ask", "replacement_price"),
+    [
+        (OrderDirection.SELL, 9.99, 10.0, 9.99),
+        (OrderDirection.BUY, 10.0, 10.01, 10.01),
+    ],
+)
+def test_active_order_chases_opponent_best_price(direction, bid, ask, replacement_price) -> None:
+    executor = _ChaseExecutor()
+    tracker = OrderTracker(
+        executor=executor,
+        chase_config=ChaseConfig(enabled=True, ticks=1, interval=0, price_strategy="ACTIVE"),
+    )
+    executor.tracker = tracker
+    order = _build_pending_order("active-order")
+    order.direction = direction
+    tracker.add_order(order, direction=direction)
+    tracker.latest_prices[order.symbol] = UnifiedPriceData(
+        symbol=order.symbol,
+        last_price=10.0,
+        bids=[(bid, 100.0)],
+        asks=[(ask, 100.0)],
+        volume=1000.0,
+        timestamp=int(time.time() * 1000),
+        update_time="2026-07-14T23:00:00",
+    )
+
+    tracker._check_and_chase()
+
+    assert [pending.price for pending in tracker.pending_orders.values()] == [replacement_price]
+
+
 def test_passive_order_at_best_bid_does_not_chase_on_wide_spread() -> None:
     """挂在最优买价的被动 BUY：买价未被超越时不应追价，即便价差很宽。
 

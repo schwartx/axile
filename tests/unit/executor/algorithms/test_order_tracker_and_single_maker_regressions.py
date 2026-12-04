@@ -21,7 +21,8 @@ from tests.fixtures.algorithm_fakes import ClockStub as _ClockStub
 from tests.fixtures.algorithm_fakes import build_fallback_tracker as _build_tracker
 
 
-def test_gm_auction_keeps_algorithm_parameters_and_wait_budget(monkeypatch):
+@pytest.mark.parametrize(("trade_rule", "price_strategy"), [({}, "ACTIVE"), ({"price": "passive"}, "PASSIVE")])
+def test_gm_auction_keeps_algorithm_parameters_and_wait_budget(monkeypatch, trade_rule, price_strategy):
     from axile.channels.gm_sessions import SHANGHAI, GMSessionSettings, gm_session_context
 
     now = datetime(2026, 9, 1, 9, 20, tzinfo=SHANGHAI)
@@ -49,10 +50,11 @@ def test_gm_auction_keeps_algorithm_parameters_and_wait_budget(monkeypatch):
             symbol=executor.symbol,
             target_volume=1,
             params=params,
-            trade_rule={},
+            trade_rule=trade_rule,
         ),
     )
     assert setup.call_args.args[2].enabled is True
+    assert setup.call_args.args[2].price_strategy == price_strategy
     assert params.chase_enabled and params.on_missing_book == "market"
     assert submit.call_args.args[3] == OrderType.LIMIT
     assert submit.call_args.kwargs["leg_timeout_seconds"] == 60

@@ -247,7 +247,8 @@ def single_maker_callback(
     if not isinstance(params, SingleMakerParams):
         raise TypeError(f"SINGLE-MAKER 参数应为 SingleMakerParams，实际为 {type(params).__name__}")
     max_wait_seconds = params.max_wait_seconds
-    chase_config = ChaseConfig.from_params(params)
+    price_strategy = str(algorithm_input.trade_rule.get("price", params.price_strategy)).upper()
+    chase_config = ChaseConfig.from_params(params, price_strategy=price_strategy)
 
     executor.logger.info(f"追单配置: {chase_config is not None}")
 
@@ -283,7 +284,6 @@ def single_maker_callback(
         if target_volume != current_volume:
             direction = OrderDirection.BUY if target_volume > current_volume else OrderDirection.SELL
             needed_volume = abs(target_volume - current_volume)
-            price_strategy = str(algorithm_input.trade_rule.get("price", params.price_strategy)).upper()
 
             def price_leg(closing: bool) -> tuple[OrderType, float, dict[str, object]]:
                 return _price_leg(executor, direction, params, price_strategy, closing)
