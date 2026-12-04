@@ -96,3 +96,32 @@ test('appends during pagination stay outside the count frozen by its first page'
   expect(page.count).toBe(2)
   expect(page.data).toEqual([{ id: 1 }, { id: 2 }])
 })
+
+test('empty input does not replace a result error in the dialog summary', () => {
+  const info = buildExecutionErrorInfo({ accountId: 1, record: { ...record, input: null, result: { error: '脚本导入失败' } } })
+  expect(info.message).toBe('脚本导入失败')
+  expect(info.text).toContain('输入根值（非对象）')
+})
+
+test('diagnostics keep their shape for display and their full contents for copying', () => {
+  const diagnostics = { stage: 'validation', problems: [{ field: 'weights', value: null }] }
+  const info = buildExecutionErrorInfo({ accountId: 1, record: { ...record, result: { error: '校验失败', diagnostics } } })
+  expect(info.details.find(entry => entry.label.endsWith(' · diagnostics'))?.structured).toEqual(diagnostics)
+  expect(info.text).toContain('"value": null')
+  const old = buildExecutionErrorInfo({ accountId: 1, record })
+  expect(old.details.find(entry => entry.label.endsWith(' · technical_detail'))?.structured).toBeUndefined()
+})
+
+test('legacy literal diagnostics use the same tree while copying exact source text', () => {
+  for (const prefix of ["行情等待超时: ['c2701']", '任务校验失败']) {
+    const raw = prefix + "; {'item': {'reason': 'None', 'flags': [True, False, None]}}"
+    const info = buildExecutionErrorInfo({ accountId: 1, record: { ...record, result: { technical_detail: raw } } })
+    expect(info.details.find(e => e.value === raw)).toMatchObject({
+      prefix, structured: { item: { reason: 'None', flags: [true, false, null] } },
+    })
+    expect(info.text).toContain(raw)
+  }
+  const invalid = "校验失败; {'item': calculate()}"
+  const info = buildExecutionErrorInfo({ accountId: 1, record: { ...record, result: { technical_detail: invalid } } })
+  expect(info.details.find(e => e.value === invalid)?.structured).toBeUndefined()
+})

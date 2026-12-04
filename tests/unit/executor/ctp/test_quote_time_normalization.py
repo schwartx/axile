@@ -173,10 +173,12 @@ def test_timeout_includes_time_evidence(broker, monkeypatch, clock, direction):
     executor.initialize_websocket(["ag2612"])
     emit(broker, clock)
     executor._timeout = 0
-    with pytest.raises(TimeoutError, match=direction) as error:
+    with pytest.raises(TimeoutError, match="行情等待超时：ag2612") as error:
         executor.get_market_data(["ag2612"])
-    assert "stale_exchange_time" in str(error.value)
-    assert "20260915" in str(error.value)
+    evidence = error.value.diagnostics["ag2612"]
+    assert evidence["reason"] == "stale_exchange_time"
+    assert evidence["time"]["time_direction"] == direction
+    assert evidence["time"]["trading_day"] == "20260915"
 
 
 @pytest.mark.parametrize("state", [None, "exception"])

@@ -66,7 +66,7 @@ class WorkerBackendExecutionError(RuntimeError):
         technical_detail: str | None = None,
         formatted_traceback: str | None = None,
         error_scope: str | None = None,
-        diagnostics: list[dict[str, object]] | None = None,
+        diagnostics: dict[str, object] | list[dict[str, object]] | None = None,
         exception_type: str | None = None,
         retry_after: int = 0,
     ) -> None:

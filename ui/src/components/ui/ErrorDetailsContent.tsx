@@ -1,3 +1,4 @@
+import { DiagnosticValue } from '@/components/ui/DiagnosticValue'
 import { useState } from 'react'
 import { InkRewrite } from '@/components/ui/InkRewrite'
 import type { ErrorEvidence, ErrorInfo } from '@/lib/errorInfo'
@@ -13,6 +14,7 @@ const detailLabels: Record<string, string> = {
   status: '错误码',
   status_code: '状态码',
   reason_code: '原因码',
+  diagnostics: '诊断数据',
   error_id: '错误码',
   return_code: '返回码',
 }
@@ -26,7 +28,8 @@ function fieldValue(label: string, value: string): string {
   return /时间|确认/.test(label) ? value.replace(/^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}:\d{2})(?:\.\d+)?/, '$1 $2') : value
 }
 
-function detailKind({ label, value }: ErrorEvidence): 'metadata' | 'raw' | 'content' {
+function detailKind({ label, value, structured }: ErrorEvidence): 'metadata' | 'raw' | 'content' {
+  if (structured) return 'content'
   const key = label.split(' · ').at(-1) ?? label
   if (/traceback|stack|调用栈/i.test(key)) return 'content'
   if (['message', '错误原文', '原始响应', '响应对象'].includes(key)) return 'raw'
@@ -38,11 +41,12 @@ function detailKind({ label, value }: ErrorEvidence): 'metadata' | 'raw' | 'cont
   return 'content'
 }
 
-function DetailText({ label, value }: ErrorEvidence) {
+function DetailText({ label, value, structured, prefix }: ErrorEvidence) {
+  if (structured) return <>{prefix && <p className="mb-2 whitespace-pre-wrap [overflow-wrap:anywhere]">{prefix}</p>}<DiagnosticValue value={structured} /></>
   return <pre tabIndex={0} aria-label={label} className="max-w-full overflow-x-auto whitespace-pre font-mono text-[13px] leading-relaxed text-ink-1 focus-visible:outline-2 focus-visible:outline-accent">{value}</pre>
 }
 
-function ContentSection({ label, value }: ErrorEvidence) {
+function ContentSection({ label, value, structured, prefix }: ErrorEvidence) {
   const [open, setOpen] = useState(true)
   const collapsible = /traceback|stack|调用栈/i.test(label)
   return <section className="min-w-0 border-t border-line py-3">
@@ -50,7 +54,7 @@ function ContentSection({ label, value }: ErrorEvidence) {
       <span aria-hidden="true">{open ? '▾' : '▸'}</span>{fieldLabel(label)}
     </button> : <h3 className="mb-2 text-[12px] font-medium text-ink-3">{fieldLabel(label)}</h3>}
     <div className={`grid transition-[grid-template-rows] duration-150 motion-reduce:transition-none ${open ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'}`} aria-hidden={!open} inert={!open}>
-      <div className="min-h-0 overflow-hidden"><DetailText label={label} value={value} /></div>
+      <div className="min-h-0 overflow-hidden"><DetailText label={label} value={value} structured={structured} prefix={prefix} /></div>
     </div>
   </section>
 }
@@ -81,7 +85,7 @@ export function ErrorDetailsContent({ info }: { info: ErrorInfo }) {
     <dl className="mb-4 flex flex-wrap gap-x-6 gap-y-1.5">{metadata.map(({ label, value }, index) => <div key={index} className="flex min-w-0 items-baseline gap-2">
       <dt className="shrink-0 text-ink-3">{fieldLabel(label)}</dt><dd className="min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere] font-mono text-ink-2">{fieldValue(label, value)}</dd>
     </div>)}</dl>
-    {content.map(({ label, value }, index) => <ContentSection key={`${label}-${index}`} label={label} value={value} />)}
+    {content.map((entry, index) => <ContentSection key={`${entry.label}-${index}`} {...entry} />)}
     {raw.length > 0 && <section className="min-w-0 border-t border-line py-3">
       <button type="button" aria-expanded={rawOpen} onClick={() => setRawOpen((open) => !open)} className="inline-flex cursor-pointer items-center gap-2 text-[12px] text-ink-2 hover:text-ink-1 focus-visible:outline-2 focus-visible:outline-accent">
         <span aria-hidden="true">{rawOpen ? '▾' : '▸'}</span>原始错误

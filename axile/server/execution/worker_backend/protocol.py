@@ -65,7 +65,7 @@ class WorkerBackendErrorPayload:
     technical_detail: str | None = None
     traceback: str | None = None
     error_scope: str | None = None
-    diagnostics: list[dict[str, object]] = field(default_factory=list)
+    diagnostics: dict[str, object] | list[dict[str, object]] = field(default_factory=list)
     exception_type: str | None = None
     retry_after: int = 0
 

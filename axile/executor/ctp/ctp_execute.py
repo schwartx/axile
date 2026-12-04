@@ -2078,7 +2078,9 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             get_default_clock().sleep(0.05)
         with self._lock:
             diagnostics = {symbol: self._quote_diagnostic(symbol) for symbol in symbols}
-        raise TimeoutError(f"行情等待超时: {symbols}; {diagnostics}")
+        error = TimeoutError(f"行情等待超时：{'、'.join(symbols)}")
+        error.diagnostics = diagnostics  # type: ignore[attr-defined]
+        raise error
 
     def _quote_diagnostic(self, symbol):
         quote = self._quotes.get(symbol)
