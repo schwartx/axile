@@ -160,7 +160,7 @@ test('连接和草稿状态约束全部试跑入口，连接就绪不自动运�
   `)
 })
 
-test('默认优先使用绑定账户和同市场真实账户，保留用户手动选择', () => {
+test('默认优先使用同市场的当前账户，其次使用绑定账户，保留用户手动选择', () => {
   check(hooks + `
     const ui = ${JSON.stringify(ui)};
     const domain = { accounts: null };
@@ -174,8 +174,8 @@ test('默认优先使用绑定账户和同市场真实账户，保留用户手�
       requests.push(body); return { valid: true, target: { A: 1 } };
     } }));
     const { useCustomCalcValidation } = await import(ui + 'features/portfolio/useCustomCalcValidation.ts');
-    let portfolioId = 9; let market;
-    const render = () => { at = 0; return useCustomCalcValidation('return {}', market, portfolioId) };
+    let portfolioId = 9; let market; let activeAccountId = 9;
+    const render = () => { at = 0; return useCustomCalcValidation('return {}', market, portfolioId, activeAccountId) };
     let trial = render(); expect(trial.accountId).toBeNull();
     market = '期货';
     catalog.channels = [{ channel: 'ctp', market: 'ctp', portfolio: { market_label: '期货' },
@@ -189,16 +189,22 @@ test('默认优先使用绑定账户和同市场真实账户，保留用户手�
       { account_id: 9, market: '期货', trade_channel: 'ctp', portfolio_id: 9 },
       { account_id: 10, market: '期货', trade_channel: 'ctp', portfolio_id: 10 },
     ];
-    trial = render(); expect(trial.accountId).toBe(8);
+    trial = render(); expect(trial.accountId).toBe(9);
     expect(requests).toHaveLength(0);
-    await trial.run(); expect(requests.at(-1).account_id).toBe(8);
+    await trial.run(); expect(requests.at(-1).account_id).toBe(9);
+    activeAccountId = 6; trial = render(); expect(trial.accountId).toBe(8);
+    activeAccountId = 5; trial = render(); expect(trial.accountId).toBe(8);
+    activeAccountId = 7; trial = render(); expect(trial.accountId).toBe(7);
+    activeAccountId = 9;
     trial.setSimulationChannel('ctp'); trial = render(); expect(trial.accountId).toBeNull();
     domain.accounts = domain.accounts.map(account => ({ ...account }));
+    activeAccountId = 8;
     trial = render(); expect(trial.accountId).toBeNull();
     await trial.run(); expect(requests.at(-1).account_id).toBeNull();
     expect(requests.at(-1).simulation_channel).toBe('ctp');
     trial.setAccountId(7); trial = render(); expect(trial.accountId).toBe(7);
     trial = render(); expect(trial.accountId).toBe(7);
+    activeAccountId = null;
     portfolioId = 10; trial = render(); expect(trial.accountId).toBe(10);
     portfolioId = 11; trial = render(); expect(trial.accountId).toBe(7);
     domain.accounts = domain.accounts.filter(account => account.account_id < 7);

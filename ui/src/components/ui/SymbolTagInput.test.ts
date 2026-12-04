@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'bun:test'
 
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+
+import { SymbolTagInput } from './SymbolTagInput'
 import { appendUniqueSymbols, splitSymbols } from './symbolTags'
 
 describe('splitSymbols', () => {
@@ -24,4 +28,11 @@ describe('appendUniqueSymbols', () => {
       'AAPL',
     ])
   })
+})
+
+it('只有接入 CTP 账户的标签输入框启用合约联想', () => {
+  const props = { id: 'symbols', value: [], placeholder: '输入品种', onChange: () => {} }
+  const render = (ctpAccountId?: number) => renderToStaticMarkup(createElement(SymbolTagInput, { ...props, ctpAccountId }))
+  expect(render(1)).toContain('aria-autocomplete="list"')
+  expect(render()).not.toContain('role="combobox"')
 })

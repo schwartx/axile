@@ -21,6 +21,7 @@ export function AccountSymbolsDialog({ accountId, account, onClose, onSaved }: {
   }))
   const [forbidden, setForbidden] = useState(baseline.forbidden)
   const [risk, setRisk] = useState(baseline.risk)
+  const ctpAccountId = account.trade_channel === 'ctp' ? accountId : undefined
   const patch: AccountUpdatePayload = {}
   if (!sameList(forbidden, baseline.forbidden)) patch.forbidden_symbols = forbidden.length ? forbidden : null
   if (!sameList(risk, baseline.risk)) patch.risk_symbols = risk.length ? risk : null
@@ -43,6 +44,7 @@ export function AccountSymbolsDialog({ accountId, account, onClose, onSaved }: {
           value={forbidden}
           warn
           placeholder="输入禁投品种…"
+          ctpAccountId={ctpAccountId}
           describedBy="account-symbol-entry-hint"
           onChange={setForbidden}
           otherGroup={{
@@ -57,12 +59,13 @@ export function AccountSymbolsDialog({ accountId, account, onClose, onSaved }: {
       </div>
       <div className="space-y-1.5">
         <label htmlFor="account-risk-symbols" className="text-sm text-ink-2">
-          风险品种 <span className="ml-1 text-xs text-ink-3">仅减不加</span>
+          风险品种 <span className="ml-1 text-xs text-ink-3">调仓目标为 0</span>
         </label>
         <SymbolTagInput
           id="account-risk-symbols"
           value={risk}
           placeholder="输入风险品种…"
+          ctpAccountId={ctpAccountId}
           describedBy="account-symbol-entry-hint"
           onChange={setRisk}
           otherGroup={{

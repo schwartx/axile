@@ -2,11 +2,13 @@ import { X } from 'lucide-react'
 import { useLayoutEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent } from 'react'
 
 import { appendUniqueSymbols, splitSymbols } from '@/components/ui/symbolTags'
+import { useContractSuggestions } from '@/features/instrumentCatalog/useContractSuggestions'
 
 interface SymbolTagInputProps {
   id: string
   value: string[]
   placeholder: string
+  ctpAccountId?: number
   compact?: boolean
   warn?: boolean
   invalid?: boolean
@@ -20,6 +22,7 @@ export function SymbolTagInput({
   id,
   value,
   placeholder,
+  ctpAccountId,
   compact = false,
   warn = false,
   invalid = false,
@@ -40,6 +43,7 @@ export function SymbolTagInput({
   }, [compact, value.length])
 
   const commit = (raw: string) => {
+    suggestions.dismissCandidates()
     const incoming = splitSymbols(raw)
     if (!incoming.length) return
     const other = new Set(otherGroup?.value)
@@ -51,6 +55,8 @@ export function SymbolTagInput({
     setArmed(null)
   }
 
+  const suggestions = useContractSuggestions(ctpAccountId, true, id, inputRef, commit)
+
   const remove = (symbol: string) => {
     onChange(value.filter((item) => item !== symbol))
     setArmed(null)
@@ -59,6 +65,8 @@ export function SymbolTagInput({
 
   const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.nativeEvent.isComposing) return
+    suggestions.onSearchKey(event)
+    if (event.defaultPrevented) return
     if (event.key === 'Tab') {
       if (text.trim()) commit(text)
       return
@@ -83,7 +91,13 @@ export function SymbolTagInput({
   }
 
   return (
-    <div>
+    <div onBlur={event => {
+      if (event.relatedTarget === inputRef.current || (event.relatedTarget && event.relatedTarget === suggestions.downloadButton.current)) return
+      if (event.nativeEvent.target === inputRef.current || event.nativeEvent.target === suggestions.downloadButton.current) {
+        if (text.trim()) commit(text)
+        setArmed(null)
+      }
+    }}>
       <div
         className={`flex min-w-0 cursor-text flex-wrap content-start items-center rounded-[9px] border focus-within:border-accent ${invalid ? 'border-warn' : 'border-ink-3/25 contrast:border-border-strong'} ${compact ? 'h-[76px] gap-1 overflow-y-auto bg-bg px-2.5 py-1.5' : 'min-h-[88px] gap-1.5 bg-surface px-3 py-2.5'}`}
         onClick={() => inputRef.current?.focus()}
@@ -109,6 +123,7 @@ export function SymbolTagInput({
           </span>
         ))}
         <input
+          {...suggestions.inputProps}
           ref={inputRef}
           id={id}
           className={`max-w-full flex-1 bg-transparent font-mono text-ink-1 outline-none placeholder:text-ink-3 ${compact ? 'h-6 min-w-[8rem] text-[13px]' : 'h-7 min-w-[min(18rem,100%)] text-[14px]'}`}
@@ -123,17 +138,17 @@ export function SymbolTagInput({
           onChange={(event) => {
             const next = event.target.value
             if (/[\n,，\s]/.test(next)) commit(next)
-            else setText(next)
+            else {
+              setText(next)
+              if (ctpAccountId !== undefined) suggestions.search(next)
+            }
             setArmed(null)
           }}
           onKeyDown={handleKeyDown}
           onPaste={handlePaste}
-          onBlur={() => {
-            if (text.trim()) commit(text)
-            setArmed(null)
-          }}
         />
       </div>
+      {suggestions.panel}
       {/* 仅承载冲突提示（aria-live）；录入规则说明由调用方在整个分组级别给一次。 */}
       {otherGroup && <div id={`${id}-help`} className="mt-1 text-[12px] text-ink-3" aria-live="polite">
         {conflicts.length ? (

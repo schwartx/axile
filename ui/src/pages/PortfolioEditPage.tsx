@@ -45,7 +45,7 @@ import { triggerExecute } from '@/lib/api/executions'
 import { useDomainStore } from '@/stores/domain'
 import { useChannelCatalogStore } from '@/stores/channels'
 import { useLiveExecStore } from '@/stores/liveExec'
-import { useToastStore } from '@/stores/ui'
+import { useNavigationStore, useToastStore } from '@/stores/ui'
 
 const INSPECTOR_WIDTH_KEY = 'axon.portfolioWorkbench.inspectorWidth'
 
@@ -73,6 +73,7 @@ export function PortfolioEditPage() {
     intervalMs: 0,
   })
   const accounts = useDomainStore((state) => state.accounts)
+  const activeAccountId = useNavigationStore((state) => state.activeAccountId)
   const channels = useChannelCatalogStore((state) => state.channels)
   const refreshPortfolios = useDomainStore((state) => state.refreshPortfolios)
   const portfolios = useDomainStore((state) => state.portfolios)
@@ -139,7 +140,7 @@ export function PortfolioEditPage() {
   )
 
   // 试跑状态机（与初始化向导共用）：上下文选择、结果、stale、Ctrl+Enter 的回调目标。
-  const calc = useCustomCalcValidation(code, head?.market, portfolioId)
+  const calc = useCustomCalcValidation(code, head?.market, portfolioId, activeAccountId)
   const quantityUnitForAccount = (accountId: number | null | undefined) =>
     portfolioQuantityUnit(channels ?? [], head?.market, accounts?.find((account) => account.account_id === accountId)?.trade_channel)
 

@@ -37,7 +37,12 @@ export interface CustomCalcValidation {
  * 改代码不清空旧结果，仅降级 stale（清空收放会让打字中的代码跳）。
  * 工作台编辑页与初始化向导（console 布局）共用这一份逻辑。
  */
-export function useCustomCalcValidation(code: string, market: string | null | undefined, portfolioId?: number): CustomCalcValidation {
+export function useCustomCalcValidation(
+  code: string,
+  market: string | null | undefined,
+  portfolioId?: number,
+  preferredAccountId?: number | null,
+): CustomCalcValidation {
   const [selection, setSelection] = useState<{ portfolioId: number | undefined; accountId: number | null; simulationChannel?: string } | null>(null)
   const [leverageDrafts, setLeverageDrafts] = useState<Record<string, { overrides: TrialLeverageOverrides | null; invalid: boolean }>>({})
   const setLeverageDraft = useCallback((id: number | null, overrides: TrialLeverageOverrides | null, invalid: boolean) => {
@@ -54,7 +59,7 @@ export function useCustomCalcValidation(code: string, market: string | null | un
   const currentSelection = selection?.portfolioId === portfolioId ? selection : null
   const selected = currentSelection
     ? matchingAccounts.find((account) => account.account_id === currentSelection.accountId)
-    : boundAccount ?? matchingAccounts[0]
+    : matchingAccounts.find((account) => account.account_id === preferredAccountId) ?? boundAccount ?? matchingAccounts[0]
   const contextAccountId = selected?.account_id ?? null
   const simulationChannels = (channels ?? []).filter((channel) => channel.simulation_account
     && channel.market != null && market != null && marketId(channel.market) === marketId(market))
