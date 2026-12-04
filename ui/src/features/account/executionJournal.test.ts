@@ -77,7 +77,7 @@ it('uses the list summary when the activity payload has no fill JSON', () => {
   expect(row.trades).toEqual([])
   expect(row.summary).toEqual(summary)
   expect(row.durationSec).toBe(1.5)
-  expect(row.description).toBe('调仓 · 涉及 1 个品种 · 4 笔成交')
+  expect(row.description).toBe('调仓 · 1 个品种 · 4 笔成交')
 })
 
 it('encodes the journal window as Shanghai naive since/until', () => {

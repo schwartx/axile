@@ -47,7 +47,7 @@ export function JournalField({ label, children }: { label: string; children: Rea
   return <span className="block min-w-0 break-words xl:text-right"><span className="mr-2 text-xs text-ink-3 xl:hidden">{label}</span>{children}</span>
 }
 
-export function JournalRecordRow({ recordId, time, panelId, open, onToggle, label, children, details }: {
+export function JournalRecordRow({ recordId, time, panelId, open, onToggle, label, children, details, panelDuration, rowLayout }: {
   recordId?: number
   time: ReactNode
   panelId: string
@@ -55,19 +55,21 @@ export function JournalRecordRow({ recordId, time, panelId, open, onToggle, labe
   onToggle?: () => void
   label?: string
   children: ReactNode
+  rowLayout?: string
+  panelDuration?: number
   details?: ReactNode
 }) {
   return <div className="border-b border-line" data-journal-record={recordId}>
     <button type="button" disabled={!onToggle} aria-expanded={onToggle ? open : undefined}
       aria-controls={onToggle ? panelId : undefined} aria-label={label} onClick={onToggle}
-      className={`${EXEC_COLS} w-full items-baseline px-3 py-4 text-left text-[13px] hover:bg-bg-subtle disabled:cursor-default ${open ? 'bg-bg-subtle' : ''}`}>
+      className={`${rowLayout ?? `${EXEC_COLS} py-4`} w-full items-baseline px-3 text-left text-[13px] hover:bg-bg-subtle disabled:cursor-default ${open ? 'bg-bg-subtle' : ''}`}>
       <span className="flex min-w-0 items-center gap-1 num text-xs text-ink-3">
         {onToggle && <ChevronDown size={14} aria-hidden className={`shrink-0 transition-transform motion-reduce:transition-none ${open ? 'rotate-180' : ''}`} />}
         {time}
       </span>
       {children}
     </button>
-    {details && <div id={panelId} inert={!open}
+    {details && <div id={panelId} inert={!open} style={panelDuration == null ? undefined : { transitionDuration: panelDuration + 'ms' }}
       className={`grid transition-[grid-template-rows] duration-200 motion-reduce:transition-none ${open ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'}`}>
       <div className="min-h-0 overflow-hidden">
         <div className="border-l-2 border-accent px-3 py-2">{details}</div>
@@ -78,6 +80,11 @@ export function JournalRecordRow({ recordId, time, panelId, open, onToggle, labe
 
 export function JournalEvidenceHeader({ label, actions }: { label: ReactNode; actions?: ReactNode }) {
   return <div className="mb-2 flex flex-wrap items-center justify-between gap-2"><span className="text-sm">{label}</span>{actions}</div>
+}
+
+export function JournalLoadingRow({ columns, twoLines = false }: { columns: number; twoLines?: boolean }) {
+  return <tr aria-hidden className="border-t border-line">{Array.from({ length: columns }, (_, i) =>
+    <td key={i}><span className="inline-block h-2 w-12 max-w-full rounded bg-fill align-middle" />{twoLines && i === 0 && <small className="block">&nbsp;</small>}</td>)}</tr>
 }
 
 export function JournalEvidenceTable({ label, className, children }: { label?: string; className?: string; children: ReactNode }) {

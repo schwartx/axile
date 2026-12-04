@@ -2,6 +2,7 @@ import { displayCurrencyUnit } from '@/lib/format'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useParams, useSearchParams } from 'react-router'
 import { ExternalLink, Check } from 'lucide-react'
+import { createStore } from 'zustand'
 import { Link } from '@/components/ui/nav'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { Skeleton } from '@/components/ui/Skeleton'
@@ -13,7 +14,7 @@ import { AccountPageTitle } from '@/features/account/pageHead'
 import { EvidenceExportButton } from '@/features/account/EvidenceExportButton'
 import { evidenceDatesFromSnapshot, evidenceDatesFromWindow } from '@/features/account/evidenceExport'
 import { groupJournalExecutions, journalWindow, matchesJournalStatus, type JournalRange } from '@/features/account/executionJournal'
-import { ExecutionGroup, RepeatedExecutionGroup, SymbolGroup, SYMBOL_COLS, type Expansion } from '@/features/account/JournalRows'
+import { ExecutionGroup, RepeatedExecutionGroup, SymbolGroup, JOURNAL_COLS, SYMBOL_COLS, closedExpansion, type Expansion } from '@/features/account/JournalRows'
 import { parseJournalScope, scopeLabel, SNAPSHOT_PARAMS, loadSnapshotJournal, loadLiveJournal, filterLiveExecutions, compareJournal, journalTotals, activityWindowQuery } from '@/features/account/journalSource'
 import { amount, coverageText, shanghaiLabel, lossClass } from '@/features/history/costs'
 import { usePolling } from '@/lib/hooks/usePolling'
@@ -27,7 +28,6 @@ const RANGES: { value: JournalRange; label: string }[] = [{ value: '7', label: '
 const STATUSES = ['全部状态', '已完成', '执行不到位', '执行失败', '已终止', '已跳过', '执行结果待确认', '历史执行记录'].map(label => ({ value: label, label }))
 const SORTS = [{ value: 'time', label: '时间从近到远' }, { value: 'value', label: '成交额从高到低' }, { value: 'slippage', label: '滑点损耗优先' }, { value: 'cost', label: '滑点成本从高到低' }]
 interface Visit { expanded: Record<string, Expansion>; count: number; scroll: number }
-const closedExpansion = (): Expansion => ({ open: false, count: 20, side: 'all' })
 const visits = new Map<string, Visit>()
 const today = () => new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10)
 
@@ -72,18 +72,18 @@ function ExecutionJournal({ accountId }: { accountId: number }) {
   const fade = useRemountFade(view)
   const visitKey = `${accountId}:${location.search}`
   const initial = useRef(visits.get(visitKey))
-  const [expanded, setExpanded] = useState<Record<string, Expansion>>(initial.current?.expanded ?? (scope?.record_id ? { [`execution:${scope.record_id}`]: { ...closedExpansion(), open: true } } : {}))
+  const [expansions] = useState(() => createStore<Record<string, Expansion>>(() => initial.current?.expanded ?? (scope?.record_id ? { [`execution:${scope.record_id}`]: { ...closedExpansion, open: true } } : {})))
   const [count, setCount] = useState(initial.current?.count ?? 50)
   const restoreScroll = useRef<number | null>(initial.current?.scroll ?? null)
   const located = useRef(initial.current != null)
-  const snapshot = useRef<Visit>({ expanded, count, scroll: initial.current?.scroll ?? 0 })
-  snapshot.current = { ...snapshot.current, expanded, count }
+  const snapshot = useRef({ count, scroll: initial.current?.scroll ?? 0 })
+  snapshot.current.count = count
   useEffect(() => {
     const main = document.querySelector('main.app-workspace')
     const save = () => { snapshot.current.scroll = main?.scrollTop ?? 0 }
     main?.addEventListener('scroll', save, { passive: true })
-    return () => { main?.removeEventListener('scroll', save); visits.set(visitKey, snapshot.current) }
-  }, [visitKey])
+    return () => { main?.removeEventListener('scroll', save); visits.set(visitKey, { ...snapshot.current, expanded: expansions.getState() }) }
+  }, [visitKey, expansions])
   useLayoutEffect(() => {
     if (!poll.data) return
     const main = document.querySelector('main.app-workspace')
@@ -114,17 +114,16 @@ function ExecutionJournal({ accountId }: { accountId: number }) {
     }
   }, [poll.data, scope])
   const update = (key: string, value: string) => {
-    visits.set(visitKey, { ...snapshot.current })
+    visits.set(visitKey, { ...snapshot.current, expanded: expansions.getState() })
     const next = new URLSearchParams(params)
     next.set(key, value)
     if (key === 'range' || key === 'from' || key === 'to') SNAPSHOT_PARAMS.forEach(k => next.delete(k))
     setParams(next, { replace: true, preventScrollReset: true })
     if (key !== 'fold') setCount(50)
-    if (key === 'symbol' || key === 'range' || key === 'from' || key === 'to') setExpanded(previous => Object.fromEntries(Object.entries(previous).map(([id, state]) => [id, { ...state, cursors: [undefined], count: 20 }])))
+    if (key === 'symbol' || key === 'range' || key === 'from' || key === 'to') expansions.setState(previous => Object.fromEntries(Object.entries(previous).map(([id, state]) => [id, { ...state, cursors: [undefined], count: 20 }])))
   }
-  const updateExpansion = (key: string, next: Expansion) => setExpanded(previous => ({ ...previous, [key]: next }))
   const detailLink = (executionId: string | null) => executionId ? <Link to={`/accounts/${accountId}/executions/${executionId}`} state={{ journalReturn: `${location.pathname}${location.search}` }}
-    onClick={() => visits.set(visitKey, { ...snapshot.current, scroll: document.querySelector('main.app-workspace')?.scrollTop ?? 0 })}
+    onClick={() => visits.set(visitKey, { ...snapshot.current, expanded: expansions.getState(), scroll: document.querySelector('main.app-workspace')?.scrollTop ?? 0 })}
     className="inline-flex min-h-9 items-center gap-1 text-accent hover:underline">完整执行详情 <ExternalLink size={13} aria-hidden /></Link> : <span className="text-ink-3">无执行详情</span>
   const expired = poll.error instanceof ApiError && poll.error.status === 409
   const scopedQuery = scope ? { ...scope, symbol_search: keyword.trim() || undefined } : undefined
@@ -175,16 +174,16 @@ function ExecutionJournal({ accountId }: { accountId: number }) {
         </label>}
       </div>
       {view === 'executions' ? <>
-        <JournalHeader><span>执行时间</span><span>执行摘要</span><span>状态</span><span className="text-right">成交额 {displayCurrencyUnit(currency)}</span><span className="text-right">滑点损耗 BP</span><span className="text-right">滑点成本 {displayCurrencyUnit(currency)}</span><span className="text-right">耗时</span></JournalHeader>
+        <JournalHeader columns={JOURNAL_COLS}><span>执行时间</span><span>执行摘要</span><span>状态</span><span className="text-right">成交额 {displayCurrencyUnit(currency)}</span><span className="text-right">滑点损耗 BP</span><span className="text-right">滑点成本 {displayCurrencyUnit(currency)}</span><span className="text-right">耗时</span></JournalHeader>
         {groups.slice(0, count).map(rows => {
-          const children = rows.map(row => <ExecutionGroup key={`${row.key}:${scopeKey}:${keyword}`} row={row} accountId={accountId} scope={scopedQuery} expansion={expanded[row.key] ?? closedExpansion()} update={next => updateExpansion(row.key, next)} detailLink={detailLink} currency={currency} units={descriptor?.units} liveWindow={liveWindow} />)
           const key = `repeat:${rows[0].key}`
-          return rows.length < 2 ? children : <RepeatedExecutionGroup key={`${key}:${scopeKey}:${keyword}`} rows={rows} folded={folded} open={expanded[key]?.open ?? false} onToggle={() => updateExpansion(key, { ...closedExpansion(), open: !expanded[key]?.open })}>{children}</RepeatedExecutionGroup>
+          const renderRows = () => rows.map(row => <ExecutionGroup key={`${row.key}:${scopeKey}:${keyword}`} row={row} accountId={accountId} scope={scopedQuery} expansions={expansions} detailLink={detailLink} currency={currency} units={descriptor?.units} />)
+          return rows.length < 2 ? renderRows() : <RepeatedExecutionGroup key={`${key}:${scopeKey}:${keyword}`} rows={rows} folded={folded} expansions={expansions}>{renderRows}</RepeatedExecutionGroup>
         })}
         {filtered.length === 0 && <p className="py-16 text-center text-sm text-ink-3">所选范围内无匹配记录</p>}
       </> : <>
         <JournalHeader columns={SYMBOL_COLS}><span>品种</span><span className="text-right">成交额 {displayCurrencyUnit(currency)}</span><span className="text-right">滑点损耗 BP</span><span className="text-right">滑点成本 {displayCurrencyUnit(currency)}</span><span className="text-right">成交笔数</span><span className="text-right">最近成交</span><span /></JournalHeader>
-        {symbols.slice(0, count).map(row => <SymbolGroup key={`${row.symbol}:${scopeKey}:${keyword}`} row={row} accountId={accountId} scope={scopedQuery} expansion={expanded[`symbol:${row.symbol}`] ?? closedExpansion()} update={next => updateExpansion(`symbol:${row.symbol}`, next)} detailLink={detailLink} currency={currency} units={descriptor?.units} liveWindow={liveWindow} />)}
+        {symbols.slice(0, count).map(row => <SymbolGroup key={`${row.symbol}:${scopeKey}:${keyword}`} row={row} accountId={accountId} scope={scopedQuery} expansions={expansions} detailLink={detailLink} currency={currency} units={descriptor?.units} liveWindow={liveWindow} />)}
         {symbols.length === 0 && <p className="py-16 text-center text-sm text-ink-3">所选范围内无匹配成交</p>}
       </>}
       {(view === 'executions' ? groups.length : symbols.length) > count && <button className="min-h-9 py-3 text-xs text-accent" onClick={() => setCount(count + 50)}>加载更多记录</button>}

@@ -10,7 +10,7 @@ test('compact business head supplies outcome and counts without expanding detail
     symbol_results: { rb2701: { status: 'PARTIAL', error: '柜台原始原因' } },
   })
   expect(view).toMatchObject({ state: 'PARTIAL', symbolCount: 12, tradeCount: 7, reason: '柜台原始原因' })
-  expect(executionRecordSummary({ status: 'SUCCEEDED', symbol_count: 12, trade_count: 7 })).toBe('调仓 · 涉及 12 个品种 · 7 笔成交')
+  expect(executionRecordSummary({ status: 'SUCCEEDED', symbol_count: 12, trade_count: 7 })).toBe('调仓 · 12 个品种 · 7 笔成交')
 })
 
 test('explicit zero counts and null head state mask stale detail fields', () => {
