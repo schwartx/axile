@@ -58,11 +58,12 @@ from axile.executor.termination import TERMINATION_TRIGGER_TIMEOUT, ExecutionTer
 MARKET_FALLBACK_MAX_SLIPPAGE = 0.005
 
 
-def _chase_price(quote: UnifiedPriceData | None, direction: OrderDirection) -> float:
-    """买单跟买一，卖单跟卖一；缺少有效报价时跳过追单。"""
+def _chase_price(quote: UnifiedPriceData | None, direction: OrderDirection, price_strategy: str) -> float:
+    """按报价策略取一档盘口，缺少有效报价时跳过追单。"""
     if quote is None:
         return 0.0
-    levels = quote.bids if direction == OrderDirection.BUY else quote.asks
+    use_bid = (direction == OrderDirection.BUY) == (price_strategy == "PASSIVE")
+    levels = quote.bids if use_bid else quote.asks
     price = levels[0][0] if levels else 0.0
     return price if isfinite(price) and price > 0 else 0.0
 
@@ -133,6 +134,8 @@ class ChaseConfig:
         绝不在未确认的情况下发出新单——宁可少挂一次，也不能新旧单同时在场。
     market_fallback_enabled : bool
         达到追单次数上限后是否允许市价兜底。
+    price_strategy : str
+        追单按本方价（PASSIVE）或对手价（ACTIVE）取价。
     """
 
     enabled: bool = False
@@ -141,9 +144,10 @@ class ChaseConfig:
     interval: float = 5.0
     cancel_confirm_timeout: float = 3.0
     market_fallback_enabled: bool = True
+    price_strategy: str = "PASSIVE"
 
     @classmethod
-    def from_params(cls, params: object) -> "ChaseConfig | None":
+    def from_params(cls, params: object, *, price_strategy: str = "PASSIVE") -> "ChaseConfig | None":
         """
         从算法参数模型提取追单配置。
 
@@ -151,6 +155,8 @@ class ChaseConfig:
         ----------
         params : BaseAlgorithmParams
             算法参数的 dataclass 模型实例。
+        price_strategy : str
+            算法实际使用的报价策略。
 
         Returns
         -------
@@ -175,6 +181,7 @@ class ChaseConfig:
             max_count=getattr(params, "max_chase_count", 5),
             interval=getattr(params, "chase_interval", 5.0),
             market_fallback_enabled=getattr(params, "market_fallback_enabled", True),
+            price_strategy=price_strategy,
         )
 
 
@@ -1197,7 +1204,7 @@ class OrderTracker:
             if latest_price is None or self._submission_expired(chase_info):
                 continue
 
-            new_price = _chase_price(latest_price, direction)
+            new_price = _chase_price(latest_price, direction, self.chase_config.price_strategy)
             if new_price <= 0 or new_price == order.price:
                 continue
 
@@ -1251,7 +1258,7 @@ class OrderTracker:
                 if remaining_volume > 0 and not self._submission_expired(chase_info):
                     # 撤单确认可能耗时并接收新行情；换单必须重新定价并携带实际报价证据。
                     latest_price = clone_price_data(self._usable_price(symbol))
-                    new_price = _chase_price(latest_price, direction)
+                    new_price = _chase_price(latest_price, direction, self.chase_config.price_strategy)
                     if new_price <= 0:
                         message = "追单失败：撤单确认后行情不可用或追单价格缺失"
                         self._set_order_error(order_id, message)
@@ -1363,7 +1370,7 @@ class OrderTracker:
 
                 direction = info["direction"]
 
-                price = _chase_price(latest_price, direction)
+                price = _chase_price(latest_price, direction, self.chase_config.price_strategy)
                 if price <= 0 or not isfinite(order.price):
                     continue
                 # 用十进制比较，避免浮点误差漏掉恰好达到阈值的报价。
