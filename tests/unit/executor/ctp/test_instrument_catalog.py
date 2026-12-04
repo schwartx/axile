@@ -156,8 +156,8 @@ def test_paused_ctp_execution_fills_multiple_contracts_without_preheating(monkey
         last_target={},
         trade_rules={},
         symbol_algorithms={},
-        forbidden_symbols=[],
-        risk_symbols=[],
+        forbidden_symbols=["DCE.c"],
+        risk_symbols=["SHFE.rb"],
     )
     started = clock.time()
     assert not catalog.snapshot()

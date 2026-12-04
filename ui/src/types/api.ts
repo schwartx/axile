@@ -180,6 +180,7 @@ export interface ChannelCapability {
     long_leverage_label: string
     short_leverage_label: string
     show_short_leverage: boolean
+    position_value_decimals?: number
     position_value_label: string
   }
   defaults: {

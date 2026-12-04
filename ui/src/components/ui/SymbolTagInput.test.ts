@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'bun:test'
 
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+
+import { SymbolTagInput } from './SymbolTagInput'
 import { appendUniqueSymbols, splitSymbols } from './symbolTags'
 
 describe('splitSymbols', () => {
@@ -24,4 +28,11 @@ describe('appendUniqueSymbols', () => {
       'AAPL',
     ])
   })
+})
+
+it('品种控制使用品种联想，普通标签输入框保持原样', () => {
+  const props = { id: 'symbols', value: [], placeholder: '输入品种', onChange: () => {} }
+  const render = (channel?: string) => renderToStaticMarkup(createElement(SymbolTagInput, { ...props, productControl: channel ? { channel, products: [], onEditing: () => {} } : undefined }))
+  expect(render('ctp')).toContain('aria-autocomplete="list"')
+  expect(render()).not.toContain('role="combobox"')
 })

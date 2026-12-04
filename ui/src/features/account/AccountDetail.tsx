@@ -1,4 +1,4 @@
-import { AccountOverviewConfigButton, AccountOverviewEquity, AccountOverviewIdentity, AccountOverviewPortfolio } from '@/features/account/AccountOverviewHero'
+import { AccountOverviewConfigButton, AccountOverviewEquity, AccountOverviewIdentity, AccountOverviewPortfolio, SymbolControlValue } from '@/features/account/AccountOverviewHero'
 import { ArchiveAction } from '@/features/account/ArchiveAction'
 import { algorithmScheduleSummary } from '@/features/account/algorithmSchedule'
 import { shanghaiLabel } from '@/features/history/costs'
@@ -612,7 +612,7 @@ export function AccountDetail({
         <div className="mt-2 flex flex-wrap items-center gap-x-6 gap-y-1.5 border-t border-line pt-2 text-[14px]">
           <AccountOverviewConfigButton label="杠杆" title="杠杆设置" value={configLoading ? null : (leverageText ?? '—')}
             disabled={!configAccount || !channelDescriptor} onClick={() => setEditingConfig('leverage')} />
-          <AccountOverviewConfigButton label="品种" title="品种控制" value={configLoading ? null : (symbolsText ?? '—')}
+          <AccountOverviewConfigButton label="品种" title="品种控制" value={configLoading ? null : <SymbolControlValue text={symbolsText} />}
             disabled={!configAccount} onClick={() => setEditingConfig('symbols')} />
           <div className="flex min-w-0 items-center gap-1.5">
             <HeroConfigItem

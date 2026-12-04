@@ -28,11 +28,13 @@ function FleetCard({
   item,
   portfolioName,
   unit,
+  positionValueDecimals,
   leverageText,
 }: {
   item: AccountDashboardItem
   portfolioName: string | null
   unit: string
+  positionValueDecimals: number
   leverageText: string
 }) {
   const navigate = useNavigate()
@@ -158,7 +160,7 @@ function FleetCard({
                   <span className={`font-[550] tabular-nums ${direction === 'long' ? 'text-up' : 'text-down'}`}>
                     {direction === 'long' ? '多' : '空'} {formatHoldingQuantity(volume)}{volume != null && unit ? ` ${unit}` : ''}
                   </span>
-                  <span className="tabular-nums">{value == null ? '—' : withCurrency(formatMoney(Math.abs(value)), item.currency)}</span>
+                  <span className="tabular-nums">{value == null ? '—' : withCurrency(formatMoney(Math.abs(value), positionValueDecimals), item.currency)}</span>
                 </Chip>
               </li>
             ))}
@@ -229,6 +231,7 @@ export function FleetView({
           <FleetCard
             key={item.account_id}
             item={item}
+            positionValueDecimals={channel?.ui.position_value_decimals ?? 0}
             unit={portfolioQuantityUnit(channels, item.market, item.trade_channel)}
             portfolioName={item.portfolio_id != null ? (portfolioNames.get(item.portfolio_id) ?? null) : null}
             leverageText={leverageText}

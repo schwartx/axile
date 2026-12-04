@@ -132,10 +132,15 @@ export function AccountOverviewEquity({
   )
 }
 
+export function SymbolControlValue({ text }: { text: string | null }) {
+  if (!text || text === '未设限') return text ?? '—'
+  return <span className="text-warn">{text}</span>
+}
+
 export function AccountOverviewConfigButton({ label, title, value, disabled, onClick }: {
   label: string
   title: string
-  value: string | null
+  value: ReactNode
   disabled: boolean
   onClick: () => void
 }) {
