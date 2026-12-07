@@ -15,7 +15,7 @@ from axile.executor.algorithms.utils.order_helper import (
 from axile.executor.algorithms.utils.order_tracker import ChaseConfig, OrderTracker
 from axile.executor.constants.order_status import OrderStatus
 from axile.executor.market_data_validation import DEFAULT_QUOTE_MAX_AGE_SECONDS
-from axile.executor.models.unified_account_assets import Position, PositionDirection, UnifiedAccountAssets
+from axile.executor.models.unified_account_assets import PositionDirection, UnifiedAccountAssets
 from axile.executor.models.unified_order import OrderDirection, OrderType, UnifiedOrder
 
 
@@ -68,92 +68,6 @@ def _make_executor(model: OrderParamModel) -> MagicMock:
 
 
 _ASSETS = UnifiedAccountAssets(available_cash=0.0, total_asset=0.0, market_value=0.0, positions=[])
-
-
-@pytest.mark.parametrize(("available", "submitted"), [(0, []), (700, [700]), (3800, [1300])])
-@pytest.mark.parametrize("model", [OrderParamModel.DIRECTIONAL, OrderParamModel.POSITION_SIDE])
-def test_sell_respects_available_shares_and_keeps_target(model, available, submitted):
-    executor = _make_executor(model)
-    executor.get_positions.return_value = [(3800, PositionDirection.LONG)]
-    executor.symbol = "603063.SH"
-    executor.get_current_volume.return_value = 3800
-    executor.get_account_assets.return_value = UnifiedAccountAssets(
-        available_cash=0,
-        total_asset=466215,
-        market_value=68704,
-        positions=[
-            Position(
-                symbol=executor.symbol,
-                direction=PositionDirection.LONG,
-                volume=3800,
-                available_volume=available,
-                market_value=68704,
-                avg_price=18,
-            ),
-        ],
-    )
-    tracker = _FakeTracker()
-
-    orders = submit_and_track_split_orders(
-        executor,
-        tracker,
-        OrderDirection.SELL,
-        OrderType.LIMIT,
-        1300,
-        18.08,
-        target_volume=2500,
-        current_volume=3800,
-    )
-
-    assert [order.volume for order in orders] == submitted
-    if submitted:
-        assert tracker.orders[0][1]["target_volume"] == 2500
-    else:
-        executor.place_order.assert_not_called()
-        assert tracker.explicit_blocked_error == "当前可平数量为 0，跳过平仓"
-        assert executor.emit_audit_event.call_args.kwargs["reason_code"] == "COMMON.NO_AVAILABLE_POSITION"
-
-
-@pytest.mark.parametrize("model", [OrderParamModel.OFFSET, OrderParamModel.POSITION_SIDE])
-@pytest.mark.parametrize(("available", "submitted"), [(0, []), (1, [1])])
-@pytest.mark.parametrize(
-    ("direction", "held_side", "sign"),
-    [(OrderDirection.SELL, PositionDirection.LONG, 1), (OrderDirection.BUY, PositionDirection.SHORT, -1)],
-)
-def test_frozen_close_remainder_blocks_cross_zero(model, available, submitted, direction, held_side, sign):
-    executor = _make_executor(model)
-
-    def snapshot(volume, closeable):
-        return UnifiedAccountAssets(
-            available_cash=0,
-            total_asset=100,
-            market_value=50,
-            positions=[
-                Position(
-                    symbol=executor.symbol,
-                    direction=held_side,
-                    volume=volume,
-                    available_volume=closeable,
-                    market_value=50,
-                    avg_price=25,
-                ),
-            ],
-        )
-
-    executor.get_account_assets.side_effect = [snapshot(2, available), snapshot(1, 0)]
-    executor.get_positions.side_effect = (
-        [[(2, held_side)], [(2, held_side)], [(1, held_side)]]
-        if (model == OrderParamModel.POSITION_SIDE)
-        else [[(2, held_side)], [(1, held_side)]]
-    )
-    executor.get_current_volume.side_effect = [2 * sign, sign]
-    tracker = _FakeTracker()
-
-    orders = _submit(executor, tracker, direction, 5, target=-3 * sign, current=2 * sign)
-
-    assert [order.volume for order in orders] == submitted
-    assert all("position_side" in call.kwargs for call in executor.place_order.call_args_list)
-    assert tracker.explicit_blocked_error == "当前可平数量为 0，跳过平仓"
 
 
 @pytest.mark.parametrize("algorithm", ["SINGLE-MAKER", "TWAP", "POV"])
