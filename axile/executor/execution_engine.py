@@ -916,8 +916,26 @@ class ExecutionEngine:
     ) -> _PreparedSymbolAlgorithm | AlgorithmResult:
         """撤单终态确认后，用最新仓位确定本次减仓数量。"""
         target = task.algorithm_input.target_volume
+
+        def blocked(reason: str, reason_code: str, final_volume: float | None = None) -> AlgorithmResult:
+            return AlgorithmResult(
+                symbol=task.symbol,
+                algorithm=task.algorithm_name,
+                account_assets=assets,
+                sizing=task.sizing,
+                target_volume=target,
+                final_volume=final_volume,
+                status=ExecutionStatus.BLOCKED,
+                error=reason,
+                reason_code=reason_code,
+                reason_family=ExecutionReasonFamily.ACCOUNT_STATE,
+            )
+
+        if snapshot_error is not None:
+            return blocked(snapshot_error, "COMMON.POSITION.UNCONFIRMED")
+
         current = self._owner.get_current_volume(task.symbol, assets)
-        if snapshot_error is None and self._is_same_volume(current, target):
+        if self._is_same_volume(current, target):
             return AlgorithmResult(
                 symbol=task.symbol,
                 algorithm=task.algorithm_name,
@@ -929,26 +947,16 @@ class ExecutionEngine:
             )
 
         delta = target - current
-        side = PositionDirection.LONG if delta < 0 else PositionDirection.SHORT
-        closeable = assets.available_position_volume(task.symbol, side)
-        quantity = min(abs(delta), abs(current), closeable or 0.0) if current * delta < 0 else 0.0
-        if snapshot_error or quantity <= 0:
-            result = self._build_failed_algorithm_result(
-                symbol=task.symbol,
-                algorithm_name=task.algorithm_name,
-                error=snapshot_error or "当前可平数量为 0，跳过平仓",
-                status=ExecutionStatus.BLOCKED,
-                account_assets=assets,
-                target_volume=target,
-                reason_code="COMMON.POSITION.UNCONFIRMED" if snapshot_error else "COMMON.NO_AVAILABLE_POSITION",
-                reason_family=ExecutionReasonFamily.ACCOUNT_STATE,
-                sizing=task.sizing,
-            )
-            if snapshot_error is None:
-                result.final_volume = current
-            return result
+        if current * delta >= 0:
+            return blocked("撤单后持仓已变化，原减仓任务不再适用", "COMMON.POSITION.CHANGED", current)
 
-        executable_delta = -quantity if delta < 0 else quantity
+        side = PositionDirection.LONG if current > 0 else PositionDirection.SHORT
+        closeable = assets.available_position_volume(task.symbol, side) or 0.0
+        if closeable <= 0:
+            return blocked("当前可平数量为 0，跳过平仓", "COMMON.NO_AVAILABLE_POSITION", current)
+
+        quantity = min(abs(delta), abs(current), closeable)
+        executable_delta = -quantity if current > 0 else quantity
         executable_target = target if quantity == abs(delta) else current + executable_delta
         command = replace(task.algorithm_input, target_volume=executable_target)
         return replace(task, algorithm_input=command, reduction_basis=(target, current))
