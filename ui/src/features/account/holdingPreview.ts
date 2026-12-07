@@ -1,15 +1,22 @@
 import type { RebalancePlan } from '@/lib/derive'
+import { formatObservedAt } from '@/lib/scheduleTime'
 import type { AccountRebalancePlan, Position } from '@/types/api'
 
 /** 到位结论读取完整计划，不能把缺少权重的数量行当成空仓。 */
 export function rebalanceHeadline(plan: AccountRebalancePlan | null, holdingsCount: number | null): string {
   if (plan?.off_symbol_count == null) return '偏离尚未计算'
+  if (plan.closed_calculation) return plan.off_symbol_count === 0 ? '与上次目标一致' : `${plan.off_symbol_count} 只偏离上次目标`
   if (plan.off_symbol_count > 0) {
     return holdingsCount === 0 && plan.rows.length > 0 && plan.rows.every(row => row.action === 'open')
       ? `空仓 · ${plan.off_symbol_count} 只待建仓`
       : `${plan.off_symbol_count} 只待调整`
   }
   return holdingsCount === 0 && plan.rows.length === 0 ? '空仓 · 与目标一致' : '已调仓到位'
+}
+
+export function closedComparisonText(plan: AccountRebalancePlan | null): string | null {
+  if (!plan?.closed_calculation || !plan.target_calculated_at || !plan.observed_at) return null
+  return `目标 ${formatObservedAt(plan.target_calculated_at)} · 持仓 ${formatObservedAt(plan.observed_at)} · ${formatObservedAt(plan.closed_calculation.calculated_at)} 休市跳过`
 }
 
 export interface CurrentHoldingPreview {

@@ -566,6 +566,8 @@ export interface AccountRebalancePlan {
   off_symbol_count: number | null
   observed_at: string | null
   target_calculated_at: string | null
+  /** 最新一轮全休市，当前对照使用上一份完整执行目标。 */
+  closed_calculation?: { calculated_at: string; symbols: string[] }
 }
 
 /** `GET /account/{id}/next_run_time`，对应 `AccountNextRunPublic`。 */

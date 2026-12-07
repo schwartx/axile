@@ -5,7 +5,7 @@ import { HoldingsComparison } from '@/features/account/HoldingsComparison'
 import { HoldingsPreviewTable } from '@/features/account/HoldingsPreviewTable'
 import { HoldingsView } from '@/features/account/HoldingsView'
 import { holdingPreviewRows, signalHoldingPreviewRows } from '@/features/account/holdingDetailModel'
-import { rebalanceHeadline } from '@/features/account/holdingPreview'
+import { closedComparisonText, rebalanceHeadline } from '@/features/account/holdingPreview'
 import { portfolioTargetSummary } from '@/features/portfolio/portfolioCardSummary'
 import { SignalOrderEvidence, SignalOrderInstructions, SignalRecordList, SignalTargets } from '@/features/signal/SignalRecordList'
 import type { SignalRecord } from '@/features/signal/signalApi'
@@ -73,6 +73,15 @@ test('已到位、真实空仓和未计算保持各自结论，空图表不能�
   expect(rebalanceHeadline({ ...comparison, rows: [] }, 0)).toBe('2 只待调整')
   expect(rebalanceHeadline(null, null)).toBe('偏离尚未计算')
   expect(rebalanceHeadline({ ...comparison, off_symbol_count: null }, 0)).toBe('偏离尚未计算')
+})
+
+test('休市对照标出旧目标和持仓时间，不宣称刚完成调仓', () => {
+  const plan = { ...comparison, off_symbol_count: 0, target_calculated_at: '2026-12-07T10:05:02+08:00',
+    observed_at: '2026-12-07T10:15:08+08:00',
+    closed_calculation: { calculated_at: '2026-12-07T10:15:02+08:00', symbols: ['c2701'] } }
+  expect(rebalanceHeadline(plan, 1)).toBe('与上次目标一致')
+  expect(rebalanceHeadline({ ...plan, off_symbol_count: 1 }, 1)).toBe('1 只偏离上次目标')
+  expect(closedComparisonText(plan)).toMatch(/目标 .*10:05 · 持仓 .*10:15 · .*10:15 休市跳过/)
 })
 
 test('数量对照直接显示当前和目标股数，并保留品种详情入口', () => {
