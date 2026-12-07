@@ -1,3 +1,4 @@
+import { Hash } from 'lucide-react'
 import { algorithmCatalog } from '@/features/setup/algorithmCatalog'
 import { algoLabel } from '@/features/setup/algorithms'
 import { directionChip } from '@/components/ui/directionChip'
@@ -10,6 +11,7 @@ import { useLiveOrders } from '@/stores/liveOrders'
 import { useLocation, useParams } from 'react-router'
 import { ActionChip, ExecutionActionsTable } from '@/features/history/ExecutionEvidence'
 import { Card } from '@/components/ui/Card'
+import { ChangeArrow } from '@/components/ui/ChangeArrow'
 import { SkeletonLines } from '@/components/ui/Skeleton'
 import { NumberTicker } from '@/components/ui/NumberTicker'
 import { Tooltip } from '@/components/ui/Tooltip'
@@ -107,26 +109,6 @@ function positionChip(value: number | null, units: DisplayUnits) {
   return <span className={directionChip(value)}>{value == null ? '—' : side + fmtQty(value, units)}</span>
 }
 
-/** 权益金额：两位小数、千分位。 */
-function fmtEquity(v: number | null): string {
-  return v == null ? '—' : v.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-}
-
-/** 带符号权益差。 */
-function fmtDelta(before: number | null, after: number | null): string {
-  if (before == null || after == null) return ''
-  const d = after - before
-  return `${d >= 0 ? '+' : '−'}${Math.abs(d).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-}
-
-/** 耗时秒 → `41.2s` / `1m5s`。 */
-function fmtDuration(sec: number | null): string {
-  if (sec == null) return ''
-  if (sec < 60) return `${sec.toFixed(1)}s`
-  const m = Math.floor(sec / 60)
-  return `${m}m${Math.round(sec % 60)}s`
-}
-
 /** 敞口整数百分数。 */
 function expPct(v: number | null): string {
   return v == null ? '—' : `${Math.round(v)}%`
@@ -137,39 +119,47 @@ function Header({
   m,
   currency,
   assetLabel,
+  positionValueLabel,
   errorDetails,
   identity,
 }: {
   m: ExecutionDetailModel
   currency: string
   assetLabel: string
+  positionValueLabel: string
   errorDetails: ReactNode
   identity: ReactNode
 }) {
+  const [fullAmounts, setFullAmounts] = useState(false)
   const v = executionHeadline(m)
   const h = m.header
+  const b = m.bookends
   const meta = [TRIGGER_LABEL[h.trigger] ?? h.trigger, KIND_LABEL[h.kind] ?? h.kind].filter(Boolean).join(' ')
   return (
     <div className="mt-3">
-      <div className="flex flex-col items-start gap-1 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
-        <div className={`text-[16px] ${v.level === 'warn' ? 'font-semibold text-warn' : 'text-ink-1'}`}>{v.text}</div>
+      <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+        <div className="num flex flex-wrap items-baseline gap-x-2 text-[13px] text-ink-2">
+          <span className={`text-[16px] font-semibold ${v.level === 'warn' ? 'text-warn' : 'text-ink-1'}`}>{v.text}</span>
+          {meta && <span>· {meta}</span>}
+          {h.durationSec != null && <span>· 耗时 {formatDuration(h.durationSec, 1)}</span>}
+          {b.timeoutSec != null && <span>{h.durationSec != null ? '/' : '·'} 时限 {formatDuration(b.timeoutSec)}</span>}
+        </div>
         {identity}
       </div>
-      <div className="num mt-1 text-[14px] text-ink-2">
-        {meta && <span className="text-ink-3">{meta} · </span>}
-        {h.durationSec != null && <span className="text-ink-3">{fmtDuration(h.durationSec)} · </span>}
-        {assetLabel} {fmtEquity(h.equityBefore)} → {h.equityAfter == null ? '—' : <NumberTicker value={h.equityAfter} format={{ minimumFractionDigits: 2, maximumFractionDigits: 2 }} />}
-        {h.equityBefore != null && h.equityAfter != null && (
-          <span className={`font-semibold ${h.equityAfter === h.equityBefore ? 'text-ink-2' : h.equityAfter > h.equityBefore ? 'text-up' : 'text-down'}`}>
-            {' '}
-            ({fmtDelta(h.equityBefore, h.equityAfter)}) {displayCurrencyUnit(currency)}
-          </span>
-        )}
-        {h.exposureBefore != null && (
-          <span className="text-ink-3">
-            {' · '}敞口 {expPct(h.exposureBefore)} → {h.exposureAfter == null ? '—' : <NumberTicker value={h.exposureAfter} format={{ maximumFractionDigits: 0 }} suffix="%" />}
-          </span>
-        )}
+      <div className="num mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-[14px] text-ink-2 [&>span]:whitespace-nowrap">
+        <span className="inline-flex items-center gap-1">
+          <button type="button" aria-label="显示完整金额" aria-pressed={fullAmounts}
+            title={fullAmounts ? '缩写大额金额' : '显示完整金额'}
+            className="inline-flex size-6 shrink-0 items-center justify-center rounded text-ink-2 hover:bg-fill focus-visible:outline-2 focus-visible:outline-accent aria-pressed:text-accent"
+            onClick={() => setFullAmounts(value => !value)}>
+            <Hash size={15} aria-hidden />
+          </button>
+          <BookendRow fullAmounts={fullAmounts} label="现金" before={b.cashBefore} after={b.cashAfter} currency={currency} />
+        </span>
+        <BookendRow fullAmounts={fullAmounts} label={assetLabel} before={b.equityBefore} after={b.equityAfter} currency={currency} />
+        <BookendRow fullAmounts={fullAmounts} label={b.mvBeforeReference || b.mvAfterReference ? `${positionValueLabel} · 执行初始报价参考` : positionValueLabel}
+          before={b.mvBefore} after={b.mvAfter} currency={currency} />
+        {(h.exposureBefore != null || h.exposureAfter != null) && <span>敞口 {expPct(h.exposureBefore)} <ChangeArrow before={h.exposureBefore} after={h.exposureAfter} /> {expPct(h.exposureAfter)}</span>}
       </div>
       <SnapshotNote m={m} assetLabel={assetLabel} />
       {m.terminationWarning && (
@@ -378,7 +368,7 @@ function SymbolChainRow({
       {(pnlLevel != null || driftNotable) && (
         <div className="num mt-0.5 text-[12.5px] text-ink-3">
           {pnlLevel != null && (
-            <span>浮盈 {showPnlDelta ? `${s.pnlBefore!.toFixed(1)} → ${s.pnlAfter!.toFixed(1)}` : pnlLevel.toFixed(1)}</span>
+            <span>浮盈 {showPnlDelta ? <>{s.pnlBefore!.toFixed(1)} <ChangeArrow before={s.pnlBefore} after={s.pnlAfter} /> {s.pnlAfter!.toFixed(1)}</> : pnlLevel.toFixed(1)}</span>
           )}
           {driftNotable && <span className="text-warn"> · 偏差 {s.drift.toFixed(4)}</span>}
         </div>
@@ -418,77 +408,30 @@ function Spine({ m }: { m: ExecutionDetailModel }) {
   )
 }
 
-/**
- * 账户书签一行：`现金 A→B`（结构化，不摊 JSON）。
- *
- * ``pnl=true`` 时(仅权益)追加带号 Δ 并按红涨绿跌着色——权益差＝真盈亏，是本页唯一「色＝钱」处；
- * 现金/市值只是资金在现金与持仓间搬家、非盈亏，故保持中性，绝不误用涨跌色。
- */
 function BookendRow({
+  fullAmounts,
   label,
   before,
   after,
   currency,
-  pnl = false,
 }: {
   label: string
   before: number | null
   after: number | null
   currency: string
-  pnl?: boolean
+  fullAmounts: boolean
 }) {
   if (before == null && after == null) return null
-  const showDelta = pnl && before != null && after != null && Math.abs(after - before) >= 0.005
+  const formatAmount = (v: number) => !fullAmounts && Math.abs(v) >= 1e4 ? fmtMoney(v) : Math.abs(v).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+  const amount = (v: number | null) => v == null ? '—' : withCurrency((v < 0 ? '−' : '') + formatAmount(v), currency)
+  const delta = before != null && after != null ? Number((after - before).toFixed(2)) : null
   return (
-    <span className="mr-4 inline-block">
-      <span className="text-ink-3">{label} </span>
-      {before != null ? withCurrency(fmtMoney(before), currency) : '—'}
-      <span className="text-ink-3"> → </span>
-      {after != null ? withCurrency(fmtMoney(after), currency) : '—'}
-      {showDelta && before != null && after != null && (
-        <span className={`font-semibold ${after === before ? 'text-ink-2' : after > before ? 'text-up' : 'text-down'}`}> ({fmtDelta(before, after)})</span>
-      )}
+    <span className="inline-block">
+      <span className="text-ink-3">{label} </span>{amount(before)} <ChangeArrow before={before} after={after} /> {amount(after)}
+      {delta != null && <span className={delta !== 0 ? `font-semibold ${delta > 0 ? 'text-up' : 'text-down'}` : 'text-ink-2'}>
+        {' '}({delta > 0 ? '+' : delta < 0 ? '−' : ''}{formatAmount(delta)})
+      </span>}
     </span>
-  )
-}
-
-/** ⑤ 证据：账户前后的结构化事实 + 一键复制原始附件（不再内联裸 JSON）。 */
-function Evidence({
-  m,
-  currency,
-  assetLabel,
-  positionValueLabel,
-  artifactsComplete,
-}: {
-  m: ExecutionDetailModel
-  currency: string
-  assetLabel: string
-  positionValueLabel: string
-  artifactsComplete: boolean
-}) {
-  const b = m.bookends
-  const hasAccount = b.cashBefore != null || b.equityBefore != null || b.mvBefore != null
-  return (
-    <Card className="mt-4 px-6 py-4">
-      <div className="mb-2 flex items-center justify-between">
-        <span className="text-xs font-semibold tracking-wide text-ink-3">证据</span>
-        {m.artifacts.length > 0 && <ErrorCopyButton text={JSON.stringify(m.artifacts, null, 2)} label={`复制原始附件（${m.artifacts.length}）`} disabled={!artifactsComplete} />}
-
-      </div>
-      {hasAccount && (
-        <div className="num text-[13.5px] text-ink-2">
-          <BookendRow label="现金" before={b.cashBefore} after={b.cashAfter} currency={currency} />
-          <BookendRow label={assetLabel} before={b.equityBefore} after={b.equityAfter} currency={currency} pnl />
-          <BookendRow
-            label={b.mvBeforeReference || b.mvAfterReference ? `${positionValueLabel} · 执行初始报价参考` : positionValueLabel}
-            before={b.mvBefore}
-            after={b.mvAfter}
-            currency={currency}
-          />
-        </div>
-      )}
-      {b.timeoutSec != null && <div className="mt-1 text-[13px] text-ink-3">冻结输入 · 执行超时 {formatDuration(b.timeoutSec)}</div>}
-    </Card>
   )
 }
 
@@ -598,13 +541,15 @@ export function ExecutionDetailPage() {
       summary={model?.failure ? shortErrorReason(model.failure.human) : undefined}
       label={model?.failure ? '查看错误详情 ›' : undefined} className="mt-2" />
   )
-  const identity = executionId && <div className="flex shrink-0 items-center gap-1.5 text-[12px] text-ink-3 [&>button]:px-1.5 [&>button]:py-0.5 [&>button]:text-[12px]">
+  const identity = executionId && <div className="flex flex-wrap items-center gap-1.5 text-[12px] text-ink-3 [&>button]:px-1.5 [&>button]:py-0.5 [&>button]:text-[12px]">
     <Tooltip content={<span className="font-mono select-text break-all">{executionId}</span>}>
       <span tabIndex={0} aria-label={`执行 ID：${executionId}`} className="rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
         执行 ID：<span className="font-mono">{executionId.length > 12 ? `${executionId.slice(0, 6)}…${executionId.slice(-4)}` : executionId}</span>
       </span>
     </Tooltip>
     <ErrorCopyButton text={executionId} label="复制执行 ID" variant="text" />
+    {!!model?.artifacts.length && <ErrorCopyButton text={JSON.stringify(model.artifacts, null, 2)} label={`复制原始附件（${model.artifacts.length}）`} variant="text"
+      disabled={artifacts.data?.complete !== true || !!artifacts.error || artifacts.loading || artifacts.refreshing} />}
   </div>
 
   return (
@@ -632,7 +577,7 @@ export function ExecutionDetailPage() {
       <div>
         <ErrorNotice intent="uncertain" title="状态待确认：执行状态查询失败" error={status.error} contextKey={executionId} onRetry={status.refresh} />
       </div>
-      {model ? <Header m={model} currency={currency} assetLabel={assetTerms.shortLabel} identity={identity} errorDetails={errorDetails} />
+      {model ? <Header m={model} currency={currency} assetLabel={assetTerms.shortLabel} positionValueLabel={positionValueLabel} identity={identity} errorDetails={errorDetails} />
         : <><div className="mt-3 flex justify-end">{identity}</div>{errorDetails}</>}
 
       {/* 运行中：顶部给一条确定态阶段条作一瞥总览；逐事件细节仍在下方脊柱。 */}
@@ -693,15 +638,6 @@ export function ExecutionDetailPage() {
           </>
         )}
       </Card>
-      {model && (
-        <Evidence
-          m={model}
-          currency={currency}
-          assetLabel={assetTerms.shortLabel}
-          positionValueLabel={positionValueLabel}
-          artifactsComplete={artifacts.data?.complete === true && !artifacts.error && !artifacts.loading && !artifacts.refreshing}
-        />
-      )}
     </section>
   )
 }
