@@ -2,7 +2,7 @@ import { displayCurrencyUnit } from '@/lib/format'
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { useStore, type StoreApi } from 'zustand'
 import { useLocation } from 'react-router'
-import { ChevronDown, ExternalLink } from 'lucide-react'
+import { ChevronRight, ChevronDown, ExternalLink } from 'lucide-react'
 import { JournalLoadingRow, JournalEvidenceTable, JournalField as Field, JournalRecordRow } from '@/components/ui/JournalRecord'
 import { Segmented } from '@/components/ui/Segmented'
 import { Link } from '@/components/ui/nav'
@@ -32,8 +32,8 @@ function useRowExpansion(store: Expansions, key: string) {
 }
 export type { LiveWindow }
 const tableClass = 'w-full whitespace-nowrap text-left text-xs [&_td]:px-3 [&_td]:py-2 [&_th]:px-3 [&_th]:py-2'
-export const JOURNAL_COLS = 'grid grid-cols-2 gap-x-4 gap-y-2 xl:grid-cols-[minmax(182px,1.1fr)_minmax(150px,1.45fr)_minmax(148px,1fr)_minmax(65px,.65fr)_minmax(80px,.7fr)_minmax(98px,.8fr)_minmax(48px,.4fr)]'
-const rowLayout = `${JOURNAL_COLS} py-2.5`
+export const JOURNAL_COLS = 'grid grid-cols-2 gap-x-4 gap-y-2 xl:grid-cols-[minmax(182px,1.1fr)_minmax(150px,1.45fr)_minmax(148px,1fr)_minmax(65px,.65fr)_minmax(80px,.7fr)_minmax(98px,.8fr)_minmax(10rem,.55fr)]'
+const rowLayout = `${JOURNAL_COLS} py-2.5 xl:min-h-7! xl:py-1`
 export const SYMBOL_COLS = 'grid grid-cols-2 gap-x-4 gap-y-2 xl:grid-cols-[minmax(120px,1fr)_110px_115px_120px_80px_145px_20px]'
 const SIDES = [{ value: 'all', label: '全部方向' }, { value: 'buy', label: '买入' }, { value: 'sell', label: '卖出' }]
 type Units = ChannelCapability['units']
@@ -67,7 +67,7 @@ function readEvidence(row: JournalExecution, accountId: number, signal: AbortSig
 export function TradeTable({ trades, currency, units, detailLink, pending }: { pending?: boolean; trades: CostTrade[]; currency: string; units?: Units; detailLink?: DetailLink }) {
   return <div className="relative overflow-x-auto"><JournalEvidenceTable className={tableClass}><thead className="text-ink-3"><tr><th>成交时间</th><th>品种</th><th>方向 / 数量</th><th>参考价</th><th>成交价</th><th>成交额 {displayCurrencyUnit(currency)}</th><th>滑点损耗 BP</th><th>滑点成本 {displayCurrencyUnit(currency)}</th>{detailLink && <th>详情</th>}</tr></thead><tbody key={pending ? 'pending' : 'data'} className={pending === false ? 'motion-safe:animate-[panel-fade-in_150ms_ease-out]' : undefined}>
     {pending && <JournalLoadingRow columns={detailLink ? 9 : 8} />}
-    {trades.map((trade, i) => <tr key={trade.trade_id ?? `${trade.record_id}:${trade.symbol}:${i}`} className="border-t border-line"><td>{shanghaiLabel(new Date(trade.time).toISOString())}{trade.timeEstimated && <small className="block text-warn">使用执行时间</small>}</td><td>{trade.symbol}</td><td className={trade.side === 'buy' ? 'text-up' : trade.side === 'sell' ? 'text-down' : undefined}>{trade.side === 'buy' ? '买' : trade.side === 'sell' ? '卖' : '方向未知'} / {quantityText(trade.quantity)} {quantityUnit(units, trade.symbol, currency)}</td><td>{amount(trade.reference)}{trade.referenceSource === 'last' && <small className="block text-ink-3">到达最新价</small>}</td><td>{amount(trade.price)}</td><td>{amount(trade.value)}</td><td className={lossClass(trade.lossBp)}>{amount(trade.lossBp)}</td><td className={lossClass(trade.cost)}>{amount(trade.cost)}</td>{detailLink && <td>{detailLink(trade.execution_id ?? null)}</td>}</tr>)}
+    {trades.map((trade, i) => <tr key={trade.trade_id ?? `${trade.record_id}:${trade.symbol}:${i}`} className="border-t border-line"><td>{shanghaiLabel(new Date(trade.time).toISOString())}{trade.timeEstimated && <small className="block text-warn">使用执行时间</small>}</td><td>{trade.symbol}</td><td><span className={`inline-block rounded-chip px-2 py-0.5 text-xs ${trade.side === 'buy' ? 'bg-up/15 text-up' : trade.side === 'sell' ? 'bg-down/15 text-down' : 'bg-fill text-ink-2'}`}>{trade.side === 'buy' ? '买' : trade.side === 'sell' ? '卖' : '方向未知'} / {quantityText(trade.quantity)} {quantityUnit(units, trade.symbol, currency)}</span></td><td>{amount(trade.reference)}{trade.referenceSource === 'last' && <small className="block text-ink-3">到达最新价</small>}</td><td>{amount(trade.price)}</td><td>{amount(trade.value)}</td><td className={lossClass(trade.lossBp)}>{amount(trade.lossBp)}</td><td className={lossClass(trade.cost)}>{amount(trade.cost)}</td>{detailLink && <td>{detailLink(trade.execution_id ?? null)}</td>}</tr>)}
   </tbody></JournalEvidenceTable></div>
 }
 
@@ -109,20 +109,22 @@ function ExecutionExpansion({ row, accountId, scope, expansion, update, currency
     queryKey: `journal-evidence:${row.executionId}`, intervalMs: 0, enabled: expansion.open && !!row.executionId,
   })
   const scoped = !!scope && (scope.start != null || !!scope.day)
-  return <div data-testid="execution-expansion">
-    <div className="mb-2 flex min-h-9 flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+  const model = evidence.data?.model
+  const showError = row.warning || model?.failure || model?.symbols.some(symbol => symbol.broken)
+  const links = <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
       {row.executionId && <Link to={`/accounts/${accountId}/executions/${row.executionId}/replay`} state={{ replayReturn: { to: `${location.pathname}${location.search}` } }} className="inline-flex min-h-9 items-center gap-1 text-accent hover:underline focus-visible:outline-2 focus-visible:outline-accent">查看回放 <ExternalLink size={13} aria-hidden /></Link>}
       {detailLink(row.executionId)}
-      <span aria-hidden className="text-ink-3">·</span>
-      <ExecutionErrorEvidence accountId={accountId} executionId={row.executionId} recordId={row.recordId} record={row.record} enabled={expansion.open} className="inline-flex items-center [&>button]:text-xs" />
+      {showError && <ExecutionErrorEvidence accountId={accountId} executionId={row.executionId} recordId={row.recordId} record={row.record} enabled={expansion.open} className="inline-flex items-center [&>button]:text-xs" />}
       {scope && <span className="text-ink-3">完整执行持仓变化</span>}
     </div>
+  return <div data-testid="execution-expansion">
+    {!evidence.loading && !evidence.data && links}
     {!row.executionId && <p className="py-2 text-xs text-ink-3">历史记录无执行附件</p>}
     <ErrorNotice intent="read" title="执行证据读取失败" hasData={evidence.data != null} error={evidence.error} onRetry={evidence.refresh} />
     <ErrorNotice intent="read" title="执行事件读取失败" error={evidence.data?.eventsError} onRetry={evidence.refresh} />
     <ErrorNotice intent="read" title="执行附件读取失败" error={evidence.data?.artifactsError} onRetry={evidence.refresh} />
     {evidence.loading && <p role="status" className="sr-only">执行证据读取中</p>}
-    {(evidence.loading || evidence.data) && <ExecutionEvidence model={evidence.data?.model ?? null} currency={currency} units={units} view={expansion.evidenceView ?? 'actions'} onViewChange={evidenceView => update({ ...expansion, evidenceView })} />}
+    {(evidence.loading || evidence.data) && <ExecutionEvidence links={links} model={model ?? null} currency={currency} units={units} view={expansion.evidenceView ?? 'actions'} onViewChange={evidenceView => update({ ...expansion, evidenceView })} />}
     <TradeList accountId={accountId} scope={scope && row.recordId != null ? { ...scope, record_id: row.recordId } : undefined} trades={scope ? row.trades : evidence.data?.trades ?? []} expansion={expansion} update={update} currency={currency} units={units} scoped={scoped} knownCount={row.summary?.count} loading={!scope && evidence.loading} />
   </div>
 }
@@ -158,7 +160,7 @@ export function ExecutionGroup({ expansions, grouped, ...props }: ExpandableRowP
   }
   const panel = `execution-panel-${row.key}`
   const expandable = row.recordId != null || !!row.executionId || row.trades.length > 0
-  return <JournalRecordRow recordId={row.recordId ?? undefined} rowLayout={rowLayout} time={<JournalTime start={row.time} grouped={grouped} />} panelId={panel} open={expansion.open} panelDuration={expansion.open ? 180 : 140}
+  return <JournalRecordRow recordId={row.recordId ?? undefined} rowLayout={grouped ? `${rowLayout} [&>span:first-child]:pl-5` : rowLayout} time={<JournalTime start={row.time} grouped={grouped} />} panelId={panel} open={expansion.open} panelDuration={expansion.open ? 180 : 140}
     label={`${expansion.open ? '收起' : '展开'}执行 ${row.recordId ?? row.key}`}
     onToggle={expandable ? toggle : undefined}
     details={<>{(expansion.open || closing) && <ExecutionExpansion {...props} expansion={closing ? { ...expansion, open: true } : expansion} update={update} />}</>}>
@@ -178,14 +180,13 @@ export function RepeatedExecutionGroup({ rows, folded, grouped, expansions, chil
   return <div data-journal-repeat={row.key}>
     <div inert={!folded} className={`grid transition-[grid-template-rows,visibility] duration-200 motion-reduce:transition-none ${folded ? 'grid-rows-[1fr]' : 'invisible grid-rows-[0fr]'}`}><div className="min-h-0 overflow-hidden">
       <button type="button" aria-expanded={open} aria-controls={panel} aria-label={`${open ? '收起' : '展开'}重复记录 ${row.recordId ?? row.key}`} onClick={() => update({ ...expansion, open: !open })}
-        className={`${rowLayout} w-full items-baseline border-b border-line px-3 text-left text-[13px] hover:bg-bg-subtle`}>
-        <span className="flex min-w-0 items-start gap-1 num text-xs text-ink-3"><ChevronDown size={14} aria-hidden className={`mt-0.5 shrink-0 transition-transform duration-200 motion-reduce:transition-none ${open ? 'rotate-180' : ''}`} /><JournalTime start={last.time} end={row.time} grouped={grouped} /></span>
-        <span className="col-span-2 min-w-0 text-ink-2 xl:col-span-1">连续 {rows.length} 次</span>
-        <span className="text-ink-2">{row.recordId == null ? row.description : row.status}</span>
-        <Field label="成交额">—</Field><Field label="滑点损耗 BP">—</Field><Field label="滑点成本">—</Field><Field label="耗时">—</Field>
+        className={`flex w-full flex-wrap items-center gap-x-3 gap-y-1 border-b border-line py-2 pr-3 text-left text-[13px] hover:bg-bg-subtle ${grouped ? 'pl-8' : 'pl-3'}`}>
+        <span className="inline-flex items-center gap-2 font-medium text-ink-2"><ChevronRight size={14} aria-hidden className={`shrink-0 transition-transform duration-200 motion-reduce:transition-none ${open ? 'rotate-90' : ''}`} />{row.recordId == null ? row.description : row.status}</span>
+        <span className="text-xs text-ink-2">连续 {rows.length} 次</span>
+        <span className="num text-xs text-ink-3"><JournalTime start={last.time} end={row.time} grouped={grouped} /></span>
       </button>
     </div></div>
-    <div id={panel} inert={folded && !open} className={`grid transition-[grid-template-rows,visibility] duration-200 motion-reduce:transition-none ${!folded || open ? 'grid-rows-[1fr]' : 'invisible grid-rows-[0fr]'}`}><div className="min-h-0 overflow-hidden">{(!folded || open) && children()}</div></div>
+    <div id={panel} inert={folded && !open} className={`grid transition-[grid-template-rows,visibility] duration-200 motion-reduce:transition-none ${!folded || open ? 'grid-rows-[1fr]' : 'invisible grid-rows-[0fr]'}`}><div className={`min-h-0 overflow-hidden ${grouped ? '[&>div>button>span:first-child]:pl-10' : '[&>div>button>span:first-child]:pl-5'}`}>{(!folded || open) && children()}</div></div>
   </div>
 }
 

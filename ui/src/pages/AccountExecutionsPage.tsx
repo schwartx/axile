@@ -1,22 +1,23 @@
 import { displayCurrencyUnit } from '@/lib/format'
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useParams, useSearchParams } from 'react-router'
-import { ExternalLink, ChevronRight } from 'lucide-react'
+import { ExternalLink, ChevronRight, CircleHelp } from 'lucide-react'
 import { createStore } from 'zustand'
 import { Link } from '@/components/ui/nav'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
+import { Tooltip } from '@/components/ui/Tooltip'
 import { Skeleton } from '@/components/ui/Skeleton'
-import { JournalFilters, JournalHeader, JournalPageHeader, JournalRefresh, JournalSymbolSearch } from '@/components/ui/JournalRecord'
+import { JournalField, JournalFilters, JournalHeader, JournalPageHeader, JournalRefresh, JournalSymbolSearch } from '@/components/ui/JournalRecord'
 import { Segmented } from '@/components/ui/Segmented'
 import { Select } from '@/components/ui/Select'
 import { DatePicker } from '@/components/ui/DatePicker'
 import { AccountPageTitle } from '@/features/account/pageHead'
 import { EvidenceExportButton } from '@/features/account/EvidenceExportButton'
 import { evidenceDatesFromSnapshot, evidenceDatesFromWindow } from '@/features/account/evidenceExport'
-import { groupJournalExecutions, quietJournal, type QuietCounts, journalWindow, matchesJournalStatus, type JournalRange } from '@/features/account/executionJournal'
-import { ExecutionGroup, RepeatedExecutionGroup, SymbolGroup, JOURNAL_COLS, SYMBOL_COLS, closedExpansion, type Expansion } from '@/features/account/JournalRows'
+import { journalDaySummaries, journalDaySections, groupJournalExecutions, quietJournal, type QuietCounts, journalWindow, matchesJournalStatus, type JournalRange } from '@/features/account/executionJournal'
+import { Cost, Slip, ExecutionGroup, RepeatedExecutionGroup, SymbolGroup, JOURNAL_COLS, SYMBOL_COLS, closedExpansion, type Expansion } from '@/features/account/JournalRows'
 import { parseJournalScope, scopeLabel, SNAPSHOT_PARAMS, loadSnapshotJournal, loadLiveJournal, filterLiveExecutions, compareJournal, journalTotals, activityWindowQuery } from '@/features/account/journalSource'
-import { amount, coverageText, shanghaiLabel, lossClass } from '@/features/history/costs'
+import { amount, durationText, coverageText, shanghaiLabel, lossClass } from '@/features/history/costs'
 import { usePolling } from '@/lib/hooks/usePolling'
 import { useRemountFade } from '@/lib/viewTransition'
 import { useDomainStore } from '@/stores/domain'
@@ -28,18 +29,62 @@ const FOLDS = [{ value: 'off', label: '全部展开' }, { value: 'on', label: '�
 const RANGES: { value: JournalRange; label: string }[] = [{ value: '7', label: '近 7 天' }, { value: '30', label: '近 30 天' }, { value: '90', label: '近 90 天' }, { value: 'custom', label: '自定义' }]
 const STATUSES = ['全部状态', '已完成', '执行不到位', '执行失败', '已终止', '已跳过', '执行结果待确认', '历史执行记录'].map(label => ({ value: label, label }))
 const SORTS = [{ value: 'time', label: '时间从近到远' }, { value: 'value', label: '成交额从高到低' }, { value: 'slippage', label: '滑点损耗优先' }, { value: 'cost', label: '滑点成本从高到低' }]
-interface Visit { revealed: Set<string>; expanded: Record<string, Expansion>; count: number; scroll: number }
+interface Visit { collapsed: Set<string>; revealed: Set<string>; expanded: Record<string, Expansion>; count: number; scroll: number }
 const visits = new Map<string, Visit>()
+const weekday = new Intl.DateTimeFormat('zh-CN', { weekday: 'short', timeZone: 'Asia/Shanghai' })
 const today = () => new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10)
 
-function QuietToggle({ counts, open, toggle }: { counts: QuietCounts; open: boolean; toggle: () => void }) {
+function QuietToggle({ counts, open, toggle, dayFooter }: { dayFooter: boolean; counts: QuietCounts; open: boolean; toggle: () => void }) {
   const label = [counts.noop && `无需调仓 ${counts.noop} 次`, counts.closed && `休市跳过 ${counts.closed} 次`].filter(Boolean).join(' · ')
-  return <button type="button" aria-expanded={open} onClick={toggle} className="inline-flex items-center gap-1 text-xs text-ink-2 hover:text-ink-1"><ChevronRight size={13} aria-hidden className={open ? 'rotate-90' : ''} />{label}</button>
+  const total = counts.noop + counts.closed
+  return <button type="button" aria-expanded={open} onClick={toggle}
+    className={`inline-flex flex-wrap items-center gap-x-2 text-xs text-ink-2 hover:text-ink-1 ${dayFooter ? 'w-full py-1 pl-8 text-left xl:min-h-7!' : ''}`}>
+    <ChevronRight size={13} aria-hidden className={open ? 'rotate-90' : ''} />
+    {dayFooter ? <><span>{open ? `收起这 ${total} 条记录` : `查看已收起的 ${total} 条记录`}</span><span className="text-ink-3">{label}</span></> : label}
+  </button>
 }
 
-function JournalDay({ day }: { day: string }) {
+function DayRecords({ open, children }: { open: boolean; children: ReactNode }) {
+  const previous = useRef<ReactNode>(null)
+  const [exiting, setExiting] = useState(false)
+  useLayoutEffect(() => {
+    if (open) {
+      previous.current = children
+      setExiting(false)
+    }
+  }, [open, children])
+  useLayoutEffect(() => {
+    if (!open && previous.current) {
+      // Pagination drops collapsed rows immediately. Keep them only for the exit transition.
+      const finish = () => { previous.current = null; setExiting(false) }
+      if (matchMedia('(prefers-reduced-motion: reduce)').matches) { finish(); return }
+      setExiting(true)
+      const timer = setTimeout(finish, 180)
+      return () => clearTimeout(timer)
+    }
+  }, [open])
+  return <div inert={!open} className={`grid transition-[grid-template-rows] duration-[180ms] ease-out motion-reduce:transition-none ${open ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'}`}>
+    <div className="min-h-0 overflow-clip">{open ? children : exiting ? previous.current : null}</div>
+  </div>
+}
+
+function JournalDay({ day, showYear, open, toggle }: { day: string; showYear: boolean; open: boolean; toggle: () => void }) {
   const [year, month, date] = day.split('-')
-  return <h3 className="pb-1 pl-[30px] pt-3 text-xs font-medium text-ink-3"><time dateTime={day}>{year !== today().slice(0, 4) && `${year} 年 `}{Number(month)} 月 {Number(date)} 日</time></h3>
+  return <h3 className="col-span-2 min-w-0 xl:col-span-1">
+    <button type="button" aria-expanded={open} onClick={event => {
+      const section = event.currentTarget.closest('[data-journal-day]')
+      const workspace = section?.closest('main.app-workspace')
+      if (open && section && workspace) {
+        const pinned = event.currentTarget.getBoundingClientRect().top - section.getBoundingClientRect().top
+        if (pinned > 2) workspace.scrollTop -= pinned
+      }
+      toggle()
+    }} className="flex w-full items-center gap-2 text-left text-sm font-semibold text-ink-1 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent">
+      <ChevronRight size={15} aria-hidden className={`transition-transform duration-150 motion-reduce:transition-none ${open ? 'rotate-90' : ''}`} />
+      <time className="num whitespace-nowrap" dateTime={day}>{showYear && `${year} 年 `}{Number(month)} 月 {Number(date)} 日</time>
+      <span className="shrink-0 text-xs font-normal text-ink-2">{weekday.format(new Date(`${day}T00:00:00+08:00`))}</span>
+    </button>
+  </h3>
 }
 
 export function AccountExecutionsPage() {
@@ -80,23 +125,33 @@ function ExecutionJournal({ accountId }: { accountId: number }) {
   const visitKey = `${accountId}:${location.search}`
   const initial = useRef(visits.get(visitKey))
   const [revealed, setRevealed] = useState<Set<string>>(() => initial.current?.revealed ?? new Set())
-  const quietToggle = (day: string, counts?: QuietCounts) => counts && <QuietToggle counts={counts} open={revealed.has(day)} toggle={() => setRevealed(previous => {
+  const [collapsed, setCollapsed] = useState<Set<string>>(() => initial.current?.collapsed ?? new Set())
+  const toggleDay = (day: string) => setCollapsed(previous => {
     const next = new Set(previous)
-    if (next.has(day)) next.delete(day)
-    else next.add(day)
+    if (!next.delete(day)) next.add(day)
+    return next
+  })
+  const quietToggle = (day: string, counts?: QuietCounts) => counts && <QuietToggle counts={counts} dayFooter={!!day} open={revealed.has(day)} toggle={() => setRevealed(previous => {
+    const next = new Set(previous)
+    if (!next.delete(day)) next.add(day)
     return next
   })} />
   const quiet = useMemo(() => fold === 'quiet' ? quietJournal(filtered, sort === 'time', revealed, scope?.record_id) : null, [fold, filtered, sort, revealed, scope])
   const groups = useMemo(() => quiet?.groups ?? (fold === 'off' ? filtered.map(row => [row])
     : groupJournalExecutions(filtered, (poll.data?.executions ?? []).toSorted((a, b) => compareJournal(a, b, 'time')))), [quiet, fold, filtered, poll.data])
+  const [count, setCount] = useState(initial.current?.count ?? 50)
+  const daySummaries = useMemo(() => journalDaySummaries(filtered), [filtered])
+  const currentYear = today().slice(0, 4)
+  const showYear = Array.from(daySummaries.keys()).some(day => day && !day.startsWith(currentYear))
+  const days = useMemo(() => journalDaySections(groups, sort === 'time', count, collapsed), [groups, sort, count, collapsed])
   const symbols = useMemo(() => (poll.data?.symbols ?? []).filter(row => scope || row.symbol.toLowerCase().includes(keyword.trim().toLowerCase())).toSorted((a, b) => compareJournal(a, b, sort)), [poll.data, scope, keyword, sort])
   const summary = useMemo(() => journalTotals(view === 'executions' ? filtered : symbols), [view, filtered, symbols])
   const fade = useRemountFade(view)
   const [expansions] = useState(() => createStore<Record<string, Expansion>>(() => initial.current?.expanded ?? (scope?.record_id ? { [`execution:${scope.record_id}`]: { ...closedExpansion, open: true } } : {})))
-  const [count, setCount] = useState(initial.current?.count ?? 50)
   const restoreScroll = useRef<number | null>(initial.current?.scroll ?? null)
   const located = useRef(initial.current != null)
-  const snapshot = useRef({ count, revealed, scroll: initial.current?.scroll ?? 0 })
+  const snapshot = useRef({ count, revealed, collapsed, scroll: initial.current?.scroll ?? 0 })
+  snapshot.current.collapsed = collapsed
   snapshot.current.count = count
   snapshot.current.revealed = revealed
   useEffect(() => {
@@ -141,6 +196,7 @@ function ExecutionJournal({ accountId }: { accountId: number }) {
     if (key === 'range' || key === 'from' || key === 'to') SNAPSHOT_PARAMS.forEach(k => next.delete(k))
     setParams(next, { replace: true, preventScrollReset: true })
     setCount(50)
+    setCollapsed(new Set())
     setRevealed(new Set())
     if (key === 'symbol' || key === 'range' || key === 'from' || key === 'to') expansions.setState(previous => Object.fromEntries(Object.entries(previous).map(([id, state]) => [id, { ...state, cursors: [undefined], count: 20 }])))
   }
@@ -183,10 +239,14 @@ function ExecutionJournal({ accountId }: { accountId: number }) {
         {summary && <>
         <span>{summary.amountComplete ? '成交额' : '已知成交额'} {amount(summary.value)} {displayCurrencyUnit(currency)}</span>
         <span className={lossClass(summary.lossBp)}>滑点损耗 {amount(summary.lossBp)} BP</span>
-        <span className={lossClass(summary.cost)}>{summary.covered < summary.count ? '已知滑点成本' : '滑点成本'} {amount(summary.cost)} {displayCurrencyUnit(currency)}</span>
-        <span>{coverageText(summary)}</span>{!!summary.estimated && <span>{summary.estimated} 笔使用执行时间</span>}
+        <span className="inline-flex items-center">
+          <span className={lossClass(summary.cost)}>{summary.covered < summary.count ? '已知滑点成本' : '滑点成本'} {amount(summary.cost)} {displayCurrencyUnit(currency)}</span>
+          <Tooltip content={<><span className="block">{coverageText(summary)}</span>正值为损耗，负值为改善。滑点损耗按有效成交额加权。参考价优先取到达中间价，其次取到达最新价。</>}>
+            <button type="button" aria-label="滑点与成交额覆盖率说明" onClick={event => event.currentTarget.focus()} className="inline-flex min-h-6! min-w-6! cursor-help items-center justify-center text-ink-3 hover:text-ink-2 focus-visible:outline-accent"><CircleHelp size={15} aria-hidden /></button>
+          </Tooltip>
+        </span>
+        {!!summary.estimated && <span>{summary.estimated} 笔使用执行时间</span>}
         </>}
-        <span title="按有效成交额加权；参考价优先到达中间价，其次到达最新价。">正值为损耗，负值为改善</span>
         {view === 'executions' && <>
           {quietToggle('', quiet?.counts.get(''))}
           <Segmented radio className="ml-auto [&_button]:min-h-6!" size="sm" ariaLabel="记录展示方式" value={fold} options={FOLDS} onChange={value => update('fold', value)} />
@@ -194,30 +254,53 @@ function ExecutionJournal({ accountId }: { accountId: number }) {
       </div>
       {view === 'executions' ? <>
         <JournalHeader columns={JOURNAL_COLS}><span>执行时间</span><span>执行摘要</span><span>状态</span><span className="text-right">成交额 {displayCurrencyUnit(currency)}</span><span className="text-right">滑点损耗 BP</span><span className="text-right">滑点成本 {displayCurrencyUnit(currency)}</span><span className="text-right">耗时</span></JournalHeader>
-        {groups.slice(0, count).map((rows, index) => {
-          const grouped = sort === 'time'
-          const dayOf = (time: string) => shanghaiLabel(time).slice(0, 10)
-          const day = dayOf(rows[0].time)
-          const previous = groups[index - 1]
-          const previousDay = previous && dayOf(previous[0].time)
-          const renderRows = () => rows.map(row => {
-            const rowDay = dayOf(row.time)
-            return <Fragment key={row.key}>
-              <ExecutionGroup row={row} grouped={grouped && rowDay === day} accountId={accountId} scope={scopedQuery} expansions={expansions} detailLink={detailLink} currency={currency} units={descriptor?.units} />
+        {Array.from(days.sections, ([day, dayGroups]) => {
+          const daily = daySummaries.get(day)
+          return <div key={day} data-journal-day={day} className="[overflow-anchor:none]">
+          {day && daily && <div className={`${JOURNAL_COLS} sticky top-0 z-10 items-center border-y border-line bg-surface px-3 py-1 text-xs text-ink-2 xl:py-0 xl:[&_button]:min-h-7! hover:bg-[color-mix(in_srgb,var(--color-surface)_96%,var(--color-ink-1))]`}
+            onClick={event => {
+              if (event.target instanceof Element && !event.target.closest('button')) {
+                event.currentTarget.querySelector<HTMLButtonElement>('h3 button')?.click()
+              }
+            }}>
+            <JournalDay day={day} showYear={showYear} open={!collapsed.has(day)} toggle={() => toggleDay(day)} />
+            <div className="col-span-2 flex flex-wrap items-center gap-x-3">
+              <span className="flex flex-wrap items-baseline gap-x-3 text-xs font-normal text-ink-2">
+                {daily.closed === daily.records ? <span>休市跳过 {daily.closed} 次</span> : <>
+                  <span>{daily.records} 条记录</span>
+                  {daily.failed > 0 && <span className="text-warn">失败 {daily.failed} 次</span>}
+                  {daily.partial > 0 && <span className="text-warn">未完成 {daily.partial} 次</span>}
+                  {!!daily.costs?.count && <span className="text-accent">成交 {daily.costs.count} 笔</span>}
+                </>}
+              </span>
+            </div>
+            <JournalField label={`成交额 ${displayCurrencyUnit(currency)}`}><span className="num">{daily.costs && !daily.costs.amountComplete && daily.costs.value != null && '已知 '}{amount(daily.costs?.value ?? null)}</span></JournalField>
+            <JournalField label="滑点损耗 BP"><Slip summary={daily.costs} /></JournalField>
+            <JournalField label={`滑点成本 ${displayCurrencyUnit(currency)}`}><Cost summary={daily.costs} /></JournalField>
+            <JournalField label="累计耗时">
+              <span className="inline-flex items-baseline gap-1.5 whitespace-nowrap" title={`累计耗时，记录覆盖 ${daily.timed}/${daily.records}`}>
+                {daily.duration != null && daily.timed < daily.records && <span className="text-[11px] text-ink-3">部分合计</span>}
+                <span className="num">{durationText(daily.duration)}</span>
+              </span>
+            </JournalField>
+          </div>}
+          <DayRecords open={!collapsed.has(day)}>{dayGroups.map(rows => {
+            if (quiet?.placeholders.has(rows[0].key)) return null
+            const renderRows = () => rows.map(row => <ExecutionGroup key={row.key} row={row} grouped={!!day} accountId={accountId} scope={scopedQuery} expansions={expansions} detailLink={detailLink} currency={currency} units={descriptor?.units} />)
+            return <Fragment key={`${rows[0].key}:${scopeKey}:${keyword}`}>
+              {rows.length === 1 ? renderRows() : <RepeatedExecutionGroup rows={rows} folded grouped={!!day} expansions={expansions}>{renderRows}</RepeatedExecutionGroup>}
             </Fragment>
-          })
-          return <Fragment key={`${rows[0].key}:${scopeKey}:${keyword}`}>
-            {grouped && day && day !== previousDay && <div className="flex items-baseline gap-3"><JournalDay day={day} />{quietToggle(day, quiet?.counts.get(day))}</div>}
-            {quiet?.placeholders.has(rows[0].key) ? null : rows.length === 1 ? renderRows() : <RepeatedExecutionGroup rows={rows} folded grouped={grouped} expansions={expansions}>{renderRows}</RepeatedExecutionGroup>}
-          </Fragment>
-        })}
+          })}
+            {day && quietToggle(day, quiet?.counts.get(day))}
+          </DayRecords>
+        </div>})}
         {filtered.length === 0 && <p className="py-16 text-center text-sm text-ink-3">所选范围内无匹配记录</p>}
       </> : <>
         <JournalHeader columns={SYMBOL_COLS}><span>品种</span><span className="text-right">成交额 {displayCurrencyUnit(currency)}</span><span className="text-right">滑点损耗 BP</span><span className="text-right">滑点成本 {displayCurrencyUnit(currency)}</span><span className="text-right">成交笔数</span><span className="text-right">最近成交</span><span /></JournalHeader>
         {symbols.slice(0, count).map(row => <SymbolGroup key={`${row.symbol}:${scopeKey}:${keyword}`} row={row} accountId={accountId} scope={scopedQuery} expansions={expansions} detailLink={detailLink} currency={currency} units={descriptor?.units} liveWindow={liveWindow} />)}
         {symbols.length === 0 && <p className="py-16 text-center text-sm text-ink-3">所选范围内无匹配成交</p>}
       </>}
-      {(view === 'executions' ? groups.length : symbols.length) > count && <button className="min-h-9 py-3 text-xs text-accent" onClick={() => setCount(count + 50)}>加载更多记录</button>}
+      {(view === 'executions' ? days.more : symbols.length > count) && <button className="min-h-9 py-3 text-xs text-accent" onClick={() => setCount(count + 50)}>加载更多记录</button>}
     </div>}
   </section>
 }

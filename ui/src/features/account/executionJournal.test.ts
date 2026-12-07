@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test'
-import { activityWindowQuery, groupJournalExecutions, journalExecutions, journalWindow, loadJournal, matchesJournalStatus, quietJournal } from '@/features/account/executionJournal'
+import { journalDaySummaries, journalDaySections, activityWindowQuery, groupJournalExecutions, journalExecutions, journalWindow, loadJournal, matchesJournalStatus, quietJournal } from '@/features/account/executionJournal'
 import { summarizeCosts } from '@/features/history/costs'
 import type { AccountActivity, ActivityExecutionRecord } from '@/lib/api/accounts'
 
@@ -148,4 +148,28 @@ it('按上海日期分别收起无需调仓和休市，保留异常、原顺序�
   expect(shown(quietJournal(rows, true, new Set(['2026-09-07'])))).toEqual(rows.slice(1))
   expect(shown(quietJournal(rows, false, new Set([''])))).toEqual(rows)
   expect(shown(quietJournal(rows, true, new Set(), 2))).toEqual(rows.slice(1))
+})
+
+it('跨日重复记录分属各日，收起当天后分页能显示下一天', () => {
+  const rows = journalExecutions([execution(1), execution(2), execution(3)])
+  rows[2].time = '2026-09-06T10:00:00'
+  const days = journalDaySections([rows], true, 1, new Set())
+  expect(days.more).toBe(true)
+  expect(days.sections.get('2026-09-07')).toEqual([rows.slice(0, 2)])
+  const folded = journalDaySections(rows.map(row => [row]), true, 2, new Set(['2026-09-07']))
+  expect(folded.more).toBe(false)
+  expect([...folded.sections.values()]).toEqual([[], [[rows[2]]]])
+})
+
+it('日期摘要按当天原始记录分别统计失败、未完成、成交和休市', () => {
+  const [row] = journalExecutions([execution(1)])
+  const days = journalDaySummaries([
+    { ...row, status: '执行失败', durationSec: 2, summary: { ...empty, value: 100, coveredValue: 100, lossBp: 4, cost: 0.04, count: 1 } },
+    { ...row, status: '执行未全部完成', durationSec: 5, summary: { ...empty, value: 300, coveredValue: 300, lossBp: 8, cost: 0.24, count: 3 } },
+    { ...row, status: '部分品种休市 · 执行未全部完成' },
+    { ...row, time: '2026-09-06T10:00:00', status: '已跳过', repeatKey: 'skip:CALENDAR.closed' },
+  ])
+  expect(days.get('2026-09-07')).toMatchObject({ records: 3, failed: 1, partial: 2, closed: 0, timed: 2, duration: 7, costs: { count: 4, value: 400, lossBp: 7 } })
+  expect(days.get('2026-09-07')?.costs?.cost).toBeCloseTo(0.28)
+  expect(days.get('2026-09-06')).toMatchObject({ records: 1, failed: 0, partial: 0, closed: 1, duration: null, costs: { count: 0 } })
 })
