@@ -527,6 +527,53 @@ def test_execute_does_not_treat_memory_error_key_as_failure_when_status_succeeds
     assert output.symbol_results["rb2610"].memory["error"] == "SUCCESS-ALGO debug only"
 
 
+@pytest.mark.parametrize(("available", "expected"), [(0, ExecutionStatus.BLOCKED), (2, ExecutionStatus.PARTIAL)])
+def test_reduction_quantity_is_planned_after_cancelling_and_before_algorithm(monkeypatch, available, expected):
+    from axile.executor import execution_engine as execution_engine_module
+
+    executor = _TestExecutor()
+    current = _assets(positions=[("rb2610", 5, PositionDirection.LONG)])
+    current.positions[0].available_volume = 0
+    calls = []
+
+    def cancel_all_orders():
+        current.positions[0].available_volume = available
+        return {}
+
+    def resolve_algorithm(_name, _session):
+        def algorithm(_executor, inputs):
+            calls.append((inputs.symbol, inputs.target_volume, inputs.planned_delta))
+            assert inputs.execution_target(6) == 4
+            assert inputs.execution_target(2) == 2
+            current.positions[0].volume = inputs.target_volume
+            current.positions[0].available_volume = 0
+            return AlgorithmResult(
+                account_assets=current,
+                target_volume=inputs.target_volume,
+                final_volume=inputs.target_volume,
+                status=ExecutionStatus.SUCCEEDED,
+            )
+
+        return algorithm
+
+    monkeypatch.setattr(executor, "get_account_assets", lambda: current)
+    monkeypatch.setattr(executor, "cancel_all_orders", cancel_all_orders)
+    monkeypatch.setattr(execution_engine_module, "resolve_algorithm", resolve_algorithm)
+    output = executor.execute(
+        UnifiedStandardInput(
+            channel_type=executor.channel_type,
+            account_config=executor.account_config,
+            curr_target={"rb2610": 0.2, "ag2612": 0.3},
+        )
+    )
+
+    assert calls == ([("rb2610", 3, -2)] if available else [])
+    assert output.symbol_results["rb2610"].status == expected
+    assert output.symbol_results["rb2610"].target_volume == 2
+    assert output.symbol_results["rb2610"].final_volume == 5 - available
+    assert output.symbol_results["ag2612"].status == ExecutionStatus.BLOCKED
+
+
 def test_execute_runs_reduce_phase_before_open_phase(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -536,6 +583,7 @@ def test_execute_runs_reduce_phase_before_open_phase(
 
     executor = _TestExecutor(
         account_assets_snapshots=[
+            _assets(positions=[("rb2610", 5.0, PositionDirection.LONG)]),
             _assets(positions=[("rb2610", 5.0, PositionDirection.LONG)]),
             _assets(positions=[("rb2610", 2, PositionDirection.LONG)]),
             _assets(positions=[("rb2610", 2, PositionDirection.LONG), ("ag2612", 3, PositionDirection.LONG)]),
@@ -603,6 +651,7 @@ def test_execute_splits_reverse_symbol_into_two_phases_and_replans_open_phase(
     executor = _TestExecutor(
         account_assets_snapshots=[
             _assets(positions=[("rb2610", 5.0, PositionDirection.LONG)]),
+            _assets(positions=[("rb2610", 5.0, PositionDirection.LONG)]),
             _assets(total_asset=2000.0, positions=[]),
             _assets(total_asset=2000.0, positions=[("rb2610", 6, PositionDirection.SHORT)]),
         ]
@@ -669,6 +718,7 @@ def test_execute_only_cancels_all_orders_once_across_two_phases(
 
     executor = _TestExecutor(
         account_assets_snapshots=[
+            _assets(positions=[("rb2610", 5.0, PositionDirection.LONG)]),
             _assets(positions=[("rb2610", 5.0, PositionDirection.LONG)]),
             _assets(total_asset=2000.0, positions=[]),
             _assets(total_asset=2000.0, positions=[("rb2610", 6, PositionDirection.SHORT)]),
@@ -1340,7 +1390,8 @@ def test_execute_empty_target_on_flat_account_is_noop(monkeypatch, last_target) 
 def test_execute_empty_target_dispatches_existing_position_to_zero(monkeypatch, direction) -> None:
     from axile.executor import execution_engine as execution_engine_module
 
-    executor = _TestExecutor(account_assets_snapshots=[_assets(positions=[("rb2610", 5.0, direction)]), _assets()])
+    existing = _assets(positions=[("rb2610", 5.0, direction)])
+    executor = _TestExecutor(account_assets_snapshots=[existing, existing, _assets()])
     calls = []
 
     def resolve_algorithm(name, session):

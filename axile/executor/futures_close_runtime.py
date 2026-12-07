@@ -18,7 +18,7 @@ from axile.executor.futures_order_intent import (
     validate_futures_order,
 )
 from axile.executor.models.execution_result import AlgorithmResult, ExecutionStatus
-from axile.executor.models.unified_account_assets import UnifiedAccountAssets
+from axile.executor.models.unified_account_assets import PositionDirection, UnifiedAccountAssets
 from axile.executor.models.unified_order import OrderDirection
 
 if TYPE_CHECKING:
@@ -76,6 +76,8 @@ class FuturesCloseRuntimeMixin:
             return None
         position, targets = plan
         start = position.net
+        clearing = algorithm_input.trade_rule.get("close_all_positions") is True
+        protect_today = algorithm_input.trade_rule.get("avoid_close_today") is True
         results: list[AlgorithmResult] = []
         confirmed: FuturesPosition | None = None
 
@@ -83,16 +85,39 @@ class FuturesCloseRuntimeMixin:
             nonlocal confirmed
             if session.get_pending_orders():
                 raise ValueError("挂单尚未收敛，停止后续下单")
-            confirmed = futures_position(symbol, snapshot)
+            confirmed = futures_position(symbol, snapshot, allow_frozen=clearing)
             return confirmed.net
 
-        for direction, volume, offset in position.legs(targets):
+        for direction, requested, offset in position.legs(targets):
             confirmed = None
             session.handle_termination_checkpoint()
-            leg_target = position.net + (volume if direction == OrderDirection.BUY else -volume)
-            session.futures_order = (direction, offset, algorithm_input.trade_rule.get("avoid_close_today") is True)
+            volume = requested
+            if offset != "open":
+                side = PositionDirection.LONG if direction == OrderDirection.SELL else PositionDirection.SHORT
+                volume = min(requested, assets.available_position_volume(symbol, side) or 0.0)
+                try:
+                    if volume <= 0:
+                        raise ValueError("当前可平数量为 0，跳过平仓")
+                    self.plan_futures_order(
+                        symbol, direction, volume, assets, offset=offset, protect_today=protect_today
+                    )
+                except ValueError as exc:
+                    results.append(
+                        AlgorithmResult(
+                            account_assets=assets,
+                            target_volume=target,
+                            final_volume=position.net,
+                            status=ExecutionStatus.BLOCKED,
+                            error=str(exc),
+                            reason_code="COMMON.NO_AVAILABLE_POSITION" if volume <= 0 else None,
+                        )
+                    )
+                    break
+            delta = volume if direction == OrderDirection.BUY else -volume
+            leg = replace(algorithm_input, target_volume=position.net + delta, planned_delta=delta)
+            session.futures_order = (direction, offset, protect_today)
             try:
-                result = algorithm(executor, replace(algorithm_input, target_volume=leg_target))
+                result = algorithm(executor, leg)
             finally:
                 session.futures_order = None
             results.append(result)
@@ -117,14 +142,18 @@ class FuturesCloseRuntimeMixin:
                 result.error = "开平持仓尚未确认，停止后续下单"
                 break
             position = confirmed
+            if volume < requested:
+                break
 
         if not results:
             # 直接调用算法的路径也保持原有 NOOP 证据与行情校验。
             results.append(algorithm(executor, algorithm_input))
         last = results[-1]
         if confirmed is None:
-            assets, final_net, query_error = read_final_position(executor, lambda a: futures_position(symbol, a).net)
-            confirmed = futures_position(symbol, assets) if not query_error else None
+            assets, final_net, query_error = read_final_position(
+                executor, lambda a: futures_position(symbol, a, allow_frozen=clearing).net
+            )
+            confirmed = futures_position(symbol, assets, allow_frozen=clearing) if not query_error else None
         else:
             final_net, query_error = confirmed.net, None
         orders = [order for result in results for order in result.orders]
