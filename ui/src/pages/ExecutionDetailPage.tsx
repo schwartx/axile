@@ -1,4 +1,4 @@
-import { Hash } from 'lucide-react'
+import { Check, Copy, Hash } from 'lucide-react'
 import { algorithmCatalog } from '@/features/setup/algorithmCatalog'
 import { algoLabel } from '@/features/setup/algorithms'
 import { directionChip } from '@/components/ui/directionChip'
@@ -6,7 +6,7 @@ import { shanghaiLabel } from '@/features/history/costs'
 import { isDegradedSnapshotSource } from '@/features/account/accountSnapshot'
 import { lossClass } from '@/features/history/costs'
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
-import { executionEventPhase, isActiveExecution, laterPhase, phaseIndex } from '@/features/dashboard/execProgress'
+import { executionEventPhase, isActiveExecution, laterPhase, phaseIndex, phaseLabel } from '@/features/dashboard/execProgress'
 import { useLiveOrders } from '@/stores/liveOrders'
 import { useLocation, useParams } from 'react-router'
 import { ActionChip, ExecutionActionsTable } from '@/features/history/ExecutionEvidence'
@@ -18,7 +18,6 @@ import { Tooltip } from '@/components/ui/Tooltip'
 import { formatDuration } from '@/components/ui/duration'
 import { ExecutionErrorEvidence } from '@/features/history/ExecutionErrorEvidence'
 import { readEvidencePages, type EvidencePage } from '@/features/history/executionErrorAdapter'
-import { ErrorCopyButton } from '@/components/ui/ErrorDetailsContent'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { SizingEvidence } from '@/features/account/SizingEvidence'
 import { usePolling } from '@/lib/hooks/usePolling'
@@ -40,7 +39,6 @@ import { executionRecordView } from '@/features/account/executionOutcome'
 import { AccountPageTitle } from '@/features/account/pageHead'
 import { EvidenceExportButton } from '@/features/account/EvidenceExportButton'
 import { Link } from '@/components/ui/nav'
-import { PhaseBar } from '@/features/dashboard/PhaseBar'
 import { accountAssetTerms, positionValueLabelOf } from '@/features/dashboard/display'
 import { useDomainStore } from '@/stores/domain'
 import { useChannelDescriptor } from '@/stores/channels'
@@ -55,20 +53,6 @@ const LIQUIDITY_LABEL: Record<string, string> = { passive: '被动', aggressive:
 const ORDER_TYPE_LABEL: Record<string, string> = { LIMIT: '限价', MARKET: '市价' }
 /** 执行类型文案。 */
 const KIND_LABEL: Record<string, string> = { rebalance: '调仓', clear_positions: '清仓' }
-/**
- * 脊柱节点圆点着色。
- *
- * 三族分明、皆不碰红绿（红绿专供行情涨跌）：过程步=中性弱点，正向里程碑（到位/对账成功）
- * =accent 蓝给一个从容的确认，注意/错误=同一琥珀——错误的严重度改由断点行的填充/标签承载，
- * 不借「失败红」。蓝只标「干得好」，琥珀只标「要看看」，二者互不遮蔽。
- */
-const DOT_CLASS: Record<string, string> = {
-  INFO: 'bg-border-strong',
-  SUCCESS: 'bg-accent',
-  WARNING: 'bg-warn',
-  ERROR: 'bg-warn',
-}
-
 type DisplayUnits = ChannelCapability['units']
 
 const DEFAULT_UNITS: DisplayUnits = {
@@ -389,8 +373,8 @@ function SymbolChainRow({
   )
 }
 
-function SymbolWorkspace({ model, currency, units, events }: {
-  model: ExecutionDetailModel; currency: string; units: DisplayUnits; events: ExecutionEvent[]
+function SymbolWorkspace({ model, currency, units, events, progress }: {
+  model: ExecutionDetailModel; currency: string; units: DisplayUnits; events: ExecutionEvent[]; progress: ReactNode
 }) {
   const symbols = model.symbols
   const [choice, setChoice] = useState<string | null>(null)
@@ -403,7 +387,7 @@ function SymbolWorkspace({ model, currency, units, events }: {
   const sameMethod = method?.toLowerCase() === config?.algorithm?.toLowerCase()
   const algorithm = [method && algoLabel(method), sameMethod && config?.priceStrategy, sameMethod && config?.algoParams].filter(Boolean).join(' · ')
   return (
-    <div className={`mt-4 grid items-start gap-3 ${model.spine.length ? 'lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]' : ''}`}>
+    <div className={`mt-4 grid items-start gap-3 ${(model.spine.length || progress) ? 'lg:grid-cols-[minmax(0,5fr)_minmax(0,4fr)]' : ''}`}>
       <div role="tablist" aria-label="品种执行摘要" className="col-span-full flex flex-wrap gap-1">
         {symbols.map((s, i) => <button key={s.symbol} id={`symbol-tab-${s.symbol}`} role="tab" type="button"
           aria-selected={s === selected} aria-controls="execution-symbol-panel" tabIndex={s === selected ? 0 : -1}
@@ -426,30 +410,34 @@ function SymbolWorkspace({ model, currency, units, events }: {
             events={events.filter(e => e.symbol === selected.symbol)} algorithm={algorithm} initiallyOpen />
         </div>
       </Card>
-      <Spine m={model} />
+      <Spine nodes={model.spine} progress={progress} />
     </div>
   )
 }
 
-/** ④ 外层控制面骨干（生命周期，细框、带时序、断点变红）——跨品种的两阶段门控在此。 */
-function Spine({ m }: { m: ExecutionDetailModel }) {
-  if (m.spine.length === 0) return null
+function SpineRow({ dot, live, children }: { dot: string; live?: boolean; children: ReactNode }) {
+  return <div role={live ? 'status' : undefined}
+    className="relative flex items-baseline gap-3 py-1.5 pl-[22px] text-[14px] leading-5 text-ink-2 before:absolute before:left-2 before:top-4 before:-bottom-4 before:w-px before:-translate-x-1/2 before:bg-line last:before:hidden">
+    <span aria-hidden="true" className={`absolute left-2 top-4 size-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full ${dot}`} />
+    {children}
+  </div>
+}
+
+function Spine({ nodes, progress }: { nodes: ExecutionDetailModel['spine']; progress: ReactNode }) {
+  if (!nodes.length && !progress) return null
   return (
     <Card className="min-w-0 px-5 py-4">
       <div className="mb-2 text-xs font-semibold tracking-wide text-ink-3">执行链路</div>
-      <div className="relative pl-[22px]">
-        <div className="absolute left-1.5 top-1.5 bottom-1.5 w-0.5 bg-line" />
-        {m.spine.map((n) => (
-          <div key={n.key} className="relative flex items-baseline gap-3 py-1.5">
-            <span
-              className={`absolute -left-[17px] top-[9px] h-[9px] w-[9px] rounded-full border-2 border-surface ${DOT_CLASS[n.status] ?? DOT_CLASS.INFO}`}
-            />
+      <div>
+        {nodes.map((n) => (
+          <SpineRow key={n.key} dot={n.broken || n.status === 'WARNING' || n.status === 'ERROR' ? 'bg-warn' : 'bg-border-strong'}>
             {n.time && <span className="num w-20 flex-none text-[12px] text-ink-3">{n.time}</span>}
             {!n.time && <span className="w-20 flex-none" />}
             <span className={`text-[14px] ${n.broken ? 'font-medium text-warn' : 'text-ink-2'}`}>{n.label}</span>
             {n.detail && <span className="num text-[13px] text-ink-3">{n.broken ? shortErrorReason(n.detail) : n.detail}</span>}
-          </div>
+          </SpineRow>
         ))}
+        {progress}
       </div>
     </Card>
   )
@@ -489,6 +477,51 @@ function BookendRow({
  * （意图→决策→下单→成交→到位）、外层生命周期脊柱、可下钻的原始证据。成功时安静、失败时在
  * 断点处变红。
  */
+function ExecutionCopyActions({ executionId, attachments, disabled }: {
+  executionId: string; attachments: ExecutionArtifact[]; disabled: boolean
+}) {
+  type Target = 'id' | 'attachments'
+  const [feedback, setFeedback] = useState<{ target: Target; ok: boolean } | null>(null)
+  const lastRequest = useRef(0)
+  useEffect(() => {
+    if (!feedback?.ok) return
+    const timer = window.setTimeout(() => setFeedback(null), 1500)
+    return () => window.clearTimeout(timer)
+  }, [feedback])
+
+  async function copy(target: Target) {
+    const request = ++lastRequest.current
+    setFeedback(null)
+    try {
+      await navigator.clipboard.writeText(target === 'id' ? executionId : JSON.stringify(attachments, null, 2))
+      if (request === lastRequest.current) setFeedback({ target, ok: true })
+    } catch {
+      if (request === lastRequest.current) setFeedback({ target, ok: false })
+    }
+  }
+  const icon = (target: Target) => feedback?.ok && feedback.target === target
+    ? <Check size={14} aria-hidden="true" className="text-accent" /> : <Copy size={14} aria-hidden="true" />
+  const buttonClass = 'inline-flex min-h-6 items-center justify-center gap-1 rounded-sm px-1 text-ink-2 hover:text-accent focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-40'
+  return <div className="flex flex-wrap items-center gap-x-3 text-[12px] text-ink-3">
+    <span className="inline-flex items-center gap-0.5">
+      <Tooltip content={<span className="font-mono select-text break-all">{executionId}</span>}>
+        <span tabIndex={0} aria-label={`执行 ID：${executionId}`} className="rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
+          执行 ID：<span className="font-mono">{executionId.length > 12 ? `${executionId.slice(0, 6)}…${executionId.slice(-4)}` : executionId}</span>
+        </span>
+      </Tooltip>
+      <Tooltip content="复制执行 ID">
+        <button type="button" aria-label="复制执行 ID" className={buttonClass} onClick={() => void copy('id')}>{icon('id')}</button>
+      </Tooltip>
+    </span>
+    {attachments.length > 0 && <button type="button" className={buttonClass} disabled={disabled} onClick={() => void copy('attachments')}>
+      {icon('attachments')}复制原始附件（{attachments.length}）
+    </button>}
+    <span role="status" className={feedback && !feedback.ok ? 'text-warn' : 'sr-only'}>
+      {feedback && (feedback.target === 'id' ? '执行 ID' : '原始附件') + (feedback.ok ? '已复制' : '复制失败，请重试')}
+    </span>
+  </div>
+}
+
 export function ExecutionDetailPage() {
   const catalog = useSyncExternalStore(algorithmCatalog.subscribe, algorithmCatalog.getSnapshot, algorithmCatalog.getSnapshot)
   useEffect(() => {
@@ -579,6 +612,17 @@ export function ExecutionDetailPage() {
   const executionStreamConnected = useLiveExecStore(s => s.connected)
   const progressStale = isLive && executionStreamConnected
     ? Boolean(running?.progressStale) : Boolean(status.data?.progress?.stale || status.stale)
+  const liveStatus = isLive && executionStreamConnected ? running.status.toUpperCase() : undefined
+  const progressStatus = active ? liveStatus ?? taskStatus : taskStatus
+  const terminalEvent = rawEvents.some(e => ['execution_completed', 'execution_failed', 'execution_terminated'].includes(e.event_type))
+  const queued = progressStatus === 'QUEUED'
+  const knownPhase = phaseIndex(phase) >= 0
+  const pulse = !queued && knownPhase && !progressStale
+  const progress = isActiveExecution(progressStatus) && !terminalEvent && (
+    <SpineRow live dot={pulse ? 'bg-accent motion-safe:animate-pulse' : 'bg-border-strong'}>
+      {queued ? '已受理，等待开跑' : progressStale ? `进度更新中断 · ${phaseLabel(phase)}` : knownPhase ? `当前阶段 · ${phaseLabel(phase)}` : '进度待同步'}
+    </SpineRow>
+  )
   const conclusionState = model?.conclusion.state
   const errorDetails = conclusionState !== 'SUCCEEDED' && conclusionState !== 'NOOP' && (
     <ExecutionErrorEvidence accountId={accountId} executionId={executionId} status={status.data} events={rawEvents}
@@ -586,16 +630,8 @@ export function ExecutionDetailPage() {
       summary={model?.failure ? shortErrorReason(model.failure.human) : undefined}
       label={model?.failure ? '查看错误详情 ›' : undefined} className="mt-2" />
   )
-  const identity = executionId && <div className="flex flex-wrap items-center gap-1.5 text-[12px] text-ink-3 [&>button]:px-1.5 [&>button]:py-0.5 [&>button]:text-[12px]">
-    <Tooltip content={<span className="font-mono select-text break-all">{executionId}</span>}>
-      <span tabIndex={0} aria-label={`执行 ID：${executionId}`} className="rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
-        执行 ID：<span className="font-mono">{executionId.length > 12 ? `${executionId.slice(0, 6)}…${executionId.slice(-4)}` : executionId}</span>
-      </span>
-    </Tooltip>
-    <ErrorCopyButton text={executionId} label="复制执行 ID" variant="text" />
-    {!!model?.artifacts.length && <ErrorCopyButton text={JSON.stringify(model.artifacts, null, 2)} label={`复制原始附件（${model.artifacts.length}）`} variant="text"
-      disabled={artifacts.data?.complete !== true || !!artifacts.error || artifacts.loading || artifacts.refreshing} />}
-  </div>
+  const identity = executionId && <ExecutionCopyActions key={executionId} executionId={executionId} attachments={model?.artifacts ?? []}
+    disabled={artifacts.data?.complete !== true || !!artifacts.error || artifacts.loading || artifacts.refreshing} />
 
   return (
     <section>
@@ -625,13 +661,8 @@ export function ExecutionDetailPage() {
       {model ? <Header m={model} currency={currency} assetLabel={assetTerms.shortLabel} positionValueLabel={positionValueLabel} identity={identity} errorDetails={errorDetails} />
         : <><div className="mt-3 flex justify-end">{identity}</div>{errorDetails}</>}
 
-      {/* 运行中：顶部给一条确定态阶段条作一瞥总览；逐事件细节仍在下方脊柱。 */}
-      {status.data?.status === 'QUEUED' && <div className="mt-3 text-[15px] text-ink-2">已受理，等待开跑</div>}
-      <PhaseBar phase={phase} running={active && status.data?.status !== 'QUEUED'} stale={progressStale} />
-      {active && <p role="status" className="mt-2 text-[13px] text-ink-3">
-        {progressStale ? '进度更新中断，显示最后确认的阶段。' : phaseIndex(phase) < 0 ? '进度待同步' : ''}
-        {liveOrders.length > 0 && (!orderStreamConnected || !orderSnapshot?.complete) && ' 委托更新中断，显示最后确认的委托。'}
-      </p>}
+      {active && liveOrders.length > 0 && (!orderStreamConnected || !orderSnapshot?.complete) &&
+        <p role="status" className="mt-2 text-[13px] text-ink-3">委托更新中断，显示最后确认的委托。</p>}
 
       {model && (
         <Card className="mt-4 overflow-x-auto">
@@ -648,7 +679,7 @@ export function ExecutionDetailPage() {
         <ErrorNotice intent="read" title="执行事件加载失败" error={events.error ?? events.data?.error} contextKey={executionId} onRetry={events.refresh} />
         <ErrorNotice intent="read" title="执行证据加载失败" error={detail.error ?? artifacts.error ?? artifacts.data?.error} contextKey={executionId} onRetry={() => { void detail.refresh(); void artifacts.refresh() }} />
       {model && model.symbols.length > 0 && !sessionClosed ? (
-        <SymbolWorkspace key={executionId} model={model} currency={currency} units={quantityDisplayUnits(units)} events={rawEvents} />
+        <SymbolWorkspace key={executionId} model={model} currency={currency} units={quantityDisplayUnits(units)} events={rawEvents} progress={progress} />
       ) : model && <>
         <Card className="mt-4 px-6 py-5">
               <p className="text-[14px] text-ink-3">
@@ -657,8 +688,9 @@ export function ExecutionDetailPage() {
                   : sessionClosed ? '本次未下单，无逐品种执行结果。' : active ? '正在准备本次执行，目标和委托信息将陆续显示。' : '本次执行未产生逐只对账。'}
               </p>
         </Card>
-        <Spine m={model} />
+        <Spine nodes={model.spine} progress={progress} />
       </>}
+      {!model && progress && <Spine nodes={[]} progress={progress} />}
     </section>
   )
 }
