@@ -72,7 +72,6 @@ export function catalogEvidence(event: ExecutionEvent): ErrorEvidence | null {
     : null
   return { label: `${label} · 事件 ${event.id ?? event.seq}`, value: [
     d.message == null || d.message === label ? null : errorValueText(d.message),
-    `原因代码：${event.reason_code}`,
     d.symbols == null ? null : `品种：${Array.isArray(d.symbols) ? d.symbols.join('、') : errorValueText(d.symbols)}`,
     duration == null ? null : `耗时：${duration}`,
   ].filter(item => item != null).join('\n') }

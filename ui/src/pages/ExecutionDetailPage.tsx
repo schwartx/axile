@@ -623,9 +623,13 @@ export function ExecutionDetailPage() {
   const executionStreamConnected = useLiveExecStore(s => s.connected)
   const progressStale = isLive && executionStreamConnected
     ? Boolean(running?.progressStale) : Boolean(status.data?.progress?.stale || status.stale)
-  const errorDetails = <ExecutionErrorEvidence accountId={accountId} executionId={executionId} status={status.data} events={rawEvents}
-    summary={model?.failure ? shortErrorReason(model.failure.human) : undefined}
-    label={model?.failure ? '查看错误详情 ›' : undefined} className="mt-2" />
+  const conclusionState = model?.conclusion.state
+  const errorDetails = conclusionState !== 'SUCCEEDED' && conclusionState !== 'NOOP' && (
+    <ExecutionErrorEvidence accountId={accountId} executionId={executionId} status={status.data} events={rawEvents}
+      showError={model?.conclusion.warning === true}
+      summary={model?.failure ? shortErrorReason(model.failure.human) : undefined}
+      label={model?.failure ? '查看错误详情 ›' : undefined} className="mt-2" />
+  )
   const identity = executionId && <div className="flex shrink-0 items-center gap-1.5 text-[12px] text-ink-3 [&>button]:px-1.5 [&>button]:py-0.5 [&>button]:text-[12px]">
     <Tooltip content={<span className="font-mono select-text break-all">{executionId}</span>}>
       <span tabIndex={0} aria-label={`执行 ID：${executionId}`} className="rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">

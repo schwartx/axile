@@ -29,11 +29,11 @@ test('canonical head and preserved result reasons keep separate provenance', () 
   expect(info.details).toContainEqual({ label: '记录 1 · 主信息 · outcome_reason', value: '主记录结论原因' })
   expect(info.details).toContainEqual({ label: '记录 1 · 结果 · error', value: '结果原文' })
 })
-test('event-only catalog evidence preserves phase reason symbols and elapsed time', () => {
+test('catalog evidence preserves the phase, original message, symbols and elapsed time without the reason code', () => {
   const event = { id: 2, event_type: 'instruments_waiting', reason_code: 'CATALOG.PENDING', details: { message: raw, symbols: ['rb2701', 'au2701'], elapsed_seconds: 25 } } as unknown as ExecutionEvent
   const info = buildExecutionErrorInfo({ accountId: 7, executionId: 'e', events: [event] })
   expect(info.text).toContain('等待合约资料')
-  expect(info.text).toContain('CATALOG.PENDING')
+  expect(info.text).not.toContain('CATALOG.PENDING')
   expect(info.text).toContain('rb2701')
   expect(info.text).toContain('25 秒')
   expect(info.text).toContain(raw)
@@ -42,7 +42,7 @@ test('event-only catalog evidence preserves phase reason symbols and elapsed tim
 test('catalog evidence formats milliseconds and omits the repeated phase label', () => {
   const item = catalogEvidence({ id: 2, event_type: 'instruments_ready', reason_code: 'CATALOG.READY',
     details: { message: '合约资料就绪', symbols: ['c2701', 'm2701'], elapsed_seconds: 0.030999999959021807 } } as unknown as ExecutionEvent)
-  expect(item?.value).toBe('原因代码：CATALOG.READY\n品种：c2701、m2701\n耗时：31 毫秒')
+  expect(item?.value).toBe('品种：c2701、m2701\n耗时：31 毫秒')
 })
 test('missing historical originals are explicitly described', () => {
   expect(buildExecutionErrorInfo({ accountId: 7 }).text).toContain('历史未保存的内容无法补回')
