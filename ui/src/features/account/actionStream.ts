@@ -1,4 +1,4 @@
-import { shanghaiLabel } from '@/features/history/costs'
+import { shanghaiLabel, shanghaiTime } from '@/features/history/costs'
 import { executionOutcome } from '@/features/account/executionOutcome'
 /**
  * 把执行事件流铺成每品种的「动作流」——因果排序的动词时间线（纯函数，便于测试）。
@@ -311,4 +311,79 @@ export function buildSymbolActionStream(
     const { text, chip, broken, good } = lineOf(e, units, orders)
     return { key: `${e.seq}-${i}`, time: hhmmss(e.ts_local_created), symbol: null, text, chip, status: e.status, broken, good: good ?? false }
   })
+}
+
+/** 从订单事件和逐笔成交还原品种过程，检查点只补充首次出现的订单终态。 */
+export function symbolTimeline(events: ExecutionEvent[], units: ActionDisplayUnits, orders: ExecOrder[]) {
+  const steps: (ActionText & { stamp: number; time: string; actionName: string; dateConflict: boolean })[] = []
+  const terminalStates = new Map<string, string>()
+  const fillConfirmations = new Map<string, string>()
+  const terminalDates = new Map<string, string>()
+  const fills: { orderId: string; time: string; trade: ExecOrder['trades'][number]; side: string }[] = []
+  const tradeOrders = new Set<string>()
+  let firstSubmit: number | undefined
+  let lastTrade: number | undefined
+  let chases = 0
+  function add(time: string, action: ActionText, actionName: string, dateConflict = false) {
+    const stamp = shanghaiTime(time)
+    if (Number.isFinite(stamp)) steps.push({ ...action, stamp, time: hhmmss(time), actionName, dateConflict })
+  }
+  for (const order of orders) {
+    for (const trade of order.trades) {
+      if (!trade.time || !Number.isFinite(shanghaiTime(trade.time))) continue
+      fills.push({ orderId: order.order_id, time: trade.time, trade, side: sideText(order.side) })
+      tradeOrders.add(order.order_id)
+    }
+  }
+  const sorted = [...events].sort((a, b) => shanghaiTime(a.ts_local_created) - shanghaiTime(b.ts_local_created) || a.seq - b.seq)
+  for (const e of sorted) {
+    const time = e.ts_local_created
+    if (e.event_type === 'order_submitted') {
+      if (isChase(e)) {
+        chases++
+        add(time, { text: chaseText(e, units) }, '追价')
+      } else {
+        if (Number.isFinite(shanghaiTime(time))) firstSubmit ??= shanghaiTime(time)
+        add(time, submitText(e, units, orders), '挂单')
+      }
+      continue
+    }
+    if (e.event_type !== 'position_checkpoint' && e.event_type !== 'order_terminal') {
+      if (e.status === 'ERROR' || e.status === 'WARNING') {
+        if (e.event_type !== 'symbol_decision_made') add(time, lineOf(e, units, orders), '上一动作')
+      }
+      continue
+    }
+    const records = e.event_type === 'order_terminal' ? [e.details?.order] : e.details?.orders
+    if (!Array.isArray(records)) continue
+    for (const record of records) {
+      const o = asDict(record)
+      const status = asStr(o?.terminal_status || o?.status)
+      if (terminalKind(status) === 'other') continue
+      const id = asStr(o?.order_id) || e.order_id
+      if (id && status === '已成交' && !fillConfirmations.has(id) && Number.isFinite(shanghaiTime(time))) fillConfirmations.set(id, time)
+      if (id && !terminalDates.has(id)) terminalDates.set(id, shanghaiLabel(time).slice(0, 10))
+      if (id && (terminalStates.get(id) === status || (status === '已成交' && tradeOrders.has(id)))) continue
+      if (id) terminalStates.set(id, status)
+      const volume = asNum(o?.volume)
+      const filled = asNum(o?.filled_volume)
+      const tally = filled != null && volume != null ? ` · 成交 ${fmtQty(filled, { ...units, quantityLabel: '' })}/${fmtQty(volume, units)}` : ''
+      const orderPrice = asNum(o?.price) ?? orders.find(order => order.order_id === id)?.price
+      const label = status === '已撤销' && filled === 0 ? '未成交，撤单' : status
+      add(time, { text: label + (orderPrice ? ' @' + fmtPrice(orderPrice, units) : '') + (label === status ? tally : '') }, status === '已撤销' ? '撤单' : status)
+    }
+  }
+  for (const fill of fills) {
+    const terminalDate = terminalDates.get(fill.orderId)
+    const dateConflict = !!terminalDate && shanghaiLabel(fill.time).slice(0, 10) > terminalDate
+    const confirmation = dateConflict ? fillConfirmations.get(fill.orderId) : undefined
+    const time = confirmation ?? fill.time
+    const label = confirmation ? '收到成交回报' : '成交'
+    const price = fill.trade.price
+    add(time, orderText(label, fill.side, fmtQty(fill.trade.volume, units), price == null ? '' : ' @' + fmtPrice(price, units)), label, dateConflict && !confirmation)
+    lastTrade = Math.max(lastTrade ?? -Infinity, shanghaiTime(time))
+  }
+  steps.sort((a, b) => a.stamp - b.stamp)
+  const duration = !steps.some(step => step.dateConflict) && firstSubmit != null && lastTrade != null && lastTrade >= firstSubmit ? (lastTrade - firstSubmit) / 1000 : null
+  return { steps, duration, chases }
 }

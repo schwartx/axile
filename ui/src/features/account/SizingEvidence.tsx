@@ -42,7 +42,7 @@ export function SizingEvidence({
         <ChevronDown
           size={15}
           aria-hidden
-          className={`flex-none text-ink-3 transition-transform duration-200 motion-reduce:transition-none ${open ? 'rotate-180' : ''}`}
+          className={`flex-none text-ink-3 transition-transform duration-200 motion-reduce:transition-none ${compact ? 'order-first' : ''} ${compact ? (open ? '' : '-rotate-90') : open ? 'rotate-180' : ''}`}
         />
       </button>
       <div

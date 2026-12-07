@@ -16,6 +16,10 @@ const reduce = 'bg-position-reduce/10 text-position-reduce'
 const neutral = 'bg-fill text-ink-2'
 const actionTone = { open: increase, increase, close: reduce, reduce, aligned: neutral, flip: neutral, skipped: neutral }
 
+export function ActionChip({ action, quantity }: { action: SymbolChain['action']; quantity?: string }) {
+  return <span className={`${chip} ${action === 'failed' ? 'bg-warn-soft text-warn' : actionTone[action]}`}>{[actions[action], quantity].filter(Boolean).join(' ')}</span>
+}
+
 function PositionPlan({ before, target, directionReference, unit }: { before: number | null; target: number | null; directionReference: number | null; unit: string }) {
   const qty = (n: number) => [quantityText(Math.abs(n)), unit].filter(Boolean).join(' ')
   const plan = before != null && target != null ? plannedPositionAction(before, target) : null
@@ -26,7 +30,7 @@ function PositionPlan({ before, target, directionReference, unit }: { before: nu
     return showSide ? `${n > 0 ? '净多' : '净空'} ${qty(n)}` : qty(n)
   }
   return <>
-      {plan && <span className={`me-2 ${chip} ${actionTone[plan]}`}>{[actions[plan], plannedQty].filter(Boolean).join(' ')}</span>}
+      {plan && <span className="me-2"><ActionChip action={plan} quantity={plannedQty} /></span>}
       <span className="num text-ink-2">{planPosition(before)} → {planPosition(target)}</span>
   </>
 }

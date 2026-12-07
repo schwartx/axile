@@ -1,12 +1,14 @@
+import { algorithmCatalog } from '@/features/setup/algorithmCatalog'
+import { algoLabel } from '@/features/setup/algorithms'
 import { directionChip } from '@/components/ui/directionChip'
 import { shanghaiLabel } from '@/features/history/costs'
 import { isDegradedSnapshotSource } from '@/features/account/accountSnapshot'
 import { lossClass } from '@/features/history/costs'
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { executionEventPhase, isActiveExecution, laterPhase, phaseIndex } from '@/features/dashboard/execProgress'
 import { useLiveOrders } from '@/stores/liveOrders'
 import { useLocation, useParams } from 'react-router'
-import { ExecutionActionsTable } from '@/features/history/ExecutionEvidence'
+import { ActionChip, ExecutionActionsTable } from '@/features/history/ExecutionEvidence'
 import { Card } from '@/components/ui/Card'
 import { SkeletonLines } from '@/components/ui/Skeleton'
 import { NumberTicker } from '@/components/ui/NumberTicker'
@@ -31,7 +33,7 @@ import {
   type ExecutionDetailModel,
   type SymbolChain,
 } from '@/features/account/executionDetail'
-import { buildSymbolActionStream, type ActionLine } from '@/features/account/actionStream'
+import { symbolTimeline } from '@/features/account/actionStream'
 import { executionRecordView } from '@/features/account/executionOutcome'
 import { AccountPageTitle } from '@/features/account/pageHead'
 import { EvidenceExportButton } from '@/features/account/EvidenceExportButton'
@@ -199,8 +201,8 @@ function SnapshotNote({ m, assetLabel }: { m: ExecutionDetailModel; assetLabel: 
 }
 
 /** 订单 → 成交 树（默认折叠的取证下钻）。 */
-function OrderTree({ orders, currency, units }: { orders: ExecOrder[]; currency: string; units: DisplayUnits }) {
-  if (orders.length === 0) return null
+function OrderTree({ orders, currency, units, children }: { orders: ExecOrder[]; currency: string; units: DisplayUnits; children: ReactNode }) {
+  if (orders.length === 0) return <>{children}</>
   const nTrades = orders.reduce((n, o) => n + o.trades.length, 0)
   const hasFills = orders.some((o) => (o.filled_volume ?? 0) > 0)
   return (
@@ -209,6 +211,7 @@ function OrderTree({ orders, currency, units }: { orders: ExecOrder[]; currency:
         订单与成交（{formatOrderTradeCounts(orders.length, nTrades, hasFills, ' · ')}）
       </summary>
       <div className="mt-1 border-l border-line pl-3">
+        {children}
         {orders.map((o) => (
           <div key={o.order_id} className="num py-1 text-[12.5px]">
             <div className="text-ink-2">
@@ -221,7 +224,7 @@ function OrderTree({ orders, currency, units }: { orders: ExecOrder[]; currency:
             {o.trades.map((t, i) => (
               <div key={i} className="pl-3 text-ink-2">
                 成交 {fmtQty(t.volume ?? 0, units)} @{fmtPrice(t.price ?? 0, units, currency)}
-                {t.time && <span> · {shanghaiLabel(t.time).slice(11, 19)}</span>}
+                {t.time && <span> · 回报时间 {shanghaiLabel(t.time)}</span>}
               </div>
             ))}
           </div>
@@ -236,12 +239,14 @@ function SymbolChainRow({
   s,
   currency,
   units,
-  lines,
+  events, algorithm, initiallyOpen,
 }: {
   s: SymbolChain
   currency: string
   units: DisplayUnits
-  lines: ActionLine[]
+  events: ExecutionEvent[]
+  algorithm: string
+  initiallyOpen: boolean
 }) {
   // 到位比例随成交推进而变，用 NumberTicker 里程表式滚动（仅 isLive 轮询下值真变时才动，完成态静止）。
   const ratioNode =
@@ -261,53 +266,57 @@ function SymbolChainRow({
   const hasQuality = tca != null && (tca.n_trades > 0 || tca.slippage_bps != null)
   const priceUnits = s.priceCurrency ? { ...units, price_label: s.priceCurrency } : units
 
-  return (
-    <div className={`border-t border-line py-3 first:border-t-0 ${s.broken ? 'bg-warn-soft/50 -mx-6 px-6' : ''}`}>
-      <div className="flex items-baseline justify-between gap-3">
+  const timeline = symbolTimeline(events, {
+    quantityLabel: units.quantity_label, quantityMaxDecimals: units.quantity_max_decimals,
+    priceLabel: priceUnits.price_label || currency,
+  }, s.orders)
+  const quantity = s.observedBefore != null && s.target != null && ['increase', 'reduce', 'open', 'close'].includes(s.action)
+    ? fmtQty(s.target - s.observedBefore, units) : undefined
+  const idle = s.action === 'aligned' && !s.inProgress && !s.broken && !s.filled && !s.orders.length
+  const processSummary = idle ? '未执行' : s.filled !== 0 && sideText
+    ? `${sideText === '买' ? '买到' : '卖出'} ${fmtQty(s.filled, units)}` : ''
+  const heading = (
+      <div className="flex flex-wrap items-baseline gap-3">
         <div className="flex items-baseline gap-2">
           <span className="text-[14.5px] font-medium">{s.symbol}</span>
+          <ActionChip action={s.action} quantity={quantity} />
+          {idle && s.observedAfter != null && <span className="text-xs text-ink-2">维持 {positionChip(s.observedAfter, units)}</span>}
         </div>
         <span className={`text-[14px] font-semibold ${outcome.cls}`}>{outcome.node}</span>
       </div>
-
-      {s.sizing ? (
-        <div className="mt-1">
-          <SizingEvidence compact row={s.sizing} quantityLabel={units.quantity_label} currency={currency} />
-        </div>
-      ) : !normalSkip && (
-        <div className={`mt-1 text-[12.5px] ${s.inProgress ? 'text-ink-3' : 'text-warn'}`}>{s.inProgress ? '等待目标数量换算证据' : '当时未记录换算依据'}</div>
-      )}
-      <div className="num mt-0.5 text-[13px] text-ink-2">
-        实际 {positionChip(s.observedBefore, units)} → {positionChip(s.observedAfter, units)}
-        {s.target != null && <span> · 可执行目标 {positionChip(s.target, units)}</span>}
-        {ratioNode != null && <span> · 到位比例 <span className={s.reached === false ? 'text-warn' : 'text-ink-1'}>{ratioNode}</span></span>}
-        {s.target != null && s.observedAfter != null && s.reached === false && <span> · 差额 {fmtPosition(s.target - s.observedAfter, units)}</span>}
-      </div>
-
-      {/* 决策 + 成交 */}
+  )
+  const plannedDelta = s.target != null && s.observedBefore != null ? s.target - s.observedBefore : null
+  const content = <>
+      {s.reached === false && s.target != null && s.observedAfter != null &&
+        <div className="text-sm text-warn">目标 {fmtPosition(s.target, units)} · 实际 {fmtPosition(s.observedAfter, units)} · 相差 {fmtQty(s.target - s.observedAfter, units)}</div>}
       {s.positionPending && (
         <div className="num mt-0.5 text-[13px] text-warn">
           执行结束时持仓待核对 · 渠道查询 {fmtPosition(s.queriedAfter, units)}
           {s.expectedAfter != null && <span> · 待核对仓位 {fmtPosition(s.expectedAfter, units)}</span>}
         </div>
       )}
-      {s.side !== 'none' && s.filled !== 0 && (
-        <div className="num mt-0.5 text-[13.5px] text-ink-3">
-          {s.algorithm && <span>{s.algorithm} · </span>}
-          <span className={directionChip(s.side === 'buy' ? 1 : -1)}>{sideText} {fmtQty(s.filled, units)}</span>
-          {s.avgPrice != null && <span> @{fmtPrice(s.avgPrice, priceUnits, currency)}</span>}
-          <span className="text-ink-2">
-            {' '}（≈{s.filledValue == null ? '—' : withCurrency(fmtMoney(s.filledValue), s.valueCurrency || units.notional_label || currency)}）
-          </span>
-          {s.terminalStatus && <span className={s.broken ? 'text-warn' : ''}> · {s.terminalStatus}</span>}
-          {s.legSeconds != null && <span> · 用时 {Math.round(s.legSeconds)}s</span>}
+      {s.broken && s.reason && <div className="text-sm text-warn">{s.reason}</div>}
+      <div className="mt-3 grid grid-cols-[5rem_minmax(0,1fr)] items-baseline text-[13px]">
+        <span className="font-medium text-ink-1">下单依据</span>
+        <div className="num flex flex-wrap items-baseline gap-x-2 text-ink-2">
+          <span>执行前 {positionChip(s.observedBefore, units)}</span>
+          <span>目标 {positionChip(s.target, units)}</span>
+          {plannedDelta != null && plannedDelta !== 0 && <span>需{plannedDelta > 0 ? '买' : '卖'} {fmtQty(plannedDelta, units)}</span>}
+          {s.sizing ? (
+            <div className="mt-1">
+              <SizingEvidence compact row={s.sizing} quantityLabel={units.quantity_label} currency={currency} />
+            </div>
+          ) : !normalSkip && (
+            <div className={`mt-1 text-[12.5px] ${s.inProgress ? 'text-ink-3' : 'text-warn'}`}>{s.inProgress ? '等待目标数量换算证据' : '当时未记录换算依据'}</div>
+          )}
         </div>
-      )}
-
-      {/* 执行质量（TCA）：主/被动 · 滑点 · 单/成交笔数 */}
+        {algorithm && <div className="col-start-2 mt-1 text-ink-2">{algorithm}</div>}
+      </div>
       {hasQuality && (
-        <div className="num mt-0.5 text-[13px]">
-          {tca.liquidity && <span className="text-ink-2">{LIQUIDITY_LABEL[tca.liquidity] ?? tca.liquidity}</span>}
+        <div className="num mt-3 grid grid-cols-[5rem_minmax(0,1fr)] items-baseline text-[13px]">
+          <span className="font-medium">成交表现</span>
+          <div>
+          {tca.liquidity && <span className="text-ink-2">{LIQUIDITY_LABEL[tca.liquidity] ?? tca.liquidity}成交</span>}
           {tca.slippage_bps != null && (
             <span className="text-ink-2">
               {tca.liquidity ? ' · ' : ''}滑点损耗 <span className={lossClass(-tca.slippage_bps)}>{fmtBps(-tca.slippage_bps)}</span>
@@ -320,11 +329,48 @@ function SymbolChainRow({
               <span> · 成交率 {(tca.fill_ratio * 100).toFixed(0)}%</span>
             )}
           </span>
+          </div>
         </div>
       )}
 
-      {/* 订单腿原因：断点时琥珀主因（为何没到位）；已到位时降为中性注脚（受阻/空跑，安静即好）。 */}
-      {s.reason && (
+      <details open={initiallyOpen} className="group/process mt-3">
+        <summary className="grid cursor-pointer list-none grid-cols-[5rem_minmax(0,1fr)] items-baseline text-[13px] text-ink-2 [&::-webkit-details-marker]:hidden">
+          <span className="relative font-medium text-ink-1"><span aria-hidden="true" className="absolute -left-3 top-0 text-ink-3 group-open/process:rotate-90">▸</span>执行过程</span>
+          <span>{processSummary}
+          {timeline.duration != null && `，用了${timeline.duration < 1 ? '不到 1 秒' : '约 ' + formatDuration(timeline.duration)}`}
+          {timeline.chases > 0 && `，中间追价 ${timeline.chases} 次`}
+          </span>
+        </summary>
+        <div className="mt-1 sm:ml-20">
+        {timeline.steps.map((step, i) => {
+          const prev = timeline.steps[i - 1]
+          const delta = prev && !prev.dateConflict && !step.dateConflict ? (step.stamp - prev.stamp) / 1000 : null
+          const sameSecond = prev && Math.floor(prev.stamp / 1000) === Math.floor(step.stamp / 1000)
+          const date = shanghaiLabel(new Date(step.stamp).toISOString()).slice(0, 10)
+          const firstDate = shanghaiLabel(new Date(timeline.steps[0].stamp).toISOString()).slice(0, 10)
+          return <div key={i} className="num flex flex-wrap items-baseline gap-x-3 border-l border-line py-1 pl-3 text-[13px]">
+            <time className="text-ink-3">{step.dateConflict || date !== firstDate ? date + ' ' : ''}{step.time}</time>
+            {delta != null && <span className="text-ink-2">{sameSecond ? '同秒' : prev.actionName + '后 ' + (delta < 0.1 ? '不足 0.1 秒' : formatDuration(delta, 1))}</span>}
+            <span>{step.chip ? <>{step.chip.prefix}<span className={directionChip(step.chip.direction)}>{step.chip.label}</span>{step.chip.suffix}</> : step.text}</span>
+            {step.dateConflict && <span className="text-ink-2">按原始成交回报时间显示</span>}
+          </div>
+        })}
+        <OrderTree orders={s.orders} currency={currency} units={priceUnits}>
+        {ratioNode != null && <div className="num text-[13px] text-ink-2">实际持仓 {positionChip(s.observedAfter, units)} · 到位比例 {ratioNode}</div>}
+      {s.side !== 'none' && s.filled !== 0 && (
+        <div className="num mt-0.5 text-[13.5px] text-ink-3">
+          <span className={directionChip(s.side === 'buy' ? 1 : -1)}>{sideText} {fmtQty(s.filled, units)}</span>
+          {s.avgPrice != null && <span> @{fmtPrice(s.avgPrice, priceUnits, currency)}</span>}
+          <span className="text-ink-2">
+            {' '}（≈{s.filledValue == null ? '—' : withCurrency(fmtMoney(s.filledValue), s.valueCurrency || units.notional_label || currency)}）
+          </span>
+          {s.terminalStatus && <span className={s.broken ? 'text-warn' : ''}> · {s.terminalStatus}</span>}
+          {s.legSeconds != null && <span> · 用时 {Math.round(s.legSeconds)}s</span>}
+        </div>
+      )}
+
+        </OrderTree>
+      {!s.broken && s.reason && s.reason !== processSummary && (
         <div className={`mt-0.5 text-[13px] ${s.broken ? 'font-medium text-warn' : 'text-ink-3'}`}>{s.reason}</div>
       )}
 
@@ -338,8 +384,12 @@ function SymbolChainRow({
         </div>
       )}
 
-      {/* 下钻：因果动作流（主）→ 订单成交（取证） */}
-      <SymbolActionStream lines={lines} orders={s.orders} currency={currency} units={priceUnits} />
+        </div>
+      </details>
+  </>
+  return (
+    <div className={`border-t border-line py-3 first:border-t-0 ${s.broken ? 'bg-warn-soft/50 -mx-6 px-6' : ''}`}>
+      {heading}{content}
     </div>
   )
 }
@@ -365,43 +415,6 @@ function Spine({ m }: { m: ExecutionDetailModel }) {
         ))}
       </div>
     </div>
-  )
-}
-
-/**
- * 单只泳道展开：因果动作流（决策→挂单→追价→成交）为主叙事，其下嵌套订单树作逐笔取证。
- *
- * 逐只行默认折叠 → 多品种也只是多行摘要，钻进关心的那只才展开，天然 scale。
- */
-function SymbolActionStream({
-  lines,
-  orders,
-  currency,
-  units,
-}: {
-  lines: ActionLine[]
-  orders: ExecOrder[]
-  currency: string
-  units: DisplayUnits
-}) {
-  if (lines.length === 0) return <OrderTree orders={orders} currency={currency} units={units} />
-  return (
-    <details className="mt-1.5">
-      <summary className="cursor-pointer select-none text-[12.5px] text-ink-3 hover:text-ink-2">
-        动作流（{lines.length} 步）
-      </summary>
-      <div className="mt-1 border-l border-line pl-3">
-        {lines.map((l) => (
-          <div key={l.key} className="num flex items-baseline gap-2 py-0.5 text-[13px]">
-            {l.time && <span className="w-16 flex-none text-ink-3">{l.time}</span>}
-            <span className={l.broken ? 'font-medium text-warn' : 'text-ink-2'}>
-              {l.chip ? <>{l.chip.prefix}<span className={directionChip(l.chip.direction)}>{l.chip.label}</span>{l.chip.suffix}</> : l.text}
-            </span>
-          </div>
-        ))}
-        <OrderTree orders={orders} currency={currency} units={units} />
-      </div>
-    </details>
   )
 }
 
@@ -456,7 +469,7 @@ function Evidence({
   const b = m.bookends
   const hasAccount = b.cashBefore != null || b.equityBefore != null || b.mvBefore != null
   return (
-    <div className="mt-5">
+    <Card className="mt-4 px-6 py-4">
       <div className="mb-2 flex items-center justify-between">
         <span className="text-xs font-semibold tracking-wide text-ink-3">证据</span>
         {m.artifacts.length > 0 && <ErrorCopyButton text={JSON.stringify(m.artifacts, null, 2)} label={`复制原始附件（${m.artifacts.length}）`} disabled={!artifactsComplete} />}
@@ -475,7 +488,7 @@ function Evidence({
         </div>
       )}
       {b.timeoutSec != null && <div className="mt-1 text-[13px] text-ink-3">冻结输入 · 执行超时 {formatDuration(b.timeoutSec)}</div>}
-    </div>
+    </Card>
   )
 }
 
@@ -487,6 +500,10 @@ function Evidence({
  * 断点处变红。
  */
 export function ExecutionDetailPage() {
+  const catalog = useSyncExternalStore(algorithmCatalog.subscribe, algorithmCatalog.getSnapshot, algorithmCatalog.getSnapshot)
+  useEffect(() => {
+    if (!catalog.data && !catalog.error) void algorithmCatalog.load()
+  }, [catalog.data, catalog.error])
   const { id, executionId } = useParams()
   const location = useLocation()
   const journalPath = `/accounts/${Number(id)}/executions`
@@ -562,6 +579,8 @@ export function ExecutionDetailPage() {
   const orderStreamConnected = useLiveOrders(s => s.connected)
   const liveOrders = orderSnapshot?.data.filter(order => order.execution_id === executionId) ?? []
   const model = hasAnyData ? buildExecutionDetail(rawEvents, artifacts.data?.data ?? [], status.data, detail.data, liveOrders) : null
+  const visibleSymbols = model ? model.symbols.filter(s => model.conclusion.sessionScope === 'partial' || model.conclusion.state !== 'PARTIAL' || model.conclusion.symbols.length === 0 || model.conclusion.symbols.includes(s.symbol)) : []
+  const firstExpanded = visibleSymbols.find(s => s.broken || s.reached === false || s.positionPending) ?? visibleSymbols.find(s => s.filled !== 0 || s.orders.some(o => o.trades.length > 0))
   const sessionClosed = model?.conclusion.sessionScope === 'all'
   const eventPhase = executionEventPhase(rawEvents, sessionClosed)
   const observedPhase = laterPhase(eventPhase, laterPhase(status.data?.progress?.phase, isLive && active ? running?.phase : null))
@@ -644,7 +663,11 @@ export function ExecutionDetailPage() {
             {model.symbols.length > 0 && !sessionClosed ? (
               <>
                 {active && <div className="mb-2 text-xs font-semibold tracking-wide text-ink-3">逐只执行进展</div>}
-                {model.symbols.filter(s => model.conclusion.sessionScope === 'partial' || model.conclusion.state !== 'PARTIAL' || model.conclusion.symbols.length === 0 || model.conclusion.symbols.includes(s.symbol)).map((s) => {
+                {visibleSymbols.map((s) => {
+                  const config = model.targetChange
+                  const method = s.algorithm ?? config?.algorithm
+                  const sameMethod = method?.toLowerCase() === config?.algorithm?.toLowerCase()
+                  const algorithm = [method && algoLabel(method), sameMethod && config?.priceStrategy, sameMethod && config?.algoParams].filter(Boolean).join(' · ')
                   const symbolUnits = quantityDisplayUnits(units)
                   return (
                     <SymbolChainRow
@@ -652,11 +675,9 @@ export function ExecutionDetailPage() {
                       s={s}
                       currency={currency}
                       units={symbolUnits}
-                      lines={buildSymbolActionStream(rawEvents, s.symbol, {
-                        quantityLabel: symbolUnits.quantity_label,
-                        quantityMaxDecimals: symbolUnits.quantity_max_decimals,
-                        priceLabel: symbolUnits.price_label || currency,
-                      }, s.orders)}
+                      events={rawEvents.filter(e => e.symbol === s.symbol)}
+                      initiallyOpen={s === firstExpanded}
+                      algorithm={algorithm}
                     />
                   )
                 })}
@@ -669,16 +690,18 @@ export function ExecutionDetailPage() {
               </p>
             )}
             <Spine m={model} />
-            <Evidence
-              m={model}
-              currency={currency}
-              assetLabel={assetTerms.shortLabel}
-              positionValueLabel={positionValueLabel}
-              artifactsComplete={artifacts.data?.complete === true && !artifacts.error && !artifacts.loading && !artifacts.refreshing}
-            />
           </>
         )}
       </Card>
+      {model && (
+        <Evidence
+          m={model}
+          currency={currency}
+          assetLabel={assetTerms.shortLabel}
+          positionValueLabel={positionValueLabel}
+          artifactsComplete={artifacts.data?.complete === true && !artifacts.error && !artifacts.loading && !artifacts.refreshing}
+        />
+      )}
     </section>
   )
 }
