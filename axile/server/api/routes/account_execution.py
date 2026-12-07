@@ -25,7 +25,7 @@ from axile.server.api.routes.account_support import (
 )
 from axile.server.api.routes.portfolio import resolve_target_snapshot_fields
 from axile.server.business_facts.assets import latest_asset_snapshot
-from axile.server.db.models import ExecutionTerminateRequest, Portfolio
+from axile.server.db.models import Account, ExecutionTerminateRequest, Portfolio
 from axile.server.error_details import exception_details
 from axile.server.execution.ctp_channels import reconcile_china_channel_account
 from axile.server.execution.lifecycle import enqueue_empty_positions, enqueue_execute_trade
@@ -46,10 +46,43 @@ from axile.server.target_sizing import read_account_target as _account_target_pu
 from axile.server.target_weight_snapshots import (
     append_target_weight_snapshot,
     get_latest_account_target_snapshot,
+    get_previous_account_target_snapshots,
     target_snapshot_public,
 )
 
 router = APIRouter()
+
+
+async def _read_account_comparison_target(
+    account: Account, portfolio_id: int, assets_snapshot: dict[str, Any] | None = None
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """全休市结果保留审计用途，页面比较沿用同组合最近完整的执行目标。"""
+    snapshot = await get_latest_account_target_snapshot(account.id, portfolio_id)
+    if snapshot is None or snapshot.get("normalized_weights") != {} or not snapshot.get("portfolio_closed_symbols"):
+        return snapshot, None
+    if assets_snapshot is None:
+        assets_snapshot = await latest_asset_snapshot(account.id)
+    positions = None if assets_snapshot is None else assets_snapshot["assets"].get("positions")
+    canonicalize = get_channel(account.trade_channel).canonicalize_symbol
+    closed = {canonicalize(symbol) for symbol in snapshot["portfolio_closed_symbols"]}
+    if not isinstance(positions, list) or any(
+        not isinstance(position, dict)
+        or not isinstance(position.get("symbol"), str)
+        or canonicalize(position["symbol"]) not in closed
+        for position in positions
+    ):
+        return snapshot, None
+    closed_calculation = {"calculated_at": snapshot["calculated_at"], "symbols": snapshot["portfolio_closed_symbols"]}
+    before_id = snapshot["id"]
+    while previous := await get_previous_account_target_snapshots(account.id, portfolio_id, before_id=before_id):
+        for candidate in previous:
+            if candidate["target_mode"] != snapshot["target_mode"] or candidate.get("portfolio_closed_symbols"):
+                continue
+            target = await _account_target_public(account, candidate)
+            if target["quantities"] is not None and closed.issuperset(map(canonicalize, target["quantities"])):
+                return candidate, {**target, "closed_calculation": closed_calculation}
+        before_id = previous[-1]["id"]
+    return snapshot, None
 
 
 @router.get("/{account_id}/rebalance_plan", response_model=None)
@@ -65,8 +98,8 @@ async def account_rebalance_plan(account_id: int) -> dict[str, Any]:
             "observed_at": None,
             "target_calculated_at": None,
         }
-    snapshot = await get_latest_account_target_snapshot(account_id, portfolio_id)
     assets_snapshot = await latest_asset_snapshot(account_id)
+    snapshot, retained_target = await _read_account_comparison_target(account, portfolio_id, assets_snapshot)
     target = None if snapshot is None else snapshot.get("normalized_weights")
     if snapshot is None or assets_snapshot is None or not isinstance(target, dict):
         return {
@@ -104,7 +137,7 @@ async def account_rebalance_plan(account_id: int) -> dict[str, Any]:
         }
     plugin = get_channel(account.trade_channel)
     strategy_quantity = account.trade_channel == "ctp" and mode == "quantity" and snapshot["source"] == "manual"
-    public_target = {} if strategy_quantity else await _account_target_public(account, snapshot)
+    public_target = {} if strategy_quantity else retained_target or await _account_target_public(account, snapshot)
     quantities = target if strategy_quantity else public_target["quantities"]
     if quantities is None:
         return {
@@ -154,6 +187,7 @@ async def account_rebalance_plan(account_id: int) -> dict[str, Any]:
         "off_symbol_count": plan.off_symbol_count,
         "observed_at": assets_snapshot["created_at"],
         "target_calculated_at": snapshot["calculated_at"],
+        **({"closed_calculation": retained_target["closed_calculation"]} if retained_target else {}),
     }
 
 
@@ -202,8 +236,8 @@ async def account_target_snapshot(account_id: int) -> dict[str, Any]:
     portfolio_id = await get_latest_portfolio_id_by_account_id(account_id)
     if portfolio_id is None:
         return target_snapshot_public(None, weight_kind="normalized")
-    snapshot = await get_latest_account_target_snapshot(account_id, portfolio_id)
-    return await _account_target_public(account, snapshot)
+    snapshot, retained_target = await _read_account_comparison_target(account, portfolio_id)
+    return retained_target or await _account_target_public(account, snapshot)
 
 
 @router.post("/{account_id}/target_snapshot/refresh", response_model=None)

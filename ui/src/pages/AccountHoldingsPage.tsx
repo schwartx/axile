@@ -9,6 +9,7 @@ import { Card } from '@/components/ui/Card'
 import { Skeleton, SkeletonLines } from '@/components/ui/Skeleton'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { HoldingsView } from '@/features/account/HoldingsView'
+import { closedComparisonText } from '@/features/account/holdingPreview'
 import { AccountPageTitle } from '@/features/account/pageHead'
 import { accountAssetTerms } from '@/features/dashboard/display'
 import { TargetSnapshotControl } from '@/features/portfolio/TargetSnapshotControl'
@@ -88,6 +89,7 @@ export function AccountHoldingsPage() {
   // 不展示可能翻倍的调仓计划（对齐 derive.ts 头部「不能确定的不编」原则）。
   const holdingsCount = item?.holdings_count ?? 0
   const holdingsStale = !Array.isArray(latestAssets?.positions) || (positions.length === 0 && holdingsCount > 0)
+  const closedComparison = closedComparisonText(comparison.data)
 
   return (
     <AccountConnectionContext.Provider value={{ accountId, handled: !disconnected && !account.error && connection.status === 'unavailable' }}><section>
@@ -137,7 +139,7 @@ export function AccountHoldingsPage() {
             </span>
           </div>
         ) : (
-          <HoldingsView
+          <>{closedComparison && <p className="mb-3 text-[13px] text-ink-2">{closedComparison}</p>}<HoldingsView
             positions={positions}
             executablePlan={comparison.data}
             target={target}
@@ -147,7 +149,7 @@ export function AccountHoldingsPage() {
             assetLabel={assetTerms.shortLabel}
             sizing={weights.data?.sizing ?? null}
             quantityLabel={descriptor?.units.quantity_label ?? ''}
-          />
+          /></>
         )}
         <ErrorNotice accountId={accountId} intent="read" evidence={accountEvidence} title="账户详情读取失败" error={account.error} hasData={account.data != null} onRetry={account.refresh} contextKey={accountId} />
         <ErrorNotice accountId={accountId} intent="read" evidence={accountEvidence} title="连接后的资产更新未完成" error={connectedAssets.error} contextKey={accountId} />

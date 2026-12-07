@@ -137,6 +137,55 @@ def test_quantity_rebalance_plan_uses_frozen_rounded_quantity(monkeypatch):
     assert plan["rows"][0]["action"] == "aligned"
 
 
+def test_all_closed_calculation_keeps_last_complete_execution_target_for_account_display(monkeypatch):
+    client, latest, native = _client(
+        monkeypatch,
+        {"c2701": 1, "m2701": -2},
+        {
+            "positions": [
+                {"symbol": "c2701", "volume": 1, "direction": "多头"},
+                {"symbol": "m2701", "volume": 1, "direction": "空头"},
+            ]
+        },
+        quantities={"c2701": 1, "m2701": -2},
+        target_mode="quantity",
+    )
+    retained = latest.return_value
+    latest.return_value = {
+        **retained,
+        "id": 4,
+        "execution_id": "closed",
+        "normalized_weights": {},
+        "calculated_at": "2026-08-26T21:35:11",
+        "portfolio_closed_symbols": ["c2701", "m2701"],
+    }
+    previous = AsyncMock(return_value=[{**latest.return_value, "id": 3}, retained])
+    monkeypatch.setattr(account_execution, "get_previous_account_target_snapshots", previous)
+
+    snapshot = client.get("/account/1/target_snapshot")
+    response = client.get("/account/1/rebalance_plan")
+    assert snapshot.status_code == response.status_code == 200
+    plan = response.json()
+    assert plan["off_symbol_count"] == 1
+    assert plan["target_calculated_at"] == retained["calculated_at"] == snapshot.json()["calculated_at"]
+    assert plan["observed_at"] == "2026-08-26T21:35:11"
+    assert (
+        plan["closed_calculation"]
+        == snapshot.json()["closed_calculation"]
+        == {
+            "calculated_at": "2026-08-26T21:35:11",
+            "symbols": ["c2701", "m2701"],
+        }
+    )
+    assert [(row["symbol"], row["current_quantity"], row["target_quantity"]) for row in plan["rows"]] == [
+        ("m2701", -1, -2),
+        ("c2701", 1, 1),
+    ]
+    assert native.await_count == 2
+    assert all(call.args[1]["pairs"][0]["snapshot_id"] == 2 for call in native.await_args_list)
+    previous.assert_awaited_with(1, 7, before_id=4)
+
+
 def test_manual_ctp_quantity_plan_compares_holdings_before_execution(monkeypatch):
     quote_time = "2026-12-04T15:03:57.808000+08:00"
     client, _, native = _client(
@@ -167,6 +216,27 @@ def test_manual_ctp_quantity_plan_compares_holdings_before_execution(monkeypatch
         }
     ]
     native.assert_not_awaited()
+
+
+def test_closed_calculation_keeps_zero_target_for_a_held_open_symbol(monkeypatch):
+    client, latest, native = _client(
+        monkeypatch,
+        {},
+        {"positions": [{"symbol": "c2701", "volume": 1, "direction": "多头"}]},
+        quantities={},
+        target_mode="quantity",
+    )
+    latest.return_value["portfolio_closed_symbols"] = ["m2701"]
+    native.return_value["portfolio_closed_symbols"] = ["m2701"]
+    previous = AsyncMock()
+    monkeypatch.setattr(account_execution, "get_previous_account_target_snapshots", previous)
+    response = client.get("/account/1/rebalance_plan")
+    assert response.status_code == 200
+    plan = response.json()
+    assert plan["off_symbol_count"] == 1
+    assert plan["rows"][0]["action"] == "close"
+    assert "closed_calculation" not in plan
+    previous.assert_not_awaited()
 
 
 def test_signal_rebalance_plan_compares_quantities_without_market_value(monkeypatch):
