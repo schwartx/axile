@@ -12,6 +12,26 @@ from axile.executor.algorithms.utils.order_tracker import OrderTracker
 from axile.executor.ctp.converters import account_to_unified, order_to_unified, quote_to_unified, trade_to_unified
 
 
+@pytest.mark.parametrize(
+    ("direction", "long_frozen", "short_frozen"),
+    [("2", 0, 3), ("3", 3, 0)],
+)
+def test_position_availability_uses_the_close_order_direction(direction, long_frozen, short_frozen):
+    row = dict(
+        InstrumentID="rb2610",
+        PosiDirection=direction,
+        Position=5,
+        TodayPosition=2,
+        LongFrozen=long_frozen,
+        ShortFrozen=short_frozen,
+    )
+
+    assets = account_to_unified(dict(Balance=10000), [row], {})
+
+    assert assets.positions[0].volume == 5
+    assert assets.positions[0].available_volume == 2
+
+
 def test_position_valuation_uses_latest_price_and_true_multiplier():
     rows = [dict(InstrumentID="rb2610", PosiDirection="2", Position=2, TodayPosition=1, PositionCost=7000)]
     quote = quote_to_unified(dict(InstrumentID="rb2610", LastPrice=400))

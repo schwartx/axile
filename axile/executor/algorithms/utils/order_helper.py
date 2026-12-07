@@ -9,6 +9,7 @@ from typing import Any, cast
 
 from axile.common.order_param_model import OrderParamModel
 from axile.common.serialization import copy_data
+from axile.common.trade_channel import TradeChannel
 from axile.domain.execution import ExecutionEventStatus, ExecutionEventType, ExecutionReasonFamily
 from axile.executor.algorithms.core.base import ExecutorProtocol
 from axile.executor.algorithms.exceptions import (
@@ -832,6 +833,25 @@ def submit_and_track_split_orders(
     )
     if volume <= 0 or get_default_clock().time() >= deadline:
         return []
+    if direction == OrderDirection.SELL and executor.channel_type == TradeChannel("gm"):
+        sellable = sum(
+            position.available_volume
+            for position in account_assets.positions
+            if position.symbol == executor.symbol and position.direction == PositionDirection.LONG
+        )
+        if sellable <= 0:
+            reason = "当前可卖数量为 0，跳过卖出"
+            tracker.explicit_blocked_error = reason
+            executor.emit_audit_event(
+                event_type=ExecutionEventType.SYMBOL_SKIPPED,
+                status=ExecutionEventStatus.WARNING,
+                reason_family=ExecutionReasonFamily.ACCOUNT_STATE,
+                reason_code="GM.NO_SELLABLE_VOLUME",
+                symbol=executor.symbol,
+                details={"reason": reason, "requested_volume": volume, "available_volume": sellable},
+            )
+            return []
+        volume = min(volume, sellable)
     if pricing is not None:
         return _submit_close_open_orders(
             executor,
