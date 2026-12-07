@@ -243,7 +243,6 @@ def single_maker_callback(
             account_assets, algorithm_name, symbol=symbol, target_volume=target_volume
         )
     current_volume = executor.get_current_volume(account_assets)
-    target_volume = algorithm_input.execution_target(current_volume)
     final_volume = current_volume
 
     # 使用工具函数设置订单跟踪器

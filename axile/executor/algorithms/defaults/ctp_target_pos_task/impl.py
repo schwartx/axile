@@ -700,7 +700,7 @@ def ctp_target_pos_task_algorithm(executor: ExecutorProtocol, algorithm_input: A
 
         # 目标数量已经在通用执行层规划完成；CTP 算法这里不再重新解释组合权重，
         # 只负责把这一个 symbol 的目标落地成昨今仓友好的订单序列。
-        target_volume = algorithm_input.execution_target(current_net_position)
+        target_volume = algorithm_input.target_volume
         first_tick = clone_price_data(market_data)
 
         executor.logger.info(f"目标持仓数量: {{'{symbol}': {target_volume}}}")

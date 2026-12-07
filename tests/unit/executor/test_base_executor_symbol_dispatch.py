@@ -542,9 +542,7 @@ def test_reduction_quantity_is_planned_after_cancelling_and_before_algorithm(mon
 
     def resolve_algorithm(_name, _session):
         def algorithm(_executor, inputs):
-            calls.append((inputs.symbol, inputs.target_volume, inputs.planned_delta))
-            assert inputs.execution_target(6) == 4
-            assert inputs.execution_target(2) == 2
+            calls.append((inputs.symbol, inputs.target_volume))
             current.positions[0].volume = inputs.target_volume
             current.positions[0].available_volume = 0
             return AlgorithmResult(
@@ -567,7 +565,7 @@ def test_reduction_quantity_is_planned_after_cancelling_and_before_algorithm(mon
         )
     )
 
-    assert calls == ([("rb2610", 3, -2)] if available else [])
+    assert calls == ([("rb2610", 3)] if available else [])
     assert output.symbol_results["rb2610"].status == expected
     assert output.symbol_results["rb2610"].target_volume == 2
     assert output.symbol_results["rb2610"].final_volume == 5 - available
