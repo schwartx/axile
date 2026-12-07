@@ -116,6 +116,7 @@ export interface TargetChange {
   quantityMode: boolean
   rows: { symbol: string; last: number | null; curr: number; strategy: number | null }[]
   algorithm: string | null
+  priceStrategy: string | null
   algoParams: string | null
   algorithmSelection: string | null
   forbidden: string[]
@@ -483,8 +484,6 @@ function buildSymbolChain(
 function algoParamsText(params: Dict | null): string | null {
   if (!params) return null
   const parts: string[] = []
-  const strategy = asStr(params.price_strategy)
-  if (strategy) parts.push(strategy)
   const closeType = asStr(params.close_order_type)
   const openType = asStr(params.open_order_type)
   if (closeType === 'LIMIT' || closeType === 'MARKET') parts.push(`平仓${closeType === 'MARKET' ? '市价' : '限价'}`)
@@ -520,6 +519,7 @@ function buildTargetChange(artifacts: ExecutionArtifact[]): TargetChange | null 
     rows,
     quantityMode: (target?.target_mode ?? stdInput?.target_mode) === 'quantity',
     algorithm: asStr(algo?.method) || null,
+    priceStrategy: asStr(asDict(algo?.params)?.price_strategy) || null,
     algoParams: algoParamsText(asDict(algo?.params)),
     algorithmSelection: selection
       ? (start && end ? `命中 ${algorithmTimeLabel(start, end)}（北京时间）` : '使用平时的算法')

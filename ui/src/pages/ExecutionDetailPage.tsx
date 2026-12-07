@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { executionEventPhase, isActiveExecution, laterPhase, phaseIndex } from '@/features/dashboard/execProgress'
 import { useLiveOrders } from '@/stores/liveOrders'
 import { useLocation, useParams } from 'react-router'
+import { ExecutionActionsTable } from '@/features/history/ExecutionEvidence'
 import { Card } from '@/components/ui/Card'
 import { SkeletonLines } from '@/components/ui/Skeleton'
 import { NumberTicker } from '@/components/ui/NumberTicker'
@@ -16,7 +17,6 @@ import { readEvidencePages, type EvidencePage } from '@/features/history/executi
 import { ErrorCopyButton } from '@/components/ui/ErrorDetailsContent'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { SizingEvidence } from '@/features/account/SizingEvidence'
-import { quantityText, weightText } from '@/features/account/sizingEvidenceModel'
 import { usePolling } from '@/lib/hooks/usePolling'
 import { getExecutionDetail, getExecutionArtifacts, getExecutionEvents, getExecutionStatus } from '@/lib/api/executions'
 import { shortErrorReason } from '@/lib/errorInfo'
@@ -28,7 +28,6 @@ import {
   formatOrderTradeCounts,
   hasPendingOrderTerminals,
   SOURCE_DEGRADED_LABEL,
-  type ChainAction,
   type ExecutionDetailModel,
   type SymbolChain,
 } from '@/features/account/executionDetail'
@@ -52,17 +51,6 @@ const LIQUIDITY_LABEL: Record<string, string> = { passive: '被动', aggressive:
 const ORDER_TYPE_LABEL: Record<string, string> = { LIMIT: '限价', MARKET: '市价' }
 /** 执行类型文案。 */
 const KIND_LABEL: Record<string, string> = { rebalance: '调仓', clear_positions: '清仓' }
-/** 逐只动作标签。 */
-const ACTION_LABEL: Record<ChainAction, string> = {
-  reduce: '减仓',
-  increase: '加仓',
-  open: '建仓',
-  close: '清仓',
-  flip: '翻向',
-  aligned: '到位',
-  skipped: '跳过',
-  failed: '失败',
-}
 /**
  * 脊柱节点圆点着色。
  *
@@ -210,51 +198,6 @@ function SnapshotNote({ m, assetLabel }: { m: ExecutionDetailModel; assetLabel: 
   return <div className="mt-2 rounded bg-warn-soft px-2.5 py-1.5 text-[13.5px] text-warn">{note}</div>
 }
 
-/** ② 目标变化段：回答「为什么调」。 */
-function TargetChangeView({ m, units }: { m: ExecutionDetailModel; units: DisplayUnits }) {
-  const tc = m.targetChange
-  if (!tc) return null
-  const targetText = (value: number) => {
-    const label = tc.quantityMode ? quantityText(value, units.quantity_label) : weightText(value)
-    return <span className={directionChip(label === '空仓' ? 0 : value)}>{label}</span>
-  }
-  return (
-    <div className="mb-4">
-      <div className="mb-2 text-xs font-semibold tracking-wide text-ink-3">目标变化</div>
-      <div className="num text-[14px] text-ink-2">
-        {tc.rows.map((r) => (
-          <span key={r.symbol} className="mr-4 inline-block">
-            {r.symbol}{' '}
-            {r.strategy != null ? (
-              <>
-                <span className="text-ink-3">策略 {targetText(r.strategy)} → </span>
-                <span>账户 {targetText(r.curr)}</span>
-              </>
-            ) : (
-              <>
-                {r.last != null && <span className="text-ink-3">{targetText(r.last)} → </span>}
-                <span>{targetText(r.curr)}</span>
-              </>
-            )}
-          </span>
-        ))}
-      </div>
-      {(tc.algorithm || tc.algoParams) && (
-        <div className="mt-1.5 text-[13px] text-ink-3">
-          {[tc.algorithm, tc.algoParams].filter(Boolean).join(' · ')}
-        </div>
-      )}
-      {tc.algorithmSelection && <p className="mt-1 text-[13px] text-ink-3">{tc.algorithmSelection}</p>}
-      {(tc.forbidden.length > 0 || tc.risk.length > 0) && (
-        <div className="mt-1 text-[13px] text-warn">
-          {tc.forbidden.length > 0 && <span>禁止 {tc.forbidden.join('/')} </span>}
-          {tc.risk.length > 0 && <span>风控 {tc.risk.join('/')}</span>}
-        </div>
-      )}
-    </div>
-  )
-}
-
 /** 订单 → 成交 树（默认折叠的取证下钻）。 */
 function OrderTree({ orders, currency, units }: { orders: ExecOrder[]; currency: string; units: DisplayUnits }) {
   if (orders.length === 0) return null
@@ -323,14 +266,13 @@ function SymbolChainRow({
       <div className="flex items-baseline justify-between gap-3">
         <div className="flex items-baseline gap-2">
           <span className="text-[14.5px] font-medium">{s.symbol}</span>
-          {s.observedBefore != null && s.observedAfter != null && <span className="text-[12px] text-ink-3">{ACTION_LABEL[s.action]}</span>}
         </div>
         <span className={`text-[14px] font-semibold ${outcome.cls}`}>{outcome.node}</span>
       </div>
 
       {s.sizing ? (
         <div className="mt-1">
-          <SizingEvidence row={s.sizing} quantityLabel={units.quantity_label} currency={currency} />
+          <SizingEvidence compact row={s.sizing} quantityLabel={units.quantity_label} currency={currency} />
         </div>
       ) : !normalSkip && (
         <div className={`mt-1 text-[12.5px] ${s.inProgress ? 'text-ink-3' : 'text-warn'}`}>{s.inProgress ? '等待目标数量换算证据' : '当时未记录换算依据'}</div>
@@ -682,16 +624,26 @@ export function ExecutionDetailPage() {
         {liveOrders.length > 0 && (!orderStreamConnected || !orderSnapshot?.complete) && ' 委托更新中断，显示最后确认的委托。'}
       </p>}
 
+      {model && (
+        <Card className="mt-4 overflow-x-auto">
+          <ExecutionActionsTable model={model} units={units} currency={currency} />
+          {model.targetChange && (model.targetChange.forbidden.length > 0 || model.targetChange.risk.length > 0) && (
+            <div className="mt-1 text-[13px] text-warn">
+              {model.targetChange.forbidden.length > 0 && <span>禁止 {model.targetChange.forbidden.join('/')} </span>}
+              {model.targetChange.risk.length > 0 && <span>风控 {model.targetChange.risk.join('/')}</span>}
+            </div>
+          )}
+        </Card>
+      )}
       <Card className="mt-4 px-6 py-5">
         {loading && <SkeletonLines rows={5} />}
         <ErrorNotice intent="read" title="执行事件加载失败" error={events.error ?? events.data?.error} contextKey={executionId} onRetry={events.refresh} />
         <ErrorNotice intent="read" title="执行证据加载失败" error={detail.error ?? artifacts.error ?? artifacts.data?.error} contextKey={executionId} onRetry={() => { void detail.refresh(); void artifacts.refresh() }} />
         {model && (
           <>
-            <TargetChangeView m={model} units={quantityDisplayUnits(units)} />
             {model.symbols.length > 0 && !sessionClosed ? (
               <>
-                <div className="mb-2 text-xs font-semibold tracking-wide text-ink-3">{active ? '逐只执行进展' : '逐只结果'}</div>
+                {active && <div className="mb-2 text-xs font-semibold tracking-wide text-ink-3">逐只执行进展</div>}
                 {model.symbols.filter(s => model.conclusion.sessionScope === 'partial' || model.conclusion.state !== 'PARTIAL' || model.conclusion.symbols.length === 0 || model.conclusion.symbols.includes(s.symbol)).map((s) => {
                   const symbolUnits = quantityDisplayUnits(units)
                   return (

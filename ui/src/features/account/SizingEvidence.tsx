@@ -14,10 +14,12 @@ export function SizingEvidence({
   quantityLabel = '',
   currency = '',
   defaultExpanded = false,
+  compact = false,
 }: {
   row: TargetSizingRow
   quantityLabel?: string
   currency?: string
+  compact?: boolean
   defaultExpanded?: boolean
 }) {
   const [open, setOpen] = useState(defaultExpanded)
@@ -36,7 +38,7 @@ export function SizingEvidence({
         aria-controls={detailId}
         onClick={() => setOpen((value) => !value)}
       >
-        <span className="num min-w-0 flex-1 text-[13.5px] text-ink-2"><span className={directionChip(input === '空仓' ? 0 : inputValue)}>{input}</span> → <span className={directionChip(row.target_quantity)}>{quantityText(row.target_quantity, quantityLabel)}</span> · {reason}</span>
+        <span className="num min-w-0 flex-1 text-[13.5px] text-ink-2">{compact && !open ? `换算依据 · ${reason}` : <><span className={directionChip(input === '空仓' ? 0 : inputValue)}>{input}</span> → <span className={directionChip(row.target_quantity)}>{quantityText(row.target_quantity, quantityLabel)}</span> · {reason}</>}</span>
         <ChevronDown
           size={15}
           aria-hidden
