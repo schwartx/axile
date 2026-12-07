@@ -224,6 +224,25 @@ function OrderTree({ orders, currency, units, children }: { orders: ExecOrder[];
   )
 }
 
+function SymbolSummary({ s, units }: { s: SymbolChain; units: DisplayUnits }) {
+  const result = executionRecordView({ status: s.status })
+  const normalSkip = s.action === 'skipped' && !s.broken
+  const outcome = { cls: result.warning ? 'text-warn' : 'text-ink-2', node: s.inProgress ? '执行中 · 持仓待核对' : normalSkip ? '休市跳过' : s.status == null ? '结果待确认' : result.title }
+  const quantity = s.observedBefore != null && s.target != null && ['increase', 'reduce', 'open', 'close'].includes(s.action)
+    ? fmtQty(s.target - s.observedBefore, units) : undefined
+  const idle = s.action === 'aligned' && !s.inProgress && !s.broken && !s.filled && !s.orders.length
+  return (
+      <span className="inline-flex flex-wrap items-baseline gap-x-2 gap-y-1">
+        <span className="flex items-baseline gap-2">
+          <span className="text-[14.5px] font-medium">{s.symbol}</span>
+          <ActionChip action={s.action} quantity={quantity} />
+          {idle && s.observedAfter != null && <span className="text-xs text-ink-2">维持 {positionChip(s.observedAfter, units)}</span>}
+        </span>
+        <span className={`text-[14px] font-semibold ${outcome.cls}`}>{outcome.node}</span>
+      </span>
+  )
+}
+
 /** ③ 单只子链：意图 → 决策 → 成交 →（执行质量）→ 到位，可下钻因果动作流/订单成交。 */
 function SymbolChainRow({
   s,
@@ -243,9 +262,7 @@ function SymbolChainRow({
     s.attainedRatio == null ? null : (
       <NumberTicker value={s.attainedRatio * 100} format={{ minimumFractionDigits: 2, maximumFractionDigits: 2 }} suffix="%" />
     )
-  const result = executionRecordView({ status: s.status })
   const normalSkip = s.action === 'skipped' && !s.broken
-  const outcome = { cls: result.warning ? 'text-warn' : 'text-ink-2', node: s.inProgress ? '执行中 · 持仓待核对' : normalSkip ? '休市跳过' : s.status == null ? '结果待确认' : result.title }
   const sideText = s.side === 'sell' ? '卖' : s.side === 'buy' ? '买' : ''
   const driftNotable = Math.abs(s.drift) > 1e-6
   // 浮盈：当前水平取 after（无则回退 before）。未成交时前→后 Δ 纯为行情漂移、与执行无关，
@@ -260,21 +277,9 @@ function SymbolChainRow({
     quantityLabel: units.quantity_label, quantityMaxDecimals: units.quantity_max_decimals,
     priceLabel: priceUnits.price_label || currency,
   }, s.orders)
-  const quantity = s.observedBefore != null && s.target != null && ['increase', 'reduce', 'open', 'close'].includes(s.action)
-    ? fmtQty(s.target - s.observedBefore, units) : undefined
   const idle = s.action === 'aligned' && !s.inProgress && !s.broken && !s.filled && !s.orders.length
   const processSummary = idle ? '未执行' : s.filled !== 0 && sideText
     ? `${sideText === '买' ? '买到' : '卖出'} ${fmtQty(s.filled, units)}` : ''
-  const heading = (
-      <div className="flex flex-wrap items-baseline gap-3">
-        <div className="flex items-baseline gap-2">
-          <span className="text-[14.5px] font-medium">{s.symbol}</span>
-          <ActionChip action={s.action} quantity={quantity} />
-          {idle && s.observedAfter != null && <span className="text-xs text-ink-2">维持 {positionChip(s.observedAfter, units)}</span>}
-        </div>
-        <span className={`text-[14px] font-semibold ${outcome.cls}`}>{outcome.node}</span>
-      </div>
-  )
   const plannedDelta = s.target != null && s.observedBefore != null ? s.target - s.observedBefore : null
   const content = <>
       {s.reached === false && s.target != null && s.observedAfter != null &&
@@ -286,7 +291,7 @@ function SymbolChainRow({
         </div>
       )}
       {s.broken && s.reason && <div className="text-sm text-warn">{s.reason}</div>}
-      <div className="mt-3 grid grid-cols-[5rem_minmax(0,1fr)] items-baseline text-[13px]">
+      <div className="mt-2 first:mt-0 grid grid-cols-[4rem_minmax(0,1fr)] items-baseline text-[13px]">
         <span className="font-medium text-ink-1">下单依据</span>
         <div className="num flex flex-wrap items-baseline gap-x-2 text-ink-2">
           <span>执行前 {positionChip(s.observedBefore, units)}</span>
@@ -303,7 +308,7 @@ function SymbolChainRow({
         {algorithm && <div className="col-start-2 mt-1 text-ink-2">{algorithm}</div>}
       </div>
       {hasQuality && (
-        <div className="num mt-3 grid grid-cols-[5rem_minmax(0,1fr)] items-baseline text-[13px]">
+        <div className="num mt-2 grid grid-cols-[4rem_minmax(0,1fr)] items-baseline text-[13px]">
           <span className="font-medium">成交表现</span>
           <div>
           {tca.liquidity && <span className="text-ink-2">{LIQUIDITY_LABEL[tca.liquidity] ?? tca.liquidity}成交</span>}
@@ -323,15 +328,15 @@ function SymbolChainRow({
         </div>
       )}
 
-      <details open={initiallyOpen} className="group/process mt-3">
-        <summary className="grid cursor-pointer list-none grid-cols-[5rem_minmax(0,1fr)] items-baseline text-[13px] text-ink-2 [&::-webkit-details-marker]:hidden">
+      <details open={initiallyOpen} className="group/process mt-2">
+        <summary className="grid cursor-pointer list-none grid-cols-[4rem_minmax(0,1fr)] items-baseline text-[13px] text-ink-2 [&::-webkit-details-marker]:hidden">
           <span className="relative font-medium text-ink-1"><span aria-hidden="true" className="absolute -left-3 top-0 text-ink-3 group-open/process:rotate-90">▸</span>执行过程</span>
           <span>{processSummary}
           {timeline.duration != null && `，用了${timeline.duration < 1 ? '不到 1 秒' : '约 ' + formatDuration(timeline.duration)}`}
           {timeline.chases > 0 && `，中间追价 ${timeline.chases} 次`}
           </span>
         </summary>
-        <div className="mt-1 sm:ml-20">
+        <div className="mt-1 sm:ml-16">
         {timeline.steps.map((step, i) => {
           const prev = timeline.steps[i - 1]
           const delta = prev && !prev.dateConflict && !step.dateConflict ? (step.stamp - prev.stamp) / 1000 : null
@@ -378,8 +383,50 @@ function SymbolChainRow({
       </details>
   </>
   return (
-    <div className={`border-t border-line py-3 first:border-t-0 ${s.broken ? 'bg-warn-soft/50 -mx-6 px-6' : ''}`}>
-      {heading}{content}
+    <div className={`min-w-0 ${s.broken ? 'bg-warn-soft/50 -mx-4 px-4' : ''}`}>
+      {content}
+    </div>
+  )
+}
+
+function SymbolWorkspace({ model, currency, units, events }: {
+  model: ExecutionDetailModel; currency: string; units: DisplayUnits; events: ExecutionEvent[]
+}) {
+  const symbols = model.symbols
+  const [choice, setChoice] = useState<string | null>(null)
+  const selected = symbols.find(s => s.symbol === choice)
+    ?? symbols.find(s => s.broken || s.reached === false || s.positionPending)
+    ?? symbols.find(s => s.filled !== 0 || s.orders.some(o => o.trades.length > 0))
+    ?? symbols[0]
+  const config = model.targetChange
+  const method = selected.algorithm ?? config?.algorithm
+  const sameMethod = method?.toLowerCase() === config?.algorithm?.toLowerCase()
+  const algorithm = [method && algoLabel(method), sameMethod && config?.priceStrategy, sameMethod && config?.algoParams].filter(Boolean).join(' · ')
+  return (
+    <div className={`mt-4 grid items-start gap-3 ${model.spine.length ? 'lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]' : ''}`}>
+      <div role="tablist" aria-label="品种执行摘要" className="col-span-full flex flex-wrap gap-1">
+        {symbols.map((s, i) => <button key={s.symbol} id={`symbol-tab-${s.symbol}`} role="tab" type="button"
+          aria-selected={s === selected} aria-controls="execution-symbol-panel" tabIndex={s === selected ? 0 : -1}
+          className="relative max-w-full rounded-sm bg-bg-subtle px-3 pt-2 pb-2.5 text-left hover:bg-fill aria-selected:bg-fill aria-selected:after:absolute aria-selected:after:inset-x-1.5 aria-selected:after:bottom-0 aria-selected:after:h-0.5 aria-selected:after:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
+          onClick={() => setChoice(s.symbol)}
+          onKeyDown={event => {
+            const indices: Record<string, number> = { ArrowLeft: (i + symbols.length - 1) % symbols.length, ArrowRight: (i + 1) % symbols.length, Home: 0, End: symbols.length - 1 }
+            const next = indices[event.key]
+            if (next == null) return
+            event.preventDefault()
+            setChoice(symbols[next].symbol)
+            document.getElementById(`symbol-tab-${symbols[next].symbol}`)?.focus()
+          }}>
+          <SymbolSummary s={s} units={units} />
+        </button>)}
+      </div>
+      <Card className="min-w-0">
+        <div className="px-4 py-2" id="execution-symbol-panel" role="tabpanel" aria-labelledby={`symbol-tab-${selected.symbol}`} tabIndex={0}>
+          <SymbolChainRow key={selected.symbol} s={selected} currency={currency} units={units}
+            events={events.filter(e => e.symbol === selected.symbol)} algorithm={algorithm} initiallyOpen />
+        </div>
+      </Card>
+      <Spine m={model} />
     </div>
   )
 }
@@ -388,7 +435,7 @@ function SymbolChainRow({
 function Spine({ m }: { m: ExecutionDetailModel }) {
   if (m.spine.length === 0) return null
   return (
-    <div className="mt-5">
+    <Card className="min-w-0 px-5 py-4">
       <div className="mb-2 text-xs font-semibold tracking-wide text-ink-3">执行链路</div>
       <div className="relative pl-[22px]">
         <div className="absolute left-1.5 top-1.5 bottom-1.5 w-0.5 bg-line" />
@@ -404,7 +451,7 @@ function Spine({ m }: { m: ExecutionDetailModel }) {
           </div>
         ))}
       </div>
-    </div>
+    </Card>
   )
 }
 
@@ -522,8 +569,6 @@ export function ExecutionDetailPage() {
   const orderStreamConnected = useLiveOrders(s => s.connected)
   const liveOrders = orderSnapshot?.data.filter(order => order.execution_id === executionId) ?? []
   const model = hasAnyData ? buildExecutionDetail(rawEvents, artifacts.data?.data ?? [], status.data, detail.data, liveOrders) : null
-  const visibleSymbols = model ? model.symbols.filter(s => model.conclusion.sessionScope === 'partial' || model.conclusion.state !== 'PARTIAL' || model.conclusion.symbols.length === 0 || model.conclusion.symbols.includes(s.symbol)) : []
-  const firstExpanded = visibleSymbols.find(s => s.broken || s.reached === false || s.positionPending) ?? visibleSymbols.find(s => s.filled !== 0 || s.orders.some(o => o.trades.length > 0))
   const sessionClosed = model?.conclusion.sessionScope === 'all'
   const eventPhase = executionEventPhase(rawEvents, sessionClosed)
   const observedPhase = laterPhase(eventPhase, laterPhase(status.data?.progress?.phase, isLive && active ? running?.phase : null))
@@ -599,45 +644,21 @@ export function ExecutionDetailPage() {
           )}
         </Card>
       )}
-      <Card className="mt-4 px-6 py-5">
         {loading && <SkeletonLines rows={5} />}
         <ErrorNotice intent="read" title="执行事件加载失败" error={events.error ?? events.data?.error} contextKey={executionId} onRetry={events.refresh} />
         <ErrorNotice intent="read" title="执行证据加载失败" error={detail.error ?? artifacts.error ?? artifacts.data?.error} contextKey={executionId} onRetry={() => { void detail.refresh(); void artifacts.refresh() }} />
-        {model && (
-          <>
-            {model.symbols.length > 0 && !sessionClosed ? (
-              <>
-                {active && <div className="mb-2 text-xs font-semibold tracking-wide text-ink-3">逐只执行进展</div>}
-                {visibleSymbols.map((s) => {
-                  const config = model.targetChange
-                  const method = s.algorithm ?? config?.algorithm
-                  const sameMethod = method?.toLowerCase() === config?.algorithm?.toLowerCase()
-                  const algorithm = [method && algoLabel(method), sameMethod && config?.priceStrategy, sameMethod && config?.algoParams].filter(Boolean).join(' · ')
-                  const symbolUnits = quantityDisplayUnits(units)
-                  return (
-                    <SymbolChainRow
-                      key={s.symbol}
-                      s={s}
-                      currency={currency}
-                      units={symbolUnits}
-                      events={rawEvents.filter(e => e.symbol === s.symbol)}
-                      initiallyOpen={s === firstExpanded}
-                      algorithm={algorithm}
-                    />
-                  )
-                })}
-              </>
-            ) : (
+      {model && model.symbols.length > 0 && !sessionClosed ? (
+        <SymbolWorkspace key={executionId} model={model} currency={currency} units={quantityDisplayUnits(units)} events={rawEvents} />
+      ) : model && <>
+        <Card className="mt-4 px-6 py-5">
               <p className="text-[14px] text-ink-3">
                 {model.task?.status === 'FAILED' && model.task.started_at == null
                   ? '执行未进入执行链路，未产生逐只结果和账户快照。'
                   : sessionClosed ? '本次未下单，无逐品种执行结果。' : active ? '正在准备本次执行，目标和委托信息将陆续显示。' : '本次执行未产生逐只对账。'}
               </p>
-            )}
-            <Spine m={model} />
-          </>
-        )}
-      </Card>
+        </Card>
+        <Spine m={model} />
+      </>}
     </section>
   )
 }
