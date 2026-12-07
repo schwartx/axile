@@ -278,14 +278,12 @@ function SymbolChainRow({
       {s.broken && s.reason && <div className="text-sm text-warn">{s.reason}</div>}
       <div className="mt-2 first:mt-0 grid grid-cols-[4rem_minmax(0,1fr)] items-baseline text-[13px]">
         <span className="font-medium text-ink-1">下单依据</span>
-        <div className="num flex flex-wrap items-baseline gap-x-2 text-ink-2">
+        <div className="num flex flex-wrap items-center gap-x-2 text-ink-2">
           <span>执行前 {positionChip(s.observedBefore, units)}</span>
           <span>目标 {positionChip(s.target, units)}</span>
           {plannedDelta != null && plannedDelta !== 0 && <span>需{plannedDelta > 0 ? '买' : '卖'} {fmtQty(plannedDelta, units)}</span>}
           {s.sizing ? (
-            <div className="mt-1">
-              <SizingEvidence compact row={s.sizing} quantityLabel={units.quantity_label} currency={currency} />
-            </div>
+            <SizingEvidence compact row={s.sizing} quantityLabel={units.quantity_label} currency={currency} />
           ) : !normalSkip && (
             <div className={`mt-1 text-[12.5px] ${s.inProgress ? 'text-ink-3' : 'text-warn'}`}>{s.inProgress ? '等待目标数量换算证据' : '当时未记录换算依据'}</div>
           )}
