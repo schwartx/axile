@@ -115,7 +115,7 @@ class FuturesCloseRuntimeMixin:
                     )
                     break
             delta = volume if direction == OrderDirection.BUY else -volume
-            leg = replace(algorithm_input, target_volume=position.net + delta, planned_delta=delta)
+            leg = replace(algorithm_input, target_volume=position.net + delta)
             session.futures_order = (direction, offset, protect_today)
             try:
                 result = algorithm(executor, leg)

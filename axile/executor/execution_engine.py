@@ -1361,7 +1361,7 @@ class ExecutionEngine:
 
         executable_delta = -quantity if delta < 0 else quantity
         executable_target = target if quantity == abs(delta) else current + executable_delta
-        command = replace(task.algorithm_input, target_volume=executable_target, planned_delta=executable_delta)
+        command = replace(task.algorithm_input, target_volume=executable_target)
         return replace(task, algorithm_input=command)
 
     def _run_phase_two_dispatch(
