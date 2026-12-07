@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'bun:test'
 
-import { buildSymbolActionStream } from './actionStream'
-import type { ExecutionEvent } from '@/types/api'
+import { buildSymbolActionStream, symbolTimeline } from './actionStream'
+import type { ExecOrder, ExecutionEvent } from '@/types/api'
 
 /** 造一条最小可用的执行事件。 */
 function ev(patch: Partial<ExecutionEvent>): ExecutionEvent {
@@ -74,10 +74,11 @@ describe('buildSymbolActionStream', () => {
     )
 
     expect(lines.map((l) => l.text)).toEqual([
-      '决策 · 目标仓 0.0756 · single-maker · 1 单 · 调仓完成',
+      '决策 · 目标仓 多 0.0756 · single-maker · 1 单 · 调仓完成',
       '挂单 买 0.0756 @61,990',
       '成交 买 0.0756/0.0756 @62,000',
     ])
+    expect(lines.map(l => l.chip?.label)).toEqual(['多 0.0756', '买 0.0756', '买 0.0756/0.0756'])
     expect(lines.every((l) => l.symbol === null)).toBe(true)
     // 三态：决策/挂单为中性过程步，成交为 accent 蓝正向确认，均非断点
     expect(lines.map((l) => [l.good, l.broken])).toEqual([
@@ -174,4 +175,42 @@ describe('平仓规则审计', () => {
 it('UTC事件时间显示为上海本地时间', () => {
   const lines = buildSymbolActionStream([ev({ ts_local_created: '2026-01-01T16:30:00.123456Z' })], 'rb2610')
   expect(lines[0].time).toBe('00:30:00')
+})
+
+it('动作流展示持仓核对依据的订单状态，未知事件保留类型', () => {
+  const lines = buildSymbolActionStream([
+    ev({ event_type: 'position_checkpoint', details: { orders: [{ status: '已撤销', filled_volume: 0, volume: 1 }] } }),
+    ev({ event_type: 'new_event' }),
+  ], 'rb2610', { quantityLabel: '手' })
+  expect(lines.map(line => line.text)).toEqual(['订单状态已记录 · 已撤销 · 成交 0/1 手', 'new_event'])
+})
+
+it('按跨分钟的真实间隔展示追价和逐笔成交，重复检查点只记一次撤单', () => {
+  const event = (type: string, time: string, details: ExecutionEvent['details']) =>
+    ev({ event_type: type, ts_local_created: '2026-12-04T' + time, details })
+  const checkpoint = { orders: [{ order_id: 'old', status: '已撤销', volume: 1, filled_volume: 0 }] }
+  const events = [
+    event('order_submitted', '21:21:58', { order: { direction: 'BUY', volume: 1, price: 2173 } }),
+    event('position_checkpoint', '21:22:01', checkpoint),
+    event('order_submitted', '21:22:02', { chase: { to_price: 2174 } }),
+    event('position_checkpoint', '21:22:03', checkpoint),
+    event('symbol_decision_made', '21:22:18', {}),
+  ]
+  const order = { order_id: 'new', side: 'buy', trades: [{ volume: 1, price: 2174, time: '2026-12-04T13:22:02Z' }] } as ExecOrder
+  const result = symbolTimeline(events, { quantityLabel: '手' }, [order])
+  expect(result.duration).toBe(4)
+  expect(result.chases).toBe(1)
+  expect(result.steps.map(s => s.text)).toEqual(['挂单 买 1 手 @2,173', '未成交，撤单', '追价 → @2,174', '成交 买 1 手 @2,174'])
+  expect(symbolTimeline(events, {}, []).duration).toBeNull()
+})
+
+it('成交日期晚于同单已成交回报时采用首次确认时刻，真实跨日成交保留耗时', () => {
+  const submit = ev({ ts_local_created: '2026-12-04T21:21:58', event_type: 'order_submitted' })
+  const terminal = ev({ ts_local_created: '2026-12-04T21:22:02', event_type: 'position_checkpoint', details: { orders: [{ order_id: 'o', status: '已成交' }] } })
+  const order = { order_id: 'o', trades: [{ time: '2026-12-05T21:22:02', volume: 1, price: 2174 }], side: 'buy' } as ExecOrder
+  const timeline = symbolTimeline([submit, terminal], {}, [order])
+  expect(timeline.duration).toBe(4)
+  expect(timeline.steps.at(-1)?.text).toBe('收到成交回报 买 1 @2,174')
+  expect(timeline.steps.at(-1)?.dateConflict).toBe(false)
+  expect(symbolTimeline([submit, { ...terminal, ts_local_created: '2026-12-05T21:22:03' }], {}, [order]).duration).toBe(86404)
 })

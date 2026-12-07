@@ -14,6 +14,7 @@ import { PHASES, phaseIndex } from '@/features/dashboard/execProgress'
  */
 export function PhaseBar({ phase, running = true, stale = false }: { phase: string | null; running?: boolean; stale?: boolean }) {
   const cur = phaseIndex(phase)
+  const pastColor = running ? 'bg-accent' : 'bg-border-strong'
   return (
     <div role="group" aria-label="执行阶段" className="mt-3 flex items-center">
       {PHASES.map((p, i) => {
@@ -23,20 +24,20 @@ export function PhaseBar({ phase, running = true, stale = false }: { phase: stri
           <div key={p.key} className="flex flex-1 flex-col items-center gap-1.5 first:items-start last:items-end">
             <div className="flex w-full items-center">
               {/* 左连接线（首列无） */}
-              {i > 0 && <div className={`h-0.5 flex-1 ${i <= cur ? 'bg-accent' : 'bg-line'}`} />}
+              {i > 0 && <div className={`h-0.5 flex-1 ${i <= cur ? pastColor : 'bg-line'}`} />}
               <div
                 aria-current={active ? 'step' : undefined}
                 aria-label={p.label}
                 className={`h-2.5 w-2.5 flex-none rounded-full ${
                   done
-                    ? 'bg-accent'
+                    ? pastColor
                     : active
                       ? `bg-accent ${running && !stale ? 'shadow-[0_0_0_3px_var(--color-accent-soft)] motion-safe:animate-pulse' : ''}`
                       : 'border-2 border-border-strong bg-surface'
                 }`}
               />
               {/* 右连接线（末列无） */}
-              {i < PHASES.length - 1 && <div className={`h-0.5 flex-1 ${i < cur ? 'bg-accent' : 'bg-line'}`} />}
+              {i < PHASES.length - 1 && <div className={`h-0.5 flex-1 ${i < cur ? pastColor : 'bg-line'}`} />}
             </div>
             <span className={`text-[12px] ${active ? 'font-semibold text-accent' : done ? 'text-ink-2' : 'text-ink-3'}`}>
               {p.label}

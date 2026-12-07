@@ -341,7 +341,7 @@ describe('buildExecutionDetail · 目标变化', () => {
     const tc = buildExecutionDetail(events, artifacts, null, summary).targetChange
     expect(tc?.rows).toEqual([{ symbol: 'ag2612', curr: 0.9, last: 1.5, strategy: null }])
     expect(tc?.algorithm).toBe('SINGLE-MAKER')
-    expect(tc?.algoParams).toContain('PASSIVE')
+    expect(tc?.priceStrategy).toBe('PASSIVE')
     expect(tc?.algoParams).toContain('追价')
   })
 })
