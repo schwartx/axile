@@ -1,3 +1,4 @@
+import { directionChip } from '@/components/ui/directionChip'
 import { shanghaiLabel } from '@/features/history/costs'
 import { isDegradedSnapshotSource } from '@/features/account/accountSnapshot'
 import { lossClass } from '@/features/history/costs'
@@ -111,6 +112,11 @@ function fmtPosition(v: number | null, units: DisplayUnits): string {
   return v == null ? '—' : `${v < 0 ? '−' : ''}${fmtQty(v, units)}`
 }
 
+function positionChip(value: number | null, units: DisplayUnits) {
+  const side = value == null || value === 0 ? '' : value > 0 ? '多 ' : '空 '
+  return <span className={directionChip(value)}>{value == null ? '—' : side + fmtQty(value, units)}</span>
+}
+
 /** 权益金额：两位小数、千分位。 */
 function fmtEquity(v: number | null): string {
   return v == null ? '—' : v.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
@@ -208,9 +214,10 @@ function SnapshotNote({ m, assetLabel }: { m: ExecutionDetailModel; assetLabel: 
 function TargetChangeView({ m, units }: { m: ExecutionDetailModel; units: DisplayUnits }) {
   const tc = m.targetChange
   if (!tc) return null
-  const targetText = (value: number) => tc.quantityMode
-    ? quantityText(value, units.quantity_label)
-    : weightText(value)
+  const targetText = (value: number) => {
+    const label = tc.quantityMode ? quantityText(value, units.quantity_label) : weightText(value)
+    return <span className={directionChip(label === '空仓' ? 0 : value)}>{label}</span>
+  }
   return (
     <div className="mb-4">
       <div className="mb-2 text-xs font-semibold tracking-wide text-ink-3">目标变化</div>
@@ -262,14 +269,14 @@ function OrderTree({ orders, currency, units }: { orders: ExecOrder[]; currency:
         {orders.map((o) => (
           <div key={o.order_id} className="num py-1 text-[12.5px]">
             <div className="text-ink-2">
-              {o.side === 'sell' ? '卖' : o.side === 'buy' ? '买' : ''} {ORDER_TYPE_LABEL[o.order_type] ?? o.order_type}
+              {(o.side === 'buy' || o.side === 'sell') && <span className={directionChip(o.side === 'buy' ? 1 : -1)}>{o.side === 'buy' ? '买' : '卖'}</span>} {ORDER_TYPE_LABEL[o.order_type] ?? o.order_type}
               {o.order_type !== 'MARKET' && o.price != null && <span> @{fmtPrice(o.price, units, currency)}</span>}
               {' · '}成交 {fmtQty(o.filled_volume ?? 0, units, false)}/{fmtQty(o.volume ?? 0, units)}
               {o.status && <span className="text-ink-3"> · {o.status}</span>}
               {o.client_order_id && <span className="text-ink-3"> · {o.client_order_id}</span>}
             </div>
             {o.trades.map((t, i) => (
-              <div key={i} className="pl-3 text-ink-3">
+              <div key={i} className="pl-3 text-ink-2">
                 成交 {fmtQty(t.volume ?? 0, units)} @{fmtPrice(t.price ?? 0, units, currency)}
                 {t.time && <span> · {shanghaiLabel(t.time).slice(11, 19)}</span>}
               </div>
@@ -293,7 +300,6 @@ function SymbolChainRow({
   units: DisplayUnits
   lines: ActionLine[]
 }) {
-  // 到位=accent 蓝 ✓（正向确认，蓝≠红绿故不撞涨跌）；未到位/欠量=琥珀 ⚠。
   // 到位比例随成交推进而变，用 NumberTicker 里程表式滚动（仅 isLive 轮询下值真变时才动，完成态静止）。
   const ratioNode =
     s.attainedRatio == null ? null : (
@@ -301,7 +307,7 @@ function SymbolChainRow({
     )
   const result = executionRecordView({ status: s.status })
   const normalSkip = s.action === 'skipped' && !s.broken
-  const outcome = { cls: result.warning ? 'text-warn' : 'text-ink-3', node: s.inProgress ? '执行中 · 持仓待核对' : normalSkip ? '休市跳过' : s.status == null ? '结果待确认' : result.title }
+  const outcome = { cls: result.warning ? 'text-warn' : 'text-ink-2', node: s.inProgress ? '执行中 · 持仓待核对' : normalSkip ? '休市跳过' : s.status == null ? '结果待确认' : result.title }
   const sideText = s.side === 'sell' ? '卖' : s.side === 'buy' ? '买' : ''
   const driftNotable = Math.abs(s.drift) > 1e-6
   // 浮盈：当前水平取 after（无则回退 before）。未成交时前→后 Δ 纯为行情漂移、与执行无关，
@@ -329,10 +335,10 @@ function SymbolChainRow({
       ) : !normalSkip && (
         <div className={`mt-1 text-[12.5px] ${s.inProgress ? 'text-ink-3' : 'text-warn'}`}>{s.inProgress ? '等待目标数量换算证据' : '当时未记录换算依据'}</div>
       )}
-      <div className="num mt-0.5 text-[13px] text-ink-3">
-        实际 {fmtPosition(s.observedBefore, units)} → {fmtPosition(s.observedAfter, units)}
-        {s.target != null && <span> · 可执行目标 {fmtPosition(s.target, units)}</span>}
-        {ratioNode != null && <span> · 到位比例 {ratioNode}</span>}
+      <div className="num mt-0.5 text-[13px] text-ink-2">
+        实际 {positionChip(s.observedBefore, units)} → {positionChip(s.observedAfter, units)}
+        {s.target != null && <span> · 可执行目标 {positionChip(s.target, units)}</span>}
+        {ratioNode != null && <span> · 到位比例 <span className={s.reached === false ? 'text-warn' : 'text-ink-1'}>{ratioNode}</span></span>}
         {s.target != null && s.observedAfter != null && s.reached === false && <span> · 差额 {fmtPosition(s.target - s.observedAfter, units)}</span>}
       </div>
 
@@ -346,7 +352,7 @@ function SymbolChainRow({
       {s.side !== 'none' && s.filled !== 0 && (
         <div className="num mt-0.5 text-[13.5px] text-ink-3">
           {s.algorithm && <span>{s.algorithm} · </span>}
-          {sideText} {fmtQty(s.filled, units)}
+          <span className={directionChip(s.side === 'buy' ? 1 : -1)}>{sideText} {fmtQty(s.filled, units)}</span>
           {s.avgPrice != null && <span> @{fmtPrice(s.avgPrice, priceUnits, currency)}</span>}
           <span className="text-ink-2">
             {' '}（≈{s.filledValue == null ? '—' : withCurrency(fmtMoney(s.filledValue), s.valueCurrency || units.notional_label || currency)}）
@@ -361,15 +367,15 @@ function SymbolChainRow({
         <div className="num mt-0.5 text-[13px]">
           {tca.liquidity && <span className="text-ink-2">{LIQUIDITY_LABEL[tca.liquidity] ?? tca.liquidity}</span>}
           {tca.slippage_bps != null && (
-            <span className={lossClass(-tca.slippage_bps)}>
-              {tca.liquidity ? ' · ' : ''}滑点损耗 {fmtBps(-tca.slippage_bps)}
+            <span className="text-ink-2">
+              {tca.liquidity ? ' · ' : ''}滑点损耗 <span className={lossClass(-tca.slippage_bps)}>{fmtBps(-tca.slippage_bps)}</span>
             </span>
           )}
-          <span className="text-ink-3">
+          <span className="text-ink-2">
             {tca.liquidity || tca.slippage_bps != null ? ' · ' : ''}
             {formatOrderTradeCounts(tca.n_orders, tca.n_trades, s.filled !== 0)}
             {tca.fill_ratio != null && tca.fill_ratio < 0.999 && (
-              <span className="text-warn"> · 成交率 {(tca.fill_ratio * 100).toFixed(0)}%</span>
+              <span> · 成交率 {(tca.fill_ratio * 100).toFixed(0)}%</span>
             )}
           </span>
         </div>
@@ -446,8 +452,9 @@ function SymbolActionStream({
         {lines.map((l) => (
           <div key={l.key} className="num flex items-baseline gap-2 py-0.5 text-[13px]">
             {l.time && <span className="w-16 flex-none text-ink-3">{l.time}</span>}
-            {/* 三态：琥珀断点 / accent 蓝正向确认(成交·对账成功) / 中性过程步 */}
-            <span className={l.broken ? 'font-medium text-warn' : l.good ? 'text-accent' : 'text-ink-2'}>{l.text}</span>
+            <span className={l.broken ? 'font-medium text-warn' : 'text-ink-2'}>
+              {l.chip ? <>{l.chip.prefix}<span className={directionChip(l.chip.direction)}>{l.chip.label}</span>{l.chip.suffix}</> : l.text}
+            </span>
           </div>
         ))}
         <OrderTree orders={orders} currency={currency} units={units} />

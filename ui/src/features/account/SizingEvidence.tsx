@@ -1,3 +1,4 @@
+import { directionChip } from '@/components/ui/directionChip'
 import { useId, useState } from 'react'
 import { ChevronDown } from 'lucide-react'
 import {
@@ -22,8 +23,8 @@ export function SizingEvidence({
   const [open, setOpen] = useState(defaultExpanded)
   const detailId = useId()
   const reason = sizingReasonText(row, quantityLabel)
-  const input = row.sizing_mode === 'quantity' ? quantityText(row.raw_quantity ?? row.account_weight, quantityLabel) : weightText(row.account_weight)
-  const summary = `${input} → ${quantityText(row.target_quantity, quantityLabel)} · ${reason}`
+  const inputValue = row.sizing_mode === 'quantity' ? row.raw_quantity ?? row.account_weight : row.account_weight
+  const input = row.sizing_mode === 'quantity' ? quantityText(inputValue, quantityLabel) : weightText(row.account_weight)
   const formulas = sizingFormulas(row, quantityLabel, currency)
 
   return (
@@ -35,7 +36,7 @@ export function SizingEvidence({
         aria-controls={detailId}
         onClick={() => setOpen((value) => !value)}
       >
-        <span className="num min-w-0 flex-1 text-[13.5px] text-ink-2">{summary}</span>
+        <span className="num min-w-0 flex-1 text-[13.5px] text-ink-2"><span className={directionChip(input === '空仓' ? 0 : inputValue)}>{input}</span> → <span className={directionChip(row.target_quantity)}>{quantityText(row.target_quantity, quantityLabel)}</span> · {reason}</span>
         <ChevronDown
           size={15}
           aria-hidden

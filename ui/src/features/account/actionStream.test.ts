@@ -74,10 +74,11 @@ describe('buildSymbolActionStream', () => {
     )
 
     expect(lines.map((l) => l.text)).toEqual([
-      '决策 · 目标仓 0.0756 · single-maker · 1 单 · 调仓完成',
+      '决策 · 目标仓 多 0.0756 · single-maker · 1 单 · 调仓完成',
       '挂单 买 0.0756 @61,990',
       '成交 买 0.0756/0.0756 @62,000',
     ])
+    expect(lines.map(l => l.chip?.label)).toEqual(['多 0.0756', '买 0.0756', '买 0.0756/0.0756'])
     expect(lines.every((l) => l.symbol === null)).toBe(true)
     // 三态：决策/挂单为中性过程步，成交为 accent 蓝正向确认，均非断点
     expect(lines.map((l) => [l.good, l.broken])).toEqual([
@@ -174,4 +175,12 @@ describe('平仓规则审计', () => {
 it('UTC事件时间显示为上海本地时间', () => {
   const lines = buildSymbolActionStream([ev({ ts_local_created: '2026-01-01T16:30:00.123456Z' })], 'rb2610')
   expect(lines[0].time).toBe('00:30:00')
+})
+
+it('动作流展示持仓核对依据的订单状态，未知事件保留类型', () => {
+  const lines = buildSymbolActionStream([
+    ev({ event_type: 'position_checkpoint', details: { orders: [{ status: '已撤销', filled_volume: 0, volume: 1 }] } }),
+    ev({ event_type: 'new_event' }),
+  ], 'rb2610', { quantityLabel: '手' })
+  expect(lines.map(line => line.text)).toEqual(['订单状态已记录 · 已撤销 · 成交 0/1 手', 'new_event'])
 })

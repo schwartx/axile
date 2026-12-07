@@ -1,3 +1,4 @@
+import { directionChip } from '@/components/ui/directionChip'
 import { describeFailureText } from '@/features/account/failureReason'
 import { useState, type ReactNode } from 'react'
 import { JournalEvidenceTable, JournalLoadingRow } from '@/components/ui/JournalRecord'
@@ -13,11 +14,6 @@ const chip = 'inline-block rounded-chip px-2 py-0.5 text-xs'
 const increase = 'bg-position-increase/10 text-position-increase'
 const reduce = 'bg-position-reduce/10 text-position-reduce'
 const neutral = 'bg-fill text-ink-2'
-function positionTone(n: number | null) {
-  if (n == null || n === 0) return neutral
-  return n > 0 ? 'bg-up/15 text-up' : 'bg-down/15 text-down'
-}
-
 const actionTone = { open: increase, increase, close: reduce, reduce, aligned: neutral, flip: neutral, skipped: neutral }
 
 function ActionRow({ row, unit }: { row: SymbolChain; unit: string }) {
@@ -39,14 +35,14 @@ function ActionRow({ row, unit }: { row: SymbolChain; unit: string }) {
   const loss = row.tca?.slippage_bps == null ? null : -row.tca.slippage_bps
   const status = incomplete ? '未完成' : row.action === 'skipped' ? '跳过' : row.reached === true ? '已到位' : '到位状态未知'
   return <tr className="border-t border-line">
-    <td>{row.symbol}<span className={`ms-2 ${chip} ${positionTone(after)}`}>{after == null ? '方向未知' : direction(after)}</span></td>
+    <td>{row.symbol}<span className={`ms-2 ${directionChip(after)}`}>{after == null ? '方向未知' : direction(after)}</span></td>
     <td>
       {plan && <span className={`me-2 ${chip} ${actionTone[plan]}`}>{[actions[plan], plannedQty].filter(Boolean).join(' ')}</span>}
       <span className="num text-ink-2">{planPosition(before)} → {planPosition(target)}</span>
     </td>
     <td className="whitespace-normal">
       <span className={incomplete ? `${chip} bg-warn-soft text-warn` : 'text-ink-2'}>{status}</span>
-      <span className="ms-2">{filled !== 0 ? <span className={`${chip} ${positionTone(filled)}`}>{fills}</span> : fills}，{after == null ? '执行后持仓未知' : `${before === after ? '仍持' : '现持'} ${qty(after)}`}{gap != null && gap > 0 && `，距目标 ${qty(gap)}`}</span>
+      <span className="ms-2">{filled !== 0 ? <span className={directionChip(filled)}>{fills}</span> : fills}，{after == null ? '执行后持仓未知' : `${before === after ? '仍持' : '现持'} ${qty(after)}`}{gap != null && gap > 0 && `，距目标 ${qty(gap)}`}</span>
       {reason && <div className="text-xs text-ink-2">{reason}</div>}
     </td>
     <td className="num">{amount(row.tca?.arrival_mid ?? null)} → {amount(row.avgPrice)}

@@ -25,6 +25,7 @@ export interface ActionLine {
   symbol: string | null
   /** 动词短语文案。 */
   text: string
+  chip?: { prefix: string; label: string; suffix: string; direction: number }
   status: 'INFO' | 'SUCCESS' | 'WARNING' | 'ERROR'
   /** 断点（失败/跳过/撤销/拒单）：供 UI 变红。 */
   broken: boolean
@@ -98,31 +99,39 @@ const COMPLETION_LABEL: Record<string, string> = {
   NOOP: '空跑',
 }
 
+type ActionText = Pick<ActionLine, 'text' | 'chip'>
+
+function taggedText(prefix: string, label: string, suffix: string, direction: number): ActionText {
+  return { text: prefix + label + suffix, chip: { prefix, label, suffix, direction } }
+}
+
+function orderText(action: string, side: string, qty: string, suffix = ''): ActionText {
+  if (!side) return { text: action + (qty ? ' ' + qty : '') + suffix }
+  return taggedText(action + ' ', [side, qty].filter(Boolean).join(' '), suffix, side === '买' ? 1 : -1)
+}
+
 /** 单条 `symbol_decision_made` → 文案（目标仓 + 算法 + 单数，失败带原因）。 */
-function decisionText(e: ExecutionEvent, units: ActionDisplayUnits): string {
+function decisionText(e: ExecutionEvent, units: ActionDisplayUnits): ActionText {
   const d = asDict(asDict(e.details)?.decision)
-  const target = fmtQty(asNum(d?.target_volume), units)
+  const target = asNum(d?.target_volume)
   const algorithm = asStr(d?.algorithm)
   const orders = asNum(d?.orders_count)
-  const parts: string[] = ['决策']
-  if (target) parts.push(`目标仓 ${target}`)
-  if (algorithm) parts.push(algorithm)
-  if (orders != null) parts.push(`${orders} 单`)
-  let text = parts.join(' · ')
-  if (d?.status != null) return `${text} · ${executionOutcome(d).text}`
-  const err = eventError(e)
-  if (err) text += ` · ${err}`
-  return text
+  const detail = [algorithm, orders == null ? '' : `${orders} 单`, d?.status != null ? executionOutcome(d).text : eventError(e)]
+    .filter(Boolean).join(' · ')
+  const suffix = detail ? ' · ' + detail : ''
+  if (target == null) return { text: '决策' + suffix }
+  const side = target > 0 ? '多 ' : target < 0 ? '空 ' : ''
+  return taggedText('决策 · 目标仓 ', side + fmtQty(Math.abs(target), units), suffix, target)
 }
 
 /** 单条 `order_submitted` → 文案（普通挂单 / 市价兜底）。 */
-function submitText(e: ExecutionEvent, units: ActionDisplayUnits, orders: readonly ExecOrder[]): string {
+function submitText(e: ExecutionEvent, units: ActionDisplayUnits, orders: readonly ExecOrder[]): ActionText {
   const details = asDict(e.details)
   const fallback = asDict(details?.fallback)
   if (fallback) {
     const side = sideText(asStr(fallback.direction))
     const vol = fmtQty(asNum(fallback.remaining_volume), units)
-    return `市价兜底挂单${side ? ` ${side}` : ''}${vol ? ` ${vol}` : ''}`
+    return orderText('市价兜底挂单', side, vol)
   }
   const order = asDict(details?.order)
   const side = sideText(asStr(order?.direction))
@@ -133,9 +142,7 @@ function submitText(e: ExecutionEvent, units: ActionDisplayUnits, orders: readon
     ? orders.find(item => item.order_id === e.order_id)?.price
     : submittedPrice
   const price = fmtPrice(recordedPrice || null, units)
-  const tail = [side, vol].filter(Boolean).join(' ')
-  if (isMarket) return `市价下单${tail ? ` ${tail}` : ''}`
-  return `挂单${tail ? ` ${tail}` : ''}${price ? ` @${price}` : ''}`
+  return orderText(isMarket ? '市价下单' : '挂单', side, vol, !isMarket && price ? ' @' + price : '')
 }
 
 /** 单条追价（`order_submitted` + `COMMON.ORDER_CHASE`）→ 文案。 */
@@ -154,7 +161,7 @@ function isChase(e: ExecutionEvent): boolean {
 }
 
 /** 单条 `order_terminal` → 文案（成交/撤销/拒单/过期 + 成交量与均价）。 */
-function terminalText(e: ExecutionEvent, units: ActionDisplayUnits): { text: string; broken: boolean; good?: boolean } {
+function terminalText(e: ExecutionEvent, units: ActionDisplayUnits): ActionText & { broken: boolean; good?: boolean } {
   const order = asDict(asDict(e.details)?.order)
   const side = sideText(asStr(order?.direction))
   const status = asStr(order?.terminal_status || order?.status)
@@ -166,7 +173,7 @@ function terminalText(e: ExecutionEvent, units: ActionDisplayUnits): { text: str
   const priceTail = avg && avg !== '0' ? ` @${avg}` : ''
   switch (kind) {
     case 'filled':
-      return { text: `成交${side ? ` ${side}` : ''}${qty ? ` ${qty}` : ''}${priceTail}`, broken: false, good: true }
+      return { ...orderText('成交', side, qty, priceTail), broken: false, good: true }
     case 'canceled':
       return { text: `撤销${filled && filled !== '0' ? `（已成 ${filled}）` : ''}`, broken: true }
     case 'rejected':
@@ -200,7 +207,7 @@ function closePolicyText(e: ExecutionEvent): string {
 }
 
 /** 一条事件 → 动作流文案与断点标记（symbol=null 为生命周期骨干行）。 */
-function lineOf(e: ExecutionEvent, units: ActionDisplayUnits, orders: readonly ExecOrder[]): { text: string; broken: boolean; good?: boolean } {
+function lineOf(e: ExecutionEvent, units: ActionDisplayUnits, orders: readonly ExecOrder[]): ActionText & { broken: boolean; good?: boolean } {
   const err = eventError(e)
   switch (e.event_type) {
     case 'execution_started':
@@ -214,11 +221,31 @@ function lineOf(e: ExecutionEvent, units: ActionDisplayUnits, orders: readonly E
     case 'futures_close_planned':
       return { text: closePolicyText(e), broken: false }
     case 'symbol_decision_made':
-      return { text: decisionText(e, units), broken: e.status === 'ERROR' }
+      return { ...decisionText(e, units), broken: e.status === 'ERROR' }
     case 'symbol_skipped':
       return { text: `跳过 · ${err || executionReasonText(e.reason_code, '未执行')}`, broken: true }
     case 'order_submitted':
-      return isChase(e) ? { text: chaseText(e, units), broken: false } : { text: submitText(e, units, orders), broken: false }
+      return isChase(e) ? { text: chaseText(e, units), broken: false } : { ...submitText(e, units, orders), broken: false }
+    case 'position_checkpoint': {
+      const rows = asDict(e.details)?.orders
+      const states = Array.isArray(rows) ? rows.map(record => {
+        const order = asDict(record)
+        const filled = fmtQty(asNum(order?.filled_volume), { quantityMaxDecimals: units.quantityMaxDecimals })
+        const volume = fmtQty(asNum(order?.volume), units)
+        return [asStr(order?.status), filled && volume ? `成交 ${filled}/${volume}` : ''].filter(Boolean).join(' · ')
+      }).filter(Boolean) : []
+      return { text: ['订单状态已记录', ...states].join(' · '), broken: e.status === 'ERROR' }
+    }
+    case 'order_terminal_pending':
+      return { text: ['订单终态待确认', asStr(asDict(e.details)?.message)].filter(Boolean).join(' · '), broken: true }
+    case 'order_position_reconciled':
+      return { text: '已核对旧委托成交量', broken: false }
+    case 'instruments_waiting':
+      return { text: '等待合约资料', broken: false }
+    case 'instruments_ready':
+      return { text: '合约资料已就绪', broken: false }
+    case 'instruments_failed':
+      return { text: ['合约资料加载失败', err].filter(Boolean).join(' · '), broken: true }
     case 'order_acknowledged':
       return { text: '已受理', broken: false }
     case 'order_terminal':
@@ -236,7 +263,7 @@ function lineOf(e: ExecutionEvent, units: ActionDisplayUnits, orders: readonly E
     case 'execution_termination_acked':
       return { text: '确认终止', broken: false }
     default:
-      return { text: err || executionReasonText(e.reason_code, '执行事件'), broken: e.status === 'ERROR' }
+      return { text: err || executionReasonText(e.reason_code, e.event_type), broken: e.status === 'ERROR' }
   }
 }
 
@@ -281,7 +308,7 @@ export function buildSymbolActionStream(
   })
 
   return sorted.map((e, i) => {
-    const { text, broken, good } = lineOf(e, units, orders)
-    return { key: `${e.seq}-${i}`, time: hhmmss(e.ts_local_created), symbol: null, text, status: e.status, broken, good: good ?? false }
+    const { text, chip, broken, good } = lineOf(e, units, orders)
+    return { key: `${e.seq}-${i}`, time: hhmmss(e.ts_local_created), symbol: null, text, chip, status: e.status, broken, good: good ?? false }
   })
 }
