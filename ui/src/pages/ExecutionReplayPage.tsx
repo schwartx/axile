@@ -120,9 +120,9 @@ function OriginalExecutionReplayPage() {
   useEffect(() => { if (!symbol && symbols[0]) setSymbol(symbols[0]) }, [symbol, symbols])
 
   const overview = useMemo(() => {
-    try { return { value: loaded.value && plan ? replayExecutionScene(loaded.value, plan.range, plan.gaps) : null, error: null } }
+    try { return { value: loaded.value && plan ? replayExecutionScene(loaded.value, plan.range, plan.gaps, executionId) : null, error: null } }
     catch (cause) { return { value: null, error: cause instanceof Error ? cause : new Error(String(cause)) } }
-  }, [loaded.value, plan])
+  }, [executionId, loaded.value, plan])
   const projectionResult = useMemo(() => {
     try { return { value: overview.value ? replayExecutionAt(overview.value, cursor, symbol) : null, error: null } }
     catch (cause) { return { value: null, error: cause instanceof Error ? cause : new Error(String(cause)) } }
@@ -184,7 +184,7 @@ function OriginalExecutionReplayPage() {
   const unit = context ? replayInstrument(context, symbol) : undefined
   const target = projection?.targetsByExecution[executionId]?.[symbol]
   const ownQuantity = projection?.executionSymbolComplete[executionId]?.[symbol] ? projection.executionTotals[executionId]?.[symbol] ?? 0 : null
-  const visibleOrders = Object.values(projection?.orders ?? {}).filter(order => order.symbol === symbol)
+  const visibleOrders = Object.values(projection?.orders ?? {}).filter(order => order.symbol === symbol && scene?.orders[order.key])
   const activeOrder = selectedOrder && scene?.orders[selectedOrder] ? selectedOrder : visibleOrders.find(order => order.key === selectedOrder)?.key
     ?? visibleOrders.find(order => replayOwnership(order, executionId).kind === 'current')?.key ?? visibleOrders[0]?.key ?? null
   const inspect = () => setPlaying(false)
