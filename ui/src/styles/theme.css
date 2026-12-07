@@ -490,6 +490,36 @@
   }
 }
 
+/* 品种明细切换只捕获左卡与选中线，让右侧实时链路继续更新。 */
+@media (prefers-reduced-motion: no-preference) {
+  :root:is(:active-view-transition-type(symbol-tab), :active-view-transition-type(symbol-tab-wrap)) {
+    view-transition-name: none;
+    .app-workspace { view-transition-name: none; }
+    .symbol-detail-card { view-transition-name: symbol-detail; }
+    &::view-transition { pointer-events: none; }
+    &::view-transition-group(*) {
+      pointer-events: none;
+      animation-duration: 200ms;
+      animation-timing-function: cubic-bezier(.32,.72,0,1);
+    }
+  }
+  :root:active-view-transition-type(symbol-tab) [aria-selected="true"] > .symbol-tab-line {
+    view-transition-name: symbol-tab-line;
+  }
+  :root:active-view-transition-type(symbol-tab-wrap) [aria-selected="true"] > .symbol-tab-line {
+    view-transition-name: match-element;
+  }
+  ::view-transition-image-pair(symbol-detail) { overflow: clip; border-radius: var(--radius-card); }
+  ::view-transition-old(symbol-detail), ::view-transition-new(symbol-detail) {
+    height: 100%;
+    object-fit: none;
+    object-position: left top;
+    mix-blend-mode: normal;
+  }
+  ::view-transition-old(symbol-detail) { animation: app-workspace-old 150ms ease-out both; }
+  ::view-transition-new(symbol-detail) { animation: app-workspace-new 150ms ease-out both; }
+}
+
 /* 算法目录导航：同一个目录行交接，列表与结果仅在固定槽位换内容。 */
 @media (prefers-reduced-motion: no-preference) {
   :root:active-view-transition-type(directory-browser) { view-transition-name: none; }

@@ -14,6 +14,7 @@ import { Card } from '@/components/ui/Card'
 import { ChangeArrow } from '@/components/ui/ChangeArrow'
 import { SkeletonLines } from '@/components/ui/Skeleton'
 import { NumberTicker } from '@/components/ui/NumberTicker'
+import { withViewTransition } from '@/lib/viewTransition'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { formatDuration } from '@/components/ui/duration'
 import { ExecutionErrorEvidence } from '@/features/history/ExecutionErrorEvidence'
@@ -382,6 +383,18 @@ function SymbolWorkspace({ model, currency, units, events, progress }: {
     ?? symbols.find(s => s.broken || s.reached === false || s.positionPending)
     ?? symbols.find(s => s.filled !== 0 || s.orders.some(o => o.trades.length > 0))
     ?? symbols[0]
+  const transition = useRef<ViewTransition | undefined>(undefined)
+  const request = useRef(0)
+  function selectTab(button: HTMLButtonElement, symbol: string) {
+    const latest = ++request.current
+    transition.current?.skipTransition()
+    if (selected.symbol === symbol) return
+    const current = button.parentElement?.querySelector<HTMLButtonElement>('[aria-selected="true"]')
+    const sameRow = current?.offsetTop === button.offsetTop
+    transition.current = withViewTransition(() => {
+      if (latest === request.current) setChoice(symbol)
+    }, sameRow ? 'symbol-tab' : 'symbol-tab-wrap')
+  }
   const config = model.targetChange
   const method = selected.algorithm ?? config?.algorithm
   const sameMethod = method?.toLowerCase() === config?.algorithm?.toLowerCase()
@@ -391,20 +404,22 @@ function SymbolWorkspace({ model, currency, units, events, progress }: {
       <div role="tablist" aria-label="品种执行摘要" className="col-span-full flex flex-wrap gap-1">
         {symbols.map((s, i) => <button key={s.symbol} id={`symbol-tab-${s.symbol}`} role="tab" type="button"
           aria-selected={s === selected} aria-controls="execution-symbol-panel" tabIndex={s === selected ? 0 : -1}
-          className="relative max-w-full rounded-sm bg-bg-subtle px-3 pt-2 pb-2.5 text-left hover:bg-fill aria-selected:bg-fill aria-selected:after:absolute aria-selected:after:inset-x-1.5 aria-selected:after:bottom-0 aria-selected:after:h-0.5 aria-selected:after:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
-          onClick={() => setChoice(s.symbol)}
+          className="relative max-w-full rounded-sm bg-bg-subtle px-3 pt-2 pb-2.5 text-left hover:bg-fill aria-selected:bg-fill focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
+          onClick={e => selectTab(e.currentTarget, s.symbol)}
           onKeyDown={event => {
             const indices: Record<string, number> = { ArrowLeft: (i + symbols.length - 1) % symbols.length, ArrowRight: (i + 1) % symbols.length, Home: 0, End: symbols.length - 1 }
             const next = indices[event.key]
             if (next == null) return
             event.preventDefault()
-            setChoice(symbols[next].symbol)
-            document.getElementById(`symbol-tab-${symbols[next].symbol}`)?.focus()
+            const target = event.currentTarget.parentElement!.children[next] as HTMLButtonElement
+            target.focus()
+            selectTab(target, symbols[next].symbol)
           }}>
           <SymbolSummary s={s} units={units} />
+          <span aria-hidden="true" className={`symbol-tab-line pointer-events-none absolute inset-x-1.5 bottom-0 h-0.5 ${s === selected ? 'bg-accent' : ''}`} />
         </button>)}
       </div>
-      <Card className="min-w-0">
+      <Card className="symbol-detail-card min-w-0">
         <div className="px-4 py-2" id="execution-symbol-panel" role="tabpanel" aria-labelledby={`symbol-tab-${selected.symbol}`} tabIndex={0}>
           <SymbolChainRow key={selected.symbol} s={selected} currency={currency} units={units}
             events={events.filter(e => e.symbol === selected.symbol)} algorithm={algorithm} initiallyOpen />
