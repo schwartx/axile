@@ -88,7 +88,7 @@ def buy_result():
 
 @pytest.mark.parametrize("reference", ["missing", "fresh", "stale", "late_order", "closed_symbol"])
 def test_common_planning_does_not_wait_for_unchanged_quantity_quote(monkeypatch, reference):
-    e = engine([assets(sell=900, buy=1), assets(buy=1)], "external-plugin")
+    e = engine([assets(sell=900, buy=1), assets(sell=900, buy=1), assets(buy=1)], "external-plugin")
     owner = e._owner
     now = owner.market_data_now()
     order_quote = replace(_price(SELL), timestamp=int(now * 1000))
@@ -152,7 +152,7 @@ def test_common_planning_does_not_wait_for_unchanged_quantity_quote(monkeypatch,
 @pytest.mark.parametrize("channel", ["gm", "ctp", "tq", "external-plugin"])
 @pytest.mark.parametrize("observed", [500, 900])
 def test_two_phase_snapshot_reuse_preserves_normal_query_order(monkeypatch, channel, observed):
-    e = engine([assets(sell=900), assets(), assets(buy=1400), assets(sell=1)], channel)
+    e = engine([assets(sell=900), assets(sell=900), assets(), assets(buy=1400), assets(sell=1)], channel)
     trace = []
     read = e._owner.get_account_assets
     cancel = e._owner.cancel_all_orders
@@ -169,8 +169,8 @@ def test_two_phase_snapshot_reuse_preserves_normal_query_order(monkeypatch, chan
 
     monkeypatch.setattr(e, "_run_prepared_symbol_algorithms", dispatch)
     output = e.run(inputs(e))
-    assert trace == ["assets", "cancel", [SELL], "assets", [BUY], "assets"]
-    assert e._owner.account_assets_calls == 3
+    assert trace == ["assets", "cancel", "assets", [SELL], "assets", [BUY], "assets"]
+    assert e._owner.account_assets_calls == 4
     assert e._owner.market_data_requests == [[SELL, BUY], [BUY]]
     assert sizing[1].current_quantity == 0 and sizing[1].target_quantity == 1400
     assert output.status == ExecutionStatus.SUCCEEDED
@@ -209,7 +209,7 @@ def test_old_order_fill_during_cancellation_does_not_invalidate_completed_reduct
     assert output.status == ExecutionStatus.SUCCEEDED
     assert output.account_assets.source == "real"
     assert output.symbol_results[SELL].final_volume == 500
-    assert read.call_count == 3
+    assert read.call_count == 4
 
 
 @pytest.mark.parametrize("error", ["报单失败", "撤单失败", "账户控制受限"])
@@ -225,11 +225,11 @@ def test_real_error_is_preserved_and_blocks_open_even_when_target_is_reached(mon
     assert output.symbol_results[SELL].error == error
     assert output.symbol_results[SELL].reason_code == reduction.reason_code
     assert output.symbol_results[BUY].status == ExecutionStatus.BLOCKED
-    assert e._owner.account_assets_calls == 2
+    assert e._owner.account_assets_calls == 3
 
 
 def test_confirmed_unreached_target_stays_blocked_without_polling(monkeypatch):
-    e = engine([assets(sell=900), assets(sell=700)])
+    e = engine([assets(sell=900), assets(sell=900), assets(sell=700)])
     reduction = result(observed=900, filled=200, status=OrderStatus.CANCELED)
 
     def dispatch_reduction(tasks):
@@ -243,12 +243,12 @@ def test_confirmed_unreached_target_stays_blocked_without_polling(monkeypatch):
     assert output.symbol_results[SELL].reason_code == TARGET_NOT_REACHED
     assert output.symbol_results[SELL].final_volume == 700
     assert output.symbol_results[BUY].status == ExecutionStatus.BLOCKED
-    assert e._owner.account_assets_calls == 2
+    assert e._owner.account_assets_calls == 3
     e._runtime.sleep_or_terminate.assert_not_called()
 
 
 def test_unknown_terminal_does_not_erase_another_completed_symbol(monkeypatch):
-    e = engine([assets(sell=900, buy=900), assets(buy=500)])
+    e = engine([assets(sell=900, buy=900), assets(sell=900, buy=900), assets(buy=500)])
     unknown = result(status=OrderStatus.UNKNOWN)
     completed = result(symbol=BUY)
     monkeypatch.setattr(e, "_run_prepared_symbol_algorithms", lambda tasks: [unknown, completed])
@@ -261,19 +261,19 @@ def test_unknown_terminal_does_not_erase_another_completed_symbol(monkeypatch):
     assert output.symbol_results[BUY].status == ExecutionStatus.SUCCEEDED
     assert output.symbol_results[BUY].final_volume == 500
     assert output.account_assets.source == "real"
-    assert e._owner.account_assets_calls == 2
+    assert e._owner.account_assets_calls == 3
     e._owner.reconcile_terminal_order.assert_not_called()
 
 
 def test_query_failure_preserves_existing_evidence_and_blocks_open(monkeypatch):
     e = engine([assets()])
-    read = Mock(side_effect=[assets(sell=900), RuntimeError("account query failed")])
+    read = Mock(side_effect=[assets(sell=900), assets(sell=900), RuntimeError("account query failed")])
     monkeypatch.setattr(e._owner, "get_account_assets", read)
     dispatch = Mock(return_value=[result()])
     monkeypatch.setattr(e, "_run_prepared_symbol_algorithms", dispatch)
     output = e.run(inputs(e))
     assert dispatch.call_count == 1
-    assert read.call_count == 2
+    assert read.call_count == 3
     assert output.account_assets.source == "unavailable"
     assert output.symbol_results[SELL].final_volume == 500
     assert output.symbol_results[SELL].orders[0].filled_volume == 400
@@ -285,7 +285,7 @@ def test_query_failure_preserves_existing_evidence_and_blocks_open(monkeypatch):
 def test_invalid_position_blocks_open_and_preserves_serializable_evidence(monkeypatch, invalid):
     bad = assets()
     bad.positions[0].volume = invalid
-    e = engine([assets(sell=900), bad])
+    e = engine([assets(sell=900), assets(sell=900), bad])
     reduction = result()
     reduction.trades.append(
         TradeRecord.create(
@@ -310,7 +310,7 @@ def test_invalid_position_blocks_open_and_preserves_serializable_evidence(monkey
     assert output.symbol_results[SELL].orders == reduction.orders
     assert output.symbol_results[SELL].trades == reduction.trades
     assert to_payload(reduction) == original
-    assert e._owner.account_assets_calls == 2
+    assert e._owner.account_assets_calls == 3
     e._runtime.sleep_or_terminate.assert_not_called()
     e._owner.reconcile_terminal_order.assert_not_called()
     json.dumps(to_payload(output, mode="json"), allow_nan=False)
@@ -327,7 +327,7 @@ def test_final_snapshot_also_corrects_a_previously_successful_result(monkeypatch
 
 
 def test_snapshot_does_not_leak_into_a_second_run(monkeypatch):
-    e = engine([assets(sell=900), assets(), assets(), assets(sell=900)])
+    e = engine([assets(sell=900), assets(sell=900), assets(), assets(), assets(sell=900)])
 
     def dispatch(tasks):
         if not tasks:
@@ -341,7 +341,7 @@ def test_snapshot_does_not_leak_into_a_second_run(monkeypatch):
     output = e.run(inputs(e, buy=False, sell_target=900))
     assert output.status == ExecutionStatus.SUCCEEDED
     assert output.symbol_results[SELL].final_volume == 900
-    assert e._owner.account_assets_calls == 4
+    assert e._owner.account_assets_calls == 5
 
 
 def test_direct_quantity_survives_equity_change_between_phases(monkeypatch):
@@ -349,7 +349,7 @@ def test_direct_quantity_survives_equity_change_between_phases(monkeypatch):
     after_reduce.total_asset = 560_000
     final = assets(buy=7.5)
     final.total_asset = 560_000
-    e = engine([assets(sell=900), after_reduce, final])
+    e = engine([assets(sell=900), assets(sell=900), after_reduce, final])
     planned = []
 
     def dispatch(tasks):
@@ -417,7 +417,7 @@ def test_full_buy_fills_complete_without_waiting_for_account_snapshot(monkeypatc
 def test_confirm_reduction_before_opening_without_reusing_stale_position(monkeypatch, settled):
     before = assets(sell=900)
     after = assets() if settled else before
-    e = engine([before, after, assets(buy=1400)], channel="gm")
+    e = engine([before, before, after, assets(buy=1400)], channel="gm")
     if not settled:
         e._runtime.deadline_remaining_seconds.return_value = 0.25
     dispatched = []
@@ -446,14 +446,14 @@ def test_confirm_reduction_before_opening_without_reusing_stale_position(monkeyp
 
 def test_phase_two_does_not_open_if_position_checkpoint_cannot_be_saved(monkeypatch):
     before = assets(sell=900)
-    e = engine([before, assets(sell=500)], channel="gm")
+    e = engine([before, before, assets(sell=500)], channel="gm")
     e._runtime.emit_audit_artifact.return_value = False
     dispatch = Mock(return_value=[result(observed=500)])
     monkeypatch.setattr(e, "_run_prepared_symbol_algorithms", dispatch)
 
     output = e.run(inputs(e))
 
-    assert e._owner.account_assets_calls == 1
+    assert e._owner.account_assets_calls == 2
     assert output.symbol_results[SELL].position_confirmed is False
     assert output.symbol_results[BUY].status == ExecutionStatus.BLOCKED
     assert "保存失败" in output.symbol_results[BUY].error
@@ -486,7 +486,7 @@ def test_unconfirmed_fills_block_next_execution_until_snapshot_matches(monkeypat
 
 
 def test_actual_algorithm_start_overrides_planning_position(monkeypatch):
-    e = engine([assets(sell=900), assets(sell=800)])
+    e = engine([assets(sell=900), assets(sell=800), assets(sell=800)])
     fill = result(start=800, observed=800, target=500, filled=300)
 
     def dispatch(tasks):
@@ -507,7 +507,9 @@ def test_actual_algorithm_start_overrides_planning_position(monkeypatch):
 def test_final_query_failure_does_not_replace_execution_error(monkeypatch):
     e = engine([assets(sell=900)])
     monkeypatch.setattr(
-        e._owner, "get_account_assets", Mock(side_effect=[assets(sell=900), RuntimeError("query failed")])
+        e._owner,
+        "get_account_assets",
+        Mock(side_effect=[assets(sell=900), assets(sell=900), RuntimeError("query failed")]),
     )
     monkeypatch.setattr(e, "_run_prepared_symbol_algorithms", lambda tasks: [result(error="撤单失败")] if tasks else [])
     output = e.run(inputs(e, buy=False))

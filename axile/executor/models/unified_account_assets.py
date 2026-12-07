@@ -130,6 +130,15 @@ class UnifiedAccountAssets:
         default_factory=lambda: {}
     )
 
+    def available_position_volume(self, symbol: str, direction: PositionDirection) -> float | None:
+        """合计当前品种指定方向可平量；无持仓明细时返回 None。"""
+        quantities = [
+            position.available_volume
+            for position in self.positions
+            if position.symbol == symbol and position.direction == direction
+        ]
+        return sum(quantities) if quantities else None
+
     @classmethod
     def unavailable(cls) -> "UnifiedAccountAssets":
         """构造未取得账户资产的占位值，不代表真实零余额。"""
