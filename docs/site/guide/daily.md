@@ -79,7 +79,7 @@
 
 ![通知函数编辑器、试跑事件与成功结果](../assets/screenshots/06-daily/02-notification-function.png)
 
-试跑执行的是当前草稿，后续通知使用的是已保存的函数。函数如果接入了外部服务，试跑也可能发送消息，需要检查 `is_test`。可以按[飞书 Card 2.0 示例](/reference/notifications#feishu-card)配置发送渠道。同步、异步入口和可选字段见[通知函数参考](/reference/notifications)。
+试跑执行的是当前草稿，后续通知使用的是已保存的函数。脚本如果接入了外部服务，请在试跑前确认收件目标及其成员的数据访问权限。发送飞书卡片的配置和试跑步骤见[飞书 Card 2.0 示例](/reference/notifications#feishu-card)。同步、异步入口和可选字段见[通知函数参考](/reference/notifications)。
 
 ## 配置系统执行告警
 
