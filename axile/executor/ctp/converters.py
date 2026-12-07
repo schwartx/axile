@@ -246,9 +246,9 @@ def account_to_unified(
         group["today"] += today
         group["yesterday"] += volume - today
         group["volume"] += volume
-        group["frozen"] += (
-            _float(row, "LongFrozen") if direction is PositionDirection.LONG else _float(row, "ShortFrozen")
-        )
+        # CTP 的冻结字段按平仓报单方向命名：卖出平多，买入平空。
+        frozen_field = "ShortFrozen" if direction is PositionDirection.LONG else "LongFrozen"
+        group["frozen"] += _float(row, frozen_field)
         group["cost"] += _float(row, "PositionCost")
         group["origin"] = _value(row, "combination_origin", group["origin"])
         if progress is not None:

@@ -15,7 +15,7 @@ from axile.executor.algorithms.utils.order_helper import (
 from axile.executor.algorithms.utils.order_tracker import ChaseConfig, OrderTracker
 from axile.executor.constants.order_status import OrderStatus
 from axile.executor.market_data_validation import DEFAULT_QUOTE_MAX_AGE_SECONDS
-from axile.executor.models.unified_account_assets import PositionDirection, UnifiedAccountAssets
+from axile.executor.models.unified_account_assets import Position, PositionDirection, UnifiedAccountAssets
 from axile.executor.models.unified_order import OrderDirection, OrderType, UnifiedOrder
 
 
@@ -68,6 +68,49 @@ def _make_executor(model: OrderParamModel) -> MagicMock:
 
 
 _ASSETS = UnifiedAccountAssets(available_cash=0.0, total_asset=0.0, market_value=0.0, positions=[])
+
+
+@pytest.mark.parametrize(("available", "submitted"), [(0, []), (700, [700]), (3800, [1300])])
+def test_gm_sell_respects_available_shares_and_keeps_target(available, submitted):
+    executor = _make_executor(OrderParamModel.DIRECTIONAL)
+    executor.channel_type = "gm"
+    executor.symbol = "603063.SH"
+    executor.get_current_volume.return_value = 3800
+    executor.get_account_assets.return_value = UnifiedAccountAssets(
+        available_cash=0,
+        total_asset=466215,
+        market_value=68704,
+        positions=[
+            Position(
+                symbol=executor.symbol,
+                direction=PositionDirection.LONG,
+                volume=3800,
+                available_volume=available,
+                market_value=68704,
+                avg_price=18,
+            ),
+        ],
+    )
+    tracker = _FakeTracker()
+
+    orders = submit_and_track_split_orders(
+        executor,
+        tracker,
+        OrderDirection.SELL,
+        OrderType.LIMIT,
+        1300,
+        18.08,
+        target_volume=2500,
+        current_volume=3800,
+    )
+
+    assert [order.volume for order in orders] == submitted
+    if submitted:
+        assert tracker.orders[0][1]["target_volume"] == 2500
+    else:
+        executor.place_order.assert_not_called()
+        assert tracker.explicit_blocked_error == "当前可卖数量为 0，跳过卖出"
+        assert executor.emit_audit_event.call_args.kwargs["reason_code"] == "GM.NO_SELLABLE_VOLUME"
 
 
 @pytest.mark.parametrize("algorithm", ["SINGLE-MAKER", "TWAP", "POV"])
