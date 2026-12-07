@@ -264,6 +264,7 @@ def single_maker_callback(
             account_assets, algorithm_name, symbol=symbol, target_volume=target_volume
         )
     current_volume = executor.get_current_volume(account_assets)
+    target_volume = algorithm_input.execution_target(current_volume)
     final_volume = current_volume
     market_data = _read_quote(executor)
     first_tick = clone_price_data(market_data)

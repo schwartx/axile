@@ -81,6 +81,15 @@ class AlgorithmInput:
     target_volume: int | float
     trade_rule: dict[str, object]
     params: object | None = None
+    planned_delta: float | None = None
+
+    def execution_target(self, current_volume: float) -> float:
+        """持仓变化时只缩小已规划的数量，保持方向不变。"""
+        if self.planned_delta is None:
+            return self.target_volume
+        if self.planned_delta < 0:
+            return current_volume - min(-self.planned_delta, max(0.0, current_volume - self.target_volume))
+        return current_volume + min(self.planned_delta, max(0.0, self.target_volume - current_volume))
 
 
 @runtime_checkable

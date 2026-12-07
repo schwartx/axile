@@ -181,6 +181,28 @@ def test_frozen_positions_block_before_cancelling_or_sending():
     executor.cancel_all_orders.assert_not_called()
 
 
+def test_clear_with_zero_closeable_does_not_start_algorithm(monkeypatch):
+    from axile.executor import execution_engine
+
+    executor = _LockExecutor()
+    assets = executor.get_account_assets()
+    assets.positions[0].available_volume = 0
+    executor.get_account_assets = lambda: assets
+
+    def resolve_algorithm(_name, _session):
+        def unexpected_algorithm(*_args):
+            pytest.fail("零可平库存不应启动算法")
+
+        return unexpected_algorithm
+
+    monkeypatch.setattr(execution_engine, "resolve_algorithm", resolve_algorithm)
+    output = run(executor, 0, close_all_positions=True)
+
+    assert not output.success
+    assert output.symbol_results["IF2612"].reason_code == "COMMON.NO_AVAILABLE_POSITION"
+    assert not executor.book.orders
+
+
 @pytest.mark.parametrize("target", [0, 2])
 def test_rejected_unlock_stops_following_legs_and_keeps_evidence(target):
     executor = _LockExecutor((0, 1, 0, 1))

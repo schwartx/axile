@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 from math import isfinite
 from typing import TYPE_CHECKING, cast
 
@@ -41,7 +41,7 @@ from axile.executor.models.unified_account_assets import (
     is_degraded_snapshot_source,
 )
 from axile.executor.models.unified_input import UnifiedStandardInput
-from axile.executor.models.unified_order import UnifiedOrder
+from axile.executor.models.unified_order import OrderDirection, UnifiedOrder
 from axile.executor.models.unified_output import UnifiedStandardOutput
 from axile.executor.models.unified_price import UnifiedPriceData, clone_price_data
 from axile.executor.order_cancellation import CancelNotAllowedError
@@ -1265,9 +1265,104 @@ class ExecutionEngine:
         phase_one_tasks: list[_PreparedSymbolAlgorithm],
     ) -> list[AlgorithmResult]:
         """执行第一阶段的减仓/平仓任务。"""
-        if phase_one_tasks:
-            self._owner.handle_termination_checkpoint()
-        return self._run_prepared_symbol_algorithms(phase_one_tasks)
+        if not phase_one_tasks:
+            return []
+        self._owner.handle_termination_checkpoint()
+        ordinary_symbols = {
+            task.symbol
+            for task in phase_one_tasks
+            if not (
+                task.algorithm_input.trade_rule.get("avoid_close_today")
+                or task.algorithm_input.trade_rule.get("close_all_positions")
+            )
+        }
+        if not ordinary_symbols:
+            return self._run_prepared_symbol_algorithms(phase_one_tasks)
+
+        assets, snapshot_error = self._read_result_assets()
+        tasks: list[_PreparedSymbolAlgorithm] = []
+        results: list[AlgorithmResult] = []
+        reductions: dict[str, tuple[TargetVolumeValue, float]] = {}
+        for task in phase_one_tasks:
+            if task.symbol not in ordinary_symbols:
+                tasks.append(task)
+                continue
+            start = self._owner.get_current_volume(task.symbol, assets)
+            prepared = self._plan_reduction(task, assets, start, snapshot_error)
+            if isinstance(prepared, AlgorithmResult):
+                results.append(prepared)
+            else:
+                reductions[task.symbol] = task.algorithm_input.target_volume, start
+                tasks.append(prepared)
+
+        for result in self._run_prepared_symbol_algorithms(tasks):
+            if result.symbol in reductions:
+                target, start = reductions[result.symbol]
+                if result.target_volume != target:
+                    summary = {}
+                    if result.success:
+                        summary = summarize_outcome(
+                            start=result.start_volume if result.start_volume is not None else start,
+                            final=result.final_volume if result.final_volume is not None else float("nan"),
+                            target=target,
+                            orders=result.orders,
+                            trades=result.trades,
+                        )
+                    result = copy_data(result, update={**summary, "target_volume": target})
+            results.append(result)
+        return results
+
+    def _plan_reduction(
+        self, task: _PreparedSymbolAlgorithm, assets: UnifiedAccountAssets, current: float, snapshot_error: str | None
+    ) -> _PreparedSymbolAlgorithm | AlgorithmResult:
+        """撤单终态确认后，用最新仓位确定本次减仓数量。"""
+        target = task.algorithm_input.target_volume
+        if snapshot_error is None and self._is_same_volume(current, target):
+            return AlgorithmResult(
+                symbol=task.symbol,
+                algorithm=task.algorithm_name,
+                account_assets=assets,
+                sizing=task.sizing,
+                target_volume=target,
+                final_volume=current,
+                status=ExecutionStatus.NOOP,
+            )
+
+        delta = target - current
+        side = PositionDirection.LONG if delta < 0 else PositionDirection.SHORT
+        closeable = assets.available_position_volume(task.symbol, side)
+        quantity = min(abs(delta), abs(current), closeable or 0.0) if current * delta < 0 else 0.0
+        reason = snapshot_error
+        reason_code = "COMMON.POSITION.UNCONFIRMED" if snapshot_error else "COMMON.NO_AVAILABLE_POSITION"
+        close_planner = getattr(self._owner, "plan_close_orders", None)
+        if reason is None and quantity > 0 and callable(close_planner):
+            direction = OrderDirection.SELL if delta < 0 else OrderDirection.BUY
+            try:
+                close_planner(task.symbol, direction, quantity, assets)
+            except ValueError as exc:
+                reason = execution_error_message(exc, "平仓规划")
+                reason_code = "COMMON.CLOSE_PLAN.BLOCKED"
+        if reason or quantity <= 0:
+            reason = reason or "当前可平数量为 0，跳过平仓"
+            result = self._build_failed_algorithm_result(
+                symbol=task.symbol,
+                algorithm_name=task.algorithm_name,
+                error=reason,
+                status=ExecutionStatus.BLOCKED,
+                account_assets=assets,
+                target_volume=target,
+                reason_code=reason_code,
+                reason_family=ExecutionReasonFamily.ACCOUNT_STATE,
+                sizing=task.sizing,
+            )
+            if snapshot_error is None:
+                result.final_volume = current
+            return result
+
+        executable_delta = -quantity if delta < 0 else quantity
+        executable_target = target if quantity == abs(delta) else current + executable_delta
+        command = replace(task.algorithm_input, target_volume=executable_target, planned_delta=executable_delta)
+        return replace(task, algorithm_input=command)
 
     def _run_phase_two_dispatch(
         self,

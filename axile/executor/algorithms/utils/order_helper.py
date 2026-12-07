@@ -567,16 +567,11 @@ def _limit_close_volume(
         return volume
 
     side = PositionDirection.LONG if direction == OrderDirection.SELL else PositionDirection.SHORT
-    available = [
-        position.available_volume
-        for position in account_assets.positions
-        if position.symbol == executor.symbol and position.direction == side
-    ]
-    if not available:
+    closeable = account_assets.available_position_volume(executor.symbol, side)
+    if closeable is None:
         # 成交已确认而持仓明细可能还没到；缺少记录与明确的可平量为零是两种状态。
         return volume
 
-    closeable = sum(available)
     if closeable >= close_volume:
         return volume
     if closeable > 0:

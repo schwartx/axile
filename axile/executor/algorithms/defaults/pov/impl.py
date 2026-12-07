@@ -307,6 +307,7 @@ def pov(
             account_assets, ALGORITHM_NAME, symbol=symbol, target_volume=target_volume
         )
     start_volume = executor.get_current_volume(account_assets)
+    target_volume = algorithm_input.execution_target(start_volume)
     first_tick = clone_price_data(executor.get_market_data())
 
     delta = target_volume - start_volume
