@@ -3,7 +3,7 @@ import type { ExecuteRecord } from '@/types/api'
 import type { AccountActivity } from '@/lib/api/accounts'
 import { buildRecentActivity, recentRowText } from '@/features/account/recent'
 import { dict } from '@/features/account/executionValues'
-import { summarizeCosts, shanghaiLabel, shanghaiTime, type CostTrade, type CostSummary } from '@/features/history/costs'
+import { combineCosts, summarizeCosts, shanghaiLabel, shanghaiTime, type CostTrade, type CostSummary } from '@/features/history/costs'
 export { activityWindowQuery, loadJournal, type TimeWindow } from '@/features/account/journalActivity'
 export { dict, number, sideOf } from '@/features/account/executionValues'
 
@@ -75,6 +75,61 @@ export function groupJournalExecutions(rows: JournalExecution[], timeline: Journ
   return groups
 }
 
+export function journalDaySections(groups: JournalExecution[][], byDay: boolean, count: number, collapsed: ReadonlySet<string>) {
+  const sections = new Map<string, JournalExecution[][]>()
+  let visible = 0
+  for (const group of groups) {
+    let part: JournalExecution[] | undefined
+    let previousDay: string | undefined
+    for (const row of group) {
+      const day = byDay ? shanghaiLabel(row.time).slice(0, 10) : ''
+      if (day !== previousDay) {
+        previousDay = day
+        const section = sections.get(day)
+        if (collapsed.has(day) && section) continue
+        if (++visible > count) return { sections, more: true }
+        const rows = section ?? []
+        sections.set(day, rows)
+        part = undefined
+        if (!collapsed.has(day)) {
+          part = []
+          rows.push(part)
+        }
+      }
+      if (!collapsed.has(day)) part?.push(row)
+    }
+  }
+  return { sections, more: false }
+}
+
+export interface DaySummary {
+  records: number; failed: number; partial: number; closed: number; costs: CostSummary | null; duration: number | null; timed: number
+}
+
+function isMarketClosed(row: JournalExecution) {
+  return row.repeatKey?.startsWith('skip:') || row.status === '休市跳过' || row.status === '非交易时段 · 本次已跳过'
+}
+
+export function journalDaySummaries(rows: JournalExecution[]) {
+  const days = new Map<string, DaySummary>()
+  for (const row of rows) {
+    const day = shanghaiLabel(row.time).slice(0, 10)
+    const existing = days.get(day)
+    const summary = existing ?? { records: 0, failed: 0, partial: 0, closed: 0, costs: row.summary, duration: null, timed: 0 }
+    if (existing) summary.costs = existing.costs && row.summary ? combineCosts([existing.costs, row.summary]) : null
+    summary.records++
+    if (row.status === '执行失败') summary.failed++
+    if (row.status === '执行未全部完成' || matchesJournalStatus(row, '执行不到位')) summary.partial++
+    if (isMarketClosed(row)) summary.closed++
+    if (row.durationSec != null) {
+      summary.duration = (summary.duration ?? 0) + row.durationSec
+      summary.timed++
+    }
+    days.set(day, summary)
+  }
+  return days
+}
+
 export interface QuietCounts { noop: number; closed: number }
 
 /** 先按完整筛选结果计数，再分页；只有静默记录的日期也保留展开入口。 */
@@ -89,7 +144,7 @@ export function quietJournal(rows: JournalExecution[], byDay: boolean, revealed:
     previousDay = day
     if (row.repeatKey && !row.warning && !(selectedRecord != null && row.recordId === selectedRecord)) {
       const totals = counts.get(day) ?? { noop: 0, closed: 0 }
-      if (row.repeatKey.startsWith('skip:') || row.status === '非交易时段 · 本次已跳过') totals.closed++
+      if (isMarketClosed(row)) totals.closed++
       else totals.noop++
       counts.set(day, totals)
       if (!revealed.has(day)) {

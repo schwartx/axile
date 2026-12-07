@@ -257,9 +257,8 @@ function pnlBySymbol(assets: Dict | null): Map<string, number> {
 }
 
 /** 由前/后/目标（带号）派生逐只动作分类。 */
-function classifyAction(before: number, after: number, target: number | null): ChainAction {
+export function plannedPositionAction(before: number, target: number) {
   const eps = 1e-9
-  if (target == null) return Math.abs(after - before) < eps ? 'aligned' : 'reduce'
   if (Math.abs(before - target) < eps) return 'aligned'
   if (Math.abs(before) < eps && Math.abs(target) >= eps) return 'open'
   if (Math.abs(target) < eps) return 'close'
@@ -418,7 +417,7 @@ function buildSymbolChain(
   const skipReason = skips.get(symbol)
   const sizing = asDict(recon.sizing) as TargetSizingRow | null
 
-  let action = classifyAction(before, after, target)
+  let action: ChainAction = target != null ? plannedPositionAction(before, target) : Math.abs(after - before) < 1e-9 ? 'aligned' : 'reduce'
   let reason = ''
   if (skipReason) {
     reason = skipReason

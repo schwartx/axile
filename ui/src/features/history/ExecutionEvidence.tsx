@@ -1,14 +1,61 @@
-import { useState } from 'react'
-import { JournalEvidenceHeader, JournalEvidenceTable, JournalLoadingRow } from '@/components/ui/JournalRecord'
+import { describeFailureText } from '@/features/account/failureReason'
+import { useState, type ReactNode } from 'react'
+import { JournalEvidenceTable, JournalLoadingRow } from '@/components/ui/JournalRecord'
 import { Segmented } from '@/components/ui/Segmented'
-import { amount, quantityText } from '@/features/history/costs'
+import { amount, lossClass, quantityText } from '@/features/history/costs'
 import { snapshotPositions, quantityUnit } from '@/features/history/executionEvidenceModel'
-import type { ExecutionDetailModel } from '@/features/account/executionDetail'
+import { plannedPositionAction, type SymbolChain, type ExecutionDetailModel } from '@/features/account/executionDetail'
 import type { ChannelCapability } from '@/types/api'
 
 const actions = { open: '建仓', close: '平仓', increase: '加仓', reduce: '减仓', flip: '翻向', aligned: '持仓不变', skipped: '跳过', failed: '未完成' }
 
-export function ExecutionEvidence({ model, units, currency, view: controlledView, onViewChange }: { model: ExecutionDetailModel | null; units?: ChannelCapability['units']; currency: string; view?: 'actions' | 'positions'; onViewChange?: (view: 'actions' | 'positions') => void }) {
+const chip = 'inline-block rounded-chip px-2 py-0.5 text-xs'
+const increase = 'bg-position-increase/10 text-position-increase'
+const reduce = 'bg-position-reduce/10 text-position-reduce'
+const neutral = 'bg-fill text-ink-2'
+function positionTone(n: number | null) {
+  if (n == null || n === 0) return neutral
+  return n > 0 ? 'bg-up/15 text-up' : 'bg-down/15 text-down'
+}
+
+const actionTone = { open: increase, increase, close: reduce, reduce, aligned: neutral, flip: neutral, skipped: neutral }
+
+function ActionRow({ row, unit }: { row: SymbolChain; unit: string }) {
+  const { observedBefore: before, observedAfter: after, target, filled } = row
+  const qty = (n: number) => [quantityText(Math.abs(n)), unit].filter(Boolean).join(' ')
+  const direction = (n: number) => n > 0 ? '净多' : n < 0 ? '净空' : '净仓为零'
+  const plan = before != null && target != null ? plannedPositionAction(before, target) : null
+  const plannedQty = before != null && target != null && plan !== 'aligned' && plan !== 'flip' ? qty(target - before) : ''
+  const planPosition = (n: number | null) => {
+    if (n == null) return '—'
+    const showSide = n !== 0 && (plan === 'flip' || after == null || Math.sign(n) !== Math.sign(after))
+    return showSide ? `${direction(n)} ${qty(n)}` : qty(n)
+  }
+  const gap = target != null && after != null ? Math.abs(target - after) : null
+  const incomplete = row.action === 'failed' || (row.reached === false && row.action !== 'skipped')
+  const reason = describeFailureText(row.reason, gap != null ? '' : undefined).human
+  const hasTrades = !!row.tca?.n_trades || row.orders.some(order => (order.filled_volume ?? 0) > 0 || order.trades?.length)
+  const fills = filled ? `${filled > 0 ? '净买入' : '净卖出'} ${qty(filled)}` : hasTrades ? '净成交为零' : '未记录成交'
+  const loss = row.tca?.slippage_bps == null ? null : -row.tca.slippage_bps
+  const status = incomplete ? '未完成' : row.action === 'skipped' ? '跳过' : row.reached === true ? '已到位' : '到位状态未知'
+  return <tr className="border-t border-line">
+    <td>{row.symbol}<span className={`ms-2 ${chip} ${positionTone(after)}`}>{after == null ? '方向未知' : direction(after)}</span></td>
+    <td>
+      {plan && <span className={`me-2 ${chip} ${actionTone[plan]}`}>{[actions[plan], plannedQty].filter(Boolean).join(' ')}</span>}
+      <span className="num text-ink-2">{planPosition(before)} → {planPosition(target)}</span>
+    </td>
+    <td className="whitespace-normal">
+      <span className={incomplete ? `${chip} bg-warn-soft text-warn` : 'text-ink-2'}>{status}</span>
+      <span className="ms-2">{filled !== 0 ? <span className={`${chip} ${positionTone(filled)}`}>{fills}</span> : fills}，{after == null ? '执行后持仓未知' : `${before === after ? '仍持' : '现持'} ${qty(after)}`}{gap != null && gap > 0 && `，距目标 ${qty(gap)}`}</span>
+      {reason && <div className="text-xs text-ink-2">{reason}</div>}
+    </td>
+    <td className="num">{amount(row.tca?.arrival_mid ?? null)} → {amount(row.avgPrice)}
+      {loss != null && <span className={`ms-2 ${lossClass(loss)}`}>{amount(loss)} BP</span>}
+    </td>
+  </tr>
+}
+
+export function ExecutionEvidence({ model, links, units, currency, view: controlledView, onViewChange }: { model: ExecutionDetailModel | null; links?: ReactNode; units?: ChannelCapability['units']; currency: string; view?: 'actions' | 'positions'; onViewChange?: (view: 'actions' | 'positions') => void }) {
   const [localView, setLocalView] = useState<'actions' | 'positions'>('actions')
   const view = controlledView ?? localView
   const setView = onViewChange ?? setLocalView
@@ -19,14 +66,17 @@ export function ExecutionEvidence({ model, units, currency, view: controlledView
   const flat = after?.length === 0
   const state = !model ? '持仓变化' : flat ? hasFill ? '执行后空仓' : before?.length === 0 ? '持续空仓' : '执行后空仓' : after ? `执行后持仓 ${new Set(after.map(p => p.symbol)).size} 个品种` : '持仓状态未知'
   return <div data-testid="execution-evidence" className="pb-2" aria-busy={!model}>
-    <JournalEvidenceHeader label={state} actions={<Segmented className="[&_button]:min-h-6!" size="sm" value={view} options={[{ value: 'actions', label: '本次调仓' }, { value: 'positions', label: '全部持仓' }]} onChange={setView} />} />
+    <div className="mb-2 grid grid-cols-[1fr_auto] items-center gap-x-4 gap-y-1 lg:grid-cols-[auto_1fr_auto]">
+      <span className="text-sm">{state}</span>
+      {links && <div className="col-span-2 row-start-2 lg:col-span-1 lg:col-start-2 lg:row-start-1">{links}</div>}
+      <Segmented className="col-start-2 row-start-1 justify-self-end lg:col-start-3 [&_button]:min-h-6!" size="sm" value={view} options={[{ value: 'actions', label: '本次调仓' }, { value: 'positions', label: '全部持仓' }]} onChange={setView} />
+    </div>
     <div className="overflow-x-auto">{view === 'positions' ? model && after == null ? <p className="py-3 text-ink-3">执行后持仓快照缺失或不可用</p> : after?.length === 0 ? <p className="py-3 text-ink-3">执行后空仓</p> : <JournalEvidenceTable><thead className="text-ink-3"><tr><th>品种</th><th>方向</th><th>执行后持仓</th></tr></thead><tbody key={model ? 'data' : 'pending'} className={model ? 'motion-safe:animate-[panel-fade-in_150ms_ease-out]' : undefined}>{!model && <JournalLoadingRow columns={3} />}{after?.map((p, i) => <tr key={`${p.symbol}:${i}`} className="border-t border-line"><td>{p.symbol}</td><td className={p.direction === '多头' ? 'text-up' : p.direction === '空头' ? 'text-down' : undefined}>{p.direction || '—'}</td><td>{quantityText(p.volume)} {quantityUnit(units, p.symbol, currency)}</td></tr>)}</tbody></JournalEvidenceTable>
-      : <><JournalEvidenceTable><thead className="text-ink-3"><tr><th>品种 / 动作</th><th>执行前 → 目标 → 执行后</th><th>距目标差额</th><th>计划净交易 / 实际净成交</th><th>到达中间价 → 成交均价</th><th>滑点损耗 BP</th><th>结果</th></tr></thead><tbody key={model ? 'data' : 'pending'} className={model ? 'motion-safe:animate-[panel-fade-in_150ms_ease-out]' : undefined}>{!model && <JournalLoadingRow columns={7} />}{involved?.map(s => {
-        const unit = quantityUnit(units, s.symbol, currency)
-        const qty = (n: number | null) => `${quantityText(n)}${unit ? ` ${unit}` : ''}`
-        const loss = s.tca?.slippage_bps == null ? null : -s.tca.slippage_bps
-        return <tr key={s.symbol} className="border-t border-line"><td className="whitespace-nowrap">{s.symbol}<small className="ms-2 text-ink-3">{s.observedBefore != null && s.observedAfter != null ? actions[s.action] : '持仓变化未知'}</small></td><td>{qty(s.observedBefore)} → {qty(s.target)} → {qty(s.observedAfter)}</td><td>{qty(s.target != null && s.observedAfter != null ? s.target - s.observedAfter : null)}</td><td>{qty(s.observedBefore != null && s.target != null ? s.target - s.observedBefore : null)} / {qty(s.filled)}</td><td>{amount(s.tca?.arrival_mid ?? null)} → {amount(s.avgPrice)}</td><td className={loss == null || loss === 0 ? '' : loss > 0 ? 'text-warn' : 'text-accent'}>{amount(loss)}</td><td className={`max-w-56 whitespace-normal break-words ${s.broken ? 'text-warn' : 'text-ink-3'}`}>{s.reason || (s.reached === true ? '已到位' : s.reached === false ? '未到位' : '到位状态未知')}</td></tr>
-      })}</tbody></JournalEvidenceTable>{model && !involved?.length && <p className="py-3 text-ink-3">{model.hasReconciliation ? flat && before?.length === 0 ? '空仓 · 本次无需交易' : '本次无调仓动作' : '历史记录无逐品种对账证据'}</p>}</>}
+      : <><JournalEvidenceTable><thead className="text-ink-3"><tr><th>品种</th><th>调仓计划</th><th>执行结果</th><th>成交表现 <span className="text-xs font-normal">到达中间价 → 成交均价 · 滑点损耗</span></th></tr></thead>
+        <tbody key={model ? 'data' : 'pending'} className={model ? 'motion-safe:animate-[panel-fade-in_150ms_ease-out]' : undefined}>
+          {!model && <JournalLoadingRow columns={4} />}
+          {involved?.map(row => <ActionRow key={row.symbol} row={row} unit={quantityUnit(units, row.symbol, currency)} />)}
+        </tbody></JournalEvidenceTable>{model && !involved?.length && <p className="py-3 text-ink-3">{model.hasReconciliation ? flat && before?.length === 0 ? '空仓 · 本次无需交易' : '本次无调仓动作' : '历史记录无逐品种对账证据'}</p>}</>}
     </div>
   </div>
 }

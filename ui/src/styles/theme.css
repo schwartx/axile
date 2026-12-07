@@ -26,6 +26,8 @@
  *   code-bg/code-fg     代码编辑器
  */
 @theme {
+  --color-position-increase: #285aa8;
+  --color-position-reduce: #764698;
   --color-bg: #eef1f4;
   --color-surface: #ffffff;
 
@@ -101,6 +103,8 @@
 
 /* 深色：夜航蓝黑（驾驶舱主场）。重写同名角色变量。 */
 .dark {
+  --color-position-increase: #94bcff;
+  --color-position-reduce: #ceaaef;
   --color-chart-1: #8fb8ff;
   --color-chart-2: #c0a5e8;
   --color-chart-3: #88c4d0;
@@ -170,11 +174,9 @@
   --color-up: var(--color-market-red);
   --color-down: var(--color-market-cyan);
 }
-:root.market-monochrome {
-  --color-up: var(--color-market-mono);
-  --color-down: var(--color-market-mono);
-}
 :root.contrast-more {
+  --color-position-increase: #153f80;
+  --color-position-reduce: #542d72;
   --color-market-red: #b4232c;
   --color-market-green: #126637;
   --color-market-purple: #6f36a8;
@@ -197,6 +199,8 @@
   --color-equity-area: var(--color-accent-soft);
 }
 :root.dark.contrast-more {
+  --color-position-increase: #bed6ff;
+  --color-position-reduce: #e4c9ff;
   --color-market-red: #ff8c92;
   --color-market-green: #63dfa0;
   --color-market-purple: #d1b3ff;
@@ -214,6 +218,13 @@
   --color-warn: #f4c465;
   --color-warn-soft: #40331d;
   --color-warn-mid: #a28038;
+}
+
+:root.market-monochrome {
+  --color-position-increase: var(--color-market-mono);
+  --color-position-reduce: var(--color-market-mono);
+  --color-up: var(--color-market-mono);
+  --color-down: var(--color-market-mono);
 }
 
 /* 必需的输入边界收口；保留各组件的警告与焦点边框。 */
