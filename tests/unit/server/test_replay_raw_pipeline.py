@@ -298,7 +298,8 @@ def test_generation_checked_before_block_identity_and_canceled_request_before_in
         reader.read(path, 7, "E", {**token, "operation": "plan"})
 
 
-def test_bounded_binary_batch_checks_generation_and_accounts_payload_separately(recording):
+def test_bounded_binary_batch_checks_generation_and_accounts_payload_separately(recording, monkeypatch):
+    monkeypatch.delattr(reader.os, "pread", raising=False)
     path, owner, token = recording
     manifest, release, _ = reader.read(path, 7, "E", {**token, "operation": "manifest"})
     release()
@@ -357,7 +358,7 @@ def test_index_snapshot_is_closed_before_raw_file_io(recording, monkeypatch):
     manifest, release, _ = reader.read(path, 7, "E", {**token, "operation": "manifest"})
     release()
 
-    original_index, original_pread = reader.index, reader.os.pread
+    original_index, original_seek = reader.index, reader.os.lseek
     closed = [False]
 
     @contextlib.contextmanager
@@ -366,12 +367,12 @@ def test_index_snapshot_is_closed_before_raw_file_io(recording, monkeypatch):
             yield current
         closed[0] = True
 
-    def pread(*args):
+    def seek(*args):
         assert closed[0], "raw I/O must not pin the SQLite WAL snapshot"
-        return original_pread(*args)
+        return original_seek(*args)
 
     monkeypatch.setattr(reader, "index", tracked)
-    monkeypatch.setattr(reader.os, "pread", pread)
+    monkeypatch.setattr(reader.os, "lseek", seek)
     _, release, _ = reader.read(
         path,
         7,

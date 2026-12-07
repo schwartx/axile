@@ -19,10 +19,18 @@ function taggedProjector(project: (cursor: ReplayCursor) => ReplayProjection, re
 }
 
 /** 每段单独投影；窗口基线只在本段的已覆盖范围内绘图。 */
-export function replayExecutionScene(parts: readonly { range: ReplayRange; window: ReplayWindow }[], range: ReplayRange, gaps: ReplayGap[]) {
+export function replayExecutionScene(parts: readonly { range: ReplayRange; window: ReplayWindow }[], range: ReplayRange, gaps: ReplayGap[], executionId: string) {
+  const start = parts.flatMap(({ window }) => window.messages.filter(message => message.topic === '/execution'
+    && message.data.execution_id === executionId && message.data.phase === 'start'))
+    .sort((a, b) => a.time_us - b.time_us || a.capture_seq - b.capture_seq)[0]
   const slices: ReplayExecutionSlice[] = parts.map(({ range: part, window }) => {
     const project = taggedProjector(createReplayProjector(window), window.recording_id)
     const projection = project({ time_us: part.end_us - 1 })
+    const beforeStart = (time: number, seq: number) => start != null &&
+      (window.recording_id === start.recording_id ? seq < start.capture_seq : time < start.time_us)
+    // 账户查询会重复返回旧终态，不能把查询时刻当成这次执行里的委托事件。
+    const closedBeforeStart = new Set(projection.orderHistory.filter(order => order.terminal &&
+      beforeStart(order.time_us, order.capture_seq)).map(order => order.key))
     const quoteHistory = projection.quoteHistory.flatMap(quote => {
       if (quote.time_us >= part.end_us) return []
       if (quote.time_us < part.start_us && !currentReplayQuote(quote, part.start_us, window.gaps)) return []
@@ -31,7 +39,10 @@ export function replayExecutionScene(parts: readonly { range: ReplayRange; windo
     })
     const inRange = (time: number) => time >= part.start_us && time < part.end_us
     return { range: part, window, project, tradeFacts: { ownTrades: projection.ownTrades, marketTrades: projection.marketTrades }, scene: { ...projection, quoteHistory,
-      ownTrades: projection.ownTrades.filter(trade => inRange(trade.time_us)),
+      orders: Object.fromEntries(Object.entries(projection.orders).filter(([key]) => !closedBeforeStart.has(key))),
+      orderHistory: projection.orderHistory.filter(order => !closedBeforeStart.has(order.key)),
+      ownTrades: projection.ownTrades.filter(trade => inRange(trade.time_us) &&
+        !beforeStart(trade.time_us, trade.related_capture_seq ?? trade.capture_seq)),
       marketTrades: projection.marketTrades.filter(trade => inRange(trade.time_us)) } }
   })
   const first = slices[0]

@@ -777,12 +777,13 @@ def read(root_path: str | Path, account: int, execution: str, request: dict, *, 
         ):
             raise ReadError("REPLAY_RECORDING_INVALID", 422)
         path = directory / f"raw-{recording}.mcap"
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
         try:
             payload = bytearray(b"AR02" + struct.pack("<I", len(rows))) if is_batch else bytearray()
             for row in rows:
                 check()
-                part = os.pread(fd, row["length"], row["offset"])
+                os.lseek(fd, row["offset"], os.SEEK_SET)
+                part = os.read(fd, row["length"])
                 raw_actual += len(part)
                 actual = raw_actual + (8 + len(rows) * 8 if is_batch else 0)
                 check()
