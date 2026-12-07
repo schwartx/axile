@@ -553,43 +553,6 @@ def _remaining_toward_target(direction: OrderDirection, target_volume: float, cu
     return max(0.0, target_volume - current_volume)
 
 
-def _limit_close_volume(
-    executor: ExecutorProtocol,
-    tracker: OrderTracker,
-    direction: OrderDirection,
-    volume: float,
-    opposite_volume: float,
-    account_assets: UnifiedAccountAssets,
-) -> float:
-    """用同一快照中的可平量限制平仓，保留原有的开平意图。"""
-    close_volume = min(volume, opposite_volume)
-    if close_volume <= 0:
-        return volume
-
-    side = PositionDirection.LONG if direction == OrderDirection.SELL else PositionDirection.SHORT
-    closeable = account_assets.available_position_volume(executor.symbol, side)
-    if closeable is None:
-        # 成交已确认而持仓明细可能还没到；缺少记录与明确的可平量为零是两种状态。
-        return volume
-
-    if closeable >= close_volume:
-        return volume
-    if closeable > 0:
-        return closeable
-
-    reason = "当前可平数量为 0，跳过平仓"
-    tracker.explicit_blocked_error = reason
-    executor.emit_audit_event(
-        event_type=ExecutionEventType.SYMBOL_SKIPPED,
-        status=ExecutionEventStatus.WARNING,
-        reason_family=ExecutionReasonFamily.ACCOUNT_STATE,
-        reason_code="COMMON.NO_AVAILABLE_POSITION",
-        symbol=executor.symbol,
-        details={"reason": reason, "requested_volume": close_volume, "available_volume": closeable},
-    )
-    return 0.0
-
-
 def _leg_chunks(
     executor: ExecutorProtocol, order_type: OrderType, volume: float, trade_rule: dict[str, object] | None = None
 ) -> list[float]:
@@ -735,11 +698,6 @@ def _submit_close_open_orders(
             intent = determine_close_intent(executor, direction, account_assets)
         closing = intent.opposite_volume > 0
         leg_volume = min(remaining, intent.opposite_volume) if closing else remaining
-        leg_volume = _limit_close_volume(
-            executor, tracker, direction, leg_volume, intent.opposite_volume, account_assets
-        )
-        if leg_volume <= 0:
-            break
         leg_target = current_volume + (leg_volume if direction == OrderDirection.BUY else -leg_volume)
         leg_orders = _place_offset_leg(
             executor,
@@ -907,13 +865,7 @@ def submit_and_track_split_orders(
                 kwargs,
             )
         kwargs = {**kwargs, **intent.kwargs}
-        opposite_volume = intent.opposite_volume
-    else:
-        opposite_volume = -current_volume if direction == OrderDirection.BUY else current_volume
     if model in (OrderParamModel.POSITION_SIDE, OrderParamModel.DIRECTIONAL):
-        volume = _limit_close_volume(executor, tracker, direction, volume, opposite_volume, account_assets)
-        if volume <= 0:
-            return []
         order = submit_and_track_order(
             executor,
             tracker,

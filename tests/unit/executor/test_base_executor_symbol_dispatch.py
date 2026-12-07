@@ -552,8 +552,17 @@ def test_execute_does_not_treat_memory_error_key_as_failure_when_status_succeeds
     assert output.symbol_results["rb2610"].memory["error"] == "SUCCESS-ALGO debug only"
 
 
-@pytest.mark.parametrize(("available", "expected"), [(0, ExecutionStatus.BLOCKED), (2, ExecutionStatus.PARTIAL)])
-def test_reduction_quantity_is_planned_after_cancelling_and_before_algorithm(monkeypatch, available, expected):
+@pytest.mark.parametrize(
+    ("after_cancel", "available", "expected", "reason_code", "final_volume"),
+    [
+        (5, 0, ExecutionStatus.BLOCKED, "COMMON.NO_AVAILABLE_POSITION", 5),
+        (5, 2, ExecutionStatus.PARTIAL, "COMMON.TARGET.NOT_REACHED", 3),
+        (1, 1, ExecutionStatus.BLOCKED, "COMMON.POSITION.CHANGED", 1),
+    ],
+)
+def test_reduction_quantity_is_planned_after_cancelling_and_before_algorithm(
+    monkeypatch, after_cancel, available, expected, reason_code, final_volume
+):
     from axile.executor import execution_engine as execution_engine_module
 
     executor = _TestExecutor()
@@ -562,6 +571,7 @@ def test_reduction_quantity_is_planned_after_cancelling_and_before_algorithm(mon
     calls = []
 
     def cancel_all_orders():
+        current.positions[0].volume = after_cancel
         current.positions[0].available_volume = available
         return {}
 
@@ -590,10 +600,12 @@ def test_reduction_quantity_is_planned_after_cancelling_and_before_algorithm(mon
         )
     )
 
-    assert calls == ([("rb2610", 3)] if available else [])
-    assert output.symbol_results["rb2610"].status == expected
-    assert output.symbol_results["rb2610"].target_volume == 2
-    assert output.symbol_results["rb2610"].final_volume == 5 - available
+    assert calls == ([("rb2610", 3)] if expected == ExecutionStatus.PARTIAL else [])
+    result = output.symbol_results["rb2610"]
+    assert result.status == expected
+    assert result.target_volume == 2
+    assert result.final_volume == final_volume
+    assert result.reason_code == reason_code
     assert output.symbol_results["ag2612"].status == ExecutionStatus.BLOCKED
 
 
