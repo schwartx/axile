@@ -95,7 +95,17 @@ class WorkerBackendExecutionError(RuntimeError):
         )
 
 
-class WorkerBackendTimeoutError(WorkerBackendExecutionError):
+class WorkerBackendIpcError(WorkerBackendExecutionError):
+    """已尝试发送请求，但未能确认对应的 worker 响应。"""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.request_id: str | None = None
+        self.command: str | None = None
+        self.worker_stage: str | None = None
+
+
+class WorkerBackendTimeoutError(WorkerBackendIpcError):
     """多进程 worker 在超时内未返回响应时抛出的异常。.
 
     Notes
@@ -104,12 +114,6 @@ class WorkerBackendTimeoutError(WorkerBackendExecutionError):
     此时 pipe 不会断开，普通阻塞 ``recv()`` 会永久等待。捕获后应强制
     终止对应 worker 进程，避免执行线程、请求锁与账户运行占位被永久占用。
     """
-
-    def __init__(self, message: str) -> None:
-        super().__init__(message)
-        self.request_id: str | None = None
-        self.command: str | None = None
-        self.worker_stage: str | None = None
 
 
 _DEFAULT_EXECUTE_RECV_TIMEOUT_SECONDS = 600.0
@@ -567,9 +571,9 @@ class WorkerBackendManager:
     ) -> bool:
         """消费已确认的响应，断开状态落库后才退役对应的进程。"""
         if not isinstance(response, WorkerBackendResponse):
-            raise WorkerBackendExecutionError("worker backend 返回了未知响应类型")
+            raise WorkerBackendIpcError("worker backend 返回了未知响应类型")
         if response.request_id != request.request_id:
-            raise WorkerBackendExecutionError("worker backend 返回了不匹配的 request_id")
+            raise WorkerBackendIpcError("worker backend 返回了不匹配的 request_id")
 
         from axile.server.connection_state import consume_connection_snapshot
 
@@ -636,6 +640,7 @@ class WorkerBackendManager:
                 return WorkerBackendResponse(request.request_id, "result", {"disconnected": True})
             response: object = None
             failure: Exception | None = None
+            worker_stage: str | None = None
             force_termination = False
             with handle.request_lock:
                 if handle.retired or self._workers.get(account_id) is not handle:
@@ -657,16 +662,15 @@ class WorkerBackendManager:
                     response, force_termination = self._receive_response(
                         handle, request, timeout, termination_controller
                     )
-                except (BrokenPipeError, EOFError, OSError, WorkerBackendTimeoutError) as exc:
-                    if isinstance(exc, WorkerBackendTimeoutError):
-                        exc.request_id = request.request_id
-                        exc.command = request.command
-                        if request.command == "execute_trade" and trade_progress is not None:
-                            exc.worker_stage = WorkerTradeStage(trade_progress.value).name
+                    if not force_termination:
+                        disconnecting = self._accept_worker_response(account_id, handle, request, response)
+                except (EOFError, OSError, WorkerBackendIpcError) as exc:
                     failure = exc
-
-                if failure is None and not force_termination:
-                    disconnecting = self._accept_worker_response(account_id, handle, request, response)
+                    worker_stage = (
+                        WorkerTradeStage(trade_progress.value).name
+                        if request.command == "execute_trade" and trade_progress is not None
+                        else None
+                    )
             break
 
         if force_termination:
@@ -693,28 +697,34 @@ class WorkerBackendManager:
                 else "账户执行器通信失败，会话已结束"
             )
             end_connection_instance(getattr(handle, "connection_binding", None), message, failure)
+            logger.error(
+                "worker 回包未确认 | account_id={} execution_id={} request_id={} command={} pid={} stage={} error_type={}",
+                account_id,
+                request.execution_id,
+                request.request_id,
+                request.command,
+                getattr(handle.process, "pid", None),
+                worker_stage,
+                type(failure).__name__,
+            )
             if isinstance(failure, WorkerBackendTimeoutError):
-                logger.error(
-                    "worker 请求等待超时 | account_id={} execution_id={} request_id={} command={} pid={} stage={}",
-                    account_id,
-                    request.execution_id,
-                    failure.request_id,
-                    request.command,
-                    getattr(handle.process, "pid", None),
-                    failure.worker_stage,
+                ipc_error = failure
+            else:
+                # EOFError 的字符串可能为空，带回异常类型和已退出子进程的退出码。
+                handle.process.join(timeout=0.1)
+                failure_detail = str(failure) or repr(failure)
+                ipc_error = WorkerBackendIpcError(
+                    "worker backend 通信失败: "
+                    f"{type(failure).__name__}: {failure_detail}; "
+                    f"request_id={request.request_id}; worker_exitcode={handle.process.exitcode}"
                 )
-                self._force_drop_worker(account_id, handle)
-                raise failure
-            # EOFError 的字符串为空；先等待极短时间收割已退出子进程，尽量把退出码带回诊断。
-            handle.process.join(timeout=0.1)
-            exitcode = handle.process.exitcode
+            ipc_error.request_id = request.request_id
+            ipc_error.command = request.command
+            ipc_error.worker_stage = worker_stage
             self._force_drop_worker(account_id, handle)
-            failure_detail = str(failure) or repr(failure)
-            raise WorkerBackendExecutionError(
-                "worker backend 通信失败: "
-                f"{failure.__class__.__name__}: {failure_detail}; "
-                f"request_id={request.request_id}; worker_exitcode={exitcode}"
-            ) from failure
+            if ipc_error is failure:
+                raise ipc_error
+            raise ipc_error from failure
 
         if disconnecting:
             self._dispose_handle(handle)

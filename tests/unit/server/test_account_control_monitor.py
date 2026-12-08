@@ -66,7 +66,7 @@ def used(frame):
     return next(m["value"] for m in frame["metrics"] if m["operation"] == "place_order")
 
 
-def _quota_worker(connection, account_id, _control, _catalog, _monitor, _orders, quota_connection):
+def _quota_worker(connection, account_id, _control, _catalog, _monitor, _orders, quota_connection, _trade_progress):
     """运行真实额度 IPC，模拟两次放行后的 worker。"""
     from axile.common.trade_channel import TradeChannel
     from axile.executor.account_control.guard import AccountControlGuard

@@ -24,7 +24,7 @@ from axile.server.execution.execution_records_output import (
     append_execute_record_from_output,
 )
 from axile.server.execution.records import append_error_execute_record
-from axile.server.execution.worker_backend.manager import WorkerBackendTimeoutError, get_worker_backend_manager
+from axile.server.execution.worker_backend.manager import WorkerBackendIpcError, get_worker_backend_manager
 from axile.server.execution_audit import append_execution_event
 
 
@@ -136,7 +136,7 @@ async def _run_rebalance_via_worker_process(request: RebalanceBackendRequest) ->
         raise
     except Exception as exc:
         if (
-            isinstance(exc, WorkerBackendTimeoutError)
+            isinstance(exc, WorkerBackendIpcError)
             and exc.command == "execute_trade"
             and request.account.trade_channel == TradeChannel.GM
             and request.execution_id is not None
@@ -181,7 +181,7 @@ async def _append_rebalance_error_record(
 ) -> None:
     """持久化调仓错误或待核对记录，并附 IPC 线索。"""
     result = exception_details(error)
-    if isinstance(error, WorkerBackendTimeoutError):
+    if isinstance(error, WorkerBackendIpcError):
         result.update(worker_stage=error.worker_stage, request_id=error.request_id)
     if reconciliation_required:
         result.update(

@@ -49,7 +49,7 @@ from axile.server.execution.registry import (
     get_execution_task_state,
     update_execution_task_state,
 )
-from axile.server.execution.worker_backend.manager import WorkerBackendTimeoutError
+from axile.server.execution.worker_backend.manager import WorkerBackendIpcError
 from axile.server.execution_audit import append_execution_event
 
 type ExecutionRunner = Callable[[str], Awaitable[ExecuteRecord | None]]
@@ -567,7 +567,7 @@ async def _run_execution_task(
         )
         await mark_intent_finished(execution_id, ExecutionTaskStatus.TERMINATED, finished_at=finished_at)
     except Exception as e:
-        if isinstance(e, WorkerBackendTimeoutError):
+        if isinstance(e, WorkerBackendIpcError):
             intent = await get_intent(execution_id)
             if intent is not None and (
                 requires_reconciliation(intent) or intent.status == ExecutionTaskStatus.RECONCILED

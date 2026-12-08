@@ -259,7 +259,9 @@ async def reconcile_execution(
     """在柜台核对完成后保存核对说明并恢复账户调度。"""
     await _get_account_or_404(session, account_id)
     if not await confirm_execution_reconciliation(account_id, execution_id, payload):
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="本账户无此待核对任务")
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail="本账户无此待核对任务，或柜台终态审计证据缺失或不匹配"
+        )
     return await execution_status(execution_id)
 
 

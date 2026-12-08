@@ -490,12 +490,14 @@ def test_terminate_terminating_intent_without_memory_sets_cancel_event(
     assert asyncio.run(_run()) is True
 
 
-@pytest.mark.parametrize("timed_out", [True, False], ids=["response-timeout", "process-interrupted"])
-def test_gm_reconciliation_blocks_queue_across_startup_until_confirmed(monkeypatch, timed_out):
-    from axile.server.db.models.execution import ExecutionReconciliationRequest
+@pytest.mark.parametrize("failure", ["response-timeout", "response-eof", "process-interrupted"])
+def test_gm_reconciliation_blocks_queue_across_startup_until_confirmed(monkeypatch, failure):
+    from axile.domain.execution import ExecutionEventStatus, ExecutionEventType, ExecutionReasonFamily
+    from axile.executor.constants.order_status import OrderStatus
+    from axile.server.db.models.execution import ExecutionEvent, ExecutionReconciliationRequest
     from axile.server.db.models.execution_intent import ExecutionIntent
     from axile.server.execution import backend, dispatcher, lifecycle, notification_outbox
-    from axile.server.execution.worker_backend.manager import WorkerBackendTimeoutError
+    from axile.server.execution.worker_backend.manager import WorkerBackendIpcError, WorkerBackendTimeoutError
 
     async def run():
         async with _intent_db(monkeypatch) as factory:
@@ -536,11 +538,14 @@ def test_gm_reconciliation_blocks_queue_across_startup_until_confirmed(monkeypat
                 )
                 await session.commit()
 
-            if timed_out:
+            if failure != "process-interrupted":
                 intent = await get_intent("gm-old")
                 assert intent is not None
                 intents_module.ensure_memory_from_intent(intent)
-                error = WorkerBackendTimeoutError("模拟 worker 超时")
+                if failure == "response-timeout":
+                    error = WorkerBackendTimeoutError("模拟 worker 超时")
+                else:
+                    error = WorkerBackendIpcError("模拟 worker 回包前断管")
                 error.command = "execute_trade"
                 error.request_id = "ipc-test"
                 error.worker_stage = "WRITING_AUDIT"
@@ -602,7 +607,63 @@ def test_gm_reconciliation_blocks_queue_across_startup_until_confirmed(monkeypat
                     ],
                 }
             )
+
+            def order_event(order_id, *, terminal, execution_id="gm-old"):
+                return ExecutionEvent(
+                    execution_id=execution_id,
+                    account_id=1,
+                    channel=TradeChannel.GM,
+                    algorithm="test",
+                    event_uid=f"{execution_id}:{order_id}:{terminal}",
+                    event_type=ExecutionEventType.ORDER_TERMINAL if terminal else ExecutionEventType.ORDER_SUBMITTED,
+                    status=ExecutionEventStatus.SUCCESS if terminal else ExecutionEventStatus.INFO,
+                    reason_family=ExecutionReasonFamily.EXCHANGE
+                    if terminal
+                    else ExecutionReasonFamily.EXECUTION_STRATEGY,
+                    reason_code="COMMON.ORDER_TERMINAL" if terminal else "COMMON.ORDER_SUBMITTED",
+                    order_id=order_id,
+                    details={"order": {"terminal_status": OrderStatus.FILLED}} if terminal else {},
+                )
+
+            async with factory() as session:
+                session.add(order_event("broker-1", terminal=False))
+                session.add(order_event("broker-other", terminal=True, execution_id="other-execution"))
+                await session.commit()
+
+            assert not await intents_module.confirm_execution_reconciliation(1, "gm-old", evidence)
+            unrelated = evidence.model_copy(
+                update={
+                    "orders": [
+                        evidence.orders[0].model_copy(update={"broker_order_id": "broker-other"}),
+                    ]
+                }
+            )
+            assert not await intents_module.confirm_execution_reconciliation(1, "gm-old", unrelated)
+            async with factory() as session:
+                session.add(order_event("broker-1", terminal=True))
+                session.add(order_event("broker-2", terminal=False))
+                session.add(order_event("broker-2", terminal=True))
+                await session.commit()
+            assert not await intents_module.confirm_execution_reconciliation(1, "gm-old", evidence)
+            evidence = evidence.model_copy(
+                update={
+                    "orders": [
+                        evidence.orders[0],
+                        evidence.orders[0].model_copy(update={"broker_order_id": "broker-2"}),
+                    ]
+                }
+            )
+            mismatch = evidence.model_copy(
+                update={
+                    "orders": [
+                        evidence.orders[0],
+                        evidence.orders[1].model_copy(update={"terminal_status": "cancelled"}),
+                    ]
+                }
+            )
+            assert not await intents_module.confirm_execution_reconciliation(1, "gm-old", mismatch)
             assert not await intents_module.confirm_execution_reconciliation(2, "gm-old", evidence)
+            assert woken == [1]
             assert await intents_module.confirm_execution_reconciliation(1, "gm-old", evidence)
             assert not await intents_module.confirm_execution_reconciliation(1, "gm-old", evidence)
             assert woken == [1, 1]
@@ -612,6 +673,10 @@ def test_gm_reconciliation_blocks_queue_across_startup_until_confirmed(monkeypat
             assert saved["confirmed_at"]
             assert saved["operator"] == "operator-a"
             assert saved["orders"] == evidence.model_dump()["orders"]
+            assert saved["verified_terminal_event_uids"] == {
+                "broker-1": "gm-old:broker-1:True",
+                "broker-2": "gm-old:broker-2:True",
+            }
             await dispatcher._dispatch_account(1)
             assert started == ["gm-next"]
 

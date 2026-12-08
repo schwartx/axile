@@ -19,6 +19,7 @@ from axile.server.db.models.account import AccountContext
 from axile.server.db.models.execution import ExecutionReconciliationRequest
 from axile.server.db.models.execution_intent import ExecutionIntent
 from axile.server.execution.execution_algorithms import resolve_execution_algorithm_name
+from axile.server.execution.gm_reconciliation import verify_reconciliation_orders
 from axile.server.execution.live import live_hub
 from axile.server.execution.registry import (
     AccountExecutionAlreadyRunningError,
@@ -226,7 +227,17 @@ async def confirm_execution_reconciliation(
 
     async with account_lock(account_id):
         intent = await get_intent(execution_id)
-        if intent is None or intent.account_id != account_id:
+        if (
+            intent is None
+            or intent.account_id != account_id
+            or intent.kind != ExecutionKind.REBALANCE
+            or intent.channel != TradeChannel.GM
+            or not requires_reconciliation(intent)
+        ):
+            return False
+        async with SessionLocal() as session:
+            verified_orders = await verify_reconciliation_orders(session, account_id, execution_id, evidence)
+        if not verified_orders:
             return False
         if not await cas_intent_status(
             execution_id,
@@ -235,7 +246,11 @@ async def confirm_execution_reconciliation(
             error=None,
             payload={
                 **intent.payload,
-                "reconciliation": {**evidence.model_dump(mode="json"), "confirmed_at": now_str()},
+                "reconciliation": {
+                    **evidence.model_dump(mode="json"),
+                    "verified_terminal_event_uids": verified_orders,
+                    "confirmed_at": now_str(),
+                },
             },
         ):
             return False

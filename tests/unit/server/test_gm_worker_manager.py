@@ -223,12 +223,30 @@ def test_request_blocking_eof_reports_exception_type_request_and_exitcode() -> N
     handle.connection.recv = raise_eof  # type: ignore[method-assign]
 
     with pytest.raises(
-        WorkerBackendExecutionError,
+        worker_manager_module.WorkerBackendIpcError,
         match=r"EOFError.*request_id=req-exec.*worker_exitcode=7",
-    ):
+    ) as exc:
         manager._request_blocking(2, _execute_request(), timeout=1.0)
 
+    assert exc.value.command == "execute_trade"
+    assert exc.value.request_id == "req-exec"
+    assert handle.connection.sent_commands == ["execute_trade"]
     assert manager._workers == {}
+
+
+def test_request_blocking_retires_worker_on_unrelated_trade_response():
+    manager = WorkerBackendManager()
+    handle = _FakeHandle()
+    manager._workers[2] = handle
+    handle.connection.recv = lambda: WorkerBackendResponse(request_id="other", kind="result")
+
+    with pytest.raises(worker_manager_module.WorkerBackendIpcError, match="不匹配") as exc:
+        manager._request_blocking(2, _execute_request(), timeout=1)
+
+    assert exc.value.request_id == "req-exec"
+    assert exc.value.command == "execute_trade"
+    assert handle.connection.sent_commands == ["execute_trade"]
+    assert 2 not in manager._workers
 
 
 def test_execute_trade_drops_ctp_worker_after_session_recovery_without_replay(
