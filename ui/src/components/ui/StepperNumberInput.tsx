@@ -44,6 +44,7 @@ interface StepperNumberInputProps {
   onEnter?: () => void
   /** 聚焦时全选草稿（行内编辑场景：直接打字覆盖）。 */
   selectOnFocus?: boolean
+  stepButtonTabIndex?: 0 | -1
   id?: string
   describedBy?: string
   ref?: Ref<HTMLInputElement>
@@ -76,6 +77,7 @@ export function StepperNumberInput({
   displayValue,
   onEnter,
   selectOnFocus = false,
+  stepButtonTabIndex,
   id,
   describedBy,
   ref,
@@ -148,6 +150,7 @@ export function StepperNumberInput({
         title={`减少 ${step}${unit ? ` ${unit}` : ''}`}
         className={plain ? plainButton : `${stepButton} ${sz.button} ${inline ? '' : 'border-r border-r-line'}`}
         disabled={disabled || decreaseDisabled}
+        tabIndex={stepButtonTabIndex}
         onClick={() => applyStep(decreaseValue)}
       >
         −
@@ -213,6 +216,7 @@ export function StepperNumberInput({
         title={`增加 ${step}${unit ? ` ${unit}` : ''}`}
         className={plain ? plainButton : `${stepButton} ${sz.button} ${inline ? '' : 'border-l border-l-line'}`}
         disabled={disabled || increaseDisabled}
+        tabIndex={stepButtonTabIndex}
         onClick={() => applyStep(increaseValue)}
       >
         +

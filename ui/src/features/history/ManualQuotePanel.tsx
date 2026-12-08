@@ -71,7 +71,7 @@ export function ManualQuotePanel({ chart, accountId, accountName, symbol, select
             </td>
             <td className="hidden px-1 py-2 text-ink-2 sm:table-cell">{quoteTime(gap.time)}</td>
             <td className="px-1 py-2 [&>div]:w-fit">
-              <StepperNumberInput size="sm" decimal step={0.01} min={0} exclusiveMin selectOnFocus disabled={saving}
+              <StepperNumberInput size="sm" decimal step={0.01} min={0} exclusiveMin selectOnFocus stepButtonTabIndex={-1} disabled={saving}
                 ariaLabel={`${quoteTime(gap.time)} ${gap.symbol} 行情价`} value={draft[key(gap)] ?? ''}
                 onChange={value => setDraft(current => ({ ...current, [key(gap)]: value }))} />
             </td>
