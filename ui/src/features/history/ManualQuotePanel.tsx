@@ -61,38 +61,45 @@ export function ManualQuotePanel({ chart, accountId, accountName, symbol, select
     <span className="inline-flex items-center gap-2 text-sm text-warn">缺 {gaps.length} 条行情
       <button className="min-h-7 text-accent hover:underline" onClick={() => { setError(null); setDraft({}); setOpen(true) }}>补录</button>
     </span>
-    <CenteredModal open={open} title="补录行情" subtitle={accountName}
-      onClose={() => setOpen(false)} closeDisabled={saving} widthClassName="w-[580px] h-[min(760px,86dvh)]" scrollBody={false}
+    <CenteredModal open={open} title="补录缺失行情"
+      subtitle={<>
+        <p className="text-xs text-ink-2">补录价格后，将重算历史绩效。</p>
+        {accountName && <p className="mt-1 text-xs text-ink-3 [overflow-wrap:anywhere]">{accountName}</p>}
+      </>}
+      onClose={() => setOpen(false)} closeDisabled={saving} widthClassName="w-[560px] max-h-[min(760px,86dvh)]" scrollBody={false}
       footer={<div className="mx-[22px] flex flex-wrap items-center justify-end gap-2 border-t border-line py-3 text-sm">
-        <span className="mr-auto text-xs text-ink-3">已填 {quotes.length} / {gaps.length} 条</span>
-        <button disabled={saving} onClick={() => setOpen(false)} className="rounded-[9px] border border-line px-4 py-2 text-ink-2 hover:bg-fill disabled:opacity-45">取消</button>
-        <button disabled={!canSave} onClick={() => void save()} className="rounded-[9px] bg-ink-1 px-4 py-2 font-semibold text-surface disabled:opacity-45">{saving ? '保存中…' : '保存并重算'}</button>
+        <span className="mr-auto whitespace-nowrap text-xs font-medium text-warn">已填 {quotes.length} / {gaps.length} 条</span>
+        <button disabled={saving} onClick={() => setOpen(false)} className="rounded-[7px] border border-line px-3 py-2 text-ink-2 hover:bg-fill focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-45">取消</button>
+        <button disabled={!canSave} onClick={() => void save()} className="whitespace-nowrap rounded-[7px] bg-accent px-3 py-2 font-semibold text-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-45">{saving ? '保存中…' : '保存并重算'}</button>
       </div>}>
-      <div className="quiet-scrollbar isolate min-h-0 flex-1 overflow-auto overscroll-contain border-y border-line">
+      <div className="quiet-scrollbar isolate min-h-0 flex-1 overflow-auto overscroll-contain border-t border-line">
         <table className="w-full table-fixed text-left text-xs tabular-nums">
           <thead className="sticky top-0 z-10 bg-surface text-ink-3">
             <tr className="h-8">
-              <th className="px-1 py-2 font-normal">合约</th>
-              <th className="hidden w-[43%] px-1 py-2 font-normal sm:table-cell">轮次时间</th>
-              <th className="w-[165px] px-1 py-2 font-normal">行情价</th>
+              <th scope="col" className="px-2 py-2 font-normal">合约<span className="sm:hidden">与时间</span></th>
+              <th scope="col" className="hidden w-[34%] px-2 py-2 font-normal sm:table-cell">时间</th>
+              <th scope="col" className="w-[152px] px-2 py-2 font-normal">补录价格</th>
             </tr>
           </thead>
           {days.map(([day, rows]) => (
             <tbody key={day}>
               <tr className="sticky top-8 z-[1] bg-surface">
-                <th scope="rowgroup" colSpan={3} className="px-1 py-1.5 text-left font-medium">
-                  <time dateTime={day}>{day}</time>
-                  <span className="ml-2 font-normal text-ink-3">{rows.length} 条</span>
-                </th>
+                {[2, 3].map(columns => <th key={columns} scope="rowgroup" colSpan={columns}
+                  className={`p-0 text-left font-medium ${columns === 2 ? 'sm:hidden' : 'hidden sm:table-cell'}`}>
+                  <div className="flex items-center justify-between gap-2 rounded-md bg-fill px-2 py-1.5">
+                    <time dateTime={day}>{day}</time>
+                    <span className="font-normal text-ink-3">{rows.length} 条</span>
+                  </div>
+                </th>)}
               </tr>
-              {rows.map(({ gap, time }) => <tr key={key(gap)} className="border-t border-line">
-                <td className="break-all px-1 py-2 font-medium">{gap.symbol}
+              {rows.map(({ gap, time }) => <tr key={key(gap)}>
+                <td className="break-all px-2 py-2 font-medium">{gap.symbol}
                   <span className="mt-1 block font-normal text-ink-3 sm:hidden">{time}</span>
                 </td>
-                <td className="hidden px-1 py-2 text-ink-2 sm:table-cell">{time}</td>
-                <td className="px-1 py-2 [&>div]:w-fit">
+                <td className="hidden px-2 py-2 text-ink-2 sm:table-cell">{time}</td>
+                <td className="px-2 py-2 [&>div]:w-fit">
                   <StepperNumberInput size="sm" decimal step={0.01} min={0} exclusiveMin selectOnFocus stepButtonTabIndex={-1} disabled={saving}
-                    ariaLabel={`${day} ${time} ${gap.symbol} 行情价`} value={draft[key(gap)] ?? ''}
+                    ariaLabel={`${day} ${time} ${gap.symbol} 行情价`} placeholder="输入价格" value={draft[key(gap)] ?? ''}
                     onChange={value => setDraft(current => ({ ...current, [key(gap)]: value }))} />
                 </td>
               </tr>)}
