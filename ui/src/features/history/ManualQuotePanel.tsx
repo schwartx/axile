@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { CenteredModal } from '@/components/ui/CenteredModal'
+import { StepperNumberInput } from '@/components/ui/StepperNumberInput'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { shanghaiLabel } from '@/features/history/costs'
 import type { ChartSelection } from '@/features/history/chartModel'
@@ -49,32 +50,34 @@ export function ManualQuotePanel({ chart, accountId, accountName, symbol, select
       <button className="min-h-7 text-accent hover:underline" onClick={() => { setError(null); setDraft({}); setOpen(true) }}>补录</button>
     </span>
     <CenteredModal open={open} title="补录行情" subtitle={accountName}
-      onClose={() => setOpen(false)} closeDisabled={saving} widthClassName="w-[540px]"
+      onClose={() => setOpen(false)} closeDisabled={saving} widthClassName="w-[1200px] h-[min(760px,86dvh)]" scrollBody={false}
       footer={<div className="mx-[22px] flex flex-wrap items-center justify-end gap-2 border-t border-line py-3 text-sm">
         <span className="mr-auto text-xs text-ink-3">已填 {quotes.length} / {gaps.length} 条</span>
         <button disabled={saving} onClick={() => setOpen(false)} className="rounded-[9px] border border-line px-4 py-2 text-ink-2 hover:bg-fill disabled:opacity-45">取消</button>
         <button disabled={!canSave} onClick={() => void save()} className="rounded-[9px] bg-ink-1 px-4 py-2 font-semibold text-surface disabled:opacity-45">{saving ? '保存中…' : '保存并重算'}</button>
       </div>}>
-      <table className="w-full table-fixed border-y border-line text-left text-xs tabular-nums">
-        <thead className="sticky top-0 bg-surface text-ink-3">
-          <tr>
-            <th className="px-1 py-2 font-normal">合约</th>
-            <th className="hidden w-[43%] px-1 py-2 font-normal sm:table-cell">轮次时间</th>
-            <th className="w-[32%] px-1 py-2 font-normal">行情价</th>
-          </tr>
-        </thead>
-        <tbody>{gaps.map(gap => <tr key={key(gap)} className="border-t border-line">
-          <td className="break-all px-1 py-2 font-medium">{gap.symbol}
-            <span className="mt-1 block font-normal text-ink-3 sm:hidden">{quoteTime(gap.time)}</span>
-          </td>
-          <td className="hidden px-1 py-2 text-ink-2 sm:table-cell">{quoteTime(gap.time)}</td>
-          <td className="px-1 py-2">
-            <input type="number" step="any" min="0" disabled={saving} aria-label={`${quoteTime(gap.time)} ${gap.symbol} 行情价`}
-              className="min-w-0 w-full rounded-md border border-ink-3/30 bg-transparent px-2 py-1.5 text-[13px] outline-none focus:border-accent focus-visible:outline-2 focus-visible:outline-accent"
-              value={draft[key(gap)] ?? ''} onChange={event => setDraft({ ...draft, [key(gap)]: event.target.value })} />
-          </td>
-        </tr>)}</tbody>
-      </table>
+      <div className="quiet-scrollbar isolate min-h-0 flex-1 overflow-auto overscroll-contain border-y border-line">
+        <table className="w-full table-fixed text-left text-xs tabular-nums">
+          <thead className="sticky top-0 z-10 bg-surface text-ink-3">
+            <tr>
+              <th className="px-1 py-2 font-normal">合约</th>
+              <th className="hidden w-[43%] px-1 py-2 font-normal sm:table-cell">轮次时间</th>
+              <th className="w-[150px] px-1 sm:w-[32%] py-2 font-normal">行情价</th>
+            </tr>
+          </thead>
+          <tbody>{gaps.map(gap => <tr key={key(gap)} className="border-t border-line">
+            <td className="break-all px-1 py-2 font-medium">{gap.symbol}
+              <span className="mt-1 block font-normal text-ink-3 sm:hidden">{quoteTime(gap.time)}</span>
+            </td>
+            <td className="hidden px-1 py-2 text-ink-2 sm:table-cell">{quoteTime(gap.time)}</td>
+            <td className="px-1 py-2">
+              <StepperNumberInput size="sm" decimal step={0.01} min={0} exclusiveMin selectOnFocus disabled={saving}
+                ariaLabel={`${quoteTime(gap.time)} ${gap.symbol} 行情价`} value={draft[key(gap)] ?? ''}
+                onChange={value => setDraft(current => ({ ...current, [key(gap)]: value }))} />
+            </td>
+          </tr>)}</tbody>
+        </table>
+      </div>
       {error != null && <ErrorNotice title="行情保存失败" intent="mutation" error={error} />}
     </CenteredModal>
   </>
