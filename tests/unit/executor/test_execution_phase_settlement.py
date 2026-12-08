@@ -86,14 +86,20 @@ def buy_result():
     return result(symbol=BUY, start=0, observed=1400, target=1400, filled=1400, direction=OrderDirection.BUY)
 
 
-@pytest.mark.parametrize("reference", ["missing", "fresh", "stale", "late_order", "closed_symbol"])
+@pytest.mark.parametrize(
+    "reference", ["missing", "fresh", "stale", "ahead", "last_only", "invalid_price", "late_order", "closed_symbol"]
+)
 def test_common_planning_does_not_wait_for_unchanged_quantity_quote(monkeypatch, reference):
     e = engine([assets(sell=900, buy=1), assets(sell=900, buy=1), assets(buy=1)], "external-plugin")
     owner = e._owner
     now = owner.market_data_now()
     order_quote = replace(_price(SELL), timestamp=int(now * 1000))
-    reference_age = 11_000 if reference == "stale" else 1000
+    reference_age = {"stale": 11_000, "ahead": -65}.get(reference, 1000)
     cached = replace(_price(BUY), timestamp=order_quote.timestamp - reference_age)
+    if reference == "last_only":
+        cached = replace(cached, bids=[], asks=[])
+    if reference == "invalid_price":
+        cached = replace(cached, last_price=float("nan"))
 
     targets = {SELL: 500, BUY: 1}
     closed = "hc2610"
@@ -140,13 +146,14 @@ def test_common_planning_does_not_wait_for_unchanged_quantity_quote(monkeypatch,
     noop = output.symbol_results[BUY]
     assert noop.status == ExecutionStatus.NOOP
     assert noop.sizing is not None and noop.sizing.target_quantity == 1
-    if reference in {"fresh", "closed_symbol"}:
+    if reference not in {"missing", "invalid_price"}:
         assert output.extra["replay_reference_quotes"] == {
             BUY: {"price": cached.last_price, "timestamp": cached.timestamp}
         }
         assert noop.sizing.unit_notional == cached.last_price
     else:
         assert "replay_reference_quotes" not in output.extra
+        assert noop.sizing.unit_notional == 0
 
 
 @pytest.mark.parametrize("channel", ["gm", "ctp", "tq", "external-plugin"])

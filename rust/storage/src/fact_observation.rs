@@ -1,27 +1,49 @@
 //! Derive one replay observation from canonical business facts.
 
-use crate::{fact_sizing::SizingReader, fact_ticks::TickReader, replay::Observation};
+use crate::{
+    fact_prices::positive, fact_sizing::SizingReader, fact_ticks::TickReader, replay::Observation,
+};
 use rusqlite::{params, Connection, OptionalExtension, Statement};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) struct ObservationReader<'a> {
     header: Statement<'a>,
     target: Statement<'a>,
     snapshot: Statement<'a>,
     snapshot_weights: Statement<'a>,
+    closed_symbols: Statement<'a>,
     assets: Statement<'a>,
     ticks: TickReader<'a>,
     reference_quotes: Statement<'a>,
+    position_quotes: Statement<'a>,
     sizing: SizingReader<'a>,
 }
 
 impl<'a> ObservationReader<'a> {
     pub(crate) fn new(connection: &'a Connection) -> rusqlite::Result<Self> {
         Ok(Self {
-            header: connection.prepare("SELECT e.execution_id,e.created_at_us,e.execution_kind,i.id,i.curr_target_state,i.target_mode FROM executerecord e LEFT JOIN execution_input i ON i.id=e.input_id AND i.account_id=e.account_id WHERE e.id=?1 AND e.account_id=?2")?,
+            header: connection.prepare(
+                "SELECT e.execution_id,e.created_at_us,e.execution_kind,i.id,i.curr_target_state,i.target_mode,
+                    e.task_status IS 'TERMINATED',
+                    CASE WHEN e.reason_code='COMMON.SESSION.CLOSED'
+                         AND ((e.display_status='NOOP' AND e.is_success=1)
+                              OR (e.display_status='BLOCKED' AND e.task_status='SKIPPED'))
+                         AND NOT EXISTS(SELECT 1 FROM execution_order WHERE record_id=e.id AND path='/orders')
+                         AND NOT EXISTS(SELECT 1 FROM business_trade WHERE record_id=e.id AND collection_path='/trades')
+                    THEN (SELECT count(*) FROM execution_symbol_result WHERE record_id=e.id) END
+                 FROM executerecord e LEFT JOIN execution_input i ON i.id=e.input_id AND i.account_id=e.account_id
+                 WHERE e.id=?1 AND e.account_id=?2",
+            )?,
             target: connection.prepare("SELECT map_key,value FROM execution_input_target WHERE input_id=?1 AND role='curr_target' ORDER BY map_key")?,
             snapshot: connection.prepare("SELECT id,normalized_weights_kind,target_mode FROM target_weight_snapshot WHERE account_id=?1 AND execution_id=?2 ORDER BY id DESC LIMIT 1")?,
             snapshot_weights: connection.prepare("SELECT map_key,value FROM target_weight_snapshot_weight WHERE snapshot_id=?1 AND role='normalized_weights' ORDER BY map_key")?,
+            closed_symbols: connection.prepare(
+                "SELECT s.map_key FROM execution_symbol_result s
+                 WHERE s.record_id=?1 AND s.map_key!='' AND s.reason_code='COMMON.SESSION.CLOSED'
+                   AND s.status IN ('NOOP','BLOCKED')
+                   AND NOT EXISTS(SELECT 1 FROM execution_order o WHERE o.record_id=s.record_id AND o.path=s.path || '/orders')
+                   AND NOT EXISTS(SELECT 1 FROM business_trade t WHERE t.record_id=s.record_id AND t.collection_path=s.path || '/trades')",
+            )?,
             assets: connection.prepare("SELECT a.total_asset FROM business_asset_binding b JOIN business_asset_snapshot a ON a.asset_id=b.asset_id WHERE b.record_id=?1 AND b.path='/account_assets' AND a.observation_valid=1")?,
             ticks: TickReader::new(connection)?,
             reference_quotes: connection.prepare(
@@ -31,12 +53,37 @@ impl<'a> ObservationReader<'a> {
                    AND json_type(q.value,'$.price') IN ('integer','real')
                    AND json_extract(q.value,'$.timestamp')>0",
             )?,
+            position_quotes: connection.prepare(
+                "SELECT p.symbol,json_extract(p.extra,'$.last_price')
+                 FROM executerecord e
+                 JOIN business_asset_snapshot a ON a.input_id=e.input_id AND a.path='/before_account_assets'
+                 JOIN business_asset_position p ON p.asset_id=a.asset_id
+                 JOIN execution_symbol_result s ON s.record_id=e.id AND s.map_key=p.symbol
+                 JOIN execution_symbol_sizing z ON z.record_id=s.record_id AND z.path=s.path || '/sizing'
+                 WHERE e.id=?1 AND e.channel_type='ctp' AND a.source='real' AND a.observation_valid=1
+                   AND s.status='NOOP' AND z.sizing_mode='quantity' AND z.status='SIZED'
+                   AND z.target_quantity=z.current_quantity AND z.target_quantity<>0 AND z.unit_notional IS NULL
+                   AND json_extract(p.extra,'$.valuation_source')='ctp_last_price'
+                   AND json_extract(p.extra,'$.valuation_reference')=0
+                   AND json_type(p.extra,'$.quote_timestamp')='integer'
+                   AND json_extract(p.extra,'$.quote_timestamp')>0
+                   AND json_type(p.extra,'$.last_price') IN ('real','integer')",
+            )?,
             sizing: SizingReader::new(connection)?,
         })
     }
 
     pub(crate) fn read(&mut self, account: i64, record: i64) -> Result<Observation, String> {
-        let (execution_id, created_at, kind, input_id, target_state, target_mode) = self
+        let (
+            execution_id,
+            created_at,
+            kind,
+            input_id,
+            target_state,
+            target_mode,
+            terminated,
+            closed_count,
+        ) = self
             .header
             .query_row(params![record, account], |row| {
                 Ok((
@@ -46,9 +93,21 @@ impl<'a> ObservationReader<'a> {
                     row.get::<_, Option<String>>(3)?,
                     row.get::<_, Option<String>>(4)?,
                     row.get::<_, Option<String>>(5)?,
+                    row.get::<_, bool>(6)?,
+                    row.get::<_, Option<usize>>(7)?,
                 ))
             })
             .map_err(|error| error.to_string())?;
+        let closed_symbols = if terminated {
+            BTreeSet::new()
+        } else {
+            self.closed_symbols
+                .query_map([record], |row| row.get(0))
+                .map_err(|error| error.to_string())?
+                .collect::<rusqlite::Result<BTreeSet<String>>>()
+                .map_err(|error| error.to_string())?
+        };
+        let session_closed = !terminated && closed_count == Some(closed_symbols.len());
         let mut quantity_target = target_mode.as_deref() == Some("quantity");
         let mut target_weight = if target_state.as_deref() == Some("value")
             && target_mode.as_deref().unwrap_or("weight") == "weight"
@@ -78,9 +137,24 @@ impl<'a> ObservationReader<'a> {
                 }
             }
         }
+        let mut position_quotes = BTreeMap::new();
+        if quantity_target && !session_closed && !terminated {
+            let quotes = self
+                .position_quotes
+                .query_map([record], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, f64>(1)?))
+                })
+                .map_err(|error| error.to_string())?;
+            for quote in quotes {
+                let (symbol, price) = quote.map_err(|error| error.to_string())?;
+                if !closed_symbols.contains(&symbol) && positive(Some(price)).is_some() {
+                    position_quotes.insert(symbol, price);
+                }
+            }
+        }
         let sizing = self
             .sizing
-            .read(record)
+            .read(record, &closed_symbols, &position_quotes)
             .map_err(|error| error.to_string())?;
         if quantity_target {
             target_weight = sizing.as_ref().map(|sizing| sizing.weights.clone());
@@ -128,6 +202,9 @@ impl<'a> ObservationReader<'a> {
                 prices.entry(symbol).or_insert(price);
             }
         }
+        for (symbol, price) in position_quotes {
+            prices.entry(symbol).or_insert(price);
+        }
         Ok(Observation {
             id: record,
             execution_id,
@@ -140,6 +217,8 @@ impl<'a> ObservationReader<'a> {
             sizing_fallback,
             quantity_target,
             prices,
+            closed_symbols,
+            session_closed,
         })
     }
 }
@@ -203,21 +282,24 @@ mod tests {
             .unwrap();
         crate::calendar::register_time_function(&connection).unwrap();
         connection.execute_batch(
-            "CREATE TABLE executerecord(id INTEGER,account_id INTEGER,execution_id TEXT,created_at_us INTEGER,execution_kind TEXT,input_id TEXT,result_staged INTEGER DEFAULT 0);
+            "CREATE TABLE executerecord(id INTEGER,account_id INTEGER,execution_id TEXT,created_at_us INTEGER,execution_kind TEXT,input_id TEXT,result_staged INTEGER DEFAULT 0,task_status TEXT,display_status TEXT,is_success INTEGER,reason_code TEXT,channel_type TEXT);
              CREATE TABLE execution_input(id TEXT,account_id INTEGER,curr_target_state TEXT,target_mode TEXT);
              CREATE TABLE execution_input_target(input_id TEXT,role TEXT,map_key TEXT,value REAL);
              CREATE TABLE target_weight_snapshot(target_mode TEXT NOT NULL DEFAULT 'weight',id INTEGER,account_id INTEGER,execution_id TEXT,normalized_weights_kind TEXT);
              CREATE TABLE target_weight_snapshot_weight(snapshot_id INTEGER,role TEXT,map_key TEXT,value REAL);
              CREATE TABLE business_asset_binding(record_id INTEGER,path TEXT,asset_id TEXT);
-             CREATE TABLE business_asset_snapshot(asset_id TEXT,total_asset REAL,observation_valid INTEGER);
-             CREATE TABLE execution_symbol_result(record_id INTEGER,path TEXT,map_key TEXT,ordinal INTEGER);
+             CREATE TABLE business_asset_snapshot(asset_id TEXT,total_asset REAL,observation_valid INTEGER,input_id TEXT,path TEXT,source TEXT);
+             CREATE TABLE business_asset_position(asset_id TEXT,symbol TEXT,extra JSON);
+             CREATE TABLE execution_symbol_result(record_id INTEGER,path TEXT,map_key TEXT,ordinal INTEGER,status TEXT,reason_code TEXT);
+             CREATE TABLE execution_order(record_id INTEGER,path TEXT);
+             CREATE TABLE business_trade(record_id INTEGER,collection_path TEXT);
              CREATE TABLE execution_extension(record_id INTEGER,extra JSON);
              CREATE TABLE execution_symbol_tick(record_id INTEGER,path TEXT,map_key TEXT,ordinal INTEGER,bids JSON,asks JSON,last_price REAL,book_valid INTEGER);
-             CREATE TABLE execution_symbol_sizing(record_id INTEGER,path TEXT,sizing_mode TEXT,status TEXT,target_quantity REAL,equity REAL,unit_notional REAL,reference_price REAL,unit_multiplier REAL,conversion_recorded INTEGER);
+             CREATE TABLE execution_symbol_sizing(record_id INTEGER,path TEXT,sizing_mode TEXT,status TEXT,target_quantity REAL,equity REAL,unit_notional REAL,reference_price REAL,unit_multiplier REAL,conversion_recorded INTEGER,current_quantity REAL);
              CREATE TABLE execution_symbol_conversion(record_id INTEGER,path TEXT,rate REAL);
              INSERT INTO executerecord(id,account_id,execution_id,created_at_us,execution_kind,input_id) VALUES(1,7,'one',1767229200000000,'clear_positions',NULL),(2,7,'two',1767315600000000,'clear_positions',NULL);
              INSERT INTO business_asset_binding VALUES(1,'/account_assets','a'),(2,'/account_assets','b');
-             INSERT INTO business_asset_snapshot VALUES('a',1000,1),('b',1100,1);"
+             INSERT INTO business_asset_snapshot(asset_id,total_asset,observation_valid) VALUES('a',1000,1),('b',1100,1);"
         ).unwrap();
         let result = crate::performance::performance(
             &connection,

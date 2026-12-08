@@ -11,8 +11,8 @@ from axile.server._native import _core
 from axile.server.core.db import database_path
 from axile.server.native_store import native_call, native_operation
 
-# 标记贡献估值缺口并允许后续分段恢复；重建旧分析。
-LOGIC_VERSION = "27"
+# 重建旧分析，复用执行前快照中已保存的 CTP 推送价。
+LOGIC_VERSION = "29"
 ENGINE_VERSION = "equity-ledger-1"
 
 

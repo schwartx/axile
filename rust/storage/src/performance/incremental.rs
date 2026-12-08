@@ -177,7 +177,7 @@ fn baseline_moves(c: &Connection, s: &State, last: i64) -> Result<bool, Analysis
         let item = reader
             .read(s.account_id, id["id"].as_i64().unwrap())
             .map_err(error)?;
-        if baseline_eligible(&item) {
+        if baseline_eligible(&item) && (!confirmed || item.closed_symbols.is_empty()) {
             return Ok(true);
         }
     }

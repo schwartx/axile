@@ -27,7 +27,7 @@ from axile.executor.execution_runtime import ExecutionRuntime
 from axile.executor.execution_session import ExecutionSession
 from axile.executor.futures_close_policy import futures_product
 from axile.executor.futures_close_runtime import FuturesCloseRuntimeMixin
-from axile.executor.market_data_validation import DEFAULT_QUOTE_MAX_AGE_SECONDS, MarketDataUnavailableError
+from axile.executor.market_data_validation import MarketDataUnavailableError
 from axile.executor.models.execution_result import (
     AlgorithmResult,
     ExecutionStatus,
@@ -279,14 +279,14 @@ class ExecutionEngine:
         self._runtime = runtime or owner.require_execution_runtime()
         self._account_snapshot: tuple[UnifiedAccountAssets, str | None] | None = None
         self._resolved_positions: dict[str, float] = {}
-        self._reference_quotes: tuple[float, dict[str, UnifiedPriceData]] | None = None
+        self._reference_quotes: dict[str, UnifiedPriceData] = {}
         self._quantity_only: tuple[UnifiedAccountAssets, dict[str, TargetSizingDecision]] | None = None
         self.on_planning_assets: Callable[[UnifiedAccountAssets], None] | None = None
 
     def run(self, standard_input: UnifiedStandardInput) -> UnifiedStandardOutput:
         """执行通用编排流程."""
         self._resolved_positions = {}
-        self._reference_quotes = None
+        self._reference_quotes = {}
         self._quantity_only = None
         results = self._run_symbol_algorithms(standard_input)
         by_symbol = {result.symbol: result for result in results}
@@ -315,33 +315,15 @@ class ExecutionEngine:
         return output
 
     def _attach_replay_references(self, standard_input: UnifiedStandardInput, output: UnifiedStandardOutput) -> None:
-        if self._reference_quotes is None:
+        if not self._reference_quotes:
             return
-        captured_at, quotes = self._reference_quotes
         first_ticks = output.first_ticks
-        # 休市结果携带的缓存盘口可以保留，但不能决定本轮回放的时间基准。
-        first_tick_time = min(
-            (
-                tick.timestamp
-                for symbol, tick in first_ticks.items()
-                if output.symbol_results[symbol].reason_code != COMMON_SESSION_CLOSED
-                and tick.book_valid
-                and tick.timestamp > 0
-            ),
-            default=None,
-        )
         references = {}
-        for symbol, quote in quotes.items():
-            if (symbol in first_ticks and first_ticks[symbol].book_valid) or not quote.book_valid:
+        for symbol, quote in self._reference_quotes.items():
+            if symbol in first_ticks and first_ticks[symbol].book_valid:
                 continue
-            if (
-                quote.timestamp > captured_at * 1000
-                or self._owner.market_data_error(quote, purpose="sizing", now=captured_at) is not None
-            ):
-                continue
-            if first_tick_time is not None and not (
-                0 <= first_tick_time - quote.timestamp <= DEFAULT_QUOTE_MAX_AGE_SECONDS * 1000
-            ):
+            # 回测补价只用已冻结的缓存价，不要求满足下单时的行情条件。
+            if quote.timestamp <= 0 or not isfinite(quote.last_price) or quote.last_price <= 0:
                 continue
             references[symbol] = {"price": quote.last_price, "timestamp": quote.timestamp}
             self._price_unchanged_quantity(standard_input, symbol, quote)
@@ -1090,8 +1072,8 @@ class ExecutionEngine:
                 market_data[symbol] = quote
         return market_data
 
-    def _capture_reference_quotes(self, captured_at: float, quotes: dict[str, UnifiedPriceData]) -> None:
-        self._reference_quotes = captured_at, quotes
+    def _capture_reference_quotes(self, _captured_at: float, quotes: dict[str, UnifiedPriceData]) -> None:
+        self._reference_quotes = quotes
 
     def _plan_target_volumes_for_symbols(
         self,
