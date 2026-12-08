@@ -11,8 +11,8 @@ from axile.server._native import _core
 from axile.server.core.db import database_path
 from axile.server.native_store import native_call, native_operation
 
-# 重建旧分析，使正常休市延续仓位且不计入回测缺失。
-LOGIC_VERSION = "28"
+# 重建旧分析，复用执行前快照中已保存的 CTP 推送价。
+LOGIC_VERSION = "29"
 ENGINE_VERSION = "equity-ledger-1"
 
 

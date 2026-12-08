@@ -661,17 +661,18 @@ mod tests {
             .unwrap();
         crate::calendar::register_time_function(&connection).unwrap();
         connection.execute_batch(
-            "CREATE TABLE executerecord(id INTEGER PRIMARY KEY,account_id INTEGER,execution_id TEXT,created_at_us INTEGER,execution_kind TEXT,input_id TEXT,result_input_id TEXT,facts_complete INTEGER,result_staged INTEGER DEFAULT 0,task_status TEXT,display_status TEXT,is_success INTEGER,reason_code TEXT);
+            "CREATE TABLE executerecord(id INTEGER PRIMARY KEY,account_id INTEGER,execution_id TEXT,created_at_us INTEGER,execution_kind TEXT,input_id TEXT,result_input_id TEXT,facts_complete INTEGER,result_staged INTEGER DEFAULT 0,task_status TEXT,display_status TEXT,is_success INTEGER,reason_code TEXT,channel_type TEXT);
              CREATE TABLE execution_input(id TEXT,account_id INTEGER,curr_target_state TEXT,target_mode TEXT);
              CREATE TABLE execution_input_target(input_id TEXT,role TEXT,map_key TEXT,value REAL);
              CREATE TABLE target_weight_snapshot(target_mode TEXT NOT NULL DEFAULT 'weight',id INTEGER,account_id INTEGER,execution_id TEXT,normalized_weights_kind TEXT);
              CREATE TABLE target_weight_snapshot_weight(snapshot_id INTEGER,role TEXT,map_key TEXT,value REAL);
              CREATE TABLE business_asset_binding(record_id INTEGER,path TEXT,asset_id TEXT);
-             CREATE TABLE business_asset_snapshot(asset_id TEXT,total_asset REAL,observation_valid INTEGER);
+             CREATE TABLE business_asset_snapshot(asset_id TEXT,total_asset REAL,observation_valid INTEGER,input_id TEXT,path TEXT,source TEXT);
+             CREATE TABLE business_asset_position(asset_id TEXT,symbol TEXT,extra JSON);
              CREATE TABLE execution_symbol_result(record_id INTEGER,path TEXT,map_key TEXT,ordinal INTEGER,tick_recorded INTEGER,sizing_recorded INTEGER,status TEXT,reason_code TEXT);
              CREATE TABLE execution_extension(record_id INTEGER,extra JSON);
              CREATE TABLE execution_symbol_tick(record_id INTEGER,path TEXT,map_key TEXT,ordinal INTEGER,bids JSON,asks JSON,last_price REAL,book_valid INTEGER);
-             CREATE TABLE execution_symbol_sizing(record_id INTEGER,path TEXT,sizing_mode TEXT,status TEXT,target_quantity REAL,equity REAL,unit_notional REAL,reference_price REAL,unit_multiplier REAL,conversion_recorded INTEGER);
+             CREATE TABLE execution_symbol_sizing(record_id INTEGER,path TEXT,sizing_mode TEXT,status TEXT,target_quantity REAL,equity REAL,unit_notional REAL,reference_price REAL,unit_multiplier REAL,conversion_recorded INTEGER,current_quantity REAL);
              CREATE TABLE execution_symbol_conversion(record_id INTEGER,path TEXT,rate REAL);
              CREATE TABLE execution_symbol_collection(record_id INTEGER,path TEXT,node_kind TEXT,member_count INTEGER);
              CREATE TABLE business_trade_collection(record_id INTEGER,path TEXT,state TEXT,member_count INTEGER);
@@ -717,7 +718,7 @@ mod tests {
             .unwrap();
         connection
             .execute(
-                "INSERT INTO business_asset_snapshot VALUES(?1,?2,1)",
+                "INSERT INTO business_asset_snapshot(asset_id,total_asset,observation_valid) VALUES(?1,?2,1)",
                 params![id.to_string(), asset],
             )
             .unwrap();
@@ -740,6 +741,55 @@ mod tests {
             },
         )
         .unwrap()
+    }
+
+    #[test]
+    fn ctp_unchanged_quantity_uses_the_execution_before_push_quote() {
+        let connection = fixture();
+        for day in 1..=5 {
+            insert(
+                &connection,
+                day,
+                &format!("2026-01-0{day}T09:00:00+08:00"),
+                Some(1000.0),
+                false,
+                (day == 4).then_some(120.0),
+            );
+        }
+        connection.execute_batch(
+            "UPDATE execution_input SET target_mode='quantity';
+             UPDATE executerecord SET channel_type=CASE WHEN id=5 THEN 'tq' ELSE 'ctp' END;
+             INSERT INTO execution_symbol_result(record_id,path,map_key,ordinal,status)
+                SELECT id,'/symbol_results/A','A',0,'NOOP' FROM executerecord;
+             INSERT INTO execution_symbol_sizing(record_id,path,sizing_mode,status,target_quantity,equity,unit_multiplier,current_quantity)
+                SELECT id,'/symbol_results/A/sizing','quantity','SIZED',1,1000,10,
+                       CASE WHEN id=3 THEN 2 ELSE 1 END FROM executerecord;
+             INSERT INTO business_asset_snapshot(asset_id,total_asset,observation_valid,input_id,path,source)
+                SELECT 'before-' || id,1000,1,input_id,'/before_account_assets','real' FROM executerecord;
+             INSERT INTO business_asset_position
+                SELECT 'before-' || id,'A',json_object('last_price',100+id,
+                       'quote_timestamp',created_at_us/1000-200,'valuation_reference',id=2,
+                       'valuation_source',CASE WHEN id=2 THEN 'ctp_snapshot_last_price' ELSE 'ctp_last_price' END)
+                FROM executerecord;",
+        ).unwrap();
+        let mut reader = crate::fact_observation::ObservationReader::new(&connection).unwrap();
+        let first = reader.read(1, 1).unwrap();
+        assert_eq!(first.prices["A"], 101.0);
+        assert_eq!(first.target_units.unwrap()["A"], 10.0);
+        assert_eq!(first.target_quantities.unwrap()["A"], 1.0);
+        assert_eq!(reader.read(1, 4).unwrap().prices["A"], 120.0);
+        for record in [2, 3, 5] {
+            let item = reader.read(1, record).unwrap();
+            assert!(item.target.is_none());
+            assert!(item.prices.is_empty());
+        }
+        let result = calculate(&connection, true);
+        let result = &result["all"];
+        assert_eq!(result["used_record_count"], 2);
+        assert_eq!(result["target_used_record_count"], 2);
+        assert_eq!(result["skips"]["missing_target"], 3);
+        let last = result["points"].as_array().unwrap().last().unwrap();
+        assert!((last["portfolio_return"].as_f64().unwrap() - 0.19).abs() < 1e-12);
     }
 
     #[test]
@@ -766,7 +816,7 @@ mod tests {
                 (3,'/symbol_results/B','B',1,'NOOP','COMMON.SESSION.CLOSED'),
                 (5,'/symbol_results/A','A',0,'NOOP',NULL),
                 (5,'/symbol_results/B','B',1,'NOOP',NULL);
-             INSERT INTO execution_symbol_sizing VALUES
+             INSERT INTO execution_symbol_sizing(record_id,path,sizing_mode,status,target_quantity,equity,unit_notional,reference_price,unit_multiplier,conversion_recorded) VALUES
                 (1,'/symbol_results/A/sizing','quantity','SIZED',2,1000,100,100,1,0),
                 (2,'/symbol_results/B/sizing','quantity','SIZED',1,1000,50,50,1,0),
                 (5,'/symbol_results/A/sizing','quantity','SIZED',2,1000,110,110,1,0),

@@ -1,6 +1,6 @@
 //! Frozen executable weights and units, without reconstructing input payloads.
 
-use crate::fact_prices::Sizing;
+use crate::fact_prices::{positive, Sizing};
 use rusqlite::{Connection, Statement};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -30,6 +30,7 @@ impl<'a> SizingReader<'a> {
         &mut self,
         record: i64,
         closed: &BTreeSet<String>,
+        position_quotes: &BTreeMap<String, f64>,
     ) -> rusqlite::Result<Option<Targets>> {
         let mut result = Targets {
             weights: BTreeMap::new(),
@@ -48,7 +49,7 @@ impl<'a> SizingReader<'a> {
             let mode: Option<String> = row.get(1)?;
             let status: Option<String> = row.get(2)?;
             let quantity: Option<f64> = row.get(3)?;
-            let sizing = Sizing {
+            let mut sizing = Sizing {
                 mode: mode.as_deref(),
                 status: status.as_deref(),
                 quantity,
@@ -62,6 +63,12 @@ impl<'a> SizingReader<'a> {
                     None
                 },
             };
+            if let (Some(&price), Some(multiplier)) =
+                (position_quotes.get(&symbol), positive(sizing.multiplier))
+            {
+                sizing.reference = Some(price);
+                sizing.notional = Some(price * multiplier);
+            }
             let Some((weight, units)) = sizing.weight_and_units() else {
                 return Ok(None);
             };
@@ -89,17 +96,18 @@ mod tests {
              INSERT INTO execution_symbol_result VALUES(1,'/symbol_results/A','A',0);") .unwrap();
         let mut reader = SizingReader::new(&connection).unwrap();
         let closed = BTreeSet::new();
-        assert!(reader.read(1, &closed).unwrap().is_none());
+        let quotes = BTreeMap::new();
+        assert!(reader.read(1, &closed, &quotes).unwrap().is_none());
         connection.execute("INSERT INTO execution_symbol_sizing VALUES(1,'/symbol_results/A/sizing','weight','SIZED',0,1000,NULL,NULL,NULL,0)", []).unwrap();
-        let targets = reader.read(1, &closed).unwrap().unwrap();
+        let targets = reader.read(1, &closed, &quotes).unwrap().unwrap();
         assert_eq!(targets.weights["A"], 0.0);
         assert_eq!(targets.units["A"], 0.0);
         assert_eq!(targets.quantities["A"], 0.0);
         connection.execute("UPDATE execution_symbol_sizing SET target_quantity=2,unit_notional=200,reference_price=10", []).unwrap();
-        let targets = reader.read(1, &closed).unwrap().unwrap();
+        let targets = reader.read(1, &closed, &quotes).unwrap().unwrap();
         assert_eq!(targets.weights["A"], 0.4);
         assert_eq!(targets.units["A"], 40.0);
         assert_eq!(targets.quantities["A"], 2.0);
-        assert!(reader.read(2, &closed).unwrap().is_none());
+        assert!(reader.read(2, &closed, &quotes).unwrap().is_none());
     }
 }
