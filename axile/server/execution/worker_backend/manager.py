@@ -566,6 +566,35 @@ class WorkerBackendManager:
             return True
         return False
 
+    def _exchange_request(
+        self,
+        handle: _WorkerBackendHandle,
+        request: WorkerBackendRequest,
+        timeout: float,
+        termination_controller: ExecutionTerminationController | None,
+    ) -> tuple[object, bool]:
+        """交换请求和响应，记录调仓请求的主进程等待过程。"""
+        if request.command != "execute_trade":
+            handle.connection.send(request)
+            return self._receive_response(handle, request, timeout, termination_controller)
+
+        request_logger = logger.bind(
+            account_id=handle.account_id, execution_id=request.execution_id, request_id=request.request_id
+        )
+        request_logger.info("发送调仓请求 | worker_pid={} timeout_s={:.3f}", handle.process.pid, timeout)
+        handle.connection.send(request)
+        started = clock_monotonic()
+        try:
+            response, force_termination = self._receive_response(handle, request, timeout, termination_controller)
+        except WorkerBackendTimeoutError:
+            request_logger.warning(
+                "等待调仓响应超时 | worker_pid={} elapsed_s={:.3f}", handle.process.pid, clock_monotonic() - started
+            )
+            raise
+        if not force_termination:
+            request_logger.info("收到调仓响应 | elapsed_s={:.3f}", clock_monotonic() - started)
+        return response, force_termination
+
     def _request_blocking(
         self,
         account_id: int,
@@ -622,8 +651,7 @@ class WorkerBackendManager:
                     if request.command in {"execute_trade", "empty_positions"}:
                         self._record_catalog_execution(account_id)
                 try:
-                    handle.connection.send(request)
-                    response, force_termination = self._receive_response(
+                    response, force_termination = self._exchange_request(
                         handle, request, timeout, termination_controller
                     )
                 except (BrokenPipeError, EOFError, OSError, WorkerBackendTimeoutError) as exc:

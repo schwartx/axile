@@ -16,6 +16,7 @@ from axile.domain.execution import ExecutionEventStatus, ExecutionEventType, Exe
 from axile.executor.account_control.exceptions import AccountControlBlockedError
 from axile.executor.algorithms.core.base import AlgorithmInput, ExecutorProtocol, resolve_algorithm
 from axile.executor.algorithms.exceptions import execution_error_message
+from axile.executor.algorithms.utils.clock import clock_monotonic
 from axile.executor.algorithms.utils.outcome import TARGET_NOT_REACHED, summarize_outcome
 from axile.executor.execution_runtime import ExecutionRuntime
 from axile.executor.execution_session import ExecutionSession
@@ -357,14 +358,25 @@ class ExecutionEngine:
                     if plan.symbol not in direct_symbols
                 ],
             ]
+        logger = self._owner.logger
+        started = clock_monotonic()
+        logger.info("开始处理减仓阶段 | planned_symbols={}", len(dispatch_phases.phase_one_tasks))
         phase_one_results = self._run_phase_one_dispatch(dispatch_phases.phase_one_tasks)
         # 第二阶段只有在第一阶段没有未成功结果时才继续，避免边减仓失败边开新仓。
+        logger.info(
+            "减仓阶段处理结束，开始处理加仓阶段 | elapsed_s={:.3f} planned_symbols={}",
+            clock_monotonic() - started,
+            len(dispatch_phases.phase_two_plans),
+        )
+        started = clock_monotonic()
         phase_two_results = self._run_phase_two_dispatch(
             standard_input=standard_input,
             planning=planning,
             dispatch_phases=dispatch_phases,
             phase_one_results=phase_one_results,
         )
+        logger.info("加仓阶段处理结束，开始汇总对账 | elapsed_s={:.3f}", clock_monotonic() - started)
+        started = clock_monotonic()
         merged_results = self._merge_symbol_algorithm_results(
             [
                 *planning.planning_failures,
@@ -376,6 +388,11 @@ class ExecutionEngine:
         if self._account_snapshot is None:
             self._account_snapshot = self._read_result_assets()
         merged_results = self._reconcile_result_positions(merged_results, self._account_snapshot[0])
+        logger.info(
+            "汇总对账结束，开始写品种决策审计 | elapsed_s={:.3f} symbols={}",
+            clock_monotonic() - started,
+            len(merged_results),
+        )
         self._emit_symbol_decision_events(standard_input, merged_results)
         return merged_results
 

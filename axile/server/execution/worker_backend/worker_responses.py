@@ -198,7 +198,8 @@ def _handle_worker_command_failure(
     WorkerBackendResponse
         统一错误响应。
     """
-    # 先补失败审计再回错误响应，这样即使主进程马上抛错，审计流里也已经有失败事件。
+    # 先记录堆栈，避免失败审计阻塞时丢失原始异常。
+    logger.opt(exception=exc).error("{}: {}", log_message, exc)
     error_payload = _build_error_payload(exc)
     try:
         append_failed_audit(
@@ -214,7 +215,6 @@ def _handle_worker_command_failure(
             "worker backend 失败审计写入异常，保留原始错误响应: request_id={}",
             request.request_id,
         )
-    logger.exception("{}: {}", log_message, exc)
     return WorkerBackendResponse(
         request_id=request.request_id,
         kind="error",

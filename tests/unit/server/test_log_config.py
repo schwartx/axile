@@ -51,9 +51,10 @@ def test_context_label_renders_human_readable_context() -> None:
             "channel": "ctp",
             "symbol": "CF2701",
             "execution_id": "0e7a80e92bc94d38",
+            "request_id": "15ca4266e3554084",
         }
     )
-    assert label == "[测试网#1 ctp CF2701 0e7a80e9] "
+    assert label == "[测试网#1 ctp CF2701 0e7a80e9 request_id=15ca4266] "
 
 
 def test_console_format_uses_component_without_source_location() -> None:
@@ -76,13 +77,14 @@ def test_json_format_serializes_exception_traceback() -> None:
     except ValueError as exc:
         exception = SimpleNamespace(type=type(exc), value=exc, traceback=exc.__traceback__)
 
-    record = _record(exception=exception)
+    record = _record(extra={"request_id": "15ca4266e3554084"}, exception=exception)
     _json_format_record(record)  # type: ignore[arg-type]
     payload = json.loads(record["extra"]["_json"])  # type: ignore[index]
 
     assert payload["exception"]["type"] == "ValueError"
     assert payload["exception"]["message"] == "测试异常"
     assert "ValueError: 测试异常" in payload["exception"]["traceback"]
+    assert payload["context"]["request_id"] == "15ca4266e3554084"
 
 
 def test_setup_logging_writes_versioned_jsonl_sink(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

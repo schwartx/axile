@@ -88,6 +88,7 @@ _CONTEXT_FIELDS = (
     "account_name",
     "channel",
     "execution_id",
+    "request_id",
     "symbol",
     "algorithm",
     "trigger_source",
@@ -201,6 +202,9 @@ def _context_label(extra: dict[str, Any]) -> str:
     execution_id = extra.get("execution_id")
     if execution_id:
         parts.append(str(execution_id)[:8])
+    request_id = extra.get("request_id")
+    if request_id:
+        parts.append(f"request_id={str(request_id)[:8]}")
     if not parts:
         return ""
     return f"[{' '.join(parts)}] "
