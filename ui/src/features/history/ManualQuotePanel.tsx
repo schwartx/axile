@@ -50,7 +50,7 @@ export function ManualQuotePanel({ chart, accountId, accountName, symbol, select
       <button className="min-h-7 text-accent hover:underline" onClick={() => { setError(null); setDraft({}); setOpen(true) }}>补录</button>
     </span>
     <CenteredModal open={open} title="补录行情" subtitle={accountName}
-      onClose={() => setOpen(false)} closeDisabled={saving} widthClassName="w-[1200px] h-[min(760px,86dvh)]" scrollBody={false}
+      onClose={() => setOpen(false)} closeDisabled={saving} widthClassName="w-[580px] h-[min(760px,86dvh)]" scrollBody={false}
       footer={<div className="mx-[22px] flex flex-wrap items-center justify-end gap-2 border-t border-line py-3 text-sm">
         <span className="mr-auto text-xs text-ink-3">已填 {quotes.length} / {gaps.length} 条</span>
         <button disabled={saving} onClick={() => setOpen(false)} className="rounded-[9px] border border-line px-4 py-2 text-ink-2 hover:bg-fill disabled:opacity-45">取消</button>
@@ -62,7 +62,7 @@ export function ManualQuotePanel({ chart, accountId, accountName, symbol, select
             <tr>
               <th className="px-1 py-2 font-normal">合约</th>
               <th className="hidden w-[43%] px-1 py-2 font-normal sm:table-cell">轮次时间</th>
-              <th className="w-[150px] px-1 sm:w-[32%] py-2 font-normal">行情价</th>
+              <th className="w-[165px] px-1 py-2 font-normal">行情价</th>
             </tr>
           </thead>
           <tbody>{gaps.map(gap => <tr key={key(gap)} className="border-t border-line">
@@ -70,7 +70,7 @@ export function ManualQuotePanel({ chart, accountId, accountName, symbol, select
               <span className="mt-1 block font-normal text-ink-3 sm:hidden">{quoteTime(gap.time)}</span>
             </td>
             <td className="hidden px-1 py-2 text-ink-2 sm:table-cell">{quoteTime(gap.time)}</td>
-            <td className="px-1 py-2">
+            <td className="px-1 py-2 [&>div]:w-fit">
               <StepperNumberInput size="sm" decimal step={0.01} min={0} exclusiveMin selectOnFocus disabled={saving}
                 ariaLabel={`${quoteTime(gap.time)} ${gap.symbol} 行情价`} value={draft[key(gap)] ?? ''}
                 onChange={value => setDraft(current => ({ ...current, [key(gap)]: value }))} />
