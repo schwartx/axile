@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { CenteredModal } from '@/components/ui/CenteredModal'
 import { StepperNumberInput } from '@/components/ui/StepperNumberInput'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
@@ -27,7 +27,19 @@ export function ManualQuotePanel({ chart, accountId, accountName, symbol, select
   const [saving, setSaving] = useState(false)
   const [saved, setSaved] = useState(false)
   const [error, setError] = useState<unknown>(null)
-  const gaps = (chart.quote_gaps ?? []).filter(gap => (!symbol || gap.symbol === symbol) && selected(gap, selection))
+  const gaps = useMemo(() => (chart.quote_gaps ?? []).filter(gap =>
+    (!symbol || gap.symbol === symbol) && selected(gap, selection)), [chart.quote_gaps, symbol, selection])
+  const days = useMemo(() => {
+    const groups = new Map<string, { gap: QuoteGap; time: string }[]>()
+    for (const gap of gaps) {
+      const [day, time] = quoteTime(gap.time).split(' ')
+      const row = { gap, time }
+      const rows = groups.get(day)
+      if (rows) rows.push(row)
+      else groups.set(day, [row])
+    }
+    return Array.from(groups)
+  }, [gaps])
   if (saved) return <p role="status" className="text-xs text-ink-2">行情已保存，正在重算绩效</p>
   if (!gaps.length) return null
   const key = (gap: QuoteGap) => `${gap.record_id}:${gap.symbol}`
@@ -59,23 +71,33 @@ export function ManualQuotePanel({ chart, accountId, accountName, symbol, select
       <div className="quiet-scrollbar isolate min-h-0 flex-1 overflow-auto overscroll-contain border-y border-line">
         <table className="w-full table-fixed text-left text-xs tabular-nums">
           <thead className="sticky top-0 z-10 bg-surface text-ink-3">
-            <tr>
+            <tr className="h-8">
               <th className="px-1 py-2 font-normal">合约</th>
               <th className="hidden w-[43%] px-1 py-2 font-normal sm:table-cell">轮次时间</th>
               <th className="w-[165px] px-1 py-2 font-normal">行情价</th>
             </tr>
           </thead>
-          <tbody>{gaps.map(gap => <tr key={key(gap)} className="border-t border-line">
-            <td className="break-all px-1 py-2 font-medium">{gap.symbol}
-              <span className="mt-1 block font-normal text-ink-3 sm:hidden">{quoteTime(gap.time)}</span>
-            </td>
-            <td className="hidden px-1 py-2 text-ink-2 sm:table-cell">{quoteTime(gap.time)}</td>
-            <td className="px-1 py-2 [&>div]:w-fit">
-              <StepperNumberInput size="sm" decimal step={0.01} min={0} exclusiveMin selectOnFocus stepButtonTabIndex={-1} disabled={saving}
-                ariaLabel={`${quoteTime(gap.time)} ${gap.symbol} 行情价`} value={draft[key(gap)] ?? ''}
-                onChange={value => setDraft(current => ({ ...current, [key(gap)]: value }))} />
-            </td>
-          </tr>)}</tbody>
+          {days.map(([day, rows]) => (
+            <tbody key={day}>
+              <tr className="sticky top-8 z-[1] bg-surface">
+                <th scope="rowgroup" colSpan={3} className="px-1 py-1.5 text-left font-medium">
+                  <time dateTime={day}>{day}</time>
+                  <span className="ml-2 font-normal text-ink-3">{rows.length} 条</span>
+                </th>
+              </tr>
+              {rows.map(({ gap, time }) => <tr key={key(gap)} className="border-t border-line">
+                <td className="break-all px-1 py-2 font-medium">{gap.symbol}
+                  <span className="mt-1 block font-normal text-ink-3 sm:hidden">{time}</span>
+                </td>
+                <td className="hidden px-1 py-2 text-ink-2 sm:table-cell">{time}</td>
+                <td className="px-1 py-2 [&>div]:w-fit">
+                  <StepperNumberInput size="sm" decimal step={0.01} min={0} exclusiveMin selectOnFocus stepButtonTabIndex={-1} disabled={saving}
+                    ariaLabel={`${day} ${time} ${gap.symbol} 行情价`} value={draft[key(gap)] ?? ''}
+                    onChange={value => setDraft(current => ({ ...current, [key(gap)]: value }))} />
+                </td>
+              </tr>)}
+            </tbody>
+          ))}
         </table>
       </div>
       {error != null && <ErrorNotice title="行情保存失败" intent="mutation" error={error} />}
