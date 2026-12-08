@@ -221,7 +221,7 @@ wheels = [
 
 [[package]]
 name = "axile"
-version = "0.26.0a34"
+version = "0.26.0a35"
 source = { editable = "." }
 dependencies = [
     { name = "apscheduler" },
