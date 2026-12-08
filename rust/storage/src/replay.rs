@@ -43,7 +43,7 @@ mod tests {
     #[test]
     fn baseline_does_not_charge_opening_fee() {
         let result = run(&[snapshot(0, 1, 100.0, 1.0)], 0.1, false);
-        near(result["2026-01-01"].cumulative_return, 0.0);
+        near(result["2026-01-01"].cumulative_return.unwrap(), 0.0);
         near(result["2026-01-01"].daily_return.unwrap(), 0.0);
     }
 
@@ -56,10 +56,10 @@ mod tests {
         last.asset = Some(400.0);
         let dense = run(&[first.clone(), middle, last.clone()], 0.0, false);
         let sparse = run(&[first, last], 0.0, false);
-        near(dense["2026-01-01"].cumulative_return, 0.21);
+        near(dense["2026-01-01"].cumulative_return.unwrap(), 0.21);
         near(
-            dense["2026-01-01"].cumulative_return,
-            sparse["2026-01-01"].cumulative_return,
+            dense["2026-01-01"].cumulative_return.unwrap(),
+            sparse["2026-01-01"].cumulative_return.unwrap(),
         );
     }
 
@@ -79,7 +79,7 @@ mod tests {
         .collect();
         let result = run(&items, 0.001, false);
         near(
-            result["2026-01-01"].cumulative_return,
+            result["2026-01-01"].cumulative_return.unwrap(),
             (35.0 - 0.565) / 100.0,
         );
     }
@@ -91,7 +91,7 @@ mod tests {
         first.target_units = Some(BTreeMap::from([("A".into(), 7.0)]));
         second.target_units = Some(BTreeMap::from([("A".into(), 8.0)]));
         let result = run(&[first, second], 0.01, false);
-        near(result["2026-01-01"].cumulative_return, 0.0);
+        near(result["2026-01-01"].cumulative_return.unwrap(), 0.0);
     }
 
     #[test]
@@ -106,7 +106,7 @@ mod tests {
         last.time = crate::time_us::parse("2026-01-01T11:00:00+08:00").unwrap();
         last.prices = BTreeMap::from([("B".into(), 220.0)]);
         let result = run(&[first, roll, last], 0.001, false);
-        near(result["2026-01-01"].cumulative_return, 0.2969);
+        near(result["2026-01-01"].cumulative_return.unwrap(), 0.2969);
     }
 
     #[test]
@@ -122,8 +122,14 @@ mod tests {
                 })
                 .collect();
             let result = run(&items, 0.0, false);
-            near(result["2026-01-02"].cumulative_return, direction * 0.4);
-            near(result["2026-01-03"].cumulative_return, direction * 0.2);
+            near(
+                result["2026-01-02"].cumulative_return.unwrap(),
+                direction * 0.4,
+            );
+            near(
+                result["2026-01-03"].cumulative_return.unwrap(),
+                direction * 0.2,
+            );
             near(
                 result["2026-01-03"].daily_return.unwrap(),
                 -direction * 20.0 / (100.0 + direction * 40.0),
@@ -144,9 +150,9 @@ mod tests {
             .collect();
         let quantity = run(&items, 0.0, false);
         let weight = run(&items, 0.0, true);
-        near(quantity["2026-01-01"].cumulative_return, 0.0);
+        near(quantity["2026-01-01"].cumulative_return.unwrap(), 0.0);
         near(
-            weight["2026-01-01"].cumulative_return,
+            weight["2026-01-01"].cumulative_return.unwrap(),
             1.05_f64.powi(2) - 1.0,
         );
     }
@@ -166,7 +172,9 @@ mod tests {
             })
             .collect();
         near(
-            run(&items, 0.0, false)["2026-01-01"].cumulative_return,
+            run(&items, 0.0, false)["2026-01-01"]
+                .cumulative_return
+                .unwrap(),
             1.05_f64.powi(2) - 1.0,
         );
     }
@@ -182,7 +190,9 @@ mod tests {
         // 0.5 units earn 5; rebalance to 105/110 units costs 50*1%.
         // Those pre-fee units then earn 10.5, and the clear costs 115.5*1%.
         near(
-            run(&[first, rebalance, last], 0.01, true)["2026-01-01"].cumulative_return,
+            run(&[first, rebalance, last], 0.01, true)["2026-01-01"]
+                .cumulative_return
+                .unwrap(),
             (105.0 - 0.5 + 10.5 - 1.155) / 100.0 - 1.0,
         );
     }
@@ -197,7 +207,7 @@ mod tests {
         clear.target_weight = Some(BTreeMap::new());
         let last = snapshot(2, 1, 120.0, 0.0);
         let result = run(&[first, clear, last], 0.001, false);
-        near(result["2026-01-01"].cumulative_return, 0.1898);
+        near(result["2026-01-01"].cumulative_return.unwrap(), 0.1898);
     }
 
     #[test]
@@ -208,8 +218,8 @@ mod tests {
             .map(|(index, price)| snapshot(index, index + 1, price, 2.0))
             .collect();
         let result = run(&items, 0.0, false);
-        near(result["2026-01-02"].cumulative_return, -1.0);
-        near(result["2026-01-03"].cumulative_return, -0.8);
+        near(result["2026-01-02"].cumulative_return.unwrap(), -1.0);
+        near(result["2026-01-03"].cumulative_return.unwrap(), -0.8);
         assert!(result["2026-01-03"].daily_return.is_none());
     }
 
@@ -223,7 +233,10 @@ mod tests {
         ledger.push(&first).unwrap();
         assert!(ledger.push(&missing).is_err());
         ledger.push(&last).unwrap();
-        near(ledger.finish()["2026-01-01"].cumulative_return, 0.2);
+        near(
+            ledger.finish()["2026-01-01"].cumulative_return.unwrap(),
+            0.2,
+        );
     }
 
     #[test]
@@ -247,7 +260,7 @@ mod tests {
             result.keys().map(String::as_str).collect::<Vec<_>>(),
             ["2025-12-31", "2026-01-01"]
         );
-        near(result["2026-01-01"].cumulative_return, 0.1);
+        near(result["2026-01-01"].cumulative_return.unwrap(), 0.1);
     }
 
     #[test]
@@ -270,10 +283,10 @@ mod tests {
         }
         let executable = run(&items, 0.0, false);
         let original = run(&items, 0.0, true);
-        assert!((executable["2026-01-03"].cumulative_return - 0.2).abs() < 1e-12);
+        assert!((executable["2026-01-03"].cumulative_return.unwrap() - 0.2).abs() < 1e-12);
         assert_eq!(
-            original["2026-01-03"].cumulative_return,
-            executable["2026-01-03"].cumulative_return
+            original["2026-01-03"].cumulative_return.unwrap(),
+            executable["2026-01-03"].cumulative_return.unwrap()
         );
     }
 }

@@ -33,13 +33,42 @@ pub struct Observation {
 }
 
 impl Observation {
+    pub fn replay_target(&self, target_weight: bool) -> Option<&BTreeMap<String, f64>> {
+        if self.quantity_target {
+            self.target_units.as_ref()
+        } else if target_weight {
+            self.target_weight.as_ref()
+        } else {
+            self.target.as_ref()
+        }
+    }
+
+    pub fn missing_symbols<'a>(
+        &'a self,
+        target: &'a BTreeMap<String, f64>,
+        previous: impl Iterator<Item = &'a String> + 'a,
+    ) -> impl Iterator<Item = &'a String> {
+        previous
+            .chain(
+                target
+                    .iter()
+                    .filter(|(_, value)| **value != 0.0)
+                    .map(|(s, _)| s),
+            )
+            .filter(|s| !self.closed_symbols.contains(*s) && !self.prices.contains_key(*s))
+    }
+
     pub fn advance_symbols(&self, target: &BTreeMap<String, f64>, previous: &mut BTreeSet<String>) {
-        previous.retain(|symbol| self.closed_symbols.contains(symbol));
+        previous.retain(|symbol| {
+            self.closed_symbols.contains(symbol) || !self.prices.contains_key(symbol)
+        });
         previous.extend(
             target
                 .iter()
                 .filter(|(symbol, weight)| {
-                    **weight != 0.0 && !self.closed_symbols.contains(*symbol)
+                    **weight != 0.0
+                        && !self.closed_symbols.contains(*symbol)
+                        && self.prices.contains_key(*symbol)
                 })
                 .map(|(symbol, _)| symbol.clone()),
         );
@@ -48,7 +77,7 @@ impl Observation {
 
 #[derive(Clone, Copy, Debug, Serialize)]
 pub struct ReplayClose {
-    pub cumulative_return: f64,
+    pub cumulative_return: Option<f64>,
     pub daily_return: Option<f64>,
 }
 
@@ -77,9 +106,9 @@ pub struct ReplayLedger {
     pub fee_rate: f64,
     pub target_weight: bool,
     pub initialized: bool,
-    pub previous_close: f64,
+    pub previous_close: Option<f64>,
     pub positions: BTreeMap<String, Holding>,
-    pub closes: BTreeMap<String, f64>,
+    pub closes: BTreeMap<String, Option<f64>>,
 }
 
 impl ReplayLedger {
@@ -96,7 +125,7 @@ impl ReplayLedger {
             fee_rate,
             target_weight,
             initialized: false,
-            previous_close: initial_equity,
+            previous_close: Some(initial_equity),
             positions: BTreeMap::new(),
             closes: BTreeMap::new(),
         })
@@ -105,9 +134,8 @@ impl ReplayLedger {
     /// Settle the previous holdings, then rebalance at pre-fee equity.
     ///
     /// The first observation establishes an already-open baseline, so opening
-    /// turnover before this baseline is deliberately not charged. Missing-target
-    /// and missing-price observations must be rejected by the participation
-    /// filter before calling this method: skipped observations do not move marks.
+    /// turnover before this baseline is deliberately not charged. For fixed quantities
+    /// an unpriced symbol keeps its previous position and mark until a quote arrives.
     pub fn push(&mut self, item: &Observation) -> Result<(), String> {
         let day = local_datetime(item.time)?.date().to_string();
 
@@ -117,17 +145,27 @@ impl ReplayLedger {
         if self.initialized {
             let mut pnl = 0.0;
             for (symbol, holding) in &self.positions {
-                if !item.closed_symbols.contains(symbol) {
+                if !item.closed_symbols.contains(symbol)
+                    && !(item.quantity_target && !item.prices.contains_key(symbol))
+                {
                     pnl += holding.units * (price(item, symbol)? - holding.mark);
                 }
             }
             equity += pnl;
         }
+        let complete = !item.quantity_target
+            || item.target_units.as_ref().is_some_and(|units| {
+                item.missing_symbols(units, self.positions.keys())
+                    .next()
+                    .is_none()
+            });
         let mut target = positions(item, equity, self.target_weight)?;
         if self.initialized {
             let mut total_turnover = 0.0;
             for (symbol, old) in &self.positions {
-                if item.closed_symbols.contains(symbol) {
+                if item.closed_symbols.contains(symbol)
+                    || (item.quantity_target && !item.prices.contains_key(symbol))
+                {
                     target.insert(symbol.clone(), *old);
                     continue;
                 }
@@ -144,7 +182,7 @@ impl ReplayLedger {
         self.positions = target;
         self.equity = equity;
         self.initialized = true;
-        self.closes.insert(day, equity);
+        self.closes.insert(day, complete.then_some(equity));
         Ok(())
     }
 
@@ -155,12 +193,10 @@ impl ReplayLedger {
             .into_iter()
             .map(|(day, close)| {
                 let value = ReplayClose {
-                    cumulative_return: close / self.initial_equity - 1.0,
-                    daily_return: if previous_close > 0.0 {
-                        Some(close / previous_close - 1.0)
-                    } else {
-                        None
-                    },
+                    cumulative_return: close.map(|v| v / self.initial_equity - 1.0),
+                    daily_return: close
+                        .zip(previous_close.filter(|v| *v > 0.0))
+                        .map(|(end, start)| end / start - 1.0),
                 };
                 previous_close = close;
                 (day, value)
@@ -185,7 +221,11 @@ fn positions(
         if let Some(units) = &item.target_units {
             return units
                 .iter()
-                .filter(|(symbol, units)| **units != 0.0 && !item.closed_symbols.contains(*symbol))
+                .filter(|(symbol, units)| {
+                    **units != 0.0
+                        && !item.closed_symbols.contains(*symbol)
+                        && (!item.quantity_target || item.prices.contains_key(*symbol))
+                })
                 .map(|(symbol, units)| {
                     Ok((
                         symbol.clone(),
@@ -261,23 +301,6 @@ pub fn local_datetime(time: i64) -> Result<chrono::NaiveDateTime, String> {
         .ok_or_else(|| "microsecond timestamp is out of range".into())
 }
 
-/// Skip observations without moving the previous accepted target or marks.
-pub fn missing_prices(
-    item: &Observation,
-    target_weight: bool,
-    previous: &BTreeSet<String>,
-) -> bool {
-    let target = if target_weight {
-        &item.target_weight
-    } else {
-        &item.target
-    };
-    let missing = |s: &String| !item.closed_symbols.contains(s) && !item.prices.contains_key(s);
-    target.as_ref().is_some_and(|weights| {
-        previous.iter().any(missing) || weights.iter().any(|(s, w)| *w != 0.0 && missing(s))
-    })
-}
-
 #[derive(Serialize)]
 pub struct PreviewMode {
     pub start: Option<i64>,
@@ -312,23 +335,30 @@ pub fn replay_observations(
         if item.session_closed {
             continue;
         }
-        let target = if target_weight {
-            &item.target_weight
-        } else {
-            &item.target
-        };
-        let Some(target) = target
-            .as_ref()
-            .filter(|_| !missing_prices(item, target_weight, &previous))
-        else {
+        let Some(target) = item.replay_target(target_weight) else {
             skipped += 1;
             continue;
         };
+        let missing = item
+            .missing_symbols(target, previous.iter())
+            .next()
+            .is_some();
+        if missing {
+            skipped += 1;
+            if !item.quantity_target {
+                ledger
+                    .closes
+                    .insert(local_datetime(item.time)?.date().to_string(), None);
+                continue;
+            }
+        }
         item.advance_symbols(target, &mut previous);
         observe(&ledger, item)?;
         ledger.push(item)?;
-        start.get_or_insert(item.time);
-        used += 1;
+        if !missing {
+            start.get_or_insert(item.time);
+            used += 1;
+        }
     }
     Ok(PreviewMode {
         start,

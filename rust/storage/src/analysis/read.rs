@@ -257,7 +257,7 @@ pub(crate) fn chart(
             .ok_or_else(|| failure("ANALYSIS_STATE", "contribution has no daily point"))?);
     }
     Ok(
-        json!({"schema_version":1,"account_id":id,"version":version,"range":key,"computed_at":iso(s.computed_at)?,"data_until":optional_iso(s.last_time)?,"result":result,"daily_costs":daily,"events":events,"event_count":count,"execution_index":records.iter().map(execution_summary).collect::<Vec<_>>(),"contributions":contributions}),
+        json!({"schema_version":1,"account_id":id,"version":version,"range":key,"computed_at":iso(s.computed_at)?,"data_until":optional_iso(s.last_time)?,"result":result,"quote_gaps":super::manual_quotes::gaps(c,&s)?,"daily_costs":daily,"events":events,"event_count":count,"execution_index":records.iter().map(execution_summary).collect::<Vec<_>>(),"contributions":contributions}),
     )
 }
 fn trade_json(t: &Trade, id: i64, index: usize, execution: &Value) -> Value {

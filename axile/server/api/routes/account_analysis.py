@@ -8,7 +8,7 @@ from msgspec import Meta
 
 from axile.common.serialization import to_payload
 from axile.server._native import _core
-from axile.server.api.inputs import query_params
+from axile.server.api.inputs import json_body, query_params
 from axile.server.core.db import database_path
 from axile.server.db.models.performance import RangeKey
 from axile.server.native_store import native_operation
@@ -58,7 +58,10 @@ class InputsQuery(AnalysisQuery, CostSelection):
 
 async def _query(account_id: int, command: str, **query):
     try:
-        return await native_operation("analysis_query", {"account_id": account_id, "command": command, **query})
+        return await native_operation(
+            "analysis_save_quotes" if command == "save_quotes" else "analysis_query",
+            {"account_id": account_id, "command": command, **query},
+        )
     except _core.NativeError as error:
         code, message = error.args[:2]
         status = {
@@ -112,3 +115,27 @@ async def refresh(account_id: AccountId):
     await _query(account_id, "status")
     await enqueue(database_path(), account_id, force=True)
     return {"status": "pending", "account_id": account_id}
+
+
+@dataclass(kw_only=True)
+class ManualQuote:
+    """一个观察时点的合约行情。"""
+
+    time: str
+    symbol: str
+    price: Annotated[float, Meta(gt=0)]
+
+    __forbid_unknown__ = True
+
+
+@dataclass(kw_only=True)
+class ManualQuotes(AnalysisQuery):
+    """绑定绩效版本的行情补录。"""
+
+    quotes: Annotated[list[ManualQuote], Meta(min_length=1)]
+
+
+@router.post("/analysis/{account_id}/quotes", status_code=202, response_model=None)
+async def save_quotes(account_id: AccountId, body: Annotated[ManualQuotes, Depends(json_body(ManualQuotes))]):
+    """保存本轮缺失行情，并在同一事务中请求重算。"""
+    return await _query(account_id, "save_quotes", **to_payload(body))

@@ -48,7 +48,7 @@ export async function loadAnalysisInputs(accountId: number, version: string, ran
   return result!
 }
 
-interface PreviewMode { start: number | null; used: number; skipped: number; closes: Record<string, { cumulative_return: number; daily_return: number | null }> }
+interface PreviewMode { start: number | null; used: number; skipped: number; closes: Record<string, { cumulative_return: number | null; daily_return: number | null }> }
 export interface LocalResult {
   summary: CostSummary & { estimated: number }
   symbols: { symbol: string; summary: CostSummary }[]

@@ -26,6 +26,7 @@ NATIVE_OPERATIONS = (
     "freeze_execution_after_assets",
     "queue_enqueue",
     "analysis_query",
+    "analysis_save_quotes",
     "queue_recover",
     "queue_claim",
     "queue_fail",
@@ -45,7 +46,7 @@ def test_obsolete_native_rejected_before_background_services(monkeypatch, missin
 
     native = SimpleNamespace(
         ANALYSIS_FACT_SCHEMA=42,
-        PUBLIC_HEAD="0038",
+        PUBLIC_HEAD="0039",
         **{name: MagicMock() for name in NATIVE_OPERATIONS if name != missing},
     )
     monkeypatch.setattr(performance_analysis, "_core", native)

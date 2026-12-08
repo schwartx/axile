@@ -113,16 +113,12 @@ impl Participants {
         if item.session_closed {
             return Ok(false);
         }
-        let target = if target_weight {
-            item.target_weight.as_ref()
-        } else {
-            item.target.as_ref()
-        };
-        let missing = axile_analysis_core::equity::missing_prices(
-            item,
-            target_weight,
-            &self.previous_symbols,
-        );
+        let target = item.replay_target(target_weight);
+        let missing = target.is_some_and(|t| {
+            item.missing_symbols(t, self.previous_symbols.iter())
+                .next()
+                .is_some()
+        });
         if target.is_none() || missing {
             self.skips.count += 1;
             if target.is_none() {
@@ -132,14 +128,25 @@ impl Participants {
             }
             self.skips.first_time.get_or_insert_with(|| item.time);
             self.skips.last_time = Some(item.time);
-            return Ok(false);
+            if !item.quantity_target || target.is_none() {
+                if missing {
+                    if let Some(ledger) = self.ledger.as_mut() {
+                        ledger
+                            .closes
+                            .insert(parse_time(item.time)?.date().to_string(), None);
+                    }
+                }
+                return Ok(false);
+            }
         }
         item.advance_symbols(
             target.expect("target checked above"),
             &mut self.previous_symbols,
         );
-        self.used += 1;
-        self.start.get_or_insert_with(|| item.time);
+        if !missing {
+            self.used += 1;
+            self.start.get_or_insert(item.time);
+        }
         if let Some(ledger) = self.ledger.as_mut() {
             ledger.push(item)?;
         }
@@ -193,10 +200,11 @@ struct RangeBaseline {
 fn baseline_eligible(item: &Observation) -> bool {
     !item.session_closed
         && item.asset.is_some_and(|asset| asset > 0.0)
-        && item.target.as_ref().is_some_and(|target| {
+        && item.replay_target(false).is_some_and(|target| {
             target.iter().all(|(symbol, weight)| {
                 *weight == 0.0
                     || item.closed_symbols.contains(symbol)
+                    || item.quantity_target
                     || item.prices.contains_key(symbol)
             })
         })
@@ -335,7 +343,7 @@ fn replay_close(
     daily: Option<&BTreeMap<String, ReplayClose>>,
     day: &str,
     start: Option<i64>,
-    previous: f64,
+    previous: Option<f64>,
 ) -> Result<Option<ReplayClose>, String> {
     let (Some(daily), Some(start)) = (daily, start) else {
         return Ok(None);
@@ -345,7 +353,7 @@ fn replay_close(
     }
     Ok(Some(*daily.get(day).unwrap_or(&ReplayClose {
         cumulative_return: previous,
-        daily_return: Some(0.0),
+        daily_return: previous.map(|_| 0.0),
     })))
 }
 
@@ -384,11 +392,8 @@ fn merge_daily(
         difference: from_backtest.then_some(0.0),
     }];
     let mut previous_asset = previous.map_or(Some(base_asset), |p| p.account_equity);
-    let (mut portfolio, mut target_portfolio) = previous.map_or((0.0, 0.0), |p| {
-        (
-            p.portfolio_return.unwrap_or(0.0),
-            p.target_portfolio_return.unwrap_or(0.0),
-        )
+    let (mut portfolio, mut target_portfolio) = previous.map_or((Some(0.0), Some(0.0)), |p| {
+        (p.portfolio_return, p.target_portfolio_return)
     });
     for (day, samples) in days {
         let last = samples.participant.as_ref().unwrap_or(&samples.last);
@@ -414,14 +419,15 @@ fn merge_daily(
             execution_id: last.execution_id.clone(),
             account_return: account,
             account_equity: last.asset,
-            portfolio_return: close.map(|value| value.cumulative_return),
+            portfolio_return: close.and_then(|value| value.cumulative_return),
             account_daily_return: account_daily,
             portfolio_daily_return: close.and_then(|value| value.daily_return),
-            target_portfolio_return: target_close.map(|value| value.cumulative_return),
+            target_portfolio_return: target_close.and_then(|value| value.cumulative_return),
             target_portfolio_daily_return: target_close.and_then(|value| value.daily_return),
             sizing_fallback: fallback_days.contains(day),
-            difference: account
-                .and_then(|account| close.map(|value| account - value.cumulative_return)),
+            difference: account.and_then(|account| {
+                close.and_then(|value| value.cumulative_return.map(|r| account - r))
+            }),
         });
     }
     Ok(points)
@@ -657,7 +663,10 @@ mod tests {
     fn fixture() -> Connection {
         let connection = Connection::open_in_memory().unwrap();
         connection
-            .execute_batch(include_str!("migrations/cash_flows.sql"))
+            .execute_batch(concat!(
+                include_str!("migrations/cash_flows.sql"),
+                include_str!("migrations/manual_quotes.sql")
+            ))
             .unwrap();
         crate::calendar::register_time_function(&connection).unwrap();
         connection.execute_batch(
@@ -780,16 +789,24 @@ mod tests {
         assert_eq!(reader.read(1, 4).unwrap().prices["A"], 120.0);
         for record in [2, 3, 5] {
             let item = reader.read(1, record).unwrap();
-            assert!(item.target.is_none());
+            assert_eq!(item.target_quantities.unwrap()["A"], 1.0);
             assert!(item.prices.is_empty());
         }
         let result = calculate(&connection, true);
         let result = &result["all"];
         assert_eq!(result["used_record_count"], 2);
         assert_eq!(result["target_used_record_count"], 2);
-        assert_eq!(result["skips"]["missing_target"], 3);
-        let last = result["points"].as_array().unwrap().last().unwrap();
-        assert!((last["portfolio_return"].as_f64().unwrap() - 0.19).abs() < 1e-12);
+        assert_eq!(result["skips"]["missing_ticks"], 3);
+        let points = result["points"].as_array().unwrap();
+        assert!(points.last().unwrap()["portfolio_return"].is_null());
+        assert!(
+            (points[points.len() - 2]["portfolio_return"]
+                .as_f64()
+                .unwrap()
+                - 0.19)
+                .abs()
+                < 1e-12
+        );
     }
 
     #[test]
@@ -859,9 +876,13 @@ mod tests {
             let preview =
                 axile_analysis_core::equity::preview(&observations, 1000.0, 0.01, target).unwrap();
             assert_eq!((preview.used, preview.skipped), (3, 1));
-            assert!((preview.closes["2026-01-02"].cumulative_return + 0.0005).abs() < 1e-12);
+            assert!(
+                (preview.closes["2026-01-02"].cumulative_return.unwrap() + 0.0005).abs() < 1e-12
+            );
             assert!(!preview.closes.contains_key("2026-01-03"));
-            assert!((preview.closes["2026-01-05"].cumulative_return - 0.0295).abs() < 1e-12);
+            assert!(
+                (preview.closes["2026-01-05"].cumulative_return.unwrap() - 0.0295).abs() < 1e-12
+            );
             let key = if target {
                 "target_portfolio_return"
             } else {

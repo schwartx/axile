@@ -295,7 +295,7 @@ def test_stale_claim_never_advances_any_state_and_recovery_resumes(account):
     assert not update(account, row)["updated"]
     assert sql(account, "SELECT version,max_id FROM analysis_state ORDER BY range_key") == previous
     core = require_native_store()
-    core.queue_recover(str(account), "29", "equity-ledger-1")
+    core.queue_recover(str(account), "30", "equity-ledger-1")
     receipt = update(account)
     assert receipt["updated"]
     assert_full_replay(account)
@@ -305,7 +305,7 @@ def test_stale_claim_never_advances_any_state_and_recovery_resumes(account):
         {
             "account_id": 1,
             "source_version": receipt["version"],
-            "logic_version": "29",
+            "logic_version": "30",
             "engine_version": "equity-ledger-1",
         },
     )
@@ -575,7 +575,7 @@ def test_old_logic_is_invalidated_and_rebuilt_without_new_facts(account):
     core = require_native_store()
     with pytest.raises(core.NativeError, match="ANALYSIS_VERSION_CHANGED"):
         query(account)
-    core.queue_recover(str(account), "29", "equity-ledger-1")
+    core.queue_recover(str(account), "30", "equity-ledger-1")
     assert update(account)["processed_observations"] == 6
     assert_full_replay(account)
     assert query(account)["contributions"][-1]["gross_pnl"] != 999
@@ -630,3 +630,101 @@ def test_scoped_cost_inputs_keep_shanghai_midnight_and_invalid_time_fallback(acc
         zip(fallback["records"][0]["trades"]["columns"], fallback["records"][0]["trades"]["rows"][0], strict=True)
     )
     assert trade["estimated"] is True and trade["day"] == "2026-01-04"
+
+
+def test_manual_quote_partial_quantity_replay_and_rebuild(account):
+    def observe(day, prices, targets):
+        symbols = {}
+        for symbol, quantity in targets.items():
+            price = prices.get(symbol)
+            sizing = {
+                "sizing_mode": "quantity",
+                "status": "SIZED",
+                "target_quantity": quantity,
+                "equity": 1000,
+                "unit_multiplier": 1,
+            }
+            result = {"status": "SUCCEEDED", "sizing": sizing}
+            if price is not None:
+                result["first_tick"] = {"last_price": price}
+                sizing.update(unit_notional=price, reference_price=price)
+            symbols[symbol] = result
+        persist_record_fixture(
+            account,
+            {
+                "account_id": 1,
+                "execution_id": f"quote-{day}",
+                "created_at": f"2026-01-0{day}T09:00:00",
+                "is_success": 1,
+                "input_id": f"in-{day}",
+                "result_input_id": f"out-{day}",
+                "raw_input": {"target_mode": "quantity", "curr_target": targets},
+                "raw_result": {
+                    "status": "SUCCEEDED",
+                    "account_assets": {"total_asset": 1000, "source": "real", "currency": "CNY", "positions": []},
+                    "symbol_results": symbols,
+                },
+            },
+        )
+
+    observe(1, {"A": 100, "B": 50}, {"A": 3, "B": 1})
+    update(account)
+    observe(2, {"B": 55}, {"A": 5, "B": 2})
+    update(account)
+    chart = query(account)
+    (gap,) = chart["quote_gaps"]
+    assert gap["symbol"] == "A"
+    assert chart["result"]["points"][-1]["portfolio_return"] is None
+    holdings = "SELECT symbol,quantity FROM analysis_replay_position WHERE range_key='all' AND mode='executable' ORDER BY symbol"
+    assert sql(account, holdings) == [("A", 3), ("B", 2)]
+    observe(3, {"A": 110, "B": 60}, {"A": 5, "B": 2})
+    update(account)
+    chart = query(account)
+    assert chart["result"]["points"][-1]["portfolio_daily_return"] is None
+    assert_full_replay(account)
+
+    request = {
+        "account_id": 1,
+        "version": chart["version"],
+        "range": "all",
+        "quotes": [{"time": gap["time"], "symbol": "A", "price": 105}],
+    }
+    with pytest.raises(Exception, match="INVALID_REQUEST"):
+        native_store_call(account, "analysis_save_quotes", {**request, "quotes": request["quotes"] * 2})
+    native_store_call(account, "analysis_save_quotes", request)
+    with pytest.raises(Exception, match="ANALYSIS_VERSION_CHANGED"):
+        native_store_call(account, "analysis_save_quotes", request)
+    update(account)
+    chart = query(account)
+    assert chart["quote_gaps"] == []
+    # Day two marks A +15 and B +5, and buys 2 A and 1 B at the recovered prices.
+    assert chart["result"]["points"][-2]["portfolio_return"] == pytest.approx((20 - 0.265) / 1000)
+    assert chart["result"]["points"][-1]["portfolio_return"] == pytest.approx((55 - 0.265) / 1000)
+    assert_full_replay(account)
+    with pytest.raises(require_native_store().NativeError, match="降级会丢失"):
+        native_store_call(account, "migration_downgrade", {"public": "0038"})
+    assert native_store_call(account, "migration_current", {})["public"] == "0039"
+
+
+def test_price_gap_before_first_priced_baseline_can_be_filled(account):
+    append(account, 1)
+    append(account, 2)
+    sql(account, "UPDATE execution_symbol_tick SET book_valid=0 WHERE record_id=1")
+    update(account)
+    chart = query(account)
+    (gap,) = chart["quote_gaps"]
+    assert gap["record_id"] == 1
+    native_store_call(
+        account,
+        "analysis_save_quotes",
+        {
+            "account_id": 1,
+            "version": chart["version"],
+            "range": "all",
+            "quotes": [{"time": gap["time"], "symbol": gap["symbol"], "price": 101}],
+        },
+    )
+    update(account)
+    assert query(account)["result"]["used_record_count"] == 2
+    assert query(account)["quote_gaps"] == []
+    assert_full_replay(account)

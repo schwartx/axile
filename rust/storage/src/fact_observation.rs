@@ -14,7 +14,9 @@ pub(crate) struct ObservationReader<'a> {
     closed_symbols: Statement<'a>,
     assets: Statement<'a>,
     ticks: TickReader<'a>,
+    sizing_quotes: Statement<'a>,
     reference_quotes: Statement<'a>,
+    manual_quotes: Statement<'a>,
     position_quotes: Statement<'a>,
     sizing: SizingReader<'a>,
 }
@@ -46,6 +48,12 @@ impl<'a> ObservationReader<'a> {
             )?,
             assets: connection.prepare("SELECT a.total_asset FROM business_asset_binding b JOIN business_asset_snapshot a ON a.asset_id=b.asset_id WHERE b.record_id=?1 AND b.path='/account_assets' AND a.observation_valid=1")?,
             ticks: TickReader::new(connection)?,
+            manual_quotes: connection.prepare("SELECT symbol,price FROM account_manual_quote WHERE account_id=?1 AND observed_at_us=?2")?,
+            sizing_quotes: connection.prepare(
+                "SELECT s.map_key,z.reference_price FROM execution_symbol_result s
+                 JOIN execution_symbol_sizing z ON z.record_id=s.record_id AND z.path=s.path || '/sizing'
+                 WHERE s.record_id=?1 AND z.sizing_mode='quantity' AND z.status='SIZED' AND z.reference_price>0",
+            )?,
             reference_quotes: connection.prepare(
                 "SELECT q.key, json_extract(q.value,'$.price')
                  FROM execution_extension e, json_each(e.extra,'$.replay_reference_quotes') q
@@ -152,9 +160,42 @@ impl<'a> ObservationReader<'a> {
                 }
             }
         }
+        let mut prices: BTreeMap<_, _> = self
+            .ticks
+            .read(record)
+            .map_err(|error| error.to_string())?
+            .into_iter()
+            .filter_map(|(symbol, prices)| prices.replay.map(|price| (symbol, price)))
+            .collect();
+        for statement in [&mut self.sizing_quotes, &mut self.reference_quotes] {
+            for quote in statement
+                .query_map([record], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, f64>(1)?))
+                })
+                .map_err(|e| e.to_string())?
+            {
+                let (symbol, price) = quote.map_err(|e| e.to_string())?;
+                if positive(Some(price)).is_some() {
+                    prices.entry(symbol).or_insert(price);
+                }
+            }
+        }
+        for (symbol, price) in position_quotes {
+            prices.entry(symbol).or_insert(price);
+        }
+        for row in self
+            .manual_quotes
+            .query_map(params![account, created_at], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?))
+            })
+            .map_err(|e| e.to_string())?
+        {
+            let (symbol, price) = row.map_err(|e| e.to_string())?;
+            prices.entry(symbol).or_insert(price);
+        }
         let sizing = self
             .sizing
-            .read(record, &closed_symbols, &position_quotes)
+            .read(record, &closed_symbols, &prices)
             .map_err(|error| error.to_string())?;
         if quantity_target {
             target_weight = sizing.as_ref().map(|sizing| sizing.weights.clone());
@@ -183,28 +224,6 @@ impl<'a> ObservationReader<'a> {
             .optional()
             .map_err(|error| error.to_string())?
             .flatten();
-        let mut prices: BTreeMap<_, _> = self
-            .ticks
-            .read(record)
-            .map_err(|error| error.to_string())?
-            .into_iter()
-            .filter_map(|(symbol, prices)| prices.replay.map(|price| (symbol, price)))
-            .collect();
-        for quote in self
-            .reference_quotes
-            .query_map([record], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, f64>(1)?))
-            })
-            .map_err(|error| error.to_string())?
-        {
-            let (symbol, price) = quote.map_err(|error| error.to_string())?;
-            if price.is_finite() && price > 0.0 {
-                prices.entry(symbol).or_insert(price);
-            }
-        }
-        for (symbol, price) in position_quotes {
-            prices.entry(symbol).or_insert(price);
-        }
         Ok(Observation {
             id: record,
             execution_id,
@@ -278,7 +297,10 @@ mod tests {
     fn production_performance_reads_business_facts_without_replay_tables() {
         let connection = Connection::open_in_memory().unwrap();
         connection
-            .execute_batch(include_str!("migrations/cash_flows.sql"))
+            .execute_batch(concat!(
+                include_str!("migrations/cash_flows.sql"),
+                include_str!("migrations/manual_quotes.sql")
+            ))
             .unwrap();
         crate::calendar::register_time_function(&connection).unwrap();
         connection.execute_batch(

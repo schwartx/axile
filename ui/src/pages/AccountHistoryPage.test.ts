@@ -30,6 +30,7 @@ function renderPage(options: { displayed?: boolean; marker?: number; status?: st
     mock.module('@/lib/api/performance', () => ({
       getPerformanceCosts: async (accountId, query) => { queries.push({ accountId, ...query }); return { version: query.version, summary: {} } },
       selectionQuery: selection => selection?.kind === 'interval' ? { start: selection.start, end: selection.end } : selection?.kind === 'execution' ? { record_id: selection.recordId } : {},
+      savePerformanceQuotes: async () => {},
       savePerformanceSettings: async () => ({ backtest_fee_rate: 0, backtest_weight_type: 'cs' }),
     }))
     mock.module('@/features/history/useLocalAnalysis', () => ({ useLocalAnalysis: () => ({ value: null, error: null, initializing: true }) }))

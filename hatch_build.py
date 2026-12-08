@@ -24,8 +24,8 @@ module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 if getattr(module, 'ANALYSIS_FACT_SCHEMA', None) != 42:
     raise RuntimeError('Native extension requires analysis fact schema 42')
-if getattr(module, 'PUBLIC_HEAD', None) != '0038':
-    raise RuntimeError('Native extension requires public migration head 0038')
+if getattr(module, 'PUBLIC_HEAD', None) != '0039':
+    raise RuntimeError('Native extension requires public migration head 0039')
 if getattr(module, 'EXECUTION_REPLAY_SCHEMA', None) != 2:
     raise RuntimeError('Native extension requires execution replay schema 2')
 if getattr(module, 'TRANSFER_PACKAGE_VERSION', None) != 1:
@@ -33,7 +33,7 @@ if getattr(module, 'TRANSFER_PACKAGE_VERSION', None) != 1:
 required = (
     'Store', 'cash_flow_operation', 'close_database', 'journal', 'activity_symbols', 'execution_records',
     'execution_record_detail', 'asset_snapshots',
-    'account_performance', 'analysis_query', 'analysis_update', 'account_dashboard_context',
+    'account_performance', 'analysis_query', 'analysis_save_quotes', 'analysis_update', 'account_dashboard_context',
     'order_submissions', 'submission_monitor_json', 'analysis_commit_confirmed',
     'persist_execution_state', 'freeze_execution_input', 'freeze_execution_after_assets',
     'queue_enqueue', 'queue_recover', 'queue_claim', 'queue_fail', 'queue_release',

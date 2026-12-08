@@ -164,7 +164,9 @@ impl Account {
                             .get(&symbol)
                             .filter(|_| !item.closed_symbols.contains(&symbol))
                         {
-                            let mark = item.prices.get(&symbol).ok_or("缺少持仓估值价格")?;
+                            let Some(mark) = item.prices.get(&symbol) else {
+                                return Ok(());
+                            };
                             gross += holding.units * (mark - holding.mark);
                         }
                         samples.push((item.time, gross));
