@@ -89,12 +89,11 @@ fn participants(c: &Connection, s: &State, mode: &str) -> Result<Participants, A
         fee_rate: s.fee_rate,
         target_weight: target,
         initialized: initialized == 1,
-        previous_close: previous.unwrap_or(initial),
+        previous_close: previous,
         positions,
         closes: day
             .as_ref()
-            .zip(close)
-            .map(|(d, v)| BTreeMap::from([(d.clone(), v)]))
+            .map(|d| BTreeMap::from([(d.clone(), close)]))
             .unwrap_or_default(),
     });
     Ok(Participants {
@@ -324,16 +323,14 @@ fn save_runtime(stage: &Connection, r: &RangeState, s: &mut State) -> Result<(),
             (
                 Some(l.equity),
                 i64::from(l.initialized),
-                Some(
-                    l.closes
-                        .values()
-                        .rev()
-                        .nth(1)
-                        .copied()
-                        .unwrap_or(l.previous_close),
-                ),
+                l.closes
+                    .values()
+                    .rev()
+                    .nth(1)
+                    .copied()
+                    .unwrap_or(l.previous_close),
                 l.closes.keys().next_back().cloned(),
-                l.closes.values().next_back().copied(),
+                l.closes.values().next_back().copied().flatten(),
             )
         } else {
             (None, 0, None, None, None)

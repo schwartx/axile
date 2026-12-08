@@ -434,6 +434,7 @@ business_operations! { register_business_operations, business_operation, PyAny;
     analysis_context => crate::analysis_ops::context,
     analysis_calendar_save => crate::analysis_ops::save_calendar,
     analysis_commit_confirmed => crate::analysis_ops::commit_confirmed,
+    analysis_save_quotes => crate::analysis::manual_quotes::save,
     analysis_query => crate::analysis::query,
     analysis_update => crate::analysis::update,
     execution_read => crate::execution_reads::execution_read,

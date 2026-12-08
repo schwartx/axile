@@ -18,7 +18,7 @@ mod quantity_targets;
 mod single_maker;
 mod structured;
 
-pub const PUBLIC_HEAD: &str = "0038";
+pub const PUBLIC_HEAD: &str = "0039";
 pub const PRIVATE_HEAD: &str = "axon_0001";
 
 const PUBLIC_VERSION_TABLE: &str = "alembic_version";
@@ -29,7 +29,8 @@ const STRUCTURED_REVISION: u32 = 34;
 const QUANTITY_REVISION: u32 = 35;
 const ARCHIVAL_REVISION: u32 = 36;
 const CASH_FLOW_REVISION: u32 = 37;
-const PUBLIC_HEAD_NUMBER: u32 = 38;
+const MULTIPLIER_REVISION: u32 = 38;
+const PUBLIC_HEAD_NUMBER: u32 = 39;
 
 fn invalid(message: impl Into<String>) -> AnalysisError {
     AnalysisError::new("MIGRATION_VALUE", message)
@@ -105,6 +106,7 @@ impl<'a> Policy<'a> {
                             | QUANTITY_REVISION
                             | ARCHIVAL_REVISION
                             | CASH_FLOW_REVISION
+                            | MULTIPLIER_REVISION
                             | PUBLIC_HEAD_NUMBER
                     )
                 })
@@ -128,10 +130,10 @@ impl<'a> Policy<'a> {
     fn target_error(&self) -> AnalysisError {
         if self.codes.is_some() {
             invalid(
-                "supported targets: public 0033/0034/0035/0036/0037/0038, private base/axon_0001",
+                "supported targets: public 0033/0034/0035/0036/0037/0038/0039, private base/axon_0001",
             )
         } else {
-            invalid("supported targets: public 0033/0034/0035/0036/0037/0038")
+            invalid("supported targets: public 0033/0034/0035/0036/0037/0038/0039")
         }
     }
 }
@@ -312,6 +314,9 @@ fn state(connection: Option<&Connection>) -> Result<State, AnalysisError> {
                     .prepare("SELECT external_id,status,revision FROM account_cash_flow LIMIT 0")
                     .map_err(sql)?;
             }
+            if number == PUBLIC_HEAD_NUMBER {
+                connection.prepare("SELECT account_id,observed_at_us,symbol,price FROM account_manual_quote LIMIT 0").map_err(sql)?;
+            }
             number
         }
     };
@@ -425,13 +430,26 @@ fn move_public(
                 .map_err(sql)?;
             current.public = CASH_FLOW_REVISION;
         }
-        if current.public == CASH_FLOW_REVISION && target == PUBLIC_HEAD_NUMBER {
+        if current.public == CASH_FLOW_REVISION && target >= MULTIPLIER_REVISION {
             report = Some(ctp_multiplier::backfill(connection)?);
+            current.public = MULTIPLIER_REVISION;
+        }
+        if current.public == MULTIPLIER_REVISION && target == PUBLIC_HEAD_NUMBER {
+            connection
+                .execute_batch(include_str!("migrations/manual_quotes.sql"))
+                .map_err(sql)?;
             current.public = PUBLIC_HEAD_NUMBER;
         }
     } else {
         // 0037 already supports the repaired values; retain verified facts on downgrade.
         if current.public == PUBLIC_HEAD_NUMBER {
+            check_manual_quotes_empty(connection)?;
+            connection
+                .execute_batch("DROP TABLE account_manual_quote")
+                .map_err(sql)?;
+            current.public = MULTIPLIER_REVISION;
+        }
+        if current.public == MULTIPLIER_REVISION && target < MULTIPLIER_REVISION {
             current.public = CASH_FLOW_REVISION;
         }
         if current.public == CASH_FLOW_REVISION && target < CASH_FLOW_REVISION {
@@ -458,9 +476,7 @@ fn move_public(
         }
     }
     if current.public != target {
-        return Err(invalid(
-            "supported migration paths: empty/0033/0034/0035/0036 to 0038, 0038 to 0037/0036/0035/0034/0033",
-        ));
+        return Err(invalid("supported migration paths: 0033 through 0039"));
     }
     current.public = target;
     stamp(
@@ -525,6 +541,20 @@ pub fn migration_check(path: &str, request: &Value) -> Result<Value, AnalysisErr
     })
 }
 
+fn check_manual_quotes_empty(connection: &Connection) -> Result<(), AnalysisError> {
+    if connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM account_manual_quote)",
+            [],
+            |row| row.get::<_, bool>(0),
+        )
+        .map_err(sql)?
+    {
+        return Err(invalid("已有手工行情，降级会丢失补录记录"));
+    }
+    Ok(())
+}
+
 fn cash_flow_downgrade_check(connection: &Connection) -> Result<(), AnalysisError> {
     let populated: bool = connection
         .query_row("SELECT EXISTS(SELECT 1 FROM account_cash_flow)", [], |r| {
@@ -546,6 +576,9 @@ fn scan(
     policy: &Policy<'_>,
     result: &mut Value,
 ) -> Result<(), AnalysisError> {
+    if current.public == PUBLIC_HEAD_NUMBER && targets.public < PUBLIC_HEAD_NUMBER {
+        check_manual_quotes_empty(connection)?;
+    }
     if current.public >= CASH_FLOW_REVISION && targets.public < CASH_FLOW_REVISION {
         cash_flow_downgrade_check(connection)?;
     }
@@ -582,7 +615,7 @@ pub fn migration_upgrade(path: &str, request: &Value) -> Result<Value, AnalysisE
         let current = state(connection)?;
         if current.public == 0 && targets.public < STRUCTURED_REVISION {
             return Err(invalid(
-                "empty databases can only be initialized at 0034/0035/0036/0037/0038",
+                "empty databases can only be initialized at 0034/0035/0036/0037/0038/0039",
             ));
         }
         if current.public == BASELINE_REVISION && targets.public >= STRUCTURED_REVISION {
@@ -1027,14 +1060,16 @@ mod tests {
 
     #[test]
     fn targets_only_allow_the_published_baseline_and_final_revision() {
-        for target in ["0033", "0034", "0035", "0036", "0037", "0038", "head"] {
+        for target in [
+            "0033", "0034", "0035", "0036", "0037", "0038", "0039", "head",
+        ] {
             let request = dual_request(target, "head");
             assert!(Policy::parse(&request)
                 .unwrap()
                 .targets(&request, true)
                 .is_ok());
         }
-        for target in ["base", "0001", "0032", "0039"] {
+        for target in ["base", "0001", "0032", "0040"] {
             let request = dual_request(target, "base");
             assert!(Policy::parse(&request)
                 .unwrap()

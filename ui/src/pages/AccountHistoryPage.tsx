@@ -1,3 +1,4 @@
+import { ManualQuotePanel } from '@/features/history/ManualQuotePanel'
 import { PerformanceSymbolSelect, SymbolSideSelect } from '@/features/history/PerformanceSymbolSelect'
 import { SymbolPerformance } from '@/features/history/SymbolPerformance'
 import { loadAnalysisInputs, previewPerformance, type FeeResult, type CostView, type CostViewQuery } from '@/features/history/localAnalysis'
@@ -296,6 +297,8 @@ function AccountHistory({ accountId }: { accountId: number }) {
     </div>
   </div>
 
+  const quotePanel = snapshot && <ManualQuotePanel key={`${accountId}:${snapshot.version}:${snapshot.range}`} chart={snapshot} accountId={accountId}
+    accountName={account.data?.name ?? item?.name} symbol={chartSymbol} selection={selection} onSaved={() => void performance.check()} />
   return <section className="min-w-0">
     <div data-testid="performance-sticky-header" className="sticky top-0 z-30 min-w-0 border-b border-line bg-bg">
       <div className="flex min-h-12 min-w-0 flex-wrap items-center gap-x-4 gap-y-2 border-b border-line py-2">
@@ -360,12 +363,13 @@ function AccountHistory({ accountId }: { accountId: number }) {
     <ErrorNotice intent="read" error={analysisError} title="分析组件加载失败" onRetry={() => void analysisWasm.download()} variant="compact" />
     <div data-testid="symbol-workbench" className="min-w-0 pb-4">
       <div key={chartKey} data-testid="performance-chart-stage" className="performance-chart-stage @container">
+        {chartSymbol && <div className="flex justify-end">{quotePanel}</div>}
         {!snapshot || !chartData ? <PerformanceChartPlaceholder accountId={accountId} loading={backtestBusy || !metadata && !initialError} failed={!!initialError} message={loadingMessage} />
         : chartSymbol ? <SymbolPerformance chart={snapshot} rangeTarget={symbolRange} targetSamples={replaySnapshot === pendingTarget ? replay.value : null} selection={selection} slideInterval={slideInterval} symbol={chartSymbol} samples={chartSamples} currency={item?.currency ?? null} scaleMode={scale}
           accountId={accountId} channel={account.data?.trade_channel ?? item?.trade_channel} showExecutions={markers}
           slippage={local.value} side={costSide}
           onInterval={(start, end) => setSelection({ kind: 'interval', start, end })} />
-        : <PerformanceChart accountId={accountId} rangeTarget={rangeTarget} snapshotId={snapshot.version} viewKey={`${accountId}:${displayedRange}`} data={chartData} executionIndex={snapshot.execution_index} daily={daily} backtestMode={backtestMode} scaleMode={scale} costs={costs} intervalCost={local.value?.summary ?? (intervalCosts.error || intervalCosts.loading ? null : intervalCosts.data?.summary ?? null)} onSelect={value => { setSelectionNotice(false); setSelection(value) }} selection={selection} slideInterval={slideInterval} portfolioNames={portfolioNames} showExecutions={markers} returnReadout={returnReadout} />}
+        : <PerformanceChart quotePanel={quotePanel} accountId={accountId} rangeTarget={rangeTarget} snapshotId={snapshot.version} viewKey={`${accountId}:${displayedRange}`} data={chartData} executionIndex={snapshot.execution_index} daily={daily} backtestMode={backtestMode} scaleMode={scale} costs={costs} intervalCost={local.value?.summary ?? (intervalCosts.error || intervalCosts.loading ? null : intervalCosts.data?.summary ?? null)} onSelect={value => { setSelectionNotice(false); setSelection(value) }} selection={selection} slideInterval={slideInterval} portfolioNames={portfolioNames} showExecutions={markers} returnReadout={returnReadout} />}
       </div>
       {costSymbol && <ErrorNotice intent="read" error={feeInputs.error ?? replay.error} title="品种回测读取失败" onRetry={refreshFeeInputs} variant="compact" />}
       <p role="status" className="min-h-5 text-xs text-ink-2">{costSymbol === chartSymbol && contributionQuery && !replay.error && !feeInputs.error

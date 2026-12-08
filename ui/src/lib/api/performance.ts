@@ -116,6 +116,7 @@ export interface AnalysisChartResponse extends AnalysisChart {
 
 /** A complete lightweight chart. It contains no execution details or holdings. */
 export interface AnalysisChart {
+  quote_gaps?: QuoteGap[]
   version: string
   range: PerformanceRange
   computed_at: string | null
@@ -170,4 +171,10 @@ export interface ContributionObservation {
   fee_missing: number
   issues: number
   trades: number
+}
+
+export interface QuoteGap { time: string; symbol: string; record_id: number }
+
+export function savePerformanceQuotes(id: number, version: string, range: PerformanceRange, quotes: Array<{ time: string; symbol: string; price: number }>) {
+  return apiSend('POST', `/account/analysis/${id}/quotes`, { version, range, quotes })
 }

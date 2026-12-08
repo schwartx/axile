@@ -30,7 +30,7 @@ impl<'a> SizingReader<'a> {
         &mut self,
         record: i64,
         closed: &BTreeSet<String>,
-        position_quotes: &BTreeMap<String, f64>,
+        prices: &BTreeMap<String, f64>,
     ) -> rusqlite::Result<Option<Targets>> {
         let mut result = Targets {
             weights: BTreeMap::new(),
@@ -63,11 +63,24 @@ impl<'a> SizingReader<'a> {
                     None
                 },
             };
-            if let (Some(&price), Some(multiplier)) =
-                (position_quotes.get(&symbol), positive(sizing.multiplier))
-            {
-                sizing.reference = Some(price);
-                sizing.notional = Some(price * multiplier);
+            if mode.as_deref() == Some("quantity") && positive(sizing.notional).is_none() {
+                if let (Some(quantity), Some(multiplier), Some(rate)) = (
+                    quantity
+                        .filter(|v| v.is_finite() && *v != 0.0 && sizing.status == Some("SIZED")),
+                    positive(sizing.multiplier),
+                    positive(sizing.conversion.unwrap_or(Some(1.0))),
+                ) {
+                    let multiplier = multiplier * rate;
+                    if let Some(&price) = prices.get(&symbol) {
+                        sizing.reference = Some(price);
+                        sizing.notional = Some(price * multiplier);
+                    } else {
+                        // The frozen quantity and sensitivity survive a missing valuation.
+                        result.quantities.insert(symbol.clone(), quantity);
+                        result.units.insert(symbol, quantity * multiplier);
+                        continue;
+                    }
+                }
             }
             let Some((weight, units)) = sizing.weight_and_units() else {
                 return Ok(None);
@@ -78,7 +91,7 @@ impl<'a> SizingReader<'a> {
                 .quantities
                 .insert(symbol, quantity.expect("validated quantity"));
         }
-        Ok((!result.weights.is_empty()).then_some(result))
+        Ok((!result.units.is_empty()).then_some(result))
     }
 }
 
