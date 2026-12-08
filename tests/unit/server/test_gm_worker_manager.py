@@ -199,6 +199,7 @@ def test_request_blocking_timeout_force_kills_and_releases_lock(monkeypatch: pyt
     with pytest.raises(WorkerBackendTimeoutError) as exc:
         manager._request_blocking(2, request, timeout=0.01)
     assert exc.value.request_id == request.request_id
+    assert exc.value.command == "execute_trade"
     assert exc.value.worker_stage == "WRITING_AUDIT"
 
     # 进程被强制终止且从注册表移除，避免下次复用卡死 worker。

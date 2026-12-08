@@ -1,7 +1,8 @@
 """执行记录与执行审计数据库模型."""
 
-from typing import TYPE_CHECKING, Any, ClassVar, Dict, List, Optional, Sequence
+from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Dict, List, Literal, Optional, Sequence
 
+from pydantic import BaseModel, StringConstraints, model_validator
 from sqlalchemy import JSON as SA_JSON
 from sqlalchemy import Column, ForeignKey, Index, Integer, Text, UniqueConstraint
 from sqlalchemy import Enum as SAEnum
@@ -267,6 +268,34 @@ class ExecutionTerminateResponse(SQLModel):
     status: ExecutionTaskStatus | None = None
 
 
+ReconciliationIdentifier = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)]
+ReconciliationNote = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
+
+
+class BrokerOrderReconciliation(BaseModel):
+    """核对人确认的柜台委托身份、终态及与原执行的关联依据。"""
+
+    broker_order_id: ReconciliationIdentifier
+    terminal_status: Literal["filled", "cancelled", "rejected", "expired"]
+    execution_link_evidence: ReconciliationNote
+
+
+class ExecutionReconciliationRequest(BaseModel):
+    """记录核对人对本次执行全部委托的核对结论。"""
+
+    operator: ReconciliationIdentifier
+    note: ReconciliationNote
+    all_orders_reconciled: Literal[True]
+    orders: Annotated[list[BrokerOrderReconciliation], Field(min_length=1)]
+
+    @model_validator(mode="after")
+    def validate_unique_orders(self) -> "ExecutionReconciliationRequest":
+        """单次核对内每个柜台订单 ID 只能出现一次。"""
+        if len({order.broker_order_id for order in self.orders}) != len(self.orders):
+            raise ValueError("柜台订单 ID 不能重复")
+        return self
+
+
 class ExecutionStatusPublic(SQLModel):
     """轮询接口使用的公开执行状态载荷."""
 
@@ -282,6 +311,7 @@ class ExecutionStatusPublic(SQLModel):
     outcome: Optional[str] = None
     outcome_reason: Optional[str] = None
     outcome_symbols: list[str] = Field(default_factory=list)
+    reconciliation: dict[str, Any] | None = None
     record_id: Optional[int] = None
     is_success: Optional[int] = None
     cancel_requested_at: Optional[str] = None

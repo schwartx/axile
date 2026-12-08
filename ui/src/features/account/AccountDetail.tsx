@@ -905,7 +905,7 @@ export function AccountDetail({
                         <RecentAmount amount={row.amount} currency={item.currency} />
                       </>
                     )}
-                    {(row.type === 'legacy' || row.type === 'unknown') && (
+                    {(row.type === 'legacy' || row.type === 'unknown' || row.type === 'reconciliation_required') && (
                       <>
                         <span className="w-4 flex-none text-center text-ink-3">–</span>
                         <OverflowText className="min-w-0 flex-1 text-ink-2" text={recentRowText(row)} />

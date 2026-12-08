@@ -258,7 +258,7 @@ def _terminate_stuck_portfolio_calculation(finished: threading.Event, timeout: f
 def _report_trade_stage(state: _WorkerBackendState, request: WorkerBackendRequest, stage: WorkerTradeStage) -> None:
     if state.trade_progress is not None:
         state.trade_progress.value = stage
-    logger.debug(
+    logger.info(
         "调仓 worker 阶段 | account_id={} execution_id={} request_id={} stage={}",
         state.account_id,
         request.execution_id,
@@ -660,6 +660,14 @@ def run_worker_backend_loop(
             if trade_request:
                 _report_trade_stage(state, current_request, WorkerTradeStage.SENDING_RESPONSE)
             connection.send(response)
+            if trade_request:
+                # 共享阶段值只在 send 前更新，避免覆盖主进程下一次调仓的初始阶段。
+                logger.info(
+                    "调仓 worker 回包已发送 | account_id={} execution_id={} request_id={}",
+                    account_id,
+                    current_request.execution_id,
+                    current_request.request_id,
+                )
             if current_request.command == "shutdown" or response.requires_worker_restart:
                 break
             current_request = None

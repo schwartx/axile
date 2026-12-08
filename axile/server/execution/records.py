@@ -111,7 +111,10 @@ def resolve_record_task_status(record: ExecuteRecord | None) -> ExecutionTaskSta
         return ExecutionTaskStatus.FAILED
     if record.is_success == 1:
         return ExecutionTaskStatus.SUCCEEDED
-    scope = session_closed_scope(record.raw_result)
+    raw_result = getattr(record, "raw_result", None)
+    if isinstance(raw_result, dict) and raw_result.get("task_status") == ExecutionTaskStatus.RECONCILIATION_REQUIRED:
+        return ExecutionTaskStatus.RECONCILIATION_REQUIRED
+    scope = session_closed_scope(raw_result)
     if scope == "all":
         return ExecutionTaskStatus.SKIPPED
     if scope == "partial":

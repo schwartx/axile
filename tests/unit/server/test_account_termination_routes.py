@@ -124,11 +124,11 @@ def test_terminate_account_execution_route_returns_running_execution(monkeypatch
     }
 
 
-def test_reconciliation_route_validates_note_and_returns_confirmed_state(monkeypatch) -> None:
-    confirmed: list[tuple[int, str, str]] = []
+def test_reconciliation_route_requires_correlated_terminal_broker_orders(monkeypatch) -> None:
+    confirmed: list[tuple[int, str, dict]] = []
 
-    async def confirm(account_id, execution_id, note):
-        confirmed.append((account_id, execution_id, note))
+    async def confirm(account_id, execution_id, evidence):
+        confirmed.append((account_id, execution_id, evidence.model_dump()))
         return execution_id == "exec-1"
 
     async def get_status(execution_id):
@@ -144,10 +144,30 @@ def test_reconciliation_route_validates_note_and_returns_confirmed_state(monkeyp
     monkeypatch.setattr(account_execution_routes, "get_execution_status", get_status)
     client = TestClient(_build_app(_build_account()))
     path = "/account/1/executions/exec-1/reconcile"
-    assert client.post(path, json={"note": "  "}).status_code == 422
+    evidence = {
+        "operator": "operator-a",
+        "note": " 柜台委托已核对 ",
+        "all_orders_reconciled": True,
+        "orders": [
+            {
+                "broker_order_id": "broker-1",
+                "terminal_status": "filled",
+                "execution_link_evidence": "与原执行审计中的 cl_ord_id 一致",
+            }
+        ],
+    }
+    assert client.post(path, json={"note": "柜台委托已核对"}).status_code == 422
+    assert client.post(path, json={**evidence, "orders": []}).status_code == 422
+    assert client.post(path, json={**evidence, "all_orders_reconciled": False}).status_code == 422
+    order = evidence["orders"][0]
+    assert (
+        client.post(path, json={**evidence, "orders": [{**order, "execution_link_evidence": " "}]}).status_code == 422
+    )
+    assert client.post(path, json={**evidence, "orders": [{**order, "terminal_status": "open"}]}).status_code == 422
+    assert client.post(path, json={**evidence, "orders": [order, order]}).status_code == 422
     assert confirmed == []
-    response = client.post(path, json={"note": " 柜台委托已核对 "})
+    response = client.post(path, json=evidence)
     assert response.status_code == 200
     assert response.json()["status"] == "RECONCILED"
-    assert confirmed == [(1, "exec-1", "柜台委托已核对")]
-    assert client.post("/account/1/executions/other/reconcile", json={"note": "柜台委托已核对"}).status_code == 409
+    assert confirmed == [(1, "exec-1", {**evidence, "note": "柜台委托已核对"})]
+    assert client.post("/account/1/executions/other/reconcile", json=evidence).status_code == 409

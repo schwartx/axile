@@ -108,6 +108,7 @@ class WorkerBackendTimeoutError(WorkerBackendExecutionError):
     def __init__(self, message: str) -> None:
         super().__init__(message)
         self.request_id: str | None = None
+        self.command: str | None = None
         self.worker_stage: str | None = None
 
 
@@ -572,6 +573,14 @@ class WorkerBackendManager:
 
         from axile.server.connection_state import consume_connection_snapshot
 
+        if request.command == "execute_trade":
+            logger.info(
+                "调仓 worker 回包已接收 | account_id={} execution_id={} request_id={} kind={}",
+                account_id,
+                request.execution_id,
+                request.request_id,
+                response.kind,
+            )
         consume_connection_snapshot(getattr(response, "connection_snapshot", None))
         if self._requires_ctp_session_recovery(response):
             self._force_drop_worker(account_id, handle)
@@ -651,6 +660,7 @@ class WorkerBackendManager:
                 except (BrokenPipeError, EOFError, OSError, WorkerBackendTimeoutError) as exc:
                     if isinstance(exc, WorkerBackendTimeoutError):
                         exc.request_id = request.request_id
+                        exc.command = request.command
                         if request.command == "execute_trade" and trade_progress is not None:
                             exc.worker_stage = WorkerTradeStage(trade_progress.value).name
                     failure = exc

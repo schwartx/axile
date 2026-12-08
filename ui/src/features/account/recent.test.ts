@@ -97,3 +97,9 @@ test('正常休市跳过保持成功，不合并到失败或普通无需调仓',
   expect(result.rows.map(recentRowText)).toEqual(['休市跳过 · 本次无需执行 · 1 个品种休市，已跳过', '调仓完成 · 1 个品种休市，已跳过'])
   expect(result.rows.every(row => row.type === 'fill')).toBe(true)
 })
+
+
+test('待核对记录明确标示且可定位原执行', () => {
+  const result = rows([execution(24, 'RECONCILIATION_REQUIRED', { task_status: 'RECONCILIATION_REQUIRED' })])
+  expect(result.rows.map(recentRowText)).toEqual(['交易结果待核对'])
+})

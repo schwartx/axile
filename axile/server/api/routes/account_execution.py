@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Any, cast
+from typing import Any, cast
 
-from fastapi import APIRouter, Body, HTTPException, Response, status
+from fastapi import APIRouter, HTTPException, Response, status
 from loguru import logger
 from sqlmodel import col, func, select
 
@@ -33,6 +33,7 @@ from axile.server.db.models import (
     TargetWeightSnapshot,
     TargetWeightSnapshotPublic,
 )
+from axile.server.db.models.execution import ExecutionReconciliationRequest
 from axile.server.error_details import exception_details
 from axile.server.execution.ctp_channels import reconcile_china_channel_account
 from axile.server.execution.intents import (
@@ -253,14 +254,11 @@ async def reconcile_execution(
     session: SessionDep,
     account_id: int,
     execution_id: str,
-    note: Annotated[str, Body(embed=True, min_length=1, max_length=1000)],
+    payload: ExecutionReconciliationRequest,
 ) -> ExecutionStatusPublic:
     """在柜台核对完成后保存核对说明并恢复账户调度。"""
     await _get_account_or_404(session, account_id)
-    note = note.strip()
-    if not note:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="请填写柜台核对说明")
-    if not await confirm_execution_reconciliation(account_id, execution_id, note):
+    if not await confirm_execution_reconciliation(account_id, execution_id, payload):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="本账户无此待核对任务")
     return await execution_status(execution_id)
 

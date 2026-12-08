@@ -4,7 +4,7 @@ type Dict = Record<string, unknown>
 const dict = (value: unknown): Dict => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Dict : {}
 const text = (value: unknown): string => typeof value === 'string' ? value : ''
 const affectedStates = new Set(['BLOCKED', 'PARTIAL', 'FAILED'])
-export type ViewState = 'SUCCEEDED' | 'NOOP' | 'BLOCKED' | 'PARTIAL' | 'FAILED' | 'TERMINATED' | 'UNKNOWN'
+export type ViewState = 'SUCCEEDED' | 'NOOP' | 'BLOCKED' | 'PARTIAL' | 'FAILED' | 'TERMINATED' | 'RECONCILIATION_REQUIRED' | 'UNKNOWN'
 export interface OutcomeView {
   state: ViewState
   title: string
@@ -71,7 +71,9 @@ export function executionRecordView(value: unknown, clear = false): OutcomeView 
   const affectedCount = symbols.length || entries.length
   const taskStatus = record.task_status ?? raw.task_status
   const status = text(raw.status)
-  const state: ViewState = taskStatus === 'TERMINATED' ? 'TERMINATED' : ['SUCCEEDED', 'NOOP', 'BLOCKED', 'PARTIAL', 'FAILED'].includes(status) ? status as ViewState : 'UNKNOWN'
+  const state: ViewState = taskStatus === 'RECONCILIATION_REQUIRED' || status === 'RECONCILIATION_REQUIRED'
+    ? 'RECONCILIATION_REQUIRED'
+    : taskStatus === 'TERMINATED' ? 'TERMINATED' : ['SUCCEEDED', 'NOOP', 'BLOCKED', 'PARTIAL', 'FAILED'].includes(status) ? status as ViewState : 'UNKNOWN'
   const isClear = clear || raw.execution_kind === 'clear_positions'
   const reasonCode = text(record.reason_code) || text(raw.reason_code)
   const sessionScope = sessionScopeOf(state, reasonCode, taskStatus, results)
@@ -84,9 +86,9 @@ export function executionRecordView(value: unknown, clear = false): OutcomeView 
     NOOP: sessionScope === 'all' ? '休市跳过 · 本次无需执行' : isClear ? '无需清仓' : '无需调仓',
     BLOCKED: blockedTitle,
     PARTIAL: sessionScope === 'partial' ? '部分品种休市 · 执行未全部完成' : '执行未全部完成',
-    FAILED: '执行失败', TERMINATED: '执行已终止', UNKNOWN: '执行状态未知',
+    FAILED: '执行失败', TERMINATED: '执行已终止', RECONCILIATION_REQUIRED: '交易结果待核对', UNKNOWN: '执行状态未知',
   }[state]
-  const warning = (affectedStates.has(state) && sessionScope !== 'all') || state === 'TERMINATED'
+  const warning = (affectedStates.has(state) && sessionScope !== 'all') || state === 'TERMINATED' || state === 'RECONCILIATION_REQUIRED'
   return { state, title, text: title, tone: warning ? 'warn' : 'neutral', warning,
     reason: recordedReason(raw, results) || (['SUCCEEDED', 'NOOP'].includes(state)
       ? text(raw.outcome_reason) || (sessionScope ? '非交易时段，已正常跳过' : '') : ''), symbols, symbolCount: entries.length, affectedCount, sessionScope,

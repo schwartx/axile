@@ -16,6 +16,7 @@ from axile.domain.execution import ExecutionKind, ExecutionTaskStatus, Execution
 from axile.server.core.db import SessionLocal
 from axile.server.db.models import Account, now_str
 from axile.server.db.models.account import AccountContext
+from axile.server.db.models.execution import ExecutionReconciliationRequest
 from axile.server.db.models.execution_intent import ExecutionIntent
 from axile.server.execution.execution_algorithms import resolve_execution_algorithm_name
 from axile.server.execution.live import live_hub
@@ -35,7 +36,7 @@ from axile.server.execution.registry import (
 
 PROCESS_INTERRUPTED_REASON = "上次执行中断，未自动续跑"
 SUPERSEDED_BY_CLEAR = "superseded_by_clear"
-RECONCILIATION_REQUIRED_REASON = "掘金调仓未收到执行结果，请核对柜台委托、成交和持仓"
+RECONCILIATION_REQUIRED_REASON = "掘金调仓交易结果待核对，请核对柜台委托、成交和持仓"
 
 _ACTIVE_STATUSES = (
     ExecutionTaskStatus.QUEUED,
@@ -215,8 +216,12 @@ async def mark_reconciliation_required(execution_id: str) -> bool:
     return result.rowcount == 1
 
 
-async def confirm_execution_reconciliation(account_id: int, execution_id: str, note: str) -> bool:
-    """记录人工核对的说明，并在事务提交后唤醒该账户队列。"""
+async def confirm_execution_reconciliation(
+    account_id: int,
+    execution_id: str,
+    evidence: ExecutionReconciliationRequest,
+) -> bool:
+    """记录人工逐笔核对证据，并在事务提交后唤醒该账户队列。"""
     from axile.server.execution.supplements import account_lock
 
     async with account_lock(account_id):
@@ -227,8 +232,11 @@ async def confirm_execution_reconciliation(account_id: int, execution_id: str, n
             execution_id,
             ExecutionTaskStatus.RECONCILIATION_REQUIRED,
             ExecutionTaskStatus.RECONCILED,
-            error=f"柜台结果已核对：{note}",
-            payload={**intent.payload, "reconciliation": {"confirmed_at": now_str(), "note": note}},
+            error=None,
+            payload={
+                **intent.payload,
+                "reconciliation": {**evidence.model_dump(mode="json"), "confirmed_at": now_str()},
+            },
         ):
             return False
     from axile.server.execution.notification_outbox import wake_notifications
@@ -294,6 +302,9 @@ def serialize_intent(intent: IntentSnapshot) -> dict[str, object]:
         "finished_at": intent.finished_at,
         "error": intent.error,
         "output_status": None,
+        "reconciliation": intent.payload.get("reconciliation")
+        if intent.status == ExecutionTaskStatus.RECONCILED
+        else None,
         "record_id": None,
         "is_success": None,
         "cancel_requested_at": intent.cancel_requested_at,

@@ -122,11 +122,18 @@ async def _run_claimed_intent(intent: IntentSnapshot) -> None:
         if isinstance(exc, IntentNotRunnable):
             raise exc
     if task.cancelled():
-        await mark_intent_finished(
-            intent.execution_id,
-            ExecutionTaskStatus.TERMINATED,
-            finished_at=now_str(),
+        # 取消等待不会证明 worker 停止交易。在途掘金调仓仍需核对柜台。
+        needs_reconciliation = (
+            intent.kind == ExecutionKind.REBALANCE
+            and intent.channel == TradeChannel.GM
+            and await mark_reconciliation_required(intent.execution_id)
         )
+        if not needs_reconciliation:
+            await mark_intent_finished(
+                intent.execution_id,
+                ExecutionTaskStatus.TERMINATED,
+                finished_at=now_str(),
+            )
     sync_account_live(intent.account_id)
 
 

@@ -492,6 +492,7 @@ def test_terminate_terminating_intent_without_memory_sets_cancel_event(
 
 @pytest.mark.parametrize("timed_out", [True, False], ids=["response-timeout", "process-interrupted"])
 def test_gm_reconciliation_blocks_queue_across_startup_until_confirmed(monkeypatch, timed_out):
+    from axile.server.db.models.execution import ExecutionReconciliationRequest
     from axile.server.db.models.execution_intent import ExecutionIntent
     from axile.server.execution import backend, dispatcher, lifecycle, notification_outbox
     from axile.server.execution.worker_backend.manager import WorkerBackendTimeoutError
@@ -540,27 +541,31 @@ def test_gm_reconciliation_blocks_queue_across_startup_until_confirmed(monkeypat
                 assert intent is not None
                 intents_module.ensure_memory_from_intent(intent)
                 error = WorkerBackendTimeoutError("模拟 worker 超时")
+                error.command = "execute_trade"
+                error.request_id = "ipc-test"
                 error.worker_stage = "WRITING_AUDIT"
                 records: list[str] = []
 
                 async def timeout(**_kwargs):
                     raise error
 
-                async def persist(request, message, exc):
-                    pending = await get_intent(request.execution_id)
+                async def persist(*, execution_id, account_id, raw_input, msg, raw_result):
+                    pending = await get_intent(execution_id)
                     assert pending is not None and intents_module.requires_reconciliation(pending)
-                    assert message == intents_module.RECONCILIATION_REQUIRED_REASON
-                    assert exc.worker_stage == "WRITING_AUDIT"
-                    records.append(request.execution_id)
+                    assert msg == intents_module.RECONCILIATION_REQUIRED_REASON
+                    assert raw_result["status"] == raw_result["task_status"] == "RECONCILIATION_REQUIRED"
+                    assert raw_result["request_id"] == "ipc-test"
+                    assert raw_result["worker_stage"] == "WRITING_AUDIT"
+                    records.append(execution_id)
 
                 monkeypatch.setattr(
                     backend, "get_worker_backend_manager", lambda: SimpleNamespace(execute_trade=timeout)
                 )
-                monkeypatch.setattr(backend, "_append_rebalance_error_record", persist)
+                monkeypatch.setattr(backend, "append_error_execute_record", persist)
 
                 async def runner(execution_id):
                     request = SimpleNamespace(
-                        account=SimpleNamespace(trade_channel=TradeChannel.GM),
+                        account=SimpleNamespace(id=1, trade_channel=TradeChannel.GM),
                         execution_id=execution_id,
                         standard_input=None,
                         standard_input_dict={},
@@ -583,13 +588,30 @@ def test_gm_reconciliation_blocks_queue_across_startup_until_confirmed(monkeypat
             assert queued is not None and queued.execution_id == "gm-next"
             assert started == []
             assert woken == [1]  # 启动恢复只唤醒一次，待核对队列不自旋。
-            assert not await intents_module.confirm_execution_reconciliation(2, "gm-old", "核对完成")
-            assert await intents_module.confirm_execution_reconciliation(1, "gm-old", "柜台委托已核对")
-            assert not await intents_module.confirm_execution_reconciliation(1, "gm-old", "重复确认")
+            evidence = ExecutionReconciliationRequest.model_validate(
+                {
+                    "operator": "operator-a",
+                    "note": "柜台委托已核对",
+                    "all_orders_reconciled": True,
+                    "orders": [
+                        {
+                            "broker_order_id": "broker-1",
+                            "terminal_status": "filled",
+                            "execution_link_evidence": "执行日志和柜台回报中的 cl_ord_id 一致",
+                        }
+                    ],
+                }
+            )
+            assert not await intents_module.confirm_execution_reconciliation(2, "gm-old", evidence)
+            assert await intents_module.confirm_execution_reconciliation(1, "gm-old", evidence)
+            assert not await intents_module.confirm_execution_reconciliation(1, "gm-old", evidence)
             assert woken == [1, 1]
             old = await get_intent("gm-old")
             assert old is not None and old.status == ExecutionTaskStatus.RECONCILED
-            assert old.payload["reconciliation"]["note"] == "柜台委托已核对"
+            saved = old.payload["reconciliation"]
+            assert saved["confirmed_at"]
+            assert saved["operator"] == "operator-a"
+            assert saved["orders"] == evidence.model_dump()["orders"]
             await dispatcher._dispatch_account(1)
             assert started == ["gm-next"]
 

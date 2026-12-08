@@ -13,10 +13,10 @@ import { formatMoney } from '@/lib/derive'
 import type { AccountActivity, ActivityExecutionRecord } from '@/lib/api/accounts'
 import { executionReasonText } from '@/features/account/executionReason'
 
-type Kind = 'fill' | 'clear' | 'noop' | 'fail' | 'partial' | 'terminated' | 'blocked' | 'legacy' | 'unknown'
+type Kind = 'fill' | 'clear' | 'noop' | 'fail' | 'partial' | 'terminated' | 'blocked' | 'legacy' | 'unknown' | 'reconciliation_required'
 
 export type RecentRow =
-  | { type: 'legacy' | 'unknown'; key: string; time: string; executionId: string | null }
+  | { type: 'legacy' | 'unknown' | 'reconciliation_required'; key: string; time: string; executionId: string | null }
   | { type: 'fill'; key: string; time: string; executionId: string | null; desc: string; amount: string }
   | { type: 'noop'; key: string; time: string; count: number; clear?: boolean }
   | { type: 'fail'; key: string; time: string; count: number; saturated: boolean; executionId: string | null; reason: string }
@@ -53,6 +53,7 @@ function kindOf(r: ActivityExecutionRecord): Kind {
   const { state, sessionScope } = executionOutcome(r)
   if (['SUCCEEDED', 'NOOP'].includes(state) && sessionScope) return 'fill'
   if (sessionScope === 'partial') return 'partial'
+  if (state === 'RECONCILIATION_REQUIRED') return 'reconciliation_required'
   if (state === 'UNKNOWN') return 'unknown'
   if (state === 'BLOCKED') return 'blocked'
   if (state === 'TERMINATED') return 'terminated'
@@ -94,6 +95,7 @@ function partialRow(latest: ActivityExecutionRecord, i: number, count: number, s
 
 /** 一瞥行主文案；详情与执行记录页共用，避免两处各写一句。 */
 export function recentRowText(row: RecentRow): string {
+  if (row.type === 'reconciliation_required') return '交易结果待核对'
   if (row.type === 'legacy' || row.type === 'unknown') return '执行状态未知'
   if (row.type === 'fill') return row.desc
   if (row.type === 'noop') {
@@ -159,7 +161,7 @@ export function buildRecentActivity(
       continue
     }
     const k = kindOf(current.record)
-    if (k === 'legacy' || k === 'unknown') {
+    if (k === 'legacy' || k === 'unknown' || k === 'reconciliation_required') {
       all.push({ type: k, key: `${k}${current.record.id ?? i}`, time: current.record.created_at, executionId: current.record.execution_id ?? null })
       i += 1
       continue

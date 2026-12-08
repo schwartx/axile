@@ -767,7 +767,7 @@ export function buildExecutionDetail(
 
   const targetChange = buildTargetChange(artifacts)
   // 摘要落库后仍可能发生生命周期错误或终止，任务的明确结论必须优先。
-  const taskOverridesSummary = task?.status === 'FAILED' || task?.status === 'TERMINATED'
+  const taskOverridesSummary = task?.status === 'FAILED' || task?.status === 'TERMINATED' || task?.status === 'RECONCILIATION_REQUIRED'
   const conclusionSource = taskOverridesSummary ? {
     ...summary,
     status: task?.output_status ?? (task?.status === 'FAILED' ? 'FAILED' : summary?.status),

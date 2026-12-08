@@ -11,6 +11,7 @@ from axile.domain.execution import (
     ExecutionEventType,
     ExecutionKind,
     ExecutionReasonFamily,
+    ExecutionTaskStatus,
 )
 from axile.executor.algorithms.exceptions import execution_error_message
 from axile.executor.models.unified_input import UnifiedStandardInput
@@ -136,6 +137,7 @@ async def _run_rebalance_via_worker_process(request: RebalanceBackendRequest) ->
     except Exception as exc:
         if (
             isinstance(exc, WorkerBackendTimeoutError)
+            and exc.command == "execute_trade"
             and request.account.trade_channel == TradeChannel.GM
             and request.execution_id is not None
         ):
@@ -143,7 +145,9 @@ async def _run_rebalance_via_worker_process(request: RebalanceBackendRequest) ->
 
             if await mark_reconciliation_required(request.execution_id):
                 try:
-                    await _append_rebalance_error_record(request, RECONCILIATION_REQUIRED_REASON, exc)
+                    await _append_rebalance_error_record(
+                        request, RECONCILIATION_REQUIRED_REASON, exc, reconciliation_required=True
+                    )
                 except Exception:
                     request.logger.exception("写入超时执行记录失败，待核对状态已保存")
                 raise
@@ -168,20 +172,31 @@ def _failure_details(error: Exception, message: str, trigger_source: str) -> dic
     return details
 
 
-async def _append_rebalance_error_record(request: RebalanceBackendRequest, msg: str, error: Exception) -> None:
-    """为调仓失败路径持久化错误执行记录。"""
+async def _append_rebalance_error_record(
+    request: RebalanceBackendRequest,
+    msg: str,
+    error: Exception,
+    *,
+    reconciliation_required: bool = False,
+) -> None:
+    """持久化调仓错误或待核对记录，并附 IPC 线索。"""
+    result = exception_details(error)
+    if isinstance(error, WorkerBackendTimeoutError):
+        result.update(worker_stage=error.worker_stage, request_id=error.request_id)
+    if reconciliation_required:
+        result.update(
+            status=ExecutionTaskStatus.RECONCILIATION_REQUIRED.value,
+            task_status=ExecutionTaskStatus.RECONCILIATION_REQUIRED.value,
+            outcome="pending_reconciliation",
+            outcome_reason=msg,
+            error=msg,
+            execution_kind=ExecutionKind.REBALANCE.value,
+        )
     await append_error_execute_record(
         account_id=request.account.id,
         raw_input=request.standard_input_dict,
         msg=msg,
-        raw_result={
-            **exception_details(error),
-            **(
-                {"worker_stage": error.worker_stage, "request_id": error.request_id}
-                if isinstance(error, WorkerBackendTimeoutError)
-                else {}
-            ),
-        },
+        raw_result=result,
         execution_id=request.execution_id,
     )
 
