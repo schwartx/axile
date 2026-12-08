@@ -24,6 +24,7 @@ mod tests {
             quantity_target: false,
             target_units: Some(BTreeMap::from([("A".into(), quantity)])),
             target_quantities: Some(BTreeMap::from([("A".into(), quantity)])),
+            ..Observation::default()
         }
     }
 

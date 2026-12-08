@@ -110,6 +110,9 @@ impl Participants {
     }
 
     fn push(&mut self, item: &Observation, target_weight: bool) -> Result<bool, String> {
+        if item.session_closed {
+            return Ok(false);
+        }
         let target = if target_weight {
             item.target_weight.as_ref()
         } else {
@@ -131,11 +134,10 @@ impl Participants {
             self.skips.last_time = Some(item.time);
             return Ok(false);
         }
-        self.previous_symbols = target
-            .expect("target checked above")
-            .iter()
-            .filter_map(|(symbol, weight)| (*weight != 0.0).then_some(symbol.clone()))
-            .collect();
+        item.advance_symbols(
+            target.expect("target checked above"),
+            &mut self.previous_symbols,
+        );
         self.used += 1;
         self.start.get_or_insert_with(|| item.time);
         if let Some(ledger) = self.ledger.as_mut() {
@@ -189,11 +191,14 @@ struct RangeBaseline {
 }
 
 fn baseline_eligible(item: &Observation) -> bool {
-    item.asset.is_some_and(|asset| asset > 0.0)
+    !item.session_closed
+        && item.asset.is_some_and(|asset| asset > 0.0)
         && item.target.as_ref().is_some_and(|target| {
-            target
-                .iter()
-                .all(|(symbol, weight)| *weight == 0.0 || item.prices.contains_key(symbol))
+            target.iter().all(|(symbol, weight)| {
+                *weight == 0.0
+                    || item.closed_symbols.contains(symbol)
+                    || item.prices.contains_key(symbol)
+            })
         })
 }
 
@@ -205,7 +210,11 @@ impl RangeBaseline {
         if item.time >= self.cutoff && self.fallback_equity.is_none() {
             self.fallback_equity = Some(asset);
         }
-        if baseline_eligible(item) && (item.time <= self.cutoff || self.candidate.is_none()) {
+        // A partial-session observation cannot replace an anchor with an existing position.
+        if baseline_eligible(item)
+            && (self.candidate.is_none()
+                || item.time <= self.cutoff && item.closed_symbols.is_empty())
+        {
             self.candidate = Some((item.time, asset));
         }
     }
@@ -652,20 +661,21 @@ mod tests {
             .unwrap();
         crate::calendar::register_time_function(&connection).unwrap();
         connection.execute_batch(
-            "CREATE TABLE executerecord(id INTEGER PRIMARY KEY,account_id INTEGER,execution_id TEXT,created_at_us INTEGER,execution_kind TEXT,input_id TEXT,result_input_id TEXT,facts_complete INTEGER,result_staged INTEGER DEFAULT 0);
+            "CREATE TABLE executerecord(id INTEGER PRIMARY KEY,account_id INTEGER,execution_id TEXT,created_at_us INTEGER,execution_kind TEXT,input_id TEXT,result_input_id TEXT,facts_complete INTEGER,result_staged INTEGER DEFAULT 0,task_status TEXT,display_status TEXT,is_success INTEGER,reason_code TEXT);
              CREATE TABLE execution_input(id TEXT,account_id INTEGER,curr_target_state TEXT,target_mode TEXT);
              CREATE TABLE execution_input_target(input_id TEXT,role TEXT,map_key TEXT,value REAL);
              CREATE TABLE target_weight_snapshot(target_mode TEXT NOT NULL DEFAULT 'weight',id INTEGER,account_id INTEGER,execution_id TEXT,normalized_weights_kind TEXT);
              CREATE TABLE target_weight_snapshot_weight(snapshot_id INTEGER,role TEXT,map_key TEXT,value REAL);
              CREATE TABLE business_asset_binding(record_id INTEGER,path TEXT,asset_id TEXT);
              CREATE TABLE business_asset_snapshot(asset_id TEXT,total_asset REAL,observation_valid INTEGER);
-             CREATE TABLE execution_symbol_result(record_id INTEGER,path TEXT,map_key TEXT,ordinal INTEGER,tick_recorded INTEGER,sizing_recorded INTEGER);
+             CREATE TABLE execution_symbol_result(record_id INTEGER,path TEXT,map_key TEXT,ordinal INTEGER,tick_recorded INTEGER,sizing_recorded INTEGER,status TEXT,reason_code TEXT);
              CREATE TABLE execution_extension(record_id INTEGER,extra JSON);
              CREATE TABLE execution_symbol_tick(record_id INTEGER,path TEXT,map_key TEXT,ordinal INTEGER,bids JSON,asks JSON,last_price REAL,book_valid INTEGER);
              CREATE TABLE execution_symbol_sizing(record_id INTEGER,path TEXT,sizing_mode TEXT,status TEXT,target_quantity REAL,equity REAL,unit_notional REAL,reference_price REAL,unit_multiplier REAL,conversion_recorded INTEGER);
              CREATE TABLE execution_symbol_conversion(record_id INTEGER,path TEXT,rate REAL);
              CREATE TABLE execution_symbol_collection(record_id INTEGER,path TEXT,node_kind TEXT,member_count INTEGER);
              CREATE TABLE business_trade_collection(record_id INTEGER,path TEXT,state TEXT,member_count INTEGER);
+             CREATE TABLE execution_order(record_id INTEGER,path TEXT);
              CREATE TABLE business_trade(record_id INTEGER,collection_path TEXT);",
         ).unwrap();
         connection
@@ -730,6 +740,88 @@ mod tests {
             },
         )
         .unwrap()
+    }
+
+    #[test]
+    fn closed_sessions_carry_positions_in_history_and_fee_preview() {
+        let connection = fixture();
+        for day in 1..=5 {
+            insert(
+                &connection,
+                day,
+                &format!("2026-01-0{day}T09:00:00+08:00"),
+                Some(1000.0),
+                false,
+                None,
+            );
+        }
+        connection.execute_batch(
+            "UPDATE execution_input SET target_mode='quantity';
+             UPDATE executerecord SET display_status='NOOP',is_success=1,reason_code='COMMON.SESSION.CLOSED' WHERE id=3;
+             INSERT INTO execution_symbol_result(record_id,path,map_key,ordinal,status,reason_code) VALUES
+                (1,'/symbol_results/A','A',0,'NOOP',NULL),
+                (2,'/symbol_results/A','A',0,'NOOP','COMMON.SESSION.CLOSED'),
+                (2,'/symbol_results/B','B',1,'SUCCEEDED',NULL),
+                (3,'/symbol_results/A','A',0,'NOOP','COMMON.SESSION.CLOSED'),
+                (3,'/symbol_results/B','B',1,'NOOP','COMMON.SESSION.CLOSED'),
+                (5,'/symbol_results/A','A',0,'NOOP',NULL),
+                (5,'/symbol_results/B','B',1,'NOOP',NULL);
+             INSERT INTO execution_symbol_sizing VALUES
+                (1,'/symbol_results/A/sizing','quantity','SIZED',2,1000,100,100,1,0),
+                (2,'/symbol_results/B/sizing','quantity','SIZED',1,1000,50,50,1,0),
+                (5,'/symbol_results/A/sizing','quantity','SIZED',2,1000,110,110,1,0),
+                (5,'/symbol_results/B/sizing','quantity','SIZED',1,1000,60,60,1,0);
+             INSERT INTO execution_symbol_tick VALUES
+                (1,'/first_ticks/A','A',0,NULL,NULL,100,1),
+                (2,'/first_ticks/A','A',0,NULL,NULL,800,1),
+                (2,'/first_ticks/B','B',1,NULL,NULL,50,1),
+                (5,'/first_ticks/A','A',0,NULL,NULL,110,1),
+                (5,'/first_ticks/B','B',1,NULL,NULL,60,1);",
+        ).unwrap();
+        let result = performance(
+            &connection,
+            &PerformanceRequest {
+                account_id: 1,
+                range: Some("all"),
+                include_backtest: true,
+                include_metadata: false,
+                require_observation_facts: false,
+                expected_source_version: SourceVersionCheck::Skip,
+                backtest_fee_rate: 0.01,
+            },
+        )
+        .unwrap();
+        assert_eq!(result["observation_count"], 5);
+        assert_eq!(result["used_record_count"], 3);
+        assert_eq!(result["target_used_record_count"], 3);
+        for key in ["skips", "target_skips"] {
+            assert_eq!(result[key]["count"], 1);
+            assert_eq!(result[key]["missing_target"], 1);
+            assert_eq!(result[key]["missing_ticks"], 0);
+        }
+        let mut observations = Vec::new();
+        crate::fact_observation::scan(&connection, 1, i64::MIN, |item| {
+            observations.push(item);
+            Ok(())
+        })
+        .unwrap();
+        for target in [false, true] {
+            let preview =
+                axile_analysis_core::equity::preview(&observations, 1000.0, 0.01, target).unwrap();
+            assert_eq!((preview.used, preview.skipped), (3, 1));
+            assert!((preview.closes["2026-01-02"].cumulative_return + 0.0005).abs() < 1e-12);
+            assert!(!preview.closes.contains_key("2026-01-03"));
+            assert!((preview.closes["2026-01-05"].cumulative_return - 0.0295).abs() < 1e-12);
+            let key = if target {
+                "target_portfolio_return"
+            } else {
+                "portfolio_return"
+            };
+            let actual = result["points"].as_array().unwrap().last().unwrap()[key]
+                .as_f64()
+                .unwrap();
+            assert!((actual - 0.0295).abs() < 1e-12);
+        }
     }
 
     #[test]

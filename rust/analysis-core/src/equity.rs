@@ -4,7 +4,7 @@
 //! holdings, their last prices, and one closing equity per observed day remain
 //! resident; historical observations are never retained by the replay engine.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -26,6 +26,24 @@ pub struct Observation {
     pub quantity_target: bool,
     pub target_units: Option<BTreeMap<String, f64>>,
     pub target_quantities: Option<BTreeMap<String, f64>>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub closed_symbols: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub session_closed: bool,
+}
+
+impl Observation {
+    pub fn advance_symbols(&self, target: &BTreeMap<String, f64>, previous: &mut BTreeSet<String>) {
+        previous.retain(|symbol| self.closed_symbols.contains(symbol));
+        previous.extend(
+            target
+                .iter()
+                .filter(|(symbol, weight)| {
+                    **weight != 0.0 && !self.closed_symbols.contains(*symbol)
+                })
+                .map(|(symbol, _)| symbol.clone()),
+        );
+    }
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -99,14 +117,20 @@ impl ReplayLedger {
         if self.initialized {
             let mut pnl = 0.0;
             for (symbol, holding) in &self.positions {
-                pnl += holding.units * (price(item, symbol)? - holding.mark);
+                if !item.closed_symbols.contains(symbol) {
+                    pnl += holding.units * (price(item, symbol)? - holding.mark);
+                }
             }
             equity += pnl;
         }
-        let target = positions(item, equity, self.target_weight)?;
+        let mut target = positions(item, equity, self.target_weight)?;
         if self.initialized {
             let mut total_turnover = 0.0;
             for (symbol, old) in &self.positions {
+                if item.closed_symbols.contains(symbol) {
+                    target.insert(symbol.clone(), *old);
+                    continue;
+                }
                 let new = target.get(symbol).copied().unwrap_or(Holding::ZERO);
                 total_turnover += turnover(*old, new, price(item, symbol)?);
             }
@@ -161,7 +185,7 @@ fn positions(
         if let Some(units) = &item.target_units {
             return units
                 .iter()
-                .filter(|(_, units)| **units != 0.0)
+                .filter(|(symbol, units)| **units != 0.0 && !item.closed_symbols.contains(*symbol))
                 .map(|(symbol, units)| {
                     Ok((
                         symbol.clone(),
@@ -187,12 +211,15 @@ fn positions(
     let Some(weights) = weights else {
         return Ok(BTreeMap::new());
     };
-    if equity <= 0.0 && weights.values().any(|weight| *weight != 0.0) {
+    let active = || {
+        weights
+            .iter()
+            .filter(|(symbol, weight)| **weight != 0.0 && !item.closed_symbols.contains(*symbol))
+    };
+    if equity <= 0.0 && active().next().is_some() {
         return Err("模拟权益非正，无法继续按权重调仓".into());
     }
-    weights
-        .iter()
-        .filter(|(_, weight)| **weight != 0.0)
+    active()
         .map(|(symbol, weight)| {
             let mark = price(item, symbol)?;
             if mark == 0.0 {
@@ -238,18 +265,16 @@ pub fn local_datetime(time: i64) -> Result<chrono::NaiveDateTime, String> {
 pub fn missing_prices(
     item: &Observation,
     target_weight: bool,
-    previous: &std::collections::BTreeSet<String>,
+    previous: &BTreeSet<String>,
 ) -> bool {
     let target = if target_weight {
         &item.target_weight
     } else {
         &item.target
     };
+    let missing = |s: &String| !item.closed_symbols.contains(s) && !item.prices.contains_key(s);
     target.as_ref().is_some_and(|weights| {
-        previous.iter().any(|s| !item.prices.contains_key(s))
-            || weights
-                .iter()
-                .any(|(s, w)| *w != 0.0 && !item.prices.contains_key(s))
+        previous.iter().any(missing) || weights.iter().any(|(s, w)| *w != 0.0 && missing(s))
     })
 }
 
@@ -279,24 +304,27 @@ pub fn replay_observations(
     mut observe: impl FnMut(&ReplayLedger, &Observation) -> Result<(), String>,
 ) -> Result<PreviewMode, String> {
     let mut ledger = ReplayLedger::new(equity, fee, target_weight)?;
-    let mut previous = std::collections::BTreeSet::new();
+    let mut previous = BTreeSet::new();
     let mut start = None;
     let mut used = 0;
+    let mut skipped = 0;
     for item in items {
+        if item.session_closed {
+            continue;
+        }
         let target = if target_weight {
             &item.target_weight
         } else {
             &item.target
         };
-        if target.is_none() || missing_prices(item, target_weight, &previous) {
-            continue;
-        }
-        previous = target
+        let Some(target) = target
             .as_ref()
-            .unwrap()
-            .iter()
-            .filter_map(|(s, w)| (*w != 0.0).then_some(s.clone()))
-            .collect();
+            .filter(|_| !missing_prices(item, target_weight, &previous))
+        else {
+            skipped += 1;
+            continue;
+        };
+        item.advance_symbols(target, &mut previous);
         observe(&ledger, item)?;
         ledger.push(item)?;
         start.get_or_insert(item.time);
@@ -305,7 +333,7 @@ pub fn replay_observations(
     Ok(PreviewMode {
         start,
         used,
-        skipped: items.len() - used,
+        skipped,
         closes: ledger.finish(),
     })
 }

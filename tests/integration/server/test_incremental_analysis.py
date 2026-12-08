@@ -222,6 +222,37 @@ def assert_full_replay(path):
                     assert a[field] == value, (key, field, a, b)
 
 
+def test_normal_session_skip_preserves_incremental_positions(account):
+    append(account, 1)
+    update(account)
+    positions = sql(account, "SELECT * FROM analysis_replay_position ORDER BY range_key,mode")
+    persist_record_fixture(
+        account,
+        {
+            "account_id": 1,
+            "execution_id": "closed",
+            "created_at": "2026-01-02T09:00:00",
+            "is_success": 1,
+            "input_id": "in-closed",
+            "result_input_id": "out-closed",
+            "raw_input": {"target_mode": "quantity", "curr_target": {}},
+            "raw_result": {
+                "status": "NOOP",
+                "reason_code": "COMMON.SESSION.CLOSED",
+                "account_assets": {"total_asset": 101, "source": "real", "currency": "CNY", "positions": []},
+                "symbol_results": {"A": {"status": "NOOP", "reason_code": "COMMON.SESSION.CLOSED"}},
+            },
+        },
+    )
+    assert update(account)["processed_observations"] == 3
+    result = query(account)["result"]
+    assert result["observation_count"] == 2
+    assert result["used_record_count"] == 1
+    assert result["skips"]["count"] == result["target_skips"]["count"] == 0
+    assert sql(account, "SELECT * FROM analysis_replay_position ORDER BY range_key,mode") == positions
+    assert_full_replay(account)
+
+
 def test_append_intraday_restart_and_gap_equal_full_replay(account):
     append(account, 1)
     append(account, 2)
@@ -264,7 +295,7 @@ def test_stale_claim_never_advances_any_state_and_recovery_resumes(account):
     assert not update(account, row)["updated"]
     assert sql(account, "SELECT version,max_id FROM analysis_state ORDER BY range_key") == previous
     core = require_native_store()
-    core.queue_recover(str(account), "27", "equity-ledger-1")
+    core.queue_recover(str(account), "28", "equity-ledger-1")
     receipt = update(account)
     assert receipt["updated"]
     assert_full_replay(account)
@@ -274,7 +305,7 @@ def test_stale_claim_never_advances_any_state_and_recovery_resumes(account):
         {
             "account_id": 1,
             "source_version": receipt["version"],
-            "logic_version": "27",
+            "logic_version": "28",
             "engine_version": "equity-ledger-1",
         },
     )
@@ -544,7 +575,7 @@ def test_old_logic_is_invalidated_and_rebuilt_without_new_facts(account):
     core = require_native_store()
     with pytest.raises(core.NativeError, match="ANALYSIS_VERSION_CHANGED"):
         query(account)
-    core.queue_recover(str(account), "27", "equity-ledger-1")
+    core.queue_recover(str(account), "28", "equity-ledger-1")
     assert update(account)["processed_observations"] == 6
     assert_full_replay(account)
     assert query(account)["contributions"][-1]["gross_pnl"] != 999
