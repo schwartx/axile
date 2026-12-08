@@ -105,6 +105,7 @@ def test_replanning_unavailable_preserves_progress_and_audit(monkeypatch: pytest
     executor = _TestExecutor(
         account_assets_snapshots=[
             _assets(positions=[(SYMBOL, 5, PositionDirection.LONG)]),
+            _assets(positions=[(SYMBOL, 5, PositionDirection.LONG)]),
             _assets(),
         ]
     )
