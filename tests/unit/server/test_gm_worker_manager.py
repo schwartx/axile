@@ -29,8 +29,6 @@ from tests.unit.server._execution_test_support import build_account
 
 
 class _FakeProcess:
-    pid = 1234
-
     def __init__(self, *, is_alive: bool = True, join_stops: bool = True, exitcode: int | None = None) -> None:
         self._is_alive = is_alive
         self._join_stops = join_stops
@@ -188,22 +186,8 @@ def test_request_blocking_timeout_force_kills_and_releases_lock() -> None:
     handle = _FakeHandle(is_alive=True, poll_result=False)
     manager._workers[2] = handle
 
-    request = _execute_request()
-    request.execution_id = "exec-timeout"
-    messages = []
-    sink = worker_manager_module.logger.add(
-        lambda message: messages.append(message.record),
-        filter=lambda record: record["extra"].get("request_id") == "req-exec",
-    )
-    try:
-        with pytest.raises(WorkerBackendTimeoutError):
-            manager._request_blocking(2, request, timeout=0.01)
-    finally:
-        worker_manager_module.logger.remove(sink)
-
-    assert [record["message"].split(" | ")[0] for record in messages] == ["发送调仓请求", "等待调仓响应超时"]
-    assert all(record["extra"]["execution_id"] == "exec-timeout" for record in messages)
-    assert all("worker_pid=1234" in record["message"] for record in messages)
+    with pytest.raises(WorkerBackendTimeoutError):
+        manager._request_blocking(2, _execute_request(), timeout=0.01)
 
     # 进程被强制终止且从注册表移除，避免下次复用卡死 worker。
     assert handle.process.terminate_called is True

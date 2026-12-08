@@ -581,14 +581,14 @@ class WorkerBackendManager:
         request_logger = logger.bind(
             account_id=handle.account_id, execution_id=request.execution_id, request_id=request.request_id
         )
-        request_logger.info("发送调仓请求 | worker_pid={} timeout_s={:.3f}", handle.process.pid, timeout)
+        request_logger.info("发送调仓请求 | worker={!r} timeout_s={:.3f}", handle.process, timeout)
         handle.connection.send(request)
         started = clock_monotonic()
         try:
             response, force_termination = self._receive_response(handle, request, timeout, termination_controller)
         except WorkerBackendTimeoutError:
             request_logger.warning(
-                "等待调仓响应超时 | worker_pid={} elapsed_s={:.3f}", handle.process.pid, clock_monotonic() - started
+                "等待调仓响应超时 | worker={!r} elapsed_s={:.3f}", handle.process, clock_monotonic() - started
             )
             raise
         if not force_termination:
