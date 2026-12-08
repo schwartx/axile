@@ -75,6 +75,8 @@ _TERMINAL_EXECUTION_TASK_STATES: frozenset[ExecutionTaskStatus] = frozenset(
     {
         ExecutionTaskStatus.SUCCEEDED,
         ExecutionTaskStatus.FAILED,
+        ExecutionTaskStatus.RECONCILIATION_REQUIRED,
+        ExecutionTaskStatus.RECONCILED,
         ExecutionTaskStatus.TERMINATED,
         ExecutionTaskStatus.SKIPPED,
         ExecutionTaskStatus.PARTIAL,
@@ -557,7 +559,10 @@ async def get_execution_status(execution_id: str) -> dict[str, object] | None:
         命中时返回序列化后的状态载荷；否则返回 ``None``。
     """
     state = get_execution_task_state(execution_id)
-    if state is not None:
+    if state is not None and state.status not in {
+        ExecutionTaskStatus.RECONCILIATION_REQUIRED,
+        ExecutionTaskStatus.RECONCILED,
+    }:
         return _serialize_execution_task_state(state)
 
     from axile.server.execution.intents import get_intent, serialize_intent
@@ -567,6 +572,8 @@ async def get_execution_status(execution_id: str) -> dict[str, object] | None:
         ExecutionTaskStatus.QUEUED,
         ExecutionTaskStatus.RUNNING,
         ExecutionTaskStatus.TERMINATING,
+        ExecutionTaskStatus.RECONCILIATION_REQUIRED,
+        ExecutionTaskStatus.RECONCILED,
     }:
         return serialize_intent(intent)
 
@@ -744,10 +751,11 @@ async def terminate_running_account_execution(
     running_id = _get_running_execution_id(account_id)
     queued_id = get_queued_execution_id(account_id)
     if running_id is None and queued_id is None:
-        from axile.server.execution.intents import load_active_intents
+        from axile.server.execution.intents import load_active_intents, requires_reconciliation
 
         intent_running, intent_queued = await load_active_intents(account_id)
-        running_id = None if intent_running is None else intent_running.execution_id
+        if intent_running is not None and not requires_reconciliation(intent_running):
+            running_id = intent_running.execution_id
         queued_id = None if intent_queued is None else intent_queued.execution_id
     if running_id is None and queued_id is None:
         return None
@@ -804,6 +812,11 @@ async def _terminate_one_execution(
         )
         if not persisted:
             latest = await get_intent(execution_id)
+            if latest is not None and latest.status in {
+                ExecutionTaskStatus.RECONCILIATION_REQUIRED,
+                ExecutionTaskStatus.RECONCILED,
+            }:
+                return None, False
             if latest is None or latest.status in _TERMINAL_EXECUTION_TASK_STATES:
                 state = get_execution_task_state(execution_id)
                 if state is None and latest is not None:

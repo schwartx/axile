@@ -70,6 +70,8 @@ class ExecutionTaskStatus(str, Enum):
     FAILED = "FAILED"
     SKIPPED = "SKIPPED"
     PARTIAL = "PARTIAL"
+    RECONCILIATION_REQUIRED = "RECONCILIATION_REQUIRED"
+    RECONCILED = "RECONCILED"
 
 
 class ExecutionTerminateMode(str, Enum):

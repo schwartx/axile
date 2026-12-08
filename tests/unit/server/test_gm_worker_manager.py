@@ -24,6 +24,7 @@ from axile.server.execution.worker_backend.protocol import (
     WorkerBackendErrorPayload,
     WorkerBackendRequest,
     WorkerBackendResponse,
+    WorkerTradeStage,
 )
 from tests.unit.server._execution_test_support import build_account
 
@@ -180,14 +181,25 @@ def test_worker_restart_flag_preserves_error_and_never_replays_current_request(m
     manager.close()
 
 
-def test_request_blocking_timeout_force_kills_and_releases_lock() -> None:
+def test_request_blocking_timeout_force_kills_and_releases_lock(monkeypatch: pytest.MonkeyPatch) -> None:
     """worker 存活但卡死（poll 超时）应强制终止进程、移出注册表并释放请求锁。"""
     manager = WorkerBackendManager()
     handle = _FakeHandle(is_alive=True, poll_result=False)
     manager._workers[2] = handle
 
-    with pytest.raises(WorkerBackendTimeoutError):
-        manager._request_blocking(2, _execute_request(), timeout=0.01)
+    handle.trade_progress = SimpleNamespace(value=WorkerTradeStage.SENDING_RESPONSE)
+
+    def stalled_poll(_timeout: float) -> bool:
+        assert handle.trade_progress.value == WorkerTradeStage.WAITING_FOR_WORKER
+        handle.trade_progress.value = WorkerTradeStage.WRITING_AUDIT
+        return False
+
+    monkeypatch.setattr(handle.connection, "poll", stalled_poll)
+    request = _execute_request()
+    with pytest.raises(WorkerBackendTimeoutError) as exc:
+        manager._request_blocking(2, request, timeout=0.01)
+    assert exc.value.request_id == request.request_id
+    assert exc.value.worker_stage == "WRITING_AUDIT"
 
     # 进程被强制终止且从注册表移除，避免下次复用卡死 worker。
     assert handle.process.terminate_called is True

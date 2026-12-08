@@ -35,11 +35,13 @@ from axile.server.execution.registry import (
 
 PROCESS_INTERRUPTED_REASON = "上次执行中断，未自动续跑"
 SUPERSEDED_BY_CLEAR = "superseded_by_clear"
+RECONCILIATION_REQUIRED_REASON = "掘金调仓未收到执行结果，请核对柜台委托、成交和持仓"
 
 _ACTIVE_STATUSES = (
     ExecutionTaskStatus.QUEUED,
     ExecutionTaskStatus.RUNNING,
     ExecutionTaskStatus.TERMINATING,
+    ExecutionTaskStatus.RECONCILIATION_REQUIRED,
 )
 _RUNNING_STATUSES = (ExecutionTaskStatus.RUNNING, ExecutionTaskStatus.TERMINATING)
 
@@ -133,14 +135,16 @@ async def get_intent(execution_id: str) -> IntentSnapshot | None:
 
 
 async def load_active_intents(account_id: int) -> tuple[IntentSnapshot | None, IntentSnapshot | None]:
-    """返回账户当前 (running_or_terminating, queued)."""
+    """返回账户当前 (占用执行槽的 intent, queued)，含待核对的阻塞票。"""
     async with SessionLocal() as session:
         statement = select(ExecutionIntent).where(
             col(ExecutionIntent.account_id) == account_id,
             col(ExecutionIntent.status).in_(_ACTIVE_STATUSES),
         )
         rows = list((await session.execute(statement)).scalars().all())
-    running = next((row for row in rows if _snapshot(row).status in _RUNNING_STATUSES), None)
+    running = next((row for row in rows if row.status == ExecutionTaskStatus.RECONCILIATION_REQUIRED), None)
+    if running is None:
+        running = next((row for row in rows if row.status in _RUNNING_STATUSES), None)
     queued = next((row for row in rows if _snapshot(row).status == ExecutionTaskStatus.QUEUED), None)
     return (
         None if running is None else _snapshot(running),
@@ -179,6 +183,7 @@ async def cas_intent_status(
             ExecutionTaskStatus.SUCCEEDED,
             ExecutionTaskStatus.SKIPPED,
             ExecutionTaskStatus.PARTIAL,
+            ExecutionTaskStatus.RECONCILED,
         }:
             from axile.server.execution.supplement_notifications import finish_supplement_execution
 
@@ -188,6 +193,54 @@ async def cas_intent_status(
             await finish_supplement_execution(session, row)
         await session.commit()
     return result.rowcount == 1
+
+
+async def mark_reconciliation_required(execution_id: str) -> bool:
+    """保留已进入调仓执行的票，直到柜台结果完成核对。"""
+    async with SessionLocal() as session:
+        statement = (
+            update(ExecutionIntent)
+            .where(
+                col(ExecutionIntent.execution_id) == execution_id,
+                col(ExecutionIntent.status).in_(_RUNNING_STATUSES),
+            )
+            .values(
+                status=ExecutionTaskStatus.RECONCILIATION_REQUIRED,
+                finished_at=now_str(),
+                error=RECONCILIATION_REQUIRED_REASON,
+            )
+        )
+        result = cast("CursorResult[Any]", await session.execute(statement))
+        await session.commit()
+    return result.rowcount == 1
+
+
+async def confirm_execution_reconciliation(account_id: int, execution_id: str, note: str) -> bool:
+    """记录人工核对的说明，并在事务提交后唤醒该账户队列。"""
+    from axile.server.execution.supplements import account_lock
+
+    async with account_lock(account_id):
+        intent = await get_intent(execution_id)
+        if intent is None or intent.account_id != account_id:
+            return False
+        if not await cas_intent_status(
+            execution_id,
+            ExecutionTaskStatus.RECONCILIATION_REQUIRED,
+            ExecutionTaskStatus.RECONCILED,
+            error=f"柜台结果已核对：{note}",
+            payload={**intent.payload, "reconciliation": {"confirmed_at": now_str(), "note": note}},
+        ):
+            return False
+    from axile.server.execution.notification_outbox import wake_notifications
+
+    wake_notifications(account_id)
+    _wake(account_id)
+    return True
+
+
+def requires_reconciliation(intent: IntentSnapshot | None) -> bool:
+    """判断账户前置任务是否还在等待柜台核对。"""
+    return intent is not None and intent.status == ExecutionTaskStatus.RECONCILIATION_REQUIRED
 
 
 async def mark_intent_finished(
@@ -211,6 +264,8 @@ async def mark_intent_finished(
             ExecutionTaskStatus.TERMINATED,
             ExecutionTaskStatus.SKIPPED,
             ExecutionTaskStatus.PARTIAL,
+            ExecutionTaskStatus.RECONCILIATION_REQUIRED,
+            ExecutionTaskStatus.RECONCILED,
         }:
             return
         row.status = status
@@ -654,6 +709,10 @@ async def _promote_intent_to_running(execution_id: str, account_id: int) -> None
         ExecutionTaskStatus.PARTIAL,
     }:
         raise IntentNotRunnable(f"intent {execution_id} 内存态为 {memory.status.value}")
+
+    running, _ = await load_active_intents(account_id)
+    if requires_reconciliation(running):
+        raise IntentNotRunnable(RECONCILIATION_REQUIRED_REASON, retry=True)
 
     if not try_register_running_execution(account_id, execution_id):
         raise IntentNotRunnable("账户渠道锁占用中", retry=True)

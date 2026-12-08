@@ -19,6 +19,12 @@ export function describeRunOutcome(
   kind: RunKind,
   conclusion?: { status?: string; output_status?: string | null; error?: string | null },
 ): RunOutcome {
+  if (conclusion?.status === 'RECONCILIATION_REQUIRED') {
+    return { kind: 'unknown', toast: conclusion.error ?? '交易结果待核对' }
+  }
+  if (conclusion?.status === 'RECONCILED') {
+    return { kind: 'unknown', toast: conclusion.error ?? '柜台结果已核对' }
+  }
   const view = executionOutcome({ status: conclusion?.output_status ?? conclusion?.status, task_status: conclusion?.status, error: conclusion?.error }, kind === 'clear')
   if (view.state === 'FAILED') return { kind: 'failed', error: view.text }
   if (view.state === 'SUCCEEDED' || view.state === 'NOOP') return { kind: 'success', toast: view.text }
@@ -30,5 +36,5 @@ export function describeRunOutcome(
 
 /** 终态结束轮询；部分完成仍保留未完成结果。 */
 export function isTerminalExecutionTaskStatus(status: string): boolean {
-  return ['SUCCEEDED', 'FAILED', 'TERMINATED', 'SKIPPED', 'PARTIAL'].includes(status)
+  return ['SUCCEEDED', 'FAILED', 'TERMINATED', 'SKIPPED', 'PARTIAL', 'RECONCILIATION_REQUIRED', 'RECONCILED'].includes(status)
 }

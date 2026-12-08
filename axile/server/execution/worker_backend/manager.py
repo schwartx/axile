@@ -33,6 +33,8 @@ from axile.server.execution.worker_backend.protocol import (
     WorkerBackendRequest,
     WorkerBackendResponse,
     WorkerTerminationSignal,
+    WorkerTradeProgress,
+    WorkerTradeStage,
 )
 from axile.server.execution.worker_backend.quota import QuotaMirror
 from axile.server.execution.worker_backend.worker import run_worker_backend_loop
@@ -102,6 +104,11 @@ class WorkerBackendTimeoutError(WorkerBackendExecutionError):
     此时 pipe 不会断开，普通阻塞 ``recv()`` 会永久等待。捕获后应强制
     终止对应 worker 进程，避免执行线程、请求锁与账户运行占位被永久占用。
     """
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.request_id: str | None = None
+        self.worker_stage: str | None = None
 
 
 _DEFAULT_EXECUTE_RECV_TIMEOUT_SECONDS = 600.0
@@ -177,6 +184,7 @@ class _WorkerBackendHandle:
     catalog: CatalogSession | None = None
     monitor: RemoteMonitor | None = None
     orders: OrdersChannel | None = None
+    trade_progress: WorkerTradeProgress | None = None
     connection_binding: ConnectionBinding | None = None
 
 
@@ -225,9 +233,19 @@ class WorkerBackendManager:
         parent_monitor, child_monitor = self._ctx.Pipe(duplex=True)
         parent_orders, child_orders = self._ctx.Pipe(duplex=True)
         parent_quota, child_quota = self._ctx.Pipe(duplex=True)
+        trade_progress = cast("WorkerTradeProgress", self._ctx.RawValue("i", WorkerTradeStage.WAITING_FOR_WORKER))
         process = self._ctx.Process(
             target=run_worker_backend_loop,
-            args=(child_conn, account_id, child_control_conn, child_catalog, child_monitor, child_orders, child_quota),
+            args=(
+                child_conn,
+                account_id,
+                child_control_conn,
+                child_catalog,
+                child_monitor,
+                child_orders,
+                child_quota,
+                trade_progress,
+            ),
             name=f"axile-execution-worker-{account_id}",
             daemon=True,
         )
@@ -250,6 +268,7 @@ class WorkerBackendManager:
             catalog=catalog,
             monitor=RemoteMonitor(cast("Connection", parent_monitor), account_id, process.is_alive),
             orders=OrdersChannel(cast("Connection", parent_orders)),
+            trade_progress=trade_progress,
         )
 
     def configure_catalog_account(self, account: AccountContext, *, last_execution: str = "") -> None:
@@ -622,11 +641,18 @@ class WorkerBackendManager:
                     if request.command in {"execute_trade", "empty_positions"}:
                         self._record_catalog_execution(account_id)
                 try:
+                    trade_progress = getattr(handle, "trade_progress", None)
+                    if request.command == "execute_trade" and trade_progress is not None:
+                        trade_progress.value = WorkerTradeStage.WAITING_FOR_WORKER
                     handle.connection.send(request)
                     response, force_termination = self._receive_response(
                         handle, request, timeout, termination_controller
                     )
                 except (BrokenPipeError, EOFError, OSError, WorkerBackendTimeoutError) as exc:
+                    if isinstance(exc, WorkerBackendTimeoutError):
+                        exc.request_id = request.request_id
+                        if request.command == "execute_trade" and trade_progress is not None:
+                            exc.worker_stage = WorkerTradeStage(trade_progress.value).name
                     failure = exc
 
                 if failure is None and not force_termination:
@@ -658,6 +684,15 @@ class WorkerBackendManager:
             )
             end_connection_instance(getattr(handle, "connection_binding", None), message, failure)
             if isinstance(failure, WorkerBackendTimeoutError):
+                logger.error(
+                    "worker 请求等待超时 | account_id={} execution_id={} request_id={} command={} pid={} stage={}",
+                    account_id,
+                    request.execution_id,
+                    failure.request_id,
+                    request.command,
+                    getattr(handle.process, "pid", None),
+                    failure.worker_stage,
+                )
                 self._force_drop_worker(account_id, handle)
                 raise failure
             # EOFError 的字符串为空；先等待极短时间收割已退出子进程，尽量把退出码带回诊断。

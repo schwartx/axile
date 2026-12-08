@@ -6,16 +6,20 @@ import asyncio
 from threading import Lock
 
 import loguru
+from sqlmodel import col, select
 
+from axile.common.trade_channel import TradeChannel
 from axile.domain.execution import ExecutionKind, ExecutionTaskStatus
 from axile.executor.algorithms.utils.clock import clock_async_sleep
 from axile.server.core.db import SessionLocal
-from axile.server.db.models import Account, now_str
+from axile.server.db.models import Account, ExecuteRecord, now_str
 from axile.server.execution.intents import (
     IntentNotRunnable,
     IntentSnapshot,
     load_active_intents,
     mark_intent_finished,
+    mark_reconciliation_required,
+    requires_reconciliation,
     sync_account_live,
 )
 from axile.server.execution.registry import (
@@ -54,7 +58,7 @@ async def _dispatch_account(account_id: int) -> None:
     try:
         while True:
             _running, queued = await load_active_intents(account_id)
-            if queued is None:
+            if queued is None or requires_reconciliation(_running):
                 return
             if get_running_execution_id(account_id) is not None:
                 return
@@ -75,7 +79,11 @@ async def _dispatch_account(account_id: int) -> None:
             if current is asyncio.current_task():
                 _dispatch_tasks.pop(account_id, None)
         _running, queued = await load_active_intents(account_id)
-        if queued is not None and get_running_execution_id(account_id) is None:
+        if (
+            queued is not None
+            and not requires_reconciliation(_running)
+            and get_running_execution_id(account_id) is None
+        ):
             wake_account_dispatcher(account_id)
 
 
@@ -123,7 +131,7 @@ async def _run_claimed_intent(intent: IntentSnapshot) -> None:
 
 
 async def recover_intents_on_startup() -> None:
-    """启动时中断 RUNNING/TERMINATING，续跑 QUEUED."""
+    """恢复中断及排队任务，先核对未持久化结果的掘金调仓。"""
     from axile.server.execution.intents import PROCESS_INTERRUPTED_REASON, list_intents_by_status
     from axile.server.execution.records import append_error_execute_record
 
@@ -133,6 +141,22 @@ async def recover_intents_on_startup() -> None:
     )
     for intent in interrupted:
         loguru.logger.warning(f"启动中断遗留 execution_id={intent.execution_id} account_id={intent.account_id}")
+        if intent.channel == TradeChannel.GM and intent.kind == ExecutionKind.REBALANCE:
+            async with SessionLocal() as session:
+                record = await session.scalar(
+                    select(ExecuteRecord).where(col(ExecuteRecord.execution_id) == intent.execution_id)
+                )
+            if record is None or not isinstance(record.raw_result.get("symbol_results"), dict):
+                await mark_reconciliation_required(intent.execution_id)
+                clear_running_execution(intent.account_id, intent.execution_id)
+                clear_queued_execution(intent.account_id, intent.execution_id)
+                continue
+            from axile.server.execution.records import resolve_record_task_status
+
+            await mark_intent_finished(intent.execution_id, resolve_record_task_status(record), finished_at=now_str())
+            clear_running_execution(intent.account_id, intent.execution_id)
+            clear_queued_execution(intent.account_id, intent.execution_id)
+            continue
         await mark_intent_finished(
             intent.execution_id,
             ExecutionTaskStatus.FAILED,

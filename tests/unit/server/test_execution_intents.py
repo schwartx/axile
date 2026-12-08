@@ -488,3 +488,109 @@ def test_terminate_terminating_intent_without_memory_sets_cancel_event(
                 execution_registry._clear_execution_task_state(execution_id)
 
     assert asyncio.run(_run()) is True
+
+
+@pytest.mark.parametrize("timed_out", [True, False], ids=["response-timeout", "process-interrupted"])
+def test_gm_reconciliation_blocks_queue_across_startup_until_confirmed(monkeypatch, timed_out):
+    from axile.server.db.models.execution_intent import ExecutionIntent
+    from axile.server.execution import backend, dispatcher, lifecycle, notification_outbox
+    from axile.server.execution.worker_backend.manager import WorkerBackendTimeoutError
+
+    async def run():
+        async with _intent_db(monkeypatch) as factory:
+            monkeypatch.setattr(dispatcher, "SessionLocal", factory)
+            monkeypatch.setattr(notification_outbox, "wake_notifications", lambda _account_id: None)
+            started: list[str] = []
+            woken: list[int] = []
+
+            async def claim(queued):
+                started.append(queued.execution_id)
+                assert await cas_intent_status(
+                    queued.execution_id, ExecutionTaskStatus.QUEUED, ExecutionTaskStatus.SKIPPED
+                )
+
+            monkeypatch.setattr(dispatcher, "_run_claimed_intent", claim)
+            monkeypatch.setattr(dispatcher, "wake_account_dispatcher", woken.append)
+            monkeypatch.setattr(intents_module, "_wake", woken.append)
+            async with factory() as session:
+                session.add_all(
+                    [
+                        ExecutionIntent(
+                            execution_id="gm-old",
+                            account_id=1,
+                            kind=ExecutionKind.REBALANCE,
+                            trigger_source="manual",
+                            status=ExecutionTaskStatus.RUNNING,
+                            channel=TradeChannel.GM,
+                        ),
+                        ExecutionIntent(
+                            execution_id="gm-next",
+                            account_id=1,
+                            kind=ExecutionKind.REBALANCE,
+                            trigger_source="manual",
+                            status=ExecutionTaskStatus.QUEUED,
+                            channel=TradeChannel.GM,
+                        ),
+                    ]
+                )
+                await session.commit()
+
+            if timed_out:
+                intent = await get_intent("gm-old")
+                assert intent is not None
+                intents_module.ensure_memory_from_intent(intent)
+                error = WorkerBackendTimeoutError("模拟 worker 超时")
+                error.worker_stage = "WRITING_AUDIT"
+                records: list[str] = []
+
+                async def timeout(**_kwargs):
+                    raise error
+
+                async def persist(request, message, exc):
+                    pending = await get_intent(request.execution_id)
+                    assert pending is not None and intents_module.requires_reconciliation(pending)
+                    assert message == intents_module.RECONCILIATION_REQUIRED_REASON
+                    assert exc.worker_stage == "WRITING_AUDIT"
+                    records.append(request.execution_id)
+
+                monkeypatch.setattr(
+                    backend, "get_worker_backend_manager", lambda: SimpleNamespace(execute_trade=timeout)
+                )
+                monkeypatch.setattr(backend, "_append_rebalance_error_record", persist)
+
+                async def runner(execution_id):
+                    request = SimpleNamespace(
+                        account=SimpleNamespace(trade_channel=TradeChannel.GM),
+                        execution_id=execution_id,
+                        standard_input=None,
+                        standard_input_dict={},
+                        audit_input={},
+                        trigger_source="manual",
+                        cleanup=False,
+                        notification_snapshot=None,
+                    )
+                    return await backend._run_rebalance_via_worker_process(request)
+
+                await lifecycle._run_execution_task(
+                    account_id=1, execution_id="gm-old", execution_kind=ExecutionKind.REBALANCE, runner=runner
+                )
+                assert records == ["gm-old"]
+
+            await dispatcher.recover_intents_on_startup()
+            await dispatcher._dispatch_account(1)
+            pending, queued = await intents_module.load_active_intents(1)
+            assert pending is not None and intents_module.requires_reconciliation(pending)
+            assert queued is not None and queued.execution_id == "gm-next"
+            assert started == []
+            assert woken == [1]  # 启动恢复只唤醒一次，待核对队列不自旋。
+            assert not await intents_module.confirm_execution_reconciliation(2, "gm-old", "核对完成")
+            assert await intents_module.confirm_execution_reconciliation(1, "gm-old", "柜台委托已核对")
+            assert not await intents_module.confirm_execution_reconciliation(1, "gm-old", "重复确认")
+            assert woken == [1, 1]
+            old = await get_intent("gm-old")
+            assert old is not None and old.status == ExecutionTaskStatus.RECONCILED
+            assert old.payload["reconciliation"]["note"] == "柜台委托已核对"
+            await dispatcher._dispatch_account(1)
+            assert started == ["gm-next"]
+
+    asyncio.run(run())

@@ -35,7 +35,10 @@ from axile.server.execution.resident_connection import (
     reuse_resident_connection,
 )
 from axile.server.execution.worker_backend.catalog import RemoteCatalogProvider
-from axile.server.execution.worker_backend.protocol import WorkerTerminationSignal
+from axile.server.execution.worker_backend.protocol import (
+    WorkerTerminationSignal,
+    WorkerTradeProgress,
+)
 from axile.server.execution.worker_backend.quota import QuotaClient
 
 
@@ -50,6 +53,7 @@ class _WorkerBackendState(ResidentConnectionState):
     """
 
     request_active: bool = False
+    trade_progress: WorkerTradeProgress | None = None
     catalog_provider: RemoteCatalogProvider | None = None
     quota_client: QuotaClient | None = None
     requires_worker_restart: bool = False

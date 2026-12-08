@@ -122,3 +122,32 @@ def test_terminate_account_execution_route_returns_running_execution(monkeypatch
         "execution_id": "exec-2",
         "status": "TERMINATING",
     }
+
+
+def test_reconciliation_route_validates_note_and_returns_confirmed_state(monkeypatch) -> None:
+    confirmed: list[tuple[int, str, str]] = []
+
+    async def confirm(account_id, execution_id, note):
+        confirmed.append((account_id, execution_id, note))
+        return execution_id == "exec-1"
+
+    async def get_status(execution_id):
+        return {
+            "execution_id": execution_id,
+            "account_id": 1,
+            "execution_kind": "rebalance",
+            "status": "RECONCILED",
+            "created_at": "2026-12-08 11:18:35",
+        }
+
+    monkeypatch.setattr(account_execution_routes, "confirm_execution_reconciliation", confirm)
+    monkeypatch.setattr(account_execution_routes, "get_execution_status", get_status)
+    client = TestClient(_build_app(_build_account()))
+    path = "/account/1/executions/exec-1/reconcile"
+    assert client.post(path, json={"note": "  "}).status_code == 422
+    assert confirmed == []
+    response = client.post(path, json={"note": " 柜台委托已核对 "})
+    assert response.status_code == 200
+    assert response.json()["status"] == "RECONCILED"
+    assert confirmed == [(1, "exec-1", "柜台委托已核对")]
+    assert client.post("/account/1/executions/other/reconcile", json={"note": "柜台委托已核对"}).status_code == 409

@@ -27,3 +27,10 @@ test('部分休市结束轮询但保留未完成和休市原因', () => {
   expect(result.kind).toBe('not_reached')
   expect(result).toHaveProperty('toast', '执行未全部完成')
 })
+
+test('调仓待核对或核对完成时结束轮询并展示核对状态', () => {
+  expect(isTerminalExecutionTaskStatus('RECONCILIATION_REQUIRED')).toBe(true)
+  expect(isTerminalExecutionTaskStatus('RECONCILED')).toBe(true)
+  expect(describeRunOutcome('exec', { status: 'RECONCILIATION_REQUIRED' })).toEqual({ kind: 'unknown', toast: '交易结果待核对' })
+  expect(describeRunOutcome('exec', { status: 'RECONCILED', error: '柜台结果已核对：委托已撤' })).toHaveProperty('toast', '柜台结果已核对：委托已撤')
+})

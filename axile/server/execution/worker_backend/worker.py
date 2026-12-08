@@ -32,6 +32,8 @@ from axile.server.execution.worker_backend.protocol import (
     WorkerBackendRequest,
     WorkerBackendResponse,
     WorkerTerminationSignal,
+    WorkerTradeProgress,
+    WorkerTradeStage,
 )
 from axile.server.execution.worker_backend.worker_audit import (
     _append_empty_positions_pre_execute_audit,
@@ -253,6 +255,18 @@ def _terminate_stuck_portfolio_calculation(finished: threading.Event, timeout: f
         os._exit(124)
 
 
+def _report_trade_stage(state: _WorkerBackendState, request: WorkerBackendRequest, stage: WorkerTradeStage) -> None:
+    if state.trade_progress is not None:
+        state.trade_progress.value = stage
+    logger.debug(
+        "调仓 worker 阶段 | account_id={} execution_id={} request_id={} stage={}",
+        state.account_id,
+        request.execution_id,
+        request.request_id,
+        stage.name,
+    )
+
+
 def _handle_execute_trade(
     request: WorkerBackendRequest,
     state: _WorkerBackendState,
@@ -301,6 +315,7 @@ def _handle_execute_trade(
             executor=executor,
             before_account_assets=before_account_assets,
         )
+        _report_trade_stage(state, request, WorkerTradeStage.EXECUTING)
         execute = getattr(executor, "execute")
         output = cast(
             UnifiedStandardOutput,
@@ -311,7 +326,9 @@ def _handle_execute_trade(
                 **({"notification_snapshot": context.notification_snapshot} if context.notification_snapshot else {}),
             ),
         )
+        _report_trade_stage(state, request, WorkerTradeStage.SERIALIZING)
         result = _dump_output_payload(output)
+        _report_trade_stage(state, request, WorkerTradeStage.WRITING_AUDIT)
         _append_success_audit(
             account=context.account,
             execution_id=request.execution_id,
@@ -322,6 +339,7 @@ def _handle_execute_trade(
             include_trade_rule_snapshots=True,
             before_account_assets=before_account_assets,
         )
+        _report_trade_stage(state, request, WorkerTradeStage.BUILDING_RESPONSE)
         return _build_result_response(
             request_id=request.request_id,
             result=result,
@@ -334,6 +352,7 @@ def _handle_execute_trade(
             exc=exc,
         )
     except Exception as exc:  # noqa: BLE001
+        _report_trade_stage(state, request, WorkerTradeStage.HANDLING_ERROR)
         return _handle_worker_command_failure(
             request=request,
             account=context.account,
@@ -547,6 +566,7 @@ def run_worker_backend_loop(
     monitor_connection: Connection | None = None,
     orders_connection: Connection | None = None,
     quota_connection: Connection | None = None,
+    trade_progress: WorkerTradeProgress | None = None,
 ) -> None:
     """运行多进程 worker 的阻塞请求循环.
 
@@ -562,7 +582,7 @@ def run_worker_backend_loop(
     from axile.server.execution.worker_backend.quota import QuotaClient
 
     setup_logging()
-    state = _WorkerBackendState(account_id=account_id)
+    state = _WorkerBackendState(account_id=account_id, trade_progress=trade_progress)
     if quota_connection is not None:
         state.quota_client = QuotaClient(quota_connection)
     if orders_connection is not None:
@@ -608,6 +628,9 @@ def run_worker_backend_loop(
                 break
 
             current_request = cast(WorkerBackendRequest, raw_request)
+            trade_request = current_request.command == "execute_trade"
+            if trade_request:
+                _report_trade_stage(state, current_request, WorkerTradeStage.PREPARING)
             if catalog is not None:
                 catalog.request_id = current_request.request_id
             binding = (
@@ -634,6 +657,8 @@ def run_worker_backend_loop(
                 or (quota_connection is not None and quota_connection.closed)
             )
             # 先回响应，再按 shutdown 命令退出循环，保证主进程一定能收到确认消息。
+            if trade_request:
+                _report_trade_stage(state, current_request, WorkerTradeStage.SENDING_RESPONSE)
             connection.send(response)
             if current_request.command == "shutdown" or response.requires_worker_restart:
                 break

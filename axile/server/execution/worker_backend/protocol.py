@@ -8,7 +8,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Literal
+from enum import IntEnum
+from typing import Literal, Protocol
 
 from axile.common.trade_channel import TradeChannel
 from axile.executor.termination import TERMINATION_TRIGGER_OPERATOR
@@ -23,6 +24,25 @@ WorkerBackendCommand = Literal[
     "shutdown",
 ]
 WorkerBackendResponseKind = Literal["result", "error", "terminated"]
+
+
+class WorkerTradeStage(IntEnum):
+    """当前调仓的进程间诊断阶段，用单一共享整数保存。"""
+
+    WAITING_FOR_WORKER = 0
+    PREPARING = 1
+    EXECUTING = 2
+    SERIALIZING = 3
+    WRITING_AUDIT = 4
+    BUILDING_RESPONSE = 5
+    SENDING_RESPONSE = 6
+    HANDLING_ERROR = 7
+
+
+class WorkerTradeProgress(Protocol):
+    """主进程和 worker 共享的阶段值。"""
+
+    value: int
 
 
 @dataclass(slots=True)

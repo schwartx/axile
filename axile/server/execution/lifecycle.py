@@ -33,6 +33,7 @@ from axile.server.execution.intents import (
     ensure_memory_from_intent,
     get_intent,
     mark_intent_finished,
+    requires_reconciliation,
     submit_intent,
     sync_account_live,
 )
@@ -48,6 +49,7 @@ from axile.server.execution.registry import (
     get_execution_task_state,
     update_execution_task_state,
 )
+from axile.server.execution.worker_backend.manager import WorkerBackendTimeoutError
 from axile.server.execution_audit import append_execution_event
 
 type ExecutionRunner = Callable[[str], Awaitable[ExecuteRecord | None]]
@@ -66,6 +68,8 @@ _TERMINAL_INTENT_STATUSES = frozenset(
     {
         ExecutionTaskStatus.TERMINATED,
         ExecutionTaskStatus.FAILED,
+        ExecutionTaskStatus.RECONCILIATION_REQUIRED,
+        ExecutionTaskStatus.RECONCILED,
         ExecutionTaskStatus.SUCCEEDED,
         ExecutionTaskStatus.SKIPPED,
         ExecutionTaskStatus.PARTIAL,
@@ -563,6 +567,15 @@ async def _run_execution_task(
         )
         await mark_intent_finished(execution_id, ExecutionTaskStatus.TERMINATED, finished_at=finished_at)
     except Exception as e:
+        if isinstance(e, WorkerBackendTimeoutError):
+            intent = await get_intent(execution_id)
+            if intent is not None and (
+                requires_reconciliation(intent) or intent.status == ExecutionTaskStatus.RECONCILED
+            ):
+                update_execution_task_state(
+                    execution_id, status=intent.status, finished_at=intent.finished_at, error=intent.error
+                )
+                return
         from axile.server.execution.records import append_error_execute_record
 
         await append_error_execute_record(

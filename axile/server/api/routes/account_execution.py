@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Any, cast
+from typing import Annotated, Any, cast
 
-from fastapi import APIRouter, HTTPException, Response, status
+from fastapi import APIRouter, Body, HTTPException, Response, status
 from loguru import logger
 from sqlmodel import col, func, select
 
@@ -35,6 +35,12 @@ from axile.server.db.models import (
 )
 from axile.server.error_details import exception_details
 from axile.server.execution.ctp_channels import reconcile_china_channel_account
+from axile.server.execution.intents import (
+    confirm_execution_reconciliation,
+    load_active_intents,
+    requires_reconciliation,
+    serialize_intent,
+)
 from axile.server.execution.legacy_compat import normalize_execution_event_details, normalize_legacy_result
 from axile.server.execution.lifecycle import enqueue_empty_positions, enqueue_execute_trade
 from axile.server.execution.rebalance import _normalize_rebalance_target
@@ -230,6 +236,33 @@ async def execution_status(execution_id: str) -> ExecutionStatusPublic:
         )
 
     return ExecutionStatusPublic.model_validate(status_payload)
+
+
+@router.get("/{account_id}/execution_reconciliation", response_model=ExecutionStatusPublic | None)
+async def account_execution_reconciliation(session: SessionDep, account_id: int) -> ExecutionStatusPublic | None:
+    """查询当前阻塞账户队列的待核对任务。"""
+    await _get_account_or_404(session, account_id)
+    intent, _ = await load_active_intents(account_id)
+    if intent is None or not requires_reconciliation(intent):
+        return None
+    return ExecutionStatusPublic.model_validate(serialize_intent(intent))
+
+
+@router.post("/{account_id}/executions/{execution_id}/reconcile", response_model=ExecutionStatusPublic)
+async def reconcile_execution(
+    session: SessionDep,
+    account_id: int,
+    execution_id: str,
+    note: Annotated[str, Body(embed=True, min_length=1, max_length=1000)],
+) -> ExecutionStatusPublic:
+    """在柜台核对完成后保存核对说明并恢复账户调度。"""
+    await _get_account_or_404(session, account_id)
+    note = note.strip()
+    if not note:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="请填写柜台核对说明")
+    if not await confirm_execution_reconciliation(account_id, execution_id, note):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="本账户无此待核对任务")
+    return await execution_status(execution_id)
 
 
 @router.post("/{account_id}/terminate", response_model=ExecutionTerminateResponse)

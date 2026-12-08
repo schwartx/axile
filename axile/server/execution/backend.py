@@ -5,6 +5,7 @@ from typing import cast
 
 import loguru
 
+from axile.common.trade_channel import TradeChannel
 from axile.domain.execution import (
     ExecutionEventStatus,
     ExecutionEventType,
@@ -22,7 +23,7 @@ from axile.server.execution.execution_records_output import (
     append_execute_record_from_output,
 )
 from axile.server.execution.records import append_error_execute_record
-from axile.server.execution.worker_backend.manager import get_worker_backend_manager
+from axile.server.execution.worker_backend.manager import WorkerBackendTimeoutError, get_worker_backend_manager
 from axile.server.execution_audit import append_execution_event
 
 
@@ -133,6 +134,19 @@ async def _run_rebalance_via_worker_process(request: RebalanceBackendRequest) ->
         request.logger.warning(f"交易被终止 trigger={request.trigger_source}")
         raise
     except Exception as exc:
+        if (
+            isinstance(exc, WorkerBackendTimeoutError)
+            and request.account.trade_channel == TradeChannel.GM
+            and request.execution_id is not None
+        ):
+            from axile.server.execution.intents import RECONCILIATION_REQUIRED_REASON, mark_reconciliation_required
+
+            if await mark_reconciliation_required(request.execution_id):
+                try:
+                    await _append_rebalance_error_record(request, RECONCILIATION_REQUIRED_REASON, exc)
+                except Exception:
+                    request.logger.exception("写入超时执行记录失败，待核对状态已保存")
+                raise
         # 摘要说明执行阶段；原文与实际 traceback 单独留存。
         msg = execution_error_message(exc, "调仓执行")
         await _append_rebalance_error_record(request, msg, exc)
@@ -160,7 +174,14 @@ async def _append_rebalance_error_record(request: RebalanceBackendRequest, msg: 
         account_id=request.account.id,
         raw_input=request.standard_input_dict,
         msg=msg,
-        raw_result=exception_details(error),
+        raw_result={
+            **exception_details(error),
+            **(
+                {"worker_stage": error.worker_stage, "request_id": error.request_id}
+                if isinstance(error, WorkerBackendTimeoutError)
+                else {}
+            ),
+        },
         execution_id=request.execution_id,
     )
 

@@ -701,6 +701,8 @@ export type ExecutionTaskStatus =
   | 'FAILED'
   | 'SKIPPED'
   | 'PARTIAL'
+  | 'RECONCILIATION_REQUIRED'
+  | 'RECONCILED'
 
 /** 立即执行触发响应，对应 `ExecutionTriggerResponse`。 */
 export interface ExecutionTrigger {
