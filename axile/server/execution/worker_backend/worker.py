@@ -17,7 +17,7 @@ from loguru import logger
 
 from axile.executor.abstract_executor.base import AbstractExecutor
 from axile.executor.account_control.models import AccountControlContextKind, AccountControlSource
-from axile.executor.algorithms.utils.clock import get_default_clock
+from axile.executor.algorithms.utils.clock import clock_monotonic, get_default_clock
 from axile.executor.models.unified_account_assets import UnifiedAccountAssets
 from axile.executor.models.unified_input import UnifiedStandardInput
 from axile.executor.models.unified_output import UnifiedStandardOutput
@@ -271,6 +271,7 @@ def _handle_execute_trade(
     WorkerBackendResponse
         对应的成功、终止或失败响应。
     """
+    started = clock_monotonic()
     context = _parse_execute_trade_request(request)
     executor = None
     termination_controller = _activate_worker_termination(state, request.execution_id)
@@ -291,6 +292,8 @@ def _handle_execute_trade(
         normalized_symbol_fields = {field: getattr(standard_input, field) for field in _SYMBOL_FIELDS}
         audit_input = {**context.audit_input, **sanitize_standard_input_for_audit(standard_input)}
         before_account_assets = _capture_before_account_snapshot(executor)
+        logger.info("调仓前资产读取结束，开始写输入审计 | elapsed_s={:.3f}", clock_monotonic() - started)
+        started = clock_monotonic()
         _append_trade_pre_execute_audit(
             account=context.account,
             execution_id=request.execution_id,
@@ -301,6 +304,8 @@ def _handle_execute_trade(
             executor=executor,
             before_account_assets=before_account_assets,
         )
+        logger.info("输入审计返回，开始执行调仓 | elapsed_s={:.3f}", clock_monotonic() - started)
+        started = clock_monotonic()
         execute = getattr(executor, "execute")
         output = cast(
             UnifiedStandardOutput,
@@ -311,7 +316,15 @@ def _handle_execute_trade(
                 **({"notification_snapshot": context.notification_snapshot} if context.notification_snapshot else {}),
             ),
         )
+        logger.info(
+            "调仓执行返回，开始打包结果 | status={} elapsed_s={:.3f}",
+            output.status.value,
+            clock_monotonic() - started,
+        )
+        started = clock_monotonic()
         result = _dump_output_payload(output)
+        logger.info("调仓结果打包结束，开始写完成审计 | elapsed_s={:.3f}", clock_monotonic() - started)
+        started = clock_monotonic()
         _append_success_audit(
             account=context.account,
             execution_id=request.execution_id,
@@ -322,12 +335,14 @@ def _handle_execute_trade(
             include_trade_rule_snapshots=True,
             before_account_assets=before_account_assets,
         )
+        logger.info("调仓完成审计返回 | elapsed_s={:.3f}", clock_monotonic() - started)
         return _build_result_response(
             request_id=request.request_id,
             result=result,
             normalized_symbol_fields=normalized_symbol_fields,
         )
     except ExecutionTerminated as exc:
+        logger.warning("调仓执行已终止 | trigger={} mode={}", exc.trigger, exc.mode)
         return _build_terminated_response(
             request_id=request.request_id,
             account=context.account,
@@ -346,8 +361,15 @@ def _handle_execute_trade(
             normalized_symbol_fields=normalized_symbol_fields,
         )
     finally:
+        logger.info("开始调仓收尾，刷写账户控制记录")
+        started = clock_monotonic()
         _finalize_with_orders(executor, state)
         _clear_worker_termination(state, request.execution_id)
+        logger.info(
+            "调仓收尾结束 | elapsed_s={:.3f} requires_worker_restart={}",
+            clock_monotonic() - started,
+            state.requires_worker_restart,
+        )
 
 
 def _handle_empty_positions(
@@ -608,33 +630,42 @@ def run_worker_backend_loop(
                 break
 
             current_request = cast(WorkerBackendRequest, raw_request)
-            if catalog is not None:
-                catalog.request_id = current_request.request_id
-            binding = (
-                ConnectionBinding(
-                    account_id=int(str(current_request.connection_binding["account_id"])),
-                    config_key=str(current_request.connection_binding["config_key"]),
-                    instance_id=str(current_request.connection_binding["instance_id"]),
-                    manually_disconnected=bool(current_request.connection_binding.get("manually_disconnected", False)),
+            with logger.contextualize(
+                account_id=account_id, execution_id=current_request.execution_id, request_id=current_request.request_id
+            ):
+                is_rebalance = current_request.command == "execute_trade"
+                if is_rebalance:
+                    logger.info("worker 收到调仓请求")
+                if catalog is not None:
+                    catalog.request_id = current_request.request_id
+                binding = (
+                    ConnectionBinding(
+                        account_id=int(str(current_request.connection_binding["account_id"])),
+                        config_key=str(current_request.connection_binding["config_key"]),
+                        instance_id=str(current_request.connection_binding["instance_id"]),
+                        manually_disconnected=bool(
+                            current_request.connection_binding.get("manually_disconnected", False)
+                        ),
+                    )
+                    if current_request.connection_binding
+                    else None
                 )
-                if current_request.connection_binding
-                else None
-            )
-            state.request_active = True
-            try:
-                _bind_worker_session(state, binding, current_request)
-                response = _handle_worker_request(current_request, state)
-            finally:
-                state.request_active = False
-            response.connection_snapshot = state.connection_collector.snapshot()
-            response.requires_worker_restart = (
-                response.requires_worker_restart
-                or state.requires_worker_restart
-                or (catalog is not None and catalog.failed)
-                or (quota_connection is not None and quota_connection.closed)
-            )
-            # 先回响应，再按 shutdown 命令退出循环，保证主进程一定能收到确认消息。
-            connection.send(response)
+                state.request_active = True
+                try:
+                    _bind_worker_session(state, binding, current_request)
+                    response = _handle_worker_request(current_request, state)
+                finally:
+                    state.request_active = False
+                response.connection_snapshot = state.connection_collector.snapshot()
+                response.requires_worker_restart = (
+                    response.requires_worker_restart
+                    or state.requires_worker_restart
+                    or (catalog is not None and catalog.failed)
+                    or (quota_connection is not None and quota_connection.closed)
+                )
+                if is_rebalance:
+                    logger.info("worker 开始发送调仓响应 | kind={}", response.kind)
+                connection.send(response)
             if current_request.command == "shutdown" or response.requires_worker_restart:
                 break
             current_request = None
