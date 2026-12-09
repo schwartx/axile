@@ -283,7 +283,7 @@ def _is_baseline(item: Observation) -> bool:
         item.asset is not None
         and item.asset > 0
         and item.target is not None
-        and all(symbol in item.prices for symbol, weight in item.target.items() if weight != 0)
+        and _has_target_prices(item.target, item.prices)
     )
 
 
@@ -304,26 +304,14 @@ def select_range(items: list[Observation], range_key: RangeKey) -> list[Observat
     return [item for item in ordered if item.time >= cutoff]
 
 
-def _required_symbols(item: Observation, previous: dict[str, float], target_weight: bool = False) -> set[str] | None:
-    """返回参与回测所需的品种集合；目标缺失时返回 None."""
-    target = item.target_weight if target_weight else item.target
-    if target is None:
-        return None
-    required = {symbol for symbol, weight in previous.items() if weight != 0}
-    required.update(symbol for symbol, weight in target.items() if weight != 0)
-    return required
+def _has_target_prices(target: dict[str, float], prices: dict[str, float]) -> bool:
+    """检查当前所有非零目标的报价。退场合约允许沿用上一有效观测价。"""
+    return all(symbol in prices for symbol, weight in target.items() if weight != 0)
 
 
 def participating_items(items: list[Observation]) -> list[Observation]:
-    """返回可构建回测 bar 的观察序列；参与条件依赖延续中的上一目标."""
-    participants: list[Observation] = []
-    previous: dict[str, float] = {}
-    for item in items:
-        required = _required_symbols(item, previous)
-        if required is not None and not (required - item.prices.keys()):
-            participants.append(item)
-            previous = item.target or {}
-    return participants
+    """使用与数量回放相同的观测参与条件。"""
+    return [item for item in items if item.target is not None and _has_target_prices(item.target, item.prices)]
 
 
 @dataclass
@@ -340,9 +328,10 @@ class BacktestInput:
 def build_wbt_input(
     items: list[Observation], target_weight: bool = False, *, materialize_frame: bool = True
 ) -> BacktestInput:
-    """跳过缺目标或缺盘口的观测；跳过记录的持仓延续，目标回放不等于真实成交."""
+    """缺目标或缺非零目标报价时跳过观测，并延续上次有效持仓。"""
     rows: list[dict[str, object]] = []
-    previous: dict[str, float] = {}
+    previous_target: dict[str, float] = {}
+    previous_prices: dict[str, float] = {}
     used = 0
     backtest_start: datetime | None = None
     participants: list[Observation] = []
@@ -352,25 +341,25 @@ def build_wbt_input(
     last_time: str | None = None
     for item in items:
         target = item.target_weight if target_weight else item.target
-        required = _required_symbols(item, previous, target_weight)
-        missing = required is not None and bool(required - item.prices.keys())
-        if required is None or missing:
+        if target is None or not _has_target_prices(target, item.prices):
             # 跳过：不产生行、不更新延续目标，账本按上一已知持仓延续。
             missing_target += target is None
             missing_ticks += target is not None
             first_time = first_time or item.time.isoformat()
             last_time = item.time.isoformat()
             continue
-        assert target is not None and required is not None
-        # 旧仓必须写入显式零权重退出行；其余有报价的零仓也保留供 WBT 建立历史。
+        # 诊断表保留显式退出行，缺价时与账本一样按上一有效观测价结算。
         if materialize_frame:
-            symbols = required | (target.keys() & item.prices.keys())
-            rows.extend(
-                {"dt": item.time, "symbol": symbol, "weight": target.get(symbol, 0.0), "price": item.prices[symbol]}
-                for symbol in sorted(symbols)
-            )
+            symbols = {symbol for symbol, weight in previous_target.items() if weight != 0}
+            symbols.update(target.keys() & item.prices.keys())
+            for symbol in sorted(symbols):
+                price = item.prices.get(symbol)
+                if price is None:
+                    price = previous_prices[symbol]
+                rows.append({"dt": item.time, "symbol": symbol, "weight": target.get(symbol, 0.0), "price": price})
+            previous_target = target
+            previous_prices = item.prices
         backtest_start = backtest_start or item.time
-        previous = target
         used += 1
         participants.append(item)
     skipped = missing_target + missing_ticks

@@ -84,12 +84,54 @@ def test_add_reduce_reverse_and_clear_charge_quantity_turnover():
 
 def test_contract_roll_closes_old_contract_and_opens_new_one():
     first = snapshot(0, 100)
-    roll = snapshot(1, 200, symbol="B")
+    roll = snapshot(24, 200, symbol="B")
     roll.prices["A"] = 110
-    last = snapshot(2, 220, symbol="B")
+    last = snapshot(48, 220, symbol="B")
     result = calculate([first, roll, last], fee=0.001)
     # A 赚 10、B 赚 20；换月卖 A@110 买 B@200，双边收费 0.31。
+    assert result.skips.count == result.target_skips.count == 0
+    # 原始权重账本以结算后的 110 开新仓，退出 A 与开仓 B 各收费 0.11。
+    assert result.points[-2].target_portfolio_return == pytest.approx(0.0978)
     assert result.points[-1].portfolio_return == pytest.approx(0.2969)
+
+
+@pytest.mark.parametrize("explicit_zero", [False, True])
+@pytest.mark.parametrize("retired_quote_returns", [False, True])
+def test_contract_roll_without_retired_quotes_keeps_replaying(explicit_zero, retired_quote_returns):
+    first = snapshot(0, 100)
+    roll = snapshot(24, 200, symbol="B", weight=2)
+    if explicit_zero:
+        roll.target["A"] = roll.target_weight["A"] = roll.target_units["A"] = roll.target_quantities["A"] = 0.0
+    next_day = snapshot(48, 220, symbol="B", weight=2)
+    last = snapshot(72, 240, symbol="B", weight=2)
+    if retired_quote_returns:
+        # 后续出现旧合约报价时，已退出的 A 也不会补计盈亏。
+        last.prices["A"] = 160
+    result = calculate([first, roll, next_day, last], fee=0.001)
+    assert result.used_record_count == result.target_used_record_count == 4
+    assert result.skips.count == result.target_skips.count == 0
+    # 以 A@100 退出、B@200 开仓，两种账本均扣 0.30。A 缺价区间的盈亏为 0。
+    assert result.points[-3].portfolio_return == pytest.approx(-0.003)
+    assert result.points[-3].target_portfolio_return == pytest.approx(-0.003)
+    assert result.points[-1].portfolio_return == pytest.approx(0.397)
+    # B 首段赚 20，再按 119.70 的两倍敞口调仓，成交额 19.40。
+    assert result.points[-2].target_portfolio_return == pytest.approx(0.196806)
+    assert roll.prices == {"B": 200}
+
+
+def test_roll_waits_for_new_contract_quote_before_closing_old_position():
+    first = snapshot(0, 100)
+    missing = snapshot(24, 200, symbol="B", weight=2)
+    missing.prices = {"A": 110}
+    roll = snapshot(48, 220, symbol="B", weight=2)
+    result = calculate([first, missing, roll], fee=0.001)
+    assert result.used_record_count == result.target_used_record_count == 2
+    assert result.skips.missing_ticks == result.target_skips.missing_ticks == 1
+    assert result.skips.first_time == result.skips.last_time == missing.time.isoformat()
+    assert result.points[-2].portfolio_return == result.points[-2].target_portfolio_return == 0
+    # 跳过的报价未入账，恢复时以 A@100 退出，按 B@220 开仓。
+    assert result.points[-1].portfolio_return == pytest.approx(-0.0032)
+    assert result.points[-1].target_portfolio_return == pytest.approx(-0.003)
 
 
 def test_missing_price_holds_old_quantity_until_recovery():

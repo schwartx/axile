@@ -9,7 +9,7 @@ if TYPE_CHECKING:
     from axile.server.performance import Observation
 
 
-ENGINE_VERSION = "equity-ledger-1"
+ENGINE_VERSION = "equity-ledger-2"
 
 
 @dataclass(frozen=True)
@@ -26,6 +26,9 @@ class Holding:
 
     units: float
     quantity: float | None = None
+
+
+_FLAT = Holding(0, 0)
 
 
 def _positions(item: Observation, equity: float, target_weight: bool) -> dict[str, Holding]:
@@ -50,6 +53,12 @@ def _turnover(old: Holding, new: Holding, price: float) -> float:
     return abs(new.units - old.units) * price
 
 
+def _settlement_price(symbol: str, prices: dict[str, float], previous_prices: dict[str, float]) -> float:
+    # 参与筛选已校验当前非零目标，只有退出的旧仓可能缺报价。
+    price = prices.get(symbol)
+    return previous_prices[symbol] if price is None else price
+
+
 def replay_daily(
     items: list[Observation], initial_equity: float, fee_rate: float, target_weight: bool = False
 ) -> dict[str, ReplayClose]:
@@ -58,6 +67,7 @@ def replay_daily(
     历史目标数量是理论调仓，不代表真实成交。首个观测作为已建仓的共同基准，
     不扣基准前的建仓费；其后增减仓、反手和换月均按双边数量变化扣费。
     缺失观测由参与筛选跳过，恢复时按上次有效持仓一次结算跨缺口盈亏。
+    旧仓退出且缺报价时，按上一有效观测价退出并收费，缺价段盈亏为零。
     """
     if not items:
         return {}
@@ -67,11 +77,17 @@ def replay_daily(
     closes = {previous.time.date().isoformat(): equity}
     for item in items[1:]:
         equity += sum(
-            holding.units * (item.prices[symbol] - previous.prices[symbol]) for symbol, holding in positions.items()
+            holding.units * (item.prices[symbol] - previous.prices[symbol])
+            for symbol, holding in positions.items()
+            if symbol in item.prices  # 缺价退出沿用上一观测价，区间盈亏为零。
         )
         target = _positions(item, equity, target_weight)
         turnover = sum(
-            _turnover(positions.get(symbol, Holding(0, 0)), target.get(symbol, Holding(0, 0)), item.prices[symbol])
+            _turnover(
+                positions.get(symbol, _FLAT),
+                target.get(symbol, _FLAT),
+                _settlement_price(symbol, item.prices, previous.prices),
+            )
             for symbol in positions.keys() | target.keys()
         )
         equity -= fee_rate * turnover
