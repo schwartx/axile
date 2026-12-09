@@ -380,7 +380,7 @@ def test_notification_success_callback_failure_does_not_escape(monkeypatch):
     notifications.dispatch_execution_notification(source, output, None, "def notify(context): pass", None)
 
 
-def test_closed_ctp_positions_are_valued_only_in_notification(monkeypatch):
+def test_closed_ctp_positions_are_valued_only_in_notification():
     from axile.executor.ctp import ctp_execute
 
     class Source(_NotificationSource):
@@ -390,7 +390,6 @@ def test_closed_ctp_positions_are_valued_only_in_notification(monkeypatch):
             return "CTP.SESSION.CLOSED" if symbol == "T2703" else None
 
     now = 1_800_000_000_000
-    monkeypatch.setattr(ctp_execute, "clock_now_ms", lambda: now)
     source = Source()
 
     def position(symbol, value):

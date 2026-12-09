@@ -440,18 +440,16 @@ fn ctp_reference_prices(
          FROM account_asset_snapshot s
          JOIN business_asset_snapshot a ON a.asset_id=s.asset_fact_id
          JOIN business_asset_position p ON p.asset_id=a.asset_id
-         WHERE s.account_id=?1 AND s.created_at_us >= ?2*1000 AND a.observation_valid
+         WHERE s.account_id=?1 AND a.observation_valid
            AND ({}) AND p.market_value>0 AND p.symbol IS NOT NULL
            AND json_extract(p.extra,'$.valuation_source') IN ('ctp_last_price','ctp_snapshot_last_price')
            AND json_type(p.extra,'$.last_price') IN ('integer','real') AND price>0
-           AND json_type(p.extra,'$.quote_timestamp')='integer' AND quote_ms BETWEEN ?2 AND ?3
+           AND json_type(p.extra,'$.quote_timestamp')='integer' AND quote_ms BETWEEN 1 AND ?2
          ORDER BY quote_ms DESC,s.id DESC,p.ordinal",
         crate::assets::OWNER_VALID
     );
     let mut statement = db.prepare(&query).map_err(sql)?;
-    let mut rows = statement
-        .query(params![account_id, now - 86_400_000, now])
-        .map_err(sql)?;
+    let mut rows = statement.query(params![account_id, now]).map_err(sql)?;
     let mut prices = Map::new();
     while let Some(row) = rows.next().map_err(sql)? {
         let symbol: String = row.get(0).map_err(sql)?;

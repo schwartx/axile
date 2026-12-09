@@ -32,7 +32,7 @@ from axile.executor.account_control.exceptions import AccountControlBlockedError
 from axile.executor.account_control.guard import AccountControlGuard
 from axile.executor.account_control.quota_state import AccountControlQuotaState
 from axile.executor.algorithms.utils import clock_now
-from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_ms, get_default_clock
+from axile.executor.algorithms.utils.clock import clock_monotonic, get_default_clock
 from axile.executor.catalog_execution import CatalogExecutionMixin
 from axile.executor.china_futures_session import is_within_possible_china_futures_session
 from axile.executor.connection_presentation import connection_problem
@@ -1665,12 +1665,11 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
     ) -> UnifiedAccountAssets:
         """仅在通知副本中，用最近有效参考价估算已休市持仓。"""
         positions = list(assets.positions)
-        now = clock_now_ms()
         for index, position in enumerate(positions):
             if position.market_value is not None or position.extra.get("valuation_reason") != "missing_quote":
                 continue
             reference = prices.get(position.symbol)
-            if not reference or not 0 <= now - reference["timestamp"] <= 86_400_000:
+            if not reference:
                 continue
             if self._get_ctp_session_block_reason(position.symbol) != "CTP.SESSION.CLOSED":
                 continue
