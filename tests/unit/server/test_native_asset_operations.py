@@ -4,6 +4,7 @@ import asyncio
 import json
 import sqlite3
 from contextlib import closing
+from datetime import datetime
 
 import pytest
 
@@ -104,6 +105,30 @@ def test_latest_trusted_filters_before_selection_and_preserves_evidence(asset_da
     position = latest["assets"]["positions"][0]
     assert position["available_volume"] is None
     assert position["audit_evidence"]["invalid_fields"]["avg_price"] == "bad"
+
+
+def test_ctp_notification_reads_latest_valid_quote_per_contract(asset_database):
+    now = int(datetime.fromisoformat(_NOW).timestamp() * 1000)
+
+    def save_quote(price, timestamp, account_id=1):
+        extra = {"last_price": price, "quote_timestamp": timestamp, "valuation_source": "ctp_last_price"}
+        _save(
+            asset_database,
+            {"total_asset": 500, "positions": [{"symbol": "T2703", "market_value": price, "extra": extra}]},
+            account_id=account_id,
+        )
+
+    save_quote(105, now - 1000)
+    save_quote(104, now - 2000)
+    save_quote(200, now, account_id=2)
+    save_quote(210, now + 1000)
+    _save(asset_database, {"total_asset": 600, "positions": [{"symbol": "T2703", "market_value": None}]})
+    request = {"account_id": 1, "ctp_quote_now_ms": now}
+    latest = _call(asset_database, "asset_snapshot_latest", request)
+    assert latest["assets"]["positions"][0]["market_value"] is None
+    assert latest["ctp_reference_prices"] == {"T2703": {"price": 105, "timestamp": now - 1000}}
+    request["ctp_quote_now_ms"] = now + 86_402_000
+    assert _call(asset_database, "asset_snapshot_latest", request)["ctp_reference_prices"] == {}
 
 
 def test_snapshot_read_rejects_foreign_manual_reference_and_incomplete_positions(asset_database):

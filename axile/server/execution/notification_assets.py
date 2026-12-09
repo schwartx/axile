@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import loguru
 
+from axile.executor.algorithms.utils.clock import clock_now_ms
 from axile.server.business_facts.assets import latest_asset_snapshot
 from axile.server.db.models.account import AccountContext
 
@@ -13,10 +14,13 @@ async def load_notification_snapshot(account: AccountContext) -> dict[str, objec
     if not account.execution_notification_code or account.id is None:
         return None
     try:
-        snapshot = await latest_asset_snapshot(account.id)
+        if account.trade_channel == "ctp":
+            snapshot = await latest_asset_snapshot(account.id, ctp_quote_now_ms=clock_now_ms())
+        else:
+            snapshot = await latest_asset_snapshot(account.id)
         if snapshot is None:
             return None
-        return {key: snapshot[key] for key in ("id", "created_at", "assets")}
+        return {key: snapshot[key] for key in ("id", "created_at", "assets", "ctp_reference_prices") if key in snapshot}
     except Exception as exc:
         loguru.logger.opt(exception=exc).warning("飞书通知备用资产快照读取失败: account_id={}", account.id)
         return None

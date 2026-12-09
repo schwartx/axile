@@ -378,3 +378,56 @@ def test_notification_success_callback_failure_does_not_escape(monkeypatch):
         channel_type=TradeChannel("ctp"),
     )
     notifications.dispatch_execution_notification(source, output, None, "def notify(context): pass", None)
+
+
+def test_closed_ctp_positions_are_valued_only_in_notification(monkeypatch):
+    from axile.executor.ctp import ctp_execute
+
+    class Source(_NotificationSource):
+        _ctp_notification_assets = ctp_execute.CTPExecutor._ctp_notification_assets
+
+        def _get_ctp_session_block_reason(self, symbol):
+            return "CTP.SESSION.CLOSED" if symbol == "T2703" else None
+
+    now = 1_800_000_000_000
+    monkeypatch.setattr(ctp_execute, "clock_now_ms", lambda: now)
+    source = Source()
+
+    def position(symbol, value):
+        return Position(
+            symbol=symbol,
+            volume=3,
+            available_volume=2,
+            direction=PositionDirection.SHORT,
+            market_value=value,
+            extra={"volume_multiple": 10, "valuation_reason": "missing_quote"},
+        )
+
+    output = UnifiedStandardOutput(
+        account_assets=UnifiedAccountAssets(
+            available_cash=20,
+            total_asset=1000,
+            market_value=None,
+            positions=[position("T2703", None), position("ag2703", 50)],
+        ),
+        status=ExecutionStatus.SUCCEEDED,
+        channel_type=TradeChannel("ctp"),
+    )
+    snapshot = {
+        "ctp_reference_prices": {symbol: {"timestamp": now - 1000, "price": 2} for symbol in ("T2703", "ag2703")}
+    }
+
+    def card():
+        return build_execute_results_feishu_card(source, output, notification_snapshot=snapshot)["data"][
+            "template_variable"
+        ]
+
+    before = to_payload(output, mode="json")
+    variables = card()
+    assert variables["market_value"] == "110.00"
+    assert [row["rate"] for row in variables["positions"]] == ["6.00%", "5.00%"]
+    assert to_payload(output, mode="json") == before
+    output.account_assets.positions[1].market_value = None
+    variables = card()
+    assert variables["market_value"] == "暂无有效行情"
+    assert [row["rate"] for row in variables["positions"]] == ["6.00%", "—"]

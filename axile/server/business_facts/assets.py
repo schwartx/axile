@@ -33,9 +33,12 @@ async def save_manual_asset_snapshot(
     return receipt
 
 
-async def latest_asset_snapshot(account_id: int) -> dict[str, Any] | None:
+async def latest_asset_snapshot(account_id: int, *, ctp_quote_now_ms: int | None = None) -> dict[str, Any] | None:
     """按历史编号读取最近可信资产，保留事实中的来源与观测时间。"""
-    return await _asset_operation("asset_snapshot_latest", {"account_id": account_id})
+    request = {"account_id": account_id}
+    if ctp_quote_now_ms is not None:
+        request["ctp_quote_now_ms"] = ctp_quote_now_ms
+    return await _asset_operation("asset_snapshot_latest", request)
 
 
 async def _asset_operation(name: str, request: object) -> Any:

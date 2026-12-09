@@ -48,6 +48,10 @@ def _select_notification_assets(
     """优先使用本次可信资产，否则使用与账户页面同源的备用快照。"""
     current = output.account_assets
     if not is_degraded_snapshot_source(current.source):
+        prices = (notification_snapshot or {}).get("ctp_reference_prices")
+        value_positions = getattr(source, "_ctp_notification_assets", None)
+        if current.market_value is None and prices and callable(value_positions):
+            return value_positions(current, prices)
         return current
     if notification_snapshot is None or "assets" not in notification_snapshot:
         return None
