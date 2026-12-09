@@ -21,6 +21,8 @@ CN_STOCK_WINDOWS: tuple[ClockWindow, ...] = (
     ("09:30", "11:30"),
     ("13:00", "15:00"),
 )
+CN_FUTURES_DAY_PREPARE = time(8, 30)
+CN_FUTURES_NIGHT_PREPARE = time(20, 30)
 CN_FUTURES_WINDOWS: tuple[ClockWindow, ...] = (
     ("09:00", "11:30"),
     ("13:00", "15:15"),

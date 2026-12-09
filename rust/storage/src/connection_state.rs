@@ -423,6 +423,7 @@ fn observe_on(connection: &Connection, request: &Value) -> Result<Value, Analysi
     if instance.is_empty() || saved_key(connection, account_id)?.as_deref() != Some(key) {
         return Ok(json!({"applied": false}));
     }
+    let observed_at_us = crate::time_us::parse(observed_at).map_err(invalid)?;
     let changed = connection
         .execute(
             "UPDATE account_connection_state SET sequence=?4,status=?5,observed_at_us=?6,
@@ -436,7 +437,7 @@ fn observe_on(connection: &Connection, request: &Value) -> Result<Value, Analysi
                 instance,
                 sequence,
                 status,
-                crate::time_us::parse(observed_at).map_err(invalid)?,
+                observed_at_us,
                 message,
                 error,
                 label,
@@ -451,6 +452,19 @@ fn observe_on(connection: &Connection, request: &Value) -> Result<Value, Analysi
         )
         .map_err(database_error)?;
     if changed != 0 && matches!(status, "error" | "cooldown") {
+        if request["post_close_trader_disconnect"] == true {
+            let executing: bool = connection
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM execution_intent WHERE account_id=?1
+                     AND started_at_us<=?2 AND (finished_at_us IS NULL OR finished_at_us>=?2))",
+                    params![account_id, observed_at_us],
+                    |row| row.get(0),
+                )
+                .map_err(database_error)?;
+            if !executing {
+                return Ok(json!({"applied": true}));
+            }
+        }
         if let Some(failure) = enqueue_connection_failure_on(connection, account_id, key)? {
             connection
                 .execute(
