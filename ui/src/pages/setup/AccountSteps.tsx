@@ -772,7 +772,7 @@ export function AcctConfirm() {
     <div className="flex h-full flex-col">
       <div className="flex-1 overflow-y-auto">
         <WizardPage kicker="账户设置 · 6 / 6" title="确认并创建账户">
-          <div className="rounded-2xl bg-ok-soft px-7 py-6 text-[20px] leading-loose">
+          <div className="rounded-2xl bg-surface px-7 py-6 text-[20px] leading-loose">
             这个账户 <b className="font-[680]">{acct.name || '（未命名）'}</b> 在 <b className="font-[680]">{descriptor?.label ?? acct.channel}</b> 上，
             {acct.portfolioId == null ? '暂不绑定组合' : <>绑定组合 <b className="font-[680]">#{acct.portfolioId}</b></>}，用 <b className="font-[680]">{intentText}</b> 的方式，
             {acct.autoOn ? '自动' : '手动'}调仓，杠杆 <b className="font-[680]">{levText}</b>。

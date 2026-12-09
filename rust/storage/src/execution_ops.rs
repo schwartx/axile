@@ -1,8 +1,9 @@
 //! 执行终态、冻结输入及历史删除的完整存储操作。
 
+use std::error::Error;
 use std::path::Path;
 
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, ErrorCode};
 use serde_json::{json, Map, Value};
 
 use crate::business_facts_ops::{
@@ -70,7 +71,8 @@ fn facts_row(
 
 /// 首条执行结果、任务终态、补发结算与待发通知在同一事务提交。
 pub fn persist_execution_state(path: &str, request: &Value) -> Result<Value, AnalysisError> {
-    let connection = crate::storage_connection::open_writer(Path::new(path), false)?;
+    let connection = crate::storage_connection::open_writer(Path::new(path), false)
+        .map_err(execution_write_error)?;
     crate::writer_scope::immediate(&connection, || {
         let record = persist_execute_record_in(&connection, request)?;
         if request["stage_only"] == true {
@@ -103,6 +105,21 @@ pub fn persist_execution_state(path: &str, request: &Value) -> Result<Value, Ana
             record.as_object().expect("persisted record"),
         )
     })
+    .map_err(execution_write_error)
+}
+
+fn execution_write_error(mut error: AnalysisError) -> AnalysisError {
+    let sqlite_code = error
+        .source()
+        .and_then(|source| source.downcast_ref::<rusqlite::Error>())
+        .and_then(rusqlite::Error::sqlite_error_code);
+    if matches!(
+        sqlite_code,
+        Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)
+    ) {
+        error.code = "EXECUTION_WRITE_BUSY".into();
+    }
+    error
 }
 
 fn finalize_staged_result(
