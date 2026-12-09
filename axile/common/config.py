@@ -97,7 +97,7 @@ def validate_sqlite_dsn(value: str) -> str:
 
 def load_settings(**overrides) -> Settings:
     """从唯一配置文件和显式覆盖加载设置，不读取环境配置值。"""
-    values = tomllib.loads(CONFIG_TOML_PATH.read_text()) if CONFIG_TOML_PATH.exists() else {}
+    values = tomllib.loads(CONFIG_TOML_PATH.read_text(encoding="utf-8")) if CONFIG_TOML_PATH.exists() else {}
     values.update(overrides)
     if "app_log_dir" in values:
         values["app_log_dir"] = Path(values["app_log_dir"])

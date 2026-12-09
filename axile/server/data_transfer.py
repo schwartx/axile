@@ -94,7 +94,7 @@ def settings() -> dict:
         path = root() / "settings.json"
         if not path.exists():
             write_json(path, {"source_id": secrets.token_hex(16), "plan": {}})
-        return json.loads(path.read_text())
+        return json.loads(path.read_text(encoding="utf-8"))
 
 
 def save_plan(plan: TransferPlan) -> None:
@@ -218,7 +218,7 @@ async def pull(plan: TransferPlan) -> dict:
         pending = root() / "pull-pending.json"
         async with httpx.AsyncClient(timeout=120, follow_redirects=False) as client:
             if pending.exists():
-                delivery = json.loads(pending.read_text())
+                delivery = json.loads(pending.read_text(encoding="utf-8"))
             else:
                 if not plan.source_url:
                     raise ValueError("请填写来源端地址")
@@ -321,7 +321,7 @@ async def move(plan: TransferPlan) -> dict:
         state = staging / "state.json"
         async with httpx.AsyncClient(timeout=120, follow_redirects=False) as client:
             if state.exists():
-                delivery = json.loads(state.read_text())
+                delivery = json.loads(state.read_text(encoding="utf-8"))
             else:
                 if not plan.source_url:
                     raise ValueError("请填写来源端地址")
@@ -358,7 +358,7 @@ async def move(plan: TransferPlan) -> dict:
                 receipt_path = root() / f"receipt-{manifest['batch']}.json"
                 if receipt_path.is_file():
                     # A restart can occur after installation persisted the receipt.
-                    delivery["receipt"] = json.loads(receipt_path.read_text())
+                    delivery["receipt"] = json.loads(receipt_path.read_text(encoding="utf-8"))
                 else:
                     for name, size in _direct_entries(manifest):
                         if name != "database.sqlite3":
