@@ -380,17 +380,8 @@ def test_notification_success_callback_failure_does_not_escape(monkeypatch):
     notifications.dispatch_execution_notification(source, output, None, "def notify(context): pass", None)
 
 
-def test_closed_ctp_positions_are_valued_only_in_notification():
-    from axile.executor.ctp import ctp_execute
-
-    class Source(_NotificationSource):
-        _ctp_notification_assets = ctp_execute.CTPExecutor._ctp_notification_assets
-
-        def _get_ctp_session_block_reason(self, symbol):
-            return "CTP.SESSION.CLOSED" if symbol == "T2703" else None
-
-    now = 1_800_000_000_000
-    source = Source()
+def test_notification_uses_previous_unit_value_for_missing_positions():
+    source = _NotificationSource()
 
     def position(symbol, value):
         return Position(
@@ -399,7 +390,6 @@ def test_closed_ctp_positions_are_valued_only_in_notification():
             available_volume=2,
             direction=PositionDirection.SHORT,
             market_value=value,
-            extra={"volume_multiple": 10, "valuation_reason": "missing_quote"},
         )
 
     output = UnifiedStandardOutput(
@@ -410,11 +400,9 @@ def test_closed_ctp_positions_are_valued_only_in_notification():
             positions=[position("T2703", None), position("ag2703", 50)],
         ),
         status=ExecutionStatus.SUCCEEDED,
-        channel_type=TradeChannel("ctp"),
+        channel_type=TradeChannel("demo"),
     )
-    snapshot = {
-        "ctp_reference_prices": {symbol: {"timestamp": now - 1000, "price": 2} for symbol in ("T2703", "ag2703")}
-    }
+    snapshot = {"unit_values": {"T2703": 20}}
 
     def card():
         return build_execute_results_feishu_card(source, output, notification_snapshot=snapshot)["data"][

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 import shutil
 import tempfile
 import threading
@@ -1659,28 +1658,6 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             now=now,
             calendar_is_open=lambda day: calendar.is_open(calendar_id, day),
         ).reason_code
-
-    def _ctp_notification_assets(
-        self, assets: UnifiedAccountAssets, prices: dict[str, dict[str, float]]
-    ) -> UnifiedAccountAssets:
-        """仅在通知副本中，用最近有效参考价估算已休市持仓。"""
-        positions = list(assets.positions)
-        for index, position in enumerate(positions):
-            if position.market_value is not None or position.extra.get("valuation_reason") != "missing_quote":
-                continue
-            reference = prices.get(position.symbol)
-            if not reference:
-                continue
-            if self._get_ctp_session_block_reason(position.symbol) != "CTP.SESSION.CLOSED":
-                continue
-            value = position.volume * position.extra["volume_multiple"] * reference["price"]
-            if 0 < value < math.inf:
-                positions[index] = copy_data(position, update={"market_value": value})
-        if positions == assets.positions:
-            return assets
-        values = [p.market_value for p in positions]
-        total = sum(value for value in values if value is not None) if None not in values else None
-        return copy_data(assets, update={"positions": positions, "market_value": total})
 
     def closed_portfolio_symbol(self, symbol: str) -> str | None:
         """用合约目录确认组合标的休市，不订阅行情。"""

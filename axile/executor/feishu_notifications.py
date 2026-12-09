@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import queue
 import threading
+from dataclasses import replace
 from typing import Protocol
 
 import loguru
@@ -48,10 +49,18 @@ def _select_notification_assets(
     """优先使用本次可信资产，否则使用与账户页面同源的备用快照。"""
     current = output.account_assets
     if not is_degraded_snapshot_source(current.source):
-        prices = (notification_snapshot or {}).get("ctp_reference_prices")
-        value_positions = getattr(source, "_ctp_notification_assets", None)
-        if current.market_value is None and prices and callable(value_positions):
-            return value_positions(current, prices)
+        unit_values = (notification_snapshot or {}).get("unit_values")
+        if current.market_value is None and isinstance(unit_values, dict) and unit_values:
+            positions = [
+                replace(p, market_value=p.volume * unit_values[p.symbol])
+                if p.market_value is None and p.symbol in unit_values
+                else p
+                for p in current.positions
+            ]
+            if positions != current.positions:
+                valued = replace(current, positions=positions)
+                valued.market_value = valued.get_total_position_value()
+                return valued
         return current
     if notification_snapshot is None or "assets" not in notification_snapshot:
         return None

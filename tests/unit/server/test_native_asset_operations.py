@@ -4,7 +4,6 @@ import asyncio
 import json
 import sqlite3
 from contextlib import closing
-from datetime import datetime
 
 import pytest
 
@@ -107,31 +106,22 @@ def test_latest_trusted_filters_before_selection_and_preserves_evidence(asset_da
     assert position["audit_evidence"]["invalid_fields"]["avg_price"] == "bad"
 
 
-def test_ctp_notification_reads_latest_valid_quote_per_contract(asset_database):
-    now = int(datetime.fromisoformat(_NOW).timestamp() * 1000)
-
-    def save_quote(price, timestamp, account_id=1):
-        extra = {"last_price": price, "quote_timestamp": timestamp, "valuation_source": "ctp_last_price"}
+def test_notification_uses_last_priced_position_per_symbol(asset_database):
+    def save(symbol, value, account_id=1):
         _save(
             asset_database,
-            {"total_asset": 500, "positions": [{"symbol": "T2703", "market_value": price, "extra": extra}]},
+            {"total_asset": 500, "positions": [{"symbol": symbol, "volume": 2, "market_value": value}]},
             account_id=account_id,
         )
 
-    save_quote(105, now - 1000)
-    save_quote(104, now - 2000)
-    save_quote(200, now, account_id=2)
-    save_quote(210, now + 1000)
-    _save(asset_database, {"total_asset": 600, "positions": [{"symbol": "T2703", "market_value": None}]})
-    request = {"account_id": 1, "ctp_quote_now_ms": now}
-    latest = _call(asset_database, "asset_snapshot_latest", request)
+    save("A", 180)
+    save("B", 40)
+    save("A", 210)
+    save("A", None)
+    save("A", 999, account_id=2)
+    latest = _call(asset_database, "asset_snapshot_latest", {"account_id": 1, "include_unit_values": True})
+    assert latest["unit_values"] == {"A": 105, "B": 20}
     assert latest["assets"]["positions"][0]["market_value"] is None
-    assert latest["ctp_reference_prices"] == {"T2703": {"price": 105, "timestamp": now - 1000}}
-    # 周一通知仍可使用周五留下的最后一笔报价。
-    request["ctp_quote_now_ms"] = now + 3 * 86_400_000
-    assert _call(asset_database, "asset_snapshot_latest", request)["ctp_reference_prices"] == {
-        "T2703": {"price": 210, "timestamp": now + 1000}
-    }
 
 
 def test_snapshot_read_rejects_foreign_manual_reference_and_incomplete_positions(asset_database):

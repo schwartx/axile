@@ -9,30 +9,25 @@ import pytest
 from axile.server.execution import notification_assets
 
 
-@pytest.mark.parametrize("channel", ["gm", "ctp"])
-def test_notification_uses_one_trusted_snapshot_stage(monkeypatch, channel):
+def test_notification_uses_one_trusted_snapshot_stage(monkeypatch):
     snapshot = {
         "id": 7,
+        "unit_values": {"T2703": 105},
         "account_id": 1,
         "source": "manual",
         "execution_id": None,
         "created_at": "observed-time",
         "assets": {"total_asset": 0, "positions": []},
     }
-    if channel == "ctp":
-        snapshot["ctp_reference_prices"] = {"T2703": {"price": 100, "timestamp": 123}}
-    monkeypatch.setattr(notification_assets, "clock_now_ms", lambda: 123)
     latest = AsyncMock(return_value=snapshot)
     monkeypatch.setattr(notification_assets, "latest_asset_snapshot", latest)
     result = asyncio.run(
         notification_assets.load_notification_snapshot(
-            SimpleNamespace(trade_channel=channel, id=1, execution_notification_code="configured"),
+            SimpleNamespace(id=1, execution_notification_code="configured"),
         )
     )
-    assert result == {
-        key: snapshot[key] for key in ("id", "created_at", "assets", "ctp_reference_prices") if key in snapshot
-    }
-    latest.assert_awaited_once_with(1, **({"ctp_quote_now_ms": 123} if channel == "ctp" else {}))
+    assert result == {key: snapshot[key] for key in ("id", "created_at", "assets", "unit_values")}
+    latest.assert_awaited_once_with(1, include_unit_values=True)
 
 
 @pytest.mark.parametrize("account_id,code", [(None, "configured"), (1, None), (1, "")])
@@ -42,7 +37,7 @@ def test_unconfigured_notifications_skip_database(monkeypatch, account_id, code)
     assert (
         asyncio.run(
             notification_assets.load_notification_snapshot(
-                SimpleNamespace(trade_channel="gm", id=account_id, execution_notification_code=code),
+                SimpleNamespace(id=account_id, execution_notification_code=code),
             )
         )
         is None
@@ -57,9 +52,9 @@ def test_no_snapshot_or_failed_read_does_not_block_execution(monkeypatch, failur
     assert (
         asyncio.run(
             notification_assets.load_notification_snapshot(
-                SimpleNamespace(trade_channel="gm", id=1, execution_notification_code="configured"),
+                SimpleNamespace(id=1, execution_notification_code="configured"),
             )
         )
         is None
     )
-    latest.assert_awaited_once_with(1)
+    latest.assert_awaited_once_with(1, include_unit_values=True)
