@@ -287,7 +287,7 @@ requires-dist = [
     { name = "axile", extras = ["gm"], marker = "extra == 'all'" },
     { name = "axile", extras = ["tqsdk"], marker = "extra == 'all'" },
     { name = "fastapi", specifier = ">=0.115.12" },
-    { name = "gm", marker = "sys_platform != 'darwin' and extra == 'gm'", specifier = ">=3.0.183" },
+    { name = "gm", marker = "sys_platform != 'darwin' and extra == 'gm'", specifier = "==3.0.193" },
     { name = "httpx", specifier = ">=0.23,<1" },
     { name = "loguru", specifier = ">=0.7.3" },
     { name = "msgspec", specifier = ">=0.19,<1" },
@@ -785,7 +785,7 @@ wheels = [
 
 [[package]]
 name = "gm"
-version = "3.0.186"
+version = "3.0.193"
 source = { registry = "https://pypi.org/simple/" }
 dependencies = [
     { name = "cachetools" },
@@ -797,12 +797,12 @@ dependencies = [
     { name = "wheel" },
 ]
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/bc/0c/aeb4f6f758f08857dba3aa91d58089e8fa629a1122f56a670dd3e7f670f3/gm-3.0.186-cp312-cp312-manylinux1_x86_64.whl", hash = "sha256:351e88bc9b76b5fb4306063709203e55a183cad56c55d0eee741bbee4429988c", size = 12897743, upload-time = "2026-07-28T02:59:41.515Z" },
-    { url = "https://files.pythonhosted.org/packages/38/42/f8ef48664e7be9b933a0e4ce998cc62e6720d0303e965d25c1a8184bcd56/gm-3.0.186-cp312-cp312-win_amd64.whl", hash = "sha256:33f47def6ba050b50f7a69adb7a8a3ca64d79dc45ffeccfd18878f2da68ab212", size = 6567955, upload-time = "2026-07-28T02:59:43.546Z" },
-    { url = "https://files.pythonhosted.org/packages/09/28/97ccc5c59a81ae076450673c7fb38e573fe5f7bc194bb5dc18cfad67ba8c/gm-3.0.186-cp313-cp313-manylinux1_x86_64.whl", hash = "sha256:0d99bf5e568ea4868dcf0592181160af6dfc8ca8d79fa312a6330fc7a5f6ad83", size = 1455403, upload-time = "2026-07-28T02:59:45.082Z" },
-    { url = "https://files.pythonhosted.org/packages/ec/9d/9efa109cc07e8d0cd788510647d25799bfe34bd92066b1079f3910e412d1/gm-3.0.186-cp313-cp313-win_amd64.whl", hash = "sha256:6ed61cce0ae79ff3ca9645fb9a2a520361c7c82cad2bc26dd047364d5a7bee65", size = 6596300, upload-time = "2026-07-28T02:59:46.535Z" },
-    { url = "https://files.pythonhosted.org/packages/83/25/024dd81224c405cb4d68ea499d73ef4981c02a2c74c8b00bc7a04fbc1729/gm-3.0.186-cp314-cp314-manylinux1_x86_64.whl", hash = "sha256:459acf9dfd6e89822e2fb901ef6ddcc2f132d080e0e6ec546ed3c10e25239e5b", size = 12018530, upload-time = "2026-07-28T02:59:48.602Z" },
-    { url = "https://files.pythonhosted.org/packages/53/42/9b01374804d46f53ef64e65a8cd728e11185ce203a82e42314e4a8dc2171/gm-3.0.186-cp314-cp314-win_amd64.whl", hash = "sha256:3b06902778dab8d05a9b32713f2cc0226f4f07db4bc49aed5657888f946d81ea", size = 6762713, upload-time = "2026-07-28T02:59:50.785Z" },
+    { url = "https://files.pythonhosted.org/packages/37/36/e95cd37f8d0bd3acdbef6d27aaab25a35f96d3e309b37ba0473bc8b9bfc1/gm-3.0.193-cp312-cp312-manylinux1_x86_64.whl", hash = "sha256:fa731ee7a0be9738ecdba003677cdd1d38d0a010ce38092735f888ae631d8a74", size = 15614499, upload-time = "2026-11-05T10:10:07.867Z" },
+    { url = "https://files.pythonhosted.org/packages/6c/b7/90eb594d4947c995c93d96ec498975b7a0421cbd26e46828d1458c2830dc/gm-3.0.193-cp312-cp312-win_amd64.whl", hash = "sha256:83ccb0f30a613487ec2e786f4c6523eb156689d18bce39447b8bd68635604205", size = 7114935, upload-time = "2026-11-05T10:10:10.676Z" },
+    { url = "https://files.pythonhosted.org/packages/49/eb/2e41eac7fabddd0e8b3b40dde0205aa287e90631d7c62bda916f20754e0b/gm-3.0.193-cp313-cp313-manylinux1_x86_64.whl", hash = "sha256:aa84132c21539dba673644b9d1f3a0a3dc2bdd72b6f7badf248b57b200796ab2", size = 14234513, upload-time = "2026-11-05T10:10:13.122Z" },
+    { url = "https://files.pythonhosted.org/packages/a3/ff/c276800a24d500b114c85a92481e4fb74ebf5a9e25cf4ebf1ddc010014cb/gm-3.0.193-cp313-cp313-win_amd64.whl", hash = "sha256:343a6e4bc9630ea16db84706a7254547c3e18a29df727ce46d59af86e9bb0e28", size = 7114476, upload-time = "2026-11-05T10:10:15.742Z" },
+    { url = "https://files.pythonhosted.org/packages/f2/09/92ace40c6d9000662a2c748ac9d53b36e90344de20d7ee44943629a84ba8/gm-3.0.193-cp314-cp314-manylinux1_x86_64.whl", hash = "sha256:dec9ccc39b7fdbbb4263de271387606cf521c0c44d3dd18d556386a98826284c", size = 14384288, upload-time = "2026-11-05T10:10:17.903Z" },
+    { url = "https://files.pythonhosted.org/packages/66/96/822e5cf604d6d58ec20ffe36e56d3d74259d81eb648785a2b5d34d1c485e/gm-3.0.193-cp314-cp314-win_amd64.whl", hash = "sha256:58f0cf316ba8ccc8d36e307c5f5320882d8aea6df51de236c00db3b768a34414", size = 7316227, upload-time = "2026-11-05T10:10:20.173Z" },
 ]
 
 [[package]]

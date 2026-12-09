@@ -28,7 +28,7 @@ dependencies = [
 # CTP交易所版本依赖
 ctp = ["openctp-ctp==6.7.11.*"]
 gm = [
-    "gm>=3.0.183; sys_platform != 'darwin'",
+    "gm==3.0.193; sys_platform != 'darwin'",
     "psutil>=7.0.0",
     "six>=1.16.0", # GM SDK 运行时导入 six，但未声明该依赖。
 ]

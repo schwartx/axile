@@ -13,6 +13,7 @@ import loguru
 
 from axile.common.serialization import to_payload
 from axile.domain.execution import ExecutionKind, ExecutionTaskStatus, ExecutionTerminateMode
+from axile.executor.algorithms.utils.clock import clock_async_sleep
 from axile.executor.models.execution_result import ExecutionStatus, outcome_from_status
 from axile.executor.models.unified_output import UnifiedStandardOutput
 from axile.executor.session_closed import session_closed_scope
@@ -51,22 +52,33 @@ async def _persist_execute_record(
     is_success: int,
 ) -> dict[str, Any]:
     """一次原生事务提交终态、输入、结果事实与资产历史。"""
-    try:
-        stored = await native_operation(
-            "persist_execution_state",
-            {
-                "account_id": account_id,
-                "execution_id": execution_id,
-                "raw_input": raw_input,
-                "raw_result": raw_result,
-                "is_success": is_success,
-                "created_at": now_str(),
-                "input_id": str(uuid.uuid4()),
-                "result_input_id": str(uuid.uuid4()),
-            },
-        )
-    except _core.NativeError as error:
-        raise_business_fact_error(error)
+    request = {
+        "account_id": account_id,
+        "execution_id": execution_id,
+        "raw_input": raw_input,
+        "raw_result": raw_result,
+        "is_success": is_success,
+        "created_at": now_str(),
+        "input_id": str(uuid.uuid4()),
+        "result_input_id": str(uuid.uuid4()),
+    }
+    retrying = False
+    while True:
+        try:
+            stored = await native_operation("persist_execution_state", request)
+            break
+        except _core.NativeError as error:
+            if execution_id is None or error.args[:1] != ("EXECUTION_WRITE_BUSY",):
+                raise_business_fact_error(error)
+            if not retrying:
+                loguru.logger.warning(
+                    "执行结果写入被 SQLite 锁阻塞，将重试 account_id={} execution_id={}：{}",
+                    account_id,
+                    execution_id,
+                    error.args[1],
+                )
+                retrying = True
+            await clock_async_sleep(1.0)
     from axile.server.execution.notification_outbox import wake_notifications
 
     wake_notifications(stored["account_id"])

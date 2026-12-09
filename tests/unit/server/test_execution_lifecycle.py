@@ -315,14 +315,34 @@ def test_run_execution_task_uses_saved_result_without_finishing_twice(monkeypatc
     finished.assert_not_awaited()
 
 
-def test_queue_serializes_coalesced_rebalances_and_clear(native_database, monkeypatch) -> None:
-    """真实队列合并重复调仓，串行完成后用相同生命周期执行清仓。"""
+@pytest.mark.parametrize("write_locked", [False, True], ids=["normal", "result-write-locked"])
+def test_queue_serializes_coalesced_rebalances_and_clear(native_database, monkeypatch, write_locked) -> None:
+    """调仓结果落库后推进队列，包括写锁冲突后的重试。"""
     from axile.server.execution import clear_positions, dispatcher, intents
 
     monkeypatch.setattr("axile.server.core.db.database_path", lambda: str(native_database))
     monkeypatch.setattr(intents, "_wake", lambda _account_id: None)
-    started, release = asyncio.Event(), asyncio.Event()
+    waiting, release = asyncio.Event(), asyncio.Event()
     executed = []
+    write_attempts = []
+    native_operation = records.native_operation
+
+    async def write_record(name, request):
+        if name == "persist_execution_state" and request["execution_id"] == executed[0]:
+            write_attempts.append(request.copy())
+            if len(write_attempts) == 1:
+                raise records._core.NativeError("EXECUTION_WRITE_BUSY", "database is locked")
+        return await native_operation(name, request)
+
+    async def wait_to_retry(seconds):
+        assert seconds == 1.0
+        waiting.set()
+        await release.wait()
+
+    if write_locked:
+        monkeypatch.setattr(records, "native_operation", write_record)
+        monkeypatch.setattr(records, "clock_async_sleep", wait_to_retry)
+
     finished = AsyncMock(wraps=execution_lifecycle.mark_intent_finished)
     monkeypatch.setattr(execution_lifecycle, "mark_intent_finished", finished)
     algorithm = {"method": "SINGLE-MAKER", "params": {"max_wait_seconds": 30}}
@@ -341,8 +361,9 @@ def test_queue_serializes_coalesced_rebalances_and_clear(native_database, monkey
         await intents.promote_intent_to_running(execution_id, account_id)
         assert execution_registry.get_running_execution_id(1) == execution_id
         executed.append(execution_id)
-        started.set()
-        await release.wait()
+        if not write_locked:
+            waiting.set()
+            await release.wait()
         return await complete(execution_id)
 
     async def run_clear(account, execution_id, algorithm):
@@ -362,12 +383,17 @@ def test_queue_serializes_coalesced_rebalances_and_clear(native_database, monkey
         first = await execution_lifecycle.enqueue_execute_trade(1)
         task = asyncio.create_task(dispatcher._dispatch_account(1))
         try:
-            await asyncio.wait_for(started.wait(), timeout=2)
+            await asyncio.wait_for(waiting.wait(), timeout=2)
             second = await execution_lifecycle.enqueue_execute_trade(1)
             duplicate = await execution_lifecycle.enqueue_execute_trade(1)
             assert second.outcome == "created" and duplicate.outcome == "coalesced"
             assert first.execution_id != second.execution_id == duplicate.execution_id
             assert executed == [first.execution_id]
+            if write_locked:
+                running = await intents.get_intent(first.execution_id)
+                queued = await intents.get_intent(second.execution_id)
+                assert running.status == ExecutionTaskStatus.RUNNING
+                assert queued.status == ExecutionTaskStatus.QUEUED
         finally:
             release.set()
             await asyncio.wait_for(task, timeout=2)
@@ -375,6 +401,9 @@ def test_queue_serializes_coalesced_rebalances_and_clear(native_database, monkey
         clear = await execution_lifecycle.enqueue_empty_positions(1, algorithm=algorithm)
         await dispatcher._dispatch_account(1)
         assert executed == [first.execution_id, second.execution_id, clear.execution_id]
+        if write_locked:
+            first_write, retry_write = write_attempts
+            assert first_write == retry_write
         finished.assert_not_awaited()
         for execution_id in executed:
             intent = await intents.get_intent(execution_id)
