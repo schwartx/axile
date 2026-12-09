@@ -136,17 +136,31 @@ def test_exit_row_accounts_for_last_holding_return_and_fee():
     assert run(items, fee=0.001).points[-1].portfolio_return == pytest.approx(0.0989)
 
 
-def test_missing_exit_price_skips_but_portfolio_holds_and_recovers():
-    items = [obs(1), obs(2, {"B": 10.0}, {"B": 1.0}, 110), obs(3, {"A": 120.0, "B": 11.0}, {"B": 1.0}, 120)]
+def test_exit_price_fallback_does_not_use_rejected_or_future_observation():
+    items = [
+        obs(1),
+        obs(2, {"A": 115.0}, {"B": 1.0}, 105),  # 新合约缺价，旧仓仍延续
+        obs(3, {"B": 10.0}, {"B": 1.0}, 110),
+        obs(4, {"A": 120.0, "B": 11.0}, {"B": 1.0}, 120),
+    ]
     result = run(items)
-    assert result.skips.count == 1
-    assert result.skips.missing_ticks == 1
+    assert result.skips.count == result.skips.missing_ticks == 1
     assert result.skips.first_time == items[1].time.isoformat()
-    assert result.used_record_count == 2
-    # 跳过期间组合按 A 持仓延续，恢复点以 120 结算 A 退出行。
-    assert result.points[-1].portfolio_return == pytest.approx(0.2)
-    assert result.points[-1].difference == pytest.approx(0)
+    assert result.used_record_count == 3
+    assert result.points[-1].portfolio_return == pytest.approx(0.1)
+    assert result.points[-1].difference == pytest.approx(0.1)
     assert result.points[-1].account_return == pytest.approx(0.2)
+
+    built = build_wbt_input(items)
+    exit_row = built.frame[(built.frame["dt"] == items[2].time) & (built.frame["symbol"] == "A")].iloc[0]
+    assert exit_row["weight"] == 0
+    assert exit_row["price"] == 100
+    assert items[2].prices == {"B": 10.0}
+
+    account_only = calculate_performance(items, result.settings, "all", include_backtest=False)
+    assert [(point.date, point.account_return) for point in result.points] == [
+        (point.date, point.account_return) for point in account_only.points
+    ]
 
 
 def test_missing_target_is_not_a_clear():

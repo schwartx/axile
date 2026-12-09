@@ -92,6 +92,26 @@ def test_contract_roll_closes_old_contract_and_opens_new_one():
     assert result.points[-1].portfolio_return == pytest.approx(0.2969)
 
 
+@pytest.mark.parametrize("explicit_zero", [False, True])
+def test_contract_roll_continues_without_any_later_old_contract_quote(explicit_zero):
+    first = snapshot(0, 100)
+    roll = snapshot(24, 200, symbol="B")
+    last = snapshot(48, 220, symbol="B")
+    if explicit_zero:
+        for target in (roll.target, roll.target_weight, roll.target_units, roll.target_quantities):
+            target["A"] = 0.0
+    result = calculate([first, roll, last], fee=0.001)
+    assert result.used_record_count == result.target_used_record_count == 3
+    assert result.skips.count == result.target_skips.count == 0
+    # A 按 100 退出，B 按 200 买入，费用 0.30。此后数量账本的 B 盈利 20。
+    assert result.points[-2].portfolio_return == pytest.approx(-0.003)
+    assert result.points[-1].portfolio_return == pytest.approx(0.197)
+    # 权重账本买入 0.5 单位 B，此后盈利 10。期末恢复目标权重并支付名义金额 0.2 的换手费。
+    assert result.points[-2].target_portfolio_return == pytest.approx(-0.002)
+    assert result.points[-1].target_portfolio_return == pytest.approx((10 - 0.2 - 0.2 * 0.001) / 100)
+    assert roll.prices == {"B": 200}
+
+
 def test_missing_price_holds_old_quantity_until_recovery():
     first, missing, last = snapshot(0, 100), snapshot(1, 110, 2), snapshot(2, 120, 0)
     missing.prices = {}

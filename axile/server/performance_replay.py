@@ -9,7 +9,7 @@ if TYPE_CHECKING:
     from axile.server.performance import Observation
 
 
-ENGINE_VERSION = "equity-ledger-1"
+ENGINE_VERSION = "equity-ledger-2"
 
 
 @dataclass(frozen=True)

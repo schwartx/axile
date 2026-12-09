@@ -31,12 +31,14 @@ from axile.server.performance_analysis import (
 )
 from axile.server.performance_costs import daily_costs, project_execution, summarize, timestamp
 from axile.server.performance_details import CostQuery, read_costs
+from axile.server.performance_replay import ENGINE_VERSION
 from tests.unit.server._execution_test_support import build_account
 from tests.unit.server.test_initial_migration import _MIGRATIONS_DIR, _load_migration
 
 
-def test_version_16_returns_are_rebuilt_from_independent_equity(tmp_path, schema_template):
-    """旧日内相加结果在重启后失效，三个区间和卡片都发布新账本结果。"""
+@pytest.mark.parametrize("old_version", [{"logic_version": "16"}, {"engine_version": "equity-ledger-1"}])
+def test_old_returns_are_rebuilt_from_independent_equity(tmp_path, schema_template, old_version):
+    """旧版本在重启后失效，三个区间和卡片都发布新账本结果。"""
 
     async def check():
         async with database(tmp_path, schema_template, count=0) as (_, sessions, manager):
@@ -63,8 +65,8 @@ def test_version_16_returns_are_rebuilt_from_independent_equity(tmp_path, schema
                 ranges = (await session.execute(sa.select(snapshots.c.ranges))).scalar_one()
                 for value in ranges.values():
                     value["performance"]["points"][-1]["portfolio_return"] = 0.2
-                await session.execute(snapshots.update().values(logic_version="16", ranges=ranges))
-                await session.execute(states.update().values(logic_version="16"))
+                await session.execute(snapshots.update().values(ranges=ranges, **old_version))
+                await session.execute(states.update().values(**old_version))
                 await session.commit()
             assert (await snapshot(sessions))["status"] == "pending"
             await manager.start()
@@ -76,7 +78,7 @@ def test_version_16_returns_are_rebuilt_from_independent_equity(tmp_path, schema
                     assert rebuilt["status"] == "ready"
                     assert rebuilt["snapshot_id"] != original["snapshot_id"]
                     assert rebuilt["logic_version"] == LOGIC_VERSION
-                    assert rebuilt["engine_version"] == "equity-ledger-1"
+                    assert rebuilt["engine_version"] == ENGINE_VERSION
                     assert rebuilt["result"]["points"][-1]["portfolio_return"] == pytest.approx(0.21)
                 summary = (await read_performance_summaries(session, [2]))[2]
                 assert summary.snapshot_id == rebuilt["snapshot_id"]
