@@ -69,7 +69,7 @@ def get_settings():
     """返回规则与最近调度结果。"""
     value = service.settings()
     last = service.root() / "last-run.json"
-    return {**value, "last_run": json.loads(last.read_text()) if last.exists() else None}
+    return {**value, "last_run": json.loads(last.read_text(encoding="utf-8")) if last.exists() else None}
 
 
 @router.put("/settings", response_model=None)
