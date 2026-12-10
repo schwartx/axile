@@ -7,7 +7,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from enum import StrEnum
-from typing import Any, cast, override
+from typing import Any, Literal, cast, override
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -444,7 +444,7 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
         super()._validate_input(standard_input)
 
     @override
-    def get_account_assets(self) -> UnifiedAccountAssets:
+    def get_account_assets(self, *, positions: Literal["local", "broker"] = "broker") -> UnifiedAccountAssets:
         return self._get_account_assets(valuation_cache_only=self._position_valuation_cache_only)
 
     @override

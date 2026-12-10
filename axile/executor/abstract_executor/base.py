@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from axile.executor.abstract_executor.capability import AbstractExecutorCapabilityMixin
 from axile.executor.abstract_executor.execution import AbstractExecutorExecutionMixin
@@ -106,9 +106,9 @@ class AbstractExecutor(
         """
 
     @abstractmethod
-    def get_account_assets(self) -> UnifiedAccountAssets:
+    def get_account_assets(self, *, positions: Literal["local", "broker"] = "broker") -> UnifiedAccountAssets:
         """
-        获取账户资产快照.
+        获取账户资产快照。CTP 按 positions 选择持仓来源，其他渠道沿用原读取方式。
 
         Returns
         -------

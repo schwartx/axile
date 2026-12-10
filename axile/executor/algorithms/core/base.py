@@ -204,7 +204,7 @@ class ExecutorProtocol(Protocol):
         """为当前执行持久化一条审计事件."""
         ...
 
-    def get_account_assets(self) -> UnifiedAccountAssets:
+    def get_account_assets(self, *, positions: Literal["local", "broker"] = "broker") -> UnifiedAccountAssets:
         """获取账户资产."""
         ...
 
