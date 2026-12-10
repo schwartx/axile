@@ -34,7 +34,10 @@ def market(config, monkeypatch):  # noqa: F811
                     YdPosition=volume,
                     TodayPosition=0,
                 )
-                for instrument, volume in [(case.symbol, case.volume), ("bu2612", case.other_volume)]
+                for instrument, volume in [
+                    (case.symbol, case.volume),
+                    (getattr(case, "other_symbol", "bu2612"), case.other_volume),
+                ]
                 if volume
             ]
         if name == "ReqQryOrder":
@@ -53,14 +56,19 @@ def market(config, monkeypatch):  # noqa: F811
 )
 def test_first_single_maker_order_uses_one_account_observation(market, start, target, other, stale, monkeypatch):
     owner, symbol = market.owner, market.symbol
-    if start == 3:
+    if start == 3 or other:
         symbol = market.symbol = "c2703"
         owner._instruments[symbol] = SimpleNamespace(
             ExchangeID="DCE", ProductID="c", PriceTick=1, VolumeMultiple=10, ProductClass=td.THOST_FTDC_PC_Futures
         )
         owner._quotes[symbol] = fresh_quote(symbol, owner._trading_day)
         owner._subscription_acks.add(symbol)
-    owner._instruments["bu2612"].VolumeMultiple = 10
+    other_symbol = market.other_symbol = "m2705"
+    owner._instruments[other_symbol] = SimpleNamespace(
+        ExchangeID="DCE", ProductID="m", PriceTick=1, VolumeMultiple=10, ProductClass=td.THOST_FTDC_PC_Futures
+    )
+    owner._quotes[other_symbol] = fresh_quote(other_symbol, owner._trading_day)
+    owner._subscription_acks.add(other_symbol)
     market.volume = start
     owner.set_audit_context({"execution_id": "E", "trigger_source": "portfolio_calculation"})
     owner.get_account_assets()
@@ -70,7 +78,7 @@ def test_first_single_maker_order_uses_one_account_observation(market, start, ta
         channel_type=owner.channel_type,
         account_config=owner.account_config,
         target_mode="quantity",
-        curr_target={symbol: target, "bu2612": other},
+        curr_target={symbol: target, other_symbol: other},
         algorithm={"method": "SINGLE-MAKER"},
     )
 
@@ -87,7 +95,7 @@ def test_first_single_maker_order_uses_one_account_observation(market, start, ta
             FrontID=owner._front_id,
             SessionID=owner._session_id,
             OrderRef=req.OrderRef,
-            ExchangeID=owner._instruments[symbol].ExchangeID,
+            ExchangeID=owner._instruments[req.InstrumentID].ExchangeID,
             OrderSysID=req.OrderRef,
             Direction=req.Direction,
             OrderPriceType=req.OrderPriceType,
@@ -100,22 +108,36 @@ def test_first_single_maker_order_uses_one_account_observation(market, start, ta
             CombOffsetFlag=req.CombOffsetFlag,
         )
         owner._on_order(row)
-        owner._on_trade(SimpleNamespace(**vars(row), TradeID=req.OrderRef, Price=req.LimitPrice, Volume=1))
+        owner._on_trade(
+            SimpleNamespace(
+                **vars(row), TradeID=req.OrderRef, OffsetFlag=req.CombOffsetFlag, Price=req.LimitPrice, Volume=1
+            )
+        )
         return 0
 
+    projected = []
+    read = owner.get_account_assets
+
+    def record_assets(**kwargs):
+        assets = read(**kwargs)
+        if assets.source == "ctp_local_positions":
+            projected.append((owner.get_current_volume(symbol, assets), owner.get_current_volume(other_symbol, assets)))
+        return assets
+
+    monkeypatch.setattr(owner, "get_account_assets", record_assets)
     owner._trader_api.ReqOrderInsert.side_effect = fill
     output = owner._execution_engine().run(command)
     if stale:
         assert output.symbol_results[symbol].position_confirmed is False
-        assert output.symbol_results["bu2612"].status == "BLOCKED"
-        assert market.calls.count("ReqOrderInsert") == 1
+        assert output.symbol_results[other_symbol].status == "SUCCEEDED"
+        assert market.calls.count("ReqOrderInsert") == 2
         return
     assert output.success, (output.error, output.symbol_results)
     assert market.calls[:3] == ["ReqQryTradingAccount", "ReqQryInvestorPosition", "ReqOrderInsert"]
     assert market.calls.count("ReqOrderInsert") == abs(target - start) + other
     assert "ReqQryOrder" not in market.calls
     result = output.symbol_results[symbol]
-    second = output.symbol_results["bu2612"]
+    second = output.symbol_results[other_symbol]
     assert second.final_volume == other
     assert second.status == ("SUCCEEDED" if other else "NOOP")
     assert result.final_volume == target
@@ -124,8 +146,10 @@ def test_first_single_maker_order_uses_one_account_observation(market, start, ta
         first = market.calls.index("ReqOrderInsert")
         last = len(market.calls) - 1 - market.calls[::-1].index("ReqOrderInsert")
         assert market.calls[last + 1 :] == ["ReqQryTradingAccount", "ReqQryInvestorPosition"]
+        assert market.calls.count("ReqQryInvestorPosition") == 2
         if start:
-            assert "ReqQryInvestorPosition" in market.calls[first + 1 : last]
+            assert (0, 0) in projected
+            assert "ReqQryTradingAccount" in market.calls[first + 1 : last]
         return
     assert market.calls[3:] == ["ReqOrderInsert"] * (abs(target - start) - 1) + [
         "ReqQryTradingAccount",

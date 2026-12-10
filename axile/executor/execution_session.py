@@ -10,7 +10,7 @@ import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Literal, cast
 
 from axile.common.logging import LogComponent, bind_log_context
 from axile.common.order_param_model import OrderParamModel
@@ -72,6 +72,7 @@ class ExecutionSession:
         self.memory: ObjectDict = {}
         self.trade_rule: ObjectDict = {}
         self.defer_final_position = False
+        self.read_local_position_assets: Callable[[], UnifiedAccountAssets] | None = None
         self.cached_position_assets: Callable[[], UnifiedAccountAssets | None] | None = None
         self.futures_order: tuple[OrderDirection, str, bool] | None = None
         self.audit_context: AuditContext = {}
@@ -301,12 +302,18 @@ class ExecutionSession:
         confirm = getattr(self._owner, "position_after_close", None)
         return None if confirm is None else confirm(self, tracker, direction, current, target, assets)
 
-    def get_account_assets(self, *, force_refresh: bool = False) -> UnifiedAccountAssets:
+    def get_account_assets(
+        self, *, force_refresh: bool = False, positions: Literal["local", "broker"] | None = None
+    ) -> UnifiedAccountAssets:
         """获取账户资产快照."""
-        if not force_refresh and self.cached_position_assets is not None:
+        if positions == "local" and self.read_local_position_assets is not None:
+            return self.read_local_position_assets()
+        if positions is None and not force_refresh and self.cached_position_assets is not None:
             assets = self.cached_position_assets()
             if assets is not None:
                 return assets
+            if self.read_local_position_assets is not None:
+                return self.read_local_position_assets()
         return self._owner.get_account_assets()
 
     def get_market_data(self) -> UnifiedPriceData | None:
