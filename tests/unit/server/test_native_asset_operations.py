@@ -106,6 +106,24 @@ def test_latest_trusted_filters_before_selection_and_preserves_evidence(asset_da
     assert position["audit_evidence"]["invalid_fields"]["avg_price"] == "bad"
 
 
+def test_notification_uses_last_priced_position_per_symbol(asset_database):
+    def save(symbol, value, account_id=1):
+        _save(
+            asset_database,
+            {"total_asset": 500, "positions": [{"symbol": symbol, "volume": 2, "market_value": value}]},
+            account_id=account_id,
+        )
+
+    save("A", 180)
+    save("B", 40)
+    save("A", 210)
+    save("A", None)
+    save("A", 999, account_id=2)
+    latest = _call(asset_database, "asset_snapshot_latest", {"account_id": 1, "include_unit_values": True})
+    assert latest["unit_values"] == {"A": 105, "B": 20}
+    assert latest["assets"]["positions"][0]["market_value"] is None
+
+
 def test_snapshot_read_rejects_foreign_manual_reference_and_incomplete_positions(asset_database):
     first = _save(asset_database, {"total_asset": 0, "positions": [{"symbol": "A", "volume": 1}]})
     other = _save(asset_database, {"total_asset": 100}, account_id=2)

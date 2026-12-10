@@ -12,6 +12,7 @@ from axile.server.execution import notification_assets
 def test_notification_uses_one_trusted_snapshot_stage(monkeypatch):
     snapshot = {
         "id": 7,
+        "unit_values": {"T2703": 105},
         "account_id": 1,
         "source": "manual",
         "execution_id": None,
@@ -25,8 +26,8 @@ def test_notification_uses_one_trusted_snapshot_stage(monkeypatch):
             SimpleNamespace(id=1, execution_notification_code="configured"),
         )
     )
-    assert result == {key: snapshot[key] for key in ("id", "created_at", "assets")}
-    latest.assert_awaited_once_with(1)
+    assert result == {key: snapshot[key] for key in ("id", "created_at", "assets", "unit_values")}
+    latest.assert_awaited_once_with(1, include_unit_values=True)
 
 
 @pytest.mark.parametrize("account_id,code", [(None, "configured"), (1, None), (1, "")])
@@ -56,4 +57,4 @@ def test_no_snapshot_or_failed_read_does_not_block_execution(monkeypatch, failur
         )
         is None
     )
-    latest.assert_awaited_once_with(1)
+    latest.assert_awaited_once_with(1, include_unit_values=True)

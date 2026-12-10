@@ -378,3 +378,43 @@ def test_notification_success_callback_failure_does_not_escape(monkeypatch):
         channel_type=TradeChannel("ctp"),
     )
     notifications.dispatch_execution_notification(source, output, None, "def notify(context): pass", None)
+
+
+def test_notification_uses_previous_unit_value_for_missing_positions():
+    source = _NotificationSource()
+
+    def position(symbol, value):
+        return Position(
+            symbol=symbol,
+            volume=3,
+            available_volume=2,
+            direction=PositionDirection.SHORT,
+            market_value=value,
+        )
+
+    output = UnifiedStandardOutput(
+        account_assets=UnifiedAccountAssets(
+            available_cash=20,
+            total_asset=1000,
+            market_value=None,
+            positions=[position("T2703", None), position("ag2703", 50)],
+        ),
+        status=ExecutionStatus.SUCCEEDED,
+        channel_type=TradeChannel("demo"),
+    )
+    snapshot = {"unit_values": {"T2703": 20}}
+
+    def card():
+        return build_execute_results_feishu_card(source, output, notification_snapshot=snapshot)["data"][
+            "template_variable"
+        ]
+
+    before = to_payload(output, mode="json")
+    variables = card()
+    assert variables["market_value"] == "110.00"
+    assert [row["rate"] for row in variables["positions"]] == ["6.00%", "5.00%"]
+    assert to_payload(output, mode="json") == before
+    output.account_assets.positions[1].market_value = None
+    variables = card()
+    assert variables["market_value"] == "暂无有效行情"
+    assert [row["rate"] for row in variables["positions"]] == ["6.00%", "—"]

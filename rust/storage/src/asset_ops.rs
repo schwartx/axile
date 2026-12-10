@@ -419,7 +419,31 @@ pub(crate) fn read_input_asset_observations(
 pub fn asset_snapshot_latest(path: &str, request: &Value) -> Result<Value, AnalysisError> {
     let account_id = integer(request, "account_id")?;
     crate::with_read_snapshot(Path::new(path), |connection| {
-        crate::assets::latest(connection, account_id).map_err(AnalysisError::from)
+        let mut snapshot = crate::assets::latest(connection, account_id)?;
+        if !snapshot.is_null() && request["include_unit_values"] == true {
+            // 同一标的最近一次有效市值除以当时数量，得到已含乘数的单位持仓价值。
+            let query = format!(
+                "SELECT p.symbol,p.market_value/p.volume,MAX(s.id)
+                 FROM account_asset_snapshot s
+                 JOIN business_asset_snapshot a ON a.asset_id=s.asset_fact_id
+                 JOIN business_asset_position p ON p.asset_id=a.asset_id
+                 WHERE s.account_id=?1 AND a.observation_valid AND ({})
+                   AND p.symbol IS NOT NULL AND p.market_value>0 AND p.volume>0
+                 GROUP BY p.symbol",
+                crate::assets::OWNER_VALID
+            );
+            let mut statement = connection.prepare(&query).map_err(sql)?;
+            let mut rows = statement.query([account_id]).map_err(sql)?;
+            let mut unit_values = Map::new();
+            while let Some(row) = rows.next().map_err(sql)? {
+                unit_values.insert(
+                    row.get(0).map_err(sql)?,
+                    json!(row.get::<_, f64>(1).map_err(sql)?),
+                );
+            }
+            snapshot["unit_values"] = Value::Object(unit_values);
+        }
+        Ok(snapshot)
     })
 }
 
