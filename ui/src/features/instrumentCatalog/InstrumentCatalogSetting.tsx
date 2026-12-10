@@ -2,7 +2,7 @@ import { ChevronDown, Database, Search } from 'lucide-react'
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { CenteredModal } from '@/components/ui/CenteredModal'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
-import { Row } from '@/features/account/editUi'
+import { AdvancedSettingRow, advancedButton } from '@/features/init/AdvancedSettingRow'
 import { CatalogDownload, catalogButton } from './CatalogDownload'
 import { contractKey, deleteCatalogEntry, getCatalogPage, type CatalogPage, type ContractSpec } from './catalogApi'
 import { inputStyle } from './ProductPicker'
@@ -13,13 +13,13 @@ const productGrid = 'grid grid-cols-[minmax(0,1fr)_3.25rem_4.5rem_3.75rem] items
 
 export function InstrumentCatalogSetting() {
   const [open, setOpen] = useState(false)
-  return <Row label="期货合约资料" span>
+  return <AdvancedSettingRow label="期货合约资料">
     <button type="button" aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(true)}
-      className="inline-flex h-10 shrink-0 cursor-pointer items-center gap-2 rounded-[9px] border border-ink-3/30 bg-surface px-3 text-[14px] font-medium text-ink-1 transition-colors duration-150 hover:border-ink-3/50 hover:bg-fill focus-visible:outline-2 focus-visible:outline-accent motion-reduce:transition-none">
-      <Database size={16} aria-hidden />管理合约资料
+      className={advancedButton}>
+      <Database size={15} aria-hidden />管理合约资料
     </button>
     <InstrumentCatalogModal open={open} onClose={() => setOpen(false)} />
-  </Row>
+  </AdvancedSettingRow>
 }
 
 function InstrumentCatalogModal({ open, onClose }: { open: boolean; onClose: () => void }) {

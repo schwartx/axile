@@ -13,7 +13,6 @@ import { signalHoldingPreviewRows } from '@/features/account/holdingDetailModel'
 import { formatBeijingTimestamp, formatObservedAt, formatRecentExecution } from '@/lib/scheduleTime'
 import { portfolioMarketDescriptor } from '@/features/portfolio/portfolioMarkets'
 import { describeCron } from '@/features/setup/cron'
-import { TimerQuickModal } from '@/features/setup/TimerQuickModal'
 import { getSignalConfig, getSignalRecords } from '@/features/signal/signalApi'
 import { SignalPnl } from '@/features/signal/SignalPnl'
 import { SignalOrderInstructions, SignalRecordList, signalResultLabel } from '@/features/signal/SignalRecordList'
@@ -60,7 +59,7 @@ export function SignalAccountDetail({ item }: { item: AccountDashboardItem }) {
   const nextRun = usePolling(useCallback((signal: AbortSignal) => getNextRun(id, signal), [id]),
     { queryKey: `account:${id}:next-run`, intervalMs: 30000, enabled: item.is_scheduled })
   const refreshAccounts = useDomainStore((state) => state.refreshAccounts)
-  const [editing, setEditing] = useState<'basic' | 'leverage' | 'copy' | 'timer' | null>(null)
+  const [editing, setEditing] = useState<'basic' | 'leverage' | 'copy' | null>(null)
   const closeSettings = () => setEditing(null)
   const refreshSettings = () => {
     closeSettings()
@@ -253,8 +252,7 @@ export function SignalAccountDetail({ item }: { item: AccountDashboardItem }) {
       </Card>
 
       <AutomaticExecutionCard
-        onAdjust={() => setEditing('timer')}
-        adjustDisabledReason={!account.data || !market ? '账户配置或市场能力暂不可用' : undefined}
+        accountId={id}
         rhythm={account.loading ? null : cron
           ? `${rhythm ?? '自定义执行节奏'} · ${supplement ? `补发 ${supplement.count} 次` : '未设置补发'}`
           : '—'}
@@ -274,14 +272,5 @@ export function SignalAccountDetail({ item }: { item: AccountDashboardItem }) {
       </div>
       <Card className="overflow-hidden"><SignalRecordList poll={records} compact /></Card>
     </section>
-    {market && account.data && <TimerQuickModal open={editing === 'timer'} accountId={id} accountName={item.name}
-      tradeChannel={item.trade_channel} scheduleChannel={market.channel} isStarted={isStarted}
-      cronExpr={cron ?? ''} supplement={supplement} channelOptions={account.data.channel_options} onClose={closeSettings}
-      onSaved={(updated) => {
-        runtime.acceptSaved(updated.runtime_sync)
-        void account.refresh()
-        void nextRun.refresh()
-        void refreshAccounts()
-      }} />}
   </>
 }

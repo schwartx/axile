@@ -1,7 +1,7 @@
 /**
  * 账户定时子页 /accounts/:id/edit/timer。
  *
- * 完整 :component:`TimerEditor`；标题与当前配置经 ``leading`` 进入左列，预览从标题通高。
+ * 标题和保存说明居左，当前节奏显示在自动执行开关旁，右列为排程预览。
  * 保存与取消都不离开本页。
  */
 
@@ -31,7 +31,6 @@ import {
   EditError,
   EditLoading,
   EditSaveBar,
-  EditSynopsis,
 } from '@/features/account/editUi'
 
 export function AccountEditTimerPage() {
@@ -103,9 +102,9 @@ export function AccountEditTimerPage() {
   ] : []
 
   // 与总览入口同构摘要（随草稿变）。
-  const timerSummary = !cronNext.trim()
-    ? '已关 · 仅手动'
-    : (describeCron(scheduleKind, cronNext, descriptor.schedule.night, gmSessions) ?? '自定义执行节奏')
+  const timerSummary = cronNext.trim()
+    ? describeCron(scheduleKind, cronNext, descriptor.schedule.night, gmSessions) ?? '自定义执行节奏'
+    : undefined
 
   const save = () => {
     if (err) return toast(`执行节奏有误：${err}`)
@@ -118,7 +117,7 @@ export function AccountEditTimerPage() {
   }
 
   // 宽视口下撑起高度链（h-full → flex-1 min-h-0），让 TimerEditor 的预览右列通高；
-  // 标题 / 当前配置经 leading 进左列，预览与标题顶对齐。
+  // 标题和说明经 leading 进左列，预览与标题顶对齐。
   // 此页不叠加外壳的底部留白，EditSaveBar 按实际高度占位；窄视口保持自然流。
   return (
     <section className="px-4 pt-2 md:px-5 min-[1120px]:flex min-[1120px]:h-full min-[1120px]:flex-col">
@@ -130,13 +129,14 @@ export function AccountEditTimerPage() {
           nightSchedule={descriptor.schedule.night}
           value={timer}
           layout="page"
+          scheduleSummary={timerSummary}
           leading={(
             <>
               {title}
-              <EditSynopsis note={signal ? '时间均为北京时间。绑定组合后按计划执行，按通知设置推送信号。'
-                : '时间均为北京时间；保存只更新自动执行计划，不改启停状态。'}>
-                {timerSummary}
-              </EditSynopsis>
+              <p className="mt-2 text-sm leading-5 text-ink-2">
+                {signal ? '时间均为北京时间。绑定组合后按计划执行，按通知设置推送信号。'
+                  : '时间均为北京时间。保存执行计划后，账户保留当前启停状态。'}
+              </p>
               <RuntimeSyncStatus runtime={runtime} disabled={saving} accountId={accountId} />
             </>
           )}

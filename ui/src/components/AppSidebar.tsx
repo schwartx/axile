@@ -4,7 +4,6 @@ import { matchPath, useLocation } from 'react-router'
 import {
   Activity,
   Bell,
-  BellRing,
   ChartCandlestick,
   ChartLine,
   CircleUserRound,
@@ -17,6 +16,7 @@ import {
   LayoutDashboard,
   Link2,
   Plug,
+  BellRing,
   Settings2,
   TableProperties,
   UserRoundPlus,
@@ -60,6 +60,13 @@ const SETTINGS_NAV: RailItem[] = [
   { label: '系统告警', icon: BellRing, to: '/settings', active: pathname => pathname === '/settings' || pathname === '/settings/notification' },
   { label: '高级设置', icon: Settings2, to: '/settings/advanced', active: pathname => pathname === '/settings/advanced' },
 ]
+function sidebarDestination(to: string, location: ReturnType<typeof useLocation>) {
+  if (to !== '/settings' && to !== '/settings/advanced') return { to }
+  const params = new URLSearchParams(location.search)
+  params.set('settings', to === '/settings' ? 'alert' : 'advanced')
+  return { to: { pathname: location.pathname, search: params.toString(), hash: location.hash },
+    state: { ...location.state, openedSettings: true }, viewTransition: false, preventScrollReset: true, 'aria-haspopup': 'dialog' as const }
+}
 const CREATE_NAV: RailItem[] = [
   { label: '新建账户', icon: UserRoundPlus, to: '/setup/acct/channel', active: () => false },
   { label: '新建组合', icon: FolderPlus, to: '/portfolios?new=1', active: () => false },
@@ -132,11 +139,12 @@ function GlobalSettingsNav({ phase, dense }: { phase: SettingsMovePhase; dense: 
 }
 
 function RailLink({ item }: { item: RailItem }) {
-  const { pathname, hash } = useLocation()
+  const location = useLocation()
+  const { pathname, hash } = location
   const active = item.active(pathname, hash)
   const Icon = item.icon
   return <Tooltip content={item.label}>
-    <Link to={item.to} aria-label={item.label} aria-current={active ? 'page' : undefined}
+    <Link {...sidebarDestination(item.to, location)} aria-label={item.label} aria-current={active ? 'page' : undefined}
       className={`${RAIL_LINK} ${active ? RAIL_ACTIVE : 'text-ink-2'}`}>
       <Icon size={18} aria-hidden />
     </Link>
@@ -167,23 +175,23 @@ function SidebarRail({ accountName, accountLinks }: { accountName: string | null
 
   return <nav aria-label="功能导航" className="hidden min-h-0 flex-1 flex-col items-center gap-2 overflow-y-auto py-0.5 md:flex">
     {MAIN_NAV.map(item => <RailLink key={item.label} item={item} />)}
-    {SETTINGS_NAV.map(item => <RailLink key={item.label} item={item} />)}
-    {accountName !== null && <>
-      <div className="my-1 w-6 shrink-0 border-t border-line" aria-hidden />
-      <Tooltip content={`当前账户 · ${accountName}`}>
-        <button ref={trigger} type="button" popoverTarget={ACCOUNT_POPOVER_ID} aria-label={`当前账户 · ${accountName}`}
-          aria-current={accountActive ? 'location' : undefined}
-          className={`${RAIL_LINK} ${accountActive ? RAIL_ACTIVE : 'text-ink-2'}`}>
-          <CircleUserRound size={18} aria-hidden />
-        </button>
-      </Tooltip>
-      <div id={ACCOUNT_POPOVER_ID} ref={panel} popover="auto" onToggle={placeAccountPanel}
-        className="fixed inset-auto left-16 m-0 max-h-[calc(100dvh-1rem)] w-60 overflow-y-auto rounded-xl border border-line bg-popover p-2 text-ink-1 shadow-[0_12px_32px_rgba(0,0,0,0.16)]">
-        <div className="mb-1 border-b border-line px-2.5 pt-1 pb-2 text-sm font-semibold break-words">{accountName}</div>
-        {accountLinks}
-      </div>
-    </>}
+    {SETTINGS_NAV.filter(item => item.to !== '/settings').map(item => <RailLink key={item.label} item={item} />)}
     <div className="mt-auto flex flex-col items-center gap-2 pt-2">
+      {accountName !== null && <>
+          <Tooltip content={`当前账户 · ${accountName}`}>
+            <button ref={trigger} type="button" popoverTarget={ACCOUNT_POPOVER_ID} aria-label={`当前账户 · ${accountName}`}
+              aria-current={accountActive ? 'location' : undefined}
+              className={`${RAIL_LINK} ${accountActive ? RAIL_ACTIVE : 'text-ink-2'}`}>
+              <CircleUserRound size={18} aria-hidden />
+            </button>
+          </Tooltip>
+          <div id={ACCOUNT_POPOVER_ID} ref={panel} popover="auto" onToggle={placeAccountPanel}
+            className="fixed inset-auto left-16 m-0 max-h-[calc(100dvh-1rem)] w-60 overflow-y-auto rounded-xl border border-line bg-popover p-2 text-ink-1 shadow-[0_12px_32px_rgba(0,0,0,0.16)]">
+            <div className="mb-1 border-b border-line px-2.5 pt-1 pb-2 text-sm font-semibold break-words">{accountName}</div>
+            {accountLinks}
+          </div>
+          <div className="my-1 w-6 shrink-0 border-t border-line" aria-hidden />
+      </>}
       {CREATE_NAV.map(item => <RailLink key={item.label} item={item} />)}
     </div>
   </nav>
@@ -218,8 +226,8 @@ function NavItem({ item, dense = false }: { item: NavItemSpec; dense?: boolean }
 
   return (
     <Link
-      to={item.to}
       viewTransition={!sameAccountSettings}
+      {...sidebarDestination(item.to, location)}
       aria-current={active ? 'page' : undefined}
       className={`app-nav-link relative flex items-center gap-2 px-2.5 text-[14px] transition-[height,color] duration-200 motion-reduce:transition-none ${dense ? 'h-[30px]' : 'h-8.5'} ${
         active ? 'font-[550] text-ink-1' : 'text-ink-2 hover:text-ink-1'

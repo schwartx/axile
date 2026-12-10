@@ -42,7 +42,7 @@ export function AccountConfigDialog({ accountId, accountName, title, patch, prep
       closeDisabled={saving}
       widthClassName="w-[540px]"
       footer={
-        <div className="mt-1 flex justify-end gap-2.5 border-t border-line px-[22px] py-3.5">
+        <div className="flex justify-end gap-2.5 border-t border-line px-4 py-3 sm:px-5">
           <button type="button" onClick={onClose} disabled={saving}
             className="cursor-pointer rounded-[9px] border border-line bg-surface px-4 py-2 text-sm text-ink-2 disabled:opacity-45">
             取消

@@ -71,15 +71,15 @@ export function AccountBasicDialog({ accountId, name, remark, notification, onCl
 
   return <AccountConfigDialog accountId={accountId} accountName={baseline.name} title="基本信息"
     patch={patch} preparePatch={preparePatch} onClose={onClose} onSaved={onSaved}>
-    <label className="grid gap-1 text-sm text-ink-2">
-      名称
-      <input className={TEXT} value={draftName} required aria-invalid={!trimmedName}
+    <div className="grid gap-1.5">
+      <label htmlFor={`${nameErrorId}-input`} className="text-sm text-ink-1">名称</label>
+      <input id={`${nameErrorId}-input`} className={TEXT} value={draftName} required aria-invalid={!trimmedName}
         aria-describedby={trimmedName ? undefined : nameErrorId} onChange={event => setName(event.target.value)} />
-    </label>
-    {!trimmedName && <p id={nameErrorId} className="text-xs text-warn">名称不能为空</p>}
-    <label className="grid gap-1 text-sm text-ink-2">
-      备注
-      <input className={TEXT} value={draftRemark} placeholder="可选" onChange={event => setRemark(event.target.value)} />
+      {!trimmedName && <p id={nameErrorId} className="text-xs text-warn">名称不能为空</p>}
+    </div>
+    <label className="grid gap-1.5">
+      <span className="flex items-baseline gap-2 text-sm text-ink-1">备注<span className="text-xs text-ink-3">可选</span></span>
+      <input className={TEXT} value={draftRemark} onChange={event => setRemark(event.target.value)} />
     </label>
     {savedNotification && status && <section className="space-y-2 border-t border-line pt-3">
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-sm">

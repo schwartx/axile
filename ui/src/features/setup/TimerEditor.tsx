@@ -5,11 +5,12 @@ import { ErrorNotice } from '@/components/ui/ErrorNotice'
  * 总开关 + 快捷|高级|自定义 + 补发 + 排程预览。
  * ``layout='step'``（默认，窄栏）：单栏，预览在底部。
  * ``layout='page'``（账户编辑页与向导「定时」步）：两列通高；左列可插入 ``leading``
- * （标题 / 当前配置），预览从标题行起与左列顶对齐，条数按右栏高度自适应。
+ * （标题 / 说明），预览从标题行起与左列顶对齐，条数按右栏高度自适应。
  * 动效与 :component:`AcctTimer` 原实现一致：panel-fade / grid 展开 / Segmented 滑块。
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
+import { AccessibilitySwitch } from '@/components/ui/AccessibilitySwitch'
 import { useReadRecovery } from '@/lib/hooks/useReadRecovery'
 import { GMSessionControls } from '@/features/setup/GMSessionControls'
 import { SupplementControls } from '@/features/setup/SupplementControls'
@@ -53,26 +54,20 @@ const PREVIEW_CASCADE_DELAY_STEP = 16
 const PREVIEW_CASCADE_DELAY_MAX = 160
 const PREVIEW_CASCADE_SETTLE_MS = 380
 
-/** 自动调仓总开关（accent，与成败红绿解耦）。 */
-function Switch({ on, ariaLabel, onClick }: { on: boolean; ariaLabel: string; onClick: () => void }) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-label={ariaLabel}
-      aria-checked={on}
-      onClick={onClick}
-      className={`relative h-[27px] w-[46px] flex-none rounded-full transition-colors ${MOTION_LAYOUT} ${
-        on ? 'bg-accent' : 'bg-border-strong'
-      }`}
-    >
-      <span
-        className={`absolute top-[3px] h-[21px] w-[21px] rounded-full bg-surface shadow transition-all ${MOTION_LAYOUT} ${
-          on ? 'left-[22px]' : 'left-[3px]'
-        }`}
-      />
-    </button>
-  )
+function ScheduleSwitchRow({ label, description, checked, onChange }: {
+  label: string
+  description: string
+  checked: boolean
+  onChange: (checked: boolean) => void
+}) {
+  const id = useId()
+  return <div className="flex items-center justify-between gap-4 border-b border-line py-3">
+    <div className="min-w-0">
+      <div id={id} className="text-sm font-medium text-ink-1">{label}</div>
+      <div id={`${id}-description`} className="mt-0.5 text-[13px] leading-5 text-ink-3">{description}</div>
+    </div>
+    <AccessibilitySwitch labelledBy={id} describedBy={`${id}-description`} checked={checked} onChange={onChange} />
+  </div>
 }
 
 export interface TimerEditorProps {
@@ -90,10 +85,11 @@ export interface TimerEditorProps {
    */
   layout?: 'page' | 'step'
   /**
-   * ``layout='page'`` 时插入左列顶部，与预览顶对齐。账户编辑页传入标题和当前配置；
+   * ``layout='page'`` 时插入左列顶部，与预览顶对齐。账户编辑页传入标题和说明；
    * 向导传入 kicker / 标题 / 引导语。
    */
   leading?: ReactNode
+  scheduleSummary?: string
 }
 
 /**
@@ -123,7 +119,7 @@ function calendarSummary(preview: SchedulePreview | null): { text: string; warni
   }
 }
 
-export function TimerEditor({ tradeChannel, scheduleChannel = tradeChannel, scheduleKind, nightSchedule, value, onChange, layout = 'step', leading }: TimerEditorProps) {
+export function TimerEditor({ tradeChannel, scheduleChannel = tradeChannel, scheduleKind, nightSchedule, value, onChange, layout = 'step', leading, scheduleSummary }: TimerEditorProps) {
   const v = value
   const signalChannel = tradeChannel === SIGNAL_CHANNEL
   const autoLabel = signalChannel ? '自动执行' : '自动调仓'
@@ -439,9 +435,9 @@ export function TimerEditor({ tradeChannel, scheduleChannel = tradeChannel, sche
     <>
       <ScheduleFields value={v} patch={patch} scheduleKind={scheduleKind} nightSchedule={nightSchedule}
         rawErr={rawErr} tabFade={tabFade} nightControls={nightSchedule ? (
-          <div className="mt-4 flex items-center gap-3">
-            <Switch ariaLabel={nightSchedule.label} on={v.nightOn} onClick={() => patch({ nightOn: !v.nightOn })} />
-            <div><div className="text-sm font-[640]">{nightSchedule.label}</div><div className="text-xs text-ink-3">{nightSchedule.range_label}</div></div>
+          <div className="mt-3">
+            <ScheduleSwitchRow label={nightSchedule.label} description={nightSchedule.range_label}
+              checked={v.nightOn} onChange={(nightOn) => patch({ nightOn })} />
           </div>
         ) : undefined} />
 
@@ -565,13 +561,8 @@ export function TimerEditor({ tradeChannel, scheduleChannel = tradeChannel, sche
   )
 
   const switchRow = (
-    <div className="flex items-center gap-3">
-      <Switch ariaLabel={autoLabel} on={v.autoOn} onClick={() => patch({ autoOn: !v.autoOn })} />
-      <div>
-        <div className="text-sm font-[640]">{autoLabel}{v.autoOn ? '已开' : '已关'}</div>
-        <div className="text-xs text-ink-3">{v.autoOn ? '按下面的节奏自动执行' : '仅手动 / 外接触发'}</div>
-      </div>
-    </div>
+    <ScheduleSwitchRow label={autoLabel} checked={v.autoOn} onChange={(autoOn) => patch({ autoOn })}
+      description={v.autoOn ? scheduleSummary ?? '按下方节奏自动执行' : '仅手动 / 外接触发'} />
   )
 
   const autoOnCollapse = (children: ReactNode) => (
@@ -596,8 +587,8 @@ export function TimerEditor({ tradeChannel, scheduleChannel = tradeChannel, sche
       <div className="min-[1120px]:h-full">
         <div className="grid grid-cols-1 gap-6 min-[1120px]:h-full min-[1120px]:grid-cols-[minmax(0,1fr)_clamp(360px,33%,520px)] min-[1120px]:grid-rows-[minmax(0,1fr)]">
           <div className="min-w-0 min-[1120px]:min-h-0 min-[1120px]:overflow-y-auto">
-            {leading ? <div className="mb-6">{leading}</div> : null}
-            <div className="space-y-5">
+            {leading ? <div className="mb-3">{leading}</div> : null}
+            <div className="max-w-3xl space-y-4">
               {switchRow}
               {autoOnCollapse(<div className="space-y-5">{editorColumn}</div>)}
             </div>

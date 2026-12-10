@@ -66,10 +66,9 @@ export function ScheduleFields({ value: v, patch, scheduleKind, nightSchedule, n
       <div key={tabFade ? v.timerTab : undefined} id={panelId} role="tabpanel" aria-labelledby={`${panelId}-${v.timerTab}`} className={tabFade ? 'panel-fade-in' : undefined}>
         {v.timerTab === 'quick' ? (
           <div>
-            <div className="mb-2">
-              <label className="text-sm font-[640]">节奏</label>
-            </div>
-            <div className="flex flex-wrap gap-2">
+            <div id={`${panelId}-cadence`} className="mb-2 text-sm font-medium text-ink-1">节奏</div>
+            <div role="group" aria-labelledby={`${panelId}-cadence`}
+              className="grid auto-rows-fr grid-cols-[repeat(auto-fit,minmax(min(100%,8rem),1fr))] gap-2">
               {PRESETS[scheduleKind].map((p) => {
                 const on = v.presetIds.includes(p.id)
                 return (
@@ -78,13 +77,13 @@ export function ScheduleFields({ value: v, patch, scheduleKind, nightSchedule, n
                     type="button"
                     aria-pressed={on}
                     onClick={() => togglePreset(p.id)}
-                    className="choice-card min-w-[92px] p-2.5"
+                    className="choice-card flex min-h-14 min-w-0 items-center justify-between gap-2 px-3 py-2"
                   >
-                    <div className="flex items-center justify-between gap-2 text-sm font-[640]">
-                      <span>{p.label}</span>
-                      <Check size={14} aria-hidden="true" className={`shrink-0 text-accent ${on ? '' : 'invisible'}`} />
-                    </div>
-                    {p.sub && <div className="text-xs text-ink-3">{p.sub}</div>}
+                    <span className="min-w-0">
+                      <span className="block text-sm font-medium text-ink-1">{p.label}</span>
+                      {p.sub && <span className="block text-xs text-ink-3">{p.sub}</span>}
+                    </span>
+                    <Check size={14} aria-hidden="true" className={`shrink-0 text-accent ${on ? '' : 'invisible'}`} />
                   </button>
                 )
               })}

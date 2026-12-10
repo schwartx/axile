@@ -1,9 +1,9 @@
 import { useState } from 'react'
 import { useOutletContext, useParams } from 'react-router'
 import type { AccountEditContext } from '@/features/account/AccountEditGuard'
-import { EditLoading, EditSaveBar, Row, Section, Toggle } from '@/features/account/editUi'
+import { EditLoading, EditSaveBar, Row, Toggle } from '@/features/account/editUi'
 import { AccountPageTitle } from '@/features/account/pageHead'
-import { NoPortfolioButton, PortfolioChoiceList } from '@/features/portfolio/PortfolioChoiceList'
+import { PortfolioChoiceList } from '@/features/portfolio/PortfolioChoiceList'
 import { SIGNAL_CHANNEL } from '@/features/signal/signalData'
 import { updateAccount, type AccountUpdatePayload } from '@/lib/api/accounts'
 import { useChannelCatalogStore, useChannelDescriptor } from '@/stores/channels'
@@ -67,21 +67,15 @@ function PortfolioSettings({ accountId }: { accountId: number }) {
   const choosePortfolio = (value: number | null) => { setPortfolioId(value); setSaveError(null) }
 
   return <section>
-    <fieldset disabled={saving}>
-      {pageChrome}
-      <Section label={title}>
-        {!signal && <Row label="空仓写记录" hint="审计留痕">
-          <Toggle ariaLabel="空仓写记录" on={writeEmpty} onClick={() => { setWriteEmpty(!writeEmpty); setSaveError(null) }} />
-        </Row>}
-        <div className="mt-3 min-w-0 md:col-span-2">
-          <div className="mb-3 flex items-center justify-between gap-3">
-            <h2 className="text-[14px] text-ink-2">跟随组合</h2>
-            <NoPortfolioButton selected={portfolioId == null}
-              disabled={portfolios == null || Boolean(portfoliosError)} onSelect={() => choosePortfolio(null)} />
-          </div>
-          <PortfolioChoiceList market={account.market} selectedId={portfolioId} onSelect={choosePortfolio} />
-        </div>
-      </Section>
+    {pageChrome}
+    <fieldset disabled={saving} className="mt-5 grid w-full min-w-0 gap-6">
+      {!signal && <Row label="空仓写记录" hint="审计留痕">
+        <Toggle ariaLabel="空仓写记录" on={writeEmpty} onClick={() => { setWriteEmpty(!writeEmpty); setSaveError(null) }} />
+      </Row>}
+      <div className="min-w-0">
+        <h2 className="mb-3 text-[15px] font-semibold text-ink-1">跟随组合</h2>
+        <PortfolioChoiceList includeUnbound market={account.market} selectedId={portfolioId} onSelect={choosePortfolio} />
+      </div>
     </fieldset>
     <EditSaveBar changes={changes} blocked={portfolios == null || Boolean(portfoliosError || catalogError)} saving={saving}
       onCancel={() => { if (!saving) { choosePortfolio(account.portfolio_id); setWriteEmpty(Boolean(account.write_empty_record)) } }}

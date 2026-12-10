@@ -1,8 +1,8 @@
 import { Check } from 'lucide-react'
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { PortfolioCodePreview } from '@/features/portfolio/PortfolioCodePreview'
-import { PortfolioChoiceCard } from '@/features/setup/PortfolioChoiceCard'
+import { PortfolioChoiceCard, PortfolioChoiceOption } from '@/features/setup/PortfolioChoiceCard'
 import { useChannelCatalogStore } from '@/stores/channels'
 import { useDomainStore } from '@/stores/domain'
 import type { PortfolioLite } from '@/types/api'
@@ -20,11 +20,12 @@ export function NoPortfolioButton({ selected, onSelect, disabled }: {
 }
 
 /** 开户与改绑共用组合列表；选择只更新调用方草稿，预览只读。 */
-export function PortfolioChoiceList({ selectedId, onSelect, market, emptyMessage }: {
+export function PortfolioChoiceList({ selectedId, onSelect, market, emptyMessage, includeUnbound = false }: {
   selectedId: number | null
   onSelect: (id: number | null) => void
   market?: string
   emptyMessage?: string
+  includeUnbound?: boolean
 }) {
   const allPortfolios = useDomainStore((s) => s.portfolios)
   const channels = useChannelCatalogStore((s) => s.channels) ?? []
@@ -33,15 +34,18 @@ export function PortfolioChoiceList({ selectedId, onSelect, market, emptyMessage
   const error = useDomainStore((s) => s.portfoliosError)
   const refresh = useDomainStore((s) => s.refreshPortfolios)
   const [preview, setPreview] = useState<PortfolioLite | null>(null)
+  const groupName = useId()
 
   return (
     <div className="grid grid-cols-1 gap-3">
       <ErrorNotice intent="read" title="组合列表加载失败" error={error} onRetry={refresh} />
       {portfolios == null && !error && <p className="text-[15px] text-ink-2">加载组合…</p>}
       {portfolios?.length === 0 && <p className="text-[15px] text-ink-2">{emptyMessage ?? (market === undefined ? '还没有组合。' : '该市场还没有组合。')}</p>}
-      <fieldset disabled={Boolean(error)} className="grid min-w-0 grid-cols-1 gap-3">
+      <fieldset aria-label="选择组合" disabled={Boolean(error)} className="grid min-w-0 grid-cols-1 gap-1.5">
+        {includeUnbound && <PortfolioChoiceOption groupName={groupName} title="不绑定组合" selected={selectedId == null}
+          disabled={portfolios == null} onSelect={() => onSelect(null)} />}
         {portfolios?.map((p) => (
-          <PortfolioChoiceCard key={p.id} portfolio={p} selected={selectedId === p.id && p.id != null}
+          <PortfolioChoiceCard key={p.id} groupName={groupName} portfolio={p} selected={selectedId === p.id && p.id != null}
             onSelect={() => onSelect(p.id)} onPreview={() => setPreview(p)} />
         ))}
         {preview && <PortfolioCodePreview portfolio={preview} selected={selectedId === preview.id && preview.id != null}

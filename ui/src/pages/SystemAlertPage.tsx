@@ -23,9 +23,8 @@ export function SystemAlertPage() {
   if (state.loadError && !draft) return <ErrorNotice intent="read" title="系统告警配置读取失败" error={state.loadError} onRetry={() => void state.reload()} />
   if (!draft || !baseline) return <EditLoading />
   return (
-    <section className="w-full max-w-[960px]">
+    <section>
       <ErrorNotice intent="read" hasData title="系统告警配置读取失败" error={state.loadError} onRetry={state.reload} />
-      <h1 className="text-[22px] font-semibold text-ink-1">系统告警</h1>
       <p className="mt-1 text-sm text-ink-2">账户执行异常、执行总超时或达到额度预警线时发送通知。</p>
 
       <section className="mt-6">

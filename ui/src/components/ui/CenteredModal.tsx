@@ -1,6 +1,6 @@
 import { X } from 'lucide-react'
 import { ModalContentContext } from '@/components/ui/modalContext'
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 
 const openModals: HTMLDivElement[] = []
@@ -10,7 +10,7 @@ function updateModalInteraction() {
 }
 
 /** 居中弹窗共用外壳：遮罩、开关过渡、标题、关闭图标与焦点管理。 */
-export function CenteredModal({ open, title, titleSuffix, subtitle, ariaLabel, onClose, closeDisabled = false, restoreFocus = true, initialFocusRef, widthClassName = 'w-[480px]', scrollBody = true, footer, children }: {
+export function CenteredModal({ open: requestedOpen, title, titleSuffix, subtitle, ariaLabel, onClose, closeDisabled = false, restoreFocus = true, initialFocusRef, widthClassName = 'w-[480px]', scrollBody = true, bodyPadding = true, fadeOnly = false, footer, children }: {
   open: boolean
   title?: string
   titleSuffix?: ReactNode
@@ -24,12 +24,20 @@ export function CenteredModal({ open, title, titleSuffix, subtitle, ariaLabel, o
   widthClassName?: string
   /** 内部已有滚动区域时关闭正文滚动，避免嵌套滚动条。 */
   scrollBody?: boolean
+  bodyPadding?: boolean
+  fadeOnly?: boolean
   footer?: ReactNode
   children: ReactNode
 }) {
   const titleId = useId()
+  const [exiting, setExiting] = useState(false)
+  if (!requestedOpen && exiting) setExiting(false)
+  const open = requestedOpen && !exiting
+  const handlers = useRef({ onClose, closeDisabled })
+  useLayoutEffect(() => { handlers.current = { onClose, closeDisabled } }, [onClose, closeDisabled])
   const [host] = useState(() => document.createElement('div'))
   const [present, setPresent] = useState(open)
+  const layerRef = useRef<HTMLDivElement>(null)
   const previousFocus = useRef<HTMLElement | null>(null)
   useLayoutEffect(() => () => host.remove(), [host])
   useLayoutEffect(() => {
@@ -48,12 +56,27 @@ export function CenteredModal({ open, title, titleSuffix, subtitle, ariaLabel, o
   }, [host, open])
   useLayoutEffect(() => {
     if (open) { setPresent(true); return }
+    if (fadeOnly) {
+      let closing = true
+      const frame = requestAnimationFrame(() => {
+        const transitions = layerRef.current?.getAnimations() ?? []
+        void Promise.allSettled(transitions.map(animation => animation.finished)).then(() => {
+          if (!closing) return
+          setPresent(false)
+          if (exiting) handlers.current.onClose()
+        })
+      })
+      return () => { closing = false; cancelAnimationFrame(frame) }
+    }
     const timer = window.setTimeout(() => setPresent(false), 150)
     return () => window.clearTimeout(timer)
-  }, [open])
+  }, [open, fadeOnly, exiting])
   const panelRef = useRef<HTMLDivElement>(null)
-  const handlers = useRef({ onClose, closeDisabled })
-  useEffect(() => { handlers.current = { onClose, closeDisabled } }, [onClose, closeDisabled])
+  const close = useCallback(() => {
+    if (handlers.current.closeDisabled) return
+    if (fadeOnly) setExiting(true)
+    else handlers.current.onClose()
+  }, [fadeOnly])
   useEffect(() => {
     if (!open) return
     const previous = previousFocus.current
@@ -77,7 +100,7 @@ export function CenteredModal({ open, title, titleSuffix, subtitle, ariaLabel, o
       if (event.key === 'Escape') {
         event.preventDefault()
         event.stopPropagation()
-        if (!handlers.current.closeDisabled) handlers.current.onClose()
+        close()
         return
       }
       if (event.key !== 'Tab') return
@@ -99,9 +122,9 @@ export function CenteredModal({ open, title, titleSuffix, subtitle, ariaLabel, o
       if (restoreFocus && (!top || top === host || top.contains(previous))) previous?.focus({ preventScroll: true })
       else if (!restoreFocus) previous?.blur()
     }
-  }, [host, open, restoreFocus, initialFocusRef])
-  const close = () => { if (!closeDisabled) onClose() }
-  return createPortal(<ModalContentContext.Provider value={true}><div onClick={(event) => event.stopPropagation()}>
+  }, [host, open, restoreFocus, initialFocusRef, close])
+  if (fadeOnly && !open && !present) return null
+  return createPortal(<ModalContentContext.Provider value={true}><div ref={layerRef} className={fadeOnly ? 'modal-fade-layer' : undefined} data-open={open} onClick={(event) => event.stopPropagation()}>
     <div
       aria-hidden="true"
       className={`fixed inset-0 z-[35] bg-scrim transition-opacity duration-150 motion-reduce:transition-none ${open ? 'opacity-100' : 'pointer-events-none opacity-0'}`}
@@ -127,7 +150,7 @@ export function CenteredModal({ open, title, titleSuffix, subtitle, ariaLabel, o
           </div>}
           <button type="button" className="ml-auto grid size-8 shrink-0 place-items-center rounded-lg text-ink-2 hover:bg-fill hover:text-ink-1 focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-45" onClick={close} disabled={closeDisabled} aria-label="关闭"><X size={18} aria-hidden="true" /></button>
         </div>
-        <div className={`min-h-0 flex-1 px-4 pt-4 pb-2 sm:px-5 ${scrollBody ? 'overflow-y-auto overscroll-contain' : 'flex flex-col overflow-hidden'}`}>{present && children}</div>
+        <div className={`min-h-0 flex-1 ${bodyPadding ? 'px-4 pt-4 pb-2 sm:px-5' : ''} ${scrollBody ? 'overflow-y-auto overscroll-contain' : 'flex flex-col overflow-hidden'}`}>{present && children}</div>
         {present && footer && <div className="shrink-0">{footer}</div>}
       </div>
     </div>

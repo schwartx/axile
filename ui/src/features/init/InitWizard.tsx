@@ -12,6 +12,7 @@ import { PythonFunctionEditor } from '@/components/ui/PythonFunctionEditor'
 import { Select } from '@/components/ui/Select'
 import { SettingsSaveBar } from '@/components/ui/SettingsSaveBar'
 import { AlgorithmExtensions } from '@/features/init/AlgorithmExtensions'
+import { AdvancedSettingRow, AdvancedSettingSection, advancedButton, advancedInput } from '@/features/init/AdvancedSettingRow'
 import { BrowserTitleSetting } from '@/features/init/BrowserTitleSetting'
 import { DataTransferSetting } from '@/features/transfer/DataTransferSetting'
 import { InstrumentCatalogSetting } from '@/features/instrumentCatalog/InstrumentCatalogSetting'
@@ -19,7 +20,7 @@ import {
   normalizeStringList,
 } from '@/components/ui/stringList'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
-import { Row, Section, TEXT } from '@/features/account/editUi'
+import { Section } from '@/features/account/editUi'
 import { SystemAlertFields } from '@/features/system/SystemAlertFields'
 import { extractFeishuKey } from '@/features/account/feishuUpdate'
 import { advancedConfigChanges } from '@/features/init/advancedConfig'
@@ -397,6 +398,129 @@ export function InitWizard({
     />
   )
 
+  const feedback = <>
+    <ConfirmModal spec={confirm} onClose={() => setConfirm(null)} />
+    <Toast />
+  </>
+
+  if (isEdit && editSection === 'advanced') {
+    return <div className="flex min-h-full min-w-0 flex-col">
+      <div className="@container min-w-0 flex-1 space-y-7 pb-6">
+        <AdvancedSettingSection title="界面">
+          <BrowserTitleSetting initialTitle={initial.browser_title ?? ''} />
+        </AdvancedSettingSection>
+        <AdvancedSettingSection title="存储">
+          <AdvancedSettingRow label="数据库地址" description="更换地址前，请确认目标数据库已准备完成。">
+            <div className="flex w-80 max-w-full items-center gap-1.5">
+              <input
+                aria-label="数据库地址"
+                className={`${advancedInput} flex-1 font-mono`}
+                placeholder="已配置 · 留空保持不变"
+                value={draft.sqlalchemy_database_uri}
+                onChange={(event) => {
+                  setDbTest(null)
+                  set({ sqlalchemy_database_uri: event.target.value })
+                }}
+              />
+              <button
+                type="button"
+                className={advancedButton}
+                onClick={runDbTest}
+                disabled={
+                  !draft.sqlalchemy_database_uri.trim() ||
+                  dbTest === 'busy'
+                }
+              >
+                {dbTest === 'busy' ? '测试中…' : '测试连接'}
+              </button>
+            </div>
+            <div aria-live="polite" className="w-80 max-w-full">
+              {dbTest && dbTest !== 'busy' && (
+                <p className={`mt-1.5 break-words text-[13px] ${dbTest.ok ? 'text-ink-2' : 'text-warn'}`}>
+                  {dbTest.ok ? '✓ ' : '✗ '}
+                  {dbTest.message}
+                </p>
+              )}
+            </div>
+          </AdvancedSettingRow>
+          <DataTransferSetting />
+          <InstrumentCatalogSetting />
+        </AdvancedSettingSection>
+
+        <AdvancedSettingSection title="运行与日志">
+          <AdvancedSettingRow label="运行环境" description={draft.environment === 'local'
+            ? '打印 INFO 及以上日志，交易行为不变。'
+            : '仅记录警告及以上日志，交易行为不变。'}>
+            <Select<string>
+              ariaLabel="运行环境"
+              appearance="inline"
+              className="h-9 justify-between px-2.5 text-[14px]"
+              value={draft.environment}
+              onChange={(value) => set({ environment: value })}
+              options={[
+                { value: 'local', label: '本地开发（local）' },
+                { value: 'staging', label: '预发布（staging）' },
+                { value: 'production', label: '生产（production）' },
+              ]}
+            />
+          </AdvancedSettingRow>
+          <AdvancedSettingRow label="日志滚动" description="例如 1 day、100 MB 或 00:00。">
+            <input
+              aria-label="日志滚动"
+              className={`${advancedInput} w-32 max-w-full font-mono`}
+              value={draft.axile_log_rotation}
+              onChange={(event) =>
+                set({ axile_log_rotation: event.target.value })
+              }
+              placeholder="1 day"
+            />
+          </AdvancedSettingRow>
+          <AdvancedSettingRow label="日志目录" description="可输入路径或浏览服务所在机器。">
+            <div className="flex w-80 max-w-full items-center gap-1.5">
+              <input
+                aria-label="日志目录"
+                className={`${advancedInput} flex-1 font-mono`}
+                value={draft.app_log_dir}
+                onChange={(event) =>
+                  set({ app_log_dir: event.target.value })
+                }
+              />
+              <button
+                type="button"
+                className={advancedButton}
+                onClick={() => setLogDirectoryPickerOpen(true)}
+              >
+                <FolderOpen size={15} />
+                选择目录
+              </button>
+            </div>
+          </AdvancedSettingRow>
+        </AdvancedSettingSection>
+
+        <AdvancedSettingSection title="自定义算法">
+          {algorithmExtensions}
+        </AdvancedSettingSection>
+      </div>
+      <SettingsSaveBar
+        changes={advancedChanges}
+        blocked={saveDisabled && !saving}
+        saving={saving}
+        onCancel={resetAdvancedDraft}
+        onSave={onSave}
+        error={saveError}
+      />
+      <DirectoryPicker
+        open={logDirectoryPickerOpen}
+        initialPath={draft.app_log_dir}
+        onClose={() => setLogDirectoryPickerOpen(false)}
+        onSelect={(path) => {
+          set({ app_log_dir: path })
+        }}
+      />
+      {feedback}
+    </div>
+  }
+
   return (
     <div className={`flex flex-col ${isEdit ? 'h-full' : 'h-screen'}`}>
       {!isEdit && (
@@ -415,9 +539,7 @@ export function InitWizard({
           <Rail step={step} steps={steps} title={copy.brand} onJump={setStep} />
         )}
         <div className="relative flex flex-1 flex-col overflow-hidden">
-          <div
-            className={`flex-1 overflow-y-auto [scrollbar-gutter:stable] ${isEdit && editSection === 'advanced' ? 'pb-24' : ''}`}
-          >
+          <div className="flex-1 overflow-y-auto [scrollbar-gutter:stable]">
             {step === alertStep && (!isEdit || editSection === 'alert') && (
               <WizardPage
                 kicker={kickerOf(1)}
@@ -527,132 +649,7 @@ export function InitWizard({
               </WizardPage>
             )}
 
-            {isEdit && editSection === 'advanced' && (
-              <div className="mx-auto max-w-[1728px] px-5 pt-8 pb-6 sm:px-12">
-                <div className="text-[23px] font-[680] tracking-tight">
-                  高级
-                </div>
-                <BrowserTitleSetting initialTitle={initial.browser_title ?? ''} />
-                <Section label="存储">
-                  <Row label="数据库地址" hint="持久化" top span>
-                    <div className="flex items-center gap-2">
-                      <input
-                        className={`${TEXT} min-w-0 flex-1 font-mono`}
-                        placeholder={isEdit ? '已配置 · 留空保持不变' : DEFAULT_DB_URI}
-                        value={draft.sqlalchemy_database_uri}
-                        onChange={(event) => {
-                          setDbTest(null)
-                          set({ sqlalchemy_database_uri: event.target.value })
-                        }}
-                      />
-                      <button
-                        type="button"
-                        className="flex-none cursor-pointer rounded-[9px] border border-line bg-surface px-4 py-2 text-[15px] text-ink-2 transition-[border-color] hover:border-ink-3/40 disabled:opacity-45"
-                        onClick={runDbTest}
-                        disabled={
-                          !draft.sqlalchemy_database_uri.trim() ||
-                          dbTest === 'busy'
-                        }
-                      >
-                        {dbTest === 'busy' ? '测试中…' : '测试连接'}
-                      </button>
-                    </div>
-                    <div
-                      className="mt-1.5 min-h-4 text-[13px]"
-                      aria-live="polite"
-                    >
-                      {dbTest && dbTest !== 'busy' ? (
-                        <span
-                          className={dbTest.ok ? 'text-accent' : 'text-warn'}
-                        >
-                          {dbTest.ok ? '✓ ' : '✗ '}
-                          {dbTest.message}
-                        </span>
-                      ) : (
-                        <span className="text-ink-3">
-                          服务数据的持久化地址；更换前请确认目标数据库已准备完成。
-                        </span>
-                      )}
-                    </div>
-                  </Row>
-                  <DataTransferSetting />
-                  <InstrumentCatalogSetting />
-                </Section>
-
-                <Section label="运行与日志">
-                  <Row label="运行环境" hint="日志级别" top>
-                    <Select<string>
-                      ariaLabel="运行环境"
-                      className="w-full justify-between px-3 py-2 text-[15px]"
-                      value={draft.environment}
-                      onChange={(value) => set({ environment: value })}
-                      options={[
-                        { value: 'local', label: '本地开发（local）' },
-                        { value: 'staging', label: '预发布（staging）' },
-                        { value: 'production', label: '生产（production）' },
-                      ]}
-                    />
-                    <p className="mt-1.5 text-[12px] leading-5 text-ink-3">
-                      {draft.environment === 'local'
-                        ? '打印 INFO 及以上详细日志。'
-                        : '仅记录警告及以上日志。'}
-                      不改变交易行为。
-                    </p>
-                  </Row>
-                  <Row label="日志滚动" hint="轮换规则" top>
-                    <input
-                      className={`${TEXT} font-mono`}
-                      value={draft.axile_log_rotation}
-                      onChange={(event) =>
-                        set({ axile_log_rotation: event.target.value })
-                      }
-                      placeholder="1 day"
-                    />
-                    <p className="mt-1.5 text-[12px] leading-5 text-ink-3">
-                      例如 1 day、100 MB 或 00:00。
-                    </p>
-                  </Row>
-                  <Row label="日志目录" hint="写入位置" top span>
-                    <div className="flex items-center gap-2">
-                      <input
-                        className={`${TEXT} min-w-0 flex-1 font-mono`}
-                        value={draft.app_log_dir}
-                        onChange={(event) =>
-                          set({ app_log_dir: event.target.value })
-                        }
-                      />
-                      <button
-                        type="button"
-                        className="inline-flex flex-none cursor-pointer items-center gap-1.5 rounded-[9px] border border-line bg-surface px-4 py-2 text-[15px] text-ink-2 transition-[border-color] hover:border-ink-3/40"
-                        onClick={() => setLogDirectoryPickerOpen(true)}
-                      >
-                        <FolderOpen size={15} />
-                        选择目录
-                      </button>
-                    </div>
-                    <p className="mt-1.5 text-[12px] leading-5 text-ink-3">
-                      服务运行日志的写入目录，可直接输入或浏览服务所在机器。
-                    </p>
-                  </Row>
-                </Section>
-
-                <Section label="自定义算法">
-                  {algorithmExtensions}
-                </Section>
-              </div>
-            )}
           </div>
-
-          {isEdit && editSection === 'advanced' && (
-            <SettingsSaveBar
-              changes={advancedChanges}
-              blocked={saveDisabled && !saving}
-              saving={saving}
-              onCancel={resetAdvancedDraft}
-              onSave={onSave}
-              error={saveError}
-            />
-          )}
 
           {!isEdit && (
             <>
@@ -691,16 +688,7 @@ export function InitWizard({
           )}
         </div>
       </div>
-      <DirectoryPicker
-        open={logDirectoryPickerOpen}
-        initialPath={draft.app_log_dir}
-        onClose={() => setLogDirectoryPickerOpen(false)}
-        onSelect={(path) => {
-          set({ app_log_dir: path })
-        }}
-      />
-      <ConfirmModal spec={confirm} onClose={() => setConfirm(null)} />
-      <Toast />
+      {feedback}
     </div>
   )
 }

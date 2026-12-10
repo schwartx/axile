@@ -32,7 +32,6 @@ import { PortfolioEditPage } from '@/pages/PortfolioEditPage'
 import { Placeholder } from '@/pages/Placeholder'
 import { SystemEditNotificationPage } from '@/pages/SystemEditNotificationPage'
 import { SystemNotificationDocPage } from '@/pages/docs/SystemNotificationDocPage'
-import { SystemConfigPage } from '@/pages/SystemConfigPage'
 import { WizardLayout } from '@/features/setup/WizardLayout'
 import { SetupHub } from '@/pages/setup/SetupHub'
 import { CustomCalcDocPage } from '@/pages/docs/CustomCalcDocPage'
@@ -140,8 +139,8 @@ const router = createBrowserRouter([
           { path: 'portfolios', element: <PortfoliosPage /> },
           { path: 'portfolios/:id/edit', element: <PortfolioEditPage />, handle: { fullBleed: true } },
           { path: 'settings/notification', element: <SystemEditNotificationPage />, handle: { fullBleed: true } },
-          { path: 'settings', element: <SystemConfigPage /> },
-          { path: 'settings/advanced', element: <SystemConfigPage section="advanced" />, handle: { fullBleed: true } },
+          { path: 'settings', element: <Navigate to="/?settings=alert" replace /> },
+          { path: 'settings/advanced', element: <Navigate to="/?settings=advanced" replace /> },
           { path: '*', element: <Placeholder title="页面不存在" milestone="—" /> },
         ],
       },

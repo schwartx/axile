@@ -18,12 +18,16 @@ test('桌面侧栏收起后通过图标和浮层保留导航，展开后显示�
     const collapsed = render(true)
     expect(collapsed).toContain('--sidebar-width:56px')
     expect(collapsed).toContain('aria-label="所有账户"')
+    expect(collapsed).toContain('aria-label="高级设置"')
+    expect(collapsed).not.toContain('aria-label="系统告警"')
+    expect(collapsed).toMatch(/class="mt-auto flex flex-col items-center gap-2 pt-2".*?aria-label="当前账户 · 信号账户".*?aria-label="新建账户"/)
     expect(collapsed).toMatch(/popovertarget="sidebar-account-navigation"/i)
     expect(collapsed).toMatch(/id="sidebar-account-navigation"[^>]*popover="auto"[^>]*>.*?href="\/accounts\/7\/signals"/)
     expect(collapsed).not.toContain('aria-label="调整侧栏宽度"')
 
     const expanded = render(false)
     expect(expanded).toContain('--sidebar-width:184px')
+    expect(expanded).toContain('>系统告警</span>')
     expect(expanded).toContain('aria-label="调整侧栏宽度"')
     expect(expanded).not.toContain('popover="auto"')
 

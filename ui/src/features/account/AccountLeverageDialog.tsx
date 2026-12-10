@@ -1,12 +1,28 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 
 import { AccountConfigDialog } from '@/features/account/AccountConfigDialog'
 import { LeverageInput } from '@/features/account/LeverageInput'
 import { WeightPrecisionInput } from '@/features/account/WeightPrecisionInput'
 import { leverageError } from '@/features/account/leverage'
 import { leverageSettingsPatch } from '@/features/account/leverageSettings'
-import { weightPrecisionError } from '@/features/account/weightPrecision'
+import { weightPrecisionError, weightPrecisionPercent } from '@/features/account/weightPrecision'
 import type { Account, ChannelCapability } from '@/types/api'
+
+function StepperRow({ id, label, hint, error, children }: {
+  id: string
+  label: string
+  hint?: string
+  error: string | null
+  children: ReactNode
+}) {
+  return <div className="grid items-center gap-x-5 gap-y-2 py-3 first:pt-0 last:pb-0 @min-[23rem]:grid-cols-[minmax(0,1fr)_auto]">
+    <div className="space-y-1">
+      <label htmlFor={id} className="block text-sm text-ink-1">{label}</label>
+      {(error || hint) && <p id={`${id}-help`} className={`text-xs ${error ? 'text-warn' : 'text-ink-3'}`}>{error ?? hint}</p>}
+    </div>
+    {children}
+  </div>
+}
 
 export function AccountLeverageDialog({ accountId, account, channel, onClose, onSaved }: {
   accountId: number
@@ -40,27 +56,24 @@ export function AccountLeverageDialog({ accountId, account, channel, onClose, on
       onClose={onClose}
       onSaved={onSaved}
     >
-      <div className="flex flex-wrap gap-x-4 gap-y-3">
-        <div className="flex w-full max-w-56 flex-col gap-1">
-          <label htmlFor="account-settings-long" className="text-sm text-ink-2">{channel.ui.long_leverage_label}</label>
-          <LeverageInput id="account-settings-long" value={long} onChange={setLong} limits={channel.leverage}
-            invalid={!!longError} describedBy={longError ? 'account-settings-long-error' : undefined} />
-          {longError && <p id="account-settings-long-error" className="text-xs text-warn">{longError}</p>}
-        </div>
-        {showShort && (
-          <div className="flex w-full max-w-56 flex-col gap-1">
-            <label htmlFor="account-settings-short" className="text-sm text-ink-2">{channel.ui.short_leverage_label}</label>
-            <LeverageInput id="account-settings-short" value={short} onChange={setShort} limits={channel.leverage}
-              invalid={!!shortError} describedBy={shortError ? 'account-settings-short-error' : 'account-settings-short-hint'} />
-            <p id="account-settings-short-hint" className="text-xs text-ink-3">0 = 不做空</p>
-            {shortError && <p id="account-settings-short-error" className="text-xs text-warn">{shortError}</p>}
+      <div className="@container divide-y divide-line">
+        <StepperRow id="account-settings-long" label={channel.ui.long_leverage_label} error={longError}>
+          <div className="w-56 max-w-full">
+            <LeverageInput id="account-settings-long" value={long} onChange={setLong} limits={channel.leverage}
+              invalid={!!longError} describedBy={longError ? 'account-settings-long-help' : undefined} />
           </div>
-        )}
-      </div>
-      <div className="w-fit space-y-1">
-        <label htmlFor="account-settings-precision" className="text-sm text-ink-2">权重精度</label>
-        <WeightPrecisionInput id="account-settings-precision" value={precision} onChange={setPrecision}
-          invalid={!!precisionError} error={precisionError} />
+        </StepperRow>
+        {showShort && <StepperRow id="account-settings-short" label={channel.ui.short_leverage_label} hint="0 = 不做空" error={shortError}>
+          <div className="w-56 max-w-full">
+            <LeverageInput id="account-settings-short" value={short} onChange={setShort} limits={channel.leverage}
+              invalid={!!shortError} describedBy="account-settings-short-help" />
+          </div>
+        </StepperRow>}
+        <StepperRow id="account-settings-precision" label="权重精度" error={precisionError}
+          hint={precisionError ? undefined : `权重最小变化 ${weightPrecisionPercent(precision)}`}>
+          <WeightPrecisionInput id="account-settings-precision" value={precision} onChange={setPrecision}
+            invalid={!!precisionError} describedBy="account-settings-precision-help" />
+        </StepperRow>
       </div>
     </AccountConfigDialog>
   )

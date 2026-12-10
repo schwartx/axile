@@ -85,7 +85,6 @@ import { stateVerdict, gateOf, observedTotalAsset, rebalancePlanOfServer, positi
 import { shortErrorReason } from '@/lib/errorInfo'
 import { displayCurrencyUnit } from '@/lib/format'
 import { describeCron } from '@/features/setup/cron'
-import { TimerQuickModal } from '@/features/setup/TimerQuickModal'
 import { useToastStore } from '@/stores/ui'
 import { useChannelDescriptor } from '@/stores/channels'
 import type { Account, AccountDashboardItem } from '@/types/api'
@@ -123,7 +122,6 @@ export function AccountDetail({
     assetRequest.busy = false
     return () => { toggleGeneration.current += 1; assetRequest.generation += 1 }
   }, [accountId])
-  const [timerOpen, setTimerOpen] = useState(false)
   const [refreshingAssets, setRefreshingAssets] = useState(false)
   const [editingConfig, setEditingConfig] = useState<'basic' | 'leverage' | 'symbols' | null>(null)
   const [savedConfig, setSavedConfig] = useState<{ account: Account; time: number } | null>(null)
@@ -738,8 +736,7 @@ export function AccountDetail({
         </Card>
 
         <AutomaticExecutionCard
-          onAdjust={() => setTimerOpen(true)}
-          adjustDisabledReason={!scheduleKind ? '渠道能力加载中' : undefined}
+          accountId={accountId}
           rhythm={account.loading ? null : cronExpr
             ? `${cronHuman ?? '自定义执行节奏'} · ${account.data?.supplement ? `补发 ${account.data.supplement.count} 次` : '未设置补发'}`
             : '—'}
@@ -761,23 +758,6 @@ export function AccountDetail({
           />}
         />
       </div>
-
-      <TimerQuickModal
-        open={timerOpen}
-        accountId={accountId}
-        accountName={item.name}
-        tradeChannel={item.trade_channel}
-        cronExpr={cronExpr}
-        supplement={account.data?.supplement}
-        channelOptions={account.data?.channel_options}
-        onClose={() => setTimerOpen(false)}
-        onSaved={(updated) => {
-          runtime.acceptSaved(updated.runtime_sync)
-          account.refresh()
-          nextRun.refresh()
-          onDashboardRefresh?.()
-        }}
-      />
 
       {/* 近期活动 */}
       <div className="mx-0.5 mt-6 mb-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
