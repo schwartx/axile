@@ -1,3 +1,4 @@
+import { useAccountSettingsLink } from '@/features/account/useAccountSettingsLink'
 import { useRef, useState } from 'react'
 import { Segmented } from '@/components/ui/Segmented'
 import { OverflowText } from '@/components/ui/OverflowText'
@@ -110,6 +111,7 @@ export function AccountControlSummary({ accountId }: { accountId: number }) {
 }
 
 function AccountControlSummaryContent({ accountId }: { accountId: number }) {
+  const settingsLink = useAccountSettingsLink()
   const frame = useLiveControl((state) => state.frames[accountId])
   const warnings = useControlQuotaWarnings(frame)
   const submissionWarnings = frame?.submission_monitor?.metrics.filter(metric => metric.state === 'reached') ?? []
@@ -125,7 +127,7 @@ function AccountControlSummaryContent({ accountId }: { accountId: number }) {
     ? `${stale ? '统计待更新 · 最后更新于' : '统计更新于'} ${updatedAt}`
     : stale ? '统计待更新 · 尚无更新时间' : '尚未收到流控统计'
   return <Tooltip content={freshness}><Link
-      to={`/accounts/${accountId}/edit/control`}
+      {...settingsLink(accountId, 'control')}
       onClick={event => event.stopPropagation()}
       className="group flex min-w-0 max-w-full flex-none cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 text-left text-[14px]"
     >

@@ -1,3 +1,4 @@
+import { useAccountSettingsLink } from '@/features/account/useAccountSettingsLink'
 import { useEffect, useState } from 'react'
 import { WarningPanel, type WarningPanelAnnouncement } from '@/components/ui/WarningPanel'
 import { useDomainStore } from '@/stores/domain'
@@ -9,6 +10,7 @@ import {
 
 /** 唯一全局入口，持续订阅共享快照，跨标签页串行领取展示资格。 */
 export function ControlWarningPanel() {
+  const settingsLink = useAccountSettingsLink()
   const accounts = useDomainStore(state => state.accounts)
   const [entries, setEntries] = useState<QuotaWarningEntry[]>([])
   const [announcement, setAnnouncement] = useState<WarningPanelAnnouncement | null>(null)
@@ -57,6 +59,6 @@ export function ControlWarningPanel() {
     status: quotaStageName(item.stage),
     threshold: item.stage === 'warning' ? `已达到 ${item.percent}% 预警线` : null,
     used: item.used, limit: item.limit, remaining: item.remaining, stale: item.stale,
-    href: `/accounts/${item.accountId}/edit/control`,
+    link: settingsLink(item.accountId, 'control'),
   }))} />
 }

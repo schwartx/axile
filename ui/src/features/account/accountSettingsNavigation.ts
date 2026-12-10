@@ -1,0 +1,32 @@
+import type { Account } from '@/types/api'
+
+export const accountSettingsSections = ['basic', 'connection', 'leverage', 'symbols', 'algorithm', 'control', 'holdings', 'timer', 'portfolio'] as const
+export type AccountSettingsSection = typeof accountSettingsSections[number]
+type Origin = { pathname: string; search: string; hash?: string }
+
+export function accountSettingsUrl(origin: Origin, accountId: number, section: AccountSettingsSection) {
+  const params = new URLSearchParams(origin.search)
+  params.delete('settings')
+  params.set('settingsAccount', String(accountId))
+  params.set('accountSettings', section)
+  return origin.pathname + '?' + params + (origin.hash ?? '')
+}
+
+export function readAccountSettings(search: string) {
+  const params = new URLSearchParams(search)
+  const accountId = Number(params.get('settingsAccount'))
+  const section = accountSettingsSections.find(key => key === params.get('accountSettings'))
+  return Number.isSafeInteger(accountId) && accountId > 0 && section ? { accountId, section } : null
+}
+
+const saves = new EventTarget()
+
+export function notifyAccountSettingsSave(accountId: number, account: Account) {
+  saves.dispatchEvent(new CustomEvent(String(accountId), { detail: account }))
+}
+
+export function subscribeAccountSettingsSave(accountId: number, listener: (updated: Account) => void) {
+  const handle = (event: Event) => listener((event as CustomEvent<Account>).detail)
+  saves.addEventListener(String(accountId), handle)
+  return () => saves.removeEventListener(String(accountId), handle)
+}

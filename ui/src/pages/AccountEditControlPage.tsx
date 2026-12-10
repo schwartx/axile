@@ -2,9 +2,8 @@ import { ControlSummarySettings } from '@/features/account/ControlMonitor'
 import { SubmissionMonitor } from '@/features/account/SubmissionMonitor'
 /** 账户流控结构化编辑页。界面只展示中文业务语义，内部键仅用于数据索引。 */
 
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { FocusEvent as ReactFocusEvent, ReactNode } from 'react'
-import { useParams } from 'react-router'
 import { Pencil } from 'lucide-react'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { useReadRecovery } from '@/lib/hooks/useReadRecovery'
@@ -34,11 +33,11 @@ import { quotaWarningPercentError } from '@/features/account/quotaWarning'
 import { Link } from '@/components/ui/nav'
 import { ControlScopeUsage, ControlSymbolUsage, ControlUsageNotice } from '@/features/account/ControlUsage'
 import { useLiveControl, type ControlFrame } from '@/stores/liveControl'
-import { AccountPageTitle } from '@/features/account/pageHead'
 import { getAccount, getAccountControlPolicy, updateAccount } from '@/lib/api/accounts'
 import { usePolling } from '@/lib/hooks/usePolling'
 import { useDomainStore } from '@/stores/domain'
 import { useToastStore } from '@/stores/ui'
+import { notifyAccountSettingsSave } from '@/features/account/accountSettingsNavigation'
 import type {
   AccountControlOperationMeta,
   AccountControlOperationOverride,
@@ -524,12 +523,12 @@ function ControlOperationRow({
   )
 }
 
-export function AccountEditControlPage() {
-  const { id } = useParams()
-  const accountId = Number(id)
+export function AccountControlSettings({ accountId, onSavingChange }: {
+  accountId: number
+  onSavingChange?: (saving: boolean) => void
+}) {
   const monitorFrame = useLiveControl((state) => state.frames[accountId])
   const toast = useToastStore((state) => state.toast)
-  const accounts = useDomainStore((state) => state.accounts)
   const refreshAccounts = useDomainStore((state) => state.refreshAccounts)
   const account = usePolling(useCallback((signal: AbortSignal) => getAccount(accountId, signal), [accountId]), {
     queryKey: `account:${accountId}`,
@@ -543,6 +542,7 @@ export function AccountEditControlPage() {
   const [previewing, setPreviewing] = useState(false)
   const [previewNote, setPreviewNote] = useState('')
   const [saving, setSaving] = useState(false)
+  useLayoutEffect(() => { onSavingChange?.(saving) }, [saving, onSavingChange])
   const [invalidWarnings, setInvalidWarnings] = useState<Record<string, boolean>>({})
   const [warningEditVersion, setWarningEditVersion] = useState(0)
   const reportWarningInvalid = useCallback((operation: string, invalid: boolean) => setInvalidWarnings((previous) => previous[operation] === invalid ? previous : { ...previous, [operation]: invalid }), [])
@@ -551,12 +551,7 @@ export function AccountEditControlPage() {
   const [saveError, setSaveError] = useState<Error | null>(null)
 
   const policyRequest = useRef<AbortController | null>(null)
-  useEffect(() => {
-    setModel(null)
-    setPresetKey('')
-    setOverride({ operations: {}, groups: {} })
-    return () => policyRequest.current?.abort()
-  }, [accountId])
+  useEffect(() => () => policyRequest.current?.abort(), [accountId])
   const loadPolicy = useCallback((preserveDraft = false) => {
     if (!account.data) return
     policyRequest.current?.abort()
@@ -591,18 +586,6 @@ export function AccountEditControlPage() {
   }
 
   const acc = account.data
-  const cachedAccount = accounts?.find((item) => item.account_id === accountId) ?? null
-  const title = (
-    <div className="flex flex-wrap items-center gap-3">
-      <AccountPageTitle
-        accountId={accountId}
-        page="执行流控"
-        name={acc?.name ?? cachedAccount?.name}
-        channel={acc?.trade_channel ?? cachedAccount?.trade_channel}
-        market={acc?.market ?? cachedAccount?.market}
-      />
-    </div>
-  )
   const normalized = normalizedAccountControlOverride(override)
   const effective = useMemo(() => model ? resolveAccountControlPolicy(model.preset_policy, override) : null, [model, override])
   const overrideCount = countAccountControlOverrides(normalized)
@@ -631,12 +614,7 @@ export function AccountEditControlPage() {
       />
     )
   if (!acc || !model || !effective)
-    return (
-      <section className="pb-24">
-        {title}
-        <EditLoading bare />
-      </section>
-    )
+    return <EditLoading bare />
 
   const switchPreset = async (nextKey: string) => {
     if (nextKey === presetKey) return
@@ -696,10 +674,11 @@ export function AccountEditControlPage() {
     setSaving(true)
     setSaveError(null)
     try {
-      await updateAccount(accountId, {
+      const updated = await updateAccount(accountId, {
         account_control_preset: presetKey,
         account_control_override: normalized,
       })
+      notifyAccountSettingsSave(accountId, updated)
       toast('已保存，下次执行生效')
       void refreshAccounts()
       // 保存后留在本页：刷新 dirty 基线（acc 的 preset 与 model.override），
@@ -714,14 +693,13 @@ export function AccountEditControlPage() {
   }
 
   return (
-    <section>
-      {title}
+    <section className="[&>:first-child]:mt-0">
       <EditSynopsis note="控制交易请求的频率与间隔；保存后从下一次执行开始生效。">
         {model.preset_display_name}{overrideCount > 0 ? ` · 已改 ${overrideCount} 处` : ''}
       </EditSynopsis>
 
       <Section label="预设方案">
-        <div className="rounded-[12px] bg-card px-4 py-3 md:col-span-2">
+        <div data-setting="预设方案" className="rounded-[12px] bg-card px-4 py-3 md:col-span-2">
           <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
             <div className="flex flex-none items-center gap-3">
             <span className="text-[13px] text-ink-2">当前方案</span>
@@ -745,7 +723,7 @@ export function AccountEditControlPage() {
 
       {monitorFrame?.order_submissions && <SubmissionMonitor key={accountId} accountId={accountId} frame={monitorFrame} />}
       <ControlWaitingSection frame={monitorFrame} operationNames={operationNames} />
-      <Section label="常用操作"><div className="flex flex-col gap-2 md:col-span-2">{common.map(renderOperation)}</div></Section>
+      <Section label="常用操作"><div data-setting="常用操作" className="flex flex-col gap-2 md:col-span-2">{common.map(renderOperation)}</div></Section>
       <p className="mt-3 text-xs leading-5 text-ink-3">达到预警线和额度用尽时，页面分别自动提醒一次，关闭后仍保留额度状态。系统通知沿用系统告警的发送方式，同一账户、操作和统计日的额度预警只发送一次。<Link to="/settings/notification" className="ml-1 text-accent">查看系统告警配置 →</Link></p>
 
       {other.length > 0 && (
@@ -790,7 +768,9 @@ export function AccountEditControlPage() {
 
       <ControlRecentRecords frame={monitorFrame} operationNames={operationNames} />
       <ControlSummarySettings key={accountId} accountId={accountId} frame={monitorFrame} model={model} names={operationNames} />
-      <EditSaveBar changes={changes} blocked={Boolean(errors.length || previewing || Object.values(invalidWarnings).some(Boolean))} onCancel={() => { cancelEdit(); setWarningEditVersion((version) => version + 1) }} onSave={() => void save()} saving={saving} error={saveError} />
+      <div className="sticky bottom-0 bg-dialog">
+        <EditSaveBar layout="inline" changes={changes} blocked={Boolean(errors.length || previewing || Object.values(invalidWarnings).some(Boolean))} onCancel={() => { cancelEdit(); setWarningEditVersion((version) => version + 1) }} onSave={() => void save()} saving={saving} error={saveError} />
+      </div>
     </section>
   )
 }

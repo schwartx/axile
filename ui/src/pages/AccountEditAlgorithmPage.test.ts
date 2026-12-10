@@ -9,7 +9,7 @@ test.each([[true, 'trade'], [false, 'trade'], [true, 'empty'], [false, 'empty']]
     mock.module('react', () => ({
       useState(initial) { const i = at++; if (!(i in slots)) slots[i] = typeof initial === 'function' ? initial() : initial;
         return [slots[i], value => { slots[i] = typeof value === 'function' ? value(slots[i]) : value }]; },
-      useRef: value => ({ current: value }), useCallback: fn => fn, useEffect: fn => { effects.push(fn); },
+      useRef: value => ({ current: value }), useLayoutEffect() {}, useCallback: fn => fn, useEffect: fn => { effects.push(fn); },
     }));
     const jsx = (type, props) => ({ type, props });
     mock.module('react/jsx-runtime', () => ({ jsx, jsxs: jsx }));
@@ -45,9 +45,8 @@ test.each([[true, 'trade'], [false, 'trade'], [true, 'empty'], [false, 'empty']]
       ['features/account/ExecutionTimeoutInput.tsx', ['ExecutionTimeoutInput']],
       ['components/ui/Segmented.tsx', ['Segmented']],
     ]) mock.module(ui + path, () => Object.fromEntries(names.map(name => [name, name])));
-    const { AccountEditAlgorithmPage } = await import(ui + 'pages/AccountEditAlgorithmPage.tsx');
-    const form = AccountEditAlgorithmPage();
-    const render = () => { at = 0; const tree = form.type(form.props); for (const effect of effects.splice(0)) effect(); return tree; };
+    const { AccountAlgorithmSettings } = await import(ui + 'pages/AccountEditAlgorithmPage.tsx');
+    const render = () => { at = 0; const tree = AccountAlgorithmSettings({accountId: 7}); for (const effect of effects.splice(0)) effect(); return tree; };
     function all(node) { return Array.isArray(node) ? node.flatMap(all) : node?.props ? [node, ...all(node.props.children), ...all(node.props.footer), ...all(node.props.saveBar)] : [] }
     let nodes = all(render());
     nodes = all(render());

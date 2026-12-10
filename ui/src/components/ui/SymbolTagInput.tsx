@@ -15,7 +15,8 @@ interface SymbolTagInputProps {
   id: string
   value: string[]
   placeholder: string
-  productControl?: { channel: string; products: Product[]; onEditing: (editing: boolean) => void }
+  productControl?: { channel: string; products: Product[] }
+  onEditing?: (editing: boolean) => void
   compact?: boolean
   warn?: boolean
   invalid?: boolean
@@ -30,6 +31,7 @@ export function SymbolTagInput({
   value,
   placeholder,
   productControl,
+  onEditing,
   compact = false,
   warn = false,
   invalid = false,
@@ -65,7 +67,7 @@ export function SymbolTagInput({
     setText(next)
     setActive(-1)
     setError('')
-    productControl?.onEditing(Boolean(next.trim()))
+    onEditing?.(Boolean(next.trim()))
   }
   const commit = async (raw: string) => {
     let incoming = [...new Set(splitSymbols(raw))]

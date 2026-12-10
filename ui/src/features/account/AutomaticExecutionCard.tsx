@@ -1,3 +1,4 @@
+import { useAccountSettingsLink } from '@/features/account/useAccountSettingsLink'
 import type { ReactNode } from 'react'
 import { Card } from '@/components/ui/Card'
 import { Link } from '@/components/ui/nav'
@@ -16,15 +17,16 @@ export function AutomaticExecutionCard({
   rhythmNotice: ReactNode
   scheduleNotice: ReactNode
 }) {
-  const timerPath = `/accounts/${accountId}/edit/timer`
+  const settingsLink = useAccountSettingsLink()
+  const timerLink = settingsLink(accountId, 'timer')
   return <Card className="min-w-0 px-6 py-4">
     <div className="mb-3 flex items-center justify-between gap-2">
       <h3 className="text-[14px] font-semibold text-ink-2">自动执行</h3>
-      <Link to={timerPath} className="text-[13.5px] font-semibold text-accent hover:underline">
+      <Link {...timerLink} className="text-[13.5px] font-semibold text-accent hover:underline">
         调整
       </Link>
     </div>
-    <Link to={timerPath} className="flex w-full items-center justify-between gap-3 border-t border-line py-1.5 text-left text-[15px]">
+    <Link {...timerLink} className="flex w-full items-center justify-between gap-3 border-t border-line py-1.5 text-left text-[15px]">
       <span className="flex-none text-ink-2">节奏</span>
       <span className="flex min-w-0 flex-1 items-center justify-end">
         {rhythm === null ? <SkeletonText className="ml-auto w-28" />

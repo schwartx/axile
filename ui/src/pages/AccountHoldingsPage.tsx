@@ -2,15 +2,15 @@ import { useAccountConnection } from '@/stores/liveConnection'
 import { useConnectedAssets } from '@/features/account/useConnectedAssets'
 import { useServiceDisconnected } from '@/lib/errorPresentation'
 import { useCallback, useEffect, useRef } from 'react'
-import { useParams } from 'react-router'
 import { AccountConnectionStatus } from '@/features/account/AccountConnectionStatus'
 import { AccountConnectionContext } from '@/lib/accountConnection'
-import { Card } from '@/components/ui/Card'
 import { Skeleton, SkeletonLines } from '@/components/ui/Skeleton'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
+import type { TradeChannel } from '@/types/api'
+import { formatObservedAt } from '@/lib/scheduleTime'
+import { PositionRecordsTable } from '@/features/account/PositionRecordsTable'
 import { HoldingsView } from '@/features/account/HoldingsView'
 import { closedComparisonText } from '@/features/account/holdingPreview'
-import { AccountPageTitle } from '@/features/account/pageHead'
 import { accountAssetTerms } from '@/features/dashboard/display'
 import { TargetSnapshotControl } from '@/features/portfolio/TargetSnapshotControl'
 import { getAccount, getAccountAssetSnapshots, getAccountRebalancePlan, getAccountTargetSnapshot, refreshAccountTargetSnapshot } from '@/lib/api/accounts'
@@ -22,15 +22,35 @@ import { useChannelDescriptor } from '@/stores/channels'
 import { isExecutingStatus } from '@/features/dashboard/execProgress'
 import { executionJustSettled, useRunning } from '@/stores/liveExec'
 
-/**
- * 持仓明细路由页 /accounts/:id/holdings。
- *
- * 由抽屉升级而来：换回可深链/刷新/后退的 URL。账户名读自共享 store，
- * 权益与持仓共用最近一次资产快照（缺快照才退回仪表盘权益），目标取自组合最新权重。
- */
-export function AccountHoldingsPage() {
-  const { id } = useParams()
-  const accountId = Number(id)
+function useHoldingsSnapshot(accountId: number, intervalMs: number) {
+  return usePolling(
+    useCallback((s: AbortSignal) => getAccountAssetSnapshots(accountId, { limit: 1 }, s), [accountId]),
+    { queryKey: `account:${accountId}:asset-snapshots:1`, intervalMs },
+  )
+}
+
+function ArchivedHoldings({ accountId, tradeChannel }: { accountId: number; tradeChannel: TradeChannel }) {
+  const snapshots = useHoldingsSnapshot(accountId, 0)
+  const channel = useChannelDescriptor(tradeChannel)
+  const snapshot = snapshots.data?.data[0]
+  const positions = snapshot?.assets.positions
+  return <section className="min-w-0">
+    <h3 className="text-[15px] font-semibold text-ink-1">保存的持仓</h3>
+    {snapshot && <p className="mt-1 mb-3 text-[13px] text-ink-3">资产快照 · <time dateTime={snapshot.created_at}>{formatObservedAt(snapshot.created_at)}</time></p>}
+    <ErrorNotice accountId={accountId} intent="read" title="资产快照读取失败" error={snapshots.error}
+      hasData={snapshots.data != null} onRetry={snapshots.refresh} />
+    {(snapshots.data || !snapshots.error) && <PositionRecordsTable positions={positionsOfAssets(snapshot?.assets)}
+      channel={tradeChannel} units={channel?.units} currency={snapshot?.assets.currency} loading={snapshots.loading && !snapshots.data}
+      emptyText={Array.isArray(positions) ? '快照记录为空仓' : snapshot ? '快照未记录持仓明细' : '暂无保存的资产快照'} />}
+  </section>
+}
+
+export function AccountHoldingsSection({ accountId, archived, tradeChannel }: { accountId: number; archived: boolean; tradeChannel: TradeChannel }) {
+  return archived ? <ArchivedHoldings accountId={accountId} tradeChannel={tradeChannel} /> : <ActiveHoldings accountId={accountId} />
+}
+
+/** 持仓、目标及调仓对照始终读取同一账户的执行器口径。 */
+function ActiveHoldings({ accountId }: { accountId: number }) {
   const connection = useAccountConnection(accountId)
   const disconnected = useServiceDisconnected()
   const accounts = useDomainStore((s) => s.accounts)
@@ -45,10 +65,7 @@ export function AccountHoldingsPage() {
     queryKey: `account:${accountId}`,
     intervalMs: 15000,
   })
-  const snapshots = usePolling(
-    useCallback((s: AbortSignal) => getAccountAssetSnapshots(accountId, { limit: 1 }, s), [accountId]),
-    { queryKey: `account:${accountId}:asset-snapshots:1`, intervalMs: 10000 },
-  )
+  const snapshots = useHoldingsSnapshot(accountId, 10000)
   // 目标改取账户级「执行器口径」权重（后端已叠加杠杆与精度），与含杠杆的真实持仓同尺。
   const weights = useTargetSnapshot(
     useCallback((s: AbortSignal) => getAccountTargetSnapshot(accountId, s), [accountId]),
@@ -94,17 +111,11 @@ export function AccountHoldingsPage() {
   return (
     <AccountConnectionContext.Provider value={{ accountId, handled: !disconnected && !account.error && connection.status === 'unavailable' }}><section>
       <div className="flex flex-wrap items-center gap-3">
-        <AccountPageTitle
-          accountId={accountId}
-          page="持仓明细"
-          name={item?.name ?? account.data?.name}
-          channel={tradeChannel}
-          market={item?.market ?? account.data?.market}
-        />
+        <h3 className="text-[15px] font-semibold text-ink-1">持仓明细</h3>
         <AccountConnectionStatus accountId={accountId} />
       </div>
 
-      <Card className="mt-2 px-6 py-5">
+      <div className="mt-3 min-w-0">
         <div className="mb-3 border-b border-line pb-3">
           <TargetSnapshotControl
             evidence={accountEvidence}
@@ -159,7 +170,7 @@ export function AccountHoldingsPage() {
           updatedAt={weights.updatedAt} onRetry={weights.reloadSnapshot} contextKey={accountId} />
         <ErrorNotice accountId={accountId} intent="read" evidence={accountEvidence} title="调仓计划读取失败" error={comparison.error} hasData={comparison.data != null} variant={comparison.data ? 'stale' : 'section'}
           updatedAt={comparison.updatedAt} onRetry={comparison.refresh} contextKey={accountId} />
-      </Card>
+      </div>
     </section></AccountConnectionContext.Provider>
   )
 }

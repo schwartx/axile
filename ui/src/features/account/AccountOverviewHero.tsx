@@ -1,5 +1,6 @@
 import { ArrowLeftRight, RefreshCw } from 'lucide-react'
 import type { ReactNode } from 'react'
+import { useAccountSettingsLink } from '@/features/account/useAccountSettingsLink'
 import { BackLink } from '@/components/ui/BackLink'
 import { Chip } from '@/components/ui/Card'
 import { Link } from '@/components/ui/nav'
@@ -31,12 +32,13 @@ export function AccountOverviewIdentity({ item, nameTransition }: {
   )
 }
 
-export function AccountOverviewPortfolio({ portfolioId, portfolioName, editTo, showBindAction = false }: {
+export function AccountOverviewPortfolio({ portfolioId, portfolioName, accountId, showBindAction = false }: {
   portfolioId: number | null
   portfolioName: string | null
-  editTo: string
+  accountId: number
   showBindAction?: boolean
 }) {
+  const editLink = useAccountSettingsLink()(accountId, 'portfolio')
   const action = portfolioId != null ? '更换组合' : '绑定组合'
   return (
     <div className="mt-1.5 text-[14.5px] text-ink-2">
@@ -47,14 +49,14 @@ export function AccountOverviewPortfolio({ portfolioId, portfolioName, editTo, s
           <OverflowText className="min-w-0" text={portfolioName ?? `#${portfolioId}`} />
         </Link>
       ) : showBindAction ? (
-        <Link to={editTo} className="align-middle font-semibold text-accent hover:underline">{action}</Link>
+        <Link {...editLink} className="align-middle font-semibold text-accent hover:underline">{action}</Link>
       ) : (
         <span className="align-middle text-ink-3">未绑定</span>
       )}
       {(portfolioId != null || !showBindAction) && (
         <Tooltip content={action}>
           <span className="ml-0.5 inline-flex align-middle">
-            <Link to={editTo} aria-label={action}
+            <Link {...editLink} aria-label={action}
               className="grid h-5 w-5 place-items-center rounded-md text-ink-3 hover:bg-fill hover:text-ink-1">
               <ArrowLeftRight size={13} aria-hidden />
             </Link>

@@ -1,3 +1,4 @@
+import { useAccountSettingsLink } from '@/features/account/useAccountSettingsLink'
 import { SIGNAL_CHANNEL } from '@/features/signal/signalData'
 import { useEffect, useLayoutEffect, useRef, useState, type ComponentType, type CSSProperties, type ReactNode, type RefObject } from 'react'
 import { matchPath, useLocation } from 'react-router'
@@ -8,20 +9,14 @@ import {
   ChartLine,
   CircleUserRound,
   ClipboardList,
-  Clock,
   Coins,
   FolderPlus,
-  Gauge,
   Layers,
   LayoutDashboard,
-  Link2,
-  Plug,
   BellRing,
   Settings2,
-  TableProperties,
   UserRoundPlus,
   Wallet,
-  Workflow,
   X,
 } from 'lucide-react'
 import { Link } from '@/components/ui/nav'
@@ -38,6 +33,7 @@ interface NavItemSpec {
   label: string
   icon?: ComponentType<{ size?: number; 'aria-hidden'?: boolean }>
   to: string | null
+  openSettingsFor?: number
   active: (pathname: string, hash: string) => boolean
 }
 
@@ -199,6 +195,7 @@ function SidebarRail({ accountName, accountLinks }: { accountName: string | null
 
 function NavItem({ item, dense = false }: { item: NavItemSpec; dense?: boolean }) {
   const location = useLocation()
+  const settingsLink = useAccountSettingsLink()
   const active = item.active(location.pathname, location.hash)
   const editRoot = matchPath('/accounts/:id/edit/*', location.pathname)?.pathnameBase
   const sameAccountSettings = !!editRoot && (item.to === editRoot || item.to?.startsWith(`${editRoot}/`))
@@ -227,7 +224,7 @@ function NavItem({ item, dense = false }: { item: NavItemSpec; dense?: boolean }
   return (
     <Link
       viewTransition={!sameAccountSettings}
-      {...sidebarDestination(item.to, location)}
+      {...(item.openSettingsFor != null ? settingsLink(item.openSettingsFor, 'basic') : sidebarDestination(item.to, location))}
       aria-current={active ? 'page' : undefined}
       className={`app-nav-link relative flex items-center gap-2 px-2.5 text-[14px] transition-[height,color] duration-200 motion-reduce:transition-none ${dense ? 'h-[30px]' : 'h-8.5'} ${
         active ? 'font-[550] text-ink-1' : 'text-ink-2 hover:text-ink-1'
@@ -277,7 +274,7 @@ export function AppSidebar({
 
   useEffect(() => {
     onClose?.()
-  }, [location.pathname, onClose])
+  }, [location.pathname, location.search, onClose])
 
   const accountId = routeAccountId ?? activeAccountId
   const accountPath = (suffix = '') => accountId == null ? null : `/accounts/${accountId}${suffix}`
@@ -372,7 +369,6 @@ export function AppSidebar({
     ...(signalAccount ? [
       { label: '信号记录', icon: Activity, to: accountPath('/signals'), active: exact(accountPath('/signals')) },
     ] : [
-      { label: '持仓明细', icon: TableProperties, to: accountPath('/holdings'), active: exact(accountPath('/holdings')) },
       {
         label: '执行记录',
         icon: ClipboardList,
@@ -382,31 +378,19 @@ export function AppSidebar({
       { label: '实盘绩效', icon: ChartLine, to: accountPath('/history'), active: exact(accountPath('/history')) },
     ]),
   ]
-  const accountParameters: NavItemSpec[] = [
-    { label: '连接设置', icon: Plug, to: accountPath('/edit/connection'), active: exact(accountPath('/edit/connection')) },
-  ]
-  const accountExecution: NavItemSpec[] = [
-    { label: '定时任务', icon: Clock, to: accountPath('/edit/timer'), active: exact(accountPath('/edit/timer')) },
-    { label: '执行算法', icon: Workflow, to: accountPath('/edit/algorithm'), active: exact(accountPath('/edit/algorithm')) },
-    { label: '执行流控', icon: Gauge, to: accountPath('/edit/control'), active: exact(accountPath('/edit/control')) },
-    { label: '绑定组合', icon: Link2, to: accountPath('/edit/portfolio'), active: exact(accountPath('/edit/portfolio')) },
+  const accountSettings: NavItemSpec[] = [
+    { label: '账户设置', icon: Settings2, to: accountPath(), openSettingsFor: accountId ?? undefined, active: () => false },
+    ...(signalAccount ? [
+      { label: '行情设置', icon: ChartCandlestick, to: accountPath('/edit/quotes'), active: exact(accountPath('/edit/quotes')) },
+      { label: '资金与持仓', icon: Coins, to: accountPath('/edit/assets'), active: exact(accountPath('/edit/assets')) },
+      { label: '通知', icon: Bell, to: accountPath('/edit/notification'), active: exact(accountPath('/edit/notification')) },
+    ] : []),
   ]
   const accountLinks = <>
     <div>{accountOverview.map(item => <NavItem key={item.label} item={item} dense={denseNav} />)}</div>
-    {signalAccount ? <NavSection compact dense={denseNav} label="设置">
-      <NavItem item={{ label: '行情设置', icon: ChartCandlestick, to: accountPath('/edit/quotes'), active: exact(accountPath('/edit/quotes')) }} dense={denseNav} />
-      <NavItem item={{ label: '资金与持仓', icon: Coins, to: accountPath('/edit/assets'), active: exact(accountPath('/edit/assets')) }} dense={denseNav} />
-      <NavItem item={accountExecution[0]} dense={denseNav} />
-      <NavItem item={{ label: '通知', icon: Bell, to: accountPath('/edit/notification'), active: exact(accountPath('/edit/notification')) }} dense={denseNav} />
-      <NavItem item={accountExecution[3]} dense={denseNav} />
-    </NavSection> : <>
-      <NavSection compact dense={denseNav} label="参数">
-        {accountParameters.map(item => <NavItem key={item.label} item={item} dense={denseNav} />)}
-      </NavSection>
-      <NavSection compact dense={denseNav} label="执行">
-        {accountExecution.map(item => <NavItem key={item.label} item={item} dense={denseNav} />)}
-      </NavSection>
-    </>}
+    <NavSection compact dense={denseNav} label="设置">
+      {accountSettings.map(item => <NavItem key={item.label} item={item} dense={denseNav} />)}
+    </NavSection>
   </>
 
   return (

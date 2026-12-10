@@ -1,30 +1,27 @@
 import { shortErrorReason } from '@/lib/errorInfo'
 /**
- * 账户执行算法子页 /accounts/:id/edit/algorithm。
+ * 账户设置中的执行算法工作区。
  *
  * 编辑主交易、清仓及时段算法和账户公共执行设置；只 PATCH 改动字段，保存与取消都不离开本页。
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Info } from 'lucide-react'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { ReplayRecordingStatus } from '@/features/replay/ReplayRecordingStatus'
 import { replayRecordingPatch } from '@/features/replay/accountSetting'
-import { useParams, useViewTransitionState } from 'react-router'
 import { getAccount, updateAccount } from '@/lib/api/accounts'
 import { usePolling } from '@/lib/hooks/usePolling'
 import { useDomainStore } from '@/stores/domain'
 import { useToastStore } from '@/stores/ui'
-import { AccountPageTitle } from '@/features/account/pageHead'
+import { notifyAccountSettingsSave } from '@/features/account/accountSettingsNavigation'
 import { useChannelDescriptor } from '@/stores/channels'
 import {
-  accountConfigVtName,
   writeAccountConfigSummary,
 } from '@/features/account/configSummary'
 import { algorithmTransitionSlot, readAlgorithmAccountPreview, writeAlgorithmAccountPreview } from '@/features/account/algorithmNameTransition'
 import {
   algorithmRefOf,
-  describeAlgorithmRef,
   validateAlgorithmRef,
   type AlgorithmRef,
 } from '@/features/setup/algorithms'
@@ -57,19 +54,16 @@ function algoParamError(algo: AlgorithmRef | null): string | null {
   return validateAlgorithmRef(algo)
 }
 
-export function AccountEditAlgorithmPage() {
-  const { id } = useParams()
-  return <AccountAlgorithmForm key={id} accountId={Number(id)} />
-}
-
-function AccountAlgorithmForm({ accountId }: { accountId: number }) {
+export function AccountAlgorithmSettings({ accountId, onSavingChange }: {
+  accountId: number
+  onSavingChange?: (saving: boolean) => void
+}) {
   const accountPreview = readAlgorithmAccountPreview(accountId)
   const activeSlot = algorithmTransitionSlot(accountId)
   const runtime = useAccountRuntimeSync(accountId)
   const alive = useRef(true)
   useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
   const toast = useToastStore((s) => s.toast)
-  const accounts = useDomainStore((s) => s.accounts)
   const refreshAccounts = useDomainStore((s) => s.refreshAccounts)
   const account = usePolling(useCallback((s: AbortSignal) => getAccount(accountId, s), [accountId]), {
     queryKey: `account:${accountId}`,
@@ -77,12 +71,8 @@ function AccountAlgorithmForm({ accountId }: { accountId: number }) {
   })
   const [savedAccount, setSavedAccount] = useState<Account | null>(null)
   const acc = savedAccount ?? account.data ?? accountPreview
-  const cachedAccount = accounts?.find((item) => item.account_id === accountId) ?? null
   const descriptor = useChannelDescriptor(acc?.trade_channel)
 
-  // Hero 配置带算法名 ↔ 对应选择器选中名称；首帧靠详情预览保留落点。
-  const tSelf = useViewTransitionState(`/accounts/${accountId}/edit/algorithm`)
-  const tDetail = useViewTransitionState(`/accounts/${accountId}`)
   useEffect(() => {
     if (acc && descriptor) {
       writeAccountConfigSummary(accountId, acc, {
@@ -90,18 +80,6 @@ function AccountAlgorithmForm({ accountId }: { accountId: number }) {
       })
     }
   }, [acc, descriptor, accountId])
-  const title = (
-    <div className="flex flex-wrap items-center gap-3">
-      <AccountPageTitle
-        accountId={accountId}
-        page="执行算法"
-        name={acc?.name ?? cachedAccount?.name}
-        channel={acc?.trade_channel ?? cachedAccount?.trade_channel}
-        market={acc?.market ?? cachedAccount?.market}
-      />
-    </div>
-  )
-
   const [ready, setReady] = useState(() => algorithmRefOf(accountPreview?.algorithm) !== null)
   const [trade, setTrade] = useState<AlgorithmRef | null>(() => algorithmRefOf(accountPreview?.algorithm))
   const [empty, setEmpty] = useState<AlgorithmRef | null>(() => algorithmRefOf(accountPreview?.empty_positions_algorithm))
@@ -113,6 +91,7 @@ function AccountAlgorithmForm({ accountId }: { accountId: number }) {
   const [replayRecording, setReplayRecording] = useState(accountPreview?.replay_recording_enabled ?? false)
   const [executionTimeout, setExecutionTimeout] = useState(() => String(accountPreview?.execution_timeout ?? ''))
   const [saving, setSaving] = useState(false)
+  useLayoutEffect(() => { onSavingChange?.(saving) }, [saving, onSavingChange])
   const [editorErrors, setEditorErrors] = useState<Record<string, string | null>>({})
   const setEditorError = useCallback((key: string, error: string | null) => {
     setEditorErrors(previous => previous[key] === error ? previous : { ...previous, [key]: error })
@@ -143,20 +122,7 @@ function AccountAlgorithmForm({ accountId }: { accountId: number }) {
     return <EditError error={account.error} onRetry={account.refresh} />
 
   const isReady = !(!ready || !acc || !trade || !descriptor)
-  const tradeSame = trade == null || describeAlgorithmRef(trade) === describeAlgorithmRef(algorithmRefOf(acc?.algorithm))
-  const emptySame = !isReady || describeAlgorithmRef(empty) === describeAlgorithmRef(algorithmRefOf(acc?.empty_positions_algorithm))
-  const tradeNameVt = tSelf && tDetail && activeSlot === 'trade' && tradeSame && schedule.length === 0
-    ? accountConfigVtName(accountId, 'algorithm') : undefined
-  const emptyNameVt = tSelf && tDetail && activeSlot === 'empty' && emptySame
-    ? accountConfigVtName(accountId, 'empty') : undefined
-
-  if (!isReady)
-    return (
-      <section className="px-4 pt-2 md:px-5">
-        {title}
-        <EditLoading bare />
-      </section>
-    )
+  if (!isReady) return <EditLoading bare />
 
   const origTrade = algorithmRefOf(acc.algorithm) ?? descriptor.defaults.trade_algorithm
   const origEmpty = algorithmRefOf(acc.empty_positions_algorithm)
@@ -207,6 +173,7 @@ function AccountAlgorithmForm({ accountId }: { accountId: number }) {
     setSaveError(null)
     try {
       const updated = await updateAccount(accountId, patch)
+      notifyAccountSettingsSave(accountId, updated)
       if (!alive.current) return
       setSavedAccount(updated)
       writeAlgorithmAccountPreview(accountId, updated)
@@ -247,13 +214,12 @@ function AccountAlgorithmForm({ accountId }: { accountId: number }) {
     saving={saving} error={saveError} />
 
   return (
-    <section aria-label="执行算法设置" className="grid h-full min-h-0 min-w-0 grid-rows-[auto_auto_minmax(0,1fr)_auto] gap-y-2 px-4 pt-2 md:px-5 min-[900px]:grid-cols-[minmax(0,3fr)_minmax(280px,2fr)] min-[900px]:grid-rows-[auto_auto_auto_auto_minmax(0,1fr)_auto] min-[900px]:gap-x-5 min-[900px]:gap-y-0">
-      <header className="min-[900px]:col-span-2 min-[900px]:mb-2">{title}</header>
-      <div className="min-w-0 min-[900px]:contents">
-        <div className="min-w-0 min-[900px]:col-start-2 min-[900px]:row-start-2">
+    <div className="@container/algorithm h-full"><section aria-label="执行算法设置" className="grid h-full min-h-0 min-w-0 grid-rows-[auto_minmax(0,1fr)_auto] gap-y-2 @min-[46rem]/algorithm:grid-cols-[minmax(0,3fr)_minmax(280px,2fr)] @min-[46rem]/algorithm:grid-rows-[auto_auto_auto_minmax(0,1fr)_auto] @min-[46rem]/algorithm:gap-x-5 @min-[46rem]/algorithm:gap-y-0">
+      <div className="min-w-0 @min-[46rem]/algorithm:contents">
+        <div className="min-w-0 @min-[46rem]/algorithm:col-start-2 @min-[46rem]/algorithm:row-start-1">
           <fieldset aria-label="通用" disabled={saving} className="flex flex-wrap items-start justify-between gap-x-3 gap-y-2 border-y border-line py-2">
             <span className="inline-flex min-h-8 items-center text-sm font-semibold">通用</span>
-            <div role="group" aria-label="执行超时" className="flex min-h-8 flex-wrap items-center gap-x-2">
+            <div data-setting="执行超时" role="group" aria-label="执行超时" className="flex min-h-8 flex-wrap items-center gap-x-2">
               <label htmlFor="algorithm-execution-timeout" className="shrink-0 text-xs text-ink-2">执行超时</label>
               <ExecutionTimeoutInput size="sm" id="algorithm-execution-timeout" describedBy="algorithm-execution-timeout-help"
                 value={executionTimeout} invalid={Boolean(timeoutErr)}
@@ -263,7 +229,7 @@ function AccountAlgorithmForm({ accountId }: { accountId: number }) {
                 {timeoutErr ?? '单次执行总上限，各品种共用。'}
               </p>
             </div>
-            <div role="group" aria-label="执行回放录制" className="grid min-h-8 grid-cols-[auto_auto_auto] items-center gap-x-1.5">
+            <div data-setting="回放录制" role="group" aria-label="执行回放录制" className="grid min-h-8 grid-cols-[auto_auto_auto] items-center gap-x-1.5">
               <span className="text-xs text-ink-2">回放录制</span>
               <Toggle on={replayRecording} onClick={() => { setSaveError(null); setReplayRecording(!replayRecording) }} ariaLabel="记录执行回放" />
               <Tooltip arrow content="记录行情、委托和成交，保存后对后续执行生效。">
@@ -281,7 +247,7 @@ function AccountAlgorithmForm({ accountId }: { accountId: number }) {
           </fieldset>
           <RuntimeSyncStatus runtime={runtime} disabled={saving} accountId={accountId} />
         </div>
-        <fieldset disabled={saving} className="min-w-0 min-[900px]:col-start-2 min-[900px]:row-start-4 min-[900px]:mb-2">
+        <fieldset data-setting="调仓算法范围" disabled={saving} className="min-w-0 @min-[46rem]/algorithm:col-start-2 @min-[46rem]/algorithm:row-start-3 @min-[46rem]/algorithm:mb-2">
           <AlgorithmScopePicker key={inputRevision} channel={acc.trade_channel} capability={descriptor.algorithm_scope} products={Object.keys(products)} value={scope}
             onChange={value => withViewTransition(() => setScope(value), 'algorithm-config')}
             onAdd={key => {
@@ -293,18 +259,18 @@ function AccountAlgorithmForm({ accountId }: { accountId: number }) {
         </fieldset>
       </div>
 
-      <fieldset disabled={saving} className="min-h-0 min-w-0 overflow-hidden min-[900px]:contents" inert={saving}>
-        <div className="h-full min-h-0 min-[900px]:contents">
-          <div className={scope === '' ? 'h-full min-[900px]:contents' : 'hidden'} inert={scope !== ''}>
+      <fieldset disabled={saving} className="min-h-0 min-w-0 overflow-hidden @min-[46rem]/algorithm:contents" inert={saving}>
+        <div className="h-full min-h-0 @min-[46rem]/algorithm:contents">
+          <div className={scope === '' ? 'h-full @min-[46rem]/algorithm:contents' : 'hidden'} inert={scope !== ''}>
             <AlgorithmWorkbench
               channel={acc.trade_channel} trade={trade} empty={empty} schedule={schedule} showEmpty
-              initialSlot={activeSlot} tradeNameVt={tradeNameVt} emptyNameVt={emptyNameVt}
+              initialSlot={activeSlot}
               onTradeChange={value => { setSaveError(null); setTrade(value) }}
               onEmptyChange={value => { setSaveError(null); setEmpty(value) }}
               onScheduleChange={value => { setSaveError(null); setSchedule(value) }}
               errors={editorErrors} onValidationError={setEditorError} saveBar={null} footer={null} />
           </div>
-          {Object.entries(products).map(([key, profile]) => <div key={key} className={scope === key ? 'h-full min-[900px]:contents' : 'hidden'} inert={scope !== key}>
+          {Object.entries(products).map(([key, profile]) => <div key={key} className={scope === key ? 'h-full @min-[46rem]/algorithm:contents' : 'hidden'} inert={scope !== key}>
             <AlgorithmWorkbench channel={acc.trade_channel} trade={profile.algorithm} empty={null} schedule={profile.schedule}
               showEmpty={false} product={key}
               onRestoreDefault={() => withViewTransition(() => {
@@ -321,7 +287,7 @@ function AccountAlgorithmForm({ accountId }: { accountId: number }) {
           </div>)}
         </div>
       </fieldset>
-      <div className="pb-3 min-[900px]:col-start-2 min-[900px]:row-start-6" aria-label="保存全部算法设置">{saveBar}</div>
-    </section>
+      <div className="pb-3 @min-[46rem]/algorithm:col-start-2 @min-[46rem]/algorithm:row-start-5" aria-label="保存全部算法设置">{saveBar}</div>
+    </section></div>
   )
 }

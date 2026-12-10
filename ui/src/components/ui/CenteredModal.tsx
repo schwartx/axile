@@ -10,7 +10,7 @@ function updateModalInteraction() {
 }
 
 /** 居中弹窗共用外壳：遮罩、开关过渡、标题、关闭图标与焦点管理。 */
-export function CenteredModal({ open: requestedOpen, title, titleSuffix, subtitle, ariaLabel, onClose, closeDisabled = false, restoreFocus = true, initialFocusRef, widthClassName = 'w-[480px]', scrollBody = true, bodyPadding = true, fadeOnly = false, footer, children }: {
+export function CenteredModal({ open: requestedOpen, title, titleSuffix, subtitle, ariaLabel, onClose, closeDisabled = false, restoreFocus = true, initialFocusRef, widthClassName = 'w-[480px]', scrollBody = true, bodyPadding = true, compactHeader = false, fadeOnly = false, footer, children }: {
   open: boolean
   title?: string
   titleSuffix?: ReactNode
@@ -24,6 +24,7 @@ export function CenteredModal({ open: requestedOpen, title, titleSuffix, subtitl
   widthClassName?: string
   /** 内部已有滚动区域时关闭正文滚动，避免嵌套滚动条。 */
   scrollBody?: boolean
+  compactHeader?: boolean
   bodyPadding?: boolean
   fadeOnly?: boolean
   footer?: ReactNode
@@ -143,7 +144,7 @@ export function CenteredModal({ open: requestedOpen, title, titleSuffix, subtitl
         inert={!open}
         className={`relative flex max-h-[90dvh] ${widthClassName} max-w-[calc(100vw-1rem)] flex-col rounded-2xl border border-line bg-dialog text-ink-1 shadow-popover outline-none transition-[opacity,top,visibility] duration-150 motion-reduce:transition-none sm:max-w-[92vw] ${open ? 'pointer-events-auto visible top-0 opacity-100' : 'invisible top-1 opacity-0'}`}
       >
-        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-line px-4 py-2.5 sm:px-5">
+        <div className={`flex shrink-0 items-center justify-between gap-3 border-b border-line px-4 sm:px-5 ${compactHeader ? 'py-1' : 'py-2.5'}`}>
           {(title || titleSuffix || subtitle) && <div className="min-w-0">
             {(title || titleSuffix) && <h2 id={titleId} className="text-base font-semibold leading-6 wrap-anywhere">{title}{titleSuffix}</h2>}
             {subtitle && <div className="mt-0.5 text-sm leading-5 text-ink-2">{subtitle}</div>}

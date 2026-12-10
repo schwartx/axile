@@ -172,7 +172,7 @@ export function HoldingsView({
   }
 
   return (
-    <section aria-label={showQuantity ? '目标数量与持仓' : '目标权重与持仓'}>
+    <section className="@container" aria-label={showQuantity ? '目标数量与持仓' : '目标权重与持仓'}>
       <div className="text-[14px] text-ink-2">
         {rows.length} 只
         {ordinaryAligned > 0 && <span> · {ordinaryAligned} 到位</span>}
@@ -190,7 +190,7 @@ export function HoldingsView({
           : <> · 净敞口 {signedPct(plan.netExposure)} → 目标 {signedPct(plan.targetNet)}</>}
       </div>
 
-      <div className="hidden grid-cols-[minmax(88px,0.55fr)_minmax(220px,1.2fr)_minmax(240px,1.45fr)_minmax(140px,0.8fr)] gap-4 py-1.5 text-[12px] text-ink-3 md:grid">
+      <div className="hidden grid-cols-[minmax(88px,0.55fr)_minmax(220px,1.2fr)_minmax(240px,1.45fr)_minmax(140px,0.8fr)] gap-4 py-1.5 text-[12px] text-ink-3 @min-[736px]:grid">
         <span>代码</span>
         <span className="text-center">空 ◄ 0 ► 多</span>
         <span>{strategyQuantity ? '策略目标' : quantityMode ? '数量目标 → 可执行目标' : '账户目标 → 可执行目标'}</span>
@@ -211,7 +211,7 @@ export function HoldingsView({
         return (
           <div
             key={row.symbol}
-            className="grid grid-cols-[minmax(82px,0.55fr)_minmax(0,1.8fr)] gap-x-3 border-t border-line py-3 md:grid-cols-[minmax(88px,0.55fr)_minmax(220px,1.2fr)_minmax(240px,1.45fr)_minmax(140px,0.8fr)] md:gap-x-4"
+            className="grid grid-cols-[minmax(82px,0.55fr)_minmax(0,1.8fr)] gap-x-3 border-t border-line py-3 @min-[736px]:grid-cols-[minmax(88px,0.55fr)_minmax(220px,1.2fr)_minmax(240px,1.45fr)_minmax(140px,0.8fr)] @min-[736px]:gap-x-4"
           >
             <div className="min-w-0 self-center">
               {onSelect ? <button type="button" aria-haspopup="dialog" aria-label={`查看 ${row.symbol} 持仓与目标`}
@@ -224,7 +224,7 @@ export function HoldingsView({
               <PositionRuler row={row} scale={showQuantity ? Math.max(Math.abs(row.cur ?? 0), Math.abs(row.tgt ?? 0)) : scale}
                 quantityLabel={showQuantity ? quantityLabel : undefined} />
             </div>
-            <div className="col-start-2 min-w-0 md:col-start-auto">
+            <div className="col-start-2 min-w-0 @min-[736px]:col-start-auto">
               {strategyQuantity ? (
                 <div className="num min-h-8 py-1.5 text-[13.5px] text-ink-2">
                   {quantityText(row.tgt, quantityLabel)}
@@ -245,7 +245,7 @@ export function HoldingsView({
                 </div>
               )}
             </div>
-            <div className="col-start-2 flex min-w-0 items-baseline justify-between gap-3 text-[12.5px] md:col-start-auto md:block md:self-center md:text-right">
+            <div className="col-start-2 flex min-w-0 items-baseline justify-between gap-3 text-[12.5px] @min-[736px]:col-start-auto @min-[736px]:block @min-[736px]:self-center @min-[736px]:text-right">
               <span className="num text-ink-2">实际 {actualText}</span>
               <span className={aligned ? 'text-ink-3' : 'font-medium text-warn'}> · {state}</span>
             </div>

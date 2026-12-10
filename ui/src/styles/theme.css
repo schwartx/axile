@@ -1259,11 +1259,11 @@
   transition: scale 150ms ease-out;
 }
 .modal-fade-layer[data-open="true"] > div > [data-centered-modal] {
-  scale: 1;
+  scale: none;
   transition: scale 150ms cubic-bezier(.2,.8,.2,1);
   @starting-style { scale: .98; }
 }
 @media (prefers-reduced-motion: reduce) {
   .modal-fade-layer, .modal-fade-layer[data-open="true"] { animation: none; }
-  .modal-fade-layer[data-open] > div > [data-centered-modal] { scale: 1; transition: none; }
+  .modal-fade-layer[data-open] > div > [data-centered-modal] { scale: none; transition: none; }
 }

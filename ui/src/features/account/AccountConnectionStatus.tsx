@@ -1,4 +1,5 @@
 import { ConnectionProgressBar } from '@/features/account/connectionProgress/ConnectionProgressView'
+import { useId } from 'react'
 import { Info } from 'lucide-react'
 import { InkRewrite } from '@/components/ui/InkRewrite'
 import { useIndependentMarketData } from '@/features/account/useIndependentMarketData'
@@ -22,6 +23,7 @@ export function ConnectionIcon({ connected, busy, phase, className = '' }: {
 
 /** 连接开关与详情入口独立，共享 SSE 状态和在途操作。 */
 export function AccountConnectionStatus({ accountId, independentMarketData = false }: { accountId: number; independentMarketData?: boolean }) {
+  const statusId = useId()
   const connection = useAccountConnectionSnapshot(accountId)
   const operation = useConnectionOperation(accountId)
   const synced = useLiveConnection(state => state.connected)
@@ -46,7 +48,7 @@ export function AccountConnectionStatus({ accountId, independentMarketData = fal
   const accessible = `账户连通状态：${stateName}${status === 'unavailable' && connection.label?.trim() ? `，${label}` : ''}${marketOnly ? '，仅行情可用' : ''}`
   const buttonClass = 'inline-flex min-w-0 items-center gap-1.5 rounded-chip px-2.5 py-1 text-xs hover:bg-fill focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent'
   return <div className="inline-flex min-w-0 max-w-full items-center gap-1" onClick={event => event.stopPropagation()}>
-    <button type="button" role="switch" aria-checked={connected} aria-label="账户连接" aria-describedby={`connection-state-${accountId}`} aria-busy={busy}
+    <button type="button" role="switch" aria-checked={connected} aria-label="账户连接" aria-describedby={statusId} aria-busy={busy}
       data-tone={busy ? 'busy' : warning ? 'warning' : connected ? 'ready' : 'idle'}
       title={busy ? switchLabel : !synced ? '连接状态待同步' : action} disabled={!synced || busy}
       onClick={() => {
@@ -55,7 +57,7 @@ export function AccountConnectionStatus({ accountId, independentMarketData = fal
       }}
       className={`${buttonClass} connection-toggle max-w-full cursor-pointer border active:bg-ink-3/10 disabled:cursor-default`}>
       <ConnectionIcon connected={connected} busy={busy} phase={phase} />
-      <span id={`connection-state-${accountId}`} className="flex min-w-0 flex-col gap-1"><InkRewrite text={switchLabel} tone="prose" fluid overflow className="min-w-[4em]" />
+      <span id={statusId} className="flex min-w-0 flex-col gap-1"><InkRewrite text={switchLabel} tone="prose" fluid overflow className="min-w-[4em]" />
         {progressing && progress && <ConnectionProgressBar progress={progress} compact />}
       </span>
     </button>

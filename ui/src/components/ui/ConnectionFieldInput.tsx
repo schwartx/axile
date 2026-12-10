@@ -21,7 +21,7 @@ interface Props {
   placeholder?: string
   suggestion?: string
   required: boolean
-  appearance: "default" | "flat"
+  appearance: "default" | "flat" | "settings"
   help?: string
   valueHint?: string
   message?: string | null
@@ -69,6 +69,7 @@ export const ConnectionFieldInput = forwardRef<HTMLInputElement, Props>(function
   const inputRef = useRef<HTMLInputElement | null>(null)
   const [revealed, setRevealed] = useState(false)
   const flat = appearance === 'flat'
+  const settings = appearance === 'settings'
   const secret = kind === 'secret'
   const mono = kind === 'identifier' || secret || kind === 'endpoint' || kind === 'directory'
   const inlineHint = message ? undefined : valueHint
@@ -98,18 +99,22 @@ export const ConnectionFieldInput = forwardRef<HTMLInputElement, Props>(function
     onPaste(event.clipboardData.getData('text'))
   }
 
+  const inputRow = settings
+    ? `mt-1.5 h-10 rounded-lg border bg-field px-2.5 transition-colors focus-within:border-accent ${message ? 'border-warn' : 'border-line'}`
+    : flat ? 'mt-1.5 min-h-[43px]' : 'mt-0.5 min-h-8'
+
   return (
     <div className="group min-w-0">
       <div
-        className={flat
+        className={settings ? undefined : flat
           ? `border-b transition-colors duration-150 focus-within:border-accent ${message ? 'border-warn' : value ? 'border-transparent' : 'border-line'}`
           : `rounded-[8px] border bg-field px-3.5 pt-2 pb-2 transition-colors duration-150 focus-within:border-accent ${message ? 'border-warn' : 'border-line'}`}
         onClick={() => inputRef.current?.focus()}
       >
-        <label htmlFor={id} className="block text-[13px] leading-4 text-ink-2">
+        <label htmlFor={id} className={settings ? 'block text-sm font-medium leading-5 text-ink-1' : 'block text-[13px] leading-4 text-ink-2'}>
           {label}{required ? <span className="ml-0.5 text-ink-3">*</span> : null}
         </label>
-        <div className={`relative flex min-w-0 items-center gap-1 ${flat ? 'mt-1.5 min-h-[43px]' : 'mt-0.5 min-h-8'}`}>
+        <div className={`relative flex min-w-0 items-center gap-1 ${inputRow}`}>
           <input
             ref={setRef}
             id={id}
@@ -127,7 +132,7 @@ export const ConnectionFieldInput = forwardRef<HTMLInputElement, Props>(function
             aria-invalid={message ? true : undefined}
             aria-describedby={`${id}-keys${message || help ? ` ${id}-message` : ''}${inlineHint ? ` ${id}-value-hint` : ''}`}
             aria-keyshortcuts="Alt+ArrowDown"
-            className={`min-w-0 flex-1 bg-transparent outline-none placeholder:text-ink-3 ${flat ? 'text-[24px] leading-8 font-semibold' : 'text-[16px] leading-7'} ${mono ? 'font-mono' : ''} ${kind === 'money' ? 'num' : ''}`}
+            className={`min-w-0 flex-1 bg-transparent outline-none placeholder:text-ink-3 ${flat ? 'text-[24px] leading-8 font-semibold' : settings ? 'text-sm leading-6' : 'text-[16px] leading-7'} ${mono ? 'font-mono' : ''} ${kind === 'money' ? 'num' : ''}`}
             style={maskStyle}
             onChange={(event) => {
               const next = event.target.value
@@ -195,7 +200,7 @@ export const ConnectionFieldInput = forwardRef<HTMLInputElement, Props>(function
               </button>
             )}
           </div>
-          <InputHint inputId={id} value={value} suggestion={suggestion} onFill={onChange} className={`left-0 text-[16px] ${mono ? 'font-mono' : ''}`} />
+          <InputHint inputId={id} value={value} suggestion={suggestion} onFill={onChange} className={`${settings ? 'left-2.5 text-sm' : 'left-0 text-[16px]'} ${mono ? 'font-mono' : ''}`} />
         </div>
       </div>
       <span id={`${id}-keys`} className="sr-only">按 Alt 加向下箭头进入字段操作，左右箭头切换操作，Escape 返回输入框。</span>

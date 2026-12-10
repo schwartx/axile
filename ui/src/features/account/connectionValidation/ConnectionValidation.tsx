@@ -24,10 +24,11 @@ function summary(job: ConnectionValidationJob | null, starting: boolean): string
 }
 
 /** 检查项由渠道描述提供；组件不依赖 CTP 的阶段标识或数量。 */
-export function ConnectionValidation({ descriptor, config, accountId }: {
+export function ConnectionValidation({ descriptor, config, accountId, embedded = false }: {
   descriptor: ChannelCapability
   config: Record<string, unknown>
   accountId?: number
+  embedded?: boolean
 }) {
   const [selectedError, setSelectedError] = useState<ConnectionErrorSelection | null>(null)
   const [job, setJob] = useState<ConnectionValidationJob | null>(null)
@@ -98,7 +99,7 @@ export function ConnectionValidation({ descriptor, config, accountId }: {
   }
 
   return (
-    <section aria-label="账户连接验证" className="rounded-[14px] bg-card p-4">
+    <section aria-label="账户连接验证" className={embedded ? undefined : 'rounded-[14px] bg-card p-4'}>
       <ValidationCardHeader title="连接验证" status={shownError ? '验证未完成' : summary(shownJob, current && starting)}
         statusClassName={(shownError && requestFailure.local) || shownJob?.status === 'failed' ? 'text-warn' : 'text-ink-3'}
         action={busy ? '验证中…' : shownJob || shownError ? '重新验证' : '验证连接'}

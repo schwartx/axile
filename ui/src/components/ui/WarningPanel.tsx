@@ -1,4 +1,5 @@
 import { useId } from 'react'
+import type { LinkProps } from 'react-router'
 import { createPortal } from 'react-dom'
 import { TriangleAlert, X } from 'lucide-react'
 import { Link } from '@/components/ui/nav'
@@ -14,7 +15,7 @@ export interface WarningPanelItem {
   remaining: number
   threshold: string | null
   stale: boolean
-  href: string
+  link: Pick<LinkProps, 'to' | 'state' | 'replace' | 'viewTransition' | 'preventScrollReset' | 'aria-haspopup'>
 }
 export interface WarningPanelAnnouncement { id: number; text: string }
 
@@ -53,7 +54,7 @@ export function WarningPanel({ items, announcement, onDismiss }: {
           </div>
           <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs text-ink-3">{item.stale ? '数据待更新 · 最后已知用量' : '今日额度 · 本地放行次数'}</span>
-            <Link to={item.href} onClick={() => onDismiss(item.id)} className="rounded-md border border-line px-2.5 py-1 text-[12px] font-medium text-accent hover:border-border-strong">查看流控 →</Link>
+            <Link {...item.link} onClick={() => onDismiss(item.id)} className="rounded-md border border-line px-2.5 py-1 text-[12px] font-medium text-accent hover:border-border-strong">查看流控 →</Link>
           </div>
         </article>)}
       </div>

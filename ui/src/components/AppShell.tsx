@@ -4,6 +4,7 @@ import { BellRing, Settings2 } from 'lucide-react'
 import { Outlet, useLocation, useMatches, useNavigate } from 'react-router'
 import { SidebarModal } from '@/components/ui/SidebarModal'
 import { SystemConfigPage } from '@/pages/SystemConfigPage'
+import { AccountSettingsModal } from '@/features/account/AccountSettingsModal'
 import { AppSidebar } from '@/components/AppSidebar'
 import { TopBar } from '@/components/TopBar'
 import { Toast } from '@/components/Toast'
@@ -83,6 +84,7 @@ export function AppShell() {
           params.set('settings', section)
           void navigate({ pathname: location.pathname, search: params.toString(), hash: location.hash }, { replace: true, state: location.state, preventScrollReset: true })
         }} />
+      <AccountSettingsModal />
       <ControlWarningPanel />
     </div></GlobalErrorContext.Provider>
   )

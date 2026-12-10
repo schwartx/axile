@@ -49,7 +49,6 @@ import type { TradeChannel } from '@/types/api'
 export type { TimerEditorState }
 
 const PREVIEW_SENTINEL_MARGIN = PREVIEW_ROW_PITCH * 2
-const PREVIEW_WIDE_QUERY = '(min-width: 1120px)'
 const PREVIEW_CASCADE_DELAY_STEP = 16
 const PREVIEW_CASCADE_DELAY_MAX = 160
 const PREVIEW_CASCADE_SETTLE_MS = 380
@@ -199,9 +198,8 @@ export function TimerEditor({ tradeChannel, scheduleChannel = tradeChannel, sche
     }
     const list = previewListRef.current
     if (!list) return
-    const media = window.matchMedia(PREVIEW_WIDE_QUERY)
     const updateLimit = () => {
-      const wide = media.matches
+      const wide = getComputedStyle(list).overflowY === 'auto'
       setPreviewWide(wide)
       if (!wide) {
         previewLimitRef.current = PREVIEW_MIN_ITEMS
@@ -217,11 +215,7 @@ export function TimerEditor({ tradeChannel, scheduleChannel = tradeChannel, sche
     updateLimit()
     const observer = new ResizeObserver(updateLimit)
     observer.observe(list)
-    media.addEventListener('change', updateLimit)
-    return () => {
-      observer.disconnect()
-      media.removeEventListener('change', updateLimit)
-    }
+    return () => observer.disconnect()
   }, [layout])
 
   // 重算级联只覆盖新数据换入的约 340ms；随后移除 animation class，确保
@@ -459,7 +453,7 @@ export function TimerEditor({ tradeChannel, scheduleChannel = tradeChannel, sche
 
   const previewHeader = (
     <>
-      <div className="mb-1.5 flex items-center justify-between gap-3">
+      <div data-setting="排程预览" className="mb-1.5 flex items-center justify-between gap-3">
         <div className="text-sm font-[640]">排程预览 · 北京时间</div>
       </div>
       <div className={`mb-2.5 text-xs ${summary.warning ? 'text-warn' : 'text-ink-3'}`}>
@@ -544,11 +538,11 @@ export function TimerEditor({ tradeChannel, scheduleChannel = tradeChannel, sche
   // 高度链决定、与左列内容解耦，两列各自内部滚动，页面本身不滚。常挂载：关自动
   // 调仓时显示提示而非整列消失，避免开关切换引发布局跳动。step 布局：底部通栏。
   const previewPanel = layout === 'page' ? (
-    <aside className="flex min-w-0 flex-col rounded-[14px] bg-card px-4 py-3.5 min-[1120px]:min-h-0">
+    <aside className="flex min-w-0 flex-col rounded-[14px] bg-card px-4 py-3.5 min-[1120px]:@min-[48rem]/timer:min-h-0">
       <div className="flex-none">{previewHeader}</div>
       <div
         ref={previewListRef}
-        className="quiet-scrollbar min-h-0 flex-1 [overflow-anchor:none] min-[1120px]:overflow-y-auto min-[1120px]:overscroll-contain min-[1120px]:[scrollbar-gutter:stable]"
+        className="quiet-scrollbar min-h-0 flex-1 [overflow-anchor:none] min-[1120px]:@min-[48rem]/timer:overflow-y-auto min-[1120px]:@min-[48rem]/timer:overscroll-contain min-[1120px]:@min-[48rem]/timer:[scrollbar-gutter:stable]"
       >
         {previewBody}
       </div>
@@ -584,9 +578,9 @@ export function TimerEditor({ tradeChannel, scheduleChannel = tradeChannel, sche
     // 账户编辑页走 AppShell；向导定时步走 WizardLayout 内容列。
     // leading 进左列，预览与标题顶对齐。
     return (
-      <div className="min-[1120px]:h-full">
-        <div className="grid grid-cols-1 gap-6 min-[1120px]:h-full min-[1120px]:grid-cols-[minmax(0,1fr)_clamp(360px,33%,520px)] min-[1120px]:grid-rows-[minmax(0,1fr)]">
-          <div className="min-w-0 min-[1120px]:min-h-0 min-[1120px]:overflow-y-auto">
+      <div className="@container/timer h-full overflow-y-auto">
+        <div className="grid grid-cols-1 gap-6 min-[1120px]:@min-[48rem]/timer:h-full min-[1120px]:@min-[48rem]/timer:grid-cols-[minmax(0,1fr)_clamp(280px,33%,520px)] min-[1120px]:@min-[48rem]/timer:grid-rows-[minmax(0,1fr)]">
+          <div className="min-w-0 min-[1120px]:@min-[48rem]/timer:min-h-0 min-[1120px]:@min-[48rem]/timer:overflow-y-auto">
             {leading ? <div className="mb-3">{leading}</div> : null}
             <div className="max-w-3xl space-y-4">
               {switchRow}

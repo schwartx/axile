@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom'
 
 import type { ClipboardCandidate } from '@/components/ui/connectionFieldClipboard'
 import { OverflowText } from '@/components/ui/OverflowText'
+import { popupHost } from '@/components/ui/modalContext'
 
 interface Position {
   left: number
@@ -84,16 +85,21 @@ export function ConnectionFieldCandidates({
   }, [candidates.length, place])
 
   useEffect(() => {
-    const keydown = (event: globalThis.KeyboardEvent) => event.key === 'Escape' && onClose()
+    const keydown = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      event.stopPropagation()
+      onClose()
+    }
     const pointerdown = (event: PointerEvent) => {
       const target = event.target as Node
       if (popupRef.current?.contains(target) || anchorRef.current?.contains(target)) return
       onClose()
     }
-    document.addEventListener('keydown', keydown)
+    document.addEventListener('keydown', keydown, true)
     document.addEventListener('pointerdown', pointerdown)
     return () => {
-      document.removeEventListener('keydown', keydown)
+      document.removeEventListener('keydown', keydown, true)
       document.removeEventListener('pointerdown', pointerdown)
     }
   }, [anchorRef, onClose])
@@ -151,6 +157,6 @@ export function ConnectionFieldCandidates({
         ))}
       </div>
     </div>,
-    document.body,
+    popupHost(anchorRef.current),
   )
 }
