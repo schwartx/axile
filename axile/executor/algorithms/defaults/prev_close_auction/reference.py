@@ -6,9 +6,9 @@ import importlib
 from datetime import date, datetime
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal, InvalidOperation
 from typing import Any
-from zoneinfo import ZoneInfo
 
-SHANGHAI = ZoneInfo("Asia/Shanghai")
+from axile.channels.gm_sessions import SHANGHAI
+from axile.common.gm_symbols import GM_SYMBOL_RESOLVER
 
 
 class ReferenceUnavailable(ValueError):
@@ -40,33 +40,14 @@ def _day(value: object) -> date:
     raise ReferenceUnavailable("交易日期缺失或无效")
 
 
-def _gm_symbol(symbol: str) -> str:
-    code, separator, exchange = symbol.partition(".")
-    exchanges = {"SH": "SHSE", "SZ": "SZSE"}
-    if not separator or exchange not in exchanges or len(code) != 6 or not code.isdigit():
-        raise ReferenceUnavailable("仅支持统一格式的沪深股票或基金代码，例如 600000.SH")
-    return f"{exchanges[exchange]}.{code}"
-
-
-def _row(rows: object, symbol: str, day: date, date_field: str) -> dict[str, Any]:
-    if not isinstance(rows, list):
-        raise ReferenceUnavailable("GM 未返回完整的行情记录列表")
-    matches = [dict(row) for row in rows if row.get("symbol") == symbol and _day(row.get(date_field)) == day]
-    if len(matches) != 1:
-        raise ReferenceUnavailable(f"{day.isoformat()} 行情缺失或重复")
-    return matches[0]
-
-
-def _round_limit(price: Decimal, tick: Decimal, *, buy: bool) -> Decimal:
-    rounding = ROUND_FLOOR if buy else ROUND_CEILING
-    return (price / tick).to_integral_value(rounding=rounding) * tick
-
-
 def load_percent_limit(
     symbol: str, trading_day: date, offset_pct: float, *, buy: bool, api: Any = None
 ) -> tuple[Decimal, dict[str, object]]:
     """用 GM 当日昨收基准计算限价，并按报价单位和涨跌停价收紧。"""
-    gm_symbol = _gm_symbol(symbol)
+    try:
+        gm_symbol = GM_SYMBOL_RESOLVER.to_gm(symbol)
+    except ValueError as exc:
+        raise ReferenceUnavailable(str(exc)) from exc
     day = trading_day.isoformat()
     try:
         api = importlib.import_module("gm.api") if api is None else api
@@ -79,9 +60,14 @@ def load_percent_limit(
         )
     except Exception as exc:
         raise ReferenceUnavailable(f"GM 当日证券资料查询失败（{type(exc).__name__}）") from exc
-    today = _row(rows, gm_symbol, trading_day, "trade_date")
+    if not isinstance(rows, list):
+        raise ReferenceUnavailable("GM 未返回完整的行情记录列表")
+    matches = [row for row in rows if row.get("symbol") == gm_symbol and _day(row.get("trade_date")) == trading_day]
+    if len(matches) != 1:
+        raise ReferenceUnavailable(f"{day} 行情缺失或重复")
+    today = matches[0]
     if today.get("sec_type") not in (1, 2):
-        raise ReferenceUnavailable("竞价仅支持沪深股票和基金")
+        raise ReferenceUnavailable("竞价仅支持股票和基金")
     if today.get("is_suspended") not in (False, 0):
         raise ReferenceUnavailable("当日停牌或停牌状态未知")
     previous_close = positive_decimal(today.get("pre_close"), "当日昨收基准")
@@ -92,5 +78,6 @@ def load_percent_limit(
         raise ReferenceUnavailable("当日价格边界无效")
     offset = Decimal(str(offset_pct)) / 100
     multiplier = 1 + offset if buy else 1 - offset
-    price = _round_limit(previous_close * multiplier, tick, buy=buy)
+    rounding = ROUND_FLOOR if buy else ROUND_CEILING
+    price = (previous_close * multiplier / tick).to_integral_value(rounding=rounding) * tick
     return min(upper, max(lower, price)), {"previous_close": str(previous_close), "offset_pct": offset_pct}
