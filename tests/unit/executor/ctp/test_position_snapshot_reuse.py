@@ -66,7 +66,7 @@ def test_first_single_maker_order_uses_one_account_observation(market, start, ta
         channel_type=owner.channel_type,
         account_config=owner.account_config,
         target_mode="quantity",
-        curr_target={symbol: target},
+        curr_target={symbol: target, "bu2612": 0},
         algorithm={"method": "SINGLE-MAKER"},
     )
 
@@ -100,6 +100,7 @@ def test_first_single_maker_order_uses_one_account_observation(market, start, ta
     assert market.calls.count("ReqOrderInsert") == abs(target - start)
     assert "ReqQryOrder" not in market.calls
     result = output.symbol_results[symbol]
+    assert output.symbol_results["bu2612"].status == "NOOP"
     assert result.final_volume == target
     assert len(result.trades) == abs(target - start)
     assert market.calls[3:] == ["ReqOrderInsert"] * (abs(target - start) - 1) + [

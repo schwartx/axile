@@ -231,15 +231,16 @@ class CtpExecutionEngine(ExecutionEngine):
 
     def _settle_result_positions(self, results: list[AlgorithmResult]) -> list[AlgorithmResult]:
         owner = self._owner
-        if isinstance(owner, CTPExecutor) and len(results) == 1:
-            result = results[0]
+        active = [row for row in results if row.status != ExecutionStatus.NOOP or row.orders or row.trades]
+        if isinstance(owner, CTPExecutor) and len(active) == 1:
+            result = active[0]
             snapshot = owner._take_observation("execution")
             if (
                 snapshot is not None
                 and result.account_assets == snapshot
                 and result.orders
                 and result.success
-                and result.final_volume == owner.get_current_volume(result.symbol, snapshot)
+                and all(row.final_volume == owner.get_current_volume(row.symbol, snapshot) for row in results)
                 and all(
                     order.is_completed()
                     and order.filled_volume
