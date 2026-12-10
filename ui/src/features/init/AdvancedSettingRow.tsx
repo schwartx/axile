@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react'
 
 export function AdvancedSettingSection({ title, children }: { title: string; children: ReactNode }) {
-  return <section>
+  return <section data-setting={title}>
     <h2 className="mb-1 text-[15px] font-semibold leading-6 text-ink-1">{title}</h2>
     <div className="divide-y divide-line">{children}</div>
   </section>
@@ -12,7 +12,7 @@ export function AdvancedSettingRow({ label, description, children }: {
   description?: ReactNode
   children: ReactNode
 }) {
-  return <div className="grid min-w-0 gap-x-6 gap-y-2 py-3 @min-[36rem]:grid-cols-[minmax(0,1fr)_auto] @min-[36rem]:items-center">
+  return <div data-setting={label} className="grid min-w-0 gap-x-6 gap-y-2 py-3 @min-[36rem]:grid-cols-[minmax(0,1fr)_auto] @min-[36rem]:items-center">
     <div className="min-w-0">
       <div className="text-[14px] font-medium leading-5 text-ink-1">{label}</div>
       {description && <p className="mt-1 max-w-[65ch] text-[13px] leading-5 text-ink-3">{description}</p>}

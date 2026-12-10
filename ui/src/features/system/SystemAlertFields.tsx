@@ -7,7 +7,7 @@ import { systemAlertKey, type SystemAlertDraft } from './systemAlertDraft'
 
 function AlertRow({ compact, label, hint, inputId, children }: { compact: boolean; label: string; hint?: string; inputId?: string; children: ReactNode }) {
   if (!compact) return <Row label={label} hint={hint} top span>{children}</Row>
-  return <div><div className="mb-2 flex items-baseline gap-2 text-sm text-ink-2">{inputId ? <label htmlFor={inputId}>{label}</label> : label}{hint && <span className="text-xs text-ink-3">{hint}</span>}</div>{children}</div>
+  return <div data-setting={label}><div className="mb-2 flex items-baseline gap-2 text-sm text-ink-2">{inputId ? <label htmlFor={inputId}>{label}</label> : label}{hint && <span className="text-xs text-ink-3">{hint}</span>}</div>{children}</div>
 }
 
 /** 初始化与日常设置共用模式、凭据编辑；空输入保留，清除是明确操作。 */

@@ -13,8 +13,19 @@ import { ControlWarningPanel } from '@/features/account/ControlWarningPanel'
 const SIDEBAR_COLLAPSED_KEY = 'axon.sidebarCollapsed'
 
 const settingsSections = [
-  { id: 'alert', label: '告警', icon: <BellRing size={16} aria-hidden />, content: <SystemConfigPage section="alert" /> },
-  { id: 'advanced', label: '高级设置', icon: <Settings2 size={16} aria-hidden />, content: <SystemConfigPage section="advanced" /> },
+  {
+    id: 'alert', label: '告警', searchLabel: '系统告警', icon: <BellRing size={16} aria-hidden />,
+    searchItems: ['通知配置', '飞书 Webhook', '自定义执行通知函数', '最近一次告警'],
+    content: <SystemConfigPage section="alert" />,
+  },
+  {
+    id: 'advanced', label: '高级设置', icon: <Settings2 size={16} aria-hidden />,
+    searchItems: [
+      '界面', '浏览器标签标题', '存储', '数据库地址', '数据传送', '期货合约资料',
+      '运行与日志', '运行环境', '日志滚动', '日志目录', '自定义算法', '添加算法目录', '按模块名添加',
+    ],
+    content: <SystemConfigPage section="advanced" />,
+  },
 ] as const
 
 /** 应用外壳：状态带、贴边导航栏与独立滚动工作区——一体化驾驶舱框架。 */

@@ -60,6 +60,7 @@ export function AlgorithmExtensions({
         <button
           type="button"
           className="inline-flex flex-none cursor-pointer items-center gap-2 rounded-[9px] border border-line bg-surface px-3 py-2 text-[14px] text-ink-1 hover:bg-fill focus-visible:outline-2 focus-visible:outline-accent"
+          data-setting="添加算法目录"
           onClick={() => setPickerOpen(true)}
         >
           <FolderOpen size={16} aria-hidden />
@@ -87,6 +88,7 @@ export function AlgorithmExtensions({
       </ul>
       <button
         type="button"
+        data-setting="按模块名添加"
         aria-expanded={advancedOpen}
         aria-controls={`${id}-advanced`}
         className="mt-4 inline-flex cursor-pointer items-center gap-1.5 text-[13px] text-ink-2 hover:text-ink-1 focus-visible:outline-2 focus-visible:outline-accent"
