@@ -26,6 +26,8 @@ def market(config, monkeypatch):  # noqa: F811
         if name == "ReqQryTradingAccount":
             return [SimpleNamespace(Available=90000, Balance=100000)]
         if name == "ReqQryInvestorPosition":
+            if getattr(case, "fail_final", False) and case.calls.count("ReqOrderInsert") == 2:
+                raise RuntimeError("柜台最终持仓查询失败")
             return [
                 SimpleNamespace(
                     InstrumentID=instrument,
@@ -52,7 +54,15 @@ def market(config, monkeypatch):  # noqa: F811
 
 @pytest.mark.parametrize(
     ("start", "target", "other", "stale"),
-    [(0, 1, 0, False), (1, 0, 0, False), (3, 1, 0, False), (0, 1, 1, False), (1, 0, 1, False), (1, 0, 1, True)],
+    [
+        (0, 1, 0, False),
+        (1, 0, 0, False),
+        (3, 1, 0, False),
+        (0, 1, 1, False),
+        (1, 0, 1, False),
+        (1, 0, 1, True),
+        (1, 0, 1, "fail_final"),
+    ],
 )
 def test_first_single_maker_order_uses_one_account_observation(market, start, target, other, stale, monkeypatch):
     owner, symbol = market.owner, market.symbol
@@ -69,6 +79,7 @@ def test_first_single_maker_order_uses_one_account_observation(market, start, ta
     )
     owner._quotes[other_symbol] = fresh_quote(other_symbol, owner._trading_day)
     owner._subscription_acks.add(other_symbol)
+    market.fail_final = stale == "fail_final"
     market.volume = start
     owner.set_audit_context({"execution_id": "E", "trigger_source": "portfolio_calculation"})
     owner.get_account_assets()
@@ -85,7 +96,7 @@ def test_first_single_maker_order_uses_one_account_observation(market, start, ta
     def fill(req, _rid):
         market.calls.append("ReqOrderInsert")
         if req.InstrumentID == symbol:
-            if not stale:
+            if stale is not True:
                 market.volume += 1 if target > start else -1
         else:
             market.other_volume += 1
@@ -127,6 +138,21 @@ def test_first_single_maker_order_uses_one_account_observation(market, start, ta
     monkeypatch.setattr(owner, "get_account_assets", record_assets)
     owner._trader_api.ReqOrderInsert.side_effect = fill
     output = owner._execution_engine().run(command)
+    if market.fail_final:
+        expected = {symbol: 0, other_symbol: 1}
+        assert owner.pending_positions == expected
+        assert all(output.symbol_results[key].position_confirmed is False for key in expected)
+        assert market.calls.count("ReqOrderInsert") == 2
+        market.fail_final = False
+        market.volume = 1
+        blocked = owner._execution_engine().run(command)
+        assert blocked.symbol_results[symbol].status == "BLOCKED"
+        assert market.calls.count("ReqOrderInsert") == 2
+        market.volume = 0
+        owner._execution_engine().run(command)
+        assert not owner.pending_positions
+        assert market.calls.count("ReqOrderInsert") == 2
+        return
     if stale:
         assert output.symbol_results[symbol].position_confirmed is False
         assert output.symbol_results[other_symbol].status == "SUCCEEDED"

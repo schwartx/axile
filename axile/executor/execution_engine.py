@@ -1362,7 +1362,7 @@ class ExecutionEngine:
             phase_one_results[:] = self._confirm_reduction_positions(phase_one_results)
             assert self._account_snapshot is not None
             assets, snapshot_error = self._account_snapshot
-        if any(result.position_confirmed is False for result in phase_one_results):
+        if not self._reduction_positions_ready(phase_one_results, assets):
             snapshot_error = snapshot_error or "减仓成交已确认，持仓尚待核对，已阻断后续开仓"
         if snapshot_error or self._has_unsuccessful_results(phase_one_results):
             return self._build_blocked_phase_two_results(
@@ -1390,6 +1390,9 @@ class ExecutionEngine:
             self._account_snapshot = None
         phase_two_results.extend(self._run_prepared_symbol_algorithms(phase_two_tasks))
         return phase_two_results
+
+    def _reduction_positions_ready(self, results: list[AlgorithmResult], assets: UnifiedAccountAssets) -> bool:
+        return all(result.position_confirmed is not False for result in results)
 
     def _confirm_reduction_positions(self, results: list[AlgorithmResult]) -> list[AlgorithmResult]:
         """在查仓前保存减仓成交推导的仓位，以便 worker 被回收后继续核对。"""

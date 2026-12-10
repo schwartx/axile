@@ -240,6 +240,8 @@ class CtpExecutionEngine(ExecutionEngine):
         self, results: list[AlgorithmResult], assets: UnifiedAccountAssets
     ) -> list[AlgorithmResult]:
         reconciled = super()._reconcile_result_positions(results, assets)
+        if assets.source == "ctp_local_positions":
+            reconciled = self._mark_positions_unconfirmed(reconciled)
         for before, row in zip(results, reconciled, strict=True):
             if (
                 before.account_assets is not None
@@ -271,6 +273,17 @@ class CtpExecutionEngine(ExecutionEngine):
         if self._account_snapshot and self._account_snapshot[0].source == "ctp_local_positions":
             self._account_snapshot = None
         return results
+
+    @override
+    def _reduction_positions_ready(self, results: list[AlgorithmResult], assets: UnifiedAccountAssets) -> bool:
+        if assets.source != "ctp_local_positions":
+            return super()._reduction_positions_ready(results, assets)
+        return all(
+            self._is_same_volume(self._owner.get_current_volume(row.symbol, assets), row.expected_volume)
+            if row.expected_volume is not None
+            else row.position_confirmed is not False
+            for row in results
+        )
 
     _checking_reduction = False
 
