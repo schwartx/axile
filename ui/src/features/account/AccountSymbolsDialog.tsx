@@ -52,16 +52,17 @@ export function AccountSymbolsDialog({ accountId, account, onClose, onSaved }: {
     >
       {catalogError && <p role="alert" className="text-xs text-warn">{catalogError}</p>}
       <div className="space-y-1.5">
-        <label htmlFor="account-forbidden-symbols" className="text-sm text-ink-2">
-          禁投 <span className="ml-1 text-xs text-ink-3">永不建仓</span>
-        </label>
+        <div className="flex items-baseline gap-2">
+          <label htmlFor="account-forbidden-symbols" className="text-sm font-medium text-ink-1">禁投品种</label>
+          <span id="account-forbidden-symbols-description" className="text-xs text-ink-3">永不建仓</span>
+        </div>
         <SymbolTagInput
           id="account-forbidden-symbols"
           value={forbidden}
           warn
-          placeholder="输入禁投品种…"
+          placeholder={futures ? '搜索品种名称或代码' : '输入品种代码'}
           productControl={control(setEditingForbidden)}
-          describedBy="account-symbol-entry-hint"
+          describedBy="account-forbidden-symbols-description account-symbol-entry-hint"
           onChange={setForbidden}
           otherGroup={{
             label: '风险品种',
@@ -74,15 +75,16 @@ export function AccountSymbolsDialog({ accountId, account, onClose, onSaved }: {
         />
       </div>
       <div className="space-y-1.5">
-        <label htmlFor="account-risk-symbols" className="text-sm text-ink-2">
-          风险品种 <span className="ml-1 text-xs text-ink-3">调仓目标为 0</span>
-        </label>
+        <div className="flex items-baseline gap-2">
+          <label htmlFor="account-risk-symbols" className="text-sm font-medium text-ink-1">风险品种</label>
+          <span id="account-risk-symbols-description" className="text-xs text-ink-3">调仓目标为 0</span>
+        </div>
         <SymbolTagInput
           id="account-risk-symbols"
           value={risk}
-          placeholder="输入风险品种…"
+          placeholder={futures ? '搜索品种名称或代码' : '输入品种代码'}
           productControl={control(setEditingRisk)}
-          describedBy="account-symbol-entry-hint"
+          describedBy="account-risk-symbols-description account-symbol-entry-hint"
           onChange={setRisk}
           otherGroup={{
             label: '禁投',
