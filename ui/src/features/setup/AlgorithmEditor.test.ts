@@ -152,3 +152,20 @@ test('编辑 Decimal 不转换为浮点数，清空可空价格写回 null，必
   `], { cwd: new URL('../../../', import.meta.url), encoding: 'utf8', timeout: 10_000 })
   expect(result.status, result.stderr).toBe(0)
 })
+
+
+test('自定义算法按开关声明成组，展开时枚举多选只显示一次', () => {
+  const info = { ...metadata(''), name: 'CUSTOM', params_schema: { type: 'object', properties: {
+    scope: { type: 'array', title: '适用范围', items: { enum: ['open', 'close'] } },
+    enabled: { type: 'boolean', title: '组合设置', 'x-controls': ['scope'] },
+  } } }
+  const render = (enabled: boolean) => renderToStaticMarkup(createElement(SchemaEditor, {
+    info, params: { enabled, scope: ['close'] }, onChange() {},
+  }))
+  expect(render(false)).toContain('<fieldset')
+  expect(render(false)).not.toContain('type="checkbox"')
+  const open = render(true)
+  expect(open.match(/type="checkbox"/g)).toHaveLength(2)
+  expect(open.match(/checked=""/g)).toHaveLength(1)
+  expect(open.indexOf('type="checkbox"')).toBeLessThan(open.indexOf('</fieldset>'))
+})

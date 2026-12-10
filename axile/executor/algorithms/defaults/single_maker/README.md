@@ -21,6 +21,10 @@
 | `close_order_type` | `"LIMIT"` | LIMIT / MARKET | 平仓订单类型。 |
 | `open_order_type` | `"LIMIT"` | LIMIT / MARKET | 开仓订单类型。 |
 | `max_wait_seconds` | `60` | ≥1，≤3600 | 本轮等待成交的上限，不保证到时完成。 |
+| `deadline_reprice_enabled` | `false` | true / false | 本方限价挂单到期前，确认撤单后对剩余量尝试一次对手限价。与已启用的追单市价兜底互斥。 |
+| `order_scope` | `["close"]` | open / close，可多选 | 逐腿区分开仓（含加仓）和平仓（含减仓）。 |
+| `lead_seconds` | `10` | ≥1，启用时小于最大等待 | 从本轮截止时间倒算，不延长截止时间。 |
+| `max_slippage_ticks` | `1` | ≥0 | 改报前后均要求一跳点差，对手价相对首次挂价最多让出指定跳数。 |
 | `on_missing_book` | `"skip"` | skip / last / market | 跳过、按最新成交价挂限价单或请求市价单。 |
 | `chase_enabled` | `false` | 见说明 | 开启后按条件撤单追价；关闭时保留下面的追单配置。 |
 | `chase_ticks` | `1` | ≥0 | 触发追价的价格偏离，不是每次加价幅度。开启追单后生效。 |

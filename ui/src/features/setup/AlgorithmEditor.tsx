@@ -255,6 +255,18 @@ export function SchemaFieldRow({ field, value, onChange }: {
     type: 'object', properties: { [field.name]: spec }, required: field.required ? [field.name] : [],
   })
   const heading = <span className="min-w-0 text-[15px]">{label}{hint && <span id={hintId} className={HINT}>{hint}</span>}</span>
+  if (spec.type === 'array') {
+    const selected = Array.isArray(value) ? value : []
+    return <div className={ROW}>{heading}
+      <div role="group" aria-label={label} aria-describedby={hint ? hintId : undefined} className="flex flex-wrap gap-4">
+        {spec.items?.enum.map((item) => <label key={item} className="flex items-center gap-2">
+          <input type="checkbox" checked={selected.includes(item)} onChange={(event) =>
+            onChange(event.target.checked ? [...selected, item] : selected.filter((entry) => entry !== item))} />
+          {spec['x-enum-labels']?.[item] ?? item}
+        </label>)}
+      </div>
+    </div>
+  }
   const options = algorithmFieldOptions(spec)
   if (options && (spec['x-control'] === 'choice' || spec['x-control'] === 'cards')) return (
     <div className={spec['x-control'] === 'cards' ? 'flex flex-col gap-2 border-t border-line py-3' : ROW}>
@@ -298,7 +310,7 @@ export function SchemaFieldRow({ field, value, onChange }: {
   )
 }
 
-/** 全部参数常显；名称、说明、选项文案与数值单位只读取服务端 schema。 */
+/** 按 schema 声明组织参数；名称、说明、选项文案与数值单位只读取服务端 schema。 */
 export function SchemaEditor({ info, params, onChange, onValidationError }: {
   info: AlgorithmInfo | null
   params: Record<string, unknown>
@@ -310,15 +322,29 @@ export function SchemaEditor({ info, params, onChange, onValidationError }: {
   const error = info && fields ? validateAlgorithmParams(effective, info.name) ?? validateAlgorithmSchemaParams(effective, info.params_schema) : null
   useEffect(() => { if (info && fields) onValidationError?.(error) }, [info, fields, error, onValidationError])
   if (!info || !fields) return <GenericEditor params={params} onChange={onChange} onValidationError={onValidationError} />
+  const byName = new Map(fields.map((field) => [field.name, field]))
+  const children = new Set(fields.flatMap((field) => field.schema['x-controls'] ?? []))
+  function renderRow(field: AlgorithmSchemaField) {
+    const fallbackInactive = field.name === 'market_fallback_enabled' && effective.chase_enabled === false
+    const row = fallbackInactive
+      ? { ...field, schema: { ...field.schema, description: '当前追单已关闭。可预设市价兜底，开启追单后生效。' } }
+      : field
+    return <SchemaFieldRow key={field.name} field={row} value={effective[field.name]}
+      onChange={(value) => onChange({ ...params, [field.name]: value })} />
+  }
   return (
     <div className="max-w-[720px]">
-      {fields.map((field) => {
-        const fallbackInactive = field.name === 'market_fallback_enabled' && effective.chase_enabled === false
-        const row = fallbackInactive
-          ? { ...field, schema: { ...field.schema, description: '当前追单已关闭。可预设市价兜底，开启追单后生效。' } }
-          : field
-        return <SchemaFieldRow key={field.name} field={row} value={effective[field.name]}
-          onChange={(value) => onChange({ ...params, [field.name]: value })} />
+      {fields.filter((field) => !children.has(field.name)).map((field) => {
+        const members = field.schema['x-controls']
+        if (!members) return renderRow(field)
+        return <fieldset key={field.name} aria-label={field.schema.title || field.name}
+          className="my-2 min-w-0 rounded-lg border border-line px-3 [&>div:first-child]:border-t-0">
+          {renderRow(field)}
+          {effective[field.name] === true && members.map((name) => {
+            const member = byName.get(name)
+            return member && renderRow(member)
+          })}
+        </fieldset>
       })}
       {info.name === 'TWAP' && Number(effective.slices) > 0 && (
         <div className="text-xs text-ink-3">{Number(effective.total_duration) / Number(effective.slices)} 秒 / 片</div>

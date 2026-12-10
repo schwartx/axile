@@ -79,3 +79,17 @@ def test_json_and_algorithm_form_keep_existing_values():
     assert fields["max_wait_seconds"]["maximum"] == 3600
     assert fields["max_wait_seconds"]["default"] == 60
     assert fields["max_wait_seconds"]["x-unit"] == "秒"
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [
+        {"order_scope": []},
+        {"lead_seconds": 60},
+        {"chase_enabled": True, "market_fallback_enabled": True},
+    ],
+)
+def test_deadline_reprice_config_rejected_only_when_enabled(patch):
+    parse_input(SingleMakerParams, patch)
+    with pytest.raises(ValueError):
+        parse_input(SingleMakerParams, {"deadline_reprice_enabled": True, **patch})
