@@ -77,6 +77,9 @@ def read_final_position(
     try:
         from axile.executor.execution_session import ExecutionSession
 
+        if isinstance(executor, ExecutionSession) and executor.defer_final_position and orders is not None:
+            # 有委托时由 summarize_outcome 保留预期仓位，阶段收尾再用柜台快照确认。
+            return UnifiedAccountAssets.unavailable(), start if start is not None and not orders else float("nan"), None
         assets = (
             executor.get_account_assets(force_refresh=True)
             if isinstance(executor, ExecutionSession)

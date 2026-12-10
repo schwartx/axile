@@ -71,6 +71,7 @@ class ExecutionSession:
         self.logger = bind_log_context(owner.logger, component=LogComponent.ALGORITHM, symbol=symbol)
         self.memory: ObjectDict = {}
         self.trade_rule: ObjectDict = {}
+        self.defer_final_position = False
         self.cached_position_assets: Callable[[], UnifiedAccountAssets | None] | None = None
         self.futures_order: tuple[OrderDirection, str, bool] | None = None
         self.audit_context: AuditContext = {}

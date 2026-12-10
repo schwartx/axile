@@ -227,30 +227,29 @@ class CtpExecutionEngine(ExecutionEngine):
         session.cached_position_assets = (
             self._cached_position_assets if algorithm in (single_maker_callback, twap, pov) else None
         )
+        session.defer_final_position = session.cached_position_assets is not None
         return algorithm
 
-    def _settle_result_positions(self, results: list[AlgorithmResult]) -> list[AlgorithmResult]:
-        owner = self._owner
-        active = [row for row in results if row.status != ExecutionStatus.NOOP or row.orders or row.trades]
-        if isinstance(owner, CTPExecutor) and len(active) == 1:
-            result = active[0]
-            snapshot = owner._take_observation("execution")
+    @override
+    def _reconcile_result_positions(
+        self, results: list[AlgorithmResult], assets: UnifiedAccountAssets
+    ) -> list[AlgorithmResult]:
+        reconciled = super()._reconcile_result_positions(results, assets)
+        for before, row in zip(results, reconciled, strict=True):
             if (
-                snapshot is not None
-                and result.account_assets == snapshot
-                and result.orders
-                and result.success
-                and all(row.final_volume == owner.get_current_volume(row.symbol, snapshot) for row in results)
-                and all(
-                    order.is_completed()
-                    and order.filled_volume
-                    == sum(trade.trade_volume for trade in result.trades if trade.order_id == order.order_id)
-                    for order in result.orders
-                )
+                before.account_assets is not None
+                and before.account_assets.source == "unavailable"
+                and "remaining_volume" in row.memory
+                and "final_volume" in row.memory
             ):
-                self._account_snapshot = snapshot, None
-                return self._reconcile_result_positions(results, snapshot)
-        return super()._settle_result_positions(results)
+                row.memory["final_volume"] = row.final_volume
+                row.memory["remaining_volume"] = (
+                    row.target_volume - row.final_volume
+                    if row.target_volume is not None and row.final_volume is not None
+                    else None
+                )
+                row.memory["total_asset"] = None if is_degraded_snapshot_source(assets.source) else assets.total_asset
+        return reconciled
 
     _unconfirmed_at_planning: tuple[str, ...] = ()
     _planning_positions: tuple[tuple[int, int], UnifiedAccountAssets] | None = None
@@ -264,7 +263,7 @@ class CtpExecutionEngine(ExecutionEngine):
             with owner._lock:
                 self._unconfirmed_at_planning = tuple(sorted(owner._awaiting_order_returns))
         version = owner._idle_position_version() if initial else None
-        assets = owner._take_observation("portfolio") if initial else None
+        assets = owner._take_portfolio_observation() if initial else None
         if assets is not None and owner._extend_execution_catalog(
             [p.symbol for p in assets.positions], cache_only=False
         ):
@@ -1986,19 +1985,19 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
     @override
     def get_account_assets(self) -> UnifiedAccountAssets:
         execution_id = self.audit_context.get("execution_id")
-        version = self._idle_position_version() if execution_id else None
+        portfolio = self.audit_context.get("trigger_source") == "portfolio_calculation"
+        version = self._idle_position_version() if execution_id and portfolio else None
         assets = self._get_account_assets()
         if version is not None and version == self._idle_position_version():
-            phase = "portfolio" if self.audit_context.get("trigger_source") == "portfolio_calculation" else "execution"
-            self._last_observation = execution_id, phase, version, copy_data(assets, deep=True)
+            self._last_observation = execution_id, version, copy_data(assets, deep=True)
         else:
             self._last_observation = None
         return assets
 
-    def _take_observation(self, phase: str) -> UnifiedAccountAssets | None:
+    def _take_portfolio_observation(self) -> UnifiedAccountAssets | None:
         cached, self._last_observation = self._last_observation, None
-        if cached and cached[:3] == (self.audit_context.get("execution_id"), phase, self._idle_position_version()):
-            return cached[3]
+        if cached and cached[:2] == (self.audit_context.get("execution_id"), self._idle_position_version()):
+            return cached[2]
         return None
 
     def _get_account_assets(

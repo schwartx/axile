@@ -19,23 +19,23 @@ def market(config, monkeypatch):  # noqa: F811
     _at_clock(monkeypatch, datetime(2026, 8, 24, 21, 29, tzinfo=_SHANGHAI))
     symbol = "ag2612"
     owner._instruments[symbol].VolumeMultiple = 15
-    case = SimpleNamespace(owner=owner, calls=[], volume=0, symbol=symbol)
+    case = SimpleNamespace(owner=owner, calls=[], volume=0, other_volume=0, symbol=symbol)
 
     def query(name, req, **kwargs):
         case.calls.append(name)
         if name == "ReqQryTradingAccount":
             return [SimpleNamespace(Available=90000, Balance=100000)]
         if name == "ReqQryInvestorPosition":
-            if not case.volume:
-                return []
             return [
                 SimpleNamespace(
-                    InstrumentID=case.symbol,
+                    InstrumentID=instrument,
                     PosiDirection=td.THOST_FTDC_PD_Long,
-                    Position=case.volume,
-                    YdPosition=case.volume,
+                    Position=volume,
+                    YdPosition=volume,
                     TodayPosition=0,
                 )
+                for instrument, volume in [(case.symbol, case.volume), ("bu2612", case.other_volume)]
+                if volume
             ]
         if name == "ReqQryOrder":
             return []
@@ -47,8 +47,11 @@ def market(config, monkeypatch):  # noqa: F811
     return case
 
 
-@pytest.mark.parametrize(("start", "target"), [(0, 1), (1, 0), (3, 1)])
-def test_first_single_maker_order_uses_one_account_observation(market, start, target, monkeypatch):
+@pytest.mark.parametrize(
+    ("start", "target", "other", "stale"),
+    [(0, 1, 0, False), (1, 0, 0, False), (3, 1, 0, False), (0, 1, 1, False), (1, 0, 1, False), (1, 0, 1, True)],
+)
+def test_first_single_maker_order_uses_one_account_observation(market, start, target, other, stale, monkeypatch):
     owner, symbol = market.owner, market.symbol
     if start == 3:
         symbol = market.symbol = "c2703"
@@ -57,6 +60,7 @@ def test_first_single_maker_order_uses_one_account_observation(market, start, ta
         )
         owner._quotes[symbol] = fresh_quote(symbol, owner._trading_day)
         owner._subscription_acks.add(symbol)
+    owner._instruments["bu2612"].VolumeMultiple = 10
     market.volume = start
     owner.set_audit_context({"execution_id": "E", "trigger_source": "portfolio_calculation"})
     owner.get_account_assets()
@@ -66,16 +70,20 @@ def test_first_single_maker_order_uses_one_account_observation(market, start, ta
         channel_type=owner.channel_type,
         account_config=owner.account_config,
         target_mode="quantity",
-        curr_target={symbol: target, "bu2612": 0},
+        curr_target={symbol: target, "bu2612": other},
         algorithm={"method": "SINGLE-MAKER"},
     )
 
     def fill(req, _rid):
         market.calls.append("ReqOrderInsert")
-        market.volume += 1 if target > start else -1
+        if req.InstrumentID == symbol:
+            if not stale:
+                market.volume += 1 if target > start else -1
+        else:
+            market.other_volume += 1
         row = SimpleNamespace(
             TradingDay=owner._trading_day,
-            InstrumentID=symbol,
+            InstrumentID=req.InstrumentID,
             FrontID=owner._front_id,
             SessionID=owner._session_id,
             OrderRef=req.OrderRef,
@@ -86,7 +94,9 @@ def test_first_single_maker_order_uses_one_account_observation(market, start, ta
             LimitPrice=req.LimitPrice,
             VolumeTotalOriginal=req.VolumeTotalOriginal,
             VolumeTraded=1,
-            OrderStatus=td.THOST_FTDC_OST_AllTraded if market.volume == target else td.THOST_FTDC_OST_Canceled,
+            OrderStatus=td.THOST_FTDC_OST_AllTraded
+            if req.InstrumentID != symbol or market.volume == target
+            else td.THOST_FTDC_OST_Canceled,
             CombOffsetFlag=req.CombOffsetFlag,
         )
         owner._on_order(row)
@@ -95,14 +105,28 @@ def test_first_single_maker_order_uses_one_account_observation(market, start, ta
 
     owner._trader_api.ReqOrderInsert.side_effect = fill
     output = owner._execution_engine().run(command)
+    if stale:
+        assert output.symbol_results[symbol].position_confirmed is False
+        assert output.symbol_results["bu2612"].status == "BLOCKED"
+        assert market.calls.count("ReqOrderInsert") == 1
+        return
     assert output.success, (output.error, output.symbol_results)
     assert market.calls[:3] == ["ReqQryTradingAccount", "ReqQryInvestorPosition", "ReqOrderInsert"]
-    assert market.calls.count("ReqOrderInsert") == abs(target - start)
+    assert market.calls.count("ReqOrderInsert") == abs(target - start) + other
     assert "ReqQryOrder" not in market.calls
     result = output.symbol_results[symbol]
-    assert output.symbol_results["bu2612"].status == "NOOP"
+    second = output.symbol_results["bu2612"]
+    assert second.final_volume == other
+    assert second.status == ("SUCCEEDED" if other else "NOOP")
     assert result.final_volume == target
     assert len(result.trades) == abs(target - start)
+    if other:
+        first = market.calls.index("ReqOrderInsert")
+        last = len(market.calls) - 1 - market.calls[::-1].index("ReqOrderInsert")
+        assert market.calls[last + 1 :] == ["ReqQryTradingAccount", "ReqQryInvestorPosition"]
+        if start:
+            assert "ReqQryInvestorPosition" in market.calls[first + 1 : last]
+        return
     assert market.calls[3:] == ["ReqOrderInsert"] * (abs(target - start) - 1) + [
         "ReqQryTradingAccount",
         "ReqQryInvestorPosition",
