@@ -1,3 +1,5 @@
+import { ControlSummarySettings } from '@/features/account/ControlMonitor'
+import { SubmissionMonitor } from '@/features/account/SubmissionMonitor'
 /** 账户流控结构化编辑页。界面只展示中文业务语义，内部键仅用于数据索引。 */
 
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -741,6 +743,7 @@ export function AccountEditControlPage() {
       </Section>
       <ErrorNotice intent="mutation" title="预设方案预览失败" error={previewError} variant="mutation" />
 
+      {monitorFrame?.order_submissions && <SubmissionMonitor key={accountId} accountId={accountId} frame={monitorFrame} />}
       <ControlWaitingSection frame={monitorFrame} operationNames={operationNames} />
       <Section label="常用操作"><div className="flex flex-col gap-2 md:col-span-2">{common.map(renderOperation)}</div></Section>
       <p className="mt-3 text-xs leading-5 text-ink-3">达到预警线和额度用尽时，页面分别自动提醒一次，关闭后仍保留额度状态。系统通知沿用系统告警的发送方式，同一账户、操作和统计日的额度预警只发送一次。<Link to="/settings/notification" className="ml-1 text-accent">查看系统告警配置 →</Link></p>
@@ -786,6 +789,7 @@ export function AccountEditControlPage() {
       )}
 
       <ControlRecentRecords frame={monitorFrame} operationNames={operationNames} />
+      <ControlSummarySettings key={accountId} accountId={accountId} frame={monitorFrame} model={model} names={operationNames} />
       <EditSaveBar changes={changes} blocked={Boolean(errors.length || previewing || Object.values(invalidWarnings).some(Boolean))} onCancel={() => { cancelEdit(); setWarningEditVersion((version) => version + 1) }} onSave={() => void save()} saving={saving} error={saveError} />
     </section>
   )
