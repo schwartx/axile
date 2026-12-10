@@ -678,8 +678,8 @@ export function ExecutionDetailPage() {
         <p role="status" className="mt-2 text-[13px] text-ink-3">委托更新中断，显示最后确认的委托。</p>}
 
       {model && (
-        <Card className="mt-4 overflow-x-auto">
-          <ExecutionActionsTable model={model} units={units} currency={currency} />
+        <Card className="mt-4 overflow-x-auto empty:hidden">
+          <ExecutionActionsTable model={model} units={units} currency={currency} hideNoop />
           {model.targetChange && (model.targetChange.forbidden.length > 0 || model.targetChange.risk.length > 0) && (
             <div className="mt-1 text-[13px] text-warn">
               {model.targetChange.forbidden.length > 0 && <span>禁止 {model.targetChange.forbidden.join('/')} </span>}
