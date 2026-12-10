@@ -1,28 +1,32 @@
 import { useState, type ReactNode } from 'react'
 
-import { CenteredModal } from '@/components/ui/CenteredModal'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { updateAccount, type AccountUpdatePayload } from '@/lib/api/accounts'
 import type { Account } from '@/types/api'
 
-export function AccountConfigDialog({ accountId, accountName, title, patch, preparePatch, onClose, onSaved, children }: {
+export function AccountConfigDialog({ accountId, title, patch, dirty, hideActionsWhenClean = false, preparePatch, onReset, onSaved, onSavingChange, children }: {
   accountId: number
-  accountName: string
   title: string
   patch: AccountUpdatePayload | null
+  hideActionsWhenClean?: boolean
+  dirty?: boolean
   preparePatch?: (patch: AccountUpdatePayload) => Promise<AccountUpdatePayload>
-  onClose: () => void
+  onReset: () => void
+  onSavingChange?: (saving: boolean) => void
   onSaved: (updated: Account) => void
   children: ReactNode
 }) {
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<unknown>(null)
-  const canSave = !saving && patch !== null && Object.keys(patch).length > 0
+  const hasChanges = patch !== null && Object.keys(patch).length > 0
+  const canSave = !saving && hasChanges
+  const canReset = !saving && (dirty ?? (patch === null || hasChanges))
 
   const save = async () => {
     if (!canSave) return
     setError(null)
     setSaving(true)
+    onSavingChange?.(true)
     try {
       const updated = await updateAccount(accountId, preparePatch ? await preparePatch(patch) : patch)
       onSaved(updated)
@@ -30,32 +34,25 @@ export function AccountConfigDialog({ accountId, accountName, title, patch, prep
       setError(cause)
     } finally {
       setSaving(false)
+      onSavingChange?.(false)
     }
   }
 
   return (
-    <CenteredModal
-      open
-      title={title}
-      subtitle={accountName}
-      onClose={onClose}
-      closeDisabled={saving}
-      widthClassName="w-[540px]"
-      footer={
-        <div className="mt-1 flex justify-end gap-2.5 border-t border-line px-[22px] py-3.5">
-          <button type="button" onClick={onClose} disabled={saving}
-            className="cursor-pointer rounded-[9px] border border-line bg-surface px-4 py-2 text-sm text-ink-2 disabled:opacity-45">
-            取消
-          </button>
-          <button type="button" onClick={() => void save()} disabled={!canSave}
-            className="cursor-pointer rounded-[9px] border border-ink-1 bg-ink-1 px-[18px] py-2 text-sm font-[550] text-surface disabled:opacity-45">
-            {saving ? '保存中…' : '保存'}
-          </button>
-        </div>
-      }
-    >
-      <fieldset disabled={saving} className="min-w-0 space-y-4 pt-1 pb-2">{children}</fieldset>
+    <section className="@container w-full min-w-0">
+      <h3 className="mb-5 text-base font-semibold leading-6 text-ink-1">{title}</h3>
+      <fieldset disabled={saving} className="min-w-0 space-y-5">{children}</fieldset>
       <ErrorNotice title={`保存${title}失败`} intent="mutation" error={error} />
-    </CenteredModal>
+      {(!hideActionsWhenClean || canReset || saving) && <div className="mt-6 flex justify-end gap-2 border-t border-line pt-4">
+        <button type="button" onClick={() => { setError(null); onReset() }} disabled={!canReset}
+          className="h-9 cursor-pointer rounded-lg px-3 text-sm text-ink-2 enabled:hover:bg-fill focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-default disabled:opacity-45">
+          取消
+        </button>
+        <button type="button" onClick={() => void save()} disabled={!canSave}
+          className="h-9 cursor-pointer rounded-lg bg-accent-solid px-4 text-sm font-semibold text-on-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-default disabled:opacity-45">
+          {saving ? '保存中…' : '保存'}
+        </button>
+      </div>}
+    </section>
   )
 }

@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom'
 
 import type { ClipboardCandidate } from '@/components/ui/connectionFieldClipboard'
 import { OverflowText } from '@/components/ui/OverflowText'
+import { popupHost } from '@/components/ui/modalContext'
 
 interface Position {
   left: number
@@ -84,16 +85,21 @@ export function ConnectionFieldCandidates({
   }, [candidates.length, place])
 
   useEffect(() => {
-    const keydown = (event: globalThis.KeyboardEvent) => event.key === 'Escape' && onClose()
+    const keydown = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      event.stopPropagation()
+      onClose()
+    }
     const pointerdown = (event: PointerEvent) => {
       const target = event.target as Node
       if (popupRef.current?.contains(target) || anchorRef.current?.contains(target)) return
       onClose()
     }
-    document.addEventListener('keydown', keydown)
+    document.addEventListener('keydown', keydown, true)
     document.addEventListener('pointerdown', pointerdown)
     return () => {
-      document.removeEventListener('keydown', keydown)
+      document.removeEventListener('keydown', keydown, true)
       document.removeEventListener('pointerdown', pointerdown)
     }
   }, [anchorRef, onClose])
@@ -105,7 +111,7 @@ export function ConnectionFieldCandidates({
       id={`${id}-paste-candidates`}
       role="dialog"
       aria-label={`${label}本次粘贴候选`}
-      className="select-pop-in fixed z-[60] overflow-hidden rounded-[8px] border border-line bg-surface p-2 shadow-card"
+      className="select-pop-in fixed z-[60] overflow-hidden rounded-[8px] border border-line bg-popover p-2 shadow-card"
       style={{ left: position.left, top: position.top, width: position.width }}
     >
       <div className="flex min-h-8 items-center justify-between gap-2 px-1.5">
@@ -151,6 +157,6 @@ export function ConnectionFieldCandidates({
         ))}
       </div>
     </div>,
-    document.body,
+    popupHost(anchorRef.current),
   )
 }

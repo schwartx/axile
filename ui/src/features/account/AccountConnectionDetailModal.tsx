@@ -1,3 +1,4 @@
+import { useAccountSettingsLink } from '@/features/account/useAccountSettingsLink'
 import { ConnectionProgressView } from '@/features/account/connectionProgress/ConnectionProgressView'
 import { useLiveConnection } from '@/stores/liveConnection'
 import { useId, useState, type ReactNode } from 'react'
@@ -55,6 +56,7 @@ function ConnectionStatusRow({ label, value, icon, tone }: {
 export function AccountConnectionDetailModal({ selection, onClose }: {
   selection: ConnectionSelection | null; onClose: () => void
 }) {
+  const settingsLink = useAccountSettingsLink()
   const synced = useLiveConnection(state => state.connected)
   const accountChannel = useDomainStore(state => state.accounts?.find(account => account.account_id === selection?.accountId)?.trade_channel)
   const channel = useChannelDescriptor(accountChannel ?? selection?.detail.progress?.channel)
@@ -122,7 +124,7 @@ export function AccountConnectionDetailModal({ selection, onClose }: {
           {!!section.steps?.length && <ol className="list-decimal space-y-2 pl-5">{section.steps.map((step, j) => <li key={j} className="whitespace-pre-wrap">{step}</li>)}</ol>}
         </section>)}
         {!!view.actions.length && <div className="flex flex-wrap gap-3">{view.actions.filter(action => action.intent === 'open_connection_settings').map((action, i) =>
-          <Link key={i} to={`/accounts/${selection!.accountId}/edit/connection`} onClick={onClose}
+          <Link key={i} {...settingsLink(selection!.accountId, 'connection')} onClick={onClose}
             className="rounded-lg border border-line px-3 py-2 text-accent focus-visible:outline-2 focus-visible:outline-accent">{action.label}</Link>)}</div>}
         {operationInfo && <TechnicalDetails compact={independent} label="连接操作结果"><ErrorDetailsContent info={operationInfo} /></TechnicalDetails>}
         {view.history && <TechnicalDetails compact={independent} label="历史连接失败" preview={<><OverflowText className="min-w-0 flex-1 text-ink-3" text={view.history.message ?? ''} /><time className="ml-auto shrink-0 text-[12px] tabular-nums text-ink-3">{view.history.observed_at.replace('T', ' ').slice(5, 16)}</time></>}>

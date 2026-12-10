@@ -104,6 +104,11 @@ export function formatBeijingDate(iso: string): string {
   return parts ? `${parts.year}-${pad(parts.month)}-${pad(parts.day)}` : iso
 }
 
+export function formatBeijingMonthDayTime(iso: string): string {
+  const parts = dateParts(iso)
+  return parts ? `${parts.month}月${parts.day}日 ${pad(parts.hour)}:${pad(parts.minute)}` : '—'
+}
+
 /** 未来计划距现在多久；轮询窗口内已到点的任务显示「即将执行」。 */
 export function formatTimeUntil(iso: string, now = Date.now()): string {
   const timestamp = new Date(iso).getTime()

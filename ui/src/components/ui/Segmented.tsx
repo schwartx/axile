@@ -14,8 +14,8 @@ type SegmentedSize = 'sm' | 'md'
 
 /** 各尺寸的凹槽 / 滑块 / 按钮类片段。 */
 const SIZE_CLASS: Record<SegmentedSize, { track: string; thumb: string; button: string }> = {
-  md: { track: 'gap-1 rounded-[11px] p-1', thumb: 'top-1 bottom-1 rounded-lg', button: 'rounded-lg px-4 py-2 text-[15px]' },
-  sm: { track: 'gap-0.5 rounded-[9px] p-0.5', thumb: 'top-0.5 bottom-0.5 rounded-md', button: 'rounded-md px-2.5 py-1 text-xs' },
+  md: { track: 'gap-0.5 rounded-[10px] p-0.5', thumb: 'inset-y-0.5 rounded-lg', button: 'min-h-8 rounded-lg px-3 py-1 text-sm leading-5' },
+  sm: { track: 'gap-0.5 rounded-[9px] p-0.5', thumb: 'inset-y-0.5 rounded-md', button: 'min-h-6 rounded-md px-2.5 py-0.5 text-xs leading-5' },
 }
 
 /**
@@ -91,13 +91,13 @@ export function Segmented<T extends string>({
       ref={trackRef}
       role={radio ? 'radiogroup' : panelId ? 'tablist' : undefined}
       aria-label={ariaLabel}
-      className={`relative inline-flex bg-fill ${sz.track} ${className}`}
+      className={`relative inline-flex items-stretch ${panelId ? '' : 'bg-track'} ${sz.track} ${className}`}
     >
       <span
         ref={thumbRef}
         aria-hidden
         hidden={activeIndex < 0}
-        className={`absolute left-0 z-0 shadow-sm ${highlight === 'accent' ? 'bg-accent-mid' : 'bg-surface'} ${sz.thumb} ${
+        className={`absolute left-0 z-0 ${panelId ? '' : 'inset-ring inset-ring-line'} ${highlight === 'accent' ? 'bg-selection-emphasis' : 'bg-selection'} ${sz.thumb} ${
           previousIndex.current >= 0 && activeIndex >= 0
             ? 'transition-[transform,width] duration-200 ease-[cubic-bezier(.32,.72,0,1)] motion-reduce:transition-none'
             : ''
@@ -118,10 +118,7 @@ export function Segmented<T extends string>({
           aria-selected={panelId ? o.value === value : undefined}
           aria-controls={panelId}
           tabIndex={radio ? (i === focusIndex ? 0 : -1) : panelId ? (i === selected ? 0 : -1) : undefined}
-          className={`relative z-10 inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors disabled:cursor-default disabled:opacity-40 ${sz.button} ${
-            radio ? 'font-semibold motion-reduce:transition-none' : o.value === value ? 'font-semibold' : ''
-          } ${o.value === value ? 'text-ink-1' : 'text-ink-2'
-          }`}
+          className={`relative z-10 inline-flex items-center justify-center gap-1.5 font-medium transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-default disabled:opacity-40 ${sz.button} ${o.value === value ? 'text-ink-1' : 'text-ink-2 hover:text-ink-1'}`}
           onClick={() => onChange(o.value)}
           onKeyDown={(event) => {
             if (!panelId && !radio) return

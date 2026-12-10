@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'bun:test'
 
-import { formatBeijingDate, formatBeijingTimestamp, formatObservedAt, formatPlannedAt, formatPlannedDate, formatRecentExecution, formatTimeUntil } from '@/lib/scheduleTime'
+import { formatBeijingDate, formatBeijingMonthDayTime, formatBeijingTimestamp, formatObservedAt, formatPlannedAt, formatPlannedDate, formatRecentExecution, formatTimeUntil } from '@/lib/scheduleTime'
 
 const NOW = Date.parse('2026-08-24T09:30:00+08:00')
+
+it('告警时间按北京时间跨日，保留到分钟', () => {
+  expect(formatBeijingMonthDayTime('2026-12-09T16:03:58.160693Z')).toBe('12月10日 00:03')
+})
 
 describe('formatRecentExecution', () => {
   it('formats just now, minutes, and hours', () => {

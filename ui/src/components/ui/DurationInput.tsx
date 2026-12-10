@@ -80,7 +80,7 @@ export function DurationInput({ value, onChange, step, min, max, exclusiveMin, e
       if (valid && !event.currentTarget.contains(event.relatedTarget))
         setDraft({ source: value, parts: splitDuration(value, showHours) })
     }}
-    className={`inline-flex shrink-0 items-center overflow-hidden border bg-surface ${small ? 'h-7 rounded-[8px]' : 'h-10 rounded-[9px]'} ${disabled ? 'opacity-40' : ''} ${bad ? 'border-warn focus-within:border-warn' : 'border-ink-3/30 contrast:border-border-strong focus-within:border-accent'}`}>
+    className={`inline-flex shrink-0 items-center overflow-hidden border bg-field ${small ? 'h-7 rounded-[8px]' : 'h-10 rounded-[9px]'} ${disabled ? 'opacity-40' : ''} ${bad ? 'border-warn focus-within:border-warn' : 'border-ink-3/30 contrast:border-border-strong focus-within:border-accent'}`}>
     <button type="button" className={`${button} border-r border-line`} disabled={disabled || bad || decrease === value}
       aria-label={`${ariaLabel}：减少 ${formatDuration(step)}`} title={`减少 ${formatDuration(step)}`}
       onClick={() => { setFocused(null); apply(decrease) }}>−</button>

@@ -41,7 +41,7 @@ const ACTION_TIP_MS = 2000
  * 主操作槽（立即执行↔终止）：同一按钮随 ``running`` 切壳/提示/动作，标签走日记式换字；
  *   立即执行单击即行动；终止先弹窗确认挂单处理方式。
  * 启停：单击即行动（无弹窗），hover 2s 出说明；标签同走日记式换字。
- * 清仓：hover 2s 出说明气泡；点击走确认弹窗（不可逆）。执行中禁用，气泡不触发，改由原生 title 兜底。
+ * 清仓：hover 2s 出说明气泡；点击走确认弹窗（不可逆）。执行中禁用时提示原因。
  * 删除：菜单内确认弹窗（不可逆）。
  * 执行中时以「终止」替代「立即执行」并禁用清仓。
  */
@@ -60,6 +60,7 @@ export function AccountActions(props: AccountActionsProps) {
     : props.terminating ? '终止中' : active ? '终止执行' : '立即执行'
   const execText = props.signal && props.running ? '计算中…'
     : props.terminating ? '■ 终止中…' : active ? '■ 终止执行' : `▶ ${execLabel}`
+  const execDisabled = props.terminating || !!props.runDisabledReason || (props.signal && props.running)
   useEffect(() => { if (!active) setTerminateOpen(false) }, [active])
   const ref = useRef<HTMLDivElement>(null)
   const menuTrigger = useRef<HTMLButtonElement>(null)
@@ -85,9 +86,9 @@ export function AccountActions(props: AccountActionsProps) {
   }, [menuOpen])
 
   const execTip = props.signal ? (
-    props.runDisabledReason ?? (props.signalFollow
+    props.signalFollow
       ? '按当前行情计算目标，更新跟随账本，并按通知设置推送信号。'
-      : '按当前账户数据计算目标，并按通知设置推送调仓信号。')
+      : '按当前账户数据计算目标，并按通知设置推送调仓信号。'
   ) : (
     <div className="flex flex-col gap-0.5">
       <span>现在按最新目标调一次仓。</span>
@@ -124,31 +125,25 @@ export function AccountActions(props: AccountActionsProps) {
   )
 
   const menuItem =
-    'flex w-full cursor-pointer items-center gap-2.5 rounded-lg border-0 bg-transparent px-3 py-2.5 text-left text-sm text-ink-1 hover:bg-fill'
+    'flex min-h-7 w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-1 text-left text-sm text-ink-1 hover:bg-option-hover focus-visible:bg-option-hover'
 
   return (
     <div className={`ml-auto flex items-center gap-2 ${props.signal ? 'flex-wrap justify-end' : 'flex-none'}`}>
       {/* 主操作槽：同一按钮跨 running 存活，壳/提示/动作随态切，标签走日记式换字。
           两态若拆成两个分支会各自挂载，InkRewrite 当首帧不播——必须合一。 */}
-      <Tooltip content={active ? terminateTip : execTip} delay={ACTION_TIP_MS} arrow>
-        <button
-          className={
-            active
-              ? `${BTN} border-warn/40 font-[550] text-warn hover:bg-warn/10 disabled:opacity-45 disabled:cursor-default disabled:hover:bg-transparent`
-              : `${BTN} border-ink-1 bg-ink-1 font-[550] text-surface disabled:cursor-default disabled:opacity-45`
-          }
-          onClick={active ? () => setTerminateOpen(true) : props.onExec}
-          // 终止在途禁用防连点；disabled 吞指针事件、气泡不触发，故补原生 title 兜「为何不可点」。
-          disabled={props.terminating || !!props.runDisabledReason || (props.signal && props.running)}
-          title={props.terminating ? '终止请求已发出，正在停止…' : undefined}
-          aria-label={execLabel}
-        >
-          {/* 同槽日记式换字：立即执行↔终止↔终止中，纯 opacity crossfade，无 FLIP。 */}
-          <InkRewrite
-            text={execText}
-            tone="label"
-          />
-        </button>
+      <Tooltip content={props.terminating ? '终止请求已发出，正在停止…' : props.runDisabledReason ?? (active ? terminateTip : execTip)} delay={ACTION_TIP_MS} arrow>
+        <span className="inline-flex rounded-lg focus-visible:outline-2 focus-visible:outline-accent" tabIndex={execDisabled ? 0 : undefined}>
+          <button
+            className={`${BTN} font-[550] disabled:pointer-events-none disabled:opacity-45 ${active
+              ? 'border-warn/40 text-warn hover:bg-warn/10'
+              : 'border-transparent bg-neutral-solid text-on-neutral hover:brightness-105'}`}
+            onClick={active ? () => setTerminateOpen(true) : props.onExec}
+            disabled={execDisabled}
+            aria-label={execLabel}
+          >
+            <InkRewrite text={execText} tone="label" />
+          </button>
+        </span>
       </Tooltip>
 
       <Tooltip content={toggleTip} delay={ACTION_TIP_MS} arrow>
@@ -163,23 +158,23 @@ export function AccountActions(props: AccountActionsProps) {
         </button>
       </Tooltip>
 
-      {/* 执行中禁用：disabled 会吞掉指针事件、气泡不触发，故保留原生 title 兜「为何不可点」。 */}
-      {onClear && <Tooltip content={clearTip} delay={ACTION_TIP_MS} arrow>
-        <button
-          className={`${BTN} border-line text-ink-2 hover:border-ink-3/40 hover:bg-fill hover:text-ink-1 disabled:opacity-40`}
-          onClick={() => setConfirm({
-            title: '一键清仓',
-            body: `把 ${props.name} 的所有持仓平掉、回到空仓。此操作不可撤销。`,
-            okText: '确认清仓',
-            danger: true,
-            primary: true,
-            onConfirm: onClear,
-          })}
-          disabled={props.executing}
-          title={props.executing ? '执行中，无法清仓' : undefined}
-        >
-          一键清仓
-        </button>
+      {onClear && <Tooltip content={props.executing ? '执行中，无法清仓' : clearTip} delay={ACTION_TIP_MS} arrow>
+        <span className="inline-flex rounded-lg focus-visible:outline-2 focus-visible:outline-accent" tabIndex={props.executing ? 0 : undefined}>
+          <button
+            className={`${BTN} border-line text-ink-2 hover:border-ink-3/40 hover:bg-fill hover:text-ink-1 disabled:pointer-events-none disabled:opacity-40`}
+            onClick={() => setConfirm({
+              title: '一键清仓',
+              body: `把 ${props.name} 的所有持仓平掉、回到空仓。此操作不可撤销。`,
+              okText: '确认清仓',
+              danger: true,
+              primary: true,
+              onConfirm: onClear,
+            })}
+            disabled={props.executing}
+          >
+            一键清仓
+          </button>
+        </span>
       </Tooltip>}
 
       {/* ⋯ 仅留罕见/不可逆的配置类动作 */}
@@ -199,7 +194,7 @@ export function AccountActions(props: AccountActionsProps) {
         </button>
         {menuMounted && (
           <div
-            className={`${menuOpen ? 'select-pop-in' : 'select-pop-out'} absolute right-0 z-[37] mt-1.5 min-w-[170px] rounded-xl border border-line bg-surface p-1.5 shadow-[0_12px_32px_rgba(0,0,0,0.16)]`}
+            className={`${menuOpen ? 'select-pop-in' : 'select-pop-out'} absolute right-0 z-[37] mt-1.5 min-w-[170px] rounded-xl border border-line bg-popover p-1 shadow-popover`}
             onAnimationEnd={() => {
               if (!menuOpen) setMenuMounted(false)
             }}

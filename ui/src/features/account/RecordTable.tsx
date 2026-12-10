@@ -1,5 +1,7 @@
 import { useState, type ReactNode } from 'react'
 
+export const RECORD_ROW = 'h-11 text-[13px] [&>td]:whitespace-nowrap [&>td]:px-3 [&>td]:py-1.5 [&>td:first-child]:pl-0 [&>td:last-child]:pr-0'
+
 export interface RecordColumn {
   key: string
   label: string
@@ -55,10 +57,10 @@ function SizedRecordTable({ columns, kind, loading, empty, emptyText, children }
           return <col key={column.key} style={{ width }} />
         })}</colgroup>
         <thead><tr className="border-b border-line text-xs text-ink-3 [&_th]:whitespace-nowrap [&_th]:px-3 [&_th]:py-2 [&_th]:font-normal [&_th:first-child]:pl-0 [&_th:last-child]:pr-0">
-          {columns.map(column => <th key={column.key} className={`${column.numeric ? 'text-right' : ''} ${column.key === 'details' ? 'sticky right-0 bg-surface' : ''}`}>{column.key === 'details' ? <span className="sr-only">{column.label}</span> : column.label}</th>)}
+          {columns.map(column => <th key={column.key} scope="col" className={`${column.numeric ? 'text-right' : ''} ${column.key === 'details' ? 'sticky right-0 bg-dialog' : ''}`}>{column.key === 'details' ? <span className="sr-only">{column.label}</span> : column.label}</th>)}
         </tr></thead>
-        {loading ? <tbody aria-hidden data-record-placeholder>{Array.from({ length: 5 }, (_, index) => <tr key={index} className="h-16 border-b border-line [&_td]:px-3 [&_td:first-child]:pl-0 [&_td:last-child]:pr-0">
-          {columns.map(column => <td key={column.key} className={column.key === 'details' ? 'sticky right-0 bg-surface' : undefined}>{column.key !== 'details' && <div className={`h-3 w-3/5 rounded bg-fill ${column.numeric ? 'ml-auto' : ''}`} />}</td>)}
+        {loading ? <tbody aria-hidden data-record-placeholder>{Array.from({ length: 5 }, (_, index) => <tr key={index} className={`${RECORD_ROW} border-b border-line`}>
+          {columns.map(column => <td key={column.key} className={column.key === 'details' ? 'sticky right-0 bg-dialog' : undefined}>{column.key !== 'details' && <div className={`h-3 w-3/5 rounded bg-fill ${column.numeric ? 'ml-auto' : ''}`} />}</td>)}
         </tr>)}</tbody> : empty ? <tbody /> : children}
       </table>
     </div>

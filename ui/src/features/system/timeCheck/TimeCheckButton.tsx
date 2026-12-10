@@ -10,7 +10,7 @@ import { useTimeCheck } from '@/stores/timeCheck'
 import { TimeCheckResult } from './TimeCheckResult'
 import { TimeCheckSettingsPanel } from './TimeCheckSettingsPanel'
 
-const primaryButton = 'inline-flex h-10 min-w-28 flex-none cursor-pointer items-center justify-center gap-2 rounded-[9px] border-0 bg-ink-1 px-5 text-[14.5px] font-semibold text-surface transition-opacity hover:opacity-85 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-default disabled:opacity-45'
+const primaryButton = 'inline-flex min-h-8 flex-none items-center justify-center gap-2 rounded-lg bg-accent-solid px-4 py-1.5 text-sm font-semibold text-on-accent hover:brightness-105 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-default disabled:opacity-45'
 const secondaryButton = 'inline-flex h-10 flex-none cursor-pointer items-center justify-center gap-2 rounded-[9px] px-3 text-[14px] text-ink-2 transition-colors hover:bg-fill hover:text-ink-1 focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-default disabled:opacity-45'
 const date = (value?: string | null) => value ? new Date(value).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false }) : '—'
 

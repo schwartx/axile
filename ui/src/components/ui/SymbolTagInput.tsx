@@ -15,7 +15,8 @@ interface SymbolTagInputProps {
   id: string
   value: string[]
   placeholder: string
-  productControl?: { channel: string; products: Product[]; onEditing: (editing: boolean) => void }
+  productControl?: { channel: string; products: Product[] }
+  onEditing?: (editing: boolean) => void
   compact?: boolean
   warn?: boolean
   invalid?: boolean
@@ -30,6 +31,7 @@ export function SymbolTagInput({
   value,
   placeholder,
   productControl,
+  onEditing,
   compact = false,
   warn = false,
   invalid = false,
@@ -65,7 +67,7 @@ export function SymbolTagInput({
     setText(next)
     setActive(-1)
     setError('')
-    productControl?.onEditing(Boolean(next.trim()))
+    onEditing?.(Boolean(next.trim()))
   }
   const commit = async (raw: string) => {
     let incoming = [...new Set(splitSymbols(raw))]
@@ -145,7 +147,7 @@ export function SymbolTagInput({
   return (
     <div>
       <div
-        className={`flex min-w-0 cursor-text flex-wrap content-start items-center rounded-[9px] border focus-within:border-accent ${invalid ? 'border-warn' : 'border-ink-3/25 contrast:border-border-strong'} ${compact ? 'h-[76px] gap-1 overflow-y-auto bg-bg px-2.5 py-1.5' : 'min-h-[88px] gap-1.5 bg-surface px-3 py-2.5'}`}
+        className={`flex min-w-0 cursor-text flex-wrap content-start items-center rounded-[9px] border focus-within:border-accent ${invalid ? 'border-warn' : 'border-ink-3/25 contrast:border-border-strong'} ${compact ? 'h-[76px] gap-1 overflow-y-auto bg-bg px-2.5 py-1.5' : 'min-h-28 gap-x-1.5 gap-y-1 bg-field px-3 py-2'}`}
         onClick={() => inputRef.current?.focus()}
       >
         {value.map((symbol) => (
@@ -183,7 +185,7 @@ export function SymbolTagInput({
           }}
           ref={inputRef}
           id={id}
-          className={`max-w-full font-mono text-ink-1 outline-none placeholder:text-ink-3 ${compact ? 'h-6 min-w-[8rem] flex-1 bg-transparent text-[13px]' : 'h-7 w-36 flex-none rounded-full border-b border-transparent bg-bg-subtle px-2 text-[14px] focus:border-accent contrast:border-border-strong'}`}
+          className={`max-w-full font-mono text-ink-1 outline-none placeholder:text-ink-3 ${compact ? 'h-6 min-w-[8rem] flex-1 bg-transparent text-[13px]' : 'h-6 min-w-[9rem] flex-1 bg-transparent text-sm placeholder:font-sans'}`}
           value={text}
           placeholder={value.length ? '继续输入…' : placeholder}
           autoComplete="off"
@@ -205,12 +207,12 @@ export function SymbolTagInput({
           onPaste={handlePaste}
         />
       </div>
-      {showSuggestions && createPortal(<div ref={panel} className="select-pop-in fixed z-50 overflow-y-auto overscroll-contain rounded-lg border border-line bg-surface p-1 text-ink-1 shadow-card">
+      {showSuggestions && createPortal(<div ref={panel} className="select-pop-in fixed z-50 overflow-y-auto overscroll-contain rounded-lg border border-line bg-popover p-1 text-ink-1 shadow-card">
         <ProductOptions compact id={id} matches={matches} active={active} pick={code => void commit(code)} />
       </div>, document.body)}
       {error && <p role="alert" className="mt-1 text-xs text-warn">{error}</p>}
       {/* 仅承载冲突提示（aria-live）；录入规则说明由调用方在整个分组级别给一次。 */}
-      {otherGroup && <div id={`${id}-help`} className="mt-1 text-[12px] text-ink-3" aria-live="polite">
+      {otherGroup && <div id={`${id}-help`} className="text-xs text-ink-3 not-empty:mt-1" aria-live="polite">
         {conflicts.length ? (
           <span className="text-warn">
             {conflicts.map(label).join('、')} 已在「{otherGroup.label}」

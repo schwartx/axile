@@ -1,9 +1,11 @@
+import '@/features/account/controlSettings.css'
+import { ControlSummarySettings } from '@/features/account/ControlMonitor'
+import { SubmissionMonitor } from '@/features/account/SubmissionMonitor'
 /** 账户流控结构化编辑页。界面只展示中文业务语义，内部键仅用于数据索引。 */
 
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { FocusEvent as ReactFocusEvent, ReactNode } from 'react'
-import { useParams } from 'react-router'
-import { Pencil } from 'lucide-react'
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { FocusEvent as ReactFocusEvent } from 'react'
+import { ChevronDown, Pencil, Search } from 'lucide-react'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { useReadRecovery } from '@/lib/hooks/useReadRecovery'
 import { Segmented } from '@/components/ui/Segmented'
@@ -13,7 +15,6 @@ import {
   EditError,
   EditLoading,
   EditSaveBar,
-  EditSynopsis,
   Section,
 } from '@/features/account/editUi'
 import {
@@ -27,16 +28,18 @@ import {
   sameAccountControlOverride,
 } from '@/features/account/accountControlPolicy'
 import { ControlRecentRecords, ControlWaitingSection } from '@/features/account/ControlActivity'
+import { useControlQuotaWarnings } from '@/features/account/useControlQuotaWarnings'
+import { quotaStageName } from '@/features/account/controlWarnings'
 import { ControlWarningField } from '@/features/account/ControlWarningField'
 import { quotaWarningPercentError } from '@/features/account/quotaWarning'
 import { Link } from '@/components/ui/nav'
-import { ControlScopeUsage, ControlSymbolUsage, ControlUsageNotice } from '@/features/account/ControlUsage'
-import { useLiveControl, type ControlFrame } from '@/stores/liveControl'
-import { AccountPageTitle } from '@/features/account/pageHead'
+import { ControlUsage, ControlUsageNotice } from '@/features/account/ControlUsage'
+import { useLiveControl } from '@/stores/liveControl'
 import { getAccount, getAccountControlPolicy, updateAccount } from '@/lib/api/accounts'
 import { usePolling } from '@/lib/hooks/usePolling'
 import { useDomainStore } from '@/stores/domain'
 import { useToastStore } from '@/stores/ui'
+import { notifyAccountSettingsSave } from '@/features/account/accountSettingsNavigation'
 import type {
   AccountControlOperationMeta,
   AccountControlOperationOverride,
@@ -103,15 +106,18 @@ function cloneOverride(value: AccountControlOverride | null): AccountControlOver
     : { operations: {}, groups: {} }
 }
 
-function ruleText(rule: AccountControlRule | null | undefined, key: RuleKey): string {
-  if (!rule) return key === 'per_day' ? '不限每日' : '不限制'
+function ruleText(rule: AccountControlRule, key: RuleKey): string {
   if (key === 'per_minute') return `${rule.limit} 次/分钟`
   if (key === 'per_day') return `${rule.limit} 次/日`
   return `间隔 ${rule.limit} 毫秒`
 }
 
 function scopeSummary(scope: AccountControlScope | null | undefined): string {
-  return RULES.map(({ key }) => ruleText(scope?.[key], key)).join(' · ')
+  const limits = RULES.flatMap(({ key }) => {
+    const rule = scope?.[key]
+    return rule ? [ruleText(rule, key)] : []
+  })
+  return limits.join(' · ') || '不限额度与间隔'
 }
 
 function ruleError(key: RuleKey, rule: AccountControlRuleOverride | null | undefined): string | null {
@@ -170,10 +176,12 @@ function triggerText(trigger: AccountControlTrigger | undefined): string {
 
 function ControlRuleField({
   ruleKey,
+  scopeLabel,
   preset,
   custom,
   onChange,
 }: {
+  scopeLabel?: string
   ruleKey: RuleKey
   preset: AccountControlRule | null | undefined
   custom: AccountControlRuleOverride | null | undefined
@@ -243,11 +251,11 @@ function ControlRuleField({
   return (
     <div className="border-t border-line/70 first:border-t-0">
       <div className={`${ROW_BASE} ${editing ? '' : 'hover:bg-fill'}`}>
-        <span className="w-24 flex-none text-[13px] text-ink-2">{meta.label}</span>
+        {!scopeLabel && <span className="w-24 flex-none text-[13px] text-ink-2">{meta.label}</span>}
         <div className="grid min-w-0 flex-1">
           {/* 查看层 */}
           <div className={`${CELL} ${editing ? CELL_HIDDEN : 'opacity-100'}`} inert={editing} aria-hidden={editing}>
-            <button ref={viewButtonRef} type="button" className={VALUE_BUTTON} onClick={begin} aria-label={`调整${meta.label}`}>
+            <button ref={viewButtonRef} type="button" className={VALUE_BUTTON} onClick={begin} aria-label={`调整${scopeLabel ?? ''}${meta.label}`}>
               <span className="num text-[14px] text-ink-1 transition-colors group-hover:text-accent">{valueText}</span>
               {behaviorText && <span className="text-[12px] text-ink-3">{behaviorText}</span>}
               <Pencil className={PENCIL} aria-hidden />
@@ -399,33 +407,29 @@ function ControlPriorityField({
   )
 }
 
+function updatedScopeRule(scope: AccountControlScopeOverride | null | undefined, key: RuleKey, rule: AccountControlRuleOverride | null) {
+  const next = { ...(scope ?? {}), [key]: rule }
+  if (!rule) delete next[key]
+  return Object.values(next).some(Boolean) ? next : null
+}
+
 function ControlScopeEditor({
   label,
   preset,
   custom,
   onChange,
-  dailyWarning,
 }: {
   label: string
   preset: AccountControlScope | null | undefined
   custom: AccountControlScopeOverride | null | undefined
   onChange: (next: AccountControlScopeOverride | null) => void
-  dailyWarning?: ReactNode
 }) {
-  const setRule = (key: RuleKey, rule: AccountControlRuleOverride | null) => {
-    const next = { ...(custom ?? {}), [key]: rule }
-    if (!rule) delete next[key]
-    onChange(Object.values(next).some(Boolean) ? next : null)
-  }
   return (
     <div className="mt-3">
       <h3 className="text-[14px] font-semibold text-ink-1">{label}</h3>
       <div className="mt-1">
         {RULES.map(({ key }) => (
-          <Fragment key={key}>
-            <ControlRuleField ruleKey={key} preset={preset?.[key]} custom={custom?.[key]} onChange={(rule) => setRule(key, rule)} />
-            {key === 'per_day' && dailyWarning}
-          </Fragment>
+          <ControlRuleField key={key} ruleKey={key} preset={preset?.[key]} custom={custom?.[key]} onChange={rule => onChange(updatedScopeRule(custom, key, rule))} />
         ))}
       </div>
     </div>
@@ -433,7 +437,7 @@ function ControlScopeEditor({
 }
 
 function ControlOperationRow({
-  monitorFrame,
+  warning,
   meta,
   preset,
   effective,
@@ -444,7 +448,7 @@ function ControlOperationRow({
   onWarningInvalidChange,
   warningEditVersion,
 }: {
-  monitorFrame: ControlFrame | undefined
+  warning?: string
   meta: AccountControlOperationMeta
   preset: AccountControlOperationPolicy
   effective: AccountControlOperationPolicy
@@ -468,32 +472,20 @@ function ControlOperationRow({
     else next.priority = priority
     onChange(normalizedOperationOverride(next))
   }
-  const zoneText = open ? 'text-ink-3' : 'text-ink-2'
-  // 悬浮光晕：hover 判定挂在不动的外层（底部 2px 占位 + 负 margin 抵消，布局净零），
-  // 位移作用在内层卡片——否则卡片上移逃出光标 → hover 失效回落 → 再 hover，边缘自激抖动。
   return (
-    <div className="group/card -mb-0.5 pb-0.5">
-    <div className="rounded-[12px] border border-line bg-surface transition-[transform,border-color] duration-150 group-hover/card:-translate-y-0.5 group-hover/card:border-border-strong motion-reduce:transition-none motion-reduce:group-hover/card:translate-y-0">
-      <button type="button" className="w-full cursor-pointer border-0 bg-transparent px-4 py-3 text-left" onClick={onToggle} aria-expanded={open}>
-        {/* 三区横排撑满卡宽，跨卡片列对齐成「隐形的表」；展开时摘要降级为 ink-3 实时图例，不收起 */}
-        <div className="flex flex-wrap items-baseline gap-x-6 gap-y-1">
-          <span className="w-20 flex-none text-[15px] font-semibold text-ink-1">{meta.display_name}</span>
-          <span className={`w-28 flex-none text-[13px] ${zoneText}`}>
-            <span className="mr-2 text-ink-3">排队优先</span>{priorityTierOf(effective.priority).label}
+    <div className="border-b border-line">
+      <button type="button" className="w-full cursor-pointer rounded-md border-0 bg-transparent px-2 py-3 hover:bg-fill text-left" onClick={onToggle} aria-expanded={open}>
+        <div className="flex items-center gap-3">
+          <span className="min-w-0 flex-1">
+            <span className="block text-[15px] font-medium text-ink-1">{meta.display_name}</span>
+            <span className="mt-0.5 block text-[13px] leading-5 text-ink-3">{scopeSummary(effective.account)}
+              {effective.daily_warning_percent != null && <span> · {effective.account.per_day?.limit ? `${effective.daily_warning_percent}% 预警` : '预警暂停'}</span>}
+            </span>
           </span>
-          <span className={`min-w-0 flex-1 basis-40 text-[13px] ${zoneText}`}>
-            <span className="mr-2 text-ink-3">账户合计</span>{scopeSummary(effective.account)}
-            {effective.daily_warning_percent != null && <span> · {effective.account.per_day && effective.account.per_day.limit > 0 ? `${effective.daily_warning_percent}% 预警` : '预警暂停'}</span>}
-            <ControlScopeUsage frame={monitorFrame} operation={meta.key} />
-          </span>
-          <span className={`min-w-0 flex-1 basis-40 text-[13px] ${zoneText}`}>
-            <span className="mr-2 text-ink-3">每个品种</span>{scopeSummary(effective.symbol)}
-            {effective.symbol && <ControlSymbolUsage frame={monitorFrame} operation={meta.key} />}
-          </span>
-          <span className="flex flex-none items-baseline gap-2">
-            {customCount > 0 && <span className="text-[12px] text-accent">已改 {customCount} 处</span>}
-            <span className="text-[13px] text-ink-3" aria-hidden>{open ? '⌄' : '›'}</span>
-          </span>
+          <span className="text-[13px] text-ink-3">排队优先 · {priorityTierOf(effective.priority).label}</span>
+          {warning && <span className="text-xs text-warn">{warning}</span>}
+          {customCount > 0 && <span className="text-xs text-accent">已改 {customCount} 处</span>}
+          <ChevronDown size={15} aria-hidden className={`text-ink-3 ${open ? 'rotate-180' : ''}`} />
         </div>
       </button>
       <div inert={!open} className={`grid transition-[grid-template-rows] duration-200 motion-reduce:transition-none ${open ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'}`}>
@@ -501,8 +493,17 @@ function ControlOperationRow({
         <div className="min-h-0 overflow-clip">
           <div className="border-t border-line px-4 pb-3">
             <ControlPriorityField preset={preset.priority} custom={custom?.priority} onChange={setPriority} />
-            <div className="grid grid-cols-1 gap-x-10 md:grid-cols-2">
-              <ControlScopeEditor label="账户合计" preset={preset.account} custom={custom?.account} onChange={(scope) => setScope('account', scope)} dailyWarning={['place_order', 'cancel_order'].includes(meta.key) ? <ControlWarningField
+            <div className="mt-3 grid grid-cols-[6rem_repeat(2,minmax(0,1fr))] items-baseline gap-x-4 text-[13px]">
+              <span /><span className="font-medium">账户合计</span><span className="font-medium">每个品种</span>
+              {RULES.map(({ key, label }) => <Fragment key={key}>
+                <span className="text-ink-2">{label}</span>
+                {(['account', 'symbol'] as const).map(scope =>
+                  <ControlRuleField key={scope} scopeLabel={scope === 'account' ? '账户合计' : '每个品种'}
+                    ruleKey={key} preset={preset[scope]?.[key]} custom={custom?.[scope]?.[key]}
+                    onChange={rule => setScope(scope, updatedScopeRule(custom?.[scope], key, rule))} />)}
+              </Fragment>)}
+            </div>
+            {['place_order', 'cancel_order'].includes(meta.key) && <ControlWarningField
                 key={warningEditVersion}
                 operationName={meta.display_name}
                 limit={effective.account.per_day?.limit}
@@ -512,26 +513,22 @@ function ControlOperationRow({
                   const next = { ...(custom ?? {}), daily_warning_percent: percent }
                   onChange(normalizedOperationOverride(next))
                 }}
-              /> : undefined} />
-              <div>
-                <ControlScopeEditor label="每个品种" preset={preset.symbol} custom={custom?.symbol} onChange={(scope) => setScope('symbol', scope)} />
-                <ControlSymbolUsage frame={monitorFrame} operation={meta.key} expanded />
-              </div>
-            </div>
+              />}
           </div>
         </div>
       </div>
     </div>
-    </div>
   )
 }
 
-export function AccountEditControlPage() {
-  const { id } = useParams()
-  const accountId = Number(id)
+export function AccountControlSettings({ accountId, onSavingChange }: {
+  accountId: number
+  onSavingChange?: (saving: boolean) => void
+}) {
   const monitorFrame = useLiveControl((state) => state.frames[accountId])
+  const warnings = useControlQuotaWarnings(monitorFrame)
+  const warningLabels = Object.fromEntries(warnings.map(item => [item.operation, quotaStageName(item.stage) + (item.stale ? ' · 数据待更新' : '')]))
   const toast = useToastStore((state) => state.toast)
-  const accounts = useDomainStore((state) => state.accounts)
   const refreshAccounts = useDomainStore((state) => state.refreshAccounts)
   const account = usePolling(useCallback((signal: AbortSignal) => getAccount(accountId, signal), [accountId]), {
     queryKey: `account:${accountId}`,
@@ -541,10 +538,18 @@ export function AccountEditControlPage() {
   const [presetKey, setPresetKey] = useState('')
   const [override, setOverride] = useState<AccountControlOverride>({ operations: {}, groups: {} })
   const [openKey, setOpenKey] = useState<string | null>(null)
-  const [otherOpen, setOtherOpen] = useState(false)
+  const [tab, setTab] = useState('运行监测')
+  const [scope, setScope] = useState('常用')
+  const [monitorChoice, setMonitor] = useState('额度用量')
+  const monitor = monitorChoice === '原生报撤监测' && !monitorFrame?.order_submissions ? '额度用量' : monitorChoice
+  const [query, setQuery] = useState('')
+  const [monitorQuery, setMonitorQuery] = useState('')
+  const monitorSearch = monitorQuery.trim().toLowerCase()
+  const panelId = `control-panel-${accountId}`
   const [previewing, setPreviewing] = useState(false)
   const [previewNote, setPreviewNote] = useState('')
   const [saving, setSaving] = useState(false)
+  useLayoutEffect(() => { onSavingChange?.(saving) }, [saving, onSavingChange])
   const [invalidWarnings, setInvalidWarnings] = useState<Record<string, boolean>>({})
   const [warningEditVersion, setWarningEditVersion] = useState(0)
   const reportWarningInvalid = useCallback((operation: string, invalid: boolean) => setInvalidWarnings((previous) => previous[operation] === invalid ? previous : { ...previous, [operation]: invalid }), [])
@@ -553,12 +558,7 @@ export function AccountEditControlPage() {
   const [saveError, setSaveError] = useState<Error | null>(null)
 
   const policyRequest = useRef<AbortController | null>(null)
-  useEffect(() => {
-    setModel(null)
-    setPresetKey('')
-    setOverride({ operations: {}, groups: {} })
-    return () => policyRequest.current?.abort()
-  }, [accountId])
+  useEffect(() => () => policyRequest.current?.abort(), [accountId])
   const loadPolicy = useCallback((preserveDraft = false) => {
     if (!account.data) return
     policyRequest.current?.abort()
@@ -585,7 +585,8 @@ export function AccountEditControlPage() {
   /** 取消：放弃草稿（含预设切换预览与展开态），从服务端重新加载已保存的策略。 */
   const cancelEdit = () => {
     setOpenKey(null)
-    setOtherOpen(false)
+    setScope('常用')
+    setQuery('')
     setPreviewNote('')
     setPreviewError(null)
     setSaveError(null)
@@ -593,18 +594,6 @@ export function AccountEditControlPage() {
   }
 
   const acc = account.data
-  const cachedAccount = accounts?.find((item) => item.account_id === accountId) ?? null
-  const title = (
-    <div className="flex flex-wrap items-center gap-3">
-      <AccountPageTitle
-        accountId={accountId}
-        page="执行流控"
-        name={acc?.name ?? cachedAccount?.name}
-        channel={acc?.trade_channel ?? cachedAccount?.trade_channel}
-        market={acc?.market ?? cachedAccount?.market}
-      />
-    </div>
-  )
   const normalized = normalizedAccountControlOverride(override)
   const effective = useMemo(() => model ? resolveAccountControlPolicy(model.preset_policy, override) : null, [model, override])
   const overrideCount = countAccountControlOverrides(normalized)
@@ -633,12 +622,7 @@ export function AccountEditControlPage() {
       />
     )
   if (!acc || !model || !effective)
-    return (
-      <section className="pb-24">
-        {title}
-        <EditLoading bare />
-      </section>
-    )
+    return <EditLoading bare />
 
   const switchPreset = async (nextKey: string) => {
     if (nextKey === presetKey) return
@@ -670,11 +654,17 @@ export function AccountEditControlPage() {
   const operationNames = Object.fromEntries(model.operations.map((operation) => [operation.key, operation.display_name]))
   const operationRows = model.operations.filter((meta) => effective.operations[meta.key])
   const common = operationRows.filter((meta) => COMMON_KEYS.includes(meta.key) || Boolean(override.operations[meta.key]))
-  const other = operationRows.filter((meta) => !common.includes(meta))
+  const search = query.trim().toLowerCase()
+  const placeholder = tab === '规则' ? '搜索操作' : ({
+    额度用量: '搜索操作或共享限制', 等待请求: '搜索操作或合约', 原生报撤监测: '搜索监测指标', 账户摘要显示: '搜索已选指标',
+  }[monitor] ?? '搜索监测')
+  const listed = search
+    ? operationRows.filter(meta => (meta.display_name + ' ' + meta.key).toLowerCase().includes(search))
+    : scope === '常用' ? common : operationRows
   const renderOperation = (meta: AccountControlOperationMeta) => (
     <ControlOperationRow
       key={meta.key}
-      monitorFrame={monitorFrame}
+      warning={warningLabels[meta.key]}
       meta={meta}
       preset={model.preset_policy.operations[meta.key] ?? { priority: 100, account: {} }}
       effective={effective.operations[meta.key]}
@@ -698,10 +688,11 @@ export function AccountEditControlPage() {
     setSaving(true)
     setSaveError(null)
     try {
-      await updateAccount(accountId, {
+      const updated = await updateAccount(accountId, {
         account_control_preset: presetKey,
         account_control_override: normalized,
       })
+      notifyAccountSettingsSave(accountId, updated)
       toast('已保存，下次执行生效')
       void refreshAccounts()
       // 保存后留在本页：刷新 dirty 基线（acc 的 preset 与 model.override），
@@ -716,84 +707,110 @@ export function AccountEditControlPage() {
   }
 
   return (
-    <section>
-      {title}
-      <EditSynopsis note="控制交易请求的频率与间隔；保存后从下一次执行开始生效。">
-        {model.preset_display_name}{overrideCount > 0 ? ` · 已改 ${overrideCount} 处` : ''}
-      </EditSynopsis>
-
-      <Section label="预设方案">
-        <div className="rounded-[12px] border border-line bg-surface px-4 py-3 md:col-span-2">
-          <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
-            <div className="flex flex-none items-center gap-3">
-            <span className="text-[13px] text-ink-2">当前方案</span>
-            <Select<string>
-              ariaLabel="流控预设方案"
-              disabled={previewing}
-              value={presetKey}
-              onChange={(value) => void switchPreset(value)}
-              className="w-40 justify-between px-3 py-2 text-[15px]"
-              options={model.compatible_presets.map((item) => ({ value: item.key, label: item.display_name, hint: item.description }))}
-            />
+    <section className="account-control-settings mx-auto w-full max-w-[1024px]">
+      <div className="sticky -top-5 z-10 -mt-1 mb-5 flex flex-wrap items-center gap-3 border-b border-line bg-dialog py-3" data-setting="常用操作"
+        onFocus={event => {
+          if (event.target === event.currentTarget) { setTab('规则'); setScope('常用'); setQuery('') }
+        }}>
+        <div data-setting={tab === '规则' ? undefined : '预设方案'} onFocus={event => {
+          if (event.target === event.currentTarget) setTab('规则')
+        }}>
+          <Segmented ariaLabel="流控栏目" panelId={panelId} value={tab} onChange={setTab}
+            options={['运行监测', '规则', '最近记录'].map(value => ({ value, label: value }))} />
+        </div>
+        {tab !== '最近记录' && <div className="border-l border-line pl-3">
+          {tab === '规则'
+            ? <Segmented radio ariaLabel="操作范围" value={search ? '全部' : scope} onChange={value => { setScope(value); setQuery('') }}
+                options={['常用', '全部'].map(value => ({ value, label: value }))} />
+            : <Segmented radio ariaLabel="监测视图" value={monitor} onChange={value => { setMonitor(value); setMonitorQuery('') }}
+                options={['额度用量', '等待请求', ...(monitorFrame?.order_submissions ? ['原生报撤监测'] : []), '账户摘要显示'].map(value => ({ value, label: value }))} />}
+        </div>}
+        {tab !== '最近记录' && <label className="ml-auto flex items-center gap-2 rounded-lg bg-field px-3 text-ink-3 focus-within:outline-2 focus-within:outline-accent">
+          <Search size={15} aria-hidden />
+          <input type="search" aria-label={tab === '规则' ? '搜索流控操作' : placeholder} placeholder={placeholder + '…'} value={tab === '规则' ? query : monitorQuery}
+            onChange={event => (tab === '规则' ? setQuery : setMonitorQuery)(event.target.value)} className="h-8 w-40 bg-transparent text-sm text-ink-1 outline-none" />
+        </label>}
+      </div>
+      <div role="tabpanel" id={panelId} aria-labelledby={`${panelId}-${tab}`}>
+        <fieldset disabled={saving} hidden={tab !== '规则'} className="min-w-0">
+          <div data-setting="预设方案" className="rounded-[12px] bg-card px-4 py-3 md:col-span-2">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold">流控预设</h3>
+                <p className="mt-1 text-sm text-ink-2">{model.compatible_presets.find(item => item.key === presetKey)?.description}</p>
+              </div>
+              <Select<string>
+                ariaLabel="流控预设方案"
+                disabled={previewing || saving}
+                value={presetKey}
+                onChange={(value) => void switchPreset(value)}
+                className="w-40 justify-between px-3 py-2 text-[15px]"
+                options={model.compatible_presets.map((item) => ({ value: item.key, label: item.display_name, hint: item.description }))}
+              />
             </div>
-            <span className="text-[13px] text-ink-3">{model.compatible_presets.find((item) => item.key === presetKey)?.description}</span>
-            <div className="flex flex-none items-center gap-3 text-[13px]"><span className="text-ink-2">统计时区</span><span className="text-ink-1">{model.timezone_display_name}</span></div>
-            <ControlUsageNotice frame={monitorFrame} editing={dirty} inline />
+            <p className="mt-3 border-t border-line pt-2 text-xs text-ink-3">统计时区 · {model.timezone_display_name}　保存后从下一次执行开始生效。</p>
+            {previewNote && <p className="mt-2 text-[13px] text-ink-2">{previewNote}</p>}
           </div>
-          {previewNote && <p className="mt-2 text-[13px] text-ink-2">{previewNote}</p>}
-        </div>
-      </Section>
-      <ErrorNotice intent="mutation" title="预设方案预览失败" error={previewError} variant="mutation" />
+        <ErrorNotice intent="mutation" title="预设方案预览失败" error={previewError} variant="mutation" />
 
-      <ControlWaitingSection frame={monitorFrame} operationNames={operationNames} />
-      <Section label="常用操作"><div className="flex flex-col gap-2 md:col-span-2">{common.map(renderOperation)}</div></Section>
-      <p className="mt-3 text-xs leading-5 text-ink-3">达到预警线和额度用尽时，页面分别自动提醒一次，关闭后仍保留额度状态。系统通知沿用系统告警的发送方式，同一账户、操作和统计日的额度预警只发送一次。<Link to="/settings/notification" className="ml-1 text-accent">查看系统告警配置 →</Link></p>
+        {model.groups.length > 0 && (
+          <Section label="共享限制">
+            <div className="flex flex-col gap-2 md:col-span-2">
+              {model.groups.map((group) => {
+                const key = `group:${group.key}`
+                const open = openKey === key
+                const custom = override.groups[group.key]
+                const preset = model.preset_policy.groups[group.key]
+                const current = resolveAccountControlScope(preset, custom)
+                return (
+                  <div key={group.key} className="border-b border-line">
+                    <button type="button" className="w-full cursor-pointer rounded-md border-0 bg-transparent px-2 py-3 hover:bg-fill text-left" onClick={() => setOpenKey(open ? null : key)} aria-expanded={open}>
+                      <div className="flex items-center gap-3">
+                        <span className="min-w-0 flex-1">
+                          <span className="block text-[15px] font-medium text-ink-1">{group.display_name}</span>
+                          <span className="mt-0.5 block text-[13px] leading-5 text-ink-3">{scopeSummary(current)}</span>
+                        </span>
+                        <span className="flex flex-none items-baseline gap-2">
+                          {custom && <span className="text-[12px] text-accent">已改</span>}
+                          <ChevronDown size={15} aria-hidden className={`text-ink-3 ${open ? 'rotate-180' : ''}`} />
+                        </span>
+                      </div>
+                    </button>
+                    <div inert={!open} className={`grid transition-[grid-template-rows] duration-200 motion-reduce:transition-none ${open ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'}`}><div className="min-h-0 overflow-hidden"><div className="border-t border-line px-4 pb-3"><p className="pt-3 text-[13px] text-ink-3">{group.description}</p><ControlScopeEditor label="共同限制" preset={preset} custom={custom} onChange={(next) => setOverride((currentOverride) => { const groups = { ...currentOverride.groups }; if (next) groups[group.key] = next; else delete groups[group.key]; return { ...currentOverride, groups } })} /></div></div></div>
+                  </div>
+                )
+              })}
+            </div>
+          </Section>
+        )}
 
-      {other.length > 0 && (
-        <div className="mt-4">
-          <button type="button" className="flex w-full cursor-pointer items-center gap-3 border-0 bg-transparent py-2 text-left" onClick={() => setOtherOpen((value) => !value)} aria-expanded={otherOpen}>
-            <span className="text-[13px] font-semibold text-ink-2">其他操作</span>
-            <span className="text-[12px] text-ink-3">{other.length} 项</span><span className="h-px flex-1 bg-line" /><span className="text-[13px] text-ink-3">{otherOpen ? '⌄' : '›'}</span>
-          </button>
-          <div inert={!otherOpen} className={`grid transition-[grid-template-rows] duration-200 motion-reduce:transition-none ${otherOpen ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'}`}><div className="min-h-0 overflow-hidden"><div className="flex flex-col gap-2 pt-1">{other.map(renderOperation)}</div></div></div>
-        </div>
-      )}
-
-      {model.groups.length > 0 && (
-        <Section label="共享限制">
-          <div className="flex flex-col gap-2 md:col-span-2">
-            {model.groups.map((group) => {
-              const key = `group:${group.key}`
-              const open = openKey === key
-              const custom = override.groups[group.key]
-              const preset = model.preset_policy.groups[group.key]
-              const current = resolveAccountControlScope(preset, custom)
-              return (
-                <div key={group.key} className="group/card -mb-0.5 pb-0.5">
-                {/* 悬浮光晕：hover 判定在不动的外层，位移在内层卡片（防边缘自激抖动，同操作卡） */}
-                <div className="rounded-[12px] border border-line bg-surface transition-[transform,border-color] duration-150 group-hover/card:-translate-y-0.5 group-hover/card:border-border-strong motion-reduce:transition-none motion-reduce:group-hover/card:translate-y-0">
-                  <button type="button" className="w-full cursor-pointer border-0 bg-transparent px-4 py-3 text-left" onClick={() => setOpenKey(open ? null : key)} aria-expanded={open}>
-                    {/* 与操作卡同家族：标题 | 摘要 | 已改 ⌄ 单行横排；描述挪进展开区 */}
-                    <div className="flex flex-wrap items-baseline gap-x-6 gap-y-1">
-                      <span className="flex-none text-[15px] font-semibold text-ink-1">{group.display_name}</span>
-                      <span className={`min-w-0 flex-1 basis-40 text-[13px] ${open ? 'text-ink-3' : 'text-ink-2'}`}>{scopeSummary(current)}<ControlScopeUsage frame={monitorFrame} operation={group.key} scope="group" /></span>
-                      <span className="flex flex-none items-baseline gap-2">
-                        {custom && <span className="text-[12px] text-accent">已改</span>}
-                        <span className="text-[13px] text-ink-3" aria-hidden>{open ? '⌄' : '›'}</span>
-                      </span>
-                    </div>
-                  </button>
-                  <div inert={!open} className={`grid transition-[grid-template-rows] duration-200 motion-reduce:transition-none ${open ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'}`}><div className="min-h-0 overflow-hidden"><div className="border-t border-line px-4 pb-3"><p className="pt-3 text-[13px] text-ink-3">{group.description}</p><ControlScopeEditor label="共同限制" preset={preset} custom={custom} onChange={(next) => setOverride((currentOverride) => { const groups = { ...currentOverride.groups }; if (next) groups[group.key] = next; else delete groups[group.key]; return { ...currentOverride, groups } })} /></div></div></div>
-                </div>
-                </div>
-              )
-            })}
+        <Section label={search ? '搜索结果' : scope + '操作'}>
+          <div className="min-w-0 md:col-span-2">
+            {operationRows.map(meta => <div key={meta.key} hidden={!listed.includes(meta)}>{renderOperation(meta)}</div>)}
+            {!listed.length && <p className="py-4 text-sm text-ink-3">没有匹配的操作</p>}
           </div>
         </Section>
-      )}
-
-      <ControlRecentRecords frame={monitorFrame} operationNames={operationNames} />
-      <EditSaveBar changes={changes} blocked={Boolean(errors.length || previewing || Object.values(invalidWarnings).some(Boolean))} onCancel={() => { cancelEdit(); setWarningEditVersion((version) => version + 1) }} onSave={() => void save()} saving={saving} error={saveError} />
+        <p className="mt-3 text-xs leading-5 text-ink-3">达到预警线和额度用尽时，页面分别自动提醒一次，关闭后仍保留额度状态。系统通知沿用系统告警的发送方式，同一账户、操作和统计日的额度预警只发送一次。<Link to="/settings/notification" className="ml-1 text-accent">查看系统告警配置 →</Link></p>
+        </fieldset>
+        <div hidden={tab !== '运行监测'}>
+          <ControlUsageNotice frame={monitorFrame} editing={dirty} />
+          <div hidden={monitor !== '额度用量'}>
+            {tab === '运行监测' && monitor === '额度用量' &&
+              <ControlUsage search={monitorSearch} frame={monitorFrame} groups={model.groups} operations={operationRows} commonKeys={COMMON_KEYS} />}
+          </div>
+          <div hidden={monitor !== '原生报撤监测'}>
+            {monitorFrame?.order_submissions && <SubmissionMonitor search={monitorSearch} accountId={accountId} frame={monitorFrame} />}
+          </div>
+          <div hidden={monitor !== '账户摘要显示'}>
+            <ControlSummarySettings search={monitorSearch} key={accountId} accountId={accountId} frame={monitorFrame} model={model} names={operationNames} />
+          </div>
+          {monitor === '等待请求' && <ControlWaitingSection search={monitorSearch} frame={monitorFrame} operationNames={operationNames} />}
+        </div>
+        {tab === '最近记录' && <ControlRecentRecords frame={monitorFrame} operationNames={operationNames} />}
+      </div>
+      {(dirty || saving || saveError || Object.values(invalidWarnings).some(Boolean)) && <div className="sticky bottom-0 bg-dialog">
+        <EditSaveBar layout="inline" changes={changes} blocked={Boolean(errors.length || previewing || Object.values(invalidWarnings).some(Boolean))} onCancel={() => { cancelEdit(); setWarningEditVersion((version) => version + 1) }} onSave={() => void save()} saving={saving} error={saveError} />
+      </div>}
     </section>
   )
 }

@@ -1,18 +1,11 @@
-/**
- * 账户定时子页 /accounts/:id/edit/timer。
- *
- * 完整 :component:`TimerEditor`；标题与当前配置经 ``leading`` 进入左列，预览从标题通高。
- * 保存与取消都不离开本页。
- */
-
-import { useCallback, useEffect, useState } from 'react'
-import { useOutletContext, useParams } from 'react-router'
-import type { AccountEditContext } from '@/features/account/AccountEditGuard'
+/** 账户设置中的定时任务与排程预览。 */
+import { useCallback, useEffect, useLayoutEffect, useState } from 'react'
+import type { Account } from '@/types/api'
 import { RuntimeSyncStatus } from '@/features/account/RuntimeSyncStatus'
 import { useAccountRuntimeSync } from '@/features/account/useAccountRuntimeSync'
 import { useDomainStore } from '@/stores/domain'
 import { useToastStore } from '@/stores/ui'
-import { AccountPageTitle } from '@/features/account/pageHead'
+import { notifyAccountSettingsSave } from '@/features/account/accountSettingsNavigation'
 import {
   gmTimerSessions,
   describeCron,
@@ -31,38 +24,25 @@ import {
   EditError,
   EditLoading,
   EditSaveBar,
-  EditSynopsis,
 } from '@/features/account/editUi'
 
-export function AccountEditTimerPage() {
-  const { id } = useParams()
-  const accountId = Number(id)
+export function AccountTimerSettings({ account: acc, onRefresh, onSavingChange }: {
+  account: Account
+  onRefresh: () => void
+  onSavingChange?: (saving: boolean) => void
+}) {
+  const accountId = acc.id!
   const toast = useToastStore((s) => s.toast)
-  const accounts = useDomainStore((s) => s.accounts)
   const refreshAccounts = useDomainStore((s) => s.refreshAccounts)
   const runtime = useAccountRuntimeSync(accountId)
   const { saving, error: saveError, setError: setSaveError, save: saveSettings } = useTimerSave(accountId)
-  const account = useOutletContext<AccountEditContext>()
-  const acc = account.data
-  const cachedAccount = accounts?.find((item) => item.account_id === accountId) ?? null
+  useLayoutEffect(() => { onSavingChange?.(saving) }, [saving, onSavingChange])
   const channel = useChannelDescriptor(acc?.trade_channel)
   const channels = useChannelCatalogStore((state) => state.channels)
   const catalogError = useChannelCatalogStore((state) => state.error)
   const refreshCatalog = useChannelCatalogStore((state) => state.refresh)
   const signal = acc?.trade_channel === SIGNAL_CHANNEL
   const descriptor = signal ? portfolioMarketDescriptor(channels ?? [], acc.market) : channel
-  const title = (
-    <div className="flex flex-wrap items-center gap-3">
-      <AccountPageTitle
-        accountId={accountId}
-        page="定时任务"
-        name={acc?.name ?? cachedAccount?.name}
-        channel={acc?.trade_channel ?? cachedAccount?.trade_channel}
-        market={acc?.market ?? cachedAccount?.market}
-      />
-    </div>
-  )
-
   const readTimer = useCallback(() => {
     if (!descriptor) return null
     const saved = parseSavedTimer(descriptor.schedule.kind, acc.cron_expr ?? '', descriptor.schedule.night,
@@ -83,12 +63,7 @@ export function AccountEditTimerPage() {
     return <div className="px-4 pt-2 md:px-5"><EditError error={catalogError ?? new Error('所选市场未注册')} onRetry={refreshCatalog} /></div>
 
   if (!timer || !descriptor)
-    return (
-      <section className="px-4 pt-2 md:px-5">
-        {title}
-        <EditLoading bare />
-      </section>
-    )
+    return <EditLoading bare />
 
   const scheduleKind = descriptor.schedule.kind
   const cronNext = timerStateToCronExpr(scheduleKind, timer, descriptor.schedule.night)
@@ -103,26 +78,24 @@ export function AccountEditTimerPage() {
   ] : []
 
   // 与总览入口同构摘要（随草稿变）。
-  const timerSummary = !cronNext.trim()
-    ? '已关 · 仅手动'
-    : (describeCron(scheduleKind, cronNext, descriptor.schedule.night, gmSessions) ?? '自定义执行节奏')
+  const timerSummary = cronNext.trim()
+    ? describeCron(scheduleKind, cronNext, descriptor.schedule.night, gmSessions) ?? '自定义执行节奏'
+    : undefined
 
   const save = () => {
     if (err) return toast(`执行节奏有误：${err}`)
     if (!change) return toast('没有改动')
     void saveSettings(change, (updated) => {
+      notifyAccountSettingsSave(accountId, updated)
       runtime.acceptSaved(updated.runtime_sync)
       void refreshAccounts()
-      void account.refresh()
+      onRefresh()
     })
   }
 
-  // 宽视口下撑起高度链（h-full → flex-1 min-h-0），让 TimerEditor 的预览右列通高；
-  // 标题 / 当前配置经 leading 进左列，预览与标题顶对齐。
-  // 此页不叠加外壳的底部留白，EditSaveBar 按实际高度占位；窄视口保持自然流。
   return (
-    <section className="px-4 pt-2 md:px-5 min-[1120px]:flex min-[1120px]:h-full min-[1120px]:flex-col">
-      <div className="min-[1120px]:min-h-0 min-[1120px]:flex-1">
+    <section className="flex h-full flex-col">
+      <div className="min-h-0 flex-1 overflow-auto">
         <TimerEditor
           tradeChannel={acc.trade_channel}
           scheduleChannel={descriptor.channel}
@@ -130,13 +103,14 @@ export function AccountEditTimerPage() {
           nightSchedule={descriptor.schedule.night}
           value={timer}
           layout="page"
+          scheduleSummary={timerSummary}
           leading={(
             <>
-              {title}
-              <EditSynopsis note={signal ? '时间均为北京时间。绑定组合后按计划执行，按通知设置推送信号。'
-                : '时间均为北京时间；保存只更新自动执行计划，不改启停状态。'}>
-                {timerSummary}
-              </EditSynopsis>
+              <h3 className="text-base font-semibold">定时任务</h3>
+              <p className="mt-2 text-sm leading-5 text-ink-2">
+                {signal ? '时间均为北京时间。绑定组合后按计划执行，按通知设置推送信号。'
+                  : '时间均为北京时间。保存执行计划后，账户保留当前启停状态。'}
+              </p>
               <RuntimeSyncStatus runtime={runtime} disabled={saving} accountId={accountId} />
             </>
           )}
@@ -146,7 +120,7 @@ export function AccountEditTimerPage() {
         />
       </div>
 
-      <EditSaveBar
+      <EditSaveBar layout="inline"
         changes={changes}
         blocked={Boolean(err)}
         onCancel={resetTimer}

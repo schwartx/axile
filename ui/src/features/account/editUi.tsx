@@ -15,14 +15,14 @@ import { MOTION_LAYOUT } from '@/lib/viewTransition'
 
 /** 与入口卡 / 工作台顶栏同款的壳（圆角·边·底·内边距）。 */
 const SHELL =
-  'rounded-[12px] border border-line bg-surface px-4 py-3.5'
+  'rounded-[12px] bg-card px-4 py-3.5'
 
 export const TEXT =
-  'w-full rounded-[9px] border border-ink-3/25 bg-surface px-3 py-2 text-[15px] outline-none focus:border-accent'
+  'w-full rounded-[9px] border border-ink-3/25 bg-field px-3 py-2 text-[15px] outline-none focus:border-accent'
 export const NUM =
-  'w-24 rounded-[9px] border border-ink-3/25 bg-surface px-3 py-1.5 num text-right text-[15px] outline-none focus:border-accent'
+  'w-24 rounded-[9px] border border-ink-3/25 bg-field px-3 py-1.5 num text-right text-[15px] outline-none focus:border-accent'
 export const AREA =
-  'w-full rounded-[9px] border border-ink-3/25 bg-surface px-3 py-2 font-mono text-[14px] leading-6 outline-none focus:border-accent'
+  'w-full rounded-[9px] border border-ink-3/25 bg-field px-3 py-2 font-mono text-[14px] leading-6 outline-none focus:border-accent'
 
 /** 加载骨架。 */
 export function EditLoading({
@@ -66,14 +66,13 @@ export function EditError({
 }
 
 /**
- * 小节：eyebrow 标题 + 发丝线，正文两列网格。
+ * 小节标题与第一列共用左沿，宽屏正文分成两列。
  */
 export function Section({ label, action, children }: { label: string; action?: ReactNode; children: ReactNode }) {
   return (
-    <div className="mt-7">
-      <div className="mb-2 flex items-center gap-3">
-        <span className="text-[12px] font-semibold tracking-wide text-ink-3">{label}</span>
-        <span className="h-px min-w-0 flex-1 bg-line" />
+    <div className="mt-6">
+      <div className="mb-1 flex items-center justify-between gap-3">
+        <h3 className="text-[15px] font-semibold leading-6 text-ink-1">{label}</h3>
         {action}
       </div>
       <div className="grid grid-cols-1 gap-x-8 gap-y-3 md:grid-cols-2">{children}</div>
@@ -115,12 +114,12 @@ export function Row({
   children: ReactNode
 }) {
   return (
-    <div className={`flex gap-4 ${span ? 'md:col-span-2' : ''} ${top ? 'items-start' : 'items-center'}`}>
-      <div className={`w-24 flex-none text-[14px] text-ink-2 ${top ? 'pt-2' : ''}`}>
+    <div className={`grid min-w-0 gap-x-4 gap-y-1.5 border-b border-line py-2.5 ${span ? 'md:col-span-2' : ''} ${top ? 'items-start sm:grid-cols-[7rem_minmax(0,1fr)]' : 'grid-cols-[minmax(0,1fr)_auto] items-center'}`}>
+      <div className={`text-sm font-medium text-ink-1 ${top ? 'sm:pt-1.5' : ''}`}>
         {label}
-        {hint && <span className="block text-[12px] text-ink-3">{hint}</span>}
+        {hint && <span className="mt-0.5 block text-xs font-normal text-ink-3">{hint}</span>}
       </div>
-      <div className="min-w-0 flex-1">{children}</div>
+      <div className="min-w-0">{children}</div>
     </div>
   )
 }
@@ -362,7 +361,7 @@ export function EditSaveBar({
             </button>
             <button
               type="button"
-              className="w-24 flex-none cursor-pointer rounded-[9px] border-0 bg-ink-1 px-4 py-2 text-[14.5px] font-semibold text-surface disabled:opacity-45"
+              className="w-24 flex-none cursor-pointer rounded-[9px] border-0 bg-accent-solid px-4 py-2 text-[14.5px] font-semibold text-on-accent disabled:opacity-45"
               onClick={onSave}
               disabled={blocked || saveDisabled || saving || !open}
               tabIndex={open || layout === 'inline' ? 0 : -1}

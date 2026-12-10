@@ -135,12 +135,12 @@ export function AcctChannel() {
                 <button
                   key={ch.channel}
                   disabled={!available}
-                  className={`flex w-full items-start gap-4 rounded-[14px] border p-[18px] text-left transition ${
+                  className={`flex w-full items-start gap-4 rounded-[14px] p-[18px] text-left transition ${
                     !available
-                      ? 'cursor-not-allowed border-line bg-surface opacity-60'
+                      ? 'cursor-not-allowed bg-card opacity-60'
                       : isSelected
-                        ? 'border-accent bg-accent-soft shadow-[inset_0_0_0_1px_var(--color-accent)]'
-                        : 'border-line bg-surface hover:border-ink-3/30'
+                        ? 'bg-accent-soft'
+                        : 'bg-card hover:bg-card-hover'
                   }`}
                   onClick={() => available && selectChannel(ch)}
                 >
@@ -496,7 +496,7 @@ export function AcctPortfolio() {
             <button
               type="button"
               onClick={() => setCreateOpen(true)}
-              className="flex w-full cursor-pointer items-center gap-4 rounded-[14px] border border-dashed border-line p-[18px] text-left text-ink-2 hover:border-ink-3/30"
+              className="flex w-full cursor-pointer items-center gap-4 rounded-[14px] bg-card p-[18px] text-left text-ink-2 hover:bg-card-hover"
             >
               <span className="grid h-11 w-11 flex-none place-items-center rounded-xl bg-fill text-[23px]">＋</span>
               <span>

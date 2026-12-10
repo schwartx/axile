@@ -1,4 +1,6 @@
-import { useCallback, useState } from 'react'
+import { useOpenAccountSettings } from '@/features/account/useAccountSettingsLink'
+import { subscribeAccountSettingsSave } from '@/features/account/accountSettingsNavigation'
+import { useCallback, useEffect, useState } from 'react'
 import { useViewTransitionState } from 'react-router'
 import { Card, Chip } from '@/components/ui/Card'
 import { NotificationIndicator } from '@/features/account/NotificationIndicator'
@@ -13,7 +15,6 @@ import { signalHoldingPreviewRows } from '@/features/account/holdingDetailModel'
 import { formatBeijingTimestamp, formatObservedAt, formatRecentExecution } from '@/lib/scheduleTime'
 import { portfolioMarketDescriptor } from '@/features/portfolio/portfolioMarkets'
 import { describeCron } from '@/features/setup/cron'
-import { TimerQuickModal } from '@/features/setup/TimerQuickModal'
 import { getSignalConfig, getSignalRecords } from '@/features/signal/signalApi'
 import { SignalPnl } from '@/features/signal/SignalPnl'
 import { SignalOrderInstructions, SignalRecordList, signalResultLabel } from '@/features/signal/SignalRecordList'
@@ -27,8 +28,6 @@ import { useToastStore } from '@/stores/ui'
 import { AccountActions } from '@/features/account/AccountActions'
 import { ArchiveAction } from '@/features/account/ArchiveAction'
 import { CopyAccountDialog } from '@/features/account/CopyAccountDialog'
-import { AccountBasicDialog } from '@/features/account/AccountBasicDialog'
-import { AccountLeverageDialog } from '@/features/account/AccountLeverageDialog'
 import { RuntimeSyncStatus } from '@/features/account/RuntimeSyncStatus'
 import { runtimeSyncMessage, useAccountRuntimeSync } from '@/features/account/useAccountRuntimeSync'
 import type { AccountDashboardItem } from '@/types/api'
@@ -60,13 +59,10 @@ export function SignalAccountDetail({ item }: { item: AccountDashboardItem }) {
   const nextRun = usePolling(useCallback((signal: AbortSignal) => getNextRun(id, signal), [id]),
     { queryKey: `account:${id}:next-run`, intervalMs: 30000, enabled: item.is_scheduled })
   const refreshAccounts = useDomainStore((state) => state.refreshAccounts)
-  const [editing, setEditing] = useState<'basic' | 'leverage' | 'copy' | 'timer' | null>(null)
-  const closeSettings = () => setEditing(null)
-  const refreshSettings = () => {
-    closeSettings()
-    void account.refresh()
-    void refreshAccounts()
-  }
+  const openSettings = useOpenAccountSettings(id)
+  const [copyOpen, setCopyOpen] = useState(false)
+  const refreshAccount = account.refresh
+  useEffect(() => subscribeAccountSettingsSave(id, () => { void refreshAccount() }), [id, refreshAccount])
   const signalChannel = useChannelDescriptor(item.trade_channel)
   const portfolioName = useDomainStore((state) => state.portfolios?.find((p) => p.id === item.portfolio_id)?.name)
   const channels = useChannelCatalogStore((state) => state.channels)
@@ -159,11 +155,11 @@ export function SignalAccountDetail({ item }: { item: AccountDashboardItem }) {
           archiveAction={(className) => <ArchiveAction kind="account" id={id} name={item.name} className={className}
             onChanged={async () => { await refreshAccounts(); await account.refresh() }} />}
           onExec={() => void act('signal')} onToggleStarted={() => void act('toggle')}
-          onEdit={() => setEditing('basic')} onCopy={() => setEditing('copy')} onDelete={() => void act('delete')} />
+          onEdit={() => openSettings('basic')} onCopy={() => setCopyOpen(true)} onDelete={() => void act('delete')} />
       </div>
       {item.remark && <p className="my-2 break-words text-[14px] text-ink-2">{item.remark}</p>}
       <AccountOverviewPortfolio portfolioId={item.portfolio_id} portfolioName={portfolioName ?? null}
-        editTo={`${settingsTo}/portfolio`} showBindAction />
+        accountId={id} showBindAction />
       <div className="mt-2">
         <AccountOverviewEquity accountId={id} equity={equity} currency={currency}
           observedAt={latest?.created_at ?? item.asset_observed_at}
@@ -193,7 +189,7 @@ export function SignalAccountDetail({ item }: { item: AccountDashboardItem }) {
           {(longLeverage != null || shortLeverage != null) && (
             <AccountOverviewConfigButton label="杠杆" title="编辑杠杆"
               value={describeLeverage(longLeverage ?? null, shortLeverage ?? null, market?.ui.show_short_leverage ?? false)}
-              disabled={!account.data || !signalChannel || !market} onClick={() => setEditing('leverage')} />
+              disabled={!account.data || !signalChannel || !market} onClick={() => openSettings('leverage')} />
           )}
           {account.data && <div className="ml-auto flex items-center">
             <NotificationIndicator account={account.data} />
@@ -204,14 +200,7 @@ export function SignalAccountDetail({ item }: { item: AccountDashboardItem }) {
     </Card>
 
     <CopyAccountDialog accountId={id} name={item.name} isStarted={isStarted} isBusy={actionBusy}
-      open={editing === 'copy'} onClose={closeSettings} />
-    {editing === 'basic' && <AccountBasicDialog accountId={id} name={item.name} remark={item.remark}
-      onClose={closeSettings} onSaved={refreshSettings} />}
-    {editing === 'leverage' && account.data && signalChannel && market && <AccountLeverageDialog
-      accountId={id} account={account.data} channel={{ ...signalChannel, ui: market.ui }}
-      onClose={closeSettings} onSaved={refreshSettings}
-    />}
-
+      open={copyOpen} onClose={() => setCopyOpen(false)} />
     <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-3">
       <Card className="min-w-0 px-6 py-4 md:col-span-2">
         <HoldingsComparison
@@ -253,8 +242,7 @@ export function SignalAccountDetail({ item }: { item: AccountDashboardItem }) {
       </Card>
 
       <AutomaticExecutionCard
-        onAdjust={() => setEditing('timer')}
-        adjustDisabledReason={!account.data || !market ? '账户配置或市场能力暂不可用' : undefined}
+        accountId={id}
         rhythm={account.loading ? null : cron
           ? `${rhythm ?? '自定义执行节奏'} · ${supplement ? `补发 ${supplement.count} 次` : '未设置补发'}`
           : '—'}
@@ -274,14 +262,5 @@ export function SignalAccountDetail({ item }: { item: AccountDashboardItem }) {
       </div>
       <Card className="overflow-hidden"><SignalRecordList poll={records} compact /></Card>
     </section>
-    {market && account.data && <TimerQuickModal open={editing === 'timer'} accountId={id} accountName={item.name}
-      tradeChannel={item.trade_channel} scheduleChannel={market.channel} isStarted={isStarted}
-      cronExpr={cron ?? ''} supplement={supplement} channelOptions={account.data.channel_options} onClose={closeSettings}
-      onSaved={(updated) => {
-        runtime.acceptSaved(updated.runtime_sync)
-        void account.refresh()
-        void nextRun.refresh()
-        void refreshAccounts()
-      }} />}
   </>
 }

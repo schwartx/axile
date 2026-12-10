@@ -1,6 +1,6 @@
-import { ErrorNotice } from '@/components/ui/ErrorNotice'
-import { useCallback } from 'react'
+import { useCallback, useId, type ReactNode } from 'react'
 import { Check, Code2 } from 'lucide-react'
+import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { OverflowText } from '@/components/ui/OverflowText'
 import { TargetChips } from '@/features/portfolio/TargetChips'
 import { formatTargetUpdatedAt, formatTargetWeight, portfolioTargetState, targetDirectionClass } from '@/features/portfolio/portfolioCardSummary'
@@ -11,8 +11,39 @@ import { useDomainStore } from '@/stores/domain'
 import { useChannelCatalogStore } from '@/stores/channels'
 import type { PortfolioLite } from '@/types/api'
 
-/** 两行固定布局，选择与代码预览独立；只读快照，不在向导里执行策略。 */
-export function PortfolioChoiceCard({ portfolio, selected, onSelect, onPreview }: {
+export function PortfolioChoiceOption({ compactRows = false, groupName, title, selected, disabled, onSelect, meta, details, action, time }: {
+  compactRows?: boolean
+  groupName: string
+  title: string
+  selected: boolean
+  disabled?: boolean
+  onSelect: () => void
+  meta?: ReactNode
+  details?: ReactNode
+  action?: ReactNode
+  time?: ReactNode
+}) {
+  const id = useId()
+  return <div className={`@container relative grid min-w-0 items-center gap-x-2.5 rounded-card ${compactRows ? 'min-h-9 grid-cols-[minmax(0,1fr)_auto] px-3 py-1.5' : 'min-h-11 grid-cols-[1rem_minmax(0,1fr)_auto] px-3.5 py-2.5'} transition-colors has-[input:focus-visible]:outline-2 has-[input:focus-visible]:outline-accent motion-reduce:transition-none ${selected ? 'bg-selection' : 'bg-card hover:bg-card-hover'}`}>
+    <input id={id} type="radio" name={groupName} aria-label={title} checked={selected} disabled={disabled} onChange={onSelect}
+      className={compactRows ? 'sr-only' : 'relative z-2 m-0 size-4 cursor-pointer appearance-none rounded-full border border-ink-3 bg-transparent bg-clip-content p-[3px] checked:border-accent checked:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-default forced-colors:appearance-auto forced-colors:p-0'} />
+    <div className="flex min-w-0 items-center gap-2">
+      <label htmlFor={id} className="min-w-0 cursor-pointer text-[15px] font-semibold text-ink-1 after:absolute after:inset-0 after:z-1 after:rounded-card">
+        <OverflowText text={title} className="relative z-2" />
+      </label>
+      {meta}
+      {compactRows && selected && <Check size={15} aria-hidden className="shrink-0 text-accent" />}
+    </div>
+    {action}
+    {details && <div className={`mt-1 flex min-w-0 items-center ${compactRows ? 'col-start-1 min-h-5' : 'col-start-2 h-6'}`}>{details}</div>}
+    {time && <label htmlFor={id} className="relative z-2 mt-1 cursor-pointer justify-self-end whitespace-nowrap text-xs tabular-nums text-ink-3">{time}</label>}
+  </div>
+}
+
+/** 选择与代码预览独立；只读快照，不在向导里执行策略。 */
+export function PortfolioChoiceCard({ compactRows = false, groupName, portfolio, selected, onSelect, onPreview }: {
+  compactRows?: boolean
+  groupName: string
   portfolio: PortfolioLite
   selected: boolean
   onSelect: () => void
@@ -33,39 +64,27 @@ export function PortfolioChoiceCard({ portfolio, selected, onSelect, onPreview }
     : '尚无目标持仓'
 
   return (
-    <div className={`relative rounded-[14px] border transition-colors motion-reduce:transition-none ${selected ? 'border-accent bg-accent-soft shadow-[inset_0_0_0_1px_var(--color-accent)]' : 'border-line bg-surface hover:border-ink-3/30'}`}>
-      <button
-        type="button"
-        aria-pressed={selected}
-        aria-label={`选择组合：${portfolio.name}`}
-        disabled={portfolio.id == null}
-        onClick={onSelect}
-        className="block w-full cursor-pointer rounded-[14px] px-[18px] py-3.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-default disabled:opacity-45"
-      >
-        <Check size={14} aria-hidden="true" className={`absolute right-[94px] top-5 text-ink-1 ${selected ? '' : 'invisible'}`} />
-        <span className="flex h-7 min-w-0 items-center gap-3 pr-[100px]">
-          <OverflowText text={portfolio.name} className="min-w-0 max-w-[35%] text-[17px] font-[620]" />
-          <span className="flex-none rounded-md bg-fill px-2 py-0.5 text-[12px] text-ink-2">{portfolio.market}</span>
-          {summary && <span className="hidden flex-none items-center gap-3 text-[13px] text-ink-3 md:inline-flex">
-            <span>{summary.activeCount} 个目标品种</span>
-            {summary.mode !== 'quantity' && <><span>总敞口 <span className="tabular-nums text-ink-2">{formatTargetWeight(summary.grossExposure, false)}</span></span>
-            <span>净敞口 <span className={`tabular-nums ${targetDirectionClass(summary.netExposure)}`}>{formatTargetWeight(summary.netExposure)}</span></span></>}
-            {summary.mode === 'quantity' && <span>目标持仓</span>}
+    <div className="min-w-0">
+      <PortfolioChoiceOption compactRows={compactRows} groupName={groupName} title={portfolio.name} selected={selected} disabled={portfolio.id == null} onSelect={onSelect}
+        meta={<>
+          <span className="shrink-0 rounded-md bg-fill px-1.5 py-0.5 text-xs text-ink-2">{portfolio.market}</span>
+          {summary && <span className="hidden shrink-0 items-center gap-2 text-xs text-ink-3 @min-[24rem]:inline-flex">
+            <span>{summary.activeCount} 个品种</span>
+            {summary.mode !== 'quantity' && <span className="hidden gap-2 @min-[38rem]:inline-flex">
+              <span>总敞口 {formatTargetWeight(summary.grossExposure, false)}</span>
+              <span>净敞口 <span className={targetDirectionClass(summary.netExposure)}>{formatTargetWeight(summary.netExposure)}</span></span>
+            </span>}
           </span>}
-          {portfolio.description && <OverflowText text={portfolio.description} className="hidden min-w-0 flex-1 text-[13px] text-ink-3 lg:block" />}
-        </span>
-        <span className="mt-2 flex h-6 min-w-0 items-center gap-4">
-          {summary && <span className="flex-none text-[12px] text-ink-3 md:hidden">{summary.activeCount} 个品种</span>}
-          {summary ? <TargetChips entries={summary.entries} quantityUnit={quantityUnit} compact /> : <span className="min-w-0 flex-1 text-[13px] text-ink-3"><OverflowText text={holdings} /></span>}
-          {calculated && <time dateTime={state.calculatedAt} title={`最近成功计算：${state.calculatedAt}`} className="hidden flex-none text-[12px] text-ink-3 sm:block">{formatTargetUpdatedAt(state.calculatedAt)}</time>}
-          {snapshot.error && <span aria-hidden className="w-16 flex-none" />}
-        </span>
-      </button>
-      <button type="button" aria-label={`预览代码：${portfolio.name}`} onClick={onPreview}
-        className="absolute right-[18px] top-3.5 inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2 text-[13px] text-ink-2 hover:bg-fill hover:text-ink-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
-        <Code2 size={16} aria-hidden />代码
-      </button>
-      <div className="px-[18px]"><ErrorNotice hasData={snapshot.data != null} intent="read" title={`${portfolio.name} 目标持仓读取失败`} error={snapshot.error} evidence={[{ label: '组合 ID', value: String(portfolio.id) }]} variant={snapshot.data ? 'stale' : 'compact'} updatedAt={snapshot.updatedAt} onRetry={snapshot.refresh} contextKey={portfolio.id ?? undefined} /></div>
+          {portfolio.description && <OverflowText text={portfolio.description} className="hidden min-w-0 flex-1 text-xs text-ink-3 @min-[38rem]:block" />}
+        </>}
+        details={summary ? <TargetChips entries={summary.entries} quantityUnit={quantityUnit} expandable={compactRows} compact /> : <span className="truncate text-[13px] text-ink-3">{holdings}</span>}
+        action={<button type="button" aria-label={`预览代码：${portfolio.name}`} onClick={onPreview}
+          className="relative z-2 inline-flex min-h-7 min-w-7 cursor-pointer items-center justify-center gap-1 justify-self-end rounded-md px-1.5 text-[13px] text-ink-2 hover:bg-fill hover:text-ink-1 focus-visible:outline-2 focus-visible:outline-accent">
+          <Code2 size={15} aria-hidden /><span className="hidden @min-[23rem]:inline">代码</span>
+        </button>}
+        time={calculated && <time dateTime={state.calculatedAt} title={`最近成功计算：${state.calculatedAt}`}>{formatTargetUpdatedAt(state.calculatedAt)}</time>}
+      />
+      <ErrorNotice hasData={snapshot.data != null} intent="read" title={`${portfolio.name} 目标持仓读取失败`} error={snapshot.error} evidence={[{ label: '组合 ID', value: String(portfolio.id) }]} variant={snapshot.data ? 'stale' : 'compact'} updatedAt={snapshot.updatedAt} onRetry={snapshot.refresh} contextKey={portfolio.id ?? undefined} />
     </div>
   )
 }

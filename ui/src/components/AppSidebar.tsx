@@ -1,14 +1,20 @@
+import { useAccountSettingsLink } from '@/features/account/useAccountSettingsLink'
 import { SIGNAL_CHANNEL } from '@/features/signal/signalData'
 import { useEffect, useLayoutEffect, useRef, useState, type ComponentType, type CSSProperties, type ReactNode, type RefObject } from 'react'
 import { matchPath, useLocation } from 'react-router'
 import {
-  BellRing,
+  Activity,
+  Bell,
+  ChartCandlestick,
+  ChartLine,
   CircleUserRound,
+  ClipboardList,
+  Coins,
   FolderPlus,
-  Layers,
+  LayoutDashboard,
+  BellRing,
   Settings2,
   UserRoundPlus,
-  Wallet,
   X,
 } from 'lucide-react'
 import { Link } from '@/components/ui/nav'
@@ -25,6 +31,7 @@ interface NavItemSpec {
   label: string
   icon?: ComponentType<{ size?: number; 'aria-hidden'?: boolean }>
   to: string | null
+  openSettingsFor?: number
   active: (pathname: string, hash: string) => boolean
 }
 
@@ -34,19 +41,43 @@ const DEFAULT_WIDTH = 184
 const MIN_WIDTH = 160
 const MAX_WIDTH = 320
 const RAIL_WIDTH = 56
-const RAIL_LINK = 'relative grid size-9 shrink-0 cursor-pointer place-items-center rounded-full hover:bg-fill hover:text-ink-1 focus-visible:outline-2 focus-visible:outline-accent'
+const RAIL_LINK = 'app-rail-link relative grid size-9 shrink-0 cursor-pointer place-items-center rounded-full hover:bg-fill hover:text-ink-1 focus-visible:outline-2 focus-visible:outline-accent'
 const RAIL_ACTIVE = 'bg-fill text-ink-1'
 const ACCOUNT_POPOVER_ID = 'sidebar-account-navigation'
 
 type RailItem = NavItemSpec & { icon: NonNullable<NavItemSpec['icon']>; to: string }
+
+function AccountCardIcon({ size }: { size?: number }) {
+  return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+    <rect x="1" y="4" width="22" height="16" rx="2.8" stroke="currentColor" strokeWidth="1.4" />
+    <text x="3" y="15.8" fontSize="10" fontWeight="700" fill="currentColor">账</text>
+    <path d="M15 9h5m-5 3h5m-5 3h2" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+  </svg>
+}
+
+function PortfolioCardsIcon({ size }: { size?: number }) {
+  return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+    <path d="M6 5.5A2.5 2.5 0 0 1 8.5 3H20a2.5 2.5 0 0 1 2.5 2.5V15a2.5 2.5 0 0 1-2.5 2.5" stroke="currentColor" strokeWidth="1.4" />
+    <rect x="1" y="7" width="18" height="14" rx="2.5" stroke="currentColor" strokeWidth="1.4" />
+    <text x="10" y="17.6" textAnchor="middle" fontSize="10" fontWeight="700" fill="currentColor">组</text>
+  </svg>
+}
+
 const MAIN_NAV: RailItem[] = [
-  { label: '所有账户', icon: Wallet, to: '/', active: pathname => pathname === '/' },
-  { label: '所有组合', icon: Layers, to: '/portfolios', active: pathname => pathname.startsWith('/portfolios') },
+  { label: '所有账户', icon: AccountCardIcon, to: '/', active: pathname => pathname === '/' },
+  { label: '所有组合', icon: PortfolioCardsIcon, to: '/portfolios', active: pathname => pathname.startsWith('/portfolios') },
 ]
 const SETTINGS_NAV: RailItem[] = [
   { label: '系统告警', icon: BellRing, to: '/settings', active: pathname => pathname === '/settings' || pathname === '/settings/notification' },
   { label: '高级设置', icon: Settings2, to: '/settings/advanced', active: pathname => pathname === '/settings/advanced' },
 ]
+function sidebarDestination(to: string, location: ReturnType<typeof useLocation>) {
+  if (to !== '/settings' && to !== '/settings/advanced') return { to }
+  const params = new URLSearchParams(location.search)
+  params.set('settings', to === '/settings' ? 'alert' : 'advanced')
+  return { to: { pathname: location.pathname, search: params.toString(), hash: location.hash },
+    state: { ...location.state, openedSettings: true }, viewTransition: false, preventScrollReset: true, 'aria-haspopup': 'dialog' as const }
+}
 const CREATE_NAV: RailItem[] = [
   { label: '新建账户', icon: UserRoundPlus, to: '/setup/acct/channel', active: () => false },
   { label: '新建组合', icon: FolderPlus, to: '/portfolios?new=1', active: () => false },
@@ -119,13 +150,15 @@ function GlobalSettingsNav({ phase, dense }: { phase: SettingsMovePhase; dense: 
 }
 
 function RailLink({ item }: { item: RailItem }) {
-  const { pathname, hash } = useLocation()
+  const largeIcon = MAIN_NAV.includes(item) || SETTINGS_NAV.includes(item)
+  const location = useLocation()
+  const { pathname, hash } = location
   const active = item.active(pathname, hash)
   const Icon = item.icon
   return <Tooltip content={item.label}>
-    <Link to={item.to} aria-label={item.label} aria-current={active ? 'page' : undefined}
-      className={`${RAIL_LINK} ${active ? RAIL_ACTIVE : 'text-ink-2'}`}>
-      <Icon size={18} aria-hidden />
+    <Link {...sidebarDestination(item.to, location)} aria-label={item.label} aria-current={active ? 'page' : undefined}
+      className={`${RAIL_LINK} ${largeIcon ? 'size-11! -mb-2' : ''} ${active ? RAIL_ACTIVE : 'text-ink-2'}`}>
+      <Icon size={largeIcon ? 31.5 : 18} aria-hidden />
     </Link>
   </Tooltip>
 }
@@ -154,23 +187,23 @@ function SidebarRail({ accountName, accountLinks }: { accountName: string | null
 
   return <nav aria-label="功能导航" className="hidden min-h-0 flex-1 flex-col items-center gap-2 overflow-y-auto py-0.5 md:flex">
     {MAIN_NAV.map(item => <RailLink key={item.label} item={item} />)}
-    {SETTINGS_NAV.map(item => <RailLink key={item.label} item={item} />)}
-    {accountName !== null && <>
-      <div className="my-1 w-6 shrink-0 border-t border-line" aria-hidden />
-      <Tooltip content={`当前账户 · ${accountName}`}>
-        <button ref={trigger} type="button" popoverTarget={ACCOUNT_POPOVER_ID} aria-label={`当前账户 · ${accountName}`}
-          aria-current={accountActive ? 'location' : undefined}
-          className={`${RAIL_LINK} ${accountActive ? RAIL_ACTIVE : 'text-ink-2'}`}>
-          <CircleUserRound size={18} aria-hidden />
-        </button>
-      </Tooltip>
-      <div id={ACCOUNT_POPOVER_ID} ref={panel} popover="auto" onToggle={placeAccountPanel}
-        className="fixed inset-auto left-16 m-0 max-h-[calc(100dvh-1rem)] w-60 overflow-y-auto rounded-xl border border-line bg-surface p-2 text-ink-1 shadow-[0_12px_32px_rgba(0,0,0,0.16)]">
-        <div className="mb-1 border-b border-line px-2.5 pt-1 pb-2 text-sm font-semibold break-words">{accountName}</div>
-        {accountLinks}
-      </div>
-    </>}
+    {SETTINGS_NAV.filter(item => item.to !== '/settings').map(item => <RailLink key={item.label} item={item} />)}
     <div className="mt-auto flex flex-col items-center gap-2 pt-2">
+      {accountName !== null && <>
+          <Tooltip content={`当前账户 · ${accountName}`}>
+            <button ref={trigger} type="button" popoverTarget={ACCOUNT_POPOVER_ID} aria-label={`当前账户 · ${accountName}`}
+              aria-current={accountActive ? 'location' : undefined}
+              className={`${RAIL_LINK} ${accountActive ? RAIL_ACTIVE : 'text-ink-2'}`}>
+              <CircleUserRound size={18} aria-hidden />
+            </button>
+          </Tooltip>
+          <div id={ACCOUNT_POPOVER_ID} ref={panel} popover="auto" onToggle={placeAccountPanel}
+            className="fixed inset-auto left-16 m-0 max-h-[calc(100dvh-1rem)] w-60 overflow-y-auto rounded-xl border border-line bg-popover p-2 text-ink-1 shadow-[0_12px_32px_rgba(0,0,0,0.16)]">
+            <div className="mb-1 border-b border-line px-2.5 pt-1 pb-2 text-sm font-semibold break-words">{accountName}</div>
+            {accountLinks}
+          </div>
+          <div className="my-1 w-6 shrink-0 border-t border-line" aria-hidden />
+      </>}
       {CREATE_NAV.map(item => <RailLink key={item.label} item={item} />)}
     </div>
   </nav>
@@ -178,18 +211,19 @@ function SidebarRail({ accountName, accountLinks }: { accountName: string | null
 
 function NavItem({ item, dense = false }: { item: NavItemSpec; dense?: boolean }) {
   const location = useLocation()
+  const settingsLink = useAccountSettingsLink()
   const active = item.active(location.pathname, location.hash)
   const editRoot = matchPath('/accounts/:id/edit/*', location.pathname)?.pathnameBase
   const sameAccountSettings = !!editRoot && (item.to === editRoot || item.to?.startsWith(`${editRoot}/`))
   const Icon = item.icon
   const content = (
     <>
-      {/* 游标：贴左缘的青色指示条，跨入口滑移（共享元素 FLIP）——「当前位置」是仪表上的游标，不是高亮块。 */}
+      {/* 信号青使用沿左缘滑移的指示条。 */}
       {active && (
-        <span aria-hidden className="absolute top-1 bottom-1 left-0 w-[2.5px] rounded-full bg-accent" style={activeMarkerStyle} />
+        <span aria-hidden className="app-nav-marker absolute top-1 bottom-1 left-0 w-[2.5px] rounded-full bg-accent" style={activeMarkerStyle} />
       )}
       <span className="relative z-[1] flex items-center gap-2.5">
-        {Icon && <Icon size={16} aria-hidden />}
+        {Icon && <Icon size={20} aria-hidden />}
         <span>{item.label}</span>
       </span>
     </>
@@ -205,10 +239,10 @@ function NavItem({ item, dense = false }: { item: NavItemSpec; dense?: boolean }
 
   return (
     <Link
-      to={item.to}
       viewTransition={!sameAccountSettings}
+      {...(item.openSettingsFor != null ? settingsLink(item.openSettingsFor, 'basic') : sidebarDestination(item.to, location))}
       aria-current={active ? 'page' : undefined}
-      className={`relative flex items-center gap-2 px-2.5 text-[14px] transition-[height,color] duration-200 motion-reduce:transition-none ${dense ? 'h-[30px]' : 'h-8.5'} ${
+      className={`app-nav-link relative flex items-center gap-2 px-2.5 text-[14px] transition-[height,color] duration-200 motion-reduce:transition-none ${dense ? 'h-[30px]' : 'h-8.5'} ${
         active ? 'font-[550] text-ink-1' : 'text-ink-2 hover:text-ink-1'
       }`}
     >
@@ -256,7 +290,7 @@ export function AppSidebar({
 
   useEffect(() => {
     onClose?.()
-  }, [location.pathname, onClose])
+  }, [location.pathname, location.search, onClose])
 
   const accountId = routeAccountId ?? activeAccountId
   const accountPath = (suffix = '') => accountId == null ? null : `/accounts/${accountId}${suffix}`
@@ -345,47 +379,34 @@ export function AppSidebar({
     setSidebarCompact(false)
   }, [setSidebarCompact])
 
-  // 账户段条目不带图标：归属已由「身份块头 + 左缘线 + 缩进」表达，段内保持素净。
   const signalAccount = activeAccount?.trade_channel === SIGNAL_CHANNEL
   const accountOverview: NavItemSpec[] = [
-    { label: '账户概览', to: accountPath(), active: exact(accountPath()) },
+    { label: '账户概览', icon: LayoutDashboard, to: accountPath(), active: exact(accountPath()) },
     ...(signalAccount ? [
-      { label: '信号记录', to: accountPath('/signals'), active: exact(accountPath('/signals')) },
+      { label: '信号记录', icon: Activity, to: accountPath('/signals'), active: exact(accountPath('/signals')) },
     ] : [
-      { label: '持仓明细', to: accountPath('/holdings'), active: exact(accountPath('/holdings')) },
       {
         label: '执行记录',
+        icon: ClipboardList,
         to: accountPath('/executions'),
         active: (pathname: string) => pathname === accountPath('/executions') || pathname.startsWith(`${accountPath('/executions')}/`),
       },
-      { label: '实盘绩效', to: accountPath('/history'), active: exact(accountPath('/history')) },
+      { label: '实盘绩效', icon: ChartLine, to: accountPath('/history'), active: exact(accountPath('/history')) },
     ]),
   ]
-  const accountParameters: NavItemSpec[] = [
-    { label: '连接设置', to: accountPath('/edit/connection'), active: exact(accountPath('/edit/connection')) },
-  ]
-  const accountExecution: NavItemSpec[] = [
-    { label: '定时任务', to: accountPath('/edit/timer'), active: exact(accountPath('/edit/timer')) },
-    { label: '执行算法', to: accountPath('/edit/algorithm'), active: exact(accountPath('/edit/algorithm')) },
-    { label: '执行流控', to: accountPath('/edit/control'), active: exact(accountPath('/edit/control')) },
-    { label: '绑定组合', to: accountPath('/edit/portfolio'), active: exact(accountPath('/edit/portfolio')) },
+  const accountSettings: NavItemSpec[] = [
+    { label: '账户设置', icon: Settings2, to: accountPath(), openSettingsFor: accountId ?? undefined, active: () => false },
+    ...(signalAccount ? [
+      { label: '行情设置', icon: ChartCandlestick, to: accountPath('/edit/quotes'), active: exact(accountPath('/edit/quotes')) },
+      { label: '资金与持仓', icon: Coins, to: accountPath('/edit/assets'), active: exact(accountPath('/edit/assets')) },
+      { label: '通知', icon: Bell, to: accountPath('/edit/notification'), active: exact(accountPath('/edit/notification')) },
+    ] : []),
   ]
   const accountLinks = <>
     <div>{accountOverview.map(item => <NavItem key={item.label} item={item} dense={denseNav} />)}</div>
-    {signalAccount ? <NavSection compact dense={denseNav} label="设置">
-      <NavItem item={{ label: '行情设置', to: accountPath('/edit/quotes'), active: exact(accountPath('/edit/quotes')) }} dense={denseNav} />
-      <NavItem item={{ label: '资金与持仓', to: accountPath('/edit/assets'), active: exact(accountPath('/edit/assets')) }} dense={denseNav} />
-      <NavItem item={accountExecution[0]} dense={denseNav} />
-      <NavItem item={{ label: '通知', to: accountPath('/edit/notification'), active: exact(accountPath('/edit/notification')) }} dense={denseNav} />
-      <NavItem item={accountExecution[3]} dense={denseNav} />
-    </NavSection> : <>
-      <NavSection compact dense={denseNav} label="参数">
-        {accountParameters.map(item => <NavItem key={item.label} item={item} dense={denseNav} />)}
-      </NavSection>
-      <NavSection compact dense={denseNav} label="执行">
-        {accountExecution.map(item => <NavItem key={item.label} item={item} dense={denseNav} />)}
-      </NavSection>
-    </>}
+    <NavSection compact dense={denseNav} label="设置">
+      {accountSettings.map(item => <NavItem key={item.label} item={item} dense={denseNav} />)}
+    </NavSection>
   </>
 
   return (

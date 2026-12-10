@@ -4,22 +4,29 @@ import { Check } from 'lucide-react'
 export interface ChoiceOption<T extends string> {
   value: T
   label: string
-  description?: string
+  description?: ReactNode
   disabled?: boolean
   preview?: ReactNode
 }
 
 const GROUP_LAYOUT = {
   buttons: 'flex flex-wrap gap-2',
-  cards: 'grid w-full gap-2 sm:grid-cols-3',
+  cards: 'grid w-full gap-2 sm:grid-cols-3 sm:aria-[orientation=vertical]:grid-cols-1',
   list: 'grid w-full gap-0.5',
-  compact: 'inline-flex gap-0.5 rounded-[9px] bg-fill p-0.5',
+  compact: 'inline-flex gap-0.5 rounded-[9px] bg-track p-0.5',
+}
+
+const ITEM_LAYOUT = {
+  buttons: 'rounded-chip border border-line px-3 py-1.5 text-sm hover:bg-fill aria-checked:bg-selection contrast:border-border-strong',
+  cards: 'choice-card px-3 py-2 text-sm',
+  list: 'flex min-h-8 items-center gap-2 rounded-lg px-2.5 py-1 text-sm hover:bg-fill aria-checked:bg-selection',
+  compact: 'min-h-7 whitespace-nowrap rounded-md px-2.5 text-sm aria-checked:bg-selection aria-checked:inset-ring aria-checked:inset-ring-line',
 }
 
 /** 参数单选组：紧凑按钮、带说明卡片或预览列表，共用 radio 键盘语义。 */
 export function ChoiceGroup<T extends string>({
   value, options, onChange, className = '', ariaLabel, describedBy, disabled = false,
-  invalid = false, variant = 'buttons',
+  invalid = false, variant = 'buttons', orientation,
 }: {
   value: T
   options: ChoiceOption<T>[]
@@ -30,6 +37,7 @@ export function ChoiceGroup<T extends string>({
   disabled?: boolean
   invalid?: boolean
   variant?: keyof typeof GROUP_LAYOUT
+  orientation?: 'horizontal' | 'vertical'
 }): ReactElement {
   const refs = useRef<(HTMLButtonElement | null)[]>([])
   const id = useId()
@@ -37,22 +45,17 @@ export function ChoiceGroup<T extends string>({
   const selected = options.findIndex((o) => o.value === value && !o.disabled)
   const focusIndex = selected >= 0 ? selected : enabled[0]
   const compact = variant === 'compact'
-  const buttonLayout = compact ? 'min-h-7 whitespace-nowrap rounded-md px-2.5 text-[15px]'
-    : `rounded-[9px] py-2 text-[15px] ${variant === 'list' ? 'flex items-center gap-2 border-0 px-2' : 'border px-3'}`
   return (
-    <div role="radiogroup" aria-label={ariaLabel} aria-describedby={describedBy}
+    <div role="radiogroup" aria-label={ariaLabel} aria-describedby={describedBy} aria-orientation={orientation}
       aria-disabled={disabled || undefined} aria-invalid={invalid || undefined}
       className={`${GROUP_LAYOUT[variant]} ${className}`}>
       {options.map((option, index) => (
         <button key={option.value} ref={(node) => { refs.current[index] = node }} type="button" role="radio"
           aria-checked={option.value === value} disabled={disabled || option.disabled}
+          aria-label={option.description ? option.label : undefined}
           aria-describedby={option.description ? `${id}-${index}` : undefined}
           tabIndex={index === focusIndex ? 0 : -1}
-          className={`min-w-0 cursor-pointer text-left ${buttonLayout} transition-colors duration-200 motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-default disabled:opacity-40 ${
-            option.value === value
-              ? compact ? 'bg-surface font-semibold text-ink-1' : 'border-accent bg-accent-soft text-ink-1'
-              : `text-ink-2 ${variant === 'list' ? 'hover:bg-fill' : compact ? 'hover:text-ink-1' : 'border-ink-3/30 contrast:border-border-strong hover:border-ink-3/60'}`
-          }`}
+          className={`min-w-0 cursor-pointer text-left text-ink-2 hover:text-ink-1 aria-checked:text-ink-1 ${ITEM_LAYOUT[variant]} transition-colors duration-200 motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-default disabled:opacity-40`}
           onClick={() => onChange(option.value)}
           onKeyDown={(event) => {
             const current = enabled.indexOf(index)
@@ -67,13 +70,13 @@ export function ChoiceGroup<T extends string>({
             onChange(options[target]!.value)
             refs.current[target]?.focus()
           }}>
-          {variant === 'list' && <Check size={14} aria-hidden="true" className={`shrink-0 text-accent ${option.value === value ? '' : 'invisible'}`} />}
           <span className={`flex items-center justify-between gap-2 ${variant === 'list' ? 'min-w-0 flex-1' : ''}`}>
             <span>{option.label}</span>
-            {!compact && variant !== 'list' && <Check size={13} aria-hidden="true" className={`shrink-0 ${option.value === value ? '' : 'invisible'}`} />}
+            {!compact && variant !== 'list' && <Check size={14} aria-hidden="true" className={`shrink-0 text-accent ${option.value === value ? '' : 'invisible'}`} />}
           </span>
           {option.description && <span id={`${id}-${index}`} className="mt-1 block text-xs leading-relaxed text-ink-3">{option.description}</span>}
           {option.preview && <span className={variant === 'list' ? 'block shrink-0' : 'mt-2 block'}>{option.preview}</span>}
+          {variant === 'list' && <Check size={16} aria-hidden="true" className={`shrink-0 text-accent ${option.value === value ? '' : 'invisible'}`} />}
         </button>
       ))}
     </div>

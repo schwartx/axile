@@ -32,7 +32,7 @@ describe('appendUniqueSymbols', () => {
 
 it('品种控制使用品种联想，普通标签输入框保持原样', () => {
   const props = { id: 'symbols', value: [], placeholder: '输入品种', onChange: () => {} }
-  const render = (channel?: string) => renderToStaticMarkup(createElement(SymbolTagInput, { ...props, productControl: channel ? { channel, products: [], onEditing: () => {} } : undefined }))
+  const render = (channel?: string) => renderToStaticMarkup(createElement(SymbolTagInput, { ...props, productControl: channel ? { channel, products: [] } : undefined }))
   expect(render('ctp')).toContain('aria-autocomplete="list"')
   expect(render()).not.toContain('role="combobox"')
 })

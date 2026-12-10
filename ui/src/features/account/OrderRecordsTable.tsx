@@ -6,7 +6,7 @@ import { averageText, orderColumns, orderDetails } from '@/features/account/orde
 import type { CurrentOrder } from '@/lib/api/orders'
 import type { ChannelCapability } from '@/types/api'
 import { useToastStore } from '@/stores/ui'
-import { RecordTable, type RecordColumn } from '@/features/account/RecordTable'
+import { RECORD_ROW, RecordTable, type RecordColumn } from '@/features/account/RecordTable'
 
 export function OrderDetails({ order }: { order: CurrentOrder }) {
   return <>
@@ -104,7 +104,7 @@ function Row({ order, channel, units, formatTime, action, statusText, showAverag
   }
   const price = ['MARKET', '市价'].includes(order.order_type) ? '市价' : number(order.price)
   return <tbody className="border-b border-line" data-activity-record>
-    <tr className="h-16 text-[13px] [&_td]:whitespace-nowrap [&_td]:py-3 [&_td]:px-3 [&_td:first-child]:pl-0 [&_td:last-child]:pr-0" data-activity-row>
+    <tr className={RECORD_ROW} data-activity-row>
       <td><time dateTime={order.create_time ?? undefined} className="num text-xs text-ink-3">{formatTime(order.create_time)}</time></td>
       <td className="font-medium"><OverflowText text={order.symbol} className="w-full" /></td>
       <td>{orderDirection(order.direction)}{units?.quantity_kind !== 'share' && <small className="block text-ink-3">{orderOffset(order.offset)}</small>}</td>
@@ -114,7 +114,7 @@ function Row({ order, channel, units, formatTime, action, statusText, showAverag
       <td className={order.uncertain || status.includes('拒绝') || status.includes('确认') || status.includes('失败') ? 'text-warn' : 'text-ink-2'}><OverflowText text={status} /></td>
       {columns.map(column => <td key={column.key} data-numeric={column.numeric || undefined} className={column.numeric ? 'num text-right' : ''}><OverflowText text={column.text(order)} /></td>)}
       {action && <td>{action(order)}</td>}
-      <td className="sticky right-0 w-8 bg-surface"><button type="button" aria-expanded={expanded} aria-controls={panel} aria-label={`${expanded ? '收起' : '展开'}委托 ${order.order_id}`}
+      <td className="sticky right-0 w-8 bg-dialog"><button type="button" aria-expanded={expanded} aria-controls={panel} aria-label={`${expanded ? '收起' : '展开'}委托 ${order.order_id}`}
         onClick={() => setExpanded(value => !value)} className="flex min-h-8 w-full cursor-pointer items-center justify-end text-ink-3 hover:text-ink-1">
         <ChevronDown size={15} aria-hidden className={`transition-transform duration-200 motion-reduce:transition-none ${expanded ? 'rotate-180' : ''}`} />
       </button></td>

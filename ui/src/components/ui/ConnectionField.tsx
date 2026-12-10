@@ -14,7 +14,7 @@ export interface ConnectionFieldProps {
   placeholder?: string
   fillablePlaceholder?: boolean
   required?: boolean
-  appearance?: "default" | "flat"
+  appearance?: "default" | "flat" | "settings"
   help?: string
   valueHint?: string
   error?: string | null

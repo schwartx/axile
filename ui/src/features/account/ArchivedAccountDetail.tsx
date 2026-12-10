@@ -1,3 +1,4 @@
+import { useAccountSettingsLink } from '@/features/account/useAccountSettingsLink'
 import { useCallback } from 'react'
 import { ChartNoAxesCombined, ChevronDown, History, Layers } from 'lucide-react'
 import { BackLink } from '@/components/ui/BackLink'
@@ -20,6 +21,7 @@ export function ArchivedAccountDetail({ account, onChanged }: {
   account: Account
   onChanged: () => void | Promise<void>
 }) {
+  const settingsLink = useAccountSettingsLink()
   const runtime = useAccountRuntimeSync(account.id!)
   const channel = useChannelDescriptor(account.trade_channel)
   const cron = account.cron_expr.trim()
@@ -85,7 +87,7 @@ export function ArchivedAccountDetail({ account, onChanged }: {
       <nav aria-label="归档账户历史" className="flex flex-wrap gap-x-2 gap-y-1 border-t border-line px-3 py-2.5 sm:px-4">
         <Link className="inline-flex items-center gap-2 rounded-lg px-3 py-2 text-sm text-ink-2 hover:bg-fill hover:text-ink-1 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent" to={`/accounts/${account.id}/executions`}><History size={16} aria-hidden />执行记录与回放</Link>
         <Link className="inline-flex items-center gap-2 rounded-lg px-3 py-2 text-sm text-ink-2 hover:bg-fill hover:text-ink-1 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent" to={`/accounts/${account.id}/history`}><ChartNoAxesCombined size={16} aria-hidden />历史绩效</Link>
-        <Link className="inline-flex items-center gap-2 rounded-lg px-3 py-2 text-sm text-ink-2 hover:bg-fill hover:text-ink-1 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent" to={`/accounts/${account.id}/holdings`}><Layers size={16} aria-hidden />保存的持仓</Link>
+        <Link className="inline-flex items-center gap-2 rounded-lg px-3 py-2 text-sm text-ink-2 hover:bg-fill hover:text-ink-1 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent" {...settingsLink(account.id!, 'holdings')}><Layers size={16} aria-hidden />保存的持仓</Link>
       </nav>
     </Card>
     <p className="px-1 text-xs leading-relaxed text-ink-2">归档不会平仓或撤单，历史快照不代表实时持仓。恢复后仍保持暂停。</p>

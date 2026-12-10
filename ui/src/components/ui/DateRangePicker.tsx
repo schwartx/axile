@@ -11,7 +11,7 @@ interface Props {
   disabled?: boolean
 }
 const ACTION = 'inline-flex min-h-8 cursor-pointer items-center justify-center rounded-md px-2 text-xs text-ink-2 outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-default disabled:opacity-30'
-const INPUT = 'num min-w-0 w-full rounded-lg border border-line bg-surface px-2.5 py-2 text-[13px] text-ink-1 outline-none focus:border-accent disabled:opacity-50'
+const INPUT = 'num min-w-0 w-full rounded-lg border border-line bg-field px-2.5 py-2 text-[13px] text-ink-1 outline-none focus:border-accent disabled:opacity-50'
 
 interface MonthProps {
   month: string
@@ -47,7 +47,7 @@ function RangeMonth({ month, weeks, value, preview, active, today, limit, onChoo
             tabIndex={active === day ? 0 : -1} disabled={!!limit && day > limit}
             onClick={() => onChoose(day)} onFocus={() => { onFocus(day); onPreview(day) }} onMouseEnter={() => onPreview(day)}
             className={'num flex h-8 sm:h-7 min-w-0! w-full cursor-pointer items-center justify-center rounded-md outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1 focus-visible:ring-offset-surface disabled:cursor-default disabled:opacity-25 '
-              + (selected ? 'bg-accent text-on-accent' : inRange ? 'text-accent hover:bg-accent-soft' : 'text-ink-1 hover:bg-fill')}>
+              + (selected ? 'bg-accent-solid text-on-accent' : inRange ? 'text-accent hover:bg-accent-soft' : 'text-ink-1 hover:bg-fill')}>
             <span className={day === today && !selected ? 'border-b border-accent' : ''}>{Number(day.slice(8))}</span>
           </button>
         </td>

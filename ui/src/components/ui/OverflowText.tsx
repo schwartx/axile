@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 
+import { Tooltip } from '@/components/ui/Tooltip'
 import {
   OVERFLOW_TEXT_DELAY_MS,
   overflowTextDistance,
@@ -23,7 +24,7 @@ interface OverflowTextProps {
  * 单行溢出文本：静态时显示省略号，悬停后在原槽内播放完整内容。
  *
  * 静态层维持原有行高与省略号；播放层绝对定位，不参与布局。只有实测溢出时才挂动效，
- * 系统偏好减少动态效果时保留静态省略，并用原生 title 提供完整文本。
+ * 系统偏好减少动态效果时保留静态省略，在提示层中显示完整文本。
  */
 export function OverflowText({ text, className = '' }: OverflowTextProps) {
   const viewportRef = useRef<HTMLSpanElement>(null)
@@ -32,6 +33,7 @@ export function OverflowText({ text, className = '' }: OverflowTextProps) {
   const [reduceMotion, setReduceMotion] = useState(() =>
     typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches,
   )
+  const needsTooltip = distance > 0 && !!reduceMotion
 
   useLayoutEffect(() => {
     const viewport = viewportRef.current
@@ -56,7 +58,7 @@ export function OverflowText({ text, className = '' }: OverflowTextProps) {
       active = false
       observer.disconnect()
     }
-  }, [text])
+  }, [text, needsTooltip])
 
   useEffect(() => {
     const media = window.matchMedia?.('(prefers-reduced-motion: reduce)')
@@ -75,13 +77,12 @@ export function OverflowText({ text, className = '' }: OverflowTextProps) {
   }
   const overflowed = distance > 0
 
-  return (
+  const label = (
     <span
       ref={viewportRef}
       className={`overflow-text relative block min-w-0 ${className}`.trim()}
       data-overflow={overflowed ? 'true' : 'false'}
       style={style}
-      title={overflowed && reduceMotion ? text : undefined}
     >
       <span className="overflow-text-static block truncate">{text}</span>
       <span className="overflow-text-motion pointer-events-none invisible absolute inset-0 overflow-hidden" aria-hidden>
@@ -91,4 +92,5 @@ export function OverflowText({ text, className = '' }: OverflowTextProps) {
       </span>
     </span>
   )
+  return needsTooltip ? <Tooltip content={text}>{label}</Tooltip> : label
 }

@@ -96,7 +96,7 @@ export function SignalManualAssets({ value, errors, onChange, stockFollow }: {
           ariaLabel="跟随目标" describedBy={followDescription} />
       </div>
     </section>
-    <section aria-label="账户资金" className="@container rounded-card border border-line bg-surface px-4 py-4 sm:px-5">
+    <section aria-label="账户资金" className="@container rounded-card bg-card px-4 py-4 sm:px-5">
       <div className="grid items-start gap-x-6 gap-y-4 @min-[52rem]:grid-cols-[max-content_minmax(0,1fr)]">
         <div className="flex items-center gap-1 @min-[52rem]:self-center">
           <h2 className="text-base font-semibold text-ink-1">账户资金</h2>

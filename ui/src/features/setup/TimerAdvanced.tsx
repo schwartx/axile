@@ -130,7 +130,7 @@ function DayStrip({
               onClick={() => onToggle(d)}
               className={`flex h-8 w-8 items-center justify-center rounded-full text-[13.5px] font-[640] ${CHIP_T} ${
                 active
-                  ? 'bg-accent text-on-accent'
+                  ? 'bg-accent-solid text-on-accent'
                   : customized
                     ? 'bg-fill text-ink-3 hover:text-ink-1'
                     : 'bg-fill text-ink-2 hover:bg-border-strong/35'
@@ -294,17 +294,18 @@ export function TimerAdvanced({ market, rules, selectedId, onChangeRules }: Time
     </div>
   )
 
-  // 目录常挂载，靠 width 过渡进出（状态类切换），保证收起也有动画。
+  // 宽栏在右侧收放目录，窄栏将目录移到编辑器下方。
   const catalog = (
     <div
-      className={`flex shrink-0 flex-col overflow-hidden border-l transition-[width,opacity,border-color] ${MOTION_LAYOUT} ${
+      inert={!multi}
+      className={`shrink-0 overflow-hidden border-t transition-[width,opacity,border-color] @min-[32rem]:border-t-0 @min-[32rem]:border-l ${MOTION_LAYOUT} ${
         multi
-          ? 'w-[156px] border-line opacity-100 sm:w-[176px]'
-          : 'pointer-events-none w-0 border-transparent opacity-0'
+          ? 'w-full border-line opacity-100 @min-[32rem]:w-44'
+          : 'hidden w-0 border-transparent opacity-0 @min-[32rem]:block'
       }`}
       aria-hidden={!multi}
     >
-      <div className="w-[156px] sm:w-[176px]">
+      <div className="w-full @min-[32rem]:w-44">
         <div className="px-3 pt-3 pb-1.5 text-[12px] font-semibold tracking-wide text-ink-3">时间</div>
         <ul className="min-h-0">
           {rules.map((r, i) => {
@@ -358,9 +359,11 @@ export function TimerAdvanced({ market, rules, selectedId, onChangeRules }: Time
   )
 
   return (
-    <div className="flex items-stretch overflow-hidden rounded-[14px] border border-line bg-surface">
-      <div className="min-w-0 flex-1">{surface}</div>
-      {catalog}
+    <div className="@container overflow-hidden rounded-[14px] bg-card">
+      <div className="flex flex-col items-stretch @min-[32rem]:flex-row">
+        <div className="min-w-0 flex-1">{surface}</div>
+        {catalog}
+      </div>
     </div>
   )
 }
@@ -370,7 +373,7 @@ export function TimerAdvanced({ market, rules, selectedId, onChangeRules }: Time
  */
 export function TimerCustom({ rawCron, rawErr, onRawCron }: TimerCustomProps) {
   return (
-    <div className="flex flex-col rounded-[14px] border border-line bg-surface px-5 py-5">
+    <div className="flex flex-col rounded-[14px] bg-card px-5 py-5">
       {/* 不重复「自定义执行节奏」标题：tab 名与页首 synopsis 已表达，只留格式提示。 */}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-3">
         <span>北京时间 · 每条规则包含分、时、日、月、星期；多条使用 | 分隔</span>

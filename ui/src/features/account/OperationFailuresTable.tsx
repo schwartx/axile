@@ -1,7 +1,7 @@
 import { useId, useState } from 'react'
 import { ChevronDown } from 'lucide-react'
 import { OverflowText } from '@/components/ui/OverflowText'
-import { RecordTable, type RecordColumn } from '@/features/account/RecordTable'
+import { RECORD_ROW, RecordTable, type RecordColumn } from '@/features/account/RecordTable'
 import { operationEvents, type ActivityEvent } from '@/features/account/accountActivityModel'
 import type { AccountActivity } from '@/lib/api/orders'
 import { useToastStore } from '@/stores/ui'
@@ -16,13 +16,13 @@ function EventRow({ event, formatTime }: { event: ActivityEvent; formatTime: (ti
     catch { toast('复制失败，请选中编号手动复制') }
   }
   return <tbody className="border-b border-line" data-activity-record>
-    <tr data-activity-row className="h-16 text-[13px] [&_td]:whitespace-nowrap [&_td]:px-3 [&_td]:py-3 [&_td:first-child]:pl-0 [&_td:last-child]:pr-0">
+    <tr data-activity-row className={RECORD_ROW}>
       <td className="num text-xs text-ink-3"><time dateTime={event.time ?? undefined}>{formatTime(event.time)}</time></td>
       <td className="font-medium"><OverflowText text={event.symbol || '账户通知'} /></td>
       <td><OverflowText text={event.operation || '未知操作'} /></td>
       <td className={event.warning ? 'text-warn' : 'text-ink-2'}><OverflowText text={event.label} /></td>
       <td className="text-ink-2"><OverflowText text={event.message || '—'} /></td>
-      <td className="sticky right-0 bg-surface"><button type="button" aria-label={`${expanded ? '收起' : '展开'}记录 ${event.key}`} aria-expanded={expanded} aria-controls={panelId}
+      <td className="sticky right-0 bg-dialog"><button type="button" aria-label={`${expanded ? '收起' : '展开'}记录 ${event.key}`} aria-expanded={expanded} aria-controls={panelId}
         onClick={() => setExpanded(value => !value)} className="flex min-h-8 w-full cursor-pointer items-center justify-end text-ink-3 hover:text-ink-1">
         <ChevronDown size={15} aria-hidden className={`transition-transform duration-200 motion-reduce:transition-none ${expanded ? 'rotate-180' : ''}`} />
       </button></td>

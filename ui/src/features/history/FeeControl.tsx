@@ -38,7 +38,7 @@ export function FeeControl({ fee, onChange, onEditingChange }: { fee: string; on
           <ChevronDown size={14} />
         </button>
         <div ref={menuRef} id={id} popover="auto" role="menu" aria-label="常用费率"
-          className="fixed m-0 min-w-24 rounded-lg border border-line bg-surface p-1 text-sm text-ink-2 shadow-card"
+          className="fixed m-0 min-w-24 rounded-lg border border-line bg-popover p-1 text-sm text-ink-2 shadow-card"
           onToggle={event => {
             if (event.newState === 'open') {
               const menu = menuRef.current

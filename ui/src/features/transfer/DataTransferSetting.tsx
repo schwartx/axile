@@ -1,7 +1,8 @@
 import { useEffect, useId, useState } from 'react'
 import { ArrowLeftRight, ChevronDown } from 'lucide-react'
 import { CenteredModal } from '@/components/ui/CenteredModal'
-import { Row, TEXT } from '@/features/account/editUi'
+import { TEXT } from '@/features/account/editUi'
+import { AdvancedSettingRow, advancedButton } from '@/features/init/AdvancedSettingRow'
 import { AccessibilitySwitch } from '@/components/ui/AccessibilitySwitch'
 import { DatePicker } from '@/components/ui/DatePicker'
 import { MacTimePicker } from '@/components/ui/MacTimePicker'
@@ -22,15 +23,11 @@ function download(blob: Blob, name: string) {
 
 export function DataTransferSetting() {
   const [open, setOpen] = useState(false)
-  return <Row label="数据传送" span>
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-      <button type="button" aria-haspopup="dialog" aria-expanded={open}
-        className="inline-flex h-10 shrink-0 cursor-pointer items-center gap-2 rounded-[9px] border border-ink-3/30 bg-surface px-3 text-[14px] font-medium text-ink-1 transition-colors duration-150 hover:border-ink-3/50 hover:bg-fill focus-visible:outline-2 focus-visible:outline-accent motion-reduce:transition-none"
-        onClick={() => setOpen(true)}><ArrowLeftRight size={16} aria-hidden />打开数据传送</button>
-      <p className="basis-full text-[13px] leading-5 text-ink-3 sm:basis-auto">跨实例拉取与离线传送</p>
-    </div>
+  return <AdvancedSettingRow label="数据传送" description="跨实例拉取与离线传送">
+    <button type="button" aria-haspopup="dialog" aria-expanded={open} className={advancedButton}
+      onClick={() => setOpen(true)}><ArrowLeftRight size={15} aria-hidden />打开数据传送</button>
     <DataTransferModal open={open} onClose={() => setOpen(false)} />
-  </Row>
+  </AdvancedSettingRow>
 }
 
 function DataTransferModal({ open, onClose }: { open: boolean; onClose: () => void }) {

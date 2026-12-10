@@ -42,7 +42,7 @@ function AlgorithmPanel({ active, label, children }: { active: boolean; label: s
     <div ref={ref} aria-label={label} className="quiet-scrollbar h-full min-h-0 overflow-y-auto overscroll-contain [scrollbar-gutter:stable] pr-2">
       <div>{children}</div>
     </div>
-    <EdgeScrollHints target={ref} label="参数" className="from-bg via-bg/80" />
+    <EdgeScrollHints target={ref} label="参数" className="from-dialog via-dialog/80" />
   </div>
 }
 
@@ -105,8 +105,8 @@ export function AlgorithmWorkbench({ channel, trade, empty, schedule, onTradeCha
   const item = (key: string, label: string, algorithm: AlgorithmRef | null, error = errors[key]) =>
     <AlgorithmItem key={key} itemKey={key} label={label} algorithm={algorithm} selected={active === key} error={error} onSelect={() => select(key)} />
 
-  return <div aria-label="算法配置工作区" className="grid h-full min-h-0 min-w-0 grid-cols-1 grid-rows-[auto_minmax(0,1fr)_auto_auto] gap-x-5 min-[900px]:contents">
-    {showEmpty && <div className="relative hidden border-b border-line py-1 min-[900px]:col-start-2 min-[900px]:row-start-3 min-[900px]:block">
+  return <div aria-label="算法配置工作区" className="grid h-full min-h-0 min-w-0 grid-cols-1 grid-rows-[auto_minmax(0,1fr)_auto_auto] gap-x-5 @min-[46rem]/algorithm:contents">
+    {showEmpty && <div className="relative hidden border-b border-line py-1 @min-[46rem]/algorithm:col-start-2 @min-[46rem]/algorithm:row-start-2 @min-[46rem]/algorithm:block">
       {item('empty', '清仓算法', empty)}
       <Tooltip arrow content="此账户的所有品种共用同一个清仓算法。">
         <button type="button" aria-label="清仓算法适用范围" className="absolute left-[calc(0.875rem*4+1rem)] top-1/2 inline-flex size-6 -translate-y-1/2 items-center justify-center rounded-chip text-ink-3 hover:text-ink-1 focus-visible:outline-2 focus-visible:outline-accent">
@@ -114,21 +114,21 @@ export function AlgorithmWorkbench({ channel, trade, empty, schedule, onTradeCha
         </button>
       </Tooltip>
     </div>}
-    <div className="contents min-[900px]:col-start-2 min-[900px]:row-start-5 min-[900px]:grid min-[900px]:min-h-0 min-[900px]:grid-rows-[auto_auto_minmax(0,1fr)_auto]">
-      <div className="col-start-1 row-start-1 flex items-center gap-2 pb-3 min-[900px]:hidden">
+    <div className="contents @min-[46rem]/algorithm:col-start-2 @min-[46rem]/algorithm:row-start-4 @min-[46rem]/algorithm:grid @min-[46rem]/algorithm:min-h-0 @min-[46rem]/algorithm:grid-rows-[auto_auto_minmax(0,1fr)_auto]">
+      <div className="col-start-1 row-start-1 flex items-center gap-2 pb-3 @min-[46rem]/algorithm:hidden">
         <Select ariaLabel="选择算法配置" value={active} onChange={select} className="min-w-0 flex-1"
           options={[{ value: 'trade', label: '默认算法' }, ...schedule.map(rule => ({ value: rule.key, label: algorithmTimeLabel(rule.start, rule.end) })), ...(showEmpty ? [{ value: 'empty', label: '清仓算法' }] : [])]} />
         <button type="button" onClick={add} className="shrink-0 rounded-chip border border-line px-3 py-2 text-sm text-accent">＋ 添加时段</button>
       </div>
 
-      <div className="col-start-1 row-start-1 hidden items-center justify-between gap-2 pb-1 min-[900px]:flex">
+      <div className="col-start-1 row-start-1 hidden items-center justify-between gap-2 pb-1 @min-[46rem]/algorithm:flex">
         <h2 className="text-sm font-semibold">调仓算法</h2>
         <button type="button" onClick={add} className="cursor-pointer rounded-chip border border-line px-2.5 py-1.5 text-xs text-accent hover:bg-fill focus-visible:outline-2 focus-visible:outline-accent">＋ 添加时段</button>
       </div>
-      <div className="col-start-1 row-start-2 hidden min-[900px]:block">
+      <div className="col-start-1 row-start-2 hidden @min-[46rem]/algorithm:block">
         {item('trade', '默认算法', trade)}
       </div>
-      <div className="relative col-start-1 row-start-3 hidden min-h-0 min-[900px]:block">
+      <div className="relative col-start-1 row-start-3 hidden min-h-0 @min-[46rem]/algorithm:block">
         <div ref={listRef} aria-label="调仓时段" className="quiet-scrollbar h-full overflow-y-auto overscroll-contain [scrollbar-gutter:stable]">
           <div>
             {schedule.map((rule, index) => <AlgorithmItem key={rule.key} itemKey={rule.key} time={rule}
@@ -136,13 +136,13 @@ export function AlgorithmWorkbench({ channel, trade, empty, schedule, onTradeCha
               selected={active === rule.key} error={timeErrors[index] || errors[rule.key]} onSelect={() => select(rule.key)} />)}
           </div>
         </div>
-        <EdgeScrollHints target={listRef} label="调仓时段" className="from-bg via-bg/80" />
+        <EdgeScrollHints target={listRef} label="调仓时段" className="from-dialog via-dialog/80" />
       </div>
-      {footer && <div className="col-start-1 row-start-3 min-w-0 border-t border-line pt-1 min-[900px]:row-start-4">{footer}</div>}
+      {footer && <div className="col-start-1 row-start-3 min-w-0 border-t border-line pt-1 @min-[46rem]/algorithm:row-start-4">{footer}</div>}
 
     </div>
-    <section aria-label="当前算法编辑区" className="contents min-[900px]:col-start-1 min-[900px]:row-span-5 min-[900px]:row-start-2 min-[900px]:grid min-[900px]:min-h-0 min-[900px]:min-w-0 min-[900px]:grid-rows-[minmax(0,1fr)_auto] min-[900px]:border-r min-[900px]:border-line min-[900px]:pr-5">
-      <div className="algorithm-config-editor col-start-1 row-start-2 min-h-0 min-w-0 overflow-hidden bg-bg min-[900px]:row-start-1">
+    <section aria-label="当前算法编辑区" className="contents @min-[46rem]/algorithm:col-start-1 @min-[46rem]/algorithm:row-span-5 @min-[46rem]/algorithm:row-start-1 @min-[46rem]/algorithm:grid @min-[46rem]/algorithm:min-h-0 @min-[46rem]/algorithm:min-w-0 @min-[46rem]/algorithm:grid-rows-[minmax(0,1fr)_auto] @min-[46rem]/algorithm:border-r @min-[46rem]/algorithm:border-line @min-[46rem]/algorithm:pr-5">
+      <div className="algorithm-config-editor col-start-1 row-start-2 min-h-0 min-w-0 overflow-hidden bg-dialog @min-[46rem]/algorithm:row-start-1">
         <AlgorithmPanel active={active === 'trade'} label="默认算法参数">
           <AlgorithmEditor slot="trade" channel={channel} value={trade} onChange={value => { if (value) onTradeChange(value) }}
             onValidationError={error => onValidationError('trade', error)} nameVtName={tradeNameVt}
@@ -181,7 +181,7 @@ export function AlgorithmWorkbench({ channel, trade, empty, schedule, onTradeCha
           {errors.empty && <p role="alert" className="py-2 text-sm text-warn">{errors.empty}</p>}
         </AlgorithmPanel>}
       </div>
-      <div className="col-start-1 row-start-4 min-w-0 min-[900px]:row-start-2">{saveBar}</div>
+      <div className="col-start-1 row-start-4 min-w-0 @min-[46rem]/algorithm:row-start-2">{saveBar}</div>
     </section>
     {confirm && <ConfirmModal spec={confirm} onClose={() => setConfirm(null)} />}
   </div>

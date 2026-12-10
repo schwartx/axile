@@ -1,6 +1,6 @@
 import type { CSSProperties, ReactNode } from 'react'
 
-/** 仪表面板：surface 底 + hairline 边 + 小圆角，全站统一容器。层次靠线不靠影。 */
+/** 卡面靠底色分层，可点击卡片悬停时改变底色。 */
 export function Card({
   children,
   className = '',
@@ -12,7 +12,7 @@ export function Card({
 }) {
   return (
     <div
-      className={`rounded-card border border-line bg-card ${onClick ? 'cursor-pointer hover:border-border-strong' : ''} ${className}`}
+      className={`rounded-card bg-card ${onClick ? 'cursor-pointer hover:bg-card-hover' : ''} ${className}`}
       onClick={onClick}
     >
       {children}

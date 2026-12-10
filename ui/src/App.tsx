@@ -1,10 +1,11 @@
 import { SignalSetupPage } from '@/pages/setup/SignalSetupPage'
 import { SignalAccountDataPage, SignalAccountDataLayout } from '@/pages/SignalAccountDataPage'
 import { SignalRecordsPage } from '@/pages/SignalRecordsPage'
+import { accountSettingsSections, accountSettingsUrl, type AccountSettingsSection } from '@/features/account/accountSettingsNavigation'
 import { AccountEditGuard } from '@/features/account/AccountEditGuard'
 import { LocalEditorPage } from '@/features/editor/LocalEditorPage'
 import { useEffect, useState } from 'react'
-import { createBrowserRouter, Navigate, Outlet, RouterProvider, ScrollRestoration } from 'react-router'
+import { createBrowserRouter, Navigate, useParams, useLocation, Outlet, RouterProvider, ScrollRestoration } from 'react-router'
 import { AccountConnectionAlerts } from '@/features/account/AccountConnectionAlerts'
 import { AppShell } from '@/components/AppShell'
 import { cancelCurveTransition, observeCurveNavigation } from '@/features/history/curveTransition'
@@ -16,13 +17,7 @@ import { useChannelCatalogSync } from '@/stores/channels'
 import { useBusinessSync } from '@/lib/api/businessStream'
 import { DashboardPage } from '@/pages/DashboardPage'
 import { AccountDetailPage } from '@/pages/AccountDetailPage'
-import { AccountEditPortfolioPage } from '@/pages/AccountEditPortfolioPage'
-import { AccountEditConnectionPage } from '@/pages/AccountEditConnectionPage'
-import { AccountEditTimerPage } from '@/pages/AccountEditTimerPage'
-import { AccountEditAlgorithmPage } from '@/pages/AccountEditAlgorithmPage'
 import { AccountEditNotificationPage } from '@/pages/AccountEditNotificationPage'
-import { AccountEditControlPage } from '@/pages/AccountEditControlPage'
-import { AccountHoldingsPage } from '@/pages/AccountHoldingsPage'
 import { ExecutionDetailPage } from '@/pages/ExecutionDetailPage'
 import { ExecutionReplayPage } from '@/pages/ExecutionReplayPage'
 import { AccountHistoryPage } from '@/pages/AccountHistoryPage'
@@ -32,7 +27,6 @@ import { PortfolioEditPage } from '@/pages/PortfolioEditPage'
 import { Placeholder } from '@/pages/Placeholder'
 import { SystemEditNotificationPage } from '@/pages/SystemEditNotificationPage'
 import { SystemNotificationDocPage } from '@/pages/docs/SystemNotificationDocPage'
-import { SystemConfigPage } from '@/pages/SystemConfigPage'
 import { WizardLayout } from '@/features/setup/WizardLayout'
 import { SetupHub } from '@/pages/setup/SetupHub'
 import { CustomCalcDocPage } from '@/pages/docs/CustomCalcDocPage'
@@ -105,6 +99,12 @@ function AppRoot() {
   return <ConfiguredApp />
 }
 
+function LegacyAccountSettings({ section }: { section: AccountSettingsSection }) {
+  const { id } = useParams()
+  const location = useLocation()
+  return <Navigate replace to={accountSettingsUrl({ ...location, pathname: '/accounts/' + id }, Number(id), section)} />
+}
+
 const router = createBrowserRouter([
   { path: 'editor', element: <LocalEditorPage /> },
   {
@@ -117,21 +117,17 @@ const router = createBrowserRouter([
           { path: 'accounts/:id', element: <AccountDetailPage /> },
           { id: 'account-settings', path: 'accounts/:id/edit', element: <AccountEditGuard />, children: [
           { index: true, element: <Navigate to=".." relative="path" replace /> },
-          { path: 'connection', element: <AccountEditConnectionPage /> },
           { path: 'signal', element: <Navigate to=".." relative="path" replace /> },
           { element: <SignalAccountDataLayout />, handle: { fullBleed: true }, children: [
             { path: 'quotes', element: <SignalAccountDataPage section="quotes" /> },
             { path: 'assets', element: <SignalAccountDataPage section="assets" /> },
           ] },
-          { path: 'leverage', element: <Navigate to="../.." relative="path" replace /> },
-          { path: 'symbols', element: <Navigate to="../.." relative="path" replace /> },
-          { path: 'portfolio', element: <AccountEditPortfolioPage /> },
-          { path: 'timer', element: <AccountEditTimerPage />, handle: { fullBleed: true } },
-          { path: 'algorithm', element: <AccountEditAlgorithmPage />, handle: { fullBleed: true } },
           { path: 'notification', element: <AccountEditNotificationPage />, handle: { fullBleed: true } },
-          { path: 'control', element: <AccountEditControlPage /> },
           ] },
-          { path: 'accounts/:id/holdings', element: <AccountHoldingsPage /> },
+          ...accountSettingsSections.filter(section => section !== 'holdings').map(section => ({
+            path: 'accounts/:id/edit/' + section, element: <LegacyAccountSettings section={section} />,
+          })),
+          { path: 'accounts/:id/holdings', element: <LegacyAccountSettings section="holdings" /> },
           { path: 'accounts/:id/history', element: <AccountHistoryPage /> },
           { path: 'accounts/:id/signals', element: <SignalRecordsPage /> },
           { path: 'accounts/:id/executions', element: <AccountExecutionsPage /> },
@@ -140,8 +136,8 @@ const router = createBrowserRouter([
           { path: 'portfolios', element: <PortfoliosPage /> },
           { path: 'portfolios/:id/edit', element: <PortfolioEditPage />, handle: { fullBleed: true } },
           { path: 'settings/notification', element: <SystemEditNotificationPage />, handle: { fullBleed: true } },
-          { path: 'settings', element: <SystemConfigPage /> },
-          { path: 'settings/advanced', element: <SystemConfigPage section="advanced" />, handle: { fullBleed: true } },
+          { path: 'settings', element: <Navigate to="/?settings=alert" replace /> },
+          { path: 'settings/advanced', element: <Navigate to="/?settings=advanced" replace /> },
           { path: '*', element: <Placeholder title="页面不存在" milestone="—" /> },
         ],
       },

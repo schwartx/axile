@@ -101,7 +101,7 @@ export function useContractSuggestions(
 
   const panel = <>
     {expanded && createPortal(<ul ref={list} id={listId} aria-label="合约候选" role="listbox" tabIndex={-1}
-      className="select-pop-in fixed z-50 overflow-y-auto overscroll-contain rounded-lg border border-line contrast:border-border-strong bg-surface p-1 text-sm text-ink-1 shadow-card">
+      className="select-pop-in fixed z-50 overflow-y-auto overscroll-contain rounded-lg border border-line contrast:border-border-strong bg-popover p-1 text-sm text-ink-1 shadow-card">
       {candidates.map(({ symbol, exchange }, index) => <li key={`${exchange}.${symbol}`} id={`${listId}-${index}`}
         role="option" aria-selected={highlight === index} onMouseDown={event => event.preventDefault()}
         onClick={() => onSelect(symbol)}

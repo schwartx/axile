@@ -1,3 +1,5 @@
+import { useAccountSettingsLink, useOpenAccountSettings } from '@/features/account/useAccountSettingsLink'
+import { subscribeAccountSettingsSave } from '@/features/account/accountSettingsNavigation'
 import { AccountOverviewConfigButton, AccountOverviewEquity, AccountOverviewIdentity, AccountOverviewPortfolio, SymbolControlValue } from '@/features/account/AccountOverviewHero'
 import { ArchiveAction } from '@/features/account/ArchiveAction'
 import { algorithmScheduleSummary } from '@/features/account/algorithmSchedule'
@@ -19,7 +21,7 @@ import { holdingPreviewRows } from '@/features/account/holdingDetailModel'
 import { NotificationIndicator } from '@/features/account/NotificationIndicator'
 import { executionOutcome } from '@/features/account/executionOutcome'
 import { formatRecentExecution } from '@/lib/scheduleTime'
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { useViewTransitionState } from 'react-router'
 import { Video, VideoOff } from 'lucide-react'
 import { cardPerformance, currentEquity } from '@/features/dashboard/performance'
@@ -34,11 +36,8 @@ import { NumberTicker } from '@/components/ui/NumberTicker'
 import { OverflowText } from '@/components/ui/OverflowText'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
-import { Skeleton, SkeletonGroup, SkeletonText } from '@/components/ui/Skeleton'
+import { Skeleton, SkeletonGroup } from '@/components/ui/Skeleton'
 import { AccountActions } from '@/features/account/AccountActions'
-import { AccountLeverageDialog } from '@/features/account/AccountLeverageDialog'
-import { AccountBasicDialog } from '@/features/account/AccountBasicDialog'
-import { AccountSymbolsDialog } from '@/features/account/AccountSymbolsDialog'
 import { CopyAccountDialog } from '@/features/account/CopyAccountDialog'
 import { useExecutionRunner } from '@/features/account/useExecutionRunner'
 import { useTerminateAction } from '@/features/account/useTerminateAction'
@@ -58,10 +57,8 @@ import { executionJustSettled, useRunning } from '@/stores/liveExec'
 import { useDomainStore } from '@/stores/domain'
 import { algorithmRefOf, describeAlgorithmRef } from '@/features/setup/algorithms'
 import { algorithmCatalog } from '@/features/setup/algorithmCatalog'
-import { algorithmTransitionSlot, readAlgorithmAccountPreview, selectAlgorithmTransitionSlot, writeAlgorithmAccountPreview } from '@/features/account/algorithmNameTransition'
-import { isCurrentTabClick } from '@/lib/navigationPreparation'
+import { selectAlgorithmTransitionSlot, readAlgorithmAccountPreview, writeAlgorithmAccountPreview } from '@/features/account/algorithmNameTransition'
 import {
-  accountConfigVtName,
   describeLeverage,
   describeSymbolControl,
   readAccountConfigSummary,
@@ -85,7 +82,6 @@ import { stateVerdict, gateOf, observedTotalAsset, rebalancePlanOfServer, positi
 import { shortErrorReason } from '@/lib/errorInfo'
 import { displayCurrencyUnit } from '@/lib/format'
 import { describeCron } from '@/features/setup/cron'
-import { TimerQuickModal } from '@/features/setup/TimerQuickModal'
 import { useToastStore } from '@/stores/ui'
 import { useChannelDescriptor } from '@/stores/channels'
 import type { Account, AccountDashboardItem } from '@/types/api'
@@ -105,6 +101,12 @@ export function AccountDetail({
   item,
   onDashboardRefresh,
 }: AccountDetailProps) {
+  const openSettings = useOpenAccountSettings(accountId)
+  const settingsLink = useAccountSettingsLink()
+  const openAlgorithm = (slot: 'trade' | 'empty') => {
+    selectAlgorithmTransitionSlot(accountId, slot)
+    openSettings('algorithm')
+  }
   const disconnected = useServiceDisconnected()
   const accountEvidence = [{ label: '账户', value: `${item.name} (#${accountId})` }]
   const navigate = useNavigate()
@@ -123,9 +125,7 @@ export function AccountDetail({
     assetRequest.busy = false
     return () => { toggleGeneration.current += 1; assetRequest.generation += 1 }
   }, [accountId])
-  const [timerOpen, setTimerOpen] = useState(false)
   const [refreshingAssets, setRefreshingAssets] = useState(false)
-  const [editingConfig, setEditingConfig] = useState<'basic' | 'leverage' | 'symbols' | null>(null)
   const [savedConfig, setSavedConfig] = useState<{ account: Account; time: number } | null>(null)
   const [copyOpen, setCopyOpen] = useState(false)
   // 启停乐观态：确认后立刻翻转，驱动按钮/状态句日记式换字；与 item 对齐后清除。
@@ -283,13 +283,11 @@ export function AccountDetail({
 
   // Hero 配置带（杠杆 / 品种控制 / 算法）：取自本组件已在轮询的账户详情，零新增请求。
   // 配置事实而非盈亏或偏离：中性色、零动效；每项兼作对应编辑分区的入口。
-  // 杠杆和品种原位编辑，算法保留编辑页过渡。
   const acc = account.data ?? readAlgorithmAccountPreview(accountId)
   const catalog = useSyncExternalStore(algorithmCatalog.subscribe, algorithmCatalog.getSnapshot, algorithmCatalog.getSnapshot)
   useEffect(() => {
     if (!catalog.data && !catalog.error) void algorithmCatalog.load()
   }, [catalog.data, catalog.error])
-  const tEditAlgorithm = useViewTransitionState(`/accounts/${accountId}/edit/algorithm`)
   const showShortLeverage = channelDescriptor?.ui.show_short_leverage ?? true
   const positionValueLabel = positionValueLabelOf(channelDescriptor?.ui)
   // 真源到位即写缓存：编辑页首帧同步读出，FLIP 落点不断档。
@@ -315,15 +313,11 @@ export function AccountDetail({
   const symbolsText = displayConfig
     ? describeSymbolControl(displayConfig.forbidden_symbols, displayConfig.risk_symbols)
     : (cachedConfig?.symbols ?? null)
-  const closeConfig = () => setEditingConfig(null)
-  const saveConfig = (updated: Account) => {
+  useEffect(() => subscribeAccountSettingsSave(accountId, updated => {
     setSavedConfig({ account: updated, time: Date.now() })
     writeAccountConfigSummary(accountId, updated, { showShortLeverage })
-    closeConfig()
-    toast('设置已保存')
-    void account.refresh()
-    void useDomainStore.getState().refreshAccounts()
-  }
+    void refreshAccount()
+  }), [accountId, showShortLeverage, refreshAccount])
   // 算法摘要不收短：SINGLE-MAKER 等直接给完整参数句，配置带里整项分组 + 截断兜底。
   const algorithmText = acc
     ? algorithmScheduleSummary(algorithmRefOf(acc.algorithm), acc.algorithm_schedule?.length ?? 0, Object.keys(acc.product_algorithms ?? {}).length)
@@ -331,16 +325,6 @@ export function AccountDetail({
   const emptyAlgorithmText = acc
     ? describeAlgorithmRef(algorithmRefOf(acc.empty_positions_algorithm))
     : (cachedConfig?.emptyAlgorithm ?? null)
-  const activateAlgorithm = (slot: 'trade' | 'empty', event: React.MouseEvent<HTMLAnchorElement>) => {
-    if (!isCurrentTabClick(event)) return
-    selectAlgorithmTransitionSlot(accountId, slot)
-    const raw = slot === 'trade' ? acc?.algorithm : acc?.empty_positions_algorithm
-    if (!algorithmRefOf(raw)) return
-    const kind = slot === 'trade' ? 'algorithm' : 'empty'
-    event.currentTarget.querySelector<HTMLElement>('[data-config-value]')?.style.setProperty(
-      'view-transition-name', accountConfigVtName(accountId, kind),
-    )
-  }
   const onToggleStarted = async () => {
     if (togglingRef.current) return
     togglingRef.current = true
@@ -455,7 +439,7 @@ export function AccountDetail({
             onTerminate={terminate}
             toggling={toggling}
             onToggleStarted={onToggleStarted}
-            onEdit={() => setEditingConfig('basic')}
+            onEdit={() => openSettings('basic')}
             onCopy={() => setCopyOpen(true)}
             onDelete={onDelete}
           />
@@ -478,7 +462,7 @@ export function AccountDetail({
         )}
 
         <AccountOverviewPortfolio portfolioId={portfolioId} portfolioName={portfolioName}
-          editTo={`/accounts/${accountId}/edit/portfolio`} />
+          accountId={accountId} />
         <div className="mt-2 flex flex-wrap items-end gap-x-6 gap-y-2">
           <AccountOverviewEquity accountId={accountId} equity={equity} currency={item.currency}
             availableCash={item.available_cash ?? null}
@@ -603,30 +587,21 @@ export function AccountDetail({
           </div>
         </div>
 
-        {/*
-         * 配置带：hero 最后一层（名称 → 状态 → 资产 → 配置），label 领值的「· 外分组」
-         * 形态——每项是独立 inline 单元，折行只发生在项间，算法参数句内部的「·」不再
-         * 与分段符糊成一片。带常挂（缓存/骨架占位），卡高不随账户详情到位而长个。
-         * 五项等距左对齐；算法名过长时 OverflowText 截断。整项可点打开对应设置。
-         * 算法名去对应选择器，过渡只使用本次点击的名称。
-         */}
         <div className="mt-2 flex flex-wrap items-center gap-x-6 gap-y-1.5 border-t border-line pt-2 text-[14px]">
           <AccountOverviewConfigButton label="杠杆" title="杠杆设置" value={configLoading ? null : (leverageText ?? '—')}
-            disabled={!configAccount || !channelDescriptor} onClick={() => setEditingConfig('leverage')} />
+            disabled={!configAccount || !channelDescriptor} onClick={() => openSettings('leverage')} />
           <AccountOverviewConfigButton label="品种" title="品种控制" value={configLoading ? null : <SymbolControlValue text={symbolsText} />}
-            disabled={!configAccount} onClick={() => setEditingConfig('symbols')} />
+            disabled={!configAccount} onClick={() => openSettings('symbols')} />
           <div className="flex min-w-0 items-center gap-1.5">
-            <HeroConfigItem
+            <AccountOverviewConfigButton
               label="算法"
-              to={`/accounts/${accountId}/edit/algorithm`}
+              disabled={false} onClick={() => openAlgorithm('trade')}
               title="执行算法"
               value={configLoading ? null : (algorithmText ?? '—')}
-              vtName={tEditAlgorithm && algorithmTransitionSlot(accountId) === 'trade' && !acc?.algorithm_schedule?.length && algorithmRefOf(acc?.algorithm) ? accountConfigVtName(accountId, 'algorithm') : undefined}
-              onActivate={(event) => activateAlgorithm('trade', event)}
             />
             {acc && <Tooltip content={acc.replay_recording_enabled ? '执行回放录制已开启，点击设置' : '执行回放录制已关闭，点击设置'}>
               <Link
-                to={`/accounts/${accountId}/edit/algorithm`}
+                {...settingsLink(accountId, 'algorithm')}
                 aria-label={acc.replay_recording_enabled ? '执行回放录制已开启，点击设置' : '执行回放录制已关闭，点击设置'}
                 className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-sm text-ink-3 hover:text-ink-1 focus-visible:outline-2 focus-visible:outline-accent focus-visible:outline-offset-2"
               >
@@ -636,13 +611,11 @@ export function AccountDetail({
               </Link>
             </Tooltip>}
           </div>
-          <HeroConfigItem
+          <AccountOverviewConfigButton
             label="清仓"
-            to={`/accounts/${accountId}/edit/algorithm`}
+            disabled={false} onClick={() => openAlgorithm('empty')}
             title="清仓算法"
             value={configLoading ? null : (emptyAlgorithmText ?? '—')}
-            vtName={tEditAlgorithm && algorithmTransitionSlot(accountId) === 'empty' && algorithmRefOf(acc?.empty_positions_algorithm) ? accountConfigVtName(accountId, 'empty') : undefined}
-            onActivate={(event) => activateAlgorithm('empty', event)}
           />
           <AccountControlSummary accountId={accountId} />
           {acc && <div className="ml-auto flex items-center">
@@ -650,18 +623,6 @@ export function AccountDetail({
           </div>}
         </div>
       </Card>
-      {editingConfig === 'basic' && configAccount && (
-        <AccountBasicDialog accountId={accountId} name={configAccount.name} remark={configAccount.remark}
-          notification={configAccount} onClose={closeConfig} onSaved={saveConfig} />
-      )}
-      {editingConfig === 'leverage' && configAccount && channelDescriptor && (
-        <AccountLeverageDialog accountId={accountId} account={configAccount} channel={channelDescriptor}
-          onClose={closeConfig} onSaved={saveConfig} />
-      )}
-      {editingConfig === 'symbols' && configAccount && (
-        <AccountSymbolsDialog accountId={accountId} account={configAccount}
-          onClose={closeConfig} onSaved={saveConfig} />
-      )}
       <CopyAccountDialog accountId={accountId} name={item.name} isStarted={isStarted} isBusy={isBusy} open={copyOpen} onClose={() => setCopyOpen(false)} />
 
       <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-3">
@@ -674,7 +635,7 @@ export function AccountDetail({
             actions={<>
               <CurrentOrdersButton state={currentOrders} />
               <Link
-                to={`/accounts/${accountId}/holdings`}
+                {...settingsLink(accountId, 'holdings')}
                 className="flex-none text-[13.5px] font-semibold text-accent hover:underline"
               >
                 持仓明细 →
@@ -738,8 +699,7 @@ export function AccountDetail({
         </Card>
 
         <AutomaticExecutionCard
-          onAdjust={() => setTimerOpen(true)}
-          adjustDisabledReason={!scheduleKind ? '渠道能力加载中' : undefined}
+          accountId={accountId}
           rhythm={account.loading ? null : cronExpr
             ? `${cronHuman ?? '自定义执行节奏'} · ${account.data?.supplement ? `补发 ${account.data.supplement.count} 次` : '未设置补发'}`
             : '—'}
@@ -761,23 +721,6 @@ export function AccountDetail({
           />}
         />
       </div>
-
-      <TimerQuickModal
-        open={timerOpen}
-        accountId={accountId}
-        accountName={item.name}
-        tradeChannel={item.trade_channel}
-        cronExpr={cronExpr}
-        supplement={account.data?.supplement}
-        channelOptions={account.data?.channel_options}
-        onClose={() => setTimerOpen(false)}
-        onSaved={(updated) => {
-          runtime.acceptSaved(updated.runtime_sync)
-          account.refresh()
-          nextRun.refresh()
-          onDashboardRefresh?.()
-        }}
-      />
 
       {/* 近期活动 */}
       <div className="mx-0.5 mt-6 mb-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
@@ -906,52 +849,6 @@ function RecentAmount({ amount, currency }: { amount: string; currency: string }
       {amount}
       {unit ? <span className="ml-1 font-medium text-ink-3">{unit}</span> : null}
     </span>
-  )
-}
-
-/** Hero 配置带单项：label 领着值，整体是一个跳编辑分区的安静链接；值未就位时骨架占位。 */
-function HeroConfigItem({
-  label,
-  to,
-  title,
-  value,
-  grow = false,
-  vtName,
-  onActivate,
-}: {
-  label: string
-  to: string
-  title: string
-  /** `null` = 账户详情仍在加载，值位骨架占位。 */
-  value: string | null
-  /** 占满剩余宽并允许截断（算法长句用）。 */
-  grow?: boolean
-  /** 正在去往/离开对应编辑分区时为共享名（值文本 FLIP 配对）；否则不挂。 */
-  vtName?: string
-  onActivate?: React.MouseEventHandler<HTMLAnchorElement>
-}) {
-  const vtStyle: CSSProperties | undefined = vtName ? { viewTransitionName: vtName } : undefined
-  return (
-    <Link
-      to={to}
-      onClick={onActivate}
-      title={title}
-      className={`group flex min-w-0 items-center gap-1.5 ${grow ? 'min-w-48 flex-1' : 'flex-none'}`}
-    >
-      <span className="flex-none text-ink-3">{label}</span>
-      {value === null ? (
-        <SkeletonText className="w-14" />
-      ) : grow ? (
-        // 壳包 OverflowText：共享名挂在与值同盒的 wrapper 上，不进 marquee 组件内部。
-        <span data-config-value className="block min-w-0 flex-1" style={vtStyle}>
-          <OverflowText className="num font-medium text-ink-1 group-hover:underline" text={value} />
-        </span>
-      ) : (
-        <span data-config-value className="num whitespace-nowrap font-medium text-ink-1 group-hover:underline" style={vtStyle}>
-          {value}
-        </span>
-      )}
-    </Link>
   )
 }
 

@@ -1,6 +1,7 @@
 import { cloneElement, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactElement, ReactNode, Ref } from 'react'
 import { createPortal } from 'react-dom'
+import { popupHost } from '@/components/ui/modalContext'
 
 /** 悬浮卡相对锚点的定位（fixed，随滚动/缩放实时重算）。 */
 interface TipPos {
@@ -203,13 +204,13 @@ export function Tooltip({
               ref={cardRef}
               id={id}
               role={interactive ? "group" : "tooltip"}
-              className="select-pop-in relative max-w-[min(320px,90vw)] rounded-[11px] border border-line bg-surface px-3 py-2.5 text-[13.5px] leading-relaxed shadow-[0_12px_32px_rgba(0,0,0,0.16)]"
+              className="select-pop-in relative max-w-[min(320px,90vw)] rounded-xl border border-line bg-popover px-3 py-2 text-[13.5px] leading-relaxed shadow-popover"
             >
               {content}
               {arrow && (
                 <span
                   aria-hidden
-                  className={`absolute h-2.5 w-2.5 rotate-45 bg-surface ${
+                  className={`absolute h-2.5 w-2.5 rotate-45 bg-popover ${
                     pos.placement === 'up'
                       ? '-bottom-[5px] border-r border-b border-line'
                       : '-top-[5px] border-l border-t border-line'
@@ -219,7 +220,7 @@ export function Tooltip({
               )}
             </div>
           </div>,
-          document.body,
+          popupHost(anchorRef.current),
         )}
     </>
   )

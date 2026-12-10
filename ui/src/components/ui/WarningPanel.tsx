@@ -1,4 +1,5 @@
 import { useId } from 'react'
+import type { LinkProps } from 'react-router'
 import { createPortal } from 'react-dom'
 import { TriangleAlert, X } from 'lucide-react'
 import { Link } from '@/components/ui/nav'
@@ -14,7 +15,7 @@ export interface WarningPanelItem {
   remaining: number
   threshold: string | null
   stale: boolean
-  href: string
+  link: Pick<LinkProps, 'to' | 'state' | 'replace' | 'viewTransition' | 'preventScrollReset' | 'aria-haspopup'>
 }
 export interface WarningPanelAnnouncement { id: number; text: string }
 
@@ -28,7 +29,7 @@ export function WarningPanel({ items, announcement, onDismiss }: {
   return createPortal(<>
     <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">{announcement && <span key={announcement.id}>{announcement.text}</span>}</div>
     {items.length > 0 && <section aria-labelledby={titleId}
-      className="fixed right-3 top-16 z-30 flex max-h-[60dvh] w-[380px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-[14px] border border-line bg-surface text-ink-1 shadow-[0_12px_40px_rgba(0,0,0,0.18)] sm:right-5">
+      className="fixed right-3 top-16 z-30 flex max-h-[60dvh] w-[380px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-[14px] border border-line bg-popover text-ink-1 shadow-[0_12px_40px_rgba(0,0,0,0.18)] sm:right-5">
       <header className="flex shrink-0 items-center gap-2 border-b border-line px-4 py-3">
         <TriangleAlert size={17} className="shrink-0 text-warn" aria-hidden />
         <h2 id={titleId} className="flex-1 text-[14px] font-semibold">流控预警{items.length > 1 ? ` · ${items.length}` : ''}</h2>
@@ -53,7 +54,7 @@ export function WarningPanel({ items, announcement, onDismiss }: {
           </div>
           <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs text-ink-3">{item.stale ? '数据待更新 · 最后已知用量' : '今日额度 · 本地放行次数'}</span>
-            <Link to={item.href} onClick={() => onDismiss(item.id)} className="rounded-md border border-line px-2.5 py-1 text-[12px] font-medium text-accent hover:border-border-strong">查看流控 →</Link>
+            <Link {...item.link} onClick={() => onDismiss(item.id)} className="rounded-md border border-line px-2.5 py-1 text-[12px] font-medium text-accent hover:border-border-strong">查看流控 →</Link>
           </div>
         </article>)}
       </div>

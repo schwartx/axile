@@ -36,6 +36,7 @@ function ActivityTable({ data, tab, units, channel, loading, emptyText }: { data
 
 export function AccountActivityContent({ state, units, channel, pendingContent }: { channel?: string; state: OrdersState; units?: ChannelCapability['units']; pendingContent: ReactNode }) {
   const filterId = useId()
+  const panelId = useId()
   const [view, setView] = useState(() => activityView(state.accountId))
   const { tab } = view
   const symbol = tab === 'positions' ? view.positionSymbol : tab === 'operations' ? view.operationSymbol : view.symbol
@@ -104,13 +105,13 @@ export function AccountActivityContent({ state, units, channel, pendingContent }
   const loading = tab === 'positions' ? holdings.query.loading : query.loading
   const refreshing = tab === 'positions' ? holdings.refreshing : query.refreshing
   return <div className="flex min-h-0 flex-1 flex-col">
-    <div className="mb-4 shrink-0 overflow-x-auto"><Segmented size="sm" className="whitespace-nowrap" value={tab} onChange={onTabChange} options={[
+    <div className="mb-3 shrink-0 overflow-x-auto"><Segmented size="sm" panelId={panelId} ariaLabel="记录类型" className="whitespace-nowrap" value={tab} onChange={onTabChange} options={[
       { value: 'positions', label: '持仓' },
       { value: 'trades', label: '最近成交' }, { value: 'orders', label: '最近委托' },
       { value: 'pending', label: '在途委托', badge: state.query.data?.complete ? <span className="num text-ink-3">{state.query.data.count}</span> : undefined },
       { value: 'failures', label: '撤单 / 拒绝' }, { value: 'operations', label: '操作异常' },
     ]} /></div>
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div id={panelId} role="tabpanel" aria-labelledby={`${panelId}-${tab}`} className="flex min-h-0 flex-1 flex-col">
       <div hidden={tab === 'pending'} className={`mb-3 ${tab === 'pending' ? 'hidden' : 'flex'} shrink-0 flex-wrap items-center justify-between gap-3 text-[13px]`}>
         <div className="min-w-0 max-w-full">
           <div className="flex items-center gap-2">

@@ -30,10 +30,22 @@ test('组合卡片与向导保留多空配色并显示方向和单位，权重�
     ] });
     const { PortfoliosPage } = await import(ui + 'pages/PortfoliosPage.tsx');
     const { PortfolioChoiceCard } = await import(ui + 'features/setup/PortfolioChoiceCard.tsx');
+    const { PortfolioChoiceList } = await import(ui + 'features/portfolio/PortfolioChoiceList.tsx');
     const render = () => renderToStaticMarkup(createElement(Router.MemoryRouter, null, createElement(PortfoliosPage)));
     const choice = () => renderToStaticMarkup(createElement(PortfolioChoiceCard, {
-      portfolio, selected: true, onSelect() {}, onPreview() {},
+      groupName: 'portfolio', portfolio, selected: true, onSelect() {}, onPreview() {},
     }));
+    const radios = (selectedId, includeUnbound) => renderToStaticMarkup(createElement(PortfolioChoiceList, {
+      selectedId, includeUnbound, onSelect() {},
+    })).match(/<input [^>]*type="radio"[^>]*>/g);
+    const unbound = radios(null, true);
+    expect(unbound).toHaveLength(2);
+    expect(unbound[0]).toContain('aria-label="不绑定组合"');
+    expect(unbound[0]).toContain('checked=""');
+    expect(unbound[1]).not.toContain('checked=""');
+    expect(unbound[0].match(/name="([^"]+)"/)[1]).toBe(unbound[1].match(/name="([^"]+)"/)[1]);
+    expect(radios(1, true)[1]).toContain('checked=""');
+    expect(radios(null, false)).toHaveLength(1);
     const text = html => html.replace(/<[^>]*>/g, '');
     let html = render();
     expect(text(html)).toContain('目标持仓3 个品种');
@@ -58,6 +70,21 @@ test('组合卡片与向导保留多空配色并显示方向和单位，权重�
     expect(html).toContain('总敞口'); expect(html).toContain('净敞口');
     expect(html).toContain('+20.0%'); expect(html).toContain('-10.0%');
     expect(html).not.toContain('目标口径');
+
+    seed(useDomainStore, { portfolios: [portfolio, { ...portfolio, id: 2, name: 'SECOND' }] });
+    let pinnedIds = [2];
+    Object.defineProperty(globalThis, 'localStorage', { value: {
+      getItem: key => key === 'axile-pinned-portfolios' ? JSON.stringify(pinnedIds) : '[1]',
+    } });
+    html = render();
+    expect(html.match(/>已置顶</g)).toHaveLength(1);
+    expect(html.indexOf('置顶组合 SECOND')).toBeLessThan(html.indexOf('置顶组合 PFO_TEST'));
+    expect(html).toContain('aria-label="置顶组合 SECOND" aria-pressed="true"');
+    expect(html).toContain('aria-label="置顶组合 PFO_TEST" aria-pressed="false"');
+    pinnedIds = [1, 2];
+    expect(render().match(/>已置顶</g)).toHaveLength(1);
+    pinnedIds = [99];
+    expect(render()).not.toContain('>已置顶</h2>');
   `], { cwd: new URL('../../', import.meta.url), encoding: 'utf8', timeout: 10_000 })
   expect(result.status, result.stderr || String(result.error)).toBe(0)
 })
