@@ -44,8 +44,6 @@ def load_percent_limit(
     symbol: str, trading_day: date, offset_pct: float, *, buy: bool, api: Any = None
 ) -> tuple[Decimal, dict[str, object]]:
     """用 GM 当日昨收基准计算限价，并按报价单位和涨跌停价收紧。"""
-    if not symbol.endswith((".SH", ".SZ")):
-        raise ReferenceUnavailable("仅支持统一格式的沪深股票或基金代码，例如 600000.SH")
     try:
         gm_symbol = GM_SYMBOL_RESOLVER.to_gm(symbol)
     except ValueError as exc:
@@ -69,7 +67,7 @@ def load_percent_limit(
         raise ReferenceUnavailable(f"{day} 行情缺失或重复")
     today = matches[0]
     if today.get("sec_type") not in (1, 2):
-        raise ReferenceUnavailable("竞价仅支持沪深股票和基金")
+        raise ReferenceUnavailable("竞价仅支持股票和基金")
     if today.get("is_suspended") not in (False, 0):
         raise ReferenceUnavailable("当日停牌或停牌状态未知")
     previous_close = positive_decimal(today.get("pre_close"), "当日昨收基准")
