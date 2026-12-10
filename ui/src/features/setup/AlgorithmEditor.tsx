@@ -1,3 +1,4 @@
+import { Check } from 'lucide-react'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { useEffect, useLayoutEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { ChoiceGroup } from '@/components/ui/ChoiceGroup'
@@ -259,9 +260,13 @@ export function SchemaFieldRow({ field, value, onChange }: {
     const selected = Array.isArray(value) ? value : []
     return <div className={ROW}>{heading}
       <div role="group" aria-label={label} aria-describedby={hint ? hintId : undefined} className="flex flex-wrap gap-4">
-        {spec.items?.enum.map((item) => <label key={item} className="flex items-center gap-2">
-          <input type="checkbox" checked={selected.includes(item)} onChange={(event) =>
-            onChange(event.target.checked ? [...selected, item] : selected.filter((entry) => entry !== item))} />
+        {spec.items?.enum.map((item) => <label key={item} className="flex cursor-pointer items-center gap-2">
+          <span className="relative inline-flex shrink-0 items-center justify-center">
+            <input type="checkbox" checked={selected.includes(item)} onChange={(event) =>
+              onChange(event.target.checked ? [...selected, item] : selected.filter((entry) => entry !== item))}
+              className="peer size-4 cursor-pointer appearance-none rounded-[3px] border border-ink-3 bg-transparent checked:border-accent checked:bg-accent-soft hover:border-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent forced-colors:appearance-auto" />
+            <Check size={12} strokeWidth={2} aria-hidden="true" className="pointer-events-none absolute text-accent opacity-0 peer-checked:opacity-100 forced-colors:hidden" />
+          </span>
           {spec['x-enum-labels']?.[item] ?? item}
         </label>)}
       </div>
