@@ -29,6 +29,8 @@
         } catch (e) {}
         var stored = value && typeof value === 'object' ? value : {}
         var root = document.documentElement.classList
+        root.toggle('palette-wheat', stored.themePalette === 'wheat')
+        root.toggle('palette-mauve', stored.themePalette === 'mauve')
         root.toggle('contrast-more', stored.enhancedContrast === true)
         root.toggle('market-green-up', stored.marketPalette === 'green-up')
         root.toggle('market-purple-up', stored.marketPalette === 'purple-up')

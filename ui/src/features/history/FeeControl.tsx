@@ -20,14 +20,14 @@ export function FeeControl({ fee, onChange, onEditingChange }: { fee: string; on
   }, [])
   return <div role="group" aria-label="单边费率 BP" className="flex min-w-0 flex-wrap items-center gap-2">
     <span className="shrink-0 text-xs text-ink-3">单边费率</span>
-    <div className="relative flex h-9 shrink-0 items-center rounded border border-line bg-surface text-xs text-ink-3 focus-within:border-accent">
+    <div className="relative flex h-7 shrink-0 items-center rounded border border-line bg-surface text-xs text-ink-3 focus-within:border-accent">
         <input ref={inputRef} aria-label="单边费率（BP）" type="text" inputMode="decimal" autoComplete="off" value={fee}
           onFocus={() => onEditingChange(true)} onBlur={() => onEditingChange(false)}
           onChange={event => onChange(event.target.value)}
           className="num h-full w-[calc(2ch+1rem)] min-w-0 shrink-0 bg-transparent px-2 text-sm text-ink-1 outline-none" />
         <span>BP</span>
         <button type="button" popoverTarget={id} aria-label="常用费率" title="常用费率" aria-haspopup="menu"
-          className="flex h-full w-9 shrink-0 items-center justify-center rounded-r text-ink-3 hover:text-ink-1 focus-visible:outline-accent"
+          className="flex h-full w-7 shrink-0 items-center justify-center rounded-r text-ink-3 hover:text-ink-1 focus-visible:outline-accent"
           onClick={event => {
             const box = event.currentTarget.parentElement!.getBoundingClientRect()
             const menu = menuRef.current!

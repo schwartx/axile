@@ -130,7 +130,7 @@ function DayStrip({
               onClick={() => onToggle(d)}
               className={`flex h-8 w-8 items-center justify-center rounded-full text-[13.5px] font-[640] ${CHIP_T} ${
                 active
-                  ? 'bg-accent text-white'
+                  ? 'bg-accent text-on-accent'
                   : customized
                     ? 'bg-fill text-ink-3 hover:text-ink-1'
                     : 'bg-fill text-ink-2 hover:bg-border-strong/35'

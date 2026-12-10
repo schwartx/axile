@@ -275,21 +275,21 @@ function AccountHistory({ accountId }: { accountId: number }) {
   const intervalStart = selection?.kind === 'interval' ? selection.start : intervalTimes[0]
   const intervalEnd = selection?.kind === 'interval' ? selection.end : intervalTimes.at(-1)
 
-  const controls = <div data-testid="performance-controls" className="flex min-w-0 flex-wrap items-center gap-x-5 gap-y-1.5 py-1">
-    <div className="flex min-w-0 flex-wrap items-center gap-2">
+  const controls = <div data-testid="performance-controls" className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 py-0.5">
+    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
       <fieldset disabled={saving || !settings || !!account.data?.archived_at} className="min-w-0 disabled:opacity-60">
         <FeeControl fee={fee} onChange={value => setDraft({ fee: value })} onEditingChange={setEditingFee} />
       </fieldset>
-      <button type="button" aria-label={saving ? '保存中' : '保存并计算'} title={dirty ? '参数已修改，保存并计算' : '保存并计算'} disabled={!dirty || saving || !settings} onClick={() => void save()} className="flex h-9 w-9 items-center justify-center rounded border border-line text-sm disabled:opacity-40"><Save size={14} /></button>
-      <button type="button" aria-label="刷新绩效与成本" title="刷新绩效与成本" disabled={saving || backtestBusy} onClick={() => void performance.refresh()} className="flex h-9 w-9 items-center justify-center rounded border border-line disabled:opacity-40"><RefreshCw size={14} className={backtestBusy ? 'animate-spin motion-reduce:animate-none' : ''} /></button>
+      <button type="button" aria-label={saving ? '保存中' : '保存并计算'} title={dirty ? '参数已修改，保存并计算' : '保存并计算'} disabled={!dirty || saving || !settings} onClick={() => void save()} className="flex size-7 items-center justify-center rounded border border-line text-sm disabled:opacity-40"><Save size={14} /></button>
+      <button type="button" aria-label="刷新绩效与成本" title="刷新绩效与成本" disabled={saving || backtestBusy} onClick={() => void performance.refresh()} className="flex size-7 items-center justify-center rounded border border-line disabled:opacity-40"><RefreshCw size={14} className={backtestBusy ? 'animate-spin motion-reduce:animate-none' : ''} /></button>
       <span role="status" className="sr-only">{dirty && !saving ? '参数已修改，待计算' : ''}</span>
     </div>
     <fieldset><legend className="sr-only">回测口径</legend><Segmented size="sm" value={backtestMode} options={BACKTEST_MODES} onChange={setBacktestMode} trailing={
       <Tooltip content={<div className="space-y-1"><p><b>数量换算后：</b>按数量换算目标敞口，并非实际成交持仓。</p><p><b>目标权重：</b>直接按目标权重计算回测收益。</p></div>} arrow>
-        <button type="button" aria-label="回测口径说明" className="flex h-9 w-8 items-center justify-center rounded text-ink-3 hover:text-ink-1 focus-visible:outline-accent"><CircleHelp size={15} aria-hidden="true" /></button>
+        <button type="button" aria-label="回测口径说明" className="flex size-6 items-center justify-center rounded text-ink-3 hover:text-ink-1 focus-visible:outline-accent"><CircleHelp size={15} aria-hidden="true" /></button>
       </Tooltip>
     } /></fieldset>
-    <div className="flex shrink-0 items-center gap-2 text-sm text-ink-2">
+    <div className="flex shrink-0 items-center gap-1.5 text-sm text-ink-2">
       <span>成交点</span><Toggle on={markers} onClick={() => setMarkers(!markers)} ariaLabel="显示成交点" />
     </div>
     <div ref={setReturnReadout} className="ml-auto min-w-0 empty:hidden">
@@ -301,7 +301,7 @@ function AccountHistory({ accountId }: { accountId: number }) {
     accountName={account.data?.name ?? item?.name} symbol={chartSymbol} selection={selection} onSaved={() => void performance.check()} />
   return <section className="min-w-0">
     <div data-testid="performance-sticky-header" className="sticky top-0 z-30 min-w-0 border-b border-line bg-bg">
-      <div className="flex min-h-12 min-w-0 flex-wrap items-center gap-x-4 gap-y-2 border-b border-line py-2">
+      <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2 border-b border-line">
         <AccountPageTitle
           accountId={accountId}
           page="实盘绩效"
@@ -318,9 +318,9 @@ function AccountHistory({ accountId }: { accountId: number }) {
           <button type="button" aria-label="绩效数据说明" className="inline-flex h-[30px] w-6 min-h-0! shrink-0 items-center justify-center rounded text-ink-3 hover:bg-fill hover:text-ink-1 focus-visible:outline-2 focus-visible:outline-accent"><Info size={15} aria-hidden="true" /></button>
         </Tooltip>
       </div>
-      <div role="group" aria-label="绩效与品种贡献共用筛选" data-testid="performance-shared-controls" className="flex min-w-0 flex-wrap items-center gap-x-6 gap-y-1.5 border-b border-line py-1 text-sm text-ink-2">
-        <fieldset><legend className="sr-only">绩效时间范围</legend><Segmented size="sm" highlight="accent" className="[&_button]:min-h-8" value={range} options={RANGES} onChange={setRange} /></fieldset>
-        <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2" role="group" aria-label="分析区间">
+      <div role="group" aria-label="绩效与品种贡献共用筛选" data-testid="performance-shared-controls" className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-line py-0.5 text-sm text-ink-2">
+        <fieldset><legend className="sr-only">绩效时间范围</legend><Segmented size="sm" highlight="accent" className="[&_button]:min-h-6" value={range} options={RANGES} onChange={setRange} /></fieldset>
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1" role="group" aria-label="分析区间">
           {[{ label: '起点', value: intervalStart, other: intervalEnd }, { label: '终点', value: intervalEnd, other: intervalStart }]
             .map(({ label, value, other }) => <ObservationEndpointPicker key={label} label={label} value={value} other={other}
               times={intervalTimes} onChange={time => {
@@ -330,13 +330,13 @@ function AccountHistory({ accountId }: { accountId: number }) {
                 setPickerSelection(interval)
                 setSelection(interval)
               }} />)}
-          <button type="button" aria-label="取消选择" disabled={!selection} onClick={() => { setSelectionNotice(false); setSelection(null) }} className="inline-flex h-8 w-7 shrink-0 items-center justify-center rounded hover:bg-fill focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-40"><X size={15} aria-hidden="true" /></button>
+          <button type="button" aria-label="取消选择" disabled={!selection} onClick={() => { setSelectionNotice(false); setSelection(null) }} className="inline-flex size-6 shrink-0 items-center justify-center rounded hover:bg-fill focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-40"><X size={15} aria-hidden="true" /></button>
         </div>
-        <div className="ml-auto flex flex-wrap items-center justify-end gap-x-4 gap-y-2">
+        <div className="ml-auto flex flex-wrap items-center justify-end gap-x-2 gap-y-1">
           {!chartSymbol && <fieldset>
-            <legend className="sr-only">收益视图</legend><Segmented size="sm" className="[&_button]:min-h-8" value={view} options={VIEWS} onChange={setView} />
+            <legend className="sr-only">收益视图</legend><Segmented size="sm" className="[&_button]:min-h-6" value={view} options={VIEWS} onChange={setView} />
           </fieldset>}
-          <fieldset><legend className="sr-only">横轴尺度</legend><Segmented size="sm" className="[&_button]:min-h-8" value={scale} options={SCALES} onChange={setScale} /></fieldset>
+          <fieldset><legend className="sr-only">横轴尺度</legend><Segmented size="sm" className="[&_button]:min-h-6" value={scale} options={SCALES} onChange={setScale} /></fieldset>
         </div>
       </div>
       {controls}

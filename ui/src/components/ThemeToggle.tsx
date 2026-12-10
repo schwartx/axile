@@ -1,6 +1,8 @@
+import { ChevronLeft } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { ReactElement } from 'react'
 import { AccessibilitySettings } from '@/components/AccessibilitySettings'
+import { useAccessibilityStore } from '@/stores/accessibility'
 import { useThemeStore, type ThemeMode } from '@/stores/theme'
 
 const SunIcon = () => (
@@ -26,11 +28,77 @@ const CheckIcon = () => (
   </svg>
 )
 
+const PALETTES = [
+  { value: 'cyan', label: '信号青' },
+  { value: 'wheat', label: '麦穗金' },
+  { value: 'mauve', label: '雾紫' },
+] as const
+
 const OPTIONS: { mode: ThemeMode; label: string; Icon: () => ReactElement }[] = [
   { mode: 'light', label: '浅色', Icon: SunIcon },
   { mode: 'dark', label: '深色', Icon: MoonIcon },
   { mode: 'system', label: '跟随系统', Icon: AutoIcon },
 ]
+
+function PaletteMenu({ onSelect }: { onSelect: () => void }) {
+  const palette = useAccessibilityStore((s) => s.themePalette)
+  const update = useAccessibilityStore((s) => s.update)
+  const storageAvailable = useAccessibilityStore((s) => s.storageAvailable)
+  const [expanded, setExpanded] = useState(false)
+  const trigger = useRef<HTMLButtonElement>(null)
+  const menu = useRef<HTMLDivElement>(null)
+  const openFromKeyboard = () => {
+    setExpanded(true)
+    requestAnimationFrame(() => menu.current?.querySelector<HTMLButtonElement>('[aria-checked="true"]')?.focus())
+  }
+
+  return <div className="relative" onPointerEnter={(event) => {
+    if (event.pointerType === 'mouse') setExpanded(true)
+  }} onPointerLeave={(event) => {
+    if (event.pointerType === 'mouse' && !menu.current?.contains(document.activeElement)) setExpanded(false)
+  }} onBlur={(event) => {
+    if (!event.currentTarget.contains(event.relatedTarget)) setExpanded(false)
+  }} onKeyDown={(event) => {
+    if (expanded && (event.key === 'Escape' || event.key === 'ArrowLeft')) {
+      event.stopPropagation()
+      event.preventDefault()
+      setExpanded(false)
+      trigger.current?.focus()
+    }
+  }}>
+    <button ref={trigger} type="button" role="menuitem" aria-haspopup="menu" aria-expanded={expanded}
+      className="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[14.5px] text-ink-1 hover:bg-fill aria-expanded:bg-fill"
+      onClick={openFromKeyboard} onKeyDown={(event) => {
+        if (event.key === 'ArrowRight') { event.preventDefault(); openFromKeyboard() }
+      }}>
+      <ChevronLeft size={15} className="shrink-0 text-ink-3" aria-hidden="true" />
+      <span className="flex-1">主题色</span>
+    </button>
+    {expanded && <div ref={menu} role="menu" aria-label="主题色"
+      className="absolute right-full top-0 z-10 w-32 rounded-xl border border-line bg-surface p-1.5 shadow-card"
+      onKeyDown={(event) => {
+        if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
+        event.preventDefault()
+        const buttons = Array.from(event.currentTarget.querySelectorAll('button'))
+        const index = buttons.indexOf(document.activeElement as HTMLButtonElement)
+        buttons[(index + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length]?.focus()
+      }}>
+      {PALETTES.map(({ value, label }) => (
+        <button key={value} type="button" role="menuitemradio" aria-checked={palette === value}
+          className="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[14.5px] text-ink-1 hover:bg-fill focus-visible:outline-2 focus-visible:outline-accent"
+          onClick={() => {
+            update({ themePalette: value })
+            if (useAccessibilityStore.getState().storageAvailable) onSelect()
+          }}>
+          <span aria-hidden="true" className="mx-px size-3 rounded-full" style={{ backgroundColor: `var(--palette-${value})` }} />
+          <span className="flex-1">{label}</span>
+          {palette === value && <span className="text-accent"><CheckIcon /></span>}
+        </button>
+      ))}
+      {!storageAvailable && <p role="status" className="px-2.5 py-1 text-xs text-warn">当前浏览器无法保存配色</p>}
+    </div>}
+  </div>
+}
 
 /** 当前是否呈深色（用于触发按钮图标）。 */
 function effectiveDark(mode: ThemeMode): boolean {
@@ -109,6 +177,8 @@ export function ThemeToggle() {
               )}
             </button>
           ))}
+          <div role="separator" className="my-1 border-t border-line" />
+          <PaletteMenu onSelect={() => { setOpen(false); triggerRef.current?.focus() }} />
           <div role="separator" className="my-1 border-t border-line" />
           <button type="button" role="menuitem"
             className="flex w-full items-center rounded-lg px-2.5 py-2 text-left text-[14.5px] text-ink-1 hover:bg-fill focus-visible:outline-2 focus-visible:outline-accent"

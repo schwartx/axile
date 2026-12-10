@@ -137,7 +137,7 @@ export function AccountEditConnectionPage() {
   return (
     <section>
       {title}
-      <div className={`relative mt-7 ${channelDescriptor?.connection_validation ? 'xl:grid xl:grid-cols-[minmax(0,1fr)_320px] xl:items-start xl:gap-8' : ''}`}>
+      <div className={`relative mt-2 ${channelDescriptor?.connection_validation ? 'xl:grid xl:grid-cols-[minmax(0,1fr)_320px] xl:items-start xl:gap-8' : ''}`}>
       {channelDescriptor?.connection_validation ? <ConnectionValidationAside
         descriptor={channelDescriptor} config={nextConfig} accountId={accountId}
       >{renderForm}</ConnectionValidationAside> : renderForm()}

@@ -104,7 +104,7 @@ export function AccountHoldingsPage() {
         <AccountConnectionStatus accountId={accountId} />
       </div>
 
-      <Card className="mt-4 px-6 py-5">
+      <Card className="mt-2 px-6 py-5">
         <div className="mb-3 border-b border-line pb-3">
           <TargetSnapshotControl
             evidence={accountEvidence}

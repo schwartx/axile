@@ -67,7 +67,7 @@ export function AccountPageTitle({
     <>
       <div className="flex min-w-0 items-center gap-3">
         <BackLink {...(back ?? { to: `/accounts/${accountId}`, label: '返回账户概览' })} />
-        <h1 className="min-w-0 text-[19px] font-[640] [overflow-wrap:anywhere]">
+        <h1 className="account-page-title min-w-0 text-[19px] font-[640] [overflow-wrap:anywhere]">
           {page} ·{' '}
           <Link
             to={`/accounts/${accountId}`}

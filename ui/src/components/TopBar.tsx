@@ -34,7 +34,7 @@ export function TopBar({
   const SidebarIcon = sidebarCollapsed ? PanelLeftOpen : PanelLeftClose
 
   return (
-    <header className="flex flex-none flex-wrap items-center gap-3 border-b border-line bg-surface px-5 py-3">
+    <header className="flex flex-none flex-wrap items-center gap-x-2 gap-y-1 border-b border-line bg-shell px-3 py-1">
       <button
         ref={navigationTriggerRef}
         type="button"
