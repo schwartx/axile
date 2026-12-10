@@ -10,11 +10,10 @@ import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Literal, cast
 
 from axile.common.logging import LogComponent, bind_log_context
 from axile.common.order_param_model import OrderParamModel
-from axile.common.trade_channel import TradeChannel
 from axile.domain.execution import ExecutionEventStatus, ExecutionEventType, ExecutionReasonFamily
 from axile.executor.futures_order_intent import is_close_intent, validate_futures_order
 from axile.executor.market_data_validation import MarketDataPurpose, MarketDataUnavailableError
@@ -34,6 +33,7 @@ from axile.executor.termination_cleanup import (
 
 if TYPE_CHECKING:
     from axile.executor.abstract_executor.base import AbstractExecutor
+    from axile.executor.algorithms.utils.order_tracker import OrderTracker
     from axile.executor.execution_runtime import ExecutionRuntime
     from axile.executor.futures_close_runtime import FuturesCloseRuntimeMixin
 
@@ -71,6 +71,9 @@ class ExecutionSession:
         self.logger = bind_log_context(owner.logger, component=LogComponent.ALGORITHM, symbol=symbol)
         self.memory: ObjectDict = {}
         self.trade_rule: ObjectDict = {}
+        self.defer_final_position = False
+        self.read_local_position_assets: Callable[[], UnifiedAccountAssets] | None = None
+        self.cached_position_assets: Callable[[], UnifiedAccountAssets | None] | None = None
         self.futures_order: tuple[OrderDirection, str, bool] | None = None
         self.audit_context: AuditContext = {}
         self._market_data: ContextVar[UnifiedPriceData | None] = ContextVar("session_market_data", default=None)
@@ -141,9 +144,7 @@ class ExecutionSession:
     @property
     def supports_quote_at_send(self) -> bool:
         """只有在原生发送点校验和定价的执行器才能接收延后报价。"""
-        return (
-            self.channel_type == TradeChannel("ctp") and getattr(self._owner, "supports_quote_at_send", False) is True
-        )
+        return getattr(self._owner, "supports_quote_at_send", False) is True
 
     def place_order(
         self,
@@ -159,7 +160,7 @@ class ExecutionSession:
     ) -> UnifiedOrder:
         """按消费时的行情快照下单，并在账户限流等待后重新校验同一证据。"""
         self.handle_termination_checkpoint()
-        if self.channel_type in (TradeChannel("ctp"), TradeChannel("tq")) and self.trade_rule:
+        if self.trade_rule and self.order_param_model == OrderParamModel.OFFSET:
             kwargs.setdefault("trade_rule", self.trade_rule)
         if self.futures_order is not None:
             expected_direction, offset, protect_today = self.futures_order
@@ -289,8 +290,30 @@ class ExecutionSession:
             checkpoint=self.handle_termination_checkpoint,
         )
 
-    def get_account_assets(self) -> UnifiedAccountAssets:
+    def position_after_close(
+        self,
+        tracker: OrderTracker,
+        direction: OrderDirection,
+        current: float,
+        target: float,
+        assets: UnifiedAccountAssets,
+    ) -> float | None:
+        """由渠道确认平仓后的持仓，证据不足时交回调用方查询。"""
+        confirm = getattr(self._owner, "position_after_close", None)
+        return None if confirm is None else confirm(self, tracker, direction, current, target, assets)
+
+    def get_account_assets(
+        self, *, force_refresh: bool = False, positions: Literal["local", "broker"] | None = None
+    ) -> UnifiedAccountAssets:
         """获取账户资产快照."""
+        if positions == "local" and self.read_local_position_assets is not None:
+            return self.read_local_position_assets()
+        if positions is None and not force_refresh and self.cached_position_assets is not None:
+            assets = self.cached_position_assets()
+            if assets is not None:
+                return assets
+            if self.read_local_position_assets is not None:
+                return self.read_local_position_assets()
         return self._owner.get_account_assets()
 
     def get_market_data(self) -> UnifiedPriceData | None:

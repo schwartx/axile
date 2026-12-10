@@ -22,7 +22,7 @@ import math
 import threading
 from datetime import datetime
 from pathlib import Path
-from typing import Any, cast, override
+from typing import Any, Literal, cast, override
 
 from gm.api import (  # type: ignore
     OrderSide_Buy,
@@ -586,7 +586,7 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
 
     # ==================== 核心交易方法 ====================
 
-    def get_account_assets(self) -> UnifiedAccountAssets:
+    def get_account_assets(self, *, positions: Literal["local", "broker"] = "broker") -> UnifiedAccountAssets:
         """获取账户资产，持仓与资金查询共用执行剩余时间。"""
         if not self.account_id:
             raise ValueError("账户ID未初始化")
@@ -602,18 +602,18 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
 
         logger.info(f"开始获取账户资产: account_id={self.account_id}")
         logger.info(f"准备查询持仓: account_id={self.account_id}")
-        positions = cast(
+        raw_positions = cast(
             "list[Any]",
             self._call_bridge("get_position", account_id=self.account_id, timeout=query_timeout()),
         )
-        logger.info(f"持仓查询完成: account_id={self.account_id}, positions={len(positions)}")
+        logger.info(f"持仓查询完成: account_id={self.account_id}, positions={len(raw_positions)}")
         logger.info(f"准备查询资金: account_id={self.account_id}")
         raw_cash = self._call_bridge("get_cash", account_id=self.account_id, timeout=query_timeout())
         logger.info(f"资金查询完成: account_id={self.account_id}, has_cash={bool(raw_cash)}")
         total_asset, available_cash, cash_diagnostics = _gm_cash_snapshot(raw_cash)
 
         unified_positions: list[Position] = []
-        for pos in positions:  # pyright: ignore[reportUnknownVariableType]
+        for pos in raw_positions:  # pyright: ignore[reportUnknownVariableType]
             pos_dict = cast("dict[str, Any]", pos)
             direction = PositionDirection.LONG if pos_dict.get("side", 1) == 1 else PositionDirection.SHORT
 

@@ -732,10 +732,18 @@ def _submit_close_open_orders(
         )
         if not completed or (pricing is not None and not closing):
             break
-        account_assets = executor.get_account_assets()
-        position = tracker.position_for_submission(
-            executor.get_current_volume(account_assets), direction, needs_position_detail=not directional
-        )
+        from axile.executor.execution_session import ExecutionSession
+
+        position = None
+        if pricing and closing and isinstance(executor, ExecutionSession):
+            position = executor.position_after_close(tracker, direction, current_volume, slice_target, account_assets)
+        if position == slice_target:
+            break
+        if position is None:
+            account_assets = executor.get_account_assets()
+            position = tracker.position_for_submission(
+                executor.get_current_volume(account_assets), direction, needs_position_detail=not directional
+            )
         if position is None or (pricing is not None and position == current_volume):
             break
         current_volume = position

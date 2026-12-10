@@ -20,7 +20,7 @@ from axile.domain.execution import (
     ExecutionReasonFamily,
 )
 from axile.executor.account_control.exceptions import AccountControlBlockedError
-from axile.executor.algorithms.core.base import AlgorithmInput, ExecutorProtocol, resolve_algorithm
+from axile.executor.algorithms.core.base import AlgorithmFunc, AlgorithmInput, ExecutorProtocol, resolve_algorithm
 from axile.executor.algorithms.exceptions import execution_error_message
 from axile.executor.algorithms.utils.outcome import TARGET_NOT_REACHED, confirmed_position, summarize_outcome
 from axile.executor.execution_runtime import ExecutionRuntime
@@ -378,7 +378,7 @@ class ExecutionEngine:
     ) -> AlgorithmResult:
         """在单品种执行会话上运行算法."""
         session.trade_rule = dict(algorithm_input.trade_rule)
-        algorithm_func = resolve_algorithm(algorithm_name, session)
+        algorithm_func = self._resolve_session_algorithm(algorithm_name, session)
 
         def run_leg(executor: ExecutorProtocol, leg_input: AlgorithmInput) -> AlgorithmResult:
             return self._run_symbol_algorithm_with_error_capture(
@@ -404,6 +404,9 @@ class ExecutionEngine:
         result.algorithm = algorithm_name
         return result
 
+    def _resolve_session_algorithm(self, name: str, session: ExecutionSession) -> AlgorithmFunc:
+        return resolve_algorithm(name, session)
+
     def _create_symbol_session(
         self,
         symbol: str,
@@ -411,6 +414,10 @@ class ExecutionEngine:
     ) -> ExecutionSession:
         """根据单品种输入创建执行会话."""
         return ExecutionSession(owner=self._owner, runtime=self._runtime, symbol=symbol, audit_context=audit_context)
+
+    def _cached_position_assets(self) -> UnifiedAccountAssets | None:
+        """渠道可提供当前执行中仍可信的持仓快照。"""
+        return None
 
     def _run_symbol_algorithms(self, standard_input: UnifiedStandardInput) -> list[AlgorithmResult]:
         """按品种规划执行，并按先减后增的顺序分阶段调度."""
@@ -1278,7 +1285,8 @@ class ExecutionEngine:
                 tasks.append(task)
                 continue
             if snapshot is None:
-                snapshot = self._read_result_assets()
+                cached = self._cached_position_assets()
+                snapshot = (cached, None) if cached is not None else self._read_result_assets()
             prepared = self._plan_reduction(task, *snapshot)
             if isinstance(prepared, AlgorithmResult):
                 results.append(prepared)
@@ -1354,7 +1362,7 @@ class ExecutionEngine:
             phase_one_results[:] = self._confirm_reduction_positions(phase_one_results)
             assert self._account_snapshot is not None
             assets, snapshot_error = self._account_snapshot
-        if any(result.position_confirmed is False for result in phase_one_results):
+        if not self._reduction_positions_ready(phase_one_results, assets):
             snapshot_error = snapshot_error or "减仓成交已确认，持仓尚待核对，已阻断后续开仓"
         if snapshot_error or self._has_unsuccessful_results(phase_one_results):
             return self._build_blocked_phase_two_results(
@@ -1382,6 +1390,9 @@ class ExecutionEngine:
             self._account_snapshot = None
         phase_two_results.extend(self._run_prepared_symbol_algorithms(phase_two_tasks))
         return phase_two_results
+
+    def _reduction_positions_ready(self, results: list[AlgorithmResult], assets: UnifiedAccountAssets) -> bool:
+        return all(result.position_confirmed is not False for result in results)
 
     def _confirm_reduction_positions(self, results: list[AlgorithmResult]) -> list[AlgorithmResult]:
         """在查仓前保存减仓成交推导的仓位，以便 worker 被回收后继续核对。"""

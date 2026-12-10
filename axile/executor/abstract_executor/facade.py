@@ -8,8 +8,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, cast
 
+from axile.common.order_param_model import OrderParamModel
 from axile.common.serialization import parse_input
-from axile.common.trade_channel import TradeChannel
 from axile.executor.abstract_executor.support import _coerce_object_dict, _coerce_trade_rules
 from axile.executor.account_control.decorators import controlled_operation
 from axile.executor.futures_close_policy import FuturesClosePolicy
@@ -107,9 +107,7 @@ class AbstractExecutorFacadeMixin:
         try:
             direction, order_type = normalize_order_enums(direction, order_type)
             if get_order_submission_validator() is not None or (
-                executor.channel_type == TradeChannel("ctp")
-                and getattr(executor, "supports_quote_at_send", False) is True
-                and callable(kwargs.get("quote_price"))
+                getattr(executor, "supports_quote_at_send", False) is True and callable(kwargs.get("quote_price"))
             ):
                 validate_order_submission()
                 order = executor._place_order_impl(normalized_symbol, direction, order_type, volume, price, **kwargs)
@@ -665,7 +663,7 @@ class AbstractExecutorFacadeMixin:
         dict[str, float]
             以 ``0`` 为目标权重的清仓目标映射。
         """
-        futures = _executor(self).channel_type in (TradeChannel("ctp"), TradeChannel("tq"))
+        futures = _executor(self).order_param_model == OrderParamModel.OFFSET
         curr_target: dict[str, float] = {}
         for position in positions:
             if position.volume > 0 and (futures or position.available_volume > 0):

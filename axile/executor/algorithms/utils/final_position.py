@@ -75,7 +75,16 @@ def read_final_position(
     if not save_position_checkpoint(executor, start, orders):
         return UnifiedAccountAssets.unavailable(), float("nan"), "待核对仓位保存失败"
     try:
-        assets = executor.get_account_assets()
+        from axile.executor.execution_session import ExecutionSession
+
+        if isinstance(executor, ExecutionSession) and executor.defer_final_position and orders is not None:
+            # 有委托时由 summarize_outcome 保留预期仓位，阶段收尾再用柜台快照确认。
+            return UnifiedAccountAssets.unavailable(), start if start is not None and not orders else float("nan"), None
+        assets = (
+            executor.get_account_assets(force_refresh=True)
+            if isinstance(executor, ExecutionSession)
+            else executor.get_account_assets()
+        )
         if is_degraded_snapshot_source(assets.source):
             return assets, float("nan"), "最终持仓尚未确认"
         return assets, quantity(assets), None

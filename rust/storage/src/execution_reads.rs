@@ -329,6 +329,28 @@ fn pending_order_terminals(
               AND json_type(details,'$.order.terminal_status')='text'
               AND NOT EXISTS (SELECT 1 FROM settled z
                               WHERE z.execution_id=execution_event.execution_id AND z.symbol=execution_event.symbol)
+        ), submissions AS (
+            SELECT json_extract(data,'$.execution_id') AS execution_id,json_extract(data,'$.symbol') AS symbol,
+                   json_extract(data,'$.order_id') AS order_id
+            FROM order_submission WHERE account_id=?1 AND json_extract(data,'$.execution_id') IS NOT NULL
+              AND coalesce(json_extract(data,'$.operation'),'place_order')='place_order'
+              AND json_extract(data,'$.send_status') IN ('accepted','pending','unknown')
+              AND coalesce(json_extract(data,'$.broker_status'),'unknown')<>'rejected'
+        ), orphan AS (
+            SELECT DISTINCT s.* FROM submissions s
+            WHERE NOT EXISTS (
+                SELECT 1 FROM executerecord r JOIN execution_symbol_result sr ON sr.record_id=r.id
+                JOIN execution_order o ON o.record_id=r.id AND o.path=sr.path || '/orders'
+                WHERE r.account_id=?1 AND r.execution_id=s.execution_id AND sr.map_key=s.symbol
+                  AND json_extract(o.order_id,'$')=s.order_id AND o.status IN ('已成交','已撤销','已拒绝','已过期')
+            ) AND NOT EXISTS (
+                SELECT 1 FROM execution_event e JOIN json_each(e.details,'$.reviewed_fills') f
+                WHERE e.account_id=?1 AND e.execution_id=s.execution_id AND e.symbol=s.symbol
+                  AND e.event_type='ORDER_POSITION_RECONCILED' AND f.key=s.order_id
+            ) AND NOT EXISTS (
+                SELECT 1 FROM current_orders o WHERE o.execution_id=s.execution_id AND o.symbol=s.symbol
+                  AND o.order_id=s.order_id
+            )
         ), candidates AS (
             SELECT execution_id,symbol,order_id,algorithm FROM current_orders
             UNION
@@ -346,14 +368,17 @@ fn pending_order_terminals(
                   WHERE e.account_id=?1 AND e.execution_id=p.execution_id AND e.symbol=p.symbol
                     AND e.event_type='POSITION_CHECKPOINT' AND json_extract(o.value,'$.order_id')=p.order_id
               )
+            UNION
+            SELECT execution_id,symbol,order_id,'CTP' FROM orphan
         ), evidence AS (
-            SELECT p.*,COALESCE(t.body,CASE WHEN o.terminal THEN
+            SELECT p.*,u.order_id AS orphan_id,COALESCE(t.body,CASE WHEN o.terminal THEN
                        json_set(o.body,'$.terminal_status',json_extract(o.body,'$.status')) END) AS terminal_body,
                    c.id AS checked_id,t.id AS terminal_id,t.filled AS exchange_fill,
                    max(COALESCE(json_extract(o.body,'$.filled_volume'),0),COALESCE(r.filled_volume,0)) AS known_fill,
                    (NOT COALESCE(r.terminal,0) AND (o.order_id IS NULL OR NOT o.terminal
                       OR (o.delta AND json_extract(o.body,'$.filled_volume')<>0))) AS pending
             FROM candidates p
+            LEFT JOIN orphan u USING(execution_id,symbol,order_id)
             LEFT JOIN current_orders o USING(execution_id,symbol,order_id)
             LEFT JOIN recorded r USING(execution_id,symbol,order_id)
             LEFT JOIN exchange t ON t.execution_id=p.execution_id AND t.symbol=p.symbol
@@ -368,7 +393,7 @@ fn pending_order_terminals(
                (SELECT COALESCE(max(id),0) FROM exchange t WHERE t.execution_id=p.execution_id AND t.symbol=p.symbol)
         FROM evidence p WHERE p.pending OR p.exchange_fill>p.known_fill
         GROUP BY p.execution_id,p.symbol
-        HAVING p.checked_id IS NULL OR max(CASE WHEN p.exchange_fill>p.known_fill
+        HAVING max(p.orphan_id) IS NOT NULL OR p.checked_id IS NULL OR max(CASE WHEN p.exchange_fill>p.known_fill
                 THEN p.terminal_id END)>p.checked_id
         ORDER BY p.execution_id,p.symbol"
     ).map_err(sql)?;

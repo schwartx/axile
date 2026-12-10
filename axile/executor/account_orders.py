@@ -40,6 +40,13 @@ class AccountOrderBook:
             self.version += 1
             self._invalidated_at = self.version
 
+    def idle_version(self) -> int | None:
+        """仅当已取得完整基线、所有委托均已终结时返回版本。"""
+        with self._lock:
+            if self.complete and len(self._orders) == len(self._terminal_keys):
+                return self.version
+            return None
+
     def begin_sync(self) -> int:
         """记录查询开始水位；后到的回报在查询完成时仍优先保留。"""
         with self._lock:
