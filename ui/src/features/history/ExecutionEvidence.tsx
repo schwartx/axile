@@ -60,16 +60,20 @@ function ActionRow({ row, unit }: { row: SymbolChain; unit: string }) {
   </tr>
 }
 
-type ActionsTableProps = { model: ExecutionDetailModel | null; units?: ChannelCapability['units']; currency: string }
+type ActionsTableProps = { model: ExecutionDetailModel | null; units?: ChannelCapability['units']; currency: string; hideNoop?: boolean }
 
-export function ExecutionActionsTable({ model, units, currency }: ActionsTableProps) {
+export function ExecutionActionsTable({ model, units, currency, hideNoop }: ActionsTableProps) {
   const involved = model?.symbols.filter(s => s.action !== 'aligned' || s.filled !== 0 || s.broken || s.reached === false || s.orders.some(o => (o.filled_volume ?? 0) > 0))
-  const emptyPositions = model && !involved?.length && snapshotPositions(model.artifacts, 'account_snapshot')?.length === 0 && snapshotPositions(model.artifacts, 'account_snapshot_before')?.length === 0
-  return <><JournalEvidenceTable label="本次调仓"><thead className="text-ink-3"><tr><th>品种</th><th>调仓计划</th><th>执行结果</th><th>成交表现 <span className="text-xs font-normal">到达中间价 → 成交均价 · 滑点损耗</span></th></tr></thead>
+  if (model && !involved?.length) {
+    if (hideNoop && model.hasReconciliation) return null
+    const emptyPositions = snapshotPositions(model.artifacts, 'account_snapshot')?.length === 0 && snapshotPositions(model.artifacts, 'account_snapshot_before')?.length === 0
+    return <p className="py-3 text-ink-3">{model.hasReconciliation ? emptyPositions ? '空仓 · 本次无需交易' : '本次无调仓动作' : '历史记录无逐品种对账证据'}</p>
+  }
+  return <JournalEvidenceTable label="本次调仓"><thead className="text-ink-3"><tr><th>品种</th><th>调仓计划</th><th>执行结果</th><th>成交表现 <span className="text-xs font-normal">到达中间价 → 成交均价 · 滑点损耗</span></th></tr></thead>
         <tbody key={model ? 'data' : 'pending'} className={model ? 'motion-safe:animate-[panel-fade-in_150ms_ease-out]' : undefined}>
           {!model && <JournalLoadingRow columns={4} />}
           {involved?.map(row => <ActionRow key={row.symbol} row={row} unit={quantityUnit(units, row.symbol, currency)} />)}
-        </tbody></JournalEvidenceTable>{model && !involved?.length && <p className="py-3 text-ink-3">{model.hasReconciliation ? emptyPositions ? '空仓 · 本次无需交易' : '本次无调仓动作' : '历史记录无逐品种对账证据'}</p>}</>
+        </tbody></JournalEvidenceTable>
 }
 
 export function ExecutionEvidence({ model, links, units, currency, view: controlledView, onViewChange }: { model: ExecutionDetailModel | null; links?: ReactNode; units?: ChannelCapability['units']; currency: string; view?: 'actions' | 'positions'; onViewChange?: (view: 'actions' | 'positions') => void }) {

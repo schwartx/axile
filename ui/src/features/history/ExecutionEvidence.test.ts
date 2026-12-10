@@ -2,9 +2,9 @@ import { describe, expect, it } from 'bun:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { buildExecutionDetail } from '@/features/account/executionDetail'
-import { ExecutionEvidence } from '@/features/history/ExecutionEvidence'
+import { ExecutionActionsTable, ExecutionEvidence } from '@/features/history/ExecutionEvidence'
 
-function renderEvidence(includeUnreached = false, noop = false) {
+function renderEvidence(includeUnreached = false, noop = false, detail = false) {
   const symbols = [
     { symbol: 'ag2612', status: noop ? 'NOOP' : 'SUCCEEDED', before: 0, target: noop ? 0 : 2, after: noop ? 0 : 2, filled: noop ? 0 : 2, avg_price: noop ? null : 1782.73, reached: true },
     ...(includeUnreached ? [{ symbol: 'rb2610', status: 'PARTIAL', before: 0, target: -3, after: -1, filled: -1, avg_price: 3000, reached: false, error: '目标未完成: 当前持仓=-1.0，目标持仓=-3.0' }] : []),
@@ -15,6 +15,7 @@ function renderEvidence(includeUnreached = false, noop = false) {
       reconciliation: { account: { source_before: 'real', source_after: null }, symbols },
   }
   const model = buildExecutionDetail([], [], null, summary)
+  if (detail) return renderToStaticMarkup(createElement(ExecutionActionsTable, { model, currency: 'CNY', hideNoop: true }))
   return renderToStaticMarkup(createElement(ExecutionEvidence, { model, currency: 'CNY' }))
 }
 
@@ -57,6 +58,11 @@ describe('ExecutionEvidence', () => {
   it('持仓不变且没有成交仍展示无调仓动作', () => {
     const html = renderEvidence(false, true)
     expect(html).toContain('本次无调仓动作')
-    expect(html).not.toContain('ag2612')
+    expect(html).not.toContain('<table')
+  })
+
+  it('执行详情无需调仓时隐藏汇总，有未完成的调仓时保留表格', () => {
+    expect(renderEvidence(false, true, true)).toBe('')
+    expect(renderEvidence(true, true, true)).toContain('<table')
   })
 })
