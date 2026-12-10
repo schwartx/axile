@@ -73,7 +73,7 @@ test('信号向导先选择市场，并在单独的一步配置通知', () => {
     const notification = render(6)
     expect(notification).toContain('aria-label="通知方式"')
     expect(notification).not.toContain('不通知')
-    expect(notification).toContain('飞书 Webhook')
+    expect(notification).toContain('aria-label="飞书机器人密钥"')
     expect(notification).toContain('自定义函数')
     expect(notification).toContain('>跳过通知</button>')
     expect(notification).toContain('disabled="">下一步</button>')
@@ -130,7 +130,7 @@ test('信号行情按市场筛选，外部渠道市场可用自定义函数', ()
   expect(signalQuoteOptions('ctp', channels.slice(2)).map((source) => source.value)).toEqual(['tq', 'custom'])
 })
 
-test('飞书通知提供可选的测试按钮并默认明文显示 Webhook', () => {
+test('飞书通知提供可选的测试按钮并默认明文显示机器人密钥', () => {
   const render = (webhook: string) => renderToStaticMarkup(createElement(SignalNotificationSetup, {
     mode: 'feishu', webhook, code: '', name: '草稿账户', market: 'A股', heading: null, footer: null,
     onModeChange: () => {}, onWebhookChange: () => {}, onCodeChange: () => {},
@@ -141,8 +141,8 @@ test('飞书通知提供可选的测试按钮并默认明文显示 Webhook', () 
   expect(filled).toContain('aria-label="通知测试"')
   expect(filled).toContain('发送测试卡片')
   expect(testButton(filled)).not.toContain('disabled=""')
-  expect(filled).toContain('aria-label="飞书 Webhook" type="text"')
-  expect(filled).toContain('placeholder="可粘贴整条 webhook 链接"')
+  expect(filled).toContain('aria-label="飞书机器人密钥" type="text"')
+  expect(filled).toContain('placeholder="飞书机器人密钥或者完整 Webhook 链接"')
 })
 
 test('行情和资金各自验证本步配置', () => {
