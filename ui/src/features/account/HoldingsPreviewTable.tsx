@@ -134,7 +134,7 @@ export function HoldingsPreviewTable({
           className={`${widths ? 'table-fixed' : 'w-full table-auto'} border-separate border-spacing-0`}
           style={widths ? { width: `max(100%, calc(${SYMBOL_MIN_WIDTH} + ${widths.reduce((total, width) => total + width, 0)}px))` } : undefined}>
           {widths && <colgroup><col />{widths.map((width, index) => <col key={index} style={{ width }} />)}</colgroup>}
-          <thead className="sticky top-0 z-[1] bg-surface">
+          <thead className="sticky top-0 z-[1] bg-card">
             <tr ref={headerRow} className="text-[12px] font-medium text-ink-3">
               {headers.map((label, index) => {
                 const resizeIndex = index - 1

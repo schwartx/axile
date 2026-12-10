@@ -27,10 +27,10 @@ export function ObservationEndpointPicker({ label, value, other, times, onChange
   const day = draftDay ?? committed.slice(0, 10)
   const options = dates.get(day) ?? []
 
-  return <div className="flex min-w-0 items-center gap-2" role="group" aria-label={label}>
+  return <div className="flex min-w-0 items-center gap-1.5" role="group" aria-label={label}>
     <span className="shrink-0 text-ink-3">{label}</span>
     <div className="flex min-w-0 items-center rounded-lg border border-line bg-surface pr-1 text-ink-2">
-      <DatePicker ariaLabel={'比较' + label + '日期'} value={day} availableDays={[...dates.keys()]} className="shrink-0 border-0 bg-transparent whitespace-nowrap [&>button]:h-8"
+      <DatePicker ariaLabel={'比较' + label + '日期'} value={day} availableDays={[...dates.keys()]} className="shrink-0 border-0 bg-transparent whitespace-nowrap [&>button]:h-6"
         onChange={day => {
           const options = dates.get(day)!
           if (options.length === 1) {
@@ -39,7 +39,7 @@ export function ObservationEndpointPicker({ label, value, other, times, onChange
           } else setDraftDay(day === committed.slice(0, 10) ? null : day)
         }} />
       {options.length > 1
-        ? <Select<number | null> ariaLabel={'比较' + label + '时刻'} appearance="inline" className="num h-8 gap-1! px-1 text-xs"
+        ? <Select<number | null> ariaLabel={'比较' + label + '时刻'} appearance="inline" className="num h-6 gap-1! px-1 text-xs"
           placeholder="选时刻" value={draftDay ? null : value ?? null} options={options}
           onChange={time => { if (time != null) { setDraftDay(null); onChange(time) } }} />
         : <span className="num px-1 text-xs whitespace-nowrap">{committed.slice(11)}</span>}

@@ -12,7 +12,7 @@ export function Card({
 }) {
   return (
     <div
-      className={`rounded-card border border-line bg-surface ${onClick ? 'cursor-pointer hover:border-border-strong' : ''} ${className}`}
+      className={`rounded-card border border-line bg-card ${onClick ? 'cursor-pointer hover:border-border-strong' : ''} ${className}`}
       onClick={onClick}
     >
       {children}

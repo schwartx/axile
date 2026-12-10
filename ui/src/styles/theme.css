@@ -30,6 +30,8 @@
   --color-position-reduce: #764698;
   --color-bg: #eef1f4;
   --color-surface: #ffffff;
+  --color-card: var(--color-surface);
+  --color-shell: var(--color-surface);
 
   --color-ink-1: #1a2430;
   --color-ink-2: #5a6a7d;
@@ -41,7 +43,8 @@
   --color-warn-soft: #fbf0da;
   --color-bad: #d9373e;
   --color-bad-soft: #fbe9e9;
-  --color-accent: #0d7f96;
+  --color-accent: var(--selected-accent, var(--palette-cyan));
+  --color-on-accent: #fff;
   --color-accent-soft: #e0f2f6;
   /* 中间档：实心浅一档，用于「深色段/浅色段」两段条的浅段（非透明，避免发虚）。 */
   --color-accent-mid: #7cc0cf;
@@ -101,6 +104,12 @@
     'JetBrains Mono Variable', ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
+:root {
+  --palette-cyan: #0d7f96;
+  --palette-wheat: #705d29;
+  --palette-mauve: #75528e;
+}
+
 /* 深色：夜航蓝黑（驾驶舱主场）。重写同名角色变量。 */
 .dark {
   --color-position-increase: #94bcff;
@@ -130,7 +139,10 @@
   --color-warn-soft: rgba(224, 168, 62, 0.15);
   --color-bad: #f06065;
   --color-bad-soft: rgba(240, 96, 101, 0.15);
-  --color-accent: #3fbcd4;
+  --palette-cyan: #3fbcd4;
+  --palette-wheat: #d4c384;
+  --palette-mauve: #b6a2dc;
+  --color-on-accent: #141a22;
   --color-accent-soft: rgba(63, 188, 212, 0.14);
   --color-accent-mid: #24596a;
   --color-warn-mid: #6b5426;
@@ -188,7 +200,9 @@
   --color-ink-3: #4c5d70;
   --color-line: #8b98a5;
   --color-border-strong: #657588;
-  --color-accent: #086b80;
+  --palette-cyan: #086b80;
+  --palette-wheat: #594719;
+  --palette-mauve: #5e3b77;
   --color-accent-soft: #d5eaf0;
   --color-accent-mid: #508a9a;
   --color-warn: #805000;
@@ -212,13 +226,66 @@
   --color-ink-3: #b5c4d4;
   --color-line: #64768a;
   --color-border-strong: #8497ac;
-  --color-accent: #67d6e9;
+  --palette-cyan: #67d6e9;
+  --palette-wheat: #efda98;
+  --palette-mauve: #d4baf6;
   --color-accent-soft: #143d49;
   --color-accent-mid: #4b91a2;
   --color-warn: #f4c465;
   --color-warn-soft: #40331d;
   --color-warn-mid: #a28038;
 }
+
+/* 每套配色的强调和警告独立于行情方向。 */
+:root.palette-wheat {
+  --selected-accent: var(--palette-wheat);
+  --color-warn: #944522;
+}
+:root.dark.palette-wheat {
+  --color-shell: var(--color-card);
+  --color-warn: #f29a72;
+}
+:root.contrast-more.palette-wheat { --color-warn: #793414; }
+:root.dark.contrast-more.palette-wheat { --color-warn: #ffb79a; }
+:root.palette-mauve {
+  --selected-accent: var(--palette-mauve);
+  --color-warn: #865921;
+}
+:root.dark.palette-mauve { --color-warn: #e8ba72; }
+:root.contrast-more.palette-mauve { --color-warn: #70440d; }
+:root.dark.contrast-more.palette-mauve { --color-warn: #ffd397; }
+
+:root:is(.palette-wheat, .palette-mauve),
+:root.contrast-more:is(.palette-wheat, .palette-mauve) {
+  --color-accent-soft: color-mix(in srgb, var(--color-accent) 12%, var(--color-surface));
+  --color-accent-mid: color-mix(in srgb, var(--color-accent) 48%, var(--color-surface));
+  --color-warn-soft: color-mix(in srgb, var(--color-warn) 12%, var(--color-surface));
+  --color-warn-mid: color-mix(in srgb, var(--color-warn) 48%, var(--color-surface));
+  --color-warn-tint: color-mix(in srgb, var(--color-warn) 6%, var(--color-surface));
+}
+
+:root.dark:is(.palette-wheat, .palette-mauve) {
+  --color-bg: #191919;
+  --color-surface: var(--color-bg);
+  --color-card: #303030;
+  --color-ink-1: #ffffff;
+  --color-ink-2: #c6c6c6;
+  --color-ink-3: #969696;
+  --color-on-accent: var(--color-bg);
+  --color-accent-soft: #303030;
+  --connection-hover-bg: #383838;
+  --color-fill: color-mix(in srgb, var(--color-ink-1) 7%, transparent);
+  --color-bg-subtle: color-mix(in srgb, var(--color-ink-1) 4%, transparent);
+  --color-line: color-mix(in srgb, var(--color-ink-1) 11%, transparent);
+  --color-border-strong: color-mix(in srgb, var(--color-ink-1) 24%, transparent);
+}
+:root.dark.contrast-more:is(.palette-wheat, .palette-mauve) {
+  --color-ink-2: color-mix(in srgb, var(--color-ink-1) 88%, var(--color-bg));
+  --color-ink-3: color-mix(in srgb, var(--color-ink-1) 78%, var(--color-bg));
+  --color-line: color-mix(in srgb, var(--color-ink-1) 48%, var(--color-surface));
+  --color-border-strong: color-mix(in srgb, var(--color-ink-1) 62%, var(--color-surface));
+}
+
 
 :root.market-monochrome {
   --color-position-increase: var(--color-market-mono);
@@ -1030,7 +1097,7 @@
 .connection-toggle[data-tone='busy'] .connection-link { color: var(--color-accent); }
 .connection-toggle[data-tone='ready']:hover {
   border-color: var(--color-accent);
-  background: color-mix(in srgb, var(--color-accent) 20%, var(--color-surface));
+  background: var(--connection-hover-bg, color-mix(in srgb, var(--color-accent) 20%, var(--color-surface)));
 }
 .connection-toggle[data-tone='warning'] {
   color: var(--color-warn);

@@ -405,7 +405,7 @@ export function AppSidebar({
           '--sidebar-width': `${desktopCollapsed ? RAIL_WIDTH : (dragWidth ?? width)}px`,
           '--sidebar-expanded-width': `${dragWidth ?? width}px`,
         } as CSSProperties}
-        className={`fixed inset-y-0 left-0 z-40 flex w-[184px] flex-none flex-col border-r border-line bg-surface py-3.5 pr-2.5 pl-3 duration-200 motion-reduce:transition-none md:relative md:z-10 md:w-[var(--sidebar-width)] md:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-40 flex w-[184px] flex-none flex-col border-r border-line bg-shell py-3.5 pr-2.5 pl-3 duration-200 motion-reduce:transition-none md:relative md:z-10 md:w-[var(--sidebar-width)] md:translate-x-0 ${
           dragWidth == null ? 'transition-[width,transform]' : 'transition-transform'
         } ${desktopCollapsed ? 'md:px-1' : 'md:border-r-0'} ${
           mobileOpen ? 'visible translate-x-0' : 'invisible -translate-x-full md:visible'

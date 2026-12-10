@@ -152,7 +152,7 @@ function AccountAlgorithmForm({ accountId }: { accountId: number }) {
 
   if (!isReady)
     return (
-      <section className="px-4 pt-4 md:px-5">
+      <section className="px-4 pt-5 md:px-5">
         {title}
         <EditLoading bare />
       </section>
@@ -247,7 +247,7 @@ function AccountAlgorithmForm({ accountId }: { accountId: number }) {
     saving={saving} error={saveError} />
 
   return (
-    <section aria-label="执行算法设置" className="grid h-full min-h-0 min-w-0 grid-rows-[auto_auto_minmax(0,1fr)_auto] gap-y-2 px-4 pt-4 md:px-5 min-[900px]:grid-cols-[minmax(0,3fr)_minmax(280px,2fr)] min-[900px]:grid-rows-[auto_auto_auto_auto_minmax(0,1fr)_auto] min-[900px]:gap-x-5 min-[900px]:gap-y-0">
+    <section aria-label="执行算法设置" className="grid h-full min-h-0 min-w-0 grid-rows-[auto_auto_minmax(0,1fr)_auto] gap-y-2 px-4 pt-5 md:px-5 min-[900px]:grid-cols-[minmax(0,3fr)_minmax(280px,2fr)] min-[900px]:grid-rows-[auto_auto_auto_auto_minmax(0,1fr)_auto] min-[900px]:gap-x-5 min-[900px]:gap-y-0">
       <header className="min-[900px]:col-span-2 min-[900px]:mb-2">{title}</header>
       <div className="min-w-0 min-[900px]:contents">
         <div className="min-w-0 min-[900px]:col-start-2 min-[900px]:row-start-2">

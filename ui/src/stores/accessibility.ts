@@ -2,14 +2,17 @@ import { create } from 'zustand'
 
 export type MarketPalette = 'red-up' | 'green-up' | 'blue-up' | 'purple-up' | 'red-cyan' | 'monochrome'
 
+export type ThemePalette = 'cyan' | 'wheat' | 'mauve'
+
 export interface AccessibilityPreferences {
+  themePalette: ThemePalette
   directionMarkers: boolean
   enhancedContrast: boolean
   marketPalette: MarketPalette
 }
 
 const STORAGE_KEY = 'axile-accessibility'
-const DEFAULTS: AccessibilityPreferences = { enhancedContrast: false, marketPalette: 'red-up', directionMarkers: false }
+const DEFAULTS: AccessibilityPreferences = { themePalette: 'cyan', enhancedContrast: false, marketPalette: 'red-up', directionMarkers: false }
 
 /** 与 index.html 首屏恢复保持相同的逐字段校验。 */
 function parsePreferences(raw: string | null): AccessibilityPreferences {
@@ -18,6 +21,7 @@ function parsePreferences(raw: string | null): AccessibilityPreferences {
     if (!value || typeof value !== 'object') return { ...DEFAULTS }
     const stored = value as Record<string, unknown>
     return {
+      themePalette: stored.themePalette === 'wheat' || stored.themePalette === 'mauve' ? stored.themePalette : 'cyan',
       enhancedContrast: stored.enhancedContrast === true,
       directionMarkers: stored.directionMarkers === true,
       marketPalette: stored.marketPalette === 'green-up' || stored.marketPalette === 'blue-up' || stored.marketPalette === 'purple-up' || stored.marketPalette === 'red-cyan' || stored.marketPalette === 'monochrome' ? stored.marketPalette : 'red-up',
@@ -29,6 +33,8 @@ function parsePreferences(raw: string | null): AccessibilityPreferences {
 
 function apply(preferences: AccessibilityPreferences) {
   const root = document.documentElement.classList
+  root.toggle('palette-wheat', preferences.themePalette === 'wheat')
+  root.toggle('palette-mauve', preferences.themePalette === 'mauve')
   root.toggle('contrast-more', preferences.enhancedContrast)
   root.toggle('market-green-up', preferences.marketPalette === 'green-up')
   root.toggle('market-purple-up', preferences.marketPalette === 'purple-up')
@@ -63,6 +69,7 @@ export const useAccessibilityStore = create<AccessibilityState>((set, get) => {
     ...initial,
     update: (patch) => {
       const preferences: AccessibilityPreferences = {
+        themePalette: patch.themePalette ?? get().themePalette,
         enhancedContrast: patch.enhancedContrast ?? get().enhancedContrast,
         directionMarkers: patch.directionMarkers ?? get().directionMarkers,
         marketPalette: patch.marketPalette ?? get().marketPalette,
