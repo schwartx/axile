@@ -34,6 +34,7 @@ from axile.executor.termination_cleanup import (
 
 if TYPE_CHECKING:
     from axile.executor.abstract_executor.base import AbstractExecutor
+    from axile.executor.algorithms.utils.order_tracker import OrderTracker
     from axile.executor.execution_runtime import ExecutionRuntime
     from axile.executor.futures_close_runtime import FuturesCloseRuntimeMixin
 
@@ -290,10 +291,17 @@ class ExecutionSession:
             checkpoint=self.handle_termination_checkpoint,
         )
 
-    def has_synchronized_idle_positions(self) -> bool:
-        """渠道已核对账户基线，且没有未决委托或待关联成交。"""
-        version = getattr(self._owner, "_idle_position_version", None)
-        return version is not None and version() is not None
+    def position_after_close(
+        self,
+        tracker: OrderTracker,
+        direction: OrderDirection,
+        current: float,
+        target: float,
+        assets: UnifiedAccountAssets,
+    ) -> float | None:
+        """由渠道确认平仓后的持仓，证据不足时交回调用方查询。"""
+        confirm = getattr(self._owner, "position_after_close", None)
+        return None if confirm is None else confirm(self, tracker, direction, current, target, assets)
 
     def get_account_assets(self, *, force_refresh: bool = False) -> UnifiedAccountAssets:
         """获取账户资产快照."""

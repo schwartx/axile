@@ -366,6 +366,37 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         self._md_login = _Stage(threading.Event())
         super().__init__(channel_type, account_config)
 
+    def position_after_close(self, session, tracker, direction, current, target, assets) -> float | None:
+        """用成交回报确认平仓；大商所普通平仓可沿用原可平额度补足余量。"""
+        from axile.executor.algorithms.utils.outcome import confirmed_position
+        from axile.executor.models.unified_account_assets import PositionDirection
+
+        if tracker.start_volume is None or self._idle_position_version() is None:
+            return None
+        orders = tracker.get_all_orders()
+        trades = tracker.get_all_trades()
+        if not orders or any(
+            order.filled_volume != sum(t.trade_volume for t in trades if t.order_id == order.order_id)
+            for order in orders
+        ):
+            return None
+        observed = confirmed_position(tracker.start_volume, orders)
+        if observed == target:
+            return observed
+        side = PositionDirection.LONG if direction == OrderDirection.SELL else PositionDirection.SHORT
+        if (
+            observed is not None
+            and abs(target) < abs(observed) < abs(current)
+            and target * observed >= 0
+            and observed * current > 0
+            and session.futures_order is None
+            and all(o.extra.get("exchange_id") == "DCE" and o.direction == direction for o in orders)
+            and len([p for p in assets.positions if p.symbol == session.symbol]) == 1
+            and assets.available_position_volume(session.symbol, side) == abs(tracker.start_volume)
+        ):
+            return observed
+        return None
+
     def _idle_position_version(self) -> tuple[int, int] | None:
         """登记账户无挂单时的回报水位，报撤请求从发送时起即使旧快照失效。"""
         with self._lock:
