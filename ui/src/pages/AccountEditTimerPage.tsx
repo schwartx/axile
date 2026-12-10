@@ -80,11 +80,11 @@ export function AccountEditTimerPage() {
   }, [timer, descriptor, resetTimer])
 
   if (signal && !descriptor && (catalogError || channels))
-    return <div className="px-4 pt-5 md:px-5"><EditError error={catalogError ?? new Error('所选市场未注册')} onRetry={refreshCatalog} /></div>
+    return <div className="px-4 pt-2 md:px-5"><EditError error={catalogError ?? new Error('所选市场未注册')} onRetry={refreshCatalog} /></div>
 
   if (!timer || !descriptor)
     return (
-      <section className="px-4 pt-5 md:px-5">
+      <section className="px-4 pt-2 md:px-5">
         {title}
         <EditLoading bare />
       </section>
@@ -121,7 +121,7 @@ export function AccountEditTimerPage() {
   // 标题 / 当前配置经 leading 进左列，预览与标题顶对齐。
   // 此页不叠加外壳的底部留白，EditSaveBar 按实际高度占位；窄视口保持自然流。
   return (
-    <section className="px-4 pt-5 md:px-5 min-[1120px]:flex min-[1120px]:h-full min-[1120px]:flex-col">
+    <section className="px-4 pt-2 md:px-5 min-[1120px]:flex min-[1120px]:h-full min-[1120px]:flex-col">
       <div className="min-[1120px]:min-h-0 min-[1120px]:flex-1">
         <TimerEditor
           tradeChannel={acc.trade_channel}

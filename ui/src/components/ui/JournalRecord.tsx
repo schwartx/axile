@@ -4,7 +4,7 @@ import { ChevronDown, RefreshCw, Search } from 'lucide-react'
 export const EXEC_COLS = 'grid grid-cols-2 gap-x-4 gap-y-2 xl:grid-cols-[155px_minmax(120px,1fr)_70px_95px_105px_115px_55px]'
 
 export function JournalPageHeader({ title, actions }: { title: ReactNode; actions: ReactNode }) {
-  return <header className="mb-4 flex flex-wrap items-center justify-between gap-3">
+  return <header className="mb-2 flex flex-wrap items-center justify-between gap-3">
     <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">{title}</div>
     <div className="ml-auto flex shrink-0 items-center gap-2">{actions}</div>
   </header>
