@@ -8,6 +8,7 @@ from openctp_ctp import thosttraderapi as td
 
 from axile.executor.models.unified_input import UnifiedStandardInput
 from axile.executor.models.unified_order import OrderDirection, OrderType
+from tests.unit.executor.ctp._quote_test_support import fresh_quote
 from tests.unit.executor.ctp.test_requests import _SHANGHAI, _at_clock, _submit_point_executor, config  # noqa: F401
 
 
@@ -29,7 +30,7 @@ def market(config, monkeypatch):  # noqa: F811
                 return []
             return [
                 SimpleNamespace(
-                    InstrumentID=symbol,
+                    InstrumentID=case.symbol,
                     PosiDirection=td.THOST_FTDC_PD_Long,
                     Position=case.volume,
                     YdPosition=case.volume,
@@ -46,10 +47,21 @@ def market(config, monkeypatch):  # noqa: F811
     return case
 
 
-@pytest.mark.parametrize(("start", "target"), [(0, 1), (1, 0)])
-def test_first_single_maker_order_uses_one_account_observation(market, start, target):
+@pytest.mark.parametrize(("start", "target"), [(0, 1), (1, 0), (3, 1)])
+def test_first_single_maker_order_uses_one_account_observation(market, start, target, monkeypatch):
     owner, symbol = market.owner, market.symbol
+    if start == 3:
+        symbol = market.symbol = "c2703"
+        owner._instruments[symbol] = SimpleNamespace(
+            ExchangeID="DCE", ProductID="c", PriceTick=1, VolumeMultiple=10, ProductClass=td.THOST_FTDC_PC_Futures
+        )
+        owner._quotes[symbol] = fresh_quote(symbol, owner._trading_day)
+        owner._subscription_acks.add(symbol)
     market.volume = start
+    owner.set_audit_context({"execution_id": "E", "trigger_source": "portfolio_calculation"})
+    owner.get_account_assets()
+    owner.set_audit_context({"execution_id": "E", "trigger_source": "trade"})
+    monkeypatch.setattr(owner, "_extend_execution_catalog", lambda *args, **kwargs: False)
     command = UnifiedStandardInput(
         channel_type=owner.channel_type,
         account_config=owner.account_config,
@@ -60,37 +72,40 @@ def test_first_single_maker_order_uses_one_account_observation(market, start, ta
 
     def fill(req, _rid):
         market.calls.append("ReqOrderInsert")
-        market.volume = target
+        market.volume += 1 if target > start else -1
         row = SimpleNamespace(
             TradingDay=owner._trading_day,
             InstrumentID=symbol,
             FrontID=owner._front_id,
             SessionID=owner._session_id,
             OrderRef=req.OrderRef,
-            ExchangeID="SHFE",
-            OrderSysID="20",
+            ExchangeID=owner._instruments[symbol].ExchangeID,
+            OrderSysID=req.OrderRef,
             Direction=req.Direction,
             OrderPriceType=req.OrderPriceType,
             LimitPrice=req.LimitPrice,
             VolumeTotalOriginal=req.VolumeTotalOriginal,
             VolumeTraded=1,
-            OrderStatus=td.THOST_FTDC_OST_AllTraded,
+            OrderStatus=td.THOST_FTDC_OST_AllTraded if market.volume == target else td.THOST_FTDC_OST_Canceled,
             CombOffsetFlag=req.CombOffsetFlag,
         )
         owner._on_order(row)
-        owner._on_trade(SimpleNamespace(**vars(row), TradeID="T20", Price=req.LimitPrice, Volume=1))
+        owner._on_trade(SimpleNamespace(**vars(row), TradeID=req.OrderRef, Price=req.LimitPrice, Volume=1))
         return 0
 
     owner._trader_api.ReqOrderInsert.side_effect = fill
     output = owner._execution_engine().run(command)
     assert output.success, (output.error, output.symbol_results)
     assert market.calls[:3] == ["ReqQryTradingAccount", "ReqQryInvestorPosition", "ReqOrderInsert"]
-    assert market.calls.count("ReqOrderInsert") == 1
+    assert market.calls.count("ReqOrderInsert") == abs(target - start)
     assert "ReqQryOrder" not in market.calls
     result = output.symbol_results[symbol]
     assert result.final_volume == target
-    assert len(result.trades) == 1
-    assert "ReqQryInvestorPosition" in market.calls[3:]
+    assert len(result.trades) == abs(target - start)
+    assert market.calls[3:] == ["ReqOrderInsert"] * (abs(target - start) - 1) + [
+        "ReqQryTradingAccount",
+        "ReqQryInvestorPosition",
+    ]
 
 
 @pytest.mark.parametrize("event", ["trade_during_query", "active_order", "disconnect", "book_invalid"])
@@ -235,4 +250,18 @@ def test_settlement_reads_broker_with_valid_preorder_snapshot(market):
     assert market.calls.count("ReqQryTradingAccount") == 1
     assets, _, error = read_final_position(session, session.get_current_volume)
     assert error is None and assets.available_cash == 90000
+    assert market.calls.count("ReqQryTradingAccount") == 2
+
+
+@pytest.mark.parametrize("change", ["new_execution", "order_return"])
+def test_planning_requeries_when_portfolio_snapshot_is_obsolete(market, change):
+    owner = market.owner
+    owner.set_audit_context({"execution_id": "E", "trigger_source": "portfolio_calculation"})
+    owner.get_account_assets()
+    if change == "order_return":
+        owner._on_order(
+            SimpleNamespace(InstrumentID=market.symbol, OrderRef="18", OrderStatus=td.THOST_FTDC_OST_Canceled)
+        )
+    owner.set_audit_context({"execution_id": "F" if change == "new_execution" else "E"})
+    owner._execution_engine()._read_execution_account_assets(initial=True)
     assert market.calls.count("ReqQryTradingAccount") == 2

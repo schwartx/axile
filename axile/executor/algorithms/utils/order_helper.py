@@ -732,6 +732,44 @@ def _submit_close_open_orders(
         )
         if not completed or (pricing is not None and not closing):
             break
+        from axile.executor.execution_session import ExecutionSession
+
+        if (
+            pricing
+            and closing
+            and isinstance(executor, ExecutionSession)
+            and executor.has_synchronized_idle_positions()
+            and tracker.start_volume is not None
+        ):
+            # 去重后的逐笔成交与所有终态一致，整片已平足时无需再读持仓来决定下一腿。
+            from axile.executor.algorithms.utils.outcome import confirmed_position
+
+            terminal = tracker.get_all_orders()
+            trades = tracker.get_all_trades()
+            if terminal and all(
+                order.filled_volume == sum(t.trade_volume for t in trades if t.order_id == order.order_id)
+                for order in terminal
+            ):
+                observed = confirmed_position(tracker.start_volume, terminal)
+                if observed == slice_target:
+                    break
+                # 大商所普通平仓不分今昨。原可平额度内，只补已撤终态留下的缺口。
+                side = PositionDirection.LONG if direction == OrderDirection.SELL else PositionDirection.SHORT
+                if (
+                    observed is not None
+                    and abs(slice_target) < abs(observed) < abs(current_volume)
+                    and slice_target * observed >= 0
+                    and observed * current_volume > 0
+                    and not getattr(executor, "futures_order", None)
+                    and all(o.extra.get("exchange_id") == "DCE" and o.direction == direction for o in terminal)
+                    and len([p for p in account_assets.positions if p.symbol == symbol]) == 1
+                    and account_assets.available_position_volume(symbol, side) == abs(tracker.start_volume)
+                ):
+                    remaining = min(
+                        _remaining_toward_target(direction, target_volume, observed), abs(slice_target - observed)
+                    )
+                    current_volume = observed
+                    continue
         account_assets = executor.get_account_assets()
         position = tracker.position_for_submission(
             executor.get_current_volume(account_assets), direction, needs_position_detail=not directional

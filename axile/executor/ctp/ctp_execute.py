@@ -216,6 +216,28 @@ def _session_block_message(reason_code: str) -> str:
 class CtpExecutionEngine(ExecutionEngine):
     """CTP 的品种时段筛选与 scoped cancel 编排器。"""
 
+    def _settle_result_positions(self, results: list[AlgorithmResult]) -> list[AlgorithmResult]:
+        owner = self._owner
+        if isinstance(owner, CTPExecutor) and len(results) == 1:
+            result = results[0]
+            snapshot = owner._take_observation("execution")
+            if (
+                snapshot is not None
+                and result.account_assets == snapshot
+                and result.orders
+                and result.success
+                and result.final_volume == owner.get_current_volume(result.symbol, snapshot)
+                and all(
+                    order.is_completed()
+                    and order.filled_volume
+                    == sum(trade.trade_volume for trade in result.trades if trade.order_id == order.order_id)
+                    for order in result.orders
+                )
+            ):
+                self._account_snapshot = snapshot, None
+                return self._reconcile_result_positions(results, snapshot)
+        return super()._settle_result_positions(results)
+
     _planning_positions: tuple[tuple[int, int], UnifiedAccountAssets] | None = None
 
     @override
@@ -224,7 +246,12 @@ class CtpExecutionEngine(ExecutionEngine):
         if not isinstance(owner, CTPExecutor):
             return super()._read_execution_account_assets(initial=initial)
         version = owner._idle_position_version() if initial else None
-        assets = (
+        assets = owner._take_observation("portfolio") if initial else None
+        if assets is not None and owner._extend_execution_catalog(
+            [p.symbol for p in assets.positions], cache_only=False
+        ):
+            assets = None
+        assets = assets or (
             owner.get_account_assets()
             if self.on_planning_assets is None
             else owner._get_account_assets(extend_catalog="allow_fill" if initial else "cache_only")
@@ -283,6 +310,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         self._control_quota_state = AccountControlQuotaState()
         self._validation_catalog: Callable[[], Mapping[str, InstrumentRecord]] | None = None
         self._trader_api = self._market_api = None
+        self._last_observation = None
         self._position_events = 0
         self._awaiting_order_returns: set[str] = set()
         self._trader_spi = self._market_spi = None
@@ -1904,7 +1932,21 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
 
     @override
     def get_account_assets(self) -> UnifiedAccountAssets:
-        return self._get_account_assets()
+        execution_id = self.audit_context.get("execution_id")
+        version = self._idle_position_version() if execution_id else None
+        assets = self._get_account_assets()
+        if version is not None and version == self._idle_position_version():
+            phase = "portfolio" if self.audit_context.get("trigger_source") == "portfolio_calculation" else "execution"
+            self._last_observation = execution_id, phase, version, copy_data(assets, deep=True)
+        else:
+            self._last_observation = None
+        return assets
+
+    def _take_observation(self, phase: str) -> UnifiedAccountAssets | None:
+        cached, self._last_observation = self._last_observation, None
+        if cached and cached[:3] == (self.audit_context.get("execution_id"), phase, self._idle_position_version()):
+            return cached[3]
+        return None
 
     def _get_account_assets(
         self, *, extend_catalog: Literal["allow_fill", "cache_only"] | None = None

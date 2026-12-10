@@ -290,6 +290,11 @@ class ExecutionSession:
             checkpoint=self.handle_termination_checkpoint,
         )
 
+    def has_synchronized_idle_positions(self) -> bool:
+        """渠道已核对账户基线，且没有未决委托或待关联成交。"""
+        version = getattr(self._owner, "_idle_position_version", None)
+        return version is not None and version() is not None
+
     def get_account_assets(self, *, force_refresh: bool = False) -> UnifiedAccountAssets:
         """获取账户资产快照."""
         if not force_refresh and self.cached_position_assets is not None:
