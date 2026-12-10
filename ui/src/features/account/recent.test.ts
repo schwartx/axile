@@ -53,7 +53,9 @@ test('新记录证据缺失显示待确认', () => {
 })
 test('完成逐条保留，明确 NOOP 可以折叠', () => {
   expect(rows([execution(23, 'SUCCEEDED'), execution(22, 'SUCCEEDED')]).rows).toHaveLength(2)
-  expect(rows([execution(23, 'SUCCEEDED', { status: 'NOOP' }), execution(22, 'SUCCEEDED', { status: 'NOOP' })]).rows[0]).toMatchObject({ type: 'noop', count: 2 })
+  const [noop] = rows([execution(23, 'NOOP'), execution(22, 'NOOP')]).rows
+  expect(noop).toMatchObject({ type: 'noop', count: 2 })
+  expect(recentRowText(noop)).toBe('无需调仓 · 连续 2 次')
 })
 test('终止与前置受阻单独分类', () => {
   const result = rows([execution(23, undefined, { task_status: 'TERMINATED' }), execution(22, 'BLOCKED', { error: '当前不在交易时间' })])
@@ -89,11 +91,12 @@ test('清仓 NOOP 和 PARTIAL 沿用清仓标题，不与调仓合并', () => {
   expect(result.rows.map(recentRowText)).toEqual(['无需清仓', '无需调仓', '执行未全部完成'])
 })
 
-test('正常休市跳过保持成功，不合并到失败或普通无需调仓', () => {
+test('全量休市单独显示并保留权益，部分休市的已完成调仓保留原结果', () => {
   const result = rows([
-    execution(24, 'NOOP', { is_success: 1, reason_code: 'COMMON.SESSION.CLOSED', outcome_reason: '1 个品种休市，已跳过', symbol_results: { A: { status: 'NOOP', reason_code: 'COMMON.SESSION.CLOSED' } } }),
+    execution(24, 'NOOP', { is_success: 1, total_asset: 111317.89, reason_code: 'COMMON.SESSION.CLOSED', outcome_reason: '1 个品种休市，已跳过', symbol_results: { A: { status: 'NOOP', reason_code: 'COMMON.SESSION.CLOSED' } } }),
     execution(23, 'SUCCEEDED', { is_success: 1, reason_code: 'COMMON.SESSION.CLOSED', outcome_reason: '1 个品种休市，已跳过', symbol_results: { A: { status: 'NOOP', reason_code: 'COMMON.SESSION.CLOSED' }, B: { status: 'SUCCEEDED' } } }),
   ])
-  expect(result.rows.map(recentRowText)).toEqual(['非交易时段 · 本次已跳过 · 1 个品种休市，已跳过', '调仓完成 · 1 个品种休市，已跳过'])
-  expect(result.rows.every(row => row.type === 'fill')).toBe(true)
+  expect(result.rows.map(recentRowText)).toEqual(['休市跳过 · 1 个品种', '调仓完成 · 1 个品种休市，已跳过'])
+  expect(result.rows[0]).toMatchObject({ type: 'closed', amount: 111317.89, executionId: 'e24' })
+  expect(result.rows[1].type).toBe('fill')
 })
