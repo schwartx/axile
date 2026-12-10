@@ -3,11 +3,11 @@ import { Link } from '@/components/ui/nav'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { InkRewrite } from '@/components/ui/InkRewrite'
 import { usePythonRun } from '@/components/ui/pythonWorkbenchState'
-import { EditLoading, EditSaveBar, Section } from '@/features/account/editUi'
+import { EditLoading, EditSaveBar } from '@/features/account/editUi'
 import { SystemAlertFields } from '@/features/system/SystemAlertFields'
 import { SystemNotificationResult } from '@/features/system/SystemNotificationResult'
 import { useSystemAlert } from '@/features/system/useSystemAlert'
-import { systemAlertKey, systemAlertLabel } from '@/features/system/systemAlertDraft'
+import { systemAlertKey } from '@/features/system/systemAlertDraft'
 import { testFeishu, type TestResult } from '@/lib/api/init'
 
 export function SystemAlertPage() {
@@ -23,20 +23,38 @@ export function SystemAlertPage() {
   if (state.loadError && !draft) return <ErrorNotice intent="read" title="系统告警配置读取失败" error={state.loadError} onRetry={() => void state.reload()} />
   if (!draft || !baseline) return <EditLoading />
   return (
-    <section>
+    <section className="w-full max-w-[960px]">
       <ErrorNotice intent="read" hasData title="系统告警配置读取失败" error={state.loadError} onRetry={state.reload} />
       <h1 className="text-[22px] font-semibold text-ink-1">系统告警</h1>
-      <p className="mt-2 text-[14px] text-ink-2">账户执行异常、总超时或达到已配置的额度预警线时发送。通知配置保存后立即生效。</p>
-      <p className="mt-2 text-[13px] text-ink-3"><InkRewrite text={systemAlertLabel(baseline, state.configured)} tone="label" />{state.dirty ? ' · 当前草稿未保存' : ''}</p>
-      <Section label="通知配置">
-        <div className="md:col-span-2">
-          <SystemAlertFields showModeSelector={false} draft={draft} configured={state.configured} onChange={(patch) => { state.set(patch); state.saveState.clearError() }} disabled={state.saveState.saving || test.running} keyActions={draft.mode === 'default' ? <button type="button" className="cursor-pointer rounded-[9px] border border-line px-4 py-2 text-[14px] disabled:opacity-45" disabled={!test.canRun || state.loading} onClick={() => void test.run()}><InkRewrite text={test.running ? '测试中…' : '测试推送'} tone="label" /></button> : undefined} />
-          {test.result && <p role="status" className={`mt-3 text-[13px] ${test.result.ok ? 'text-ink-2' : 'text-warn'}`}>{test.stale ? '上次测试结果 · ' : ''}{test.result.message}</p>}
-          <Link to="/settings/notification" className="mt-4 inline-flex items-center gap-1 text-[13px] text-ink-3 transition-colors hover:text-accent hover:underline">高级设置 · 自定义执行通知函数 <ExternalLink size={13} aria-hidden /></Link>
+      <p className="mt-1 text-sm text-ink-2">账户执行异常、执行总超时或达到额度预警线时发送通知。</p>
+
+      <section className="mt-6">
+        <h2 className="mb-3 text-[15px] font-semibold">通知配置</h2>
+        <SystemAlertFields compact showModeSelector={false} draft={draft} configured={state.configured}
+          onChange={(patch) => { state.set(patch); state.saveState.clearError() }}
+          disabled={state.saveState.saving || test.running}
+          keyActions={draft.mode === 'default' && (
+            <button type="button" className="shrink-0 cursor-pointer rounded-chip border border-line px-3 py-2 text-[15px] leading-normal text-ink-2 enabled:hover:bg-fill focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-default disabled:opacity-45"
+              disabled={!test.canRun || state.loading} onClick={() => void test.run()}>
+              <InkRewrite text={test.running ? '测试中…' : '测试推送'} tone="label" />
+            </button>
+          )}
+        />
+        {test.result && <p role="status" className={`mt-2 break-words text-[13px] ${test.result.ok ? 'text-ink-2' : 'text-warn'}`}>{test.stale ? '上次测试结果 · ' : ''}{test.result.message}</p>}
+        <div className="mt-3 flex flex-wrap items-center gap-2 text-[13px] text-ink-3">
+          <Link to="/settings/notification" className="inline-flex items-center gap-1 hover:text-accent hover:underline focus-visible:outline-2 focus-visible:outline-accent">
+            自定义执行通知函数 <ExternalLink size={13} aria-hidden />
+          </Link>
+          {baseline.mode === 'function' && <span>{baseline.code.trim() ? '使用中' : '函数未配置'}</span>}
         </div>
-      </Section>
-      <Section label="最近一次真实系统告警"><div className="md:col-span-2"><SystemNotificationResult /></div></Section>
-      <EditSaveBar changes={state.dirty ? ['系统告警配置'] : []} blocked={state.blocked || test.running || state.loading} onCancel={() => { state.restore(); state.saveState.clearError() }} onSave={() => void state.save(!test.running)} saving={state.saveState.saving} error={state.saveState.error} />
+        {state.dirty && <EditSaveBar layout="inline" changes={['系统告警配置']} blocked={state.blocked || test.running || state.loading}
+          onCancel={() => { state.restore(); state.saveState.clearError() }} onSave={() => void state.save(!test.running)} saving={state.saveState.saving} error={state.saveState.error} />}
+      </section>
+
+      <section className="mt-8">
+        <h2 className="mb-2 text-[15px] font-semibold">最近一次告警</h2>
+        <SystemNotificationResult />
+      </section>
     </section>
   )
 }
