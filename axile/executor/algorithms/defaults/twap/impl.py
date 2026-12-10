@@ -60,7 +60,6 @@ from axile.executor.algorithms.utils.trading import (
     create_empty_result,
     create_unconfirmed_start_result,
 )
-from axile.executor.execution_session import position_assets_for_order
 from axile.executor.models.unified_account_assets import is_degraded_snapshot_source
 from axile.executor.models.unified_price import clone_price_data
 from axile.executor.termination import ExecutionTerminated
@@ -273,7 +272,7 @@ def twap(
     symbol = algorithm_input.symbol
     target_volume = algorithm_input.target_volume
 
-    account_assets = position_assets_for_order(executor)
+    account_assets = executor.get_account_assets()
     if is_degraded_snapshot_source(account_assets.source):
         return create_unconfirmed_start_result(
             account_assets, ALGORITHM_NAME, symbol=symbol, target_volume=target_volume
@@ -310,7 +309,7 @@ def twap(
                     {"slice_index": slice_index, "skipped": True, "reason": "原委托撤单受限，继续跟踪"}
                 )
                 continue
-            account_assets = position_assets_for_order(executor)
+            account_assets = executor.get_account_assets()
             current_volume = executor.get_current_volume(account_assets)
             filled = abs(current_volume - start_volume)
             slice_qty = compute_slice_quantity(total_qty, params.slices, slice_index, filled)

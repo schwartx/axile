@@ -6,7 +6,6 @@ from types import SimpleNamespace
 import pytest
 from openctp_ctp import thosttraderapi as td
 
-from axile.executor.execution_session import position_assets_for_order
 from axile.executor.models.unified_input import UnifiedStandardInput
 from axile.executor.models.unified_order import OrderDirection, OrderType
 from tests.unit.executor.ctp.test_requests import _SHANGHAI, _at_clock, _submit_point_executor, config  # noqa: F401
@@ -148,7 +147,8 @@ def test_position_baseline_requires_uninterrupted_idle_account(market, monkeypat
     if event != "disconnect":
         market.volume = 1
         session = engine._create_symbol_session(market.symbol, None)
-        assert session.get_current_volume(position_assets_for_order(session)) == 1
+        session.cached_position_assets = engine._cached_position_assets
+        assert session.get_current_volume(session.get_account_assets()) == 1
         assert market.calls.count("ReqQryInvestorPosition") == 2
 
 
@@ -202,3 +202,37 @@ def test_unknown_native_status_requires_broker_reconciliation(market, monkeypatc
     assert not pending.is_completed()
     assert owner.reconcile_terminal_order(market.symbol, pending.order_id) is None
     assert calls == ["ReqQryOrder", "ReqQryOrder"]
+
+
+def test_custom_algorithm_reads_fresh_cash_even_with_builtin_name(market, monkeypatch):
+    from axile.executor.algorithms.core.base import AlgorithmInput
+    from axile.executor.models.execution_result import AlgorithmResult
+
+    engine = market.owner._execution_engine()
+    engine._read_execution_account_assets(initial=True)
+    assert engine._cached_position_assets() is not None
+    session = engine._create_symbol_session(market.symbol, None)
+
+    def custom(executor, inputs):
+        executor.get_account_assets()
+        return AlgorithmResult(symbol=inputs.symbol)
+
+    monkeypatch.setattr("axile.executor.execution_engine.resolve_algorithm", lambda *_: custom)
+    engine._run_algorithm_with_session(
+        session, "SINGLE-MAKER", AlgorithmInput(symbol=market.symbol, target_volume=0, trade_rule={})
+    )
+    assert market.calls.count("ReqQryTradingAccount") == 2
+
+
+def test_settlement_reads_broker_with_valid_preorder_snapshot(market):
+    from axile.executor.algorithms.utils.final_position import read_final_position
+
+    engine = market.owner._execution_engine()
+    engine._read_execution_account_assets(initial=True)
+    session = engine._create_symbol_session(market.symbol, None)
+    session.cached_position_assets = engine._cached_position_assets
+    session.get_account_assets()
+    assert market.calls.count("ReqQryTradingAccount") == 1
+    assets, _, error = read_final_position(session, session.get_current_volume)
+    assert error is None and assets.available_cash == 90000
+    assert market.calls.count("ReqQryTradingAccount") == 2

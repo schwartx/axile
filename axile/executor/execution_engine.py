@@ -378,7 +378,15 @@ class ExecutionEngine:
     ) -> AlgorithmResult:
         """在单品种执行会话上运行算法."""
         session.trade_rule = dict(algorithm_input.trade_rule)
+        from axile.executor.algorithms.defaults.pov.impl import pov
+        from axile.executor.algorithms.defaults.single_maker.impl import single_maker_callback
+        from axile.executor.algorithms.defaults.twap.impl import twap
+
         algorithm_func = resolve_algorithm(algorithm_name, session)
+        # 仅这些内置实现使用账户快照计算下单持仓；自定义算法可能依赖实时可用资金。
+        session.cached_position_assets = (
+            self._cached_position_assets if algorithm_func in (single_maker_callback, twap, pov) else None
+        )
 
         def run_leg(executor: ExecutorProtocol, leg_input: AlgorithmInput) -> AlgorithmResult:
             return self._run_symbol_algorithm_with_error_capture(
@@ -410,9 +418,7 @@ class ExecutionEngine:
         audit_context: AuditContext | None,
     ) -> ExecutionSession:
         """根据单品种输入创建执行会话."""
-        session = ExecutionSession(owner=self._owner, runtime=self._runtime, symbol=symbol, audit_context=audit_context)
-        session.cached_position_assets = self._cached_position_assets
-        return session
+        return ExecutionSession(owner=self._owner, runtime=self._runtime, symbol=symbol, audit_context=audit_context)
 
     def _cached_position_assets(self) -> UnifiedAccountAssets | None:
         """渠道可提供当前执行中仍可信的持仓快照。"""
