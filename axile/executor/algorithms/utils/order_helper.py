@@ -342,6 +342,7 @@ def submit_and_track_order(
     deadline: float | None = None,
     slice_target: float | None = None,
     leg_order_ids: set[str] | None = None,
+    closing: bool = False,
     **kwargs: Any,
 ) -> UnifiedOrder | None:
     """
@@ -473,6 +474,8 @@ def submit_and_track_order(
         offset_flag=offset_flag if isinstance(offset_flag, str) else None,
         trade_rule=cast("dict[str, Any] | None", kwargs.get("trade_rule")),
         chase_enabled=order_type == OrderType.LIMIT,
+        closing=closing,
+        reduce_only=bool(kwargs.get("reduce_only")),
         submission_deadline=deadline,
     )
 
@@ -642,6 +645,7 @@ def _place_offset_leg(
                 deadline=deadline,
                 slice_target=slice_target,
                 leg_order_ids=leg_order_ids,
+                closing=is_close,
                 **{**leg_kwargs, **extra, **quote_kwargs},
             )
             if order is None:
@@ -878,6 +882,7 @@ def submit_and_track_split_orders(
             deadline=deadline,
             slice_target=slice_target if model == OrderParamModel.DIRECTIONAL else None,
             leg_order_ids=None,
+            closing=current_volume < 0 if direction == OrderDirection.BUY else current_volume > 0,
             **kwargs,
         )
         return [order] if order is not None else []

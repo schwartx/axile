@@ -149,6 +149,7 @@ function submitText(e: ExecutionEvent, units: ActionDisplayUnits, orders: readon
 function chaseText(e: ExecutionEvent, units: ActionDisplayUnits): string {
   const c = asDict(asDict(e.details)?.chase)
   const to = fmtPrice(asNum(c?.to_price), units)
+  if (e.reason_code === 'COMMON.ORDER_DEADLINE_REPRICE') return `到期前改报对手价${to ? ` → @${to}` : ''}`
   const idx = asNum(c?.index)
   const max = asNum(c?.max)
   const seq = idx != null ? `（第 ${idx}${max != null ? `/${max}` : ''} 次）` : ''

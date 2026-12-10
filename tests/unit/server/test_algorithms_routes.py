@@ -39,7 +39,9 @@ def test_parameter_controls_keep_wire_contract(client):
         for field in fields.values():
             if field["type"] in {"integer", "number"}:
                 assert field["x-control"] in {"stepper", "numberflow", "presets", "slider"}
-            if "x-enum-labels" in field:
+            if field["type"] == "array" and "x-enum-labels" in field:
+                assert set(field["items"]["enum"]) == set(field["x-enum-labels"])
+            elif "x-enum-labels" in field:
                 assert field["x-control"] in {"choice", "cards"}
             for preset in field.get("x-presets", []):
                 assert field["minimum"] <= preset <= field["maximum"]
@@ -61,3 +63,5 @@ def test_single_maker_replaces_futures_algorithm_with_shared_options(client):
     fields = maker["params_schema"]["properties"]
     assert fields["close_order_type"]["enum"] == fields["open_order_type"]["enum"] == ["LIMIT", "MARKET"]
     assert fields["on_missing_book"]["enum"] == ["skip", "last", "market"]
+    assert fields["deadline_reprice_enabled"]["x-controls"] == ["order_scope", "lead_seconds", "max_slippage_ticks"]
+    assert maker["default_params"]["order_scope"] == ["close"]

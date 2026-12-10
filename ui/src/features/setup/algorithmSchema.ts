@@ -1,5 +1,7 @@
 export interface AlgorithmParamSchema {
-  type: 'string' | 'integer' | 'number' | 'boolean'
+  type: 'string' | 'integer' | 'number' | 'boolean' | 'array'
+  items?: { enum: string[] }
+  'x-controls'?: string[]
   title?: string
   description?: string
   default?: unknown
@@ -49,8 +51,13 @@ function parseParamSchema(value: unknown): AlgorithmParamSchema | null {
         parsed = { ...number, pattern: string.pattern, type: 'number', decimal: true }
       }
     }
-    if (!parsed || (nullable && parsed.enum)) return null
+    if (!parsed || (nullable && (parsed.enum || parsed.type === 'array'))) return null
     return { ...parsed, ...value, type: parsed.type, nullable: nullable || parsed.nullable, decimal: parsed.decimal }
+  }
+  if (value.type === 'array') {
+    const items = value.items
+    if (!isRecord(items) || !Array.isArray(items.enum) || !items.enum.every((option) => typeof option === 'string')) return null
+    return value as unknown as AlgorithmParamSchema
   }
   if (!['string', 'integer', 'number', 'boolean'].includes(String(value.type))) return null
   if (value.enum !== undefined && !Array.isArray(value.enum)) return null
@@ -66,6 +73,19 @@ export function algorithmSchemaFields(schema: Record<string, unknown>): Algorith
     const parsed = parseParamSchema(raw)
     if (!parsed) return null
     fields.push({ name, schema: parsed, required: required.has(name) })
+  }
+  // 只支持一级开关组。自定义 schema 声明有歧义时交给 JSON 编辑器，避免吞掉字段。
+  const members = new Set<string>()
+  const byName = new Map(fields.map((field) => [field.name, field.schema]))
+  for (const field of fields) {
+    const names = field.schema['x-controls']
+    if (names === undefined) continue
+    if (field.schema.type !== 'boolean' || field.schema.nullable || !Array.isArray(names)) return null
+    for (const name of names) {
+      const child = byName.get(name)
+      if (!child || child['x-controls'] !== undefined || members.has(name)) return null
+      members.add(name)
+    }
   }
   return fields.sort((a, b) => (a.schema['x-order'] ?? 100) - (b.schema['x-order'] ?? 100))
 }
@@ -114,6 +134,9 @@ function validateNumericParam(value: number | string, spec: AlgorithmParamSchema
 
 function validateParamValue(value: unknown, spec: AlgorithmParamSchema, label: string): string | null {
   switch (spec.type) {
+    case 'array':
+      return Array.isArray(value) && value.every((item) => spec.items?.enum.includes(item)) && new Set(value).size === value.length
+        ? null : `${label}包含无效或重复的选项`
     case 'boolean': return typeof value === 'boolean' ? null : `${label}必须是布尔值`
     case 'string': return typeof value === 'string' ? null : `${label}必须是字符串`
     case 'integer':

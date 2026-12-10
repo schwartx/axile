@@ -91,6 +91,8 @@ def _coerce_order_direction(direction: object) -> OrderDirection | None:
 def _chase_place_kwargs(chase_info: dict[str, Any]) -> dict[str, Any]:
     """从追价上下文恢复换单时必须保留的开平与交易规则。"""
     kwargs: dict[str, Any] = {}
+    if chase_info.get("reduce_only"):
+        kwargs["reduce_only"] = True
     position_side = chase_info.get("position_side")
     if position_side:
         kwargs["position_side"] = position_side
@@ -145,6 +147,9 @@ class ChaseConfig:
     cancel_confirm_timeout: float = 3.0
     market_fallback_enabled: bool = True
     price_strategy: str = "PASSIVE"
+    deadline_reprice_scope: tuple[str, ...] = ()
+    lead_seconds: int = 0
+    max_slippage_ticks: int = 0
 
     @classmethod
     def from_params(cls, params: object, *, price_strategy: str = "PASSIVE") -> "ChaseConfig | None":
@@ -351,6 +356,8 @@ class OrderTracker:
         trade_rule: dict[str, Any] | None = None,
         chase_enabled: bool = True,
         submission_deadline: float | None = None,
+        closing: bool = False,
+        reduce_only: bool = False,
     ) -> None:
         """
         将新订单纳入当前跟踪器。
@@ -389,6 +396,8 @@ class OrderTracker:
                 "target_volume": target_volume,
                 "current_volume": current_volume,
                 "original_price": order.price,
+                "reduce_only": reduce_only,
+                "deadline_reprice": ("close" if closing else "open") in self.chase_config.deadline_reprice_scope,
                 "chase_count": 0,
                 "last_chase_time": 0.0,
                 "position_side": position_side,
@@ -1196,140 +1205,193 @@ class OrderTracker:
         orders_to_chase = self._get_orders_needing_chase()
 
         for order_id, order, chase_info in orders_to_chase:
-            symbol = chase_info["symbol"]
-            direction = chase_info["direction"]
+            final = self._deadline_reprice_due(chase_info, self.clock.time())
+            self._replace_limit_order(order_id, order, chase_info, final=final)
 
-            # 追价前取「可用盘口」：陈旧则刷新行情快照，避免据冻住的 WS 快照追出越点差的 taker 价。
-            latest_price = self._usable_price(symbol)
-            if latest_price is None or self._submission_expired(chase_info):
-                continue
+        self._fallback_to_market_order()
 
-            new_price = _chase_price(latest_price, direction, self.chase_config.price_strategy)
-            if new_price <= 0 or new_price == order.price:
-                continue
+    def _deadline_reprice_due(self, info: dict[str, Any], now: float) -> bool:
+        deadline = info.get("submission_deadline")
+        return bool(
+            info.get("deadline_reprice")
+            and self.chase_config
+            and deadline is not None
+            and 0 < deadline - now <= self.chase_config.lead_seconds
+        )
 
+    def _replacement_price(self, quote: UnifiedPriceData | None, info: dict[str, Any], final: bool) -> float:
+        assert self.chase_config is not None
+        direction = info["direction"]
+        if not final:
+            return _chase_price(quote, direction, self.chase_config.price_strategy)
+        if quote is None or not quote.book_valid:
+            return 0.0
+        bid = _chase_price(quote, OrderDirection.BUY, "PASSIVE")
+        ask = _chase_price(quote, OrderDirection.SELL, "PASSIVE")
+        tick_size = self.executor.get_tick_size()
+        if not bid or not ask or not tick_size or not isfinite(tick_size) or tick_size <= 0:
+            return 0.0
+        tick = Decimal(str(tick_size))
+        if Decimal(str(ask)) - Decimal(str(bid)) != tick:
+            return 0.0
+        original = Decimal(str(info["original_price"]))
+        adverse = Decimal(str(ask)) - original if direction == OrderDirection.BUY else original - Decimal(str(bid))
+        if adverse > self.chase_config.max_slippage_ticks * tick:
+            return 0.0
+        return ask if direction == OrderDirection.BUY else bid
+
+    def _replace_limit_order(
+        self, order_id: str, order: UnifiedOrder, chase_info: dict[str, Any], *, final: bool
+    ) -> None:
+        assert self.chase_config is not None
+        symbol = chase_info["symbol"]
+
+        # 追价前取「可用盘口」：陈旧则刷新行情快照，避免据冻住的 WS 快照追出越点差的 taker 价。
+        latest_price = self._usable_price(symbol)
+        if latest_price is None:
+            return
+
+        new_price = self._replacement_price(latest_price, chase_info, final)
+        if new_price <= 0 or new_price == order.price or self._submission_expired(chase_info):
+            return
+
+        if final:
+            chase_info["reprice_attempted"] = True
+            self._logger.info(f"到期前改报对手价 {symbol}: {order.price} -> {new_price}")
+        else:
             self._logger.info(
-                f"追单 {symbol}: "
-                f"价格 {order.price} -> {new_price}, "
+                f"追单 {symbol}: 价格 {order.price} -> {new_price}, "
                 f"追单次数 {chase_info['chase_count'] + 1}/{self.chase_config.max_count}"
             )
 
-            try:
-                # 撤单与新单提交之间存在一个短暂空窗；在这段时间里必须压住
-                # “所有订单都完成”的信号，否则等待方会提早退出。
-                with self.lock:
-                    self._chasing_order_id = order_id
+        try:
+            # 撤单与新单提交之间存在一个短暂空窗；在这段时间里必须压住
+            # “所有订单都完成”的信号，否则等待方会提早退出。
+            with self.lock:
+                self._chasing_order_id = order_id
 
-                self.executor.cancel_order(order_id)
+            self.executor.cancel_order(order_id)
 
-                # 必须确认旧单真的进入终态后才能下新单。``cancel_order`` 返回 True
-                # 各渠道语义并不一致：同步 REST 可能表示交易所已受理，而部分渠道只是
-                # 「撤单请求已投递到 bridge」；在撤单尚未
-                # 生效时就下新单，会出现新旧单同时在场的双份敞口。
-                if not self._await_cancel_confirmed(order_id, deadline=chase_info.get("submission_deadline")):
-                    self._logger.warning(
-                        f"追单放弃 {symbol}: 撤单未在 "
-                        f"{self.chase_config.cancel_confirm_timeout}s 内确认，保留旧单不换单"
-                    )
-                    self.executor.emit_audit_event(
-                        event_type=ExecutionEventType.ORDER_SUBMITTED,
-                        status=ExecutionEventStatus.WARNING,
-                        reason_family=ExecutionReasonFamily.EXECUTION_STRATEGY,
-                        reason_code="COMMON.ORDER_CHASE_CANCEL_UNCONFIRMED",
-                        symbol=symbol,
-                        order_id=order_id,
-                        details={
-                            "chase": {
-                                "index": chase_info["chase_count"] + 1,
-                                "max": self.chase_config.max_count,
-                                "from_price": float(order.price),
-                                "to_price": float(new_price),
-                                "prev_order_id": order_id,
-                                "timeout": float(self.chase_config.cancel_confirm_timeout),
-                            }
-                        },
-                    )
-                    continue
+            # 必须确认旧单真的进入终态后才能下新单。``cancel_order`` 返回 True
+            # 各渠道语义并不一致：同步 REST 可能表示交易所已受理，而部分渠道只是
+            # 「撤单请求已投递到 bridge」；在撤单尚未
+            # 生效时就下新单，会出现新旧单同时在场的双份敞口。
+            if not self._await_cancel_confirmed(order_id, deadline=chase_info.get("submission_deadline")):
+                self._logger.warning(
+                    f"追单放弃 {symbol}: 撤单未在 {self.chase_config.cancel_confirm_timeout}s 内确认，保留旧单不换单"
+                )
+                self.executor.emit_audit_event(
+                    event_type=ExecutionEventType.ORDER_SUBMITTED,
+                    status=ExecutionEventStatus.WARNING,
+                    reason_family=ExecutionReasonFamily.EXECUTION_STRATEGY,
+                    reason_code="COMMON.ORDER_CHASE_CANCEL_UNCONFIRMED",
+                    symbol=symbol,
+                    order_id=order_id,
+                    details={
+                        "chase": {
+                            "index": 1 if final else chase_info["chase_count"] + 1,
+                            "max": 1 if final else self.chase_config.max_count,
+                            "from_price": float(order.price),
+                            "to_price": float(new_price),
+                            "prev_order_id": order_id,
+                            "timeout": float(self.chase_config.cancel_confirm_timeout),
+                        }
+                    },
+                )
+                return
 
-                # 剩余量必须在撤单确认之后再算：确认前的快照默认「旧单已死」，
-                # 而撤单生效前旧单仍可能继续成交，据此下单会多挂。
-                order = self._latest_known_order(order_id, order)
-                remaining_volume = self._get_effective_remaining_volume(order_id, order)
-                if remaining_volume > 0 and not self._submission_expired(chase_info):
-                    # 撤单确认可能耗时并接收新行情；换单必须重新定价并携带实际报价证据。
-                    latest_price = clone_price_data(self._usable_price(symbol))
-                    new_price = _chase_price(latest_price, direction, self.chase_config.price_strategy)
-                    if new_price <= 0:
-                        message = "追单失败：撤单确认后行情不可用或追单价格缺失"
-                        self._set_order_error(order_id, message)
-                        self.executor.emit_audit_event(
-                            event_type=ExecutionEventType.ORDER_TERMINAL,
-                            status=ExecutionEventStatus.ERROR,
-                            reason_family=ExecutionReasonFamily.EXECUTION_STRATEGY,
-                            reason_code="COMMON.ORDER_CHASE_MARKET_DATA_UNAVAILABLE",
-                            symbol=symbol,
-                            order_id=order_id,
-                            details={"chase": {"remaining_volume": float(remaining_volume)}, "message": message},
-                        )
-                        continue
-                    kwargs = _chase_place_kwargs(chase_info)
+            self._submit_confirmed_replacement(order_id, order, chase_info, final=final)
 
-                    self.require_saved_orders()
-                    if self._submission_expired(chase_info):
-                        continue
-                    new_order = self.executor.place_order(
-                        direction,
-                        OrderType.LIMIT,
-                        remaining_volume,
-                        new_price,
-                        market_data=latest_price,
-                        **kwargs,
-                    )
-
-                    chase_index = chase_info["chase_count"] + 1
-                    with self.lock:
-                        self._chase_info.pop(order_id, None)
-                    self._register_order(
-                        new_order, {**chase_info, "chase_count": chase_index, "last_chase_time": self.clock.time()}
-                    )
-                    self.executor.emit_audit_event(
-                        event_type=ExecutionEventType.ORDER_SUBMITTED,
-                        status=ExecutionEventStatus.INFO,
-                        reason_family=ExecutionReasonFamily.EXECUTION_STRATEGY,
-                        reason_code="COMMON.ORDER_CHASE",
-                        symbol=symbol,
-                        order_id=new_order.order_id,
-                        details={
-                            "chase": {
-                                "index": chase_index,
-                                "max": self.chase_config.max_count,
-                                "from_price": float(order.price),
-                                "to_price": float(new_price),
-                                "remaining_volume": float(remaining_volume),
-                                "prev_order_id": order_id,
-                            }
-                        },
-                    )
-                    self._set_order_error(order_id, None)
-
-            except CancelNotAllowedError as exc:
-                self._record_cancel_restriction(order_id, chase_info, exc)
-            except (MemoryError, ExecutionTerminated):
+        except CancelNotAllowedError as exc:
+            self._record_cancel_restriction(order_id, chase_info, exc)
+        except (MemoryError, ExecutionTerminated):
+            raise
+        except RECOVERABLE_ALGORITHM_EXCEPTIONS as exc:
+            if isinstance(exc, (MemoryError, ExecutionTerminated)) or bool(
+                getattr(exc, "requires_session_recovery", False)
+            ):
                 raise
-            except RECOVERABLE_ALGORITHM_EXCEPTIONS as exc:
-                if isinstance(exc, (MemoryError, ExecutionTerminated)) or bool(
-                    getattr(exc, "requires_session_recovery", False)
-                ):
-                    raise
-                self._logger.error(f"追单失败 {symbol}: {exc}")
-                self.record_exception(exc, "追单", order_id=order_id)
-            finally:
-                with self.lock:
-                    self._chasing_order_id = None
-                    if not self.pending_orders and not self._fallback_submitting:
-                        self.all_done_event.set()
+            self._logger.error(f"追单失败 {symbol}: {exc}")
+            self.record_exception(exc, "追单", order_id=order_id)
+        finally:
+            with self.lock:
+                self._chasing_order_id = None
+                if not self.pending_orders and not self._fallback_submitting:
+                    self.all_done_event.set()
 
-        self._fallback_to_market_order()
+    def _submit_confirmed_replacement(
+        self, order_id: str, order: UnifiedOrder, chase_info: dict[str, Any], *, final: bool
+    ) -> None:
+        assert self.chase_config is not None
+        symbol = chase_info["symbol"]
+        direction = chase_info["direction"]
+        # 剩余量必须在撤单确认之后再算：确认前的快照默认「旧单已死」，
+        # 而撤单生效前旧单仍可能继续成交，据此下单会多挂。
+        order = self._latest_known_order(order_id, order)
+        if final and order.status != OrderStatus.CANCELED:
+            return
+        remaining_volume = self._get_effective_remaining_volume(order_id, order)
+        if remaining_volume > 0 and not self._submission_expired(chase_info):
+            # 撤单确认可能耗时并接收新行情；换单必须重新定价并携带实际报价证据。
+            latest_price = clone_price_data(self._usable_price(symbol))
+            new_price = self._replacement_price(latest_price, chase_info, final)
+            if new_price <= 0:
+                message = (
+                    "到期改报：撤单后盘口不符合价格条件" if final else "追单失败：撤单确认后行情不可用或追单价格缺失"
+                )
+                self._set_order_error(order_id, message)
+                self.executor.emit_audit_event(
+                    event_type=ExecutionEventType.ORDER_TERMINAL,
+                    status=ExecutionEventStatus.ERROR,
+                    reason_family=ExecutionReasonFamily.EXECUTION_STRATEGY,
+                    reason_code="COMMON.ORDER_DEADLINE_PRICE_CHANGED"
+                    if final
+                    else "COMMON.ORDER_CHASE_MARKET_DATA_UNAVAILABLE",
+                    symbol=symbol,
+                    order_id=order_id,
+                    details={"chase": {"remaining_volume": float(remaining_volume)}, "message": message},
+                )
+                return
+            kwargs = _chase_place_kwargs(chase_info)
+
+            self.require_saved_orders()
+            if self._submission_expired(chase_info):
+                return
+            new_order = self.executor.place_order(
+                direction,
+                OrderType.LIMIT,
+                remaining_volume,
+                new_price,
+                market_data=latest_price,
+                **kwargs,
+            )
+
+            chase_index = chase_info["chase_count"] + 1
+            with self.lock:
+                self._chase_info.pop(order_id, None)
+            self._register_order(
+                new_order,
+                None if final else {**chase_info, "chase_count": chase_index, "last_chase_time": self.clock.time()},
+            )
+            self.executor.emit_audit_event(
+                event_type=ExecutionEventType.ORDER_SUBMITTED,
+                status=ExecutionEventStatus.INFO,
+                reason_family=ExecutionReasonFamily.EXECUTION_STRATEGY,
+                reason_code="COMMON.ORDER_DEADLINE_REPRICE" if final else "COMMON.ORDER_CHASE",
+                symbol=symbol,
+                order_id=new_order.order_id,
+                details={
+                    "chase": {
+                        "index": 1 if final else chase_index,
+                        "max": 1 if final else self.chase_config.max_count,
+                        "from_price": float(order.price),
+                        "to_price": float(new_price),
+                        "remaining_volume": float(remaining_volume),
+                        "prev_order_id": order_id,
+                    }
+                },
+            )
+            self._set_order_error(order_id, None)
 
     def _get_orders_needing_chase(
         self,
@@ -1355,7 +1417,11 @@ class OrderTracker:
                 info = self._chase_info[order_id]
                 symbol = info["symbol"]
 
-                if self._submission_expired(info):
+                if self._submission_expired(info) or info.get("reprice_attempted"):
+                    continue
+                if self._deadline_reprice_due(info, current_time):
+                    if current_time >= info.get("cancel_blocked_until", 0):
+                        result.append((order_id, order, info))
                     continue
 
                 if info["chase_count"] >= self.chase_config.max_count:

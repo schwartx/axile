@@ -113,6 +113,28 @@ class SingleMakerParams(BaseAlgorithmParams, ChaseParamsMixin):
         ),
     ] = field(default="skip")
 
+    deadline_reprice_enabled: Annotated[
+        bool,
+        Meta(
+            title="到期前改报对手价",
+            description="本方限价挂单在截止前确认撤单后，以对手限价补报一次。仅在买卖价差为一跳时生效。",
+            extra_json_schema={"x-order": 21, "x-controls": ["order_scope", "lead_seconds", "max_slippage_ticks"]},
+        ),
+    ] = False
+    order_scope: Annotated[
+        list[Literal["open", "close"]],
+        Meta(
+            title="适用订单",
+            extra_json_schema={"x-enum-labels": {"open": "开仓（含加仓）", "close": "平仓（含减仓）"}},
+        ),
+    ] = field(default_factory=lambda: ["close"])
+    lead_seconds: Annotated[
+        int, Meta(ge=1, title="提前多久改报", extra_json_schema={"x-unit": "秒", "x-control": "stepper"})
+    ] = 10
+    max_slippage_ticks: Annotated[
+        int, Meta(ge=0, title="相对首次挂价最多让价", extra_json_schema={"x-unit": "跳", "x-control": "stepper"})
+    ] = 1
+
     def __str__(self) -> str:
         """便于记录日志的字符串表示."""
         return (
@@ -126,6 +148,13 @@ class SingleMakerParams(BaseAlgorithmParams, ChaseParamsMixin):
     def validate(self) -> None:
         """在输入入口检查本对象的业务约束。"""
         super().validate()
+        if self.deadline_reprice_enabled:
+            if not self.order_scope:
+                raise ValueError("到期前改报对手价至少需要选择一种适用订单")
+            if self.lead_seconds >= self.max_wait_seconds:
+                raise ValueError("提前改报时间必须小于最大等待")
+            if self.chase_enabled and self.market_fallback_enabled:
+                raise ValueError("到期前改报对手价与追单市价兜底不能同时启用")
 
 
 def _limit_price(
@@ -250,7 +279,14 @@ def single_maker_callback(
     price_strategy = str(algorithm_input.trade_rule.get("price", params.price_strategy)).upper()
     chase_config = ChaseConfig.from_params(params, price_strategy=price_strategy)
 
-    executor.logger.info(f"追单配置: {chase_config is not None}")
+    if params.deadline_reprice_enabled and price_strategy == "PASSIVE":
+        if chase_config is None:
+            chase_config = ChaseConfig(max_count=0, market_fallback_enabled=False)
+        chase_config.deadline_reprice_scope = tuple(params.order_scope)
+        chase_config.lead_seconds = params.lead_seconds
+        chase_config.max_slippage_ticks = params.max_slippage_ticks
+
+    executor.logger.info(f"追单配置: {params.chase_enabled}")
 
     account_assets = executor.get_account_assets()
     log_debug = getattr(executor.logger, "debug", executor.logger.info)
@@ -381,6 +417,6 @@ def single_maker_callback(
             "orders_generated": len(orders),
             "trades_generated": len(trades),
             "total_asset": account_assets.total_asset,
-            "chase_enabled": chase_config is not None,
+            "chase_enabled": params.chase_enabled,
         },
     )

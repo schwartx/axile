@@ -368,6 +368,10 @@ def test_single_maker_params_expose_execution_defaults() -> None:
     params = SingleMakerParams()
 
     assert to_payload(params) == {
+        "deadline_reprice_enabled": False,
+        "order_scope": ["close"],
+        "lead_seconds": 10,
+        "max_slippage_ticks": 1,
         "chase_enabled": False,
         "chase_ticks": 1,
         "max_chase_count": 5,
@@ -643,3 +647,57 @@ def test_single_maker_propagates_interruptions(monkeypatch, stage, error_type):
     assert raised.value is error
     assert executor.order_callbacks == []
     assert executor.trade_callbacks == []
+
+
+def test_single_maker_closes_with_deadline_limit_and_chase_disabled(monkeypatch):
+    clock = ClockStub()
+    clock.current = 1000
+    monkeypatch.setattr("axile.executor.algorithms.utils.clock._default_clock", clock)
+    executor = _FuturesExecutor(TradeChannel("ctp"))
+    executor.short_today = 0
+    original_quote = executor.get_market_data()
+
+    def snapshot():
+        return copy_data(original_quote, update={"bids": [(3200, 10)], "timestamp": int(clock.time() * 1000)})
+
+    monkeypatch.setattr(executor, "get_market_data", snapshot)
+    monkeypatch.setattr(executor, "get_tick_size", lambda: 1, raising=False)
+    fill = executor.place_order
+
+    def place(direction, order_type, volume, price, **kwargs):
+        if executor.orders:
+            assert price == 3201 and clock.time() == 1003
+            return fill(direction, order_type, volume, price, **kwargs)
+        assert price == 3200
+        order = UnifiedOrder(
+            order_id="passive",
+            symbol=executor.symbol,
+            direction=direction,
+            order_type=order_type,
+            volume=volume,
+            price=price,
+            status=OrderStatus.SUBMITTED,
+            filled_volume=0,
+            avg_price=0,
+        )
+        executor.orders.append(order)
+        return order
+
+    def cancel(order_id):
+        assert order_id == "passive"
+        for callback in executor.order_callbacks:
+            callback(copy_data(executor.orders[0], update={"status": OrderStatus.CANCELED}))
+        return True
+
+    monkeypatch.setattr(executor, "place_order", place)
+    monkeypatch.setattr(executor, "cancel_order", cancel)
+    params = SingleMakerParams(
+        price_strategy="PASSIVE", deadline_reprice_enabled=True, lead_seconds=2, max_wait_seconds=5
+    )
+    result = single_maker_callback(
+        cast("ExecutorProtocol", executor),
+        AlgorithmInput(symbol=executor.symbol, target_volume=0, trade_rule={}, params=params),
+    )
+    assert result.status == ExecutionStatus.SUCCEEDED
+    assert result.final_volume == 0
+    assert len(executor.orders) == 2

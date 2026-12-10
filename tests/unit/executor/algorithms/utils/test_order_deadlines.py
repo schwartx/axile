@@ -111,3 +111,96 @@ def test_fallback_batch_checks_deadline_before_each_child(monkeypatch) -> None:
 
     assert submitted_at == pytest.approx([0, 0.6])
     assert executor._placed == 2
+
+
+@pytest.mark.parametrize(
+    "closing,post_cancel_ask,filled,delay,expected_volume",
+    [
+        (False, 10.01, 40, 1, 60),
+        (True, 10.01, 0, 1, 0),
+        (False, 10.02, 0, 1, 0),
+        (False, 10.01, 100, 1, 0),
+        (False, 10.01, 0, 3, 0),
+    ],
+)
+def test_deadline_reprice_rechecks_residual_book_and_time(
+    monkeypatch, closing, post_cancel_ask, filled, delay, expected_volume
+):
+    clock = ClockStub()
+    executor = _ChaseExecutor()
+    config = ChaseConfig(
+        max_count=0,
+        market_fallback_enabled=False,
+        deadline_reprice_scope=("open",),
+        lead_seconds=3,
+        max_slippage_ticks=1,
+    )
+    tracker = OrderTracker(executor=executor, clock=clock, chase_config=config)
+    executor.tracker = tracker
+    order = _build_pending_order("first")
+    quote = copy_data(_wide_spread_price(order.symbol), update={"bids": [(10, 100)], "asks": [(10.01, 100)]})
+    tracker.add_order(order, direction=OrderDirection.BUY, closing=closing, submission_deadline=10)
+    monkeypatch.setattr(tracker, "_usable_price", lambda _: quote)
+
+    def cancel(_):
+        clock.sleep(delay)
+        quote.asks = [(post_cancel_ask, 100)]
+        tracker.on_order_update(copy_data(order, update={"status": OrderStatus.CANCELED, "filled_volume": filled}))
+        return True
+
+    monkeypatch.setattr(executor, "cancel_order", cancel)
+    clock.sleep(6)
+    tracker._check_and_chase()
+    assert order.order_id in tracker.pending_orders
+    clock.sleep(1)
+    tracker._check_and_chase()
+    tracker._check_and_chase()
+    if expected_volume:
+        new_order = tracker.pending_orders["chase-1"]
+        assert (new_order.volume, new_order.price) == (expected_volume, 10.01)
+        assert executor.emitted[-1]["reason_code"] == "COMMON.ORDER_DEADLINE_REPRICE"
+    else:
+        assert executor._placed == 0
+    if closing:
+        assert order.order_id in tracker.pending_orders
+
+
+@pytest.mark.parametrize(("bid", "ask"), [(10.01, 10.02), (10, 10.02)])
+def test_deadline_reprice_keeps_queue_when_cap_or_spread_exceeded(monkeypatch, bid, ask):
+    executor = _ChaseExecutor()
+    tracker = OrderTracker(
+        executor=executor,
+        clock=ClockStub(),
+        chase_config=ChaseConfig(
+            deadline_reprice_scope=("close",), lead_seconds=2, max_slippage_ticks=1, market_fallback_enabled=False
+        ),
+    )
+    order = _build_pending_order("existing")
+    tracker.add_order(order, direction=OrderDirection.BUY, closing=True, submission_deadline=2)
+    quote = copy_data(_wide_spread_price(order.symbol), update={"bids": [(bid, 100)], "asks": [(ask, 100)]})
+    monkeypatch.setattr(tracker, "_usable_price", lambda _: quote)
+    cancel = MagicMock()
+    monkeypatch.setattr(executor, "cancel_order", cancel)
+    tracker._check_and_chase()
+    cancel.assert_not_called()
+
+
+def test_deadline_sell_waits_for_cancel_confirmation(monkeypatch):
+    clock = ClockStub()
+    executor = _UnconfirmedCancelExecutor()
+    tracker = OrderTracker(
+        executor=executor,
+        clock=clock,
+        chase_config=ChaseConfig(
+            deadline_reprice_scope=("close",), lead_seconds=2, max_slippage_ticks=1, market_fallback_enabled=False
+        ),
+    )
+    executor.tracker = tracker
+    order = copy_data(_build_pending_order("sell"), update={"direction": OrderDirection.SELL})
+    tracker.add_order(order, closing=True, submission_deadline=2)
+    quote = copy_data(_wide_spread_price(order.symbol), update={"bids": [(9.99, 100)], "asks": [(10, 100)]})
+    monkeypatch.setattr(tracker, "_usable_price", lambda _: quote)
+    tracker._check_and_chase()
+    assert clock.time() == pytest.approx(2)
+    assert executor._placed == 0
+    assert order.order_id in tracker.pending_orders

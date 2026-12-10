@@ -56,6 +56,11 @@ export function validateAlgorithmParams(params: Record<string, unknown>, method?
     return `下单价格（price_strategy）必须是 PASSIVE 或 ACTIVE`
   }
   if (method === 'SINGLE-MAKER') {
+    if (effective.deadline_reprice_enabled === true) {
+      if (Array.isArray(effective.order_scope) && !effective.order_scope.length) return '到期前改报对手价至少需要选择一种适用订单'
+      if ((effectiveNum('lead_seconds') ?? 10) >= (effectiveNum('max_wait_seconds') ?? 60)) return '提前改报时间必须小于最大等待'
+      if (effective.chase_enabled && (effective.market_fallback_enabled ?? true)) return '到期前改报对手价与追单市价兜底不能同时启用'
+    }
     for (const key of ['close_order_type', 'open_order_type'] as const) {
       if (has(key) && params[key] !== 'LIMIT' && params[key] !== 'MARKET') {
         return `${key === 'close_order_type' ? '平仓订单' : '开仓订单'}（${key}）必须是 LIMIT 或 MARKET`

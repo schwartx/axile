@@ -107,3 +107,13 @@ test('服务端百分比与枚举显示元数据', async () => {
   expect(12.5 / display.scale).toBe(0.125)
   expect(algorithmFieldOptions({ type: 'string', enum: ['ACTIVE'], 'x-enum-labels': { ACTIVE: '后端新名称' } })).toEqual([{ value: 'ACTIVE', label: '后端新名称' }])
 })
+
+
+test('枚举数组支持多选；重复归属的字段改用 JSON 编辑', () => {
+  const scope = { type: 'array', items: { enum: ['a', 'b'] } }
+  const schema = { type: 'object', properties: { scope } }
+  expect(validateAlgorithmSchemaParams({ scope: ['a', 'b'] }, schema)).toBeNull()
+  expect(validateAlgorithmSchemaParams({ scope: ['c'] }, schema)).toContain('无效')
+  const owner = { type: 'boolean', 'x-controls': ['scope'] }
+  expect(algorithmSchemaFields({ type: 'object', properties: { scope, one: owner, two: owner } })).toBeNull()
+})
