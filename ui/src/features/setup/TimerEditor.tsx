@@ -548,7 +548,7 @@ export function TimerEditor({ tradeChannel, scheduleChannel = tradeChannel, sche
   // 高度链决定、与左列内容解耦，两列各自内部滚动，页面本身不滚。常挂载：关自动
   // 调仓时显示提示而非整列消失，避免开关切换引发布局跳动。step 布局：底部通栏。
   const previewPanel = layout === 'page' ? (
-    <aside className="flex min-w-0 flex-col rounded-[14px] border border-line bg-surface px-4 py-3.5 min-[1120px]:min-h-0">
+    <aside className="flex min-w-0 flex-col rounded-[14px] bg-card px-4 py-3.5 min-[1120px]:min-h-0">
       <div className="flex-none">{previewHeader}</div>
       <div
         ref={previewListRef}

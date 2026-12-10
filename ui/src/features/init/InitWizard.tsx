@@ -453,7 +453,7 @@ export function InitWizard({
                 lead={copy.confirmLead}
               >
                 <div className="max-w-[560px]">
-                  <dl className="rounded-[14px] border border-line bg-surface px-4 py-2 text-[15px]">
+                  <dl className="rounded-[14px] bg-card px-4 py-2 text-[15px]">
                     {[
                       [
                         '执行告警',
@@ -472,7 +472,7 @@ export function InitWizard({
                     ))}
                   </dl>
 
-                  <details className="mt-4 rounded-[14px] border border-line bg-surface px-4 py-3">
+                  <details className="mt-4 rounded-[14px] bg-card px-4 py-3">
                     <summary className="cursor-pointer text-[15px] text-ink-2">
                       高级选项（一般保持默认）
                     </summary>

@@ -27,7 +27,7 @@ export function AmountInput({ value, onChange, unit, ariaLabel, autoFocus, requi
     aria-label={ariaLabel} aria-invalid={invalid || undefined} aria-describedby={[hintId, describedBy].filter(Boolean).join(' ')} autoFocus={autoFocus} required={required} disabled={disabled}
     className={`num min-w-0 py-2 text-sm text-ink-1 ${inlineHint
       ? 'flex-1 bg-transparent outline-none'
-      : 'w-full rounded-md border border-line bg-surface px-3 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent disabled:opacity-45 aria-invalid:border-warn'}`}
+      : 'w-full rounded-md border border-line bg-field px-3 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent disabled:opacity-45 aria-invalid:border-warn'}`}
     value={value} onChange={event => onChange(event.target.value)} />
   const hintText = hint ? `${hint}${unit}` : ''
   const hintLabel = <span id={hintId} role="status" aria-label="金额量级" title={inlineHint && hintText ? hintText : undefined}
@@ -39,7 +39,7 @@ export function AmountInput({ value, onChange, unit, ariaLabel, autoFocus, requi
 
   return <span className="grid min-w-0 gap-1">
     <span className="flex min-w-0 items-center gap-2">
-      {inlineHint ? <span className={`flex min-w-0 flex-1 items-center rounded-md border bg-surface px-3 focus-within:outline-2 focus-within:-outline-offset-2 focus-within:outline-accent has-disabled:opacity-45 ${invalid ? 'border-warn' : 'border-line'}`}>
+      {inlineHint ? <span className={`flex min-w-0 flex-1 items-center rounded-md border bg-field px-3 focus-within:outline-2 focus-within:-outline-offset-2 focus-within:outline-accent has-disabled:opacity-45 ${invalid ? 'border-warn' : 'border-line'}`}>
         {inputField}
         {hintLabel}
       </span> : inputField}

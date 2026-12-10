@@ -372,7 +372,7 @@ export function MacTimePicker({
           setOpen(false)
           triggerRef.current?.focus()
         }}
-        className={`select-pop-in fixed z-50 flex ${compact ? 'gap-1.5 p-2' : 'gap-2 p-2.5'} rounded-[14px] border border-line bg-surface shadow-[0_12px_32px_rgba(0,0,0,0.18)]`}
+        className={`select-pop-in fixed z-50 flex ${compact ? 'gap-1.5 p-2' : 'gap-2 p-2.5'} rounded-[14px] border border-line bg-popover shadow-[0_12px_32px_rgba(0,0,0,0.18)]`}
         style={{ top: pos.top, left: pos.left }}
       >
         <div className="flex flex-col items-center">

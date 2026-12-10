@@ -73,7 +73,7 @@ export function CopyAccountDialog({ accountId, name, isStarted, isBusy, open, on
         <p className="mt-2 text-sm text-ink-2">仅复制配置和当前组合绑定，不复制执行历史，新账户默认暂停。旧账户历史保留；新收益曲线从新账户自身首个有效资产观测开始。</p>
         <p className="mt-2 text-sm text-ink-3">暂停只停止自动调度；旧账户仍可手动执行或重新启动。选择“创建并归档原账户”后，原账户保留配置和历史，退出日常运行；归档不会平仓或撤单。</p>
         <label className="mt-4 block text-sm text-ink-2" htmlFor={`copy-account-name-${accountId}`}>新账户名称</label>
-        <input id={`copy-account-name-${accountId}`} className="mt-1 w-full rounded-lg border border-line bg-surface px-3 py-2 text-ink-1" disabled={copying || createdId != null} value={copyName} onChange={(event) => setCopyName(event.target.value)} />
+        <input id={`copy-account-name-${accountId}`} className="mt-1 w-full rounded-lg border border-line bg-field px-3 py-2 text-ink-1" disabled={copying || createdId != null} value={copyName} onChange={(event) => setCopyName(event.target.value)} />
         {isStarted && <p className="mt-3 text-sm text-warn">请先暂停旧账户的自动调度。</p>}
         {isBusy && <p className="mt-3 text-sm text-warn">请等待当前执行及排队任务结束。</p>}
         {createdId != null && archiveOriginal && !copying && <p className="mt-3 text-sm text-ink-2">新账户已创建，原账户归档尚未确认。重试只归档原账户，不会重复创建。</p>}

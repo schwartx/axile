@@ -89,7 +89,7 @@ export function LeverageInput({
 
   return (
     <div
-      className={`flex overflow-hidden border ${compact ? 'h-7 rounded-md bg-transparent' : 'h-10 rounded-[9px] bg-surface'} ${
+      className={`flex overflow-hidden border ${compact ? 'h-7 rounded-md bg-transparent' : 'h-10 rounded-[9px] bg-field'} ${
         invalid ? 'border-warn focus-within:border-warn' : compact
           ? 'border-transparent hover:border-ink-3/25 contrast:border-border-strong focus-within:border-ink-2'
           : 'border-ink-3/30 contrast:border-border-strong focus-within:border-ink-2'

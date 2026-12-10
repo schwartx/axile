@@ -28,7 +28,7 @@ export function WarningPanel({ items, announcement, onDismiss }: {
   return createPortal(<>
     <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">{announcement && <span key={announcement.id}>{announcement.text}</span>}</div>
     {items.length > 0 && <section aria-labelledby={titleId}
-      className="fixed right-3 top-16 z-30 flex max-h-[60dvh] w-[380px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-[14px] border border-line bg-surface text-ink-1 shadow-[0_12px_40px_rgba(0,0,0,0.18)] sm:right-5">
+      className="fixed right-3 top-16 z-30 flex max-h-[60dvh] w-[380px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-[14px] border border-line bg-popover text-ink-1 shadow-[0_12px_40px_rgba(0,0,0,0.18)] sm:right-5">
       <header className="flex shrink-0 items-center gap-2 border-b border-line px-4 py-3">
         <TriangleAlert size={17} className="shrink-0 text-warn" aria-hidden />
         <h2 id={titleId} className="flex-1 text-[14px] font-semibold">流控预警{items.length > 1 ? ` · ${items.length}` : ''}</h2>

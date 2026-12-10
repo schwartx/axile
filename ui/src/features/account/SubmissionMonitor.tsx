@@ -54,8 +54,8 @@ export function SubmissionMonitor({ accountId, live }: { accountId: number; live
     </p>)}
     {current?.warnings.map(event => <p key={event.event_uid} className="num text-xs text-warn">{event.metric === 'order_calls' ? '报单调用' : '报撤合计'}预警：触发时 {event.value}/{event.limit} · {new Date(event.occurred_at_ms).toLocaleTimeString('zh-CN', { timeZone: event.timezone })}</p>)}
     <div className="grid grid-cols-2 gap-3">
-      <label className="text-xs text-ink-2">报单调用阈值<input aria-label="报单调用阈值" inputMode="numeric" placeholder="留空关闭" value={order} disabled={!data || busy} onChange={event => setOrder(event.target.value)} className="mt-1 h-8 w-full rounded-[7px] border border-line bg-surface px-2 text-sm outline-none focus:border-accent" /></label>
-      <label className="text-xs text-ink-2">报撤合计阈值<input aria-label="报撤合计阈值" inputMode="numeric" placeholder="留空关闭" value={combined} disabled={!data || busy} onChange={event => setCombined(event.target.value)} className="mt-1 h-8 w-full rounded-[7px] border border-line bg-surface px-2 text-sm outline-none focus:border-accent" /></label>
+      <label className="text-xs text-ink-2">报单调用阈值<input aria-label="报单调用阈值" inputMode="numeric" placeholder="留空关闭" value={order} disabled={!data || busy} onChange={event => setOrder(event.target.value)} className="mt-1 h-8 w-full rounded-[7px] border border-line bg-field px-2 text-sm outline-none focus:border-accent" /></label>
+      <label className="text-xs text-ink-2">报撤合计阈值<input aria-label="报撤合计阈值" inputMode="numeric" placeholder="留空关闭" value={combined} disabled={!data || busy} onChange={event => setCombined(event.target.value)} className="mt-1 h-8 w-full rounded-[7px] border border-line bg-field px-2 text-sm outline-none focus:border-accent" /></label>
     </div>
     <button type="button" disabled={!dirty || busy} onClick={() => void save()} className="text-[13px] text-accent disabled:text-ink-3">{busy ? '正在保存…' : '保存监测阈值'}</button>
     {error && <p role="alert" className="text-xs text-warn">{error} <button type="button" onClick={() => setAttempt(value => value + 1)} className="text-accent">重新读取</button></p>}

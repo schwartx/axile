@@ -97,7 +97,7 @@ export function Segmented<T extends string>({
         ref={thumbRef}
         aria-hidden
         hidden={activeIndex < 0}
-        className={`absolute left-0 z-0 shadow-sm ${highlight === 'accent' ? 'bg-accent-mid' : 'bg-surface'} ${sz.thumb} ${
+        className={`absolute left-0 z-0 shadow-sm ${highlight === 'accent' ? 'bg-selection-emphasis' : 'bg-selection'} ${sz.thumb} ${
           previousIndex.current >= 0 && activeIndex >= 0
             ? 'transition-[transform,width] duration-200 ease-[cubic-bezier(.32,.72,0,1)] motion-reduce:transition-none'
             : ''

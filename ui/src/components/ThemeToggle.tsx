@@ -75,7 +75,7 @@ function PaletteMenu({ onSelect }: { onSelect: () => void }) {
       <span className="flex-1">主题色</span>
     </button>
     {expanded && <div ref={menu} role="menu" aria-label="主题色"
-      className="absolute right-full top-0 z-10 w-32 rounded-xl border border-line bg-surface p-1.5 shadow-card"
+      className="absolute right-full top-0 z-10 w-32 rounded-xl border border-line bg-popover p-1.5 shadow-card"
       onKeyDown={(event) => {
         if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
         event.preventDefault()
@@ -153,7 +153,7 @@ export function ThemeToggle() {
       {open && (
         <div
           role="menu"
-          className="absolute right-0 z-[37] mt-1.5 min-w-[150px] rounded-xl border border-line bg-surface p-1.5 shadow-[0_12px_32px_rgba(0,0,0,0.16)]"
+          className="absolute right-0 z-[37] mt-1.5 min-w-[150px] rounded-xl border border-line bg-popover p-1.5 shadow-[0_12px_32px_rgba(0,0,0,0.16)]"
         >
           {OPTIONS.map((o) => (
             <button

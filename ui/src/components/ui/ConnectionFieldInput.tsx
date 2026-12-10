@@ -103,7 +103,7 @@ export const ConnectionFieldInput = forwardRef<HTMLInputElement, Props>(function
       <div
         className={flat
           ? `border-b transition-colors duration-150 focus-within:border-accent ${message ? 'border-warn' : value ? 'border-transparent' : 'border-line'}`
-          : `rounded-[8px] border bg-surface px-3.5 pt-2 pb-2 transition-colors duration-150 focus-within:border-accent ${message ? 'border-warn' : 'border-line'}`}
+          : `rounded-[8px] border bg-field px-3.5 pt-2 pb-2 transition-colors duration-150 focus-within:border-accent ${message ? 'border-warn' : 'border-line'}`}
         onClick={() => inputRef.current?.focus()}
       >
         <label htmlFor={id} className="block text-[13px] leading-4 text-ink-2">

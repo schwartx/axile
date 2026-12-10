@@ -32,7 +32,7 @@ const GAP = 6
 
 /** 触发器不变样式（边框/底色/焦点/圆角）；布局（内距/字号/宽度）由 layout 决定。 */
 const TRIGGER_BASE =
-  'inline-flex items-center gap-2 rounded-[9px] border border-ink-3/30 contrast:border-border-strong bg-surface ' +
+  'inline-flex items-center gap-2 rounded-[9px] border border-ink-3/30 contrast:border-border-strong bg-field ' +
   'text-ink-1 cursor-pointer outline-none transition-colors focus:border-accent ' +
   'disabled:cursor-not-allowed disabled:opacity-45'
 
@@ -313,7 +313,7 @@ export function Select<T>({
             role={floating ? 'dialog' : undefined}
             aria-label={floating ? floatingTitle : undefined}
             onKeyDown={event => { if (floating && event.key === 'Escape') close(true) }}
-            className={`${open ? 'select-pop-in' : 'select-pop-out'} fixed z-50 flex flex-col overflow-hidden rounded-[11px] border border-line contrast:border-border-strong bg-surface shadow-card`}
+            className={`${open ? 'select-pop-in' : 'select-pop-out'} fixed z-50 flex flex-col overflow-hidden rounded-[11px] border border-line contrast:border-border-strong bg-popover shadow-card`}
             onAnimationEnd={() => {
               if (!open) setMounted(false)
             }}
@@ -380,7 +380,7 @@ export function Select<T>({
                       }}
                       onClick={() => choose(o)}
                       className={`flex cursor-pointer items-start gap-2 rounded-[7px] px-2.5 py-2 text-[14px] ${
-                        isActive ? 'bg-bg-subtle' : ''
+                        isActive ? 'bg-option-hover' : ''
                       } ${isSelected ? 'font-[550] text-ink-1' : 'text-ink-2'}`}
                     >
                       <svg

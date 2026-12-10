@@ -145,7 +145,7 @@ export function SymbolTagInput({
   return (
     <div>
       <div
-        className={`flex min-w-0 cursor-text flex-wrap content-start items-center rounded-[9px] border focus-within:border-accent ${invalid ? 'border-warn' : 'border-ink-3/25 contrast:border-border-strong'} ${compact ? 'h-[76px] gap-1 overflow-y-auto bg-bg px-2.5 py-1.5' : 'min-h-[88px] gap-1.5 bg-surface px-3 py-2.5'}`}
+        className={`flex min-w-0 cursor-text flex-wrap content-start items-center rounded-[9px] border focus-within:border-accent ${invalid ? 'border-warn' : 'border-ink-3/25 contrast:border-border-strong'} ${compact ? 'h-[76px] gap-1 overflow-y-auto bg-bg px-2.5 py-1.5' : 'min-h-[88px] gap-1.5 bg-field px-3 py-2.5'}`}
         onClick={() => inputRef.current?.focus()}
       >
         {value.map((symbol) => (
@@ -205,7 +205,7 @@ export function SymbolTagInput({
           onPaste={handlePaste}
         />
       </div>
-      {showSuggestions && createPortal(<div ref={panel} className="select-pop-in fixed z-50 overflow-y-auto overscroll-contain rounded-lg border border-line bg-surface p-1 text-ink-1 shadow-card">
+      {showSuggestions && createPortal(<div ref={panel} className="select-pop-in fixed z-50 overflow-y-auto overscroll-contain rounded-lg border border-line bg-popover p-1 text-ink-1 shadow-card">
         <ProductOptions compact id={id} matches={matches} active={active} pick={code => void commit(code)} />
       </div>, document.body)}
       {error && <p role="alert" className="mt-1 text-xs text-warn">{error}</p>}

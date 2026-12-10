@@ -89,7 +89,7 @@ function ChannelToolbox({ accountId, tools }: { accountId: number; tools: Accoun
     {createPortal(
       <div ref={panelRef} id={id} role="dialog" aria-modal={false} aria-label="工具箱" tabIndex={-1}
         hidden={!open}
-        className={`fixed z-30 ${open ? 'flex' : 'hidden'} max-h-[calc(100dvh-1rem)] w-[21rem] max-w-[calc(100vw-1rem)] flex-col overflow-hidden rounded-xl border border-border-strong bg-surface text-ink-1 shadow-[0_6px_18px_rgba(0,0,0,0.28)]`}
+        className={`fixed z-30 ${open ? 'flex' : 'hidden'} max-h-[calc(100dvh-1rem)] w-[21rem] max-w-[calc(100vw-1rem)] flex-col overflow-hidden rounded-xl border border-border-strong bg-popover text-ink-1 shadow-[0_6px_18px_rgba(0,0,0,0.28)]`}
         style={position ? { left: position.x, top: position.y } : { right: 20, top: (triggerRef.current?.getBoundingClientRect().bottom ?? 48) + 10 }}
         onKeyDown={event => {
           if (event.key !== 'Escape' || event.defaultPrevented) return

@@ -29,7 +29,7 @@ function DisplayPreview() {
     <p className="mt-1 text-xs text-ink-2">次要文字 · 持仓与收益概览</p>
     <p className="mt-1 text-xs text-ink-3">辅助文字 · 仅用于显示效果预览</p>
     <div className="mt-5 flex flex-wrap items-center gap-3 text-sm">
-      <span className="rounded-lg border border-ink-3/30 contrast:border-border-strong bg-surface px-3 py-1.5 text-ink-2">输入边界示例</span>
+      <span className="rounded-lg border border-ink-3/30 contrast:border-border-strong bg-field px-3 py-1.5 text-ink-2">输入边界示例</span>
       <span className="rounded-lg border border-accent bg-accent-soft px-3 py-1.5 text-accent">✓ 已选中</span>
       <span className="text-accent">● 运行中</span>
       <span className="rounded bg-warn-soft px-2 py-1 text-warn">△ 警告</span>

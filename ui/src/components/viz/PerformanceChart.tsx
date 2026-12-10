@@ -461,7 +461,7 @@ function CanvasPerformanceChart({ data, executionIndex, daily, backtestMode, sca
           showHover(null); setBindingTime(null)
           return chartAxis(scene.current)
         }} onChange={setReturnRange} />
-      <div ref={tip} role="tooltip" className={`pointer-events-none absolute z-10 hidden w-[260px] max-w-[calc(100%-16px)] rounded border border-line bg-surface px-3 py-2 text-xs shadow-sm ${hover != null && !drag.current && !cursor && selection?.kind !== 'execution' ? 'block' : ''}`}>
+      <div ref={tip} role="tooltip" className={`pointer-events-none absolute z-10 hidden w-[260px] max-w-[calc(100%-16px)] rounded border border-line bg-popover px-3 py-2 text-xs shadow-sm ${hover != null && !drag.current && !cursor && selection?.kind !== 'execution' ? 'block' : ''}`}>
         {bindingTime != null && binding ? <>
           <div className="break-words font-medium">{bindingName}</div>
           <div className="mt-2 text-ink-3">{binding.binding.time.replace('T', ' ')}<br />→ {binding.end.replace('T', ' ')}</div>

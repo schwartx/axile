@@ -15,14 +15,14 @@ import { MOTION_LAYOUT } from '@/lib/viewTransition'
 
 /** 与入口卡 / 工作台顶栏同款的壳（圆角·边·底·内边距）。 */
 const SHELL =
-  'rounded-[12px] border border-line bg-surface px-4 py-3.5'
+  'rounded-[12px] bg-card px-4 py-3.5'
 
 export const TEXT =
-  'w-full rounded-[9px] border border-ink-3/25 bg-surface px-3 py-2 text-[15px] outline-none focus:border-accent'
+  'w-full rounded-[9px] border border-ink-3/25 bg-field px-3 py-2 text-[15px] outline-none focus:border-accent'
 export const NUM =
-  'w-24 rounded-[9px] border border-ink-3/25 bg-surface px-3 py-1.5 num text-right text-[15px] outline-none focus:border-accent'
+  'w-24 rounded-[9px] border border-ink-3/25 bg-field px-3 py-1.5 num text-right text-[15px] outline-none focus:border-accent'
 export const AREA =
-  'w-full rounded-[9px] border border-ink-3/25 bg-surface px-3 py-2 font-mono text-[14px] leading-6 outline-none focus:border-accent'
+  'w-full rounded-[9px] border border-ink-3/25 bg-field px-3 py-2 font-mono text-[14px] leading-6 outline-none focus:border-accent'
 
 /** 加载骨架。 */
 export function EditLoading({

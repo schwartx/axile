@@ -130,7 +130,7 @@ function DayStrip({
               onClick={() => onToggle(d)}
               className={`flex h-8 w-8 items-center justify-center rounded-full text-[13.5px] font-[640] ${CHIP_T} ${
                 active
-                  ? 'bg-accent text-on-accent'
+                  ? 'bg-accent-solid text-on-accent'
                   : customized
                     ? 'bg-fill text-ink-3 hover:text-ink-1'
                     : 'bg-fill text-ink-2 hover:bg-border-strong/35'
@@ -358,7 +358,7 @@ export function TimerAdvanced({ market, rules, selectedId, onChangeRules }: Time
   )
 
   return (
-    <div className="flex items-stretch overflow-hidden rounded-[14px] border border-line bg-surface">
+    <div className="flex items-stretch overflow-hidden rounded-[14px] bg-card">
       <div className="min-w-0 flex-1">{surface}</div>
       {catalog}
     </div>
@@ -370,7 +370,7 @@ export function TimerAdvanced({ market, rules, selectedId, onChangeRules }: Time
  */
 export function TimerCustom({ rawCron, rawErr, onRawCron }: TimerCustomProps) {
   return (
-    <div className="flex flex-col rounded-[14px] border border-line bg-surface px-5 py-5">
+    <div className="flex flex-col rounded-[14px] bg-card px-5 py-5">
       {/* 不重复「自定义执行节奏」标题：tab 名与页首 synopsis 已表达，只留格式提示。 */}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-3">
         <span>北京时间 · 每条规则包含分、时、日、月、星期；多条使用 | 分隔</span>

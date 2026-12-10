@@ -105,7 +105,7 @@ export function ConnectionFieldCandidates({
       id={`${id}-paste-candidates`}
       role="dialog"
       aria-label={`${label}本次粘贴候选`}
-      className="select-pop-in fixed z-[60] overflow-hidden rounded-[8px] border border-line bg-surface p-2 shadow-card"
+      className="select-pop-in fixed z-[60] overflow-hidden rounded-[8px] border border-line bg-popover p-2 shadow-card"
       style={{ left: position.left, top: position.top, width: position.width }}
     >
       <div className="flex min-h-8 items-center justify-between gap-2 px-1.5">

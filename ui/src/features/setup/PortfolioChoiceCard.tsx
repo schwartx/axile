@@ -33,7 +33,7 @@ export function PortfolioChoiceCard({ portfolio, selected, onSelect, onPreview }
     : '尚无目标持仓'
 
   return (
-    <div className={`relative rounded-[14px] border transition-colors motion-reduce:transition-none ${selected ? 'border-accent bg-accent-soft shadow-[inset_0_0_0_1px_var(--color-accent)]' : 'border-line bg-surface hover:border-ink-3/30'}`}>
+    <div className={`relative rounded-[14px] transition-colors motion-reduce:transition-none ${selected ? 'bg-accent-soft' : 'bg-card hover:bg-card-hover'}`}>
       <button
         type="button"
         aria-pressed={selected}

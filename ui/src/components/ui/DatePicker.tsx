@@ -138,7 +138,7 @@ export function DatePicker({ value, onChange, ariaLabel, describedBy, min, max, 
     </>}
     <div ref={panel} id={id} popover="auto" role="dialog" aria-label={ariaLabel + '日历'}
       onToggle={event => setOpen(event.newState === 'open')} onKeyDown={onKeyDown}
-      className="fixed inset-auto m-0 overflow-y-auto rounded-xl border border-line bg-surface p-3 text-ink-1 shadow-card">
+      className="fixed inset-auto m-0 overflow-y-auto rounded-xl border border-line bg-popover p-3 text-ink-1 shadow-card">
       <div className="mb-2 flex items-center justify-between gap-2">
         <span aria-live="polite" className="pl-1 text-[13px] font-medium">{monthLabel}</span>
         <div className="flex gap-1">

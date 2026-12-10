@@ -75,7 +75,7 @@ export function FuturesClosePolicyEditor({ value, capability, onChange, compact 
           </Tooltip>
         </div>
         <button type="button" className="cursor-pointer text-sm text-ink-2" onClick={() => setOpen(false)}>取消</button>
-        <button type="button" className="shrink-0 cursor-pointer rounded-lg bg-accent px-3 py-1.5 text-sm text-on-accent" onClick={() => { onChange(draft); setOpen(false) }}>完成</button>
+        <button type="button" className="shrink-0 cursor-pointer rounded-lg bg-accent-solid px-3 py-1.5 text-sm text-on-accent" onClick={() => { onChange(draft); setOpen(false) }}>完成</button>
       </div>}>
       <div className="flex min-h-0 flex-1 flex-col gap-3">
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">

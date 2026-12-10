@@ -66,7 +66,7 @@ export function ProductPicker({ products, selected, onChange, disabled }: {
           }} />
       </div>
       {suggestionOpen && <div
-        className="absolute inset-x-0 top-full z-10 mt-1 rounded-lg border border-line bg-surface p-1 shadow-md">
+        className="absolute inset-x-0 top-full z-10 mt-1 rounded-lg border border-line bg-popover p-1 shadow-md">
         <ProductOptions id={id} matches={matches} active={active} pick={pick} />
       </div>}
     </div>

@@ -14,7 +14,7 @@ import { cashFlowTimeError, cashFlowTimestamp } from '@/features/account/cashFlo
 import { useRemountFade } from '@/lib/viewTransition'
 
 const button = 'rounded-md border border-line px-3 py-1.5 text-sm text-ink-2 hover:bg-fill focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-45'
-const input = 'w-full rounded-md border border-line bg-surface px-3 py-2 text-sm text-ink-1 focus-visible:outline-2 focus-visible:outline-accent'
+const input = 'w-full rounded-md border border-line bg-field px-3 py-2 text-sm text-ink-1 focus-visible:outline-2 focus-visible:outline-accent'
 
 /** 账户权益旁的出入金入口与流水弹窗；资金搬家保持中性色。 */
 export function CashFlowPanel({ accountId }: { accountId: number }) {

@@ -93,3 +93,7 @@ test('调仓信号按组合市场决定是否展示空头，默认倍数来自�
   expect(html).toContain('>1.5×<')
   expect(html).not.toContain('空 1×')
 })
+
+test('当前账户卡提供带置顶状态的独立按钮', () => {
+  expect(render([])).toMatch(/<button[^>]*aria-label="置顶账户 test"[^>]*aria-pressed="false"/)
+})

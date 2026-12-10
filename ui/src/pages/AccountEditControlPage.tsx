@@ -469,11 +469,8 @@ function ControlOperationRow({
     onChange(normalizedOperationOverride(next))
   }
   const zoneText = open ? 'text-ink-3' : 'text-ink-2'
-  // 悬浮光晕：hover 判定挂在不动的外层（底部 2px 占位 + 负 margin 抵消，布局净零），
-  // 位移作用在内层卡片——否则卡片上移逃出光标 → hover 失效回落 → 再 hover，边缘自激抖动。
   return (
-    <div className="group/card -mb-0.5 pb-0.5">
-    <div className="rounded-[12px] border border-line bg-surface transition-[transform,border-color] duration-150 group-hover/card:-translate-y-0.5 group-hover/card:border-border-strong motion-reduce:transition-none motion-reduce:group-hover/card:translate-y-0">
+    <div className="rounded-[12px] bg-card hover:bg-card-hover">
       <button type="button" className="w-full cursor-pointer border-0 bg-transparent px-4 py-3 text-left" onClick={onToggle} aria-expanded={open}>
         {/* 三区横排撑满卡宽，跨卡片列对齐成「隐形的表」；展开时摘要降级为 ink-3 实时图例，不收起 */}
         <div className="flex flex-wrap items-baseline gap-x-6 gap-y-1">
@@ -521,7 +518,6 @@ function ControlOperationRow({
           </div>
         </div>
       </div>
-    </div>
     </div>
   )
 }
@@ -723,7 +719,7 @@ export function AccountEditControlPage() {
       </EditSynopsis>
 
       <Section label="预设方案">
-        <div className="rounded-[12px] border border-line bg-surface px-4 py-3 md:col-span-2">
+        <div className="rounded-[12px] bg-card px-4 py-3 md:col-span-2">
           <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
             <div className="flex flex-none items-center gap-3">
             <span className="text-[13px] text-ink-2">当前方案</span>
@@ -769,9 +765,7 @@ export function AccountEditControlPage() {
               const preset = model.preset_policy.groups[group.key]
               const current = resolveAccountControlScope(preset, custom)
               return (
-                <div key={group.key} className="group/card -mb-0.5 pb-0.5">
-                {/* 悬浮光晕：hover 判定在不动的外层，位移在内层卡片（防边缘自激抖动，同操作卡） */}
-                <div className="rounded-[12px] border border-line bg-surface transition-[transform,border-color] duration-150 group-hover/card:-translate-y-0.5 group-hover/card:border-border-strong motion-reduce:transition-none motion-reduce:group-hover/card:translate-y-0">
+                <div key={group.key} className="rounded-[12px] bg-card hover:bg-card-hover">
                   <button type="button" className="w-full cursor-pointer border-0 bg-transparent px-4 py-3 text-left" onClick={() => setOpenKey(open ? null : key)} aria-expanded={open}>
                     {/* 与操作卡同家族：标题 | 摘要 | 已改 ⌄ 单行横排；描述挪进展开区 */}
                     <div className="flex flex-wrap items-baseline gap-x-6 gap-y-1">
@@ -784,7 +778,6 @@ export function AccountEditControlPage() {
                     </div>
                   </button>
                   <div inert={!open} className={`grid transition-[grid-template-rows] duration-200 motion-reduce:transition-none ${open ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'}`}><div className="min-h-0 overflow-hidden"><div className="border-t border-line px-4 pb-3"><p className="pt-3 text-[13px] text-ink-3">{group.description}</p><ControlScopeEditor label="共同限制" preset={preset} custom={custom} onChange={(next) => setOverride((currentOverride) => { const groups = { ...currentOverride.groups }; if (next) groups[group.key] = next; else delete groups[group.key]; return { ...currentOverride, groups } })} /></div></div></div>
-                </div>
                 </div>
               )
             })}

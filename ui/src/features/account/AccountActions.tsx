@@ -199,7 +199,7 @@ export function AccountActions(props: AccountActionsProps) {
         </button>
         {menuMounted && (
           <div
-            className={`${menuOpen ? 'select-pop-in' : 'select-pop-out'} absolute right-0 z-[37] mt-1.5 min-w-[170px] rounded-xl border border-line bg-surface p-1.5 shadow-[0_12px_32px_rgba(0,0,0,0.16)]`}
+            className={`${menuOpen ? 'select-pop-in' : 'select-pop-out'} absolute right-0 z-[37] mt-1.5 min-w-[170px] rounded-xl border border-line bg-popover p-1.5 shadow-[0_12px_32px_rgba(0,0,0,0.16)]`}
             onAnimationEnd={() => {
               if (!menuOpen) setMenuMounted(false)
             }}

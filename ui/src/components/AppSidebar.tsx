@@ -2,10 +2,17 @@ import { SIGNAL_CHANNEL } from '@/features/signal/signalData'
 import { useEffect, useLayoutEffect, useRef, useState, type ComponentType, type CSSProperties, type ReactNode, type RefObject } from 'react'
 import { matchPath, useLocation } from 'react-router'
 import {
+  Activity,
+  Bell,
   BellRing,
+  ChartCandlestick,
   CircleUserRound,
+  Clock,
+  Coins,
   FolderPlus,
   Layers,
+  LayoutDashboard,
+  Link2,
   Settings2,
   UserRoundPlus,
   Wallet,
@@ -34,7 +41,7 @@ const DEFAULT_WIDTH = 184
 const MIN_WIDTH = 160
 const MAX_WIDTH = 320
 const RAIL_WIDTH = 56
-const RAIL_LINK = 'relative grid size-9 shrink-0 cursor-pointer place-items-center rounded-full hover:bg-fill hover:text-ink-1 focus-visible:outline-2 focus-visible:outline-accent'
+const RAIL_LINK = 'app-rail-link relative grid size-9 shrink-0 cursor-pointer place-items-center rounded-full hover:bg-fill hover:text-ink-1 focus-visible:outline-2 focus-visible:outline-accent'
 const RAIL_ACTIVE = 'bg-fill text-ink-1'
 const ACCOUNT_POPOVER_ID = 'sidebar-account-navigation'
 
@@ -165,7 +172,7 @@ function SidebarRail({ accountName, accountLinks }: { accountName: string | null
         </button>
       </Tooltip>
       <div id={ACCOUNT_POPOVER_ID} ref={panel} popover="auto" onToggle={placeAccountPanel}
-        className="fixed inset-auto left-16 m-0 max-h-[calc(100dvh-1rem)] w-60 overflow-y-auto rounded-xl border border-line bg-surface p-2 text-ink-1 shadow-[0_12px_32px_rgba(0,0,0,0.16)]">
+        className="fixed inset-auto left-16 m-0 max-h-[calc(100dvh-1rem)] w-60 overflow-y-auto rounded-xl border border-line bg-popover p-2 text-ink-1 shadow-[0_12px_32px_rgba(0,0,0,0.16)]">
         <div className="mb-1 border-b border-line px-2.5 pt-1 pb-2 text-sm font-semibold break-words">{accountName}</div>
         {accountLinks}
       </div>
@@ -184,9 +191,9 @@ function NavItem({ item, dense = false }: { item: NavItemSpec; dense?: boolean }
   const Icon = item.icon
   const content = (
     <>
-      {/* 游标：贴左缘的青色指示条，跨入口滑移（共享元素 FLIP）——「当前位置」是仪表上的游标，不是高亮块。 */}
+      {/* 信号青使用沿左缘滑移的指示条。 */}
       {active && (
-        <span aria-hidden className="absolute top-1 bottom-1 left-0 w-[2.5px] rounded-full bg-accent" style={activeMarkerStyle} />
+        <span aria-hidden className="app-nav-marker absolute top-1 bottom-1 left-0 w-[2.5px] rounded-full bg-accent" style={activeMarkerStyle} />
       )}
       <span className="relative z-[1] flex items-center gap-2.5">
         {Icon && <Icon size={16} aria-hidden />}
@@ -208,7 +215,7 @@ function NavItem({ item, dense = false }: { item: NavItemSpec; dense?: boolean }
       to={item.to}
       viewTransition={!sameAccountSettings}
       aria-current={active ? 'page' : undefined}
-      className={`relative flex items-center gap-2 px-2.5 text-[14px] transition-[height,color] duration-200 motion-reduce:transition-none ${dense ? 'h-[30px]' : 'h-8.5'} ${
+      className={`app-nav-link relative flex items-center gap-2 px-2.5 text-[14px] transition-[height,color] duration-200 motion-reduce:transition-none ${dense ? 'h-[30px]' : 'h-8.5'} ${
         active ? 'font-[550] text-ink-1' : 'text-ink-2 hover:text-ink-1'
       }`}
     >
@@ -345,12 +352,11 @@ export function AppSidebar({
     setSidebarCompact(false)
   }, [setSidebarCompact])
 
-  // 账户段条目不带图标：归属已由「身份块头 + 左缘线 + 缩进」表达，段内保持素净。
   const signalAccount = activeAccount?.trade_channel === SIGNAL_CHANNEL
   const accountOverview: NavItemSpec[] = [
-    { label: '账户概览', to: accountPath(), active: exact(accountPath()) },
+    { label: '账户概览', icon: LayoutDashboard, to: accountPath(), active: exact(accountPath()) },
     ...(signalAccount ? [
-      { label: '信号记录', to: accountPath('/signals'), active: exact(accountPath('/signals')) },
+      { label: '信号记录', icon: Activity, to: accountPath('/signals'), active: exact(accountPath('/signals')) },
     ] : [
       { label: '持仓明细', to: accountPath('/holdings'), active: exact(accountPath('/holdings')) },
       {
@@ -365,18 +371,18 @@ export function AppSidebar({
     { label: '连接设置', to: accountPath('/edit/connection'), active: exact(accountPath('/edit/connection')) },
   ]
   const accountExecution: NavItemSpec[] = [
-    { label: '定时任务', to: accountPath('/edit/timer'), active: exact(accountPath('/edit/timer')) },
+    { label: '定时任务', icon: Clock, to: accountPath('/edit/timer'), active: exact(accountPath('/edit/timer')) },
     { label: '执行算法', to: accountPath('/edit/algorithm'), active: exact(accountPath('/edit/algorithm')) },
     { label: '执行流控', to: accountPath('/edit/control'), active: exact(accountPath('/edit/control')) },
-    { label: '绑定组合', to: accountPath('/edit/portfolio'), active: exact(accountPath('/edit/portfolio')) },
+    { label: '绑定组合', icon: Link2, to: accountPath('/edit/portfolio'), active: exact(accountPath('/edit/portfolio')) },
   ]
   const accountLinks = <>
     <div>{accountOverview.map(item => <NavItem key={item.label} item={item} dense={denseNav} />)}</div>
     {signalAccount ? <NavSection compact dense={denseNav} label="设置">
-      <NavItem item={{ label: '行情设置', to: accountPath('/edit/quotes'), active: exact(accountPath('/edit/quotes')) }} dense={denseNav} />
-      <NavItem item={{ label: '资金与持仓', to: accountPath('/edit/assets'), active: exact(accountPath('/edit/assets')) }} dense={denseNav} />
+      <NavItem item={{ label: '行情设置', icon: ChartCandlestick, to: accountPath('/edit/quotes'), active: exact(accountPath('/edit/quotes')) }} dense={denseNav} />
+      <NavItem item={{ label: '资金与持仓', icon: Coins, to: accountPath('/edit/assets'), active: exact(accountPath('/edit/assets')) }} dense={denseNav} />
       <NavItem item={accountExecution[0]} dense={denseNav} />
-      <NavItem item={{ label: '通知', to: accountPath('/edit/notification'), active: exact(accountPath('/edit/notification')) }} dense={denseNav} />
+      <NavItem item={{ label: '通知', icon: Bell, to: accountPath('/edit/notification'), active: exact(accountPath('/edit/notification')) }} dense={denseNav} />
       <NavItem item={accountExecution[3]} dense={denseNav} />
     </NavSection> : <>
       <NavSection compact dense={denseNav} label="参数">

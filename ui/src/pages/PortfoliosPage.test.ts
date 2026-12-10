@@ -58,6 +58,15 @@ test('组合卡片与向导保留多空配色并显示方向和单位，权重�
     expect(html).toContain('总敞口'); expect(html).toContain('净敞口');
     expect(html).toContain('+20.0%'); expect(html).toContain('-10.0%');
     expect(html).not.toContain('目标口径');
+
+    seed(useDomainStore, { portfolios: [portfolio, { ...portfolio, id: 2, name: 'SECOND' }] });
+    Object.defineProperty(globalThis, 'localStorage', { value: {
+      getItem: key => key === 'axile-pinned-portfolios' ? '[2]' : '[1]',
+    } });
+    html = render();
+    expect(html.indexOf('置顶组合 SECOND')).toBeLessThan(html.indexOf('置顶组合 PFO_TEST'));
+    expect(html).toContain('aria-label="置顶组合 SECOND" aria-pressed="true"');
+    expect(html).toContain('aria-label="置顶组合 PFO_TEST" aria-pressed="false"');
   `], { cwd: new URL('../../', import.meta.url), encoding: 'utf8', timeout: 10_000 })
   expect(result.status, result.stderr || String(result.error)).toBe(0)
 })

@@ -138,7 +138,7 @@ export function StepperNumberInput({
 
   return (
     <div
-      className={plain ? `inline-flex items-center gap-2 ${disabled ? 'opacity-40' : ''}` : `flex overflow-hidden border ${inline ? 'bg-transparent transition-colors hover:bg-fill focus-within:bg-fill' : 'bg-surface'} ${sz.box} ${
+      className={plain ? `inline-flex items-center gap-2 ${disabled ? 'opacity-40' : ''}` : `flex overflow-hidden border ${inline ? 'bg-transparent transition-colors hover:bg-fill focus-within:bg-fill' : 'bg-field'} ${sz.box} ${
         invalid ? 'border-warn focus-within:border-warn' : inline
           ? 'border-transparent focus-within:border-accent'
           : 'border-ink-3/30 contrast:border-border-strong focus-within:border-accent'

@@ -9,6 +9,8 @@ import { useSearchParams, useViewTransitionState } from 'react-router'
 import { Copy, LoaderCircle, Play, Plus, Trash2 } from 'lucide-react'
 import { Link, useNavigate } from '@/components/ui/nav'
 import { Card } from '@/components/ui/Card'
+import { PinButton } from '@/components/ui/PinButton'
+import { usePinnedCards } from '@/hooks/usePinnedCards'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { IdentityHover } from '@/components/ui/IdentityHover'
@@ -133,10 +135,12 @@ function CurrentPortfolios() {
     })
   }
 
-  const list = portfolios ?? []
+  const { pins, listRef, togglePin } = usePinnedCards('axile-pinned-portfolios')
 
   // 目标快照页面层统一拉取：卡片目标态与页头判词同一份派生结果，不各自为政。
-  const targetFetches = usePortfoliosTargets(list.map((p) => p.id))
+  const targetFetches = usePortfoliosTargets((portfolios ?? []).map(p => p.id))
+  const isPinned = (p: PortfolioLite) => p.id != null && pins.has(p.id)
+  const list = [...(portfolios ?? [])].sort((a, b) => Number(isPinned(b)) - Number(isPinned(a)))
   const targetStates = list.map((p): PortfolioTargetState =>
     p.id == null
       ? { kind: 'uncalculated' }
@@ -171,7 +175,7 @@ function CurrentPortfolios() {
       {portfolios == null && !portfoliosError && (
         <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,360px),1fr))] gap-4">
           {Array.from({ length: 2 }, (_, index) => (
-            <Card key={index} className="border px-6 py-4" aria-busy="true">
+            <Card key={index} className="px-6 py-4" aria-busy="true">
               <div className="flex items-center gap-3">
                 <Skeleton className="h-5 w-32" />
                 <Skeleton className="h-5 w-16" />
@@ -201,7 +205,7 @@ function CurrentPortfolios() {
           <button
             type="button"
             onClick={() => setCreateMode('new')}
-            className="mt-6 inline-flex cursor-pointer items-center gap-1.5 rounded-chip bg-accent px-4 py-2 text-[14px] font-medium text-on-accent transition-colors duration-150 hover:underline motion-reduce:transition-none"
+            className="mt-6 inline-flex cursor-pointer items-center gap-1.5 rounded-chip bg-accent-solid px-4 py-2 text-[14px] font-medium text-on-accent transition-colors duration-150 hover:underline motion-reduce:transition-none"
           >
             <Plus size={14} aria-hidden />新建组合
           </button>
@@ -209,13 +213,16 @@ function CurrentPortfolios() {
       )}
 
       {list.length > 0 && (
-        <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,360px),1fr))] gap-4">
+        <div ref={listRef} className="isolate [overflow-anchor:none] grid grid-cols-[repeat(auto-fill,minmax(min(100%,360px),1fr))] gap-4">
           {list.map((p, index) => {
             const targetFetch = p.id == null ? undefined : targetFetches[p.id]
             const contextChannel = accounts?.find((account) => account.account_id === targetFetch?.snapshot?.context_account_id)?.trade_channel
-            return <PortfolioCard key={p.id} p={p} targetState={targetStates[index]} targetFetch={targetFetch}
-              quantityUnit={portfolioQuantityUnit(channels ?? [], p.market, contextChannel)}
-              followers={followersOf(p.id)} accountsReady={accounts != null} accountsError={accountsError} checkingDelete={checkingDelete} onDelete={askDelete} onDuplicate={setCreateMode} />
+            return <div key={p.id} data-pin-id={p.id} className="relative min-w-0">
+              <PortfolioCard p={p} pinned={isPinned(p)} onTogglePin={togglePin}
+                targetState={targetStates[index]} targetFetch={targetFetch}
+                quantityUnit={portfolioQuantityUnit(channels ?? [], p.market, contextChannel)}
+                followers={followersOf(p.id)} accountsReady={accounts != null} accountsError={accountsError} checkingDelete={checkingDelete} onDelete={askDelete} onDuplicate={setCreateMode} />
+            </div>
           })}
         </div>
       )}
@@ -255,6 +262,8 @@ function CurrentPortfolios() {
 /** 组合列表卡。抽成组件以便每卡独立用 useViewTransitionState 挂共享名（共享元素 FLIP）。目标态由页面层统一取数后传入。 */
 function PortfolioCard({
   p,
+  pinned,
+  onTogglePin,
   targetState,
   targetFetch,
   quantityUnit,
@@ -266,6 +275,8 @@ function PortfolioCard({
   onDuplicate,
 }: {
   p: PortfolioLite
+  pinned: boolean
+  onTogglePin: (id: number) => void
   targetState: PortfolioTargetState
   targetFetch?: import('@/features/portfolio/usePortfoliosTargets').PortfolioTargetFetch
   quantityUnit: string
@@ -302,7 +313,7 @@ function PortfolioCard({
   const nameVt = useViewTransitionState(to)
   return (
     <Card
-      className="flex h-full min-w-0 flex-col border px-6 py-4 transition-transform hover:-translate-y-px"
+      className="flex h-full min-w-0 flex-col px-6 py-4"
       onClick={() => navigate(to)}
     >
       <div className="flex min-w-0 items-start justify-between gap-3">
@@ -324,6 +335,7 @@ function PortfolioCard({
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-1" onClick={(e) => e.stopPropagation()}>
+          {p.id != null && <PinButton label="置顶组合" name={p.name} pinned={pinned} onToggle={() => onTogglePin(p.id!)} />}
           <Tooltip content={running ? '正在执行组合函数…' : '执行组合函数并更新目标快照'}>
             <button
               type="button"

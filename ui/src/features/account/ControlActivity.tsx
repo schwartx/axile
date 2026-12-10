@@ -35,7 +35,7 @@ export function ControlWaitingSection({ frame, operationNames }: { frame: Contro
     </button>
     <div inert={!open} aria-hidden={!open} className={`grid transition-[grid-template-rows] duration-200 motion-reduce:transition-none ${open ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'}`}>
       <div className="min-h-0 overflow-hidden">
-        <div id={id} className="mt-1 rounded-[12px] border border-line bg-surface px-4 py-3">
+        <div id={id} className="mt-1 rounded-[12px] bg-card px-4 py-3">
           <ControlWaitingList frame={frame} operationNames={operationNames} />
         </div>
       </div>
@@ -77,7 +77,7 @@ export function ControlRecentRecords({ frame, operationNames }: { frame: Control
     </button>
     <div inert={!open} aria-hidden={!open} className={`grid transition-[grid-template-rows] duration-200 motion-reduce:transition-none ${open ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'}`}>
       <div className="min-h-0 overflow-hidden">
-        <div id={id} role="region" aria-label="最近记录" className="mt-1 rounded-[12px] border border-line bg-surface px-4 py-3">
+        <div id={id} role="region" aria-label="最近记录" className="mt-1 rounded-[12px] bg-card px-4 py-3">
           {frame?.stale && <p className="mb-2 text-[12px] text-warn">数据陈旧，保留最后已知记录。</p>}
           {frame?.incomplete && <p className="mb-2 text-[12px] text-warn">统计可能不完整，记录不保证覆盖异常退出前的全部请求。</p>}
           {frame?.records.map((record) => <div key={record.event_uid} className="border-t border-line py-2 first:border-t-0 first:pt-0 last:pb-0">

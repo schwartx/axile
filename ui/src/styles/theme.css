@@ -31,7 +31,13 @@
   --color-bg: #eef1f4;
   --color-surface: #ffffff;
   --color-card: var(--color-surface);
+  --color-card-hover: color-mix(in srgb, var(--color-card) 96%, var(--color-ink-1));
   --color-shell: var(--color-surface);
+  --color-field: var(--color-surface);
+  --color-popover: var(--color-surface);
+  --color-selection: var(--color-surface);
+  --color-selection-emphasis: var(--color-accent-mid);
+  --color-option-hover: var(--color-bg-subtle);
 
   --color-ink-1: #1a2430;
   --color-ink-2: #5a6a7d;
@@ -44,6 +50,7 @@
   --color-bad: #d9373e;
   --color-bad-soft: #fbe9e9;
   --color-accent: var(--selected-accent, var(--palette-cyan));
+  --color-accent-solid: var(--color-accent);
   --color-on-accent: #fff;
   --color-accent-soft: #e0f2f6;
   /* 中间档：实心浅一档，用于「深色段/浅色段」两段条的浅段（非透明，避免发虚）。 */
@@ -242,7 +249,6 @@
   --color-warn: #944522;
 }
 :root.dark.palette-wheat {
-  --color-shell: var(--color-card);
   --color-warn: #f29a72;
 }
 :root.contrast-more.palette-wheat { --color-warn: #793414; }
@@ -255,9 +261,25 @@
 :root.contrast-more.palette-mauve { --color-warn: #70440d; }
 :root.dark.contrast-more.palette-mauve { --color-warn: #ffd397; }
 
-:root:is(.palette-wheat, .palette-mauve),
-:root.contrast-more:is(.palette-wheat, .palette-mauve) {
-  --color-accent-soft: color-mix(in srgb, var(--color-accent) 12%, var(--color-surface));
+/* 金、紫共享中性表面。卡片靠近画布，输入区、浮层和选中行依次突出。 */
+:root:is(.palette-wheat, .palette-mauve) {
+  --color-bg: #fff;
+  --color-shell: #fafafa;
+  --color-surface: #f7f7f7;
+  --color-field: #f2f2f2;
+  --color-popover: #fff;
+  --color-selection: #e1e1e1;
+  --color-selection-emphasis: var(--color-selection);
+  --color-option-hover: var(--color-selection);
+  --color-ink-1: #191919;
+  --color-ink-2: #505050;
+  --color-ink-3: #666;
+  --color-line: rgb(0 0 0 / 8%);
+  --color-border-strong: #888;
+  --color-fill: rgb(0 0 0 / 5%);
+  --color-bg-subtle: #f2f2f2;
+  --color-scrim: rgb(0 0 0 / 38%);
+  --color-accent-soft: color-mix(in srgb, var(--color-accent) 10%, var(--color-surface));
   --color-accent-mid: color-mix(in srgb, var(--color-accent) 48%, var(--color-surface));
   --color-warn-soft: color-mix(in srgb, var(--color-warn) 12%, var(--color-surface));
   --color-warn-mid: color-mix(in srgb, var(--color-warn) 48%, var(--color-surface));
@@ -266,26 +288,44 @@
 
 :root.dark:is(.palette-wheat, .palette-mauve) {
   --color-bg: #191919;
-  --color-surface: var(--color-bg);
-  --color-card: #303030;
-  --color-ink-1: #ffffff;
+  --color-shell: #1f1f1f;
+  --color-surface: #202020;
+  --color-card-hover: #252525;
+  --color-field: #2a2a2a;
+  --color-popover: #303030;
+  --color-selection: #404040;
+  --color-ink-1: #fff;
   --color-ink-2: #c6c6c6;
-  --color-ink-3: #969696;
-  --color-on-accent: var(--color-bg);
-  --color-accent-soft: #303030;
-  --connection-hover-bg: #383838;
-  --color-fill: color-mix(in srgb, var(--color-ink-1) 7%, transparent);
-  --color-bg-subtle: color-mix(in srgb, var(--color-ink-1) 4%, transparent);
-  --color-line: color-mix(in srgb, var(--color-ink-1) 11%, transparent);
-  --color-border-strong: color-mix(in srgb, var(--color-ink-1) 24%, transparent);
+  --color-ink-3: #aaa;
+  --color-on-accent: #191919;
+  --color-accent-solid: color-mix(in srgb, var(--color-accent) 84%, var(--color-bg));
+  --color-fill: rgb(255 255 255 / 7%);
+  --color-bg-subtle: #292929;
+  --color-line: rgb(255 255 255 / 8%);
+  --color-border-strong: #777;
+  --color-scrim: rgb(0 0 0 / 52%);
 }
-:root.dark.contrast-more:is(.palette-wheat, .palette-mauve) {
+
+:root.contrast-more:is(.palette-wheat, .palette-mauve) {
+  --color-accent-solid: var(--color-accent);
   --color-ink-2: color-mix(in srgb, var(--color-ink-1) 88%, var(--color-bg));
   --color-ink-3: color-mix(in srgb, var(--color-ink-1) 78%, var(--color-bg));
   --color-line: color-mix(in srgb, var(--color-ink-1) 48%, var(--color-surface));
   --color-border-strong: color-mix(in srgb, var(--color-ink-1) 62%, var(--color-surface));
 }
 
+/* 整行选中色画在链接自身，避免路由过渡把不透明底块抬到文字上方。 */
+:root:is(.palette-wheat, .palette-mauve) .app-nav-marker {
+  display: none;
+}
+
+:root:is(.palette-wheat, .palette-mauve) .app-nav-link {
+  border-radius: var(--radius-chip);
+}
+
+:root:is(.palette-wheat, .palette-mauve) :is(.app-nav-link, .app-rail-link)[aria-current='page'] {
+  background-color: var(--color-selection);
+}
 
 :root.market-monochrome {
   --color-position-increase: var(--color-market-mono);

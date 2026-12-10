@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { usePinnedCards } from '@/hooks/usePinnedCards'
 import { useViewTransitionState } from 'react-router'
 import { ArrowUpRight, Copy, Plus } from 'lucide-react'
 import { CopyAccountDialog } from '@/features/account/CopyAccountDialog'
@@ -11,6 +12,7 @@ import { PerformanceStatus } from '@/features/dashboard/PerformanceStatus'
 import { Link, useNavigate } from '@/components/ui/nav'
 import { Card, Chip } from '@/components/ui/Card'
 import { NumberTicker } from '@/components/ui/NumberTicker'
+import { PinButton } from '@/components/ui/PinButton'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { IdentityHover } from '@/components/ui/IdentityHover'
 import { OverflowText } from '@/components/ui/OverflowText'
@@ -30,12 +32,16 @@ function FleetCard({
   unit,
   positionValueDecimals,
   leverageText,
+  pinned,
+  onTogglePin,
 }: {
   item: AccountDashboardItem
   portfolioName: string | null
   unit: string
   positionValueDecimals: number
   leverageText: string
+  pinned: boolean
+  onTogglePin: () => void
 }) {
   const navigate = useNavigate()
   const [copyOpen, setCopyOpen] = useState(false)
@@ -44,7 +50,7 @@ function FleetCard({
   const transitioning = useViewTransitionState(to)
   const state = stateVerdict(item)
   const gate = gateOf(item)
-  // 服务端真源的在途执行：在跑时状态文案与卡边优先反映「正在执行」。
+  // 服务端真源的在途执行：在跑时状态文案优先反映「正在执行」。
   const live = useRunning(item.account_id)
   // 当前权益来自资产查询；日涨跌由服务端按已录入出入金修正。
   const equity = currentEquity(item)
@@ -58,16 +64,9 @@ function FleetCard({
   // 红涨绿跌：涨→up(红)、跌→down(绿)。
   const pctCls = pct == null ? 'text-ink-2' : pct > 0 ? 'text-up' : pct < 0 ? 'text-down' : 'text-ink-2'
 
-  // 卡边：在跑走 accent（run 档，不碰红绿）；否则注意/失败同为琥珀，失败以更重边框强度区分。
-  const borderCls = live
-    ? 'border-accent/45 bg-accent-soft/40'
-    : needsAdjustmentAttention(item)
-      ? 'border-warn/45 bg-warn-tint'
-      : 'border-transparent'
-
   return <>
     <Card
-      className={`mb-4 border px-6 py-4 transition-transform hover:-translate-y-px ${borderCls}`}
+      className="mb-4 px-6 py-4"
       onClick={() => navigate(to)}
     >
       <div className="flex flex-wrap items-center gap-3">
@@ -102,6 +101,7 @@ function FleetCard({
             {gate.gate !== 'paused' && INTEGRITY_ICON[state.integrity]} {state.text}
           </span>
         ) : <span className="ml-auto" />}
+        <PinButton label="置顶账户" name={item.name} pinned={pinned} onToggle={onTogglePin} />
         <button
           type="button"
           className="inline-flex flex-none items-center gap-1 rounded-chip border border-line px-2.5 py-1 text-[13px] text-ink-2 hover:border-border-strong hover:text-ink-1"
@@ -202,7 +202,7 @@ export function FleetSummary({ items }: { items: AccountDashboardItem[] }) {
   </>
 }
 
-/** 按状态排序的账户卡。 */
+/** 置顶组和普通组内均沿用账户状态排序。 */
 export function FleetView({
   items,
   portfolioNames,
@@ -212,11 +212,15 @@ export function FleetView({
   portfolioNames: Map<number, string>
   channels: ChannelCapability[]
 }) {
+  const { pins, listRef, togglePin } = usePinnedCards('axile-pinned-accounts')
+
   const withIntegrity = items.map((item) => ({ item, integrity: integrityOf(item).integrity }))
-  const sorted = [...withIntegrity].sort((a, b) => (a.item.is_started ? INTEGRITY_ORDER[a.integrity] : 3) - (b.item.is_started ? INTEGRITY_ORDER[b.integrity] : 3))
+  const sorted = [...withIntegrity].sort((a, b) =>
+    Number(pins.has(b.item.account_id)) - Number(pins.has(a.item.account_id)) ||
+    (a.item.is_started ? INTEGRITY_ORDER[a.integrity] : 3) - (b.item.is_started ? INTEGRITY_ORDER[b.integrity] : 3))
 
   return (
-    <section>
+    <section ref={listRef} className="isolate [overflow-anchor:none]">
       {sorted.map(({ item }) => {
         const channel = channels.find(({ channel }) => channel === item.trade_channel)
         const showShort = item.trade_channel === SIGNAL_CHANNEL
@@ -228,14 +232,17 @@ export function FleetView({
           showShort,
         )
         return (
-          <FleetCard
-            key={item.account_id}
-            item={item}
-            positionValueDecimals={channel?.ui.position_value_decimals ?? 0}
-            unit={portfolioQuantityUnit(channels, item.market, item.trade_channel)}
-            portfolioName={item.portfolio_id != null ? (portfolioNames.get(item.portfolio_id) ?? null) : null}
-            leverageText={leverageText}
-          />
+          <div key={item.account_id} data-pin-id={item.account_id} className="relative">
+            <FleetCard
+              pinned={pins.has(item.account_id)}
+              onTogglePin={() => togglePin(item.account_id)}
+              item={item}
+              positionValueDecimals={channel?.ui.position_value_decimals ?? 0}
+              unit={portfolioQuantityUnit(channels, item.market, item.trade_channel)}
+              portfolioName={item.portfolio_id != null ? (portfolioNames.get(item.portfolio_id) ?? null) : null}
+              leverageText={leverageText}
+            />
+          </div>
         )
       })}
     </section>
@@ -247,7 +254,7 @@ export function FleetSkeleton() {
   return (
     <section aria-busy="true" aria-label="账户列表加载中">
       {[0, 1].map((i) => (
-        <div key={i} className="mb-4 rounded-card border border-line bg-surface px-6 py-4">
+        <div key={i} className="mb-4 rounded-card bg-card px-6 py-4">
           <div className="flex items-center gap-3">
             <Skeleton className="h-5 w-28" />
             <Skeleton className="h-5 w-14" />

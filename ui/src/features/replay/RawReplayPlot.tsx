@@ -26,7 +26,7 @@ export function RawReplayPlot({ kind, subjects, start, end, onSeek }: { kind: st
     const keyboard = (event:KeyboardEvent<SVGGElement>) => { if (event.key==='Enter'||event.key===' ') { event.preventDefault();navigate() } }
     return <g key={key} role="button" tabIndex={0} aria-label={title} className="cursor-pointer focus-visible:outline-2 focus-visible:outline-accent" onClick={navigate} onKeyDown={keyboard}><title>{title}</title>{children}</g>
   }
-  return <figure className="mt-3 rounded-card border border-line p-3">
+  return <figure className="mt-3 rounded-card bg-card p-3">
     <figcaption className="text-sm text-ink-2">{kind==='interval'?'区间盘口与成交':'当前订单页的历史观察'}</figcaption>
     <p className="mt-1 text-xs text-ink-3">{kind==='interval'?'历史盘口每侧最多 8 档、128 个时间格，格内保留最后一条观察；成交圆点为格内已确认数量与 VWAP，空白不表示零。':'每页最多 8 个订单、每单最多 16 个历史抽样点；点之间不推断订单状态。'} 点击图形或聚焦后按回车，重新求值该时点的精确状态。</p>
     <svg viewBox="0 0 1000 280" role="group" aria-label={kind==='interval'?'有界区间盘口及成交图':'有界订单观察图'} className="mt-2 w-full text-ink-3">
