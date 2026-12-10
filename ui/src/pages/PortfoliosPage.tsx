@@ -10,6 +10,7 @@ import { Copy, LoaderCircle, Play, Plus, Trash2 } from 'lucide-react'
 import { Link, useNavigate } from '@/components/ui/nav'
 import { Card } from '@/components/ui/Card'
 import { PinButton } from '@/components/ui/PinButton'
+import { PinnedCardList } from '@/components/ui/PinnedCardList'
 import { usePinnedCards } from '@/hooks/usePinnedCards'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { Tooltip } from '@/components/ui/Tooltip'
@@ -213,7 +214,8 @@ function CurrentPortfolios() {
       )}
 
       {list.length > 0 && (
-        <div ref={listRef} className="isolate [overflow-anchor:none] grid grid-cols-[repeat(auto-fill,minmax(min(100%,360px),1fr))] gap-4">
+        <PinnedCardList listRef={listRef} pinnedCount={list.filter(isPinned).length}
+          columns="grid-cols-[repeat(auto-fill,minmax(min(100%,360px),1fr))]">
           {list.map((p, index) => {
             const targetFetch = p.id == null ? undefined : targetFetches[p.id]
             const contextChannel = accounts?.find((account) => account.account_id === targetFetch?.snapshot?.context_account_id)?.trade_channel
@@ -224,7 +226,7 @@ function CurrentPortfolios() {
                 followers={followersOf(p.id)} accountsReady={accounts != null} accountsError={accountsError} checkingDelete={checkingDelete} onDelete={askDelete} onDuplicate={setCreateMode} />
             </div>
           })}
-        </div>
+        </PinnedCardList>
       )}
 
       <CreatePortfolioModal

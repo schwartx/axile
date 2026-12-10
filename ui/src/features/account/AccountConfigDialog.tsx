@@ -48,7 +48,7 @@ export function AccountConfigDialog({ accountId, accountName, title, patch, prep
             取消
           </button>
           <button type="button" onClick={() => void save()} disabled={!canSave}
-            className="cursor-pointer rounded-[9px] border border-ink-1 bg-ink-1 px-[18px] py-2 text-sm font-[550] text-surface disabled:opacity-45">
+            className="cursor-pointer rounded-[9px] bg-accent-solid px-4 py-2 text-sm font-semibold text-on-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-45">
             {saving ? '保存中…' : '保存'}
           </button>
         </div>

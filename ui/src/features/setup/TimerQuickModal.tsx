@@ -190,9 +190,6 @@ function TimerQuickModalReady({
     })
   }
 
-  const presetCardT =
-    'transition-[border-color,background-color,box-shadow] duration-200 ease-[cubic-bezier(0.4,0,0.2,1)] motion-reduce:transition-none'
-
   return (
     <CenteredModal
       open={open}
@@ -222,7 +219,7 @@ function TimerQuickModalReady({
             </button>
             <button
               type="button"
-              className="cursor-pointer rounded-[9px] border border-ink-1 bg-ink-1 px-[18px] py-2 text-sm font-[550] text-surface disabled:opacity-45"
+              className="cursor-pointer rounded-[9px] bg-accent-solid px-[18px] py-2 text-sm font-[550] text-on-accent disabled:opacity-45"
               onClick={save}
               disabled={saving || !change || Boolean(validationError)}
             >
@@ -263,15 +260,11 @@ function TimerQuickModalReady({
                           type="button"
                           aria-pressed={on}
                           onClick={() => pickPreset(p.id)}
-                          className={`min-w-[92px] rounded-[11px] border p-2.5 text-left ${presetCardT} ${
-                            on
-                              ? 'border-accent bg-accent-soft shadow-[inset_0_0_0_1px_var(--color-accent)]'
-                              : 'border-line bg-surface'
-                          }`}
+                          className="choice-card min-w-[92px] p-2.5"
                         >
                           <div className="flex items-center justify-between gap-2 text-sm font-[640]">
                             <span>{p.label}</span>
-                            <Check size={13} aria-hidden="true" className={`shrink-0 ${on ? '' : 'invisible'}`} />
+                            <Check size={14} aria-hidden="true" className={`shrink-0 text-accent ${on ? '' : 'invisible'}`} />
                           </div>
                           {p.sub && <div className="text-xs text-ink-3">{p.sub}</div>}
                         </button>

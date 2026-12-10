@@ -6,7 +6,7 @@ import type { AccountTrade, CurrentOrder } from '@/lib/api/orders'
 import { tradeColumns as channelTradeColumns, type TradeColumn } from '@/features/account/tradeColumns'
 import { OrderRecordsTable } from '@/features/account/OrderRecordsTable'
 import { TradeDetailPanel } from '@/features/account/TradeDetailPanel'
-import { RecordTable, type RecordColumn } from '@/features/account/RecordTable'
+import { RECORD_ROW, RecordTable, type RecordColumn } from '@/features/account/RecordTable'
 import type { ChannelCapability } from '@/types/api'
 
 const number = (value: number) => value.toLocaleString('zh-CN', { maximumFractionDigits: 8 })
@@ -21,7 +21,7 @@ function TradeRow({ trade, channel, units, formatTime, extraColumns }: {
   const [expanded, setExpanded] = useState(false)
   const panelId = useId()
   return <tbody className="border-b border-line" data-activity-record>
-    <tr className="h-16 text-[13px] [&_td]:whitespace-nowrap [&_td]:py-3 [&_td]:px-3 [&_td:first-child]:pl-0 [&_td:last-child]:pr-0" data-activity-row>
+    <tr className={RECORD_ROW} data-activity-row>
       <td><time dateTime={trade.time} className="num text-xs text-ink-3">{formatTime(trade.time)}</time></td>
       <td className="font-medium"><OverflowText text={trade.symbol} className="min-w-0 w-full" /></td>
       <td>{orderDirection(trade.direction)}</td>
@@ -30,7 +30,7 @@ function TradeRow({ trade, channel, units, formatTime, extraColumns }: {
       {extraColumns.map(column => <td key={column.key} data-numeric={column.numeric || undefined} className={`${column.numeric ? 'num text-right' : ''} ${column.color?.(trade) ?? ''}`}>
         <OverflowText text={column.text(trade)} />
       </td>)}
-      <td className="sticky right-0 w-8 bg-surface"><button type="button" aria-expanded={expanded} aria-controls={panelId} aria-label={`${expanded ? '收起' : '展开'}成交 ${trade.trade_id}`}
+      <td className="sticky right-0 w-8 bg-dialog"><button type="button" aria-expanded={expanded} aria-controls={panelId} aria-label={`${expanded ? '收起' : '展开'}成交 ${trade.trade_id}`}
         onClick={() => setExpanded(value => !value)} className="flex min-h-8 w-full cursor-pointer items-center justify-end text-ink-3 hover:text-ink-1">
         <ChevronDown size={15} aria-hidden className={`transition-transform duration-200 motion-reduce:transition-none ${expanded ? 'rotate-180' : ''}`} />
       </button></td>

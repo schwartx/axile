@@ -1,7 +1,7 @@
 /**
  * Mac 闹钟风格的时刻选择：双段大数字胶囊（时 | 分）。
  *
- * 点按打开双列滚轮；菜单经 portal 挂到 body，避免被祖先 overflow 裁切
+ * 点按打开双列滚轮；菜单经 portal 挂到所属浮层，避免被祖先 overflow 裁切
  * （与 Select 同款策略）。着色仅用 theme token。
  */
 
@@ -16,6 +16,7 @@ import {
   type RefObject,
 } from 'react'
 import { createPortal } from 'react-dom'
+import { popupHost } from '@/components/ui/modalContext'
 import { NumberTicker } from '@/components/ui/NumberTicker'
 
 function pad2(n: number): string {
@@ -372,7 +373,7 @@ export function MacTimePicker({
           setOpen(false)
           triggerRef.current?.focus()
         }}
-        className={`select-pop-in fixed z-50 flex ${compact ? 'gap-1.5 p-2' : 'gap-2 p-2.5'} rounded-[14px] border border-line bg-popover shadow-[0_12px_32px_rgba(0,0,0,0.18)]`}
+        className={`select-pop-in fixed z-50 flex ${compact ? 'gap-1.5 p-2' : 'gap-2 p-2.5'} rounded-xl border border-line bg-popover shadow-popover`}
         style={{ top: pos.top, left: pos.left }}
       >
         <div className="flex flex-col items-center">
@@ -409,7 +410,7 @@ export function MacTimePicker({
           />
         </div>
       </div>,
-      triggerRef.current?.closest(':popover-open, dialog[open]') ?? document.body,
+      popupHost(triggerRef.current),
     )
 
   return (

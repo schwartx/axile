@@ -1,9 +1,11 @@
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, ReactElement } from 'react'
-import { ExternalLink, GripHorizontal, LoaderCircle, X } from 'lucide-react'
+import { Check, ExternalLink, GripHorizontal, LoaderCircle, X } from 'lucide-react'
 import { createPortal } from 'react-dom'
 
 import { OverflowText } from '@/components/ui/OverflowText'
+import { popupHost } from '@/components/ui/modalContext'
+import { Tooltip } from '@/components/ui/Tooltip'
 
 /** 下拉的单个选项：description 为标题下说明，hint 为右侧弱化短信息。 */
 export interface SelectOption<T> {
@@ -18,7 +20,7 @@ export interface SelectOption<T> {
 
 /** 菜单相对触发器的定位结果（fixed 定位，随滚动/缩放实时重算）。 */
 interface MenuPos {
-  left: number
+  anchorX: number
   minWidth: number
   maxHeight: number
   /** 'down' 锚在触发器下方，'up' 向上翻。 */
@@ -33,21 +35,21 @@ const GAP = 6
 /** 触发器不变样式（边框/底色/焦点/圆角）；布局（内距/字号/宽度）由 layout 决定。 */
 const TRIGGER_BASE =
   'inline-flex items-center gap-2 rounded-[9px] border border-ink-3/30 contrast:border-border-strong bg-field ' +
-  'text-ink-1 cursor-pointer outline-none transition-colors focus:border-accent ' +
-  'disabled:cursor-not-allowed disabled:opacity-45'
+  'text-ink-1 cursor-pointer transition-colors aria-expanded:bg-selection focus-visible:outline-2 focus-visible:outline-accent ' +
+  'focus-visible:-outline-offset-2 disabled:cursor-not-allowed disabled:opacity-45 motion-reduce:transition-none'
 
 /** 未传 className 时的紧凑内联布局（用于句子内嵌的下拉）。 */
 const TRIGGER_LAYOUT_DEFAULT = 'px-2.5 py-1.5 text-[14px]'
 
 const TRIGGER_INLINE =
   'inline-flex items-center gap-2 rounded-[9px] border border-transparent bg-transparent ' +
-  'text-ink-1 cursor-pointer outline-none transition-colors hover:bg-fill focus-visible:border-accent ' +
-  'disabled:cursor-not-allowed disabled:opacity-45'
+  'text-ink-1 cursor-pointer transition-colors hover:bg-fill aria-expanded:bg-selection focus-visible:outline-2 focus-visible:outline-accent ' +
+  'focus-visible:-outline-offset-2 disabled:cursor-not-allowed disabled:opacity-45 motion-reduce:transition-none'
 
 /**
  * 受控单选下拉框（原生 `<select>` 的替代）。
  *
- * 触发器就地渲染，菜单经 `createPortal` 挂到原生弹层或 `document.body`，按触发器矩形
+ * 触发器就地渲染，菜单经 `createPortal` 挂到所属弹窗或 `document.body`，按触发器矩形
  * 定位，故不受祖先 `overflow` 裁剪；原生弹层内挂到同一 top layer，空间不足时向上翻。仅用 `theme.css` 的语义
  * token 着色，明暗主题自动跟随。支持键盘（↑/↓/Home/End/Enter/Esc）与可选搜索。
  *
@@ -131,20 +133,20 @@ export function Select<T>({
     const placement: 'down' | 'up' = spaceBelow < 220 && spaceAbove > spaceBelow ? 'up' : 'down'
     const avail = (placement === 'up' ? spaceAbove : spaceBelow) - GAP - 8
     setPos({
-      left: menuWidth ? Math.max(4, Math.min(r.left, window.innerWidth - menuWidth - 4)) : r.left,
-      minWidth: menuWidth ? Math.min(menuWidth, window.innerWidth - 8) : r.width,
-      maxHeight: Math.max(140, Math.min(320, avail)),
+      anchorX: appearance === 'inline' ? r.right : r.left,
+      minWidth: Math.min(menuWidth ?? r.width, window.innerWidth - 8),
+      maxHeight: Math.max(0, Math.min(320, avail)),
       placement,
       anchorTop: r.top,
       anchorBottom: r.bottom,
     })
-  }, [menuWidth])
+  }, [menuWidth, appearance])
 
   const close = useCallback((refocus: boolean) => {
     setFloating(null)
     setOpen(false)
     setQuery('')
-    if (refocus) triggerRef.current?.focus()
+    if (refocus) triggerRef.current?.focus({ preventScroll: true })
     // reduce-motion 下 select-pop-out 为 none，onAnimationEnd 不触发，即时卸载兜底。
     if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) setMounted(false)
   }, [])
@@ -239,7 +241,7 @@ export function Select<T>({
     } else if (e.key === 'End') {
       e.preventDefault()
       setHighlight(filtered.length - 1)
-    } else if (e.key === 'Enter') {
+    } else if (e.key === 'Enter' || (e.key === ' ' && !searchable)) {
       e.preventDefault()
       const opt = filtered[highlight]
       if (opt) choose(opt)
@@ -247,7 +249,8 @@ export function Select<T>({
       e.preventDefault()
       close(true)
     } else if (e.key === 'Tab' && !floating) {
-      close(false)
+      // 搜索框在 portal 里，先回到触发器，让浏览器从原表单位置继续 Tab。
+      close(true)
     }
   }
 
@@ -263,15 +266,17 @@ export function Select<T>({
     if (!searchable) onNavKey(e)
   }
 
-  const activeDesc = open ? `${listId}-opt-${highlight}` : undefined
+  const activeDesc = open && filtered[highlight] ? `${listId}-opt-${highlight}` : undefined
 
   return (
     <>
       <button
         ref={triggerRef}
         type="button"
+        role={searchable ? undefined : 'combobox'}
         disabled={disabled}
         aria-haspopup="listbox"
+        aria-controls={open ? listId : undefined}
         aria-expanded={open}
         aria-busy={busy || undefined}
         aria-label={ariaLabel}
@@ -289,7 +294,7 @@ export function Select<T>({
         {busy ? <LoaderCircle aria-hidden className="ml-auto size-3 flex-none animate-spin text-ink-3 motion-reduce:animate-none" /> : <svg
           viewBox="0 0 12 12"
           aria-hidden
-          className={`ml-auto h-3 w-3 flex-none text-ink-3 transition-transform duration-150 ${open ? 'rotate-180' : ''}`}
+          className={`ml-auto h-3 w-3 flex-none text-ink-3 transition-transform duration-150 motion-reduce:transition-none ${open ? 'rotate-180' : ''}`}
         >
           <path
             d="M2.5 4.5 6 8l3.5-3.5"
@@ -302,9 +307,9 @@ export function Select<T>({
         </svg>}
       </button>
 
-      {floatingTitle && <button ref={floatingButton} type="button" aria-label={`浮动显示${floatingTitle}`} title={`浮动显示${floatingTitle}`} aria-pressed={!!floating}
+      {floatingTitle && <Tooltip content={`浮动显示${floatingTitle}`}><button ref={floatingButton} type="button" aria-label={`浮动显示${floatingTitle}`} aria-pressed={!!floating}
         className="inline-grid size-7 min-h-0! place-items-center rounded text-ink-2 hover:bg-fill hover:text-accent focus-visible:outline-accent"
-        onClick={() => floating ? inputRef.current?.focus() : detach()}><ExternalLink size={14} /></button>}
+        onClick={() => floating ? inputRef.current?.focus() : detach()}><ExternalLink size={14} /></button></Tooltip>}
       {mounted &&
         pos &&
         createPortal(
@@ -312,13 +317,19 @@ export function Select<T>({
             ref={menuRef}
             role={floating ? 'dialog' : undefined}
             aria-label={floating ? floatingTitle : undefined}
-            onKeyDown={event => { if (floating && event.key === 'Escape') close(true) }}
-            className={`${open ? 'select-pop-in' : 'select-pop-out'} fixed z-50 flex flex-col overflow-hidden rounded-[11px] border border-line contrast:border-border-strong bg-popover shadow-card`}
+            onKeyDown={event => {
+              if (floating && !event.defaultPrevented && event.key === 'Escape') { event.preventDefault(); close(true) }
+            }}
+            inert={!open}
+            className={`${open ? 'select-pop-in' : 'select-pop-out'} fixed z-50 flex max-w-[calc(100vw-8px)] flex-col overflow-hidden rounded-xl border border-line contrast:border-border-strong bg-popover shadow-popover`}
             onAnimationEnd={() => {
               if (!open) setMounted(false)
             }}
             style={{
-              left: floating?.left ?? pos.left,
+              left: floating?.left ?? 0,
+              // 行内菜单对齐右沿，表单菜单对齐左沿。100% 是菜单实际宽度，含长选项和滚动条。
+              translate: floating ? undefined : `clamp(4px, ${pos.anchorX}px${appearance === 'inline' ? ' - 100%' : ''}, 100vw - 100% - 4px) 0`,
+              width: menuWidth ?? (searchable && appearance === 'boxed' ? Math.max(180, pos.minWidth) : 'max-content'),
               minWidth: pos.minWidth,
               maxHeight: floating ? 'min(22rem, calc(100dvh - 8px))' : pos.maxHeight,
               ...(floating ? { top: floating.top } : pos.placement === 'down'
@@ -336,9 +347,13 @@ export function Select<T>({
               <button type="button" aria-label="关闭浮窗" className="grid size-6 place-items-center rounded hover:bg-fill" onClick={() => close(true)}><X size={14} /></button>
             </div>}
             {searchable && (
-              <div className="flex items-center gap-1 p-1 pb-0">
+              <div className="flex shrink-0 items-center gap-1 border-b border-line px-3.5 focus-within:border-accent">
                 <input
                   ref={inputRef}
+                  role="combobox"
+                  aria-expanded={open}
+                  aria-controls={listId}
+                  aria-autocomplete="list"
                   value={query}
                   onChange={(e) => {
                     scrollIntentRef.current = 'nearest'
@@ -349,13 +364,13 @@ export function Select<T>({
                   placeholder="搜索…"
                   aria-label="搜索选项"
                   aria-activedescendant={activeDesc}
-                  className="w-full rounded-[7px] border border-ink-3/25 contrast:border-border-strong bg-bg-subtle px-2.5 py-1.5 text-[14px] outline-none focus:border-accent"
+                  className="min-w-0 flex-1 border-0 bg-transparent py-2 text-sm text-ink-1 outline-none placeholder:text-ink-3"
                 />
-                {floatingTitle && !floating && <button type="button" aria-label="转为浮窗" title="转为浮窗" className="grid size-8 shrink-0 place-items-center rounded text-ink-2 hover:bg-fill" onClick={detach}><ExternalLink size={14} /></button>}
+                {floatingTitle && !floating && <Tooltip content="转为浮窗"><button type="button" aria-label="转为浮窗" className="grid size-7 shrink-0 place-items-center rounded text-ink-2 hover:bg-option-hover" onClick={detach}><ExternalLink size={14} /></button></Tooltip>}
               </div>
             )}
             {menuHeader}
-            <ul id={listId} role="listbox" className="min-h-0 flex-1 overflow-y-auto p-1">
+            <ul id={listId} role="listbox" aria-label={ariaLabel ?? placeholder} className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-1">
               {filtered.length === 0 && (
                 <li className="px-2.5 py-2 text-[14px] text-ink-3">无匹配</li>
               )}
@@ -379,38 +394,25 @@ export function Select<T>({
                         setHighlight(i)
                       }}
                       onClick={() => choose(o)}
-                      className={`flex cursor-pointer items-start gap-2 rounded-[7px] px-2.5 py-2 text-[14px] ${
+                      className={`flex min-h-7 cursor-pointer items-start gap-2 rounded-lg px-2.5 py-1 text-sm leading-5 ${
                         isActive ? 'bg-option-hover' : ''
-                      } ${isSelected ? 'font-[550] text-ink-1' : 'text-ink-2'}`}
+                      } text-ink-1`}
                     >
-                      <svg
-                        viewBox="0 0 12 12"
-                        aria-hidden
-                        className={`h-3.5 w-3.5 flex-none text-accent ${isSelected ? '' : 'invisible'}`}
-                      >
-                        <path
-                          d="M2.5 6.5 5 9l4.5-5.5"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="1.5"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                        />
-                      </svg>
                       <span className="min-w-0 flex-1">
                         {o.content ?? <OverflowText text={o.label} />}
                         {o.description && (
-                          <OverflowText text={o.description} className="mt-0.5 text-[13px] font-normal text-ink-3" />
+                          <OverflowText text={o.description} className={`mt-0.5 text-[13px] font-normal ${isActive ? 'text-ink-2' : 'text-ink-3'}`} />
                         )}
                       </span>
-                      {o.hint && <span className="ml-auto flex-none text-[13px] font-normal text-ink-3">{o.hint}</span>}
+                      {o.hint && <span className={`min-w-0 max-w-[55vw] text-right text-[13px] wrap-anywhere ${isActive ? 'text-ink-2' : 'text-ink-3'}`}>{o.hint}</span>}
+                      <Check aria-hidden="true" size={16} className={`mt-0.5 shrink-0 text-accent ${isSelected ? '' : 'invisible'}`} />
                     </li>
                   </Fragment>
                 )
               })}
             </ul>
           </div>,
-          triggerRef.current?.closest(':popover-open, dialog[open]') ?? document.body,
+          popupHost(triggerRef.current),
         )}
     </>
   )

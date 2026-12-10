@@ -1,5 +1,5 @@
 /** 通用排程字段：账户与系统诊断共享快捷、高级、自定义编辑。 */
-import type { ReactNode } from 'react'
+import { useId, type ReactNode } from 'react'
 import { Check } from 'lucide-react'
 import { Segmented } from '@/components/ui/Segmented'
 import { TimerAdvanced, TimerCustom } from '@/features/setup/TimerAdvanced'
@@ -14,6 +14,7 @@ export function ScheduleFields({ value: v, patch, scheduleKind, nightSchedule, n
   rawErr: string | null
   tabFade?: boolean
 }) {
+  const panelId = useId()
   const setTab = (tab: 'quick' | 'advanced' | 'custom') => {
     if (tab === 'custom') {
       const rawCron = v.rawCron.trim()
@@ -46,12 +47,12 @@ export function ScheduleFields({ value: v, patch, scheduleKind, nightSchedule, n
     patch({ presetIds: [id], scheduleRules: [rule], selectedRuleId: rule.id })
   }
 
-  const presetCardT =
-    'transition-[border-color,background-color,box-shadow] duration-200 ease-[cubic-bezier(0.4,0,0.2,1)] motion-reduce:transition-none'
   return <>
       <div>
         <Segmented<'quick' | 'advanced' | 'custom'>
           size="sm"
+          panelId={panelId}
+          ariaLabel="排程方式"
           value={v.timerTab}
           onChange={setTab}
           options={[
@@ -62,7 +63,7 @@ export function ScheduleFields({ value: v, patch, scheduleKind, nightSchedule, n
         />
       </div>
 
-      <div key={tabFade ? v.timerTab : undefined} className={tabFade ? 'panel-fade-in' : undefined}>
+      <div key={tabFade ? v.timerTab : undefined} id={panelId} role="tabpanel" aria-labelledby={`${panelId}-${v.timerTab}`} className={tabFade ? 'panel-fade-in' : undefined}>
         {v.timerTab === 'quick' ? (
           <div>
             <div className="mb-2">
@@ -77,15 +78,11 @@ export function ScheduleFields({ value: v, patch, scheduleKind, nightSchedule, n
                     type="button"
                     aria-pressed={on}
                     onClick={() => togglePreset(p.id)}
-                    className={`min-w-[92px] rounded-[11px] border p-2.5 text-left ${presetCardT} ${
-                      on
-                        ? 'border-accent bg-accent-soft shadow-[inset_0_0_0_1px_var(--color-accent)]'
-                        : 'border-line bg-surface'
-                    }`}
+                    className="choice-card min-w-[92px] p-2.5"
                   >
                     <div className="flex items-center justify-between gap-2 text-sm font-[640]">
                       <span>{p.label}</span>
-                      <Check size={13} aria-hidden="true" className={`shrink-0 ${on ? '' : 'invisible'}`} />
+                      <Check size={14} aria-hidden="true" className={`shrink-0 text-accent ${on ? '' : 'invisible'}`} />
                     </div>
                     {p.sub && <div className="text-xs text-ink-3">{p.sub}</div>}
                   </button>

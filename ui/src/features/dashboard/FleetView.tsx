@@ -13,6 +13,7 @@ import { Link, useNavigate } from '@/components/ui/nav'
 import { Card, Chip } from '@/components/ui/Card'
 import { NumberTicker } from '@/components/ui/NumberTicker'
 import { PinButton } from '@/components/ui/PinButton'
+import { PinnedCardList } from '@/components/ui/PinnedCardList'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { IdentityHover } from '@/components/ui/IdentityHover'
 import { OverflowText } from '@/components/ui/OverflowText'
@@ -66,7 +67,7 @@ function FleetCard({
 
   return <>
     <Card
-      className="mb-4 px-6 py-4"
+      className="px-6 py-4"
       onClick={() => navigate(to)}
     >
       <div className="flex flex-wrap items-center gap-3">
@@ -220,7 +221,7 @@ export function FleetView({
     (a.item.is_started ? INTEGRITY_ORDER[a.integrity] : 3) - (b.item.is_started ? INTEGRITY_ORDER[b.integrity] : 3))
 
   return (
-    <section ref={listRef} className="isolate [overflow-anchor:none]">
+    <PinnedCardList listRef={listRef} pinnedCount={sorted.filter(({ item }) => pins.has(item.account_id)).length}>
       {sorted.map(({ item }) => {
         const channel = channels.find(({ channel }) => channel === item.trade_channel)
         const showShort = item.trade_channel === SIGNAL_CHANNEL
@@ -232,7 +233,7 @@ export function FleetView({
           showShort,
         )
         return (
-          <div key={item.account_id} data-pin-id={item.account_id} className="relative">
+          <div key={item.account_id} data-pin-id={item.account_id} className="relative min-w-0">
             <FleetCard
               pinned={pins.has(item.account_id)}
               onTogglePin={() => togglePin(item.account_id)}
@@ -245,7 +246,7 @@ export function FleetView({
           </div>
         )
       })}
-    </section>
+    </PinnedCardList>
   )
 }
 

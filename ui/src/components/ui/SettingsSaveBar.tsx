@@ -46,7 +46,7 @@ export function SettingsSaveBar({
             </button>
             <button
               type="button"
-              className="flex-none cursor-pointer rounded-[9px] border-0 bg-ink-1 px-5 py-2 text-[14.5px] font-semibold text-surface disabled:opacity-45"
+              className="flex-none cursor-pointer rounded-[9px] border-0 bg-accent-solid px-5 py-2 text-[14.5px] font-semibold text-on-accent disabled:opacity-45"
               onClick={onSave}
               disabled={blocked || saving || !open}
             >

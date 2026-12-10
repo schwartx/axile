@@ -1,7 +1,7 @@
 import { useId, useState } from 'react'
 import { ChevronDown } from 'lucide-react'
 import { OverflowText } from '@/components/ui/OverflowText'
-import { RecordTable, type RecordColumn } from '@/features/account/RecordTable'
+import { RECORD_ROW, RecordTable, type RecordColumn } from '@/features/account/RecordTable'
 import { positionAttributes, positionColumns, positionColumnText, positionCommonNumber, positionCurrencyUnit, positionDecimalText, positionDetails, positionDirection, positionNumber, positionText, positionValueLabel, recordObject } from '@/features/account/positionRecordsModel'
 import type { PositionColumn } from '@/features/account/positionRecordsModel'
 import type { ChannelCapability, Position } from '@/types/api'
@@ -37,7 +37,7 @@ function PositionRow({ position, channel, units, currency, columns }: Omit<Props
     ['估值状态', extra.valuation_status], ['估值缺失原因', extra.valuation_reason ?? provenance.reason],
   ].filter(([, value]) => value != null && value !== '')
   return <tbody className="border-b border-line" data-activity-record>
-    <tr className="h-16 text-[13px] [&_td]:whitespace-nowrap [&_td]:px-3 [&_td]:py-3 [&_td:first-child]:pl-0 [&_td:last-child]:pr-0" data-activity-row>
+    <tr className={RECORD_ROW} data-activity-row>
       <td className="font-medium"><OverflowText text={position.symbol ?? '—'} className="w-full" /></td>
       <td>{positionDirection(position)}</td>
       <td className="num text-right" data-numeric><OverflowText text={quantity('volume')} /></td>
@@ -47,7 +47,7 @@ function PositionRow({ position, channel, units, currency, columns }: Omit<Props
         const pnl = column.pnl ? positionNumber(attrs[column.key]) : null
         return <td key={column.key} data-numeric className={`num text-right ${pnl == null || pnl === 0 ? '' : pnl > 0 ? 'text-up' : 'text-down'}`}><OverflowText text={positionColumnText(position, column, channel)} /></td>
       })}
-      <td className="sticky right-0 w-8 bg-surface"><button type="button" aria-expanded={expanded} aria-controls={panel} aria-label={`${expanded ? '收起' : '展开'}持仓 ${position.symbol} ${positionDirection(position)}`}
+      <td className="sticky right-0 w-8 bg-dialog"><button type="button" aria-expanded={expanded} aria-controls={panel} aria-label={`${expanded ? '收起' : '展开'}持仓 ${position.symbol} ${positionDirection(position)}`}
         onClick={() => setExpanded(value => !value)} className="flex min-h-8 w-full cursor-pointer items-center justify-end text-ink-3 hover:text-ink-1"><ChevronDown size={15} aria-hidden className={`transition-transform duration-200 motion-reduce:transition-none ${expanded ? 'rotate-180' : ''}`} /></button></td>
     </tr>
     <tr><td colSpan={6 + columns.length} className="p-0"><div id={panel} aria-hidden={!expanded} inert={!expanded} className={`grid transition-[grid-template-rows,visibility] duration-200 motion-reduce:transition-none ${expanded ? 'visible grid-rows-[1fr]' : 'invisible grid-rows-[0fr]'}`}>

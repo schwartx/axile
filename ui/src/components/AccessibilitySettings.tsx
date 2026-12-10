@@ -23,14 +23,14 @@ const PALETTES: ChoiceOption<MarketPalette>[] = [
 /** 纯静态样例，不请求行情，也不提供可编辑的示例输入。 */
 function DisplayPreview() {
   const patternId = useId()
-  return <section aria-label="实时预览" className="min-w-0 border-t border-line pt-5 md:border-t-0 md:border-l md:pt-0 md:pl-6">
+  return <section aria-label="实时预览" className="min-w-0 rounded-card bg-card p-4">
     <h3 className="text-[15px] font-semibold">实时预览</h3>
     <p className="mt-5 text-sm text-ink-1">主文字 · 账户权益</p>
     <p className="mt-1 text-xs text-ink-2">次要文字 · 持仓与收益概览</p>
     <p className="mt-1 text-xs text-ink-3">辅助文字 · 仅用于显示效果预览</p>
     <div className="mt-5 flex flex-wrap items-center gap-3 text-sm">
       <span className="rounded-lg border border-ink-3/30 contrast:border-border-strong bg-field px-3 py-1.5 text-ink-2">输入边界示例</span>
-      <span className="rounded-lg border border-accent bg-accent-soft px-3 py-1.5 text-accent">✓ 已选中</span>
+      <span className="rounded-lg bg-selection px-3 py-1.5 text-ink-1"><span className="text-accent">✓</span> 已选中</span>
       <span className="text-accent">● 运行中</span>
       <span className="rounded bg-warn-soft px-2 py-1 text-warn">△ 警告</span>
     </div>
@@ -59,8 +59,8 @@ export function AccessibilitySettings({ open, onClose }: { open: boolean; onClos
   const monochrome = marketPalette === 'monochrome'
   return <CenteredModal open={open} title="无障碍设置" onClose={onClose} widthClassName="w-[820px]"
     subtitle={<span role="status">{storageAvailable ? '即时生效，仅保存在当前浏览器' : '当前浏览器无法保存，刷新后恢复默认'}</span>}>
-    <div className="grid gap-6 pb-4 md:grid-cols-[360px_minmax(0,1fr)]">
-      <div className="min-w-0 space-y-5">
+    <div className="grid items-start gap-4 pb-3 md:grid-cols-[minmax(0,1fr)_minmax(0,.95fr)] md:gap-6">
+      <div className="min-w-0">
         <div className="flex items-center justify-between gap-4">
           <div>
             <h3 id={`${id}-contrast`} className="text-[15px] font-semibold">增强对比度</h3>
@@ -69,11 +69,11 @@ export function AccessibilitySettings({ open, onClose }: { open: boolean; onClos
           <AccessibilitySwitch checked={enhancedContrast} labelledBy={`${id}-contrast`} describedBy={`${id}-description`}
             onChange={(checked) => update({ enhancedContrast: checked })} />
         </div>
-        <section>
-          <h3 className="mb-2 text-[15px] font-semibold">涨跌配色</h3>
+        <section className="my-3 border-y border-line py-3">
+          <h3 className="text-[15px] font-semibold">涨跌配色</h3>
+          <p id={`${id}-palette-note`} className="mt-0.5 mb-2 text-sm text-ink-2">应用于涨跌、盈亏、多空及净敞口</p>
           <ChoiceGroup value={marketPalette} options={PALETTES} onChange={(palette) => update({ marketPalette: palette })}
             variant="list" ariaLabel="涨跌配色" describedBy={`${id}-palette-note`} />
-          <p id={`${id}-palette-note`} className="mt-2 text-xs text-ink-2">应用于涨跌、盈亏、多空及净敞口</p>
         </section>
         <div className="flex items-center justify-between gap-4">
           <div>

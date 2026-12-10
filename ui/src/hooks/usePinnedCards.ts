@@ -21,7 +21,7 @@ export function usePinnedCards(key: 'axile-pinned-accounts' | 'axile-pinned-port
   }, [key])
 
   function togglePin(id: number) {
-    const rows = Array.from(listRef.current!.children) as HTMLElement[]
+    const rows = Array.from(listRef.current!.querySelectorAll<HTMLElement>(':scope > [data-pin-id]'))
     const animate = !window.matchMedia('(prefers-reduced-motion: reduce)').matches
     const previous = animate ? rows.map(row => row.getBoundingClientRect()) : []
     for (const row of rows) row.getAnimations().forEach(animation => animation.cancel())

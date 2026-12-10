@@ -2,6 +2,7 @@ import { ChevronLeft } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { ReactElement } from 'react'
 import { AccessibilitySettings } from '@/components/AccessibilitySettings'
+import { Tooltip } from '@/components/ui/Tooltip'
 import { useAccessibilityStore } from '@/stores/accessibility'
 import { useThemeStore, type ThemeMode } from '@/stores/theme'
 
@@ -40,6 +41,8 @@ const OPTIONS: { mode: ThemeMode; label: string; Icon: () => ReactElement }[] = 
   { mode: 'system', label: '跟随系统', Icon: AutoIcon },
 ]
 
+const menuItem = 'flex min-h-7 w-full items-center gap-2.5 rounded-lg px-2.5 py-1 text-left text-sm text-ink-1 hover:bg-option-hover focus-visible:bg-option-hover focus-visible:outline-2 focus-visible:outline-accent'
+
 function PaletteMenu({ onSelect }: { onSelect: () => void }) {
   const palette = useAccessibilityStore((s) => s.themePalette)
   const update = useAccessibilityStore((s) => s.update)
@@ -67,7 +70,7 @@ function PaletteMenu({ onSelect }: { onSelect: () => void }) {
     }
   }}>
     <button ref={trigger} type="button" role="menuitem" aria-haspopup="menu" aria-expanded={expanded}
-      className="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[14.5px] text-ink-1 hover:bg-fill aria-expanded:bg-fill"
+      className={`${menuItem} aria-expanded:bg-option-hover`}
       onClick={openFromKeyboard} onKeyDown={(event) => {
         if (event.key === 'ArrowRight') { event.preventDefault(); openFromKeyboard() }
       }}>
@@ -75,7 +78,7 @@ function PaletteMenu({ onSelect }: { onSelect: () => void }) {
       <span className="flex-1">主题色</span>
     </button>
     {expanded && <div ref={menu} role="menu" aria-label="主题色"
-      className="absolute right-full top-0 z-10 w-32 rounded-xl border border-line bg-popover p-1.5 shadow-card"
+      className="absolute right-full top-0 z-10 w-32 rounded-xl border border-line bg-popover p-1 shadow-popover"
       onKeyDown={(event) => {
         if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
         event.preventDefault()
@@ -85,7 +88,7 @@ function PaletteMenu({ onSelect }: { onSelect: () => void }) {
       }}>
       {PALETTES.map(({ value, label }) => (
         <button key={value} type="button" role="menuitemradio" aria-checked={palette === value}
-          className="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[14.5px] text-ink-1 hover:bg-fill focus-visible:outline-2 focus-visible:outline-accent"
+          className={menuItem}
           onClick={() => {
             update({ themePalette: value })
             if (useAccessibilityStore.getState().storageAvailable) onSelect()
@@ -120,7 +123,7 @@ export function ThemeToggle() {
       if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false)
     }
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false)
+      if (e.key === 'Escape') { setOpen(false); triggerRef.current?.focus() }
     }
     document.addEventListener('click', onDoc)
     document.addEventListener('keydown', onKey)
@@ -133,40 +136,51 @@ export function ThemeToggle() {
   const Trigger = effectiveDark(mode) ? MoonIcon : SunIcon
 
   return (
-    <div className="relative" ref={ref}>
-      <button
+    <div className="relative" ref={ref} onBlur={(event) => {
+      if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false)
+    }}>
+      <Tooltip content="主题" open={open || settingsOpen ? false : undefined}><button
         ref={triggerRef}
         type="button"
-        className="flex cursor-pointer items-center rounded-chip border border-line px-2.5 py-1.5 text-ink-2 hover:border-ink-3/40 hover:text-ink-1 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+        className="grid size-8 place-items-center rounded-chip text-ink-2 hover:bg-fill hover:text-ink-1 aria-expanded:bg-selection focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
         onClick={(e) => {
           e.stopPropagation()
           setOpen((v) => !v)
+          if (!open && e.detail === 0) requestAnimationFrame(() => ref.current?.querySelector<HTMLButtonElement>('[role="menuitemradio"][aria-checked="true"]')?.focus())
         }}
-        title="主题"
         aria-haspopup="menu"
         aria-expanded={open}
         aria-label="切换主题"
       >
         <Trigger />
-      </button>
+      </button></Tooltip>
 
       {open && (
         <div
           role="menu"
-          className="absolute right-0 z-[37] mt-1.5 min-w-[150px] rounded-xl border border-line bg-popover p-1.5 shadow-[0_12px_32px_rgba(0,0,0,0.16)]"
+          className="absolute right-0 z-[37] mt-1.5 min-w-[150px] rounded-xl border border-line bg-popover p-1 shadow-popover"
+          onKeyDown={(event) => {
+            if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
+            if ((event.target as HTMLElement).closest('[role="menu"]') !== event.currentTarget) return
+            event.preventDefault()
+            const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button')).filter(item => item.closest('[role="menu"]') === event.currentTarget)
+            const next = items.indexOf(document.activeElement as HTMLButtonElement) + (event.key === 'ArrowDown' ? 1 : -1)
+            items[(next + items.length) % items.length]?.focus()
+          }}
         >
           {OPTIONS.map((o) => (
             <button
               key={o.mode}
               role="menuitemradio"
               aria-checked={mode === o.mode}
-              className="flex w-full cursor-pointer items-center gap-2.5 rounded-lg border-0 bg-transparent px-2.5 py-2 text-left text-[14.5px] text-ink-1 hover:bg-fill"
+              className={menuItem}
               onClick={() => {
                 setMode(o.mode)
                 setOpen(false)
+                triggerRef.current?.focus()
               }}
             >
-              <span className={mode === o.mode ? 'text-accent' : 'text-ink-3'}>
+              <span className="text-ink-2">
                 <o.Icon />
               </span>
               <span className="flex-1">{o.label}</span>
@@ -181,7 +195,7 @@ export function ThemeToggle() {
           <PaletteMenu onSelect={() => { setOpen(false); triggerRef.current?.focus() }} />
           <div role="separator" className="my-1 border-t border-line" />
           <button type="button" role="menuitem"
-            className="flex w-full items-center rounded-lg px-2.5 py-2 text-left text-[14.5px] text-ink-1 hover:bg-fill focus-visible:outline-2 focus-visible:outline-accent"
+            className={menuItem}
             onClick={() => {
               // 菜单项即将卸载，弹窗记录常驻主题按钮作为返回焦点。
               triggerRef.current?.focus({ preventScroll: true })
