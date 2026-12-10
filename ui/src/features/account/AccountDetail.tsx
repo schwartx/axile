@@ -23,7 +23,7 @@ import { executionOutcome } from '@/features/account/executionOutcome'
 import { formatRecentExecution } from '@/lib/scheduleTime'
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { useViewTransitionState } from 'react-router'
-import { Video, VideoOff } from 'lucide-react'
+import { ChevronRight, Hash, Video, VideoOff } from 'lucide-react'
 import { cardPerformance, currentEquity } from '@/features/dashboard/performance'
 import { PerformanceStatus } from '@/features/dashboard/PerformanceStatus'
 import { Link, useNavigate } from '@/components/ui/nav'
@@ -78,9 +78,9 @@ import {
 } from '@/lib/api/accounts'
 import { usePolling } from '@/lib/hooks/usePolling'
 import { useTargetSnapshot } from '@/lib/hooks/useTargetSnapshot'
-import { stateVerdict, gateOf, observedTotalAsset, rebalancePlanOfServer, positionsOfAssets, type StatusLevel } from '@/lib/derive'
+import { stateVerdict, gateOf, observedTotalAsset, rebalancePlanOfServer, positionsOfAssets, formatMoney, type StatusLevel } from '@/lib/derive'
 import { shortErrorReason } from '@/lib/errorInfo'
-import { displayCurrencyUnit } from '@/lib/format'
+import { displayCurrencyUnit, fmtMoney } from '@/lib/format'
 import { describeCron } from '@/features/setup/cron'
 import { useToastStore } from '@/stores/ui'
 import { useChannelDescriptor } from '@/stores/channels'
@@ -156,6 +156,7 @@ export function AccountDetail({
     intervalMs: 15000,
   })
   const RECENT_LIMIT = 50
+  const [compactEquity, setCompactEquity] = useState(true)
   const activity = usePolling(
     useCallback((s: AbortSignal) => getAccountActivity(accountId, { limit: RECENT_LIMIT }, s), [accountId]),
     { queryKey: `account:${accountId}:activity:${RECENT_LIMIT}`, intervalMs: 10000 },
@@ -753,74 +754,58 @@ export function AccountDetail({
           const fmt = (t: string) => shanghaiLabel(t).slice(5, 16)
           return (
             <>
-              {rows.map((row) => {
-                const clickable = 'executionId' in row && Boolean(row.executionId)
-                const onClick = () => {
-                  if ('executionId' in row && row.executionId)
-                    navigate(`/accounts/${accountId}/executions/${row.executionId}`)
-                }
-                return (
-                  <div
-                    key={row.key}
-                    className={`flex items-center gap-4 border-t border-line px-6 py-3 text-[15px] transition-colors first:border-t-0 ${
-                      clickable ? 'cursor-pointer hover:bg-bg-subtle' : ''
-                    }`}
-                    onClick={onClick}
-                  >
-                    <span className="num w-28 flex-none text-[14px] text-ink-3">{fmt(row.time)}</span>
-                    {row.type === 'fill' && (
-                      <>
-                        <span className="w-4 flex-none text-center text-ink-3">✓</span>
-                        <OverflowText className="min-w-0 flex-1" text={recentRowText(row)} />
-                        <RecentAmount amount={row.amount} currency={item.currency} />
-                      </>
-                    )}
-                    {row.type === 'partial' && (
-                      <>
-                        <span className="w-4 flex-none text-center text-warn">⚠</span>
-                        <OverflowText className="min-w-0 flex-1 text-warn" text={recentRowText(row)} />
-                        <RecentAmount amount={row.amount} currency={item.currency} />
-                      </>
-                    )}
-                    {(row.type === 'legacy' || row.type === 'unknown') && (
-                      <>
-                        <span className="w-4 flex-none text-center text-ink-3">–</span>
-                        <OverflowText className="min-w-0 flex-1 text-ink-2" text={recentRowText(row)} />
-                      </>
-                    )}
-                    {row.type === 'noop' && (
-                      <>
-                        <span className="w-4 flex-none text-center text-ink-3">–</span>
-                        <OverflowText className="min-w-0 flex-1 text-ink-3" text={recentRowText(row)} />
-                      </>
-                    )}
-                    {row.type === 'fail' && (
-                      <>
-                        <span className="w-4 flex-none text-center text-warn">⚠</span>
-                        <OverflowText className="min-w-0 flex-1 text-warn" text={recentRowText(row)} />
-                      </>
-                    )}
-                    {row.type === 'terminated' && (
-                      <>
-                        <span className="w-4 flex-none text-center text-warn">■</span>
-                        <OverflowText className="min-w-0 flex-1 text-warn" text={recentRowText(row)} />
-                      </>
-                    )}
-                    {row.type === 'skip' && (
-                      <>
-                        <span className="w-4 flex-none text-center text-ink-3">–</span>
-                        <OverflowText className="min-w-0 flex-1 text-ink-2" text={recentRowText(row)} />
-                      </>
-                    )}
-                    {row.type === 'blocked' && (
-                      <>
-                        <span className={`w-4 flex-none text-center ${row.sessionScope === 'all' ? 'text-ink-3' : 'text-warn'}`}>–</span>
-                        <OverflowText className={`min-w-0 flex-1 ${row.sessionScope === 'all' ? 'text-ink-2' : 'text-warn'}`} text={recentRowText(row)} />
-                      </>
-                    )}
+              {rows.length > 0 && (
+                <div className="grid grid-cols-[max-content_max-content_minmax(0,1fr)] gap-x-3 sm:gap-x-5">
+                  <div className="col-span-3 grid grid-cols-subgrid items-center px-3 py-2 text-xs font-medium text-ink-3 sm:px-6">
+                    <span>时间</span>
+                    <span className="grid items-center justify-items-end">
+                      <span aria-hidden className="invisible col-start-1 row-start-1 font-normal">
+                        <RecentAmount amount={10_000_000} currency={item.currency} />
+                      </span>
+                      <span className="col-start-1 row-start-1 inline-flex items-center gap-1 whitespace-nowrap">
+                        <button type="button" aria-label="简写账户权益" aria-pressed={compactEquity}
+                          title={compactEquity ? '显示完整账户权益' : '简写账户权益'}
+                          className="inline-flex size-6 shrink-0 items-center justify-center rounded text-ink-2 hover:bg-fill focus-visible:outline-2 focus-visible:outline-accent aria-pressed:text-accent"
+                          onClick={() => setCompactEquity(value => !value)}>
+                          <Hash size={15} aria-hidden />
+                        </button>
+                        账户权益
+                      </span>
+                    </span>
+                    <span>执行结果</span>
                   </div>
-                )
-              })}
+                  {rows.map(row => {
+                    const executionId = 'executionId' in row && row.executionId
+                    const warning = row.type === 'partial' || row.type === 'fail' || row.type === 'terminated'
+                      || (row.type === 'blocked' && row.sessionScope !== 'all')
+                    const resultClass = warning ? 'text-warn'
+                      : row.type === 'fill' ? 'font-medium text-ink-1'
+                      : row.type === 'noop' ? 'text-ink-3' : 'text-ink-2'
+                    const rowClass = 'col-span-3 grid grid-cols-subgrid items-center border-t border-line px-3 py-2.5 text-sm sm:px-6'
+                    const cells = (
+                      <>
+                        <time dateTime={row.time} className="num whitespace-nowrap text-ink-3">{fmt(row.time)}</time>
+                        <span className="text-right">
+                          {'amount' in row && <RecentAmount amount={row.amount} currency={item.currency} compact={compactEquity} />}
+                        </span>
+                        <span className={`flex min-w-0 items-center justify-between gap-2 ${resultClass}`}>
+                          <span className="min-w-0 wrap-anywhere">{recentRowText(row)}</span>
+                          {executionId && <ChevronRight size={14} className="shrink-0 text-ink-3" aria-hidden />}
+                        </span>
+                      </>
+                    )
+                    return executionId ? (
+                      <Link
+                        key={row.key}
+                        to={`/accounts/${accountId}/executions/${executionId}`}
+                        className={`${rowClass} transition-colors hover:bg-bg-subtle focus-visible:bg-bg-subtle focus-visible:outline-offset-[-2px]`}
+                      >
+                        {cells}
+                      </Link>
+                    ) : <div key={row.key} className={rowClass}>{cells}</div>
+                  })}
+                </div>
+              )}
               {truncated && (
                 <Link
                   to={`/accounts/${accountId}/history`}
@@ -838,15 +823,18 @@ export function AccountDetail({
 }
 
 /**
- * 近期活动右侧权益：数字与页头同一口径，单位走渠道声明的简短名（CNY→￥）。
- * 无金额（部分执行未带回权益）不占位，避免空列把其它行挤歪。
+ * 近期活动权益：数字与页头同一口径，单位走渠道声明的简短名（CNY→￥）。
+ * 未带回权益时留空，由列布局保留对齐。
  */
-function RecentAmount({ amount, currency }: { amount: string; currency: string }) {
-  if (!amount) return null
-  const unit = amount === '—' ? '' : displayCurrencyUnit(currency)
+function RecentAmount({ amount, currency, compact = false }: { amount: number | null; currency: string; compact?: boolean }) {
+  if (amount == null) return null
+  const unit = displayCurrencyUnit(currency)
+  const label = compact && Math.abs(amount) >= 10_000
+    ? `${amount < 0 ? '-' : ''}${fmtMoney(amount)}`
+    : formatMoney(amount, 2)
   return (
     <span className="num whitespace-nowrap text-[14px] text-ink-2">
-      {amount}
+      {label}
       {unit ? <span className="ml-1 font-medium text-ink-3">{unit}</span> : null}
     </span>
   )

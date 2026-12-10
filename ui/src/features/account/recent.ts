@@ -9,7 +9,6 @@ import { executionOutcome, symbolPreview } from '@/features/account/executionOut
  * - 成交（fill）逐条保留；
  * - 整体限量到 cap 行，其余交给「完整回看」。
  */
-import { formatMoney } from '@/lib/derive'
 import type { AccountActivity, ActivityExecutionRecord } from '@/lib/api/accounts'
 import { executionReasonText } from '@/features/account/executionReason'
 
@@ -17,7 +16,7 @@ type Kind = 'fill' | 'clear' | 'noop' | 'fail' | 'partial' | 'terminated' | 'blo
 
 export type RecentRow =
   | { type: 'legacy' | 'unknown'; key: string; time: string; executionId: string | null }
-  | { type: 'fill'; key: string; time: string; executionId: string | null; desc: string; amount: string }
+  | { type: 'fill' | 'closed'; key: string; time: string; executionId: string | null; desc: string; amount: number | null }
   | { type: 'noop'; key: string; time: string; count: number; clear?: boolean }
   | { type: 'fail'; key: string; time: string; count: number; saturated: boolean; executionId: string | null; reason: string }
   | {
@@ -31,15 +30,11 @@ export type RecentRow =
       reached: number | null
       failed: number | null
       reason: string
-      amount: string
+      amount: number | null
     }
   | { type: 'blocked'; key: string; time: string; count: number; executionId: string | null; reason: string; sessionScope?: 'all' | null }
   | { type: 'terminated'; key: string; time: string; count: number; executionId: string | null }
   | { type: 'skip'; key: string; time: string; count: number; reason: string }
-
-function assetAmount(r: ActivityExecutionRecord): string {
-  return typeof r.total_asset === 'number' ? formatMoney(r.total_asset) : ''
-}
 
 /**
  * 记录分类：终止 / 约束跳过 / 部分成功 / 失败 / 清仓 / 空跑 / 成交。
@@ -62,16 +57,19 @@ function kindOf(r: ActivityExecutionRecord): Kind {
   return r.execution_kind === 'clear_positions' ? 'clear' : 'fill'
 }
 
-/** 成交/清仓行的描述与金额（两者都是「有成交的成功执行」，同一 ✓ 样式）。 */
+/** 逐条保留完成记录和带权益快照的休市记录。 */
 function fillRow(r: ActivityExecutionRecord, i: number, kind: 'fill' | 'clear'): RecentRow {
-  const amount = assetAmount(r)
+  const view = executionOutcome(r, kind === 'clear')
+  const closed = view.sessionScope === 'all'
   return {
-    type: 'fill',
+    type: closed ? 'closed' : 'fill',
     key: `${kind === 'clear' ? 'c' : 'f'}${r.id ?? r.execution_id ?? i}`,
     time: r.created_at,
     executionId: r.execution_id ?? null,
-    desc: [executionOutcome(r, kind === 'clear').text, executionOutcome(r).sessionScope ? executionOutcome(r).reason : ''].filter(Boolean).join(' · '),
-    amount: amount || '—',
+    desc: closed
+      ? ['休市跳过', view.symbolCount ? `${view.symbolCount} 个品种` : ''].filter(Boolean).join(' · ')
+      : [view.text, view.sessionScope ? view.reason : ''].filter(Boolean).join(' · '),
+    amount: r.total_asset ?? null,
   }
 }
 
@@ -88,17 +86,17 @@ function partialRow(latest: ActivityExecutionRecord, i: number, count: number, s
     reached: null,
     failed: view.symbols.length || null,
     reason: view.sessionScope === 'partial' ? `部分品种休市，${view.symbols.length} 个品种未处理` : symbolPreview(view.symbols),
-    amount: assetAmount(latest),
+    amount: latest.total_asset ?? null,
   }
 }
 
 /** 一瞥行主文案；详情与执行记录页共用，避免两处各写一句。 */
 export function recentRowText(row: RecentRow): string {
   if (row.type === 'legacy' || row.type === 'unknown') return '执行状态未知'
-  if (row.type === 'fill') return row.desc
+  if (row.type === 'fill' || row.type === 'closed') return row.desc
   if (row.type === 'noop') {
     const title = row.clear ? '无需清仓' : '无需调仓'
-    return row.count > 1 ? `连续 ${row.count} 次${title}` : title
+    return row.count > 1 ? `${title} · 连续 ${row.count} 次` : title
   }
   if (row.type === 'fail') {
     const head = row.count > 1 ? `连续 ${row.count}${row.saturated ? '+' : ''} 次执行失败` : '执行失败'
