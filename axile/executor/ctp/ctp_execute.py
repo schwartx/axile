@@ -251,6 +251,7 @@ class CtpExecutionEngine(ExecutionEngine):
                 return self._reconcile_result_positions(results, snapshot)
         return super()._settle_result_positions(results)
 
+    _unconfirmed_at_planning: tuple[str, ...] = ()
     _planning_positions: tuple[tuple[int, int], UnifiedAccountAssets] | None = None
 
     @override
@@ -258,6 +259,9 @@ class CtpExecutionEngine(ExecutionEngine):
         owner = self._owner
         if not isinstance(owner, CTPExecutor):
             return super()._read_execution_account_assets(initial=initial)
+        if initial:
+            with owner._lock:
+                self._unconfirmed_at_planning = tuple(sorted(owner._awaiting_order_returns))
         version = owner._idle_position_version() if initial else None
         assets = owner._take_observation("portfolio") if initial else None
         if assets is not None and owner._extend_execution_catalog(
@@ -292,7 +296,11 @@ class CtpExecutionEngine(ExecutionEngine):
         if self._cached_position_assets() is not None:
             self._owner.handle_termination_checkpoint()
             return {}
-        return super()._prepare_account_for_symbol_dispatch()
+        changes = super()._prepare_account_for_symbol_dispatch()
+        if self._unconfirmed_at_planning:
+            missing = ", ".join(self._unconfirmed_at_planning)
+            raise CtpRequestError(f"规划时上一轮委托 {missing} 尚无柜台回报，已阻断本次下单")
+        return changes
 
     def _symbol_session_block(self, symbol: str) -> tuple[str, str] | None:
         reason_code = cast("CTPExecutor", self._owner)._get_ctp_session_block_reason(symbol)
@@ -596,7 +604,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             symbol=str(req.InstrumentID),
             order_id=stable_order_id(self._trading_day, front_id, session_id, str(req.OrderRef)),
             request_id=rid,
-            execution_id=getattr(guard, "execution_id", None),
+            execution_id=getattr(guard, "execution_id", None) or self.audit_context.get("execution_id"),
             source=source,
             operation="cancel_order" if name == "ReqOrderAction" else "place_order",
             send_scope=send_scope,

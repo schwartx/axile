@@ -265,3 +265,63 @@ def test_planning_requeries_when_portfolio_snapshot_is_obsolete(market, change):
     owner.set_audit_context({"execution_id": "F" if change == "new_execution" else "E"})
     owner._execution_engine()._read_execution_account_assets(initial=True)
     assert market.calls.count("ReqQryTradingAccount") == 2
+
+
+@pytest.mark.parametrize("delivery", ["missing", "late_fill", "restart"])
+def test_uncertain_send_does_not_repeat_native_insert(market, monkeypatch, native_database, delivery):
+    from axile.server.order_submissions import create_order_submission_recorder
+    from tests.conftest import native_store_call
+    from tests.unit.server._business_facts_test_support import seed_account
+
+    owner = market.owner
+    seed_account(native_database)
+    monkeypatch.setattr("axile.server.order_submissions.submission_database", lambda: str(native_database))
+    owner.order_submission_recorder = create_order_submission_recorder(1, source="main_program")
+    owner.set_audit_context({"execution_id": "old", "account_id": 1})
+    sent = owner._place_order_impl(market.symbol, OrderDirection.BUY, OrderType.LIMIT, 1, 3037, offset_flag="open")
+    command = UnifiedStandardInput(
+        channel_type=owner.channel_type,
+        account_config=owner.account_config,
+        target_mode="quantity",
+        curr_target={market.symbol: 1},
+        algorithm={"method": "SINGLE-MAKER"},
+    )
+    if delivery == "restart":
+        # 新执行器没有旧进程的订单表，仅从服务数据库接收待核对订单。
+        replacement = _submit_point_executor(owner.account_config)
+        replacement._instruments = owner._instruments
+        replacement.account_orders.replace([], replacement.account_orders.begin_sync())
+        monkeypatch.setattr(replacement, "_query", owner._query)
+        monkeypatch.setattr(replacement, "initialize_websocket", lambda symbols: None)
+        command.extra["pending_order_terminals"] = native_store_call(
+            native_database, "execution_read", {"op": "pending_order_terminals", "account_id": 1}
+        )
+        assert command.extra["pending_order_terminals"][0]["pending"] == {sent.order_id: None}
+        result = replacement._execution_engine().run(command)
+        assert result.status == "BLOCKED"
+        replacement._trader_api.ReqOrderInsert.assert_not_called()
+    else:
+        if delivery == "late_fill":
+            query = owner._query
+
+            def delayed(name, req, **kwargs):
+                if name == "ReqQryOrder":
+                    market.volume = 1
+                    owner._on_order(
+                        SimpleNamespace(
+                            InstrumentID=market.symbol,
+                            OrderRef=sent.extra["order_ref"],
+                            ExchangeID="SHFE",
+                            OrderSysID="21",
+                            VolumeTotalOriginal=1,
+                            VolumeTraded=1,
+                            OrderStatus=td.THOST_FTDC_OST_AllTraded,
+                        )
+                    )
+                return query(name, req, **kwargs)
+
+            monkeypatch.setattr(owner, "_query", delayed)
+        with pytest.raises(RuntimeError, match="已阻断本次下单"):
+            owner._execution_engine().run(command)
+        assert "ReqQryOrder" in market.calls
+    owner._trader_api.ReqOrderInsert.assert_called_once()
