@@ -6,16 +6,22 @@ import {
   Bell,
   BellRing,
   ChartCandlestick,
+  ChartLine,
   CircleUserRound,
+  ClipboardList,
   Clock,
   Coins,
   FolderPlus,
+  Gauge,
   Layers,
   LayoutDashboard,
   Link2,
+  Plug,
   Settings2,
+  TableProperties,
   UserRoundPlus,
   Wallet,
+  Workflow,
   X,
 } from 'lucide-react'
 import { Link } from '@/components/ui/nav'
@@ -358,22 +364,23 @@ export function AppSidebar({
     ...(signalAccount ? [
       { label: '信号记录', icon: Activity, to: accountPath('/signals'), active: exact(accountPath('/signals')) },
     ] : [
-      { label: '持仓明细', to: accountPath('/holdings'), active: exact(accountPath('/holdings')) },
+      { label: '持仓明细', icon: TableProperties, to: accountPath('/holdings'), active: exact(accountPath('/holdings')) },
       {
         label: '执行记录',
+        icon: ClipboardList,
         to: accountPath('/executions'),
         active: (pathname: string) => pathname === accountPath('/executions') || pathname.startsWith(`${accountPath('/executions')}/`),
       },
-      { label: '实盘绩效', to: accountPath('/history'), active: exact(accountPath('/history')) },
+      { label: '实盘绩效', icon: ChartLine, to: accountPath('/history'), active: exact(accountPath('/history')) },
     ]),
   ]
   const accountParameters: NavItemSpec[] = [
-    { label: '连接设置', to: accountPath('/edit/connection'), active: exact(accountPath('/edit/connection')) },
+    { label: '连接设置', icon: Plug, to: accountPath('/edit/connection'), active: exact(accountPath('/edit/connection')) },
   ]
   const accountExecution: NavItemSpec[] = [
     { label: '定时任务', icon: Clock, to: accountPath('/edit/timer'), active: exact(accountPath('/edit/timer')) },
-    { label: '执行算法', to: accountPath('/edit/algorithm'), active: exact(accountPath('/edit/algorithm')) },
-    { label: '执行流控', to: accountPath('/edit/control'), active: exact(accountPath('/edit/control')) },
+    { label: '执行算法', icon: Workflow, to: accountPath('/edit/algorithm'), active: exact(accountPath('/edit/algorithm')) },
+    { label: '执行流控', icon: Gauge, to: accountPath('/edit/control'), active: exact(accountPath('/edit/control')) },
     { label: '绑定组合', icon: Link2, to: accountPath('/edit/portfolio'), active: exact(accountPath('/edit/portfolio')) },
   ]
   const accountLinks = <>
