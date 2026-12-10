@@ -8,20 +8,20 @@ import { leverageSettingsPatch } from '@/features/account/leverageSettings'
 import { weightPrecisionError, weightPrecisionPercent } from '@/features/account/weightPrecision'
 import type { Account, ChannelCapability } from '@/types/api'
 
-function StepperRow({ id, label, hint, error, paired = false, children }: {
+function StepperRow({ id, label, hint, error, stacked = false, children }: {
   id: string
   label: string
   hint?: string
-  paired?: boolean
+  stacked?: boolean
   error: string | null
   children: ReactNode
 }) {
-  return <div data-setting={label} role="group" aria-labelledby={`${id}-label`} className={paired ? "flex min-w-0 flex-col gap-2" : "grid items-center gap-x-6 gap-y-2 @min-[28rem]:grid-cols-[minmax(0,1fr)_auto]"}>
-    <div className={paired ? "contents" : "min-w-0 space-y-1"}>
+  return <div data-setting={label} role="group" aria-labelledby={`${id}-label`} className={stacked ? "flex min-w-0 flex-col gap-2" : "grid items-center gap-x-6 gap-y-2 @min-[28rem]:grid-cols-[minmax(0,1fr)_auto]"}>
+    <div className={stacked ? "contents" : "min-w-0 space-y-1"}>
       <label id={`${id}-label`} htmlFor={id} className="block text-[15px] font-medium leading-6 text-ink-1">{label}</label>
       {(error || hint) && <p id={`${id}-help`} className={`order-last text-[13px] leading-5 ${error ? 'text-warn' : 'text-ink-3'}`}>{error ?? hint}</p>}
     </div>
-    <div className={paired ? "w-56 max-w-full" : "justify-self-start @min-[28rem]:justify-self-end"}>{children}</div>
+    <div className={stacked ? "w-56 max-w-full" : "justify-self-start @min-[28rem]:justify-self-end"}>{children}</div>
   </div>
 }
 
@@ -62,6 +62,7 @@ export function AccountLeverageDialog({ accountId, account, channel, onSavingCha
     <AccountConfigDialog
       accountId={accountId}
       title="杠杆设置"
+      hideActionsWhenClean
       dirty={Boolean(longError || shortError || precisionError) || Object.keys(patch).length > 0}
       patch={longError || shortError || precisionError ? null : patch}
       onSavingChange={onSavingChange} onReset={() => reset(baseline)}
@@ -69,19 +70,19 @@ export function AccountLeverageDialog({ accountId, account, channel, onSavingCha
     >
       <div className="@container space-y-6">
         <div className={showShort ? "grid items-start gap-5 @min-[30rem]:grid-cols-2" : undefined}>
-          <StepperRow paired={showShort} id="account-settings-long" label={channel.ui.long_leverage_label} error={longError}
+          <StepperRow stacked={showShort} id="account-settings-long" label={channel.ui.long_leverage_label} error={longError}
             hint={`可设 ${channel.leverage.min}–${channel.leverage.max} 倍，每次微调 ${channel.leverage.step} 倍。`}>
             <div className={showShort ? undefined : "w-56 max-w-full"}>
               <LeverageInput id="account-settings-long" value={long} onChange={setLong} limits={channel.leverage}
                 invalid={!!longError} describedBy="account-settings-long-help" />
             </div>
           </StepperRow>
-          {showShort && <StepperRow paired id="account-settings-short" label={channel.ui.short_leverage_label} hint={channel.leverage.min === 0 ? '设为 0 时不做空。' : undefined} error={shortError}>
+          {showShort && <StepperRow stacked id="account-settings-short" label={channel.ui.short_leverage_label} hint={channel.leverage.min === 0 ? '设为 0 时不做空。' : undefined} error={shortError}>
             <LeverageInput id="account-settings-short" value={short} onChange={setShort} limits={channel.leverage}
                 invalid={!!shortError} describedBy={shortError || channel.leverage.min === 0 ? 'account-settings-short-help' : undefined} />
           </StepperRow>}
         </div>
-        <StepperRow id="account-settings-precision" label="权重精度" error={precisionError}
+        <StepperRow stacked id="account-settings-precision" label="权重精度" error={precisionError}
           hint={precisionError ? undefined : `权重最小变化 ${weightPrecisionPercent(precision)}`}>
           <WeightPrecisionInput id="account-settings-precision" value={precision} onChange={setPrecision}
             invalid={!!precisionError} describedBy="account-settings-precision-help" />

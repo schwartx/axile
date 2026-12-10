@@ -29,7 +29,7 @@ export function AccountPortfolioSettings({ account, onSaved, onSavingChange }: {
   if (portfolioId !== account.portfolio_id) {
     const portfolioName = (value: number | null) => value == null ? '未绑定' : portfolios?.find(p => p.id === value)?.name ?? `#${value}`
     patch.portfolio_id = portfolioId
-    changes.push(`组合 ${portfolioName(account.portfolio_id)}→${portfolioName(portfolioId)}`)
+    changes.push(`组合 ${portfolioName(account.portfolio_id)} → ${portfolioName(portfolioId)}`)
   }
   if (!signal && writeEmpty !== Boolean(account.write_empty_record)) {
     patch.write_empty_record = writeEmpty ? 1 : 0
@@ -54,18 +54,18 @@ export function AccountPortfolioSettings({ account, onSaved, onSavingChange }: {
   }
   const choosePortfolio = (value: number | null) => { setPortfolioId(value); setSaveError(null) }
 
-  return <section>
+  return <section className="mx-auto w-full max-w-[880px]">
     <fieldset disabled={saving} className="mb-5 grid w-full min-w-0 gap-6">
       {!signal && <div data-setting="空仓写记录"><Row label="空仓写记录" hint="审计留痕">
         <Toggle ariaLabel="空仓写记录" on={writeEmpty} onClick={() => { setWriteEmpty(!writeEmpty); setSaveError(null) }} />
       </Row></div>}
       <div className="min-w-0" data-setting="跟随组合">
         <h2 className="mb-3 text-[15px] font-semibold text-ink-1">跟随组合</h2>
-        <PortfolioChoiceList includeUnbound market={account.market} selectedId={portfolioId} onSelect={choosePortfolio} />
+        <PortfolioChoiceList compactRows includeUnbound market={account.market} selectedId={portfolioId} onSelect={choosePortfolio} />
       </div>
     </fieldset>
-    <EditSaveBar layout="inline" changes={changes} blocked={portfolios == null || Boolean(portfoliosError || catalogError)} saving={saving}
+    {(changes.length > 0 || saving || saveError) && <EditSaveBar layout="inline" changes={changes} blocked={portfolios == null || Boolean(portfoliosError || catalogError)} saving={saving}
       onCancel={() => { if (!saving) { choosePortfolio(account.portfolio_id); setWriteEmpty(Boolean(account.write_empty_record)) } }}
-      onSave={() => void save()} error={saveError} />
+      onSave={() => void save()} error={saveError} />}
   </section>
 }

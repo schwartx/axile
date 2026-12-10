@@ -1,5 +1,5 @@
-import { useId, useState } from 'react'
-import { NumberTicker } from '@/components/ui/NumberTicker'
+import { useMemo } from 'react'
+import { Clock3 } from 'lucide-react'
 import { formatDuration } from '@/components/ui/duration'
 import type { ControlFrame } from '@/stores/liveControl'
 
@@ -22,78 +22,59 @@ function recordReason(metadata: Record<string, unknown>): string {
   return [...new Set([direct, ...waitMessages, error].filter(Boolean))].join('；')
 }
 
-/** 等待区默认折叠，标题显示总数；未知与空队列分别表达。 */
-export function ControlWaitingSection({ frame, operationNames }: { frame: ControlFrame | undefined; operationNames: Record<string, string> }) {
+export function ControlWaitingSection({ frame, operationNames, search }: { search: string; frame: ControlFrame | undefined; operationNames: Record<string, string> }) {
   const unknown = !frame || frame.status === 'unknown' || frame.status === 'incomplete'
-  const [open, setOpen] = useState(false)
-  const id = useId()
-  return <div className="mt-4">
-    <button type="button" onClick={() => setOpen((value) => !value)} aria-expanded={open} aria-controls={id} className="flex w-full cursor-pointer items-center gap-3 border-0 bg-transparent py-2 text-left">
-      <span className={`text-[13px] font-semibold ${frame?.waiting_total ? 'text-warn' : 'text-ink-2'}`}>等待请求({unknown ? '未知' : frame?.status === 'running' && !frame.stale && !frame.incomplete
-        ? <NumberTicker value={frame.waiting_total} /> : frame?.waiting_total})</span>
-      <span className="h-px flex-1 bg-line" /><span className="text-[13px] text-ink-3" aria-hidden>{open ? '⌄' : '›'}</span>
-    </button>
-    <div inert={!open} aria-hidden={!open} className={`grid transition-[grid-template-rows] duration-200 motion-reduce:transition-none ${open ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'}`}>
-      <div className="min-h-0 overflow-hidden">
-        <div id={id} className="mt-1 rounded-[12px] bg-card px-4 py-3">
-          <ControlWaitingList frame={frame} operationNames={operationNames} />
-        </div>
-      </div>
-    </div>
-  </div>
-}
-
-/** 页面和弹窗共享等待内容，展示方式由各自的容器决定。 */
-export function ControlWaitingList({ frame, operationNames }: { frame: ControlFrame | undefined; operationNames: Record<string, string> }) {
-  const unknown = !frame || frame.status === 'unknown' || frame.status === 'incomplete'
+  const waiting = frame?.waiting.filter(request =>
+    [request.operation, operationNames[request.operation], request.symbol ?? '账户'].join(' ').toLowerCase().includes(search)) ?? []
   return <div role="region" aria-label="等待请求">
     {frame?.stale && <p className="mb-2 text-[12px] text-warn">数据陈旧，以下为最后已知等待状态。</p>}
-    {frame?.waiting.map((request) => <div key={request.id} className="border-t border-line py-2 first:border-t-0 first:pt-0 last:pb-0">
-      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-[13px]">
-        <span className="font-semibold text-ink-1">{operationNames[request.operation] ?? '其他操作'}</span>
-        <span className="text-ink-2">{request.symbol ?? '账户'}</span>
-        <span className="text-warn">{request.kind === 'quota' ? '额度等待' : '排队等待'}</span>
-        <span className="num text-ink-3">已等待 {formatDuration(request.waited_ms / 1000, 1)}</span>
-        <span className="text-ink-3">{priority(request.priority)}</span>
-        {request.estimated_wait_ms != null && <span className="num text-ink-3">预计再等 {formatDuration(request.estimated_wait_ms / 1000, 1)}</span>}
-      </div>
-      {request.hits.length > 0 && <p className="mt-1 break-words text-[12px] leading-5 text-ink-3">{request.hits.map(hitMessage).filter(Boolean).join('；')}</p>}
-    </div>)}
-    {!frame?.waiting.length && <p className="text-[13px] text-ink-3">{unknown ? '等待状态未知' : frame.stale ? '最后一次快照中暂无等待请求' : '暂无等待请求'}</p>}
+    {waiting.length > 0 && <table className="control-table table-fixed">
+      <caption>等待中 <span className="num text-ink-3">{search ? waiting.length : frame?.waiting_total}</span></caption>
+      <thead><tr><th className="w-1/5">操作 / 范围</th><th>原因</th><th className="w-20">排队优先</th><th className="w-24">已等待</th><th className="w-24">预计再等</th></tr></thead>
+      <tbody>{waiting.map(request => <tr key={request.id}>
+        <th scope="row">{operationNames[request.operation] ?? '其他操作'}<small>{request.symbol ?? '账户'}</small></th>
+        <td><span className="text-warn">{request.kind === 'quota' ? '额度等待' : '排队等待'}</span>
+          {request.hits.length > 0 && <small>{request.hits.map(hitMessage).filter(Boolean).join('；')}</small>}</td>
+        <td>{priority(request.priority)}</td><td className="num">{formatDuration(request.waited_ms / 1000, 1)}</td>
+        <td className="num">{request.estimated_wait_ms == null ? '—' : formatDuration(request.estimated_wait_ms / 1000, 1)}</td>
+      </tr>)}</tbody>
+    </table>}
+    {!waiting.length && <div className="flex min-h-40 flex-col items-center justify-center gap-3 text-sm text-ink-3">
+      <Clock3 size={24} aria-hidden />{frame?.waiting.length ? '没有匹配的等待请求' : unknown ? '等待状态未知' : frame.stale ? '最后一次快照中暂无等待请求' : '暂无等待请求'}
+    </div>}
     {!!frame && frame.waiting_total > frame.waiting.length && <p className="mt-2 text-[12px] text-ink-3">共 {frame.waiting_total} 个等待请求，显示前 {frame.waiting.length} 项</p>}
-    {!!frame?.waiting.length && <p className="mt-2 text-[12px] text-ink-3">预计时间仅供参考，新请求和配置变化可能改变放行时间。</p>}
+    {waiting.length > 0 && <p className="mt-2 text-[12px] text-ink-3">预计时间仅供参考，新请求和配置变化可能改变放行时间。</p>}
   </div>
 }
 
-/** 最近记录沿用页面折叠区样式，避免执行期间的列表挤占配置空间。 */
 export function ControlRecentRecords({ frame, operationNames }: { frame: ControlFrame | undefined; operationNames: Record<string, string> }) {
-  const [open, setOpen] = useState(false)
-  const id = useId()
-  return <div className="mt-4">
-    <button type="button" onClick={() => setOpen((value) => !value)} aria-expanded={open} aria-controls={id} className="flex w-full cursor-pointer items-center gap-3 border-0 bg-transparent py-2 text-left">
-      <span className="text-[13px] font-semibold text-ink-2">最近记录</span>
-      <span className="text-[12px] text-ink-3">{frame && frame.status !== 'unknown' ? `${frame.records.length} 条` : '未知'}</span>
-      <span className="h-px flex-1 bg-line" /><span className="text-[13px] text-ink-3" aria-hidden>{open ? '⌄' : '›'}</span>
-    </button>
-    <div inert={!open} aria-hidden={!open} className={`grid transition-[grid-template-rows] duration-200 motion-reduce:transition-none ${open ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'}`}>
-      <div className="min-h-0 overflow-hidden">
-        <div id={id} role="region" aria-label="最近记录" className="mt-1 rounded-[12px] bg-card px-4 py-3">
-          {frame?.stale && <p className="mb-2 text-[12px] text-warn">数据陈旧，保留最后已知记录。</p>}
-          {frame?.incomplete && <p className="mb-2 text-[12px] text-warn">统计可能不完整，记录不保证覆盖异常退出前的全部请求。</p>}
-          {frame?.records.map((record) => <div key={record.event_uid} className="border-t border-line py-2 first:border-t-0 first:pt-0 last:pb-0">
-            <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-[13px]">
-              <span className="num text-[12px] text-ink-3">{new Date(record.occurred_at_ms).toLocaleString()}</span>
-              <span className="font-semibold text-ink-1">{operationNames[record.operation] ?? '其他操作'}</span>
-              <span className="text-ink-2">{record.symbol ?? '账户'}</span>
-              <span className={record.decision === 'blocked' ? 'text-warn' : 'text-ink-3'}>{record.decision === 'blocked' ? '本地阻断' : '已放行'}</span>
-              <span className={['downstream_error', 'broker_rejected', 'broker_sync_rejected'].includes(record.outcome) ? 'text-warn' : 'text-ink-3'}>{OUTCOME[record.outcome] ?? '结果未知'}</span>
-            </div>
-            {recordReason(record.metadata) && <p className="mt-1 break-words text-[12px] leading-5 text-ink-3">{recordReason(record.metadata)}</p>}
-          </div>)}
-          {!frame?.records.length && <p className="text-[13px] text-ink-3">{!frame || frame.status === 'unknown' ? '记录未知' : '暂无记录'}</p>}
-          <p className="mt-2 text-[12px] text-ink-3">最近最多 100 条；本地放行仍计入额度，后续拒绝或异常不回退计数。</p>
-        </div>
-      </div>
-    </div>
-  </div>
+  const timestamp = useMemo(() => new Intl.DateTimeFormat('zh-CN', {
+    timeZone: frame?.timezone ?? undefined, dateStyle: 'short', timeStyle: 'medium', hour12: false,
+  }), [frame?.timezone])
+  return <section aria-label="最近记录" className="min-w-0">
+    {frame?.stale && <p className="mb-2 text-[12px] text-warn">数据陈旧，保留最后已知记录。</p>}
+    {frame?.incomplete && <p className="mb-2 text-[12px] text-warn">统计可能不完整，记录不保证覆盖异常退出前的全部请求。</p>}
+    {!!frame?.records.length && <table className="control-table table-fixed">
+      <thead><tr><th className="w-40">时间</th><th className="w-1/5">操作 / 范围</th><th className="w-24">本地决策</th><th>执行结果</th></tr></thead>
+      <tbody>{frame.records.map(record => {
+        const reason = recordReason(record.metadata)
+        const blocked = record.decision === 'blocked'
+        const failed = ['downstream_error', 'broker_rejected', 'broker_sync_rejected'].includes(record.outcome)
+        const outcome = OUTCOME[record.outcome] ?? '结果未知'
+        return <tr key={record.event_uid}>
+          <td className="num text-ink-3">{timestamp.format(record.occurred_at_ms)}</td>
+          <th scope="row">{operationNames[record.operation] ?? '其他操作'}<small>{record.symbol ?? '账户'}</small></th>
+          <td className={blocked ? 'text-warn' : ''}>{blocked ? '本地阻断' : '已放行'}</td>
+          <td className={failed ? 'text-warn' : ''}>
+            {reason ? <details open={blocked || failed}>
+              <summary className="w-fit cursor-pointer rounded focus-visible:outline-2 focus-visible:outline-accent">{outcome}</summary>
+              <small className="break-words">{reason}</small>
+            </details> : outcome}
+          </td>
+        </tr>
+      })}</tbody>
+    </table>}
+    {!frame?.records.length && <p className="text-[13px] text-ink-3">{!frame || frame.status === 'unknown' ? '记录未知' : '暂无记录'}</p>}
+    <p className="mt-2 text-[12px] text-ink-3">最近最多 100 条；本地放行仍计入额度，后续拒绝或异常不回退计数。</p>
+  </section>
 }

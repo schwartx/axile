@@ -217,7 +217,7 @@ export function AccountAlgorithmSettings({ accountId, onSavingChange }: {
     <div className="@container/algorithm h-full"><section aria-label="执行算法设置" className="grid h-full min-h-0 min-w-0 grid-rows-[auto_minmax(0,1fr)_auto] gap-y-2 @min-[46rem]/algorithm:grid-cols-[minmax(0,3fr)_minmax(280px,2fr)] @min-[46rem]/algorithm:grid-rows-[auto_auto_auto_minmax(0,1fr)_auto] @min-[46rem]/algorithm:gap-x-5 @min-[46rem]/algorithm:gap-y-0">
       <div className="min-w-0 @min-[46rem]/algorithm:contents">
         <div className="min-w-0 @min-[46rem]/algorithm:col-start-2 @min-[46rem]/algorithm:row-start-1">
-          <fieldset aria-label="通用" disabled={saving} className="flex flex-wrap items-start justify-between gap-x-3 gap-y-2 border-y border-line py-2">
+          <fieldset aria-label="通用" disabled={saving} className="flex flex-wrap items-start justify-between gap-x-3 gap-y-2 border-b border-line py-2">
             <span className="inline-flex min-h-8 items-center text-sm font-semibold">通用</span>
             <div data-setting="执行超时" role="group" aria-label="执行超时" className="flex min-h-8 flex-wrap items-center gap-x-2">
               <label htmlFor="algorithm-execution-timeout" className="shrink-0 text-xs text-ink-2">执行超时</label>

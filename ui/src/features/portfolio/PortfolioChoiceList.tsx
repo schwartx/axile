@@ -20,11 +20,12 @@ export function NoPortfolioButton({ selected, onSelect, disabled }: {
 }
 
 /** 开户与改绑共用组合列表；选择只更新调用方草稿，预览只读。 */
-export function PortfolioChoiceList({ selectedId, onSelect, market, emptyMessage, includeUnbound = false }: {
+export function PortfolioChoiceList({ selectedId, onSelect, market, emptyMessage, compactRows = false, includeUnbound = false }: {
   selectedId: number | null
   onSelect: (id: number | null) => void
   market?: string
   emptyMessage?: string
+  compactRows?: boolean
   includeUnbound?: boolean
 }) {
   const allPortfolios = useDomainStore((s) => s.portfolios)
@@ -42,10 +43,10 @@ export function PortfolioChoiceList({ selectedId, onSelect, market, emptyMessage
       {portfolios == null && !error && <p className="text-[15px] text-ink-2">加载组合…</p>}
       {portfolios?.length === 0 && <p className="text-[15px] text-ink-2">{emptyMessage ?? (market === undefined ? '还没有组合。' : '该市场还没有组合。')}</p>}
       <fieldset aria-label="选择组合" disabled={Boolean(error)} className="grid min-w-0 grid-cols-1 gap-1.5">
-        {includeUnbound && <PortfolioChoiceOption groupName={groupName} title="不绑定组合" selected={selectedId == null}
+        {includeUnbound && <PortfolioChoiceOption compactRows={compactRows} groupName={groupName} title="不绑定组合" selected={selectedId == null}
           disabled={portfolios == null} onSelect={() => onSelect(null)} />}
         {portfolios?.map((p) => (
-          <PortfolioChoiceCard key={p.id} groupName={groupName} portfolio={p} selected={selectedId === p.id && p.id != null}
+          <PortfolioChoiceCard compactRows={compactRows} key={p.id} groupName={groupName} portfolio={p} selected={selectedId === p.id && p.id != null}
             onSelect={() => onSelect(p.id)} onPreview={() => setPreview(p)} />
         ))}
         {preview && <PortfolioCodePreview portfolio={preview} selected={selectedId === preview.id && preview.id != null}

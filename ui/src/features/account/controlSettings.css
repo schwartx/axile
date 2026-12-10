@@ -1,0 +1,33 @@
+:root:not(.palette-wheat, .palette-mauve) .account-control-settings {
+  --color-card: color-mix(in srgb, var(--color-ink-1) 4%, var(--color-dialog));
+}
+:root:not(.palette-wheat, .palette-mauve) .account-control-settings [role="tablist"] {
+  --color-selection: var(--color-fill);
+}
+.control-table {
+  width: 100%;
+  margin-block: 1rem;
+  border-collapse: collapse;
+  text-align: left;
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+}
+.control-table caption {
+  padding-bottom: 0.5rem;
+  text-align: left;
+  font-weight: 600;
+}
+.control-table :is(th, td) {
+  padding: 0.625rem 0.75rem;
+  border-bottom: 1px solid var(--color-line);
+  vertical-align: baseline;
+}
+.control-table :is(th, td):first-child { padding-left: 0; }
+.control-table :is(th, td):last-child { padding-right: 0; }
+.control-table thead th, .control-table small {
+  color: var(--color-ink-3);
+  font-size: 0.8125rem;
+  font-weight: 400;
+}
+.control-table small { display: block; margin-top: 0.125rem; }
+.control-table tbody th { font-weight: 500; }

@@ -16,11 +16,13 @@ const MAX_ROWS = 3
  * compact 用于向导，单行展示、无分隔线，溢出数量显示为 +N。
  * 可见数量是布局决策，不写死在数据层；测量在 useLayoutEffect 内完成，首帧即收敛，无入场跳变。
  */
-export function TargetChips({ entries, compact = false, quantityUnit = '' }: {
-  entries: PortfolioTargetEntry[]; compact?: boolean; quantityUnit?: string
+export function TargetChips({ entries, compact = false, expandable = false, quantityUnit = '' }: {
+  entries: PortfolioTargetEntry[]; compact?: boolean; expandable?: boolean; quantityUnit?: string
 }) {
   const maxRows = compact ? 1 : MAX_ROWS
-  const moreLabel = (count: number) => compact ? `+${count}` : `另有 ${count} 个`
+  const moreLabel = (count: number) => expandable ? `展开其余 ${count} 个` : compact ? `+${count}` : `另有 ${count} 个`
+  const [expanded, setExpanded] = useState(false)
+  const toggleClass = 'relative z-2 shrink-0 cursor-pointer whitespace-nowrap rounded-chip px-2 py-[3px] text-xs tabular-nums text-ink-2 hover:bg-fill focus-visible:outline-2 focus-visible:outline-accent'
   const rowRef = useRef<HTMLDivElement>(null)
   const measureRef = useRef<HTMLDivElement>(null)
   const [visibleCount, setVisibleCount] = useState(entries.length)
@@ -77,22 +79,25 @@ export function TargetChips({ entries, compact = false, quantityUnit = '' }: {
     const observer = new ResizeObserver(fit)
     observer.observe(row)
     return () => observer.disconnect()
-  }, [signature, maxRows, quantityUnit])
+  }, [signature, maxRows, expandable, quantityUnit])
 
   const hiddenCount = entries.length - visibleCount
+  const showAll = expandable && expanded && hiddenCount > 0
   return (
-    <div ref={rowRef} className={compact ? "relative flex h-6 min-w-0 flex-1 items-center gap-1.5 overflow-hidden" : "relative mt-3 flex flex-wrap items-center gap-1.5"}>
+    <div ref={rowRef} className={expandable ? `relative flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden ${showAll ? 'flex-wrap' : ''}` : compact ? "relative flex h-6 min-w-0 flex-1 items-center gap-1.5 overflow-hidden" : "relative mt-3 flex flex-wrap items-center gap-1.5"}>
       {/* 测量层：保持布局但不显示，读到的即各 chip 的固有宽度。 */}
       <div ref={measureRef} className="invisible absolute left-0 top-0 flex items-center gap-1.5" aria-hidden="true">
         {entries.map((entry) => (
           <TargetChip key={entry.symbol} entry={entry} quantityUnit={quantityUnit} />
         ))}
-        {(entries.length > 1 || compact) && <Chip className="flex-none whitespace-nowrap text-ink-3">{moreLabel(entries.length)}</Chip>}
+        {expandable ? <span className={toggleClass}>{moreLabel(entries.length)}</span> : (entries.length > 1 || compact) && <Chip className="flex-none whitespace-nowrap text-ink-3">{moreLabel(entries.length)}</Chip>}
       </div>
-      {entries.slice(0, visibleCount).map((entry) => (
+      {(showAll ? entries : entries.slice(0, visibleCount)).map((entry) => (
         <TargetChip key={entry.symbol} entry={entry} quantityUnit={quantityUnit} />
       ))}
-      {hiddenCount > 0 && <Chip className="flex-none whitespace-nowrap text-ink-3">{moreLabel(hiddenCount)}</Chip>}
+      {hiddenCount > 0 && (expandable ? <button type="button" className={toggleClass} aria-expanded={showAll} onClick={() => setExpanded(!showAll)}>
+        {showAll ? '收起' : moreLabel(hiddenCount)}
+      </button> : <Chip className="flex-none whitespace-nowrap text-ink-3">{moreLabel(hiddenCount)}</Chip>)}
     </div>
   )
 }

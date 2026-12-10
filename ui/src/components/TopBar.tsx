@@ -47,7 +47,7 @@ export function TopBar({
       <button type="button" aria-label={sidebarLabel} aria-controls="desktop-account-navigation" aria-expanded={!sidebarCollapsed}
         className="hidden size-7 shrink-0 cursor-pointer place-items-center rounded-md text-ink-2 hover:bg-fill hover:text-ink-1 focus-visible:outline-2 focus-visible:outline-accent md:grid"
         onClick={onToggleSidebar}>
-        <SidebarIcon size={16} aria-hidden />
+        <SidebarIcon size={24} aria-hidden />
       </button>
       <Link to="/" aria-label="axile 首页">
         <BrandWordmark />

@@ -278,6 +278,8 @@
   --color-track: var(--color-field);
   --color-popover: #fff;
   --color-selection: #e1e1e1;
+  --color-code-bg: var(--color-bg);
+  --color-code-selection: var(--color-selection);
   --color-selection-emphasis: var(--color-selection);
   --color-option-hover: #e8e8e8;
   --color-ink-1: #191919;

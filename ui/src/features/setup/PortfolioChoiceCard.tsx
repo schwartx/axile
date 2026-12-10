@@ -1,5 +1,5 @@
 import { useCallback, useId, type ReactNode } from 'react'
-import { Code2 } from 'lucide-react'
+import { Check, Code2 } from 'lucide-react'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { OverflowText } from '@/components/ui/OverflowText'
 import { TargetChips } from '@/features/portfolio/TargetChips'
@@ -11,7 +11,8 @@ import { useDomainStore } from '@/stores/domain'
 import { useChannelCatalogStore } from '@/stores/channels'
 import type { PortfolioLite } from '@/types/api'
 
-export function PortfolioChoiceOption({ groupName, title, selected, disabled, onSelect, meta, details, action, time }: {
+export function PortfolioChoiceOption({ compactRows = false, groupName, title, selected, disabled, onSelect, meta, details, action, time }: {
+  compactRows?: boolean
   groupName: string
   title: string
   selected: boolean
@@ -23,23 +24,25 @@ export function PortfolioChoiceOption({ groupName, title, selected, disabled, on
   time?: ReactNode
 }) {
   const id = useId()
-  return <div className={`@container relative grid min-h-11 min-w-0 grid-cols-[1rem_minmax(0,1fr)_auto] items-center gap-x-2.5 rounded-card px-3.5 py-2.5 transition-colors has-[input:focus-visible]:outline-2 has-[input:focus-visible]:outline-accent motion-reduce:transition-none ${selected ? 'bg-selection' : 'bg-card hover:bg-card-hover'}`}>
+  return <div className={`@container relative grid min-w-0 items-center gap-x-2.5 rounded-card ${compactRows ? 'min-h-9 grid-cols-[minmax(0,1fr)_auto] px-3 py-1.5' : 'min-h-11 grid-cols-[1rem_minmax(0,1fr)_auto] px-3.5 py-2.5'} transition-colors has-[input:focus-visible]:outline-2 has-[input:focus-visible]:outline-accent motion-reduce:transition-none ${selected ? 'bg-selection' : 'bg-card hover:bg-card-hover'}`}>
     <input id={id} type="radio" name={groupName} aria-label={title} checked={selected} disabled={disabled} onChange={onSelect}
-      className="relative z-2 m-0 size-4 cursor-pointer appearance-none rounded-full border border-ink-3 bg-transparent bg-clip-content p-[3px] checked:border-accent checked:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-default forced-colors:appearance-auto forced-colors:p-0" />
+      className={compactRows ? 'sr-only' : 'relative z-2 m-0 size-4 cursor-pointer appearance-none rounded-full border border-ink-3 bg-transparent bg-clip-content p-[3px] checked:border-accent checked:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-default forced-colors:appearance-auto forced-colors:p-0'} />
     <div className="flex min-w-0 items-center gap-2">
       <label htmlFor={id} className="min-w-0 cursor-pointer text-[15px] font-semibold text-ink-1 after:absolute after:inset-0 after:z-1 after:rounded-card">
         <OverflowText text={title} className="relative z-2" />
       </label>
       {meta}
+      {compactRows && selected && <Check size={15} aria-hidden className="shrink-0 text-accent" />}
     </div>
     {action}
-    {details && <div className="col-start-2 mt-1 flex h-6 min-w-0 items-center">{details}</div>}
+    {details && <div className={`mt-1 flex min-w-0 items-center ${compactRows ? 'col-start-1 min-h-5' : 'col-start-2 h-6'}`}>{details}</div>}
     {time && <label htmlFor={id} className="relative z-2 mt-1 cursor-pointer justify-self-end whitespace-nowrap text-xs tabular-nums text-ink-3">{time}</label>}
   </div>
 }
 
 /** 选择与代码预览独立；只读快照，不在向导里执行策略。 */
-export function PortfolioChoiceCard({ groupName, portfolio, selected, onSelect, onPreview }: {
+export function PortfolioChoiceCard({ compactRows = false, groupName, portfolio, selected, onSelect, onPreview }: {
+  compactRows?: boolean
   groupName: string
   portfolio: PortfolioLite
   selected: boolean
@@ -62,7 +65,7 @@ export function PortfolioChoiceCard({ groupName, portfolio, selected, onSelect, 
 
   return (
     <div className="min-w-0">
-      <PortfolioChoiceOption groupName={groupName} title={portfolio.name} selected={selected} disabled={portfolio.id == null} onSelect={onSelect}
+      <PortfolioChoiceOption compactRows={compactRows} groupName={groupName} title={portfolio.name} selected={selected} disabled={portfolio.id == null} onSelect={onSelect}
         meta={<>
           <span className="shrink-0 rounded-md bg-fill px-1.5 py-0.5 text-xs text-ink-2">{portfolio.market}</span>
           {summary && <span className="hidden shrink-0 items-center gap-2 text-xs text-ink-3 @min-[24rem]:inline-flex">
@@ -74,7 +77,7 @@ export function PortfolioChoiceCard({ groupName, portfolio, selected, onSelect, 
           </span>}
           {portfolio.description && <OverflowText text={portfolio.description} className="hidden min-w-0 flex-1 text-xs text-ink-3 @min-[38rem]:block" />}
         </>}
-        details={summary ? <TargetChips entries={summary.entries} quantityUnit={quantityUnit} compact /> : <span className="truncate text-[13px] text-ink-3">{holdings}</span>}
+        details={summary ? <TargetChips entries={summary.entries} quantityUnit={quantityUnit} expandable={compactRows} compact /> : <span className="truncate text-[13px] text-ink-3">{holdings}</span>}
         action={<button type="button" aria-label={`预览代码：${portfolio.name}`} onClick={onPreview}
           className="relative z-2 inline-flex min-h-7 min-w-7 cursor-pointer items-center justify-center gap-1 justify-self-end rounded-md px-1.5 text-[13px] text-ink-2 hover:bg-fill hover:text-ink-1 focus-visible:outline-2 focus-visible:outline-accent">
           <Code2 size={15} aria-hidden /><span className="hidden @min-[23rem]:inline">代码</span>

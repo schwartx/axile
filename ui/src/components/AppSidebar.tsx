@@ -11,12 +11,10 @@ import {
   ClipboardList,
   Coins,
   FolderPlus,
-  Layers,
   LayoutDashboard,
   BellRing,
   Settings2,
   UserRoundPlus,
-  Wallet,
   X,
 } from 'lucide-react'
 import { Link } from '@/components/ui/nav'
@@ -48,9 +46,26 @@ const RAIL_ACTIVE = 'bg-fill text-ink-1'
 const ACCOUNT_POPOVER_ID = 'sidebar-account-navigation'
 
 type RailItem = NavItemSpec & { icon: NonNullable<NavItemSpec['icon']>; to: string }
+
+function AccountCardIcon({ size }: { size?: number }) {
+  return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+    <rect x="1" y="4" width="22" height="16" rx="2.8" stroke="currentColor" strokeWidth="1.4" />
+    <text x="3" y="15.8" fontSize="10" fontWeight="700" fill="currentColor">账</text>
+    <path d="M15 9h5m-5 3h5m-5 3h2" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+  </svg>
+}
+
+function PortfolioCardsIcon({ size }: { size?: number }) {
+  return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+    <path d="M6 5.5A2.5 2.5 0 0 1 8.5 3H20a2.5 2.5 0 0 1 2.5 2.5V15a2.5 2.5 0 0 1-2.5 2.5" stroke="currentColor" strokeWidth="1.4" />
+    <rect x="1" y="7" width="18" height="14" rx="2.5" stroke="currentColor" strokeWidth="1.4" />
+    <text x="10" y="17.6" textAnchor="middle" fontSize="10" fontWeight="700" fill="currentColor">组</text>
+  </svg>
+}
+
 const MAIN_NAV: RailItem[] = [
-  { label: '所有账户', icon: Wallet, to: '/', active: pathname => pathname === '/' },
-  { label: '所有组合', icon: Layers, to: '/portfolios', active: pathname => pathname.startsWith('/portfolios') },
+  { label: '所有账户', icon: AccountCardIcon, to: '/', active: pathname => pathname === '/' },
+  { label: '所有组合', icon: PortfolioCardsIcon, to: '/portfolios', active: pathname => pathname.startsWith('/portfolios') },
 ]
 const SETTINGS_NAV: RailItem[] = [
   { label: '系统告警', icon: BellRing, to: '/settings', active: pathname => pathname === '/settings' || pathname === '/settings/notification' },
@@ -135,14 +150,15 @@ function GlobalSettingsNav({ phase, dense }: { phase: SettingsMovePhase; dense: 
 }
 
 function RailLink({ item }: { item: RailItem }) {
+  const largeIcon = MAIN_NAV.includes(item) || SETTINGS_NAV.includes(item)
   const location = useLocation()
   const { pathname, hash } = location
   const active = item.active(pathname, hash)
   const Icon = item.icon
   return <Tooltip content={item.label}>
     <Link {...sidebarDestination(item.to, location)} aria-label={item.label} aria-current={active ? 'page' : undefined}
-      className={`${RAIL_LINK} ${active ? RAIL_ACTIVE : 'text-ink-2'}`}>
-      <Icon size={18} aria-hidden />
+      className={`${RAIL_LINK} ${largeIcon ? 'size-11! -mb-2' : ''} ${active ? RAIL_ACTIVE : 'text-ink-2'}`}>
+      <Icon size={largeIcon ? 31.5 : 18} aria-hidden />
     </Link>
   </Tooltip>
 }
@@ -207,7 +223,7 @@ function NavItem({ item, dense = false }: { item: NavItemSpec; dense?: boolean }
         <span aria-hidden className="app-nav-marker absolute top-1 bottom-1 left-0 w-[2.5px] rounded-full bg-accent" style={activeMarkerStyle} />
       )}
       <span className="relative z-[1] flex items-center gap-2.5">
-        {Icon && <Icon size={16} aria-hidden />}
+        {Icon && <Icon size={20} aria-hidden />}
         <span>{item.label}</span>
       </span>
     </>

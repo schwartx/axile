@@ -7,8 +7,6 @@ import { ContributionPanel } from '@/features/history/ContributionPanel'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useParams } from 'react-router'
 import { CircleHelp, Info, RefreshCw, Save, X } from 'lucide-react'
-import { useNavigate } from '@/components/ui/nav'
-import { SectionLabel } from '@/components/ui/Card'
 import { Segmented } from '@/components/ui/Segmented'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
@@ -61,7 +59,6 @@ export function AccountHistoryPage() {
 }
 
 function AccountHistory({ accountId }: { accountId: number }) {
-  const navigate = useNavigate()
   const item = useDomainStore(s => s.accounts?.find(account => account.account_id === accountId))
   const [range, setRange] = useState<RangeKey>(() => performanceViews.get(accountId)?.range ?? 'all')
   const [view, setView] = useState<'cumulative' | 'daily'>(() => performanceViews.get(accountId)?.view ?? 'cumulative')
@@ -75,7 +72,6 @@ function AccountHistory({ accountId }: { accountId: number }) {
   const [markers, setMarkers] = useState(() => performanceViews.get(accountId)?.markers ?? loadPerformanceView(accountId).markers ?? true)
   const [returnReadout, setReturnReadout] = useState<HTMLDivElement | null>(null)
   const [backtestMode, setBacktestMode] = useState<BacktestMode>(() => performanceViews.get(accountId)?.backtestMode ?? loadPerformanceView(accountId).backtestMode ?? 'sized')
-  const [showEvents, setShowEvents] = useState(false)
   const [draft, setDraft] = useState<{ fee: string } | null>(null)
   const [saved, setSaved] = useState<PerformanceSettings | null>(null)
   const [saving, setSaving] = useState(false)
@@ -261,7 +257,6 @@ function AccountHistory({ accountId }: { accountId: number }) {
   const computing = metadata?.status === 'pending' || metadata?.status === 'stale' || metadata?.status === 'failed' && metadata.retry_at != null
   const daily = view === 'daily'
   const costs = useMemo(() => snapshot?.result ? new Map(Object.entries(snapshot.daily_costs)) : null, [snapshot?.result, snapshot?.daily_costs])
-  const events = snapshot?.events ?? []
   const calculationError = useMemo(() => metadata?.error ? new Error(metadata.error) : null, [metadata?.error])
   const initialError = calculationError || performance.statusError || performance.resultError || performance.refreshError
   const showingPreviousRange = displayedRange !== range
@@ -376,14 +371,5 @@ function AccountHistory({ accountId }: { accountId: number }) {
         && (replay.value?.length === 0 ? '区间内无有效回测观测' : !replay.value && analysisReady ? '正在读取品种回测' : '')}</p>
     </div>
     {snapshot && <ContributionPanel key={accountId} chart={snapshot} selection={selection} scaleMode={scale} />}
-    <div className="border-t border-line py-4">
-      <SectionLabel>账户时间线</SectionLabel>
-      {events.length === 0 ? <p className="text-sm text-ink-3">{snapshot ? '本区间无异常事件' : '绩效结果就绪后显示账户事件'}</p> : events.slice(0, showEvents ? undefined : 8).map((event, i) => <div key={i} className="flex flex-wrap items-baseline gap-3 border-b border-line py-2 text-xs">
-        <span className="text-ink-3">{shanghaiLabel(event.time)}</span><span className={event.tag === '失败' ? 'text-warn' : 'text-ink-2'}>{event.tag}</span>
-        {event.executionId ? <button className="min-h-9 break-all text-left hover:underline" onClick={() => navigate(`/accounts/${accountId}/executions/${event.executionId}`)}>{event.text}</button> : <span>{event.text}</span>}
-      </div>)}
-      {events.length > 8 && <button className="min-h-9 text-xs text-accent" onClick={() => withViewTransition(() => setShowEvents(!showEvents))}>{showEvents ? '收起' : `展开全部 ${events.length} 条`}</button>}
-      {(snapshot?.event_count ?? 0) > events.length && <p className="text-xs text-ink-3">共 {snapshot?.event_count} 条事件，显示最近 {events.length} 条</p>}
-    </div>
   </section>
 }

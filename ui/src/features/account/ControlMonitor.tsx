@@ -1,5 +1,6 @@
 import { useAccountSettingsLink } from '@/features/account/useAccountSettingsLink'
 import { useRef, useState } from 'react'
+import { X } from 'lucide-react'
 import { Segmented } from '@/components/ui/Segmented'
 import { OverflowText } from '@/components/ui/OverflowText'
 import { Tooltip } from '@/components/ui/Tooltip'
@@ -25,7 +26,8 @@ function controlValue(rule: ControlRule | undefined, live: boolean) {
     : rule.limit == null ? '（无限制）' : `/${rule.limit}`}</>
 }
 
-export function ControlSummarySettings({ accountId, model, names, frame }: {
+export function ControlSummarySettings({ accountId, model, names, frame, search }: {
+  search: string
   accountId: number
   model: AccountControlPolicyEditorModel
   names: Record<string, string>
@@ -49,35 +51,44 @@ export function ControlSummarySettings({ accountId, model, names, frame }: {
     if (!canAddMetric(draft, id)) return
     onDraftChange([...draft, id]); setAdding(false); setOperation(null); setQuery(''); focusRow(draft.length)
   }
+  const visibleMetrics = draft.filter(id => (metricLabel(id, false, names) + ' ' + id).toLowerCase().includes(search))
   const dirty = JSON.stringify(draft) !== JSON.stringify(selected)
-  return <details className="mt-4 border-t border-line py-3">
-      <summary className="cursor-pointer text-sm font-semibold">账户摘要显示 <span className="ml-2 text-xs font-normal text-ink-3">{selected.map(id => metricLabel(id, false, names)).join(' · ')}</span></summary>
+  return <section className="mt-4">
+      <div className="rounded-card bg-card px-4 py-3">
+        <h3 className="text-xs font-medium text-ink-3">账户摘要预览</h3>
+        <div className="num mt-2 flex min-h-6 flex-wrap items-baseline gap-x-4 gap-y-1 text-sm">
+          {draft.map(id => <span key={id}>{metricLabel(id, true, names)} <strong className="font-semibold">{controlValue(metricRules(frame).find(rule => rule.id === id), false)}</strong></span>)}
+          {!draft.length && <span className="text-ink-3">请选择至少一项指标</span>}
+        </div>
+      </div>
+      <h3 className="mb-1 mt-5 text-sm font-semibold">显示指标</h3>
         <div ref={rowsRef} className="divide-y divide-line">
           {draft.map((id, index) => {
             const [, key, window] = id.split(':')
             const name = operationName(key, names)
             // 窗口是行内可变值，不参与行身份，避免切换时重建滑块。
-            return <div key={`${key}:${index}`} className="flex items-center gap-2 py-2">
+            return <div hidden={!visibleMetrics.includes(id)} key={`${key}:${index}`} className="flex items-center gap-3 py-2.5">
               <OverflowText text={name} className="min-w-0 flex-1 text-sm" />
               <div role="group" aria-label={`${name}时间窗口`}><Segmented size="sm" value={window} options={CONTROL_WINDOWS.map((item) => ({ ...item, disabled: item.value !== window && draft.includes(`account:${key}:${item.value}`), label: `${item.label}${item.value !== window && draft.includes(`account:${key}:${item.value}`) ? '（已添加）' : ''}` }))} onChange={(value) => {
                 if (draft.includes(`account:${key}:${value}`)) return
                 onDraftChange(draft.map((old, i) => i === index ? `account:${key}:${value}` : old)); focusRow(index)
               }} /></div>
-              <button type="button" aria-label={`移除${name}${window === 'per_day' ? '今日' : '本分钟'}`} className="p-1 text-ink-3" onClick={() => {
+              <button type="button" aria-label={`移除${name}${window === 'per_day' ? '今日' : '本分钟'}`} className="rounded-lg p-2 text-ink-3 hover:bg-fill hover:text-ink-1 focus-visible:outline-2 focus-visible:outline-accent" onClick={() => {
                 onDraftChange(draft.filter((old) => old !== id))
                 if (draft.length > 1) focusRow(Math.min(index, draft.length - 2)); else requestAnimationFrame(() => addRef.current?.focus())
-              }}>×</button>
+              }}><X size={14} aria-hidden /></button>
             </div>
           })}
         </div>
-        {draft.length < 3 ? <button ref={addRef} type="button" aria-expanded={adding} className="py-2 text-sm text-accent" onClick={() => {
+        {search && !visibleMetrics.length && <p className="py-3 text-sm text-ink-3">没有匹配的已选指标</p>}
+        {draft.length < 3 ? <button ref={addRef} type="button" aria-expanded={adding} className="mt-2 rounded-lg bg-fill px-3 py-1.5 text-sm font-medium text-ink-1" onClick={() => {
           setAdding(!adding); setOperation(null)
           if (!adding) requestAnimationFrame(() => searchRef.current?.focus())
         }}>{adding ? '收起' : '＋ 添加指标'}</button> : <p className="py-2 text-xs text-ink-3">最多显示三项，移除一项后可添加</p>}
         <div inert={!adding || draft.length >= 3} className={`grid transition-[grid-template-rows] duration-200 motion-reduce:transition-none ${adding && draft.length < 3 ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'}`}>
           <div className="min-h-0 overflow-hidden">
             <div hidden={operation !== null}>
-              <input ref={searchRef} aria-label="搜索操作" placeholder="搜索操作…" value={query} onChange={(event) => { setQuery(event.target.value); if (listRef.current) listRef.current.scrollTop = 0 }} className="mb-1 h-8 w-full rounded-[7px] border border-line bg-surface px-2.5 text-[13px] text-ink-1 outline-none placeholder:text-ink-3 focus:border-accent" />
+              <input ref={searchRef} aria-label="搜索操作" placeholder="搜索操作…" value={query} onChange={(event) => { setQuery(event.target.value); if (listRef.current) listRef.current.scrollTop = 0 }} className="my-2 h-8 w-full rounded-[7px] border border-line bg-field px-2.5 text-[13px] text-ink-1 outline-none placeholder:text-ink-3 focus:border-accent" />
               <div ref={listRef} className="max-h-[min(240px,35vh)] overflow-y-auto overscroll-contain">
                 {candidates.map((row, index) => <div key={row.key}>
                   {!query.trim() && row.category !== candidates[index - 1]?.category && <h4 className="py-1 text-xs text-ink-3">{row.category}</h4>}
@@ -98,12 +109,14 @@ export function ControlSummarySettings({ accountId, model, names, frame }: {
             </div>
           </div>
         </div>
-        <p className={`mt-2 text-xs ${draft.length === 0 ? 'text-warn' : 'text-ink-3'}`}>{draft.length === 0 ? '请至少选择一项摘要。' : '选择 1～3 项，保存后显示在账户摘要中。'}偏好仅保存在此浏览器此账户，不修改交易限额。</p>
-      <button type="button" disabled={!dirty || !draft.length} className="mt-2 text-sm text-accent disabled:text-ink-3" onClick={() => {
-        saveControlPreferences(accountId, draft)
-        setSelected(draft)
-      }}>保存摘要设置</button>
-  </details>
+        <div className="mt-3 flex items-center justify-between gap-3 border-t border-line pt-3">
+          <p className="text-xs leading-5 text-ink-3">可显示 1～3 项。偏好保存在此浏览器，仅用于当前账户。</p>
+          {dirty && <button type="button" disabled={!draft.length} className="shrink-0 rounded-lg bg-accent-solid px-3 py-2 text-sm font-medium text-on-accent disabled:opacity-45" onClick={() => {
+            saveControlPreferences(accountId, draft)
+            setSelected(draft)
+          }}>保存摘要设置</button>}
+        </div>
+  </section>
 }
 
 export function AccountControlSummary({ accountId }: { accountId: number }) {

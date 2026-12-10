@@ -28,7 +28,7 @@ const categories = [
   { id: 'basic', label: '基本信息', Icon: UserRound },
   { id: 'connection', label: '连接设置', Icon: Plug },
   { id: 'leverage', label: '杠杆', Icon: Scale },
-  { id: 'symbols', label: '品种', Icon: ListFilter },
+  { id: 'symbols', label: '品种控制', Icon: ListFilter },
   { id: 'algorithm', label: '算法', Icon: Braces },
   { id: 'control', label: '流控', Icon: Gauge },
   { id: 'holdings', label: '持仓明细', Icon: TableProperties },
