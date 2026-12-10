@@ -216,6 +216,19 @@ def _session_block_message(reason_code: str) -> str:
 class CtpExecutionEngine(ExecutionEngine):
     """CTP 的品种时段筛选与 scoped cancel 编排器。"""
 
+    @override
+    def _resolve_session_algorithm(self, name, session):
+        from axile.executor.algorithms.defaults.pov.impl import pov
+        from axile.executor.algorithms.defaults.single_maker.impl import single_maker_callback
+        from axile.executor.algorithms.defaults.twap.impl import twap
+
+        algorithm = super()._resolve_session_algorithm(name, session)
+        # 仅这些实现用快照读取下单持仓；自定义算法可能需要最新可用资金。
+        session.cached_position_assets = (
+            self._cached_position_assets if algorithm in (single_maker_callback, twap, pov) else None
+        )
+        return algorithm
+
     def _settle_result_positions(self, results: list[AlgorithmResult]) -> list[AlgorithmResult]:
         owner = self._owner
         if isinstance(owner, CTPExecutor) and len(results) == 1:

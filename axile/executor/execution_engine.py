@@ -20,7 +20,7 @@ from axile.domain.execution import (
     ExecutionReasonFamily,
 )
 from axile.executor.account_control.exceptions import AccountControlBlockedError
-from axile.executor.algorithms.core.base import AlgorithmInput, ExecutorProtocol, resolve_algorithm
+from axile.executor.algorithms.core.base import AlgorithmFunc, AlgorithmInput, ExecutorProtocol, resolve_algorithm
 from axile.executor.algorithms.exceptions import execution_error_message
 from axile.executor.algorithms.utils.outcome import TARGET_NOT_REACHED, confirmed_position, summarize_outcome
 from axile.executor.execution_runtime import ExecutionRuntime
@@ -378,15 +378,7 @@ class ExecutionEngine:
     ) -> AlgorithmResult:
         """在单品种执行会话上运行算法."""
         session.trade_rule = dict(algorithm_input.trade_rule)
-        from axile.executor.algorithms.defaults.pov.impl import pov
-        from axile.executor.algorithms.defaults.single_maker.impl import single_maker_callback
-        from axile.executor.algorithms.defaults.twap.impl import twap
-
-        algorithm_func = resolve_algorithm(algorithm_name, session)
-        # 仅这些内置实现使用账户快照计算下单持仓；自定义算法可能依赖实时可用资金。
-        session.cached_position_assets = (
-            self._cached_position_assets if algorithm_func in (single_maker_callback, twap, pov) else None
-        )
+        algorithm_func = self._resolve_session_algorithm(algorithm_name, session)
 
         def run_leg(executor: ExecutorProtocol, leg_input: AlgorithmInput) -> AlgorithmResult:
             return self._run_symbol_algorithm_with_error_capture(
@@ -411,6 +403,9 @@ class ExecutionEngine:
         result.symbol = session.symbol
         result.algorithm = algorithm_name
         return result
+
+    def _resolve_session_algorithm(self, name: str, session: ExecutionSession) -> AlgorithmFunc:
+        return resolve_algorithm(name, session)
 
     def _create_symbol_session(
         self,

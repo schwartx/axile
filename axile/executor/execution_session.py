@@ -14,7 +14,6 @@ from typing import TYPE_CHECKING, cast
 
 from axile.common.logging import LogComponent, bind_log_context
 from axile.common.order_param_model import OrderParamModel
-from axile.common.trade_channel import TradeChannel
 from axile.domain.execution import ExecutionEventStatus, ExecutionEventType, ExecutionReasonFamily
 from axile.executor.futures_order_intent import is_close_intent, validate_futures_order
 from axile.executor.market_data_validation import MarketDataPurpose, MarketDataUnavailableError
@@ -143,9 +142,7 @@ class ExecutionSession:
     @property
     def supports_quote_at_send(self) -> bool:
         """只有在原生发送点校验和定价的执行器才能接收延后报价。"""
-        return (
-            self.channel_type == TradeChannel("ctp") and getattr(self._owner, "supports_quote_at_send", False) is True
-        )
+        return getattr(self._owner, "supports_quote_at_send", False) is True
 
     def place_order(
         self,
@@ -161,7 +158,7 @@ class ExecutionSession:
     ) -> UnifiedOrder:
         """按消费时的行情快照下单，并在账户限流等待后重新校验同一证据。"""
         self.handle_termination_checkpoint()
-        if self.channel_type in (TradeChannel("ctp"), TradeChannel("tq")) and self.trade_rule:
+        if self.trade_rule and self.order_param_model == OrderParamModel.OFFSET:
             kwargs.setdefault("trade_rule", self.trade_rule)
         if self.futures_order is not None:
             expected_direction, offset, protect_today = self.futures_order
