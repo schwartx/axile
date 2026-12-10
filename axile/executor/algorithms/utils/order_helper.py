@@ -945,6 +945,33 @@ def execute_order_slice(
     """
     market_data = clone_price_data(executor.get_market_data())
     order_type, price = determine_order_price(direction, market_data, price_strategy=price_strategy)
+    return execute_priced_slice(
+        executor,
+        tracker,
+        direction,
+        slice_qty,
+        order_type,
+        price,
+        market_data,
+        current_volume,
+        target_volume,
+        fill_wait_seconds,
+    )
+
+
+def execute_priced_slice(
+    executor: ExecutorProtocol,
+    tracker: OrderTracker,
+    direction: OrderDirection,
+    slice_qty: float,
+    order_type: OrderType,
+    price: float,
+    market_data: UnifiedPriceData | None,
+    current_volume: float,
+    target_volume: float,
+    fill_wait_seconds: float,
+) -> dict[str, Any]:
+    """用决策所依据的冻结行情及价格提交，沿用共享的开平拆单和撤单确认。"""
     detail: dict[str, Any] = {
         "direction": direction.value,
         "volume": slice_qty,
