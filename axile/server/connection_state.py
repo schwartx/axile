@@ -8,6 +8,7 @@ import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
+from datetime import datetime
 from typing import Any, cast
 from uuid import uuid4
 
@@ -53,6 +54,33 @@ def begin_connection_instance(account: object) -> ConnectionBinding | None:
         return None
 
 
+def _post_close_trader_disconnect(observation: ConnectionObservation) -> bool:
+    if (observation.error or {}).get("exception_type") != "CtpTraderFrontDisconnected":
+        return False
+    from axile.channels.schedule_clock import (
+        CN_FUTURES_DAY_PREPARE,
+        CN_FUTURES_NIGHT_PREPARE,
+        day_windows,
+        overnight_windows,
+        parse_hhmm,
+    )
+    from axile.server.cron import SCHEDULER_TIMEZONE
+    from axile.server.trading_calendar import CalendarDecisionStatus, evaluate_channel_calendar_day, schedule_windows
+
+    local = datetime.fromisoformat(observation.observed_at).astimezone(SCHEDULER_TIMEZONE)
+    windows = schedule_windows("ctp")
+    day_close = max(parse_hhmm(end) for _, end in day_windows(windows))
+    night_close = max(parse_hhmm(end) for _, end in overnight_windows(windows))
+    # 从盘前准备到整场收盘均需在线，包括日盘午休。
+    clock = local.time()
+    if not (night_close <= clock < CN_FUTURES_DAY_PREPARE or day_close <= clock < CN_FUTURES_NIGHT_PREPARE):
+        return False
+    return evaluate_channel_calendar_day("ctp", local.date()).status in {
+        CalendarDecisionStatus.AVAILABLE_OPEN,
+        CalendarDecisionStatus.AVAILABLE_CLOSED,
+    }
+
+
 def record_connection_observation(
     binding: ConnectionBinding | None,
     sequence: int,
@@ -66,7 +94,13 @@ def record_connection_observation(
     try:
         result = native_operation_sync(
             "connection_observe",
-            {"binding": asdict(binding), "sequence": sequence, "observation": asdict(observation), "history": history},
+            {
+                "binding": asdict(binding),
+                "sequence": sequence,
+                "observation": asdict(observation),
+                "history": history,
+                "post_close_trader_disconnect": _post_close_trader_disconnect(observation),
+            },
         )
         if result["applied"]:
             from axile.server.connection_events import connection_hub

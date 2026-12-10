@@ -170,6 +170,10 @@ class CtpSessionRecoveryRequired(CtpRequestError):
     requires_session_recovery = True
 
 
+class CtpTraderFrontDisconnected(CtpSessionRecoveryRequired):
+    """交易前置报告链路断开，保留 SDK 原因码。"""
+
+
 @dataclass
 class _PendingQuery:
     rows: list[object]
@@ -1175,7 +1179,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
                 return
             self._connection_error = f"{kind}前置已断开"
             self._invalidate_connection(
-                CtpSessionRecoveryRequired(
+                CtpTraderFrontDisconnected(
                     f"CTP {kind}前置断线: {reason}",
                     execution_error=self._connection_error,
                     reason_code=str(reason),

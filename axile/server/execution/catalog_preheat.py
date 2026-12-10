@@ -8,7 +8,12 @@ from zoneinfo import ZoneInfo
 from loguru import logger
 
 from axile.channels import get_channel
-from axile.channels.schedule_clock import is_overnight_window, parse_hhmm
+from axile.channels.schedule_clock import (
+    CN_FUTURES_DAY_PREPARE,
+    CN_FUTURES_NIGHT_PREPARE,
+    is_overnight_window,
+    parse_hhmm,
+)
 from axile.common.trade_channel import TradeChannel
 from axile.executor.algorithms.utils.clock import clock_now
 from axile.server.trading_calendar import CalendarDecisionStatus, evaluate_channel_calendar_moment
@@ -23,12 +28,12 @@ def preheat_window(current: datetime | None = None) -> tuple[str, float] | None:
     windows = get_channel(TradeChannel("ctp")).descriptor.schedule.windows
     day = [parse_hhmm(w.start) for w in windows if not is_overnight_window(w.start, w.end)]
     night = [parse_hhmm(w.start) for w in windows if is_overnight_window(w.start, w.end)]
-    for name, prepared, opens in (("day", "08:30", day), ("night", "20:30", night)):
+    for name, prepared, opens in (("day", CN_FUTURES_DAY_PREPARE, day), ("night", CN_FUTURES_NIGHT_PREPARE, night)):
         if not opens:
             continue
         opening = datetime.combine(now.date(), min(opens), tzinfo=_SHANGHAI)
         cutoff = opening - timedelta(minutes=3)
-        begin = datetime.combine(now.date(), parse_hhmm(prepared), tzinfo=_SHANGHAI)
+        begin = datetime.combine(now.date(), prepared, tzinfo=_SHANGHAI)
         if not begin <= now <= cutoff:
             continue
         decision = evaluate_channel_calendar_moment(TradeChannel("ctp"), opening)

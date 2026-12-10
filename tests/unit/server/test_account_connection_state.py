@@ -164,6 +164,28 @@ def test_connection_alert_is_durable_deduplicated_and_rearmed_after_recovery(dat
     assert len(_notifications(path)) == 2
 
 
+@pytest.mark.parametrize("active", [False, True])
+def test_post_close_trader_disconnect_keeps_history_and_preparation_alert(database, active):
+    path, account = database
+    binding = service.begin_connection_instance(account)
+    if active:
+        with closing(oracle_connect(path)) as connection, connection:
+            connection.execute(
+                "INSERT INTO execution_intent(execution_id,account_id,kind,trigger_source,status,payload,"
+                "created_at_us,started_at_us) VALUES('active',1,'REBALANCE','manual','RUNNING','{}',0,0)"
+            )
+    for seq, moment in enumerate(("2026-12-09T16:32:21+08:00", "2026-12-10T02:40:50+08:00"), 1):
+        failure = ConnectionObservation("error", moment, "断线", {"exception_type": "CtpTraderFrontDisconnected"})
+        service.record_connection_observation(binding, seq, failure)
+        assert _state(path).last_failure["observed_at"] == moment
+        assert len(_notifications(path)) == int(active)
+    for seq in (3, 4):
+        service.record_connection_observation(
+            binding, seq, ConnectionObservation("error", "2026-12-10T08:30:00+08:00", "盘前登录失败")
+        )
+    assert len(_notifications(path)) == 1
+
+
 def test_manual_disconnect_is_not_a_system_alert(database):
     path, account = database
     binding = service.begin_connection_instance(account)

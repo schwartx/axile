@@ -7,6 +7,7 @@ from typing import Literal
 
 from loguru import logger
 
+from axile.channels.schedule_clock import CN_FUTURES_DAY_PREPARE, CN_FUTURES_NIGHT_PREPARE
 from axile.common.trade_channel import TradeChannel
 from axile.server.core.scheduler import Scheduler
 from axile.server.db.models.account import AccountContext
@@ -90,16 +91,16 @@ def register_china_channel_jobs(scheduler: Scheduler) -> None:
     }
     _ = scheduler.add_job(
         prepare_china_channel_accounts,
-        hour=20,
-        minute=30,
+        hour=CN_FUTURES_NIGHT_PREPARE.hour,
+        minute=CN_FUTURES_NIGHT_PREPARE.minute,
         id=CHINA_NIGHT_PREPARE_JOB_ID,
         args=["night"],
         **common,
     )
     _ = scheduler.add_job(
         prepare_china_channel_accounts,
-        hour=8,
-        minute=30,
+        hour=CN_FUTURES_DAY_PREPARE.hour,
+        minute=CN_FUTURES_DAY_PREPARE.minute,
         id=CHINA_DAY_PREPARE_JOB_ID,
         args=["day"],
         **common,

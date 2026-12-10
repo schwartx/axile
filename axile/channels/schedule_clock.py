@@ -89,6 +89,17 @@ def overnight_windows(windows: Sequence[ClockWindow]) -> tuple[ClockWindow, ...]
     return tuple(window for window in windows if is_overnight_window(*window))
 
 
+def _prepare_time(windows: Sequence[ClockWindow]) -> time:
+    """取该场次最早开盘前 30 分钟作为准备时刻。"""
+    opening = min(parse_hhmm(start) for start, _ in windows)
+    hour, minute = divmod((_as_minutes(opening) - 30) % (24 * 60), 60)
+    return time(hour, minute)
+
+
+CN_FUTURES_DAY_PREPARE = _prepare_time(day_windows(CN_FUTURES_WINDOWS))
+CN_FUTURES_NIGHT_PREPARE = _prepare_time(overnight_windows(CN_FUTURES_WINDOWS))
+
+
 def bar_windows(kind: str, windows: Sequence[ClockWindow]) -> tuple[ClockWindow, ...]:
     """节奏对齐用的窗.
 
