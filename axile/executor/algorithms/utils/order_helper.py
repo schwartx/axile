@@ -19,6 +19,7 @@ from axile.executor.algorithms.exceptions import (
 from axile.executor.algorithms.utils.clock import get_default_clock
 from axile.executor.algorithms.utils.order_tracker import ChaseConfig, OrderTracker
 from axile.executor.algorithms.utils.trading import cancel_pending_orders_via_query, determine_order_price
+from axile.executor.execution_session import position_assets_for_order
 from axile.executor.market_data_validation import MarketDataPurpose
 from axile.executor.models.unified_account_assets import PositionDirection, UnifiedAccountAssets
 from axile.executor.models.unified_order import OrderDirection, OrderType, UnifiedOrder
@@ -821,7 +822,7 @@ def submit_and_track_split_orders(
     tracker.assert_ready_for_submission()
     # 快照必须在终态确认之后读取：回调也可能先于门控到达，此时 pending 已为空。
     slice_target = current_volume + (volume if direction == OrderDirection.BUY else -volume)
-    account_assets = executor.get_account_assets()
+    account_assets = position_assets_for_order(executor)
     position = tracker.position_for_submission(
         executor.get_current_volume(account_assets),
         direction,

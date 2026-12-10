@@ -410,7 +410,13 @@ class ExecutionEngine:
         audit_context: AuditContext | None,
     ) -> ExecutionSession:
         """根据单品种输入创建执行会话."""
-        return ExecutionSession(owner=self._owner, runtime=self._runtime, symbol=symbol, audit_context=audit_context)
+        session = ExecutionSession(owner=self._owner, runtime=self._runtime, symbol=symbol, audit_context=audit_context)
+        session.cached_position_assets = self._cached_position_assets
+        return session
+
+    def _cached_position_assets(self) -> UnifiedAccountAssets | None:
+        """渠道可提供当前执行中仍可信的持仓快照。"""
+        return None
 
     def _run_symbol_algorithms(self, standard_input: UnifiedStandardInput) -> list[AlgorithmResult]:
         """按品种规划执行，并按先减后增的顺序分阶段调度."""
@@ -1278,7 +1284,8 @@ class ExecutionEngine:
                 tasks.append(task)
                 continue
             if snapshot is None:
-                snapshot = self._read_result_assets()
+                cached = self._cached_position_assets()
+                snapshot = (cached, None) if cached is not None else self._read_result_assets()
             prepared = self._plan_reduction(task, *snapshot)
             if isinstance(prepared, AlgorithmResult):
                 results.append(prepared)

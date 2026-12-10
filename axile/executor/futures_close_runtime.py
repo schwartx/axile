@@ -11,6 +11,7 @@ from axile.domain.execution import ExecutionEventStatus, ExecutionEventType, Exe
 from axile.executor.algorithms.utils.clock import clock_now_iso
 from axile.executor.algorithms.utils.final_position import read_final_position
 from axile.executor.algorithms.utils.outcome import TARGET_NOT_REACHED, summarize_outcome
+from axile.executor.execution_session import position_assets_for_order
 from axile.executor.futures_close_policy import PRESET_VERSION, FuturesClosePolicy, futures_product, rule_priority
 from axile.executor.futures_order_intent import (
     FuturesPosition,
@@ -71,7 +72,7 @@ class FuturesCloseRuntimeMixin:
             return None
         executor = cast("ExecutorProtocol", session)
         symbol, target = session.symbol, algorithm_input.target_volume
-        assets = session.get_account_assets()
+        assets = position_assets_for_order(session)
         plan = self.futures_position_plan(symbol, target, assets, algorithm_input.trade_rule)
         if plan is None:
             return None

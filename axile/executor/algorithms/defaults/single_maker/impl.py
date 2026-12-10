@@ -50,7 +50,7 @@ from axile.executor.algorithms.utils.final_position import read_final_position
 from axile.executor.algorithms.utils.order_tracker import ChaseConfig, OrderTracker
 from axile.executor.algorithms.utils.outcome import summarize_outcome
 from axile.executor.algorithms.utils.trading import create_unconfirmed_start_result
-from axile.executor.execution_session import ExecutionSession
+from axile.executor.execution_session import ExecutionSession, position_assets_for_order
 from axile.executor.market_data_validation import MarketDataUnavailableError
 from axile.executor.models.unified_account_assets import UnifiedAccountAssets, is_degraded_snapshot_source
 from axile.executor.models.unified_price import UnifiedPriceData, clone_price_data
@@ -288,7 +288,7 @@ def single_maker_callback(
 
     executor.logger.info(f"追单配置: {params.chase_enabled}")
 
-    account_assets = executor.get_account_assets()
+    account_assets = position_assets_for_order(executor)
     log_debug = getattr(executor.logger, "debug", executor.logger.info)
     log_debug(f"账户总资产: {account_assets.total_asset:.2f}")
 

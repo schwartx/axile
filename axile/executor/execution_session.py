@@ -34,6 +34,7 @@ from axile.executor.termination_cleanup import (
 
 if TYPE_CHECKING:
     from axile.executor.abstract_executor.base import AbstractExecutor
+    from axile.executor.algorithms.core.base import ExecutorProtocol
     from axile.executor.execution_runtime import ExecutionRuntime
     from axile.executor.futures_close_runtime import FuturesCloseRuntimeMixin
 
@@ -41,6 +42,15 @@ if TYPE_CHECKING:
 type ObjectDict = dict[str, object]
 type AuditContext = ObjectDict
 type OrderAuditMetadata = ObjectDict
+
+
+def position_assets_for_order(executor: ExecutorProtocol | ExecutionSession) -> UnifiedAccountAssets:
+    """读取下单所需的持仓；允许使用渠道确认仍有效的规划快照。"""
+    if isinstance(executor, ExecutionSession) and executor.cached_position_assets is not None:
+        assets = executor.cached_position_assets()
+        if assets is not None:
+            return assets
+    return executor.get_account_assets()
 
 
 class ExecutionSession:
@@ -71,6 +81,7 @@ class ExecutionSession:
         self.logger = bind_log_context(owner.logger, component=LogComponent.ALGORITHM, symbol=symbol)
         self.memory: ObjectDict = {}
         self.trade_rule: ObjectDict = {}
+        self.cached_position_assets: Callable[[], UnifiedAccountAssets | None] | None = None
         self.futures_order: tuple[OrderDirection, str, bool] | None = None
         self.audit_context: AuditContext = {}
         self._market_data: ContextVar[UnifiedPriceData | None] = ContextVar("session_market_data", default=None)
@@ -171,7 +182,12 @@ class ExecutionSession:
             if direction != expected_direction or not raw or is_open != (offset == "open"):
                 raise ValueError("订单开平意图与期货执行计划不一致")
             validate_futures_order(
-                self.symbol, direction, volume, self.get_account_assets(), offset=offset, protect_today=protect_today
+                self.symbol,
+                direction,
+                volume,
+                position_assets_for_order(self),
+                offset=offset,
+                protect_today=protect_today,
             )
         if quote_price is not None:
             if not self.supports_quote_at_send or order_type != OrderType.LIMIT:

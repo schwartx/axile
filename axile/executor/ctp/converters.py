@@ -104,7 +104,7 @@ def order_to_unified(row: object, *, trading_day: str, front_id: int, session_id
         volume=volume,
         price=_price(row, "LimitPrice"),
         channel_type=TradeChannel("ctp"),
-        status=_ORDER_STATUS.get(_value(row, "OrderStatus"), OrderStatus.REJECTED),
+        status=_ORDER_STATUS.get(_value(row, "OrderStatus"), OrderStatus.UNKNOWN),
         filled_volume=traded,
         avg_price=0.0,
         create_time=create_time,

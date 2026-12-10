@@ -1,0 +1,204 @@
+"""首单复用持仓时仍须遵守委托终态和成交回报边界。"""
+
+from datetime import datetime
+from types import SimpleNamespace
+
+import pytest
+from openctp_ctp import thosttraderapi as td
+
+from axile.executor.execution_session import position_assets_for_order
+from axile.executor.models.unified_input import UnifiedStandardInput
+from axile.executor.models.unified_order import OrderDirection, OrderType
+from tests.unit.executor.ctp.test_requests import _SHANGHAI, _at_clock, _submit_point_executor, config  # noqa: F401
+
+
+@pytest.fixture
+def market(config, monkeypatch):  # noqa: F811
+    owner = _submit_point_executor(config)
+    owner.account_orders.replace([], owner.account_orders.begin_sync())
+    _at_clock(monkeypatch, datetime(2026, 8, 24, 21, 29, tzinfo=_SHANGHAI))
+    symbol = "ag2612"
+    owner._instruments[symbol].VolumeMultiple = 15
+    case = SimpleNamespace(owner=owner, calls=[], volume=0, symbol=symbol)
+
+    def query(name, req, **kwargs):
+        case.calls.append(name)
+        if name == "ReqQryTradingAccount":
+            return [SimpleNamespace(Available=90000, Balance=100000)]
+        if name == "ReqQryInvestorPosition":
+            if not case.volume:
+                return []
+            return [
+                SimpleNamespace(
+                    InstrumentID=symbol,
+                    PosiDirection=td.THOST_FTDC_PD_Long,
+                    Position=case.volume,
+                    YdPosition=case.volume,
+                    TodayPosition=0,
+                )
+            ]
+        if name == "ReqQryOrder":
+            return []
+        raise AssertionError(name)
+
+    monkeypatch.setattr(owner, "_query", query)
+    monkeypatch.setattr(owner, "initialize_websocket", lambda symbols: None)
+    monkeypatch.setattr(owner, "_position_valuation_quotes", lambda positions: (owner._quotes, {}))
+    return case
+
+
+@pytest.mark.parametrize(("start", "target"), [(0, 1), (1, 0)])
+def test_first_single_maker_order_uses_one_account_observation(market, start, target):
+    owner, symbol = market.owner, market.symbol
+    market.volume = start
+    command = UnifiedStandardInput(
+        channel_type=owner.channel_type,
+        account_config=owner.account_config,
+        target_mode="quantity",
+        curr_target={symbol: target},
+        algorithm={"method": "SINGLE-MAKER"},
+    )
+
+    def fill(req, _rid):
+        market.calls.append("ReqOrderInsert")
+        market.volume = target
+        row = SimpleNamespace(
+            TradingDay=owner._trading_day,
+            InstrumentID=symbol,
+            FrontID=owner._front_id,
+            SessionID=owner._session_id,
+            OrderRef=req.OrderRef,
+            ExchangeID="SHFE",
+            OrderSysID="20",
+            Direction=req.Direction,
+            OrderPriceType=req.OrderPriceType,
+            LimitPrice=req.LimitPrice,
+            VolumeTotalOriginal=req.VolumeTotalOriginal,
+            VolumeTraded=1,
+            OrderStatus=td.THOST_FTDC_OST_AllTraded,
+            CombOffsetFlag=req.CombOffsetFlag,
+        )
+        owner._on_order(row)
+        owner._on_trade(SimpleNamespace(**vars(row), TradeID="T20", Price=req.LimitPrice, Volume=1))
+        return 0
+
+    owner._trader_api.ReqOrderInsert.side_effect = fill
+    output = owner._execution_engine().run(command)
+    assert output.success, (output.error, output.symbol_results)
+    assert market.calls[:3] == ["ReqQryTradingAccount", "ReqQryInvestorPosition", "ReqOrderInsert"]
+    assert market.calls.count("ReqOrderInsert") == 1
+    assert "ReqQryOrder" not in market.calls
+    result = output.symbol_results[symbol]
+    assert result.final_volume == target
+    assert len(result.trades) == 1
+    assert "ReqQryInvestorPosition" in market.calls[3:]
+
+
+@pytest.mark.parametrize("event", ["trade_during_query", "active_order", "disconnect", "book_invalid"])
+def test_position_baseline_requires_uninterrupted_idle_account(market, monkeypatch, event):
+    owner = market.owner
+    engine = owner._execution_engine()
+    if event == "trade_during_query":
+        owner._on_order(
+            SimpleNamespace(
+                InstrumentID=market.symbol,
+                OrderRef="15",
+                OrderSysID="late",
+                ExchangeID="SHFE",
+                VolumeTraded=1,
+                VolumeTotalOriginal=1,
+                OrderStatus=td.THOST_FTDC_OST_AllTraded,
+            )
+        )
+        read = owner._query
+
+        def read_with_trade(name, req, **kwargs):
+            if name == "ReqQryInvestorPosition":
+                owner._on_trade(
+                    SimpleNamespace(
+                        TradingDay=owner._trading_day,
+                        InstrumentID=market.symbol,
+                        ExchangeID="SHFE",
+                        OrderSysID="late",
+                        TradeID="T2",
+                        Volume=1,
+                        Price=9000,
+                    )
+                )
+            return read(name, req, **kwargs)
+
+        monkeypatch.setattr(owner, "_query", read_with_trade)
+    engine._read_execution_account_assets(initial=True)
+    if event == "active_order":
+        owner._on_order(
+            SimpleNamespace(
+                InstrumentID=market.symbol,
+                OrderRef="15",
+                OrderSysID="15",
+                ExchangeID="SHFE",
+                VolumeTotalOriginal=1,
+                OrderStatus=td.THOST_FTDC_OST_NoTradeQueueing,
+            )
+        )
+    elif event == "disconnect":
+        owner._trader_connected = False
+    elif event == "book_invalid":
+        owner.account_orders.invalidate("恢复中")
+    assert engine._cached_position_assets() is None
+    if event != "disconnect":
+        market.volume = 1
+        session = engine._create_symbol_session(market.symbol, None)
+        assert session.get_current_volume(position_assets_for_order(session)) == 1
+        assert market.calls.count("ReqQryInvestorPosition") == 2
+
+
+@pytest.mark.parametrize("delivery", ["callback", "query"])
+def test_local_insert_waits_for_return_before_trusting_empty_order_book(market, monkeypatch, delivery):
+    owner = market.owner
+    order = owner._place_order_impl(market.symbol, OrderDirection.BUY, OrderType.LIMIT, 1, 9000, offset_flag="open")
+    engine = owner._execution_engine()
+    engine._read_execution_account_assets(initial=True)
+    assert engine._cached_position_assets() is None
+    row = SimpleNamespace(
+        InstrumentID=market.symbol,
+        OrderRef=order.extra["order_ref"],
+        OrderSysID="21",
+        ExchangeID="SHFE",
+        VolumeTotalOriginal=1,
+        VolumeTraded=1,
+        OrderStatus=td.THOST_FTDC_OST_AllTraded,
+    )
+    if delivery == "callback":
+        owner._on_order(row)
+    else:
+        with monkeypatch.context() as patch:
+            patch.setattr(owner, "_query", lambda *args, **kwargs: [row])
+            assert owner.get_pending_orders() == []
+    assert engine._cached_position_assets() is None
+    before = list(market.calls)
+    assert owner.reconcile_terminal_order(market.symbol, order.order_id).filled_volume == 1
+    assert market.calls == before
+    assert owner.reconcile_terminal_order(market.symbol, "missing") is None
+    assert market.calls == [*before, "ReqQryOrder"]
+    engine._read_execution_account_assets(initial=True)
+    assert engine._cached_position_assets() is not None
+
+
+def test_unknown_native_status_requires_broker_reconciliation(market, monkeypatch):
+    owner = market.owner
+    row = SimpleNamespace(InstrumentID=market.symbol, OrderRef="15", OrderStatus="?")
+    owner._on_order(row)
+    engine = owner._execution_engine()
+    engine._read_execution_account_assets(initial=True)
+    assert engine._cached_position_assets() is None
+    calls = []
+
+    def orders(name, req, **kwargs):
+        calls.append(name)
+        return [row]
+
+    monkeypatch.setattr(owner, "_query", orders)
+    (pending,) = owner.get_pending_orders()
+    assert not pending.is_completed()
+    assert owner.reconcile_terminal_order(market.symbol, pending.order_id) is None
+    assert calls == ["ReqQryOrder", "ReqQryOrder"]

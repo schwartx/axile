@@ -64,6 +64,7 @@ from axile.executor.algorithms.utils.trading import (
     create_empty_result,
     create_unconfirmed_start_result,
 )
+from axile.executor.execution_session import position_assets_for_order
 from axile.executor.models.unified_account_assets import is_degraded_snapshot_source
 from axile.executor.models.unified_price import UnifiedPriceData, clone_price_data
 from axile.executor.termination import ExecutionTerminated
@@ -301,7 +302,7 @@ def pov(
     symbol = algorithm_input.symbol
     target_volume = algorithm_input.target_volume
 
-    account_assets = executor.get_account_assets()
+    account_assets = position_assets_for_order(executor)
     if is_degraded_snapshot_source(account_assets.source):
         return create_unconfirmed_start_result(
             account_assets, ALGORITHM_NAME, symbol=symbol, target_volume=target_volume
@@ -450,7 +451,7 @@ def _run_participation_loop(
             if tracker.get_pending_count():
                 executor.sleep_or_terminate(min(interval, max(0.0, deadline - clock.time())))
                 continue
-        account_assets = executor.get_account_assets()
+        account_assets = position_assets_for_order(executor)
         current_volume = executor.get_current_volume(account_assets)
         filled = abs(current_volume - start_volume)
         if filled >= total_qty:
@@ -522,7 +523,7 @@ def _maybe_complete_on_timeout(
     if not params.complete_on_timeout or tracker.get_pending_count():
         return
 
-    account_assets = executor.get_account_assets()
+    account_assets = position_assets_for_order(executor)
     current_volume = executor.get_current_volume(account_assets)
     filled = abs(current_volume - start_volume)
     remaining = total_qty - filled
