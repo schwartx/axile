@@ -1,13 +1,16 @@
-import { Braces, Clock, Gauge, Link2, ListFilter, Plug, Scale, TableProperties, UserRound } from 'lucide-react'
+import { BrowserNotificationSetting } from '@/features/notification/BrowserNotificationSetting'
+import { Bell, Braces, Clock, Gauge, Link2, ListFilter, Plug, Scale, TableProperties, UserRound } from 'lucide-react'
 import { useCallback, useState, type ReactNode } from 'react'
 import { useLocation } from 'react-router'
+import { Segmented } from '@/components/ui/Segmented'
 import { SidebarModal } from '@/components/ui/SidebarModal'
-import { useNavigate } from '@/components/ui/nav'
+import { Link, useNavigate } from '@/components/ui/nav'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { AccountBasicDialog } from '@/features/account/AccountBasicDialog'
 import { AccountLeverageDialog } from '@/features/account/AccountLeverageDialog'
 import { AccountSymbolsDialog } from '@/features/account/AccountSymbolsDialog'
 import { accountSettingsUrl, notifyAccountSettingsSave, readAccountSettings, type AccountSettingsSection } from '@/features/account/accountSettingsNavigation'
+import { NOTIFICATION_STATUS_LABEL } from '@/features/account/notificationStatus'
 import { EditLoading } from '@/features/account/editUi'
 import { portfolioMarketDescriptor } from '@/features/portfolio/portfolioMarkets'
 import { SIGNAL_CHANNEL } from '@/features/signal/signalData'
@@ -34,6 +37,7 @@ const categories = [
   { id: 'holdings', label: '持仓明细', Icon: TableProperties },
   { id: 'portfolio', label: '绑定组合', Icon: Link2 },
   { id: 'timer', label: '定时任务', Icon: Clock },
+  { id: 'notification', label: '通知', Icon: Bell },
 ] as const
 
 export function AccountSettingsModal() {
@@ -75,6 +79,8 @@ function AccountSettings({ accountId, requested, onSelect, onClose }: {
   const refreshChannels = useChannelCatalogStore(s => s.refresh)
   const cached = useDomainStore(s => s.accounts?.find(a => a.account_id === accountId))
   const [saving, setSaving] = useState(false)
+  const [notificationTab, setNotificationTab] = useState('自定义执行通知')
+  const notificationPanel = `notification-panel-${accountId}`
   const data = account.data
   const signal = (data?.trade_channel ?? cached?.trade_channel) === SIGNAL_CHANNEL
   const channel = channels?.find(c => c.channel === data?.trade_channel)
@@ -87,7 +93,7 @@ function AccountSettings({ accountId, requested, onSelect, onClose }: {
     useToastStore.getState().toast('设置已保存')
   }
   const available = categories.filter(({ id }) => data?.archived_at ? id === 'holdings'
-    : !signal || id === 'basic' || id === 'leverage' || id === 'timer' || id === 'portfolio')
+    : !signal || id === 'basic' || id === 'leverage' || id === 'timer' || id === 'notification' || id === 'portfolio')
   const selected = requested && (available.some(s => s.id === requested) ? requested : available[0].id)
   function content(id: AccountSettingsSection): ReactNode {
     if (!data) return account.error
@@ -107,6 +113,19 @@ function AccountSettings({ accountId, requested, onSelect, onClose }: {
       case 'control': return <AccountControlSettings accountId={accountId} {...writes} />
       case 'holdings': return <AccountHoldingsSection accountId={accountId} tradeChannel={data.trade_channel} archived={Boolean(data.archived_at)} />
       case 'portfolio': return <AccountPortfolioSettings account={data} onSaved={onSaved} {...writes} />
+      case 'notification': return <div className="mx-auto w-full max-w-[720px]">
+        <div className="mb-5 border-b border-line py-3">
+          <Segmented ariaLabel="通知栏目" panelId={notificationPanel} value={notificationTab} onChange={setNotificationTab}
+            options={['自定义执行通知', '浏览器通知'].map(value => ({ value, label: value }))} />
+        </div>
+        <div role="tabpanel" id={notificationPanel} aria-labelledby={`${notificationPanel}-${notificationTab}`}>
+          {notificationTab === '浏览器通知' ? <BrowserNotificationSetting scope={accountId} /> :
+            <section data-setting="自定义执行通知" className="flex flex-wrap items-center justify-between gap-4">
+              <p className="text-sm text-ink-3">{NOTIFICATION_STATUS_LABEL[data.execution_notification_status]} · 飞书机器人{data.feishu_configured ? '已配置' : '未配置'}</p>
+              <Link className="rounded-lg border border-line px-3 py-1.5 text-sm font-medium hover:bg-fill" to={`/accounts/${accountId}/edit/notification`}>打开编辑器</Link>
+            </section>}
+        </div>
+      </div>
       case 'timer': return <AccountTimerSettings account={data} onRefresh={account.refresh} {...writes} />
     }
   }
@@ -125,10 +144,14 @@ function AccountSettings({ accountId, requested, onSelect, onClose }: {
     control: ['预设方案', '常用操作'],
     portfolio: signal ? ['跟随组合'] : ['空仓写记录', '跟随组合'],
     timer: ['排程预览'],
+    notification: ['自定义执行通知', '浏览器通知', '委托回报', '成交回报', '执行结果'],
   }
   const sections = available.map(({ id, label, Icon }) => ({
     id, label, icon: <Icon size={16} aria-hidden />, searchItems: fields[id] ?? [], content: content(id),
   }))
   return <SidebarModal large title="账户设置"
-    sections={sections} active={selected} saving={saving} onSelect={onSelect} onClose={onClose} />
+    sections={sections} active={selected} saving={saving} onSelect={(section, item) => {
+      if (section === 'notification' && item) setNotificationTab(item === '自定义执行通知' ? item : '浏览器通知')
+      onSelect(section)
+    }} onClose={onClose} />
 }

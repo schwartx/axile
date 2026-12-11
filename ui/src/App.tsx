@@ -124,7 +124,7 @@ const router = createBrowserRouter([
           ] },
           { path: 'notification', element: <AccountEditNotificationPage />, handle: { fullBleed: true } },
           ] },
-          ...accountSettingsSections.filter(section => section !== 'holdings').map(section => ({
+          ...accountSettingsSections.filter(section => section !== 'holdings' && section !== 'notification').map(section => ({
             path: 'accounts/:id/edit/' + section, element: <LegacyAccountSettings section={section} />,
           })),
           { path: 'accounts/:id/holdings', element: <LegacyAccountSettings section="holdings" /> },

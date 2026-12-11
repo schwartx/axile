@@ -1,3 +1,4 @@
+import { startAccountNotifications, startAlertNotifications } from '@/features/notification/browserNotifications'
 import { useTimeCheck } from '@/stores/timeCheck'
 import type { TimeCheckEnvelope } from '@/lib/api/timeCheck'
 import { useEffect } from 'react'
@@ -167,6 +168,8 @@ export function startBusinessStream({
 /** 应用根挂载一次；保留账户 REST 刷新驱动的执行态对账。 */
 export function useBusinessSync(): void {
   useEffect(() => startBusinessStream(), [])
+  useEffect(startAccountNotifications, [])
+  useEffect(startAlertNotifications, [])
   const accounts = useDomainStore((state) => state.accounts)
   useEffect(() => { if (accounts) useLiveExecStore.getState().reconcile(accounts) }, [accounts])
 }
