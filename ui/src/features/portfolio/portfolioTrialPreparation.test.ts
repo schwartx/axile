@@ -22,7 +22,7 @@ function check(script: string) {
   expect(result.status).toBe(0)
 }
 
-test('杠杆只写改动字段，重复点击不重复提交，取消和失败保留正确状态', () => {
+test('杠杆只写改动字段，重复点击不重复提交，取消和失败保留正确状态，天勤试跑可选行情来源', () => {
   check(hooks + `
     const ui = ${JSON.stringify(ui)};
     const jsx = (type, props) => ({ type, props });
@@ -36,7 +36,11 @@ test('杠杆只写改动字段，重复点击不重复提交，取消和失败�
       ['features/account/AccountConnectionStatus.tsx', 'AccountConnectionStatus'],
     ]) mock.module(ui + path, () => ({ [name]: name }));
     const channel = { ui: { show_short_leverage: true }, leverage: { min: 0, max: 5, step: 0.5 }, defaults: { long_leverage: 1, short_leverage: 1 } };
-    mock.module(ui + 'stores/channels.ts', () => ({ useChannelDescriptor: () => channel, useChannelCatalogStore() {} }));
+    const ctp = { ...channel, channel: 'ctp', independent_market_data: true };
+    const tq = { ...channel, channel: 'tq', independent_market_data: true };
+    mock.module(ui + 'stores/channels.ts', () => ({
+      useChannelDescriptor: () => channel, useChannelCatalogStore: select => select({ channels: [ctp, tq] }),
+    }));
     const domain = { accounts: [{ account_id: 7, name: 'demo', long_leverage: 3, short_leverage: 2 }] };
     const useDomainStore = select => select(domain);
     useDomainStore.setState = update => Object.assign(domain, update(domain));
@@ -53,7 +57,7 @@ test('杠杆只写改动字段，重复点击不重复提交，取消和失败�
       await new Promise(resolve => { finish = resolve });
       return { ...domain.accounts[0], ...patch, algorithm: null, empty_positions_algorithm: null };
     } }));
-    const { AccountLeverageControl } = await import(ui + 'features/portfolio/PortfolioTrialAccounts.tsx');
+    const { AccountLeverageControl, PortfolioTrialAccounts } = await import(ui + 'features/portfolio/PortfolioTrialAccounts.tsx');
     const changes = [];
     let selectedAccount = domain.accounts[0];
     const render = () => { at = 0; return AccountLeverageControl({ account: selectedAccount === null ? null : domain.accounts[0], disabled: false, onLeverageChange: (id, value, invalid) => changes.push([id, value, invalid]) }) };
@@ -101,6 +105,23 @@ test('杠杆只写改动字段，重复点击不重复提交，取消和失败�
     expect(input('-long').props.value).toBe('1'); expect(input('-short').props.value).toBe('1');
     expect(changes.at(-1)).toEqual([null, null, false]);
     expect(patches).toHaveLength(savedCount);
+
+    slots.length = 0;
+    const ctpAccount = { account_id: 41, name: 'CTP', trade_channel: 'ctp' };
+    const tqAccount = { account_id: 42, name: '天勤', trade_channel: 'tq' };
+    const props = { accounts: [ctpAccount, { ...tqAccount, archived_at: '2026-11-01' }],
+      accountId: null, simulationChannel: tq, simulationAccount: simulation };
+    const renderTrial = () => { at = 0; return PortfolioTrialAccounts(props); };
+    const find = (node, predicate) => Array.isArray(node) ? node.flatMap(child => find(child, predicate))
+      : node?.props ? [...(predicate(node) ? [node] : []), ...find(node.props.children, predicate)] : [];
+    find(renderTrial(), node => node.type === 'button')[0].props.onClick();
+    const sources = () => find(renderTrial(), node => node.type === 'SimulationAccountModal')[0].props.sources;
+    expect(sources()).toEqual([ctpAccount]);
+    props.accounts = [ctpAccount, tqAccount];
+    expect(sources()).toEqual([tqAccount]);
+    tq.independent_market_data = false;
+    expect(sources()).toEqual([ctpAccount]);
+
   `)
 })
 

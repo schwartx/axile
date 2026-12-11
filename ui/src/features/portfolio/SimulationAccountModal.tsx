@@ -336,7 +336,7 @@ export function SimulationAccountModal({ channel, value, sources = [], onSave, o
             <tbody>{draft.quotes.map((row, index) => <Fragment key={row.id}>
               <tr className="border-t border-line">{quoteColumns.map(([field, label]) => <td key={field} className="px-1 py-2">{input(`quotes.${row.id}.${field}`, `行情 ${index + 1} ${label} ${field}`, row[field], (next) => field === 'symbol' ? quoteSymbol(row, next) : updateQuote(row, { [field]: next }), field !== 'symbol', importing === row.id)}</td>)}
                 <td className="px-1 py-2 whitespace-nowrap">
-                  {source && <button type="button" className={actionClass} disabled={!row.symbol.trim() || importing !== null} aria-label={`获取行情 ${index + 1}`} onClick={() => void importQuote(row)}>{importing === row.id ? '获取中…' : '获取行情'}</button>}
+                  {source && <button type="button" className={actionClass} disabled={!row.symbol.trim() || importing !== null} title={`行情来源：${source.name}`} aria-label={`获取行情 ${index + 1}`} onClick={() => void importQuote(row)}>{importing === row.id ? '获取中…' : '获取行情'}</button>}
                   <button type="button" className={actionClass} aria-label={`行情 ${index + 1} 盘口与合约`} aria-expanded={expanded.has(row.id)} aria-controls={`${id}-${row.id}`} onClick={() => toggle(row.id)}>盘口 / 合约</button>
                   <button type="button" disabled={importing === row.id} aria-label={`删除行情 ${index + 1}`} className={`${actionClass} text-ink-2`} onClick={() => { change({ ...draft, quotes: draft.quotes.filter((item) => item.id !== row.id) }); setIssues([]); setImportNotice(null) }}>删除</button>
                 </td>
