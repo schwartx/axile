@@ -1,3 +1,5 @@
+import { assertPythonBaseline } from '@/components/ui/pythonWorkbenchState'
+import { useSavedCodeDiff } from '@/components/ui/useSavedCodeDiff'
 import { useCallback, useState, type ReactNode } from 'react'
 import { Navigate, Outlet, useOutletContext, useParams } from 'react-router'
 import type { AccountEditContext } from '@/features/account/AccountEditGuard'
@@ -64,6 +66,7 @@ function SignalDataEditor({ id, account, section, market, initial, onSaved, head
   onSaved: () => Promise<void>
   heading: ReactNode
 }) {
+  const diff = useSavedCodeDiff()
   const [baseline, setBaseline] = useState(() => ({
     ...configToSignalDraft(initial), currency: initial.manual_assets?.currency ?? market.currency,
   }))
@@ -91,6 +94,19 @@ function SignalDataEditor({ id, account, section, market, initial, onSaved, head
     try {
       const account_config = quotes ? { quote_source: signalQuoteConfig(draft) } : signalAccountConfig(draft, account.market)
       await updateAccount(id, { account_config })
+      const field = quotes ? 'quoteCode' : 'accountCode'
+      const existingFunction = quotes ? draft.quoteKind === 'custom' && baseline.quoteKind === 'custom'
+        : draft.mode === 'function' && baseline.mode === 'function'
+      if (existingFunction) diff.show(baseline[field], draft[field], async previous => {
+        const { account_config: current } = await getSignalConfig(id)
+        const quoteCode = current.quote_source.kind === 'custom' ? current.quote_source.code : null
+        assertPythonBaseline(quotes ? quoteCode : current.account_code, draft[field])
+        await updateAccount(id, { account_config: quotes ? { quote_source: { kind: 'custom', code: previous } } : { account_code: previous } })
+        setBaseline(value => ({ ...value, [field]: previous }))
+        setDraft(value => value[field] === draft[field] ? { ...value, [field]: previous } : value)
+        void onSaved()
+        void refreshAccounts()
+      })
       setBaseline(draft)
       await onSaved()
       void refreshAccounts()
@@ -104,6 +120,7 @@ function SignalDataEditor({ id, account, section, market, initial, onSaved, head
     onCancel={() => { setDraft(baseline); setShowErrors(false); setError(null) }}
     onSave={() => void save()} error={error} />
   return <section className="flex h-full min-h-0 flex-col px-4 py-5 md:px-5">
+    {diff.modal}
     {quotes ? <SignalSources market={market.market ?? ''} exampleSymbols={market.portfolio?.example_symbols}
       quoteHeading={heading} quoteFooter={footer} quoteErrors={showErrors ? quoteErrors : undefined} onValidateQuotes={validate}
       value={draft} savedQuoteCode={baseline.quoteCode} onChange={update} identity={`signal:${id}`} />

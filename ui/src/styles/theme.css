@@ -1269,3 +1269,35 @@
   .modal-fade-layer, .modal-fade-layer[data-open="true"] { animation: none; }
   .modal-fade-layer[data-open] > div > [data-centered-modal] { scale: none; transition: none; }
 }
+
+
+.saved-code-diff {
+  --diff-context: #ffffff;
+  --diff-added: #eaf3e7;
+  --diff-removed: #faecec;
+  --diff-added-edit: #d3e6d0;
+  --diff-removed-edit: #f1d2d7;
+  --diff-added-marker: #47833f;
+  --diff-removed-marker: #a4314c;
+  background-color: var(--diff-context);
+}
+.dark .saved-code-diff {
+  --diff-context: #191919;
+  --diff-added: #263123;
+  --diff-removed: #3a2423;
+  --diff-added-edit: #31472b;
+  --diff-removed-edit: #5c2b2e;
+  --diff-added-marker: #60a950;
+  --diff-removed-marker: #e9797d;
+}
+.saved-code-diff .diff-added { background-color: var(--diff-added); }
+.saved-code-diff .diff-removed { background-color: var(--diff-removed); }
+.saved-code-diff .diff-added > td:first-child {
+  box-shadow: inset 4px 0 var(--diff-added-marker);
+}
+.saved-code-diff .diff-removed > td:first-child {
+  background: repeating-linear-gradient(135deg, var(--diff-removed-marker) 0 2px, transparent 2px 5px) left / 4px 100% no-repeat;
+}
+.saved-code-diff .diff-edit { border-radius: 3px; }
+.saved-code-diff .diff-added .diff-edit { background-color: var(--diff-added-edit); }
+.saved-code-diff .diff-removed .diff-edit { background-color: var(--diff-removed-edit); }

@@ -1,3 +1,4 @@
+import { useSavedCodeDiff } from '@/components/ui/useSavedCodeDiff'
 import { FolderOpen } from 'lucide-react'
 import { useState } from 'react'
 import { Link } from '@/components/ui/nav'
@@ -21,6 +22,7 @@ import {
 } from '@/components/ui/stringList'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { Section } from '@/features/account/editUi'
+import { restoreSystemAlertCode } from '@/features/system/useSystemAlert'
 import { SystemAlertFields } from '@/features/system/SystemAlertFields'
 import { extractFeishuKey } from '@/features/account/feishuUpdate'
 import { advancedConfigChanges } from '@/features/init/advancedConfig'
@@ -268,6 +270,7 @@ export function InitWizard({
 
   const toast = useToastStore((s) => s.toast)
   const [step, setStep] = useState(0)
+  const diff = useSavedCodeDiff()
   const saveState = usePythonSave()
   const { saving, error: saveError } = saveState
   const [dbTest, setDbTest] = useState<TestState>(null)
@@ -339,6 +342,13 @@ export function InitWizard({
   const doSave = () => saveState.save(!functionTrial.running && feishuTest !== 'busy', async () => {
     if (isEdit && editSection === 'alert') {
       const result = await saveExecutionAlert(clearAlertKey ? '' : extractFeishuKey(draft.exe_err_feishu_key) || null, draft.system_execution_notification_mode, draft.system_execution_notification_code)
+      if (!result.ok) throw new Error(result.message)
+      diff.show(savedAlert.system_execution_notification_code, draft.system_execution_notification_code, async previous => {
+        await restoreSystemAlertCode(draft.system_execution_notification_code, previous)
+        draftState.setBaseline(value => ({ ...value, system_execution_notification_code: previous }))
+        setDraft(value => value.system_execution_notification_code === draft.system_execution_notification_code
+          ? { ...value, system_execution_notification_code: previous } : value)
+      })
       draftState.setBaseline(draft)
       setClearAlertKey(false)
       toast(result.message)
@@ -523,6 +533,7 @@ export function InitWizard({
 
   return (
     <div className={`flex flex-col ${isEdit ? 'h-full' : 'h-screen'}`}>
+      {diff.modal}
       {!isEdit && (
         <header className="flex h-14 flex-none items-center gap-3.5 border-b border-line bg-surface px-6">
           <Link to="/" aria-label="axile 首页" className="text-ink-1">

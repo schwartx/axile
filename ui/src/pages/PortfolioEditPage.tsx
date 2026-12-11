@@ -1,3 +1,4 @@
+import { useSavedCodeDiff } from '@/components/ui/useSavedCodeDiff'
 import { ArchivedPortfolioDetail } from '@/features/portfolio/ArchivedPortfolioDetail'
 import { ResizeHandle } from '@/components/ui/ResizeHandle'
 import { shanghaiLabel } from '@/features/history/costs'
@@ -88,6 +89,7 @@ export function PortfolioEditPage() {
   const { draft: { name, code }, setDraft, baseline: original, setBaseline: setOriginal } = draftState
   const setName = useCallback((name: string) => setDraft((draft) => ({ ...draft, name })), [setDraft])
   const setCode = useCallback((code: string) => setDraft((draft) => ({ ...draft, code })), [setDraft])
+  const diff = useSavedCodeDiff()
   const saveState = usePythonSave()
   const { saving, error: saveError } = saveState
   const [confirm, setConfirm] = useState<ConfirmSpec | null>(null)
@@ -281,6 +283,14 @@ export function PortfolioEditPage() {
       assertPythonBaseline(current.custom_calc_py_code, original.code)
       await updatePortfolio(portfolioId, { name: name.trim(), custom_calc_py_code: code })
       toast('组合已更新')
+      diff.show(current.custom_calc_py_code, code, async previous => {
+        const latest = await getPortfolio(portfolioId)
+        assertPythonBaseline(latest.custom_calc_py_code, code)
+        await updatePortfolio(portfolioId, { custom_calc_py_code: previous })
+        setOriginal(value => ({ ...value, code: previous }))
+        setDraft(value => value.code === code ? { ...value, code: previous } : value)
+        void refreshPortfolios()
+      })
       setOriginal({ name: name.trim(), code })
       void refreshPortfolios()
     })
@@ -326,6 +336,7 @@ export function PortfolioEditPage() {
 
   return (
     <>
+    {diff.modal}
     <PythonWorkbench
       storageKey={INSPECTOR_WIDTH_KEY}
       resizingPanels={resizingPanels}

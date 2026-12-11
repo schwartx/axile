@@ -1,3 +1,4 @@
+import { useSavedCodeDiff } from '@/components/ui/useSavedCodeDiff'
 import { useState } from 'react'
 import { assertPythonBaseline, usePythonSave } from '@/components/ui/pythonWorkbenchState'
 import { EditSaveBar } from '@/features/account/editUi'
@@ -25,6 +26,7 @@ export function SignalAccountNotificationPage({ id, account, onSaved }: { id: nu
   const [mode, setMode] = useState(() => notificationMode(account))
   const [code, setCode] = useState(() => notificationCode(account))
   const [webhook, setWebhook] = useState<string | null>('')
+  const diff = useSavedCodeDiff()
   const saveState = usePythonSave()
   const { saving, error, clearError } = saveState
   const refreshAccounts = useDomainStore((state) => state.refreshAccounts)
@@ -50,12 +52,21 @@ export function SignalAccountNotificationPage({ id, account, onSaved }: { id: nu
       if (savedMode !== 'feishu') patch.execution_notification_code = await getDefaultAccountNotification(id)
     }
     const updated = await updateAccount(id, patch)
+    if (mode === 'function') diff.show(current.execution_notification_code, updated.execution_notification_code ?? '', async previous => {
+      const latest = await getAccount(id)
+      assertPythonBaseline(latest.execution_notification_code, updated.execution_notification_code)
+      setBaseline(await updateAccount(id, { execution_notification_code: previous }))
+      setCode(value => value === code ? previous : value)
+      void onSaved()
+      void refreshAccounts()
+    })
     setBaseline(updated)
     void onSaved()
     setWebhook((value) => value === webhook ? '' : value)
     void refreshAccounts()
   })
   return <section className="flex h-full min-h-0 flex-col px-4 py-5 md:px-5">
+    {diff.modal}
     <SignalNotificationSetup accountId={id} mode={mode} webhook={webhook} code={code} name={account.name} market={account.market}
       allowOff savedWebhook={baseline.feishu_configured} saving={saving}
       draftKey={draftKey('account_notification', `/accounts/${id}/edit/notification`)}

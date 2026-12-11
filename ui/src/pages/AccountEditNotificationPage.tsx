@@ -1,5 +1,6 @@
 /** 账户自定义执行通知工作台：左侧试跑，右侧编辑代码。 */
 
+import { useSavedCodeDiff } from '@/components/ui/useSavedCodeDiff'
 import { useCallback, useEffect, useState } from 'react'
 import { useOutletContext, useParams } from 'react-router'
 import { SignalAccountNotificationPage } from '@/pages/SignalAccountNotificationPage'
@@ -35,6 +36,7 @@ function AccountNotificationEditor({ accountId }: { accountId: number }) {
   const account = useOutletContext<AccountEditContext>()
   const draftState = usePythonDraft<string | null>(null)
   const { draft: code, setDraft: setCode, setBaseline: setSavedCode } = draftState
+  const diff = useSavedCodeDiff()
   const saveState = usePythonSave()
   const clearSaveError = saveState.clearError
   useEffect(() => {
@@ -86,6 +88,15 @@ function AccountNotificationEditor({ accountId }: { accountId: number }) {
     assertPythonBaseline(current.execution_notification_code, draftState.baseline)
     await updateAccount(accountId, { execution_notification_code: code.trim() ? code : null, feishu_key: robot })
     setRobot(undefined)
+    diff.show(current.execution_notification_code, code.trim() ? code : '', async previous => {
+      const latest = await getAccount(accountId)
+      assertPythonBaseline(latest.execution_notification_code, code.trim() ? code : null)
+      await updateAccount(accountId, { execution_notification_code: previous })
+      setSavedCode(previous)
+      setCode(value => value === code ? previous : value)
+      void refreshAccounts()
+      void account.refresh()
+    })
     setSavedCode(code)
     toast(code.trim() ? '执行通知函数已保存' : '执行通知已关闭')
     void refreshAccounts()
@@ -98,7 +109,7 @@ function AccountNotificationEditor({ accountId }: { accountId: number }) {
   }
 
   return (
-    <NotificationWorkbench
+    <>{diff.modal}<NotificationWorkbench
       kind="account_notification"
       storageKey={STORAGE_KEY}
       header={<div className="flex flex-wrap items-center gap-3"><AccountPageTitle accountId={accountId} page="执行通知函数" name={acc.name} channel={acc.trade_channel} market={acc.market} /></div>}
@@ -122,6 +133,6 @@ function AccountNotificationEditor({ accountId }: { accountId: number }) {
       onRun={() => void runTest()}
       saveAction={{ dirty, saving: saveState.saving, error, disabled: trial.running, onSave: () => void save(), onRestore: restore }}
       docHref="/docs/notification"
-    />
+    /></>
   )
 }
