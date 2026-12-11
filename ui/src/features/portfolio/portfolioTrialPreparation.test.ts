@@ -227,10 +227,18 @@ test('候选账户不撑开列表，模拟账户显示配置入口且不出现�
     const { useLiveConnection } = await import(ui + 'stores/liveConnection.ts');
     const accounts = Array.from({ length: 15 }, (_, i) => ({ account_id: i + 1, name: '候选账户' + i,
       market: '期货', trade_channel: 'ctp', portfolio_id: 9, long_leverage: 3, short_leverage: 0 }));
-    const channel = { channel: 'ctp', label: '天勤', market: 'ctp', ui: { show_short_leverage: true }, defaults: { long_leverage: 1, short_leverage: 1 } };
+    accounts.push(
+      { account_id: 16, name: '期货信号', market: '期货', trade_channel: 'rebalance_signal', portfolio_id: 9, long_leverage: 4, short_leverage: 2 },
+      { account_id: 17, name: 'A股信号', market: 'A股', trade_channel: 'rebalance_signal', portfolio_id: 9, long_leverage: 3, short_leverage: 0 },
+    );
+    const channel = { channel: 'ctp', label: '天勤', market: 'ctp', portfolio: { market_label: '期货' },
+      ui: { show_short_leverage: true }, defaults: { long_leverage: 1, short_leverage: 1 } };
+    const stock = { channel: 'gm', market: 'ashare', portfolio: { market_label: 'A股' }, ui: { show_short_leverage: false } };
+    const signal = { channel: 'rebalance_signal', label: '调仓信号', ui: { show_short_leverage: false },
+      defaults: { long_leverage: 1, short_leverage: 1 }, leverage: { min: 0, max: 125, step: 0.1 } };
     function seed(store, data) { store.setState(data); Object.assign(store.getInitialState(), data) }
     seed(useDomainStore, { accounts });
-    seed(useChannelCatalogStore, { channels: [channel] });
+    seed(useChannelCatalogStore, { channels: [channel, stock, signal] });
     seed(useLiveConnection, { connected: true, frames: { 1: { status: 'ready', observed_at: null, error: null } } });
     const { PortfolioTrialAccounts } = await import(ui + 'features/portfolio/PortfolioTrialAccounts.tsx');
     const simulation = { account: { total_asset: 1000000, currency: 'CNY', positions: [] }, quotes: [], long_leverage: 1, short_leverage: 1 };
@@ -254,6 +262,14 @@ test('候选账户不撑开列表，模拟账户显示配置入口且不出现�
     expect(html).toContain('role="switch"');
     expect(html).toContain('aria-checked="true"');
     expect(html).toContain('查看连接详情');
+    const futuresSignal = render(16);
+    expect(futuresSignal.match(/role="spinbutton"/g)).toHaveLength(2);
+    expect(futuresSignal).toContain('aria-valuenow="4"');
+    expect(futuresSignal).toContain('aria-valuenow="2"');
+    expect(futuresSignal).not.toContain('role="switch"');
+    const stockSignal = render(17);
+    expect(stockSignal.match(/role="spinbutton"/g)).toHaveLength(1);
+    expect(stockSignal).toContain('aria-valuenow="3"');
     channel.ui.show_short_leverage = false;
     expect(render(1).match(/role="spinbutton"/g)).toHaveLength(1);
     const sample = render(null);
