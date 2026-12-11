@@ -1,3 +1,4 @@
+import { useSavedCodeDiff } from '@/components/ui/useSavedCodeDiff'
 import { usePolling } from '@/lib/hooks/usePolling'
 import { useEffect, useRef, useState } from 'react'
 import { BackLink } from '@/components/ui/BackLink'
@@ -13,7 +14,8 @@ import { getDefaultSystemNotification, testSystemNotificationFunction, type Syst
 
 export function SystemEditNotificationPage() {
   const initialized = useRef(false)
-  const state = useSystemAlert()
+  const diff = useSavedCodeDiff()
+  const state = useSystemAlert(diff.show)
   const { draft, baseline, loading, set } = state
   const template = usePolling(getDefaultSystemNotification, { queryKey: 'system-notification-template', intervalMs: 0 })
   const defaultCode = template.data
@@ -40,7 +42,7 @@ export function SystemEditNotificationPage() {
   const busy = state.saveState.saving || trial.running
   const changeCode = (code: string) => { state.set({ code }); state.saveState.clearError() }
   return (
-    <NotificationWorkbench
+    <>{diff.modal}<NotificationWorkbench
       kind="system_notification" storageKey="axon.systemNotificationWorkbench"
       savedCode={baseline.code}
       header={<>
@@ -62,6 +64,6 @@ export function SystemEditNotificationPage() {
       onRun={() => { state.saveState.clearError(); void trial.run() }}
       saveAction={{ dirty: state.dirty, saving: state.saveState.saving, error: state.saveState.error, disabled: trial.running || state.loading, blocked: state.blocked, blockedReason: state.blocked ? '自定义模式需填写函数' : undefined, onSave: () => void state.save(!trial.running), onRestore: () => { state.restore(); state.saveState.clearError() } }}
       docHref="/docs/system-notification"
-    />
+    /></>
   )
 }

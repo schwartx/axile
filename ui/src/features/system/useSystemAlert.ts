@@ -20,7 +20,14 @@ const useAlertStore = create<AlertState>((set) => ({
   restore: () => set((state) => ({ draft: state.baseline })),
 }))
 
-export function useSystemAlert() {
+export async function restoreSystemAlertCode(saved: string, previous: string) {
+  const { values } = await initStatus()
+  assertPythonBaseline(values.system_execution_notification_code, saved)
+  const result = await saveExecutionAlert(null, values.system_execution_notification_mode, previous)
+  if (!result.ok) throw new Error(result.message)
+}
+
+export function useSystemAlert(onCodeSaved?: (before: string, after: string, restore: (previous: string) => Promise<void>) => void) {
   const state = useAlertStore()
   const query = usePolling(initStatus, { queryKey: 'system-alert', intervalMs: 0 })
   const saveState = usePythonSave()
@@ -46,6 +53,13 @@ export function useSystemAlert() {
     const key = systemAlertKey(submitted)
     const result = await saveExecutionAlert(key, submitted.mode, submitted.code)
     if (!result.ok) throw new Error(result.message)
+    onCodeSaved?.(baselineCode, submitted.code, async previous => {
+      await restoreSystemAlertCode(submitted.code, previous)
+      useAlertStore.setState(current => ({
+        baseline: current.baseline && { ...current.baseline, code: previous },
+        draft: current.draft?.code === submitted.code ? { ...current.draft, code: previous } : current.draft,
+      }))
+    })
     const baseline = { ...submitted, keyInput: '', clearKey: false }
     useAlertStore.setState((current) => ({
       baseline,
