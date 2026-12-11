@@ -1,24 +1,35 @@
 import { getSystemNotificationResult } from '@/lib/api/init'
-import type { AccountTrade, CurrentOrdersSnapshot } from '@/lib/api/orders'
-import { getDashboard, getExecuteRecordDetail, getExecuteRecords } from '@/lib/api/accounts'
 import { orderDirection } from '@/features/account/currentOrdersModel'
 import { portfolioQuantityUnit } from '@/features/portfolio/portfolioMarkets'
 import { useChannelCatalogStore } from '@/stores/channels'
 import { useDomainStore } from '@/stores/domain'
-import type { RunFrame } from '@/stores/liveExec'
-import type { ExecutionResultRoot, ExecutionTradeFacts } from '@/types/api'
+import type { ExecutionTradeFacts } from '@/types/api'
 
 const prefix = 'axile.browserNotifications.'
-export type Scope = number | 'system'
+export const accountKinds = ['order', 'trade', 'execution'] as const
+export type Kind = typeof accountKinds[number]
+export const kindLabel = { order: '委托回报', trade: '成交回报', execution: '执行结果' } as const
+export type Scope = number | 'system' | `${number}.order` | `${number}.trade`
 export const preferenceKey = (scope: Scope) => prefix + scope
+// 旧账户键继续表示执行结果，升级不会自动打开逐笔提醒。
+export const accountScope = (id: number, kind: Kind): Scope => kind === 'execution' ? id : `${id}.${kind}`
 export const enabled = (scope: Scope) => typeof Notification !== 'undefined' && Notification.permission === 'granted' && localStorage.getItem(preferenceKey(scope)) === 'on'
-export const anyEnabled = () => typeof Notification !== 'undefined' && Notification.permission === 'granted' && Object.keys(localStorage).some(key => key.startsWith(prefix) && localStorage.getItem(key) === 'on')
 
-async function show(scope: Scope, tag: string, title: string, body: string, path: string) {
-  if (!enabled(scope)) return
+export function subscriptions(keys: string[], read: (key: string) => string | null) {
+  const params = new URLSearchParams()
+  for (const key of keys.sort()) {
+    if (!key.startsWith(prefix) || read(key) !== 'on') continue
+    const match = /^(\d+)(?:\.(order|trade))?$/.exec(key.slice(prefix.length))
+    if (match && Number.isSafeInteger(Number(match[1])) && Number(match[1]) > 0) params.append(match[2] ?? 'execution', match[1])
+  }
+  return params.toString()
+}
+
+async function show(scope: Scope, tag: string, title: string, body: string, path: string, active = () => true) {
+  if (!active() || !enabled(scope)) return
   const key = 'axile.shownNotifications.' + scope
   await navigator.locks.request(key, () => {
-    if (!enabled(scope)) return
+    if (!active() || !enabled(scope)) return
     const recent: string[] = JSON.parse(localStorage.getItem(key) ?? '[]')
     if (recent.includes(tag)) return
     const notification = new Notification(title, { body, tag })
@@ -31,68 +42,11 @@ const number = (value?: number | null) => value == null ? '—' : value.toLocale
 export function tradeLine(trade: ExecutionTradeFacts, unit: string) {
   return `${orderDirection(trade.direction?.split('.').at(-1) ?? '')}　${trade.symbol ?? '—'}　${number(trade.trade_volume)}${unit}（${number(trade.trade_price)}，货值 ${number(trade.trade_value)}）`
 }
-export function executionTrades(result: ExecutionResultRoot | undefined): ExecutionTradeFacts[] {
-  if (!result || typeof result !== 'object' || Array.isArray(result)) return []
-  const rows = Object.entries(result.symbol_results ?? {}).flatMap(([symbol, facts]) => {
-    const orders = new Map(facts.orders?.map(order => [order.order_id, order.direction]))
-    return (facts.trades ?? []).map(trade => {
-      const multiplier = facts.sizing?.unit_multiplier
-      const value = trade.trade_price != null && trade.trade_volume != null && multiplier != null
-        ? trade.trade_price * trade.trade_volume * multiplier : null
-      return { ...trade, symbol, direction: trade.direction ?? orders.get(trade.order_id) ?? String(trade.extra?.direction ?? ''), trade_value: value ?? trade.trade_value }
-    })
-  })
-  return rows.length ? rows : result.trades ?? []
-}
-const labels: Record<string, string> = { SUCCEEDED: '执行成功', FAILED: '执行失败', NOOP: '无需调仓', BLOCKED: '执行受阻', PARTIAL: '部分成功' }
-export async function executionNotification(frame: RunFrame) {
-  const id = frame.account_id
-  if (!['done', 'failed', 'terminated'].includes(frame.status) || !enabled(id)) return
-  const [dashboard, records] = await Promise.all([getDashboard(), getExecuteRecords(id, { execution_id: frame.execution_id, limit: 1 })])
-  const account = dashboard.data.find(row => row.account_id === id)
-  const record = records.data[0]
-  const detail = record?.id != null ? await getExecuteRecordDetail(id, record.id) : null
-  const trades = executionTrades(detail?.result)
-  const pct = account?.live_daily_return
-  const change = pct == null ? '—' : `${pct > 0 ? '🔴 +' : pct < 0 ? '🟢 ' : ''}${(pct * 100).toFixed(2)}%`
-  const status = frame.status === 'terminated' ? '已终止' : labels[record?.display_status ?? record?.status ?? ''] ?? (frame.status === 'failed' ? '执行失败' : '执行结束')
-  const unit = portfolioQuantityUnit(useChannelCatalogStore.getState().channels ?? [], account?.market, account?.trade_channel)
-  const lines = [`总权益 ${number(account?.asset_observed_at ? account.total_asset : null)} ${account?.currency ?? ''}　今日 ${change}`, ...trades.map(t => tradeLine(t, unit))]
-  await show(id, frame.execution_id, `${account?.name ?? '账户 #' + id} · ${status}`, lines.join('\n'), `/accounts/${id}/executions/${encodeURIComponent(frame.execution_id)}`)
-}
-
 export interface SystemAlert { id: string; kind: string; summary?: string; time: string; account?: string; account_id?: number; execution_id?: string }
 export function alertNotification(alert: SystemAlert) {
   const title = alert.kind === 'account_control.warning' ? '额度预警' : alert.kind === 'execution_timeout' ? '执行超时' : alert.kind === 'account_connection_failure' ? '账户连接故障' : '执行异常'
   const path = alert.account_id && alert.execution_id ? `/accounts/${alert.account_id}/executions/${encodeURIComponent(alert.execution_id)}` : '/?settings=alert'
   void show('system', alert.id, '🔴 ' + title, [alert.account ?? '系统告警', new Date(alert.time).toLocaleString('zh-CN')].join(' · ') + (alert.summary ? '\n' + alert.summary : ''), path).catch(console.error)
-}
-
-export async function notifyOrderChanges(id: number, previous?: CurrentOrdersSnapshot, next?: CurrentOrdersSnapshot) {
-  if (!enabled(id) || !previous?.complete || !next?.complete || previous.instance_id !== next.instance_id || previous === next) return
-  const key = (o: CurrentOrdersSnapshot['data'][number]) => JSON.stringify([o.symbol, o.order_id])
-  const old = new Map(previous.data.map(o => [key(o), o]))
-  const account = useDomainStore.getState().accounts?.find(a => a.account_id === id)
-  const unit = portfolioQuantityUnit(useChannelCatalogStore.getState().channels ?? [], account?.market, account?.trade_channel)
-  for (const order of next.data) {
-    const last = old.get(key(order))
-    if (last?.status === order.status && last.filled_volume === order.filled_volume) continue
-    const tag = JSON.stringify([id, key(order), order.create_time, order.status, order.filled_volume])
-    const body = `${orderDirection(order.direction)}　${order.symbol}　${number(order.volume)}${unit}（委托价 ${number(order.price)}）\n累计成交 ${number(order.filled_volume)}${unit}`
-    await show(id, tag, `${account?.name ?? '账户 #' + id} · 委托${order.status}`, body, `/accounts/${id}`)
-  }
-}
-
-export async function notifyTradeChanges(id: number, previous: AccountTrade[], next: AccountTrade[], unit: string) {
-  if (!enabled(id)) return
-  const key = (t: AccountTrade) => JSON.stringify([id, t.symbol, t.trading_day, t.order_id, t.trade_id])
-  const known = new Set(previous.map(key))
-  const account = useDomainStore.getState().accounts?.find(a => a.account_id === id)
-  for (const trade of next) {
-    if (known.has(key(trade))) continue
-    const body = tradeLine({ symbol: trade.symbol, direction: trade.direction, trade_price: trade.price, trade_volume: trade.volume, trade_value: trade.amount }, unit)
-    await show(id, key(trade), `${account?.name ?? '账户 #' + id} · 成交回报`, body, `/accounts/${id}`)
-  }
 }
 
 export function startAlertNotifications() {
@@ -118,4 +72,78 @@ export function startAlertNotifications() {
   const timer = window.setInterval(poll, 10000)
   window.addEventListener('browser-notifications-change', poll)
   return () => { stopped = true; window.clearInterval(timer); window.removeEventListener('browser-notifications-change', poll) }
+}
+
+type Fill = { symbol: string; direction?: string; volume?: number; price?: number; value?: number }
+interface FeedEvent extends Fill {
+  id: number; kind: Kind; key: string; account: string; execution?: string; status: string
+  filled?: number; trades?: Fill[]; equity?: number; currency?: string; change?: number
+}
+const labels: Record<string, string> = { SUCCEEDED: '执行成功', FAILED: '执行失败', TERMINATED: '已终止', NOOP: '无需调仓', SKIPPED: '已跳过', BLOCKED: '执行受阻', PARTIAL: '部分成功' }
+
+async function display(event: FeedEvent, active: () => boolean) {
+  const account = useDomainStore.getState().accounts?.find(row => row.account_id === event.id)
+  const unit = portfolioQuantityUnit(useChannelCatalogStore.getState().channels ?? [], account?.market, account?.trade_channel)
+  const fill = (t: Fill) => tradeLine({ symbol: t.symbol, direction: t.direction, trade_volume: t.volume, trade_price: t.price, trade_value: t.value }, unit)
+  let title: string
+  let body: string
+  switch (event.kind) {
+    case 'execution': {
+      title = labels[event.status] ?? '执行结束'
+      const change = event.change == null ? '—' : `${event.change > 0 ? '🔴 +' : event.change < 0 ? '🟢 ' : ''}${(event.change * 100).toFixed(2)}%`
+      body = [`总权益 ${number(event.equity)} ${event.currency ?? ''}　今日 ${change}`, ...(event.trades ?? []).map(fill)].join('\n')
+      break
+    }
+    case 'trade': title = '成交回报'; body = fill(event); break
+    case 'order':
+      title = '委托' + event.status
+      body = `${orderDirection(event.direction?.split('.').at(-1) ?? '')}　${event.symbol ?? '—'}　${number(event.volume)}${unit}（委托价 ${number(event.price)}）\n累计成交 ${number(event.filled)}${unit}`
+      break
+  }
+  const path = `/accounts/${event.id}` + (event.execution ? '/executions/' + encodeURIComponent(event.execution) : '')
+  await show(accountScope(event.id, event.kind), event.key, `${event.account} · ${title}`, body, path, active)
+}
+
+export function startAccountNotifications() {
+  const streams = new Map<EventSource, Set<Scope>>()
+  let query = ''
+  function close(stream: EventSource) {
+    streams.delete(stream)
+    stream.close()
+  }
+  function sync() {
+    const next = typeof Notification !== 'undefined' && Notification.permission === 'granted'
+      ? subscriptions(Object.keys(localStorage), key => localStorage.getItem(key)) : ''
+    if (query === next) return
+    query = next
+    const wanted = new Set<Scope>()
+    new URLSearchParams(next).forEach((id, kind) => wanted.add(accountScope(Number(id), kind as Kind)))
+    // 保留连续开启的栏目，直到新连接已取得水位；关闭再开启的栏目必须用新水位。
+    for (const [stream, scopes] of streams) {
+      for (const scope of scopes) if (!wanted.has(scope)) scopes.delete(scope)
+      if (!scopes.size) close(stream)
+    }
+    if (!next) return
+    const stream = new EventSource('/api/v1/events/browser-notifications?' + next)
+    streams.set(stream, wanted)
+    stream.addEventListener('ready', () => {
+      if (query !== next || !streams.has(stream)) return
+      for (const old of streams.keys()) if (old !== stream) close(old)
+    })
+    stream.onmessage = e => {
+      const event: FeedEvent = JSON.parse(e.data)
+      const active = () => streams.get(stream)?.has(accountScope(event.id, event.kind)) === true
+      if (active()) void display(event, active).catch(console.error)
+    }
+  }
+  function stop() { for (const stream of streams.keys()) close(stream); query = '' }
+  const changes = ['browser-notifications-change', 'storage', 'focus', 'pageshow']
+  for (const name of changes) window.addEventListener(name, sync)
+  window.addEventListener('pagehide', stop)
+  sync()
+  return () => {
+    stop()
+    for (const name of changes) window.removeEventListener(name, sync)
+    window.removeEventListener('pagehide', stop)
+  }
 }

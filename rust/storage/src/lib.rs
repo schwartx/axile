@@ -65,6 +65,7 @@ mod logging_rotation;
 pub(crate) mod maintenance_ops;
 pub(crate) mod migrations;
 pub(crate) mod notification_context;
+mod browser_feed;
 pub(crate) mod notifications;
 pub mod performance;
 pub(crate) mod portfolio_ops;

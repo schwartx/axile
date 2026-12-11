@@ -392,6 +392,7 @@ business_operations! { register_business_operations, business_operation, PyAny;
     connection_end => crate::connection_state::connection_end,
     connection_recover => crate::connection_state::connection_recover,
     connection_accounts => crate::connection_state::connection_accounts,
+    browser_notification_batch => crate::browser_feed::batch,
     notifications_claim => crate::notifications::claim,
     notifications_pending => crate::notifications::pending,
     notifications_finish => crate::notifications::finish,

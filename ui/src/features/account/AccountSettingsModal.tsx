@@ -2,6 +2,7 @@ import { BrowserNotificationSetting } from '@/features/notification/BrowserNotif
 import { Bell, Braces, Clock, Gauge, Link2, ListFilter, Plug, Scale, TableProperties, UserRound } from 'lucide-react'
 import { useCallback, useState, type ReactNode } from 'react'
 import { useLocation } from 'react-router'
+import { Segmented } from '@/components/ui/Segmented'
 import { SidebarModal } from '@/components/ui/SidebarModal'
 import { Link, useNavigate } from '@/components/ui/nav'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
@@ -78,6 +79,8 @@ function AccountSettings({ accountId, requested, onSelect, onClose }: {
   const refreshChannels = useChannelCatalogStore(s => s.refresh)
   const cached = useDomainStore(s => s.accounts?.find(a => a.account_id === accountId))
   const [saving, setSaving] = useState(false)
+  const [notificationTab, setNotificationTab] = useState('自定义执行通知')
+  const notificationPanel = `notification-panel-${accountId}`
   const data = account.data
   const signal = (data?.trade_channel ?? cached?.trade_channel) === SIGNAL_CHANNEL
   const channel = channels?.find(c => c.channel === data?.trade_channel)
@@ -110,13 +113,19 @@ function AccountSettings({ accountId, requested, onSelect, onClose }: {
       case 'control': return <AccountControlSettings accountId={accountId} {...writes} />
       case 'holdings': return <AccountHoldingsSection accountId={accountId} tradeChannel={data.trade_channel} archived={Boolean(data.archived_at)} />
       case 'portfolio': return <AccountPortfolioSettings account={data} onSaved={onSaved} {...writes} />
-      case 'notification': return <><BrowserNotificationSetting scope={accountId} /><section data-setting="执行通知" className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h3 className="text-base font-semibold">执行通知</h3>
-          <p className="mt-1 text-sm text-ink-3">{NOTIFICATION_STATUS_LABEL[data.execution_notification_status]} · 飞书机器人{data.feishu_configured ? '已配置' : '未配置'}</p>
+      case 'notification': return <div className="mx-auto w-full max-w-[720px]">
+        <div className="mb-5 border-b border-line py-3">
+          <Segmented ariaLabel="通知栏目" panelId={notificationPanel} value={notificationTab} onChange={setNotificationTab}
+            options={['自定义执行通知', '浏览器通知'].map(value => ({ value, label: value }))} />
         </div>
-        <Link className="rounded-lg border border-line px-3 py-1.5 text-sm font-medium hover:bg-fill" to={`/accounts/${accountId}/edit/notification`}>打开编辑器</Link>
-      </section></>
+        <div role="tabpanel" id={notificationPanel} aria-labelledby={`${notificationPanel}-${notificationTab}`}>
+          {notificationTab === '浏览器通知' ? <BrowserNotificationSetting scope={accountId} /> :
+            <section data-setting="自定义执行通知" className="flex flex-wrap items-center justify-between gap-4">
+              <p className="text-sm text-ink-3">{NOTIFICATION_STATUS_LABEL[data.execution_notification_status]} · 飞书机器人{data.feishu_configured ? '已配置' : '未配置'}</p>
+              <Link className="rounded-lg border border-line px-3 py-1.5 text-sm font-medium hover:bg-fill" to={`/accounts/${accountId}/edit/notification`}>打开编辑器</Link>
+            </section>}
+        </div>
+      </div>
       case 'timer': return <AccountTimerSettings account={data} onRefresh={account.refresh} {...writes} />
     }
   }
@@ -135,11 +144,14 @@ function AccountSettings({ accountId, requested, onSelect, onClose }: {
     control: ['预设方案', '常用操作'],
     portfolio: signal ? ['跟随组合'] : ['空仓写记录', '跟随组合'],
     timer: ['排程预览'],
-    notification: ['执行通知', '浏览器通知'],
+    notification: ['自定义执行通知', '浏览器通知', '委托回报', '成交回报', '执行结果'],
   }
   const sections = available.map(({ id, label, Icon }) => ({
     id, label, icon: <Icon size={16} aria-hidden />, searchItems: fields[id] ?? [], content: content(id),
   }))
   return <SidebarModal large title="账户设置"
-    sections={sections} active={selected} saving={saving} onSelect={onSelect} onClose={onClose} />
+    sections={sections} active={selected} saving={saving} onSelect={(section, item) => {
+      if (section === 'notification' && item) setNotificationTab(item === '自定义执行通知' ? item : '浏览器通知')
+      onSelect(section)
+    }} onClose={onClose} />
 }

@@ -30,7 +30,7 @@ export function SidebarModal<Key extends string>({ title, sections, active, onSe
   saving?: boolean
   sections: readonly ModalSection<Key>[]
   active: Key | null
-  onSelect: (id: Key) => void
+  onSelect: (id: Key, item?: string) => void
   onClose: () => void
 }) {
   const [lastActive, setLastActive] = useState(active)
@@ -67,7 +67,7 @@ export function SidebarModal<Key extends string>({ title, sections, active, onSe
           <fieldset disabled={saving} className="flex min-h-0 flex-col">
             {sections.some(s => s.searchItems) && <SidebarModalSearch sections={sections} onChoose={(section, item) => {
               setTarget({ section, item })
-              onSelect(section)
+              onSelect(section, item)
             }} />}
             <div className="space-y-1 overflow-y-auto">
               {sections.map(({ id, label, icon }) => (

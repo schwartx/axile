@@ -259,13 +259,13 @@ def test_response_headers_encoding_and_disconnect_cleanup(monkeypatch):
     asyncio.run(scenario())
 
 
-def test_only_unified_stream_is_registered():
+def test_business_and_opt_in_notification_streams_are_registered():
     from axile.server.api.main import api_router
 
     app = FastAPI()
     app.include_router(api_router, prefix="/api/v1")
     assert app.url_path_for("events_stream") == "/api/v1/events/stream"
-    assert [route.path for route in router.routes] == ["/events/stream"]
+    assert [route.path for route in router.routes] == ["/events/stream", "/events/browser-notifications"]
 
 
 def test_default_stream_includes_connection_snapshot_without_periodic_reads(monkeypatch):

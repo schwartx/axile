@@ -1,5 +1,5 @@
-import { useLayoutEffect, useRef, type ReactNode } from 'react'
-import { useLocation, useNavigationType } from 'react-router'
+import { useContext, useLayoutEffect, useRef, type ReactNode } from 'react'
+import { UNSAFE_ViewTransitionContext, useLocation, useNavigationType } from 'react-router'
 
 interface Position { top: number; left: number }
 const positions = new Map<string, Position>()
@@ -9,6 +9,11 @@ export function RouteWorkspace({ fullBleed, children }: { fullBleed: boolean; ch
   const ref = useRef<HTMLElement>(null)
   const location = useLocation()
   const navigation = useNavigationType()
+  const transition = useContext(UNSAFE_ViewTransitionContext)
+  const settingsTransition = transition.isTransitioning
+    && transition.currentLocation.pathname === transition.nextLocation.pathname
+    && ['settings', 'accountSettings'].some(key =>
+      new URLSearchParams(transition.currentLocation.search).get(key) !== new URLSearchParams(transition.nextLocation.search).get(key))
   const previousPath = useRef(location.pathname)
   useLayoutEffect(() => {
     const main = ref.current
@@ -27,7 +32,7 @@ export function RouteWorkspace({ fullBleed, children }: { fullBleed: boolean; ch
     return () => main.removeEventListener('scroll', save)
   }, [location.key, location.pathname, navigation])
 
-  return <main ref={ref}
+  return <main ref={ref} data-settings-transition={settingsTransition || undefined}
     className={`app-workspace h-full min-w-0 flex-1 overflow-y-auto [scrollbar-gutter:stable] ${fullBleed ? '' : 'px-4 md:px-5'}`}>
     <div className={`mx-auto h-full w-full max-w-[2176px] ${fullBleed ? '' : 'pb-16 pt-5 has-[.account-page-title]:pt-2'}`}>
       {children}

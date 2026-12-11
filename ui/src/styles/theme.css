@@ -522,6 +522,12 @@
   view-transition-name: app-workspace;
 }
 
+/* Router 可能为同路径的历史返回启用页面过渡；设置弹窗已有独立退场。 */
+:root:has(.app-workspace[data-settings-transition]),
+:root:has(.app-workspace[data-settings-transition]) * {
+  view-transition-name: none !important;
+}
+
 /* 仅账户累计收益的小图展开；不缩放卡片或 Canvas 快照。 */
 :root {
   --curve-open-duration: 360ms;
