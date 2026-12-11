@@ -1,6 +1,6 @@
 import type { Account } from '@/types/api'
 
-export const accountSettingsSections = ['basic', 'connection', 'leverage', 'symbols', 'algorithm', 'control', 'holdings', 'timer', 'portfolio'] as const
+export const accountSettingsSections = ['basic', 'connection', 'leverage', 'symbols', 'algorithm', 'control', 'holdings', 'timer', 'portfolio', 'notification'] as const
 export type AccountSettingsSection = typeof accountSettingsSections[number]
 type Origin = { pathname: string; search: string; hash?: string }
 

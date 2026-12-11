@@ -60,6 +60,15 @@ function render(
   }
 }
 
+test('账户卡只为交易渠道显示连接开关和详情', () => {
+  const signal = render([])
+  const trading = render([], null, { trade_channel: 'ctp' })
+  expect(signal).not.toContain('aria-label="账户连接"')
+  expect(signal).not.toContain('aria-label="连接详情')
+  expect(trading).toContain('aria-label="账户连接"')
+  expect(trading).toContain('aria-label="连接详情')
+})
+
 test('账户卡显示实际多空持仓及市值，无估值时仍显示数量', () => {
   const html = render([
     { symbol: 'c2701', direction: '多头', volume: 3, market_value: 12_500 },

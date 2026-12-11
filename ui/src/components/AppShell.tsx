@@ -15,7 +15,7 @@ const SIDEBAR_COLLAPSED_KEY = 'axon.sidebarCollapsed'
 
 const settingsSections = [
   {
-    id: 'alert', label: '告警', searchLabel: '系统告警', icon: <BellRing size={16} aria-hidden />,
+    id: 'alert', label: '告警通知', searchLabel: '系统告警', icon: <BellRing size={16} aria-hidden />,
     searchItems: ['通知配置', '飞书 Webhook', '自定义执行通知函数', '最近一次告警'],
     content: <SystemConfigPage section="alert" />,
   },

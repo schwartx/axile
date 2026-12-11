@@ -1,3 +1,5 @@
+import { notifyTradeChanges } from '@/features/notification/browserNotifications'
+import type { AccountTrade } from '@/lib/api/orders'
 import { useCallback, useId, useRef, useState, type ReactNode } from 'react'
 import { CircleHelp, RefreshCw } from 'lucide-react'
 import { ContentSwap } from '@/components/ui/ContentSwap'
@@ -47,6 +49,7 @@ export function AccountActivityContent({ state, units, channel, pendingContent }
     setView(next)
   }
   const [manual, setManual] = useState(false)
+  const priorTrades = useRef<{ source: string; rows: AccountTrade[] } | null>(null)
   const request = useRef({ key: '', refresh: true, manual: false })
   const [reconcileFailure, setReconcileFailure] = useState<{ key: string; message: string } | null>(null)
   const key = `${state.accountId}:${state.query.data?.instance_id ?? ''}:${symbol}`
@@ -60,6 +63,11 @@ export function AccountActivityContent({ state, units, channel, pendingContent }
       const result = await getAccountActivity(state.accountId, symbol, limit, refresh, refresh ? undefined : signal)
       finish?.(result.asset_refresh)
       if (!signal.aborted) {
+        const source = JSON.stringify([key, limit, result.started_at, result.queried_at])
+        if (!refresh && priorTrades.current?.source === source) {
+          void notifyTradeChanges(state.accountId, priorTrades.current.rows, result.trades, units?.quantity_label ?? '').catch(console.error)
+        }
+        priorTrades.current = { source, rows: result.trades }
         request.current = { key, refresh: false, manual: false }
         if (manual) setReconcileFailure(result.errors.length ? { key: `${key}:${limit}`, message: result.errors.join('；') } : null)
       }
@@ -72,7 +80,7 @@ export function AccountActivityContent({ state, units, channel, pendingContent }
       }
       throw error
     }
-  }, [state.accountId, key, symbol, limit, beginAssetRefresh])
+  }, [state.accountId, key, symbol, limit, beginAssetRefresh, units?.quantity_label])
   const query = usePolling(fetcher, { queryKey: `${key}:${limit}`, enabled: state.open && state.connectionReady && tab !== 'pending' && tab !== 'positions', retainDataWhenDisabled: true, intervalMs: 5000 })
   const holdings = usePositionRecords(state.accountId, state.query.data?.instance_id ?? '', state.open && tab === 'positions', state.connectionReady, beginAssetRefresh)
   const assets = holdings.snapshot?.assets

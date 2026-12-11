@@ -90,7 +90,7 @@ function FleetCard({
         {gate.gate === 'paused' && (
           <span className="rounded-chip bg-fill px-2 py-0.5 text-[12px] text-ink-3">{gate.label}</span>
         )}
-        <AccountConnectionStatus accountId={item.account_id} />
+        {item.trade_channel !== SIGNAL_CHANNEL && <AccountConnectionStatus accountId={item.account_id} />}
         {live ? (
           <span className="ml-auto inline-flex items-center gap-1.5 text-[14.5px] font-semibold text-accent">
             {isExecutingStatus(live.status)
