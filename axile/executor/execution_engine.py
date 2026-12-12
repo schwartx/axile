@@ -24,6 +24,7 @@ from axile.executor.algorithms.core.base import AlgorithmFunc, AlgorithmInput, E
 from axile.executor.algorithms.exceptions import execution_error_message
 from axile.executor.algorithms.utils.final_position import save_order_changes, save_position_checkpoint
 from axile.executor.algorithms.utils.outcome import TARGET_NOT_REACHED, confirmed_position, summarize_outcome
+from axile.executor.constants.order_status import OrderStatus
 from axile.executor.execution_runtime import ExecutionRuntime
 from axile.executor.execution_session import ExecutionSession
 from axile.executor.futures_close_policy import futures_product
@@ -426,6 +427,7 @@ class ExecutionEngine:
         self._owner.handle_termination_checkpoint()
         # planning 阶段只做“算清楚每个 symbol 应该做什么”，不真正触发算法执行。
         self._runtime.report_progress("planning")
+        observed = self._orders_before_planning()
         planning = self._build_symbol_algorithm_plans(standard_input)
         pending = standard_input.extra.get("pending_positions", {})
         if not isinstance(pending, dict) or any(
@@ -438,7 +440,10 @@ class ExecutionEngine:
             raise ValueError("待核对持仓证据无效")
         self._owner.pending_positions.update(pending)
         # 旧单的成交可能已经改变前一阶段的仓位，先收敛这些品种的委托。
-        previous_orders = cast("list[ObjectDict]", standard_input.extra.get("pending_order_terminals", []))
+        previous_orders = [
+            dict(group, pending=dict(cast("ObjectDict", group["pending"])))
+            for group in cast("list[ObjectDict]", standard_input.extra.get("pending_order_terminals", []))
+        ]
         clearing = standard_input.extra.get("close_all_positions") is True
         blocked = [] if previous_orders or clearing else self._pending_position_results(planning.account_assets)
         if blocked:
@@ -451,7 +456,7 @@ class ExecutionEngine:
         changes = {}
         try:
             if has_dispatch or clearing:
-                changes = self._cancel_for_dispatch(previous_orders, planning.account_assets)
+                changes = self._cancel_for_dispatch(previous_orders, planning.account_assets, observed)
         except CancelNotAllowedError as exc:
             if not has_dispatch:
                 raise
@@ -1264,39 +1269,91 @@ class ExecutionEngine:
             direct_results=direct_results,
         )
 
+    def _orders_before_planning(self) -> list[UnifiedOrder]:
+        """持仓查询前记住活动委托，成交后它们可能不再出现在挂单查询中。"""
+        book = self._owner.account_orders.snapshot()
+        observed = cast("list[UnifiedOrder]", book["data"])
+        if book["complete"] or self._runtime.audit_sink is None:
+            return observed
+        try:
+            recent = self._owner.query_recent_orders(None)
+        except NotImplementedError:
+            recent = self._owner.get_pending_orders(None)
+        return observed + [o for o in recent if not o.is_completed()]
+
+    def _untracked_cancel_groups(
+        self, active: list[UnifiedOrder], observed: list[UnifiedOrder], known: set[tuple[object, str]]
+    ) -> dict[str, list[UnifiedOrder]]:
+        """仍在挂单表的委托以最新状态为准；已消失的委托不能默认零成交。"""
+        current = {(o.symbol, o.order_id): o for o in active}
+        for old in observed:
+            key = old.symbol, old.order_id
+            if key in current or key in known:
+                continue
+            terminal = self._owner.account_orders.terminal_order(*key)
+            if terminal is None:
+                current[key] = copy_data(old, update={"status": OrderStatus.UNKNOWN})
+            elif terminal.filled_volume:
+                current[key] = terminal
+        groups: dict[str, list[UnifiedOrder]] = {}
+        for key, order in current.items():
+            if key not in known:
+                groups.setdefault(order.symbol, []).append(order)
+        return groups
+
+    def _register_cancel_orders(self, symbol: str, orders: list[UnifiedOrder], previous: ObjectDict | None) -> bool:
+        """同合约已有待核对组时追加编号，让新旧成交共享起点并一次落库。"""
+        context = self._runtime.audit_context
+        if previous is not None:
+            context = {**context, "execution_id": previous["execution_id"], "algorithm": previous["algorithm"]}
+        saved = True
+        for order in orders:
+            if not self._runtime.emit_audit_event(
+                event_type=ExecutionEventType.ORDER_TERMINAL_PENDING,
+                status=ExecutionEventStatus.WARNING,
+                reason_family=ExecutionReasonFamily.ACCOUNT_STATE,
+                reason_code="COMMON.ORDER_TERMINAL_UNCONFIRMED",
+                symbol=symbol,
+                order_id=order.order_id,
+                details={"source": "account_cancel"},
+                audit_context=context,
+            ):
+                saved = False
+            elif previous is not None:
+                cast("ObjectDict", previous["pending"])[order.order_id] = None
+        return saved
+
     def _cancel_for_dispatch(
-        self, previous: list[ObjectDict], assets: UnifiedAccountAssets
+        self, previous: list[ObjectDict], assets: UnifiedAccountAssets, observed: list[UnifiedOrder]
     ) -> dict[tuple[str, str], float]:
         """先记录无归属的活动委托，撤单全部成功后再用终态替换。"""
         known = {(g["symbol"], key) for g in previous for key in cast("ObjectDict", g["pending"])}
+        prior = {g["symbol"]: g for g in previous}
         checkpoints: list[tuple[ExecutionSession, float, list[UnifiedOrder]]] = []
+        recorded = False
 
         def record(active: list[UnifiedOrder]) -> None:
-            groups: dict[str, list[UnifiedOrder]] = {}
-            for order in active:
-                if (order.symbol, order.order_id) not in known:
-                    groups.setdefault(order.symbol, []).append(order)
+            nonlocal recorded
+            recorded = True
+            groups = self._untracked_cancel_groups(active, observed, known)
             blocked: list[str] = []
             for symbol, orders in groups.items():
-                session = self._create_symbol_session(symbol, self._runtime.audit_context)
-                start = self._owner.pending_positions.get(symbol, self._owner.get_current_volume(symbol, assets))
-                # 挂单查询晚于持仓快照，已成交的部分可能已经计入持仓，不能再加一次。
-                if not any(o.filled_volume for o in orders) and not is_degraded_snapshot_source(assets.source):
+                if symbol in prior:
+                    if not self._register_cancel_orders(symbol, orders, prior[symbol]):
+                        blocked.append(symbol)
+                    continue
+                if all(o.is_active() and not o.filled_volume for o in orders) and not is_degraded_snapshot_source(
+                    assets.source
+                ):
                     if not (self._runtime.audit_sink and self._runtime.audit_context.get("execution_id")):
                         continue
+                    session = self._create_symbol_session(symbol, self._runtime.audit_context)
+                    start = self._owner.pending_positions.get(symbol, self._owner.get_current_volume(symbol, assets))
                     if save_order_changes(session, orders, start):
                         checkpoints.append((session, start, orders))
                         continue
                 blocked.append(symbol)
-                for order in orders:
-                    session.emit_audit_event(
-                        event_type=ExecutionEventType.ORDER_TERMINAL_PENDING,
-                        status=ExecutionEventStatus.WARNING,
-                        reason_family=ExecutionReasonFamily.ACCOUNT_STATE,
-                        reason_code="COMMON.ORDER_TERMINAL_UNCONFIRMED",
-                        order_id=order.order_id,
-                        details={"source": "account_cancel"},
-                    )
+                self._register_cancel_orders(symbol, orders, None)
             if blocked:
                 raise RuntimeError(f"{', '.join(blocked)} 撤单前无法确认起始持仓或保存委托，须人工核对后再执行")
 
@@ -1305,6 +1362,9 @@ class ExecutionEngine:
             changes = self._prepare_account_for_symbol_dispatch()
         finally:
             before_account_cancel.reset(token)
+        # 渠道确认账户空闲时可能跳过全撤，仍需检查规划期间到达的终态。
+        if observed and not recorded:
+            record([])
         for session, start, orders in checkpoints:
             terminals = [
                 o
