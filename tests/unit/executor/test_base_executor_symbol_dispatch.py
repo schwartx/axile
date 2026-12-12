@@ -814,16 +814,11 @@ def test_execute_only_cancels_all_orders_once_across_two_phases(
     assert output.symbol_results["rb2610"].success is True
 
 
-@pytest.mark.parametrize("state", ["unknown", "empty", "active", "disconnected"])
-def test_noop_checks_orders_unless_synced_and_empty(monkeypatch, state):
+def test_execute_skips_cancel_all_orders_when_all_symbols_are_noop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """纯 no-op 执行不应触发账户级撤单。"""
     executor = _TestExecutor()
-    book = executor.account_orders
-    if state != "unknown":
-        book.replace([], book.begin_sync())
-    if state == "active":
-        book.apply(_resting_order("ag2612", "old"))
-    if state == "disconnected":
-        book.invalidate("断线")
     cancel_calls = 0
 
     def fake_cancel_all_orders() -> None:
@@ -851,7 +846,7 @@ def test_noop_checks_orders_unless_synced_and_empty(monkeypatch, state):
         )
     )
 
-    assert cancel_calls == (0 if state == "empty" else 1)
+    assert cancel_calls == 0
     assert output.status == ExecutionStatus.NOOP
     assert output.success is True
 
@@ -1397,7 +1392,6 @@ def test_parallel_operator_terminate_reports_every_symbol_cancel_failure(
 @pytest.mark.parametrize("last_target", [{}, {"rb2610": 0.1}])
 def test_execute_empty_target_on_flat_account_is_noop(monkeypatch, last_target) -> None:
     executor = _TestExecutor()
-    executor.account_orders.replace([], executor.account_orders.begin_sync())
 
     def unexpected_call(*args, **kwargs):
         pytest.fail("空仓账户不应下单或撤单")
