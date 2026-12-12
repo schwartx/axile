@@ -30,6 +30,9 @@ pub struct Observation {
     pub closed_symbols: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub session_closed: bool,
+    /// Target calculation failed before a new instruction was produced.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub carry_forward: bool,
 }
 
 impl Observation {
@@ -129,6 +132,25 @@ impl ReplayLedger {
             positions: BTreeMap::new(),
             closes: BTreeMap::new(),
         })
+    }
+
+    /// Mark existing holdings without resizing them or charging turnover.
+    pub fn mark_held(&mut self, item: &Observation) -> Result<bool, String> {
+        let mut marked = 0;
+        for (symbol, holding) in &mut self.positions {
+            if let Some(&price) = item.prices.get(symbol) {
+                self.equity += holding.units * (price - holding.mark);
+                holding.mark = price;
+                marked += 1;
+            }
+        }
+        if marked == 0 {
+            return Ok(false);
+        }
+        let day = local_datetime(item.time)?.date().to_string();
+        self.closes
+            .insert(day, (marked == self.positions.len()).then_some(self.equity));
+        Ok(true)
     }
 
     /// Settle the previous holdings, then rebalance at pre-fee equity.
@@ -333,6 +355,11 @@ pub fn replay_observations(
     let mut skipped = 0;
     for item in items {
         if item.session_closed {
+            continue;
+        }
+        if item.carry_forward {
+            observe(&ledger, item)?;
+            used += usize::from(ledger.mark_held(item)?);
             continue;
         }
         let Some(target) = item.replay_target(target_weight) else {

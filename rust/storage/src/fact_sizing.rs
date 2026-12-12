@@ -16,9 +16,12 @@ pub(crate) struct SizingReader<'a> {
 
 impl<'a> SizingReader<'a> {
     pub(crate) fn new(connection: &'a Connection) -> rusqlite::Result<Self> {
+        // Explicit JSON null means native amounts. A malformed conversion object
+        // still requires a valid rate, even when its rate column is NULL.
         Ok(Self { statement: connection.prepare(
             "SELECT s.map_key,z.sizing_mode,z.status,z.target_quantity,z.equity,
-                z.unit_notional,z.reference_price,z.unit_multiplier,z.conversion_recorded,c.rate
+                z.unit_notional,z.reference_price,z.unit_multiplier,
+                z.conversion_recorded AND c.invalid_value IS NOT 'null',c.rate
              FROM execution_symbol_result s
              LEFT JOIN execution_symbol_sizing z ON z.record_id=s.record_id AND z.path=s.path || '/sizing'
              LEFT JOIN execution_symbol_conversion c ON c.record_id=s.record_id AND c.path=z.path || '/value_conversion'
@@ -105,7 +108,7 @@ mod tests {
         connection.execute_batch(
             "CREATE TABLE execution_symbol_result(record_id INTEGER,path TEXT,map_key TEXT,ordinal INTEGER);
              CREATE TABLE execution_symbol_sizing(record_id INTEGER,path TEXT,sizing_mode TEXT,status TEXT,target_quantity REAL,equity REAL,unit_notional REAL,reference_price REAL,unit_multiplier REAL,conversion_recorded INTEGER);
-             CREATE TABLE execution_symbol_conversion(record_id INTEGER,path TEXT,rate REAL);
+             CREATE TABLE execution_symbol_conversion(record_id INTEGER,path TEXT,rate REAL,invalid_value TEXT);
              INSERT INTO execution_symbol_result VALUES(1,'/symbol_results/A','A',0);") .unwrap();
         let mut reader = SizingReader::new(&connection).unwrap();
         let closed = BTreeSet::new();

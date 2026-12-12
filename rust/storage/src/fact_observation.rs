@@ -26,7 +26,7 @@ impl<'a> ObservationReader<'a> {
         Ok(Self {
             header: connection.prepare(
                 "SELECT e.execution_id,e.created_at_us,e.execution_kind,i.id,i.curr_target_state,i.target_mode,
-                    e.task_status IS 'TERMINATED',
+                    e.task_status IS 'TERMINATED', e.display_status IS 'FAILED' AND e.input_id IS NULL,
                     CASE WHEN e.reason_code='COMMON.SESSION.CLOSED'
                          AND ((e.display_status='NOOP' AND e.is_success=1)
                               OR (e.display_status='BLOCKED' AND e.task_status='SKIPPED'))
@@ -90,6 +90,7 @@ impl<'a> ObservationReader<'a> {
             target_state,
             target_mode,
             terminated,
+            failed_before_input,
             closed_count,
         ) = self
             .header
@@ -102,7 +103,8 @@ impl<'a> ObservationReader<'a> {
                     row.get::<_, Option<String>>(4)?,
                     row.get::<_, Option<String>>(5)?,
                     row.get::<_, bool>(6)?,
-                    row.get::<_, Option<usize>>(7)?,
+                    row.get::<_, bool>(7)?,
+                    row.get::<_, Option<usize>>(8)?,
                 ))
             })
             .map_err(|error| error.to_string())?;
@@ -229,6 +231,7 @@ impl<'a> ObservationReader<'a> {
             execution_id,
             time: created_at,
             asset: asset.filter(|value| value.is_finite()),
+            carry_forward: failed_before_input && target.is_none() && target_weight.is_none(),
             target,
             target_weight,
             target_units,
@@ -318,7 +321,7 @@ mod tests {
              CREATE TABLE execution_extension(record_id INTEGER,extra JSON);
              CREATE TABLE execution_symbol_tick(record_id INTEGER,path TEXT,map_key TEXT,ordinal INTEGER,bids JSON,asks JSON,last_price REAL,book_valid INTEGER);
              CREATE TABLE execution_symbol_sizing(record_id INTEGER,path TEXT,sizing_mode TEXT,status TEXT,target_quantity REAL,equity REAL,unit_notional REAL,reference_price REAL,unit_multiplier REAL,conversion_recorded INTEGER,current_quantity REAL);
-             CREATE TABLE execution_symbol_conversion(record_id INTEGER,path TEXT,rate REAL);
+             CREATE TABLE execution_symbol_conversion(record_id INTEGER,path TEXT,rate REAL,invalid_value TEXT);
              INSERT INTO executerecord(id,account_id,execution_id,created_at_us,execution_kind,input_id) VALUES(1,7,'one',1767229200000000,'clear_positions',NULL),(2,7,'two',1767315600000000,'clear_positions',NULL);
              INSERT INTO business_asset_binding VALUES(1,'/account_assets','a'),(2,'/account_assets','b');
              INSERT INTO business_asset_snapshot(asset_id,total_asset,observation_valid) VALUES('a',1000,1),('b',1100,1);"

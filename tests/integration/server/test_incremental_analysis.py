@@ -305,7 +305,7 @@ def test_stale_claim_never_advances_any_state_and_recovery_resumes(account):
         {
             "account_id": 1,
             "source_version": receipt["version"],
-            "logic_version": "30",
+            "logic_version": "31",
             "engine_version": "equity-ledger-1",
         },
     )
