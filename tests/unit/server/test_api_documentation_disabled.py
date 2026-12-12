@@ -26,3 +26,5 @@ def test_documentation_urls_return_404_with_or_without_frontend(tmp_path, monkey
         assert client.get(path).status_code == 404
     if embedded_frontend:
         assert client.get("/").text == "embedded frontend"
+        for slug in ("custom-calc", "signal-quotes", "system-notification", "notification"):
+            assert client.get(f"/docs/{slug}").text == "embedded frontend"
