@@ -373,6 +373,19 @@ def test_offset_model_cross_zero_splits_close_then_open() -> None:
     assert len(orders) == 2
 
 
+@pytest.mark.parametrize("model", [OrderParamModel.OFFSET, OrderParamModel.POSITION_SIDE, OrderParamModel.DIRECTIONAL])
+def test_return_after_submit_stops_at_close(model):
+    executor = _make_executor(model)
+    executor.get_positions.return_value = [(2.0, PositionDirection.LONG)]
+    executor.get_current_volume.return_value = 2.0
+    tracker = _FakeTracker()
+    orders = submit_and_track_split_orders(
+        executor, tracker, OrderDirection.SELL, OrderType.LIMIT, 5, 100, -3, 2, return_after_submit=True
+    )
+    assert [order.volume for order in orders] == [2]
+    assert tracker.wait_calls == 0
+
+
 def test_offset_model_partial_fill_self_heals() -> None:
     """OFFSET 模型:平仓腿部分成交后,按复核持仓继续补平再开仓."""
     executor = _make_executor(OrderParamModel.OFFSET)

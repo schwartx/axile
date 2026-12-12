@@ -245,13 +245,15 @@ def test_resize_late_fill_then_immediate_fill_with_lagging_position(market):
     assert market.run(15).status == ExecutionStatus.NOOP
 
 
-def test_split_uses_single_maker_without_retention(market, monkeypatch):
+def test_split_keeps_remainder_until_next_round(market, monkeypatch):
     monkeypatch.setattr(ExecutionSession, "get_order_volume_bounds", lambda *args: (1, 5))
-    market.fill = True
+    market.fill_key = "1"
     result = market.run(10)
-    assert result.status == ExecutionStatus.SUCCEEDED
+    assert result.reason_code == "COMMON.ORDER.RESTING"
     assert [(order.price, order.volume) for order in result.orders] == [(99, 5), (99, 5)]
-    assert not market.read("pending_order_terminals")
+    assert not market.canceled
+    assert [o.volume for o in market.run(10).orders] == [5]
+    assert market.canceled == ["2"]
 
 
 def test_reversal_closes_before_resting_open(market):
@@ -357,18 +359,19 @@ def test_resting_reduction_blocks_reverse_and_other_open(market):
     assert market.canceled == ["1"]
 
 
-def test_emergency_clear_uses_single_maker(market):
+def test_emergency_clear_uses_opposite_price(market):
     market.position = 3
     market.fill = True
     assert market.run(0, clear=True).orders[0].price == 99
     assert market.position == 0
 
 
-def test_mixed_today_and_yesterday_keeps_single_maker(market, monkeypatch):
+def test_mixed_today_and_yesterday_rests_both_orders(market, monkeypatch):
     market.position = 3
-    market.fill = True
     plan = [(1, {"offset_flag": "close_yesterday"}), (2, {"offset_flag": "close_today"})]
     monkeypatch.setattr(ExecutionSession, "plan_close_orders", lambda *args: plan)
     result = market.run(0)
-    assert [(o.volume, o.price) for o in result.orders] == [(1, 99), (2, 99)]
-    assert market.position == 0 and not market.read("pending_order_terminals")
+    assert [(o.volume, o.price) for o in result.orders] == [(1, 101), (2, 101)]
+    assert not market.canceled
+    assert market.run(3).status == ExecutionStatus.NOOP
+    assert market.canceled == ["1", "2"]
