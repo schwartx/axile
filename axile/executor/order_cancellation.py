@@ -1,11 +1,17 @@
 """撤单操作结果与订单终态分别记录；规则限制不属于通道故障。"""
 
 from collections.abc import Callable, Iterable
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from enum import StrEnum
 
 from axile.executor.models.unified_order import UnifiedOrder
 from axile.executor.termination import ExecutionTerminated
+
+# 只绑定执行引擎当前这次全撤，不改变外部渠道 cancel_all_orders 的公开签名。
+before_account_cancel: ContextVar[Callable[[list[UnifiedOrder]], None] | None] = ContextVar(
+    "before_account_cancel", default=None
+)
 
 
 class CancelNotAllowedError(RuntimeError):

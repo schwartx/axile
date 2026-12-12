@@ -22,7 +22,7 @@ from axile.executor.models.unified_input_support import as_timeout_int
 from axile.executor.models.unified_order import OrderDirection, OrderType, TradeRecord, UnifiedOrder
 from axile.executor.models.unified_output import UnifiedStandardOutput
 from axile.executor.models.unified_price import clone_price_data
-from axile.executor.order_cancellation import CancelNotAllowedError, cancel_orders
+from axile.executor.order_cancellation import CancelNotAllowedError, before_account_cancel, cancel_orders
 from axile.executor.order_input_validation import normalize_order_enums
 from axile.executor.order_submission_context import (
     get_order_submission_context,
@@ -210,6 +210,19 @@ class AbstractExecutorFacadeMixin:
         executor = _executor(self)
         executor.get_pending_orders(None)
         active = executor.account_orders.snapshot()["data"]
+        record = before_account_cancel.get()
+        if record is not None:
+            try:
+                record(active)
+            except Exception:
+                # 保存失败仍要尝试撤单，禁止继续报单。
+                self._cancel_account_orders(active)
+                raise
+        return self._cancel_account_orders(active)
+
+    def _cancel_account_orders(self, active: list[UnifiedOrder]) -> dict[tuple[str, str], float]:
+        """撤销选中的账户委托，逐笔确认终态并核算撤单期间的成交。"""
+        executor = _executor(self)
         result = cancel_orders(
             active,
             cancel=executor.cancel_order,

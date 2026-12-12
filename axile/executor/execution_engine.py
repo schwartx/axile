@@ -22,6 +22,7 @@ from axile.domain.execution import (
 from axile.executor.account_control.exceptions import AccountControlBlockedError
 from axile.executor.algorithms.core.base import AlgorithmFunc, AlgorithmInput, ExecutorProtocol, resolve_algorithm
 from axile.executor.algorithms.exceptions import execution_error_message
+from axile.executor.algorithms.utils.final_position import save_order_changes, save_position_checkpoint
 from axile.executor.algorithms.utils.outcome import TARGET_NOT_REACHED, confirmed_position, summarize_outcome
 from axile.executor.execution_runtime import ExecutionRuntime
 from axile.executor.execution_session import ExecutionSession
@@ -44,7 +45,7 @@ from axile.executor.models.unified_input import UnifiedStandardInput
 from axile.executor.models.unified_order import UnifiedOrder
 from axile.executor.models.unified_output import UnifiedStandardOutput
 from axile.executor.models.unified_price import UnifiedPriceData, clone_price_data
-from axile.executor.order_cancellation import CancelNotAllowedError
+from axile.executor.order_cancellation import CancelNotAllowedError, before_account_cancel
 from axile.executor.order_terminal_audit import order_terminal_details
 from axile.executor.replay import observe, replay_enabled
 from axile.executor.session_closed import COMMON_SESSION_CLOSED, SESSION_CLOSED_MESSAGE, normal_session_skip
@@ -450,7 +451,7 @@ class ExecutionEngine:
         changes = {}
         try:
             if has_dispatch or clearing:
-                changes = self._prepare_account_for_symbol_dispatch()
+                changes = self._cancel_for_dispatch(previous_orders, planning.account_assets)
         except CancelNotAllowedError as exc:
             if not has_dispatch:
                 raise
@@ -478,7 +479,7 @@ class ExecutionEngine:
                 ],
             ]
         blocked_orders = self._reconcile_previous_orders(standard_input, previous_orders)
-        if clearing and changes:
+        if changes:
             recovered = {
                 (group["symbol"], order_id)
                 for group in previous_orders
@@ -1262,6 +1263,57 @@ class ExecutionEngine:
             phase_two_plans=phase_two_plans,
             direct_results=direct_results,
         )
+
+    def _cancel_for_dispatch(
+        self, previous: list[ObjectDict], assets: UnifiedAccountAssets
+    ) -> dict[tuple[str, str], float]:
+        """先记录无归属的活动委托，撤单全部成功后再用终态替换。"""
+        known = {(g["symbol"], key) for g in previous for key in cast("ObjectDict", g["pending"])}
+        checkpoints: list[tuple[ExecutionSession, float, list[UnifiedOrder]]] = []
+
+        def record(active: list[UnifiedOrder]) -> None:
+            groups: dict[str, list[UnifiedOrder]] = {}
+            for order in active:
+                if (order.symbol, order.order_id) not in known:
+                    groups.setdefault(order.symbol, []).append(order)
+            blocked: list[str] = []
+            for symbol, orders in groups.items():
+                session = self._create_symbol_session(symbol, self._runtime.audit_context)
+                start = self._owner.pending_positions.get(symbol, self._owner.get_current_volume(symbol, assets))
+                # 挂单查询晚于持仓快照，已成交的部分可能已经计入持仓，不能再加一次。
+                if not any(o.filled_volume for o in orders) and not is_degraded_snapshot_source(assets.source):
+                    if not (self._runtime.audit_sink and self._runtime.audit_context.get("execution_id")):
+                        continue
+                    if save_order_changes(session, orders, start):
+                        checkpoints.append((session, start, orders))
+                        continue
+                blocked.append(symbol)
+                for order in orders:
+                    session.emit_audit_event(
+                        event_type=ExecutionEventType.ORDER_TERMINAL_PENDING,
+                        status=ExecutionEventStatus.WARNING,
+                        reason_family=ExecutionReasonFamily.ACCOUNT_STATE,
+                        reason_code="COMMON.ORDER_TERMINAL_UNCONFIRMED",
+                        order_id=order.order_id,
+                        details={"source": "account_cancel"},
+                    )
+            if blocked:
+                raise RuntimeError(f"{', '.join(blocked)} 撤单前无法确认起始持仓或保存委托，须人工核对后再执行")
+
+        token = before_account_cancel.set(record)
+        try:
+            changes = self._prepare_account_for_symbol_dispatch()
+        finally:
+            before_account_cancel.reset(token)
+        for session, start, orders in checkpoints:
+            terminals = [
+                o
+                for order in orders
+                if (o := self._owner.account_orders.terminal_order(session.symbol, order.order_id)) is not None
+            ]
+            if len(terminals) != len(orders) or not save_position_checkpoint(session, start, terminals):
+                raise RuntimeError(f"{session.symbol} 撤单终态未保存，已阻断本次下单")
+        return changes
 
     def _prepare_account_for_symbol_dispatch(self) -> dict[tuple[str, str], float]:
         """撤销账户旧委托，并保留撤单期间新增的成交。"""
