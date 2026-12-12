@@ -28,6 +28,8 @@ test('顶部导航匹配账户渠道，执行详情保留自己的返回路径',
     }
   }
   try {
+    const overview = render('/accounts/1')
+    expect(overview).toMatch(/<a [^>]*aria-current="page"[^>]*>.*?期货账户<\/span><span [^>]*>[^<]+ · 期货<\/span><\/a>/)
     const history = render('/accounts/1/history')
     expect(history).not.toContain('aria-haspopup="listbox"')
     expect(history).toMatch(/<a [^>]*href="\/accounts\/1"[^>]*>.*?期货账户<\/span><span [^>]*>[^<]+ · 期货<\/span><\/a>/)

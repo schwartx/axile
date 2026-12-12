@@ -586,6 +586,27 @@
     animation-duration: 240ms;
     animation-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
   }
+  /* 返回列表时工作区快照也不能遮住移动中的账户名和渠道。 */
+  ::view-transition-group(.account-name),
+  ::view-transition-group(.account-channel) {
+    z-index: 1;
+  }
+  /* 同名文字只移动一份快照，避免两种字号交叉淡化产生重影。 */
+  ::view-transition-old(.account-name):not(:only-child) {
+    animation: none;
+    opacity: 0;
+  }
+  ::view-transition-new(.account-name):not(:only-child) {
+    animation: none;
+    height: 100%;
+  }
+  /* 列表只显示渠道，顶栏还包含市场。保持字号和左侧起点，避免短标签被拉伸。 */
+  ::view-transition-old(.account-channel),
+  ::view-transition-new(.account-channel) {
+    height: 100%;
+    object-fit: none;
+    object-position: left center;
+  }
   ::view-transition-group(app-nav-selection) {
     animation-duration: 200ms;
     animation-timing-function: cubic-bezier(0.32, 0.72, 0, 1);

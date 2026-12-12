@@ -1,6 +1,6 @@
 import { useAccountSettingsLink, useOpenAccountSettings } from '@/features/account/useAccountSettingsLink'
 import { subscribeAccountSettingsSave } from '@/features/account/accountSettingsNavigation'
-import { AccountOverviewConfigButton, AccountOverviewEquity, AccountOverviewIdentity, AccountOverviewPortfolio, SymbolControlValue } from '@/features/account/AccountOverviewHero'
+import { AccountOverviewConfigButton, AccountOverviewEquity, AccountOverviewPortfolio, SymbolControlValue } from '@/features/account/AccountOverviewHero'
 import { ArchiveAction } from '@/features/account/ArchiveAction'
 import { algorithmScheduleSummary } from '@/features/account/algorithmSchedule'
 import { shanghaiLabel } from '@/features/history/costs'
@@ -22,13 +22,11 @@ import { NotificationIndicator } from '@/features/account/NotificationIndicator'
 import { executionOutcome } from '@/features/account/executionOutcome'
 import { formatRecentExecution } from '@/lib/scheduleTime'
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { useViewTransitionState } from 'react-router'
 import { ChevronRight, Hash, Video, VideoOff } from 'lucide-react'
 import { cardPerformance, currentEquity } from '@/features/dashboard/performance'
 import { PerformanceStatus } from '@/features/dashboard/PerformanceStatus'
 import { Link, useNavigate } from '@/components/ui/nav'
 import { Card, Chip } from '@/components/ui/Card'
-import { BackLink } from '@/components/ui/BackLink'
 import { DriftBar } from '@/components/viz/DriftBar'
 import { PerformanceCurveLink } from '@/features/history/PerformanceCurveLink'
 import { InkRewrite } from '@/components/ui/InkRewrite'
@@ -130,7 +128,6 @@ export function AccountDetail({
   const [copyOpen, setCopyOpen] = useState(false)
   // 启停乐观态：确认后立刻翻转，驱动按钮/状态句日记式换字；与 item 对齐后清除。
   const [startedOverride, setStartedOverride] = useState<boolean | null>(null)
-  const nameVt = useViewTransitionState(`/accounts/${accountId}`)
   const channelDescriptor = useChannelDescriptor(item.trade_channel)
   const [holdingSelection, setHoldingSelection] = useState<{ accountId: number; symbol: string; keyboardOpened: boolean } | null>(null)
   const selectedSymbol = holdingSelection?.accountId === accountId ? holdingSelection.symbol : null
@@ -423,7 +420,7 @@ export function AccountDetail({
       {/* Hero */}
       <Card className="p-3">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-          <AccountOverviewIdentity item={item} nameTransition={nameVt} />
+          <AccountOverviewPortfolio portfolioId={portfolioId} portfolioName={portfolioName} accountId={accountId} />
           {gate.gate === 'paused' && <Chip>{gate.label}</Chip>}
           <AccountConnectionStatus accountId={accountId} independentMarketData={channelDescriptor?.independent_market_data} />
           <AccountActions
@@ -462,8 +459,6 @@ export function AccountDetail({
           </div>
         )}
 
-        <AccountOverviewPortfolio portfolioId={portfolioId} portfolioName={portfolioName}
-          accountId={accountId} />
         <div className="mt-2 flex flex-wrap items-end gap-x-6 gap-y-2">
           <AccountOverviewEquity accountId={accountId} equity={equity} currency={item.currency}
             availableCash={item.available_cash ?? null}
@@ -726,10 +721,9 @@ export function AccountDetail({
       {/* 近期活动 */}
       <div className="mx-0.5 mt-6 mb-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
         <span className="text-xs font-semibold tracking-wide text-ink-3">近期活动</span>
-        <div className="flex min-w-0 items-center gap-3">
-          <Link to={`/accounts/${accountId}/history`} className="text-[13.5px] font-semibold text-accent hover:underline">
-            完整实盘绩效 →
-          </Link>
+        <div className="ml-auto flex items-center gap-3 text-[13.5px] font-semibold text-accent">
+          <Link to={`/accounts/${accountId}/executions`} className="hover:underline">全部执行记录 →</Link>
+          <Link to={`/accounts/${accountId}/history`} className="hover:underline">实盘绩效 →</Link>
         </div>
       </div>
       <Card className="overflow-hidden">
@@ -845,10 +839,7 @@ export function AccountDetailSkeleton() {
   return (
     <SkeletonGroup label="正在加载账户详情">
       <Card className="p-3">
-        <div className="flex items-center gap-3">
-          <BackLink to="/" label="返回所有账户" />
-          <Skeleton className="h-5 w-40" />
-        </div>
+        <Skeleton className="h-5 w-40" />
         <Skeleton className="mt-[18px] h-8 w-52" />
         <Skeleton className="mt-2 h-4 w-44" />
         <div className="mt-6 border-t border-line pt-4">

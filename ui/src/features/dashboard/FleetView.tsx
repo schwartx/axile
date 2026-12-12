@@ -74,7 +74,7 @@ function FleetCard({
         <IdentityHover name={item.name} id={item.account_id} kind="账户">
           <span
             tabIndex={0}
-            className="text-[16px] font-[620] focus-visible:outline-2 focus-visible:outline-accent"
+            className="[view-transition-class:account-name] text-[16px] font-[620] focus-visible:outline-2 focus-visible:outline-accent"
             style={transitioning ? { viewTransitionName: `account-name-${item.account_id}` } : undefined}
           >
             {item.name}
@@ -82,7 +82,7 @@ function FleetCard({
         </IdentityHover>
         {/* 渠道徽章与账户名同一逻辑单元：同门控挂名、同轨飞行，不与名字撕开。 */}
         <span
-          className="rounded-chip bg-fill px-2 py-0.5 text-[12px] text-ink-2"
+          className="rounded-chip bg-fill px-2.5 py-[3px] text-xs text-ink-2 [view-transition-class:account-channel]"
           style={transitioning ? { viewTransitionName: `account-channel-${item.account_id}` } : undefined}
         >
           {channelLabel(item.trade_channel, '')}

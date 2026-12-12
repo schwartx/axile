@@ -1,8 +1,6 @@
 import { ArrowLeftRight, RefreshCw } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useAccountSettingsLink } from '@/features/account/useAccountSettingsLink'
-import { BackLink } from '@/components/ui/BackLink'
-import { Chip } from '@/components/ui/Card'
 import { Link } from '@/components/ui/nav'
 import { NumberTicker } from '@/components/ui/NumberTicker'
 import { OverflowText } from '@/components/ui/OverflowText'
@@ -10,27 +8,7 @@ import { SkeletonText } from '@/components/ui/Skeleton'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { AssetObservationTime } from '@/features/account/AssetObservationTime'
 import { CashFlowPanel } from '@/features/account/CashFlowPanel'
-import { channelLabel } from '@/features/dashboard/display'
 import { displayCurrencyUnit } from '@/lib/format'
-import type { AccountDashboardItem } from '@/types/api'
-
-export function AccountOverviewIdentity({ item, nameTransition }: {
-  item: AccountDashboardItem
-  nameTransition: boolean
-}) {
-  return (
-    <div className="flex min-w-0 flex-wrap items-center gap-3">
-      <BackLink to="/" label="返回所有账户" />
-      <span className="text-[17px] font-[620]"
-        style={nameTransition ? { viewTransitionName: `account-name-${item.account_id}` } : undefined}>
-        {item.name}
-      </span>
-      <Chip style={nameTransition ? { viewTransitionName: `account-channel-${item.account_id}` } : undefined}>
-        {channelLabel(item.trade_channel, item.market)}
-      </Chip>
-    </div>
-  )
-}
 
 export function AccountOverviewPortfolio({ portfolioId, portfolioName, accountId, showBindAction = false }: {
   portfolioId: number | null
@@ -41,7 +19,7 @@ export function AccountOverviewPortfolio({ portfolioId, portfolioName, accountId
   const editLink = useAccountSettingsLink()(accountId, 'portfolio')
   const action = portfolioId != null ? '更换组合' : '绑定组合'
   return (
-    <div className="mt-1.5 text-[14.5px] text-ink-2">
+    <div className="min-w-0 text-[14.5px] text-ink-2">
       {'组合 '}
       {portfolioId != null ? (
         <Link to={`/portfolios/${portfolioId}/edit`} state={{ portfolioAccountId: accountId }}

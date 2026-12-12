@@ -85,6 +85,10 @@ test('共用筛选集中在吸顶栏，空选区也可从起止观测建立区�
   const toolbar = page.html.slice(page.html.indexOf('aria-label="绩效与品种贡献共用筛选"'), page.html.indexOf('data-chart-snapshot'))
   expect(page.html).toMatch(/data-testid="performance-sticky-header" class="sticky top-0/)
   expect(toolbar).toContain('data-segment="90"')
+  expect(toolbar).toMatch(/popover="auto" role="dialog" aria-label="分析区间".*?比较起点日期/)
+  expect(toolbar).toMatch(/popover="auto" role="dialog" aria-label="绩效图表设置".*?回测口径.*?横轴尺度.*?单边费率/)
+  expect(toolbar).not.toContain('保存并计算')
+  expect(page.html).toContain('aria-label="显示成交点"')
   expect(toolbar).toContain('data-segment="natural"')
   for (const label of ['比较起点日期', '比较终点日期']) {
     const button = toolbar.match(new RegExp(`<button[^>]*aria-label="${label}[^"]*"[^>]*>`))?.[0]

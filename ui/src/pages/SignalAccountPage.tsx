@@ -1,12 +1,11 @@
 import { useOpenAccountSettings } from '@/features/account/useAccountSettingsLink'
 import { subscribeAccountSettingsSave } from '@/features/account/accountSettingsNavigation'
 import { useCallback, useEffect, useState } from 'react'
-import { useViewTransitionState } from 'react-router'
 import { Card, Chip } from '@/components/ui/Card'
 import { NotificationIndicator } from '@/features/account/NotificationIndicator'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { Link, useNavigate } from '@/components/ui/nav'
-import { AccountOverviewConfigButton, AccountOverviewEquity, AccountOverviewIdentity, AccountOverviewPortfolio } from '@/features/account/AccountOverviewHero'
+import { AccountOverviewConfigButton, AccountOverviewEquity, AccountOverviewPortfolio } from '@/features/account/AccountOverviewHero'
 import { AssetRefreshFeedback } from '@/features/account/AssetRefreshFeedback'
 import { describeLeverage } from '@/features/account/configSummary'
 import { AutomaticExecutionCard } from '@/features/account/AutomaticExecutionCard'
@@ -37,7 +36,6 @@ export function SignalAccountDetail({ item }: { item: AccountDashboardItem }) {
   const navigate = useNavigate()
   const toast = useToastStore((state) => state.toast)
   const settingsTo = `/accounts/${id}/edit`
-  const enteringOverview = useViewTransitionState(`/accounts/${id}`)
   const account = usePolling(useCallback((signal: AbortSignal) => getAccount(id, signal), [id]),
     { queryKey: `signal-account:${id}`, intervalMs: 15000 })
   const runtime = useAccountRuntimeSync(id)
@@ -141,7 +139,7 @@ export function SignalAccountDetail({ item }: { item: AccountDashboardItem }) {
     <RuntimeSyncStatus runtime={runtime} disabled={actionBusy} accountId={id} />
     <Card className="p-3">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-        <AccountOverviewIdentity item={item} nameTransition={enteringOverview} />
+        <AccountOverviewPortfolio portfolioId={item.portfolio_id} portfolioName={portfolioName ?? null} accountId={id} showBindAction />
         {config && <Link to={`${settingsTo}/assets`} title="设置资金与持仓"
           className="inline-flex rounded-chip hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
           <Chip>{config.follow_target ? '跟随目标' : '手动调仓'}</Chip>
@@ -158,8 +156,6 @@ export function SignalAccountDetail({ item }: { item: AccountDashboardItem }) {
           onEdit={() => openSettings('basic')} onCopy={() => setCopyOpen(true)} onDelete={() => void act('delete')} />
       </div>
       {item.remark && <p className="my-2 break-words text-[14px] text-ink-2">{item.remark}</p>}
-      <AccountOverviewPortfolio portfolioId={item.portfolio_id} portfolioName={portfolioName ?? null}
-        accountId={id} showBindAction />
       <div className="mt-2">
         <AccountOverviewEquity accountId={id} equity={equity} currency={currency}
           observedAt={latest?.created_at ?? item.asset_observed_at}
