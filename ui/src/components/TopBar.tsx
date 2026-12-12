@@ -5,7 +5,7 @@ import { Link } from '@/components/ui/nav'
 import { useDomainStore } from '@/stores/domain'
 import { needsAdjustmentAttention } from '@/lib/derive'
 import { ThemeToggle } from '@/components/ThemeToggle'
-import { Menu, PanelLeftClose, PanelLeftOpen, TriangleAlert } from 'lucide-react'
+import { Menu, PanelLeft, TriangleAlert } from 'lucide-react'
 import { ServiceConnectionStatus } from '@/components/ServiceConnectionStatus'
 import { BrandWordmark } from '@/components/brand/BrandWordmark'
 
@@ -31,27 +31,28 @@ export function TopBar({
   // 主动暂停的持仓偏离属于预期状态，不计入调仓提醒。
   const offCount = (accounts ?? []).filter(needsAdjustmentAttention).length
   const sidebarLabel = sidebarCollapsed ? '展开侧栏' : '收起侧栏'
-  const SidebarIcon = sidebarCollapsed ? PanelLeftOpen : PanelLeftClose
 
   return (
-    <header className="flex flex-none flex-wrap items-center gap-x-2 gap-y-1 border-b border-line bg-shell px-3 py-1">
-      <button
-        ref={navigationTriggerRef}
-        type="button"
-        aria-label="打开主导航"
-        className="text-ink-2 hover:text-ink-1 md:hidden"
-        onClick={onOpenNavigation}
-      >
-        <Menu size={18} aria-hidden />
-      </button>
-      <button type="button" aria-label={sidebarLabel} aria-controls="desktop-account-navigation" aria-expanded={!sidebarCollapsed}
-        className="hidden size-7 shrink-0 cursor-pointer place-items-center rounded-md text-ink-2 hover:bg-fill hover:text-ink-1 focus-visible:outline-2 focus-visible:outline-accent md:grid"
-        onClick={onToggleSidebar}>
-        <SidebarIcon size={24} aria-hidden />
-      </button>
-      <Link to="/" aria-label="axile 首页">
-        <BrandWordmark />
-      </Link>
+    <header className={`flex flex-none flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1 transition-[padding-left] duration-200 motion-reduce:transition-none ${sidebarCollapsed ? 'md:pl-28' : 'md:pl-5'}`}>
+      <div className="flex shrink-0 items-center gap-2 md:absolute md:top-1 md:left-3 md:z-20">
+        <button
+          ref={navigationTriggerRef}
+          type="button"
+          aria-label="打开主导航"
+          className="grid size-8 place-items-center rounded-md text-ink-2 hover:bg-fill hover:text-ink-1 md:hidden"
+          onClick={onOpenNavigation}
+        >
+          <Menu size={18} aria-hidden />
+        </button>
+        <button type="button" aria-label={sidebarLabel} aria-controls="desktop-account-navigation" aria-expanded={!sidebarCollapsed}
+          className="hidden size-8 shrink-0 cursor-pointer place-items-center rounded-md text-ink-2 hover:bg-fill hover:text-ink-1 focus-visible:outline-2 focus-visible:outline-accent md:grid"
+          onClick={onToggleSidebar}>
+          <PanelLeft size={19} aria-hidden />
+        </button>
+        <Link to="/" aria-label="axile 首页">
+          <BrandWordmark />
+        </Link>
+      </div>
       <ServiceConnectionStatus />
       {/* 偏离计数：风险从单页抬到全局。琥珀（偏离色）、仅 N>0 才现身（安静即好），点击回舰队。 */}
       {accounts != null && offCount > 0 && (

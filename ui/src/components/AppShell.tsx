@@ -60,16 +60,16 @@ export function AppShell() {
   )
 
   return (
-    <GlobalErrorContext.Provider value={true}><div className="flex h-full flex-col overflow-hidden bg-bg">
-      <TopBar navigationTriggerRef={navigationTriggerRef} onOpenNavigation={() => setNavigationOpen(true)}
-        sidebarCollapsed={sidebarCollapsed} onToggleSidebar={toggleSidebar} />
-      <div className="flex min-h-0 flex-1">
-        <AppSidebar
-          desktopCollapsed={sidebarCollapsed}
-          mobileOpen={navigationOpen}
-          navigationTriggerRef={navigationTriggerRef}
-          onClose={closeNavigation}
-        />
+    <GlobalErrorContext.Provider value={true}><div className="relative flex h-full overflow-hidden bg-shell">
+      <AppSidebar
+        desktopCollapsed={sidebarCollapsed}
+        mobileOpen={navigationOpen}
+        navigationTriggerRef={navigationTriggerRef}
+        onClose={closeNavigation}
+      />
+      <div className={`flex min-w-0 flex-1 flex-col bg-bg ${sidebarCollapsed ? '' : 'md:rounded-tl-xl'}`}>
+        <TopBar navigationTriggerRef={navigationTriggerRef} onOpenNavigation={() => setNavigationOpen(true)}
+          sidebarCollapsed={sidebarCollapsed} onToggleSidebar={toggleSidebar} />
         {/* 内容列在导航栏右侧的余量里居中；不设全局最小宽，窄视口（高 zoom）下
             内容自然收缩，只留纵向滚动。 */}
         {/* 同一账户的设置子页共用工作区和账户读取，仍由路由工作区管理各页滚动位置。 */}
