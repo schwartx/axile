@@ -89,6 +89,7 @@ test('共用筛选集中在吸顶栏，空选区也可从起止观测建立区�
   expect(toolbar).toMatch(/popover="auto" role="dialog" aria-label="绩效图表设置".*?回测口径.*?横轴尺度.*?单边费率/)
   expect(toolbar).not.toContain('保存并计算')
   expect(page.html).toContain('aria-label="显示成交点"')
+  expect(toolbar).toContain('aria-label="展开绩效图表"')
   expect(toolbar).toContain('data-segment="natural"')
   for (const label of ['比较起点日期', '比较终点日期']) {
     const button = toolbar.match(new RegExp(`<button[^>]*aria-label="${label}[^"]*"[^>]*>`))?.[0]

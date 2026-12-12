@@ -31,7 +31,7 @@ interface Props {
   windowMotion?: WindowMotion
   drawOverlay: (canvas: HTMLCanvasElement, frame: CanvasFrame) => void
   navigation: Navigation
-  interval?: { selection: ChartSelection; animate?: boolean; bottom?: number }
+  interval?: { selection: ChartSelection; animate?: boolean; bottom?: number; dimOutside?: boolean }
   interaction?: ComponentProps<'canvas'> & { 'data-testid'?: string }
   children?: ReactNode
 }

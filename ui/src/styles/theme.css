@@ -534,6 +534,12 @@
   --curve-easing: cubic-bezier(.4, 0, .2, 1);
 }
 
+/* 工作区展开时保留页面实例和弹层宿主，隐藏的导航也退出键盘顺序。 */
+[data-app-shell]:has([data-performance-expanded]) > :is(aside, button),
+[data-app-shell]:has([data-performance-expanded]) > div:has(> .app-workspace) > header {
+  display: none;
+}
+
 .performance-curve-flight {
   position: fixed;
   inset: 0;

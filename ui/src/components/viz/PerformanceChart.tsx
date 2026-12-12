@@ -6,8 +6,7 @@ import { Link } from '@/components/ui/nav'
 import { performanceJournalPath } from '@/features/account/journalSource'
 import { lossClass } from '@/features/history/costs'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent } from 'react'
-import { createPortal } from 'react-dom'
-import { ArrowUpRight, CircleHelp, TriangleAlert } from 'lucide-react'
+import { ArrowUpRight, CircleHelp, Eye, EyeOff, Layers, Minus, Plus, RotateCcw, TriangleAlert } from 'lucide-react'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { InkRewrite } from '@/components/ui/InkRewrite'
 import { NumberTicker } from '@/components/ui/NumberTicker'
@@ -21,16 +20,16 @@ import { cancelAccountCurveTransition, registerCurveEndpoint } from '@/features/
 import { performanceCoordinates } from '@/features/history/curveTransitionGeometry'
 import { PerformanceChartPlaceholder } from '@/features/history/PerformanceChartPlaceholder'
 import type { AnalysisChart, AnalysisExecutionSummary } from '@/lib/api/performance'
-import { OverflowText } from '@/components/ui/OverflowText'
 import { chartAxis } from '@/components/viz/performanceCanvas'
 import { amount, feeText, shanghaiTime, type CostSummary } from '@/features/history/costs'
 import { returnColor, returnText } from '@/features/history/performance'
 import { bindingSelection, clampViewport, intervalReturn, intervalSelection, nearestIndex, navigationTimes as chartNavigationTimes, pointTime, precisePoints, reconcileSelection, timeLabel, type ChartSelection, type Viewport } from '@/features/history/chartModel'
-import { bindingAtObservation, bindingObservationSpan, BINDING_BOTTOM, CHART_HEIGHT, drawOverlay, drawScene, PLOT, plotBounds, plotRight, pointLabel, readCanvasTheme, seriesKeys, xPosition, xTime, type ChartScene } from '@/components/viz/performanceCanvas'
+import { BINDING_HEIGHT, bindingAtObservation, bindingObservationSpan, chartLayout, executionMarkerPoint, drawOverlay, drawScene, PLOT, plotBounds, plotRight, pointLabel, readCanvasTheme, seriesKeys, xPosition, xTime, type ChartScene } from '@/components/viz/performanceCanvas'
 import { closedDaysBetween, createTimeScale, type TimeScaleMode } from '@/features/history/timeScale'
 import { rangeExecutions, rangeReturnPoints, rangeZoom, type RangeTarget } from '@/features/history/rangeZoom'
 
 interface Props {
+  expanded?: boolean
   quotePanel?: React.ReactNode
   accountId: number
   snapshotId?: string | null
@@ -48,12 +47,10 @@ interface Props {
   onSelect: (selection: ChartSelection) => void
   portfolioNames: Map<number, string>
   showExecutions: boolean
-  returnReadout: HTMLDivElement | null
 }
 type DragKind = 'pan' | 'compare' | 'start' | 'end' | 'nav' | 'navStart' | 'navEnd'
-interface Drag { kind: DragKind; x: number; y: number; viewport: Viewport; anchor: number; moved: boolean; pending: ChartSelection; bindingTime: number | null }
+interface Drag { kind: DragKind; x: number; y: number; viewport: Viewport; anchor: number; moved: boolean; pending: ChartSelection }
 
-const slippageCostAmount = (value: number | null) => value == null ? '—' : value.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 const COST_LABELS = ['成交额', '滑点损耗', '滑点成本', '成交额覆盖']
 const RETURN_LABELS = ['账户', '回测', '收益差']
 
@@ -108,6 +105,12 @@ function returnReadoutValues(account: number | null | undefined, portfolio: numb
   return [returnText(account), returnText(portfolio), returnText(account != null && portfolio != null ? portfolio - account : null, 'pp')]
 }
 
+function intervalLabel(start: number, end: number) {
+  const a = timeLabel(start), b = timeLabel(end)
+  if (a.slice(0, 10) === b.slice(0, 10)) return `${a.slice(11)} → ${b.slice(11)}`
+  return `${a.slice(0, 10)} → ${b.slice(0, 10)}`
+}
+
 function costReadoutValues(summary: CostSummary | null | undefined, currency: string, ready = true) {
   const coverage = !ready ? '加载中'
     : !summary || summary.count === 0 ? '无成交'
@@ -120,7 +123,7 @@ export function PerformanceChart(props: Props) {
   return <CanvasPerformanceChart {...props} />
 }
 
-function CanvasPerformanceChart({ data, executionIndex, daily, backtestMode, scaleMode, costs, intervalCost, selection, slideInterval, rangeTarget, onSelect, portfolioNames, viewKey, accountId, snapshotId, showExecutions, returnReadout, quotePanel }: Props) {
+function CanvasPerformanceChart({ expanded, data, executionIndex, daily, backtestMode, scaleMode, costs, intervalCost, selection, slideInterval, rangeTarget, onSelect, portfolioNames, viewKey, accountId, snapshotId, showExecutions, quotePanel }: Props) {
   const accountInfo = useDomainStore(s => s.accounts?.find(a => a.account_id === accountId))
   const descriptor = useChannelDescriptor(accountInfo?.trade_channel)
   const times = useMemo(() => data.points.map(pointTime), [data.points])
@@ -145,40 +148,47 @@ function CanvasPerformanceChart({ data, executionIndex, daily, backtestMode, sca
   const [returnRange, setReturnRange] = useState<{ min: number; max: number } | null>(null)
   useEffect(() => { setReturnRange(null) }, [daily])
   const [hover, setHover] = useState<number | null>(null)
-  const [bindingTime, setBindingTime] = useState<number | null>(null)
-  const [draft, setDraft] = useState<ChartSelection>(null)
+  const keys = seriesKeys(daily, backtestMode)
+  const comparisonKey = keys[1]
+  const hasComparison = useMemo(() => data.points.some(p => p[comparisonKey] != null), [data.points, comparisonKey])
+  const [hidden, setHiddenSeries] = useState<number | null>(null)
+  const hiddenSeries = hasComparison ? hidden : null
   const [size, setSize] = useState({ width: 900, revision: 0 })
+  const [availableHeight, setAvailableHeight] = useState(PLOT.bottom)
+  const hasBindings = data.bindings.length > 0
+  const bottom = Math.max(245, Math.min(Math.round(size.width * 0.86), availableHeight - (hasBindings ? BINDING_HEIGHT : 0)))
+  const zoomed = viewport.start > full.start || viewport.end < full.end
+  const layout = useMemo(() => chartLayout(bottom, zoomed, hasBindings), [bottom, zoomed, hasBindings])
+  useLayoutEffect(() => {
+    const measure = () => setAvailableHeight(Math.min(expanded ? Infinity : 780, window.innerHeight - (expanded ? 205 : 265)))
+    measure()
+    window.addEventListener('resize', measure)
+    return () => window.removeEventListener('resize', measure)
+  }, [expanded])
+  const [draft, setDraft] = useState<ChartSelection>(null)
   const xAtTime = (time: number) => xPosition(time, size.width, viewport, timeScale)
   const { cursor, magnet, follow, pin, clear: clearExecutionCursor } = useExecutionMarkerInteraction(
-    executionIndex, viewport, plotBounds(size.width), xAtTime, showExecutions, pinExecution,
+    executionIndex, viewport, plotBounds(size.width, layout), xAtTime, showExecutions && hiddenSeries !== 0, pinExecution,
   )
   const cursorRef = useRef(cursor)
   cursorRef.current = cursor
   const container = useRef<HTMLDivElement>(null)
   const overlay = useRef<HTMLCanvasElement>(null)
-  const tip = useRef<HTMLDivElement>(null)
   const drag = useRef<Drag | null>(null)
-  const frame = useRef(0)
   const hoverRef = useRef<number | null>(null)
-  const pointer = useRef({ x: 0, y: 0 })
   const scene = useRef<ChartScene | null>(null)
   const selectionRef = useRef(selection)
-  const bindingTimeRef = useRef(bindingTime)
-  bindingTimeRef.current = bindingTime
   const exact = precisePoints(data.points)
   const shownSelection = draft ?? selection
   selectionRef.current = shownSelection
   const readingSelection = pinned ?? selection
   const lastPointIndex = data.points.length - 1
   const committedIndex = readingSelection && readingSelection.kind !== 'interval' ? nearestIndex(times, readingSelection.time) : lastPointIndex
-  const committedPoint = data.points[committedIndex]
   const pointIndex = !pinned && hover != null ? Math.min(lastPointIndex, hover) : committedIndex
   const point = data.points[pointIndex]
   const selectedExecution = readingSelection?.kind === 'execution' ? executionIndex.find(row => row.record_id === readingSelection.recordId) : null
   const skips = backtestMode === 'target' ? data.target_skips : data.skips
   const hasBacktestIssues = !!skips?.count || (backtestMode === 'sized' && !!data.sizing_fallback_count)
-  const keys = seriesKeys(daily, backtestMode)
-  const daySummary = costs?.get(point.date.slice(0, 10))
   const interval = shownSelection?.kind === 'interval'
   const account = interval ? intervalReturn(data.points, shownSelection, 'account_return') : point[keys[0]]
   const portfolio = interval ? intervalReturn(data.points, shownSelection, backtestMode === 'target' ? 'target_portfolio_return' : 'portfolio_return') : point[keys[1]]
@@ -190,14 +200,17 @@ function CanvasPerformanceChart({ data, executionIndex, daily, backtestMode, sca
     return samples
   }, [backtestMode, daily, data.points])
   const intervalSelected = readingSelection?.kind === 'interval'
-  const activeExecution = selectedExecution ?? hoverExecution(executionIndex, cursor)
+  const hit = magnet == null ? null : hoverExecution(executionIndex, cursor)
+  const marker = hit && scene.current ? executionMarkerPoint(scene.current, hit) : null
+  const preview = marker && cursor && Math.abs(marker.y - cursor.y) < 16 && !draft ? cursor : null
+  const activeExecution = selectedExecution ?? (preview ? hit : null)
   const costInterval = intervalSelected && !activeExecution
-  const defaultExecution = readingSelection ? selectedExecution : executionIndex.at(-1)
+  const defaultExecution = readingSelection || hover != null ? selectedExecution : executionIndex.at(-1)
   const readingExecution = activeExecution ?? defaultExecution
-  const costDay = readingSelection?.kind === 'day' ? readingSelection.day : committedPoint.date.slice(0, 10)
+  const costDay = point.date.slice(0, 10)
   const readingCost = costInterval ? intervalCost : readingExecution?.summary ?? costs?.get(costDay)
   const costReady = costInterval ? intervalCost != null : readingExecution != null || costs != null
-  const costScope = intervalSelected ? '区间比较' : defaultExecution ? null : '当日汇总'
+  const costScope = costInterval ? '区间比较' : readingExecution ? '单次执行' : '当日汇总'
   const estimated = intervalCost?.estimated ?? 0
   const currency = displayCurrencyUnit(accountInfo?.currency)
   const costSamples = useMemo(() => {
@@ -214,10 +227,29 @@ function CanvasPerformanceChart({ data, executionIndex, daily, backtestMode, sca
   const coverageNeedsAttention = costReady && readingCost != null && readingCost.count > 0 && (costIncomplete || readingCost.coverage == null)
   const costValues = costReadoutValues(costReady ? readingCost : null, currency, costReady)
   const costColors = [undefined, lossClass(readingCost?.lossBp), lossClass(readingCost?.cost), coverageNeedsAttention ? 'text-warn' : undefined]
-  const binding = bindingAtObservation(data, times, bindingTime ?? times[pointIndex])
-  const bindingName = !binding || binding.binding.portfolio_id == null ? '未绑定' : portfolioNames.get(binding.binding.portfolio_id) ?? `组合 #${binding.binding.portfolio_id}`
-  const tradingScene = useMemo<ChartScene>(() => ({ data, executionIndex, times, width: size.width, viewport, daily, backtestMode, returnRange, portfolioNames, domain: full, scale: timeScale, showExecutions, closedGapDays, theme: container.current ? readCanvasTheme(container.current) : { bg: '', surface: '', ink: '', muted: '', line: '', accent: '', warn: '', fill: '', font: '' } }), [data, executionIndex, times, size, viewport, daily, backtestMode, returnRange, portfolioNames, full, timeScale, showExecutions, closedGapDays])
+  const binding = bindingAtObservation(data, times, times[pointIndex])
+  const bindingPeriods = useMemo(() => data.bindings.flatMap((period, index) => {
+    const span = bindingObservationSpan(data, times, index)
+    if (!span) return []
+    const name = period.portfolio_id == null ? '未绑定' : portfolioNames.get(period.portfolio_id) ?? `组合 #${period.portfolio_id}`
+    const start = shanghaiTime(period.time)
+    const next = data.bindings[index + 1]
+    const end = next ? shanghaiTime(next.time) : times[times.length - 1]
+    const range = exact ? bindingSelection(times, start, end, !next) : null
+    return [{ period, name, span, range, start, end }]
+  }), [data, times, portfolioNames, exact])
+  const tradingScene = useMemo<ChartScene>(() => ({ layout, hiddenSeries, data, executionIndex, times, width: size.width, viewport, daily, backtestMode, returnRange, portfolioNames, domain: full, scale: timeScale, showExecutions, closedGapDays, theme: container.current ? readCanvasTheme(container.current) : { bg: '', surface: '', ink: '', muted: '', line: '', accent: '', warn: '', fill: '', font: '' } }), [layout, hiddenSeries, data, executionIndex, times, size, viewport, daily, backtestMode, returnRange, portfolioNames, full, timeScale, showExecutions, closedGapDays])
+  const [zoomFrom, setZoomFrom] = useState<Viewport | null>(null)
   const windowMotion = useMemo<WindowMotion | undefined>(() => {
+    if (zoomFrom && !rangeTarget) {
+      const interpolate = (from: number, to: number, t: number) =>
+        timeScale.invert(timeScale.project(from) * (1 - t) + timeScale.project(to) * t)
+      const fixedAxis = chartAxis(tradingScene)
+      return { finish: () => setZoomFrom(null), draw: (canvas, frame, progress) => {
+        drawScene(canvas, { ...tradingScene, width: frame.width, theme: frame.theme, fixedAxis,
+          viewport: { start: interpolate(zoomFrom.start, viewport.start, progress), end: interpolate(zoomFrom.end, viewport.end, progress) } })
+      } }
+    }
     if (!rangeTarget || rangeTarget.chart.result.points.length < 2) return
     const target = rangeTarget.chart
     const targetTimes = chartNavigationTimes(target.result.points, target.execution_index)
@@ -234,41 +266,26 @@ function CanvasPerformanceChart({ data, executionIndex, daily, backtestMode, sca
       const { width, theme } = frame
       drawScene(canvas, { ...motionScene, width, theme, viewport: zoom.viewport(progress) }, { ...tradingScene, width, theme })
     } }
-  }, [rangeTarget, data, executionIndex, viewport, scaleMode, full, tradingScene])
+  }, [zoomFrom, timeScale, rangeTarget, data, executionIndex, viewport, scaleMode, full, tradingScene])
   useEffect(() => { if (rangeTarget && !windowMotion) rangeTarget.finish() }, [rangeTarget, windowMotion])
 
   const paintOverlay = useCallback(() => {
-    if (!windowMotion && overlay.current && scene.current) drawOverlay(overlay.current, scene.current, hoverRef.current, selectionRef.current, bindingTimeRef.current, cursorRef.current, magnet, selectedExecution)
-  }, [magnet, selectedExecution, windowMotion])
-  const schedule = useCallback(() => {
-    if (frame.current) return
-    frame.current = requestAnimationFrame(() => {
-      frame.current = 0; paintOverlay()
-      if (tip.current) {
-        const w = tip.current.offsetWidth, h = tip.current.offsetHeight
-        const x = pointer.current.x + w + 24 > size.width ? pointer.current.x - w - 18 : pointer.current.x + 18
-        tip.current.style.left = `${Math.max(8, Math.min(size.width - w - 8, x))}px`
-        tip.current.style.top = `${Math.max(8, Math.min(BINDING_BOTTOM - h, pointer.current.y - h / 2))}px`
-      }
-    })
-  }, [paintOverlay, size.width])
-
-  useEffect(() => () => { cancelAnimationFrame(frame.current); frame.current = 0 }, [])
-
+    if (!windowMotion && overlay.current && scene.current) drawOverlay(overlay.current, scene.current, hoverRef.current, selectionRef.current, cursorRef.current, preview?.recordId ?? null, selectedExecution)
+  }, [preview?.recordId, selectedExecution, windowMotion])
   useEffect(() => {
     setViewport(view => clampViewport(view, navigationTimes))
     setHover(null); hoverRef.current = null; setDraft(null); drag.current = null
-    clearExecutionCursor(); setBindingTime(null)
+    clearExecutionCursor()
   }, [data.points, times, navigationTimes, executionIndex, clearExecutionCursor])
   useEffect(() => { setHover(null); hoverRef.current = null; setDraft(null); drag.current = null; clearExecutionCursor() }, [scaleMode, clearExecutionCursor])
 
   const paint = useCallback((canvas: HTMLCanvasElement, frame: CanvasFrame) => {
-    scene.current = { ...tradingScene, width: frame.width, theme: frame.theme }
+    scene.current = { ...tradingScene, width: frame.width, theme: frame.theme, fixedAxis: chartAxis(tradingScene) }
     drawScene(canvas, scene.current)
   }, [tradingScene])
   useLayoutEffect(() => {
     const element = container.current
-    const canReturn = !daily && scaleMode === 'observations' && viewKey === `${accountId}:all` && viewport.start === full.start && viewport.end === full.end && returnRange == null
+    const canReturn = hiddenSeries !== 0 && !daily && scaleMode === 'observations' && viewKey === `${accountId}:all` && viewport.start === full.start && viewport.end === full.end && returnRange == null
     if (!canReturn) cancelAccountCurveTransition(accountId)
     if (!element || daily) return
     return registerCurveEndpoint({
@@ -277,11 +294,27 @@ function CanvasPerformanceChart({ data, executionIndex, daily, backtestMode, sca
       coordinates: points => performanceCoordinates(tradingScene, points),
       canReturn,
     })
-  }, [accountId, data.points, daily, scaleMode, snapshotId, tradingScene, viewKey, viewport, full, returnRange])
-  useLayoutEffect(() => { paintOverlay(); schedule() }, [shownSelection, hover, bindingTime, cursor, paintOverlay, schedule])
+  }, [hiddenSeries, accountId, data.points, daily, scaleMode, snapshotId, tradingScene, viewKey, viewport, full, returnRange])
+  useLayoutEffect(paintOverlay, [shownSelection, hover, cursor, paintOverlay])
 
   const changeView = (view: Viewport) => setViewport(clampViewport(view, navigationTimes))
   const zoom = (factor: number, anchor = timeScale.invert((timeScale.project(viewport.start) + timeScale.project(viewport.end)) / 2)) => setViewport(view => zoomTimeViewport(view, factor, anchor, navigationTimes, timeScale))
+
+  const animateZoom = (factor?: number) => {
+    if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) setZoomFrom(viewport)
+    if (factor) zoom(factor)
+    else { setViewport(full); setReturnRange(null) }
+  }
+  const viewId = [daily, hiddenSeries, backtestMode, scaleMode].join(':')
+  const previousView = useRef(viewId)
+  useLayoutEffect(() => {
+    if (previousView.current === viewId) return
+    previousView.current = viewId
+    const canvas = container.current?.querySelector('canvas')
+    if (!canvas || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+    const animation = canvas.animate([{ opacity: 0.55 }, { opacity: 1 }], { duration: 180, easing: 'ease-out' })
+    return () => animation.cancel()
+  }, [viewId])
 
   const locate = (event: PointerEvent<HTMLElement>) => {
     const rect = container.current!.getBoundingClientRect()
@@ -289,35 +322,32 @@ function CanvasPerformanceChart({ data, executionIndex, daily, backtestMode, sca
     const time = xTime(Math.max(PLOT.left, Math.min(plotRight(size.width), x)), size.width, viewport, timeScale)
     return { x, y, time, index: nearestIndex(times, time) }
   }
-  const showHover = (index: number | null) => { hoverRef.current = index; setHover(previous => previous === index ? previous : index); schedule() }
+  const showHover = (index: number | null) => { hoverRef.current = index; setHover(index) }
   const startDrag = (event: PointerEvent<HTMLElement>) => {
     if (!event.isPrimary || event.button !== 0) return
     const p = locate(event)
     if (p.x < PLOT.left || p.x > plotRight(size.width) || p.y < PLOT.top) return
-    if ((p.y > BINDING_BOTTOM && p.y < PLOT.navTop) || p.y > PLOT.navBottom) return
-    const onBinding = p.y >= PLOT.binding && p.y <= PLOT.binding + PLOT.bindingHeight
-    setBindingTime(onBinding ? p.time : null)
+    if (p.y > bottom && (!zoomed || p.y < layout.navTop || p.y > layout.navBottom)) return
     overlay.current?.focus({ preventScroll: true }); event.currentTarget.setPointerCapture(event.pointerId)
-    let kind: DragKind = !onBinding && exact ? 'compare' : 'pan'
+    let kind: DragKind = exact ? 'compare' : 'pan'
     let anchor = times[p.index]
-    if (p.y >= PLOT.navTop) {
+    if (p.y >= layout.navTop) {
       const left = xPosition(viewport.start, size.width, full, timeScale), right = xPosition(viewport.end, size.width, full, timeScale)
       kind = Math.abs(p.x - left) < 14 ? 'navStart' : Math.abs(p.x - right) < 14 ? 'navEnd' : 'nav'
-    } else if (!onBinding && selection?.kind === 'interval') {
+    } else if (selection?.kind === 'interval') {
       if (Math.abs(p.x - xPosition(selection.start, size.width, viewport, timeScale)) < 10) { kind = 'start'; anchor = selection.end }
       else if (Math.abs(p.x - xPosition(selection.end, size.width, viewport, timeScale)) < 10) { kind = 'end'; anchor = selection.start }
     }
-    drag.current = { kind, x: p.x, y: p.y, viewport, anchor, moved: false, pending: selection, bindingTime: onBinding ? p.time : null }
-    pointer.current = p; showHover(p.index)
+    drag.current = { kind, x: p.x, y: p.y, viewport, anchor, moved: false, pending: selection }
+    showHover(p.index)
   }
   const move = (event: PointerEvent<HTMLElement>) => {
-    const p = locate(event); pointer.current = p
+    const p = locate(event)
     const active = drag.current
     if (!active) {
-      const inside = p.x >= PLOT.left && p.x <= plotRight(size.width) && p.y >= PLOT.top && p.y <= BINDING_BOTTOM
-      const time = follow(p)?.time ?? p.time
-      showHover(inside ? nearestIndex(times, time) : null)
-      setBindingTime(inside && p.y >= PLOT.binding && p.y <= PLOT.binding + PLOT.bindingHeight ? p.time : null)
+      const inside = p.x >= PLOT.left && p.x <= plotRight(size.width) && p.y >= PLOT.top && p.y <= bottom
+      follow(p)
+      showHover(inside ? p.index : null)
       return
     }
     if (Math.hypot(p.x - active.x, p.y - active.y) > 5) active.moved = true
@@ -355,12 +385,6 @@ function CanvasPerformanceChart({ data, executionIndex, daily, backtestMode, sca
       }
     } else if (active.moved) {
       if (active.kind !== 'pan' && active.pending) onSelect(active.pending)
-    } else if (active.bindingTime != null) {
-      const period = bindingAtObservation(data, times, active.bindingTime)
-      if (exact && period) {
-        const next = bindingSelection(times, shanghaiTime(period.binding.time), shanghaiTime(period.end), period.binding === data.bindings.at(-1))
-        if (next) onSelect(next)
-      }
     } else {
       if (!pin(p)) selectPoint(p.index)
     }
@@ -381,31 +405,105 @@ function CanvasPerformanceChart({ data, executionIndex, daily, backtestMode, sca
   }
 
   return <div data-testid="performance-workbench" className="min-w-0">
-    {returnReadout && createPortal(
-      <Tooltip content={interval ? '区间比较' : `日末观测 ${pointLabel(point)}`} arrow>
-        <div data-testid="performance-returns" role="group" aria-label="收益读数" tabIndex={0} className="flex min-w-0 flex-wrap items-baseline gap-x-6 gap-y-1 border-l border-line pl-4 text-sm text-ink-2 tabular-nums focus-visible:outline-accent [&>span]:whitespace-nowrap [&_b]:ml-1 [&_b]:text-base [&_b]:font-semibold">
-          {RETURN_LABELS.map((label, index) => <span key={label}>{label}{' '}
-            <b className={index === 0 ? returnColor(account) : undefined}><ReadoutValue text={returnValues[index]} samples={returnSamples[index]} signed /></b>
-          </span>)}
-        </div>
-      </Tooltip>, returnReadout)}
-    <div className="flex min-h-9 flex-wrap content-center items-start gap-x-5 gap-y-1 border-b border-line py-0.5">
-      <div className="min-w-0 max-w-full text-sm text-ink-3 tabular-nums" data-testid="chart-readout">
+    <div className="flex flex-wrap items-center justify-between gap-x-3 px-1 py-1.5 @sm:px-3">
+      <div data-testid="performance-returns" role="group" aria-label="收益读数" className="flex flex-wrap items-center gap-x-3 text-xs text-ink-2 tabular-nums @sm:gap-x-5">
+        {RETURN_LABELS.map((label, index) => {
+          if (index > 0 && !hasComparison) return null
+          const isHidden = hiddenSeries === index
+          const content = <>
+            {index < 2 && <span aria-hidden className="grid w-5 place-items-center [&>*]:col-start-1 [&>*]:row-start-1">
+              {isHidden ? <EyeOff size={13} /> : <>
+                {daily
+                  ? <span className={`size-2 rounded-sm group-hover:opacity-0 group-focus-visible:opacity-0 ${index === 0 ? 'bg-accent' : 'bg-ink-3'}`} />
+                  : <svg width="20" height="4" className={`group-hover:opacity-0 group-focus-visible:opacity-0 ${index === 0 ? 'text-accent' : 'text-ink-3/84'}`}>
+                    <path d="M0 2H20" stroke="currentColor" strokeWidth={index === 0 ? 2 : 1.5} strokeDasharray={index === 0 ? undefined : '8 5'} />
+                  </svg>}
+                {hasComparison && <Eye size={13} className="opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100" />}
+              </>}
+            </span>}
+            {label}
+            <b className={`text-sm font-semibold @sm:text-base ${index === 0 ? returnColor(account) : 'text-ink-1'}`}><ReadoutValue text={returnValues[index]} samples={returnSamples[index]} signed /></b>
+          </>
+          if (index === 2 || !hasComparison) return <span key={label} title={index === 2 ? '回测收益 − 账户收益' : undefined} className="inline-flex min-h-7 items-center gap-1 @sm:gap-1.5">{content}</span>
+          return <button type="button" key={label} aria-label={`显示${label}曲线`} aria-pressed={!isHidden}
+            title={`${isHidden ? '显示' : '隐藏'}${label}曲线`} onClick={() => setHiddenSeries(isHidden ? null : index)}
+            className={`group inline-flex min-h-7 cursor-pointer items-center gap-1 rounded text-left transition-opacity motion-reduce:transition-none focus-visible:outline-accent @sm:gap-1.5 ${isHidden ? 'opacity-60 line-through' : ''}`}>
+            {content}
+          </button>
+        })}
+      </div>
+      <div className="ml-auto flex items-center gap-1 text-xs text-ink-2 [&>button]:grid [&>button]:size-7 [&>button]:place-items-center [&>button]:rounded-md [&>button:hover]:bg-fill [&>button:disabled]:opacity-35">
+        <span className="mr-2 tabular-nums" title={interval
+          ? `${timeLabel(shownSelection.start)} → ${timeLabel(shownSelection.end)} · 上海时间`
+          : `${timeLabel(viewport.start)} → ${timeLabel(viewport.end)} · 上海时间`}>
+          {interval ? intervalLabel(shownSelection.start, shownSelection.end) : pointLabel(point).slice(0, 10)}
+        </span>
+        <button type="button" title="缩小" aria-label="缩小" disabled={!zoomed} onClick={() => animateZoom(1.4)}><Minus size={15} /></button>
+        <button type="button" title="放大" aria-label="放大" onClick={() => animateZoom(0.7)}><Plus size={15} /></button>
+        <button type="button" title="恢复视图" aria-label="恢复视图" disabled={!zoomed && !returnRange} onClick={() => animateZoom()}><RotateCcw size={14} /></button>
+      </div>
+    </div>
+    <div className="relative overflow-clip transition-[height] duration-200 ease-out motion-reduce:transition-none" style={{ height: layout.height }}>
+    <TimeSeriesChart height={layout.height} label={daily ? '每日收益' : '累计收益'} surfaceRef={container} overlayRef={overlay} onResize={setSize} draw={paint} drawOverlay={paintOverlay} windowMotion={windowMotion}
+      navigation={{ times, current: hoverRef.current ?? pointIndex, viewport, scale: timeScale, plot: width => plotBounds(width, layout), onFocus: focusPoint, onZoom: zoom, onReset: () => { setViewport(full); setReturnRange(null) } }}
+      interval={{ selection: shownSelection, animate: !draft && slideInterval, bottom, dimOutside: true }}
+      interaction={{
+        'data-testid': 'performance-chart', 'aria-describedby': 'performance-keyboard-reading performance-interaction-hint',
+        onPointerDown: startDrag, onPointerMove: move, onPointerUp: finish,
+        onPointerCancel: () => { drag.current = null; setDraft(null); showHover(null) },
+        onLostPointerCapture: () => { drag.current = null; setDraft(null) },
+        onPointerLeave: () => { if (!drag.current) { showHover(null); clearExecutionCursor() } },
+        onBlur: () => { if (!drag.current) showHover(null) },
+        onDoubleClick: event => { event.preventDefault(); setViewport(full) },
+        onKeyDown: event => {
+          const index = hoverRef.current ?? pointIndex
+          if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); if (exact && selection?.kind === 'day') onSelect(intervalSelection(selection.time, times[index]) ?? selection); else selectPoint(index) }
+          else if (event.key === 'Escape' && (pinned || selection || !expanded)) { event.preventDefault(); clear() }
+        },
+      }}>
+      <ValueAxisZoom key={String(daily)} label="收益率轴缩放" testId="return-axis" top={PLOT.top} height={bottom - PLOT.top} width={PLOT.right}
+        getRange={() => {
+          if (!scene.current) return null
+          showHover(null)
+          return chartAxis(scene.current)
+        }} onChange={setReturnRange} />
+      {snapshotId && <ChartTradingOverlay width={size.width} range={data.range} xAtTime={xAtTime} rows={executionIndex} snapshotId={snapshotId} accountId={accountId} currency={accountInfo?.currency ?? ''} units={descriptor?.units} cursor={preview} selection={pinned} onSelect={setPinned} onInspect={clearExecutionCursor} />}
+    </TimeSeriesChart>
+    {hasBindings && <div role="group" aria-label="组合绑定" className="absolute inset-x-0 h-6" style={{ top: layout.bindingTop }} inert={!!windowMotion}>
+      {bindingPeriods.map(({ period, name, span, range, start, end }) => {
+        const left = Math.max(PLOT.left, xAtTime(span.start))
+        const width = Math.min(plotRight(size.width), xAtTime(span.end)) - left
+        if (width <= 0) return null
+        const active = binding?.binding === period && (hover != null || !!pinned)
+        const selected = range?.kind === 'interval' && selection?.kind === 'interval' && selection.start === range.start && selection.end === range.end
+        return <Tooltip key={period.time} content={`${name} · ${timeLabel(start)} → ${timeLabel(end)}${range ? ' · 点击比较该区间' : ''}`} arrow>
+          <button type="button" aria-label={`组合绑定 · ${name}`} aria-disabled={!range} aria-pressed={!!selected}
+            onClick={() => range && onSelect(selected ? null : range)}
+            style={{ left, width }}
+            className={`absolute flex h-full items-center justify-center gap-1.5 overflow-hidden rounded-sm border-x border-bg text-xs transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-accent ${range ? 'cursor-pointer hover:bg-accent/10 hover:text-accent' : ''} ${selected || active ? 'bg-accent/10 text-accent' : 'bg-ink-2/8 text-ink-2'}`}>
+            {width >= 130 && <Layers size={13} className="shrink-0" aria-hidden />}
+            {width >= 200 && bindingPeriods.length === 1 && <span className="shrink-0 text-ink-2">组合绑定</span>}
+            <span className="truncate font-medium">{name}</span>
+          </button>
+        </Tooltip>
+      })}
+    </div>}
+    </div>
+    <div className="flex min-h-10 flex-wrap items-center gap-x-5 gap-y-1 border-t border-line py-2">
+      <div className="min-w-0 max-w-full text-xs text-ink-2 tabular-nums" data-testid="chart-readout">
         <div className="flex min-h-7 flex-wrap content-center items-baseline gap-x-3 gap-y-1">
-          {COST_LABELS.map((label, index) => <div key={label} className="whitespace-nowrap">
+          {readingCost && readingCost.count > 0 && <span className="text-ink-3">{costScope}</span>}
+          {costReady && (!readingCost || readingCost.count === 0) ? <span className="text-ink-2">{costInterval ? '区间内无成交' : defaultExecution ? '本次执行无成交' : '当日无成交'}</span> : COST_LABELS.map((label, index) => <div key={label} className="whitespace-nowrap">
             {label}{' '}<ReadoutValue text={costValues[index]} samples={costSamples[index]} className={costColors[index]} signed={index === 1 || index === 2} coverage={index === 3} />
           </div>)}
-        </div>
-        <div className="flex flex-wrap gap-x-3 gap-y-1 empty:hidden">
-          {costScope && <span className={activeExecution ? 'invisible' : 'text-ink-2'}>{costScope}</span>}
-          {intervalSelected && intervalCost && <><span>区间手续费 {feeText(intervalCost)}</span>{estimated > 0 && <span className="text-warn">区间内 {estimated} 笔使用执行时间</span>}</>}
-          {backtestMode === 'sized' && !intervalSelected && committedPoint.sizing_fallback && <span>本次按目标权重回退</span>}
+          {costInterval && intervalCost && <><span>区间手续费 {feeText(intervalCost)}</span>{estimated > 0 && <span className="text-warn">区间内 {estimated} 笔使用执行时间</span>}</>}
+          {backtestMode === 'sized' && !intervalSelected && point.sizing_fallback && <span>本次按目标权重回退</span>}
           {!!data.cash_flow_adjustment?.pending && <span role="status" className="text-warn">{data.cash_flow_adjustment.pending} 笔出入金待核对，尚未计入</span>}
           {data.cash_flow_adjustment?.approximate && <span>出入金按资金占用时间加权估算</span>}
         </div>
       </div>
       <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-x-3 gap-y-1 text-sm">
-        <Tooltip content={<p>账户收益按已录入出入金修正{data.cash_flow_adjustment?.approximate ? '（资金占用时间加权近似）' : ''}{data.cash_flow_adjustment?.pending ? ` · ${data.cash_flow_adjustment.pending} 笔流水待核对` : ''} · 回测单边费率 {Number((data.settings.backtest_fee_rate * 10000).toFixed(8))} BP</p>} arrow>
+        <Tooltip content={<p>上海时间 · 收益差 = 回测 − 账户。账户收益按已录入出入金修正{data.cash_flow_adjustment?.approximate ? '（资金占用时间加权近似）' : ''}{data.cash_flow_adjustment?.pending ? ` · ${data.cash_flow_adjustment.pending} 笔流水待核对` : ''} · 回测单边费率 {Number((data.settings.backtest_fee_rate * 10000).toFixed(8))} BP</p>} arrow>
           <button type="button" aria-label="收益计算口径说明" className="inline-flex min-h-7 items-center gap-1.5 rounded text-ink-3 hover:text-ink-1 focus-visible:outline-accent"><CircleHelp size={15} aria-hidden="true" /><span>计算口径</span></button>
         </Tooltip>
         {(hasBacktestIssues || data.invalid_asset_count > 0) ? <div role="status" className="text-warn">
@@ -421,72 +519,12 @@ function CanvasPerformanceChart({ data, executionIndex, daily, backtestMode, sca
         {snapshotId && <Link aria-disabled={!!draft} tabIndex={draft ? -1 : undefined} onClick={event => { if (draft) event.preventDefault() }} data-testid="journal-link" to={performanceJournalPath(accountId, snapshotId, data.range, selection)} className="inline-flex min-h-7 items-center gap-1.5 whitespace-nowrap text-accent hover:underline">{selection?.kind === 'interval' ? '查看区间执行' : selection?.kind === 'day' ? '查看当日执行' : '查看执行记录'}<ArrowUpRight size={14} aria-hidden="true" /></Link>}
       </div>
     </div>
-    <TimeSeriesChart height={CHART_HEIGHT} label={daily ? '每日收益' : '累计收益'} surfaceRef={container} overlayRef={overlay} onResize={setSize} draw={paint} drawOverlay={paintOverlay} windowMotion={windowMotion}
-      navigation={{ times, current: hoverRef.current ?? pointIndex, viewport, scale: timeScale, plot: plotBounds, onFocus: focusPoint, onZoom: zoom, onReset: () => { setViewport(full); setReturnRange(null) } }}
-      interval={{ selection: shownSelection, animate: !draft && slideInterval, bottom: BINDING_BOTTOM }}
-      interaction={{
-        'data-testid': 'performance-chart', 'aria-describedby': 'performance-keyboard-reading performance-interaction-hint',
-        onPointerDown: startDrag, onPointerMove: move, onPointerUp: finish,
-        onPointerCancel: () => { drag.current = null; setDraft(null); showHover(null) },
-        onLostPointerCapture: () => { drag.current = null; setDraft(null) },
-        onPointerLeave: event => { if (!drag.current) { showHover(null); clearExecutionCursor(); if (event.pointerType !== 'touch') setBindingTime(null) } },
-        onBlur: () => { if (!drag.current) showHover(null) },
-        onDoubleClick: event => { event.preventDefault(); setViewport(full) },
-        onKeyDown: event => {
-          const index = hoverRef.current ?? pointIndex
-          if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); if (exact && selection?.kind === 'day') onSelect(intervalSelection(selection.time, times[index]) ?? selection); else selectPoint(index) }
-          else if (event.key === 'Escape') { event.preventDefault(); clear() }
-        },
-      }}>
-      <div className="pointer-events-none absolute inset-0"
-        onPointerDown={startDrag} onPointerMove={move} onPointerUp={finish}
-        onPointerCancel={() => { drag.current = null; setDraft(null); showHover(null) }}
-        onLostPointerCapture={() => { drag.current = null; setDraft(null) }}
-        onPointerLeave={event => { if (!drag.current) { showHover(null); clearExecutionCursor(); if (event.pointerType !== 'touch') setBindingTime(null) } }}
-        onDoubleClick={() => setViewport(full)}>
-        {data.bindings.map((period, index) => {
-          const span = bindingObservationSpan(data, times, index)
-          if (!span) return null
-          const start = Math.max(PLOT.left, xPosition(span.start, size.width, viewport, timeScale))
-          const end = Math.min(plotRight(size.width), xPosition(span.end, size.width, viewport, timeScale))
-          if (end - start < 90) return null
-          const name = period.portfolio_id == null ? '未绑定' : portfolioNames.get(period.portfolio_id) ?? `组合 #${period.portfolio_id}`
-          return <div key={`${period.time}-${index}`} className="pointer-events-auto absolute cursor-crosshair touch-pan-y px-2 text-[11px] leading-6 text-ink-3"
-            style={{ left: start, top: PLOT.binding, width: end - start, height: PLOT.bindingHeight }}>
-            <OverflowText text={name} />
-          </div>
-        })}
-      </div>
-      <ValueAxisZoom key={String(daily)} label="收益率轴缩放" testId="return-axis" top={PLOT.top} height={PLOT.bottom - PLOT.top} width={PLOT.right}
-        getRange={() => {
-          if (!scene.current) return null
-          showHover(null); setBindingTime(null)
-          return chartAxis(scene.current)
-        }} onChange={setReturnRange} />
-      <div ref={tip} role="tooltip" className={`pointer-events-none absolute z-10 hidden w-[260px] max-w-[calc(100%-16px)] rounded border border-line bg-popover px-3 py-2 text-xs shadow-sm ${hover != null && !drag.current && !cursor && selection?.kind !== 'execution' ? 'block' : ''}`}>
-        {bindingTime != null && binding ? <>
-          <div className="break-words font-medium">{bindingName}</div>
-          <div className="mt-2 text-ink-3">{binding.binding.time.replace('T', ' ')}<br />→ {binding.end.replace('T', ' ')}</div>
-          <div className="mt-2 text-ink-2">持续 {Number(((shanghaiTime(binding.end) - shanghaiTime(binding.binding.time)) / 864e5).toFixed(1))} 天</div>
-          {(!exact || !bindingSelection(times, shanghaiTime(binding.binding.time), shanghaiTime(binding.end), binding.binding === data.bindings.at(-1))) && <div className="mt-2 text-ink-3">有效观测不足，无法比较</div>}
-        </> : <>
-        <div className="mb-2 text-ink-3">{pointLabel(point)}</div>
-        <div className="mb-1 text-ink-3">日末收益观测</div>
-        <div className="flex justify-between gap-4"><span className="text-accent">账户</span><span>{returnText(point[keys[0]])}</span></div>
-        <div className="flex justify-between gap-4"><span>回测</span><span>{returnText(point[keys[1]])}</span></div>
-        {backtestMode === 'sized' && point.sizing_fallback && <div className="text-ink-3">本次按目标权重回退</div>}
-        <div className="flex justify-between gap-4"><span>当日滑点成本</span><span>{slippageCostAmount(daySummary?.cost ?? null)}</span></div>
-        <div className="mt-2 break-words border-t border-line pt-2">{bindingName}</div>
-        {binding && <div className="mt-1 text-[11px] text-ink-3">{binding.binding.time.replace('T', ' ')}<br />→ {binding.end?.replace('T', ' ') ?? '当前'}</div>}
-        </>}
-      </div>
-      {snapshotId && <ChartTradingOverlay width={size.width} range={data.range} xAtTime={xAtTime} rows={executionIndex} snapshotId={snapshotId} accountId={accountId} currency={accountInfo?.currency ?? ''} units={descriptor?.units} cursor={cursor} selection={pinned} onSelect={setPinned} onInspect={clearExecutionCursor} />}
-    </TimeSeriesChart>
 
     <p id="performance-keyboard-reading" className="sr-only" aria-live="polite">{pointLabel(point)}，账户 {returnText(point[keys[0]])}，回测 {returnText(point[keys[1]])}。方向键选点，回车确认，Escape 清除，加减号缩放，0 恢复范围。</p>
     {scaleMode === 'observations' && <p className="sr-only">观测序列已压缩 {closedGapDays.reduce((sum, days) => sum + days, 0)} 个完整休市日。</p>}
-    <div className="flex min-h-7 flex-wrap justify-between gap-2 text-[11px] text-ink-3"><span data-testid="chart-viewport">{timeLabel(viewport.start)} → {timeLabel(viewport.end)}</span><span>上海时间 · 收益差 = 回测 − 账户</span></div>
-
+    <div className={zoomed ? "text-[11px] text-ink-3" : "sr-only"}>
+      <span data-testid="chart-viewport" className="tabular-nums">{timeLabel(viewport.start)} → {timeLabel(viewport.end)} · 上海时间</span>
+    </div>
     <div id="performance-interaction-hint" className="sr-only">
       <span>Ctrl + 滚轮缩放</span><span>拖动框选区间 · 底部导航条平移 · 双击恢复时间范围</span><span>聚焦图表后：← → 查看 · Home / End 首末点 · Enter / 空格选择 · Esc 清除 · + / - 缩放 · 0 重置</span>
     </div>

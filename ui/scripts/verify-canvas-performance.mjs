@@ -1,9 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import assert from 'node:assert/strict'
-import { mkdirSync, readFileSync } from 'node:fs'
+import { mkdirSync } from 'node:fs'
 
-const canvasSource = readFileSync(new URL('../src/components/viz/performanceCanvas.ts', import.meta.url), 'utf8')
-const navY = (Number(canvasSource.match(/navTop: (\d+)/)[1]) + Number(canvasSource.match(/navBottom: (\d+)/)[1])) / 2
 const base = process.env.CANVAS_PREVIEW_URL ?? 'http://127.0.0.1:1425'
 const account = process.env.CANVAS_ACCOUNT_ID ?? '2'
 const session = execFileSync('agent-browser', ['session', 'id', '--scope', 'worktree', '--prefix', 'canvas-check'], { encoding: 'utf8' }).trim()
@@ -94,9 +92,13 @@ try {
   await nativeWheel(wheelBounds, false, 180)
   wait(`Array.from(document.querySelectorAll('*')).reduce((sum, e) => sum + e.scrollTop, window.scrollY) !== ${scrollBefore}`)
   assert.equal(view(), beforeWheel, 'Native ordinary wheel must scroll without zooming')
+  settled()
+  const navY = bounds().height - 27
   const zoomed = view(); drag(0.5, 0.4, navY); assert.notEqual(view(), zoomed)
   resetView(); assert.equal(view(), original)
-  drag(1, 0.75, navY); assert.notEqual(view(), original, 'Navigator right handle must resize the window')
+  click('放大'); settled()
+  const beforeResize = view()
+  drag(0.85, 0.65, navY); assert.notEqual(view(), beforeResize, 'Navigator right handle must resize the window')
   resetView()
   wheel(true)
   assert.equal(evaluate('Array.from(document.querySelectorAll("button")).some(b => ["浏览", "区间比较"].includes(b.textContent))'), false)
@@ -148,7 +150,7 @@ try {
   assert.equal(view(), beforeModeView)
   const r = bounds()
   browser('mouse', 'move', String(r.x + r.width * 0.45), String(r.y + 130))
-  wait('Number.parseFloat(document.querySelector("[data-testid=performance-workbench] [role=tooltip]").style.left) > 10')
+  wait('!!document.querySelector("[data-testid=performance-returns]")')
   assert.ok(pixels()[1].count > 100, 'Hover and selection overlay must render')
   browser('screenshot', `${output}/desktop-comparison.png`)
   click('取消选择')

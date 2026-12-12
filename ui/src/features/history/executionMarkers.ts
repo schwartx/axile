@@ -28,15 +28,19 @@ type MarkerPoint = { x: number; y: number }
 export type ExecutionCursor = MarkerPoint & { time: number; recordId?: number }
 
 export function drawExecutionMarkers(ctx: CanvasRenderingContext2D, plot: PlotBounds, theme: CanvasTheme,
-  rows: AnalysisExecutionSummary[], pointFor: (row: AnalysisExecutionSummary) => MarkerPoint | null) {
+  rows: AnalysisExecutionSummary[], pointFor: (row: AnalysisExecutionSummary) => MarkerPoint | null, minSpacing = 0) {
   if (!rows.length) return
   ctx.save(); ctx.beginPath(); ctx.rect(plot.left, plot.top, plot.right - plot.left, plot.bottom - plot.top); ctx.clip()
+  let lastX = -Infinity
   for (const row of rows) {
     if (!hasExecutionMarker(row)) continue
     const point = pointFor(row)
     if (!point) continue
     const warn = executionMarkerTone(row) === 'warn'
-    ctx.beginPath(); ctx.arc(point.x, point.y, warn ? 1.9 : 2.1, 0, Math.PI * 2)
+    // 密集区只省略相邻普通圆点，异常标记和全部交互命中仍然保留。
+    if (!warn && Math.abs(point.x - lastX) < minSpacing) continue
+    lastX = point.x
+    ctx.beginPath(); ctx.arc(point.x, point.y, warn ? 1.9 : 1.65, 0, Math.PI * 2)
     if (warn) { ctx.fillStyle = theme.warn; ctx.fill() }
     else { ctx.fillStyle = theme.bg; ctx.fill(); ctx.strokeStyle = theme.muted; ctx.stroke() }
   }

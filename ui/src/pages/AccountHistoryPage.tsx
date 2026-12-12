@@ -6,7 +6,7 @@ import { useLocalAnalysis } from '@/features/history/useLocalAnalysis'
 import { ContributionPanel } from '@/features/history/ContributionPanel'
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useParams } from 'react-router'
-import { CalendarDays, ChevronDown, CircleHelp, Info, RefreshCw, Settings } from 'lucide-react'
+import { CalendarDays, ChevronDown, CircleHelp, Info, Maximize, Minimize, RefreshCw, Settings } from 'lucide-react'
 import { Segmented } from '@/components/ui/Segmented'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
@@ -67,6 +67,18 @@ export function AccountHistoryPage() {
 
 function AccountHistory({ accountId }: { accountId: number }) {
   const item = useDomainStore(s => s.accounts?.find(account => account.account_id === accountId))
+  const [expanded, setExpanded] = useState(false)
+  useEffect(() => {
+    if (!expanded) return
+    const exit = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return
+      // 关闭的确认框会保留空容器供退场动画使用。
+      if (document.querySelector(':popover-open, [aria-modal="true"]:not([inert], :empty)')) return
+      setExpanded(false)
+    }
+    document.addEventListener('keydown', exit)
+    return () => document.removeEventListener('keydown', exit)
+  }, [expanded])
   const intervalId = useId()
   const settingsId = useId()
   const [range, setRange] = useState<RangeKey>(() => performanceViews.get(accountId)?.range ?? 'all')
@@ -79,7 +91,6 @@ function AccountHistory({ accountId }: { accountId: number }) {
   const [pickerSelection, setPickerSelection] = useState<ChartSelection>(null)
   const slideInterval = pickerSelection != null && pickerSelection === selection
   const [markers, setMarkers] = useState(() => performanceViews.get(accountId)?.markers ?? loadPerformanceView(accountId).markers ?? true)
-  const [returnReadout, setReturnReadout] = useState<HTMLDivElement | null>(null)
   const [backtestMode, setBacktestMode] = useState<BacktestMode>(() => performanceViews.get(accountId)?.backtestMode ?? loadPerformanceView(accountId).backtestMode ?? 'sized')
   const [draft, setDraft] = useState<{ fee: string } | null>(null)
   const [saved, setSaved] = useState<PerformanceSettings | null>(null)
@@ -311,7 +322,7 @@ function AccountHistory({ accountId }: { accountId: number }) {
 
   const quotePanel = snapshot && <ManualQuotePanel key={`${accountId}:${snapshot.version}:${snapshot.range}`} chart={snapshot} accountId={accountId}
     accountName={account.data?.name ?? item?.name} symbol={chartSymbol} selection={selection} onSaved={() => void performance.check()} />
-  return <section className="min-w-0">
+  return <section data-performance-expanded={expanded ? '' : undefined} className="min-w-0">
     <div data-testid="performance-sticky-header" className="sticky top-0 z-30 @container flex min-w-0 flex-col gap-2 border-b border-line bg-bg pb-2.5">
       <div className="flex min-w-0 flex-wrap items-center gap-3 has-[.account-page-title.sr-only]:absolute">
         <AccountPageTitle
@@ -324,6 +335,7 @@ function AccountHistory({ accountId }: { accountId: number }) {
       </div>
       <div role="group" aria-label="绩效与品种贡献共用筛选" data-testid="performance-shared-controls">
         <div data-testid="performance-controls" className="flex min-w-0 flex-wrap items-center gap-y-2 gap-x-1 text-sm text-ink-2 @min-[21rem]:gap-x-2 @sm:gap-x-3">
+          {expanded && <span className="max-w-56 truncate font-semibold text-ink-1">{account.data?.name ?? item?.name}</span>}
           <div className="flex items-center gap-1">
             {snapshot && <PerformanceSymbolSelect scope={`${snapshot.version}:${displayedRange}:${selectionKey}`} result={local.value} symbols={listedSymbols} symbol={costSymbol} busy={costSymbol !== chartSymbol} onChange={selectSymbol} />}
             <Tooltip content={data ? <dl className="space-y-1 text-xs">
@@ -334,12 +346,12 @@ function AccountHistory({ accountId }: { accountId: number }) {
               <button type="button" aria-label="绩效数据说明" className="inline-flex h-[30px] w-6 min-h-0! shrink-0 items-center justify-center rounded text-ink-3 hover:bg-fill hover:text-ink-1 focus-visible:outline-2 focus-visible:outline-accent"><Info size={15} aria-hidden="true" /></button>
             </Tooltip>
           </div>
-          <fieldset><legend className="sr-only">绩效时间范围</legend><Segmented size="sm" highlight="accent" className="[&_button]:min-h-6" value={range} options={RANGES} onChange={setRange} /></fieldset>
+          <fieldset><legend className="sr-only">绩效时间范围</legend><Segmented size="sm" className="[&_button]:min-h-6" value={range} options={RANGES} onChange={setRange} /></fieldset>
           <button type="button" aria-label="自定义区间" aria-haspopup="dialog" popoverTarget={intervalId}
             onClick={placePanel} title={selectionLabel(selection) || '自定义区间'}
             className={`flex h-8 min-w-0 cursor-pointer items-center gap-1 rounded-lg px-1 text-xs @sm:gap-1.5 @sm:px-2 hover:bg-fill ${selection ? 'bg-fill text-accent' : 'text-ink-2'}`}>
             <CalendarDays size={14} className="shrink-0" aria-hidden />
-            <span className="max-w-48 truncate">{selection?.kind === 'interval' ? selectionLabel(selection) : '自定义区间'}</span>
+            <span className="hidden @md:inline">{selection?.kind === 'interval' ? '已选区间' : '自定义区间'}</span>
             <ChevronDown size={13} className="shrink-0" aria-hidden />
           </button>
           <div id={intervalId} popover="auto" role="dialog" aria-label="分析区间"
@@ -360,6 +372,8 @@ function AccountHistory({ accountId }: { accountId: number }) {
             {intervalTimes.length < 2 && <p className="text-xs text-ink-3">至少需要两条有效观测才能选择区间。</p>}
           </div>
           <div className="ml-auto flex items-center gap-1 @sm:gap-2">
+            {(chartSymbol || (chartData && chartData.observation_count >= 2 && chartData.points.length >= 2)) &&
+              <div className="mr-1 flex items-center gap-1.5 text-xs @max-sm:[&>button]:scale-90"><span>成交点</span><Toggle on={markers} onClick={() => setMarkers(!markers)} ariaLabel="显示成交点" /></div>}
             {!chartSymbol && <fieldset>
               <legend className="sr-only">收益视图</legend><Segmented size="sm" className="[&_button]:min-h-6" value={view} options={VIEWS} onChange={setView} />
             </fieldset>}
@@ -369,6 +383,10 @@ function AccountHistory({ accountId }: { accountId: number }) {
               <Settings size={17} aria-hidden />
             </button>
             {settingsPanel}
+            <button type="button" aria-label={expanded ? '退出展开' : '展开绩效图表'} title={expanded ? '退出展开 (Esc)' : '展开绩效图表'} aria-pressed={expanded}
+              onClick={() => setExpanded(value => !value)} className="grid size-8 cursor-pointer place-items-center rounded-lg hover:bg-fill focus-visible:outline-accent">
+              {expanded ? <Minimize size={16} /> : <Maximize size={16} />}
+            </button>
           </div>
         </div>
       </div>
@@ -393,25 +411,18 @@ function AccountHistory({ accountId }: { accountId: number }) {
     {dirty && <p role="status" className="py-2 text-xs text-warn">费率试算 {fee} BP · 未保存 · {trialMessage}<button type="button" className="ml-3 text-accent hover:underline" onClick={() => setDraft(null)}>取消试算</button></p>}
     <ErrorNotice intent="read" error={inputs.error ?? local.error} title="滑点数据读取失败" onRetry={refreshInputs} variant="compact" />
     <ErrorNotice intent="read" error={analysisError} title="分析组件加载失败" onRetry={() => void analysisWasm.download()} variant="compact" />
-    <div className="flex min-w-0 flex-wrap items-center gap-2">
-      <div ref={setReturnReadout} className="min-w-0 empty:hidden">
-        {chartSymbol && <SymbolSideSelect result={local.value} symbol={chartSymbol} side={costSide} onChange={side => selectSymbol(chartSymbol, side)} />}
-      </div>
-      {(chartSymbol || (chartData && chartData.observation_count >= 2 && chartData.points.length >= 2)) && (
-        <div className="ml-auto flex shrink-0 items-center gap-1.5 text-sm text-ink-2">
-          <span>成交点</span><Toggle on={markers} onClick={() => setMarkers(!markers)} ariaLabel="显示成交点" />
-        </div>
-      )}
-    </div>
+    {chartSymbol && <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+      <SymbolSideSelect result={local.value} symbol={chartSymbol} side={costSide} onChange={side => selectSymbol(chartSymbol, side)} />
+      {quotePanel}
+    </div>}
     <div data-testid="symbol-workbench" className="min-w-0 pb-4">
       <div key={chartKey} data-testid="performance-chart-stage" className="performance-chart-stage @container">
-        {chartSymbol && <div className="flex justify-end">{quotePanel}</div>}
         {!snapshot || !chartData ? <PerformanceChartPlaceholder accountId={accountId} loading={backtestBusy || !metadata && !initialError} failed={!!initialError} message={loadingMessage} />
         : chartSymbol ? <SymbolPerformance chart={snapshot} rangeTarget={symbolRange} targetSamples={replaySnapshot === pendingTarget ? replay.value : null} selection={selection} slideInterval={slideInterval} symbol={chartSymbol} samples={chartSamples} currency={item?.currency ?? null} scaleMode={scale}
           accountId={accountId} channel={account.data?.trade_channel ?? item?.trade_channel} showExecutions={markers}
           slippage={local.value} side={costSide}
           onInterval={(start, end) => setSelection({ kind: 'interval', start, end })} />
-        : <PerformanceChart quotePanel={quotePanel} accountId={accountId} rangeTarget={rangeTarget} snapshotId={snapshot.version} viewKey={`${accountId}:${displayedRange}`} data={chartData} executionIndex={snapshot.execution_index} daily={daily} backtestMode={backtestMode} scaleMode={scale} costs={costs} intervalCost={local.value?.summary ?? (intervalCosts.error || intervalCosts.loading ? null : intervalCosts.data?.summary ?? null)} onSelect={value => { setSelectionNotice(false); setSelection(value) }} selection={selection} slideInterval={slideInterval} portfolioNames={portfolioNames} showExecutions={markers} returnReadout={returnReadout} />}
+        : <PerformanceChart expanded={expanded} quotePanel={quotePanel} accountId={accountId} rangeTarget={rangeTarget} snapshotId={snapshot.version} viewKey={`${accountId}:${displayedRange}`} data={chartData} executionIndex={snapshot.execution_index} daily={daily} backtestMode={backtestMode} scaleMode={scale} costs={costs} intervalCost={local.value?.summary ?? (intervalCosts.error || intervalCosts.loading ? null : intervalCosts.data?.summary ?? null)} onSelect={value => { setSelectionNotice(false); setSelection(value) }} selection={selection} slideInterval={slideInterval} portfolioNames={portfolioNames} showExecutions={markers} />}
       </div>
       {costSymbol && <ErrorNotice intent="read" error={feeInputs.error ?? replay.error} title="品种回测读取失败" onRetry={refreshFeeInputs} variant="compact" />}
       <p role="status" className="min-h-5 text-xs text-ink-2">{costSymbol === chartSymbol && contributionQuery && !replay.error && !feeInputs.error

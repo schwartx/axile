@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { executionMarkerTone, hasExecutionMarker, snapExecution } from '@/features/history/executionMarkers'
-import { bindingAtObservation, bindingObservationSpan, chartAxis, executionMarkerPoint, returnY, seriesKeys, type CanvasTheme, type ChartScene } from '@/components/viz/performanceCanvas'
+import { bindingAtObservation, bindingObservationSpan, chartAxis, chartLayout, executionMarkerPoint, returnY, seriesKeys, type CanvasTheme, type ChartScene } from '@/components/viz/performanceCanvas'
 import { pointTime } from '@/features/history/chartModel'
 import { shanghaiTime } from '@/features/history/costs'
 import type { AccountPerformance } from '@/types/api'
@@ -137,4 +137,24 @@ test('轻索引不依赖created_at或明细，标记保留真实执行时间和�
   const legacy = executionMarkerPoint(scene, row({ record: { ...record(), id: 2, created_at: new Date(time).toISOString() } }))
   expect(point).toEqual(legacy)
   expect(executionMarkerPoint(scene, indexRow({ time_ms: scene.viewport.end + 1 }))).toBeNull()
+})
+
+
+test('组合时间条承接区间开始前的绑定，放大后与导航条分开', () => {
+  const scene = markerScene([0, 0.01])
+  scene.data.bindings = [{ time: new Date(scene.times[0] - 24000).toISOString(), portfolio_id: 4 }]
+  expect(bindingObservationSpan(scene.data, scene.times, 0)).toEqual({ start: scene.times[0], end: scene.times[1] })
+  const layout = chartLayout(350, true, true)
+  expect(layout.bindingTop).toBeGreaterThan(layout.timeY)
+  expect(layout.bindingTop + 26).toBeLessThan(layout.navTop)
+  expect(layout.navBottom).toBeLessThan(layout.height)
+})
+
+test('每日成交沿时间轴排列，导航只在缩放后占用高度', () => {
+  const scene = markerScene([0.05, 0.1])
+  const layout = chartLayout(350)
+  const marker = executionMarkerPoint({ ...scene, daily: true, layout }, indexRow({ time_ms: scene.times[0] }))
+  expect(marker?.y).toBe(layout.bottom - 8)
+  expect(layout.height).toBeLessThanOrEqual(layout.navTop)
+  expect(chartLayout(350, true).height).toBeGreaterThan(layout.navBottom)
 })
