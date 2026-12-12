@@ -4,7 +4,9 @@
 该模块准备调仓输入、调用账户 worker 并归档结果。队列认领与任务收尾由 lifecycle 负责。
 """
 
+import re
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, cast
 
 import loguru
@@ -16,9 +18,12 @@ from axile.common.trade_channel import TradeChannel
 from axile.domain.execution import ExecutionKind
 from axile.executor.algorithms.exceptions import execution_error_message
 from axile.executor.algorithms.utils.clock import clock_now
+from axile.executor.ctp_product_sessions import decide_ctp_product_session, get_ctp_product_sessions
 from axile.executor.models.portfolio_target import PortfolioTarget, TargetMode, normalize_target_weights
 from axile.executor.models.unified_input import UnifiedStandardInput
+from axile.executor.session_closed import COMMON_SESSION_CLOSED
 from axile.executor.termination import ExecutionTerminated
+from axile.server.business_facts.assets import latest_asset_snapshot
 from axile.server.core.log_config import execution_log_context
 from axile.server.db.models import Portfolio
 from axile.server.db.models.account import AccountContext, AccountSnapshot
@@ -31,8 +36,13 @@ from axile.server.execution.execution_algorithms import (
 from axile.server.execution.input_persistence import sanitize_execution_input
 from axile.server.execution.notification_assets import load_notification_snapshot
 from axile.server.execution.notification_data import requires_notification_data
-from axile.server.execution.records import append_error_execute_record, append_execute_record_from_output
+from axile.server.execution.records import (
+    append_error_execute_record,
+    append_execute_record_from_output,
+    append_success_execute_record,
+)
 from axile.server.execution.worker_backend.manager import get_worker_backend_manager
+from axile.server.futures_products import PRODUCTS
 from axile.server.native_store import native_operation
 from axile.server.portfolio_targets import calculate_portfolio_for_account
 from axile.server.repositories import get_account_snapshot
@@ -381,6 +391,54 @@ async def _run_account_rebalance(
         )
 
 
+def _outside_ctp_hours(symbol: str, now: datetime) -> bool:
+    """仅静态时段即可确认的休市可提前跳过，未知合约和时段内的日历判断交给执行器。"""
+    match = re.fullmatch(r"([a-zA-Z]+)[0-9]{3,4}", symbol)
+    product = PRODUCTS.get(match[1].lower()) if match else None
+    if not product:
+        return False
+    sessions = get_ctp_product_sessions(product[0], product[1])
+    return (
+        decide_ctp_product_session(sessions, now=now, calendar_is_open=lambda _: None).reason_code
+        == "CTP.SESSION.CLOSED"
+    )
+
+
+async def _record_closed_session(
+    account: AccountContext, standard: UnifiedStandardInput, audit_input: dict[str, object], execution_id: str | None
+) -> dict[str, Any] | None:
+    """全休市时复用历史资产 ID，保留逐合约休市证据，不派发交易。"""
+    if (
+        str(account.trade_channel) != "ctp"
+        or standard.extra["pending_positions"]
+        or standard.extra["pending_order_terminals"]
+    ):
+        return None
+    symbols = set(standard.curr_target) | set(cast("list[str]", standard.extra.get("portfolio_closed_symbols", [])))
+    now = clock_now(tz=SHANGHAI)
+    if not symbols or not all(_outside_ctp_hours(symbol, now) for symbol in symbols):
+        return None
+    snapshot = await latest_asset_snapshot(cast("int", account.id))
+    if snapshot is None:
+        return None
+    held = {p["symbol"] for p in snapshot["assets"]["positions"] if p["volume"]}
+    if not all(_outside_ctp_hours(symbol, now) for symbol in held - symbols):
+        return None
+    skipped = {"status": "NOOP", "reason_code": COMMON_SESSION_CLOSED, "success": True, "outcome": "completed"}
+    return await append_success_execute_record(
+        account,
+        audit_input,
+        {
+            **skipped,
+            "channel_type": "ctp",
+            "symbol_results": {symbol: {**skipped, "symbol": symbol} for symbol in sorted(symbols | held)},
+        },
+        execution_id,
+        execution_kind=ExecutionKind.REBALANCE,
+        asset_snapshot_id=snapshot["id"],
+    )
+
+
 async def trade(
     account: AccountContext,
     curr_target: dict[str, float],
@@ -494,6 +552,9 @@ async def trade(
                 execution_id=execution_id,
                 portfolio_closed_symbols=portfolio_closed_symbols,
             )
+        closed = await _record_closed_session(account, standard_input, audit_input, execution_id)
+        if closed is not None:
+            return closed
         output, normalized_symbol_fields = await get_worker_backend_manager().execute_trade(
             account=account,
             standard_input_dict=standard_input_dict,

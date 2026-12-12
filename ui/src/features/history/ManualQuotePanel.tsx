@@ -1,106 +1,167 @@
-import { useMemo, useState } from 'react'
+import { Fragment, useMemo, useState } from 'react'
 import { CenteredModal } from '@/components/ui/CenteredModal'
 import { StepperNumberInput } from '@/components/ui/StepperNumberInput'
+import { Segmented } from '@/components/ui/Segmented'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { shanghaiLabel } from '@/features/history/costs'
 import type { ChartSelection } from '@/features/history/chartModel'
-import { savePerformanceQuotes, type AnalysisChart, type QuoteGap } from '@/lib/api/performance'
+import { getPerformanceRepairs, savePerformanceRepairs, type AnalysisChart, type RepairRow } from '@/lib/api/performance'
+
+type Filter = 'missing' | 'corrected' | 'all'
+type Kind = 'quote' | 'asset'
+const PAGE_SIZE = 80
 
 function quoteTime(time: string) {
   const fraction = time.split('.')[1]?.replace(/Z$/, '').replace(/0+$/, '')
   return shanghaiLabel(time) + (fraction ? `.${fraction}` : '')
 }
 
-function selected(gap: QuoteGap, selection: ChartSelection) {
+function selected(row: RepairRow, selection: ChartSelection) {
   if (!selection) return true
-  if (selection.kind === 'execution') return gap.record_id === selection.recordId
-  if (selection.kind === 'day') return shanghaiLabel(gap.time).startsWith(selection.day)
-  const time = Date.parse(gap.time)
+  if (selection.kind === 'execution') return row.record_id === selection.recordId
+  if (selection.kind === 'day') return shanghaiLabel(row.time).startsWith(selection.day)
+  const time = Date.parse(row.time)
   return time > selection.start && time <= selection.end
+}
+
+const key = (row: RepairRow) => `${row.record_id}:${row.symbol ?? ''}`
+const missing = (row: RepairRow) => row.original === null && row.corrected === null
+const invalid = (row: RepairRow, value: number) => !Number.isFinite(value) || (row.symbol !== null && value <= 0)
+
+function initialFilter(rows: RepairRow[], kind: Kind): Filter {
+  const scope = rows.filter(row => (row.symbol === null) === (kind === 'asset'))
+  if (scope.some(missing)) return 'missing'
+  return scope.some(row => row.corrected !== null) ? 'corrected' : 'all'
 }
 
 export function ManualQuotePanel({ chart, accountId, accountName, symbol, selection, onSaved }: {
   chart: AnalysisChart; accountId: number; accountName?: string; symbol: string | null; selection: ChartSelection; onSaved: () => void
 }) {
-  const [open, setOpen] = useState(false)
-  const [draft, setDraft] = useState<Record<string, string>>({})
+  const [request, setRequest] = useState<AbortController | null>(null)
+  const [rows, setRows] = useState<RepairRow[] | null>(null)
+  const [kind, setKind] = useState<Kind>('quote')
+  const [filter, setFilter] = useState<Filter>('missing')
+  const [search, setSearch] = useState('')
+  const [page, setPage] = useState(0)
+  const [draft, setDraft] = useState<Record<string, string | null>>({})
   const [saving, setSaving] = useState(false)
   const [saved, setSaved] = useState(false)
   const [error, setError] = useState<unknown>(null)
-  const gaps = useMemo(() => (chart.quote_gaps ?? []).filter(gap =>
-    (!symbol || gap.symbol === symbol) && selected(gap, selection)), [chart.quote_gaps, symbol, selection])
-  const days = useMemo(() => {
-    const groups = new Map<string, { gap: QuoteGap; time: string }[]>()
-    for (const gap of gaps) {
-      const [day, time] = quoteTime(gap.time).split(' ')
-      const row = { gap, time }
-      const rows = groups.get(day)
-      if (rows) rows.push(row)
-      else groups.set(day, [row])
-    }
-    return Array.from(groups)
-  }, [gaps])
-  if (saved) return <p role="status" className="text-xs text-ink-2">行情已保存，正在重算绩效</p>
-  if (!gaps.length) return null
-  const key = (gap: QuoteGap) => `${gap.record_id}:${gap.symbol}`
-  const quotes = gaps.filter(gap => draft[key(gap)]?.trim()).map(gap => ({ time: gap.time, symbol: gap.symbol, price: Number(draft[key(gap)]) }))
-  const canSave = !saving && quotes.length > 0 && quotes.every(q => Number.isFinite(q.price) && q.price > 0)
+  const assets = kind === 'asset'
+  const open = async () => {
+    const controller = new AbortController()
+    setRequest(controller)
+    setRows(null)
+    setError(null)
+    setSearch('')
+    setDraft({})
+    setPage(0)
+    try {
+      const result = await getPerformanceRepairs(accountId, chart.version, chart.range, controller.signal)
+      if (controller.signal.aborted) return
+      const scope = result.rows.filter(row => (!row.symbol || !symbol || row.symbol === symbol) && selected(row, selection))
+      const quotes = scope.filter(row => row.symbol !== null)
+      const tab = !quotes.length || (!quotes.some(missing) && scope.some(missing)) ? 'asset' : 'quote'
+      setKind(tab)
+      setFilter(initialFilter(scope, tab))
+      setRows(scope)
+    } catch (cause) { if (!controller.signal.aborted) setError(cause) }
+  }
+  const visible = useMemo(() => {
+    const query = search.trim().toLowerCase()
+    return (rows ?? []).filter(row => (row.symbol === null) === assets &&
+      (filter === 'all' || (filter === 'missing' ? missing(row) : row.corrected !== null)) &&
+      (!query || `${row.symbol ?? ''} ${quoteTime(row.time)}`.toLowerCase().includes(query)))
+  }, [rows, assets, filter, search])
+  const edits = (rows ?? []).flatMap(row => {
+    const raw = draft[key(row)]
+    if (raw === undefined || (raw?.trim() === '' && row.corrected === null)) return []
+    const value = raw === null ? null : raw.trim() ? Number(raw) : NaN
+    return value === row.corrected ? [] : [{ row, value }]
+  })
+  const invalidEdit = edits.find(({ row, value }) => value !== null && invalid(row, value))
+  const canSave = !saving && edits.length > 0 && !invalidEdit
   const save = async () => {
     if (!canSave) return
     setSaving(true)
     setError(null)
     try {
-      await savePerformanceQuotes(accountId, chart.version, chart.range, quotes)
-      setOpen(false)
+      await savePerformanceRepairs(accountId, chart.version, chart.range, edits)
+      setRequest(null)
       setSaved(true)
       onSaved()
     } catch (cause) { setError(cause) }
     finally { setSaving(false) }
   }
+  const close = () => { request?.abort(); setRequest(null) }
+  if (saved) return <p role="status" className="text-xs text-ink-2">已保存，正在重算绩效</p>
+  const pages = Math.ceil(visible.length / PAGE_SIZE)
+  const batch = visible.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE)
   return <>
-    <span className="inline-flex items-center gap-2 text-sm text-warn">缺 {gaps.length} 条行情
-      <button className="min-h-7 text-accent hover:underline" onClick={() => { setError(null); setDraft({}); setOpen(true) }}>补录</button>
-    </span>
-    <CenteredModal open={open} title="补录行情" subtitle={accountName}
-      onClose={() => setOpen(false)} closeDisabled={saving} widthClassName="w-[580px] h-[min(760px,86dvh)]" scrollBody={false}
+    <button className="min-h-7 text-sm text-accent hover:underline" onClick={() => void open()}>修复</button>
+    <CenteredModal open={!!request} title="修复" subtitle={accountName}
+      onClose={close} closeDisabled={saving} widthClassName="w-[660px] h-[min(720px,86dvh)]" scrollBody={false}
       footer={<div className="mx-[22px] flex flex-wrap items-center justify-end gap-2 border-t border-line py-3 text-sm">
-        <span className="mr-auto text-xs text-ink-3">已填 {quotes.length} / {gaps.length} 条</span>
-        <button disabled={saving} onClick={() => setOpen(false)} className="rounded-[9px] border border-line px-4 py-2 text-ink-2 hover:bg-fill disabled:opacity-45">取消</button>
-        <button disabled={!canSave} onClick={() => void save()} className="rounded-[9px] bg-ink-1 px-4 py-2 font-semibold text-surface disabled:opacity-45">{saving ? '保存中…' : '保存并重算'}</button>
+        <span className="mr-auto text-xs text-ink-2">{invalidEdit ? <span className="text-warn">{invalidEdit.row.symbol ? '行情须为正数' : '请填写有效资产金额'}</span> : edits.length ? `待保存 ${edits.length} 条` : '仅修正历史绩效，保留原始记录'}</span>
+        <button disabled={saving} onClick={close} className="rounded-lg border border-line px-4 py-2 text-ink-2 hover:bg-fill">取消</button>
+        <button disabled={!canSave} onClick={() => void save()} className="rounded-lg bg-neutral-solid px-4 py-2 font-semibold text-on-neutral disabled:opacity-45">{saving ? '保存中…' : '保存并重算'}</button>
       </div>}>
-      <div className="quiet-scrollbar isolate min-h-0 flex-1 overflow-auto overscroll-contain border-y border-line">
-        <table className="w-full table-fixed text-left text-xs tabular-nums">
-          <thead className="sticky top-0 z-10 bg-surface text-ink-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-3">
+        <Segmented<Kind> ariaLabel="修复数据类型" value={kind} options={[{ value: 'quote', label: '行情' }, { value: 'asset', label: '账户资产' }]}
+          onChange={value => { setKind(value); setFilter(initialFilter(rows ?? [], value)); setSearch(''); setPage(0) }} />
+        <Segmented<Filter> size="sm" ariaLabel="数据状态" value={filter} options={[{ value: 'missing', label: '缺失' }, { value: 'corrected', label: '已修正' }, { value: 'all', label: '全部' }]}
+          onChange={value => { setFilter(value); setPage(0) }} />
+      </div>
+      <div className="flex items-center gap-3 pb-2 text-xs text-ink-2">
+        <input type="search" aria-label="搜索修复记录" placeholder={assets ? '搜索日期或时间' : '搜索合约、日期或时间'} value={search}
+          onChange={event => { setSearch(event.target.value); setPage(0) }} className="h-8 min-w-0 flex-1 rounded-lg border border-line bg-field px-2 text-ink-1 focus-visible:outline-accent" />
+        {rows && <span>{visible.length} 条</span>}
+        {pages > 1 && <>
+          <button disabled={!page} className="disabled:opacity-45" onClick={() => setPage(page - 1)}>上一页</button>
+          <span>{page + 1} / {pages}</span>
+          <button disabled={page + 1 === pages} className="disabled:opacity-45" onClick={() => setPage(page + 1)}>下一页</button>
+        </>}
+      </div>
+      <div key={`${kind}:${filter}:${page}:${search}`} className="quiet-scrollbar isolate min-h-0 flex-1 overflow-auto overscroll-contain border-t border-line">
+        {!batch.length && !error && <p className="py-10 text-center text-sm text-ink-2">{!rows ? '正在读取…' : filter === 'missing' && !search ? '当前范围没有缺失记录' : '没有匹配记录'}</p>}
+        {!!batch.length && <table className="w-full text-left text-xs tabular-nums">
+          <thead className="sticky top-0 z-10 bg-dialog text-ink-2">
             <tr className="h-8">
-              <th className="px-1 py-2 font-normal">合约</th>
-              <th className="hidden w-[43%] px-1 py-2 font-normal sm:table-cell">轮次时间</th>
-              <th className="w-[165px] px-1 py-2 font-normal">行情价</th>
+              {!assets && <th className="px-1 font-normal">合约</th>}
+              <th className="px-1 font-normal">时间（上海）</th>
+              <th className="px-2 text-right font-normal">{assets ? '原始资产' : '原始价格'}</th>
+              <th className="w-[166px] px-2 text-center font-normal">{assets ? '修正资产' : '修正价格'}</th>
+              <th className="w-12"><span className="sr-only">操作</span></th>
             </tr>
           </thead>
-          {days.map(([day, rows]) => (
-            <tbody key={day}>
-              <tr className="sticky top-8 z-[1] bg-surface">
-                <th scope="rowgroup" colSpan={3} className="px-1 py-1.5 text-left font-medium">
-                  <time dateTime={day}>{day}</time>
-                  <span className="ml-2 font-normal text-ink-3">{rows.length} 条</span>
-                </th>
+          <tbody>{batch.map((row, index) => {
+            const id = key(row)
+            const [day, time] = quoteTime(row.time).split(' ')
+            const undo = draft[id] === null
+            const raw = undo ? '' : draft[id] ?? String(row.corrected ?? '')
+            const label = `${day} ${time} ${row.symbol ?? '账户资产'}`
+            const change = (value: string | null) => setDraft(current => ({ ...current, [id]: value }))
+            return <Fragment key={id}>
+              {(!index || !quoteTime(batch[index - 1].time).startsWith(day)) && <tr className="sticky top-8 z-[1] bg-surface">
+                <th colSpan={assets ? 4 : 5} className="px-1 py-1.5 font-medium">{day}</th>
+              </tr>}
+              <tr className="border-t border-line">
+                {!assets && <td className="px-1 font-medium">{row.symbol}</td>}
+                <td className="whitespace-nowrap px-1 py-2 text-ink-2">{time}</td>
+                <td className="px-2 text-right">{row.original ?? <span className="text-warn">缺失</span>}</td>
+                <td className="px-2 py-1.5">
+                  {undo ? <span className="block text-center text-ink-2">待撤销</span> :
+                    <StepperNumberInput size="sm" decimal step={0.01} min={assets ? undefined : 0} exclusiveMin={!assets} selectOnFocus stepButtonTabIndex={-1} disabled={saving}
+                      ariaLabel={label} value={raw} invalid={raw.trim() ? invalid(row, Number(raw)) : row.corrected !== null} onChange={change} />}
+                </td>
+                <td>{row.corrected !== null && <button disabled={saving} className="whitespace-nowrap text-accent hover:underline" aria-label={`${undo ? '保留' : '撤销'} ${label}`}
+                  onClick={() => change(undo ? String(row.corrected) : null)}>{undo ? '保留' : '撤销'}</button>}</td>
               </tr>
-              {rows.map(({ gap, time }) => <tr key={key(gap)} className="border-t border-line">
-                <td className="break-all px-1 py-2 font-medium">{gap.symbol}
-                  <span className="mt-1 block font-normal text-ink-3 sm:hidden">{time}</span>
-                </td>
-                <td className="hidden px-1 py-2 text-ink-2 sm:table-cell">{time}</td>
-                <td className="px-1 py-2 [&>div]:w-fit">
-                  <StepperNumberInput size="sm" decimal step={0.01} min={0} exclusiveMin selectOnFocus stepButtonTabIndex={-1} disabled={saving}
-                    ariaLabel={`${day} ${time} ${gap.symbol} 行情价`} value={draft[key(gap)] ?? ''}
-                    onChange={value => setDraft(current => ({ ...current, [key(gap)]: value }))} />
-                </td>
-              </tr>)}
-            </tbody>
-          ))}
-        </table>
+            </Fragment>
+          })}</tbody>
+        </table>}
       </div>
-      {error != null && <ErrorNotice title="行情保存失败" intent="mutation" error={error} />}
+      {error != null && <ErrorNotice title={rows ? '保存失败' : '读取失败'} intent={rows ? 'mutation' : 'read'} error={error} />}
     </CenteredModal>
   </>
 }

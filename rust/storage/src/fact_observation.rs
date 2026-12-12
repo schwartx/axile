@@ -16,7 +16,8 @@ pub(crate) struct ObservationReader<'a> {
     ticks: TickReader<'a>,
     sizing_quotes: Statement<'a>,
     reference_quotes: Statement<'a>,
-    manual_quotes: Statement<'a>,
+    corrections: Statement<'a>,
+    originals: bool,
     position_quotes: Statement<'a>,
     sizing: SizingReader<'a>,
 }
@@ -46,9 +47,18 @@ impl<'a> ObservationReader<'a> {
                    AND NOT EXISTS(SELECT 1 FROM execution_order o WHERE o.record_id=s.record_id AND o.path=s.path || '/orders')
                    AND NOT EXISTS(SELECT 1 FROM business_trade t WHERE t.record_id=s.record_id AND t.collection_path=s.path || '/trades')",
             )?,
-            assets: connection.prepare("SELECT a.total_asset FROM business_asset_binding b JOIN business_asset_snapshot a ON a.asset_id=b.asset_id WHERE b.record_id=?1 AND b.path='/account_assets' AND a.observation_valid=1")?,
+            assets: connection.prepare("SELECT a.total_asset FROM business_asset_binding b JOIN business_asset_snapshot a ON a.asset_id=b.asset_id WHERE b.record_id=?1 AND b.path='/account_assets' AND a.observation_valid=1
+                 UNION ALL SELECT a.total_asset FROM execution_asset_reference ref
+                 JOIN executerecord e ON e.id=ref.record_id
+                 JOIN account_asset_snapshot s ON s.id=ref.snapshot_id AND s.account_id=e.account_id
+                 JOIN business_asset_snapshot a ON a.asset_id=s.asset_fact_id
+                 WHERE ref.record_id=?1 AND a.observation_valid=1")?,
             ticks: TickReader::new(connection)?,
-            manual_quotes: connection.prepare("SELECT symbol,price FROM account_manual_quote WHERE account_id=?1 AND observed_at_us=?2")?,
+            originals: false,
+            corrections: connection.prepare(
+                "SELECT symbol,price FROM account_manual_quote WHERE account_id=?1 AND observed_at_us=?2
+                 UNION ALL SELECT NULL,total_asset FROM account_manual_asset WHERE account_id=?1 AND observed_at_us=?2"
+            )?,
             sizing_quotes: connection.prepare(
                 "SELECT s.map_key,z.reference_price FROM execution_symbol_result s
                  JOIN execution_symbol_sizing z ON z.record_id=s.record_id AND z.path=s.path || '/sizing'
@@ -185,15 +195,20 @@ impl<'a> ObservationReader<'a> {
         for (symbol, price) in position_quotes {
             prices.entry(symbol).or_insert(price);
         }
-        for row in self
-            .manual_quotes
-            .query_map(params![account, created_at], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?))
-            })
-            .map_err(|e| e.to_string())?
-        {
-            let (symbol, price) = row.map_err(|e| e.to_string())?;
-            prices.entry(symbol).or_insert(price);
+        let mut corrected_asset = None;
+        if !self.originals {
+            let mut rows = self
+                .corrections
+                .query(params![account, created_at])
+                .map_err(|e| e.to_string())?;
+            while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+                let value = row.get::<_, f64>(1).map_err(|e| e.to_string())?;
+                if let Some(symbol) = row.get::<_, Option<String>>(0).map_err(|e| e.to_string())? {
+                    prices.insert(symbol, value);
+                } else {
+                    corrected_asset = Some(value);
+                }
+            }
         }
         let sizing = self
             .sizing
@@ -230,7 +245,7 @@ impl<'a> ObservationReader<'a> {
             id: record,
             execution_id,
             time: created_at,
-            asset: asset.filter(|value| value.is_finite()),
+            asset: corrected_asset.or(asset).filter(|value| value.is_finite()),
             carry_forward: failed_before_input && target.is_none() && target_weight.is_none(),
             target,
             target_weight,
@@ -250,6 +265,16 @@ pub(crate) fn scan(
     connection: &Connection,
     account: i64,
     start: i64,
+    consume: impl FnMut(Observation) -> Result<(), String>,
+) -> Result<(), String> {
+    scan_with_reader(connection, account, start, false, consume)
+}
+
+pub(crate) fn scan_with_reader(
+    connection: &Connection,
+    account: i64,
+    start: i64,
+    originals: bool,
     mut consume: impl FnMut(Observation) -> Result<(), String>,
 ) -> Result<(), String> {
     let mut statement = connection
@@ -263,6 +288,7 @@ pub(crate) fn scan(
         .query(params![account, start])
         .map_err(|error| error.to_string())?;
     let mut reader = ObservationReader::new(connection).map_err(|error| error.to_string())?;
+    reader.originals = originals;
     while let Some(row) = rows.next().map_err(|error| error.to_string())? {
         let id: i64 = row.get(0).map_err(|error| error.to_string())?;
         consume(reader.read(account, id)?)?;
@@ -302,12 +328,14 @@ mod tests {
         connection
             .execute_batch(concat!(
                 include_str!("migrations/cash_flows.sql"),
-                include_str!("migrations/manual_quotes.sql")
+                include_str!("migrations/manual_quotes.sql"),
+                include_str!("migrations/manual_assets.sql")
             ))
             .unwrap();
         crate::calendar::register_time_function(&connection).unwrap();
         connection.execute_batch(
-            "CREATE TABLE executerecord(id INTEGER,account_id INTEGER,execution_id TEXT,created_at_us INTEGER,execution_kind TEXT,input_id TEXT,result_staged INTEGER DEFAULT 0,task_status TEXT,display_status TEXT,is_success INTEGER,reason_code TEXT,channel_type TEXT);
+            "CREATE TABLE account_asset_snapshot(id INTEGER PRIMARY KEY,account_id INTEGER,asset_fact_id TEXT);
+             CREATE TABLE executerecord(id INTEGER PRIMARY KEY,account_id INTEGER,execution_id TEXT,created_at_us INTEGER,execution_kind TEXT,input_id TEXT,result_staged INTEGER DEFAULT 0,task_status TEXT,display_status TEXT,is_success INTEGER,reason_code TEXT,channel_type TEXT);
              CREATE TABLE execution_input(id TEXT,account_id INTEGER,curr_target_state TEXT,target_mode TEXT);
              CREATE TABLE execution_input_target(input_id TEXT,role TEXT,map_key TEXT,value REAL);
              CREATE TABLE target_weight_snapshot(target_mode TEXT NOT NULL DEFAULT 'weight',id INTEGER,account_id INTEGER,execution_id TEXT,normalized_weights_kind TEXT);

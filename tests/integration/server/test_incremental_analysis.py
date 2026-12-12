@@ -222,14 +222,18 @@ def assert_full_replay(path):
                     assert a[field] == value, (key, field, a, b)
 
 
-def test_normal_session_skip_preserves_incremental_positions(account):
+@pytest.mark.parametrize("reference", [False, True])
+def test_normal_session_skip_preserves_incremental_positions(account, reference):
     append(account, 1)
     update(account)
     positions = sql(account, "SELECT * FROM analysis_replay_position ORDER BY range_key,mode")
+    snapshot_id = sql(account, "SELECT id FROM account_asset_snapshot")[0][0]
+    assets = {"total_asset": 101, "source": "real", "currency": "CNY", "positions": []}
     persist_record_fixture(
         account,
         {
             "account_id": 1,
+            **({"asset_snapshot_id": snapshot_id} if reference else {}),
             "execution_id": "closed",
             "created_at": "2026-01-02T09:00:00",
             "is_success": 1,
@@ -239,13 +243,18 @@ def test_normal_session_skip_preserves_incremental_positions(account):
             "raw_result": {
                 "status": "NOOP",
                 "reason_code": "COMMON.SESSION.CLOSED",
-                "account_assets": {"total_asset": 101, "source": "real", "currency": "CNY", "positions": []},
+                "channel_type": "ctp",
+                **({} if reference else {"account_assets": assets}),
                 "symbol_results": {"A": {"status": "NOOP", "reason_code": "COMMON.SESSION.CLOSED"}},
             },
         },
     )
+    if reference:
+        assert sql(account, "SELECT snapshot_id FROM execution_asset_reference")[0][0] == snapshot_id
+        assert sql(account, "SELECT count(*) FROM account_asset_snapshot")[0][0] == 1
     assert update(account)["processed_observations"] == 3
     result = query(account)["result"]
+    assert result["invalid_asset_count"] == 0
     assert result["observation_count"] == 2
     assert result["used_record_count"] == 1
     assert result["skips"]["count"] == result["target_skips"]["count"] == 0
@@ -703,7 +712,7 @@ def test_manual_quote_partial_quantity_replay_and_rebuild(account):
     assert_full_replay(account)
     with pytest.raises(require_native_store().NativeError, match="降级会丢失"):
         native_store_call(account, "migration_downgrade", {"public": "0038"})
-    assert native_store_call(account, "migration_current", {})["public"] == "0039"
+    assert native_store_call(account, "migration_current", {})["public"] == "0040"
 
 
 def test_price_gap_before_first_priced_baseline_can_be_filled(account):
@@ -728,3 +737,87 @@ def test_price_gap_before_first_priced_baseline_can_be_filled(account):
     assert query(account)["result"]["used_record_count"] == 2
     assert query(account)["quote_gaps"] == []
     assert_full_replay(account)
+
+
+def test_repair_existing_quote_and_missing_asset_without_changing_facts(account):
+    append(account, 1, price=100)
+    append(account, 2, price=110)
+    sql(account, "UPDATE business_asset_snapshot SET observation_valid=0 WHERE total_asset=110")
+    update(account)
+
+    def save(price, asset):
+        native_store_call(
+            account,
+            "analysis_save_quotes",
+            {
+                "account_id": 1,
+                "version": query(account)["version"],
+                "quotes": [{"time": time, "symbol": "A", "price": price}],
+                "assets": [{"time": time, "total_asset": asset}],
+            },
+        )
+        update(account)
+
+    rows = query(account, "repairs")["rows"]
+    time = rows[-1]["time"]
+    assert [row["original"] for row in rows] == [100, 100, None, 110]
+    with pytest.raises(Exception, match="INVALID_REQUEST"):
+        save(120, None)
+    assert all(row["corrected"] is None for row in query(account, "repairs")["rows"])
+    save(120, 115)
+    chart = query(account)["result"]
+    assert chart["invalid_asset_count"] == 0
+    assert chart["points"][-1]["account_return"] == pytest.approx(0.15)
+    assert chart["points"][-1]["portfolio_return"] == pytest.approx(0.2)
+    save(125, 116)
+    rows = query(account, "repairs")["rows"]
+    assert [(row["original"], row["corrected"]) for row in rows[-2:]] == [(None, 116), (110, 125)]
+    with pytest.raises(require_native_store().NativeError, match="降级会丢失"):
+        native_store_call(account, "migration_downgrade", {"public": "0039"})
+    save(None, None)
+    chart = query(account)["result"]
+    assert chart["invalid_asset_count"] == 1
+    assert chart["points"][-1]["portfolio_return"] == pytest.approx(0.1)
+    assert all(row["corrected"] is None for row in query(account, "repairs")["rows"])
+    assert_full_replay(account)
+
+
+def test_migrate_closed_asset_gap_without_rewriting_failed_records(account):
+    sql(account, "UPDATE account SET trade_channel='ctp'")
+    closed = {"status": "NOOP", "reason_code": "COMMON.SESSION.CLOSED"}
+    detail = "行情等待超时: ['m2701']; {'m2701': {'reason': 'stale_exchange_time'}}"
+    for i, total in enumerate((100, None, 100, None, 101)):
+        success = total is not None
+        persist_record_fixture(
+            account,
+            {
+                "account_id": 1,
+                "execution_id": f"night-{i}",
+                "created_at": f"2026-01-02T15:{i * 10:02}:00Z",
+                "is_success": int(success),
+                "input_id": f"in-{i}",
+                "result_input_id": f"out-{i}",
+                "raw_input": {"curr_target": {}} if success else None,
+                "raw_result": {
+                    **closed,
+                    "channel_type": "ctp",
+                    "symbol_results": {"m2701": closed},
+                    "account_assets": {"total_asset": total, "currency": "CNY", "source": "real", "positions": []},
+                }
+                if success
+                else {"status": "FAILED", "technical_detail": detail},
+            },
+        )
+    native_store_call(account, "migration_downgrade", {"public": "0039"})
+    initialize_native_database(account)
+    initialize_native_database(account)
+    assert sql(
+        account,
+        """SELECT e.execution_id,e.status,e.technical_detail,s.execution_id
+        FROM execution_asset_reference ref JOIN executerecord e ON e.id=ref.record_id
+        JOIN account_asset_snapshot s ON s.id=ref.snapshot_id""",
+    ) == [("night-1", "FAILED", detail, "night-0")]
+    assert sql(account, "SELECT count(*) FROM account_asset_snapshot") == [(3,)]
+    assert sql(account, "PRAGMA foreign_key_check") == []
+    with pytest.raises(Exception, match="降级"):
+        native_store_call(account, "migration_downgrade", {"public": "0039"})

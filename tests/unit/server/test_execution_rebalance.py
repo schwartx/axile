@@ -97,10 +97,11 @@ def _stub_intent_promotion(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, i
         assert name == "execution_read"
         if request["op"] == "last_target":
             return {"present": False, "target": None}
-        assert request["op"] == "pending_positions"
+        assert request["op"] in {"pending_positions", "pending_order_terminals"}
         return {}
 
     monkeypatch.setattr(rebalance_execution, "native_operation", read)
+    monkeypatch.setattr(rebalance_execution, "latest_asset_snapshot", AsyncMock(return_value=None))
     return calls
 
 
@@ -110,7 +111,7 @@ def test_rebalance_keeps_previous_target_out_of_tq_worker_input(monkeypatch):
         account_config={"account_mode": "kq", "tq_username": "test", "tq_password": "test"},
     )
     previous = {"c2611": -3, "fu2611": 1, "zn2611": 1}
-    read = AsyncMock(side_effect=[{"present": True, "target": previous}, {}])
+    read = AsyncMock(side_effect=[{"present": True, "target": previous}, {}, {}])
     append_record = AsyncMock(return_value={"record_id": 1, "is_success": 1})
     manager = SimpleNamespace(execute_trade=AsyncMock(return_value=(None, {"curr_target": {"c2701": -3}})))
     monkeypatch.setattr(rebalance_execution, "native_operation", read)
@@ -122,6 +123,7 @@ def test_rebalance_keeps_previous_target_out_of_tq_worker_input(monkeypatch):
 
     assert read.await_args_list == [
         call("execution_read", {"op": "last_target", "account_id": account.id}),
+        call("execution_read", {"op": "pending_order_terminals", "account_id": account.id}),
         call("execution_read", {"op": "pending_positions", "account_id": account.id}),
     ]
     actual = manager.execute_trade.call_args.kwargs
@@ -1182,3 +1184,40 @@ def test_rebalance_retry_reuses_only_complete_owned_target(monkeypatch, invalid)
         assert trade.await_args.kwargs["portfolio_id"] is None
     resolve.assert_not_awaited()
     append.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("targets", "held", "skip"),
+    [
+        ({}, "c2701", True),
+        ({"m2701": 1}, "c2701", True),
+        ({"ag2701": 1}, "c2701", False),
+        ({}, "ag2701", False),
+        ({}, None, False),
+    ],
+)
+def test_ctp_closed_snapshot_reference(monkeypatch, targets, held, skip):
+    monkeypatch.setattr(rebalance_execution, "clock_now", lambda tz: datetime(2026, 12, 2, 23, 15, tzinfo=tz))
+    snapshot = {"id": 42, "assets": {"positions": [{"symbol": held, "volume": 2}]}} if held else None
+    monkeypatch.setattr(rebalance_execution, "latest_asset_snapshot", AsyncMock(return_value=snapshot))
+    manager = SimpleNamespace(execute_trade=AsyncMock(return_value=(None, {})))
+    monkeypatch.setattr(rebalance_execution, "get_worker_backend_manager", lambda: manager)
+    save = AsyncMock(return_value={"record_id": 1})
+    monkeypatch.setattr(rebalance_execution, "append_success_execute_record", save)
+    monkeypatch.setattr(
+        rebalance_execution,
+        "append_execute_record_from_output",
+        AsyncMock(return_value={"record_id": 1, "is_success": 1}),
+    )
+    asyncio.run(
+        rebalance_execution.trade(build_account(), targets, execution_id="closed", portfolio_closed_symbols=["rb2705"])
+    )
+    if skip:
+        manager.execute_trade.assert_not_awaited()
+        assert save.await_args.kwargs["asset_snapshot_id"] == 42
+        result = save.await_args.args[2]
+        assert result["status"] == "NOOP" and "account_assets" not in result
+        assert set(result["symbol_results"]) == {"rb2705", held, *targets}
+    else:
+        manager.execute_trade.assert_awaited_once()
+        save.assert_not_awaited()

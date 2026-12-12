@@ -50,6 +50,7 @@ async def _persist_execute_record(
     raw_input: dict[str, object] | None,
     raw_result: dict[str, object],
     is_success: int,
+    asset_snapshot_id: int | None = None,
 ) -> dict[str, Any]:
     """一次原生事务提交终态、输入、结果事实与资产历史。"""
     request = {
@@ -62,6 +63,8 @@ async def _persist_execute_record(
         "input_id": str(uuid.uuid4()),
         "result_input_id": str(uuid.uuid4()),
     }
+    if asset_snapshot_id is not None:
+        request["asset_snapshot_id"] = asset_snapshot_id
     retrying = False
     while True:
         try:
@@ -233,6 +236,8 @@ async def append_success_execute_record(
     result: dict[str, object],
     execution_id: str | None = None,
     execution_kind: ExecutionKind | None = None,
+    *,
+    asset_snapshot_id: int | None = None,
 ) -> dict[str, Any]:
     """
     添加成功的执行记录.
@@ -266,6 +271,7 @@ async def append_success_execute_record(
         raw_input=raw_input,
         raw_result=persisted_raw_result,
         is_success=1,
+        asset_snapshot_id=asset_snapshot_id,
     )
 
 
