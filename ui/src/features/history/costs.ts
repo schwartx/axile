@@ -10,7 +10,11 @@ const preciseAmountFormatter = new Intl.NumberFormat('zh-CN', { maximumFractionD
 
 export const amount = (value: number | null) => value == null ? '—' : (Math.abs(value) < 0.01 ? preciseAmountFormatter : amountFormatter).format(value)
 export const quantityText = (value: number | null) => value == null ? '—' : value.toLocaleString('zh-CN', { maximumFractionDigits: 8 })
-export const feeText = (summary: CostSummary) => Object.entries(summary.fees).map(([currency, value]) => `${amount(value)} ${displayCurrencyUnit(currency)}`).join(' · ') || '—'
+export function feeText(summary: { fees: Record<string, number>; feeCovered: number | null; count: number | null }) {
+  const known = Object.entries(summary.fees).map(([currency, value]) => `${amount(value)} ${displayCurrencyUnit(currency)}`).join(' · ')
+  if (!known) return '—'
+  return summary.feeCovered != null && summary.count != null && summary.feeCovered < summary.count ? `${known} · 另有 ${summary.count - summary.feeCovered} 笔未知` : known
+}
 export const coverageText = (summary: CostSummary) => summary.coverage == null
   ? `${summary.covered}/${summary.count} 笔有效` : `${(summary.coverage * 100).toFixed(1)}% 成交额覆盖`
 

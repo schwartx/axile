@@ -18,7 +18,7 @@ mod quantity_targets;
 mod single_maker;
 mod structured;
 
-pub const PUBLIC_HEAD: &str = "0040";
+pub const PUBLIC_HEAD: &str = "0041";
 pub const PRIVATE_HEAD: &str = "axon_0001";
 
 const PUBLIC_VERSION_TABLE: &str = "alembic_version";
@@ -31,7 +31,8 @@ const ARCHIVAL_REVISION: u32 = 36;
 const CASH_FLOW_REVISION: u32 = 37;
 const MULTIPLIER_REVISION: u32 = 38;
 const QUOTE_REVISION: u32 = 39;
-const PUBLIC_HEAD_NUMBER: u32 = 40;
+const ASSET_REVISION: u32 = 40;
+const PUBLIC_HEAD_NUMBER: u32 = 41;
 
 fn invalid(message: impl Into<String>) -> AnalysisError {
     AnalysisError::new("MIGRATION_VALUE", message)
@@ -109,6 +110,7 @@ impl<'a> Policy<'a> {
                             | CASH_FLOW_REVISION
                             | MULTIPLIER_REVISION
                             | QUOTE_REVISION
+                            | ASSET_REVISION
                             | PUBLIC_HEAD_NUMBER
                     )
                 })
@@ -132,10 +134,10 @@ impl<'a> Policy<'a> {
     fn target_error(&self) -> AnalysisError {
         if self.codes.is_some() {
             invalid(
-                "supported targets: public 0033/0034/0035/0036/0037/0038/0039/0040, private base/axon_0001",
+                "supported targets: public 0033/0034/0035/0036/0037/0038/0039/0040/0041, private base/axon_0001",
             )
         } else {
-            invalid("supported targets: public 0033/0034/0035/0036/0037/0038/0039/0040")
+            invalid("supported targets: public 0033/0034/0035/0036/0037/0038/0039/0040/0041")
         }
     }
 }
@@ -318,6 +320,11 @@ fn state(connection: Option<&Connection>) -> Result<State, AnalysisError> {
             }
             if number == PUBLIC_HEAD_NUMBER {
                 connection
+                    .prepare("SELECT record_id,fee_key,amount FROM account_manual_fee LIMIT 0")
+                    .map_err(sql)?;
+            }
+            if number >= ASSET_REVISION {
+                connection
                     .prepare("SELECT record_id,snapshot_id FROM execution_asset_reference LIMIT 0")
                     .map_err(sql)?;
                 connection.prepare("SELECT account_id,observed_at_us,total_asset FROM account_manual_asset LIMIT 0").map_err(sql)?;
@@ -448,18 +455,31 @@ fn move_public(
                 .map_err(sql)?;
             current.public = QUOTE_REVISION;
         }
-        if current.public == QUOTE_REVISION && target == PUBLIC_HEAD_NUMBER {
+        if current.public == QUOTE_REVISION && target >= ASSET_REVISION {
             connection
                 .execute_batch(include_str!("migrations/manual_assets.sql"))
                 .map_err(sql)?;
             connection
                 .execute_batch(include_str!("migrations/closed_assets.sql"))
                 .map_err(sql)?;
+            current.public = ASSET_REVISION;
+        }
+        if current.public == ASSET_REVISION && target == PUBLIC_HEAD_NUMBER {
+            connection
+                .execute_batch(include_str!("migrations/manual_fees.sql"))
+                .map_err(sql)?;
             current.public = PUBLIC_HEAD_NUMBER;
         }
     } else {
         // 0037 already supports the repaired values; retain verified facts on downgrade.
         if current.public == PUBLIC_HEAD_NUMBER {
+            check_manual_fees_empty(connection)?;
+            connection
+                .execute_batch("DROP TABLE account_manual_fee")
+                .map_err(sql)?;
+            current.public = ASSET_REVISION;
+        }
+        if current.public == ASSET_REVISION && target < ASSET_REVISION {
             check_manual_assets_empty(connection)?;
             connection
                 .execute_batch(
@@ -502,7 +522,7 @@ fn move_public(
         }
     }
     if current.public != target {
-        return Err(invalid("supported migration paths: 0033 through 0040"));
+        return Err(invalid("supported migration paths: 0033 through 0041"));
     }
     current.public = target;
     stamp(
@@ -567,6 +587,18 @@ pub fn migration_check(path: &str, request: &Value) -> Result<Value, AnalysisErr
     })
 }
 
+fn check_manual_fees_empty(connection: &Connection) -> Result<(), AnalysisError> {
+    if connection
+        .query_row("SELECT EXISTS(SELECT 1 FROM account_manual_fee)", [], |r| {
+            r.get::<_, bool>(0)
+        })
+        .map_err(sql)?
+    {
+        return Err(invalid("已修正手续费，降级会丢失修正记录，请先撤销修正"));
+    }
+    Ok(())
+}
+
 fn check_manual_assets_empty(connection: &Connection) -> Result<(), AnalysisError> {
     if connection
         .query_row(
@@ -617,6 +649,9 @@ fn scan(
     result: &mut Value,
 ) -> Result<(), AnalysisError> {
     if current.public == PUBLIC_HEAD_NUMBER && targets.public < PUBLIC_HEAD_NUMBER {
+        check_manual_fees_empty(connection)?;
+    }
+    if current.public >= ASSET_REVISION && targets.public < ASSET_REVISION {
         check_manual_assets_empty(connection)?;
     }
     if current.public >= QUOTE_REVISION && targets.public < QUOTE_REVISION {
@@ -658,7 +693,7 @@ pub fn migration_upgrade(path: &str, request: &Value) -> Result<Value, AnalysisE
         let current = state(connection)?;
         if current.public == 0 && targets.public < STRUCTURED_REVISION {
             return Err(invalid(
-                "empty databases can only be initialized at 0034/0035/0036/0037/0038/0039/0040",
+                "empty databases can only be initialized at 0034/0035/0036/0037/0038/0039/0040/0041",
             ));
         }
         if current.public == BASELINE_REVISION && targets.public >= STRUCTURED_REVISION {
@@ -1104,7 +1139,7 @@ mod tests {
     #[test]
     fn targets_only_allow_the_published_baseline_and_final_revision() {
         for target in [
-            "0033", "0034", "0035", "0036", "0037", "0038", "0039", "0040", "head",
+            "0033", "0034", "0035", "0036", "0037", "0038", "0039", "0040", "0041", "head",
         ] {
             let request = dual_request(target, "head");
             assert!(Policy::parse(&request)
@@ -1112,7 +1147,7 @@ mod tests {
                 .targets(&request, true)
                 .is_ok());
         }
-        for target in ["base", "0001", "0032", "0041"] {
+        for target in ["base", "0001", "0032", "0042"] {
             let request = dual_request(target, "base");
             assert!(Policy::parse(&request)
                 .unwrap()

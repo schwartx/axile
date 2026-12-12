@@ -405,7 +405,7 @@ function CanvasPerformanceChart({ expanded, data, executionIndex, daily, backtes
   }
 
   return <div data-testid="performance-workbench" className="min-w-0">
-    <div className="flex flex-wrap items-center justify-between gap-x-3 px-1 py-1.5 @sm:px-3">
+    <div className="flex flex-wrap items-center justify-between gap-x-3 px-1 @sm:px-3">
       <div data-testid="performance-returns" role="group" aria-label="收益读数" className="flex flex-wrap items-center gap-x-3 text-xs text-ink-2 tabular-nums @sm:gap-x-5">
         {RETURN_LABELS.map((label, index) => {
           if (index > 0 && !hasComparison) return null

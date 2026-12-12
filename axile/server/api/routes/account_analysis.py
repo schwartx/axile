@@ -119,7 +119,7 @@ async def refresh(account_id: AccountId):
 
 @router.get("/analysis/{account_id}/repairs", response_model=None)
 async def get_repairs(account_id: AccountId, query: Annotated[AnalysisQuery, Depends(query_params(AnalysisQuery))]):
-    """按需读取可修正的历史行情和账户资产。"""
+    """按需读取可修正的历史行情、账户资产和手续费。"""
     return await _query(account_id, "repairs", **to_payload(query))
 
 
@@ -145,14 +145,26 @@ class ManualAsset:
 
 
 @dataclass(kw_only=True)
+class ManualFee:
+    """一次执行中同一组成交的手续费合计。"""
+
+    record_id: int
+    fee_key: str
+    amount: float | None
+
+    __forbid_unknown__ = True
+
+
+@dataclass(kw_only=True)
 class ManualQuotes(AnalysisQuery):
-    """绑定绩效版本的行情补录。"""
+    """绑定绩效版本的历史修正。"""
 
     quotes: list[ManualQuote] = field(default_factory=list)
     assets: list[ManualAsset] = field(default_factory=list)
+    fees: list[ManualFee] = field(default_factory=list)
 
 
 @router.post("/analysis/{account_id}/quotes", status_code=202, response_model=None)
 async def save_quotes(account_id: AccountId, body: Annotated[ManualQuotes, Depends(json_body(ManualQuotes))]):
-    """保存或撤销行情与资产修正，并在同一事务中请求重算。"""
+    """保存或撤销历史修正，并在同一事务中请求重算。"""
     return await _query(account_id, "save_quotes", **to_payload(body))

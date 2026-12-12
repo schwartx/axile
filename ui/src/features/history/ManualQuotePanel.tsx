@@ -3,12 +3,17 @@ import { CenteredModal } from '@/components/ui/CenteredModal'
 import { StepperNumberInput } from '@/components/ui/StepperNumberInput'
 import { Segmented } from '@/components/ui/Segmented'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
-import { shanghaiLabel } from '@/features/history/costs'
+import { shanghaiLabel, quantityText } from '@/features/history/costs'
 import type { ChartSelection } from '@/features/history/chartModel'
 import { getPerformanceRepairs, savePerformanceRepairs, type AnalysisChart, type RepairRow } from '@/lib/api/performance'
 
 type Filter = 'missing' | 'corrected' | 'all'
-type Kind = 'quote' | 'asset'
+type Kind = 'quote' | 'asset' | 'fee'
+const repairTypes = [
+  { value: 'quote', label: '行情' },
+  { value: 'asset', label: '账户资产' },
+  { value: 'fee', label: '手续费' },
+] as const
 const PAGE_SIZE = 80
 
 function quoteTime(time: string) {
@@ -24,12 +29,13 @@ function selected(row: RepairRow, selection: ChartSelection) {
   return time > selection.start && time <= selection.end
 }
 
-const key = (row: RepairRow) => `${row.record_id}:${row.symbol ?? ''}`
+const kindOf = (row: RepairRow): Kind => row.fee_key ? 'fee' : row.symbol === null ? 'asset' : 'quote'
+const key = (row: RepairRow) => `${kindOf(row)}:${row.record_id}:${row.fee_key ?? row.symbol ?? ''}`
 const missing = (row: RepairRow) => row.original === null && row.corrected === null
-const invalid = (row: RepairRow, value: number) => !Number.isFinite(value) || (row.symbol !== null && value <= 0)
+const invalid = (row: RepairRow, value: number) => !Number.isFinite(value) || (kindOf(row) === 'quote' && value <= 0)
 
 function initialFilter(rows: RepairRow[], kind: Kind): Filter {
-  const scope = rows.filter(row => (row.symbol === null) === (kind === 'asset'))
+  const scope = rows.filter(row => kindOf(row) === kind)
   if (scope.some(missing)) return 'missing'
   return scope.some(row => row.corrected !== null) ? 'corrected' : 'all'
 }
@@ -48,6 +54,8 @@ export function ManualQuotePanel({ chart, accountId, accountName, symbol, select
   const [saved, setSaved] = useState(false)
   const [error, setError] = useState<unknown>(null)
   const assets = kind === 'asset'
+  const fees = kind === 'fee'
+  const field = fees ? '手续费' : assets ? '资产' : '价格'
   const open = async () => {
     const controller = new AbortController()
     setRequest(controller)
@@ -60,8 +68,8 @@ export function ManualQuotePanel({ chart, accountId, accountName, symbol, select
       const result = await getPerformanceRepairs(accountId, chart.version, chart.range, controller.signal)
       if (controller.signal.aborted) return
       const scope = result.rows.filter(row => (!row.symbol || !symbol || row.symbol === symbol) && selected(row, selection))
-      const quotes = scope.filter(row => row.symbol !== null)
-      const tab = !quotes.length || (!quotes.some(missing) && scope.some(missing)) ? 'asset' : 'quote'
+      const tab = repairTypes.find(({ value }) => scope.some(row => kindOf(row) === value && missing(row)))?.value
+        ?? repairTypes.find(({ value }) => scope.some(row => kindOf(row) === value))?.value ?? 'quote'
       setKind(tab)
       setFilter(initialFilter(scope, tab))
       setRows(scope)
@@ -69,10 +77,10 @@ export function ManualQuotePanel({ chart, accountId, accountName, symbol, select
   }
   const visible = useMemo(() => {
     const query = search.trim().toLowerCase()
-    return (rows ?? []).filter(row => (row.symbol === null) === assets &&
+    return (rows ?? []).filter(row => kindOf(row) === kind &&
       (filter === 'all' || (filter === 'missing' ? missing(row) : row.corrected !== null)) &&
       (!query || `${row.symbol ?? ''} ${quoteTime(row.time)}`.toLowerCase().includes(query)))
-  }, [rows, assets, filter, search])
+  }, [rows, kind, filter, search])
   const edits = (rows ?? []).flatMap(row => {
     const raw = draft[key(row)]
     if (raw === undefined || (raw?.trim() === '' && row.corrected === null)) return []
@@ -98,16 +106,16 @@ export function ManualQuotePanel({ chart, accountId, accountName, symbol, select
   const pages = Math.ceil(visible.length / PAGE_SIZE)
   const batch = visible.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE)
   return <>
-    <button className="min-h-7 text-sm text-accent hover:underline" onClick={() => void open()}>修复</button>
+    <button className="min-h-7 text-sm text-warn hover:underline" onClick={() => void open()}>修复</button>
     <CenteredModal open={!!request} title="修复" subtitle={accountName}
       onClose={close} closeDisabled={saving} widthClassName="w-[660px] h-[min(720px,86dvh)]" scrollBody={false}
       footer={<div className="mx-[22px] flex flex-wrap items-center justify-end gap-2 border-t border-line py-3 text-sm">
-        <span className="mr-auto text-xs text-ink-2">{invalidEdit ? <span className="text-warn">{invalidEdit.row.symbol ? '行情须为正数' : '请填写有效资产金额'}</span> : edits.length ? `待保存 ${edits.length} 条` : '仅修正历史绩效，保留原始记录'}</span>
+        <span className="mr-auto text-xs text-ink-2">{invalidEdit ? <span className="text-warn">{invalidEdit.row.fee_key ? '请填写有效手续费' : invalidEdit.row.symbol ? '行情须为正数' : '请填写有效资产金额'}</span> : edits.length ? `待保存 ${edits.length} 条` : '仅修正历史绩效，保留原始记录'}</span>
         <button disabled={saving} onClick={close} className="rounded-lg border border-line px-4 py-2 text-ink-2 hover:bg-fill">取消</button>
         <button disabled={!canSave} onClick={() => void save()} className="rounded-lg bg-neutral-solid px-4 py-2 font-semibold text-on-neutral disabled:opacity-45">{saving ? '保存中…' : '保存并重算'}</button>
       </div>}>
       <div className="flex flex-wrap items-center justify-between gap-2 pb-3">
-        <Segmented<Kind> ariaLabel="修复数据类型" value={kind} options={[{ value: 'quote', label: '行情' }, { value: 'asset', label: '账户资产' }]}
+        <Segmented<Kind> ariaLabel="修复数据类型" value={kind} options={repairTypes.filter(item => item.value !== 'fee' || rows?.some(row => row.fee_key))}
           onChange={value => { setKind(value); setFilter(initialFilter(rows ?? [], value)); setSearch(''); setPage(0) }} />
         <Segmented<Filter> size="sm" ariaLabel="数据状态" value={filter} options={[{ value: 'missing', label: '缺失' }, { value: 'corrected', label: '已修正' }, { value: 'all', label: '全部' }]}
           onChange={value => { setFilter(value); setPage(0) }} />
@@ -122,6 +130,7 @@ export function ManualQuotePanel({ chart, accountId, accountName, symbol, select
           <button disabled={page + 1 === pages} className="disabled:opacity-45" onClick={() => setPage(page + 1)}>下一页</button>
         </>}
       </div>
+      {fees && <p className="pb-2 text-xs text-ink-2">请按结算单核对同一次执行、同一合约和开平方向的手续费。多笔成交填写本行合计。</p>}
       <div key={`${kind}:${filter}:${page}:${search}`} className="quiet-scrollbar isolate min-h-0 flex-1 overflow-auto overscroll-contain border-t border-line">
         {!batch.length && !error && <p className="py-10 text-center text-sm text-ink-2">{!rows ? '正在读取…' : filter === 'missing' && !search ? '当前范围没有缺失记录' : '没有匹配记录'}</p>}
         {!!batch.length && <table className="w-full text-left text-xs tabular-nums">
@@ -129,8 +138,8 @@ export function ManualQuotePanel({ chart, accountId, accountName, symbol, select
             <tr className="h-8">
               {!assets && <th className="px-1 font-normal">合约</th>}
               <th className="px-1 font-normal">时间（上海）</th>
-              <th className="px-2 text-right font-normal">{assets ? '原始资产' : '原始价格'}</th>
-              <th className="w-[166px] px-2 text-center font-normal">{assets ? '修正资产' : '修正价格'}</th>
+              <th className="px-2 text-right font-normal">{fees ? '核算手续费' : `原始${field}`}</th>
+              <th className="w-[166px] px-2 text-center font-normal">修正{field}{fees && batch[0]?.currency && `（${batch[0].currency}）`}</th>
               <th className="w-12"><span className="sr-only">操作</span></th>
             </tr>
           </thead>
@@ -139,19 +148,20 @@ export function ManualQuotePanel({ chart, accountId, accountName, symbol, select
             const [day, time] = quoteTime(row.time).split(' ')
             const undo = draft[id] === null
             const raw = undo ? '' : draft[id] ?? String(row.corrected ?? '')
-            const label = `${day} ${time} ${row.symbol ?? '账户资产'}`
+            const label = `${day} ${time} ${row.symbol ?? '账户资产'}${fees ? ` ${row.action} 手续费` : ''}`
             const change = (value: string | null) => setDraft(current => ({ ...current, [id]: value }))
             return <Fragment key={id}>
               {(!index || !quoteTime(batch[index - 1].time).startsWith(day)) && <tr className="sticky top-8 z-[1] bg-surface">
                 <th colSpan={assets ? 4 : 5} className="px-1 py-1.5 font-medium">{day}</th>
               </tr>}
               <tr className="border-t border-line">
-                {!assets && <td className="px-1 font-medium">{row.symbol}</td>}
-                <td className="whitespace-nowrap px-1 py-2 text-ink-2">{time}</td>
-                <td className="px-2 text-right">{row.original ?? <span className="text-warn">缺失</span>}</td>
+                {!assets && <td className="px-1 font-medium">{row.symbol}{fees && <span className="ml-1.5 font-normal text-ink-2">{row.action}{(row.count ?? 0) > 1 && ` · ${row.count} 笔`}</span>}</td>}
+                <td className="whitespace-nowrap px-1 py-2 text-ink-2">{fees ? time.slice(0, 8) : time}{fees && <span className="ml-1.5 text-ink-3">#{row.record_id}</span>}</td>
+                <td className="px-2 text-right">{row.original === null ? <span className="text-warn">缺失</span> :
+                  fees ? <>{quantityText(row.original)}<span className="ml-1 text-ink-3">{row.source === 'account' ? '资金' : '持仓'}</span></> : row.original}</td>
                 <td className="px-2 py-1.5">
                   {undo ? <span className="block text-center text-ink-2">待撤销</span> :
-                    <StepperNumberInput size="sm" decimal step={0.01} min={assets ? undefined : 0} exclusiveMin={!assets} selectOnFocus stepButtonTabIndex={-1} disabled={saving}
+                    <StepperNumberInput size="sm" decimal step={0.01} min={kind === 'quote' ? 0 : undefined} exclusiveMin={kind === 'quote'} selectOnFocus stepButtonTabIndex={-1} disabled={saving}
                       ariaLabel={label} value={raw} invalid={raw.trim() ? invalid(row, Number(raw)) : row.corrected !== null} onChange={change} />}
                 </td>
                 <td>{row.corrected !== null && <button disabled={saving} className="whitespace-nowrap text-accent hover:underline" aria-label={`${undo ? '保留' : '撤销'} ${label}`}

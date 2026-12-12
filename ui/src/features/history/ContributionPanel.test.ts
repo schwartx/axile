@@ -18,7 +18,7 @@ test('不完整的毛盈亏汇总明确标识，保留待核对与费用缺失�
   expect(html).toContain('区间数据不完整')
   expect(html).toContain('手续费未完整')
   expect(html).toContain('待核对')
-  expect(html).toContain('费用缺失')
+  expect(html).toContain('缺 3 笔费用')
   expect(html).toContain('3 笔费用未知')
   expect(html).toContain('aria-expanded="false"')
   expect(html).toContain('aria-hidden="true"')
@@ -43,7 +43,7 @@ test('真实零盈亏不显示缺失警告，费用缺失仍保留可用毛盈�
   expect(complete).toMatch(/aria-label="向下滚动品种贡献列表" tabindex="-1"/)
   const missingFee = render({ gross_pnl: 100, fee_missing: 1 })
   expect(missingFee).not.toContain('区间数据不完整')
-  expect(missingFee).toContain('费用缺失')
+  expect(missingFee).toContain('缺 1 笔费用')
   expect(missingFee).not.toContain('选择品种查看曲线')
   expect(missingFee).toContain('+100')
   const swatch = (html: string) => html.match(/stroke="var\(--color-chart-\d\)" stroke-dasharray="[^"]*"/)?.[0]

@@ -139,7 +139,72 @@ fn rows(c: &Connection, state: &State) -> Result<Vec<Repair>, AnalysisError> {
 }
 
 pub(super) fn repairs(c: &Connection, state: &State) -> Result<Value, AnalysisError> {
-    Ok(json!({"rows":rows(c,state)?}))
+    let mut rows = json!(rows(c, state)?);
+    for (record_id, time, fee) in fee_rows(c, state)? {
+        let mut row = json!(fee);
+        row["record_id"] = json!(record_id);
+        row["time"] = json!(time_us::format(time).map_err(|e| failure("ANALYSIS_FACTS", e))?);
+        rows.as_array_mut().unwrap().push(row);
+    }
+    Ok(json!({"rows":rows}))
+}
+
+fn fee_rows(
+    c: &Connection,
+    state: &State,
+) -> Result<Vec<(i64, i64, crate::ctp_fees::Fee)>, AnalysisError> {
+    let mut stmt=c.prepare("SELECT e.id,e.created_at_us FROM executerecord e WHERE e.account_id=?1 AND e.channel_type='ctp' AND e.result_staged=0 AND e.created_at_us BETWEEN ?2 AND ?3 AND EXISTS (SELECT 1 FROM business_trade t WHERE t.record_id=e.id) ORDER BY e.created_at_us,e.id").map_err(sql)?;
+    let mut cursor = stmt
+        .query(params![
+            state.account_id,
+            range_start(c, state)?,
+            state.last_time
+        ])
+        .map_err(sql)?;
+    let mut result = Vec::new();
+    while let Some(row) = cursor.next().map_err(sql)? {
+        let record = row.get(0).map_err(sql)?;
+        let time: i64 = row.get(1).map_err(sql)?;
+        for fee in crate::ctp_fees::resolve(c, record).map_err(sql)? {
+            result.push((record, time, fee));
+        }
+    }
+    Ok(result)
+}
+
+struct FeeEdit {
+    record: i64,
+    key: String,
+    amount: Option<f64>,
+}
+fn fee_changes(c: &Connection, state: &State, q: &Value) -> Result<Vec<FeeEdit>, AnalysisError> {
+    let Some(edits) = q["fees"].as_array().filter(|e| !e.is_empty()) else {
+        return Ok(Vec::new());
+    };
+    let mut allowed = fee_rows(c, state)?
+        .into_iter()
+        .map(|(id, _, fee)| ((id, fee.fee_key), fee.corrected))
+        .collect::<BTreeMap<_, _>>();
+    edits
+        .iter()
+        .map(|edit| {
+            let record = edit["record_id"].as_i64().unwrap_or_default();
+            let key = edit["fee_key"].as_str().unwrap_or_default().to_owned();
+            let previous = allowed
+                .remove(&(record, key.clone()))
+                .ok_or_else(|| failure("INVALID_REQUEST", "手续费不属于当前绩效范围或重复提交"))?;
+            let amount = match edit.get("amount") {
+                Some(Value::Null) if previous.is_some() => None,
+                Some(v) if v.as_f64().is_some_and(f64::is_finite) => v.as_f64(),
+                _ => return Err(failure("INVALID_REQUEST", "请填写有效手续费或撤销已有修正")),
+            };
+            Ok(FeeEdit {
+                record,
+                key,
+                amount,
+            })
+        })
+        .collect()
 }
 
 struct Change {
@@ -149,6 +214,12 @@ struct Change {
 }
 
 fn changes(c: &Connection, state: &State, q: &Value) -> Result<Vec<Change>, AnalysisError> {
+    if !["quotes", "assets"]
+        .iter()
+        .any(|k| q[*k].as_array().is_some_and(|edits| !edits.is_empty()))
+    {
+        return Ok(Vec::new());
+    }
     let mut allowed = rows(c, state)?
         .into_iter()
         .map(|r| ((r.time, r.symbol), r.corrected))
@@ -183,9 +254,7 @@ fn changes(c: &Connection, state: &State, q: &Value) -> Result<Vec<Change>, Anal
             });
         }
     }
-    if changes.is_empty() {
-        return Err(failure("INVALID_REQUEST", "没有需要保存的修正"));
-    }
+
     Ok(changes)
 }
 
@@ -196,12 +265,27 @@ pub(crate) fn save(path: &str, q: &Value) -> Result<Value, AnalysisError> {
     let range = q["range"].as_str().unwrap_or("all");
     let version = q["version"].as_str().unwrap_or("");
     // Validate the historical scan outside the writer lock, then recheck the revision.
-    let edits = crate::with_read_snapshot(Path::new(path), |c| {
-        changes(c, &read::guard(c, account, version, range)?, q)
+    let (edits, fees) = crate::with_read_snapshot(Path::new(path), |c| {
+        let state = read::guard(c, account, version, range)?;
+        Ok((changes(c, &state, q)?, fee_changes(c, &state, q)?))
     })?;
+    if edits.is_empty() && fees.is_empty() {
+        return Err(failure("INVALID_REQUEST", "没有需要保存的修正"));
+    }
     let c = writer_scope::open_writer(Path::new(path))?;
     writer_scope::immediate(&c, || {
         read::guard(&c, account, version, range)?;
+        for edit in fees {
+            if let Some(amount) = edit.amount {
+                c.execute("INSERT INTO account_manual_fee(record_id,fee_key,amount) VALUES(?1,?2,?3) ON CONFLICT(record_id,fee_key) DO UPDATE SET amount=excluded.amount",params![edit.record,edit.key,amount]).map_err(sql)?;
+            } else {
+                c.execute(
+                    "DELETE FROM account_manual_fee WHERE record_id=?1 AND fee_key=?2",
+                    params![edit.record, edit.key],
+                )
+                .map_err(sql)?;
+            }
+        }
         for edit in edits {
             let t = edit.time;
             match (edit.symbol,edit.value) {

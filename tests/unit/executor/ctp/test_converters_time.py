@@ -264,3 +264,27 @@ def test_order_never_uses_limit_price_as_average_and_preserves_native_conditions
     assert order.extra["hedge_flag"] == "3"
     assert order.extra["time_condition"] == "3"
     assert order.extra["native_update_time"] == "10:01:02"
+
+
+def test_commission_survives_flat_position_without_changing_holdings():
+    account = dict(Commission=3.25, CurrencyID="CNY", TradingDay="20261208")
+    flat = dict(
+        InstrumentID="rb2705",
+        PosiDirection="2",
+        Position=0,
+        TradingDay="20261208",
+        ExchangeID="SHFE",
+        HedgeFlag="1",
+        OpenVolume=0,
+        CloseVolume=1,
+        OpenAmount=0,
+        CloseAmount=30200,
+        Commission=0,
+    )
+    assets = account_to_unified(account, [flat], {"rb2705": {"VolumeMultiple": 10}})
+    assert not assets.positions
+    assert assets.extra["commission"] == 3.25
+    assert assets.extra["commission_currency"] == "CNY"
+    (fee,) = assets.extra["closed_position_fees"]
+    assert fee["commission"] == 0 and fee["close_volume"] == 1 and fee["symbol"] == "rb2705"
+    assert "commission" not in account_to_unified({}, [], {}).extra

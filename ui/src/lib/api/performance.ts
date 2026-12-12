@@ -176,6 +176,11 @@ export interface ContributionObservation {
 export interface QuoteGap { time: string; symbol: string; record_id: number }
 
 export interface RepairRow {
+  fee_key?: string
+  action?: string
+  count?: number
+  currency?: string
+  source?: 'position' | 'account' | 'missing'
   record_id: number
   time: string
   symbol: string | null
@@ -188,7 +193,8 @@ export function getPerformanceRepairs(id: number, version: string, range: Perfor
 }
 
 export function savePerformanceRepairs(id: number, version: string, range: PerformanceRange, edits: Array<{ row: RepairRow; value: number | null }>) {
-  const quotes = edits.filter(({ row }) => row.symbol !== null).map(({ row, value }) => ({ time: row.time, symbol: row.symbol, price: value }))
+  const fees = edits.filter(({ row }) => row.fee_key).map(({ row, value }) => ({ record_id: row.record_id, fee_key: row.fee_key, amount: value }))
+  const quotes = edits.filter(({ row }) => !row.fee_key && row.symbol !== null).map(({ row, value }) => ({ time: row.time, symbol: row.symbol, price: value }))
   const assets = edits.filter(({ row }) => row.symbol === null).map(({ row, value }) => ({ time: row.time, total_asset: value }))
-  return apiSend('POST', `/account/analysis/${id}/quotes`, { version, range, quotes, assets })
+  return apiSend('POST', `/account/analysis/${id}/quotes`, { version, range, quotes, assets, fees })
 }

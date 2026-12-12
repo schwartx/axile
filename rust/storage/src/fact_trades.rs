@@ -22,6 +22,7 @@ pub(crate) struct Trade {
     pub loss_bp: Option<f64>,
     pub fee: Option<f64>,
     pub fee_currency: Option<String>,
+    pub fee_group: Option<axile_analysis_core::cost::GroupFee>,
 }
 
 fn timestamp(value: i64) -> Option<(i64, String)> {
@@ -30,19 +31,21 @@ fn timestamp(value: i64) -> Option<(i64, String)> {
 }
 
 pub(crate) struct TradeReader<'a> {
+    connection: &'a Connection,
     statement: Statement<'a>,
 }
 
 impl<'a> TradeReader<'a> {
     pub(crate) fn new(connection: &'a Connection) -> rusqlite::Result<Self> {
-        Ok(Self { statement: connection.prepare(
+        Ok(Self { connection,statement: connection.prepare(
             "SELECT s.map_key,t.trade_time_us,t.trade_price,t.trade_volume,z.unit_multiplier,
                 COALESCE((SELECT lower(o.direction) FROM execution_order o
                     WHERE o.record_id=t.record_id AND o.path=s.path || '/orders'
                         AND o.order_id=t.order_id ORDER BY o.ordinal DESC LIMIT 1),'none'),
                 CASE WHEN json_type(t.extra,'$.direction')='text' THEN json_extract(t.extra,'$.direction') END,
                 CASE WHEN json_type(t.extra,'$.commission') IN ('integer','real','text')
-                    THEN json_extract(t.extra,'$.commission') END,t.fee_currency
+                    THEN json_extract(t.extra,'$.commission') END,t.fee_currency,
+                CASE WHEN json_type(t.extra,'$.offset_flag') IS NOT NULL THEN t.collection_path || '/' || t.ordinal END
              FROM execution_symbol_result s
              JOIN business_trade_collection c ON c.record_id=s.record_id AND c.parent_path=s.path AND c.state='array'
              JOIN business_trade t ON t.record_id=c.record_id AND t.collection_path=c.path
@@ -83,9 +86,12 @@ impl<'a> TradeReader<'a> {
                     row.get::<_, Option<String>>(6)?,
                     row.get::<_, rusqlite::types::Value>(7)?,
                     row.get::<_, Option<String>>(8)?,
+                    row.get::<_, Option<String>>(9)?,
                 ))
             })
             .map_err(|error| error.to_string())?;
+        let connection = self.connection;
+        let mut resolved = None;
         rows.map(|row| {
             let (
                 symbol,
@@ -96,7 +102,8 @@ impl<'a> TradeReader<'a> {
                 order_side,
                 extra_side,
                 fee,
-                currency,
+                mut currency,
+                path,
             ) = row.map_err(|error| error.to_string())?;
             let side = if matches!(order_side.as_str(), "buy" | "sell") {
                 order_side
@@ -116,14 +123,31 @@ impl<'a> TradeReader<'a> {
             let parsed_time = raw_time.and_then(timestamp);
             let estimated = parsed_time.is_none();
             let (time, day) = parsed_time.unwrap_or_else(|| fallback.clone());
-            let fee = match fee {
+            let mut fee = match fee {
                 rusqlite::types::Value::Integer(value) => Some(value as f64),
                 rusqlite::types::Value::Real(value) => Some(value),
                 rusqlite::types::Value::Text(value) => value.parse().ok(),
                 _ => None,
             }
             .filter(|value: &f64| value.is_finite());
+            let mut fee_group = None;
+            if let Some(path) = path.filter(|_| fee.is_none()) {
+                if resolved.is_none() {
+                    resolved = Some(
+                        crate::ctp_fees::by_path(connection, record).map_err(|e| e.to_string())?,
+                    );
+                }
+                if let Some(group) = resolved.as_ref().and_then(|map| map.get(&path)) {
+                    if group.count == 1 {
+                        fee = Some(group.amount);
+                        currency = Some(group.currency.clone());
+                    } else {
+                        fee_group = Some(group.clone());
+                    }
+                }
+            }
             Ok(Trade {
+                fee_group,
                 symbol,
                 time,
                 day,
