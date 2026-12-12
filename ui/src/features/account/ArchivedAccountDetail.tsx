@@ -61,7 +61,7 @@ export function ArchivedAccountDetail({ account, onChanged }: {
           <div className="grid grid-cols-[5.5rem_minmax(0,1fr)] items-baseline gap-x-4 sm:grid-cols-[6rem_minmax(0,1fr)]">
             <dt className="text-ink-2">绑定组合</dt>
             <dd className="min-w-0 [overflow-wrap:anywhere]">{portfolio.data
-              ? <><Link className="text-ink-1 underline decoration-line underline-offset-4 hover:text-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent" to={`/portfolios/${portfolio.data.id}/edit`}>{portfolio.data.name}</Link>
+              ? <><Link className="text-ink-1 underline decoration-line underline-offset-4 hover:text-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent" to={`/portfolios/${portfolio.data.id}/edit`} state={{ portfolioAccountId: account.id }}>{portfolio.data.name}</Link>
                 {portfolio.data.archived_at && <span className="ml-2 text-xs text-ink-2">已归档</span>}</>
               : account.portfolio_id == null ? <span className="text-ink-2">未绑定</span> : `#${account.portfolio_id}`}</dd>
           </div>

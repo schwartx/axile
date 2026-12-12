@@ -3,10 +3,10 @@ import { ArchivedPortfolioDetail } from '@/features/portfolio/ArchivedPortfolioD
 import { ResizeHandle } from '@/components/ui/ResizeHandle'
 import { shanghaiLabel } from '@/features/history/costs'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useParams, useViewTransitionState } from 'react-router'
-import { Pencil, Play, RefreshCw, Zap } from 'lucide-react'
+import { createPortal } from 'react-dom'
+import { useLocation, useOutletContext, useParams, useViewTransitionState } from 'react-router'
+import { ChevronRight, CircleUserRound, Layers, Pencil, Play, RefreshCw, Zap } from 'lucide-react'
 import { Link } from '@/components/ui/nav'
-import { BackLink } from '@/components/ui/BackLink'
 import { Chip } from '@/components/ui/Card'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
@@ -66,6 +66,7 @@ function initialPanelSplit() {
  * 窄视口（<md）退化为单列堆叠，编辑器保底 420px 高、页面恢复滚动。
  */
 export function PortfolioEditPage() {
+  const pageHeader = useOutletContext<HTMLDivElement | null>()
   const { id } = useParams()
   const portfolioId = Number(id)
   const toast = useToastStore((state) => state.toast)
@@ -74,6 +75,8 @@ export function PortfolioEditPage() {
     intervalMs: 0,
   })
   const accounts = useDomainStore((state) => state.accounts)
+  const sourceId: number | undefined = useLocation().state?.portfolioAccountId
+  const source = accounts?.find(account => account.account_id === sourceId)
   const activeAccountId = useNavigationStore((state) => state.activeAccountId)
   const channels = useChannelCatalogStore((state) => state.channels)
   const refreshPortfolios = useDomainStore((state) => state.refreshPortfolios)
@@ -103,7 +106,6 @@ export function PortfolioEditPage() {
   const [followersOpen, setFollowersOpen] = useState(true)
   const [panelSplit, setPanelSplit] = useState(initialPanelSplit)
   const [resizingPanels, setResizingPanels] = useState(false)
-  const nameEditorRef = useRef<HTMLInputElement>(null)
   const editorRef = useRef<PythonEditorHandle>(null)
   const [editorStatus, setEditorStatus] = useState<HTMLDivElement | null>(null)
   const inspectorRef = useRef<HTMLDivElement>(null)
@@ -142,7 +144,7 @@ export function PortfolioEditPage() {
   )
 
   // 试跑状态机（与初始化向导共用）：上下文选择、结果、stale、Ctrl+Enter 的回调目标。
-  const calc = useCustomCalcValidation(code, head?.market, portfolioId, activeAccountId)
+  const calc = useCustomCalcValidation(code, head?.market, portfolioId, sourceId ?? activeAccountId)
   const quantityUnitForAccount = (accountId: number | null | undefined) =>
     portfolioQuantityUnit(channels ?? [], head?.market, accounts?.find((account) => account.account_id === accountId)?.trade_channel)
 
@@ -336,7 +338,36 @@ export function PortfolioEditPage() {
 
   return (
     <>
+    {pageHeader && createPortal(
+      <nav aria-label="组合页面导航" className="order-last flex w-full min-w-0 items-center gap-1 md:order-none md:mr-auto md:w-auto">
+        <Link to={sourceId == null ? '/portfolios' : `/accounts/${sourceId}`}
+          className="flex h-8 min-w-0 max-w-72 items-center gap-1.5 rounded-lg px-2 text-sm font-semibold text-ink-2 hover:bg-fill hover:text-ink-1 focus-visible:outline-2 focus-visible:outline-accent">
+          {sourceId == null ? <Layers size={16} aria-hidden className="shrink-0 text-accent" /> : <CircleUserRound size={16} aria-hidden className="shrink-0 text-accent" />}
+          <span className="truncate">{sourceId == null ? '所有组合' : source?.name ?? `账户 #${sourceId}`}</span>
+          {source && <Chip className="hidden shrink-0 font-normal sm:inline">{channelLabel(source.trade_channel, source.market)}</Chip>}
+        </Link>
+        <ChevronRight size={15} aria-hidden className="shrink-0 text-ink-3" />
+        <label className="flex h-8 min-w-0 cursor-text items-center gap-2 rounded-lg bg-fill px-2.5 focus-within:outline-2 focus-within:outline-accent">
+          <input type="text" aria-label="组合名称" title="编辑组合名称" value={name} spellCheck={false}
+            className="min-w-16 max-w-56 bg-transparent text-sm font-medium text-ink-1 outline-none [field-sizing:content]"
+            style={tDetail ? { viewTransitionName: portfolioNameVtName(portfolioId) } : undefined}
+            onChange={(event) => {
+              setName(event.currentTarget.value)
+              saveState.clearError()
+            }}
+            onKeyDown={(event) => {
+              if (event.key !== 'Enter' || event.nativeEvent.isComposing) return
+              event.preventDefault()
+              event.currentTarget.blur()
+            }}
+          />
+          {head?.market && <Chip className="max-w-32 shrink-0 truncate">{head.market}</Chip>}
+          <Pencil size={13} aria-hidden className="shrink-0 text-ink-3" />
+        </label>
+      </nav>, pageHeader,
+    )}
     {diff.modal}
+    <div className="workbench-frame">
     <PythonWorkbench
       storageKey={INSPECTOR_WIDTH_KEY}
       resizingPanels={resizingPanels}
@@ -353,54 +384,13 @@ export function PortfolioEditPage() {
           }`}
           style={{ gridTemplateRows: inspectorRows }}
         >
-          {/* 左上控制区：身份 → 元信息 → 控制，保存区钉在栏底。 */}
+          {/* 左侧试跑与目标控制区。 */}
           <aside
             ref={inspectorControlsRef}
             className="flex min-h-0 w-full flex-col overflow-y-auto border-line bg-surface px-3 py-2.5 md:border-r"
           >
-          <div className="group/name flex flex-none items-center gap-2">
-            <BackLink to="/portfolios" label="返回所有组合" />
-            <div
-              className="min-w-0 flex-1 cursor-text border-b border-line/70 py-0.5 transition-colors duration-200 hover:border-ink-3 focus-within:border-accent"
-              onClick={() => nameEditorRef.current?.focus()}
-            >
-              <input
-                ref={nameEditorRef}
-                type="text"
-                aria-label="组合名称"
-                title="编辑组合名称"
-                value={name}
-                spellCheck={false}
-                className="block w-full min-w-0 bg-transparent text-[15px] font-[640] leading-snug text-ink-1 outline-none"
-                style={tDetail ? { viewTransitionName: portfolioNameVtName(portfolioId) } : undefined}
-                onChange={(event) => {
-                  setName(event.currentTarget.value)
-                  saveState.clearError()
-                }}
-                onKeyDown={(event) => {
-                  if (event.key !== 'Enter' || event.nativeEvent.isComposing) return
-                  event.preventDefault()
-                  event.currentTarget.blur()
-                }}
-              />
-            </div>
-            {/* 市场是身份元数据：只读中性胶囊，与列表卡同位（不做编辑入口，依赖缺口是已知问题）。 */}
-            {head?.market && (
-              <Chip className="max-w-32 truncate">
-                {head.market}
-              </Chip>
-            )}
-            {!dirty && (
-              <Pencil
-                size={13}
-                aria-hidden
-                className="pointer-events-none flex-none text-ink-3 transition-colors duration-200 group-hover/name:text-ink-2 group-focus-within/name:text-ink-3"
-              />
-            )}
-          </div>
-          {/* 描述是身份说明、不可编辑（接口只收名称与代码）：名称下一行小字，不占工作台的注意力预算。 */}
           {head?.description && (
-            <p className="mt-1.5 text-[12.5px] leading-5 text-ink-3">{head.description}</p>
+            <p className="mb-1.5 text-[12.5px] leading-5 text-ink-3">{head.description}</p>
           )}
 
           <div className="flex-none">
@@ -419,12 +409,8 @@ export function PortfolioEditPage() {
                   disabled={calc.validating || saving}
                 />
                 {calc.accountId != null && (
-                <p className="border-l-2 border-warn pl-2 text-[12.5px] leading-5">
-                  <InkRewrite
-                    text="试跑不会自动下单；函数中调用交易接口仍可能产生真实委托。"
-                    tone="label"
-                    textClassName="text-warn"
-                  />
+                <p className="border-l-2 border-warn pl-2 text-[12.5px] leading-5 text-warn text-pretty">
+                  试跑时调用交易接口仍可能产生真实委托。
                 </p>
                 )}
                 <button
@@ -440,7 +426,7 @@ export function PortfolioEditPage() {
                     textClassName="text-surface"
                   />
                 </button>
-                <InkRewrite text={calc.blockedReason ?? ''} tone="label" className="text-[12px] text-ink-3" />
+                {calc.blockedReason && <p className="text-xs text-ink-3">{calc.blockedReason}</p>}
             </div>
 
           </div>
@@ -580,6 +566,7 @@ export function PortfolioEditPage() {
         />
 
     </PythonWorkbench>
+    </div>
 
       <ConfirmModal spec={confirm} onClose={() => setConfirm(null)} />
     </>

@@ -117,7 +117,7 @@ function FleetCard({
         <div className="flex min-w-0 max-w-full items-center gap-2">
           <span className="shrink-0 text-ink-3">组合 ·</span>
           {item.portfolio_id != null ? (
-            <Link to={`/portfolios/${item.portfolio_id}/edit`} onClick={event => event.stopPropagation()}
+            <Link to={`/portfolios/${item.portfolio_id}/edit`} state={{ portfolioAccountId: item.account_id }} onClick={event => event.stopPropagation()}
               className="inline-flex min-w-0 items-center gap-1 text-ink-2 underline decoration-line underline-offset-4 hover:text-accent hover:decoration-current focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
               <OverflowText text={portfolioName ?? `组合 #${item.portfolio_id}`} className="min-w-0" />
               <ArrowUpRight size={13} className="shrink-0" aria-hidden />
@@ -191,12 +191,12 @@ export function FleetSummary({ items }: { items: AccountDashboardItem[] }) {
           : { key: 'aligned', text: `${items.length} 个账户 · 全部到位 · 系统正常` }
 
   return <>
-    <span className={`inline-flex items-center gap-1.5 text-[17px] font-[640] ${INTEGRITY_TEXT_CLASS[rollup.key]}`}>
-      {rollup.key !== 'unknown' && INTEGRITY_ICON[rollup.key]} {rollup.text}
+    <span className={`flex min-w-0 items-center gap-1.5 text-[13px] ${INTEGRITY_TEXT_CLASS[rollup.key]}`}>
+      {rollup.key !== 'unknown' && INTEGRITY_ICON[rollup.key]} <span className="truncate">{rollup.text}</span>
     </span>
     <Link
       to="/setup/acct/channel"
-      className="inline-flex items-center gap-1.5 rounded-chip border border-line px-3 py-1.5 text-[13px] text-ink-2 transition-colors duration-150 hover:border-border-strong hover:text-ink-1 motion-reduce:transition-none"
+      className="ml-auto inline-flex shrink-0 items-center gap-1.5 rounded-chip border border-line px-2 py-1 text-xs sm:px-3 sm:text-[13px] text-ink-2 transition-colors duration-150 hover:border-border-strong hover:text-ink-1 motion-reduce:transition-none"
     >
       <Plus size={14} aria-hidden />新建账户
     </Link>

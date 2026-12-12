@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Segmented } from '@/components/ui/Segmented'
+import { ListToolbar } from '@/components/ListToolbar'
 import { ArchiveAction } from '@/features/account/ArchiveAction'
 import { getPortfolios } from '@/lib/api/portfolios'
 import { usePolling } from '@/lib/hooks/usePolling'
-import { withViewTransition } from '@/lib/viewTransition'
 import { shanghaiLabel } from '@/features/history/costs'
 import { useSearchParams, useViewTransitionState } from 'react-router'
 import { Copy, LoaderCircle, Play, Plus, Trash2 } from 'lucide-react'
@@ -160,19 +159,21 @@ function CurrentPortfolios() {
   const onlyArchivedFollowers = blockedFollowers.length > 0 && blockedFollowers.every(account => account.archived_at)
 
   return <>
-    <span className={`inline-flex items-center gap-1.5 text-[17px] font-[640] ${PORTFOLIO_ROLLUP_TEXT_CLASS[rollup.key]}`}>
-      {rollup.text !== '组合' && rollup.key !== 'todo' && <span aria-hidden>{PORTFOLIO_ROLLUP_ICON[rollup.key]}</span>}
-      {rollup.text}
-    </span>
-    <button
-      type="button"
-      onClick={() => setCreateMode('new')}
-      className="inline-flex cursor-pointer items-center gap-1.5 rounded-chip border border-line px-3 py-1.5 text-[13px] text-ink-2 transition-colors duration-150 hover:border-border-strong hover:text-ink-1 motion-reduce:transition-none"
-    >
-      <Plus size={14} aria-hidden />新建组合
-    </button>
+    <ListToolbar kind="组合">
+      <span className={`flex min-w-0 items-center gap-1.5 text-[13px] ${PORTFOLIO_ROLLUP_TEXT_CLASS[rollup.key]}`}>
+        {rollup.text !== '组合' && rollup.key !== 'todo' && <span aria-hidden>{PORTFOLIO_ROLLUP_ICON[rollup.key]}</span>}
+        <span className="truncate">{rollup.text}</span>
+      </span>
+      <button
+        type="button"
+        onClick={() => setCreateMode('new')}
+        className="ml-auto inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-chip border border-line px-2 py-1 text-xs sm:px-3 sm:text-[13px] text-ink-2 transition-colors duration-150 hover:border-border-strong hover:text-ink-1 motion-reduce:transition-none"
+      >
+        <Plus size={14} aria-hidden />新建组合
+      </button>
+    </ListToolbar>
 
-    <div className="mt-2 w-full">
+    <div className="w-full">
       {portfolios == null && !portfoliosError && (
         <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,360px),1fr))] gap-4">
           {Array.from({ length: 2 }, (_, index) => (
@@ -514,17 +515,15 @@ function PortfolioFollowerLink({ account, showId = false }: { account: AccountDa
 
 /** 归档组合只读，不挂载当前组合的运行与复制入口。 */
 export function PortfoliosPage() {
-  const [params, setParams] = useSearchParams()
+  const [params] = useSearchParams()
   const archived = params.get('archived') === '1'
   const refresh = useDomainStore(s => s.refreshPortfolios)
   const archive = usePolling(useCallback((signal: AbortSignal) => getPortfolios(signal, 'archived'), []), {
     queryKey: 'archived-portfolios', intervalMs: 0, enabled: archived,
   })
-  return <section className="flex flex-wrap items-center gap-x-3 gap-y-2">
-    <Segmented value={archived ? 'archived' : 'current'} size="sm" ariaLabel="组合范围"
-      options={[{ value: 'current', label: '当前' }, { value: 'archived', label: '已归档' }]}
-      onChange={value => withViewTransition(() => { const next = new URLSearchParams(params); if (value === 'archived') next.set('archived', '1'); else next.delete('archived'); setParams(next) })} />
-    {!archived ? <CurrentPortfolios /> : <div className="mt-2 w-full space-y-3">
+  return <section>
+    {!archived ? <CurrentPortfolios /> : <div className="space-y-3">
+      <ListToolbar kind="组合" />
       <ErrorNotice intent="read" title="已归档组合加载失败" error={archive.error} onRetry={archive.refresh} />
       {archive.loading && <p className="text-sm text-ink-2">加载已归档组合…</p>}
       {archive.data?.data.length === 0 && <p className="text-sm text-ink-2">没有已归档组合。</p>}

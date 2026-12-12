@@ -34,7 +34,7 @@ export function AccountNavigation({ navigation }: { navigation: Navigation }) {
   }, [current, search])
 
   const tabs = pages.filter(page => page.value && (!closed.includes(page) || page === current))
-  const restore = closed.at(-1)
+  const restore = closed.findLast(page => pages.includes(page))
   const url = (page: Page) => `${root}/${page.value}${page === current ? search : queries[page.value] ?? ''}`
   const close = (page: Page) => {
     setClosed(items => [...items, page])

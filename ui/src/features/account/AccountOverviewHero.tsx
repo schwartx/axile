@@ -44,7 +44,7 @@ export function AccountOverviewPortfolio({ portfolioId, portfolioName, accountId
     <div className="mt-1.5 text-[14.5px] text-ink-2">
       {'组合 '}
       {portfolioId != null ? (
-        <Link to={`/portfolios/${portfolioId}/edit`}
+        <Link to={`/portfolios/${portfolioId}/edit`} state={{ portfolioAccountId: accountId }}
           className="inline-flex min-w-0 max-w-60 align-middle font-semibold text-accent hover:underline">
           <OverflowText className="min-w-0" text={portfolioName ?? `#${portfolioId}`} />
         </Link>

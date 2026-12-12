@@ -37,6 +37,7 @@ export function NotificationWorkbench({ kind, storageKey, header, functionStatus
   const busy = running || saveAction.saving || runDisabled
   const run = () => { setResultOpen(true); onRun() }
   return (
+    <div className="workbench-frame">
     <PythonWorkbench
       storageKey={`${storageKey}.inspectorWidth`}
       resizingPanels={resizing}
@@ -46,7 +47,7 @@ export function NotificationWorkbench({ kind, storageKey, header, functionStatus
         <div className={`grid min-h-0 content-start transition-[grid-template-rows] duration-200 motion-reduce:transition-none ${resizing ? '!transition-none' : ''}`} style={{ gridTemplateRows: resultOpen ? 'auto minmax(0,0fr) 36px minmax(0,1fr)' : 'auto minmax(0,1fr) 36px minmax(0,0fr)' }}>
           <aside className="flex min-h-0 w-full flex-col overflow-y-auto border-line bg-surface px-3 py-2.5 md:border-r">
             {header}
-            <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px]">
+            <div className={`flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] ${functionStatus ? '' : 'mt-2'}`}>
               {functionStatus && <span className="mr-auto text-ink-3">{functionStatus}</span>}
               <button type="button" className="cursor-pointer text-accent disabled:opacity-45" disabled={defaultCode === null || busy} onClick={onReset}>重置为默认</button>
               <button type="button" className="cursor-pointer text-ink-2 disabled:opacity-45" disabled={!code.trim() || busy} onClick={() => onChange('')}>清空函数</button>
@@ -70,5 +71,6 @@ export function NotificationWorkbench({ kind, storageKey, header, functionStatus
     >
       <PythonWorkbenchPane kind={kind} editorRef={editorRef} statusTarget={editorStatus} storageKey={`${storageKey}.editorSplit`} title="通知函数" dirty={saveAction.dirty} docHref={docHref} code={code} savedCode={savedCode} onChange={onChange} running={running} runDisabled={saveAction.saving || runDisabled} stale={stale} result={result} onRun={run} onResizeChange={setResizing} />
     </PythonWorkbench>
+    </div>
   )
 }

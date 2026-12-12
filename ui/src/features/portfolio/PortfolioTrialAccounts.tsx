@@ -95,22 +95,22 @@ export function AccountLeverageControl({ account, disabled, onLeverageChange }: 
     })
   }
   return <div className="w-full min-w-0">
-    <div className="flex flex-wrap items-end gap-x-2 gap-y-1">
-      <fieldset disabled={disabled || (!!account && !channel) || saveState.saving} className="flex flex-col gap-1 text-[12px] text-ink-2">
-        <div className="flex max-w-full items-center gap-1">
-          <label htmlFor={`${id}-long`} title={leverageUi?.long_leverage_label}>{showShort ? '多' : '系数'}</label>
+    <div className="flex flex-col">
+      <fieldset disabled={disabled || (!!account && !channel) || saveState.saving} className="flex w-full min-w-0 flex-col gap-1 text-[13px] text-ink-2">
+        <div className="flex items-center justify-between gap-2 pl-1.5">
+          <label htmlFor={`${id}-long`} title={leverageUi?.long_leverage_label}>{showShort ? '做多杠杆' : leverageUi?.long_leverage_label ?? '仓位系数'}</label>
           <LeverageInput compact id={`${id}-long`} value={values.long} limits={channel?.leverage} invalid={!!longError}
             describedBy={longError ? `${id}-error` : undefined} onChange={(long) => change({ ...values, long })} />
         </div>
-        {showShort && <div className="flex max-w-full items-center gap-1">
-          <label htmlFor={`${id}-short`} title={leverageUi?.short_leverage_label}>空</label>
+        {showShort && <div className="flex items-center justify-between gap-2 pl-1.5">
+          <label htmlFor={`${id}-short`} title={leverageUi?.short_leverage_label}>做空杠杆</label>
           <LeverageInput compact id={`${id}-short`} value={values.short} limits={channel?.leverage} invalid={!!shortError}
             describedBy={shortError ? `${id}-error` : undefined} onChange={(short) => change({ ...values, short })} />
         </div>}
       </fieldset>
       <div inert={!dirty} aria-hidden={!dirty}
-        className={`ml-auto grid min-w-0 max-w-full shrink-0 transition-[grid-template-columns] duration-200 motion-reduce:transition-none ${dirty ? 'grid-cols-[1fr]' : 'grid-cols-[0fr]'}`}>
-        <div className="min-w-0 overflow-hidden">
+        className={`ml-auto grid max-w-full transition-[grid-template-rows] duration-200 motion-reduce:transition-none ${dirty ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'}`}>
+        <div className="min-h-0 overflow-hidden">
           <div className="flex h-7 items-center gap-1 whitespace-nowrap">
             {account && <button type="button" className={textAction} disabled={disabled || saveState.saving || !channel || !!longError || !!shortError}
               onClick={() => void save()}><InkRewrite text={saveState.saving ? '保存中…' : '保存到账户'} tone="label" /></button>}
@@ -176,21 +176,21 @@ export function PortfolioTrialAccounts({ accounts, accountId, portfolioId, onSel
     }),
     ...simulationChannels.map((channel) => ({ value: `simulation:${channel.channel}`, label: `模拟 · ${channel.label}`, groupLabel: '模拟' })),
   ]
-  return <section aria-label="试跑账户" className="mt-4 min-w-0">
+  return <section aria-label="试跑账户" className="@container min-w-0">
     <div className="flex min-w-0 flex-wrap items-center gap-2">
-      <div className="flex min-w-0 max-w-full items-center gap-1.5">
+      <div className="flex min-w-0 flex-1 items-center gap-1.5">
         <Select<number | string> value={selected?.account_id ?? `simulation:${simulationChannel?.channel ?? ''}`} options={options}
           onChange={(value) => typeof value === 'number' ? onSelect(value) : onSimulationSelect?.(value.slice('simulation:'.length))} searchable disabled={disabled || leverageEditing}
           ariaLabel="试跑账户" appearance="inline" className="min-w-0 max-w-full px-1.5 py-1 text-[14px]"
           selectedValue={<OverflowText text={selected?.name ?? (simulationChannel ? `模拟 · ${simulationChannel.label}` : '正在加载模拟账户…')} />} />
-        {selected && <Chip className="max-w-48 shrink-0"><OverflowText text={channelLabel(selected.trade_channel, '')} /></Chip>}
+        {selected && <Chip className="hidden max-w-48 shrink-0 @min-[330px]:inline"><OverflowText text={channelLabel(selected.trade_channel, '')} /></Chip>}
       </div>
-      {selected && usesTrading && <fieldset disabled={disabled} className="ml-auto min-w-0 max-w-full">
+      {selected && usesTrading && <fieldset disabled={disabled} className="ml-auto shrink-0">
         <AccountConnectionStatus accountId={selected.account_id} />
       </fieldset>}
       {!selected && simulationChannel && simulationAccount && <button type="button" disabled={disabled} className={`${textAction} ml-auto inline-flex shrink-0 items-center gap-1.5`} onClick={() => setConfigOpen(true)}><Settings size={14} aria-hidden />配置</button>}
     </div>
-    {selected ? <div className="mt-1 flex min-h-8 min-w-0 items-start">
+    {selected ? <div className="mt-2 flex min-w-0 items-start">
       <AccountLeverageControl key={selected.account_id} account={selected} disabled={disabled} onLeverageChange={onLeverageChange} />
     </div> : simulationChannel && simulationAccount && <div className="mt-1 flex min-h-8 flex-wrap items-center gap-2 px-1.5 text-xs text-ink-3">
       <span className="tabular-nums">权益 {simulationAccount.account.total_asset.toLocaleString()} {simulationAccount.account.currency} · 持仓 {simulationAccount.account.positions.length} · 行情 {simulationAccount.quotes.length}</span>

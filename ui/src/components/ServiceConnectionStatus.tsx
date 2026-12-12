@@ -26,19 +26,26 @@ function useSyncInterrupted() {
   return !synced && interrupted
 }
 
-/** 由 dashboard 的真实读取驱动；外壳和设置向导共用唯一的连接入口。 */
-export function ServiceConnectionStatus() {
-  const updatedAt = useDomainStore((state) => state.accountsUpdatedAt)
-  const error = useDomainStore((state) => state.accountsError)
-  const refresh = useDomainStore((state) => state.refreshAccounts)
-  const syncInterrupted = useSyncInterrupted()
-  const [selection, setSelection] = useState<{ title: string; info: ErrorInfo } | null>(null)
+function DataAge({ updatedAt }: { updatedAt: number }) {
   const [, tick] = useState(0)
   useEffect(() => {
     const timer = setInterval(() => tick(value => value + 1), 1000)
     return () => clearInterval(timer)
   }, [])
+  return <span className="whitespace-nowrap">· 数据 {timeAgo(updatedAt)}</span>
+}
+
+/** 由 dashboard 的真实读取驱动；外壳和设置向导共用唯一的连接入口。 */
+export function ServiceConnectionStatus({ hideHealthy = false }: { hideHealthy?: boolean }) {
+  const updatedAt = useDomainStore((state) => state.accountsUpdatedAt)
+  const error = useDomainStore((state) => state.accountsError)
+  const refresh = useDomainStore((state) => state.refreshAccounts)
+  const syncInterrupted = useSyncInterrupted()
+  const [selection, setSelection] = useState<{ title: string; info: ErrorInfo } | null>(null)
   const connecting = updatedAt == null && error == null
+  if (hideHealthy && !connecting && !error && !syncInterrupted) {
+    return selection && <ErrorDetailsModal selection={selection} onClose={() => setSelection(null)} />
+  }
   const title = isConnectionError(error) ? '与服务器失联' : '账户数据刷新失败'
   const text = error ? isConnectionError(error) ? title : `${title} · ${shortErrorReason(error)}`
     : connecting ? '正在连接' : syncInterrupted ? '实时同步中断' : '服务正常'
@@ -53,7 +60,7 @@ export function ServiceConnectionStatus() {
           className="absolute inset-0 cursor-pointer rounded focus-visible:outline-2 focus-visible:outline-accent"
           onClick={() => setSelection({ title, info: errorInfo(error) })}><span className="sr-only">{text}</span></button>}
       </span>
-      {!error && !connecting && !syncInterrupted && <span className="whitespace-nowrap">· 数据 {timeAgo(updatedAt)}</span>}
+      {!error && updatedAt != null && !syncInterrupted && <DataAge updatedAt={updatedAt} />}
     </span>
     {error && <Tooltip content={`${shortErrorReason(error)}；点击重试`}>
       <button type="button" aria-label="重试连接服务器" className="cursor-pointer text-ink-3 hover:text-warn" onClick={() => void refresh()}>
