@@ -398,6 +398,8 @@ def _execute_trade_with_audit(
 
     def persist_planning_assets(assets: UnifiedAccountAssets) -> None:
         nonlocal audit_attempted
+        if audit_attempted:  # 撤单期间成交会重新规划，执行前快照只写一次。
+            return
         audit_attempted = True
         if not write_audit(cast("dict[str, object]", to_payload(assets, mode="json"))):
             raise RuntimeError("调仓执行前审计未完整写入")

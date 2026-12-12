@@ -675,6 +675,7 @@ def _submit_close_open_orders(
     pricing: LegPricing | None = None,
     *,
     directional: bool = False,
+    return_after_submit: bool = False,
 ) -> list[UnifiedOrder]:
     """
     按持仓侧或开平标志先平后开，并遵守本次调用的数量额度.
@@ -723,6 +724,9 @@ def _submit_close_open_orders(
             executor.logger.info(f"{symbol} 拆单第 {leg_index + 1} 腿无可执行量,停止拆单")
             break
         orders.extend(leg_orders)
+        if return_after_submit:
+            # 仅提交当前腿，不能在未确认成交时继续反向开仓。
+            return orders
         # 超时撤单仅表示请求已发出；绝不能据此重算余量并提交替代单。
         wait = max(0.0, deadline - clock.time())
         completed = (
@@ -769,6 +773,7 @@ def submit_and_track_split_orders(
     deadline: float | None = None,
     *,
     pricing: LegPricing | None = None,
+    return_after_submit: bool = False,
     **kwargs: object,
 ) -> list[UnifiedOrder]:
     """
@@ -799,6 +804,8 @@ def submit_and_track_split_orders(
         调用方提供的绝对截止时间，与外层等待共用；缺省时按时间额度计算。
     pricing : LegPricing | None, default=None
         按开平意图解析单笔订单的类型、价格及行情证据。
+    return_after_submit : bool, default=False
+        提交并登记当前腿的所有分单后立即返回，不等待成交或执行后续腿。
     **kwargs : object
         额外的下单参数，例如 ``trade_rule`` 或预先冻结的 ``market_data``。
 
@@ -844,7 +851,7 @@ def submit_and_track_split_orders(
     )
     if volume <= 0 or get_default_clock().time() >= deadline:
         return []
-    if pricing is not None:
+    if pricing is not None or return_after_submit:
         return _submit_close_open_orders(
             executor,
             tracker,
@@ -859,6 +866,7 @@ def submit_and_track_split_orders(
             kwargs,
             pricing,
             directional=model == OrderParamModel.DIRECTIONAL,
+            return_after_submit=return_after_submit,
         )
     if model is OrderParamModel.POSITION_SIDE:
         intent = determine_close_intent(executor, direction, account_assets)
