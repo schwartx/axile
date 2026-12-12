@@ -15,7 +15,7 @@ export function PerformanceSymbolSelect({ result, scope, symbols, symbol, busy, 
   const view = result ?? (scope === previous.scope ? previous.result : null)
   const rows = new Map(view?.rows.map(row => [row.symbol, row]))
   return <Select ariaLabel="绩效图品种" searchable floatingTitle="品种列表" menuWidth={402} appearance="inline" busy={busy}
-    className="min-h-7! w-36 gap-1 px-2 text-xs" value={symbol} selectedValue={<OverflowText text={symbol || '全部品种'} />} onChange={onChange}
+    className="min-h-7! w-20 gap-1 px-1 text-xs @min-[21rem]:w-28 @min-[21rem]:px-2 @min-[1100px]:w-36" value={symbol} selectedValue={<OverflowText text={symbol || '全部品种'} />} onChange={onChange}
     menuHeader={<div className={`${columns} ml-[34px] mr-[14px] border-b border-line py-1 text-ink-2`}>
       <span>品种</span><span className="col-span-2 text-right">买入滑点 BP</span><span className="col-span-2 text-right">卖出滑点 BP</span>
     </div>}

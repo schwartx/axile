@@ -334,12 +334,15 @@
   display: none;
 }
 
-:root:is(.palette-wheat, .palette-mauve) .app-nav-link {
-  border-radius: var(--radius-chip);
+:root:is(.palette-wheat, .palette-mauve) :is(.app-nav-link, .app-rail-link)[aria-current] {
+  background-color: var(--color-selection);
 }
 
-:root:is(.palette-wheat, .palette-mauve) :is(.app-nav-link, .app-rail-link)[aria-current='page'] {
-  background-color: var(--color-selection);
+@utility workbench-frame {
+  @apply px-2 pt-2.5 md:h-full md:px-4;
+  > section {
+    @apply overflow-clip rounded-card;
+  }
 }
 
 @utility choice-card {
@@ -483,14 +486,10 @@
 
 /* 侧栏溢出时，一次性设置入口逐项撤离并收拢，让账户入口自然补位。 */
 .sidebar-setting-row {
-  max-height: 34px;
+  max-height: 36px;
   overflow: hidden;
   transition: max-height 140ms cubic-bezier(.4, 0, .2, 1);
   transition-delay: calc(var(--sidebar-setting-index) * 40ms);
-}
-
-.sidebar-setting-row-dense {
-  max-height: 30px;
 }
 
 .sidebar-setting-item {
@@ -586,6 +585,27 @@
   ::view-transition-group(*) {
     animation-duration: 240ms;
     animation-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+  }
+  /* 返回列表时工作区快照也不能遮住移动中的账户名和渠道。 */
+  ::view-transition-group(.account-name),
+  ::view-transition-group(.account-channel) {
+    z-index: 1;
+  }
+  /* 同名文字只移动一份快照，避免两种字号交叉淡化产生重影。 */
+  ::view-transition-old(.account-name):not(:only-child) {
+    animation: none;
+    opacity: 0;
+  }
+  ::view-transition-new(.account-name):not(:only-child) {
+    animation: none;
+    height: 100%;
+  }
+  /* 列表只显示渠道，顶栏还包含市场。保持字号和左侧起点，避免短标签被拉伸。 */
+  ::view-transition-old(.account-channel),
+  ::view-transition-new(.account-channel) {
+    height: 100%;
+    object-fit: none;
+    object-position: left center;
   }
   ::view-transition-group(app-nav-selection) {
     animation-duration: 200ms;

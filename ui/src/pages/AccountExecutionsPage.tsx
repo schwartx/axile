@@ -7,7 +7,7 @@ import { Link } from '@/components/ui/nav'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { Skeleton } from '@/components/ui/Skeleton'
-import { JournalField, JournalFilters, JournalHeader, JournalPageHeader, JournalRefresh, JournalSymbolSearch } from '@/components/ui/JournalRecord'
+import { JournalField, JournalFilters, JournalHeader, JournalRefresh, JournalSymbolSearch } from '@/components/ui/JournalRecord'
 import { Segmented } from '@/components/ui/Segmented'
 import { Select } from '@/components/ui/Select'
 import { DatePicker } from '@/components/ui/DatePicker'
@@ -206,24 +206,25 @@ function ExecutionJournal({ accountId }: { accountId: number }) {
   const expired = poll.error instanceof ApiError && poll.error.status === 409
   const scopedQuery = scope ? { ...scope, symbol_search: keyword.trim() || undefined } : undefined
   return <section className="min-w-0 [&_button]:min-h-9 [&_button]:min-w-9">
-    <JournalPageHeader
-      title={<AccountPageTitle accountId={accountId} page="执行记录" name={item?.name} channel={item?.trade_channel} market={item?.market} />}
-      actions={<>
-        <EvidenceExportButton target={{ kind: 'account', accountId }} accountName={item?.name} initialDates={exportDates} fromSnapshot={!!scope} />
-        <JournalRefresh label="刷新执行记录" disabled={poll.loading || poll.refreshing || !!parsed.error || expired}
-          refreshing={poll.refreshing} onRefresh={() => void poll.refresh()} />
-      </>} />
+    <header className="mb-2 flex flex-wrap items-center gap-3 has-[.account-page-title.sr-only]:mb-0">
+      <AccountPageTitle accountId={accountId} page="执行记录" name={item?.name} channel={item?.trade_channel} market={item?.market} />
+    </header>
     {(scope || parsed.error) && <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-ink-3" data-testid="journal-source">
       <Link to={`/accounts/${accountId}/history`} className="inline-flex min-h-9 items-center text-accent">返回实盘绩效</Link>
       {scope && <><span>来自实盘绩效 · {scopeLabel(scope)}</span>{poll.data?.dataUntil && <span>分析数据截止 {shanghaiLabel(poll.data.dataUntil)}</span>}</>}
       <button className="min-h-9 text-accent" onClick={() => update('range', '30')}>查看最新记录</button>
     </div>}
-    <JournalFilters>
-      <Segmented size="sm" value={view} options={VIEWS} onChange={value => update('view', value)} />
+    <JournalFilters compact>
+      <Segmented size="sm" className="[&_button]:min-h-8!" value={view} options={VIEWS} onChange={value => update('view', value)} />
       <Select ariaLabel="时间范围" value={scope ? 'snapshot' : range} options={scope ? [{ value: 'snapshot', label: '绩效选定范围' }, ...RANGES] : RANGES} onChange={value => { if (value !== 'snapshot') update('range', value) }} />
       <JournalSymbolSearch value={keyword} onChange={value => update('symbol', value)} />
       {view === 'executions' && <Select ariaLabel="执行状态" value={status} options={STATUSES} onChange={value => update('status', value)} />}
       <Select ariaLabel="排序" value={sort} options={SORTS} onChange={value => update('sort', value)} />
+      <div className="ml-auto flex shrink-0 items-center gap-2">
+        <EvidenceExportButton target={{ kind: 'account', accountId }} accountName={item?.name} initialDates={exportDates} fromSnapshot={!!scope} />
+        <JournalRefresh label="刷新执行记录" disabled={poll.loading || poll.refreshing || !!parsed.error || expired}
+          refreshing={poll.refreshing} onRefresh={() => void poll.refresh()} />
+      </div>
     </JournalFilters>
     <div inert={!!scope || range !== 'custom'} className={`grid transition-[grid-template-rows] duration-200 motion-reduce:transition-none ${!scope && range === 'custom' ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'}`}><div className="min-h-0 overflow-hidden"><div className="flex flex-wrap items-center gap-3 py-3">
       <div className="flex min-w-0 items-center gap-2 text-xs text-ink-3">开始<DatePicker ariaLabel="开始日期" value={from} max={to} onChange={value => update('from', value)} className="w-44" /></div>

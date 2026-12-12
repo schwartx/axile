@@ -1,11 +1,10 @@
 import { useCallback, useMemo } from 'react'
 import { useSearchParams } from 'react-router'
-import { Segmented } from '@/components/ui/Segmented'
+import { ListToolbar } from '@/components/ListToolbar'
 import { Card } from '@/components/ui/Card'
 import { ArchiveAction } from '@/features/account/ArchiveAction'
 import { getDashboard } from '@/lib/api/accounts'
 import { usePolling } from '@/lib/hooks/usePolling'
-import { withViewTransition } from '@/lib/viewTransition'
 import { shanghaiLabel } from '@/features/history/costs'
 import { Plus } from 'lucide-react'
 import { Link } from '@/components/ui/nav'
@@ -57,7 +56,7 @@ function CurrentAccounts({ accounts }: { accounts: AccountDashboardItem[] | null
 
 /** 归档列表按需读取，不进入日常舰队的汇总和轮询。 */
 export function DashboardPage() {
-  const [params, setParams] = useSearchParams()
+  const [params] = useSearchParams()
   const archived = params.get('archived') === '1'
   const accounts = useDomainStore((s) => s.accounts)
   const refresh = useDomainStore(s => s.refreshAccounts)
@@ -65,12 +64,9 @@ export function DashboardPage() {
     queryKey: 'archived-accounts', intervalMs: 0, enabled: archived,
   })
   return <section>
-    <div className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2">
-      <Segmented value={archived ? 'archived' : 'current'} size="sm" ariaLabel="账户范围"
-        options={[{ value: 'current', label: '当前' }, { value: 'archived', label: '已归档' }]}
-        onChange={value => withViewTransition(() => { const next = new URLSearchParams(params); if (value === 'archived') next.set('archived', '1'); else next.delete('archived'); setParams(next) })} />
+    <ListToolbar kind="账户">
       {!archived && accounts != null && accounts.length > 0 && <FleetSummary items={accounts} />}
-    </div>
+    </ListToolbar>
     {!archived ? <CurrentAccounts accounts={accounts} /> : <div className="space-y-3">
       <ErrorNotice intent="read" title="已归档账户加载失败" error={archive.error} onRetry={archive.refresh} />
       {archive.loading && <p className="text-sm text-ink-2">加载已归档账户…</p>}

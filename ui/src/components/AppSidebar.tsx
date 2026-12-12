@@ -41,31 +41,23 @@ const DEFAULT_WIDTH = 184
 const MIN_WIDTH = 160
 const MAX_WIDTH = 320
 const RAIL_WIDTH = 56
-const RAIL_LINK = 'app-rail-link relative grid size-9 shrink-0 cursor-pointer place-items-center rounded-full hover:bg-fill hover:text-ink-1 focus-visible:outline-2 focus-visible:outline-accent'
-const RAIL_ACTIVE = 'bg-fill text-ink-1'
+const RAIL_LINK = 'app-rail-link [&_.lucide]:p-1.5 [&_.lucide]:stroke-[1.6] relative grid size-[42px] shrink-0 cursor-pointer place-items-center rounded-[9px] hover:text-ink-1 focus-visible:outline-2 focus-visible:outline-accent'
+const RAIL_ACTIVE = 'bg-ink-1/12 text-ink-1'
 const ACCOUNT_POPOVER_ID = 'sidebar-account-navigation'
 
 type RailItem = NavItemSpec & { icon: NonNullable<NavItemSpec['icon']>; to: string }
 
-function AccountCardIcon({ size }: { size?: number }) {
-  return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
-    <rect x="1" y="4" width="22" height="16" rx="2.8" stroke="currentColor" strokeWidth="1.4" />
-    <text x="3" y="15.8" fontSize="10" fontWeight="700" fill="currentColor">账</text>
-    <path d="M15 9h5m-5 3h5m-5 3h2" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
-  </svg>
-}
-
-function PortfolioCardsIcon({ size }: { size?: number }) {
-  return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+function CardsIcon({ size, label }: { size?: number; label: '账' | '组' }) {
+  return <svg width={size} height={size} viewBox="-2 -2 28 28" fill="none" aria-hidden="true">
     <path d="M6 5.5A2.5 2.5 0 0 1 8.5 3H20a2.5 2.5 0 0 1 2.5 2.5V15a2.5 2.5 0 0 1-2.5 2.5" stroke="currentColor" strokeWidth="1.4" />
     <rect x="1" y="7" width="18" height="14" rx="2.5" stroke="currentColor" strokeWidth="1.4" />
-    <text x="10" y="17.6" textAnchor="middle" fontSize="10" fontWeight="700" fill="currentColor">组</text>
+    <text x="10" y="17.6" textAnchor="middle" fontSize="11" fontWeight="700" fill="currentColor">{label}</text>
   </svg>
 }
 
 const MAIN_NAV: RailItem[] = [
-  { label: '所有账户', icon: AccountCardIcon, to: '/', active: pathname => pathname === '/' },
-  { label: '所有组合', icon: PortfolioCardsIcon, to: '/portfolios', active: pathname => pathname.startsWith('/portfolios') },
+  { label: '所有账户', icon: ({ size }) => <CardsIcon size={size} label="账" />, to: '/', active: pathname => pathname === '/' },
+  { label: '所有组合', icon: ({ size }) => <CardsIcon size={size} label="组" />, to: '/portfolios', active: pathname => pathname.startsWith('/portfolios') },
 ]
 const SETTINGS_NAV: RailItem[] = [
   { label: '系统告警', icon: BellRing, to: '/settings', active: pathname => pathname === '/settings' || pathname === '/settings/notification' },
@@ -91,6 +83,12 @@ function initialSidebarWidth(): number {
   if (typeof window === 'undefined') return DEFAULT_WIDTH
   const width = Number.parseInt(window.localStorage.getItem(SIDEBAR_WIDTH_KEY) ?? '', 10)
   return Number.isFinite(width) ? clampSidebarWidth(width) : DEFAULT_WIDTH
+}
+
+/** 从账户进入组合工作台时，保留来源账户的导航上下文。 */
+function sidebarPath(location: ReturnType<typeof useLocation>) {
+  const id = location.state?.portfolioAccountId
+  return id != null && matchPath('/portfolios/:id/edit', location.pathname) ? `/accounts/${id}` : location.pathname
 }
 
 function accountIdFromPath(pathname: string): number | null {
@@ -128,7 +126,7 @@ function NavSection({
 
 type SettingsMovePhase = 'idle' | 'leaving' | 'placed' | 'entering'
 
-function GlobalSettingsNav({ phase, dense }: { phase: SettingsMovePhase; dense: boolean }) {
+function GlobalSettingsNav({ phase }: { phase: SettingsMovePhase }) {
   const hidden = phase === 'leaving' || phase === 'placed'
 
   return (
@@ -136,12 +134,12 @@ function GlobalSettingsNav({ phase, dense }: { phase: SettingsMovePhase; dense: 
       {SETTINGS_NAV.map((item, index) => (
         <div
           key={item.label}
-          className={`sidebar-setting-row ${dense ? 'sidebar-setting-row-dense' : ''} ${hidden ? 'sidebar-setting-row-hidden' : ''}`}
+          className={`sidebar-setting-row ${hidden ? 'sidebar-setting-row-hidden' : ''}`}
           style={{ '--sidebar-setting-index': index } as CSSProperties}
           inert={hidden}
         >
           <div className={`sidebar-setting-item ${hidden ? 'sidebar-setting-item-hidden' : ''}`}>
-            <NavItem item={item} dense={dense} />
+            <NavItem item={item} />
           </div>
         </div>
       ))}
@@ -150,15 +148,13 @@ function GlobalSettingsNav({ phase, dense }: { phase: SettingsMovePhase; dense: 
 }
 
 function RailLink({ item }: { item: RailItem }) {
-  const largeIcon = MAIN_NAV.includes(item) || SETTINGS_NAV.includes(item)
   const location = useLocation()
-  const { pathname, hash } = location
-  const active = item.active(pathname, hash)
+  const active = item.active(sidebarPath(location), location.hash)
   const Icon = item.icon
   return <Tooltip content={item.label}>
     <Link {...sidebarDestination(item.to, location)} aria-label={item.label} aria-current={active ? 'page' : undefined}
-      className={`${RAIL_LINK} ${largeIcon ? 'size-11! -mb-2' : ''} ${active ? RAIL_ACTIVE : 'text-ink-2'}`}>
-      <Icon size={largeIcon ? 31.5 : 18} aria-hidden />
+      className={`${RAIL_LINK} ${active ? RAIL_ACTIVE : 'text-ink-2 hover:bg-fill'}`}>
+      <Icon size={42} aria-hidden />
     </Link>
   </Tooltip>
 }
@@ -183,7 +179,7 @@ function SidebarRail({ accountName, accountLinks }: { accountName: string | null
     window.addEventListener('resize', placeAccountPanel)
     return () => window.removeEventListener('resize', placeAccountPanel)
   }, [])
-  const accountActive = accountIdFromPath(location.pathname) != null
+  const accountActive = accountIdFromPath(sidebarPath(location)) != null
 
   return <nav aria-label="功能导航" className="hidden min-h-0 flex-1 flex-col items-center gap-2 overflow-y-auto py-0.5 md:flex">
     {MAIN_NAV.map(item => <RailLink key={item.label} item={item} />)}
@@ -193,8 +189,8 @@ function SidebarRail({ accountName, accountLinks }: { accountName: string | null
           <Tooltip content={`当前账户 · ${accountName}`}>
             <button ref={trigger} type="button" popoverTarget={ACCOUNT_POPOVER_ID} aria-label={`当前账户 · ${accountName}`}
               aria-current={accountActive ? 'location' : undefined}
-              className={`${RAIL_LINK} ${accountActive ? RAIL_ACTIVE : 'text-ink-2'}`}>
-              <CircleUserRound size={18} aria-hidden />
+              className={`${RAIL_LINK} ${accountActive ? RAIL_ACTIVE : 'text-ink-2 hover:bg-fill'}`}>
+              <CircleUserRound size={42} aria-hidden />
             </button>
           </Tooltip>
           <div id={ACCOUNT_POPOVER_ID} ref={panel} popover="auto" onToggle={placeAccountPanel}
@@ -209,21 +205,21 @@ function SidebarRail({ accountName, accountLinks }: { accountName: string | null
   </nav>
 }
 
-function NavItem({ item, dense = false }: { item: NavItemSpec; dense?: boolean }) {
+function NavItem({ item }: { item: NavItemSpec }) {
   const location = useLocation()
   const settingsLink = useAccountSettingsLink()
-  const active = item.active(location.pathname, location.hash)
+  const active = item.active(sidebarPath(location), location.hash)
   const editRoot = matchPath('/accounts/:id/edit/*', location.pathname)?.pathnameBase
   const sameAccountSettings = !!editRoot && (item.to === editRoot || item.to?.startsWith(`${editRoot}/`))
   const Icon = item.icon
   const content = (
     <>
-      {/* 信号青使用沿左缘滑移的指示条。 */}
+      {/* 信号青使用半透明整行高光，随导航滑移。 */}
       {active && (
-        <span aria-hidden className="app-nav-marker absolute top-1 bottom-1 left-0 w-[2.5px] rounded-full bg-accent" style={activeMarkerStyle} />
+        <span aria-hidden className="app-nav-marker absolute inset-0 rounded-[9px] bg-ink-1/12" style={activeMarkerStyle} />
       )}
-      <span className="relative z-[1] flex items-center gap-2.5">
-        {Icon && <Icon size={20} aria-hidden />}
+      <span className="relative z-[1] flex items-center gap-2.5 [&>svg]:shrink-0 [&_.lucide]:stroke-[1.6]">
+        {Icon && <Icon size={24} aria-hidden />}
         <span>{item.label}</span>
       </span>
     </>
@@ -231,7 +227,7 @@ function NavItem({ item, dense = false }: { item: NavItemSpec; dense?: boolean }
 
   if (!item.to) {
     return (
-      <span className={`relative flex items-center gap-2 px-2.5 text-[14px] text-ink-3 transition-[height] duration-200 motion-reduce:transition-none ${dense ? 'h-[30px]' : 'h-8.5'}`} aria-disabled="true">
+      <span className="relative flex h-9 items-center gap-2 px-2.5 text-[14px] text-ink-3" aria-disabled="true">
         {content}
       </span>
     )
@@ -242,8 +238,8 @@ function NavItem({ item, dense = false }: { item: NavItemSpec; dense?: boolean }
       viewTransition={!sameAccountSettings}
       {...(item.openSettingsFor != null ? settingsLink(item.openSettingsFor, 'basic') : sidebarDestination(item.to, location))}
       aria-current={active ? 'page' : undefined}
-      className={`app-nav-link relative flex items-center gap-2 px-2.5 text-[14px] transition-[height,color] duration-200 motion-reduce:transition-none ${dense ? 'h-[30px]' : 'h-8.5'} ${
-        active ? 'font-[550] text-ink-1' : 'text-ink-2 hover:text-ink-1'
+      className={`app-nav-link relative flex h-9 items-center gap-2 rounded-[9px] px-2.5 text-[14px] transition-colors motion-reduce:transition-none ${
+        active ? 'font-[550] text-ink-1' : 'text-ink-2 hover:bg-fill hover:text-ink-1'
       }`}
     >
       {content}
@@ -268,7 +264,7 @@ export function AppSidebar({
   const activeAccountId = useNavigationStore((state) => state.activeAccountId)
   const setActiveAccountId = useNavigationStore((state) => state.setActiveAccountId)
   const setSidebarCompact = useNavigationStore((state) => state.setSidebarCompact)
-  const routeAccountId = accountIdFromPath(location.pathname)
+  const routeAccountId = accountIdFromPath(sidebarPath(location))
   const sidebarRef = useRef<HTMLElement>(null)
   const [width, setWidth] = useState(initialSidebarWidth)
   const [dragWidth, setDragWidth] = useState<number | null>(null)
@@ -395,7 +391,10 @@ export function AppSidebar({
     ]),
   ]
   const accountSettings: NavItemSpec[] = [
-    { label: '账户设置', icon: Settings2, to: accountPath(), openSettingsFor: accountId ?? undefined, active: () => false },
+    {
+      label: '账户设置', icon: Settings2, to: accountPath(), openSettingsFor: accountId ?? undefined,
+      active: pathname => !signalAccount && pathname === accountPath('/edit/notification'),
+    },
     ...(signalAccount ? [
       { label: '行情设置', icon: ChartCandlestick, to: accountPath('/edit/quotes'), active: exact(accountPath('/edit/quotes')) },
       { label: '资金与持仓', icon: Coins, to: accountPath('/edit/assets'), active: exact(accountPath('/edit/assets')) },
@@ -403,9 +402,9 @@ export function AppSidebar({
     ] : []),
   ]
   const accountLinks = <>
-    <div>{accountOverview.map(item => <NavItem key={item.label} item={item} dense={denseNav} />)}</div>
+    <div>{accountOverview.map(item => <NavItem key={item.label} item={item} />)}</div>
     <NavSection compact dense={denseNav} label="设置">
-      {accountSettings.map(item => <NavItem key={item.label} item={item} dense={denseNav} />)}
+      {accountSettings.map(item => <NavItem key={item.label} item={item} />)}
     </NavSection>
   </>
 
@@ -426,9 +425,9 @@ export function AppSidebar({
           '--sidebar-width': `${desktopCollapsed ? RAIL_WIDTH : (dragWidth ?? width)}px`,
           '--sidebar-expanded-width': `${dragWidth ?? width}px`,
         } as CSSProperties}
-        className={`fixed inset-y-0 left-0 z-40 flex w-[184px] flex-none flex-col border-r border-line bg-shell py-3.5 pr-2.5 pl-3 duration-200 motion-reduce:transition-none md:relative md:z-10 md:w-[var(--sidebar-width)] md:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-40 flex w-[184px] flex-none flex-col border-r border-line bg-shell py-3.5 pr-2.5 pl-3 duration-200 motion-reduce:transition-none md:relative md:z-10 md:pt-12 md:border-r-0 md:w-[var(--sidebar-width)] md:translate-x-0 ${
           dragWidth == null ? 'transition-[width,transform]' : 'transition-transform'
-        } ${desktopCollapsed ? 'md:px-1' : 'md:border-r-0'} ${
+        } ${desktopCollapsed ? 'md:px-1' : ''} ${
           mobileOpen ? 'visible translate-x-0' : 'invisible -translate-x-full md:visible'
         }`}
         aria-label="主导航"
@@ -436,7 +435,7 @@ export function AppSidebar({
       <div className="mb-2 flex items-center justify-between px-2.5 md:hidden">
         <span className="text-[13px] font-medium text-ink-2">导航</span>
         <button ref={closeButtonRef} type="button" aria-label="关闭主导航" className="text-ink-2 hover:text-ink-1" onClick={onClose}>
-          <X size={18} aria-hidden />
+          <X size={22} aria-hidden />
         </button>
       </div>
       {desktopCollapsed && <SidebarRail accountName={accountId == null ? null : activeAccount?.name ?? '当前账户'} accountLinks={accountLinks} />}
@@ -446,8 +445,8 @@ export function AppSidebar({
         <nav ref={navRef} className="quiet-scrollbar min-h-0 flex-1 overflow-x-hidden overflow-y-auto pb-2" aria-label="功能导航">
           <div className="flex min-h-full flex-col justify-between">
             <div>
-              {MAIN_NAV.map(item => <NavItem key={item.label} item={item} dense={denseNav} />)}
-              {!settingsAtBottom && <GlobalSettingsNav phase={settingsMovePhase} dense={denseNav} />}
+              {MAIN_NAV.map(item => <NavItem key={item.label} item={item} />)}
+              {!settingsAtBottom && <GlobalSettingsNav phase={settingsMovePhase} />}
 
               {/* 横线分割：顶层（全局与系统设置）与账户段各自成块。 */}
               <div className={`${denseNav ? 'mt-3' : 'mt-4'} border-t border-line transition-[margin] duration-200 motion-reduce:transition-none`} />
@@ -477,7 +476,7 @@ export function AppSidebar({
               )}
               {settingsAtBottom && (
                 <div className={`${denseNav ? 'mt-3 pt-3' : 'mt-4 pt-4'} border-t border-line transition-[margin,padding] duration-200 motion-reduce:transition-none`}>
-                  <GlobalSettingsNav phase={settingsMovePhase} dense={denseNav} />
+                  <GlobalSettingsNav phase={settingsMovePhase} />
                 </div>
               )}
             </div>
