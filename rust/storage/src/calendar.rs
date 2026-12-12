@@ -154,30 +154,27 @@ fn read_bindings(
     start: NaiveDateTime,
     end: NaiveDateTime,
 ) -> Result<Vec<Value>, String> {
+    // 首次观测前已经生效的绑定（含解绑）也覆盖本区间，保留真实变更时间。
     let mut statement = connection
         .prepare(
-            "SELECT created_at_us,portfolio_id FROM portfolioaccount WHERE account_id=?1 ORDER BY id",
+            "SELECT created_at_us,portfolio_id FROM portfolioaccount
+             WHERE account_id=?1 AND created_at_us<=?3 AND
+                 (created_at_us>=?2 OR id=(
+                    SELECT id FROM portfolioaccount WHERE account_id=?1 AND created_at_us<=?2
+                    ORDER BY created_at_us DESC,id DESC LIMIT 1))
+             ORDER BY created_at_us,id",
         )
         .map_err(|error| error.to_string())?;
     let mut rows = statement
-        .query([account_id])
+        .query([account_id, timestamp_micros(start), timestamp_micros(end)])
         .map_err(|error| error.to_string())?;
     let mut selected = Vec::new();
     while let Some(row) = rows.next().map_err(|error| error.to_string())? {
-        let when = crate::time_us::local_datetime(
-            row.get::<_, i64>(0).map_err(|error| error.to_string())?,
-        )?;
-        if start <= when && when <= end {
-            let portfolio_id: Option<i64> = row.get(1).map_err(|error| error.to_string())?;
-            selected.push((when, portfolio_id));
-        }
+        let when: i64 = row.get(0).map_err(|error| error.to_string())?;
+        let portfolio_id: Option<i64> = row.get(1).map_err(|error| error.to_string())?;
+        selected.push(json!({"time": crate::time_us::format(when)?, "portfolio_id": portfolio_id}));
     }
-    // Stable ordering preserves the original row order for equal local times.
-    selected.sort_by_key(|(when, _)| *when);
-    Ok(selected
-        .into_iter()
-        .map(|(when, portfolio_id)| Ok(json!({"time":crate::time_us::format(timestamp_micros(when))?,"portfolio_id":portfolio_id})))
-        .collect::<Result<Vec<_>,String>>()?)
+    Ok(selected)
 }
 
 /// Complete a computed range without decoding it in Python.
@@ -301,6 +298,30 @@ mod tests {
             "closed_ranges":[{"start":"2026-01-02","end":"2026-01-03"}],
             "unavailable_ranges":[{"start":"2026-01-04","end":"2026-01-05"}]})
         );
+    }
+
+    #[test]
+    fn bindings_include_only_the_effective_previous_state() {
+        let connection = fixture();
+        connection
+            .execute_batch(
+                "INSERT INTO portfolioaccount VALUES
+                (1,1,3,1767232776000000), (2,1,4,1767232776000000),
+                (3,2,5,1767232799000000), (4,1,NULL,1767232810000000);",
+            )
+            .unwrap();
+        let read = |start: &str| {
+            let mut performance = json!({"baseline":start,"end":"2026-01-01T10:01:00"});
+            enrich(&connection, 1, &mut performance).unwrap();
+            performance["bindings"].take()
+        };
+        let unbound = json!({"time":"2026-01-01T02:00:10.000000Z","portfolio_id":null});
+        assert_eq!(
+            read("2026-01-01T10:00:00"),
+            json!([{"time":"2026-01-01T01:59:36.000000Z","portfolio_id":4}, unbound])
+        );
+        assert_eq!(read("2026-01-01T10:00:10"), json!([unbound]));
+        assert_eq!(read("2026-01-01T10:00:11"), json!([unbound]));
     }
 
     #[test]
