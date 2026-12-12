@@ -116,7 +116,7 @@ function costReadoutValues(summary: CostSummary | null | undefined, currency: st
 }
 
 export function PerformanceChart(props: Props) {
-  if (props.data.observation_count < 2 || props.data.points.length < 2) return <PerformanceChartPlaceholder accountId={props.accountId} loading={false} failed={false} message="有效观测不足两条" />
+  if (props.data.observation_count < 2 || props.data.points.length < 2) return <><div className="flex justify-end">{props.quotePanel}</div><PerformanceChartPlaceholder accountId={props.accountId} loading={false} failed={false} message="有效观测不足两条" /></>
   return <CanvasPerformanceChart {...props} />
 }
 
@@ -176,6 +176,7 @@ function CanvasPerformanceChart({ data, executionIndex, daily, backtestMode, sca
   const point = data.points[pointIndex]
   const selectedExecution = readingSelection?.kind === 'execution' ? executionIndex.find(row => row.record_id === readingSelection.recordId) : null
   const skips = backtestMode === 'target' ? data.target_skips : data.skips
+  const hasBacktestIssues = !!skips?.count || (backtestMode === 'sized' && !!data.sizing_fallback_count)
   const keys = seriesKeys(daily, backtestMode)
   const daySummary = costs?.get(point.date.slice(0, 10))
   const interval = shownSelection?.kind === 'interval'
@@ -407,13 +408,13 @@ function CanvasPerformanceChart({ data, executionIndex, daily, backtestMode, sca
         <Tooltip content={<p>账户收益按已录入出入金修正{data.cash_flow_adjustment?.approximate ? '（资金占用时间加权近似）' : ''}{data.cash_flow_adjustment?.pending ? ` · ${data.cash_flow_adjustment.pending} 笔流水待核对` : ''} · 回测单边费率 {Number((data.settings.backtest_fee_rate * 10000).toFixed(8))} BP</p>} arrow>
           <button type="button" aria-label="收益计算口径说明" className="inline-flex min-h-7 items-center gap-1.5 rounded text-ink-3 hover:text-ink-1 focus-visible:outline-accent"><CircleHelp size={15} aria-hidden="true" /><span>计算口径</span></button>
         </Tooltip>
-        {(skips?.count || data.invalid_asset_count > 0 || backtestMode === 'sized' && !!data.sizing_fallback_count) ? <div role="status" className="text-warn">
+        {(hasBacktestIssues || data.invalid_asset_count > 0) ? <div role="status" className="text-warn">
           <Tooltip content={<div className="space-y-2">
             {backtestMode === 'sized' && !!data.sizing_fallback_count && <p className="text-ink-2">{data.sizing_fallback_count} 条参与回测的执行记录因缺少数量换算证据，按目标权重计算，对应日期在曲线上标记</p>}
             {skips?.count ? <p className="text-ink-2">{skips.count} 条执行快照的回测数据不完整（{[skips.missing_target ? `缺少可回测的目标 ${skips.missing_target} 条` : null, skips.missing_ticks ? `缺少行情 ${skips.missing_ticks} 条` : null].filter(Boolean).join('、')}）</p> : null}
             {data.invalid_asset_count > 0 && <p className="text-ink-2">{data.invalid_asset_count} 条账户资产快照不可用</p>}
           </div>} arrow>
-            <button type="button" aria-label="查看回测与账户数据缺失详情" className="inline-flex min-h-7 items-center gap-1.5 rounded text-left focus-visible:outline-accent"><TriangleAlert size={14} aria-hidden="true" /><span>回测与账户数据存在缺失</span></button>
+            <button type="button" aria-label="查看回测与账户数据缺失详情" className="inline-flex min-h-7 items-center gap-1.5 rounded text-left focus-visible:outline-accent"><TriangleAlert size={14} aria-hidden="true" /><span>{!hasBacktestIssues ? `${data.invalid_asset_count} 条资产快照不可用` : data.invalid_asset_count ? '回测与账户数据存在缺失' : '回测数据不完整'}</span></button>
           </Tooltip>
         </div> : null}
         {quotePanel}

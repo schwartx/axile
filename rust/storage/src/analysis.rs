@@ -278,6 +278,7 @@ pub(crate) fn query(path: &str, q: &Value) -> Result<Value, AnalysisError> {
     crate::with_read_snapshot(Path::new(path), |c| match command {
         "status" => status(c, id),
         "chart" => chart(c, id, version, key),
+        "repairs" => manual_quotes::repairs(c, &read::guard(c, id, version, key)?),
         "costs" => costs(c, id, version, key, q),
         "inputs" => inputs::inputs(c, id, version, key, q),
         "detail" => {

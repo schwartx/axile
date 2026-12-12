@@ -270,6 +270,25 @@ fn persist_execute_record_in(
         )
         .map_err(sql)?;
     crate::asset_ops::ensure_execution_asset_snapshot(connection, record_id)?;
+    if request.get("asset_snapshot_id").is_some() {
+        let snapshot_id = integer(request, "asset_snapshot_id")?;
+        let inserted = connection
+            .execute(
+                "INSERT INTO execution_asset_reference(record_id,snapshot_id)
+             SELECT e.id,?2 FROM executerecord e WHERE e.id=?1
+             AND e.status='NOOP' AND e.reason_code='COMMON.SESSION.CLOSED' AND e.channel_type='ctp'
+             AND NOT EXISTS (SELECT 1 FROM business_asset_binding WHERE record_id=e.id)
+             AND ?2=(SELECT s.id FROM account_asset_snapshot s
+                     JOIN business_asset_snapshot a ON a.asset_id=s.asset_fact_id
+                     WHERE s.account_id=e.account_id AND s.created_at_us<=e.created_at_us
+                     AND a.observation_valid=1 ORDER BY s.id DESC LIMIT 1)",
+                params![record_id, snapshot_id],
+            )
+            .map_err(sql)?;
+        if inserted != 1 {
+            return Err(facts_error("休市资产引用必须指向本账户最近的有效快照"));
+        }
+    }
     Ok(Value::Object(record_row(connection, record_id)?))
 }
 

@@ -117,13 +117,29 @@ async def refresh(account_id: AccountId):
     return {"status": "pending", "account_id": account_id}
 
 
+@router.get("/analysis/{account_id}/repairs", response_model=None)
+async def get_repairs(account_id: AccountId, query: Annotated[AnalysisQuery, Depends(query_params(AnalysisQuery))]):
+    """按需读取可修正的历史行情和账户资产。"""
+    return await _query(account_id, "repairs", **to_payload(query))
+
+
 @dataclass(kw_only=True)
 class ManualQuote:
     """一个观察时点的合约行情。"""
 
     time: str
     symbol: str
-    price: Annotated[float, Meta(gt=0)]
+    price: Annotated[float, Meta(gt=0)] | None
+
+    __forbid_unknown__ = True
+
+
+@dataclass(kw_only=True)
+class ManualAsset:
+    """仅用于历史绩效，传入空值可撤销修正。"""
+
+    time: str
+    total_asset: float | None
 
     __forbid_unknown__ = True
 
@@ -132,10 +148,11 @@ class ManualQuote:
 class ManualQuotes(AnalysisQuery):
     """绑定绩效版本的行情补录。"""
 
-    quotes: Annotated[list[ManualQuote], Meta(min_length=1)]
+    quotes: list[ManualQuote] = field(default_factory=list)
+    assets: list[ManualAsset] = field(default_factory=list)
 
 
 @router.post("/analysis/{account_id}/quotes", status_code=202, response_model=None)
 async def save_quotes(account_id: AccountId, body: Annotated[ManualQuotes, Depends(json_body(ManualQuotes))]):
-    """保存本轮缺失行情，并在同一事务中请求重算。"""
+    """保存或撤销行情与资产修正，并在同一事务中请求重算。"""
     return await _query(account_id, "save_quotes", **to_payload(body))
