@@ -133,7 +133,7 @@ export function ChartTradingOverlay({ width: chartWidth, range, xAtTime, rows, s
           {detail.nextOffset != null && !details.expired && <button type="button" disabled={details.loading} className={`min-h-9 text-accent disabled:text-ink-3 ${focusClass}`} onClick={() => void details.loadMore()}>加载更多明细</button>}
           {!symbol && <div inert={!showPositions} className={`grid transition-[grid-template-rows] duration-200 motion-reduce:transition-none ${showPositions ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'}`}><div className="min-h-0 overflow-hidden"><PositionList detail={detail} units={units} currency={currency} /></div></div>}
         </>}
-        {!symbol && <div className="sticky -bottom-2.5 -mx-3 mt-2 flex flex-wrap items-center gap-x-3 border-t border-line bg-surface px-3 pt-1">
+        {!symbol && <div className="sticky -bottom-2.5 -mx-3 mt-2 flex flex-wrap items-center gap-x-3 border-t border-line bg-popover px-3 pt-1">
           {detail && <button type="button" aria-expanded={showPositions} className={`min-h-9 text-accent ${focusClass}`} onClick={() => setPositionsKey(showPositions ? null : selectedKey)}>{showPositions ? '收起持仓' : '持仓明细'}</button>}
           {executionId && <Link to={`/accounts/${accountId}/executions/${executionId}`} state={{ performanceReturn: `/accounts/${accountId}/history` }} className={`inline-flex min-h-9 items-center gap-1 text-accent ${focusClass}`}>执行详情 <ExternalLink size={12} /></Link>}
         </div>}

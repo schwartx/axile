@@ -72,7 +72,9 @@ export function drawSeries(ctx: CanvasRenderingContext2D, plot: PlotBounds, time
       const x = timeX(times[i], plot, view, scale), y = valueY(value, axis, plot)
       if (bars) {
         const zero = valueY(0, axis, plot)
-        ctx.fillRect(x + (index - series.length / 2) * barWidth, Math.min(zero, y), barWidth, Math.max(1, Math.abs(y - zero)))
+        const groupWidth = series.length * barWidth
+        const left = x < plot.left || x > plot.right ? x - groupWidth / 2 : Math.max(plot.left, Math.min(plot.right - groupWidth, x - groupWidth / 2))
+        ctx.fillRect(left + index * barWidth, Math.min(zero, y), barWidth, Math.max(1, Math.abs(y - zero)))
       } else {
         if (connected && (!row.baselines || row.baselines[i] === row.baselines[i - 1])) ctx.lineTo(x, y)
         else ctx.moveTo(x, y)

@@ -61,7 +61,7 @@ export function AppShell() {
   )
 
   return (
-    <GlobalErrorContext.Provider value={true}><div className="relative flex h-full overflow-hidden bg-shell">
+    <GlobalErrorContext.Provider value={true}><div data-app-shell="" className="relative flex h-full overflow-hidden bg-shell">
       <AppSidebar
         desktopCollapsed={sidebarCollapsed}
         mobileOpen={navigationOpen}

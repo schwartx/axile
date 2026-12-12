@@ -10,7 +10,7 @@ test('首屏图表仅凭轻量曲线和执行摘要显示读数与键盘操作',
     range: 'all', engine_version: 'test', backtest_included: false,
     settings: { backtest_weight_type: 'cs', backtest_fee_rate: 0 }, baseline: null, end: null,
     observation_count: 2, record_count: 2, used_record_count: 2, invalid_asset_count: 0, skips: null,
-    bindings: [], calendar: { status: 'not_required', calendar_id: null, label: null, closed_ranges: [], unavailable_ranges: [] },
+    bindings: [{ time: '2025-12-31T23:59:36Z', portfolio_id: 4 }], calendar: { status: 'not_required', calendar_id: null, label: null, closed_ranges: [], unavailable_ranges: [] },
     points: [1, 2].map(record_id => ({
       record_id, date: `2026-01-0${record_id}`, observed_at: `2026-01-0${record_id}T00:00:00Z`,
       account_return: record_id / 100, portfolio_return: null,
@@ -26,9 +26,12 @@ test('首屏图表仅凭轻量曲线和执行摘要显示读数与键盘操作',
   }
   const html = renderToStaticMarkup(createElement(PerformanceChart, {
     accountId: 7, data, executionIndex: [execution], daily: false, backtestMode: 'sized', scaleMode: 'natural',
-    costs: new Map(), intervalCost: null, selection: null, onSelect: () => {}, portfolioNames: new Map(), showExecutions: true, returnReadout: null,
+    costs: new Map(), intervalCost: null, selection: null, onSelect: () => {}, portfolioNames: new Map([[4, '组合甲']]), showExecutions: true,
   }))
   expect(html).not.toMatch(/(?:本次|末次)执行/)
+  expect(html.indexOf('data-testid="performance-returns"')).toBeLessThan(html.indexOf('data-testid="performance-chart"'))
+  expect(html.indexOf('data-testid="chart-readout"')).toBeGreaterThan(html.indexOf('data-testid="performance-chart"'))
+  expect(html).toContain('aria-label="组合绑定 · 组合甲" aria-disabled="false"')
   expect(html).toContain('成交额')
   expect(html).toContain('<span class="opacity-0">123.4</span>')
   expect(html).toContain('数据不完整')
