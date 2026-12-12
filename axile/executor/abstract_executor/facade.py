@@ -209,11 +209,7 @@ class AbstractExecutorFacadeMixin:
         """
         executor = _executor(self)
         executor.get_pending_orders(None)
-        return self._cancel_account_orders(executor.account_orders.snapshot()["data"])
-
-    def _cancel_account_orders(self, active: list[UnifiedOrder]) -> dict[tuple[str, str], float]:
-        """撤销选定的委托，逐笔核实终态及撤单期间的成交。"""
-        executor = _executor(self)
+        active = executor.account_orders.snapshot()["data"]
         result = cancel_orders(
             active,
             cancel=executor.cancel_order,

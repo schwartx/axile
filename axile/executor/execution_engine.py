@@ -425,10 +425,6 @@ class ExecutionEngine:
         self._owner.handle_termination_checkpoint()
         # planning 阶段只做“算清楚每个 symbol 应该做什么”，不真正触发算法执行。
         self._runtime.report_progress("planning")
-        previous_orders = cast("list[ObjectDict]", standard_input.extra.get("pending_order_terminals", []))
-        clearing = standard_input.extra.get("close_all_positions") is True
-        if previous_orders and not clearing:
-            self._cancel_resting_orders(previous_orders)
         planning = self._build_symbol_algorithm_plans(standard_input)
         pending = standard_input.extra.get("pending_positions", {})
         if not isinstance(pending, dict) or any(
@@ -440,6 +436,9 @@ class ExecutionEngine:
         ):
             raise ValueError("待核对持仓证据无效")
         self._owner.pending_positions.update(pending)
+        # 旧单的成交可能已经改变前一阶段的仓位，先收敛这些品种的委托。
+        previous_orders = cast("list[ObjectDict]", standard_input.extra.get("pending_order_terminals", []))
+        clearing = standard_input.extra.get("close_all_positions") is True
         blocked = [] if previous_orders or clearing else self._pending_position_results(planning.account_assets)
         if blocked:
             self._account_snapshot = planning.account_assets, None
@@ -448,9 +447,15 @@ class ExecutionEngine:
         # dispatch 阶段把计划拆成可直接返回的 NOOP、第一阶段减仓、第二阶段开仓三类。
         dispatch_phases = self._build_dispatch_phases(planning)
         has_dispatch = bool(dispatch_phases.phase_one_tasks or dispatch_phases.phase_two_plans)
+        # 全部被拒绝时保留原有行为，只有正常的空计划才按缓存检查余单。
+        dispatch = has_dispatch or clearing
+        eligible = dispatch or (
+            not planning.planning_failures
+            and all(row.status == ExecutionStatus.NOOP for row in dispatch_phases.direct_results)
+        )
         changes = {}
         try:
-            if has_dispatch or clearing:
+            if previous_orders or (eligible and self._needs_order_check(dispatch)):
                 changes = self._prepare_account_for_symbol_dispatch()
         except CancelNotAllowedError as exc:
             if not has_dispatch:
@@ -479,7 +484,8 @@ class ExecutionEngine:
                 ],
             ]
         blocked_orders = self._reconcile_previous_orders(standard_input, previous_orders)
-        if clearing and changes:
+        # 撤单成交可能让原先无需交易的计划失效，已按历史终态核对的委托不可重复累计。
+        if changes:
             recovered = {
                 (group["symbol"], order_id)
                 for group in previous_orders
@@ -550,19 +556,6 @@ class ExecutionEngine:
                     reason_code=TARGET_NOT_REACHED,
                 )
             )
-
-    def _cancel_resting_orders(self, previous: list[ObjectDict]) -> None:
-        """目标撤回或算法切换时也要先撤旧单，清仓沿用全撤流程。"""
-        keys = {
-            (group["symbol"], order_id)
-            for group in previous
-            if group["algorithm"] == "PERSISTENT-MAKER"
-            for order_id in cast("ObjectDict", group["pending"])
-        }
-        if keys:
-            self._owner.get_pending_orders(None)
-            active = self._owner.account_orders.snapshot()["data"]
-            self._owner._cancel_account_orders([o for o in active if (o.symbol, o.order_id) in keys])
 
     def _reconcile_previous_orders(
         self, standard_input: UnifiedStandardInput, pending: list[ObjectDict]
@@ -1276,6 +1269,10 @@ class ExecutionEngine:
             phase_two_plans=phase_two_plans,
             direct_results=direct_results,
         )
+
+    def _needs_order_check(self, dispatch: bool) -> bool:
+        """正常派单和清仓沿用全撤；无任务时仅在委托表已同步且为空时跳过。"""
+        return dispatch or self._owner.account_orders.idle_version() is None
 
     def _prepare_account_for_symbol_dispatch(self) -> dict[tuple[str, str], float]:
         """撤销账户旧委托，并保留撤单期间新增的成交。"""

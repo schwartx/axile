@@ -18,7 +18,7 @@ from axile.executor.models.unified_input import UnifiedStandardInput
 from axile.executor.models.unified_order import OrderDirection, UnifiedOrder
 from axile.server.execution_audit import build_execution_event
 from tests.conftest import native_store_call
-from tests.unit.executor.test_base_executor_symbol_dispatch import _assets, _price, _TestExecutor
+from tests.unit.executor.test_base_executor_symbol_dispatch import _assets, _price, _resting_order, _TestExecutor
 from tests.unit.server._business_facts_test_support import persist_result, seed_account
 
 SYMBOL = "rb2610"
@@ -90,6 +90,7 @@ def market(native_database):
         if clear:
             context["execution_kind"] = "clear_positions"
         owner = _TestExecutor()
+        owner.account_orders.replace(getattr(state, "cached", []), owner.account_orders.begin_sync())
         owner.set_audit_sink(SimpleNamespace(append_event=append_event, append_artifact=lambda **kw: True))
         owner.set_audit_context(context)
         owner.get_account_assets = assets
@@ -159,19 +160,22 @@ def test_account_position_block_cancels_old_order(market):
     assert not market.orders["1"].is_active()
 
 
-def test_cancel_before_planning_even_when_quotes_time_out(market, monkeypatch):
+def test_noop_cancel_fill_replans_from_confirmed_position(market):
     market.run(10)
-    market.orders["other"] = replace(market.orders["1"], order_id="other", symbol="ag2612")
+    market.late_fill = 3
+    result = market.run(0)
+    assert market.canceled == ["1"] and market.queries == 1
+    assert [(o.direction, o.volume) for o in result.orders] == [(OrderDirection.SELL, 3)]
 
-    def timeout(*args):
-        assert market.canceled == ["1"]
-        raise TimeoutError("行情等待超时")
 
-    monkeypatch.setattr(ExecutionEngine, "_build_symbol_algorithm_plans", timeout)
-    with pytest.raises(TimeoutError):
-        market.run(10, mixed=True)
-    assert market.orders["other"].is_active()
-    assert not market.orders["1"].is_active()
+def test_single_maker_noop_blocks_until_cancel_fill_is_visible(market):
+    market.orders["old"] = _resting_order(SYMBOL, "old")
+    market.cached = [market.orders["old"]]
+    market.late_fill = 1
+    market.reported_limit = 0
+    result = market.run(0, method="SINGLE-MAKER")
+    assert market.canceled == ["old"] and market.queries == 1
+    assert result.status == ExecutionStatus.BLOCKED and not result.orders
 
 
 def test_mixed_methods_and_algorithm_switch(market):
@@ -193,7 +197,7 @@ def test_target_withdrawn_cancels_without_dispatch(market, clear):
     market.orders["other"] = replace(market.orders["1"], symbol="ag2612", order_id="other")
     market.orders["same"] = replace(market.orders["1"], order_id="same")
     market.run(0, clear=clear)
-    assert market.canceled == (["1", "other", "same"] if clear else ["1"])
+    assert market.canceled == ["1", "other", "same"] and market.queries == 1
     assert not market.read("pending_order_terminals")
 
 
