@@ -425,6 +425,10 @@ class ExecutionEngine:
         self._owner.handle_termination_checkpoint()
         # planning 阶段只做“算清楚每个 symbol 应该做什么”，不真正触发算法执行。
         self._runtime.report_progress("planning")
+        previous_orders = cast("list[ObjectDict]", standard_input.extra.get("pending_order_terminals", []))
+        clearing = standard_input.extra.get("close_all_positions") is True
+        if previous_orders and not clearing:
+            self._cancel_resting_orders(previous_orders)
         planning = self._build_symbol_algorithm_plans(standard_input)
         pending = standard_input.extra.get("pending_positions", {})
         if not isinstance(pending, dict) or any(
@@ -436,9 +440,6 @@ class ExecutionEngine:
         ):
             raise ValueError("待核对持仓证据无效")
         self._owner.pending_positions.update(pending)
-        # 旧单的成交可能已经改变前一阶段的仓位，先收敛这些品种的委托。
-        previous_orders = cast("list[ObjectDict]", standard_input.extra.get("pending_order_terminals", []))
-        clearing = standard_input.extra.get("close_all_positions") is True
         blocked = [] if previous_orders or clearing else self._pending_position_results(planning.account_assets)
         if blocked:
             self._account_snapshot = planning.account_assets, None
@@ -549,6 +550,19 @@ class ExecutionEngine:
                     reason_code=TARGET_NOT_REACHED,
                 )
             )
+
+    def _cancel_resting_orders(self, previous: list[ObjectDict]) -> None:
+        """目标撤回或算法切换时也要先撤旧单，清仓沿用全撤流程。"""
+        keys = {
+            (group["symbol"], order_id)
+            for group in previous
+            if group["algorithm"] == "PERSISTENT-MAKER"
+            for order_id in cast("ObjectDict", group["pending"])
+        }
+        if keys:
+            self._owner.get_pending_orders(None)
+            active = self._owner.account_orders.snapshot()["data"]
+            self._owner._cancel_account_orders([o for o in active if (o.symbol, o.order_id) in keys])
 
     def _reconcile_previous_orders(
         self, standard_input: UnifiedStandardInput, pending: list[ObjectDict]
