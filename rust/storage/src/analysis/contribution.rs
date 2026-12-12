@@ -134,7 +134,15 @@ pub(crate) fn advance(
                 b.issues = b.before_issues;
             }
         }
-        apply_fills(&mut query, &mut first, s, &mut balances, &after, &cutoff)?;
+        apply_fills(
+            source,
+            &mut query,
+            &mut first,
+            s,
+            &mut balances,
+            &after,
+            &cutoff,
+        )?;
         mark(source, stage, s, &mut balances, point)?;
         s.contribution_time = Some(cutoff);
         s.contribution_day = Some(point.date.clone());
@@ -150,6 +158,7 @@ pub(crate) fn advance(
 }
 
 fn apply_fills(
+    source: &Connection,
     query: &mut rusqlite::Statement<'_>,
     first: &mut rusqlite::Statement<'_>,
     s: &State,
@@ -160,6 +169,9 @@ fn apply_fills(
     let mut fills = query
         .query(params![s.account_id, after, cutoff])
         .map_err(sql)?;
+    let mut current = None;
+    let mut resolved = BTreeMap::new();
+    let mut seen = BTreeMap::<String, usize>::new();
     while let Some(row) = fills.next().map_err(sql)? {
         let t = contributions::fill(row, &s.trade_channel).map_err(sql)?;
         let b = balances
@@ -215,6 +227,25 @@ fn apply_fills(
             b.issues += 1;
         }
         apply(b, &t, s.contribution_currency.as_deref());
+        if s.trade_channel == "ctp" && t.fee.is_none() {
+            let record = row.get::<_, i64>(14).map_err(sql)?;
+            if current != Some(record) {
+                resolved = crate::ctp_fees::by_path(source, record).map_err(sql)?;
+                current = Some(record);
+                seen.clear();
+            }
+            let path = row.get::<_, String>(15).map_err(sql)?;
+            if let Some(group) = resolved.get(&path) {
+                let count = seen.entry(group.id.clone()).or_default();
+                *count += 1;
+                if *count == group.count
+                    && Some(&group.currency) == s.contribution_currency.as_ref()
+                {
+                    b.fee += group.amount;
+                    b.fee_missing -= group.count as i64;
+                }
+            }
+        }
     }
     Ok(())
 }

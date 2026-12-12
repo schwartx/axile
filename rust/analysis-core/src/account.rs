@@ -21,6 +21,7 @@ pub struct RawTrade {
     pub reference: Option<f64>,
     pub fee: Option<f64>,
     pub fee_currency: Option<String>,
+    pub fee_group: Option<crate::cost::GroupFee>,
 }
 #[derive(Serialize, Deserialize)]
 pub struct Record {
@@ -207,6 +208,7 @@ impl Account {
                 loss_bp: t.loss,
                 fee: raw.fee,
                 fee_currency: raw.fee_currency.as_deref(),
+                fee_group: raw.fee_group.as_ref(),
                 estimated: raw.estimated,
             };
             summary.push(&input);
@@ -276,6 +278,31 @@ mod tests {
         assert_eq!(result["summary"]["count"], 1);
         assert_eq!(result["summary"]["value"], Value::Null);
         assert_eq!(result["unknown"], 1);
+    }
+
+    #[test]
+    fn partial_selection_cannot_claim_a_group_commission() {
+        let trade = |time| {
+            json!({"symbol":"A","time_us":time,"day":"2026-01-01","estimated":false,
+            "side":"buy","price":101,"quantity":1,"multiplier":10,"reference":100,
+            "fee_group":{"id":"group-1","amount":3.5,"currency":"CNY","count":2}})
+        };
+        let input = json!({"protocol":PROTOCOL,"kind":"costs","algorithm":ALGORITHM,"initial_equity":null,
+            "records":[{"record_id":"9","observation":null,"trades":[trade(1000),trade(2000)]}]});
+        let mut account = Account::new(serde_json::from_value(input).unwrap()).unwrap();
+        let all = account.query(Query::default()).unwrap();
+        assert_eq!(all["summary"]["fees"]["CNY"], 3.5);
+        assert_eq!(all["summary"]["feeCovered"], 2);
+        let partial = account
+            .query(Query {
+                start: Some(1.0),
+                end: Some(2.0),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(partial["summary"]["count"], 1);
+        assert_eq!(partial["summary"]["feeCovered"], 0);
+        assert_eq!(partial["summary"]["fees"], json!({}));
     }
 
     #[test]

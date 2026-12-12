@@ -3,12 +3,22 @@
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 
+/// One known total for multiple fills. A partial selection cannot claim it.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct GroupFee {
+    pub id: String,
+    pub count: usize,
+    pub amount: f64,
+    pub currency: String,
+}
+
 pub struct CostInput<'a> {
     pub value: Option<f64>,
     pub cost: Option<f64>,
     pub loss_bp: Option<f64>,
     pub fee: Option<f64>,
     pub fee_currency: Option<&'a str>,
+    pub fee_group: Option<&'a GroupFee>,
     pub estimated: bool,
 }
 pub trait CostSource {
@@ -22,6 +32,7 @@ impl CostSource for CostInput<'_> {
             loss_bp: self.loss_bp,
             fee: self.fee,
             fee_currency: self.fee_currency,
+            fee_group: self.fee_group,
             estimated: self.estimated,
         }
     }
@@ -40,6 +51,7 @@ pub struct Summary {
     pub estimated: i64,
     pub fees: BTreeMap<String, (f64, i64)>,
     pub fee_count: i64,
+    pending_fees: BTreeMap<String, usize>,
 }
 impl Summary {
     pub fn empty() -> Self {
@@ -55,6 +67,7 @@ impl Summary {
             estimated: 0,
             fees: BTreeMap::new(),
             fee_count: 0,
+            pending_fees: BTreeMap::new(),
         }
     }
 
@@ -75,6 +88,12 @@ impl Summary {
         }
         if let (Some(fee), Some(currency)) = (trade.fee, trade.fee_currency) {
             self.add_fee(currency, fee, 1);
+        } else if let Some(group) = trade.fee_group {
+            let seen = self.pending_fees.entry(group.id.clone()).or_default();
+            *seen += 1;
+            if *seen == group.count {
+                self.add_fee(&group.currency, group.amount, group.count as i64);
+            }
         }
     }
 

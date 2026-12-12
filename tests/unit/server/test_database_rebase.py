@@ -18,8 +18,8 @@ def _schema(path):
 def test_empty_database_and_released_database_have_the_same_final_schema(tmp_path):
     fresh, upgraded = tmp_path / "fresh.db", tmp_path / "upgraded.db"
     initialize_native_database(upgraded, revision="0033")
-    assert initialize_native_database(fresh)["public"] == "0040"
-    assert initialize_native_database(upgraded)["public"] == "0040"
+    assert initialize_native_database(fresh)["public"] == "0041"
+    assert initialize_native_database(upgraded)["public"] == "0041"
     assert schema_differences(_schema(fresh), _schema(upgraded)) == []
     assert "backup" not in initialize_native_database(upgraded)
     with closing(connect(fresh)) as connection:
@@ -58,7 +58,9 @@ def test_older_database_requires_released_bridge_before_any_write(tmp_path, revi
         assert connection.execute("SELECT value FROM business_evidence").fetchone() == ("preserve",)
 
 
-@pytest.mark.parametrize("revision", ["0034", "0035", "0036", "0037", "0038", "0039", "0040", "0041", "unknown"])
+@pytest.mark.parametrize(
+    "revision", ["0034", "0035", "0036", "0037", "0038", "0039", "0040", "0041", "0042", "unknown"]
+)
 def test_development_or_unknown_schema_is_not_treated_as_already_migrated(tmp_path, revision):
     from axile.server._native import _core
 
@@ -90,7 +92,7 @@ def test_readonly_migration_commands_keep_a_missing_database_missing(tmp_path):
     for operation in ("migration_current", "migration_check"):
         receipt = native_store_call(path, operation, {})
         assert receipt["public"] is None
-        assert receipt["public_target"] == "0040"
+        assert receipt["public_target"] == "0041"
     assert not path.exists()
 
 

@@ -19,6 +19,7 @@ const TRADE_COLUMNS: &[&str] = &[
     "reference",
     "fee",
     "fee_currency",
+    "fee_group",
 ];
 
 #[derive(Serialize, Deserialize)]
@@ -182,7 +183,8 @@ pub(super) fn inputs(
                     t.multiplier,
                     t.reference,
                     t.fee,
-                    t.fee_currency
+                    t.fee_currency,
+                    t.fee_group
                 ])
             })
             .collect::<Vec<_>>();

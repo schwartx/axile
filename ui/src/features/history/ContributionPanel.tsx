@@ -75,7 +75,7 @@ export function ContributionPanel({ chart, selection, scaleMode }: {
                 <td className="whitespace-nowrap py-1 text-ink-3">
                   {row.gross == null ? <span className={row.issues > 0 ? 'text-warn' : undefined}>{row.issues > 0 ? '待核对' : '估值未知'}</span> : null}
                   {row.gross == null && row.feeMissing > 0 && ' · '}
-                  {row.feeMissing > 0 ? '费用缺失' : row.gross != null ? '—' : null}
+                  {row.feeMissing > 0 ? `缺 ${row.feeMissing} 笔费用` : row.gross != null ? '—' : null}
                 </td>
               </tr>
               <tr><td colSpan={4} className="p-0">

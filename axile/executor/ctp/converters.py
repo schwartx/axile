@@ -19,6 +19,7 @@ from axile.executor.ctp.position_attributes import ctp_position_fields, ctp_posi
 from axile.executor.models.unified_account_assets import Position, PositionDirection, UnifiedAccountAssets
 from axile.executor.models.unified_order import OrderDirection, OrderType, TradeRecord, UnifiedOrder
 from axile.executor.models.unified_price import UnifiedPriceData
+from axile.executor.position_attributes import native_number, native_position_attributes
 
 
 def _value(row: object, name: str, default: Any = "") -> Any:
@@ -228,6 +229,7 @@ def account_to_unified(
         if progress is not None:
             progress()
     groups: dict[tuple[str, str], dict[str, Any]] = {}
+    closed_fees = []
     for row in expanded:
         symbol = str(_value(row, "InstrumentID", "") or "")
         native_direction = str(_value(row, "PosiDirection", "") or "")
@@ -235,6 +237,31 @@ def account_to_unified(
         key = (symbol, direction.value)
         volume = _position_quantity(row, "Position")
         if volume == 0:
+            # 清仓分项仍可能带有当日累计手续费，不加入可交易持仓。
+            if not _value(row, "combination_origin") and native_number(_value(row, "Commission")) is not None:
+                fields = ctp_position_fields(row)
+                closed_fees.append(
+                    {
+                        "symbol": symbol,
+                        "direction": direction.value,
+                        "volume_multiple": _float(instruments.get(symbol), "VolumeMultiple") or None,
+                        **{
+                            key: fields[key]
+                            for key in (
+                                "trading_day",
+                                "exchange_id",
+                                "hedge_flag",
+                                "commission",
+                                "open_volume",
+                                "close_volume",
+                                "open_amount",
+                                "close_amount",
+                                "volume",
+                            )
+                            if key in fields
+                        },
+                    }
+                )
             continue
         group = groups.setdefault(
             key,
@@ -313,6 +340,8 @@ def account_to_unified(
         extra={
             "account_id": str(_value(account, "AccountID", "") or ""),
             "trading_day": str(_value(account, "TradingDay", "") or ""),
+            **native_position_attributes(account, {"commission": "Commission"}, {"commission_currency": "CurrencyID"}),
+            **({"closed_position_fees": closed_fees} if closed_fees else {}),
         },
     )
 

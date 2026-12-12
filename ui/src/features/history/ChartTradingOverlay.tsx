@@ -57,12 +57,11 @@ function Transaction({ trade, detail, currency, units }: { trade: DetailTransact
   const loss = trade.summary.lossBp
   const side = trade.side === 'buy' ? '买入' : trade.side === 'sell' ? '卖出' : '方向未知'
   const partial = trade.summary.covered != null && trade.summary.count != null && trade.summary.covered < trade.summary.count
-  const fee = Object.entries(trade.summary.fees).map(([unit, value]) => `${amount(value)} ${unit}`).join(' · ')
   const reference = trade.referenceSource === 'last' ? '参考最新价' : trade.referenceSource === 'mid' ? '参考中间价' : '参考价来源未知'
   return <div className="border-t border-line py-2">
     <div className="flex flex-wrap justify-between gap-x-3 gap-y-1 font-medium"><span>{trade.symbol ?? '品种未知'}</span><span>{side} {qty(trade.quantity)}</span></div>
     <div className="mt-1 flex flex-wrap justify-between gap-x-3 text-ink-2"><span>均价 {amount(trade.price)}</span><span className={loss == null || loss === 0 ? 'text-ink-3' : loss > 0 ? 'text-warn' : 'text-accent'}>{loss == null ? '滑点未知' : `${loss > 0 ? '不利' : loss < 0 ? '有利' : '持平'} ${amount(Math.abs(loss))} BP`} · {partial ? '已知成本 ' : '成本 '}{amount(trade.summary.cost)} {displayCurrencyUnit(currency)}</span></div>
-    <div className="mt-1 space-y-1 text-ink-3"><p>原持仓 {qty(trade.before)} → 执行后 {afterPosition(trade, detail, qty)}</p><p>目标持仓 {qty(trade.target)} · {reference} {amount(trade.reference)}</p><p>{nullableTime(trade.time)}{trade.endTime != null && trade.endTime !== trade.time ? ` → ${nullableTime(trade.endTime)}` : ''}{trade.timeEstimated ? '（成交时间缺失，使用执行时间）' : ''}</p><p>手续费 {fee || '—'}</p>{partial && <p>滑点仅覆盖 {trade.summary.covered}/{trade.summary.count} 笔成交</p>}</div>
+    <div className="mt-1 space-y-1 text-ink-3"><p>原持仓 {qty(trade.before)} → 执行后 {afterPosition(trade, detail, qty)}</p><p>目标持仓 {qty(trade.target)} · {reference} {amount(trade.reference)}</p><p>{nullableTime(trade.time)}{trade.endTime != null && trade.endTime !== trade.time ? ` → ${nullableTime(trade.endTime)}` : ''}{trade.timeEstimated ? '（成交时间缺失，使用执行时间）' : ''}</p><p>手续费 {feeText(trade.summary)}</p>{partial && <p>滑点仅覆盖 {trade.summary.covered}/{trade.summary.count} 笔成交</p>}</div>
   </div>
 }
 

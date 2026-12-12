@@ -103,6 +103,7 @@ mod tests {
             loss_bp: None,
             fee: None,
             fee_currency: None,
+            fee_group: None,
         };
         let rows = TransactionReader::new(&connection)
             .unwrap()

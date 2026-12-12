@@ -11,8 +11,8 @@ from axile.server._native import _core
 from axile.server.core.db import database_path
 from axile.server.native_store import native_call, native_operation
 
-# 按品种重放定手数缺价的历史。
-LOGIC_VERSION = "31"
+# 重新核对 CTP 历史快照中的成交手续费。
+LOGIC_VERSION = "32"
 ENGINE_VERSION = "equity-ledger-1"
 
 
@@ -47,8 +47,8 @@ def ensure_native_capabilities() -> None:
     )
     if getattr(_core, "ANALYSIS_FACT_SCHEMA", None) != 42:
         raise RuntimeError("Native analysis extension requires direct business facts schema 0035; rebuild the wheel")
-    if getattr(_core, "PUBLIC_HEAD", None) != "0040":
-        raise RuntimeError("Native analysis extension requires migration head 0040; rebuild the wheel")
+    if getattr(_core, "PUBLIC_HEAD", None) != "0041":
+        raise RuntimeError("Native analysis extension requires migration head 0041; rebuild the wheel")
     missing = [name for name in required if not callable(getattr(_core, name, None))]
     if missing:
         raise RuntimeError(f"Native analysis extension must export {', '.join(missing)}; rebuild the wheel")

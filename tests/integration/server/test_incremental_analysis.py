@@ -314,7 +314,7 @@ def test_stale_claim_never_advances_any_state_and_recovery_resumes(account):
         {
             "account_id": 1,
             "source_version": receipt["version"],
-            "logic_version": "31",
+            "logic_version": "32",
             "engine_version": "equity-ledger-1",
         },
     )
@@ -712,7 +712,7 @@ def test_manual_quote_partial_quantity_replay_and_rebuild(account):
     assert_full_replay(account)
     with pytest.raises(require_native_store().NativeError, match="降级会丢失"):
         native_store_call(account, "migration_downgrade", {"public": "0038"})
-    assert native_store_call(account, "migration_current", {})["public"] == "0040"
+    assert native_store_call(account, "migration_current", {})["public"] == "0041"
 
 
 def test_price_gap_before_first_priced_baseline_can_be_filled(account):
@@ -821,3 +821,165 @@ def test_migrate_closed_asset_gap_without_rewriting_failed_records(account):
     assert sql(account, "PRAGMA foreign_key_check") == []
     with pytest.raises(Exception, match="降级"):
         native_store_call(account, "migration_downgrade", {"public": "0039"})
+
+
+def _ctp_fee_execution(path, *, account_fee=None, flat_fee=None, day="20260102", recorded=None, open_price=100):
+    """用真实输入冻结和成交写入模拟一次卖出平多、反手开空。"""
+    sql(path, "UPDATE account SET trade_channel='ctp' WHERE id=1")
+    meta = {"exchange_id": "DCE", "trading_day": "20260102", "hedge_flag": "1"}
+
+    def position(volume, fee):
+        native = {
+            **meta,
+            "volume": volume,
+            "open_volume": volume,
+            "close_volume": 0,
+            "open_amount": volume * 1000,
+            "close_amount": 0,
+            "commission": fee,
+        }
+        return {
+            "symbol": "m2605",
+            "direction": "多头" if volume == 1 else "空头",
+            "volume": volume,
+            "market_value": volume * 1000,
+            "extra": {"native_positions": [native], "volume_multiple": 10},
+        }
+
+    start = position(1, 1.5)
+    append(path, 1, positions=[start])
+    before = {
+        "total_asset": 5000,
+        "currency": "CNY",
+        "source": "real",
+        "update_time": "2026-01-02T09:00:00",
+        "positions": [start],
+        "extra": {"trading_day": day, "commission_currency": "CNY", "commission": 1.5},
+    }
+    after = {
+        **before,
+        "positions": [position(2, 3)],
+        "update_time": "2026-01-02T09:00:10",
+        "extra": {"trading_day": "20260102", "commission_currency": "CNY", "commission": account_fee},
+    }
+    if flat_fee is not None:
+        after["extra"]["closed_position_fees"] = [
+            {
+                **meta,
+                "symbol": "m2605",
+                "direction": "多头",
+                "volume": 0,
+                "open_volume": 1,
+                "close_volume": 1,
+                "open_amount": 1000,
+                "close_amount": 1000,
+                "commission": flat_fee,
+            }
+        ]
+    request = {"account_id": 1, "execution_id": "flip", "created_at": after["update_time"], "input_id": "start"}
+    payload = {"channel_type": "ctp", "curr_target": {"m2605": -1}}
+    native_store_call(path, "freeze_execution_input", {**request, "payload": payload, "before_assets": before})
+    native_store_call(path, "freeze_execution_after_assets", {**request, "payload": {"account_assets": after}})
+    trades = [
+        {
+            "symbol": "m2605",
+            "trade_id": str(i),
+            "order_id": "s",
+            "trade_time": f"2026-01-02T09:00:0{i}",
+            "trade_volume": 1,
+            "trade_price": open_price if offset == "0" else 100,
+            "extra": {**meta, "direction": "1", "offset_flag": offset},
+        }
+        for i, offset in enumerate(("1", "0", "0"), 1)
+    ]
+    if recorded is not None:
+        trades[1]["extra"].update(commission=recorded, commission_asset="CNY")
+    persist_record_fixture(
+        path,
+        {
+            **request,
+            "is_success": 1,
+            "raw_input": payload,
+            "result_input_id": "end",
+            "raw_result": {
+                "status": "SUCCEEDED",
+                "channel_type": "ctp",
+                "account_assets": after,
+                "symbol_results": {
+                    "m2605": {
+                        "status": "SUCCEEDED",
+                        "orders": [{"order_id": "s", "direction": "SELL"}],
+                        "trades": trades,
+                        "first_tick": {"last_price": 100},
+                        "sizing": {"unit_multiplier": 10},
+                    }
+                },
+            },
+        },
+    )
+    update(path)
+
+
+def test_ctp_grouped_fee_repair_and_undo(account):
+    _ctp_fee_execution(account)
+
+    def detail():
+        return query(account, "detail", record_id=2)["summary"]
+
+    def rows():
+        return [row for row in query(account, "repairs")["rows"] if "fee_key" in row]
+
+    def save(value):
+        entry = {"record_id": 2, "fee_key": missing["fee_key"], "amount": value}
+        request = {"account_id": 1, "version": query(account)["version"], "fees": [entry]}
+        with pytest.raises(Exception, match="INVALID_REQUEST"):
+            native_store_call(account, "analysis_save_quotes", {**request, "fees": [entry, entry]})
+        native_store_call(account, "analysis_save_quotes", request)
+        with pytest.raises(Exception, match="ANALYSIS_VERSION_CHANGED"):
+            native_store_call(account, "analysis_save_quotes", request)
+        update(account)
+
+    groups = {row["action"]: row for row in rows()}
+    opening, missing = groups["开空"], groups["平多"]
+    assert (missing["action"], missing["original"]) == ("平多", None)
+    assert (opening["action"], opening["count"], opening["original"]) == ("开空", 2, 3)
+    assert detail()["fee_covered"] == 2 and detail()["fees"] == {"CNY": 3}
+    facts = sql(account, "SELECT * FROM business_trade WHERE record_id=2")
+    save(0)
+    assert detail()["fee_covered"] == 3 and any(row["corrected"] == 0 for row in rows())
+    with pytest.raises(Exception, match="降级会丢失"):
+        native_store_call(account, "migration_downgrade", {"public": "0040"})
+    save(1.25)
+    assert detail()["fees"] == {"CNY": 4.25}
+    assert sql(
+        account, "SELECT fee,fee_missing FROM analysis_contribution_state WHERE range_key='all' AND symbol='m2605'"
+    ) == [(4.25, 0)]
+    save(None)
+    assert detail()["fee_covered"] == 2 and all(row["corrected"] is None for row in rows())
+    assert sql(account, "SELECT * FROM business_trade WHERE record_id=2") == facts
+    native_store_call(account, "migration_downgrade", {"public": "0040"})
+    assert native_store_call(account, "migration_upgrade", {})["public"] == "0041"
+
+
+@pytest.mark.parametrize(
+    ("options", "total"),
+    [
+        ({"account_fee": 6}, 4.5),
+        ({"flat_fee": 3.25, "account_fee": 6}, 4.75),
+        ({"account_fee": 6, "day": "20260101"}, None),
+        ({"account_fee": 6, "open_price": 101}, None),
+        ({"account_fee": 6, "recorded": 1}, 4.5),
+        ({"account_fee": 6, "recorded": 4}, 4),
+    ],
+)
+def test_ctp_position_precedes_unique_account_delta_and_does_not_cross_days(account, options, total):
+    _ctp_fee_execution(account, **options)
+    summary = query(account, "detail", record_id=2)["summary"]
+    assert summary["fees"] == ({} if total is None else {"CNY": total})
+    rows = [row for row in query(account, "repairs")["rows"] if "fee_key" in row]
+    assert len(rows) == 2
+    if total is None:
+        assert all(row["original"] is None for row in rows)
+    if options.get("recorded") == 1:
+        opening = next(row for row in rows if row["action"] == "开空")
+        assert (opening["count"], opening["original"]) == (1, 2)

@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { costExecutions, costTrades, durationText, dailyCosts, executionsOnDay, loadPerformanceActivity, shanghaiDay, shanghaiLabel, shanghaiTime, summarizeCosts } from './costs'
+import { costExecutions, costTrades, durationText, dailyCosts, executionsOnDay, feeText, loadPerformanceActivity, shanghaiDay, shanghaiLabel, shanghaiTime, summarizeCosts } from './costs'
 import { loadJournal } from '@/features/account/executionJournal'
 import type { AccountActivity } from '@/lib/api/accounts'
 import type { ExecuteRecord, ExecutionResultFacts } from '@/types/api'
@@ -15,6 +15,12 @@ const listRow = (id: number, created_at: string): AccountActivity => ({
     id, execution_id: `e${id}`, created_at, is_success: 1, symbol_results: {},
     summary: summarizeCosts([]), duration_sec: null, trade_count: 0,
   },
+})
+
+test('手续费区分未知、已确认的零和部分已知', () => {
+  expect(feeText({ fees: {}, feeCovered: 0, count: 2 })).toBe('—')
+  expect(feeText({ fees: { CNY: 0 }, feeCovered: 2, count: 2 })).toBe('0 ￥')
+  expect(feeText({ fees: { CNY: 1.5167634 }, feeCovered: 1, count: 2 })).toBe('1.52 ￥ · 另有 1 笔未知')
 })
 
 test('买卖成本按乘数计算，价格改善为负，混合方向逐笔相加', () => {

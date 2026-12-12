@@ -599,6 +599,7 @@ mod tests {
                 loss_bp,
                 fee: None,
                 fee_currency: None,
+                fee_group: None,
             });
         }
         summary.fees.insert("USD".into(), (3.0, 1));

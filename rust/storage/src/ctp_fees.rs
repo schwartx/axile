@@ -1,0 +1,465 @@
+//! CTP commission is cumulative within a trading day. Match the two broker
+//! observations belonging to this execution, never two adjacent chart points.
+use axile_analysis_core::cost::GroupFee;
+use rusqlite::{Connection, OptionalExtension};
+use serde::Serialize;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Position {
+    symbol: String,
+    exchange: String,
+    hedge: String,
+    long: bool,
+}
+
+fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+    value[key].as_str().filter(|s| !s.is_empty())
+}
+
+fn number(value: &Value, key: &str) -> Option<f64> {
+    value[key].as_f64().filter(|x| x.is_finite())
+}
+
+impl Position {
+    fn new(symbol: &str, row: &Value, long: bool) -> Option<Self> {
+        Some(Self {
+            symbol: symbol.into(),
+            exchange: text(row, "exchange_id")?.into(),
+            hedge: text(row, "hedge_flag")?.into(),
+            long,
+        })
+    }
+}
+
+#[derive(Default, Clone, Copy)]
+struct Totals {
+    volume: f64,
+    opened: f64,
+    closed: f64,
+    open_amount: f64,
+    close_amount: f64,
+    fee: f64,
+    multiplier: Option<f64>,
+}
+
+impl Totals {
+    fn add(&mut self, v: &Value, multiplier: Option<f64>) -> Option<()> {
+        self.volume += number(v, "volume")?;
+        self.opened += number(v, "open_volume")?;
+        self.closed += number(v, "close_volume")?;
+        self.open_amount += number(v, "open_amount")?;
+        self.close_amount += number(v, "close_amount")?;
+        self.fee += number(v, "commission")?;
+        self.multiplier = multiplier.or(self.multiplier);
+        Some(())
+    }
+}
+
+struct Snapshot {
+    day: String,
+    currency: String,
+    time: i64,
+    commission: Option<f64>,
+    positions: BTreeMap<Position, Option<Totals>>,
+    complete: bool,
+}
+
+impl Snapshot {
+    fn add(&mut self, symbol: &str, direction: &str, native: &Value, multiplier: Option<f64>) {
+        let long = match direction {
+            "多头" | "LONG" | "long" => true,
+            "空头" | "SHORT" | "short" => false,
+            _ => {
+                self.complete = false;
+                return;
+            }
+        };
+        let Some(key) = Position::new(symbol, native, long) else {
+            self.complete = false;
+            return;
+        };
+        let entry = self.positions.entry(key).or_insert(Some(Totals::default()));
+        if text(native, "trading_day") != Some(&self.day)
+            || entry
+                .as_mut()
+                .and_then(|t| t.add(native, multiplier))
+                .is_none()
+        {
+            *entry = None;
+            self.complete = false;
+        }
+    }
+}
+
+fn snapshot(c: &Connection, record: i64, before: bool) -> rusqlite::Result<Option<Snapshot>> {
+    let mut query = c.prepare_cached(
+        "SELECT s.asset_id,s.currency,s.update_time_us,s.extra FROM executerecord e
+         JOIN business_asset_snapshot s ON s.asset_id=CASE WHEN ?2 THEN
+           (SELECT asset_id FROM business_asset_snapshot WHERE input_id=e.input_id AND path='/before_account_assets')
+           ELSE (SELECT asset_id FROM business_asset_binding WHERE record_id=e.id AND path='/account_assets') END
+         WHERE e.id=?1 AND s.observation_valid=1 AND s.source='real' AND s.positions_kind='array'
+         AND s.currency IS NOT NULL AND s.update_time_us IS NOT NULL AND s.extra IS NOT NULL
+         AND s.input_id=e.input_id AND s.path=CASE WHEN ?2 THEN '/before_account_assets' ELSE '/after_account_assets' END")?;
+    let Some((asset, currency, time, raw)) = query
+        .query_row((record, before), |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })
+        .optional()?
+    else {
+        return Ok(None);
+    };
+    let extra: Value = serde_json::from_str(&raw).unwrap_or_default();
+    let Some(day) = text(&extra, "trading_day") else {
+        return Ok(None);
+    };
+    let commission = number(&extra, "commission")
+        .filter(|_| text(&extra, "commission_currency") == Some(&currency));
+    let mut s = Snapshot {
+        day: day.into(),
+        currency,
+        time,
+        commission,
+        positions: BTreeMap::new(),
+        complete: true,
+    };
+    let mut q = c.prepare_cached(
+        "SELECT symbol,direction,extra FROM business_asset_position WHERE asset_id=?1",
+    )?;
+    let mut rows = q.query([asset])?;
+    while let Some(r) = rows.next()? {
+        let symbol = r.get::<_, Option<String>>(0)?.unwrap_or_default();
+        let direction = r.get::<_, Option<String>>(1)?.unwrap_or_default();
+        let p: Value = serde_json::from_str(&r.get::<_, Option<String>>(2)?.unwrap_or_default())
+            .unwrap_or_default();
+        let Some(native) = p["native_positions"].as_array().filter(|v| !v.is_empty()) else {
+            s.complete = false;
+            continue;
+        };
+        for v in native {
+            s.add(&symbol, &direction, v, number(&p, "volume_multiple"));
+        }
+    }
+    for row in extra["closed_position_fees"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        s.add(
+            text(row, "symbol").unwrap_or_default(),
+            text(row, "direction").unwrap_or_default(),
+            row,
+            number(row, "volume_multiple"),
+        );
+    }
+    Ok(Some(s))
+}
+
+#[derive(Default)]
+struct Leg {
+    paths: Vec<String>,
+    ids: Vec<String>,
+    quantity: f64,
+    turnover: f64,
+    recorded: f64,
+}
+
+#[derive(Serialize)]
+pub(crate) struct Fee {
+    pub fee_key: String,
+    pub symbol: String,
+    pub action: &'static str,
+    pub currency: String,
+    pub original: Option<f64>,
+    pub corrected: Option<f64>,
+    pub source: &'static str,
+    pub count: usize,
+    #[serde(skip)]
+    paths: Vec<String>,
+}
+
+impl Fee {
+    pub fn resolved(&self, record: i64) -> Option<GroupFee> {
+        Some(GroupFee {
+            id: format!("{record}:{}", self.fee_key),
+            count: self.count,
+            amount: self.corrected.or(self.original)?,
+            currency: self.currency.clone(),
+        })
+    }
+}
+
+pub(crate) fn by_path(c: &Connection, record: i64) -> rusqlite::Result<BTreeMap<String, GroupFee>> {
+    let mut map = BTreeMap::new();
+    for fee in resolve(c, record)? {
+        if let Some(total) = fee.resolved(record) {
+            for path in fee.paths {
+                map.insert(path, total.clone());
+            }
+        }
+    }
+    Ok(map)
+}
+
+fn close(a: f64, b: f64) -> bool {
+    (a - b).abs() < 0.00001
+}
+
+// An absent starting position only qualifies when all opening and closing
+// counters and turnover are explained by the new fills. A missing end row
+// cannot establish a zero commission.
+fn reconcile(
+    before: &Snapshot,
+    after: &Snapshot,
+    key: &Position,
+    opening: bool,
+    leg: &Leg,
+) -> (bool, Option<f64>) {
+    let Some(b) = before
+        .positions
+        .get(key)
+        .copied()
+        .unwrap_or_else(|| before.complete.then(Totals::default))
+    else {
+        return (false, None);
+    };
+    let delta = if opening { leg.quantity } else { -leg.quantity };
+    let Some(a) = after.positions.get(key) else {
+        return (
+            after.complete && !opening && close(b.volume + delta, 0.0),
+            None,
+        );
+    };
+    let Some(a) = a else { return (false, None) };
+    let Some(mult) = a.multiplier.or(b.multiplier).filter(|m| *m > 0.0) else {
+        return (false, None);
+    };
+    let (op, cl) = if opening {
+        (leg.quantity, 0.0)
+    } else {
+        (0.0, leg.quantity)
+    };
+    let (oa, ca) = if opening {
+        (leg.turnover * mult, 0.0)
+    } else {
+        (0.0, leg.turnover * mult)
+    };
+    if !close(a.volume - b.volume, delta)
+        || !close(a.opened - b.opened, op)
+        || !close(a.closed - b.closed, cl)
+        || !close(a.open_amount - b.open_amount, oa)
+        || !close(a.close_amount - b.close_amount, ca)
+    {
+        return (false, None);
+    }
+    let fee = a.fee - b.fee - leg.recorded;
+    if !fee.is_finite() || fee < 0.0 {
+        return (false, None);
+    }
+    (true, Some(fee))
+}
+
+#[derive(Default)]
+struct Execution {
+    day: String,
+    currency: Option<String>,
+    legs: BTreeMap<(Position, bool), Leg>,
+}
+
+fn execution(c: &Connection, record: i64) -> rusqlite::Result<Option<Execution>> {
+    let mut stmt = c.prepare_cached(
+        "SELECT t.path,t.symbol,t.trade_id,t.trade_volume,t.trade_price,t.extra,t.fee_state,t.fee,t.fee_currency
+         FROM business_trade t JOIN executerecord e ON e.id=t.record_id
+         WHERE t.record_id=?1 AND e.channel_type='ctp' AND e.result_staged=0 ORDER BY t.path")?;
+    let mut trades = stmt.query([record])?;
+    let mut execution = Execution::default();
+    let mut ids = BTreeSet::new();
+    while let Some(row) = trades.next()? {
+        let extra: Value =
+            serde_json::from_str(&row.get::<_, Option<String>>(5)?.unwrap_or_default())
+                .unwrap_or_default();
+        let Some((key, opening, td)) = identity(
+            &extra,
+            row.get::<_, Option<String>>(1)?
+                .as_deref()
+                .unwrap_or_default(),
+        ) else {
+            return Ok(None);
+        };
+        let id = row.get::<_, Option<String>>(2)?.unwrap_or_default();
+        if matches!(id.as_str(), "" | "null" | "\"\"")
+            || !ids.insert((key.symbol.clone(), key.exchange.clone(), id.clone()))
+            || !execution.day.is_empty() && execution.day != td
+        {
+            return Ok(None);
+        }
+        execution.day = td.into();
+        let Some((qty, price)) = row
+            .get::<_, Option<f64>>(3)?
+            .zip(row.get::<_, Option<f64>>(4)?)
+            .filter(|(q, p)| *q > 0.0 && *p > 0.0)
+        else {
+            return Ok(None);
+        };
+        let group = execution.legs.entry((key, opening)).or_default();
+        group.quantity += qty;
+        group.turnover += qty * price;
+        match row.get::<_, String>(6)?.as_str() {
+            "value" => {
+                let Some((fee, unit)) = row
+                    .get::<_, Option<f64>>(7)?
+                    .zip(row.get::<_, Option<String>>(8)?)
+                else {
+                    return Ok(None);
+                };
+                if execution.currency.as_ref().is_some_and(|u| u != &unit) {
+                    return Ok(None);
+                }
+                execution.currency = Some(unit);
+                group.recorded += fee;
+            }
+            "absent" | "null" => {
+                group.paths.push(row.get(0)?);
+                group.ids.push(id);
+            }
+            _ => return Ok(None),
+        }
+    }
+    if execution.legs.values().all(|leg| leg.paths.is_empty()) {
+        return Ok(None);
+    }
+    Ok(Some(execution))
+}
+
+pub(crate) fn resolve(c: &Connection, record: i64) -> rusqlite::Result<Vec<Fee>> {
+    let Some(Execution {
+        day,
+        currency: native_currency,
+        legs,
+    }) = execution(c, record)?
+    else {
+        return Ok(vec![]);
+    };
+    let before = snapshot(c, record, true)?;
+    let after = snapshot(c, record, false)?;
+    // A settlement can still be entered when only one observation is usable.
+    let Some(currency) = after.as_ref().or(before.as_ref()).map(|s| &s.currency) else {
+        return Ok(vec![]);
+    };
+    if currency.is_empty()
+        || native_currency.as_ref().is_some_and(|u| u != currency)
+        || before.as_ref().is_some_and(|s| &s.currency != currency)
+    {
+        return Ok(vec![]);
+    }
+    let pair = before
+        .as_ref()
+        .zip(after.as_ref())
+        .filter(|(b, a)| b.day == day && a.day == day && b.time < a.time);
+    let mut saved = c.prepare_cached(
+        "SELECT amount FROM account_manual_fee WHERE record_id=?1 AND fee_key=?2",
+    )?;
+    let mut result = Vec::new();
+    let mut accounted = 0.0;
+    let mut matched =
+        pair.is_some_and(|(b, a)| b.complete && a.complete && unchanged_others(b, a, &legs));
+    for ((key, open), mut leg) in legs {
+        let (valid, inferred) =
+            pair.map_or((false, None), |(b, a)| reconcile(b, a, &key, open, &leg));
+        matched &= valid;
+        accounted += leg.recorded;
+        if leg.paths.is_empty() {
+            matched &= inferred.is_some_and(|v| close(v, 0.0));
+            continue;
+        }
+        let action = match (key.long, open) {
+            (true, true) => "开多",
+            (true, false) => "平多",
+            (false, true) => "开空",
+            (false, false) => "平空",
+        };
+        // The same group is shipped with every fill. Keep its key bounded and
+        // independent of the source order of trades.
+        leg.ids.sort_unstable();
+        let identity =
+            serde_json::json!([day, key.exchange, key.symbol, key.hedge, action, leg.ids]);
+        let fee_key = format!("{:x}", Sha256::digest(identity.to_string()));
+        let corrected = saved
+            .query_row((record, &fee_key), |r| r.get(0))
+            .optional()?;
+        accounted += inferred.unwrap_or(0.0);
+        result.push(Fee {
+            fee_key,
+            symbol: key.symbol,
+            action,
+            currency: currency.clone(),
+            original: inferred,
+            corrected,
+            source: if inferred.is_some() {
+                "position"
+            } else {
+                "missing"
+            },
+            count: leg.paths.len(),
+            paths: leg.paths,
+        });
+    }
+    // Only a single unexplained leg may receive the account delta. Manual
+    // corrections never shift another position's inferred fee.
+    if let Some((start, end)) = pair
+        .filter(|_| matched)
+        .and_then(|(b, a)| b.commission.zip(a.commission))
+    {
+        let mut missing = result.iter_mut().filter(|f| f.original.is_none());
+        if let (Some(only), None) = (missing.next(), missing.next()) {
+            let residual = end - start - accounted;
+            if residual.is_finite() && residual >= 0.0 && end >= start {
+                only.original = Some(residual);
+                only.source = "account";
+            }
+        }
+    }
+    Ok(result)
+}
+
+fn identity<'a>(v: &'a Value, symbol: &str) -> Option<(Position, bool, &'a str)> {
+    let opening = match text(v, "offset_flag")? {
+        "0" => true,
+        "1" | "3" | "4" => false,
+        _ => return None,
+    };
+    let buy = match text(v, "direction")? {
+        "0" => true,
+        "1" => false,
+        _ => return None,
+    };
+    Some((
+        Position::new(symbol, v, buy == opening)?,
+        opening,
+        text(v, "trading_day")?,
+    ))
+}
+
+fn unchanged_others(b: &Snapshot, a: &Snapshot, legs: &BTreeMap<(Position, bool), Leg>) -> bool {
+    b.positions.keys().chain(a.positions.keys()).all(|k| {
+        if legs.contains_key(&(k.clone(), true)) || legs.contains_key(&(k.clone(), false)) {
+            return true;
+        }
+        let (Some(Some(x)), Some(Some(y))) = (b.positions.get(k), a.positions.get(k)) else {
+            return false;
+        };
+        x.opened == y.opened
+            && x.closed == y.closed
+            && x.volume == y.volume
+            && x.open_amount == y.open_amount
+            && x.close_amount == y.close_amount
+            && x.fee == y.fee
+    })
+}
