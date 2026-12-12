@@ -7,7 +7,7 @@ import { SIGNAL_CHANNEL } from '@/features/signal/signalData'
 import { useDomainStore } from '@/stores/domain'
 import type { AccountDashboardItem } from '@/types/api'
 
-test('桌面侧栏完全收起，保留移动导航，展开后可调整宽度', () => {
+test('桌面侧栏收起后通过图标和浮层保留导航，展开后显示分割线', () => {
   const domain = useDomainStore.getInitialState()
   const previous = domain.accounts
   domain.accounts = [{ account_id: 7, name: '信号账户', trade_channel: SIGNAL_CHANNEL, market: 'A股' } as AccountDashboardItem]
@@ -16,10 +16,13 @@ test('桌面侧栏完全收起，保留移动导航，展开后可调整宽度',
       initialEntries: [path],
     }, createElement(AppSidebar, { desktopCollapsed })))
     const collapsed = render(true)
-    expect(collapsed).toContain('--sidebar-width:0px')
-    expect(collapsed).toContain('md:invisible')
-    expect(collapsed).not.toContain('popover="auto"')
-    expect(collapsed.match(/aria-label="功能导航"/g)).toHaveLength(1)
+    expect(collapsed).toContain('--sidebar-width:56px')
+    expect(collapsed).toContain('aria-label="所有账户"')
+    expect(collapsed).toContain('aria-label="高级设置"')
+    expect(collapsed).not.toContain('aria-label="系统告警"')
+    expect(collapsed).toMatch(/class="mt-auto flex flex-col items-center gap-2 pt-2".*?aria-label="当前账户 · 信号账户".*?aria-label="新建账户"/)
+    expect(collapsed).toMatch(/popovertarget="sidebar-account-navigation"/i)
+    expect(collapsed).toMatch(/id="sidebar-account-navigation"[^>]*popover="auto"[^>]*>.*?href="\/accounts\/7\/signals"/)
     expect(collapsed).not.toContain('aria-label="调整侧栏宽度"')
 
     const expanded = render(false)

@@ -67,7 +67,7 @@ export function AppShell() {
         navigationTriggerRef={navigationTriggerRef}
         onClose={closeNavigation}
       />
-      <div className={`flex min-w-0 flex-1 flex-col bg-bg ${sidebarCollapsed ? '' : 'md:rounded-tl-xl'}`}>
+      <div className="flex min-w-0 flex-1 flex-col bg-bg md:rounded-tl-xl">
         <TopBar navigationTriggerRef={navigationTriggerRef} onOpenNavigation={() => setNavigationOpen(true)}
           sidebarCollapsed={sidebarCollapsed} onToggleSidebar={toggleSidebar} />
         {/* 内容列在导航栏右侧的余量里居中；不设全局最小宽，窄视口（高 zoom）下

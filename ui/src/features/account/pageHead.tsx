@@ -10,6 +10,7 @@
  *   像「晃」——故同槽互切不挂名，名字随工作区同轨淡换。
  * - 页名前缀是内容真变，不挂名，随工作区 180ms 交叉淡（同槽换字，诚实）。
  */
+import { useAccountNavigation } from '@/features/account/useAccountNavigation'
 import { useViewTransitionState } from 'react-router'
 import { Chip } from '@/components/ui/Card'
 import { BackLink, type BackLinkProps } from '@/components/ui/BackLink'
@@ -62,6 +63,8 @@ export function AccountPageTitle({
   back?: BackLinkProps
 }) {
   const transitioning = useAccountNameVt(accountId)
+  const navigation = useAccountNavigation()
+  if (navigation && !back) return <h1 className="account-page-title sr-only">{page} · {name}</h1>
   const nameVt = flip && transitioning && name != null
   return (
     <>

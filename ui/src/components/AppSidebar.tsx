@@ -7,6 +7,7 @@ import {
   Bell,
   ChartCandlestick,
   ChartLine,
+  CircleUserRound,
   ClipboardList,
   Coins,
   FolderPlus,
@@ -20,6 +21,7 @@ import { Link } from '@/components/ui/nav'
 import { OverflowText } from '@/components/ui/OverflowText'
 import { EdgeScrollHint } from '@/components/ui/EdgeScrollHint'
 import { ResizeHandle } from '@/components/ui/ResizeHandle'
+import { Tooltip } from '@/components/ui/Tooltip'
 import { useScrollEdges } from '@/hooks/useScrollEdges'
 import { channelLabel } from '@/features/dashboard/display'
 import { useDomainStore } from '@/stores/domain'
@@ -38,6 +40,13 @@ const SIDEBAR_WIDTH_KEY = 'axon.sidebarWidth'
 const DEFAULT_WIDTH = 184
 const MIN_WIDTH = 160
 const MAX_WIDTH = 320
+const RAIL_WIDTH = 56
+const RAIL_LINK = 'app-rail-link relative grid size-9 shrink-0 cursor-pointer place-items-center rounded-full hover:bg-fill hover:text-ink-1 focus-visible:outline-2 focus-visible:outline-accent'
+const RAIL_ACTIVE = 'bg-fill text-ink-1'
+const ACCOUNT_POPOVER_ID = 'sidebar-account-navigation'
+
+type RailItem = NavItemSpec & { icon: NonNullable<NavItemSpec['icon']>; to: string }
+
 function AccountCardIcon({ size }: { size?: number }) {
   return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
     <rect x="1" y="4" width="22" height="16" rx="2.8" stroke="currentColor" strokeWidth="1.4" />
@@ -54,11 +63,11 @@ function PortfolioCardsIcon({ size }: { size?: number }) {
   </svg>
 }
 
-const MAIN_NAV: NavItemSpec[] = [
+const MAIN_NAV: RailItem[] = [
   { label: '所有账户', icon: AccountCardIcon, to: '/', active: pathname => pathname === '/' },
   { label: '所有组合', icon: PortfolioCardsIcon, to: '/portfolios', active: pathname => pathname.startsWith('/portfolios') },
 ]
-const SETTINGS_NAV: NavItemSpec[] = [
+const SETTINGS_NAV: RailItem[] = [
   { label: '系统告警', icon: BellRing, to: '/settings', active: pathname => pathname === '/settings' || pathname === '/settings/notification' },
   { label: '高级设置', icon: Settings2, to: '/settings/advanced', active: pathname => pathname === '/settings/advanced' },
 ]
@@ -69,7 +78,7 @@ function sidebarDestination(to: string, location: ReturnType<typeof useLocation>
   return { to: { pathname: location.pathname, search: params.toString(), hash: location.hash },
     state: { ...location.state, openedSettings: true }, viewTransition: false, preventScrollReset: true, 'aria-haspopup': 'dialog' as const }
 }
-const CREATE_NAV = [
+const CREATE_NAV: RailItem[] = [
   { label: '新建账户', icon: UserRoundPlus, to: '/setup/acct/channel', active: () => false },
   { label: '新建组合', icon: FolderPlus, to: '/portfolios?new=1', active: () => false },
 ]
@@ -138,6 +147,66 @@ function GlobalSettingsNav({ phase, dense }: { phase: SettingsMovePhase; dense: 
       ))}
     </div>
   )
+}
+
+function RailLink({ item }: { item: RailItem }) {
+  const largeIcon = MAIN_NAV.includes(item) || SETTINGS_NAV.includes(item)
+  const location = useLocation()
+  const { pathname, hash } = location
+  const active = item.active(pathname, hash)
+  const Icon = item.icon
+  return <Tooltip content={item.label}>
+    <Link {...sidebarDestination(item.to, location)} aria-label={item.label} aria-current={active ? 'page' : undefined}
+      className={`${RAIL_LINK} ${largeIcon ? 'size-11! -mb-2' : ''} ${active ? RAIL_ACTIVE : 'text-ink-2'}`}>
+      <Icon size={largeIcon ? 31.5 : 18} aria-hidden />
+    </Link>
+  </Tooltip>
+}
+
+function SidebarRail({ accountName, accountLinks }: { accountName: string | null; accountLinks: ReactNode }) {
+  const location = useLocation()
+  const trigger = useRef<HTMLButtonElement>(null)
+  const panel = useRef<HTMLDivElement>(null)
+  const placeAccountPanel = () => {
+    const button = trigger.current
+    const menu = panel.current
+    if (!button || !menu || !menu.matches(':popover-open')) return
+    if (!button.getClientRects().length) {
+      menu.hidePopover()
+      return
+    }
+    const anchor = button.getBoundingClientRect()
+    menu.style.top = `${Math.max(8, Math.min(anchor.top, window.innerHeight - menu.offsetHeight - 8))}px`
+  }
+  useEffect(() => { panel.current?.hidePopover() }, [location.key, accountName])
+  useEffect(() => {
+    window.addEventListener('resize', placeAccountPanel)
+    return () => window.removeEventListener('resize', placeAccountPanel)
+  }, [])
+  const accountActive = accountIdFromPath(location.pathname) != null
+
+  return <nav aria-label="功能导航" className="hidden min-h-0 flex-1 flex-col items-center gap-2 overflow-y-auto py-0.5 md:flex">
+    {MAIN_NAV.map(item => <RailLink key={item.label} item={item} />)}
+    {SETTINGS_NAV.filter(item => item.to !== '/settings').map(item => <RailLink key={item.label} item={item} />)}
+    <div className="mt-auto flex flex-col items-center gap-2 pt-2">
+      {accountName !== null && <>
+          <Tooltip content={`当前账户 · ${accountName}`}>
+            <button ref={trigger} type="button" popoverTarget={ACCOUNT_POPOVER_ID} aria-label={`当前账户 · ${accountName}`}
+              aria-current={accountActive ? 'location' : undefined}
+              className={`${RAIL_LINK} ${accountActive ? RAIL_ACTIVE : 'text-ink-2'}`}>
+              <CircleUserRound size={18} aria-hidden />
+            </button>
+          </Tooltip>
+          <div id={ACCOUNT_POPOVER_ID} ref={panel} popover="auto" onToggle={placeAccountPanel}
+            className="fixed inset-auto left-16 m-0 max-h-[calc(100dvh-1rem)] w-60 overflow-y-auto rounded-xl border border-line bg-popover p-2 text-ink-1 shadow-[0_12px_32px_rgba(0,0,0,0.16)]">
+            <div className="mb-1 border-b border-line px-2.5 pt-1 pb-2 text-sm font-semibold break-words">{accountName}</div>
+            {accountLinks}
+          </div>
+          <div className="my-1 w-6 shrink-0 border-t border-line" aria-hidden />
+      </>}
+      {CREATE_NAV.map(item => <RailLink key={item.label} item={item} />)}
+    </div>
+  </nav>
 }
 
 function NavItem({ item, dense = false }: { item: NavItemSpec; dense?: boolean }) {
@@ -354,14 +423,14 @@ export function AppSidebar({
       <aside
         ref={sidebarRef}
         style={{
-          '--sidebar-width': `${desktopCollapsed ? 0 : (dragWidth ?? width)}px`,
+          '--sidebar-width': `${desktopCollapsed ? RAIL_WIDTH : (dragWidth ?? width)}px`,
           '--sidebar-expanded-width': `${dragWidth ?? width}px`,
         } as CSSProperties}
-        className={`fixed inset-y-0 left-0 z-40 flex w-[184px] flex-none flex-col border-r border-line bg-shell py-3.5 pr-2.5 pl-3 duration-200 motion-reduce:transition-none md:relative md:z-10 md:border-r-0 md:px-0 md:pt-12 md:w-[var(--sidebar-width)] md:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-40 flex w-[184px] flex-none flex-col border-r border-line bg-shell py-3.5 pr-2.5 pl-3 duration-200 motion-reduce:transition-none md:relative md:z-10 md:pt-12 md:border-r-0 md:w-[var(--sidebar-width)] md:translate-x-0 ${
           dragWidth == null ? 'transition-[width,transform]' : 'transition-transform'
-        } ${
-          mobileOpen ? 'visible translate-x-0' : 'invisible -translate-x-full'
-        } ${desktopCollapsed ? 'md:invisible' : 'md:visible'}`}
+        } ${desktopCollapsed ? 'md:px-1' : ''} ${
+          mobileOpen ? 'visible translate-x-0' : 'invisible -translate-x-full md:visible'
+        }`}
         aria-label="主导航"
       >
       <div className="mb-2 flex items-center justify-between px-2.5 md:hidden">
@@ -370,8 +439,9 @@ export function AppSidebar({
           <X size={18} aria-hidden />
         </button>
       </div>
-      <div id="desktop-account-navigation" className="flex min-h-0 flex-1 overflow-clip">
-      <div className="flex min-h-0 w-full flex-none flex-col md:w-[var(--sidebar-expanded-width)] md:pr-2.5 md:pl-3">
+      {desktopCollapsed && <SidebarRail accountName={accountId == null ? null : activeAccount?.name ?? '当前账户'} accountLinks={accountLinks} />}
+      <div id="desktop-account-navigation" className={`flex min-h-0 flex-1 overflow-clip ${desktopCollapsed ? 'md:hidden' : ''}`}>
+      <div className="flex min-h-0 w-full flex-none flex-col md:w-[calc(var(--sidebar-expanded-width)-1.375rem)]">
       <div className="relative flex min-h-0 flex-1 flex-col">
         <nav ref={navRef} className="quiet-scrollbar min-h-0 flex-1 overflow-x-hidden overflow-y-auto pb-2" aria-label="功能导航">
           <div className="flex min-h-full flex-col justify-between">

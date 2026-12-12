@@ -1,3 +1,5 @@
+import { useAccountNavigation } from '@/features/account/useAccountNavigation'
+import { AccountNavigation } from '@/features/account/AccountNavigation'
 import { ToolsButton } from '@/features/tools/ToolsButton'
 import { TimeCheckButton } from '@/features/system/timeCheck/TimeCheckButton'
 import { type RefObject } from 'react'
@@ -26,6 +28,7 @@ export function TopBar({
   sidebarCollapsed: boolean
   onToggleSidebar: () => void
 }) {
+  const navigation = useAccountNavigation()
   const accounts = useDomainStore((s) => s.accounts)
   // 全舰队「偏离」计数（风险轴）：常驻顶栏、跟着翻页；随 5s 轮询自动增减，账户对回目标即清零。
   // 主动暂停的持仓偏离属于预期状态，不计入调仓提醒。
@@ -33,8 +36,8 @@ export function TopBar({
   const sidebarLabel = sidebarCollapsed ? '展开侧栏' : '收起侧栏'
 
   return (
-    <header className={`flex flex-none flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1 transition-[padding-left] duration-200 motion-reduce:transition-none ${sidebarCollapsed ? 'md:pl-28' : 'md:pl-5'}`}>
-      <div className="flex shrink-0 items-center gap-2 md:absolute md:top-1 md:left-3 md:z-20">
+    <header className={`flex flex-none flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1 transition-[padding-left] duration-200 motion-reduce:transition-none ${sidebarCollapsed ? 'md:pl-16' : 'md:pl-5'}`}>
+      <div className={`flex shrink-0 items-center gap-2 transition-[gap] duration-200 motion-reduce:transition-none md:absolute md:top-1 md:left-3 md:z-20 ${sidebarCollapsed ? 'md:gap-6' : ''}`}>
         <button
           ref={navigationTriggerRef}
           type="button"
@@ -53,6 +56,7 @@ export function TopBar({
           <BrandWordmark />
         </Link>
       </div>
+      {navigation && <AccountNavigation key={navigation.account.account_id} navigation={navigation} />}
       <ServiceConnectionStatus />
       {/* 偏离计数：风险从单页抬到全局。琥珀（偏离色）、仅 N>0 才现身（安静即好），点击回舰队。 */}
       {accounts != null && offCount > 0 && (
@@ -64,7 +68,7 @@ export function TopBar({
           <TriangleAlert size={13} aria-hidden /> {offCount} 个偏离
         </Link>
       )}
-      <span className="flex-1" />
+      <span className={navigation ? 'flex-1 md:hidden' : 'flex-1'} />
       <ToolsButton />
       <TimeCheckButton />
       <ThemeToggle />
