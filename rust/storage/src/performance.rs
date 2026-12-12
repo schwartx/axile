@@ -113,6 +113,15 @@ impl Participants {
         if item.session_closed {
             return Ok(false);
         }
+        if item.carry_forward {
+            if let Some(ledger) = self.ledger.as_mut() {
+                if ledger.mark_held(item)? {
+                    self.used += 1;
+                    return Ok(true);
+                }
+            }
+            return Ok(false);
+        }
         let target = item.replay_target(target_weight);
         let missing = target.is_some_and(|t| {
             item.missing_symbols(t, self.previous_symbols.iter())
@@ -682,7 +691,7 @@ mod tests {
              CREATE TABLE execution_extension(record_id INTEGER,extra JSON);
              CREATE TABLE execution_symbol_tick(record_id INTEGER,path TEXT,map_key TEXT,ordinal INTEGER,bids JSON,asks JSON,last_price REAL,book_valid INTEGER);
              CREATE TABLE execution_symbol_sizing(record_id INTEGER,path TEXT,sizing_mode TEXT,status TEXT,target_quantity REAL,equity REAL,unit_notional REAL,reference_price REAL,unit_multiplier REAL,conversion_recorded INTEGER,current_quantity REAL);
-             CREATE TABLE execution_symbol_conversion(record_id INTEGER,path TEXT,rate REAL);
+             CREATE TABLE execution_symbol_conversion(record_id INTEGER,path TEXT,rate REAL,invalid_value TEXT);
              CREATE TABLE execution_symbol_collection(record_id INTEGER,path TEXT,node_kind TEXT,member_count INTEGER);
              CREATE TABLE business_trade_collection(record_id INTEGER,path TEXT,state TEXT,member_count INTEGER);
              CREATE TABLE execution_order(record_id INTEGER,path TEXT);
@@ -768,10 +777,12 @@ mod tests {
         connection.execute_batch(
             "UPDATE execution_input SET target_mode='quantity';
              UPDATE executerecord SET channel_type=CASE WHEN id=5 THEN 'tq' ELSE 'ctp' END;
+             INSERT INTO execution_symbol_conversion(record_id,path,invalid_value)
+                SELECT id,'/symbol_results/A/sizing/value_conversion','null' FROM executerecord;
              INSERT INTO execution_symbol_result(record_id,path,map_key,ordinal,status)
                 SELECT id,'/symbol_results/A','A',0,'NOOP' FROM executerecord;
-             INSERT INTO execution_symbol_sizing(record_id,path,sizing_mode,status,target_quantity,equity,unit_multiplier,current_quantity)
-                SELECT id,'/symbol_results/A/sizing','quantity','SIZED',1,1000,10,
+             INSERT INTO execution_symbol_sizing(record_id,path,sizing_mode,status,target_quantity,equity,unit_multiplier,conversion_recorded,current_quantity)
+                SELECT id,'/symbol_results/A/sizing','quantity','SIZED',1,1000,10,1,
                        CASE WHEN id=3 THEN 2 ELSE 1 END FROM executerecord;
              INSERT INTO business_asset_snapshot(asset_id,total_asset,observation_valid,input_id,path,source)
                 SELECT 'before-' || id,1000,1,input_id,'/before_account_assets','real' FROM executerecord;
@@ -807,6 +818,58 @@ mod tests {
                 .abs()
                 < 1e-12
         );
+    }
+
+    #[test]
+    fn failed_calculation_marks_holdings_but_failed_orders_keep_the_new_target() {
+        let connection = fixture();
+        for day in 1..=5 {
+            insert(
+                &connection,
+                day,
+                &format!("2026-01-0{day}T09:00:00+08:00"),
+                Some(1000.0),
+                false,
+                (day != 3).then_some(90.0 + 10.0 * day as f64),
+            );
+        }
+        connection.execute_batch(
+            "UPDATE execution_input SET target_mode='quantity';
+             UPDATE executerecord SET display_status='FAILED' WHERE id BETWEEN 2 AND 4;
+             UPDATE executerecord SET input_id=NULL WHERE id IN (2,3);
+             INSERT INTO execution_symbol_result(record_id,path,map_key,ordinal)
+                SELECT id,'/symbol_results/A','A',0 FROM executerecord WHERE input_id IS NOT NULL;
+             INSERT INTO execution_symbol_sizing(record_id,path,sizing_mode,status,target_quantity,equity,unit_multiplier)
+                SELECT id,'/symbol_results/A/sizing','quantity','SIZED',CASE WHEN id=1 THEN 2 ELSE 1 END,1000,1
+                FROM executerecord WHERE input_id IS NOT NULL;",
+        ).unwrap();
+        let result = calculate(&connection, true);
+        let all = &result["all"];
+        assert_eq!(all["skips"]["count"], 0);
+        assert_eq!(all["target_skips"]["count"], 0);
+        assert_eq!(all["used_record_count"], 4);
+        let points = all["points"].as_array().unwrap();
+        // Two units until day 4, then one unit even though the order failed.
+        assert!(
+            (points.last().unwrap()["portfolio_return"].as_f64().unwrap() - 0.07).abs() < 1e-12
+        );
+        let mut items = Vec::new();
+        crate::fact_observation::scan(&connection, 1, i64::MIN, |item| {
+            items.push(item);
+            Ok(())
+        })
+        .unwrap();
+        for target in [false, true] {
+            let preview =
+                axile_analysis_core::equity::preview(&items, 1000.0, 0.01, target).unwrap();
+            assert_eq!((preview.used, preview.skipped), (4, 0));
+            assert!((preview.closes["2026-01-02"].cumulative_return.unwrap() - 0.02).abs() < 1e-12);
+            assert!(!preview.closes.contains_key("2026-01-03"));
+            // Only the reduction at 130 incurs a fee.
+            assert!(
+                (preview.closes["2026-01-05"].cumulative_return.unwrap() - 0.0687).abs() < 1e-12
+            );
+        }
     }
 
     #[test]

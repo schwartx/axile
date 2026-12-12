@@ -12,7 +12,7 @@ from axile.server.core.db import database_path
 from axile.server.native_store import native_call, native_operation
 
 # 按品种重放定手数缺价的历史。
-LOGIC_VERSION = "30"
+LOGIC_VERSION = "31"
 ENGINE_VERSION = "equity-ledger-1"
 
 
