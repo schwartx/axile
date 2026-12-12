@@ -499,3 +499,36 @@ def test_resting_open_recovered_by_fresh_session(market, monkeypatch, native_dat
         second._trader_api.ReqOrderInsert.assert_called_once()
     second._trader_api.ReqOrderAction.assert_called_once()
     assert row.OrderStatus == td.THOST_FTDC_OST_Canceled
+
+
+@pytest.mark.parametrize("today", [True, False])
+def test_resting_close_uses_ctp_offset(market, monkeypatch, today):
+    owner, symbol = market.owner, market.symbol
+    market.volume = 3
+    query = owner._query
+
+    def positions(name, req, **kwargs):
+        rows = query(name, req, **kwargs)
+        if name == "ReqQryInvestorPosition" and today:
+            rows[0].TodayPosition, rows[0].YdPosition = 3, 0
+        return rows
+
+    monkeypatch.setattr(owner, "_query", positions)
+    monkeypatch.setattr(owner, "_extend_execution_catalog", lambda *args, **kwargs: False)
+    context = {"execution_id": "reduce", "account_id": 1, "algorithm": "PERSISTENT-MAKER"}
+    owner.set_audit_context(context)
+    owner.set_audit_sink(SimpleNamespace(append_event=lambda **kwargs: True))
+    command = UnifiedStandardInput(
+        channel_type=owner.channel_type,
+        account_config=owner.account_config,
+        target_mode="quantity",
+        curr_target={symbol: 1},
+        algorithm={"method": "PERSISTENT-MAKER"},
+        extra={"audit": context},
+    )
+    result = owner._execution_engine().run(command).symbol_results[symbol]
+    assert result.reason_code == "COMMON.ORDER.RESTING", result.error
+    req = owner._trader_api.ReqOrderInsert.call_args.args[0]
+    assert req.VolumeTotalOriginal == 2
+    assert req.CombOffsetFlag == (td.THOST_FTDC_OF_CloseToday if today else td.THOST_FTDC_OF_CloseYesterday)
+    owner._trader_api.ReqOrderAction.assert_not_called()

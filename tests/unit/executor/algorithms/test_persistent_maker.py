@@ -52,6 +52,7 @@ def market(native_database):
         return native_store_call(native_database, "append_execution_event", to_payload(event, mode="json"))
 
     def place(symbol, direction, order_type, volume, price, **kwargs):
+        state.last_params = kwargs
         key = str(len(state.orders) + 1)
         order = UnifiedOrder(
             order_id=key,
@@ -86,6 +87,8 @@ def market(native_database):
     def run(target, method=METHOD, *, mixed=False, clear=False, result_symbol=SYMBOL):
         state.round += 1
         context = {"account_id": 1, "algorithm": method, "execution_id": f"round-{state.round}"}
+        if clear:
+            context["execution_kind"] = "clear_positions"
         owner = _TestExecutor()
         owner.set_audit_sink(SimpleNamespace(append_event=append_event, append_artifact=lambda **kw: True))
         owner.set_audit_context(context)
@@ -255,7 +258,7 @@ def test_reversal_closes_before_resting_open(market):
     market.position = 4
     market.fill_key = "1"
     result = market.run(-2)
-    assert [(o.price, o.volume) for o in result.orders] == [(99, 4), (101, 2)]
+    assert [(o.price, o.volume) for o in result.orders] == [(101, 4), (101, 2)]
     assert market.position == 0 and market.orders["2"].is_active()
     market.late_fill = 1
     assert [o.volume for o in market.run(-2).orders] == [1]
@@ -324,3 +327,48 @@ def test_cannot_leave_order_without_audit(market, monkeypatch):
     monkeypatch.setattr(ExecutionSession, "has_audit_sink", False)
     assert market.run(10).status == ExecutionStatus.BLOCKED
     assert not market.orders
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+def test_reduce_then_close_rests_until_next_round(market, sign):
+    market.position = 5 * sign
+    reduced = market.run(2 * sign)
+    assert reduced.reason_code == "COMMON.ORDER.RESTING"
+    assert [(o.price, o.volume) for o in reduced.orders] == [(100 + sign, 3)]
+    assert market.last_params["position_side"] == ("LONG" if sign > 0 else "SHORT")
+    assert market.last_params.get("offset_flag") != "open"
+    market.late_fill = 2
+    closed = market.run(0)
+    assert closed.reason_code == "COMMON.ORDER.RESTING"
+    assert [(o.price, o.volume) for o in closed.orders] == [(100 + sign, 3)]
+    assert market.canceled == ["1"]
+    market.late_fill = 3
+    assert market.run(0).status == ExecutionStatus.NOOP
+    assert market.canceled == ["1", "2"] and market.position == 0
+
+
+def test_resting_reduction_blocks_reverse_and_other_open(market):
+    market.position = 4
+    market.run(-2, mixed=True)
+    assert [(o.price, o.volume) for o in market.orders.values()] == [(101, 4)]
+    assert market.results["ag2612"].status == ExecutionStatus.BLOCKED
+    market.late_fill = 4
+    assert [o.volume for o in market.run(-2).orders] == [2]
+    assert market.canceled == ["1"]
+
+
+def test_emergency_clear_uses_single_maker(market):
+    market.position = 3
+    market.fill = True
+    assert market.run(0, clear=True).orders[0].price == 99
+    assert market.position == 0
+
+
+def test_mixed_today_and_yesterday_keeps_single_maker(market, monkeypatch):
+    market.position = 3
+    market.fill = True
+    plan = [(1, {"offset_flag": "close_yesterday"}), (2, {"offset_flag": "close_today"})]
+    monkeypatch.setattr(ExecutionSession, "plan_close_orders", lambda *args: plan)
+    result = market.run(0)
+    assert [(o.volume, o.price) for o in result.orders] == [(1, 99), (2, 99)]
+    assert market.position == 0 and not market.read("pending_order_terminals")
