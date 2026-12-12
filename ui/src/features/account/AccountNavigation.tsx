@@ -56,14 +56,16 @@ export function AccountNavigation({ navigation }: { navigation: Navigation }) {
     </Link>
     {tabs.length > 0 && <ChevronRight size={15} aria-hidden className="shrink-0 text-ink-3" />}
     {tabs.map(page => <div key={page.value}
-      className={`flex h-8 shrink-0 items-center rounded-lg pr-0.5 ${page === current ? 'bg-fill text-ink-1' : 'text-ink-2 hover:bg-bg-subtle'}`}>
+      className={`group/tab flex h-8 shrink-0 items-center rounded-lg pr-0.5 ${page === current ? 'bg-fill text-ink-1' : 'text-ink-2 hover:bg-bg-subtle'}`}>
       <Link to={url(page)} aria-current={page === current ? 'page' : undefined}
         onClick={page === current ? keepCurrentPage : undefined}
         className="flex h-full items-center rounded-lg pr-1 pl-2 text-sm font-medium hover:text-ink-1 focus-visible:outline-2 focus-visible:outline-accent sm:pl-2.5">
         {page.label}
       </Link>
       <button type="button" aria-label={`关闭${page.label}标签`} onClick={() => close(page)}
-        className="grid size-6 cursor-pointer place-items-center rounded-md text-ink-3 hover:bg-fill hover:text-ink-1 focus-visible:outline-2 focus-visible:outline-accent">
+        className={`grid size-6 cursor-pointer place-items-center rounded-md text-ink-3 hover:bg-fill hover:text-ink-1 focus-visible:outline-2 focus-visible:outline-accent ${
+          page === current ? '' : 'pointer-events-none opacity-0 group-hover/tab:pointer-events-auto group-hover/tab:opacity-100 group-has-focus-visible/tab:pointer-events-auto group-has-focus-visible/tab:opacity-100'
+        }`}>
         <X size={13} aria-hidden />
       </button>
     </div>)}

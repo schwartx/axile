@@ -22,8 +22,8 @@ export function JournalRefresh({ label, disabled, refreshing, onRefresh }: {
   </button>
 }
 
-export function JournalFilters({ children }: { children: ReactNode }) {
-  return <div className="flex flex-wrap items-center gap-3 border-b border-line pb-4">{children}</div>
+export function JournalFilters({ children, compact = false }: { children: ReactNode; compact?: boolean }) {
+  return <div className={`flex flex-wrap items-center border-b border-line ${compact ? 'gap-2 pb-3 [&>label]:basis-32' : 'gap-3 pb-4'}`}>{children}</div>
 }
 
 export function JournalSymbolSearch({ value, onChange, maxLength }: {

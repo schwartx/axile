@@ -2,7 +2,7 @@ import { useAccountNavigation } from '@/features/account/useAccountNavigation'
 import { AccountNavigation } from '@/features/account/AccountNavigation'
 import { ToolsButton } from '@/features/tools/ToolsButton'
 import { TimeCheckButton } from '@/features/system/timeCheck/TimeCheckButton'
-import { type Ref, type RefObject } from 'react'
+import { useState, type Ref, type RefObject } from 'react'
 import { Link } from '@/components/ui/nav'
 import { useDomainStore } from '@/stores/domain'
 import { needsAdjustmentAttention } from '@/lib/derive'
@@ -11,7 +11,7 @@ import { Menu, PanelLeft, TriangleAlert } from 'lucide-react'
 import { ServiceConnectionStatus } from '@/components/ServiceConnectionStatus'
 import { BrandWordmark } from '@/components/brand/BrandWordmark'
 
-/** 顶栏只在连接中、刷新失败或实时同步中断时显示连接状态。 */
+/** 连接角标跟随品牌，异常详情留在工具区。 */
 export function TopBar({
   pageHeaderRef,
   navigationTriggerRef,
@@ -25,6 +25,7 @@ export function TopBar({
   sidebarCollapsed: boolean
   onToggleSidebar: () => void
 }) {
+  const [badgeTarget, setBadgeTarget] = useState<HTMLSpanElement | null>(null)
   const navigation = useAccountNavigation()
   const accounts = useDomainStore((s) => s.accounts)
   // 全舰队「偏离」计数（风险轴）：常驻顶栏、跟着翻页；随 5s 轮询自动增减，账户对回目标即清零。
@@ -33,7 +34,7 @@ export function TopBar({
   const sidebarLabel = sidebarCollapsed ? '展开侧栏' : '收起侧栏'
 
   return (
-    <header className={`group/topbar flex flex-none flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1 transition-[padding-left] duration-200 motion-reduce:transition-none ${sidebarCollapsed ? 'md:pl-16' : 'md:pl-5'}`}>
+    <header className={`group/topbar flex flex-none flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1 transition-[padding-left] duration-200 motion-reduce:transition-none ${sidebarCollapsed ? 'md:pl-[76px]' : 'md:pl-5'}`}>
       <div className={`flex shrink-0 items-center gap-2 transition-[gap] duration-200 motion-reduce:transition-none md:absolute md:top-1 md:left-3 md:z-20 ${sidebarCollapsed ? 'md:gap-6' : ''}`}>
         <button
           ref={navigationTriggerRef}
@@ -49,13 +50,16 @@ export function TopBar({
           onClick={onToggleSidebar}>
           <PanelLeft size={sidebarCollapsed ? 42 : 24} strokeWidth={1.6} className={sidebarCollapsed ? 'p-1.5' : undefined} aria-hidden />
         </button>
-        <Link to="/" aria-label="axile 首页">
-          <BrandWordmark />
-        </Link>
+        <span className="relative flex items-center pr-3">
+          <Link to="/" aria-label="axile 首页">
+            <BrandWordmark />
+          </Link>
+          <span ref={setBadgeTarget} className="absolute -top-1 -right-1" />
+        </span>
       </div>
       {navigation && <AccountNavigation key={navigation.account.account_id} navigation={navigation} />}
       <div ref={pageHeaderRef} className="contents" />
-      <ServiceConnectionStatus hideHealthy />
+      <ServiceConnectionStatus badgeTarget={badgeTarget} />
       {/* 偏离计数：风险从单页抬到全局。琥珀（偏离色）、仅 N>0 才现身（安静即好），点击回舰队。 */}
       {accounts != null && offCount > 0 && (
         <Link
