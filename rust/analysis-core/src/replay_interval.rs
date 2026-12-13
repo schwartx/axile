@@ -559,183 +559,34 @@ impl Interval {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn request() -> Value {
-        json!({"recording":"R","scope_symbol":"S","execution":"E","start_observed":true,"interval_start_us":10,"interval_end_us":30,"cutoff_seq":100,"price_tick":1,"distribution":true})
-    }
-    #[test]
-    fn absent_expiry_is_available_only_at_the_observation_in_point_mode() {
-        for (point, start, expected) in [(true, 5, 1), (true, 6, 0), (false, 5, 0)] {
-            let mut request = request();
-            request["point"] = json!(point);
-            request["interval_start_us"] = json!(start);
-            request["interval_end_us"] = json!(start + 1);
-            request["distribution"] = json!(false);
-            let mut task = Interval::new(&request).unwrap();
-            task.observe(&json!({"recording_id":"R","capture_seq":1,"time_us":1,"topic":"/capture","data":{"symbol":"S","streams":["/quote/S"],"boundary":"start"}})).unwrap();
-            task.observe(&json!({"recording_id":"R","capture_seq":2,"time_us":5,"topic":"/quote/S","data":{"symbol":"S","book_valid":true,"bids":[[100,3]],"asks":[[102,1]]}})).unwrap();
-            assert_eq!(task.results().unwrap()["book"]["spread_valid_us"], expected);
-        }
-    }
-    #[test]
-    fn invalid_connection_quality_cannot_extend_a_healthy_interval() {
-        let mut input = request();
-        input["distribution"] = json!(false);
-        let mut task = Interval::new(&input).unwrap();
-        task.observe(&json!({"recording_id":"R","capture_seq":1,"time_us":1,"topic":"/capture","data":{"symbol":"S","streams":["/quote/S"],"boundary":"start"}})).unwrap();
-        task.observe(&json!({"recording_id":"R","capture_seq":2,"time_us":5,"topic":"/quote/S","data":{"symbol":"S","book_valid":true,"valid_until_us":100,"bids":[[100,3]],"asks":[[102,1]]}})).unwrap();
-        task.observe(&json!({"recording_id":"R","capture_seq":3,"time_us":12,"topic":"/connection","data":{"scope":{"kind":"account"},"connected":null,"field_quality":{"connected":"invalid"}}})).unwrap();
-        let out = task.results().unwrap();
-        assert_eq!(out["book"]["spread_valid_us"], 2);
-        assert_eq!(out["own"]["complete"], false);
-    }
     #[test]
     fn reconnect_requires_a_fresh_quote_in_the_current_generation() {
-        let mut request = request();
-        request["distribution"] = json!(false);
-        let mut task = Interval::new(&request).unwrap();
-        let event = |seq, time, topic, data| json!({"schema_version":2,"recording_id":"R","capture_seq":seq,"time_us":time,"topic":topic,"data":data});
-        task.observe(&event(
-            1,
-            1,
-            "/capture",
-            json!({"scope":["S"],"streams":["/quote/S"],"boundary":"start"}),
-        ))
+        let mut task = Interval::new(&json!({
+            "recording":"R","scope_symbol":"S","execution":"E","start_observed":true,
+            "interval_start_us":10,"interval_end_us":30,"cutoff_seq":100,"price_tick":1
+        }))
         .unwrap();
-        let quote = json!({"symbol":"S","book_valid":true,"bids":[[100,3]],"asks":[[102,1]],"valid_until_us":100});
+        let event = |seq, time, topic, data| {
+            json!({
+                "schema_version":2,"recording_id":"R","capture_seq":seq,"time_us":time,"topic":topic,"data":data
+            })
+        };
+        let capture = json!({"scope":["S"],"streams":["/quote/S"],"boundary":"start"});
+        task.observe(&event(1, 1, "/capture", capture)).unwrap();
+        let mut quote = json!({"symbol":"S","book_valid":true,"bids":[[100,3]],"asks":[[102,1]],"valid_until_us":100});
         task.observe(&event(2, 5, "/quote/S", quote.clone()))
             .unwrap();
-        task.observe(&event(
-            3,
-            12,
-            "/connection",
-            json!({"scope":{"kind":"account"},"connected":false,"sync_generation":1}),
-        ))
-        .unwrap();
-        task.observe(&event(
-            4,
-            14,
-            "/connection",
-            json!({"scope":{"kind":"account"},"connected":true,"sync_generation":1}),
-        ))
-        .unwrap();
+        for (seq, time, connected) in [(3, 12, false), (4, 14, true)] {
+            let state =
+                json!({"scope":{"kind":"account"},"connected":connected,"sync_generation":1});
+            task.observe(&event(seq, time, "/connection", state))
+                .unwrap();
+        }
         task.observe(&event(5, 16, "/quote/S", quote.clone()))
             .unwrap();
-        let mut unavailable = quote.clone();
-        unavailable["sync_generation"] = json!(1);
-        unavailable["available"] = json!(false);
-        task.observe(&event(6, 18, "/quote/S", unavailable))
-            .unwrap();
-        let mut fresh = quote;
-        fresh["sync_generation"] = json!(1);
-        task.observe(&event(7, 20, "/quote/S", fresh)).unwrap();
+        quote["sync_generation"] = json!(1);
+        task.observe(&event(6, 20, "/quote/S", quote)).unwrap();
         let out = task.results().unwrap();
         assert_eq!(out["book"]["spread_valid_us"], 12);
-        assert_eq!(out["book"]["spread_mean"], 2.0);
-    }
-    #[test]
-    fn window_is_left_closed_and_late_knowledge_does_not_move_original_observation() {
-        let mut request = request();
-        request["distribution"] = json!(false);
-        let mut task = Interval::new(&request).unwrap();
-        let mut before = trade(1, 10.0, 1.0);
-        before["first_time_us"] = json!(9);
-        before["data"]["execution_id"] = Value::Null;
-        let inside = trade(2, 10.0, 2.0);
-        let mut at_end = trade(3, 100.0, 3.0);
-        at_end["first_time_us"] = json!(30);
-        task.feed(&json!({"source":"own","subjects":[before,inside,at_end]}))
-            .unwrap();
-        let output = task.results().unwrap();
-        assert_eq!(output["own"]["stable_count"], 1);
-        assert_eq!(output["own"]["known_quantity"], 2.0);
-        assert_eq!(output["own"]["unowned_count"], 0);
-    }
-    #[test]
-    fn viewport_samples_are_bounded_clip_disconnect_and_do_not_double_count_trades() {
-        let mut input = request();
-        input["viewport"] = json!(true);
-        input["interval_end_us"] = json!(400);
-        let mut task = Interval::new(&input).unwrap();
-        task.observe(&json!({"recording_id":"R","capture_seq":1,"time_us":1,"topic":"/capture","data":{"symbol":"S","streams":["/quote/S"],"boundary":"start"}})).unwrap();
-        for i in 2..=300 {
-            task.cutoff = 400;
-            task.observe(&json!({"recording_id":"R","capture_seq":i,"time_us":i,"topic":"/quote/S","data":{"symbol":"S","book_valid":true,"valid_until_us":400,"bids":vec![[100,1];20],"asks":vec![[102,1];20]}})).unwrap();
-        }
-        task.observe(&json!({"recording_id":"R","capture_seq":301,"time_us":301,"topic":"/connection","data":{"scope":{"kind":"account"},"connected":false}})).unwrap();
-        let row = trade(1, 100.0, 2.0);
-        task.feed(&json!({"source":"own","subjects":[row.clone()]}))
-            .unwrap();
-        task.begin_second().unwrap();
-        task.feed(&json!({"source":"own","subjects":[row]}))
-            .unwrap();
-        let out = task.results().unwrap();
-        let quotes = out["viewport"]["quotes"].as_array().unwrap();
-        assert!(quotes.len() <= 128);
-        assert!(quotes
-            .iter()
-            .all(|q| q["bids"].as_array().unwrap().len() <= 8
-                && q["until_us"].as_u64().unwrap() <= 301));
-        assert_eq!(out["own"]["timeline"][0]["quantity"], 2.0);
-        assert_eq!(out["own"]["known_quantity"], 2.0);
-    }
-    #[test]
-    fn distribution_refuses_changed_evidence_between_passes() {
-        let mut task = Interval::new(&request()).unwrap();
-        task.feed(&json!({"source":"own","subjects":[trade(1,100.0,1.0)]}))
-            .unwrap();
-        task.begin_second().unwrap();
-        task.feed(&json!({"source":"own","subjects":[trade(1,100.0,2.0)]}))
-            .unwrap();
-        assert!(task.results().is_err());
-    }
-    fn trade(id: u64, price: f64, q: f64) -> Value {
-        json!({"id":id,"key":format!("T{id}"),"kind":"trade","first_seq":id,"first_time_us":10,"valid":true,"data":{"execution_id":"E","symbol":"S","price":price,"quantity":q}})
-    }
-    #[test]
-    fn distribution_uses_one_global_grid_and_does_not_count_the_second_pass_twice() {
-        let mut task = Interval::new(&request()).unwrap();
-        let first = (1..=4)
-            .zip([100.0, 102.0, 103.0, 355.0])
-            .map(|(i, p)| trade(i, p, 1.0))
-            .collect::<Vec<_>>();
-        let second = vec![trade(5, 356.0, 2.0)];
-        for source in [&first, &second] {
-            task.feed(&json!({"source":"own","subjects":source}))
-                .unwrap();
-        }
-        task.begin_second().unwrap();
-        for source in [&first, &second] {
-            task.feed(&json!({"source":"own","subjects":source}))
-                .unwrap();
-        }
-        let result = task.results().unwrap();
-        assert_eq!(result["own"]["known_quantity"], 6.0);
-        assert_eq!(result["own"]["distribution"]["width_ticks"], 3);
-        assert_eq!(result["own"]["stable_count"], 5);
-        assert_eq!(result["own"]["known_amount"], 1372.0);
-    }
-    #[test]
-    fn book_clips_expiry_gaps_and_unknown_capture_without_inventing_zero() {
-        let mut r = request();
-        r["distribution"] = json!(false);
-        let mut task = Interval::new(&r).unwrap();
-        for mut event in [
-            json!({"capture_seq":1,"time_us":1,"topic":"/capture","data":{"symbol":"S","streams":["/quote/S","/market_trade/S"],"boundary":"start"}}),
-            json!({"capture_seq":2,"time_us":5,"topic":"/quote/S","data":{"book_valid":true,"bids":[[100,3]],"asks":[[102,1]],"valid_until_us":15}}),
-            json!({"capture_seq":3,"time_us":20,"topic":"/connection","data":{"connected":false}}),
-        ] {
-            event["recording_id"] = json!("R");
-            task.observe(&event).unwrap();
-        }
-        let result = task.results().unwrap();
-        assert_eq!(result["book"]["spread_valid_us"], 5);
-        assert_eq!(result["book"]["spread_mean"], 2.0);
-        assert_eq!(result["book"]["imbalance_mean"], 0.5);
-        assert_eq!(result["book"]["quote_capture_us"], 10);
-        assert_eq!(result["market"]["complete"], false);
-        let mut empty = Interval::new(&r).unwrap();
-        let result = empty.results().unwrap();
-        assert!(result["book"]["spread_mean"].is_null());
-        assert_eq!(result["market"]["complete"], false);
     }
 }

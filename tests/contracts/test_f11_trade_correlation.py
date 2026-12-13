@@ -1,0 +1,101 @@
+"""CTP 成交关联必须跨会话稳定，未知身份保留而不猜测。"""
+
+from types import SimpleNamespace
+
+import pytest
+from openctp_ctp import thosttraderapi as td
+
+from axile.common.trade_channel import TradeChannel
+from axile.executor.ctp.ctp_execute import CTPExecutor, CtpRequestError
+
+
+@pytest.fixture
+def broker():
+    executor = CTPExecutor(TradeChannel("ctp"))
+    executor._trading_day = "20260909"
+    executor._ready = executor._trader_connected = True
+    identity = dict(TradingDay="20260909", OrderRef="10", InstrumentID="ag2612", ExchangeID="SHFE", OrderSysID="100")
+    order = SimpleNamespace(
+        **identity,
+        FrontID=7,
+        SessionID=1,
+        VolumeTotalOriginal=1,
+        VolumeTraded=1,
+        OrderStatus=td.THOST_FTDC_OST_AllTraded,
+        Direction=td.THOST_FTDC_D_Buy,
+    )
+    trade = SimpleNamespace(**identity, TradeID="T1", Volume=1, Price=9000)
+    try:
+        executor._remember_order(order)
+        yield SimpleNamespace(executor=executor, order=order, trade=trade)
+    finally:
+        executor.close()
+
+
+def changed(row, **fields):
+    return SimpleNamespace(**(vars(row) | fields))
+
+
+def test_old_session_same_ref_uses_exchange_identity(broker):
+    executor = broker.executor
+    received = []
+    executor.register_trade_callback(received.append)
+    # 当前会话复用 OrderRef，但系统编号不同。
+    executor._on_order(changed(broker.order, SessionID=2, OrderSysID="new"))
+    executor._on_trade(broker.trade)
+    executor._on_trade(broker.trade)
+    executor._on_trade(changed(broker.trade, TradeID="T2"))
+    assert [(t.trade_id, t.order_id) for t in received] == [("T1", "20260909:7:1:10"), ("T2", "20260909:7:1:10")]
+
+
+def test_trade_before_order_is_retained_blocks_new_orders_and_replayed_once(broker):
+    executor = broker.executor
+    received = []
+    executor.register_trade_callback(received.append)
+    trade = changed(broker.trade, OrderSysID="late", TradeID="T2")
+    executor._on_trade(trade)
+    executor._on_trade(trade)
+    assert not received
+    assert len(executor._unassociated_trades) == 1
+    with pytest.raises(CtpRequestError, match="未归属"):
+        executor._require_new_order_ready()
+    executor._on_order(changed(broker.order, OrderSysID="late", OrderRef="11"))
+    assert [trade.order_id for trade in received] == ["20260909:7:1:11"]
+    executor._on_trade(trade)
+    executor._on_order(changed(broker.order, OrderSysID="late", OrderRef="11"))
+    assert len(received) == 1
+    executor._require_new_order_ready()
+
+
+def test_ambiguous_mapping_cannot_overwrite_previous_identity(broker):
+    executor = broker.executor
+    with pytest.raises(CtpRequestError, match="歧义"):
+        executor._remember_order(changed(broker.order, SessionID=9))
+    with pytest.raises(CtpRequestError, match="唯一"):
+        executor._convert_trade(broker.trade)
+    assert len(executor._unassociated_trades) == 1
+    with pytest.raises(CtpRequestError, match="歧义"):
+        executor._require_new_order_ready()
+
+
+@pytest.mark.parametrize(
+    "ages,day,last",
+    [((86400, 0), "20260909", 100), ((0, 86400), "20260909", 100), ((0, 0), "20260908", 100), ((0, 0), "20260909", 0)],
+)
+def test_bad_quote_blocks_sizing_and_submission(broker, ages, day, last):
+    from tests.trading.test_base_executor_symbol_dispatch import _assets, _price
+
+    executor = broker.executor
+    executor._instruments["ag2612"] = SimpleNamespace(PriceTick=1, VolumeMultiple=15)
+    quote = _price("ag2612")
+    now = quote.timestamp / 1000
+    quote.extra.update(trading_day="20260909", received_at=now, lower_limit_price=80, upper_limit_price=120)
+    executor._quotes["ag2612"] = quote
+    assert executor._quote_error("ag2612") is None
+    exchange_age, receive_age = ages
+    quote.timestamp -= exchange_age * 1000
+    quote.extra.update(received_at=now - receive_age, trading_day=day)
+    quote.last_price = last
+    assert executor._calculate_generic_sizing(0.5, 100, _assets(), {}, symbol="ag2612").status == "UNAVAILABLE"
+    with pytest.raises(CtpRequestError, match="行情不可用于新单"):
+        executor._validate_order_quote("ag2612", 100, td.THOST_FTDC_OPT_LimitPrice)

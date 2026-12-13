@@ -48,35 +48,26 @@ mod tests {
 
     #[test]
     fn incomplete_and_cross_account_inputs_are_rejected() {
-        let connection = Connection::open_in_memory().unwrap();
-        connection.execute_batch(
-            "CREATE TABLE executerecord(id INTEGER,account_id INTEGER,facts_complete INTEGER,input_id TEXT,result_input_id TEXT,result_staged INTEGER DEFAULT 0);
-             CREATE TABLE execution_input(id TEXT,account_id INTEGER);
-             CREATE TABLE execution_symbol_collection(record_id INTEGER,path TEXT,node_kind TEXT,member_count INTEGER);
-             CREATE TABLE execution_symbol_result(record_id INTEGER,path TEXT,tick_recorded INTEGER,sizing_recorded INTEGER);
-             CREATE TABLE execution_symbol_tick(record_id INTEGER,path TEXT);
-             CREATE TABLE execution_symbol_sizing(record_id INTEGER,path TEXT);
-             CREATE TABLE business_trade_collection(record_id INTEGER,path TEXT,state TEXT,member_count INTEGER);
-             CREATE TABLE business_trade(record_id INTEGER,collection_path TEXT);
-             INSERT INTO executerecord(id,account_id,facts_complete,input_id,result_input_id) VALUES(1,7,0,NULL,NULL);") .unwrap();
-        assert!(validate(&connection, 7).unwrap_err().contains("record 1"));
-        validate(&connection, 8).unwrap();
-        connection.execute_batch("UPDATE executerecord SET facts_complete=1,input_id='input'; INSERT INTO execution_input VALUES('input',8);").unwrap();
-        assert!(validate(&connection, 7).is_err());
-        connection
-            .execute("UPDATE execution_input SET account_id=7", [])
-            .unwrap();
-        validate(&connection, 7).unwrap();
-        connection
-            .execute(
-                "INSERT INTO business_trade_collection VALUES(1,'/trades','array',1)",
-                [],
-            )
-            .unwrap();
-        assert!(validate(&connection, 7).is_err());
-        connection
-            .execute("INSERT INTO business_trade VALUES(1,'/trades')", [])
-            .unwrap();
-        validate(&connection, 7).unwrap();
+        let db = crate::migrations::test_database();
+        db.execute_batch(
+            "INSERT INTO executerecord(id,account_id,is_success,created_at_us) VALUES(1,1,1,0)",
+        )
+        .unwrap();
+        assert!(validate(&db, 1).is_err());
+        db.execute_batch(
+            "INSERT INTO account(id,name,market,trade_channel,brokerage,portfolio_id,created_at_us,updated_at_us)
+             VALUES(2,'other','期货','ctp','',1,0,0)"
+        ).unwrap();
+        let now = "2026-10-23T09:00:00Z";
+        let payload = serde_json::json!({});
+        for (account, key) in [(1, "local"), (2, "foreign")] {
+            crate::business_facts_ops::persist_input(&db, account, None, key, &payload, now, None)
+                .unwrap();
+        }
+        let bind = "UPDATE executerecord SET facts_complete=1,input_id=?1";
+        let error = db.execute(bind, ["foreign"]).unwrap_err();
+        assert!(error.to_string().contains("Execution input owner mismatch"));
+        db.execute(bind, ["local"]).unwrap();
+        validate(&db, 1).unwrap();
     }
 }

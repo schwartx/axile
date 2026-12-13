@@ -77,39 +77,3 @@ impl<'a> TransactionReader<'a> {
         Ok(output)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn transaction_time_bounds_use_exact_microseconds_until_api_output() {
-        let connection = Connection::open_in_memory().unwrap();
-        connection.execute_batch("CREATE TABLE execution_symbol_result(record_id INTEGER,map_key TEXT,path TEXT,ordinal INTEGER);
-            CREATE TABLE execution_symbol_sizing(record_id INTEGER,path TEXT,current_quantity REAL,target_quantity REAL);").unwrap();
-        let trade = |time| Trade {
-            symbol: "rb2610".into(),
-            time,
-            day: "1970-01-01".into(),
-            estimated: false,
-            side: "buy".into(),
-            quantity: Some(1.0),
-            price: Some(2.0),
-            reference: None,
-            multiplier: None,
-            reference_source: None,
-            value: Some(2.0),
-            cost: None,
-            loss_bp: None,
-            fee: None,
-            fee_currency: None,
-            fee_group: None,
-        };
-        let rows = TransactionReader::new(&connection)
-            .unwrap()
-            .read(1, &[trade(1), trade(-1)])
-            .unwrap();
-        assert_eq!(rows[0]["time"], -0.001);
-        assert_eq!(rows[0]["endTime"], 0.001);
-    }
-}

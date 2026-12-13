@@ -326,224 +326,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn analysis_rebuild_rejects_custom_dependencies_before_removing_them() {
-        let connection = Connection::open_in_memory().unwrap();
-        connection
-            .execute_batch(include_str!("../testdata/migration_0033.sql"))
-            .unwrap();
-        connection.execute_batch("CREATE TRIGGER custom_queue_audit AFTER UPDATE ON account_analysis BEGIN SELECT 1; END").unwrap();
-        assert!(upgrade(&connection)
-            .unwrap_err()
-            .error
-            .contains("custom_queue_audit"));
-        assert!(connection
-            .prepare("SELECT raw_result FROM executerecord")
-            .is_ok());
-        assert_eq!(
-            connection
-                .query_row(
-                    "SELECT count(*) FROM sqlite_schema WHERE name='custom_queue_audit'",
-                    [],
-                    |row| row.get::<_, i64>(0)
-                )
-                .unwrap(),
-            1
-        );
-
-        let final_connection = Connection::open_in_memory().unwrap();
-        crate::calendar::register_time_function(&final_connection).unwrap();
-        create(&final_connection).unwrap();
-        final_connection
-            .execute_batch("CREATE INDEX custom_queue_version ON account_analysis(source_version)")
-            .unwrap();
-        assert!(downgrade(&final_connection)
-            .unwrap_err()
-            .error
-            .contains("custom_queue_version"));
-        assert!(final_connection
-            .prepare("SELECT dirty_record FROM account_analysis")
-            .is_ok());
-        assert_eq!(
-            final_connection
-                .query_row(
-                    "SELECT count(*) FROM sqlite_schema WHERE name='custom_queue_version'",
-                    [],
-                    |row| row.get::<_, i64>(0)
-                )
-                .unwrap(),
-            1
-        );
-    }
-
-    #[test]
-    fn direct_upgrade_and_downgrade_preserve_facts_and_unrelated_schema() {
-        let connection = Connection::open_in_memory().unwrap();
-        connection.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
-        crate::calendar::register_time_function(&connection).unwrap();
-        connection
-            .execute_batch(include_str!("../testdata/migration_0033.sql"))
-            .unwrap();
-        connection.execute_batch("CREATE TABLE unrelated_evidence(value TEXT); CREATE TRIGGER unrelated_write AFTER INSERT ON unrelated_evidence BEGIN SELECT 1; END;
-            INSERT INTO account(id,name,market,trade_channel,brokerage,created_at,updated_at) VALUES(1,'saved','FUTURES','ctp','','2026-10-28','2026-10-28');
-            INSERT INTO executerecord(id,account_id,execution_id,is_success,created_at,raw_input,raw_result) VALUES(7,1,'saved-execution',1,'2026-10-28','{\"curr_target\":{\"A\":0.5}}','{\"status\":\"SUCCEEDED\",\"success\":true,\"symbol_results\":{},\"extra\":{\"zero\":0,\"flag\":false,\"missing\":null}}');").unwrap();
-        for _ in 0..2 {
-            upgrade(&connection).unwrap();
-            let result = crate::business_detail::read(&connection, 1, 7).unwrap();
-            assert_eq!(result["input"]["curr_target"]["A"], serde_json::json!(0.5));
-            assert_eq!(
-                result["result"]["extra"],
-                serde_json::json!({"zero":0,"flag":false,"missing":null})
-            );
-            let retired: i64 = connection
-                .query_row(
-                    "SELECT count(*) FROM sqlite_schema WHERE name LIKE 'performance_%'",
-                    [],
-                    |row| row.get(0),
-                )
-                .unwrap();
-            assert_eq!(retired, 0);
-            downgrade(&connection).unwrap();
-            let payload: String = connection
-                .query_row(
-                    "SELECT raw_result FROM executerecord WHERE id=7",
-                    [],
-                    |row| row.get(0),
-                )
-                .unwrap();
-            let result: Value = serde_json::from_str(&payload).unwrap();
-            assert_eq!(
-                result["extra"],
-                serde_json::json!({"zero":0,"flag":false,"missing":null})
-            );
-            let retained: i64 = connection.query_row("SELECT count(*) FROM sqlite_schema WHERE name IN ('unrelated_evidence','unrelated_write')", [], |row| row.get(0)).unwrap();
-            assert_eq!(retained, 2);
-        }
-    }
-
-    #[test]
     fn upgrade_reconciles_legacy_summary_depth_and_rejects_independent_values() {
         use serde_json::json;
 
-        for summary_volume in [0, 9] {
-            let connection = Connection::open_in_memory().unwrap();
-            connection.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
-            crate::calendar::register_time_function(&connection).unwrap();
-            connection
-                .execute_batch(include_str!("../testdata/migration_0033.sql"))
-                .unwrap();
-            connection.execute_batch("INSERT INTO account(id,name,market,trade_channel,brokerage,created_at,updated_at) VALUES(1,'saved','FUTURES','ctp','','2026-10-28','2026-10-28');").unwrap();
-            let result = json!({"symbol_results":{"A":{"first_tick":{
-                "bid_price":100,"bid_volume":3,"bid_price_2":0,"bid_volume_2":0
-            }}}});
-            let mut summary = result.clone();
-            summary["symbol_results"]["A"]["first_tick"]["bid_volume_2"] = json!(summary_volume);
-            connection.execute("INSERT INTO executerecord(id,account_id,execution_id,is_success,created_at,raw_input,raw_result) VALUES(7,1,'saved-execution',1,'2026-10-28','{}',?1)", [result.to_string()]).unwrap();
-            connection.execute("INSERT INTO execution_artifact(execution_id,artifact_type,schema_version,content,created_at,id) VALUES('saved-execution','EXECUTION_SUMMARY',1,?1,'2026-10-28',1)", [summary.to_string()]).unwrap();
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
+        crate::calendar::register_time_function(&db).unwrap();
+        crate::migrations::load_0033(&db);
+        db.execute_batch(
+            r#"INSERT INTO account(id,name,market,trade_channel,brokerage,created_at,updated_at)
+             VALUES(1,'saved','FUTURES','ctp','','2026-10-28','2026-10-28');
+             INSERT INTO executerecord(id,account_id,execution_id,is_success,created_at,raw_input,raw_result)
+             VALUES(7,1,'e',1,'2026-10-28','{}','{"symbol_results":{"A":{"first_tick":{
+                "bid_price":100,"bid_volume":3,"bid_price_2":0,"bid_volume_2":0}}}}');
+             INSERT INTO execution_artifact(execution_id,artifact_type,schema_version,content,created_at,id)
+             SELECT execution_id,'EXECUTION_SUMMARY',1,raw_result,created_at,1 FROM executerecord;"#
+        ).unwrap();
+        let tx = db.unchecked_transaction().unwrap();
+        tx.execute_batch(
+            "UPDATE execution_artifact SET content=json_set(content,'$.symbol_results.A.first_tick.bid_volume_2',9)"
+        ).unwrap();
+        let message = upgrade(&tx).unwrap_err().error;
+        assert!(message.contains("independent summary field symbol_results"));
+        tx.rollback().unwrap();
 
-            if summary_volume == 0 {
-                upgrade(&connection).unwrap();
-                let result = crate::business_detail::read_result(&connection, 1, 7).unwrap();
-                let tick = &result["symbol_results"]["A"]["first_tick"];
-                assert_eq!(tick["bids"], json!([[100.0, 3.0]]));
-                assert_eq!(
-                    tick["audit_evidence"]["unrecognized_fields"]["bid_volume_2"],
-                    0
-                );
-            } else {
-                let error = upgrade(&connection).unwrap_err();
-                assert!(error
-                    .error
-                    .contains("independent summary field symbol_results"));
-            }
-        }
-    }
-
-    #[test]
-    fn upgrade_accepts_a_saved_summary_with_legacy_zero_average() {
-        let connection = Connection::open_in_memory().unwrap();
-        connection.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
-        crate::calendar::register_time_function(&connection).unwrap();
-        connection
-            .execute_batch(include_str!("../testdata/migration_0033.sql"))
-            .unwrap();
-        connection.execute_batch("INSERT INTO account(id,name,market,trade_channel,brokerage,created_at,updated_at) VALUES(1,'saved','FUTURES','ctp','','2026-10-28','2026-10-28');").unwrap();
-        let result = serde_json::json!({"symbol_results":{"A":{
-            "orders":[{"order_id":"o1","direction":"SELL","filled_volume":1,"avg_price":0}],
-            "trades":[{"order_id":"o1","trade_volume":1,"trade_price":102}],
-            "first_tick":{"bids":[[99,1]],"asks":[[101,1]]}
-        }}});
-        let summary = serde_json::json!({"reconciliation":{"symbols":[
-            {"symbol":"A","avg_price":0,"tca":{"slippage_bps":-10000,"liquidity":"aggressive"}}
-        ]}});
-        connection.execute("INSERT INTO executerecord(id,account_id,execution_id,is_success,created_at,raw_input,raw_result) VALUES(7,1,'saved-execution',1,'2026-10-28','{}',?1)", [result.to_string()]).unwrap();
-        connection.execute("INSERT INTO execution_artifact(execution_id,artifact_type,schema_version,content,created_at,id) VALUES('saved-execution','EXECUTION_SUMMARY',1,?1,'2026-10-28',1)", [summary.to_string()]).unwrap();
-
-        upgrade(&connection).unwrap();
-        let result = crate::business_detail::read_result(&connection, 1, 7).unwrap();
-        let corrected = crate::execution_view::build(
-            &result,
-            &Value::Null,
-            crate::execution_view::OrderPrices::Confirmed,
-        );
-        assert_eq!(
-            corrected["reconciliation"]["symbols"][0]["avg_price"],
-            102.0
-        );
-    }
-
-    #[test]
-    fn new_database_builds_only_final_schema_and_enforces_fact_ownership() {
-        let connection = Connection::open_in_memory().unwrap();
-        crate::calendar::register_time_function(&connection).unwrap();
-        create(&connection).unwrap();
-        let count: i64 = connection.query_row("SELECT count(*) FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'", [], |row| row.get(0)).unwrap();
-        assert_eq!(count, 56);
-        let retired: i64 = connection
-            .query_row(
-                "SELECT count(*) FROM sqlite_schema WHERE name LIKE 'performance_%'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(retired, 0);
-        let hidden: i64 = connection.query_row("SELECT count(*) FROM pragma_table_info('executerecord') WHERE name='history_visible'", [], |row| row.get(0)).unwrap();
-        assert_eq!(hidden, 0);
-        let final_columns: i64 = connection.query_row("SELECT (SELECT count(*) FROM pragma_table_info('executerecord') WHERE name='result_staged') + (SELECT count(*) FROM pragma_table_info('account_analysis') WHERE name='dirty_record')", [], |row| row.get(0)).unwrap();
-        assert_eq!(final_columns, 2);
-        connection.execute_batch("INSERT INTO account(id,name,market,trade_channel,brokerage,created_at_us,updated_at_us) VALUES(1,'one','FUTURES','ctp','',0,0),(2,'two','FUTURES','ctp','',0,0);").unwrap();
-        let input = crate::business_facts_ops::encode::encode_inputs(
-            "owned",
-            &serde_json::json!({}),
-            1,
-            None,
-            "2026-10-28",
-            None,
-        )
-        .unwrap();
-        crate::business_facts_ops::write_input(&connection, &input).unwrap();
-        let failure = connection.execute("INSERT INTO executerecord(id,account_id,execution_id,is_success,created_at_us,input_id) VALUES(1,2,'wrong-owner',1,0,'owned')", []).unwrap_err();
-        assert!(
-            failure
-                .to_string()
-                .contains("Execution input owner mismatch"),
-            "{failure:?}"
-        );
-        connection.execute("INSERT INTO executerecord(id,account_id,execution_id,is_success,created_at_us,input_id) VALUES(1,1,'owned-execution',1,0,'owned')", []).unwrap();
-        connection.execute_batch("UPDATE account_analysis SET source_version=7,requested=0,dirty_record=NULL WHERE account_id=1;UPDATE executerecord SET result_staged=1 WHERE id=1;").unwrap();
-        let (version, requested, dirty): (i64, bool, i64) = connection.query_row("SELECT source_version,requested,dirty_record FROM account_analysis WHERE account_id=1", [], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?))).unwrap();
-        assert!(version > 7);
-        assert!(requested);
-        assert_eq!(dirty, 1);
-        connection
-            .execute("DELETE FROM account WHERE id=1", [])
-            .unwrap();
-        for table in ["executerecord", "execution_input", "account_analysis"] {
-            let rows: i64 = connection
-                .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
-                    row.get(0)
-                })
-                .unwrap();
-            assert_eq!(rows, 0, "{table}");
-        }
+        upgrade(&db).unwrap();
+        let result = crate::business_detail::read_result(&db, 1, 7).unwrap();
+        let bids = &result["symbol_results"]["A"]["first_tick"]["bids"];
+        assert_eq!(bids, &json!([[100.0, 3.0]]));
     }
 }

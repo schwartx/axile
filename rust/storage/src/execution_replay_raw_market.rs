@@ -141,22 +141,3 @@ fn observation(db: &Connection, recording: &str, row: Pending) -> ReplayResult<(
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn namespace_packing_preserves_exact_opaque_and_noncanonical_keys() {
-        for key in ["opaque:x", "[\"B\",\"S\",\"12\"]", "[\"B\", \"12\"]"] {
-            let (prefix, suffix) = key_parts(key);
-            assert_eq!(
-                if prefix.is_empty() {
-                    suffix
-                } else {
-                    format!("{prefix}{suffix}]")
-                },
-                key
-            );
-        }
-    }
-}

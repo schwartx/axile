@@ -45,7 +45,7 @@ Rust 单测可独立运行，不需要 Python feature：
 cargo test --locked --manifest-path rust/storage/Cargo.toml --lib
 ```
 
-Python 的真实事务、连接复用和取消契约分别见 `tests/integration/server/test_native_storage_transactions.py`、`tests/integration/server/test_native_connection_reuse.py` 和 `tests/unit/test_native_store_bridge.py`。发行验收还需检查实际 wheel 的扩展、静态资源及隔离安装。
+事务、连接和取消契约分别见 `tests/storage/test_native_storage_transactions.py`、`rust/storage/src/storage_connection.rs` 和 `tests/contracts/test_native_store_bridge.py`。发行验收还需检查实际 wheel 的扩展、静态资源及隔离安装。
 
 当前原生发布和查询测量使用 `scripts/benchmark_structured_publication.py`、`scripts/benchmark_analysis_views.py`，具体参数见各脚本的 `--help`。历史[独立回放测量](native-replay-measurement.md)和[旧发布链测量](structured-publication-measurement.md)记录了此前 CLI 架构，不能作为当前进程内实现的性能结果。
 

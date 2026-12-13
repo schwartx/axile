@@ -3,7 +3,6 @@ import { orderDirection } from '@/features/account/currentOrdersModel'
 import { portfolioQuantityUnit } from '@/features/portfolio/portfolioMarkets'
 import { useChannelCatalogStore } from '@/stores/channels'
 import { useDomainStore } from '@/stores/domain'
-import type { ExecutionTradeFacts } from '@/types/api'
 
 const prefix = 'axile.browserNotifications.'
 export const accountKinds = ['order', 'trade', 'execution'] as const
@@ -39,8 +38,10 @@ async function show(scope: Scope, tag: string, title: string, body: string, path
 }
 
 const number = (value?: number | null) => value == null ? '—' : value.toLocaleString('zh-CN', { maximumFractionDigits: 8 })
-export function tradeLine(trade: ExecutionTradeFacts, unit: string) {
-  return `${orderDirection(trade.direction?.split('.').at(-1) ?? '')}　${trade.symbol ?? '—'}　${number(trade.trade_volume)}${unit}（${number(trade.trade_price)}，货值 ${number(trade.trade_value)}）`
+export function tradeLine(trade: Fill, unit: string) {
+  const price = number(trade.price) + (trade.price_currency ? ` ${trade.price_currency}` : '')
+  const value = number(trade.value) + (trade.value_currency ? ` ${trade.value_currency}` : '')
+  return `${orderDirection(trade.direction?.split('.').at(-1)?.toUpperCase() ?? '')}　${trade.symbol ?? '—'}　${number(trade.volume)}${unit}（${price}，货值 ${value}）`
 }
 export interface SystemAlert { id: string; kind: string; summary?: string; time: string; account?: string; account_id?: number; execution_id?: string }
 export function alertNotification(alert: SystemAlert) {
@@ -74,7 +75,10 @@ export function startAlertNotifications() {
   return () => { stopped = true; window.clearInterval(timer); window.removeEventListener('browser-notifications-change', poll) }
 }
 
-type Fill = { symbol: string; direction?: string; volume?: number; price?: number; value?: number }
+type Fill = {
+  symbol: string; direction?: string; volume?: number; price?: number; value?: number
+  price_currency?: string | null; value_currency?: string | null
+}
 interface FeedEvent extends Fill {
   id: number; kind: Kind; key: string; account: string; execution?: string; status: string
   filled?: number; trades?: Fill[]; equity?: number; currency?: string; change?: number
@@ -84,7 +88,7 @@ const labels: Record<string, string> = { SUCCEEDED: '执行成功', FAILED: '执
 async function display(event: FeedEvent, active: () => boolean) {
   const account = useDomainStore.getState().accounts?.find(row => row.account_id === event.id)
   const unit = portfolioQuantityUnit(useChannelCatalogStore.getState().channels ?? [], account?.market, account?.trade_channel)
-  const fill = (t: Fill) => tradeLine({ symbol: t.symbol, direction: t.direction, trade_volume: t.volume, trade_price: t.price, trade_value: t.value }, unit)
+  const fill = (t: Fill) => tradeLine(t, unit)
   let title: string
   let body: string
   switch (event.kind) {

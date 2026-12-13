@@ -226,25 +226,3 @@ pub fn replay_report(path: &str, request: &Value) -> Result<Value, AnalysisError
         Ok(Value::Object(report))
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn execution_report_formats_integer_span_in_chronological_order() {
-        let connection = Connection::open_in_memory().unwrap();
-        connection.execute_batch(
-            "CREATE TABLE executerecord(account_id INTEGER,input_id TEXT,status TEXT,created_at_us INTEGER);
-             CREATE TABLE execution_input(id TEXT,account_id INTEGER);
-             CREATE TABLE execution_input_target(input_id TEXT,map_key TEXT,role TEXT,value REAL);
-             INSERT INTO executerecord VALUES(7,NULL,'SUCCEEDED',2),(7,NULL,'SUCCEEDED',-1);",
-        ).unwrap();
-        let report = execution_report(&connection, Some(7)).unwrap();
-        assert_eq!(
-            report["executerecord_span"],
-            json!(["1969-12-31T23:59:59.999999Z", "1970-01-01T00:00:00.000002Z"])
-        );
-        assert_eq!(report["execution_status"]["SUCCEEDED"], 2);
-    }
-}

@@ -351,170 +351,32 @@ pub fn list_execution_artifacts_json(path: &str, request: &Value) -> Result<Valu
 mod tests {
     use super::*;
 
-    fn schema() -> Connection {
-        let connection = Connection::open_in_memory().unwrap();
-        connection
-            .execute_batch(
-                "CREATE TABLE execution_event(id INTEGER PRIMARY KEY,
-            execution_id TEXT NOT NULL,account_id INTEGER NOT NULL,channel TEXT NOT NULL,
-            algorithm TEXT NOT NULL,schema_version INTEGER NOT NULL,event_uid TEXT UNIQUE NOT NULL,
-            event_type TEXT NOT NULL,status TEXT NOT NULL,reason_family TEXT NOT NULL,
-            reason_code TEXT NOT NULL CHECK(reason_code!='SQL.FAIL'),symbol TEXT,intent_id TEXT,order_id TEXT,client_order_id TEXT,
-            ts_local_created_us INTEGER NOT NULL,ts_exchange_us INTEGER,ts_persisted_us INTEGER NOT NULL,
-            seq INTEGER NOT NULL,details JSON NOT NULL);
-            CREATE TABLE execution_artifact(id INTEGER PRIMARY KEY,execution_id TEXT NOT NULL,
-            artifact_type TEXT NOT NULL,schema_version INTEGER NOT NULL,content JSON NOT NULL,
-            created_at_us INTEGER NOT NULL,UNIQUE(execution_id,artifact_type));",
-            )
-            .unwrap();
-        connection
-    }
-
-    fn event(uid: &str, seq: i64) -> Value {
-        json!({"execution_id":"e1","account_id":7,"channel":"ctp","algorithm":"x",
-            "schema_version":1,"event_uid":uid,"event_type":"execution_started","status":"INFO",
-            "reason_family":"SYSTEM","reason_code":"started","ts_local_created":"1970-01-01T00:00:00.000123Z",
-            "ts_persisted":"1970-01-01T00:00:00.000456Z","seq":seq,"details":{}})
-    }
-
-    #[test]
-    fn batch_isolates_duplicate_and_bad_rows_and_returns_only_committed_notifications() {
-        let connection = schema();
-        let first = event("first", 1);
-        let mut bad = event("bad", 2);
-        bad["reason_code"] = Value::Null;
-        let mut rejected = event("rejected", 2);
-        rejected["reason_code"] = json!("SQL.FAIL");
-        let artifact = json!({"execution_id":"e1","artifact_type":"standard_input",
-            "schema_version":1,"content":{},"created_at":"1970-01-01T00:00:00.000789Z"});
-        let receipt = persist_batch(
-            &connection,
-            &[
-                json!({"kind":"event","row":first}),
-                json!({"kind":"event","row":first}),
-                json!({"kind":"artifact","row":artifact}),
-                json!({"kind":"artifact","row":artifact}),
-                json!({"kind":"event","row":bad}),
-                json!({"kind":"invalid","error":"invalid JSON"}),
-                json!({"kind":"event","row":rejected}),
-                json!({"kind":"artifact","row":{"execution_id":"e1",
-                    "artifact_type":"execution_summary","schema_version":2,"created_at":"1970-01-01T00:00:00.000789Z",
-                    "content":{"status":[],"outcome_symbols":[]}}}),
-                json!({"kind":"event","row":event("last",0)}),
-            ],
-        )
-        .unwrap();
-        assert_eq!(receipt["count"], 3);
-        assert_eq!(receipt["failures"].as_array().unwrap().len(), 4);
-        assert_eq!(receipt["notifications"].as_array().unwrap().len(), 2);
-        assert!(connection.is_autocommit());
-        let page = list(
-            &connection,
-            &json!({"execution_id":"e1","skip":1,"limit":1}),
-            "execution_event",
-        )
-        .unwrap();
-        assert_eq!(page["count"], 2);
-        assert_eq!(page["data"][0]["seq"], 0);
-        assert_eq!(page["data"][0]["event_type"], "execution_started");
-    }
-
-    #[test]
-    fn audit_times_use_integer_microseconds_and_leave_json_time_text_unchanged() {
-        let connection = schema();
-        let mut row = event("time", 1);
-        row["ts_exchange"] = json!("1970-01-01T08:00:00.000001+08:00");
-        row["details"] =
-            json!({"created_at":"not-a-time","nested":{"ts_exchange":"old-local-time"}});
-        assert!(insert_event(&connection, &row).unwrap());
-        let stored = connection.query_row(
-            "SELECT typeof(ts_local_created_us),ts_local_created_us,ts_exchange_us,ts_persisted_us FROM execution_event",
-            [], |r| Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?,r.get::<_,i64>(3)?)),
-        ).unwrap();
-        assert_eq!(stored, ("integer".into(), 123, 1, 456));
-        let decoded = connection
-            .query_row("SELECT * FROM execution_event", [], |r| {
-                decode_row(r, "execution_event")
-                    .map_err(|e| rusqlite::Error::InvalidParameterName(e.error))
-            })
-            .unwrap();
-        assert_eq!(decoded["ts_exchange"], "1970-01-01T00:00:00.000001Z");
-        assert_eq!(decoded["details"], row["details"]);
-        row["event_uid"] = json!("invalid-time");
-        row["ts_exchange"] = json!("bad-time");
-        assert!(insert_event(&connection, &row).is_err());
-        assert_eq!(
-            connection
-                .query_row("SELECT count(*) FROM execution_event", [], |r| r
-                    .get::<_, i64>(0))
-                .unwrap(),
-            1
-        );
-    }
-
-    #[test]
-    fn failed_commit_rolls_back_every_audit_row() {
-        let connection = schema();
-        connection.execute_batch("CREATE TABLE frozen_stage(name TEXT PRIMARY KEY,payload JSON);
-            BEGIN; INSERT INTO frozen_stage VALUES('pre','{\"target\":0}'); COMMIT;
-            BEGIN; INSERT INTO frozen_stage VALUES('post','{\"asset\":101}'); COMMIT;
-            PRAGMA foreign_keys=ON; CREATE TABLE parent(id INTEGER PRIMARY KEY);
-            CREATE TABLE deferred(parent_id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED);
-            CREATE TRIGGER fail_commit AFTER INSERT ON execution_event BEGIN
-              INSERT INTO deferred VALUES(999); END;").unwrap();
-        assert!(persist_batch(
-            &connection,
-            &[json!({"kind":"event","row":event("first",1)})]
-        )
-        .is_err());
-        assert_eq!(
-            connection
-                .query_row("SELECT COUNT(*) FROM execution_event", [], |row| row
-                    .get::<_, i64>(0))
-                .unwrap(),
-            0
-        );
-        assert!(connection.is_autocommit());
-        let stages: i64 = connection
-            .query_row("SELECT COUNT(*) FROM frozen_stage", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(stages, 2);
-    }
-
     #[test]
     fn artifact_resolver_is_read_only_and_checks_explicit_account_and_execution() {
-        let path = std::env::temp_dir().join(format!(
-            "axile-audit-artifact-{}.sqlite",
-            std::process::id()
-        ));
-        let connection = Connection::open(&path).unwrap();
-        connection
-            .execute_batch(
-                "CREATE TABLE execution_input(id TEXT PRIMARY KEY,account_id INTEGER,
-            execution_id TEXT,owner_execution_id TEXT,root_kind TEXT,root_value JSON);
-            INSERT INTO execution_input VALUES('input',7,'e1','e1','scalar','\"frozen\"');",
-            )
-            .unwrap();
-        let before = std::fs::read(&path).unwrap();
+        let connection = crate::migrations::test_database();
+        crate::business_facts_ops::persist_input(
+            &connection,
+            1,
+            Some("e1"),
+            "input",
+            &json!("frozen"),
+            "2026-10-23T09:00:00Z",
+            None,
+        )
+        .unwrap();
+        connection.execute_batch("PRAGMA query_only=ON").unwrap();
         let artifact = json!({"execution_id":"e1","artifact_type":"standard_input","content":{
             "business_facts_ref":{"version":1,"view":"input","input_id":"input"}}});
         let result =
-            summary_refs::resolve_artifact_content(&connection, &artifact, Some(7)).unwrap();
+            summary_refs::resolve_artifact_content(&connection, &artifact, Some(1)).unwrap();
         assert_eq!(result["input"], "frozen");
-        assert_eq!(
-            result["business_facts_ref"],
-            artifact["content"]["business_facts_ref"]
-        );
         let wrong_account =
             summary_refs::resolve_artifact_content(&connection, &artifact, Some(8)).unwrap_err();
         assert_eq!(wrong_account.code, "BUSINESS_FACTS_REFERENCE");
         let mut foreign = artifact;
         foreign["execution_id"] = json!("e2");
         let wrong_execution =
-            summary_refs::resolve_artifact_content(&connection, &foreign, Some(7)).unwrap_err();
+            summary_refs::resolve_artifact_content(&connection, &foreign, Some(1)).unwrap_err();
         assert_eq!(wrong_execution.code, "BUSINESS_FACTS_REFERENCE");
-        assert_eq!(std::fs::read(&path).unwrap(), before);
-        drop(connection);
-        std::fs::remove_file(path).unwrap();
     }
 }

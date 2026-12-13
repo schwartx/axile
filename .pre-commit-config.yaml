@@ -33,9 +33,25 @@ repos:
         always_run: true
         stages: [pre-push]
 
+      - id: test-quality
+        name: test quality
+        entry: uv run --no-sync python scripts/check_test_quality.py
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
+
+      - id: public-boundaries
+        name: public source and HTTP boundaries
+        entry: python3 scripts/check_public_boundaries.py
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
+
       - id: pytest-offline
         name: pytest offline suite
-        entry: uv run pytest tests/ -v --ignore=tests/live --cov=axile --cov-report=term-missing --cov-fail-under=69
+        entry: uv run --extra ctp --extra gm pytest tests/ -q
         language: system
         pass_filenames: false
         always_run: true

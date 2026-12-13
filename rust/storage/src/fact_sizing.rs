@@ -16,12 +16,13 @@ pub(crate) struct SizingReader<'a> {
 
 impl<'a> SizingReader<'a> {
     pub(crate) fn new(connection: &'a Connection) -> rusqlite::Result<Self> {
-        // Explicit JSON null means native amounts. A malformed conversion object
-        // still requires a valid rate, even when its rate column is NULL.
+        // Objects also store 'null' in invalid_value. Only an explicit JSON null
+        // means native amounts when a conversion was recorded.
         Ok(Self { statement: connection.prepare(
             "SELECT s.map_key,z.sizing_mode,z.status,z.target_quantity,z.equity,
                 z.unit_notional,z.reference_price,z.unit_multiplier,
-                z.conversion_recorded AND c.invalid_value IS NOT 'null',c.rate
+                CASE WHEN c.node_kind='value' AND c.invalid_value='null' THEN 0
+                     ELSE z.conversion_recorded END,c.rate
              FROM execution_symbol_result s
              LEFT JOIN execution_symbol_sizing z ON z.record_id=s.record_id AND z.path=s.path || '/sizing'
              LEFT JOIN execution_symbol_conversion c ON c.record_id=s.record_id AND c.path=z.path || '/value_conversion'
@@ -100,30 +101,34 @@ impl<'a> SizingReader<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::business_facts_ops::result_symbols::write_result_symbols;
 
     #[test]
-    fn missing_sizing_is_unknown_but_explicit_zero_is_flat() {
-        let connection = Connection::open_in_memory().unwrap();
-        connection.execute_batch(
-            "CREATE TABLE execution_symbol_result(record_id INTEGER,path TEXT,map_key TEXT,ordinal INTEGER);
-             CREATE TABLE execution_symbol_sizing(record_id INTEGER,path TEXT,sizing_mode TEXT,status TEXT,target_quantity REAL,equity REAL,unit_notional REAL,reference_price REAL,unit_multiplier REAL,conversion_recorded INTEGER);
-             CREATE TABLE execution_symbol_conversion(record_id INTEGER,path TEXT,rate REAL,invalid_value TEXT);
-             INSERT INTO execution_symbol_result VALUES(1,'/symbol_results/A','A',0);") .unwrap();
-        let mut reader = SizingReader::new(&connection).unwrap();
-        let closed = BTreeSet::new();
-        let quotes = BTreeMap::new();
-        assert!(reader.read(1, &closed, &quotes).unwrap().is_none());
-        connection.execute("INSERT INTO execution_symbol_sizing VALUES(1,'/symbol_results/A/sizing','weight','SIZED',0,1000,NULL,NULL,NULL,0)", []).unwrap();
-        let targets = reader.read(1, &closed, &quotes).unwrap().unwrap();
-        assert_eq!(targets.weights["A"], 0.0);
-        assert_eq!(targets.units["A"], 0.0);
-        assert_eq!(targets.quantities["A"], 0.0);
-        connection.execute("UPDATE execution_symbol_sizing SET target_quantity=2,unit_notional=200,reference_price=10", []).unwrap();
-        let targets = reader.read(1, &closed, &quotes).unwrap().unwrap();
-        assert_eq!(targets.weights["A"], 0.4);
-        assert_eq!(targets.units["A"], 40.0);
-        assert_eq!(targets.quantities["A"], 2.0);
-        assert!(reader.read(2, &closed, &quotes).unwrap().is_none());
+    fn replay_distinguishes_missing_flat_and_converted_targets() {
+        let db = crate::migrations::test_database();
+        db.execute_batch(
+            "INSERT INTO executerecord(id, account_id, is_success, created_at_us)
+             VALUES (1,1,1,0), (2,1,1,0)",
+        )
+        .unwrap();
+        let missing = serde_json::json!({"symbol_results":{"A":{}}});
+        write_result_symbols(&db, 1, &missing).unwrap();
+        let result = serde_json::json!({"symbol_results":{
+            "A":{"sizing":{"sizing_mode":"weight","status":"SIZED","target_quantity":2,"equity":1000,
+                "unit_multiplier":2,"unit_notional":200,"value_conversion":{"rate":10}}},
+            "B":{"sizing":{"status":"SIZED","target_quantity":0,"equity":1000}},
+            "C":{"sizing":{"sizing_mode":"quantity","status":"SIZED","target_quantity":2,"equity":1000,
+                "unit_multiplier":2,"unit_notional":200,"reference_price":100,"value_conversion":{"rate":10}}}
+        }});
+        write_result_symbols(&db, 2, &result).unwrap();
+        let mut reader = crate::fact_observation::ObservationReader::new(&db).unwrap();
+        assert!(reader.read(1, 1).unwrap().target_units.is_none());
+        let observation = reader.read(1, 2).unwrap();
+        let units = observation.target_units.unwrap();
+        assert_eq!(observation.target.unwrap()["A"], 0.4);
+        assert_eq!(units["A"], 40.0);
+        assert_eq!(units["B"], 0.0);
+        assert_eq!(observation.prices["C"], 10.0);
+        assert_eq!(units["C"], 40.0);
     }
 }

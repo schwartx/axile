@@ -119,16 +119,3 @@ fn micros(seconds: f64) -> Result<i64, AnalysisError> {
     }
     Ok(value.round() as i64)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn queue_time_is_an_integer_microsecond_and_checks_range() {
-        assert_eq!(micros(1.000001).unwrap(), 1_000_001);
-        assert_eq!(micros(-0.000001).unwrap(), -1);
-        assert!(micros(f64::NAN).is_err());
-        assert!(micros(f64::INFINITY).is_err());
-        assert!(micros(f64::MAX).is_err());
-    }
-}

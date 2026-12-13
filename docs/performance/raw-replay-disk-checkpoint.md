@@ -80,11 +80,8 @@
 
 主要证据：`index-space-before.json`、`index-space-final.json`、`index-packing-probe.json`、`rebuild-compact-final.json`、`rebuild-compact-final-resources.json`、`compact-browser-start.js`、`compact-browser-results.json`、`compact-summary.json`、`compact-main-heap.json`、`compact-quote-targets.json`、`compact-playback-results.json`、`compact-playback-amplification.json`、`compact-cold-endpoint.json`、`compact-final-tests.log`、`compact-rust-tests.log`、`compact-production-build.log`。浏览器入口及隔离服务模板留在临时目录，临时入口不进入正式源码。验证后已关闭隔离服务及浏览器任务空间。
 
-从仓库根运行定向检查时使用本工作树的 `PYTHONPATH`，避免共享虚拟环境导入原 checkout 的源码：
-
-```sh
-PYTHONPATH="$PWD" .venv/bin/python -m pytest -q tests/unit/server/test_replay_raw_capture.py tests/unit/server/test_replay_raw_identities.py tests/unit/server/test_replay_raw_locations.py tests/unit/server/test_replay_raw_pipeline.py tests/unit/server/test_replay_raw_reader.py
-```
+回放的永久回归在 Rust 的 analysis-core 和 replay-heat（raw-only）中，运行方式见[测试指南](../../tests/README.md)。
+磁盘占用与重建耗时通过一次性隔离样本验收。
 
 ## 验收边界
 

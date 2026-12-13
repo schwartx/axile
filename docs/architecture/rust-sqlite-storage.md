@@ -16,7 +16,7 @@ PyO3 入口在持有 GIL 时取得请求和路径，等待数据库、查询、�
 
 委托与撤单回执由账户服务使用普通字典管理，HTTP 与 SSE 共用同一份公开快照；任务身份、版本、终态和核对落库规则不变。算法目录直接消费原生扫描结果，算法参数 JSON Schema 继续由参数模型生成。
 
-第一方内部对象使用 dataclass，输入校验集中在配置编辑和执行入口，不在数据库读取、worker 转发或普通对象复制时重复运行。算法参数与表单 Schema 共享类型声明；见[内部数据对象与输入校验](internal-data.md)。不得再建立一套仅用于响应的模型。路由结构检查见 `tests/contract/test_frontend_response_boundary.py`。
+第一方内部对象使用 dataclass，输入校验集中在配置编辑和执行入口，不在数据库读取、worker 转发或普通对象复制时重复运行。算法参数与表单 Schema 共享类型声明；见[内部数据对象与输入校验](internal-data.md)。不得再建立一套仅用于响应的模型。路由结构检查见 `scripts/check_public_boundaries.py`。
 
 ## 账户控制配置
 
@@ -75,7 +75,7 @@ Rust 的迁移引擎负责空库直建最终 `0034`、已发布 `0033` 到 `0034
 
 跨入 0034 自动保存包含已提交 WAL 数据的一致备份。业务转换和公共/私有版本写入原子提交；失败回滚原库，成功降级重新生成 0033 业务文档，无法无损承接的待完成事实会阻止降级。操作边界和备份恢复见[升级与回退](../performance/business-facts.md#升级与回退)。
 
-测试 oracle、SQLite 夹具以及历史 Alembic/SQLAlchemy 对照留在开发测试侧，不进入生产存储路径。源码边界检查见 `tests/contract/test_native_storage_source_boundary.py`，桥接取消和真实事务契约分别见 `tests/unit/test_native_store_bridge.py`、`tests/integration/server/test_native_storage_transactions.py`。维护目标是 Python 更薄、存储边界统一、行为容易核对；总行数可以随 Rust 实现和必要验证增加。
+测试 oracle、SQLite 夹具以及历史 Alembic/SQLAlchemy 对照留在开发测试侧，不进入生产存储路径。原生初始化与只读迁移检查见 `tests/contracts/test_native_storage_runtime.py`，桥接取消和真实事务契约分别见 `tests/contracts/test_native_store_bridge.py`、`tests/storage/test_native_storage_transactions.py`。维护目标是 Python 更薄、存储边界统一、行为容易核对；总行数可以随 Rust 实现和必要验证增加。
 
 入口代码见 [`native_store.py`](../../axile/server/native_store.py)、[`python.rs`](../../rust/storage/src/python.rs) 和 [`migrations.rs`](../../rust/storage/src/migrations.rs)。结构化事实的表结构与证据语义见[执行业务事实的结构化存储](../performance/business-facts.md)。
 

@@ -80,7 +80,7 @@ export function costTrades(record: CostRecord): CostTrade[] {
     const bid = positive(Array.isArray(tick.bids) ? tick.bids[0]?.[0] : undefined), ask = positive(Array.isArray(tick.asks) ? tick.asks[0]?.[0] : undefined)
     const mid = bid != null && ask != null && ask >= bid ? (bid + ask) / 2 : null
     const reference = mid ?? positive(tick.last_price)
-    const multiplier = positive(dict(result.sizing).unit_multiplier)
+    const unitMultiplier = positive(dict(result.sizing).unit_multiplier)
     const orders = new Map((Array.isArray(result.orders) ? result.orders : []).map(rawOrder => {
       const order = dict(rawOrder)
       return [String(order.order_id), sideOf(order.direction)]
@@ -88,6 +88,9 @@ export function costTrades(record: CostRecord): CostTrade[] {
     return (Array.isArray(result.trades) ? result.trades : []).map(rawTrade => {
       const trade = dict(rawTrade), extra = dict(trade.extra)
       const price = positive(trade.trade_price), quantity = positive(trade.trade_volume)
+      // 反向开仓的两个阶段可能使用不同汇率，按成交逐笔换算。
+      const rate = trade.value_conversion == null ? 1 : positive(dict(trade.value_conversion).rate)
+      const multiplier = unitMultiplier != null && rate != null ? unitMultiplier * rate : null
       const orderSide = orders.get(String(trade.order_id))
       const side = orderSide && orderSide !== 'none' ? orderSide : sideOf(extra.direction)
       const value = price != null && quantity != null && multiplier != null ? price * quantity * multiplier : null

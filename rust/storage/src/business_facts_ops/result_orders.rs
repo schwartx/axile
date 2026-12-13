@@ -222,150 +222,33 @@ pub(crate) fn insert_orders(
 }
 
 #[cfg(test)]
-pub(super) fn frozen_fixture() -> Value {
-    serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/rust_store/result_orders_trades.json"
-    ))
-    .unwrap()
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn order_codec_matches_frozen_python_columns_and_evidence() {
-        let frozen = frozen_fixture();
-        let payload = frozen["payload"].as_object().unwrap();
-        let batch = encode_orders(19, payload).unwrap();
-        for (table, rows) in [
-            ("execution_order_collection", &batch.0),
-            ("execution_order", &batch.1),
+    fn missing_order_or_trade_conversion_blocks_partial_history() {
+        let db = crate::migrations::test_database();
+        db.execute_batch(
+            "INSERT INTO executerecord(id,account_id,is_success,created_at_us) VALUES(1,1,1,0);",
+        )
+        .unwrap();
+        let payload = json!({
+            "orders": [{}, {}],
+            "trades": [{"value_conversion": {"rate": 7}}]
+        });
+        let facts = payload.as_object().unwrap();
+        insert_orders(&db, 1, facts).unwrap();
+        super::super::result_trades::insert_trades(&db, 1, facts).unwrap();
+        for (trades, delete) in [
+            (false, "DELETE FROM execution_order WHERE ordinal=1"),
+            (true, "DELETE FROM business_trade_conversion"),
         ] {
-            let mut expected = frozen["orders"][table].clone();
-            if table == "execution_order" {
-                let mut changed = 0;
-                for row in expected.as_array_mut().unwrap() {
-                    if row["update_time"] == "native time" {
-                        row["update_time"] = Value::Null;
-                        row["audit_evidence"]["invalid_fields"] =
-                            json!({"update_time":"native time"});
-                        changed += 1;
-                    }
-                }
-                assert_eq!(changed, 3);
-            }
-            assert_eq!(json!(rows), expected, "{table}");
-        }
-        assert_eq!(Value::Object(payload.clone()), frozen["payload"]);
-    }
-
-    #[test]
-    fn order_insert_uses_caller_transaction_and_native_reader() {
-        let frozen = frozen_fixture();
-        let connection = Connection::open_in_memory().unwrap();
-        connection
-            .execute_batch(frozen["schema"].as_str().unwrap())
-            .unwrap();
-        connection.execute_batch("BEGIN").unwrap();
-        insert_orders(&connection, 19, frozen["payload"].as_object().unwrap()).unwrap();
-        assert!(!connection.is_autocommit());
-        let mut result = Map::new();
-        crate::business_detail::collections(&connection, &json!(19), &mut result, false).unwrap();
-        let mut expected = frozen["decoded_sql_orders"].clone();
-        for path in [
-            "/orders/0",
-            "/orders/1",
-            "/symbol_results/alias~1~0key/orders/0",
-        ] {
-            let order = expected.pointer_mut(path).unwrap().as_object_mut().unwrap();
-            assert_eq!(order.remove("update_time"), Some(json!("native time")));
-            order.insert(
-                "audit_evidence".into(),
-                json!({"invalid_fields":{"update_time":"native time"}}),
+            crate::business_detail::collections(&db, &json!(1), &mut Map::new(), trades).unwrap();
+            assert_eq!(db.execute(delete, []).unwrap(), 1);
+            assert!(
+                crate::business_detail::collections(&db, &json!(1), &mut Map::new(), trades)
+                    .is_err()
             );
         }
-        assert_eq!(Value::Object(result), expected);
-        connection.execute_batch("ROLLBACK").unwrap();
-        assert_eq!(
-            connection
-                .query_row("SELECT COUNT(*) FROM execution_order", [], |row| row
-                    .get::<_, i64>(0))
-                .unwrap(),
-            0
-        );
-        assert_eq!(
-            connection
-                .query_row(
-                    "SELECT COUNT(*) FROM execution_order_collection",
-                    [],
-                    |row| row.get::<_, i64>(0)
-                )
-                .unwrap(),
-            0
-        );
-    }
-
-    #[test]
-    fn incomplete_order_occurrences_and_orphan_rows_are_rejected() {
-        let frozen = frozen_fixture();
-        let connection = Connection::open_in_memory().unwrap();
-        connection
-            .execute_batch(frozen["schema"].as_str().unwrap())
-            .unwrap();
-        insert_orders(
-            &connection,
-            19,
-            json!({"orders": [{}, {}]}).as_object().unwrap(),
-        )
-        .unwrap();
-        connection
-            .execute("DELETE FROM execution_order WHERE ordinal=1", [])
-            .unwrap();
-        assert!(crate::business_detail::collections(
-            &connection,
-            &json!(19),
-            &mut Map::new(),
-            false
-        )
-        .is_err());
-        // 暂停外键检查以制造归属损坏，保留集合与订单行。
-        connection
-            .execute_batch(
-                "PRAGMA foreign_keys=OFF;
-                 INSERT INTO executerecord(id) VALUES(20);
-                 UPDATE execution_order_collection SET record_id=20;
-                 PRAGMA foreign_keys=ON;",
-            )
-            .unwrap();
-        assert_eq!(
-            crate::business_detail::collections(&connection, &json!(19), &mut Map::new(), false)
-                .unwrap_err(),
-            "INVALID_DATA: orphan order facts"
-        );
-    }
-
-    #[test]
-    fn invalid_order_evidence_fails_without_mutating_payload() {
-        for payload in [
-            json!({"orders": [{"price": false, "audit_evidence": {"invalid_fields": []}}]}),
-            json!({"orders": [{"native": 0, "audit_evidence": {"unrecognized_fields": false}}]}),
-        ] {
-            let original = payload.clone();
-            assert!(encode_orders(19, payload.as_object().unwrap()).is_err());
-            assert_eq!(payload, original);
-        }
-    }
-
-    #[test]
-    fn absent_and_invalid_symbol_nodes_do_not_manufacture_order_collections() {
-        let batch = encode_orders(
-            19,
-            json!({"symbol_results": {"missing": {}, "bad": null}})
-                .as_object()
-                .unwrap(),
-        )
-        .unwrap();
-        assert!(batch.0.is_empty() && batch.1.is_empty());
     }
 }

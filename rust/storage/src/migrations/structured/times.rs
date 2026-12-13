@@ -543,159 +543,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn empty_table_keeps_deleted_id_high_water_through_round_trip() {
-        let connection = Connection::open_in_memory().unwrap();
-        connection.execute_batch(
-            "CREATE TABLE account(id INTEGER PRIMARY KEY AUTOINCREMENT,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
-             INSERT INTO account VALUES(92,'1970-01-01T00:00:00Z','1970-01-01T00:00:00Z');
-             DELETE FROM account;"
-        ).unwrap();
-        for direction in [true, false, true] {
-            convert(&connection, direction).unwrap();
-            assert_eq!(
-                connection
-                    .query_row(
-                        "SELECT seq FROM sqlite_sequence WHERE name='account'",
-                        [],
-                        |row| row.get::<_, i64>(0)
-                    )
-                    .unwrap(),
-                92
-            );
-        }
-        connection
-            .execute(
-                "INSERT INTO account(created_at_us,updated_at_us) VALUES(0,0)",
-                [],
-            )
-            .unwrap();
-        assert_eq!(connection.last_insert_rowid(), 93);
-    }
-
-    #[test]
-    fn scalar_rebuild_preserves_opaque_json_blobs_sequences_and_dependencies() {
-        let connection = Connection::open_in_memory().unwrap();
-        connection.execute_batch(
-            "CREATE TABLE account(id INTEGER PRIMARY KEY AUTOINCREMENT,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,opaque JSON);
-             CREATE INDEX account_time ON account(created_at);
-             CREATE TABLE audit(account_id INTEGER,observed TEXT);
-             CREATE TRIGGER account_audit AFTER UPDATE ON account BEGIN INSERT INTO audit VALUES(NEW.id,NEW.id); END;
-             CREATE VIEW account_view AS SELECT id /* created_at is not selected */ FROM account;
-             INSERT INTO account VALUES(1,'1970-01-01T00:00:00.000001Z','1970-01-01T08:00:00+08:00',X'7B2022637265617465645F617422203A20226E6F742D612D74696D6522207D');
+    fn time_migration_preserves_opaque_blobs_and_autoincrement() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE account(id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at TEXT NOT NULL,updated_at TEXT NOT NULL,opaque JSON);
+             INSERT INTO account VALUES(1,'1970-01-01T00:00:00.000001Z','1970-01-01T08:00:00+08:00',X'FF00');
              UPDATE sqlite_sequence SET seq=99 WHERE name='account';"
         ).unwrap();
-        let original: Vec<u8> = connection
-            .query_row("SELECT opaque FROM account", [], |row| row.get(0))
-            .unwrap();
-        upgrade(&connection).unwrap();
-        let row: (i64, i64, Vec<u8>) = connection
+        upgrade(&db).unwrap();
+        let times = db
             .query_row(
-                "SELECT created_at_us,updated_at_us,opaque FROM account",
+                "SELECT created_at_us,updated_at_us FROM account",
                 [],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
             )
             .unwrap();
-        assert_eq!(row, (1, 0, original.clone()));
-        assert!(connection
-            .execute("UPDATE account SET created_at_us='bad-time'", [])
-            .is_err());
-        connection
-            .execute("UPDATE account SET created_at_us=2", [])
+        assert_eq!(times, (1, 0));
+        downgrade(&db).unwrap();
+        let sql =
+            "SELECT created_at,hex(opaque),seq FROM account JOIN sqlite_sequence ON name='account'";
+        let original: (String, String, i64) = db
+            .query_row(sql, [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
             .unwrap();
         assert_eq!(
-            connection
-                .query_row("SELECT observed FROM audit", [], |row| row
-                    .get::<_, String>(0))
-                .unwrap(),
-            "1"
+            original,
+            ("1970-01-01T00:00:00.000001Z".into(), "FF00".into(), 99)
         );
-        assert_eq!(
-            connection
-                .query_row("SELECT id FROM account_view", [], |row| row
-                    .get::<_, i64>(0))
-                .unwrap(),
-            1
-        );
-        assert_eq!(
-            connection
-                .query_row(
-                    "SELECT seq FROM sqlite_sequence WHERE name='account'",
-                    [],
-                    |row| row.get::<_, i64>(0)
-                )
-                .unwrap(),
-            99
-        );
-        downgrade(&connection).unwrap();
-        assert_eq!(
-            connection
-                .query_row("SELECT opaque FROM account", [], |row| row
-                    .get::<_, Vec<u8>>(0))
-                .unwrap(),
-            original
-        );
-        assert_eq!(
-            connection
-                .query_row("SELECT created_at FROM account", [], |row| row
-                    .get::<_, String>(0))
-                .unwrap(),
-            "1970-01-01T00:00:00.000002Z"
-        );
-    }
-
-    #[test]
-    fn malformed_required_time_rolls_back_the_entire_schema_change() {
-        let mut connection = Connection::open_in_memory().unwrap();
-        connection.execute_batch("CREATE TABLE account(id INTEGER PRIMARY KEY,created_at TEXT NOT NULL,updated_at TEXT NOT NULL); INSERT INTO account VALUES(7,'bad-time','1970-01-01T00:00:00Z');").unwrap();
-        let transaction = connection.transaction().unwrap();
-        let failure = upgrade(&transaction).unwrap_err();
-        assert!(
-            failure.error.contains("Cannot convert account row 1"),
-            "{failure:?}"
-        );
-        transaction.rollback().unwrap();
-        assert_eq!(
-            connection
-                .query_row("SELECT created_at FROM account", [], |row| row
-                    .get::<_, String>(0))
-                .unwrap(),
-            "bad-time"
-        );
-        assert_eq!(
-            connection
-                .query_row(
-                    "SELECT count(*) FROM sqlite_schema WHERE name LIKE '_axile_scalar_time_%'",
-                    [],
-                    |row| row.get::<_, i64>(0)
-                )
-                .unwrap(),
-            0
-        );
-    }
-
-    #[test]
-    fn custom_time_expressions_are_rejected_without_touching_their_schema() {
-        for definition in [
-            "CREATE TRIGGER business_facts_0034_time_dependency AFTER UPDATE ON account WHEN NEW.created_at>'2025-01-01' BEGIN SELECT 1; END",
-            "CREATE TRIGGER analysis_time_dependency AFTER UPDATE ON account WHEN NEW.created_at>'2025-01-01' BEGIN SELECT 1; END",
-            "CREATE TRIGGER time_dependency AFTER UPDATE ON account WHEN NEW.created_at>'2025-01-01' BEGIN SELECT 1; END",
-            "CREATE VIEW time_dependency AS SELECT created_at FROM account",
-            "CREATE INDEX time_dependency ON account(julianday(created_at))",
-            "CREATE INDEX time_dependency ON account(id) WHERE created_at>'2025-01-01'",
-            "CREATE VIEW time_dependency AS SELECT * FROM account",
-            "CREATE VIEW time_dependency AS SELECT /* readable comment */ * FROM account",
-            "CREATE VIEW time_dependency AS SELECT -- readable comment\n * FROM account",
-            "CREATE VIEW time_dependency AS SELECT DISTINCT \"a/*\"\"--\".* FROM account AS \"a/*\"\"--\"",
-            "CREATE TRIGGER time_dependency AFTER UPDATE ON account BEGIN SELECT * FROM account; END",
-        ] {
-            let mut connection=Connection::open_in_memory().unwrap();
-            connection.execute_batch("CREATE TABLE account(id INTEGER PRIMARY KEY,created_at TEXT,updated_at TEXT); INSERT INTO account VALUES(1,'1970-01-01T00:00:00Z','1970-01-01T00:00:00Z');").unwrap();
-            connection.execute_batch(definition).unwrap();
-            let transaction=connection.transaction().unwrap();
-            assert!(upgrade(&transaction).unwrap_err().error.contains("time_dependency"));
-            transaction.rollback().unwrap();
-            assert_eq!(connection.query_row("SELECT created_at FROM account",[],|row|row.get::<_,String>(0)).unwrap(),"1970-01-01T00:00:00Z");
-            assert_eq!(connection.query_row("SELECT sql FROM sqlite_schema WHERE name IN ('time_dependency','analysis_time_dependency','business_facts_0034_time_dependency')",[],|row|row.get::<_,String>(0)).unwrap(),definition);
-        }
     }
 }

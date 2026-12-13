@@ -11,8 +11,8 @@ from axile.server._native import _core
 from axile.server.core.db import database_path
 from axile.server.native_store import native_call, native_operation
 
-# 重新核对 CTP 历史快照中的成交手续费。
-LOGIC_VERSION = "32"
+# 按冻结汇率重算历史敞口，回放价格保持交易所原生单位。
+LOGIC_VERSION = "33"
 ENGINE_VERSION = "equity-ledger-1"
 
 

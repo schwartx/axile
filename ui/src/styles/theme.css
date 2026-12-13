@@ -1,4 +1,5 @@
 @import 'tailwindcss';
+@source not '../../stories';
 
 /* 深色模式用类名驱动（html.dark），由主题 store 切换。 */
 @custom-variant dark (&:where(.dark, .dark *));

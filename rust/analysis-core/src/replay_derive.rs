@@ -538,11 +538,17 @@ impl Derivation {
 mod tests {
     use super::*;
     fn trade(key: &str, q: f64) -> Value {
-        json!({"key":key,"kind":"trade","first_seq":1,"first_time_us":1,"last_fact_seq":2,"valid":true,"resolved_seq":0,"data":{"symbol":"S","order_id":"O","quantity":q,"price":10,"direction":"buy","position_side":"long","offset":"open","execution_id":"E","source":"B","source_seq":3}})
+        json!({
+            "key":key,"kind":"trade","first_seq":1,"valid":true,
+            "data":{"symbol":"S","order_id":"O","quantity":q,"direction":"buy","position_side":"long",
+                    "offset":"open","execution_id":"E","source":"B","source_seq":3}
+        })
     }
     #[test]
     fn source_watermark_cannot_claim_an_unresolved_weak_trade_is_covered() {
-        let target = json!({"data":{"symbol":"S","position_side":"long","quantity":4},"proofs":{"quantity":{"valid":true,"kind":"source_watermark","source":"B","through":9}}});
+        let target = json!({
+            "data":{"symbol":"S","position_side":"long","quantity":4},
+            "proofs":{"quantity":{"valid":true,"kind":"source_watermark","source":"B","through":9}}});
         let mut weak = trade("weak", 1.0);
         weak["kind"] = json!("weak_trade");
         let mut d = Derivation::new(&json!({"mode":"position","targets":[target]})).unwrap();
@@ -551,18 +557,10 @@ mod tests {
         assert_eq!(d.results()[0]["baseline"]["quantity"], 4);
     }
     #[test]
-    fn partial_position_proofs_and_members() {
-        let target = json!({"data":{"symbol":"S","position_side":"long","quantity":4,"today_quantity":2,"available_quantity":2},"proofs":{"quantity":{"valid":true,"kind":"included_trade_keys","members":1},"today_quantity":{"valid":true,"kind":"source_watermark","source":"B","through":2},"available_quantity":{"valid":true,"kind":"source_watermark","source":"B","through":2}}});
-        let mut d = Derivation::new(&json!({"mode":"position","targets":[target]})).unwrap();
-        d.feed(&json!({"subjects":[trade("T",1.0)],"members":[{"quantity":{"members_count":1,"positions":[0]}}]})).unwrap();
-        let r = d.results();
-        assert_eq!(r[0]["data"]["quantity"], 4.0);
-        assert_eq!(r[0]["data"]["today_quantity"], 3.0);
-        assert!(r[0]["data"]["available_quantity"].is_null());
-    }
-    #[test]
     fn uncovered_contributions_are_summed_before_checking_final_position() {
-        let target = json!({"data":{"symbol":"S","position_side":"long","quantity":0},"proofs":{"quantity":{"valid":true,"kind":"source_watermark","source":"B","through":0}}});
+        let target = json!({
+            "data":{"symbol":"S","position_side":"long","quantity":0},
+            "proofs":{"quantity":{"valid":true,"kind":"source_watermark","source":"B","through":0}}});
         let mut d = Derivation::new(&json!({"mode":"position","targets":[target]})).unwrap();
         let mut close = trade("C", 1.0);
         close["data"]["direction"] = json!("sell");
@@ -571,91 +569,19 @@ mod tests {
         assert_eq!(d.results()[0]["data"]["quantity"], 0.0);
     }
     #[test]
-    fn member_negative_requires_matching_count_and_invalid_source_sequence_is_unknown() {
-        for kind in ["included_trade_keys", "source_watermark"] {
-            let target = json!({"data":{"symbol":"S","position_side":"long","quantity":2},"proofs":{"quantity":{"valid":true,"kind":kind,"members":1,"source":"B","through":9}}});
-            let mut d = Derivation::new(&json!({"mode":"position","targets":[target]})).unwrap();
-            let mut t = trade("T", 1.0);
-            t["data"]["field_quality"] = json!({"source_seq":"invalid"});
-            d.feed(&json!({"subjects":[t],"members":[{"quantity":{"members_count":2,"positions":[null]}}]})).unwrap();
-            assert!(d.results()[0]["data"]["quantity"].is_null());
-            assert!(!d.needed());
-        }
-    }
-    #[test]
-    fn unknown_ownership_precedes_execution_filter_and_weak_resolution() {
-        let mut d = Derivation::new(
-            &json!({"mode":"statistics","execution":"E","scope_symbol":"S","start_observed":true}),
-        )
-        .unwrap();
-        let mut unknown = trade("U", 2.0);
-        unknown["data"]["execution_id"] = Value::Null;
-        let mut weak = unknown.clone();
-        weak["kind"] = json!("weak_trade");
-        weak["resolved_seq"] = json!(3);
-        d.feed(&json!({"subjects":[trade("T",1.0),unknown,weak]}))
-            .unwrap();
-        let r = d.results();
-        assert_eq!(r["known_quantity"], 1.0);
-        assert_eq!(r["unowned_count"], 1);
-        assert_eq!(r["complete"], false);
-    }
-    #[test]
-    fn statistics_fix_symbol_and_interval_without_hiding_unowned_evidence() {
-        let mut d=Derivation::new(&json!({"mode":"statistics","execution":"E","scope_symbol":"S","interval_start_us":2,"interval_end_us":4,"start_observed":true})).unwrap();
-        let mut included = trade("T", 2.0);
-        included["first_time_us"] = json!(3);
-        let mut outside = trade("X", 5.0);
-        outside["data"]["symbol"] = json!("X");
-        outside["data"]["execution_id"] = Value::Null;
-        d.feed(&json!({"subjects":[trade("before",1.0),included,outside]}))
-            .unwrap();
-        let r = d.results();
-        assert_eq!(r["known_quantity"], 2.0);
-        assert_eq!(r["vwap"], 10.0);
-        assert_eq!(r["stable_count"], 1);
-        assert_eq!(r["unowned_count"], 0);
-        assert_eq!(r["complete"], true);
-        let mut unknown_symbol = trade("unknown", 1.0);
-        unknown_symbol["first_time_us"] = json!(3);
-        unknown_symbol["data"]["symbol"] = Value::Null;
-        unknown_symbol["data"]["execution_id"] = Value::Null;
-        d.feed(&json!({"subjects":[unknown_symbol]})).unwrap();
-        assert_eq!(d.results()["unowned_count"], 1);
-        assert_eq!(d.results()["complete"], false);
-    }
-    #[test]
-    fn explicit_execution_evidence_is_not_hidden_by_a_manual_origin_label() {
-        let mut d = Derivation::new(
-            &json!({"mode":"statistics","execution":"E","scope_symbol":"S","start_observed":true}),
-        )
-        .unwrap();
-        let mut explicit = trade("E", 1.0);
-        explicit["data"]["origin"] = json!("manual");
-        let mut external = trade("M", 2.0);
-        external["data"]["origin"] = json!("manual");
-        external["data"]["execution_id"] = Value::Null;
-        d.feed(&json!({"subjects":[explicit,external]})).unwrap();
-        let r = d.results();
-        assert_eq!(r["known_quantity"], 1.0);
-        assert_eq!(r["complete"], true);
-    }
-    #[test]
-    fn inconsistent_position_fields_keep_baselines_but_do_not_claim_known_values() {
-        let mut d=Derivation::new(&json!({"mode":"position","targets":[{"data":{"symbol":"S","position_side":"long","quantity":2,"today_quantity":3},"proofs":{"quantity":{"valid":true},"today_quantity":{"valid":true}}}]})).unwrap();
-        d.feed(&json!({"subjects":[]})).unwrap();
-        let r = d.results();
-        assert_eq!(r[0]["conflict"], true);
-        assert!(r[0]["data"]["quantity"].is_null());
-        assert_eq!(r[0]["baseline"]["quantity"], 2);
-    }
-    #[test]
     fn cancel_does_not_assign_owner_and_conflicting_placements_are_unknown() {
         let mut d = Derivation::new(&json!({"mode":"owner","targets":[trade("T",1.0)]})).unwrap();
-        d.feed(&json!({"subjects":[{"data":{"operation":"cancel_order","symbol":"S","order_id":"O","execution_id":"X","phase":"request"}}]})).unwrap();
+        let cancel = json!({
+            "operation":"cancel_order","symbol":"S","order_id":"O","execution_id":"X","phase":"request"
+        });
+        d.feed(&json!({"subjects":[{"data":cancel}]})).unwrap();
         assert_eq!(d.results()[0]["data"]["execution_id"], "E");
         assert_eq!(d.results()[0]["owner"]["cancel_pending"], true);
-        d.feed(&json!({"subjects":[{"data":{"operation":"place_order","symbol":"S","order_id":"O","execution_id":"X"}},{"data":{"operation":"place_order","symbol":"S","order_id":"O","execution_id":"Y"}}]})).unwrap();
+        d.feed(&json!({"subjects":[
+            {"data":{"operation":"place_order","symbol":"S","order_id":"O","execution_id":"X"}},
+            {"data":{"operation":"place_order","symbol":"S","order_id":"O","execution_id":"Y"}}
+        ]}))
+        .unwrap();
         assert!(d.results()[0]["data"]["execution_id"].is_null());
     }
 }

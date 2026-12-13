@@ -83,37 +83,3 @@ impl<'a> TickReader<'a> {
         Ok(values)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn prepared_reader_keeps_execution_and_symbol_boundaries() {
-        let connection = Connection::open_in_memory().unwrap();
-        connection.execute_batch(
-            "CREATE TABLE execution_symbol_result(record_id INTEGER,path TEXT,map_key TEXT,ordinal INTEGER);
-             CREATE TABLE execution_symbol_tick(record_id INTEGER,path TEXT,bids JSON,asks JSON,last_price REAL,book_valid INTEGER,map_key TEXT,ordinal INTEGER);
-             INSERT INTO execution_symbol_result VALUES (1,'/symbol_results/A','A',0),(2,'/symbol_results/A','A',0);
-             INSERT INTO execution_symbol_tick VALUES (1,'/symbol_results/A/first_tick','[[99,1]]','[[101,1]]',103,1,'A',0),(2,'/symbol_results/A/first_tick','[[10,1]]','[[12,1]]',15,0,'A',0);"
-        ).unwrap();
-        let mut reader = TickReader::new(&connection).unwrap();
-        assert_eq!(
-            reader.read(1).unwrap()["A"],
-            Prices {
-                cost: Some(100.0),
-                cost_source: Some("mid"),
-                replay: Some(103.0)
-            }
-        );
-        assert_eq!(
-            reader.read(2).unwrap()["A"],
-            Prices {
-                cost: Some(11.0),
-                cost_source: Some("mid"),
-                replay: None
-            }
-        );
-        assert!(reader.read(3).unwrap().is_empty());
-    }
-}

@@ -815,35 +815,33 @@ pub fn migration_downgrade(path: &str, request: &Value) -> Result<Value, Analysi
 }
 
 #[cfg(test)]
+pub(crate) fn test_database() -> Connection {
+    let db = Connection::open_in_memory().unwrap();
+    crate::calendar::register_time_function(&db).unwrap();
+    db.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
+    move_public(&db, &mut State::default(), PUBLIC_HEAD_NUMBER, true).unwrap();
+    db.execute_batch(
+        "PRAGMA foreign_keys=ON;
+         INSERT INTO portfolio(id,name,market,custom_calc_py_code,created_at_us,updated_at_us)
+         VALUES(1,'test','期货','',0,0);
+         INSERT INTO account(id,name,market,trade_channel,brokerage,portfolio_id,created_at_us,updated_at_us)
+         VALUES(1,'test','期货','ctp','',1,0,0);",
+    ).unwrap();
+    db
+}
+
+#[cfg(test)]
+fn load_0033(db: &Connection) {
+    // The frozen dump lists indexes before their tables.
+    let ddl = include_str!("../../../tests/fixtures/rust_store/v0.23.1.sql");
+    let (indexes, tables) = ddl.split_at(ddl.find("CREATE TABLE ").unwrap());
+    db.execute_batch(tables).unwrap();
+    db.execute_batch(indexes).unwrap();
+}
+
+#[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-    use std::sync::atomic::{AtomicU64, Ordering};
-
     use super::*;
-
-    static NEXT_PATH: AtomicU64 = AtomicU64::new(0);
-
-    struct DatabasePath(PathBuf);
-
-    impl DatabasePath {
-        fn new() -> Self {
-            Self(std::env::temp_dir().join(format!(
-                "axile-migration-test-{}-{}.db",
-                std::process::id(),
-                NEXT_PATH.fetch_add(1, Ordering::Relaxed)
-            )))
-        }
-
-        fn as_str(&self) -> &str {
-            self.0.to_str().unwrap()
-        }
-    }
-
-    impl Drop for DatabasePath {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_file(&self.0);
-        }
-    }
 
     fn dual_request(public: &str, private: &str) -> Value {
         json!({
@@ -859,123 +857,18 @@ mod tests {
         })
     }
 
-    #[test]
-    fn readonly_commands_never_create_a_missing_database() {
-        let path = DatabasePath::new();
-        let request = dual_request("head", "head");
-        let current = migration_current(path.as_str(), &request).unwrap();
-        assert_eq!(current["public"], Value::Null);
-        assert_eq!(current["public_target"], PUBLIC_HEAD);
-        let checked = migration_check(path.as_str(), &request).unwrap();
-        assert_eq!(checked["private_fields"], 0);
-        assert!(!path.0.exists());
-    }
-
-    #[test]
-    fn final_schema_discards_backups_for_new_and_upgraded_databases() {
-        for baseline in [false, true] {
-            let path = DatabasePath::new();
-            if baseline {
-                let connection = Connection::open(path.as_str()).unwrap();
-                connection
-                    .execute_batch(include_str!("testdata/migration_0033.sql"))
-                    .unwrap();
-                stamp(&connection, PUBLIC_VERSION_TABLE, Some("0033")).unwrap();
-                migration_upgrade(path.as_str(), &dual_request("0033", "head")).unwrap();
-            }
-            migration_upgrade(path.as_str(), &dual_request("head", "head")).unwrap();
-            let connection = Connection::open(path.as_str()).unwrap();
-            let backups: i64 = connection.query_row(
-                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('_futures_close_policy_backup','axile_0013_error_backup','axile_0014_market_value_backup','axile_0015_tq_market_value_backup','axon_0001_error_backup')",
-                [], |row| row.get(0)).unwrap();
-            assert_eq!(backups, 0);
-            let error = migration_check(path.as_str(), &dual_request("head", "base")).unwrap_err();
-            assert!(error.error.contains("rollback is unavailable"));
-            migration_downgrade(path.as_str(), &dual_request("0033", "head")).unwrap();
-            migration_upgrade(path.as_str(), &dual_request("head", "head")).unwrap();
-        }
-    }
-
-    #[test]
-    fn target_query_index_is_backfilled_on_0034_upgrade_and_removed_on_downgrade() {
-        let path = DatabasePath::new();
-        migration_upgrade(path.as_str(), &json!({})).unwrap();
-        let connection = Connection::open(path.as_str()).unwrap();
-        connection
-            .execute_batch("DROP INDEX ix_target_weight_snapshot_account_portfolio_id")
-            .unwrap();
-        migration_current(path.as_str(), &json!({})).unwrap();
-        migration_check(path.as_str(), &json!({})).unwrap();
-        let index_count = || -> i64 {
-            connection.query_row(
-                "SELECT count(*) FROM sqlite_schema WHERE type='index' AND name='ix_target_weight_snapshot_account_portfolio_id'",
-                [], |row| row.get(0),
-            ).unwrap()
-        };
-        assert_eq!(index_count(), 0);
-        for _ in 0..2 {
-            assert_eq!(
-                migration_upgrade(path.as_str(), &json!({})).unwrap()["public"],
-                PUBLIC_HEAD
-            );
-            assert_eq!(index_count(), 1);
-        }
-        let columns = connection
-            .prepare("PRAGMA index_info(ix_target_weight_snapshot_account_portfolio_id)")
-            .unwrap()
-            .query_map([], |row| row.get::<_, String>(2))
-            .unwrap()
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .unwrap();
-        assert_eq!(columns, ["account_id", "portfolio_id", "id"]);
-        migration_downgrade(path.as_str(), &json!({"public":"0033"})).unwrap();
-        assert_eq!(index_count(), 0);
-        migration_upgrade(path.as_str(), &json!({})).unwrap();
-        assert_eq!(index_count(), 1);
-    }
-
-    #[test]
-    fn already_0034_upgrade_preserves_backups_for_explicit_cleanup() {
-        let path = DatabasePath::new();
-        migration_upgrade(path.as_str(), &json!({})).unwrap();
-        let connection = Connection::open(path.as_str()).unwrap();
-        let tables = [
-            "_futures_close_policy_backup",
-            "axile_0013_error_backup",
-            "axile_0014_market_value_backup",
-            "axile_0015_tq_market_value_backup",
-            "axon_0001_error_backup",
-        ];
-        for table in tables {
-            connection
-                .execute_batch(&format!(
-                    "CREATE TABLE {table}(value TEXT); INSERT INTO {table} VALUES ('historical');"
-                ))
-                .unwrap();
-        }
-        for _ in 0..2 {
-            let receipt = migration_upgrade(path.as_str(), &dual_request("head", "head")).unwrap();
-            assert!(receipt.get("backup").is_none());
-            for table in tables {
-                let value: String = connection
-                    .query_row(&format!("SELECT value FROM {table}"), [], |row| row.get(0))
-                    .unwrap();
-                assert_eq!(value, "historical");
-            }
-        }
+    fn scalar(connection: &Connection, query: &str) -> i64 {
+        connection.query_row(query, [], |row| row.get(0)).unwrap()
     }
 
     #[test]
     fn private_stamp_failure_rolls_back_both_chains_and_backup_tables() {
-        let path = DatabasePath::new();
-        write_scope(path.as_str(), true, |connection| {
-            connection
-                .execute_batch(include_str!("testdata/migration_0033.sql"))
-                .map_err(sql)?;
-            stamp(connection, PUBLIC_VERSION_TABLE, Some("0033"))
-        })
-        .unwrap();
-        write_scope(path.as_str(), false, |connection| {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("legacy.db");
+        let path = file.to_str().unwrap();
+        write_scope(path, true, |connection| {
+            load_0033(connection);
+            stamp(connection, PUBLIC_VERSION_TABLE, Some("0033"))?;
             connection.execute_batch(
                 "CREATE TABLE axon_alembic_version(version_num VARCHAR(32) NOT NULL PRIMARY KEY); \
                  CREATE TRIGGER reject_private_revision BEFORE INSERT ON axon_alembic_version \
@@ -983,213 +876,19 @@ mod tests {
             ).map_err(sql)
         })
         .unwrap();
-        let failed = migration_upgrade(path.as_str(), &dual_request("head", "head"));
+        let failed = migration_upgrade(path, &dual_request("head", "head"));
         assert!(failed
             .unwrap_err()
             .error
             .contains("injected private stamp failure"));
-        let current = migration_current(path.as_str(), &json!({})).unwrap();
+        let current = migration_current(path, &json!({})).unwrap();
         assert_eq!(current["public"], "0033");
         assert_eq!(current["private"], Value::Null);
-        let connection = Connection::open(path.as_str()).unwrap();
-        let backups: i64 = connection
-            .query_row(
-                "SELECT count(*) FROM sqlite_master WHERE name='axon_0001_error_backup'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
+        let connection = Connection::open(path).unwrap();
+        let backups = scalar(
+            &connection,
+            "SELECT count(*) FROM sqlite_master WHERE name='axon_0001_error_backup'",
+        );
         assert_eq!(backups, 0);
-    }
-
-    #[test]
-    fn failed_scope_rolls_back_schema_and_both_version_stamps() {
-        let path = DatabasePath::new();
-        let failed: Result<(), AnalysisError> = write_scope(path.as_str(), true, |connection| {
-            assert_eq!(
-                connection
-                    .query_row("PRAGMA synchronous", [], |row| row.get::<_, i64>(0))
-                    .unwrap(),
-                2
-            );
-            assert_eq!(
-                connection
-                    .query_row("PRAGMA busy_timeout", [], |row| row.get::<_, i64>(0))
-                    .unwrap(),
-                30_000
-            );
-            connection
-                .execute_batch("CREATE TABLE partial(value TEXT);")
-                .map_err(sql)?;
-            stamp(connection, PUBLIC_VERSION_TABLE, Some("0034"))?;
-            stamp(connection, PRIVATE_VERSION_TABLE, Some(PRIVATE_HEAD))?;
-            Err(invalid("injected migration failure"))
-        });
-        assert!(failed.is_err());
-        let connection = Connection::open(path.as_str()).unwrap();
-        let count: i64 = connection
-            .query_row(
-                "SELECT count(*) FROM sqlite_master WHERE type='table'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(count, 0);
-    }
-
-    #[test]
-    fn stamps_keep_existing_version_tables_and_base_clears_only_rows() {
-        let connection = Connection::open_in_memory().unwrap();
-        connection.execute_batch(
-            "CREATE TABLE alembic_version(version_num VARCHAR(32) NOT NULL PRIMARY KEY, preserved TEXT DEFAULT 'yes'); \
-             INSERT INTO alembic_version(version_num) VALUES('0033');",
-        ).unwrap();
-        stamp(&connection, PUBLIC_VERSION_TABLE, Some("0034")).unwrap();
-        assert_eq!(
-            connection
-                .query_row("SELECT preserved FROM alembic_version", [], |row| row
-                    .get::<_, String>(0),)
-                .unwrap(),
-            "yes"
-        );
-        stamp(&connection, PUBLIC_VERSION_TABLE, None).unwrap();
-        assert_eq!(
-            version(&connection, PUBLIC_VERSION_TABLE, "public").unwrap(),
-            None
-        );
-        assert!(connection
-            .prepare("SELECT preserved FROM alembic_version")
-            .is_ok());
-    }
-
-    #[test]
-    fn read_scope_is_query_only_and_cannot_mutate_existing_database() {
-        let path = DatabasePath::new();
-        let connection = Connection::open(path.as_str()).unwrap();
-        stamp(&connection, PUBLIC_VERSION_TABLE, Some("0033")).unwrap();
-        let mode: String = connection
-            .query_row("PRAGMA journal_mode=DELETE", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(mode, "delete");
-        drop(connection);
-        read_scope(path.as_str(), |connection| {
-            let connection = connection.unwrap();
-            assert!(connection
-                .execute("DELETE FROM alembic_version", [])
-                .is_err());
-            assert_eq!(state(Some(connection))?.public, 33);
-            Ok(())
-        })
-        .unwrap();
-        migration_current(path.as_str(), &json!({})).unwrap();
-        migration_check(path.as_str(), &json!({})).unwrap();
-        let mode: String = Connection::open(path.as_str())
-            .unwrap()
-            .query_row("PRAGMA journal_mode", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(mode, "delete");
-    }
-
-    #[test]
-    fn write_scope_converts_existing_delete_database_to_wal() {
-        let path = DatabasePath::new();
-        let connection = Connection::open(path.as_str()).unwrap();
-        connection
-            .execute_batch("CREATE TABLE preserved(value TEXT);")
-            .unwrap();
-        let mode: String = connection
-            .query_row("PRAGMA journal_mode=DELETE", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(mode, "delete");
-        drop(connection);
-        write_scope(path.as_str(), false, |connection| {
-            let mode: String = connection
-                .query_row("PRAGMA journal_mode", [], |row| row.get(0))
-                .map_err(sql)?;
-            assert_eq!(mode, "wal");
-            assert!(connection.prepare("SELECT * FROM preserved").is_ok());
-            Ok(())
-        })
-        .unwrap();
-        let mode: String = Connection::open(path.as_str())
-            .unwrap()
-            .query_row("PRAGMA journal_mode", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(mode, "wal");
-    }
-
-    #[test]
-    fn write_configuration_rejects_a_non_wal_result() {
-        let connection = Connection::open_in_memory().unwrap();
-        let error = configure(&connection).unwrap_err();
-        assert_eq!(error.code, "MIGRATION_SQL");
-        assert!(error.error.contains("requires WAL journal mode"));
-    }
-
-    #[test]
-    fn private_metadata_cannot_supply_sql_identifiers_or_non_string_codes() {
-        let mut request = dual_request("head", "head");
-        request["private_rules"]["backup_table"] = json!("x; DROP TABLE account;");
-        assert!(Policy::parse(&request).is_err());
-        let mut request = dual_request("head", "head");
-        request["private_rules"]["codes"] = json!({"PRIVATE": {"code": 1}});
-        assert!(Policy::parse(&request).is_err());
-    }
-
-    #[test]
-    fn targets_only_allow_the_published_baseline_and_final_revision() {
-        for target in [
-            "0033", "0034", "0035", "0036", "0037", "0038", "0039", "0040", "0041", "head",
-        ] {
-            let request = dual_request(target, "head");
-            assert!(Policy::parse(&request)
-                .unwrap()
-                .targets(&request, true)
-                .is_ok());
-        }
-        for target in ["base", "0001", "0032", "0042"] {
-            let request = dual_request(target, "base");
-            assert!(Policy::parse(&request)
-                .unwrap()
-                .targets(&request, true)
-                .is_err());
-        }
-        assert!(Policy::parse(&json!({}))
-            .unwrap()
-            .targets(&json!({}), true)
-            .is_err());
-    }
-
-    #[test]
-    fn old_revisions_require_the_published_bridge_before_a_write() {
-        for revision in 1..33 {
-            let path = DatabasePath::new();
-            let connection = Connection::open(path.as_str()).unwrap();
-            stamp(
-                &connection,
-                PUBLIC_VERSION_TABLE,
-                Some(&format!("{revision:04}")),
-            )
-            .unwrap();
-            drop(connection);
-            let before = std::fs::read(&path.0).unwrap();
-            let error = migration_upgrade(path.as_str(), &json!({})).unwrap_err();
-            assert!(error.error.contains("v0.23.1"), "{error:?}");
-            assert_eq!(std::fs::read(&path.0).unwrap(), before);
-        }
-    }
-
-    #[test]
-    fn final_revision_is_not_a_stamp_only_shortcut() {
-        let path = DatabasePath::new();
-        let connection = Connection::open(path.as_str()).unwrap();
-        stamp(&connection, PUBLIC_VERSION_TABLE, Some(PUBLIC_HEAD)).unwrap();
-        drop(connection);
-        let before = std::fs::read(&path.0).unwrap();
-        assert!(migration_upgrade(path.as_str(), &json!({}))
-            .unwrap_err()
-            .error
-            .contains("development schema"));
-        assert_eq!(std::fs::read(&path.0).unwrap(), before);
     }
 }

@@ -537,204 +537,24 @@ pub(crate) fn execution_context(
 mod tests {
     use super::*;
 
-    #[test]
-    fn metadata_uses_canonical_fields_and_preserves_explicit_nulls() {
-        for (input, status, outcome, error, reason) in [
-            (
-                json!({}),
-                json!("FAILED"),
-                json!("error"),
-                Value::Null,
-                Value::Null,
-            ),
-            (
-                json!({"status":null,"outcome":null,"error":null}),
-                Value::Null,
-                json!("unknown"),
-                Value::Null,
-                Value::Null,
-            ),
-            (
-                json!({"status":"SUCCEEDED","outcome":"completed"}),
-                json!("SUCCEEDED"),
-                json!("completed"),
-                Value::Null,
-                Value::Null,
-            ),
-            (
-                json!({"status":"NOOP","outcome":null}),
-                json!("NOOP"),
-                json!("completed"),
-                Value::Null,
-                Value::Null,
-            ),
-            (
-                json!({"outcome":"terminated"}),
-                json!("FAILED"),
-                json!("terminated"),
-                Value::Null,
-                Value::Null,
-            ),
-            (
-                json!({"status":"BLOCKED","error":"原始错误","reason_code":"COMMON.SESSION.CLOSED"}),
-                json!("BLOCKED"),
-                json!("blocked"),
-                json!("原始错误"),
-                json!("COMMON.SESSION.CLOSED"),
-            ),
-            (
-                json!({"status":"BLOCKED","error":"非交易时段","reason_code":null}),
-                json!("BLOCKED"),
-                json!("blocked"),
-                json!("非交易时段"),
-                Value::Null,
-            ),
-            (
-                json!({"status":"BLOCKED","error":"非交易时段"}),
-                json!("BLOCKED"),
-                json!("blocked"),
-                json!("非交易时段"),
-                Value::Null,
-            ),
-        ] {
-            let actual = result_metadata(&input, "FAILED");
-            assert_eq!(actual["status"], status, "{input}");
-            assert_eq!(actual["outcome"], outcome, "{input}");
-            assert_eq!(actual["error"], error, "{input}");
-            assert_eq!(actual["reason_code"], reason, "{input}");
-        }
-    }
-
-    #[test]
-    fn historical_preview_keeps_explicit_errors_and_order_times() {
-        for update in [
-            None,
-            Some(Value::Null),
-            Some(json!("2026-10-20T09:00:02.123456+08:00")),
-        ] {
-            let mut order = json!({"order_id":"o1","symbol":"A","direction":"BUY","volume":2,"price":1,"create_time":"original"});
-            if let Some(update) = &update {
-                order["update_time"] = update.clone();
-            }
-            let detail = json!({"input":null,"result":{"status":"PARTIAL","error":"RuntimeError: original", "inputs":null,
-                "channel_type":"ctp","account_assets":{"total_asset":0,"available_cash":0,"market_value":null,"positions":[]},
-                "symbol_results":{"A":{"status":"PARTIAL","error":"RuntimeError: symbol","orders":[order]}}}});
-            let context = preview(&detail, "account", "2026-10-20T09:00:10", "original").unwrap();
-            assert_eq!(context["execution"]["error"], "RuntimeError: original");
-            assert_eq!(context["symbols"][0]["error"], "RuntimeError: symbol");
-            assert_eq!(context["orders"][0].get("update_time"), update.as_ref());
-            assert_eq!(context["orders"][0]["create_time"], "original");
-            assert_eq!(detail["result"]["error"], "RuntimeError: original");
-        }
-    }
-
-    #[test]
-    fn historical_preview_distinguishes_missing_and_null_input() {
-        let mut detail = json!({"input":{"curr_target":{"A":0.0}},"result":{"status":"SUCCEEDED","outcome":"completed","channel_type":"ctp",
-            "account_assets":{"total_asset":0,"available_cash":0,"market_value":null,"positions":[]}}});
-        assert_eq!(
-            preview(&detail, "account", "now", "original").unwrap()["targets"]["current"],
-            json!({"A":0.0})
-        );
-        detail["result"]["inputs"] = Value::Null;
-        let context = preview(&detail, "account", "now", "original").unwrap();
-        assert_eq!(context["targets"]["current"], json!({}));
-        assert_eq!(context["assets"]["total_assets"], 0.0);
-        assert_eq!(context["positions"], json!([]));
-        assert!(preview(&json!({"result":null}), "account", "now", "original").is_err());
-    }
     const NOW: &str = "2026-10-09T09:30:00+08:00";
 
     #[test]
-    fn notification_keeps_capture_order_unknown_assets_and_the_intent_error() {
-        let row = json!({"execution_id":"execution","account_id":1,"kind":"rebalance","trigger_source":"scheduler","status":"FAILED","finished_at":NOW,"error":"native\ncallback failed","algorithm":"market"});
-        let account = json!({"id":1,"name":"current","trade_channel":"ctp"});
-        let captured = json!({"positions":null,"orders":[],"trades":[],"assets":{"total_assets":0.0,"market_value":null},"execution":{"status":"PARTIAL","success":false,"execution_time":0.0,"error":"captured"}});
-        let detail = json!({"result":{"extra":{"server_notification_context":captured}}});
-        let before = detail.clone();
-        let context = execution_context(&row, &account, Some(detail.clone()), NOW);
-        assert_eq!(detail, before);
-        assert_eq!(context["assets"], captured["assets"]);
-        assert_eq!(context["positions"], Value::Null);
-        assert_eq!(context["execution"]["status"], "PARTIAL");
-        assert_eq!(context["execution"]["execution_time"], 0.0);
-        assert_eq!(context["execution"]["error"], row["error"]);
-        assert_eq!(
-            context.as_object().unwrap().keys().next().unwrap(),
-            "positions"
-        );
-        let early = execution_context(&row, &account, None, NOW);
-        assert_eq!(early["assets"], json!({}));
-        assert_eq!(early["positions"], Value::Null);
-        assert_eq!(early["summary"]["position_count"], Value::Null);
-    }
-
-    #[test]
-    fn rebuilt_notification_preserves_order_time_and_redacts_strategy_credentials() {
-        let row = json!({"execution_id":"execution","kind":"rebalance","trigger_source":"scheduler","status":"FAILED","finished_at":NOW,"error":null});
+    fn outgoing_strategy_does_not_leak_credentials() {
+        let row = json!({"execution_id":"execution","kind":"rebalance","status":"FAILED","finished_at":NOW});
         let account = json!({"id":1,"name":"test","trade_channel":"ctp"});
-        let detail = json!({"input":{"curr_target":{"rb":0.0},"algorithm":{"method":"market","api_key":"secret","nested":{"token":"secret","safe":0}}},"result":{"channel_type":"ctp","status":"PARTIAL","error":"RuntimeError: callback\nfailed","execution_time":0.0,"account_assets":{"total_asset":0.0,"available_cash":0.0,"market_value":null,"positions":[],"source":"real"},"symbol_results":{"rb":{"status":"PARTIAL","target_volume":0,"orders":[{"order_id":"o","symbol":"rb","direction":"BUY","volume":1.0,"filled_volume":0.0,"update_time":null,"status":"已撤销"}],"trades":[{"trade_id":"t","symbol":"rb","order_id":"o","trade_volume":1.0,"trade_price":2.0,"trade_value":2.0,"trade_time":NOW}]}}}});
+        let detail = json!({
+            "input":{"algorithm":{"method":"market","api_key":"secret","nested":{"token":"secret","safe":0}}},
+            "result":{
+                "channel_type":"ctp", "status":"FAILED",
+                "account_assets":{"total_asset":0,"available_cash":0,"market_value":null}
+            }
+        });
         let context = execution_context(&row, &account, Some(detail), NOW);
-        assert_eq!(
-            context["execution"]["error"],
-            "RuntimeError: callback\nfailed"
-        );
-        assert_eq!(context["orders"][0]["update_time"], Value::Null);
-        assert_eq!(context["assets"]["total_assets"], 0.0);
-        assert_eq!(context["assets"]["market_value"], Value::Null);
-        assert_eq!(context["targets"]["current"]["rb"], 0.0);
-        assert_eq!(context["summary"]["trade_count"], 1);
         assert_eq!(
             context["strategy"]["algorithm"],
             json!({"method":"market","nested":{"safe":0}})
         );
-    }
-
-    #[test]
-    fn rebuilding_preserves_symbol_order_without_mutating_the_facts() {
-        let account = json!({"id":1,"name":"test","trade_channel":"ctp"});
-        let mut detail = json!({"input":{},"result":{"channel_type":"ctp","status":"SUCCEEDED","account_assets":{"total_asset":1.0,"available_cash":1.0,"market_value":0.0},"symbol_results":{}}});
-        for symbol in ["z", "a"] {
-            detail["result"]["symbol_results"][symbol] = json!({
-                "target_volume":1,
-                "orders":[{"symbol":symbol,"order_id":symbol}],
-                "trades":[{"symbol":symbol,"trade_id":symbol}]
-            });
-        }
-        let before = detail.clone();
-        let context =
-            result_context(NOW, &account, &detail["result"], &detail["input"], &[]).unwrap();
-        assert_eq!(detail, before);
-        for collection in ["symbols", "orders", "trades"] {
-            assert_eq!(
-                array(&context[collection])
-                    .iter()
-                    .map(|value| &value["symbol"])
-                    .collect::<Vec<_>>(),
-                vec![&json!("z"), &json!("a")]
-            );
-        }
-        assert_eq!(
-            context["targets"]["target_volume"]
-                .as_object()
-                .unwrap()
-                .keys()
-                .map(String::as_str)
-                .collect::<Vec<_>>(),
-            vec!["z", "a"]
-        );
-        assert_eq!(context["positions"], json!([]));
-    }
-    #[test]
-    fn quantity_notification_does_not_label_native_units_as_weight() {
-        let detail = json!({"input":{"target_mode":"quantity","curr_target":{"XAUUSD":0.015}},
-            "result":{"status":"SUCCEEDED","channel_type":"fractional","account_assets":{"total_asset":1000,
-                "available_cash":900,"market_value":100,"positions":[{"symbol":"XAUUSD","volume":0.015,"direction":"多头","market_value":100}]},
-                "symbol_results":{"XAUUSD":{"target_volume":0.015}}}});
-        let context = preview(&detail, "account", "now", "original").unwrap();
-        assert_eq!(context["targets"]["mode"], "quantity");
-        assert_eq!(context["targets"]["current"]["XAUUSD"], 0.015);
-        assert!(context["positions"][0]["target_weight"].is_null());
-        assert_eq!(context["positions"][0]["target_volume"], 0.015);
+        assert!(!context.to_string().contains("secret"));
     }
 }

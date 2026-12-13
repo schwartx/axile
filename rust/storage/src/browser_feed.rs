@@ -24,8 +24,12 @@ SELECT t.rowid,r.account_id,t.trade_time_us,
  'execution',r.execution_id,'account',a.name,'symbol',coalesce(t.symbol,s.map_key),
  'direction',coalesce(json_extract(t.extra,'$.direction'),(SELECT direction FROM execution_order o
  WHERE o.record_id=t.record_id AND o.order_id=t.order_id AND o.path=coalesce(s.path,'')||'/orders' LIMIT 1)),
- 'volume',t.trade_volume,'price',t.trade_price,'value',coalesce(t.trade_volume*t.trade_price*z.unit_multiplier,json_extract(t.extra,'$.raw_trade_data.amount')))
+ 'volume',t.trade_volume,'price',t.trade_price,'price_currency',v.price_currency,'value_currency',v.value_currency,
+ 'value',coalesce(t.trade_volume*t.trade_price*z.unit_multiplier,json_extract(t.extra,'$.raw_trade_data.amount')) *
+    CASE WHEN NOT t.conversion_recorded OR (v.state='malformed' AND v.malformed_value='null') THEN 1
+         WHEN v.rate>0 THEN v.rate END)
 FROM business_trade t JOIN executerecord r ON r.id=t.record_id JOIN account a ON a.id=r.account_id
+LEFT JOIN business_trade_conversion v ON v.record_id=t.record_id AND v.trade_path=t.path
 LEFT JOIN execution_symbol_result s ON s.record_id=t.record_id AND t.collection_path=s.path||'/trades'
 LEFT JOIN execution_symbol_sizing z ON z.record_id=s.record_id AND z.path=s.path||'/sizing'
 WHERE t.rowid>?1 AND t.rowid<=?2 AND r.account_id IN (SELECT value FROM json_each(?3))
@@ -102,12 +106,23 @@ fn read(db: &Connection, req: &Value) -> Result<Value, AnalysisError> {
                                     items.iter().find(|s| s["symbol"] == trade["symbol"])
                                 })
                                 .and_then(|s| s["sizing"]["unit_multiplier"].as_f64());
+                            let conversion = &trade["value_conversion"];
+                            let rate = if conversion.is_null() {
+                                Some(1.0)
+                            } else {
+                                crate::fact_prices::positive(conversion["rate"].as_f64())
+                            };
                             let value = trade["trade_price"]
                                 .as_f64()
                                 .zip(trade["trade_volume"].as_f64())
                                 .zip(multiplier)
-                                .map(|((p, q), m)| p * q * m);
-                            *trade = json!({"symbol":trade["symbol"],"price":trade["trade_price"],"volume":trade["trade_volume"],"value":value,"direction":order.map(|o|&o["direction"])});
+                                .zip(rate)
+                                .map(|(((p, q), m), rate)| p * q * m * rate);
+                            *trade = json!({
+                                "symbol":trade["symbol"],"price":trade["trade_price"],"volume":trade["trade_volume"],
+                                "value":value,"direction":order.map(|o|&o["direction"]),
+                                "price_currency":conversion["price_currency"],"value_currency":conversion["value_currency"]
+                            });
                         }
                     }
                 }

@@ -21,6 +21,14 @@ but the build and typecheck scripts no longer invoke `tsc`.
 The pinned tsrs release provides native binaries for Linux x64/arm64 and
 macOS arm64, not Windows or Intel macOS.
 
+## Verification
+
+New features and bug fixes require verification. By default, keep no permanent unit tests.
+Run `bun run typecheck`, `bun run lint` and `bun run build` as appropriate. Check actual
+interactions locally with ego-browser or agent-browser. Clean up disposable probes.
+CI runs `bun test` for live order and execution stream consistency without a browser.
+See the [test policy](../tests/README.md) for the narrow exceptions and PR limits.
+
 ## React Compiler
 
 The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).

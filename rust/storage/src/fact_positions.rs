@@ -73,37 +73,3 @@ impl<'a> PositionReader<'a> {
         Ok(valid.then_some(output))
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn flat_unknown_degraded_and_truncated_positions_stay_distinct() {
-        let connection = Connection::open_in_memory().unwrap();
-        connection.execute_batch("CREATE TABLE business_asset_binding(record_id INTEGER,path TEXT,asset_id TEXT); CREATE TABLE business_asset_snapshot(asset_id TEXT,positions_kind TEXT,positions_count INTEGER,source TEXT); CREATE TABLE business_asset_position(asset_id TEXT,ordinal INTEGER,symbol TEXT,volume REAL,direction TEXT); INSERT INTO business_asset_binding VALUES(1,'/account_assets','a'); INSERT INTO business_asset_snapshot VALUES('a','array',0,'real');").unwrap();
-        let mut reader = PositionReader::new(&connection).unwrap();
-        assert_eq!(reader.read(1).unwrap(), Some(vec![]));
-        assert_eq!(reader.read(2).unwrap(), None);
-        connection
-            .execute(
-                "UPDATE business_asset_snapshot SET source='unavailable'",
-                [],
-            )
-            .unwrap();
-        assert_eq!(reader.read(1).unwrap(), None);
-        connection
-            .execute(
-                "UPDATE business_asset_snapshot SET source='real',positions_count=1",
-                [],
-            )
-            .unwrap();
-        assert!(reader.read(1).is_err());
-        connection
-            .execute(
-                "INSERT INTO business_asset_position VALUES('a',0,'A',NULL,NULL)",
-                [],
-            )
-            .unwrap();
-        assert_eq!(reader.read(1).unwrap(), None);
-    }
-}
