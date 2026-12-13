@@ -9,7 +9,10 @@ export function RouteWorkspace({ fullBleed, children }: { fullBleed: boolean; ch
   const ref = useRef<HTMLElement>(null)
   const location = useLocation()
   const compactTop = ['/', '/portfolios', '/accounts/:id'].some(path => matchPath(path, location.pathname))
-  const topPadding = compactTop ? 'pt-2' : 'pt-5 has-[.account-page-title]:pt-2'
+  const performancePage = matchPath('/accounts/:id/history', location.pathname)
+  const sidePadding = performancePage ? 'pl-4 pr-2 md:pl-5' : 'px-4 md:px-5'
+  const topPadding = performancePage ? 'pt-0'
+    : compactTop ? 'pt-2' : 'pt-5 has-[.account-page-title]:pt-2'
   const navigation = useNavigationType()
   const transition = useContext(UNSAFE_ViewTransitionContext)
   const settingsTransition = transition.isTransitioning
@@ -35,7 +38,7 @@ export function RouteWorkspace({ fullBleed, children }: { fullBleed: boolean; ch
   }, [location.key, location.pathname, navigation])
 
   return <main ref={ref} data-settings-transition={settingsTransition || undefined}
-    className={`app-workspace h-full min-w-0 flex-1 overflow-y-auto [scrollbar-gutter:stable] ${fullBleed ? '' : 'px-4 md:px-5'}`}>
+    className={`app-workspace h-full min-w-0 flex-1 overflow-y-auto [scrollbar-gutter:stable] ${fullBleed ? '' : sidePadding}`}>
     <div className={`mx-auto h-full w-full max-w-[2176px] ${fullBleed ? '' : `pb-16 ${topPadding}`}`}>
       {children}
     </div>

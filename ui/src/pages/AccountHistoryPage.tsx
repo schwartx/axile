@@ -323,7 +323,7 @@ function AccountHistory({ accountId }: { accountId: number }) {
   const quotePanel = snapshot && <ManualQuotePanel key={`${accountId}:${snapshot.version}:${snapshot.range}`} chart={snapshot} accountId={accountId}
     accountName={account.data?.name ?? item?.name} symbol={chartSymbol} selection={selection} onSaved={() => void performance.check()} />
   return <section data-performance-expanded={expanded ? '' : undefined} className="min-w-0">
-    <div data-testid="performance-sticky-header" className="sticky top-0 z-30 @container flex min-w-0 flex-col gap-2 border-b border-line bg-bg pb-2.5">
+    <div data-testid="performance-sticky-header" className="sticky top-0 z-30 @container flex min-w-0 flex-col gap-2 border-b border-line bg-bg pb-1">
       <div className="flex min-w-0 flex-wrap items-center gap-3 has-[.account-page-title.sr-only]:absolute">
         <AccountPageTitle
           accountId={accountId}
@@ -415,7 +415,7 @@ function AccountHistory({ accountId }: { accountId: number }) {
       <SymbolSideSelect result={local.value} symbol={chartSymbol} side={costSide} onChange={side => selectSymbol(chartSymbol, side)} />
       {quotePanel}
     </div>}
-    <div data-testid="symbol-workbench" className="min-w-0 pb-4">
+    <div data-testid="symbol-workbench" className="min-w-0 pb-1">
       <div key={chartKey} data-testid="performance-chart-stage" className="performance-chart-stage @container">
         {!snapshot || !chartData ? <PerformanceChartPlaceholder accountId={accountId} loading={backtestBusy || !metadata && !initialError} failed={!!initialError} message={loadingMessage} />
         : chartSymbol ? <SymbolPerformance chart={snapshot} rangeTarget={symbolRange} targetSamples={replaySnapshot === pendingTarget ? replay.value : null} selection={selection} slideInterval={slideInterval} symbol={chartSymbol} samples={chartSamples} currency={item?.currency ?? null} scaleMode={scale}
@@ -425,7 +425,7 @@ function AccountHistory({ accountId }: { accountId: number }) {
         : <PerformanceChart expanded={expanded} quotePanel={quotePanel} accountId={accountId} rangeTarget={rangeTarget} snapshotId={snapshot.version} viewKey={`${accountId}:${displayedRange}`} data={chartData} executionIndex={snapshot.execution_index} daily={daily} backtestMode={backtestMode} scaleMode={scale} costs={costs} intervalCost={local.value?.summary ?? (intervalCosts.error || intervalCosts.loading ? null : intervalCosts.data?.summary ?? null)} onSelect={value => { setSelectionNotice(false); setSelection(value) }} selection={selection} slideInterval={slideInterval} portfolioNames={portfolioNames} showExecutions={markers} />}
       </div>
       {costSymbol && <ErrorNotice intent="read" error={feeInputs.error ?? replay.error} title="品种回测读取失败" onRetry={refreshFeeInputs} variant="compact" />}
-      <p role="status" className="min-h-5 text-xs text-ink-2">{costSymbol === chartSymbol && contributionQuery && !replay.error && !feeInputs.error
+      <p role="status" className="text-xs leading-5 text-ink-2">{costSymbol === chartSymbol && contributionQuery && !replay.error && !feeInputs.error
         && (replay.value?.length === 0 ? '区间内无有效回测观测' : !replay.value && analysisReady ? '正在读取品种回测' : '')}</p>
     </div>
     {snapshot && <ContributionPanel key={accountId} chart={snapshot} selection={selection} scaleMode={scale} />}

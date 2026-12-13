@@ -12,7 +12,7 @@ import { closedDaysBetween, closedRangeLabel } from '@/features/history/timeScal
 import { drawExecutionMarkers, drawExecutionRing, drawSelectionGuide } from '@/features/history/executionMarkers'
 
 export const CHART_HEIGHT = 528
-export const PLOT = { left: 12, right: 78, top: 16, bottom: 420 }
+export const PLOT = { left: 12, right: 48, top: 8, bottom: 420 }
 export const BINDING_HEIGHT = 34
 export function chartLayout(bottom = PLOT.bottom, zoomed = false, hasBindings = false) {
   const bindingTop = bottom + 36
@@ -88,13 +88,6 @@ export function returnY(value: number, axis: ReturnType<typeof niceReturnAxis>, 
   return valueY(value, axis, layout)
 }
 
-function textFit(ctx: CanvasRenderingContext2D, text: string, width: number): string {
-  if (ctx.measureText(text).width <= width) return text
-  let end = text.length
-  while (end > 0 && ctx.measureText(`${text.slice(0, end)}…`).width > width) end--
-  return end ? `${text.slice(0, end)}…` : ''
-}
-
 /** 将绑定区间映射到首个受其影响的收益观测点。 */
 export function bindingObservationSpan(data: AnalysisChart['result'], times: number[], index: number): { start: number; end: number } | null {
   const binding = data.bindings[index]
@@ -156,7 +149,7 @@ function drawReturns(ctx: CanvasRenderingContext2D, scene: ChartScene) {
     line(ctx, plot.left, y, plot.right, y, zero ? theme.muted : theme.line)
     ctx.globalAlpha = 1
     ctx.fillStyle = theme.ink
-    ctx.fillText(textFit(ctx, axisPercent(value, axis.step), PLOT.right - 12), plot.right + 10, y + 4)
+    ctx.fillText(axisPercent(value, axis.step), plot.right + 5, y + 4, PLOT.right - 6)
   }
   ctx.restore()
   const [account, comparison] = seriesKeys(scene.daily, scene.backtestMode)
@@ -176,14 +169,62 @@ function drawReturns(ctx: CanvasRenderingContext2D, scene: ChartScene) {
 export function tickLabel(time: number, intraday: boolean, view: Viewport) {
   const stamp = timeLabel(time)
   if (intraday) return stamp.slice(11, 16)
-  if (view.end - view.start > 365 * 864e5) return stamp.slice(0, 7)
+  if (view.end - view.start > 180 * DAY) return stamp.slice(0, 7)
   return stamp.slice(5, 10).replace('-', '/')
+}
+
+const DAY = 86_400_000
+const shanghaiDay = (time: number) => Math.floor((time + 8 * 3600000) / DAY)
+// Unix 纪元是周四，周一作为每周第一天。
+const weekday = (day: number) => (day + 3) % 7
+const weekdayLabel = (day: number) => '周' + '一二三四五六日'[weekday(day)]
+
+export function dateWithWeekday(time: number) {
+  return timeLabel(time).slice(0, 10) + ' ' + weekdayLabel(shanghaiDay(time))
+}
+
+function drawWeekAxis(ctx: CanvasRenderingContext2D, scene: ChartScene, domain: Viewport, exclude?: { left: number; right: number }) {
+  const { layout = chartLayout(), times, width, viewport, scale, theme } = scene
+  const plot = plotBounds(width, layout)
+  const daily = domain.end - domain.start <= 21 * DAY
+  let lastDay = -Infinity, edge = -Infinity
+  ctx.save()
+  ctx.textAlign = 'center'
+  for (let i = 0; i < times.length; i++) {
+    const time = times[i]
+    if (time < domain.start || time > domain.end) continue
+    // 首日同时有基准和收益点时，日期对齐收益点。
+    if (i === 0 && times[1] <= domain.end && shanghaiDay(times[1]) === shanghaiDay(time)) continue
+    const day = shanghaiDay(time)
+    if (day === lastDay) continue
+    const weekStart = day - weekday(day)
+    const newWeek = lastDay < weekStart
+    lastDay = day
+    if (!daily && !newWeek) continue
+    const x = xPosition(time, width, viewport, scale)
+    if (x < plot.left || x > plot.right) continue
+    if (newWeek && !exclude && weekStart > shanghaiDay(domain.start)) {
+      line(ctx, x, plot.top, x, plot.bottom, theme.line)
+    }
+    const label = tickLabel(time, false, domain)
+    const half = measuredWidth(ctx, label) / 2
+    const center = Math.max(plot.left + half, Math.min(x, plot.right - half))
+    if (center - half < edge + 8) continue
+    edge = center + half
+    if (exclude && edge >= exclude.left && center - half <= exclude.right) continue
+    ctx.fillStyle = theme.ink
+    ctx.fillText(label, center, layout.bottom + 15)
+    ctx.fillStyle = theme.muted
+    ctx.fillText(weekdayLabel(day), center, layout.bottom + 30)
+  }
+  ctx.restore()
 }
 
 function drawTimeAxis(ctx: CanvasRenderingContext2D, scene: ChartScene, exclude?: { left: number; right: number }) {
   const { layout = chartLayout(), viewport, times, width, scale, tickDomain = viewport, theme } = scene
   const intraday = tickDomain.end - tickDomain.start < 864e5
   const plot = plotBounds(width, layout)
+  if (!intraday && tickDomain.end - tickDomain.start <= 93 * DAY) return drawWeekAxis(ctx, scene, tickDomain, exclude)
   if (scale?.mode !== 'observations' || intraday) {
     drawSharedTimeAxis(ctx, plot, viewport, { ...theme, muted: theme.ink }, layout.timeY,
       time => tickLabel(time, intraday, tickDomain), scale, exclude, tickDomain)
@@ -246,12 +287,12 @@ export function drawScene(canvas: HTMLCanvasElement, scene: ChartScene, navigato
   if (!ctx) return
   ctx.font = `12px ${scene.theme.font}`
   drawCalendar(ctx, scene)
+  drawTimeAxis(ctx, scene)
   drawReturns(ctx, scene)
   if (scene.showExecutions !== false && scene.executionIndex && scene.hiddenSeries !== 0) {
     const fixed = { ...scene, fixedAxis: chartAxis(scene) }
     drawExecutionMarkers(ctx, plotBounds(scene.width, layout), scene.theme, scene.executionIndex, row => executionMarkerPoint(fixed, row), 12)
   }
-  drawTimeAxis(ctx, scene)
   if (layout.zoomed) drawNavigator(ctx, { ...navigatorScene, layout })
 }
 
@@ -331,11 +372,17 @@ export function drawOverlay(canvas: HTMLCanvasElement, scene: ChartScene, hover:
   if (cursor) {
     const axis = chartAxis(scene)
     const value = axis.max - (cursor.y - layout.top) / (layout.bottom - layout.top) * (axis.max - axis.min)
+    const label = returnText(value)
+    const labelWidth = Math.min(PLOT.right - 2, Math.ceil(ctx.measureText(label).width) + 6)
+    const labelY = Math.max(10, cursor.y)
     ctx.fillStyle = theme.bg
-    ctx.fillRect(right + 3, cursor.y - 12, 74, 24)
-    ctx.fillStyle = theme.ink; ctx.fillRect(right + 5, cursor.y - 10, 70, 20)
+    for (const tick of axis.ticks) {
+      const y = returnY(tick, axis, layout)
+      if (Math.abs(y - labelY) < 18) ctx.fillRect(right + 1, y - 8, PLOT.right - 1, 16)
+    }
+    ctx.fillStyle = theme.ink; ctx.fillRect(right + 2, labelY - 10, labelWidth, 20)
     ctx.textAlign = 'center'
-    ctx.fillStyle = theme.bg; ctx.fillText(returnText(value), right + 40, cursor.y + 4, 64)
+    ctx.fillStyle = theme.bg; ctx.fillText(label, right + 2 + labelWidth / 2, labelY + 4, labelWidth - 6)
     ctx.textAlign = 'left'
   }
   if (hover == null || !data.points[hover]) return
@@ -361,10 +408,10 @@ export function drawOverlay(canvas: HTMLCanvasElement, scene: ChartScene, hover:
 function drawCursorDate(ctx: CanvasRenderingContext2D, scene: ChartScene, x: number, time: number) {
   const { layout = chartLayout(), theme } = scene
   const right = plotRight(scene.width)
-  const label = timeLabel(time)
+  const label = dateWithWeekday(time) + timeLabel(time).slice(10)
   const labelWidth = ctx.measureText(label).width + 12
   const labelX = Math.max(PLOT.left, Math.min(right - labelWidth, x - labelWidth / 2))
-  ctx.fillStyle = theme.bg; ctx.fillRect(PLOT.left, layout.timeY - 14, right - PLOT.left, 22)
+  ctx.fillStyle = theme.bg; ctx.fillRect(PLOT.left, layout.bottom + 1, right - PLOT.left, 34)
   drawTimeAxis(ctx, scene, { left: labelX - 8, right: labelX + labelWidth + 8 })
   ctx.fillStyle = theme.ink; ctx.fillRect(labelX, layout.timeY - 14, labelWidth, 22)
   ctx.fillStyle = theme.bg; ctx.fillText(label, labelX + 6, layout.timeY + 1)
