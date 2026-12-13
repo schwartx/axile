@@ -1,12 +1,31 @@
+import { resolve } from 'node:path'
 import { createHash } from 'node:crypto'
-import type { Plugin } from 'vite'
+import { normalizePath, type Plugin } from 'vite'
 
 /** Only static resources are cached; trading API responses and writes always use the network. */
 export function editorOffline(): Plugin {
   return {
     name: 'axile-offline-editor',
     generateBundle: { order: 'post', handler(_options, bundle) {
-      const assets = Object.keys(bundle).filter(name => !name.endsWith('.map'))
+      // 从管理入口遍历依赖，保留两端共用的模块，避免安装时预取图解。
+      const entry = Object.values(bundle).find(item => item.type === 'chunk' && item.isEntry
+        && item.facadeModuleId === normalizePath(resolve(import.meta.dirname, '../index.html')))
+      if (!entry) this.error('找不到管理前端入口 index.html')
+      const reachable = new Set<string>()
+      function visit(name: string) {
+        const item = bundle[name]
+        if (!item || reachable.has(name)) return
+        reachable.add(name)
+        item.viteMetadata?.importedCss.forEach(visit)
+        item.viteMetadata?.importedAssets.forEach(visit)
+        if (item.type === 'chunk') {
+          item.imports.forEach(visit)
+          item.dynamicImports.forEach(visit)
+        }
+      }
+      visit('index.html')
+      visit(entry.fileName)
+      const assets = [...reachable]
       const version = createHash('sha256').update(assets.map(name => {
         const asset = bundle[name]!
         return name + createHash('sha256').update(asset.type === 'chunk' ? asset.code : asset.source).digest('hex')

@@ -36,6 +36,7 @@ export default defineConfig({
     outDir: '../axile/server/_static',
     emptyOutDir: true,
     rolldownOptions: {
+      input: ['index.html', 'stories/index.html'],
       output: {
         codeSplitting: {
           groups: [

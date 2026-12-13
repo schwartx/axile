@@ -1,0 +1,411 @@
+@reference "../../src/styles/theme.css";
+.journey .story-link {
+  @apply rounded focus-visible:outline-2 focus-visible:outline-accent;
+}
+.journey .play {
+  @apply inline-flex h-8 items-center gap-1.5 rounded-chip bg-fill px-3 text-sm text-ink-1 hover:bg-option-hover focus-visible:outline-2 focus-visible:outline-accent;
+}
+.journey .play-label {
+  @apply min-w-14;
+}
+.journey .reset {
+  @apply grid size-8 place-items-center rounded-chip text-ink-2 hover:bg-fill hover:text-ink-1 focus-visible:outline-2 focus-visible:outline-accent;
+}
+:root {
+  --a: var(--color-accent);
+  --paper: var(--color-surface);
+  --muted: var(--color-ink-2);
+  --line: var(--color-line);
+  --ink: var(--color-ink-1);
+  --soft: var(--color-accent-soft);
+  --ease: cubic-bezier(0.32, 0.72, 0, 1);
+}
+html,
+body {
+  height: auto;
+  overflow: visible;
+  background: var(--paper);
+  color: var(--ink);
+}
+.journey {
+  font-variant-numeric: tabular-nums;
+  min-width: 1020px;
+}
+.journey header,
+.journey nav,
+.brand,
+.journey nav a,
+.between,
+.actions,
+.flag,
+.field,
+.dial > div:first-child,
+.stage-heading,
+.legend {
+  display: flex;
+  align-items: center;
+}
+.journey header {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  height: 68px;
+  justify-content: space-between;
+  background: var(--paper);
+  border-bottom: 1px solid var(--line);
+  padding-inline: 3.2vw;
+}
+.brand {
+  font-size: 21px;
+  font-weight: 650;
+  gap: 7px;
+  letter-spacing: -0.03em;
+}
+.journey nav {
+  gap: clamp(12px, 2vw, 36px);
+}
+.journey nav a {
+  font-size: 14px;
+  gap: 7px;
+  color: var(--muted);
+  height: 68px;
+}
+.journey nav a small {
+  font-size: 12px;
+  opacity: 0.76;
+}
+.journey nav a[aria-current],
+.journey a:hover,
+.copy a,
+.kicker,
+.copy b,
+.stage-heading span {
+  color: var(--a);
+}
+.journey nav a[aria-current] {
+  font-weight: 650;
+}
+.progress {
+  height: 2px;
+  position: absolute;
+  bottom: -1px;
+  left: 0;
+  width: 100%;
+  background: var(--a);
+  transform-origin: 0 50%;
+}
+.journey main {
+  display: grid;
+  grid-template-columns: 38% 56%;
+  gap: 6%;
+  width: min(89%, 1460px);
+  margin: auto;
+}
+.copy section {
+  min-height: calc(100vh - 68px);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: flex-start;
+  scroll-margin-top: 68px;
+  padding: clamp(60px, 12vh, 150px) 0;
+  gap: 18px;
+  position: relative;
+}
+.copy section + section:before {
+  content: '';
+  position: absolute;
+  top: 0;
+  width: 62px;
+  height: 1px;
+  background: var(--line);
+}
+.kicker,
+.stage-heading span {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+}
+.copy h1,
+.copy h2,
+.copy h3 {
+  line-height: 1.32;
+  font-weight: 650;
+  text-wrap: balance;
+  letter-spacing: -0.03em;
+}
+.copy h1 {
+  font-size: clamp(36px, 3.45vw, 56px);
+}
+.copy h2 {
+  font-size: clamp(27px, 2.1vw, 36px);
+}
+.copy h3 {
+  font-size: 22px;
+  margin-top: 14px;
+}
+.copy p {
+  font-size: clamp(16px, 1.17vw, 18px);
+  line-height: 1.88;
+  text-wrap: pretty;
+  margin: 0;
+}
+.copy .lead {
+  font-size: clamp(18px, 1.45vw, 22px);
+  line-height: 1.72;
+}
+.copy small,
+.stage figcaption {
+  font-size: 14px;
+  color: var(--muted);
+  line-height: 1.8;
+}
+.next {
+  font-size: 15px;
+  font-weight: 600;
+  margin-top: 10px;
+}
+.stage {
+  position: sticky;
+  top: 68px;
+  height: calc(100vh - 68px);
+  display: grid;
+  align-items: center;
+  align-self: start;
+}
+.stage figure {
+  margin: 0 auto;
+  width: min(100%, max(540px, 116vh));
+}
+.stage-heading {
+  gap: 18px;
+  padding-bottom: 18px;
+}
+.stage-heading strong {
+  font-size: 19px;
+  font-weight: 600;
+}
+.stage svg {
+  display: block;
+  width: 100%;
+  font: 16px var(--font-sans);
+  color: var(--muted);
+  overflow: visible;
+}
+.stage text {
+  text-anchor: middle;
+  fill: var(--muted);
+}
+.stage .bold,
+.stage .large,
+.stage .medium,
+.stage .hot text {
+  font-weight: 600;
+  fill: var(--ink);
+}
+.stage .hot text,
+.stage .pointer .bold {
+  fill: var(--a);
+}
+.stage .bold {
+  font-size: 21px;
+}
+.stage .large {
+  font-size: 30px;
+}
+.other-lot {
+  color: var(--muted);
+  --top: 0.12;
+}
+.hot .other-lot {
+  color: var(--a);
+  --top: 0.2;
+}
+.pending,
+.filled {
+  color: var(--a);
+}
+.pending {
+  --top: 0.08;
+}
+.filled {
+  --top: 0.95;
+}
+.revoked {
+  color: var(--muted);
+  opacity: 0.6;
+  stroke-dasharray: 4 3;
+}
+.guide,
+.rule,
+.price-path {
+  stroke: var(--a);
+  stroke-width: 1.6;
+  fill: none;
+}
+.guide {
+  stroke-dasharray: 5 5;
+}
+.rule {
+  stroke: var(--color-border-strong);
+  stroke-width: 1.1;
+}
+.warn text {
+  fill: var(--color-warn);
+}
+.warn .rule {
+  stroke: var(--color-warn);
+}
+.price-path {
+  stroke-width: 2.6;
+  stroke-linejoin: round;
+}
+.legend {
+  gap: 23px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  color: var(--muted);
+  border-bottom: 1px solid var(--line);
+  padding: 18px 0;
+}
+.legend span:first-child {
+  margin-right: auto;
+}
+.legend span:not(:first-child):before {
+  content: '';
+  display: inline-block;
+  vertical-align: middle;
+  transform: skewY(-15deg);
+  width: 14px;
+  height: 9px;
+  border: 1px solid var(--a);
+  margin-right: 7px;
+}
+.legend span:nth-child(3):before {
+  background: var(--a);
+}
+.legend span:nth-child(4):before {
+  border: 1px dashed var(--muted);
+}
+.stage figcaption {
+  margin-top: 14px;
+  min-height: 3.6em;
+}
+.between,
+.flag,
+.field,
+.dial > div:first-child {
+  justify-content: space-between;
+  gap: 10px;
+}
+.between,
+.dial,
+.flag,
+.field,
+.advanced,
+.inline-tune,
+.log {
+  width: 100%;
+}
+.actions {
+  gap: 6px;
+}
+.flag {
+  font-size: 15px;
+  min-height: 36px;
+}
+.field {
+  padding: 10px 0;
+  font-size: 15px;
+  flex-wrap: wrap;
+}
+.copy [role='alert'] {
+  color: var(--color-warn);
+}
+@media (max-width: 1270px) {
+  .journey main {
+    width: 94%;
+    grid-template-columns: 41% 55%;
+    gap: 4%;
+  }
+  .journey header {
+    padding-inline: 2%;
+  }
+  .journey nav {
+    gap: 14px;
+  }
+  .journey nav a small {
+    display: none;
+  }
+  .copy [role='radiogroup'] button {
+    padding-inline: 8px;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .journey main {
+    view-transition-name: app-workspace;
+  }
+  :root:active-view-transition-type(story-jump) .still .lot {
+    transition: none;
+  }
+  .journey nav a,
+  .lot,
+  .other-lot {
+    transition: color 0.2s;
+  }
+  .still .lot {
+    transition:
+      transform 0.46s var(--ease),
+      opacity 0.28s,
+      color 0.24s;
+  }
+  .scrub .lot {
+    transition: none;
+  }
+  .pointer {
+    transition: transform 0.32s var(--ease);
+  }
+  .price-path {
+    stroke-dasharray: 100;
+    animation: trace 0.76s var(--ease);
+  }
+  @keyframes trace {
+    from {
+      stroke-dashoffset: 100;
+    }
+    to {
+      stroke-dashoffset: 0;
+    }
+  }
+}
+
+.stage text.selected {
+  fill: var(--a);
+  font-weight: 650;
+}
+.unfilled {
+  --top: 0.04;
+  color: var(--a);
+}
+.copy [role='radiogroup'] {
+  max-width: 100%;
+}
+.copy [role='radio'] {
+  white-space: nowrap;
+}
+@media (max-width: 1360px) {
+  .copy [role='radiogroup'] button {
+    font-size: 13px;
+    padding-inline: 7px;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .journey {
+    animation: story-enter 220ms ease-out;
+  }
+  @keyframes story-enter {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
+}

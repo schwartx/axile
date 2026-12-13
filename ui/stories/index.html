@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <title>执行算法图解 · Axile</title>
+    <script>
+      // 在入口模块和主题样式到达前确定画布明暗，避免新标签页闪白。
+      const classes = document.documentElement.classList
+      let mode, preferences
+      try {
+        mode = localStorage.getItem('axile-theme')
+        preferences = JSON.parse(localStorage.getItem('axile-accessibility'))
+      } catch {}
+      classes.toggle('dark', mode === 'dark' || (mode !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches))
+      classes.toggle('palette-wheat', preferences?.themePalette === 'wheat')
+      classes.toggle('palette-mauve', preferences?.themePalette === 'mauve')
+      classes.toggle('contrast-more', preferences?.enhancedContrast === true)
+    </script>
+    <style>
+      html { color-scheme: light; background: var(--color-surface, Canvas); }
+      html.dark { color-scheme: dark; }
+      #story-mark, #story-error {
+        position: fixed;
+        inset: 0;
+        margin: auto;
+        text-align: center;
+        font: 15px/1.6 var(--font-sans, sans-serif);
+      }
+      #story-mark {
+        pointer-events: none;
+        visibility: hidden;
+        opacity: 0;
+        transition: opacity 120ms ease-out, visibility 0s 120ms;
+      }
+      #story:empty + #story-mark {
+        visibility: visible;
+        opacity: 1;
+        transition: opacity 160ms ease-out 200ms, visibility 0s 200ms;
+      }
+      @starting-style {
+        #story:empty + #story-mark { visibility: hidden; opacity: 0; }
+      }
+      #story-mark, #story-error a { color: var(--color-accent, currentColor); }
+      #story-error { height: fit-content; color: var(--color-ink-1, CanvasText); }
+      #story-error a { display: inline-block; margin-top: 8px; text-underline-offset: 4px; }
+      @media (prefers-reduced-motion: no-preference) {
+        #story-mark path { animation: layer 1.35s ease-in-out infinite; }
+        #story-mark path:nth-child(2) { animation-delay: 110ms; }
+        #story-mark path:nth-child(3) { animation-delay: 220ms; }
+        #story:not(:empty) + #story-mark path { animation-play-state: paused; }
+        @keyframes layer {
+          0%, 65%, 100% { transform: translateY(0); opacity: .65; }
+          30% { transform: translateY(-2px); opacity: 1; }
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        #story-mark, #story:empty + #story-mark { transition-duration: 0s; }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="story"></div>
+    <svg id="story-mark" role="status" aria-label="正在加载图解" width="40" height="48" viewBox="0 -2 25 31"
+      fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round">
+      <path d="M1 8 12 2 24 8 12 14Z" />
+      <path d="M1 14 12 20 24 14" />
+      <path d="M1 20 12 26 24 20" />
+    </svg>
+    <template id="story-failure">
+      <div id="story-error" role="alert">图解加载失败，请检查网络连接。<br /><a href="">重新加载</a></div>
+    </template>
+    <script>
+      // 即使入口模块本身无法下载，也能重试。
+      window.addEventListener('error', (event) => {
+        if (event.target instanceof HTMLScriptElement && event.target.type === 'module') {
+          document.getElementById('story').replaceChildren(document.getElementById('story-failure').content)
+        }
+      }, true)
+    </script>
+    <script type="module" src="./main.tsx"></script>
+  </body>
+</html>
