@@ -61,14 +61,15 @@ pub(super) fn execution_digest(connection: &Connection, schema: &str, id: &str) 
         let sql = format!("WITH owner AS (SELECT id FROM {schema}.executerecord WHERE execution_id=?1),
                            assets AS (SELECT asset_id FROM {schema}.business_asset_snapshot WHERE record_id IN (SELECT id FROM owner))
                            SELECT * FROM {schema}.{table} WHERE {filter}");
-        let statement = connection.prepare(&sql).map_err(invalid)?;
+        let statement = connection.prepare_cached(&sql).map_err(invalid)?;
         let columns = statement.column_count();
+        drop(statement);
         let order = (1..=columns)
             .map(|column| column.to_string())
             .collect::<Vec<_>>()
             .join(",");
         let mut statement = connection
-            .prepare(&format!("{sql} ORDER BY {order}"))
+            .prepare_cached(&format!("{sql} ORDER BY {order}"))
             .map_err(invalid)?;
         let mut rows = statement.query([id]).map_err(invalid)?;
         while let Some(row) = rows.next().map_err(invalid)? {
@@ -167,18 +168,23 @@ fn recordings(
     Ok((paths, stamps))
 }
 
+// 条数控制摘要计算量，实际大小仍受内存数据库的 8192 页上限约束。
+const BATCH_SIZE: usize = 512;
+
 fn payload(
     database: &str,
     start: i64,
     end: i64,
     retention: bool,
     confirmed: &BTreeMap<String, BTreeSet<String>>,
+    limit: usize,
 ) -> Result<(Vec<u8>, BTreeMap<String, String>)> {
     let connection = Connection::open_in_memory().map_err(invalid)?;
+    connection.set_prepared_statement_cache_capacity(64);
     connection
         .execute("ATTACH DATABASE ?1 AS source", [database])
         .map_err(invalid)?;
-    connection.execute_batch("PRAGMA foreign_keys=OFF; PRAGMA max_page_count=8192; BEGIN; CREATE TEMP TABLE selected(id INTEGER PRIMARY KEY, execution_id TEXT);
+    connection.execute_batch("PRAGMA foreign_keys=OFF; PRAGMA max_page_count=8192; BEGIN; CREATE TEMP TABLE selected(id INTEGER PRIMARY KEY, execution_id TEXT UNIQUE);
         CREATE TEMP TABLE inputs(id TEXT PRIMARY KEY)").map_err(invalid)?;
     let mut candidates = connection.prepare(
         "SELECT id,execution_id FROM source.executerecord r
@@ -187,7 +193,9 @@ fn payload(
          AND NOT EXISTS(SELECT 1 FROM source.execution_intent i WHERE i.execution_id=r.execution_id AND i.finished_at_us IS NULL)
          ORDER BY id"
     ).map_err(invalid)?;
-    let mut revisions = BTreeMap::new();
+    // 追赶积压时优先处理未确认的执行，余量用于核对旧记录的迟到事件。
+    let mut pending = Vec::new();
+    let mut acknowledged = Vec::new();
     for candidate in candidates
         .query_map(params![start, end, retention], |row| {
             Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
@@ -195,6 +203,18 @@ fn payload(
         .map_err(invalid)?
     {
         let (row, id) = candidate.map_err(invalid)?;
+        if confirmed.contains_key(&id) {
+            acknowledged.push((row, id));
+        } else {
+            pending.push((row, id));
+            if pending.len() == limit {
+                break;
+            }
+        }
+    }
+    drop(candidates);
+    let mut revisions = BTreeMap::new();
+    for (row, id) in pending.into_iter().chain(acknowledged) {
         let digest = execution_digest(&connection, "source", &id)?;
         if confirmed
             .get(&id)
@@ -206,14 +226,13 @@ fn payload(
             .execute("INSERT INTO selected VALUES (?1,?2)", params![row, id])
             .map_err(invalid)?;
         revisions.insert(id, digest);
-        if revisions.len() == 32 {
+        if revisions.len() == limit {
             break;
         }
     }
-    drop(candidates);
     connection.execute_batch(
-        "INSERT OR IGNORE INTO inputs SELECT input_id FROM source.executerecord JOIN selected USING(id) WHERE input_id IS NOT NULL;
-         INSERT OR IGNORE INTO inputs SELECT result_input_id FROM source.executerecord JOIN selected USING(id) WHERE result_input_id IS NOT NULL;
+        "INSERT OR IGNORE INTO inputs SELECT input_id FROM selected CROSS JOIN source.executerecord USING(id) WHERE input_id IS NOT NULL;
+         INSERT OR IGNORE INTO inputs SELECT result_input_id FROM selected CROSS JOIN source.executerecord USING(id) WHERE result_input_id IS NOT NULL;
          INSERT OR IGNORE INTO inputs SELECT id FROM source.execution_input WHERE owner_execution_id IN (SELECT execution_id FROM selected)"
     ).map_err(invalid)?;
     let tables = super::tables(&connection, "source")?;
@@ -251,11 +270,24 @@ fn payload(
             _ => continue,
         };
         let table = super::quote(&table);
-        connection
-            .execute_batch(&format!(
-                "INSERT INTO main.{table} SELECT * FROM source.{table} WHERE {filter}"
-            ))
-            .map_err(invalid)?;
+        let sql = format!("INSERT INTO main.{table} SELECT * FROM source.{table} WHERE {filter}");
+        if let Err(error) = connection.execute_batch(&sql) {
+            // SQLITE_FULL 可回滚整笔事务，须重新读取一致快照，不能沿用旧摘要。
+            if error.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull)
+                && revisions.len() > 1
+            {
+                drop(connection);
+                return payload(
+                    database,
+                    start,
+                    end,
+                    retention,
+                    confirmed,
+                    revisions.len() / 2,
+                );
+            }
+            return Err(invalid(error));
+        }
     }
     connection.execute_batch("COMMIT").map_err(invalid)?;
     let missing: bool = connection
@@ -295,6 +327,7 @@ pub(super) fn prepare(database: &str, request: &Value) -> Result<Value> {
         end,
         plan.execution_days.is_some(),
         &confirmed_executions,
+        BATCH_SIZE,
     )?;
     if entries.is_empty() && execution_digests.is_empty() {
         return Ok(json!({"manifest":null}));
