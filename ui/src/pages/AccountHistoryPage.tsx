@@ -1,3 +1,4 @@
+import { ReturnCalendar } from '@/features/history/ReturnCalendar'
 import { ManualQuotePanel } from '@/features/history/ManualQuotePanel'
 import { PerformanceSymbolSelect, SymbolSideSelect } from '@/features/history/PerformanceSymbolSelect'
 import { SymbolPerformance } from '@/features/history/SymbolPerformance'
@@ -377,6 +378,7 @@ function AccountHistory({ accountId }: { accountId: number }) {
             {!chartSymbol && <fieldset>
               <legend className="sr-only">收益视图</legend><Segmented size="sm" className="[&_button]:min-h-6" value={view} options={VIEWS} onChange={setView} />
             </fieldset>}
+            {!chartSymbol && snapshot && <ReturnCalendar accountId={accountId} snapshot={snapshot} mode={backtestMode} trial={dirty} />}
             <button type="button" aria-label="刷新绩效与成本" title="刷新绩效与成本" disabled={saving || backtestBusy} onClick={() => void performance.refresh()} className="flex size-8 cursor-pointer items-center justify-center rounded-lg hover:bg-fill disabled:opacity-40"><RefreshCw size={16} className={backtestBusy ? 'animate-spin motion-reduce:animate-none' : ''} /></button>
             <button type="button" aria-label="图表设置" aria-haspopup="dialog" popoverTarget={settingsId} onClick={placePanel}
               className={`grid size-8 cursor-pointer place-items-center rounded-lg hover:bg-fill ${dirty ? 'text-accent' : ''}`}>

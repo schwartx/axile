@@ -74,8 +74,8 @@ function checkMetadata(id: number, range: PerformanceRange, entry: Entry): Promi
   })()
   return entry.flight
 }
-async function readChart(id: number, snapshotId: string, range: PerformanceRange): Promise<AnalysisDisplay> {
-  const response = await getAnalysisChart(id, snapshotId, range)
+export async function readChart(id: number, snapshotId: string, range: PerformanceRange, signal?: AbortSignal): Promise<AnalysisDisplay> {
+  const response = await getAnalysisChart(id, snapshotId, range, signal)
   if (response.version !== snapshotId || response.account_id !== id || response.range !== range) throw new Error('绩效图表版本或账户不匹配')
   return decodeAnalysisChart(response)
 }
