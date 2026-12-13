@@ -447,9 +447,15 @@ class ExecutionEngine:
         # dispatch 阶段把计划拆成可直接返回的 NOOP、第一阶段减仓、第二阶段开仓三类。
         dispatch_phases = self._build_dispatch_phases(planning)
         has_dispatch = bool(dispatch_phases.phase_one_tasks or dispatch_phases.phase_two_plans)
+        # 全部被拒绝时保留原有行为，只有正常的空计划才按缓存检查余单。
+        dispatch = has_dispatch or clearing
+        eligible = dispatch or (
+            not planning.planning_failures
+            and all(row.status == ExecutionStatus.NOOP for row in dispatch_phases.direct_results)
+        )
         changes = {}
         try:
-            if has_dispatch or clearing:
+            if previous_orders or (eligible and self._needs_order_check(dispatch)):
                 changes = self._prepare_account_for_symbol_dispatch()
         except CancelNotAllowedError as exc:
             if not has_dispatch:
@@ -478,7 +484,8 @@ class ExecutionEngine:
                 ],
             ]
         blocked_orders = self._reconcile_previous_orders(standard_input, previous_orders)
-        if clearing and changes:
+        # 撤单成交可能让原先无需交易的计划失效，已按历史终态核对的委托不可重复累计。
+        if changes:
             recovered = {
                 (group["symbol"], order_id)
                 for group in previous_orders
@@ -1262,6 +1269,10 @@ class ExecutionEngine:
             phase_two_plans=phase_two_plans,
             direct_results=direct_results,
         )
+
+    def _needs_order_check(self, dispatch: bool) -> bool:
+        """正常派单和清仓沿用全撤；无任务时仅在委托表已同步且为空时跳过。"""
+        return dispatch or self._owner.account_orders.idle_version() is None
 
     def _prepare_account_for_symbol_dispatch(self) -> dict[tuple[str, str], float]:
         """撤销账户旧委托，并保留撤单期间新增的成交。"""

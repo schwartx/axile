@@ -347,10 +347,15 @@ class CtpExecutionEngine(ExecutionEngine):
         return None
 
     @override
+    def _needs_order_check(self, dispatch: bool) -> bool:
+        # 缓存还须通过未回报委托、未关联成交及规划后版本变化检查。
+        if self._cached_position_assets() is None:
+            return True
+        self._owner.handle_termination_checkpoint()
+        return False
+
+    @override
     def _prepare_account_for_symbol_dispatch(self) -> dict[tuple[str, str], float]:
-        if self._cached_position_assets() is not None:
-            self._owner.handle_termination_checkpoint()
-            return {}
         changes = super()._prepare_account_for_symbol_dispatch()
         if self._unconfirmed_at_planning:
             missing = ", ".join(self._unconfirmed_at_planning)

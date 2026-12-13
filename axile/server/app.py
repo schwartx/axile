@@ -367,7 +367,6 @@ _STATIC_DIR = Path(__file__).parent / "_static"
 # 这些前缀属于后端接口与文档，绝不能被 SPA 回退逻辑接管。
 _RESERVED_PREFIXES: tuple[str, ...] = (
     API_V1_STR.strip("/") + "/",
-    "docs",
     "redoc",
     "openapi.json",
     "ws/",
@@ -388,7 +387,8 @@ def _is_reserved_path(path: str) -> bool:
     bool
         命中任一保留前缀时返回 ``True``。
     """
-    return path.startswith(_RESERVED_PREFIXES)
+    # /docs 下还有前端开发文档，只保留 Swagger 的两个入口。
+    return path.rstrip("/") in {"docs", "docs/oauth2-redirect"} or path.startswith(_RESERVED_PREFIXES)
 
 
 def _mount_embedded_frontend() -> None:
@@ -399,7 +399,7 @@ def _mount_embedded_frontend() -> None:
     -----
     仅当 ``_static`` 目录存在时才注册前端路由，因此未构建前端时后端 API 行为不变。
     静态资源通过 ``/assets`` 提供，其余未命中后端接口的路径统一回退到
-    ``index.html``，交由前端哈希路由处理。
+    ``index.html``，交由前端路由处理。
     """
     if not _STATIC_DIR.exists():
         logger.info("未发现内嵌前端构建产物，跳过前端挂载: {}", _STATIC_DIR)
