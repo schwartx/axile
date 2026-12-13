@@ -97,7 +97,7 @@ async def _read_ctp_reference_quotes(
     return {symbol: from_payload(UnifiedPriceData, row) for symbol, row in rows.items()}
 
 
-@router.post("/accounts/{account_id}/quotes")
+@router.post("/accounts/{account_id}/quotes", response_model=None)
 async def market_quotes(
     account_id: int, query: Annotated[MarketDataRequest, Depends(json_body(MarketDataRequest))], response: Response
 ) -> dict[str, object]:
@@ -134,7 +134,7 @@ async def market_quotes(
     return {"data": to_payload(rows, mode="json")}
 
 
-@router.get("/accounts/{account_id}/status")
+@router.get("/accounts/{account_id}/status", response_model=None)
 async def market_status(account_id: int) -> dict[str, str]:
     """只读取行情就绪状态。"""
     account = await _get_account_snapshot_or_404(account_id)

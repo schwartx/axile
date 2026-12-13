@@ -38,7 +38,7 @@ class InstrumentDownload:
     __forbid_unknown__ = True
 
 
-@router.get("/products")
+@router.get("/products", response_model=None)
 def list_products() -> list[dict[str, str]]:
     """提供本地联想清单，交易所由服务按品种解析。"""
     return [{"code": code, "name": name} for code, (_, _, name) in PRODUCTS.items()]
@@ -56,7 +56,7 @@ async def list_entries(search: Annotated[str, Query(max_length=96)] = "", page: 
     return result
 
 
-@router.delete("/entries/{exchange}/{symbol}")
+@router.delete("/entries/{exchange}/{symbol}", response_model=None)
 async def delete_entry(
     exchange: Annotated[str, Path(min_length=1, max_length=8)],
     symbol: Annotated[str, Path(pattern=r"^[A-Za-z0-9_ .&+-]{1,96}$")],
@@ -171,7 +171,7 @@ async def query_instruments(query: Annotated[InstrumentQuery, Depends(json_body(
     return {"data": rows, "count": len(rows)}
 
 
-@router.get("/search")
+@router.get("/search", response_model=None)
 def search_saved_futures(
     prefix: Annotated[str, Query(min_length=1, max_length=32, pattern=r"^[A-Za-z][A-Za-z0-9]*$")],
 ) -> dict[str, Any]:

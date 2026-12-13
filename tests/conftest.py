@@ -16,8 +16,8 @@ _TEST_RUNTIME = tempfile.TemporaryDirectory(prefix="axile-tests-")
 _root = Path(_TEST_RUNTIME.name)
 _TEST_CONFIG_PATH = _root / "config.toml"
 _TEST_CONFIG_PATH.write_text(
-    f'sqlalchemy_database_uri = "sqlite+aiosqlite:///{_root}/axile.db"\n'
-    f'app_log_dir = "{_root}/logs"\n'
+    f'sqlalchemy_database_uri = "sqlite+aiosqlite:///{_root.as_posix()}/axile.db"\n'
+    f'app_log_dir = "{_root.as_posix()}/logs"\n'
     'environment = "local"\n',
     encoding="utf-8",
 )
@@ -52,7 +52,7 @@ def anyio_backend():
 def pytest_collection_finish(session):
     """按实际收集数限制 fixture 与标记组合展开的用例。"""
     config = Path(__file__).parents[1] / "pyproject.toml"
-    limit = tomllib.loads(config.read_text())["tool"]["test-quality"]["cases"]
+    limit = tomllib.loads(config.read_text(encoding="utf-8"))["tool"]["test-quality"]["cases"]
     counts = Counter(item.nodeid.split("[", 1)[0] for item in session.items)
     excess = [f"{name} ({count})" for name, count in counts.items() if count > limit]
     if excess:

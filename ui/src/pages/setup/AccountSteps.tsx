@@ -1,7 +1,7 @@
 import { FuturesClosePolicyEditor } from '@/features/account/FuturesClosePolicyEditor'
 import { defaultClosePolicy } from '@/features/account/futuresClosePolicy'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Bitcoin, ChartCandlestick, CircleHelp, createLucideIcon, Landmark, Monitor, RadioTower, SquareTerminal, Target, type LucideIcon } from 'lucide-react'
+import { Bitcoin, ChartCandlestick, CircleHelp, Landmark, Monitor, RadioTower, SquareTerminal, Target, type LucideIcon } from 'lucide-react'
 import { useNavigate } from '@/components/ui/nav'
 import { ConnectionValidationAside } from '@/features/account/connectionValidation/ConnectionValidationAside'
 import { ExecutionTimeoutInput } from '@/features/account/ExecutionTimeoutInput'
@@ -60,12 +60,6 @@ const CHANNEL_ICONS: Record<string, LucideIcon> = {
 
 const CHANNEL_ICON_OVERRIDES: Record<string, LucideIcon> = {
   gm: SquareTerminal,
-  binance: createLucideIcon('Binance', [['path', {
-    key: 'mark',
-    d: 'M12 2l6.14 6.14-2.27 2.27L12 6.51l-3.87 3.9-2.27-2.27L12 2Zm0 20-6.14-6.14 2.27-2.27 3.87 3.9 3.87-3.9 2.27 2.27L12 22ZM2 12l2.27-2.27L6.54 12l-2.27 2.27L2 12Zm7.73 0L12 9.73 14.27 12 12 14.27 9.73 12Zm7.73 0 2.27-2.27L22 12l-2.27 2.27L17.46 12Z',
-    fill: 'currentColor',
-    stroke: 'none',
-  }]]),
 }
 
 function ChannelIcon({ channel }: { channel: ChannelCapability }) {

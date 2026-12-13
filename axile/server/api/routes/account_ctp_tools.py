@@ -21,19 +21,19 @@ router = APIRouter()
 FuturesSymbol = Annotated[str, Query(max_length=32, pattern=r"^[A-Za-z]+[0-9]{3,4}$")]
 
 
-@router.get("/{account_id}/margin-rates")
+@router.get("/{account_id}/margin-rates", response_model=None)
 async def query_margin_rates(account_id: int, symbol: FuturesSymbol, response: Response) -> dict[str, object]:
     """查询单个期货合约的投机保证金参数。"""
     return await _query_ctp_account(account_id, response, "query_margin_rates", symbol, "保证金率")
 
 
-@router.get("/{account_id}/commission-rates")
+@router.get("/{account_id}/commission-rates", response_model=None)
 async def query_commission_rates(account_id: int, symbol: FuturesSymbol, response: Response) -> dict[str, object]:
     """查询单个期货合约的开仓、平仓及平今费率。"""
     return await _query_ctp_account(account_id, response, "query_commission_rates", symbol, "手续费率")
 
 
-@router.get("/{account_id}/settlement-statement")
+@router.get("/{account_id}/settlement-statement", response_model=None)
 async def query_settlement_statement(
     account_id: int, response: Response, trading_day: date | None = None
 ) -> dict[str, object]:
