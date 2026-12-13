@@ -52,7 +52,7 @@ def anyio_backend():
 def pytest_collection_finish(session):
     """按实际收集数限制 fixture 与标记组合展开的用例。"""
     config = Path(__file__).parents[1] / "pyproject.toml"
-    limit = tomllib.loads(config.read_text())["tool"]["test-quality"]["cases"]
+    limit = tomllib.loads(config.read_text(encoding="utf-8"))["tool"]["test-quality"]["cases"]
     counts = Counter(item.nodeid.split("[", 1)[0] for item in session.items)
     excess = [f"{name} ({count})" for name, count in counts.items() if count > limit]
     if excess:

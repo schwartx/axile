@@ -54,14 +54,14 @@ router = APIRouter()
 
 
 async def _read_account_comparison_target(
-    account: Account, portfolio_id: int, assets_snapshot: dict[str, Any] | None = None
+    account_id: int, account: Account, portfolio_id: int, assets_snapshot: dict[str, Any] | None = None
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
     """全休市结果保留审计用途，页面比较沿用同组合最近完整的执行目标。"""
-    snapshot = await get_latest_account_target_snapshot(account.id, portfolio_id)
+    snapshot = await get_latest_account_target_snapshot(account_id, portfolio_id)
     if snapshot is None or snapshot.get("normalized_weights") != {} or not snapshot.get("portfolio_closed_symbols"):
         return snapshot, None
     if assets_snapshot is None:
-        assets_snapshot = await latest_asset_snapshot(account.id)
+        assets_snapshot = await latest_asset_snapshot(account_id)
     positions = None if assets_snapshot is None else assets_snapshot["assets"].get("positions")
     canonicalize = get_channel(account.trade_channel).canonicalize_symbol
     closed = {canonicalize(symbol) for symbol in snapshot["portfolio_closed_symbols"]}
@@ -74,7 +74,7 @@ async def _read_account_comparison_target(
         return snapshot, None
     closed_calculation = {"calculated_at": snapshot["calculated_at"], "symbols": snapshot["portfolio_closed_symbols"]}
     before_id = snapshot["id"]
-    while previous := await get_previous_account_target_snapshots(account.id, portfolio_id, before_id=before_id):
+    while previous := await get_previous_account_target_snapshots(account_id, portfolio_id, before_id=before_id):
         for candidate in previous:
             if candidate["target_mode"] != snapshot["target_mode"] or candidate.get("portfolio_closed_symbols"):
                 continue
@@ -99,7 +99,9 @@ async def account_rebalance_plan(account_id: int) -> dict[str, Any]:
             "target_calculated_at": None,
         }
     assets_snapshot = await latest_asset_snapshot(account_id)
-    snapshot, retained_target = await _read_account_comparison_target(account, portfolio_id, assets_snapshot)
+    snapshot, retained_target = await _read_account_comparison_target(
+        account_id, account, portfolio_id, assets_snapshot
+    )
     target = None if snapshot is None else snapshot.get("normalized_weights")
     if snapshot is None or assets_snapshot is None or not isinstance(target, dict):
         return {
@@ -236,7 +238,7 @@ async def account_target_snapshot(account_id: int) -> dict[str, Any]:
     portfolio_id = await get_latest_portfolio_id_by_account_id(account_id)
     if portfolio_id is None:
         return target_snapshot_public(None, weight_kind="normalized")
-    snapshot, retained_target = await _read_account_comparison_target(account, portfolio_id)
+    snapshot, retained_target = await _read_account_comparison_target(account_id, account, portfolio_id)
     return retained_target or await _account_target_public(account, snapshot)
 
 
