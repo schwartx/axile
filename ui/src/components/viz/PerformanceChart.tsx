@@ -24,7 +24,7 @@ import { chartAxis } from '@/components/viz/performanceCanvas'
 import { amount, feeText, shanghaiTime, type CostSummary } from '@/features/history/costs'
 import { returnColor, returnText } from '@/features/history/performance'
 import { bindingSelection, clampViewport, intervalReturn, intervalSelection, nearestIndex, navigationTimes as chartNavigationTimes, pointTime, precisePoints, reconcileSelection, timeLabel, type ChartSelection, type Viewport } from '@/features/history/chartModel'
-import { BINDING_HEIGHT, bindingAtObservation, bindingObservationSpan, chartLayout, executionMarkerPoint, drawOverlay, drawScene, PLOT, plotBounds, plotRight, pointLabel, readCanvasTheme, seriesKeys, xPosition, xTime, type ChartScene } from '@/components/viz/performanceCanvas'
+import { BINDING_HEIGHT, bindingAtObservation, bindingObservationSpan, chartLayout, dateWithWeekday, executionMarkerPoint, drawOverlay, drawScene, PLOT, plotBounds, plotRight, pointLabel, readCanvasTheme, seriesKeys, xPosition, xTime, type ChartScene } from '@/components/viz/performanceCanvas'
 import { closedDaysBetween, createTimeScale, type TimeScaleMode } from '@/features/history/timeScale'
 import { rangeExecutions, rangeReturnPoints, rangeZoom, type RangeTarget } from '@/features/history/rangeZoom'
 
@@ -107,8 +107,8 @@ function returnReadoutValues(account: number | null | undefined, portfolio: numb
 
 function intervalLabel(start: number, end: number) {
   const a = timeLabel(start), b = timeLabel(end)
-  if (a.slice(0, 10) === b.slice(0, 10)) return `${a.slice(11)} → ${b.slice(11)}`
-  return `${a.slice(0, 10)} → ${b.slice(0, 10)}`
+  if (a.slice(0, 10) === b.slice(0, 10)) return `${dateWithWeekday(start)} ${a.slice(11)} → ${b.slice(11)}`
+  return `${dateWithWeekday(start)} → ${dateWithWeekday(end)}`
 }
 
 function costReadoutValues(summary: CostSummary | null | undefined, currency: string, ready = true) {
@@ -156,7 +156,7 @@ function CanvasPerformanceChart({ expanded, data, executionIndex, daily, backtes
   const [size, setSize] = useState({ width: 900, revision: 0 })
   const [availableHeight, setAvailableHeight] = useState(PLOT.bottom)
   const hasBindings = data.bindings.length > 0
-  const bottom = Math.max(245, Math.min(Math.round(size.width * 0.86), availableHeight - (hasBindings ? BINDING_HEIGHT : 0)))
+  const bottom = Math.max(245, Math.min(Math.round(size.width * 0.86), availableHeight - (hasBindings ? BINDING_HEIGHT : 0))) - 8
   const zoomed = viewport.start > full.start || viewport.end < full.end
   const layout = useMemo(() => chartLayout(bottom, zoomed, hasBindings), [bottom, zoomed, hasBindings])
   useLayoutEffect(() => {
@@ -436,7 +436,7 @@ function CanvasPerformanceChart({ expanded, data, executionIndex, daily, backtes
         <span className="mr-2 tabular-nums" title={interval
           ? `${timeLabel(shownSelection.start)} → ${timeLabel(shownSelection.end)} · 上海时间`
           : `${timeLabel(viewport.start)} → ${timeLabel(viewport.end)} · 上海时间`}>
-          {interval ? intervalLabel(shownSelection.start, shownSelection.end) : pointLabel(point).slice(0, 10)}
+          {interval ? intervalLabel(shownSelection.start, shownSelection.end) : dateWithWeekday(times[pointIndex])}
         </span>
         <button type="button" title="缩小" aria-label="缩小" disabled={!zoomed} onClick={() => animateZoom(1.4)}><Minus size={15} /></button>
         <button type="button" title="放大" aria-label="放大" onClick={() => animateZoom(0.7)}><Plus size={15} /></button>
