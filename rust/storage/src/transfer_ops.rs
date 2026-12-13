@@ -152,9 +152,20 @@ fn export_snapshot(path: &str, request: &Value) -> Result<Value, AnalysisError> 
 }
 
 fn merge_table(c: &Connection, t: &str, defer_asset_link: bool) -> Result<(), AnalysisError> {
+    let table = quote(t);
+    if !c
+        .query_row(
+            &format!("SELECT EXISTS(SELECT 1 FROM incoming.{table})"),
+            [],
+            |r| r.get::<_, bool>(0),
+        )
+        .map_err(err)?
+    {
+        return Ok(());
+    }
     // UPSERT 保留旧历史，不以 REPLACE 触发父行删除与级联。
     let mut info = c
-        .prepare(&format!("PRAGMA main.table_info({})", quote(t)))
+        .prepare(&format!("PRAGMA main.table_info({table})"))
         .map_err(err)?;
     let cols = info
         .query_map([], |r| Ok((r.get::<_, String>(1)?, r.get::<_, i64>(5)?)))
@@ -188,7 +199,19 @@ fn merge_table(c: &Connection, t: &str, defer_asset_link: bool) -> Result<(), An
             .collect::<Vec<_>>()
             .join(",")
     );
-    let conflict:bool=c.query_row(&format!("SELECT EXISTS(SELECT 1 FROM main.{table} m JOIN incoming.{table} i ON {join} LEFT JOIN transfer_rows r ON r.table_name=?1 AND r.row_key={row_key} WHERE r.row_hash IS NOT {row_hash})", table=quote(t)), [t], |r|r.get(0)).map_err(err)?;
+    // CROSS JOIN 固定本批为外层，让冲突检查和摘要更新按主键查接收库。
+    let matched = format!("incoming.{table} i CROSS JOIN main.{table} m ON {join}");
+    let conflict: bool = c
+        .query_row(
+            &format!(
+                "SELECT EXISTS(SELECT 1 FROM {matched}
+                  LEFT JOIN transfer_rows r ON r.table_name=?1 AND r.row_key={row_key}
+                  WHERE r.row_hash IS NOT {row_hash})"
+            ),
+            [t],
+            |r| r.get(0),
+        )
+        .map_err(err)?;
     if conflict {
         return Err(err(format!("接收端存在独立新增或修改的数据: {t}")));
     }
@@ -218,8 +241,7 @@ fn merge_table(c: &Connection, t: &str, defer_asset_link: bool) -> Result<(), An
         "*".into()
     };
     c.execute_batch(&format!(
-        "INSERT INTO main.{0} SELECT {incoming} FROM incoming.{0} WHERE true ON CONFLICT ({1}) {conflict}",
-        quote(t),
+        "INSERT INTO main.{table} SELECT {incoming} FROM incoming.{table} WHERE true ON CONFLICT ({}) {conflict}",
         keys.join(",")
     ))
     .map_err(err)?;
@@ -238,7 +260,14 @@ fn merge_table(c: &Connection, t: &str, defer_asset_link: bool) -> Result<(), An
         )
         .map_err(err)?;
     }
-    c.execute(&format!("INSERT INTO transfer_rows SELECT ?1,{row_key},{row_hash} FROM main.{table} m JOIN incoming.{table} i ON {join} WHERE true ON CONFLICT(table_name,row_key) DO UPDATE SET row_hash=excluded.row_hash", table=quote(t)), [t]).map_err(err)?;
+    c.execute(
+        &format!(
+            "INSERT INTO transfer_rows SELECT ?1,{row_key},{row_hash} FROM {matched} WHERE true
+                  ON CONFLICT(table_name,row_key) DO UPDATE SET row_hash=excluded.row_hash"
+        ),
+        [t],
+    )
+    .map_err(err)?;
     Ok(())
 }
 
@@ -317,8 +346,15 @@ fn import_snapshot(path: &str, request: &Value) -> Result<Value, AnalysisError> 
         c.execute("INSERT INTO transfer_origin VALUES(?1)", [source])
             .map_err(err)?;
     }
-    let collisions:i64=c.query_row("SELECT count(*) FROM main.executerecord m JOIN incoming.executerecord i ON i.id=m.id WHERE m.execution_id IS NOT i.execution_id",[],|r|r.get(0)).map_err(err)?;
-    if collisions > 0 {
+    let collision: bool = c
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM incoming.executerecord i CROSS JOIN main.executerecord m
+         ON i.id=m.id WHERE m.execution_id IS NOT i.execution_id)",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(err)?;
+    if collision {
         return Err(err("执行记录身份冲突，接收端不能与发送端独立生成重叠记录"));
     }
     // Business triggers check owners immediately even when SQLite foreign keys are deferred.
@@ -343,7 +379,12 @@ fn import_snapshot(path: &str, request: &Value) -> Result<Value, AnalysisError> 
     // The snapshot owns the fact that it also references. Validate the link and hash
     // the final row only after both owners are present, within the same transaction.
     merge_table(c, "account_asset_snapshot", false)?;
-    let result = json!({"source_id":source,"executions":records(c)?});
+    // 只有显式快照导入接口返回全部执行 ID，在线和文件传送使用清单回执。
+    let result = if request["action"] == "import" {
+        json!({"source_id":source,"executions":records(c)?})
+    } else {
+        Value::Null
+    };
     tx.commit().map_err(err)?;
     Ok(result)
 }
