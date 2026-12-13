@@ -1,4 +1,4 @@
-import { Check } from 'lucide-react'
+import { ArrowUpRight, Check } from 'lucide-react'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { useEffect, useLayoutEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { ChoiceGroup } from '@/components/ui/ChoiceGroup'
@@ -15,6 +15,14 @@ import { algoLabel, validateAlgorithmParams, type AlgorithmRef } from '@/feature
 import { algorithmCatalog, availableAlgorithms } from '@/features/setup/algorithmCatalog'
 import type { AlgorithmInfo, AlgorithmSlot, TradeChannel } from '@/types/api'
 import { useReadRecovery } from '@/lib/hooks/useReadRecovery'
+
+// 保持 Object.keys 直接包住 glob，Vite 只生成路径名单，不引入图解模块。
+const storyPaths = new Set(Object.keys(import.meta.glob('/stories/articles/*/index.tsx')))
+
+function storyUrl(method: string) {
+  const slug = method.toLowerCase()
+  return storyPaths.has(`/stories/articles/${slug}/index.tsx`) ? `/stories/index.html?article=${encodeURIComponent(slug)}` : undefined
+}
 
 /** 换 method 时参数区交叉淡半程（总约 140+140ms）。 */
 const PARAMS_FADE_MS = 140
@@ -382,6 +390,7 @@ export function AlgorithmEditor({ slot, channel, value, onChange, allowClear, on
   const fallback = slot === 'trade' ? descriptor?.defaults.trade_algorithm : descriptor?.defaults.empty_positions_algorithm
   const candidates = availableAlgorithms(catalog.data ?? [], channel, slot)
   const info = catalog.data?.find((algo) => algo.name === value?.method) ?? null
+  const story = value && storyUrl(value.method)
   const currentAvailable = candidates.some((algo) => algo.name === value?.method)
   const options = candidates.map((algo) => ({ value: algo.name, label: algo.label ? `${algo.label} · ${algo.name}` : algo.name }))
   if (value && !currentAvailable) options.push({ value: value.method, label: `${value.method} · 当前配置，清单未提供` })
@@ -409,6 +418,10 @@ export function AlgorithmEditor({ slot, channel, value, onChange, allowClear, on
                 <span style={nameVtName ? { viewTransitionName: nameVtName } : undefined}>{algoLabel(value.method)}</span>
                 <span className="text-ink-3"> · {value.method}</span>
               </span>} />
+            {story && <a href={story} target="_blank" rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 rounded-chip text-sm text-accent hover:underline focus-visible:outline-2 focus-visible:outline-accent">
+              阅读图解<ArrowUpRight size={14} aria-hidden />
+            </a>}
             {catalog.loading && <Skeleton className="h-4 w-8" />}
             {fallback && JSON.stringify(value) !== JSON.stringify(fallback) && <button type="button" className="text-sm text-ink-3 hover:text-ink-1"
               onClick={() => onChange(structuredClone(fallback))}>恢复默认</button>}

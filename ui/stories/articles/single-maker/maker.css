@@ -1,0 +1,32 @@
+.inline-tune,
+.log {
+  width: 100%;
+}
+.inline-tune .field {
+  border-bottom: 1px solid var(--line);
+}
+.advanced {
+  border-block: 1px solid var(--line);
+  padding: 10px 0;
+}
+.nested {
+  padding-left: 14px;
+  border-left: 2px solid var(--soft);
+}
+.copy .log > div {
+  display: grid;
+  grid-template-columns: 53px 1fr 80px;
+  align-items: baseline;
+  gap: 6px;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 14px;
+  line-height: 1.6;
+}
+.log time,
+.log span:last-child {
+  color: var(--muted);
+}
+.log span:last-child {
+  text-align: right;
+}
