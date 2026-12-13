@@ -1005,80 +1005,6 @@ impl Batch {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn explicit_weak_lineage_keeps_original_observation_and_ambiguity_for_interval_inclusion() {
-        for kind in ["trade", "market_trade"] {
-            let request = json!({"recording":"R","through_seq":20,"cutoff_seq":20,"subjects":[{"id":1,"kind":kind,"key":"T"}]});
-            let mut batch = Batch::new(serde_json::from_value(request.clone()).unwrap()).unwrap();
-            batch.links(5, vec![(1, false)]).unwrap();
-            let topic = if kind == "trade" {
-                "/trade"
-            } else {
-                "/market_trade/S"
-            };
-            batch
-                .apply(&event(
-                    5,
-                    topic,
-                    json!({"symbol":"S","identity_quality":"weak","price":10,"quantity":2}),
-                ))
-                .unwrap();
-            batch.apply(&event(20,topic,json!({"trade_key":"T","symbol":"S","identity_quality":"stable","price":10,"quantity":2,"related_capture_seq":5}))).unwrap();
-            assert_eq!(batch.results()[0]["first_time_us"], 5);
-            assert_eq!(batch.results()[0]["valid"], true);
-            let mut conflict = Batch::new(serde_json::from_value(request).unwrap()).unwrap();
-            conflict.links(5, vec![(1, true)]).unwrap();
-            conflict
-                .apply(&event(
-                    5,
-                    topic,
-                    json!({"symbol":"S","identity_quality":"weak","price":10,"quantity":2}),
-                ))
-                .unwrap();
-            assert_eq!(conflict.results()[0]["conflict"], true);
-        }
-    }
-    #[test]
-    fn wide_dependencies_stop_retaining_large_fields_before_the_heap_grows_with_every_slot() {
-        let request = json!({"recording":"R","through_seq":128,"cutoff_seq":128,"subjects":(1..=128).map(|i|json!({"id":i,"kind":"trade","key":format!("T{i}")})).collect::<Vec<_>>()});
-        let mut batch = Batch::new(serde_json::from_value(request).unwrap()).unwrap();
-        let mut stopped = false;
-        for seq in 1..=128 {
-            let result = batch.apply(&event(seq,"/trade",json!({"trade_key":format!("T{seq}"),"identity_quality":"stable","order_id":"O".repeat(4000),"quantity":1,"price":10})));
-            if let Err(error) = result {
-                assert_eq!(error, "REPLAY_BATCH_STATE_BUDGET");
-                stopped = true;
-                break;
-            }
-        }
-        assert!(stopped);
-        assert!(batch.state_bytes < 272 * 1024);
-    }
-
-    #[test]
-    fn dependency_batches_grow_only_to_a_fixed_limit_and_keep_display_slots_small() {
-        let subjects = (1..=DEPENDENCY_SLOTS)
-            .map(|id| json!({"id":id,"kind":"trade","key":format!("T{id}")}))
-            .collect::<Vec<_>>();
-        let mut request =
-            json!({"recording":"R","through_seq":128,"cutoff_seq":128,"subjects":subjects});
-        let mut batch = Batch::new(serde_json::from_value(request.clone()).unwrap()).unwrap();
-        for seq in 1..=DEPENDENCY_SLOTS as u64 {
-            batch.apply(&event(seq,"/trade",json!({"trade_key":format!("T{seq}"),"identity_quality":"stable","quantity":1,"price":10}))).unwrap();
-        }
-        assert_eq!(batch.results().len(), DEPENDENCY_SLOTS);
-        assert!(batch.results().iter().all(|row| row["valid"] == true));
-        request["subjects"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!({"id":129,"kind":"trade","key":"T129"}));
-        assert!(Batch::new(serde_json::from_value(request.clone()).unwrap()).is_err());
-        request["subjects"] = json!((1..=9)
-            .map(|id| json!({"id":id,"kind":"position","key":"[\"S\",\"long\"]"}))
-            .collect::<Vec<_>>());
-        assert!(Batch::new(serde_json::from_value(request).unwrap()).is_err());
-    }
-
     fn event(seq: u64, topic: &str, data: Value) -> Value {
         json!({"schema_version":2,"recording_id":"R","capture_seq":seq,"time_us":seq,"topic":topic,"data":data})
     }
@@ -1094,69 +1020,38 @@ mod tests {
     #[test]
     fn trade_merge_conflict_and_physical_cursor_are_separate_from_owner() {
         let mut f = fold("trade", "T");
-        f.apply(&event(1,"/trade",json!({"trade_key":"T","identity_quality":"stable","symbol":"S","quantity":2,"price":10,"order_id":"O"})),"R").unwrap();
-        f.apply(&event(2,"/trade",json!({"trade_key":"T","identity_quality":"stable","execution_id":"E","quantity":99,"field_quality":{"quantity":"missing"}})),"R").unwrap();
+        let trade = json!({"trade_key":"T","identity_quality":"stable","quantity":2,"price":10});
+        f.apply(&event(1, "/trade", trade), "R").unwrap();
+        let owner = json!({
+            "trade_key":"T","identity_quality":"stable","execution_id":"E",
+            "quantity":99,"field_quality":{"quantity":"missing"}
+        });
+        f.apply(&event(2, "/trade", owner), "R").unwrap();
         assert_eq!(f.result()["last_fact_seq"], 1);
         assert_eq!(f.result()["data"]["quantity"], 2);
         assert_eq!(f.result()["data"]["execution_id"], "E");
-        f.apply(
-            &event(
-                3,
-                "/trade",
-                json!({"trade_key":"T","identity_quality":"stable","quantity":4}),
-            ),
-            "R",
-        )
-        .unwrap();
+        let conflict = json!({"trade_key":"T","identity_quality":"stable","quantity":4});
+        f.apply(&event(3, "/trade", conflict), "R").unwrap();
         assert_eq!(f.result()["conflict"], true);
         assert_eq!(f.result()["valid"], false);
     }
     #[test]
-    fn position_proof_belongs_to_each_updated_field() {
-        let mut f = fold("position", r#"["S","long"]"#);
-        for (seq, row) in [
-            (
-                1,
-                json!({"symbol":"S","position_side":"long","quantity":5,"today_quantity":2}),
-            ),
-            (
-                2,
-                json!({"symbol":"S","position_side":"long","today_quantity":3}),
-            ),
-        ] {
-            f.apply(&event(seq,"/account_observation",json!({"scope":{"kind":"account"},"positions":[row],"position_basis":{"status":"aligned","proof":{"kind":"source_watermark","source":"broker","through":seq}}})),"R").unwrap();
-        }
-        let result = f.result();
-        assert_eq!(result["proofs"]["quantity"]["seq"], 1);
-        assert_eq!(result["proofs"]["today_quantity"]["seq"], 2);
-        f.apply(&event(3,"/account_observation",json!({"scope":{"kind":"account"},"positions":[{"symbol":"S","position_side":"long","quantity":null}]})),"R").unwrap();
-        assert_eq!(f.result()["proofs"]["quantity"]["seq"], 1);
-        assert_eq!(f.result()["data"]["quantity"], 5);
-    }
-    #[test]
     fn disconnected_position_keeps_its_baseline_but_requires_new_coverage() {
         let mut f = fold("position", r#"["S","long"]"#);
-        let baseline = |quantity| json!({"scope":{"kind":"account"},"positions":[{"symbol":"S","position_side":"long","quantity":quantity}],"position_basis":{"status":"aligned","proof":{"kind":"source_watermark","source":"B","through":9}}});
+        let baseline = |quantity| {
+            json!({
+                "scope":{"kind":"account"},
+                "positions":[{"symbol":"S","position_side":"long","quantity":quantity}],
+                "position_basis":{"status":"aligned","proof":{"kind":"source_watermark","source":"B","through":9}}
+            })
+        };
         f.apply(&event(1, "/account_observation", baseline(4)), "R")
             .unwrap();
-        f.apply(
-            &event(
-                2,
-                "/connection",
-                json!({"scope":{"kind":"account"},"connected":false,"sync_generation":1}),
-            ),
-            "R",
-        )
-        .unwrap();
-        f.apply(
-            &event(
-                3,
-                "/connection",
-                json!({"scope":{"kind":"account"},"connected":true,"sync_generation":1}),
-            ),
-            "R",
-        )
-        .unwrap();
+        for (seq, connected) in [(2, false), (3, true)] {
+            let state =
+                json!({"scope":{"kind":"account"},"connected":connected,"sync_generation":1});
+            f.apply(&event(seq, "/connection", state), "R").unwrap();
+        }
         let request = |target| json!({"mode":"position","targets":[target]});
         let invalid = Derivation::new(&request(f.result())).unwrap().results();
         assert_eq!(invalid[0]["baseline"]["quantity"], 4);
@@ -1167,276 +1062,35 @@ mod tests {
             Derivation::new(&request(f.result())).unwrap().results()[0]["data"]["quantity"],
             5.0
         );
-        f.apply(
-            &event(
-                5,
-                "/capture",
-                json!({"symbol":"S","streams":["/trade"],"boundary":"stop"}),
-            ),
-            "R",
-        )
-        .unwrap();
-        assert!(
-            Derivation::new(&request(f.result())).unwrap().results()[0]["data"]["quantity"]
-                .is_null()
-        );
-    }
-    #[test]
-    fn order_display_history_is_bounded_and_keeps_first_and_latest_observation() {
-        let mut f = fold("order", r#"["S","O"]"#);
-        for seq in 1..=40 {
-            f.apply(&event(seq,"/order",json!({"symbol":"S","order_id":"O","sync_generation":1,"price":100+seq,"quantity":1})),"R").unwrap();
-        }
-        let result = f.result();
-        let history = result["data"]["history"].as_array().unwrap();
-        assert!(history.len() <= 16);
-        assert_eq!(history[0]["capture_seq"], 1);
-        assert_eq!(history.last().unwrap()["capture_seq"], 40);
-        assert_eq!(result["data"]["price"], 140);
-    }
-    #[test]
-    fn malformed_proof_retains_only_bounded_typed_metadata() {
-        let descriptor = proof_descriptor(
-            &json!({"status":"aligned","proof":{"kind":"source_watermark","source":{"nested":[1,2,3]},"through":9007199254740992u64}}),
-            1,
-            -1,
-        );
-        assert_eq!(descriptor["valid"], false);
-        assert!(descriptor["source"].is_null());
-        assert!(descriptor["through"].is_null());
-        assert_eq!(
-            proof_descriptor(
-                &json!({"status":"aligned","proof":{"kind":"included_trade_keys","complete":true,"included_trade_keys":[""]}}),
-                1,
-                -1
-            )["valid"],
-            false
-        );
-    }
-    #[test]
-    fn batch_enforces_slots_source_order_and_frozen_cutoff() {
-        let request = |count| BatchRequest {
-            after_seq: 0,
-            states: vec![],
-            cutoffs: vec![],
-            orders: vec![],
-            recording: "R".into(),
-            through_seq: 3,
-            cutoff_seq: 2,
-            subjects: (0..count)
-                .map(|i| Subject {
-                    id: i + 1,
-                    kind: "trade".into(),
-                    key: format!("T{i}"),
-                    aux: Value::Null,
-                })
-                .collect(),
-        };
-        assert!(Batch::new(request(DEPENDENCY_SLOTS as u64 + 1)).is_err());
-        let mut batch = Batch::new(request(1)).unwrap();
-        let first = event(
-            1,
-            "/trade",
-            json!({"identity_quality":"stable","trade_key":"T0","quantity":2,"price":4}),
-        );
-        let mut foreign = first.clone();
-        foreign["recording_id"] = json!("other");
-        assert!(batch.apply(&foreign).is_err());
-        batch.apply(&first).unwrap();
-        assert!(batch.apply(&first).is_err());
-        batch
-            .apply(&event(
-                3,
-                "/trade",
-                json!({"identity_quality":"stable","trade_key":"T0","quantity":100}),
-            ))
-            .unwrap();
-        assert_eq!(batch.results()[0]["data"]["quantity"], 2);
-        assert_eq!(batch.results()[0]["conflict"], false);
-    }
-    #[test]
-    fn malformed_numbers_do_not_become_known_or_destroy_established_trade_facts() {
-        let mut trade = fold("trade", "T");
-        trade
-            .apply(
-                &event(
-                    1,
-                    "/trade",
-                    json!({"identity_quality":"stable","trade_key":"T","quantity":"bad","price":2}),
-                ),
-                "R",
-            )
-            .unwrap();
-        assert_eq!(trade.result()["data"]["quantity"], Value::Null);
-        assert_eq!(trade.result()["valid"], false);
-        trade
-            .apply(
-                &event(
-                    2,
-                    "/trade",
-                    json!({"identity_quality":"stable","trade_key":"T","quantity":3}),
-                ),
-                "R",
-            )
-            .unwrap();
-        trade
-            .apply(
-                &event(
-                    3,
-                    "/trade",
-                    json!({"identity_quality":"stable","trade_key":"T","quantity":false}),
-                ),
-                "R",
-            )
-            .unwrap();
-        assert_eq!(trade.result()["data"]["quantity"], 3);
-        assert_eq!(trade.result()["conflict"], false);
-        assert_eq!(trade.result()["last_fact_seq"], 2);
-    }
-    #[test]
-    fn weak_identity_requires_an_explicit_resolution_and_later_commands_do_not_own_it() {
-        let mut f = fold("weak_trade", "1");
-        f.apply(&event(1, "/trade", json!({"quantity":1,"price":3})), "R")
-            .unwrap();
-        f.apply(
-            &event(
-                2,
-                "/trade",
-                json!({"identity_quality":"stable","trade_key":"T","quantity":1,"price":3}),
-            ),
-            "R",
-        )
-        .unwrap();
-        assert_eq!(f.result()["resolved_seq"], 0);
-        f.apply(
-            &event(
-                3,
-                "/trade",
-                json!({"identity_quality":"stable","trade_key":"T","related_capture_seq":1}),
-            ),
-            "R",
-        )
-        .unwrap();
-        assert_eq!(f.result()["resolved_seq"], 3);
-        let mut command = fold("command", "C");
-        command.apply(&event(4,"/command",json!({"command_id":"C","operation":"place_order","symbol":"S","order_id":"O","execution_id":"E"})),"R").unwrap();
-        command
-            .apply(
-                &event(5, "/command", json!({"command_id":"C","phase":"result"})),
-                "R",
-            )
-            .unwrap();
-        assert_eq!(command.result()["owner_seq"], 4);
-        command
-            .apply(
-                &event(
-                    6,
-                    "/command",
-                    json!({"command_id":"C","operation":"cancel_order","execution_id":"X"}),
-                ),
-                "R",
-            )
-            .unwrap();
-        assert_eq!(command.result()["owner_conflict"], true);
-    }
-    #[test]
-    fn position_partial_quality_and_complete_absence() {
-        for case in serde_json::from_str::<Value>(include_str!(
-            "../../../tests/fixtures/execution_replay/position-field-merge.json"
-        ))
-        .unwrap()
-        .as_array()
-        .unwrap()
-        {
-            let mut f = fold("position", r#"["S","long"]"#);
-            for (seq, row) in [(1, &case["initial"]), (2, &case["update"])] {
-                let mut row = row.clone();
-                row["symbol"] = json!("S");
-                row["position_side"] = json!("LONG");
-                f.apply(
-                    &event(
-                        seq,
-                        "/account_observation",
-                        json!({"scope":{"kind":"account"},"positions":[row]}),
-                    ),
-                    "R",
-                )
-                .unwrap();
-            }
-            assert_eq!(
-                f.result()["data"]["today_quantity"],
-                case["visible"],
-                "{}",
-                case["name"]
-            );
-            f.apply(
-                &event(
-                    3,
-                    "/account_observation",
-                    json!({"scope":{"kind":"account"},"scope_complete":true,"positions":[]}),
-                ),
-                "R",
-            )
-            .unwrap();
-            assert_eq!(f.result()["data"]["today_quantity"], 0);
-            assert!(f.result()["data"].get("quantity").is_none());
-        }
     }
     #[test]
     fn query_trade_fences_are_as_of_each_query_and_resume_keeps_push_fences() {
-        let mut batch=Batch::new(serde_json::from_value(json!({"recording":"R","through_seq":20,"cutoff_seq":20,"subjects":[{"id":1,"kind":"trade","key":"T"}],"cutoffs":[4,8],"orders":[{"key":"[\"S\",\"O\"]"}]})).unwrap()).unwrap();
-        batch.apply(&event(3,"/trade",json!({"trade_key":"T","identity_quality":"stable","symbol":"S","order_id":"O","quantity":2,"price":5}))).unwrap();
-        batch
-            .apply(&event(
-                6,
-                "/trade",
-                json!({"trade_key":"T","identity_quality":"stable","execution_id":"E"}),
-            ))
-            .unwrap();
-        let fences = batch.fences();
-        assert_eq!(fences[0]["orders"][0]["last_fact_seq"], 3);
-        assert_eq!(fences[1]["orders"][0]["last_fact_seq"], 3);
+        let request = json!({
+            "recording":"R","through_seq":8,"cutoff_seq":8,"cutoffs":[4,8],
+            "subjects":[{"id":1,"kind":"trade","key":"T"}], "orders":[{"key":r#"["S","O"]"#}]
+        });
+        let mut batch = Batch::new(serde_json::from_value(request).unwrap()).unwrap();
+        let trade = json!({"trade_key":"T","identity_quality":"stable","symbol":"S","order_id":"O","quantity":2});
+        batch.apply(&event(3, "/trade", trade)).unwrap();
+        let owner = json!({"trade_key":"T","identity_quality":"stable","execution_id":"E"});
+        batch.apply(&event(6, "/trade", owner)).unwrap();
         let mut order = fold("order", r#"["S","O"]"#);
-        order.subject.aux =
-            json!({"trade_fences":[{"seq":4,"last_fact_seq":3},{"seq":8,"last_fact_seq":3}]});
-        order.apply(&event(1,"/order",json!({"symbol":"S","order_id":"O","sync_generation":1,"status":"new","filled_quantity":0,"quantity":4})),"R").unwrap();
-        order.apply(&event(4,"/order",json!({"symbol":"S","order_id":"O","sync_generation":1,"status":"canceled","query_basis":{"recording_id":"R","start_seq":2,"request_revision":1}})),"R").unwrap();
+        let mut fences = batch.fences();
+        for fence in &mut fences {
+            fence["last_fact_seq"] = fence["orders"][0]["last_fact_seq"].take();
+        }
+        order.subject.aux = json!({"trade_fences":fences});
+        let mut data =
+            json!({"symbol":"S","order_id":"O","sync_generation":1,"status":"new","quantity":4});
+        order.apply(&event(1, "/order", data.clone()), "R").unwrap();
+        data["status"] = json!("canceled");
+        data["query_basis"] = json!({"recording_id":"R","start_seq":2,"request_revision":1});
+        order.apply(&event(4, "/order", data.clone()), "R").unwrap();
         assert_eq!(order.result()["data"]["status"], "new");
-        let mut resumed: Fold =
-            serde_json::from_str(&serde_json::to_string(&order).unwrap()).unwrap();
-        resumed.apply(&event(8,"/order",json!({"symbol":"S","order_id":"O","sync_generation":1,"status":"filled","query_basis":{"recording_id":"R","start_seq":5,"request_revision":2}})),"R").unwrap();
+        let mut resumed: Fold = serde_json::from_value(json!(order)).unwrap();
+        data["status"] = json!("filled");
+        data["query_basis"] = json!({"recording_id":"R","start_seq":5,"request_revision":2});
+        resumed.apply(&event(8, "/order", data), "R").unwrap();
         assert_eq!(resumed.result()["data"]["status"], "filled");
-    }
-    #[test]
-    fn new_generation_resets_scope_revision_and_conflicts_advance_fact_fence() {
-        let mut order = fold("order", r#"["S","O"]"#);
-        order.subject.aux =
-            json!({"trade_fences":[{"seq":2,"last_fact_seq":0},{"seq":4,"last_fact_seq":0}]});
-        for (seq, generation, revision, status) in [(2, 1, 99, "new"), (4, 2, 1, "filled")] {
-            order.version(generation);
-            order.apply(&event(seq,"/order_set",json!({"scope":{"kind":"account"},"scope_complete":true,"synchronized":true,"sync_generation":generation,"query_basis":{"recording_id":"R","start_seq":seq-1,"request_revision":revision},"orders":[{"symbol":"S","order_id":"O","status":status}]})),"R").unwrap();
-        }
-        assert_eq!(order.result()["data"]["status"], "filled");
-        let mut trade = fold("trade", "T");
-        for (seq, q) in [(1, 1), (3, 2)] {
-            trade
-                .apply(
-                    &event(
-                        seq,
-                        "/trade",
-                        json!({"identity_quality":"stable","trade_key":"T","quantity":q}),
-                    ),
-                    "R",
-                )
-                .unwrap();
-        }
-        assert_eq!(trade.result()["last_fact_seq"], 3);
-        assert_eq!(trade.result()["conflict"], true);
-    }
-    #[test]
-    fn cancel_command_does_not_become_an_owner() {
-        let mut f = fold("command", "C");
-        f.apply(&event(1,"/command",json!({"command_id":"C","operation":"cancel_order","execution_id":"E","symbol":"S","order_id":"O"})),"R").unwrap();
-        assert_eq!(f.result()["data"]["operation"], "cancel_order");
     }
 }

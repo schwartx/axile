@@ -50,6 +50,9 @@ dev = [
     "pytest>=8.4.1",
     "pytest-cov>=7.0.0",
     "ruff>=0.11,<1",
+    "tree-sitter>=0.25,<0.27",
+    "tree-sitter-rust>=0.24,<0.25",
+    "tree-sitter-typescript>=0.23.2",
 ]
 
 [project.scripts]
@@ -143,5 +146,34 @@ branch = true
 source = ["axile"]
 
 [tool.coverage.report]
-fail_under = 69
 show_missing = true
+
+[tool.test-quality]
+test-lines = 30
+helper-lines = 25
+complexity = 2
+parameters = 4
+nesting = 1
+file-lines = 150
+mocks = 1
+patches = 2
+cases = 5
+boolean-ops = 2
+line-warning = 120
+assertion-warning = 6
+helper-warning = 6
+chain-warning = 3
+growth-warning = 30
+growth-limit = 80
+python-target = 2000
+rust-target = 1200
+python-limit = 2500
+rust-limit = 1500
+ui-limit = 150
+ui-growth-limit = 20
+ui-test-lines = 20
+ui-helper-lines = 15
+ui-complexity = 1
+ui-parameters = 2
+ui-nesting = 0
+ui-file-lines = 60

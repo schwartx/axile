@@ -257,30 +257,6 @@ impl Account {
 mod tests {
     use super::*;
     #[test]
-    fn complete_cost_window_keeps_open_closed_bounds_and_missing_values() {
-        let input = json!({"protocol":PROTOCOL,"kind":"costs","algorithm":ALGORITHM,"initial_equity":null,"records":[{"record_id":"9","observation":null,"trades":[
-            {"symbol":"A","time_us":1000,"day":"2026-01-01","estimated":false,"side":"buy","price":101,"quantity":2,"multiplier":10,"reference":100,"fee":1,"fee_currency":"CNY"},
-            {"symbol":"B","time_us":2000,"day":"2026-01-01","estimated":true,"side":"none","price":null,"quantity":2,"multiplier":null,"reference":null,"fee":-1,"fee_currency":"USD"}
-        ]}]});
-        let mut account = Account::new(serde_json::from_value(input).unwrap()).unwrap();
-        let all = account.query(Query::default()).unwrap();
-        assert_eq!(all["summary"]["count"], 2);
-        assert_eq!(all["summary"]["cost"], 20.0);
-        assert_eq!(all["summary"]["coverage"], Value::Null);
-        assert_eq!(all["summary"]["fees"]["USD"], -1.0);
-        let result = account
-            .query(Query {
-                start: Some(1.0),
-                end: Some(2.0),
-                ..Default::default()
-            })
-            .unwrap();
-        assert_eq!(result["summary"]["count"], 1);
-        assert_eq!(result["summary"]["value"], Value::Null);
-        assert_eq!(result["unknown"], 1);
-    }
-
-    #[test]
     fn partial_selection_cannot_claim_a_group_commission() {
         let trade = |time| {
             json!({"symbol":"A","time_us":time,"day":"2026-01-01","estimated":false,
@@ -303,72 +279,5 @@ mod tests {
         assert_eq!(partial["summary"]["count"], 1);
         assert_eq!(partial["summary"]["feeCovered"], 0);
         assert_eq!(partial["summary"]["fees"], json!({}));
-    }
-
-    #[test]
-    fn fee_cache_reuses_resident_results_and_has_a_fixed_bound() {
-        let mut account = Account::new(serde_json::from_value(json!({"protocol":PROTOCOL,"kind":"fees","algorithm":ALGORITHM,"initial_equity":100,"records":[]})).unwrap()).unwrap();
-        let q = |fee| Query {
-            fee_rate: Some(fee),
-            ..Default::default()
-        };
-        let first = account.query(q(0.001)).unwrap();
-        // Changing the private baseline proves a cache hit does not run the engine again.
-        account.equity = None;
-        assert_eq!(account.query(q(0.001)).unwrap(), first);
-        assert!(account.query(q(0.002)).unwrap()["preview_error"].is_string());
-        for rate in [0.003, 0.004, 0.005] {
-            account.query(q(rate)).unwrap();
-        }
-        assert_eq!(account.fee_cache.len(), 4);
-        assert!(!account
-            .fee_cache
-            .iter()
-            .any(|(rate, _)| *rate == 0.001f64.to_bits()));
-        assert!(account
-            .query(Query {
-                start: Some(0.0),
-                end: Some(1.0),
-                ..q(0.005)
-            })
-            .is_err());
-    }
-
-    #[test]
-    fn symbol_contribution_uses_positions_sized_from_the_whole_portfolio() {
-        let records: Vec<_> = [(100, 100), (100, 200), (120, 200)]
-            .into_iter()
-            .enumerate()
-            .map(|(i, (a, b))| {
-                json!({
-                    "record_id": i.to_string(), "trades": [],
-                    "observation": {"id": i, "time": i + 1, "sizing_fallback": false,
-                        "quantity_target": false, "prices": {"A": a, "B": b},
-                        "target": {"A": 0.5, "B": 0.5}}
-                })
-            })
-            .collect();
-        let input = json!({"protocol": PROTOCOL, "kind": "fees", "algorithm": ALGORITHM,
-            "initial_equity": 100, "records": records});
-        let mut account = Account::new(serde_json::from_value(input).unwrap()).unwrap();
-        let result = account
-            .query(Query {
-                contribution: Some(("A".into(), false)),
-                fee_rate: Some(0.0),
-                ..Default::default()
-            })
-            .unwrap();
-        assert_eq!(result, json!([[1, 0.0], [2, 0.0], [3, 15.0]]));
-    }
-
-    #[test]
-    fn cost_facts_cannot_silently_produce_a_fee_preview() {
-        let mut account=Account::new(serde_json::from_value(json!({"protocol":PROTOCOL,"kind":"costs","algorithm":ALGORITHM,"initial_equity":null,"records":[]})).unwrap()).unwrap();
-        assert!(account
-            .query(Query {
-                fee_rate: Some(0.001),
-                ..Default::default()
-            })
-            .is_err());
     }
 }

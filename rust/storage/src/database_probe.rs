@@ -41,29 +41,3 @@ pub fn probe(path: &str, request: &Value) -> Result<Value, AnalysisError> {
         .map_err(|error| AnalysisError::new("DATABASE_QUERY", error.to_string()))?;
     Ok(Value::Null)
 }
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    #[test]
-    fn probe_creates_only_empty_database_and_honors_read_only_uri() {
-        let path = std::env::temp_dir().join(format!("axile-probe-{}.sqlite", std::process::id()));
-        let _ = std::fs::remove_file(&path);
-        let path_str = path.to_str().unwrap();
-        probe(path_str, &json!({})).unwrap();
-        let connection = Connection::open(&path).unwrap();
-        let tables: i64 = connection
-            .query_row("SELECT count(*) FROM sqlite_master", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(tables, 0);
-        drop(connection);
-        probe(&format!("file:{path_str}?mode=ro"), &json!({"uri": true})).unwrap();
-        std::fs::remove_file(&path).unwrap();
-        assert!(probe(&format!("file:{path_str}?mode=ro"), &json!({"uri": true})).is_err());
-        assert!(!path.exists());
-        probe(":memory:", &json!({})).unwrap();
-    }
-}

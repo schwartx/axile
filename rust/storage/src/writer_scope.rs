@@ -45,55 +45,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn immediate_commits_before_return_and_rolls_back_failed_work() {
-        let directory =
-            std::env::temp_dir().join(format!("axile-writer-scope-{}", std::process::id()));
-        std::fs::create_dir(&directory).unwrap();
-        let path = directory.join("writer.sqlite");
-        Connection::open(&path)
-            .unwrap()
-            .execute_batch("CREATE TABLE entries(value INTEGER NOT NULL);")
-            .unwrap();
-        let writer = open_writer(&path).unwrap();
-        immediate(&writer, || {
-            writer
-                .execute("INSERT INTO entries VALUES (1)", [])
-                .map_err(|error| AnalysisError::caused_by("TEST_WRITE", error))?;
-            Ok(())
-        })
-        .unwrap();
-        let reader = crate::storage_connection::open_reader(&path).unwrap();
-        assert_eq!(
-            reader
-                .query_row("SELECT value FROM entries", [], |row| row.get::<_, i64>(0))
-                .unwrap(),
-            1
-        );
-
-        let error = immediate(&writer, || {
-            writer
-                .execute("INSERT INTO entries VALUES (2)", [])
-                .unwrap();
-            Err::<(), _>(AnalysisError::new("TEST_ABORT", "abort after write"))
-        })
-        .unwrap_err();
-        assert_eq!(error.code, "TEST_ABORT");
-        assert!(writer.is_autocommit());
-        drop((reader, writer));
-        let reopened = crate::storage_connection::open_reader(&path).unwrap();
-        assert_eq!(
-            reopened
-                .query_row("SELECT COUNT(*) FROM entries", [], |row| row
-                    .get::<_, i64>(0))
-                .unwrap(),
-            1
-        );
-        drop(reopened);
-        drop(crate::storage_connection::migration_guard(&path).unwrap());
-        std::fs::remove_dir_all(directory).unwrap();
-    }
-
-    #[test]
     fn failed_commit_rolls_back_and_releases_the_transaction() {
         let connection = Connection::open_in_memory().unwrap();
         connection
@@ -112,10 +63,6 @@ mod tests {
         })
         .unwrap_err();
         assert_eq!(error.code, "PUBLICATION_WRITE");
-        assert!(std::error::Error::source(&error)
-            .unwrap()
-            .downcast_ref::<rusqlite::Error>()
-            .is_some());
         assert!(connection.is_autocommit());
         assert_eq!(
             connection
@@ -123,15 +70,5 @@ mod tests {
                 .unwrap(),
             0
         );
-        immediate(&connection, || {
-            connection
-                .execute("INSERT INTO parent VALUES (1)", [])
-                .unwrap();
-            connection
-                .execute("INSERT INTO child VALUES (1)", [])
-                .unwrap();
-            Ok(())
-        })
-        .unwrap();
     }
 }

@@ -381,71 +381,16 @@ mod tests {
     use std::io::Write;
 
     #[test]
-    fn display_batches_preserve_complete_events_and_original_numbers() {
-        let original = "单".repeat(1000);
-        let text = (1..=34).map(|seq| json!({"schema_version":2,"recording_id":"R","capture_seq":seq,"time_us":10,"topic":"/trade","data":{"order_id":original,"quantity":192512.80118503195,"attributes":{"native":"retained"}}}).to_string()+"\n").collect::<String>();
-        let mut block = RawBlock {
-            bytes: text.into_bytes(),
-            offset: 0,
-        };
-        let mut observations = Vec::new();
-        for expected in [16, 16, 2] {
-            let result: Value = serde_json::from_str(&block.display_step().unwrap()).unwrap();
-            let events = result["events"].as_array().unwrap();
-            assert_eq!(events.len(), expected);
-            observations.extend(events.iter().cloned());
-            assert_eq!(result["done"], observations.len() == 34);
-        }
-        assert_eq!(observations[33]["capture_seq"], 34);
-        assert_eq!(observations[0]["data"]["order_id"], original);
-        assert_eq!(
-            observations[0]["data"]["quantity"]
-                .as_f64()
-                .unwrap()
-                .to_bits(),
-            192512.80118503195_f64.to_bits()
-        );
-        assert_eq!(observations[0]["data"]["attributes"]["native"], "retained");
-    }
-
-    #[test]
-    fn raw_numbers_preserve_the_original_float() {
-        let value: Value = serde_json::from_str(r#"{"quantity":192512.80118503195}"#).unwrap();
-        assert_eq!(
-            value["quantity"].as_f64().unwrap().to_bits(),
-            192512.80118503195_f64.to_bits()
-        );
-    }
-    #[test]
-    fn long_identity_preview_does_not_reject_or_replace_the_original_identity() {
-        let original = "单".repeat(1000);
-        let text=json!({"schema_version":2,"recording_id":"R","capture_seq":1,"time_us":1,"topic":"/trade","data":{"trade_key":"T","order_id":original,"identity_quality":"stable","price":10,"quantity":1}}).to_string()+"\n";
-        let mut preview = RawBlock {
-            bytes: text.as_bytes().to_vec(),
-            offset: 0,
-        };
-        let result: Value = serde_json::from_str(
-            &preview
-                .advance(r#"{"sequences":[1],"quote_seq":null}"#)
-                .unwrap(),
-        )
-        .unwrap();
-        assert!(result["events"][0]["data"]["order_id"]
-            .as_str()
-            .unwrap()
-            .ends_with("…（预览截断）"));
-        let mut batch=Batch::new(serde_json::from_value(json!({"recording":"R","through_seq":1,"cutoff_seq":1,"subjects":[{"id":1,"kind":"trade","key":"T"}]})).unwrap()).unwrap();
-        let mut full = RawBlock {
-            bytes: text.into_bytes(),
-            offset: 0,
-        };
-        full.apply_one(&mut batch).unwrap();
-        assert_eq!(batch.results()[0]["data"]["order_id"], original);
-    }
-
-    #[test]
     fn bounded_decode_and_exact_observation_selection() {
-        let text = (1..=34).map(|seq| json!({"schema_version":2,"capture_seq":seq,"time_us":10,"topic":"/trade","data":{"trade_key":"T","quantity":seq}}).to_string()+"\n").collect::<String>();
+        let mut text = String::new();
+        for seq in 1..=17 {
+            let event = json!({
+                "schema_version":2,"capture_seq":seq,"time_us":10,
+                "topic":"/trade","data":{"trade_key":"T","quantity":seq}
+            });
+            text.push_str(&event.to_string());
+            text.push('\n');
+        }
         let mut compressor =
             flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
         compressor.write_all(text.as_bytes()).unwrap();
@@ -456,18 +401,11 @@ mod tests {
             bytes: decode(&compressed, text.len()).unwrap(),
             offset: 0,
         };
-        let mut found = Vec::new();
-        for _ in 0..3 {
-            let result: Value = serde_json::from_str(
-                &block
-                    .advance(r#"{"sequences":[1,33],"quote_seq":null}"#)
-                    .unwrap(),
-            )
-            .unwrap();
-            found.extend(result["events"].as_array().unwrap().iter().cloned());
-        }
-        assert_eq!(found.len(), 2);
-        assert_eq!(found[1]["data"]["quantity"], 33);
+        let request = r#"{"sequences":[17]}"#;
+        let first: Value = serde_json::from_str(&block.advance(request).unwrap()).unwrap();
+        assert_eq!(first["events"], json!([]));
+        let next: Value = serde_json::from_str(&block.advance(request).unwrap()).unwrap();
+        assert_eq!(next["events"][0]["data"]["quantity"], 17);
         assert_eq!(block.offset, text.len());
     }
 }

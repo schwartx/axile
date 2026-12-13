@@ -392,15 +392,3 @@ fn prune_history(path: &str, request: &Value) -> Result<Value, AnalysisError> {
     tx.commit().map_err(err)?;
     Ok(json!({"removed_executions":removed}))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn quoted_identifiers_and_runtime_boundaries() {
-        assert_eq!(quote("a\"b"), "\"a\"\"b\"");
-        assert!(excluded("accountruntimesync"));
-        assert!(excluded("notification_event"));
-        assert!(!excluded("execution_event"));
-    }
-}

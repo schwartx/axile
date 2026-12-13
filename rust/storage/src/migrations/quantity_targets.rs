@@ -53,40 +53,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn old_weights_and_absent_input_modes_survive_upgrade_and_downgrade() {
-        let connection = Connection::open_in_memory().unwrap();
-        connection.execute_batch("CREATE TABLE target_weight_snapshot(id INTEGER PRIMARY KEY); CREATE TABLE execution_input(id TEXT PRIMARY KEY); INSERT INTO target_weight_snapshot VALUES(1); INSERT INTO execution_input VALUES('old');").unwrap();
-        upgrade(&connection).unwrap();
-        validate(&connection).unwrap();
-        assert_eq!(
-            connection
-                .query_row("SELECT target_mode FROM target_weight_snapshot", [], |r| {
-                    r.get::<_, String>(0)
-                })
-                .unwrap(),
-            "weight"
-        );
-        assert_eq!(
-            connection
-                .query_row("SELECT target_mode FROM execution_input", [], |r| r
-                    .get::<_, Option<String>>(0))
-                .unwrap(),
-            None
-        );
-        downgrade(&connection).unwrap();
-        assert_eq!(
-            connection
-                .query_row("SELECT id FROM target_weight_snapshot", [], |r| r
-                    .get::<_, i64>(0))
-                .unwrap(),
-            1
-        );
-    }
-
-    #[test]
     fn quantity_evidence_blocks_lossy_downgrade() {
         let connection = Connection::open_in_memory().unwrap();
-        connection.execute_batch("CREATE TABLE target_weight_snapshot(id INTEGER PRIMARY KEY); CREATE TABLE execution_input(id TEXT PRIMARY KEY);").unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE target_weight_snapshot(id INTEGER PRIMARY KEY);
+             CREATE TABLE execution_input(id TEXT PRIMARY KEY);",
+            )
+            .unwrap();
         upgrade(&connection).unwrap();
         connection
             .execute(

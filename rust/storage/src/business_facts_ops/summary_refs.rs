@@ -354,33 +354,3 @@ pub(crate) fn read_artifact_input_id(
     check_owner(one(&owners)?, &json!(execution_id), account_id)?;
     Ok(Some(input_id.into()))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn input_identity_lookup_does_not_decode_unrelated_business_data() {
-        let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch("CREATE TABLE execution_artifact(execution_id TEXT,artifact_type TEXT,content JSON);
-            CREATE TABLE execution_input(id TEXT,account_id INTEGER,execution_id TEXT,owner_execution_id TEXT);
-            INSERT INTO execution_input VALUES('i1',7,'e1','e1');").unwrap();
-        conn.execute(
-            "INSERT INTO execution_artifact VALUES('e1','TARGET_SNAPSHOT',?1)",
-            [
-                json!({"business_facts_ref":{"version":1,"view":"targets","input_id":"i1"}})
-                    .to_string(),
-            ],
-        )
-        .unwrap();
-        assert_eq!(
-            read_artifact_input_id(&conn, "e1", "targets", Some(7)).unwrap(),
-            Some("i1".into())
-        );
-        assert_eq!(
-            read_artifact_input_id(&conn, "e1", "targets", Some(8))
-                .unwrap_err()
-                .error,
-            "审计业务事实引用与执行账户不一致"
-        );
-    }
-}

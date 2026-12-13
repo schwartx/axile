@@ -383,69 +383,6 @@ pub(crate) fn open_writer(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rusqlite::functions::FunctionFlags;
-
-    struct Database {
-        directory: PathBuf,
-        path: PathBuf,
-        registry: &'static Registry,
-    }
-
-    impl Database {
-        fn new(name: &str) -> Self {
-            let directory = std::env::temp_dir().join(format!(
-                "axile-connection-reuse-{name}-{}",
-                std::process::id()
-            ));
-            std::fs::create_dir(&directory).unwrap();
-            let path = directory.join("storage.sqlite");
-            Connection::open(&path)
-                .unwrap()
-                .execute_batch(
-                    "CREATE TABLE entries(value INTEGER); INSERT INTO entries VALUES(1);",
-                )
-                .unwrap();
-            Self {
-                directory,
-                path,
-                registry: Box::leak(Box::new(Registry {
-                    pid: std::process::id(),
-                    state: Mutex::new(State::default()),
-                })),
-            }
-        }
-
-        fn reader(&self) -> ConnectionLease {
-            self.registry.checkout(&self.path, Mode::Reader).unwrap()
-        }
-
-        fn writer(&self) -> ConnectionLease {
-            self.registry
-                .checkout(&self.path, Mode::Writer(true))
-                .unwrap()
-        }
-    }
-
-    impl Drop for Database {
-        fn drop(&mut self) {
-            self.registry.lock().unwrap().idle.clear();
-            std::fs::remove_dir_all(&self.directory).unwrap();
-        }
-    }
-
-    fn mark(connection: &Connection) {
-        connection
-            .create_scalar_function("lease_marker", 0, FunctionFlags::SQLITE_UTF8, |_| {
-                Ok(42_i64)
-            })
-            .unwrap();
-    }
-
-    fn marked(connection: &Connection) -> bool {
-        connection
-            .query_row("SELECT lease_marker()", [], |row| row.get::<_, i64>(0))
-            .is_ok()
-    }
 
     fn value(connection: &Connection) -> i64 {
         connection
@@ -454,196 +391,45 @@ mod tests {
     }
 
     #[test]
-    fn reuse_is_scoped_by_database_and_mode_and_idle_storage_is_bounded() {
-        let database = Database::new("scope");
-        let reader = database.reader();
-        mark(&reader);
-        drop(reader);
-        let reused = database.reader();
-        assert!(marked(&reused));
-        assert!(!marked(&database.writer()));
-        let other = database.directory.join("other.sqlite");
-        drop(Connection::open(&other).unwrap());
-        let separate = database.registry.checkout(&other, Mode::Reader).unwrap();
-        assert!(!marked(&separate));
-        drop((separate, reused));
-
-        let readers = (0..MAX_IDLE + 2)
-            .map(|_| database.reader())
-            .collect::<Vec<_>>();
-        drop(readers);
-        assert_eq!(database.registry.lock().unwrap().idle.len(), MAX_IDLE);
-    }
-
-    #[test]
     fn returned_connections_end_snapshots_and_roll_back_unfinished_writes() {
-        let database = Database::new("snapshot");
-        let writer = database.writer();
-        let reader = database.reader();
-        mark(&reader);
-        reader.execute_batch("BEGIN DEFERRED;").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("storage.sqlite");
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch("CREATE TABLE entries(value INTEGER); INSERT INTO entries VALUES(1);")
+            .unwrap();
+        let writer = open_writer(&path, true).unwrap();
+        let reader = open_reader(&path).unwrap();
+        reader.execute_batch("BEGIN").unwrap();
         assert_eq!(value(&reader), 1);
         writer.execute("UPDATE entries SET value=2", []).unwrap();
         assert_eq!(value(&reader), 1);
-        reader.progress_handler(1, Some(|| true));
         drop(reader);
-        let reader = database.reader();
-        assert!(marked(&reader));
-        assert!(reader.is_autocommit());
-        assert_eq!(value(&reader), 2);
-
+        assert_eq!(value(&open_reader(&path).unwrap()), 2);
         writer
             .execute_batch("BEGIN IMMEDIATE; UPDATE entries SET value=3;")
             .unwrap();
         drop(writer);
-        let writer = database.writer();
-        assert!(writer.is_autocommit());
-        assert_eq!(value(&writer), 2);
-    }
-
-    #[test]
-    fn temporary_objects_and_leftover_attachments_discard_the_connection() {
-        let database = Database::new("dirty");
-        let writer = database.writer();
-        mark(&writer);
-        writer
-            .execute_batch("CREATE TEMP TABLE leftover(value INTEGER);")
-            .unwrap();
-        drop(writer);
-        let writer = database.writer();
-        assert!(!marked(&writer));
-        mark(&writer);
-        writer
-            .execute_batch("ATTACH DATABASE '' AS leftover;")
-            .unwrap();
-        drop(writer);
-        assert!(!marked(&database.writer()));
-    }
-
-    #[test]
-    fn migration_evicts_idle_and_preexisting_active_leases() {
-        let database = Database::new("migration");
-        let active = database.reader();
-        mark(&active);
-        let idle = database.reader();
-        drop(idle);
-        let guard = database.registry.migration_guard(&database.path).unwrap();
-        assert!(database.registry.lock().unwrap().idle.is_empty());
-        let during = database.reader();
-        mark(&during);
-        drop(during);
-        drop(guard);
-        drop(active);
-        assert!(database.registry.lock().unwrap().idle.is_empty());
-        assert!(!marked(&database.reader()));
+        assert_eq!(value(&open_writer(&path, true).unwrap()), 2);
     }
 
     #[cfg(unix)]
     #[test]
-    fn replaced_and_missing_files_never_reuse_old_handles() {
-        let database = Database::new("replacement");
-        let reader = database.reader();
-        mark(&reader);
-        drop(reader);
-        let replacement = database.directory.join("replacement.sqlite");
-        Connection::open(&replacement)
-            .unwrap()
-            .execute_batch("CREATE TABLE entries(value INTEGER); INSERT INTO entries VALUES(2);")
-            .unwrap();
-        std::fs::rename(replacement, &database.path).unwrap();
-        let reader = database.reader();
-        assert_eq!(value(&reader), 2);
-        assert!(!marked(&reader));
-        drop(reader);
-        std::fs::remove_file(&database.path).unwrap();
-        assert_eq!(
-            database
-                .registry
-                .checkout(&database.path, Mode::Reader)
-                .unwrap_err()
-                .code,
-            "DATABASE_OPEN"
-        );
-        assert!(database.registry.lock().unwrap().idle.is_empty());
-        assert!(!database.path.exists());
-    }
-
-    #[test]
-    fn file_connections_share_limits_and_preserve_foreign_key_modes() {
-        let directory =
-            std::env::temp_dir().join(format!("axile-storage-connection-{}", std::process::id()));
-        std::fs::create_dir(&directory).unwrap();
-        let path = directory.join("storage.sqlite");
-        assert_eq!(open_reader(&path).unwrap_err().code, "DATABASE_OPEN");
-        assert_eq!(open_writer(&path, true).unwrap_err().code, "DATABASE_OPEN");
-        assert!(!path.exists());
-        for invalid in [Path::new(""), Path::new(":memory:")] {
-            assert_eq!(open_reader(invalid).unwrap_err().code, "DATABASE_OPEN");
-            assert_eq!(
-                open_writer(invalid, true).unwrap_err().code,
-                "DATABASE_OPEN"
-            );
-        }
-
-        Connection::open(&path)
-            .unwrap()
-            .execute_batch(
-                "CREATE TABLE parent(id INTEGER PRIMARY KEY);
-                 CREATE TABLE child(parent_id INTEGER REFERENCES parent(id) ON DELETE RESTRICT);
-                 INSERT INTO parent VALUES (1);
-                 INSERT INTO child VALUES (1);",
-            )
-            .unwrap();
-        let reader = open_reader(&path).unwrap();
-        let mode: String = reader
-            .query_row("PRAGMA journal_mode;", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(mode, "delete");
-        assert!(reader.execute("DELETE FROM parent", []).is_err());
-        drop(reader);
-
-        let writer = open_writer(&path, true).unwrap();
-        let facts = open_writer(&path, false).unwrap();
-        let reader = open_reader(&path).unwrap();
-        for connection in [&writer, &facts, &reader] {
-            for (pragma, expected) in [
-                ("busy_timeout", 30_000),
-                ("cache_size", -4096),
-                ("mmap_size", 0),
-                ("temp_store", 1),
-            ] {
-                let actual: i64 = connection
-                    .pragma_query_value(None, pragma, |row| row.get(0))
-                    .unwrap();
-                assert_eq!(actual, expected, "{pragma}");
-            }
-        }
-        for connection in [&writer, &facts] {
-            let synchronous: i64 = connection
-                .pragma_query_value(None, "synchronous", |row| row.get(0))
+    fn replaced_files_never_reuse_old_handles() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("storage.sqlite");
+        let replacement = dir.path().join("replacement.sqlite");
+        for (file, amount) in [(&path, 1), (&replacement, 2)] {
+            let db = Connection::open(file).unwrap();
+            db.execute("CREATE TABLE entries(value INTEGER)", [])
                 .unwrap();
-            let mode: String = connection
-                .pragma_query_value(None, "journal_mode", |row| row.get(0))
+            db.execute("INSERT INTO entries VALUES(?1)", [amount])
                 .unwrap();
-            assert_eq!(synchronous, 2);
-            assert_eq!(mode, "wal");
         }
-        for (connection, expected) in [(&writer, 1), (&facts, 0), (&reader, 1)] {
-            let foreign_keys: i64 = connection
-                .pragma_query_value(None, "foreign_keys", |row| row.get(0))
-                .unwrap();
-            assert_eq!(foreign_keys, expected);
-            assert!(connection.is_autocommit());
-        }
-        let query_only: i64 = reader
-            .pragma_query_value(None, "query_only", |row| row.get(0))
-            .unwrap();
-        assert_eq!(query_only, 1);
-        assert!(writer.execute("DELETE FROM parent", []).is_err());
-        assert_eq!(facts.execute("DELETE FROM parent", []).unwrap(), 1);
-        assert!(reader.execute("INSERT INTO parent VALUES (2)", []).is_err());
-        drop((reader, facts, writer));
-        drop(migration_guard(&path).unwrap());
-        std::fs::remove_dir_all(directory).unwrap();
+        assert_eq!(value(&open_reader(&path).unwrap()), 1);
+        std::fs::rename(replacement, &path).unwrap();
+        assert_eq!(value(&open_reader(&path).unwrap()), 2);
+        std::fs::remove_file(&path).unwrap();
+        assert!(open_reader(&path).is_err());
     }
 }

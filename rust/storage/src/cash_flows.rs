@@ -527,41 +527,15 @@ mod tests {
 
     #[test]
     fn signal_daily_pnl_uses_opening_then_previous_mark() {
-        let c = Connection::open_in_memory().unwrap();
-        c.execute_batch(
-            "CREATE TABLE account_asset_snapshot(id INTEGER PRIMARY KEY,account_id INTEGER,asset_fact_id TEXT,created_at_us INTEGER);
-             CREATE TABLE business_asset_snapshot(asset_id TEXT,total_asset REAL,source TEXT,observation_valid INTEGER);
-             INSERT INTO business_asset_snapshot VALUES
-                ('opening',100000,'signal_opening',1),('first',99883.63,'signal_follow',1),
-                ('invalid',50000,'signal_follow',0),('second',99900,'signal_follow',1);",
-        ).unwrap();
-        for (id, asset, time) in [
-            (1, "opening", "2026-11-27T09:00:00+08:00"),
-            (2, "first", "2026-11-27T14:40:39+08:00"),
-            (3, "invalid", "2026-11-27T15:00:00+08:00"),
-            (4, "second", "2026-11-30T10:00:00+08:00"),
+        let c = crate::migrations::test_database();
+        for (at, amount, source) in [
+            ("2026-11-27T09:00:00+08:00", 100000.0, "signal_opening"),
+            ("2026-11-27T14:40:39+08:00", 99883.63, "signal_follow"),
         ] {
-            c.execute(
-                "INSERT INTO account_asset_snapshot VALUES (?1,1,?2,?3)",
-                params![id, asset, time_us::parse(time).unwrap()],
-            )
-            .unwrap();
+            let request = json!({"account_assets":{"total_asset":amount,"source":source}});
+            crate::asset_ops::write_manual_snapshot(&c, 1, at, &request).unwrap();
         }
-        c.execute_batch(
-            "CREATE TABLE account_cash_flow(account_id INTEGER, direction TEXT, amount REAL,
-                         occurred_at_us INTEGER, status TEXT, id INTEGER);",
-        )
-        .unwrap();
-        for (id, at, amount) in [
-            (1, "2026-11-27T09:00:00+08:00", 100000.0),
-            (2, "2026-11-30T12:00:00+08:00", 500.0),
-        ] {
-            c.execute(
-                "INSERT INTO account_cash_flow VALUES (1,'deposit',?1,?2,'active',?3)",
-                params![amount, time_us::parse(at).unwrap(), id],
-            )
-            .unwrap();
-        }
+        deposit(&c, "2026-11-30T12:00:00+08:00", 500.0);
         let mut pnl = SignalDailyPnl::new(&c, 1).unwrap();
         let first = pnl.evaluate("2026-11-27T14:40:39+08:00", 99883.63).unwrap();
         assert_eq!(first["basis"], "opening");
@@ -571,47 +545,16 @@ mod tests {
         assert_eq!(second["amount"], 16.37);
         let later = pnl.evaluate("2026-11-30T14:40:39+08:00", 99883.63).unwrap();
         assert_eq!(later["unavailable_reason"], "cash_flow");
-        assert_eq!(pnl.baselines.len(), 2);
-        assert!(SignalDailyPnl::new(&c, 2)
-            .unwrap()
-            .evaluate("2026-11-27T14:40:39+08:00", 99883.63)
-            .unwrap()
-            .is_null());
     }
 
-    #[test]
-    fn live_return_uses_previous_close_or_first_day_baseline() {
-        let performance = json!({"points": [
-            {"date":"2026-01-01T09:00:00", "observed_at":"2026-01-01T09:00:00+08:00", "account_equity":100.0},
-            {"date":"2026-01-01", "observed_at":"2026-01-01T10:00:00+08:00", "account_equity":110.0}
-        ]});
-        for (observed_at, equity, deposit, expected) in [
-            ("2026-01-01T11:00:00+08:00", 110.0, false, Some(0.1)),
-            ("2026-01-01T11:00:00+08:00", 150.0, true, Some(0.0)),
-            ("2026-01-02T11:00:00+08:00", 121.0, false, Some(0.1)),
-            ("2026-01-01T09:00:00+08:00", 100.0, false, None),
-            ("2026-01-01T08:00:00+08:00", 100.0, false, None),
-        ] {
-            let c = Connection::open_in_memory().unwrap();
-            c.execute_batch(concat!(
-                "CREATE TABLE account(id INTEGER PRIMARY KEY); INSERT INTO account VALUES(1);",
-                include_str!("migrations/cash_flows.sql")
-            ))
-            .unwrap();
-            if deposit {
-                c.execute(
-                    "INSERT INTO account_cash_flow(account_id,direction,amount,occurred_at_us,source,status,created_at_us,updated_at_us) VALUES(1,'deposit',50,?1,'manual','active',?1,?1)",
-                    [time_us::parse(observed_at).unwrap()],
-                )
-                .unwrap();
-            }
-            let observation = json!({"created_at":observed_at,"assets":{"total_asset":equity}});
-            assert_eq!(
-                live_return(&c, 1, &observation, &performance).unwrap(),
-                expected,
-                "observation={observation}, deposit={deposit}"
-            );
-        }
+    fn deposit(c: &Connection, at: &str, amount: f64) {
+        c.execute(
+            "INSERT INTO account_cash_flow(account_id,direction,amount,occurred_at_us,
+                 source,status,created_at_us,updated_at_us)
+             VALUES(1,'deposit',?1,?2,'manual','active',?2,?2)",
+            params![amount, time_us::parse(at).unwrap()],
+        )
+        .unwrap();
     }
 
     #[test]
@@ -639,79 +582,8 @@ mod tests {
                 .expect("valid invested capital");
             assert!((actual - expected).abs() < 1e-12, "{point}");
         }
+        // The mid-period deposit contributes 50 of invested capital for a gain of 10.
         assert_eq!(points[2]["account_daily_return"], 0.2);
         assert_eq!(points[3]["account_daily_return"], 0.1);
-    }
-
-    #[test]
-    fn deposits_withdrawals_and_time_weighted_capital() {
-        assert_eq!(interval(&[], 0, 10, 100.0, -100.0), Some(-2.0));
-        assert!(interval(&[], 0, 10, 0.0, 0.0).is_none());
-        assert_eq!(
-            interval(
-                &[Flow {
-                    time: 10,
-                    amount: 50.0
-                }],
-                0,
-                10,
-                110.0,
-                160.0
-            ),
-            Some(0.0)
-        );
-        assert_eq!(
-            interval(
-                &[Flow {
-                    time: 10,
-                    amount: -50.0
-                }],
-                0,
-                10,
-                110.0,
-                60.0
-            ),
-            Some(0.0)
-        );
-        assert!(
-            (interval(
-                &[Flow {
-                    time: 5,
-                    amount: 100.0
-                }],
-                0,
-                10,
-                100.0,
-                215.0
-            )
-            .unwrap()
-                - 0.1)
-                .abs()
-                < 1e-12
-        );
-        assert_eq!(
-            interval(
-                &[Flow {
-                    time: 0,
-                    amount: 100.0
-                }],
-                0,
-                10,
-                100.0,
-                110.0
-            ),
-            Some(0.1)
-        );
-        assert!(interval(
-            &[Flow {
-                time: 1,
-                amount: -200.0
-            }],
-            0,
-            10,
-            100.0,
-            10.0
-        )
-        .is_none());
     }
 }

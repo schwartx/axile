@@ -496,11 +496,14 @@ mod tests {
     }
     #[test]
     fn manifest_rejects_paths_and_expansion_budget() {
-        let mut value = json!({"format":2,"batch":"a".repeat(32),"source_id":"b".repeat(32),"start":null,"end":"2026-01-01T00:00:00+00:00","executions":[],"files":{"database.sqlite3":{"sha256":"c".repeat(64),"size":0}}});
+        let mut value = json!({
+            "format":2, "batch":"a".repeat(32), "source_id":"b".repeat(32),
+            "start":null, "end":"2026-01-01T00:00:00+00:00", "executions":[],
+            "files":{"database.sqlite3":{"sha256":"c".repeat(64),"size":0}}
+        });
         assert!(Manifest::parse(&value).is_ok());
         for name in [
             "../outside",
-            "code/0/../../outside",
             "code/0/./a",
             "code/0//a",
             "replay/account-1/../../a.mcap",

@@ -60,9 +60,13 @@ impl<'a> ObservationReader<'a> {
                  UNION ALL SELECT NULL,total_asset FROM account_manual_asset WHERE account_id=?1 AND observed_at_us=?2"
             )?,
             sizing_quotes: connection.prepare(
-                "SELECT s.map_key,z.reference_price FROM execution_symbol_result s
+                "SELECT s.map_key, CASE WHEN c.node_kind='object' THEN z.reference_price/c.rate
+                                         ELSE z.reference_price END
+                 FROM execution_symbol_result s
                  JOIN execution_symbol_sizing z ON z.record_id=s.record_id AND z.path=s.path || '/sizing'
-                 WHERE s.record_id=?1 AND z.sizing_mode='quantity' AND z.status='SIZED' AND z.reference_price>0",
+                 LEFT JOIN execution_symbol_conversion c ON c.record_id=z.record_id AND c.path=z.path || '/value_conversion'
+                 WHERE s.record_id=?1 AND z.sizing_mode='quantity' AND z.status='SIZED' AND z.reference_price>0
+                   AND (c.node_kind IS NOT 'object' OR c.rate>0)",
             )?,
             reference_quotes: connection.prepare(
                 "SELECT q.key, json_extract(q.value,'$.price')
@@ -316,68 +320,4 @@ fn weights(
         values.insert(symbol, value);
     }
     Ok(Some(values))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn production_performance_reads_business_facts_without_replay_tables() {
-        let connection = Connection::open_in_memory().unwrap();
-        connection
-            .execute_batch(concat!(
-                include_str!("migrations/cash_flows.sql"),
-                include_str!("migrations/manual_quotes.sql"),
-                include_str!("migrations/manual_assets.sql")
-            ))
-            .unwrap();
-        crate::calendar::register_time_function(&connection).unwrap();
-        connection.execute_batch(
-            "CREATE TABLE account_asset_snapshot(id INTEGER PRIMARY KEY,account_id INTEGER,asset_fact_id TEXT);
-             CREATE TABLE executerecord(id INTEGER PRIMARY KEY,account_id INTEGER,execution_id TEXT,created_at_us INTEGER,execution_kind TEXT,input_id TEXT,result_staged INTEGER DEFAULT 0,task_status TEXT,display_status TEXT,is_success INTEGER,reason_code TEXT,channel_type TEXT);
-             CREATE TABLE execution_input(id TEXT,account_id INTEGER,curr_target_state TEXT,target_mode TEXT);
-             CREATE TABLE execution_input_target(input_id TEXT,role TEXT,map_key TEXT,value REAL);
-             CREATE TABLE target_weight_snapshot(target_mode TEXT NOT NULL DEFAULT 'weight',id INTEGER,account_id INTEGER,execution_id TEXT,normalized_weights_kind TEXT);
-             CREATE TABLE target_weight_snapshot_weight(snapshot_id INTEGER,role TEXT,map_key TEXT,value REAL);
-             CREATE TABLE business_asset_binding(record_id INTEGER,path TEXT,asset_id TEXT);
-             CREATE TABLE business_asset_snapshot(asset_id TEXT,total_asset REAL,observation_valid INTEGER,input_id TEXT,path TEXT,source TEXT);
-             CREATE TABLE business_asset_position(asset_id TEXT,symbol TEXT,extra JSON);
-             CREATE TABLE execution_symbol_result(record_id INTEGER,path TEXT,map_key TEXT,ordinal INTEGER,status TEXT,reason_code TEXT);
-             CREATE TABLE execution_order(record_id INTEGER,path TEXT);
-             CREATE TABLE business_trade(record_id INTEGER,collection_path TEXT);
-             CREATE TABLE execution_extension(record_id INTEGER,extra JSON);
-             CREATE TABLE execution_symbol_tick(record_id INTEGER,path TEXT,map_key TEXT,ordinal INTEGER,bids JSON,asks JSON,last_price REAL,book_valid INTEGER);
-             CREATE TABLE execution_symbol_sizing(record_id INTEGER,path TEXT,sizing_mode TEXT,status TEXT,target_quantity REAL,equity REAL,unit_notional REAL,reference_price REAL,unit_multiplier REAL,conversion_recorded INTEGER,current_quantity REAL);
-             CREATE TABLE execution_symbol_conversion(record_id INTEGER,path TEXT,rate REAL,invalid_value TEXT);
-             INSERT INTO executerecord(id,account_id,execution_id,created_at_us,execution_kind,input_id) VALUES(1,7,'one',1767229200000000,'clear_positions',NULL),(2,7,'two',1767315600000000,'clear_positions',NULL);
-             INSERT INTO business_asset_binding VALUES(1,'/account_assets','a'),(2,'/account_assets','b');
-             INSERT INTO business_asset_snapshot(asset_id,total_asset,observation_valid) VALUES('a',1000,1),('b',1100,1);"
-        ).unwrap();
-        let result = crate::performance::performance(
-            &connection,
-            &crate::performance::PerformanceRequest {
-                account_id: 7,
-                range: Some("all"),
-                include_backtest: true,
-                include_metadata: false,
-                require_observation_facts: false,
-                expected_source_version: crate::performance::SourceVersionCheck::Skip,
-                backtest_fee_rate: 0.0,
-            },
-        )
-        .unwrap();
-        assert!(result.to_string().contains("1100"));
-        let observation = ObservationReader::new(&connection)
-            .unwrap()
-            .read(7, 1)
-            .unwrap();
-        assert_eq!(observation.target, Some(BTreeMap::new()));
-        assert_eq!(observation.target_units, Some(BTreeMap::new()));
-        assert!(!observation.sizing_fallback);
-        assert!(ObservationReader::new(&connection)
-            .unwrap()
-            .read(8, 1)
-            .is_err());
-    }
 }

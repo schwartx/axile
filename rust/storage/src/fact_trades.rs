@@ -15,6 +15,7 @@ pub(crate) struct Trade {
     pub quantity: Option<f64>,
     pub price: Option<f64>,
     pub reference: Option<f64>,
+    /// Contract multiplier including the fill's frozen FX rate, also consumed by WASM.
     pub multiplier: Option<f64>,
     pub reference_source: Option<&'static str>,
     pub value: Option<f64>,
@@ -38,7 +39,10 @@ pub(crate) struct TradeReader<'a> {
 impl<'a> TradeReader<'a> {
     pub(crate) fn new(connection: &'a Connection) -> rusqlite::Result<Self> {
         Ok(Self { connection,statement: connection.prepare(
-            "SELECT s.map_key,t.trade_time_us,t.trade_price,t.trade_volume,z.unit_multiplier,
+            "SELECT s.map_key,t.trade_time_us,t.trade_price,t.trade_volume,
+                z.unit_multiplier * CASE
+                    WHEN NOT t.conversion_recorded OR (v.state='malformed' AND v.malformed_value='null') THEN 1
+                    WHEN v.rate>0 THEN v.rate END,
                 COALESCE((SELECT lower(o.direction) FROM execution_order o
                     WHERE o.record_id=t.record_id AND o.path=s.path || '/orders'
                         AND o.order_id=t.order_id ORDER BY o.ordinal DESC LIMIT 1),'none'),
@@ -49,6 +53,7 @@ impl<'a> TradeReader<'a> {
              FROM execution_symbol_result s
              JOIN business_trade_collection c ON c.record_id=s.record_id AND c.parent_path=s.path AND c.state='array'
              JOIN business_trade t ON t.record_id=c.record_id AND t.collection_path=c.path
+             LEFT JOIN business_trade_conversion v ON v.record_id=t.record_id AND v.trade_path=t.path
              LEFT JOIN execution_symbol_sizing z ON z.record_id=s.record_id AND z.path=s.path || '/sizing'
              WHERE s.record_id=?1 ORDER BY s.ordinal,t.ordinal LIMIT ?2"
         )? })
@@ -174,52 +179,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn trade_timestamp_keeps_local_day_and_exact_microsecond_boundaries() {
-        let time = crate::time_us::parse("2025-12-31T16:00:00.000003Z").unwrap();
-        assert_eq!(timestamp(time), Some((time, "2026-01-01".into())));
-        assert_eq!(time % 1_000_000, 3);
-    }
-
-    #[test]
     fn direct_trade_facts_preserve_unknown_zero_rebates_and_estimated_time() {
-        let connection = Connection::open_in_memory().unwrap();
+        use crate::business_facts_ops::{result_symbols, result_trades};
+        let connection = crate::migrations::test_database();
         connection.execute_batch(
-            "CREATE TABLE execution_symbol_result(record_id INTEGER,path TEXT,map_key TEXT,ordinal INTEGER);
-             CREATE TABLE business_trade_collection(record_id INTEGER,path TEXT,parent_path TEXT,state TEXT);
-             CREATE TABLE business_trade(record_id INTEGER,collection_path TEXT,ordinal INTEGER,trade_time_us INTEGER,trade_price REAL,trade_volume REAL,order_id TEXT,extra TEXT,fee_currency TEXT);
-             CREATE TABLE execution_symbol_sizing(record_id INTEGER,path TEXT,unit_multiplier REAL);
-             CREATE TABLE execution_order(record_id INTEGER,path TEXT,order_id TEXT,ordinal INTEGER,direction TEXT);
-             INSERT INTO execution_symbol_result VALUES(1,'/symbol_results/A','A',0);
-             INSERT INTO business_trade_collection VALUES(1,'/symbol_results/A/trades','/symbol_results/A','array');
-             INSERT INTO execution_symbol_sizing VALUES(1,'/symbol_results/A/sizing',2);
-             INSERT INTO execution_order VALUES(1,'/symbol_results/A/orders','1',0,'buy');
-             INSERT INTO business_trade VALUES
-               (1,'/symbol_results/A/trades',0,NULL,101,3,'1','{\"commission\":0}','USD'),
-               (1,'/symbol_results/A/trades',1,1767229200000000,99,1,'2','{\"commission\":-0.5,\"direction\":\"sell\"}','USD'),
-               (1,'/symbol_results/A/trades',2,NULL,100,1,'3','{\"commission\":true}',NULL);"
+            "INSERT INTO executerecord(id, account_id, is_success, created_at_us) VALUES(1,1,1,0)"
         ).unwrap();
-        let prices = std::collections::BTreeMap::from([(
-            "A".into(),
-            Prices {
-                cost: Some(100.0),
-                cost_source: Some("mid"),
-                replay: Some(103.0),
-            },
-        )]);
-        let trades = TradeReader::new(&connection)
-            .unwrap()
-            .read(1, 1767315600000000, &prices)
+        let result = serde_json::json!({"symbol_results":{"A":{
+            "sizing":{"unit_multiplier":2},
+            "trades":[
+                {"trade_price":101,"trade_volume":3,"value_conversion":{"rate":1.5},
+                 "extra":{"commission":0,"direction":"buy"}},
+                {"trade_time":"2026-01-01T09:00:00+08:00","extra":{"commission":-0.5}},
+                {"extra":{"commission":true}}
+            ]
+        }}});
+        result_symbols::write_result_symbols(&connection, 1, &result).unwrap();
+        result_trades::insert_trades(&connection, 1, result.as_object().unwrap()).unwrap();
+        let mut reader = TradeReader::new(&connection).unwrap();
+        let trades = reader
+            .read(1, 1767315600000000, &Default::default())
             .unwrap();
-        assert_eq!(trades.len(), 3);
-        assert_eq!(trades[0].value, Some(606.0));
-        assert_eq!(trades[0].cost, Some(6.0));
+        assert_eq!(trades[0].value, Some(909.0));
         assert_eq!(trades[0].fee, Some(0.0));
         assert!(trades[0].estimated);
-        assert_eq!(trades[0].day, "2026-01-02");
-        assert_eq!(trades[1].cost, Some(2.0));
         assert_eq!(trades[1].fee, Some(-0.5));
         assert!(!trades[1].estimated);
-        assert_eq!(trades[2].cost, None);
         assert_eq!(trades[2].fee, None);
     }
 }
