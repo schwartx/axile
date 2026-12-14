@@ -10,7 +10,7 @@ import { clampViewport, intervalSelection, nearestIndex, pointTime, timeLabel, t
 import { rangeContributionRows, rangeExecutions, rangeZoom, type RangeCurve } from './rangeZoom'
 import { externalMarkers } from './externalTrades'
 import { ChartTradingOverlay } from './ChartTradingOverlay'
-import { drawExecutionMarkers, drawExecutionRing, drawSelectionGuide, useExecutionMarkerInteraction } from './executionMarkers'
+import { executionGroups, drawExecutionMarkers, drawExecutionRing, drawSelectionGuide, useExecutionMarkerInteraction } from './executionMarkers'
 import { amount } from '@/features/history/costs'
 import { returnColor } from '@/features/history/performance'
 import { createTimeScale, type TimeScale, type TimeScaleMode } from '@/features/history/timeScale'
@@ -55,17 +55,6 @@ export function ContributionChart({ rows, points, navigationDomain, rangeTarget,
     return { ...plot, bottom: plot.bottom + 12 }
   }, [plotBounds])
   const xAtTime = (time: number) => timeX(time, plotBounds(width), viewport, scale)
-  const { cursor, magnet, follow, pin, clear: clearExecutionCursor } = useExecutionMarkerInteraction(
-    visibleExecutions, viewport, markerBounds(width), xAtTime, !!visibleExecutions, setSelected,
-  )
-  useEffect(() => {
-    if (!visibleExecutions) { setSelected(null); clearExecutionCursor() }
-  }, [visibleExecutions, clearExecutionCursor])
-  useEffect(() => { setViewport(full); setHover(null); clearExecutionCursor() }, [full, scaleMode, clearExecutionCursor])
-  useEffect(() => { setSelected(null); setHover(null); clearExecutionCursor() }, [symbol, clearExecutionCursor])
-  useEffect(() => { setValueRange(null) }, [symbol])
-  const pinned = selected?.kind === 'execution' ? visibleExecutions?.find(row => row.record_id === selected.recordId) : null
-  const current = pinned ? nearestIndex(times, pinned.time_ms) : Math.min(hover ?? points.length - 1, points.length - 1)
   const axis = useMemo(() => valueRange ? rangedValueAxis(valueRange) : niceValueAxis(rows.flatMap(row => row.values.filter((value, i): value is number => value != null && (times[i] >= viewport.start && times[i] <= viewport.end || times[i] < viewport.start && (times[i + 1] ?? Infinity) >= viewport.start || times[i] > viewport.end && (times[i - 1] ?? -Infinity) <= viewport.end))), 1), [rows, times, viewport, valueRange])
   const segmented = rows.some(row => row.baselines.some(base => base != null && base > 0))
   const live = rows.find(row => row.symbol === 'actual')
@@ -82,6 +71,20 @@ export function ContributionChart({ rows, points, navigationDomain, rangeTarget,
     return { x, y: valueY(value + (neighbor - value) * fraction, axis, plot) }
   }, [viewport, plotBounds, scale, times, live, axis])
 
+  const groups = useMemo(() => visibleExecutions && width
+    ? executionGroups(visibleExecutions, markerBounds(width), row => markerPoint(row, width)) : [],
+  [visibleExecutions, width, markerBounds, markerPoint])
+  const { cursor, magnet, follow, pin, clear: clearExecutionCursor } = useExecutionMarkerInteraction(
+    visibleExecutions, viewport, markerBounds(width), xAtTime, !!visibleExecutions, setSelected, groups,
+  )
+  useEffect(() => {
+    if (!visibleExecutions) { setSelected(null); clearExecutionCursor() }
+  }, [visibleExecutions, clearExecutionCursor])
+  useEffect(() => { setViewport(full); setHover(null); clearExecutionCursor() }, [full, scaleMode, clearExecutionCursor])
+  useEffect(() => { setSelected(null); setHover(null); clearExecutionCursor() }, [symbol, clearExecutionCursor])
+  useEffect(() => { setValueRange(null) }, [symbol])
+  const pinned = selected?.kind === 'execution' ? visibleExecutions?.find(row => row.record_id === selected.recordId) : null
+  const current = pinned ? nearestIndex(times, pinned.time_ms) : Math.min(hover ?? points.length - 1, points.length - 1)
   const external = useMemo(() => executions?.visible ? externalMarkers(executions.trades, time_ms => {
     const point = markerPoint({ time_ms }, width)
     const plot = markerBounds(width)
@@ -136,8 +139,8 @@ export function ContributionChart({ rows, points, navigationDomain, rangeTarget,
       const window = zoom.viewport(progress)
       paintAxes(ctx, frame, window, zoom.scale, zoom.domain)
       paintCurves(ctx, frame, merged.rows, merged.times, window, zoom.scale)
-      if (markers) drawExecutionMarkers(ctx, markerBounds(frame.width), frame.theme, markers,
-        row => markerPoint(row, frame.width, window, zoom.scale, merged.times, targetLive))
+      if (markers) drawExecutionMarkers(ctx, frame.theme, executionGroups(markers, markerBounds(frame.width),
+        row => markerPoint(row, frame.width, window, zoom.scale, merged.times, targetLive)))
     } }
   }, [rangeTarget, rows, times, viewport, scaleMode, executions?.visible, executions?.rows, paintAxes, paintCurves, markerBounds, markerPoint])
   useEffect(() => { if (rangeTarget && !windowMotion) rangeTarget.finish() }, [rangeTarget, windowMotion])
@@ -146,12 +149,10 @@ export function ContributionChart({ rows, points, navigationDomain, rangeTarget,
     const ctx = prepareCanvas(canvas, frame.width, frame.height)
     if (!ctx) return
     const plot = plotBounds(frame.width)
-    if (visibleExecutions) drawExecutionMarkers(ctx, markerBounds(frame.width), frame.theme, visibleExecutions, row => markerPoint(row, frame.width))
-    const row = pinned ?? visibleExecutions?.find(row => row.record_id === magnet)
-    const point = row ? markerPoint(row, frame.width) : null
-    const marker = point && point.y >= plot.top && point.y <= markerBounds(frame.width).bottom ? point : null
+    drawExecutionMarkers(ctx, frame.theme, groups)
+    const marker = groups.find(g => g.rows.some(row => row.record_id === (pinned?.record_id ?? magnet)))
     if (pinned) {
-      if (marker) drawSelectionGuide(ctx, marker.x, plot.top, plot.bottom, frame.theme.accent)
+      if (marker) drawSelectionGuide(ctx, timeX(pinned.time_ms, plot, viewport, scale), plot.top, plot.bottom, frame.theme.accent)
       drawExecutionRing(ctx, marker, frame.theme, true)
       return
     }
@@ -159,9 +160,9 @@ export function ContributionChart({ rows, points, navigationDomain, rangeTarget,
     const time = cursor?.time ?? times[current]
     if ((!cursor && hover == null) || time < viewport.start || time > viewport.end) return
     const value = rows.length === 1 ? rows[0].values[current] : null
-    const y = cursor ? Math.min(cursor.y, plot.bottom) : value == null ? undefined : valueY(value, axis, plot)
+    const y = cursor ? (marker ? undefined : Math.min(cursor.y, plot.bottom)) : value == null ? undefined : valueY(value, axis, plot)
     drawCrosshair(ctx, plot, timeX(time, plot, viewport, scale), frame.theme.muted, y != null && y >= plot.top && y <= plot.bottom ? y : undefined)
-  }, [hover, current, rows, times, viewport, scale, axis, plotBounds, pinned, magnet, visibleExecutions, markerBounds, markerPoint, cursor])
+  }, [hover, current, rows, times, viewport, scale, axis, plotBounds, pinned, magnet, groups, cursor])
 
   const focusPoint = (index: number) => {
     setHover(index)
@@ -231,7 +232,7 @@ export function ContributionChart({ rows, points, navigationDomain, rangeTarget,
             && pin(cursor ?? { x: xAtTime(time), y: plotBounds(width).top, time })) event.preventDefault()
         },
       }}>
-      {width > 0 && executions && (visibleExecutions || !!external?.length) && <ChartTradingOverlay external={external} width={width} xAtTime={xAtTime} {...executions}
+      {width > 0 && executions && (visibleExecutions || !!external?.length) && <ChartTradingOverlay groups={groups} plotTop={axisPlot.top} plotBottom={axisPlot.bottom} external={external} width={width} xAtTime={xAtTime} {...executions}
         currency={currency ?? ''} cursor={cursor} selection={selected} onSelect={setSelected} onInspect={clearExecutionCursor} />}
       {executions && <ValueAxisZoom key={symbol} label="毛盈亏贡献轴缩放" testId="contribution-axis"
         top={axisPlot.top} height={axisPlot.bottom - axisPlot.top} width={width - axisPlot.right}

@@ -25,7 +25,7 @@ export function externalMarkers(trades: RepairTrade[] | undefined, project: (tim
     if (!point) continue
     // 缩小时重叠的点击区域共用入口，浮层内仍逐委托列出。
     const last = markers.at(-1)
-    if (last && Math.abs(last.x - point.x) < 16 && Math.abs(last.y - point.y) < 16) last.orders.push(order)
+    if (last && Math.abs(last.x - point.x) < 24 && Math.abs(last.y - point.y) < 24) last.orders.push(order)
     else markers.push({ ...point, key, orders: [order] })
   }
   return markers

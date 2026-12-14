@@ -6,8 +6,9 @@ import { amount, coverageText, feeText, quantityText, shanghaiTime } from '@/fea
 import { executionRecordView } from '@/features/account/executionOutcome'
 import { quantityUnit } from '@/features/history/executionEvidenceModel'
 import type { ChartSelection } from '@/features/history/chartModel'
-import type { ExecutionCursor } from './executionMarkers'
-import { hoverExecution } from './executionSelection'
+import { markerY, type ExecutionGroup, type ExecutionCursor } from './executionMarkers'
+import { Tooltip } from '@/components/ui/Tooltip'
+import { executionSelection, hoverExecution } from './executionSelection'
 import { timeLabel } from '@/features/history/chartModel'
 import { useAnalysisExecutionDetail } from '@/features/history/useAnalysisExecutionDetail'
 import { checkPerformance } from '@/features/history/performanceCache'
@@ -18,6 +19,9 @@ import type { ChannelCapability } from '@/types/api'
 import { tradeAction, type ExternalMarker } from './externalTrades'
 
 interface Props {
+  groups: ExecutionGroup[]
+  plotTop: number
+  plotBottom: number
   external?: ExternalMarker[]
   width: number; range: PerformanceRange; xAtTime: (time: number) => number
   rows: AnalysisExecutionSummary[]; snapshotId: string; accountId: number; currency: string; units?: ChannelCapability['units']
@@ -97,13 +101,14 @@ function ExternalTrades({ marker }: { marker: ExternalMarker }) {
   </div>
 }
 
-export function ChartTradingOverlay({ external, width: chartWidth, range, xAtTime, rows, snapshotId, accountId, currency, units, symbol, cursor = null, selection, onSelect, onInspect }: Props) {
+export function ChartTradingOverlay({ groups, plotTop, plotBottom, external, width: chartWidth, range, xAtTime, rows, snapshotId, accountId, currency, units, symbol, cursor = null, selection, onSelect, onInspect }: Props) {
   const [positionsKey, setPositionsKey] = useState<string | null>(null)
   const pinned = selection?.kind === 'execution' ? rows.find(row => row.record_id === selection.recordId) ?? null : null
   const [externalKey, setExternalKey] = useState<string | null>(null)
   const marker = !pinned && external?.find(m => m.key === externalKey)
   useEffect(() => { if (!marker) setExternalKey(null) }, [marker])
   const row = marker ? null : pinned ?? hoverExecution(rows, cursor)
+  const group = row && groups.find(g => g.rows.includes(row))
   const details = useAnalysisExecutionDetail(accountId, snapshotId, pinned?.record_id ?? null)
   const detail = details.data
   const transactions = symbol ? detail?.transactions.filter(trade => trade.symbol === symbol) : detail?.transactions
@@ -145,17 +150,36 @@ export function ChartTradingOverlay({ external, width: chartWidth, range, xAtTim
   const title = marker ? '外部成交' : pinned ? `${timeLabel(pinned.time_ms)} · ${symbol ?? (detail?.symbolsComplete ? executionRecordView(detail.rawResult).text : stateLabel(pinned))}` : cursor ? timeLabel(cursor.time) + (symbol ? ` · ${symbol}` : '') : ''
   const executionId = detail?.executionId ?? pinned?.execution_id
   return <div className="pointer-events-none absolute inset-0" data-testid="chart-trading-overlay">
-    {external?.map(m => <button key={m.key} type="button" aria-haspopup="dialog" aria-expanded={marker === m}
-      aria-label={`外部成交 ${timeLabel(m.orders[0].time)} ${m.orders[0].fills[0].symbol} · ${m.orders.length} 组`}
-      className="pointer-events-auto absolute flex size-4 -translate-x-1/2 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full hover:ring-1 hover:ring-accent focus-visible:outline-accent aria-expanded:ring-1 aria-expanded:ring-accent"
-      style={{ left: m.x, top: m.y }} onClick={() => { onSelect(null); onInspect?.(null); setExternalKey(m.key) }}>
-      <span aria-hidden className="size-2 rotate-45 border border-ink-2 bg-bg" />
-      {m.orders.length > 1 && <span aria-hidden className="absolute bottom-full text-[10px] leading-none text-ink-2">{m.orders.length}</span>}
-    </button>)}
-    {visible && <div ref={cardRef} data-testid="chart-trade-card" role={fixed ? 'dialog' : 'tooltip'} aria-label={marker ? '外部成交详情' : pinned ? symbol ? '品种成交详情' : '成交与持仓详情' : '执行摘要预览'} aria-modal={fixed ? false : undefined} className={`${fixed ? 'pointer-events-auto' : 'pointer-events-none'} absolute z-20 overflow-y-auto overscroll-contain rounded-md border border-line bg-popover px-3 py-2.5 text-xs text-ink-1 shadow-md`} style={{ left, top, width, maxHeight: marker ? `min(400px, calc(100% - ${top + 8}px))` : fixed ? 400 : 340 }} onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); close() } }}>
+    {marker && <span aria-hidden className="absolute w-px bg-accent" style={{ left: marker.x, top: plotTop, height: plotBottom - plotTop }} />}
+    {external?.map(m => {
+      const first = m.orders[0]
+      const count = m.orders.reduce((total, order) => total + order.fills.length, 0)
+      const label = `外部成交 · ${timeLabel(first.time)} · ${count} 笔`
+      const center = markerY(m, plotTop, plotBottom, groups)
+      return <Tooltip key={m.key} content={label} open={fixed ? false : undefined}>
+        <button type="button" aria-haspopup="dialog" aria-expanded={marker === m}
+          aria-label={label}
+          data-trade-marker="" className="group pointer-events-auto absolute flex size-6 -translate-x-1/2 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full text-ink-1 focus-visible:outline-accent"
+          style={{ left: m.x, top: center }} onClick={() => { onSelect(null); onInspect?.(null); setExternalKey(m.key) }}>
+          <span aria-hidden className="pointer-events-none absolute w-px bg-ink-2" style={{ top: 12 + Math.min(0, m.y - center), height: Math.abs(center - m.y) }} />
+          <span aria-hidden className="absolute size-5 rounded-full group-hover:ring-1 group-hover:ring-accent group-aria-expanded:ring-2 group-aria-expanded:ring-accent" />
+          {m.orders.length > 1 && <span aria-hidden className="absolute size-2 translate-x-[3px] -translate-y-[3px] rotate-45 border-[1.5px] bg-bg" />}
+          <span aria-hidden className="size-2 rotate-45 border-[1.5px] bg-bg" />
+        </button>
+      </Tooltip>
+    })}
+    {!fixed && group && cursor?.recordId != null
+      ? <div role="tooltip" data-testid="chart-trade-card" className="absolute z-20 whitespace-nowrap rounded-md border border-line bg-popover px-3 py-2 text-xs text-ink-1 shadow-md"
+          style={{ top: Math.max(0, group.y - 54), left: Math.max(0, Math.min(chartWidth - 230, group.x - 108)) }}>
+          {timeLabel(cursor.time)} · {group.rows.length} 次执行
+        </div>
+      : visible && <div ref={cardRef} data-testid="chart-trade-card" role={fixed ? 'dialog' : 'tooltip'} aria-label={marker ? '外部成交详情' : pinned ? symbol ? '品种成交详情' : '成交与持仓详情' : '执行摘要预览'} aria-modal={fixed ? false : undefined} className={`${fixed ? 'pointer-events-auto' : 'pointer-events-none'} absolute z-20 overflow-y-auto overscroll-contain rounded-md border border-line bg-popover px-3 py-2.5 text-xs text-ink-1 shadow-md`} style={{ left, top, width, maxHeight: marker ? `min(400px, calc(100% - ${top + 8}px))` : fixed ? 400 : 340 }} onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); close() } }}>
       <div className="flex items-start justify-between gap-2"><div className="font-medium">{title}</div>
         {fixed && <button ref={closeRef} type="button" aria-label="关闭成交浮层" className={`-mr-1 -mt-1 flex h-7 w-7 shrink-0 items-center justify-center hover:bg-fill ${focusClass}`} onClick={close}><X size={15} /></button>}
       </div>
+      {group && group.rows.length > 1 && pinned && <div className="my-2 flex flex-wrap gap-1">{group.rows.map(item => <button type="button" key={item.record_id}
+            aria-pressed={item === pinned} className={`rounded px-2 py-1 tabular-nums hover:bg-fill aria-pressed:bg-fill aria-pressed:text-accent ${focusClass}`}
+            onClick={() => onSelect(executionSelection(item))}>{timeLabel(item.time_ms).slice(11)}</button>)}</div>}
       {marker && <ExternalTrades marker={marker} />}
       {!symbol && row && <div className="mt-2 space-y-1 text-ink-2"><p>{row.summary.covered < row.summary.count ? '已知成本' : '成本'} {amount(row.summary.cost)} {displayCurrencyUnit(currency)} · {coverageText(row.summary)}</p><p>手续费 {feeText(row.summary)}</p>{row.reason && <p className="text-warn">{row.reason}</p>}</div>}
       {pinned && <>

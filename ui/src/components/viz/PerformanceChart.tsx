@@ -12,7 +12,7 @@ import { InkRewrite } from '@/components/ui/InkRewrite'
 import { NumberTicker } from '@/components/ui/NumberTicker'
 import { ChartTradingOverlay } from '@/features/history/ChartTradingOverlay'
 import { executionSelection, hoverExecution } from '@/features/history/executionSelection'
-import { useExecutionMarkerInteraction } from '@/features/history/executionMarkers'
+import { executionGroups, useExecutionMarkerInteraction } from '@/features/history/executionMarkers'
 import { useDomainStore } from '@/stores/domain'
 import { useChannelDescriptor } from '@/stores/channels'
 import { performanceViewports, type BacktestMode } from '@/features/history/viewState'
@@ -169,12 +169,18 @@ function CanvasPerformanceChart({ expanded, data, executionIndex, externalTrades
   }, [expanded])
   const [draft, setDraft] = useState<ChartSelection>(null)
   const xAtTime = (time: number) => xPosition(time, size.width, viewport, timeScale)
+  const container = useRef<HTMLDivElement>(null)
+  const tradingScene = useMemo<ChartScene>(() => ({ layout, hiddenSeries, data, executionIndex, times, width: size.width, viewport, daily, backtestMode, returnRange, portfolioNames, domain: full, scale: timeScale, showExecutions, closedGapDays, theme: container.current ? readCanvasTheme(container.current) : { bg: '', surface: '', ink: '', muted: '', line: '', accent: '', warn: '', fill: '', font: '' } }), [layout, hiddenSeries, data, executionIndex, times, size, viewport, daily, backtestMode, returnRange, portfolioNames, full, timeScale, showExecutions, closedGapDays])
+  const groups = useMemo(() => {
+    if (!showExecutions || hiddenSeries === 0 || !size.width) return []
+    const scene = { ...tradingScene, fixedAxis: chartAxis(tradingScene) }
+    return executionGroups(executionIndex, plotBounds(size.width, layout), row => executionMarkerPoint(scene, row))
+  }, [showExecutions, hiddenSeries, size.width, tradingScene, executionIndex, layout])
   const { cursor, magnet, follow, pin, clear: clearExecutionCursor } = useExecutionMarkerInteraction(
-    executionIndex, viewport, plotBounds(size.width, layout), xAtTime, showExecutions && hiddenSeries !== 0, pinExecution,
+    executionIndex, viewport, plotBounds(size.width, layout), xAtTime, showExecutions && hiddenSeries !== 0, pinExecution, groups,
   )
   const cursorRef = useRef(cursor)
   cursorRef.current = cursor
-  const container = useRef<HTMLDivElement>(null)
   const overlay = useRef<HTMLCanvasElement>(null)
   const drag = useRef<Drag | null>(null)
   const hoverRef = useRef<number | null>(null)
@@ -203,8 +209,8 @@ function CanvasPerformanceChart({ expanded, data, executionIndex, externalTrades
   }, [backtestMode, daily, data.points])
   const intervalSelected = readingSelection?.kind === 'interval'
   const hit = magnet == null ? null : hoverExecution(executionIndex, cursor)
-  const marker = hit && scene.current ? executionMarkerPoint(scene.current, hit) : null
-  const preview = marker && cursor && Math.abs(marker.y - cursor.y) < 16 && !draft ? cursor : null
+  const marker = hit && groups.find(g => g.rows.includes(hit))
+  const preview = marker && cursor && Math.abs(marker.y - cursor.y) <= 12 && !draft ? cursor : null
   const activeExecution = selectedExecution ?? (preview ? hit : null)
   const costInterval = intervalSelected && !activeExecution
   const costDay = point.date.slice(0, 10)
@@ -247,7 +253,6 @@ function CanvasPerformanceChart({ expanded, data, executionIndex, externalTrades
     const range = exact ? bindingSelection(times, start, end, !next) : null
     return [{ period, name, span, range, start, end }]
   }), [data, times, portfolioNames, exact])
-  const tradingScene = useMemo<ChartScene>(() => ({ layout, hiddenSeries, data, executionIndex, times, width: size.width, viewport, daily, backtestMode, returnRange, portfolioNames, domain: full, scale: timeScale, showExecutions, closedGapDays, theme: container.current ? readCanvasTheme(container.current) : { bg: '', surface: '', ink: '', muted: '', line: '', accent: '', warn: '', fill: '', font: '' } }), [layout, hiddenSeries, data, executionIndex, times, size, viewport, daily, backtestMode, returnRange, portfolioNames, full, timeScale, showExecutions, closedGapDays])
   const [zoomFrom, setZoomFrom] = useState<Viewport | null>(null)
   const windowMotion = useMemo<WindowMotion | undefined>(() => {
     if (zoomFrom && !rangeTarget) {
@@ -297,9 +302,9 @@ function CanvasPerformanceChart({ expanded, data, executionIndex, externalTrades
   useEffect(() => { setHover(null); hoverRef.current = null; setDraft(null); drag.current = null; clearExecutionCursor() }, [scaleMode, clearExecutionCursor])
 
   const paint = useCallback((canvas: HTMLCanvasElement, frame: CanvasFrame) => {
-    scene.current = { ...tradingScene, width: frame.width, theme: frame.theme, fixedAxis: chartAxis(tradingScene) }
+    scene.current = { ...tradingScene, groups, width: frame.width, theme: frame.theme, fixedAxis: chartAxis(tradingScene) }
     drawScene(canvas, scene.current)
-  }, [tradingScene])
+  }, [tradingScene, groups])
   useLayoutEffect(() => {
     const element = container.current
     const canReturn = hiddenSeries !== 0 && !daily && scaleMode === 'observations' && viewKey === `${accountId}:all` && viewport.start === full.start && viewport.end === full.end && returnRange == null
@@ -484,7 +489,7 @@ function CanvasPerformanceChart({ expanded, data, executionIndex, externalTrades
           showHover(null)
           return chartAxis(scene.current)
         }} onChange={setReturnRange} />
-      {snapshotId && <ChartTradingOverlay external={external} width={size.width} range={data.range} xAtTime={xAtTime} rows={executionIndex} snapshotId={snapshotId} accountId={accountId} currency={accountInfo?.currency ?? ''} units={descriptor?.units} cursor={preview} selection={pinned} onSelect={setPinned} onInspect={clearExecutionCursor} />}
+      {snapshotId && <ChartTradingOverlay groups={groups} plotTop={PLOT.top} plotBottom={bottom} external={external} width={size.width} range={data.range} xAtTime={xAtTime} rows={executionIndex} snapshotId={snapshotId} accountId={accountId} currency={accountInfo?.currency ?? ''} units={descriptor?.units} cursor={preview} selection={pinned} onSelect={setPinned} onInspect={clearExecutionCursor} />}
     </TimeSeriesChart>
     {hasBindings && <div role="group" aria-label="组合绑定" className="absolute inset-x-0 h-6" style={{ top: layout.bindingTop }} inert={!!windowMotion}>
       {bindingPeriods.map(({ period, name, span, range, start, end }) => {

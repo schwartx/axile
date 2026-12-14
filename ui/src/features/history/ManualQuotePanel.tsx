@@ -23,6 +23,10 @@ const repairTypes = [
 ] as const
 const PAGE_SIZE = 80
 
+function availableTypes(rows: RepairRow[], external: RepairTrade[] | null) {
+  return repairTypes.filter(item => item.value === 'trade' ? external !== null : item.value !== 'fee' || rows.some(row => row.fee_key))
+}
+
 function TradeCheck({ checked }: { checked: boolean | 'mixed' }) {
   const Icon = checked === 'mixed' ? Minus : Check
   return <span aria-hidden className={`inline-flex size-4 shrink-0 items-center justify-center rounded-[3px] border ${checked ? 'border-accent bg-accent-soft text-accent' : 'border-ink-3'}`}>
@@ -93,11 +97,18 @@ export function ManualQuotePanel({ chart, accountId, accountName, symbol, select
   const assets = kind === 'asset'
   const fees = kind === 'fee'
   const field = fees ? '手续费' : assets ? '资产' : '价格'
+  const tabKey = `axon.performance-repair-tab:${accountId}`
+  const changeKind = (value: Kind) => {
+    setKind(value)
+    setFilter(initialFilter(rows ?? [], value))
+    setSearch('')
+    setPage(0)
+    try { localStorage.setItem(tabKey, value) } catch { /* 浏览器禁用存储时仍可切换 */ }
+  }
   const open = async () => {
     const controller = new AbortController()
     setRequest(controller)
     setRows(null)
-    setKind('quote')
     setExternal(null)
     setCandidates(null)
     setAdd([])
@@ -111,7 +122,10 @@ export function ManualQuotePanel({ chart, accountId, accountName, symbol, select
       const result = await getPerformanceRepairs(accountId, chart.version, chart.range, controller.signal)
       if (controller.signal.aborted) return
       const scope = result.rows.filter(row => (!row.symbol || !symbol || row.symbol === symbol) && selected(row, selection))
-      const tab = repairTypes.find(({ value }) => scope.some(row => kindOf(row) === value && missing(row)))?.value
+      let remembered: string | null = null
+      try { remembered = localStorage.getItem(tabKey) } catch { /* 使用默认选项 */ }
+      const tab = availableTypes(scope, result.trades).find(item => item.value === remembered)?.value
+        ?? repairTypes.find(({ value }) => scope.some(row => kindOf(row) === value && missing(row)))?.value
         ?? repairTypes.find(({ value }) => scope.some(row => kindOf(row) === value))?.value ?? 'quote'
       setKind(tab)
       setFilter(initialFilter(scope, tab))
@@ -159,9 +173,11 @@ export function ManualQuotePanel({ chart, accountId, accountName, symbol, select
         <button disabled={saving} onClick={close} className="rounded-lg border border-line px-4 py-2 text-ink-2 hover:bg-fill">取消</button>
         <button disabled={!canSave} onClick={() => void save()} className="rounded-lg bg-neutral-solid px-4 py-2 font-semibold text-on-neutral disabled:opacity-45">{saving ? '保存中…' : '保存并重算'}</button>
       </div>}>
+      {!rows && !error && <p className="py-10 text-center text-sm text-ink-2">正在读取…</p>}
+      {rows && <>
       <div className="flex flex-wrap items-center justify-between gap-2 pb-3">
-        <Segmented<Kind> ariaLabel="修复数据类型" value={kind} options={repairTypes.filter(item => item.value === 'trade' ? external !== null : item.value !== 'fee' || rows?.some(row => row.fee_key))}
-          onChange={value => { setKind(value); setFilter(initialFilter(rows ?? [], value)); setSearch(''); setPage(0) }} />
+        <Segmented<Kind> ariaLabel="修复数据类型" value={kind} options={availableTypes(rows, external)}
+          onChange={changeKind} />
         {kind === 'trade' ? <fieldset disabled={querying} className="min-w-0">
           <AccountConnectionStatus accountId={accountId} />
         </fieldset> : <Segmented<Filter> size="sm" ariaLabel="数据状态" value={filter} options={[{ value: 'missing', label: '缺失' }, { value: 'corrected', label: '已修正' }, { value: 'all', label: '全部' }]}
@@ -221,7 +237,7 @@ export function ManualQuotePanel({ chart, accountId, accountName, symbol, select
       </div>
       {fees && <p className="pb-2 text-xs text-ink-2">请按结算单核对同一次执行、同一合约和开平方向的手续费。多笔成交填写本行合计。</p>}
       <div key={`${kind}:${filter}:${page}:${search}`} className="quiet-scrollbar isolate min-h-0 flex-1 overflow-auto overscroll-contain border-t border-line">
-        {!batch.length && !error && <p className="py-10 text-center text-sm text-ink-2">{!rows ? '正在读取…' : filter === 'missing' && !search ? '当前范围没有缺失记录' : '没有匹配记录'}</p>}
+        {!batch.length && !error && <p className="py-10 text-center text-sm text-ink-2">{filter === 'missing' && !search ? '当前范围没有缺失记录' : '没有匹配记录'}</p>}
         {!!batch.length && <table className="w-full text-left text-xs tabular-nums">
           <thead className="sticky top-0 z-10 bg-dialog text-ink-2">
             <tr className="h-8">
@@ -260,6 +276,7 @@ export function ManualQuotePanel({ chart, accountId, accountName, symbol, select
           })}</tbody>
         </table>}
       </div>
+      </>}
       </>}
       {error != null && <ErrorNotice title={rows ? '修复失败' : '读取失败'} intent={rows ? 'mutation' : 'read'} error={error} />}
     </CenteredModal>

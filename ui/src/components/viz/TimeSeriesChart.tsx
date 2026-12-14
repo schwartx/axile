@@ -88,10 +88,11 @@ export function TimeSeriesChart({ height, label, surfaceRef, overlayRef, onResiz
   const wheelZoom = useRef(navigation)
   wheelZoom.current = navigation
   useLayoutEffect(() => {
-    const element = overlay.current
+    const element = surface.current
     if (!element) return
     const wheel = (event: WheelEvent) => {
-      if (!event.ctrlKey) return
+      if (!event.ctrlKey || !(event.target instanceof Element)) return
+      if (event.target !== overlay.current && !event.target.closest('[data-trade-marker]')) return
       event.preventDefault()
       const nav = wheelZoom.current, width = element.clientWidth
       const x = event.clientX - element.getBoundingClientRect().left
@@ -100,7 +101,7 @@ export function TimeSeriesChart({ height, label, surfaceRef, overlayRef, onResiz
     }
     element.addEventListener('wheel', wheel, { passive: false })
     return () => element.removeEventListener('wheel', wheel)
-  }, [overlay])
+  }, [overlay, surface])
 
   return <div ref={surface} className="relative w-full min-w-0" style={{ height }} data-chart="time-series" data-range-zoom={windowMotion ? '' : undefined} inert={!!windowMotion}>
     <canvas ref={base} aria-hidden="true" className="absolute inset-0 h-full w-full" />
