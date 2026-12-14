@@ -188,9 +188,13 @@ def reuse_resident_connection(state: ResidentConnectionState, account: AccountCo
 
 def reconcile_resident_executor(executor: object) -> None:
     """复用统一核对，并保留常驻账户的终态委托确认。"""
+    from axile.executor.connection_progress import current_connection_progress
     from axile.executor.connection_reconciliation import reconcile_account_connection
     from axile.server.account_orders_runtime import terminal_order
 
+    progress = current_connection_progress()
+    if progress is not None and progress.run.channel == "ctp" and progress.run.purpose == "connect":
+        return
     reconcile_account_connection(executor, terminal_order)
 
 

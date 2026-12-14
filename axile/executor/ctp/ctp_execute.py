@@ -962,6 +962,8 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             if self._connection_started:
                 raise CtpSessionRecoveryRequired("CTP 实例不能重复初始化，请创建新实例")
             self._connection_started = True
+            # 委托簿初始不完整，按需查询前不触发监控线程的故障恢复。
+            self.account_orders.error = None
         if not isinstance(account_config, CTPAccountConfig):
             raise TypeError("CTPExecutor requires CTPAccountConfig")
         required = ("broker_id", "investor_id", "password", "td_front", "md_front", "app_id", "auth_code")
@@ -994,112 +996,76 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
                 self._trader_api.SubscribePrivateTopic(td.THOST_TERT_QUICK)
                 self._trader_api.SubscribePublicTopic(td.THOST_TERT_QUICK)
                 self._trader_api.Init()
+            connection_monitor(self).step("market_login", "running")
+            with connection_monitor(self).connecting(
+                label="行情连接初始化失败",
+                presentation=lambda: self._initialization_problem("行情"),
+            ):
+                market_login = self._start_market(account_config.md_front, self._flow_dir / "market")
             self._wait(self._auth, "认证")
             self._wait(self._login, "登录")
             connection_monitor(self).step("trader_login", "passed", step_details(self, "trader_login"))
             connection_monitor(self).step("settlement", "running")
             self._ensure_settlement_confirmed()
             connection_monitor(self).step("settlement", "passed", step_details(self, "settlement"))
+            self._wait(market_login, "行情登录")
             if self._validation_catalog:
                 connection_monitor(self).step("instruments", "running")
                 self._instruments = self._validation_catalog()
                 connection_monitor(self).step("instruments", "passed", step_details(self, "instruments"))
-                connection_monitor(self).step("market_login", "running")
-                with connection_monitor(self).connecting(
-                    label="行情连接初始化失败",
-                    presentation=lambda: self._initialization_problem("行情"),
-                ):
-                    self._start_market(account_config)
-                self._wait(self._md_login, "行情登录")
-                connection_monitor(self).step("market_login", "passed", step_details(self, "market_login"))
+                self._validate_account_snapshot()
             else:
                 self._instrument_provider.bind(self._query_catalog, channel="ctp")
-            replay_receipt = capture_receipt(self)
-            replay_query = replay_capture.begin_query(self, None)
-            try:
-                self._reconcile_session(replay_query, receipt=replay_receipt)
-                with self._lock:
-                    self._require_active_connection()
-                    # 查询与实时回报不构成柜台原子快照；合并查询期间到达的成交，
-                    # 以交易所、TradeID 去重后再公布恢复屏障。
-                    trades = self._recovery_snapshot["trades"]
-                    trades.extend(
-                        self._convert_trade(row, source=None, receipt=receipt) for row, receipt in self._startup_trades
-                    )
-                    self._recovery_snapshot["trades"] = list(
-                        {(trade.extra.get("exchange_id"), trade.trade_id): trade for trade in trades}.values()
-                    )
-                    self._startup_trades.clear()
-                    for trade in self._recovery_snapshot["trades"]:
-                        self.account_orders.activity.observe_trade(trade)
-                    self._ready = True
-                    replay_capture.capture(
-                        self,
-                        "/order_set",
-                        lambda: replay_capture.order_set(
-                            self._recovery_snapshot["orders"], None, synchronized=True, token=replay_query
-                        ),
-                        receipt=replay_receipt,
-                    )
-                    replay_capture.capture(
-                        self,
-                        "/connection",
-                        lambda: {
-                            "source": "ctp.connection",
-                            "status": "connected",
-                            "connected": True,
-                            "ready": True,
-                            "synchronized": True,
-                        },
-                    )
-            finally:
-                replay_capture.finish_query(self, replay_query)
+            connection_monitor(self).step("channel_ready", "running")
+            with self._lock:
+                self._require_active_connection()
+                self._require_market_ready()
+                for row, receipt in self._startup_trades:
+                    self._unassociated_trades[self._native_trade_key(row)] = row, receipt
+                self._startup_trades.clear()
+                self._ready = True
+                replay_capture.capture(
+                    self,
+                    "/connection",
+                    lambda: {
+                        "source": "ctp.connection",
+                        "status": "connected",
+                        "connected": True,
+                        "ready": True,
+                        "synchronized": self.account_orders.complete,
+                    },
+                )
+            self._replay_unassociated_trades()
+            self._require_active_connection()
             connection_monitor(self).step("channel_ready", "passed", step_details(self, "channel_ready"))
             connection_monitor(self).succeeded()
         except Exception:
             self.close()
             raise
 
-    def _start_market(self, config=None):
-        """首次需要行情时启动行情前置。"""
+    def _validate_account_snapshot(self):
+        """仅临时验证需要完整柜台快照。"""
+        receipt = capture_receipt(self)
+        token = replay_capture.begin_query(self, None)
+        try:
+            self._reconcile_session(token, receipt=receipt)
+        finally:
+            replay_capture.finish_query(self, token)
+
+    def _start_market(self, front: str, path: Path) -> _Stage:
+        """在等待交易认证前发起行情连接。"""
         with self._market_start_lock:
             with self._lock:
                 self._require_active_connection()
-                if self._market_api is not None:
-                    return
-                config = self._config() if config is None else config
-                self._md_login = stage = _Stage(threading.Event())
                 self._market_status = "connecting"
-            api = None
-            try:
-                flow_dir = self._flow_dir
-                if flow_dir is None:
-                    raise CtpRequestError("CTP 行情流目录不可用")
-                path = flow_dir / "market"
-                path.mkdir(exist_ok=True)
-                api = md.CThostFtdcMdApi.CreateFtdcMdApi(str(path) + "/")
-                spi = MarketSpi(self)
-                with self._lock:
-                    self._market_api, self._market_spi = api, spi
-                api.RegisterSpi(spi)
-                api.RegisterFront(config.md_front)
-                api.Init()
-            except Exception as exc:
-                with self._lock:
-                    self._market_api = self._market_spi = None
-                    self._market_connected = False
-                    self._market_status = "unavailable"
-                    stage.error = CtpRequestError("CTP 行情前置初始化失败")
-                    stage.done.set()
-                if api is not None:
-                    try:
-                        api.RegisterSpi(None)
-                        api.Release()
-                    except Exception:
-                        self.logger.exception("释放失败的 CTP 行情 API")
-                if self._validation_catalog is not None:
-                    raise
-                self.logger.warning("CTP 行情前置初始化失败: {}", type(exc).__name__)
+                stage = self._md_login
+            path.mkdir()
+            self._market_api = md.CThostFtdcMdApi.CreateFtdcMdApi(str(path) + "/")
+            self._market_spi = MarketSpi(self)
+            self._market_api.RegisterSpi(self._market_spi)
+            self._market_api.RegisterFront(front)
+            self._market_api.Init()
+            return stage
 
     def _trader_connected_cb(self):
         with self._lock:
@@ -1223,6 +1189,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
                 return
             self._market_status = "ready"
             self._md_login.done.set()
+            connection_monitor(self).step("market_login", "passed")
             self._capture_market_connection(True)
             if self._subscriptions:
                 symbols = sorted(self._subscriptions)
@@ -1238,8 +1205,9 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         self._market_status = "unavailable"
         self._md_login.error = error
         self._md_login.done.set()
-        if self._validation_catalog is not None:
+        if not self._ready:
             report_ctp_stage(connection_monitor(self), error, "行情登录")
+            self._invalidate_connection(error)
         else:
             self.logger.warning("CTP 行情登录失败: {}", type(error).__name__)
 
@@ -1485,7 +1453,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         """检查会话就绪及目标品种在本实例收到的新行情。"""
         self._require_active_connection()
         if not self._verify_connection():
-            raise CtpRequestError("CTP 会话尚未完成认证、登录、结算、元数据和对账")
+            raise CtpRequestError("CTP 会话尚未完成连接、登录和结算确认")
         if symbol:
             self._require_market_ready()
             if (
@@ -1716,22 +1684,20 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             lambda: replay_capture.order_set(orders, None, synchronized=False, token=replay_query),
             receipt=receipt,
         )
+        converted_orders = []
         for row in orders:
-            self._remember_order(row)
+            converted_orders.append(self._remember_order(row))
             self._catalog_progress("对账记录", throttled=True)
         self.connection_records["query_orders"] = orders
         connection_monitor(self).step("query_orders", "passed", step_details(self, "query_orders"))
-        self.account_orders.replace([self._remember_order(row) for row in orders], watermark)
+        self.account_orders.replace(converted_orders, watermark)
         trades = self._query_session_rows("query_trades", "ReqQryTrade", build_query_trades(c, ""))
-        converted_trades = []
         for row in trades:
-            converted_trades.append(self._convert_trade(row, receipt=receipt))
+            self._convert_trade(row, receipt=receipt)
             self._catalog_progress("对账记录", throttled=True)
         self.connection_records["query_trades"] = trades
         connection_monitor(self).step("query_trades", "passed", step_details(self, "query_trades"))
         positions = self._query_session_rows("query_positions", "ReqQryInvestorPosition", build_query_positions(c))
-        if not self._validation_catalog:
-            self._ensure_instrument_symbols(self._position_catalog_symbols(positions))
         self.connection_records["query_positions"] = positions
         connection_monitor(self).step("query_positions", "passed", step_details(self, "query_positions"))
         accounts = self._query_session_rows("query_account", "ReqQryTradingAccount", build_query_account(c))
@@ -1745,7 +1711,6 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             receipt=receipt,
         )
         connection_monitor(self).step("query_account", "passed", step_details(self, "query_account"))
-        connection_monitor(self).step("channel_ready", "running")
         quotes, quote_errors = self._position_valuation_quotes(positions)
         self._recovery_snapshot = {
             "trading_day": self._trading_day,
@@ -1757,8 +1722,6 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
                 quote_errors=quote_errors,
                 progress=lambda: self._catalog_progress("持仓转换", throttled=True),
             ),
-            "orders": orders,
-            "trades": converted_trades,
         }
 
     def _query_session_rows(self, step, request_name, request):
@@ -1794,6 +1757,13 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
                 self._exchange_orders[key] = order
         return order
 
+    def _trade_order_key(self, row):
+        return (
+            str(getattr(row, "TradingDay", "") or self._trading_day),
+            str(getattr(row, "ExchangeID", "")),
+            str(getattr(row, "OrderSysID", "")).strip(),
+        )
+
     def _convert_trade(self, row, *, source="ctp.trade_query", receipt=_MISSING):
         """成交必须由交易所订单键解析会话，禁止回退为当前 SessionID。"""
         if receipt is _MISSING:
@@ -1805,11 +1775,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         day = str(getattr(row, "TradingDay", "") or "")
         if day and day != self._trading_day:
             raise CtpRequestError("成交交易日与当前 CTP 会话不一致")
-        key = (
-            day or self._trading_day,
-            str(getattr(row, "ExchangeID", "")),
-            str(getattr(row, "OrderSysID", "")).strip(),
-        )
+        key = self._trade_order_key(row)
         with self._lock:
             order = self._exchange_orders.get(key)
         if order is None or key in self._ambiguous_exchange_orders:
@@ -2777,11 +2743,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
 
     @override
     def _query_trades_impl(self, symbol, order_id):
-        receipt = capture_command_receipt(self)
-        validate_instrument(symbol, allow_all=True)
-        r = build_query_trades(self._config(), symbol)
-        ts = [self._convert_trade(x, receipt=receipt) for x in self._query("ReqQryTrade", r)]
-        return [x for x in ts if x.order_id == order_id]
+        return [trade for trade in self._query_recent_trades_impl(symbol) if trade.order_id == order_id]
 
     def _query_recent_orders_impl(self, symbol=None, *, timeout: float | None = None):
         """查询当前交易日柜台委托，包含真实终态。"""
@@ -2848,6 +2810,10 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         if symbol is not None:
             validate_instrument(symbol, allow_all=True)
         rows = self._query("ReqQryTrade", build_query_trades(self._config(), symbol or ""))
+        # 正式登录不预加载历史委托，遇到旧会话成交才补齐订单身份。
+        if any(self._trade_order_key(row) not in self._exchange_orders for row in rows):
+            self._query_recent_orders_impl(symbol)
+            self._replay_unassociated_trades()
         return [self._convert_trade(row, receipt=receipt) for row in rows]
 
     @override
@@ -3126,7 +3092,6 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         unknown = [x for x in symbols if x not in self._instruments]
         if unknown:
             raise ValueError(f"未知 CTP 合约: {unknown}")
-        self._start_market()
         with self._lock:
             self._require_session_ready()
             stage = self._md_login
