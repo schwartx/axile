@@ -467,7 +467,7 @@ def _ctp_plugin() -> ChannelPlugin:
                 short_leverage=1,
                 execution_timeout=180,
                 trade_algorithm=_SINGLE_MAKER,
-                empty_positions_algorithm=_SINGLE_MAKER,
+                empty_positions_algorithm=AlgorithmReference(method="SINGLE-MAKER", params={"max_wait_seconds": 10}),
             ),
             leverage=_LEVERAGE,
             portfolio=ChannelPortfolioPreset(market_label="期货", example_symbols=("rb2610", "ag2612")),
