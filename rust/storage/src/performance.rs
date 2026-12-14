@@ -71,6 +71,7 @@ impl Sample {
 struct DaySamples {
     last: Sample,
     participant: Option<Sample>,
+    closed: bool,
 }
 
 #[derive(Clone, Default, Serialize)]
@@ -108,9 +109,6 @@ impl Participants {
     }
 
     fn push(&mut self, item: &Observation, target_weight: bool) -> Result<bool, String> {
-        if item.session_closed {
-            return Ok(false);
-        }
         if item.carry_forward {
             if let Some(ledger) = self.ledger.as_mut() {
                 if ledger.mark_held(item)? {
@@ -236,6 +234,26 @@ impl RangeBaseline {
 }
 
 impl RangeState {
+    // A closed session can settle an existing day once, never create a new day.
+    fn close_session(&mut self, day: &str, item: &Observation) -> Result<(), String> {
+        let Some(samples) = self.days.get_mut(day) else {
+            return Ok(());
+        };
+        if samples.closed || item.asset.is_none() {
+            return Ok(());
+        }
+        for ledger in [&mut self.executable.ledger, &mut self.target.ledger]
+            .into_iter()
+            .flatten()
+        {
+            ledger.mark_held(item)?;
+        }
+        samples.last = Sample::from_observation(item);
+        samples.participant = Some(samples.last.clone());
+        samples.closed = true;
+        Ok(())
+    }
+
     fn push(
         &mut self,
         item: &Observation,
@@ -248,6 +266,10 @@ impl RangeState {
         self.count += 1;
         self.invalid_assets += usize::from(item.asset.is_none());
         self.end = Some(item.time);
+        let day = parse_time(item.time)?.date().to_string();
+        if item.session_closed {
+            return self.close_session(&day, item);
+        }
         if self.baseline.is_none() && item.asset.is_some_and(|asset| asset > 0.0) {
             self.baseline = Some(Sample::from_observation(item));
         }
@@ -256,8 +278,7 @@ impl RangeState {
             self.target.push(item, true)?;
             if participant && item.sizing_fallback {
                 self.fallback_count += 1;
-                self.fallback_days
-                    .insert(parse_time(item.time)?.date().to_string());
+                self.fallback_days.insert(day.clone());
                 if self.in_fallback {
                     let current = self
                         .fallback_ranges
@@ -280,11 +301,12 @@ impl RangeState {
         }
         if self.baseline.is_some() {
             let sample = Sample::from_observation(item);
-            let day = parse_time(item.time)?.date().to_string();
             let samples = self.days.entry(day).or_insert_with(|| DaySamples {
                 last: sample.clone(),
                 participant: None,
+                closed: false,
             });
+            samples.closed = false;
             samples.last = sample.clone();
             if participant {
                 samples.participant = Some(sample);
