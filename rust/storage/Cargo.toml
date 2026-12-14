@@ -9,7 +9,7 @@ description = "SQLite storage and analytics for Axile"
 crate-type = ["rlib", "cdylib"]
 
 [features]
-python = ["dep:pyo3", "dep:rust_decimal"]
+python = ["dep:pyo3"]
 
 [dependencies]
 axile-analysis-core = { path = "../analysis-core" }
@@ -31,7 +31,6 @@ sha2 = "0.10"
 simdutf8 = "=0.1.5"
 regex = "1"
 uuid = { version = "=1.11.0", default-features = false, features = ["std", "v4", "v5"] }
-rust_decimal = { version = "1.42.1", default-features = false, optional = true }
 
 [profile.release]
 lto = "thin"

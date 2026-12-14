@@ -24,13 +24,14 @@ def runtime_config(runtime: PurePath) -> str:
 def main() -> None:
     """断言 wheel 内容和运行能力与构建源码一致。"""
     import axile
-    from axile.server._native import _core
+    from axile.server._native import _core, _simulation
 
     repository = Path(__file__).resolve().parents[1]
     expected = tomllib.loads((repository / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
     package = Path(axile.__file__).resolve().parent
     assert not package.is_relative_to(repository), f"必须从隔离环境导入 wheel: {package}"
     assert version("axile") == expected
+    assert callable(_simulation.settle_follow) and callable(_simulation.simulate_contracts)
     assert callable(_core.transfer_data)
     assert _core.TRANSFER_PACKAGE_VERSION == 1
     assert _core.PUBLIC_HEAD == "0045"

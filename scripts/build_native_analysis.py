@@ -28,33 +28,44 @@ def main() -> None:
     args = parser.parse_args()
     if args.timeout <= 0:
         parser.error("--timeout must be positive")
-    manifest = ROOT / "rust" / "storage" / "Cargo.toml"
-    target_dir = args.target_dir or manifest.parent / "target"
+    target_dir = args.target_dir or ROOT / "rust" / "storage" / "target"
     target_dir = target_dir.expanduser()
     if not target_dir.is_absolute():
         target_dir = ROOT / target_dir
-    if not args.no_build:
-        command = ["cargo", "build", "--locked", "--manifest-path", str(manifest), "--target-dir", str(target_dir)]
-        if not args.debug:
-            command.append("--release")
-        command.extend(["--lib", "--features", "python"])
-        subprocess.run(command, check=True, cwd=ROOT, timeout=args.timeout)
-    library = {"win32": "axile_storage.dll", "darwin": "libaxile_storage.dylib"}.get(
-        sys.platform, "libaxile_storage.so"
-    )
-    extension_source = target_dir / ("debug" if args.debug else "release") / library
-    extension = ROOT / "axile" / "server" / "_native" / ("_core.pyd" if os.name == "nt" else "_core.abi3.so")
-    extension.parent.mkdir(parents=True, exist_ok=True)
-    temporary_dir = extension.parent / f".stage-{os.getpid()}"
+    native = ROOT / "axile" / "server" / "_native"
+    native.mkdir(parents=True, exist_ok=True)
+    verify = runpy.run_path(str(ROOT / "hatch_build.py"))["verify_native_extension"]
+    profile = "debug" if args.debug else "release"
+    temporary_dir = native / f".stage-{os.getpid()}"
     temporary_dir.mkdir()
     try:
-        staged_extension = temporary_dir / extension.name
-        shutil.copy2(extension_source, staged_extension)
-        runpy.run_path(str(ROOT / "hatch_build.py"))["verify_native_extension"](staged_extension)
-        staged_extension.replace(extension)
+        for crate, module in (("storage", "_core"), ("simulation", "_simulation")):
+            if not args.no_build:
+                manifest = ROOT / "rust" / crate / "Cargo.toml"
+                command = [
+                    "cargo",
+                    "build",
+                    "--locked",
+                    "--manifest-path",
+                    str(manifest),
+                    "--target-dir",
+                    str(target_dir),
+                ]
+                if not args.debug:
+                    command.append("--release")
+                command.extend(["--lib", "--features", "python"])
+                subprocess.run(command, check=True, cwd=ROOT, timeout=args.timeout)
+            library = {"win32": f"axile_{crate}.dll", "darwin": f"libaxile_{crate}.dylib"}.get(
+                sys.platform, f"libaxile_{crate}.so"
+            )
+            staged = temporary_dir / (module + (".pyd" if os.name == "nt" else ".abi3.so"))
+            shutil.copy2(target_dir / profile / library, staged)
+            verify(staged)
+        for staged in temporary_dir.iterdir():
+            staged.replace(native / staged.name)
+            print(f"Staged native extension: {native / staged.name}")
     finally:
         shutil.rmtree(temporary_dir)
-    print(f"Staged native extension: {extension}")
 
 
 if __name__ == "__main__":
