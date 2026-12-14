@@ -218,8 +218,12 @@ pub(super) fn preview(c: &Connection, s: &super::State, q: &Value) -> Result<Val
     let (currency, content) = statement_fields(q)?;
     let fees = ctp_settlement::trades(&trading_day, currency, content)?;
     let equity = ctp_settlement::equity(content)?;
-    if fees.is_empty() && equity.is_none() {
-        return Err(failure("INVALID_REQUEST", "未识别到日终权益或成交明细"));
+    let net = ctp_settlement::net_transfer(content);
+    if fees.is_empty() && equity.is_none() && net.is_none() {
+        return Err(failure(
+            "INVALID_REQUEST",
+            "未识别到日终权益、出入金或成交明细",
+        ));
     }
     let matched = compare(c, account, &trading_day, &fees)?;
     let mut items = Vec::new();
@@ -257,6 +261,12 @@ pub(super) fn preview(c: &Connection, s: &super::State, q: &Value) -> Result<Val
             );
         }
     }
+    if let Some(amount) = net {
+        items.extend(crate::cash_flows::statement_item(c, account, day, amount)?);
+    }
+    for item in &mut items {
+        item["downloaded_at_us"] = q["downloaded_at_us"].clone();
+    }
     Ok(json!({"items":items,"conflicts":conflicts}))
 }
 
@@ -267,14 +277,24 @@ pub(super) fn apply(
     q: &Value,
 ) -> Result<(), AnalysisError> {
     let account = s.account_id;
-    if s.trade_channel != "ctp"
-        || crate::connection_state::saved_key(c, account)?.as_deref() != q["config_key"].as_str()
-    {
+    if s.trade_channel != "ctp" {
         return Err(failure("INVALID_REQUEST", "账户配置已变化，请重新查询"));
     }
     let mut trades = Vec::new();
+    let archive = crate::ctp_statements::Archive::open(c, q)?;
+    let mut verified = std::collections::HashSet::new();
     for item in items {
         let day = item["day"].as_str().unwrap();
+        let version = item["downloaded_at_us"].as_i64();
+        if verified.insert((day, version)) {
+            archive.verify(c, day, version)?;
+        }
+        if item["kind"] == "flow" {
+            let now = crate::time_us::parse(q["now"].as_str().unwrap_or_default())
+                .map_err(|e| failure("INVALID_REQUEST", e))?;
+            crate::cash_flows::apply_statement(c, account, item, now)?;
+            continue;
+        }
         let key = item["key"].as_str().unwrap();
         let value = item["amount"].as_f64().unwrap();
         // 15:15 is a daily accounting boundary, never a broker-reported execution time.

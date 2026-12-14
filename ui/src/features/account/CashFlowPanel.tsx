@@ -9,6 +9,7 @@ import { getCashFlows, resolveCashFlow, saveCashFlow, syncCashFlows, type CashFl
 import { usePolling } from '@/lib/hooks/usePolling'
 import { useDomainStore } from '@/stores/domain'
 import { amount, shanghaiLabel } from '@/features/history/costs'
+import { StatementFlows } from '@/features/channels/ctp/StatementFlows'
 import { CashFlowDateTime } from '@/features/account/CashFlowDateTime'
 import { cashFlowTimeError, cashFlowTimestamp } from '@/features/account/cashFlowTime'
 import { useRemountFade } from '@/lib/viewTransition'
@@ -18,6 +19,8 @@ const input = 'w-full rounded-md border border-line bg-field px-3 py-2 text-sm t
 
 /** 账户权益旁的出入金入口与流水弹窗；资金搬家保持中性色。 */
 export function CashFlowPanel({ accountId }: { accountId: number }) {
+  const ctp = useDomainStore(s => s.accounts?.find(a => a.account_id === accountId)?.trade_channel === 'ctp')
+  const [review, setReview] = useState(false)
   const [dialogOpen, setDialogOpen] = useState(false)
   const [offset, setOffset] = useState(0)
   const fetcher = useCallback((signal: AbortSignal) => getCashFlows(accountId, offset, signal), [accountId, offset])
@@ -73,7 +76,7 @@ export function CashFlowPanel({ accountId }: { accountId: number }) {
   return <>
     <button type="button" aria-haspopup="dialog" aria-expanded={dialogOpen}
       className="inline-flex h-6 shrink-0 cursor-pointer items-center rounded-md px-1 text-xs text-ink-3 hover:bg-fill hover:text-ink-1 focus-visible:outline-2 focus-visible:outline-accent"
-      onClick={() => { setOpen(false); setError(null); setDialogOpen(true) }}>出入金</button>
+      onClick={() => { setOpen(false); setReview(false); setError(null); setDialogOpen(true) }}>出入金</button>
     <CenteredModal open={dialogOpen} title={open ? editing ? '修改流水' : '录入流水' : '出入金'} onClose={() => setDialogOpen(false)} closeDisabled={busy}
       widthClassName={open ? 'w-[560px]' : 'w-[880px]'}
       footer={open && <div className="flex justify-end gap-2 border-t border-line px-[22px] py-3">
@@ -114,11 +117,13 @@ export function CashFlowPanel({ accountId }: { accountId: number }) {
       <h3 className="text-sm font-semibold text-ink-2">流水记录</h3>
       <div className="flex flex-wrap gap-2">
         <button type="button" className={button} disabled={busy || page.loading} onClick={() => { void page.refresh() }}>刷新记录</button>
-        {page.data?.sync_supported && <button type="button" className={button} disabled={busy} onClick={() => { void mutate(() => syncCashFlows(accountId), '渠道流水已同步，收益将按最新流水重算') }}>同步渠道流水</button>}
+        {page.data?.sync_supported && <button type="button" className={button} disabled={busy} onClick={() => { void mutate(() => syncCashFlows(accountId), '渠道流水已同步，收益将按最新流水重算') }}>{ctp ? '同步银期转账' : '同步渠道流水'}</button>}
+        {ctp && <button type="button" className={button} disabled={busy} aria-expanded={review} onClick={() => setReview(!review)}>{review ? '收起结算单' : '历史结算单'}</button>}
         <button ref={recordButton} type="button" className={button} disabled={busy} onClick={() => begin(null)}>录入流水</button>
       </div>
     </div>
-      <ErrorNotice accountId={accountId} intent="read" title="流水读取失败" error={page.error} hasData={page.data != null} onRetry={page.refresh} variant="compact" />
+      {dialogOpen && ctp && review && <StatementFlows accountId={accountId} busy={busy} save={operation => void mutate(operation)} />}
+    <ErrorNotice accountId={accountId} intent="read" title="流水读取失败" error={page.error} hasData={page.data != null} onRetry={page.refresh} variant="compact" />
       <p role="status" className={feedback ? 'mt-2 text-xs text-ink-2' : undefined}>{feedback}</p>
       {page.loading ? <p className="py-3 text-sm text-ink-3">正在读取流水…</p> : !page.error && rows.length === 0 ? <p className="py-3 text-sm text-ink-3">暂无出入金记录。</p> : null}
       {rows.length > 0 && <div className="overflow-x-auto"><table className="w-full text-left text-xs tabular-nums">
@@ -141,12 +146,13 @@ function CashFlowRow({ flow, busy, voiding, onEdit, onVoid, onCancelVoid, onReso
   onResolve: (action: 'void' | 'confirm' | 'link', manual?: { id: number; revision: number }) => void
 }) {
   const [manualId, setManualId] = useState<number | null>(null)
+  const statement = flow.external_id?.startsWith('ctp-settlement:')
   const candidates = flow.manual_candidates ?? []
   return <tr className="border-b border-line last:border-0">
-    <td className="whitespace-nowrap py-3 pr-3 text-ink-2">{shanghaiLabel(flow.occurred_at)}</td>
+    <td className="whitespace-nowrap py-3 pr-3 text-ink-2">{statement ? shanghaiLabel(flow.occurred_at).slice(0, 10) + ' 日终' : shanghaiLabel(flow.occurred_at)}</td>
     <td className="whitespace-nowrap pr-3">{flow.direction === 'deposit' ? '入金' : '出金'}</td>
     <td className="whitespace-nowrap pr-3">{amount(flow.amount)}</td>
-    <td className="whitespace-nowrap pr-3 text-ink-3">{flow.source === 'manual' ? '手工' : '渠道'} · <span className={flow.status === 'pending' ? 'text-warn' : undefined}>{flow.status === 'pending' ? '待核对，未计入' : flow.status === 'void' ? '已撤销' : '已计入'}</span></td>
+    <td className="whitespace-nowrap pr-3 text-ink-3">{statement ? '结算单' : flow.source === 'manual' ? '手工' : '渠道'} · <span className={flow.status === 'pending' ? 'text-warn' : undefined}>{flow.status === 'pending' ? '待核对，未计入' : flow.status === 'void' ? '已撤销' : '已计入'}</span></td>
     <td className="max-w-48 pr-3"><OverflowText text={flow.note || '—'} /></td>
     <td className="py-2"><div className="flex flex-wrap items-center gap-2">
       {flow.status === 'pending' && <>

@@ -5,14 +5,19 @@ import { DatePicker } from '@/components/ui/DatePicker'
 import { formatDay, parseDay } from '@/components/ui/datePickerModel'
 import { Segmented } from '@/components/ui/Segmented'
 import { Tooltip } from '@/components/ui/Tooltip'
-import { getPreviousTradingDay, getSettlementStatement, type SettlementDocument } from '@/features/channels/ctp/accountToolsApi'
+import { getPreviousTradingDay, getSettlementStatement, getStatementDays, removeStatement, type SettlementDocument } from '@/features/channels/ctp/accountToolsApi'
 import { settlementDetails, settlementOverview, type DetailTable } from '@/features/channels/ctp/settlementDetails'
 import type { AccountToolProps } from '@/features/tools/ToolsButton'
 import { formatMoney } from '@/lib/derive'
+import { StatementRange } from './StatementRange'
 
-export function SettlementStatement({ accountId }: AccountToolProps) {
+export function SettlementStatement({ accountId, open }: AccountToolProps) {
   const dateHintId = useId()
   const today = formatDay(Date.now() + 8 * 3600000)
+  const [local, setLocal] = useState<string[]>([])
+  const [batch, setBatch] = useState(false)
+  const [confirm, setConfirm] = useState(false)
+  const [cached, setCached] = useState(false)
   const [day, setDay] = useState('')
   const [previousDay, setPreviousDay] = useState('')
   const [documents, setDocuments] = useState<SettlementDocument[] | null>(null)
@@ -23,13 +28,17 @@ export function SettlementStatement({ accountId }: AccountToolProps) {
 
   useEffect(() => {
     const controller = new AbortController()
+    if (!open) return
+    void getStatementDays(accountId, controller.signal).then(result => setLocal(result.local))
+      .catch(cause => { if (!controller.signal.aborted) setError(cause.message) })
     void getPreviousTradingDay(today, controller.signal)
       .then(date => setPreviousDay(date ?? ''))
       .catch(() => { if (!controller.signal.aborted) setPreviousDay('') })
     return () => controller.abort()
-  }, [today])
+  }, [today, accountId, open])
 
-  async function query() {
+  async function query(refresh = false, selected = day) {
+    const day = selected
     if (request.current) return
     if (day && parseDay(day) == null) {
       setError('请输入有效的交易日，格式为 YYYY-MM-DD。')
@@ -44,9 +53,18 @@ export function SettlementStatement({ accountId }: AccountToolProps) {
     setDocuments(null)
     setError('')
     setBusy(true)
+    setConfirm(false)
     try {
-      const result = await getSettlementStatement(accountId, day, controller.signal)
-      if (!controller.signal.aborted) setDocuments(result.documents)
+      const result = await getSettlementStatement(accountId, day, controller.signal, refresh)
+      if (!controller.signal.aborted) {
+        setDocuments(result.documents)
+        setCached(!!result.local)
+        const doc = result.documents[0]
+        if (doc?.downloaded_at_us) {
+          const saved = doc.trading_day.replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3')
+          setLocal(prev => [...new Set([saved, ...prev])].sort().reverse())
+        }
+      }
     } catch (cause) {
       if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : '结算单查询失败')
     } finally {
@@ -55,24 +73,50 @@ export function SettlementStatement({ accountId }: AccountToolProps) {
     }
   }
 
+  const version = documents?.[0]?.downloaded_at_us
+  async function remove(version: number) {
+    setBusy(true)
+    try {
+      await removeStatement(accountId, day, version)
+      setLocal(prev => prev.filter(d => d !== day))
+      setDocuments(null)
+      setError('')
+    } catch (cause) { setError(cause instanceof Error ? cause.message : '清除失败') }
+    finally { setBusy(false); setConfirm(false) }
+  }
+
   return <>
     <form onSubmit={event => { event.preventDefault(); void query() }} className="ml-auto flex w-fit flex-wrap items-center gap-2 text-sm">
       <span className="text-ink-2">交易日</span>
-      <DatePicker ariaLabel="交易日" describedBy={dateHintId} value={day} max={today} disabled={busy} className="flex-[1_1_8.5rem]"
+      <DatePicker ariaLabel="交易日" markedDays={local} describedBy={dateHintId} value={day} max={today} disabled={busy} className="flex-[1_1_8.5rem]"
         shortcut={{ label: '上一交易日', day: previousDay }}
-        onChange={value => { setDay(value); setDocuments(null); setError('') }} />
+        onChange={value => { setDay(value); setConfirm(false); setDocuments(null); setError('') }} />
       <button type="submit" disabled={busy}
         className="cursor-pointer rounded-md border border-line px-2.5 py-1 hover:bg-fill disabled:cursor-not-allowed disabled:opacity-45">
         {busy ? '查询中…' : '查询结算单'}
       </button>
-      <span id={dateHintId} className="order-first text-xs text-ink-2 max-sm:order-last max-sm:w-full">留空查询最近一份</span>
+      <span id={dateHintId} className="order-first text-xs text-ink-2 max-sm:order-last max-sm:w-full">留空查询柜台最近一份</span>
     </form>
+    <div className="mt-2 flex flex-wrap items-center justify-end gap-3 text-xs text-ink-2">
+      <span>本地 {local.length} 天 · 日历加粗日期已下载</span>
+      {local.length > 0 && <button type="button" disabled={busy} className="text-accent" onClick={() => { setDay(local[0]); void query(false, local[0]) }}>本地最近一份</button>}
+      <button type="button" className="text-accent" aria-expanded={batch} onClick={() => setBatch(!batch)}>批量下载</button>
+      {local.includes(day) && <>
+        <button type="button" disabled={busy} onClick={() => void query(true)}>重新下载</button>
+        {version != null && <button type="button" disabled={busy} onClick={() => setConfirm(!confirm)}>{confirm ? '取消清除' : '清除原文'}</button>}
+      </>}
+    </div>
+    {confirm && version != null && <p className="mt-2 text-xs text-warn">同一 CTP 账号共用的 {day} 原文将被清除，已采用的流水和绩效修正保留。
+      <button type="button" className="ml-2 underline" disabled={busy} onClick={() => void remove(version)}>确认清除</button></p>}
+    {batch && open && <StatementRange accountId={accountId} onLocal={setLocal} />}
     {error && <p role="alert" className="mt-3 break-words text-sm text-warn">{error}</p>}
     {documents?.length === 0 && <p role="status" className="mt-3 text-sm text-ink-2">柜台未返回结算单。</p>}
     {documents?.map((document, index) => (
       <section key={`${document.trading_day}-${document.settlement_id}-${document.currency}-${index}`} className="tool-enter mt-3 w-[min(54rem,100vw-3rem)] max-w-full text-xs tabular-nums">
-        <h3 className="text-sm font-medium">{document.trading_day.replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3')}{document.currency && ` · ${document.currency === 'CNY' ? '人民币' : document.currency}`}</h3>
+        <h3 className="text-sm font-medium">{document.trading_day.replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3')}{document.currency && ` · ${document.currency === 'CNY' ? '人民币' : document.currency}`} · {cached ? '本地' : document.downloaded_at_us ? '已下载' : '未归档'}</h3>
         <SettlementDetails content={document.content} />
+        <details className="mt-2"><summary className="cursor-pointer text-ink-2">查看原文</summary>
+          <pre className="mt-2 overflow-auto">{document.content}</pre></details>
       </section>
     ))}
   </>

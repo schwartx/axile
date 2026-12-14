@@ -9,10 +9,11 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Response
 from msgspec import Meta
 
 from axile.common.serialization import to_payload
+from axile.executor.algorithms.utils.clock import clock_now_iso
 from axile.server._native import _core
 from axile.server.account_orders import query_repair_trades
 from axile.server.api.inputs import json_body, query_params
-from axile.server.api.routes.account_ctp_tools import query_settlement_statement
+from axile.server.api.routes.account_ctp_tools import local_statement_days, query_settlement_statement
 from axile.server.api.routes.account_support import _get_account_snapshot_or_404
 from axile.server.connection_state import connection_config_key
 from axile.server.core.db import database_path
@@ -74,6 +75,7 @@ async def _query(account_id: int, command: str, **query):
             "ACCOUNT_NOT_FOUND": 404,
             "EXECUTION_NOT_FOUND": 404,
             "ANALYSIS_VERSION_CHANGED": 409,
+            "ACCOUNT_CONFLICT": 409,
             "ANALYSIS_PENDING": 409,
             "INVALID_REQUEST": 422,
             "ANALYSIS_INPUT_LIMIT": 413,
@@ -137,6 +139,7 @@ async def get_repairs(account_id: AccountId, query: Annotated[AnalysisQuery, Dep
         )
         _statements[account_id] = preview
         result["preview_id"] = preview.id
+        result["local_days"] = await local_statement_days(account)
     return result
 
 
@@ -172,7 +175,7 @@ class StatementQuery(AnalysisQuery):
 async def settlement_preview(
     account_id: AccountId, response: Response, body: Annotated[StatementQuery, Depends(json_body(StatementQuery))]
 ):
-    """交易日倒查只缓存待选项目，原始账单不进入绩效数据库。"""
+    """从归档或柜台逐日读取，只有确认采用后才修改绩效。"""
     preview = _preview(account_id, body, body.preview_id)
     if body.day not in preview.days:
         raise HTTPException(422, detail="交易日不在当前绩效范围")
@@ -182,9 +185,12 @@ async def settlement_preview(
         return {"found": False, "items": [], "conflicts": 0}
     if len(docs) != 1 or docs[0]["trading_day"] != body.day.replace("-", ""):
         raise HTTPException(422, detail="无法确定当日结算单")
+    if "downloaded_at_us" not in docs[0]:
+        raise HTTPException(422, detail="仅支持已归档的人民币结算单")
     data = await _query(
         account_id,
         "settlement_preview",
+        downloaded_at_us=docs[0]["downloaded_at_us"],
         version=body.version,
         range=body.range,
         day=body.day,
@@ -280,4 +286,5 @@ async def save_quotes(account_id: AccountId, body: Annotated[ManualQuotes, Depen
             raise HTTPException(422, detail="同一成交不能重复修复或同时撤销")
         data["settlements"] = items
         data["config_key"] = statement.config_key
+        data["now"] = clock_now_iso()
     return await _query(account_id, "save_quotes", **data)

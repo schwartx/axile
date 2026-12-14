@@ -24,6 +24,7 @@ pub(crate) mod control_store;
 pub(crate) mod cost_summary;
 mod ctp_fees;
 mod ctp_settlement;
+mod ctp_statements;
 pub mod dashboard;
 pub(crate) mod database_probe;
 pub mod error;
