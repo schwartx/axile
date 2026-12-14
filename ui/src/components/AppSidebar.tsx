@@ -4,16 +4,13 @@ import { useEffect, useLayoutEffect, useRef, useState, type ComponentType, type 
 import { matchPath, useLocation } from 'react-router'
 import {
   Activity,
-  Bell,
-  ChartCandlestick,
   ChartLine,
-  CircleUserRound,
   ClipboardList,
-  Coins,
   FolderPlus,
   LayoutDashboard,
   BellRing,
   Settings2,
+  SlidersHorizontal,
   UserRoundPlus,
   X,
 } from 'lucide-react'
@@ -43,7 +40,6 @@ const MAX_WIDTH = 320
 const RAIL_WIDTH = 56
 const RAIL_LINK = 'app-rail-link [&_.lucide]:p-1.5 [&_.lucide]:stroke-[1.6] relative grid size-[42px] shrink-0 cursor-pointer place-items-center rounded-[9px] hover:text-ink-1 focus-visible:outline-2 focus-visible:outline-accent'
 const RAIL_ACTIVE = 'bg-ink-1/12 text-ink-1'
-const ACCOUNT_POPOVER_ID = 'sidebar-account-navigation'
 
 type RailItem = NavItemSpec & { icon: NonNullable<NavItemSpec['icon']>; to: string }
 
@@ -147,58 +143,29 @@ function GlobalSettingsNav({ phase }: { phase: SettingsMovePhase }) {
   )
 }
 
-function RailLink({ item }: { item: RailItem }) {
+function RailLink({ item, accountName }: { item: NavItemSpec; accountName?: string }) {
+  const settingsLink = useAccountSettingsLink()
   const location = useLocation()
   const active = item.active(sidebarPath(location), location.hash)
   const Icon = item.icon
-  return <Tooltip content={item.label}>
-    <Link {...sidebarDestination(item.to, location)} aria-label={item.label} aria-current={active ? 'page' : undefined}
+  if (!Icon || !item.to) return null
+  const destination = item.openSettingsFor != null ? settingsLink(item.openSettingsFor, 'basic') : sidebarDestination(item.to, location)
+  return <Tooltip content={accountName ? `${accountName} · ${item.label}` : item.label}>
+    <Link {...destination} aria-label={item.label} aria-current={active ? 'page' : undefined}
       className={`${RAIL_LINK} ${active ? RAIL_ACTIVE : 'text-ink-2 hover:bg-fill'}`}>
       <Icon size={42} aria-hidden />
     </Link>
   </Tooltip>
 }
 
-function SidebarRail({ accountName, accountLinks }: { accountName: string | null; accountLinks: ReactNode }) {
-  const location = useLocation()
-  const trigger = useRef<HTMLButtonElement>(null)
-  const panel = useRef<HTMLDivElement>(null)
-  const placeAccountPanel = () => {
-    const button = trigger.current
-    const menu = panel.current
-    if (!button || !menu || !menu.matches(':popover-open')) return
-    if (!button.getClientRects().length) {
-      menu.hidePopover()
-      return
-    }
-    const anchor = button.getBoundingClientRect()
-    menu.style.top = `${Math.max(8, Math.min(anchor.top, window.innerHeight - menu.offsetHeight - 8))}px`
-  }
-  useEffect(() => { panel.current?.hidePopover() }, [location.key, accountName])
-  useEffect(() => {
-    window.addEventListener('resize', placeAccountPanel)
-    return () => window.removeEventListener('resize', placeAccountPanel)
-  }, [])
-  const accountActive = accountIdFromPath(sidebarPath(location)) != null
-
+function SidebarRail({ accountName, accountItems }: { accountName: string | null; accountItems: NavItemSpec[] }) {
   return <nav aria-label="功能导航" className="hidden min-h-0 flex-1 flex-col items-center gap-2 overflow-y-auto py-0.5 md:flex">
     {MAIN_NAV.map(item => <RailLink key={item.label} item={item} />)}
     {SETTINGS_NAV.filter(item => item.to !== '/settings').map(item => <RailLink key={item.label} item={item} />)}
     <div className="mt-auto flex flex-col items-center gap-2 pt-2">
       {accountName !== null && <>
-          <Tooltip content={`当前账户 · ${accountName}`}>
-            <button ref={trigger} type="button" popoverTarget={ACCOUNT_POPOVER_ID} aria-label={`当前账户 · ${accountName}`}
-              aria-current={accountActive ? 'location' : undefined}
-              className={`${RAIL_LINK} ${accountActive ? RAIL_ACTIVE : 'text-ink-2 hover:bg-fill'}`}>
-              <CircleUserRound size={42} aria-hidden />
-            </button>
-          </Tooltip>
-          <div id={ACCOUNT_POPOVER_ID} ref={panel} popover="auto" onToggle={placeAccountPanel}
-            className="fixed inset-auto left-16 m-0 max-h-[calc(100dvh-1rem)] w-60 overflow-y-auto rounded-xl border border-line bg-popover p-2 text-ink-1 shadow-[0_12px_32px_rgba(0,0,0,0.16)]">
-            <div className="mb-1 border-b border-line px-2.5 pt-1 pb-2 text-sm font-semibold break-words">{accountName}</div>
-            {accountLinks}
-          </div>
-          <div className="my-1 w-6 shrink-0 border-t border-line" aria-hidden />
+        {accountItems.map(item => <RailLink key={item.label} item={item} accountName={accountName} />)}
+        <div className="my-1 w-6 shrink-0 border-t border-border-strong" aria-hidden />
       </>}
       {CREATE_NAV.map(item => <RailLink key={item.label} item={item} />)}
     </div>
@@ -392,14 +359,9 @@ export function AppSidebar({
   ]
   const accountSettings: NavItemSpec[] = [
     {
-      label: '账户设置', icon: Settings2, to: accountPath(), openSettingsFor: accountId ?? undefined,
-      active: pathname => !signalAccount && pathname === accountPath('/edit/notification'),
+      label: '账户设置', icon: SlidersHorizontal, to: accountPath(), openSettingsFor: accountId ?? undefined,
+      active: pathname => pathname.startsWith(`${accountPath()}/edit/`),
     },
-    ...(signalAccount ? [
-      { label: '行情设置', icon: ChartCandlestick, to: accountPath('/edit/quotes'), active: exact(accountPath('/edit/quotes')) },
-      { label: '资金与持仓', icon: Coins, to: accountPath('/edit/assets'), active: exact(accountPath('/edit/assets')) },
-      { label: '通知', icon: Bell, to: accountPath('/edit/notification'), active: exact(accountPath('/edit/notification')) },
-    ] : []),
   ]
   const accountLinks = <>
     <div>{accountOverview.map(item => <NavItem key={item.label} item={item} />)}</div>
@@ -438,7 +400,7 @@ export function AppSidebar({
           <X size={22} aria-hidden />
         </button>
       </div>
-      {desktopCollapsed && <SidebarRail accountName={accountId == null ? null : activeAccount?.name ?? '当前账户'} accountLinks={accountLinks} />}
+      {desktopCollapsed && <SidebarRail accountName={accountId == null ? null : activeAccount?.name ?? '当前账户'} accountItems={[...accountOverview, ...accountSettings]} />}
       <div id="desktop-account-navigation" className={`flex min-h-0 flex-1 overflow-clip ${desktopCollapsed ? 'md:hidden' : ''}`}>
       <div className="flex min-h-0 w-full flex-none flex-col md:w-[calc(var(--sidebar-expanded-width)-1.375rem)]">
       <div className="relative flex min-h-0 flex-1 flex-col">

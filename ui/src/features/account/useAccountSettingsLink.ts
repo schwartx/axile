@@ -23,3 +23,12 @@ export function useOpenAccountSettings(accountId: number) {
     void navigate(to, { state, replace, viewTransition, preventScrollReset })
   }
 }
+
+export function useReturnToAccountSettings() {
+  const location = useLocation()
+  const navigate = useNavigate()
+  return (id: number, section: AccountSettingsSection) => {
+    if (location.state?.fromSignalSettings) void navigate(-1)
+    else void navigate(accountSettingsUrl({ pathname: `/accounts/${id}`, search: '' }, id, section), { replace: true })
+  }
+}

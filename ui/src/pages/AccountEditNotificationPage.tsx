@@ -3,7 +3,7 @@
 import { useSavedCodeDiff } from '@/components/ui/useSavedCodeDiff'
 import { useCallback, useEffect, useState } from 'react'
 import { useOutletContext, useParams } from 'react-router'
-import { SignalAccountNotificationPage } from '@/pages/SignalAccountNotificationPage'
+import { SignalFunctionPage } from '@/pages/SignalFunctionPage'
 import type { AccountEditContext } from '@/features/account/AccountEditGuard'
 import { SIGNAL_CHANNEL } from '@/features/signal/signalData'
 import { Segmented } from '@/components/ui/Segmented'
@@ -24,9 +24,9 @@ const STORAGE_KEY = 'axon.notificationWorkbench'
 
 export function AccountEditNotificationPage() {
   const { id } = useParams()
-  const { data: account, refresh } = useOutletContext<AccountEditContext>()
+  const { data: account } = useOutletContext<AccountEditContext>()
   return account.trade_channel === SIGNAL_CHANNEL
-    ? <SignalAccountNotificationPage key={id} id={Number(id)} account={account} onSaved={refresh} />
+    ? <SignalFunctionPage section="notification" />
     : <AccountNotificationEditor key={id} accountId={Number(id)} />
 }
 

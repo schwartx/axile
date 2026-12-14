@@ -1,3 +1,4 @@
+import { signalFunctions } from '@/features/account/useAccountNavigation'
 import { Check } from 'lucide-react'
 import { useRef, useState, type ReactNode } from 'react'
 import { Card } from '@/components/ui/Card'
@@ -15,8 +16,10 @@ import { SignalSetupColumns } from './SignalSetupColumns'
 
 export type SignalNotificationMode = 'feishu' | 'function' | 'off'
 
-export function SignalNotificationSetup({ accountId, mode, webhook, code, name, market, heading, footer, onModeChange, allowOff = false, savedWebhook = false,
+export function SignalNotificationSetup({ editorOnly, functionEntry, accountId, mode, webhook, code, name, market, heading, footer, onModeChange, allowOff = false, savedWebhook = false,
   saving = false, draftKey = 'signal:setup:notify', savedCode = '', testDraft, onWebhookChange, onCodeChange }: {
+  editorOnly?: boolean
+  functionEntry?: ReactNode
   accountId?: number
   mode: SignalNotificationMode
   webhook: string | null
@@ -104,7 +107,7 @@ export function SignalNotificationSetup({ accountId, mode, webhook, code, name, 
   </aside>
 
   return <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
-    <div className="flex shrink-0 flex-wrap items-start justify-between gap-4">
+    {!editorOnly && <div className="flex shrink-0 flex-wrap items-start justify-between gap-4">
       {heading}
       <ChoiceGroup variant="compact" ariaLabel="通知方式" value={mode} onChange={(next) => {
         if (next === mode) return
@@ -116,13 +119,13 @@ export function SignalNotificationSetup({ accountId, mode, webhook, code, name, 
         { value: 'function', label: '自定义函数' },
         ...(allowOff ? [{ value: 'off' as const, label: '关闭' }] : []),
       ]} />
-    </div>
-    <SignalSetupColumns sidebar={sidebar} footer={typeof footer === 'function' ? footer(test.running) : footer}>
+    </div>}
+    {custom && functionEntry ? functionEntry : <SignalSetupColumns sidebar={sidebar} footer={typeof footer === 'function' ? footer(test.running) : footer}>
       {off && <p className="text-[14px] text-ink-2">关闭推送后仍可执行调仓信号。</p>}
       {mode === 'feishu' && <div className="w-full max-w-lg rounded-xl bg-bg-subtle p-4">{robotSettings}</div>}
       {custom && <div className="grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)_auto] overflow-hidden rounded-[8px] border border-line max-lg:min-h-72">
-        <PythonWorkbenchPane kind="account_notification" title="通知函数" code={code} savedCode={savedCode}
-          draftKey={draftKey} storageKey="axile.signalNotification.editorSplit" docHref="/docs/notification"
+        <PythonWorkbenchPane docHref={signalFunctions.notification.docs} kind="account_notification" title="通知函数" code={code} savedCode={savedCode}
+          draftKey={draftKey} storageKey="axile.signalNotification.editorSplit"
           onChange={(next) => {
             if (next === code) return
             setRevision((value) => value + 1)
@@ -131,6 +134,6 @@ export function SignalNotificationSetup({ accountId, mode, webhook, code, name, 
           running={test.running} stale={false} result={result ? test.editorResult : null} showProblemsRef={showProblemsRef} skipEmptyChecks />
         <div ref={setEditorStatus} />
       </div>}
-    </SignalSetupColumns>
+    </SignalSetupColumns>}
   </div>
 }
