@@ -6,13 +6,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 #[derive(Serialize, Deserialize)]
-pub(super) struct Trade {
+pub(crate) struct Trade {
     pub key: String,
     pub time: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settlement_day: Option<String>,
     pub symbol: String,
     pub exchange: String,
     pub direction: String,
     pub offset: String,
+    #[serde(default)]
+    pub hedge: Option<String>,
     pub order_sys_id: Option<String>,
     pub volume: f64,
     pub price: f64,
@@ -30,7 +34,17 @@ pub(super) fn saved(
     after: i64,
     until: i64,
 ) -> Result<Vec<Trade>, AnalysisError> {
-    let mut stmt=c.prepare("SELECT payload FROM account_external_trade WHERE account_id=?1 AND traded_at_us>?2 AND traded_at_us<=?3 ORDER BY traded_at_us,trade_key").map_err(sql)?;
+    // Date-only trades belong to their trading day even if the last observation preceded close.
+    let mut stmt = c
+        .prepare(
+            "SELECT payload FROM account_external_trade WHERE account_id=?1
+      AND traded_at_us>?2 AND traded_at_us<=?3+86400000000
+      AND CASE WHEN json_extract(payload,'$.settlement_day') IS NULL THEN traded_at_us<=?3
+        ELSE json_extract(payload,'$.settlement_day')>coalesce(date(?2/1000000,'unixepoch','+8 hours'),'')
+         AND json_extract(payload,'$.settlement_day')<=coalesce(date(?3/1000000,'unixepoch','+8 hours'),'9999-12-31')
+      END ORDER BY traded_at_us,trade_key",
+        )
+        .map_err(sql)?;
     let mut cursor = stmt.query(params![account, after, until]).map_err(sql)?;
     let mut trades = Vec::new();
     while let Some(row) = cursor.next().map_err(sql)? {

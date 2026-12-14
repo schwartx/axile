@@ -14,7 +14,7 @@ from math import isfinite
 from pathlib import Path
 from sys import float_info
 from types import SimpleNamespace
-from typing import Literal, TypeVar, cast, override
+from typing import Any, Literal, TypeVar, cast, override
 from zoneinfo import ZoneInfo
 
 from openctp_ctp import thostmduserapi as md
@@ -136,6 +136,7 @@ from axile.executor.replay import capture_command_receipt, capture_receipt
 from axile.executor.session_closed import COMMON_SESSION_CLOSED, SESSION_CLOSED_MESSAGE
 from axile.executor.termination_cleanup import cleanup_query_allowed
 from axile.executor.trading_calendar import CHINA_CALENDAR_ID, ShinnyTradingCalendar
+from axile.server._native import _core
 
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
 _ValueT = TypeVar("_ValueT")
@@ -190,6 +191,35 @@ class _Stage:
     done: threading.Event
     error: Exception | None = None
     request_id: int | None = None
+
+
+def _settlement_content(parts: list[tuple[int, bytes | str]]) -> str:
+    # 宏源分片序号全为 0，稳定排序保留接收顺序。汉字可能跨分片。
+    data = [value for _, value in sorted(parts, key=lambda part: part[0])]
+    if isinstance(data[0], str):
+        return "".join(str(value) for value in data)
+    raw = b"".join(bytes(value) for value in data if isinstance(value, bytes))
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw.decode("gb18030")
+
+
+def _settlement_documents(rows: list[Any], trading_day: str) -> dict[str, object]:
+    """优先校验正文交易日，柜台可能留空 TradingDay。"""
+    groups: dict[tuple, list] = {}
+    for row in rows:
+        key = (row.TradingDay, row.SettlementID, row.CurrencyID, row.AccountID)
+        groups.setdefault(key, []).append((row.SequenceNo, row.Content))
+    result = []
+    for (day, settlement_id, currency, _), parts in groups.items():
+        content = _settlement_content(parts)
+        day = _core.settlement_trading_day(content, day)
+        if content.strip() and (not trading_day or day == trading_day):
+            result.append(
+                {"trading_day": day, "settlement_id": settlement_id, "currency": currency, "content": content}
+            )
+    return {"documents": result}
 
 
 def _copy_native_row(row):
@@ -2033,20 +2063,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         request.InvestorID = config.investor_id
         request.TradingDay = trading_day
         rows = self._query("ReqQrySettlementInfo", request, timeout=min(self._timeout, 10.0))
-        groups: dict[tuple[str, int, str, str], list[tuple[int, str]]] = {}
-        for row in rows:
-            if trading_day and row.TradingDay != trading_day:
-                continue
-            key = (row.TradingDay, row.SettlementID, row.CurrencyID, row.AccountID)
-            groups.setdefault(key, []).append((row.SequenceNo, row.Content))
-        documents = []
-        for (day, settlement_id, currency, _account_id), fragments in groups.items():
-            content = "".join(fragment for _, fragment in sorted(fragments, key=lambda item: item[0]))
-            if content.strip():
-                documents.append(
-                    {"trading_day": day, "settlement_id": settlement_id, "currency": currency, "content": content}
-                )
-        return {"documents": documents}
+        return _settlement_documents(rows, trading_day)
 
     @override
     def get_account_assets(self, *, positions: Literal["local", "broker"] = "broker") -> UnifiedAccountAssets:
@@ -2835,6 +2852,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
                 exchange=exchange,
                 direction=direction,
                 offset=trade.extra["offset_flag"],
+                hedge=trade.extra["hedge_flag"] or None,
                 order_sys_id=trade.extra["order_sys_id"],
                 volume=trade.trade_volume,
                 price=trade.trade_price,

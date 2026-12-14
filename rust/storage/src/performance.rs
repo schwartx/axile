@@ -244,7 +244,8 @@ pub(crate) fn bounds(c: &Connection, account: i64) -> rusqlite::Result<(Option<i
             "SELECT min(first),max(last) FROM (
         SELECT min(created_at_us) AS first,max(created_at_us) AS last FROM executerecord
         WHERE account_id=?1 AND result_staged=0
-        UNION ALL SELECT min(s.created_at_us),max(s.created_at_us) {MANUAL_ASSETS})"
+        UNION ALL SELECT min(s.created_at_us),max(s.created_at_us) {MANUAL_ASSETS}
+        UNION ALL SELECT min(cutoff_us),max(cutoff_us) FROM account_settlement_equity WHERE account_id=?1)"
         ),
         [account],
         |r| Ok((r.get(0)?, r.get(1)?)),
@@ -292,6 +293,49 @@ impl RangeState {
                 if samples.last.id.is_none() {
                     samples.last = sample;
                 }
+            }
+        }
+        // Settlement equity is a daily total. Preserve the actual position observation and fills cutoff.
+        let mut stmt = c
+            .prepare(
+                "SELECT day,cutoff_us,equity FROM account_settlement_equity
+            WHERE account_id=?1 AND cutoff_us>=?2 AND day>=?3 ORDER BY day",
+            )
+            .map_err(database_error)?;
+        let first = if after == i64::MIN {
+            String::new()
+        } else {
+            parse_time(after)?.date().to_string()
+        };
+        let mut rows = stmt
+            .query(rusqlite::params![account, start, first])
+            .map_err(database_error)?;
+        while let Some(row) = rows.next().map_err(database_error)? {
+            let day: String = row.get(0).map_err(database_error)?;
+            let time: i64 = row.get(1).map_err(database_error)?;
+            let asset = Some(row.get(2).map_err(database_error)?);
+            self.end = Some(self.end.map_or(time, |end| end.max(time)));
+            if let Some(samples) = self.days.get_mut(&day) {
+                samples
+                    .participant
+                    .as_mut()
+                    .unwrap_or(&mut samples.last)
+                    .asset = asset;
+            } else {
+                self.count += 1;
+                self.days.insert(
+                    day,
+                    DaySamples {
+                        last: Sample {
+                            time,
+                            asset,
+                            id: None,
+                            execution_id: None,
+                        },
+                        participant: None,
+                        closed: true,
+                    },
+                );
             }
         }
         Ok(())

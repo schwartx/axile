@@ -1,16 +1,20 @@
 """后端增量分析；按事实修订号读取，不提供旧快照接口。"""
 
 from dataclasses import dataclass, field
-from typing import Annotated, Literal
+from datetime import date
+from typing import Annotated, Literal, cast
+from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Path
+from fastapi import APIRouter, Depends, HTTPException, Path, Response
 from msgspec import Meta
 
 from axile.common.serialization import to_payload
 from axile.server._native import _core
 from axile.server.account_orders import query_repair_trades
 from axile.server.api.inputs import json_body, query_params
+from axile.server.api.routes.account_ctp_tools import query_settlement_statement
 from axile.server.api.routes.account_support import _get_account_snapshot_or_404
+from axile.server.connection_state import connection_config_key
 from axile.server.core.db import database_path
 from axile.server.db.models.performance import RangeKey
 from axile.server.native_store import native_operation
@@ -122,7 +126,75 @@ async def refresh(account_id: AccountId):
 @router.get("/analysis/{account_id}/repairs", response_model=None)
 async def get_repairs(account_id: AccountId, query: Annotated[AnalysisQuery, Depends(query_params(AnalysisQuery))]):
     """按需读取可修正的历史行情、账户资产和手续费。"""
-    return await _query(account_id, "repairs", **to_payload(query))
+    result = await _query(account_id, "repairs", **to_payload(query))
+    if result["trades"] is not None:
+        account = await _get_account_snapshot_or_404(account_id)
+        preview = _SettlementPreview(
+            query.version,
+            query.range,
+            set(result["settlement_days"]),
+            connection_config_key(account.trade_channel, account.account_config),
+        )
+        _statements[account_id] = preview
+        result["preview_id"] = preview.id
+    return result
+
+
+@dataclass
+class _SettlementPreview:
+    version: str
+    range: RangeKey
+    days: set[str]
+    config_key: str
+    id: str = field(default_factory=lambda: uuid4().hex)
+    items: dict[str, dict] = field(default_factory=dict)
+
+
+_statements: dict[int, _SettlementPreview] = {}
+
+
+def _preview(account_id: int, query: AnalysisQuery, preview_id: str) -> _SettlementPreview:
+    preview = _statements.get(account_id)
+    if not preview or (preview.id, preview.version, preview.range) != (preview_id, query.version, query.range):
+        raise HTTPException(409, detail="结算单预览已变化，请重新打开修复弹窗")
+    return preview
+
+
+@dataclass(kw_only=True)
+class StatementQuery(AnalysisQuery):
+    """单个交易日的只读预览。"""
+
+    day: str
+    preview_id: str
+
+
+@router.post("/analysis/{account_id}/settlement-preview", response_model=None)
+async def settlement_preview(
+    account_id: AccountId, response: Response, body: Annotated[StatementQuery, Depends(json_body(StatementQuery))]
+):
+    """交易日倒查只缓存待选项目，原始账单不进入绩效数据库。"""
+    preview = _preview(account_id, body, body.preview_id)
+    if body.day not in preview.days:
+        raise HTTPException(422, detail="交易日不在当前绩效范围")
+    result = await query_settlement_statement(account_id, response, date.fromisoformat(body.day))
+    docs = cast(list[dict], result["documents"])
+    if not docs:
+        return {"found": False, "items": [], "conflicts": 0}
+    if len(docs) != 1 or docs[0]["trading_day"] != body.day.replace("-", ""):
+        raise HTTPException(422, detail="无法确定当日结算单")
+    data = await _query(
+        account_id,
+        "settlement_preview",
+        version=body.version,
+        range=body.range,
+        day=body.day,
+        currency=docs[0]["currency"],
+        content=docs[0]["content"],
+    )
+    for item in data["items"]:
+        item["id"] = uuid4().hex
+        preview.items[item["id"]] = item
+    return {"found": True, **data}
 
 
 # 每个账户只保留最近一次查询，客户端只提交成交键，不能指定成交价或数量。
@@ -185,6 +257,8 @@ class ManualQuotes(AnalysisQuery):
     fees: list[ManualFee] = field(default_factory=list)
     trades: list[str] = field(default_factory=list)
     remove_trades: list[str] = field(default_factory=list)
+    preview_id: str = ""
+    settlements: list[str] = field(default_factory=list)
 
 
 @router.post("/analysis/{account_id}/quotes", status_code=202, response_model=None)
@@ -196,4 +270,14 @@ async def save_quotes(account_id: AccountId, body: Annotated[ManualQuotes, Depen
         if version != body.version or not set(body.trades) <= preview.keys():
             raise HTTPException(409, detail="成交预览已变化，请重新查询柜台成交")
         data["trades"] = [preview[key] for key in body.trades]
+    if body.settlements:
+        statement = _preview(account_id, body, body.preview_id)
+        if not set(body.settlements) <= statement.items.keys():
+            raise HTTPException(409, detail="结算单预览已失效")
+        items = [statement.items[key] for key in body.settlements]
+        keys = {item["key"] for item in items}
+        if len(keys) != len(items) or keys.intersection(body.trades + body.remove_trades):
+            raise HTTPException(422, detail="同一成交不能重复修复或同时撤销")
+        data["settlements"] = items
+        data["config_key"] = statement.config_key
     return await _query(account_id, "save_quotes", **data)

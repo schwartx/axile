@@ -1,16 +1,17 @@
 //! Backend analysis: typed current state and daily outputs, without frozen fact copies.
 pub(crate) mod contribution;
-mod external;
+pub(crate) mod external;
 mod inputs;
 pub(crate) mod manual_quotes;
 mod read;
+pub(crate) mod settlement;
 use crate::error::AnalysisError;
 pub(crate) use read::{chart, costs, detail, status, summaries};
 use rusqlite::{params, types::Value as SqlValue, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::Path;
-pub(crate) const LOGIC_VERSION: &str = "35";
+pub(crate) const LOGIC_VERSION: &str = "36";
 pub(crate) const TABLES: [&str; 5] = [
     "analysis_state",
     "analysis_replay_position",
@@ -280,6 +281,7 @@ pub(crate) fn query(path: &str, q: &Value) -> Result<Value, AnalysisError> {
         "status" => status(c, id),
         "chart" => chart(c, id, version, key),
         "repairs" => manual_quotes::repairs(c, &read::guard(c, id, version, key)?),
+        "settlement_preview" => settlement::preview(c, &read::guard(c, id, version, key)?, q),
         "trade_candidates" => external::candidates(c, &read::guard(c, id, version, key)?, q),
         "costs" => costs(c, id, version, key, q),
         "inputs" => inputs::inputs(c, id, version, key, q),

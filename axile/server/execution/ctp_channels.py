@@ -13,6 +13,7 @@ from axile.server.core.scheduler import Scheduler
 from axile.server.db.models.account import AccountContext
 from axile.server.execution.worker_backend.manager import get_worker_backend_manager
 from axile.server.native_store import native_operation
+from axile.server.settlement_fees import sync_latest_fees
 
 CHINA_NIGHT_PREPARE_JOB_ID = "china-night-session-prepare"
 CHINA_DAY_PREPARE_JOB_ID = "china-day-session-prepare"
@@ -39,10 +40,17 @@ async def _prepare_accounts(
         async with semaphore:
             try:
                 sync = await reconcile_scheduled_account(account_id, scheduler, mode)
-                if sync is not None and sync["status"] == "synchronized":
-                    logger.info("通道准备完成 account_id={} mode={}", account_id, mode)
             except Exception:  # noqa: BLE001 - 单账户失败不得阻断其他账户
                 logger.exception("通道准备失败 account_id={} mode={}", account_id, mode)
+                return
+        if sync is None or sync["status"] != "synchronized":
+            return
+        logger.info("通道准备完成 account_id={} mode={}", account_id, mode)
+        if mode in {"night", "day"}:
+            try:
+                await sync_latest_fees(account_id)
+            except Exception:
+                logger.exception("结算单手续费核对失败 account_id={}", account_id)
 
     await asyncio.gather(*(prepare(account) for account in accounts))
 

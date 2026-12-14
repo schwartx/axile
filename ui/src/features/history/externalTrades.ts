@@ -1,7 +1,7 @@
 import { shanghaiTime } from './costs'
 import type { RepairTrade } from '@/lib/api/performance'
 
-export function tradeAction(t: RepairTrade) {
+export function tradeAction(t: Pick<RepairTrade, 'direction' | 'offset'>) {
   const offset = ({ '0': '开', '1': '平', '2': '强平', '3': '平今', '4': '平昨', '5': '强减', '6': '本地强平' } as Record<string, string>)[t.offset]
   return (t.direction === 'BUY' ? '买' : '卖') + (offset ?? t.offset)
 }
@@ -13,6 +13,7 @@ export type ExternalMarker = { x: number; y: number; key: string; orders: Order[
 export function externalMarkers(trades: RepairTrade[] | undefined, project: (time: number) => { x: number; y: number } | null, symbol?: string) {
   const orders = new Map<string, Order>()
   for (const t of trades ?? []) {
+    if (t.settlement_day) continue
     if (symbol && t.symbol !== symbol) continue
     const key = t.order_sys_id ? t.key.slice(0, t.key.lastIndexOf(':')) + ':order:' + t.order_sys_id : t.key
     const order = orders.get(key)

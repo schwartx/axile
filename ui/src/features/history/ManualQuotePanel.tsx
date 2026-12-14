@@ -1,13 +1,14 @@
-import { Check, Info, Minus } from 'lucide-react'
-import { Fragment, useMemo, useState } from 'react'
+import { Info } from 'lucide-react'
+import { Fragment, useEffect, useMemo, useState } from 'react'
 import { CenteredModal } from '@/components/ui/CenteredModal'
 import { StepperNumberInput } from '@/components/ui/StepperNumberInput'
 import { Segmented } from '@/components/ui/Segmented'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
-import { AccountConnectionStatus } from '@/features/account/AccountConnectionStatus'
+import { StatementItems, StatementToolbar, TradeCheck } from './SettlementRepair'
 import { useAccountConnection } from '@/stores/liveConnection'
 import { useConnectionOperation } from '@/stores/connectionOperations'
+import { useSettlementRepair } from './useSettlementRepair'
 import { tradeAction } from './externalTrades'
 import { shanghaiLabel, quantityText } from '@/features/history/costs'
 import type { ChartSelection } from '@/features/history/chartModel'
@@ -24,14 +25,7 @@ const repairTypes = [
 const PAGE_SIZE = 80
 
 function availableTypes(rows: RepairRow[], external: RepairTrade[] | null) {
-  return repairTypes.filter(item => item.value === 'trade' ? external !== null : item.value !== 'fee' || rows.some(row => row.fee_key))
-}
-
-function TradeCheck({ checked }: { checked: boolean | 'mixed' }) {
-  const Icon = checked === 'mixed' ? Minus : Check
-  return <span aria-hidden className={`inline-flex size-4 shrink-0 items-center justify-center rounded-[3px] border ${checked ? 'border-accent bg-accent-soft text-accent' : 'border-ink-3'}`}>
-    {checked && <Icon size={12} strokeWidth={2.5} />}
-  </span>
+  return repairTypes.filter(item => item.value === 'trade' ? external !== null : item.value !== 'fee' || external !== null || rows.some(row => row.fee_key))
 }
 
 function quoteTime(time: string) {
@@ -80,6 +74,10 @@ export function ManualQuotePanel({ chart, accountId, accountName, symbol, select
   const connection = useAccountConnection(accountId)
   const operation = useConnectionOperation(accountId)
   const ready = connection.status === 'ready' && connection.worker_alive !== false && !operation.pending
+  useEffect(() => () => request?.abort(), [request])
+  const repair = useSettlementRepair(accountId, chart, request, ready)
+  const [regular, setRegular] = useState(false)
+  const items = repair.progress.items.filter(i => i.kind === kind)
   const query = async () => {
     if (!request) return
     setError(null)
@@ -99,6 +97,7 @@ export function ManualQuotePanel({ chart, accountId, accountName, symbol, select
   const field = fees ? '手续费' : assets ? '资产' : '价格'
   const tabKey = `axon.performance-repair-tab:${accountId}`
   const changeKind = (value: Kind) => {
+    setRegular(false)
     setKind(value)
     setFilter(initialFilter(rows ?? [], value))
     setSearch('')
@@ -127,6 +126,8 @@ export function ManualQuotePanel({ chart, accountId, accountName, symbol, select
       const tab = availableTypes(scope, result.trades).find(item => item.value === remembered)?.value
         ?? repairTypes.find(({ value }) => scope.some(row => kindOf(row) === value && missing(row)))?.value
         ?? repairTypes.find(({ value }) => scope.some(row => kindOf(row) === value))?.value ?? 'quote'
+      repair.reset(result)
+      setRegular(false)
       setKind(tab)
       setFilter(initialFilter(scope, tab))
       setExternal(result.trades)
@@ -146,14 +147,14 @@ export function ManualQuotePanel({ chart, accountId, accountName, symbol, select
     return value === row.corrected ? [] : [{ row, value }]
   })
   const invalidEdit = edits.find(({ row, value }) => value !== null && invalid(row, value))
-  const count = edits.length + add.length + remove.length
-  const canSave = !saving && !querying && count > 0 && !invalidEdit
+  const count = edits.length + add.length + remove.length + repair.checked.length
+  const canSave = !saving && !querying && !repair.busy && count > 0 && !invalidEdit
   const save = async () => {
     if (!canSave) return
     setSaving(true)
     setError(null)
     try {
-      await savePerformanceRepairs(accountId, chart.version, chart.range, edits, add, remove)
+      await savePerformanceRepairs(accountId, chart.version, chart.range, edits, add, remove, repair.checked, repair.preview)
       setRequest(null)
       setSaved(true)
       onSaved()
@@ -162,6 +163,8 @@ export function ManualQuotePanel({ chart, accountId, accountName, symbol, select
   }
   const close = () => { request?.abort(); setRequest(null) }
   if (saved) return <p role="status" className="text-xs text-ink-2">已保存，正在重算绩效</p>
+  const filters = <Segmented<Filter> size="sm" ariaLabel="数据状态" value={filter} options={[{ value: 'missing', label: '缺失' }, { value: 'corrected', label: '已修正' }, { value: 'all', label: '全部' }]}
+          onChange={value => { setFilter(value); setPage(0) }} />
   const pages = Math.ceil(visible.length / PAGE_SIZE)
   const batch = visible.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE)
   return <>
@@ -175,22 +178,25 @@ export function ManualQuotePanel({ chart, accountId, accountName, symbol, select
       </div>}>
       {!rows && !error && <p className="py-10 text-center text-sm text-ink-2">正在读取…</p>}
       {rows && <>
+      {external !== null && <StatementToolbar accountId={accountId} repair={repair} disabled={saving || querying} />}
       <div className="flex flex-wrap items-center justify-between gap-2 pb-3">
-        <Segmented<Kind> ariaLabel="修复数据类型" value={kind} options={availableTypes(rows, external)}
+        <Segmented<Kind> ariaLabel="修复数据类型" value={kind} options={availableTypes(rows, external).map(option => {
+          const n = repair.progress.items.filter(i => i.kind === option.value).length
+          return { ...option, badge: n ? <span className="ml-1 text-xs tabular-nums text-accent">{n}</span> : undefined }
+        })}
           onChange={changeKind} />
-        {kind === 'trade' ? <fieldset disabled={querying} className="min-w-0">
-          <AccountConnectionStatus accountId={accountId} />
-        </fieldset> : <Segmented<Filter> size="sm" ariaLabel="数据状态" value={filter} options={[{ value: 'missing', label: '缺失' }, { value: 'corrected', label: '已修正' }, { value: 'all', label: '全部' }]}
-          onChange={value => { setFilter(value); setPage(0) }} />}
+        {items.length ? <Segmented ariaLabel="核对方式" size="sm" value={regular ? 'regular' : 'review'}
+          options={[{ value: 'review', label: '待核对' }, { value: 'regular', label: kind === 'trade' ? '柜台成交' : '手工修正' }]}
+          onChange={v => setRegular(v === 'regular')} /> : kind !== 'trade' && filters}
       </div>
-      {kind === 'trade' ? <>
+      {!!items.length && !regular ? <StatementItems items={items} saving={saving} repair={repair} /> : kind === 'trade' ? <>
         <div className="flex items-center gap-1 pb-3 text-xs text-ink-2">
-          <button className="min-h-8 rounded-lg border border-line px-3 text-accent hover:bg-fill disabled:opacity-45" disabled={!ready || saving || querying} onClick={() => void query()}>
+          <button className="min-h-8 rounded-lg border border-line px-3 text-accent hover:bg-fill disabled:opacity-45" disabled={!ready || saving || querying || repair.busy} onClick={() => void query()}>
             {querying ? '查询中…' : '查询柜台成交'}
           </button>
           <Tooltip arrow content={<div className="space-y-1 text-xs">
             <p>查询本账户当前交易日的成交。全选仅勾选未记录的成交。</p>
-            <p>取消勾选已补录项可撤销补录。仅计入品种盈亏，手续费未知。</p>
+            <p>取消勾选已补录项可撤销补录。</p>
           </div>}>
             <button type="button" aria-label="成交补录说明" className="inline-flex size-7 items-center justify-center rounded-chip text-ink-2 hover:bg-fill focus-visible:outline-accent">
               <Info size={14} aria-hidden />
@@ -215,7 +221,7 @@ export function ManualQuotePanel({ chart, accountId, accountName, symbol, select
                 update(keys => keys.includes(t.key) ? keys.filter(k => k !== t.key) : [...keys, t.key])
               }}>
               <TradeCheck checked={checked} />
-              <span className="w-36 text-ink-2">{shanghaiLabel(t.time)}</span>
+              <span className="w-36 text-ink-2">{t.settlement_day ? t.settlement_day + ' · 仅日期' : shanghaiLabel(t.time)}</span>
               <span className="w-20 font-medium">{t.symbol}</span>
               <span>{tradeAction(t)}</span>
               <span className="flex-1 text-right">{t.volume} 手 × {t.price}</span>
@@ -226,6 +232,7 @@ export function ManualQuotePanel({ chart, accountId, accountName, symbol, select
         </div>
       </> : <>
       <div className="flex items-center gap-3 pb-2 text-xs text-ink-2">
+        {!!items.length && filters}
         <input type="search" aria-label="搜索修复记录" placeholder={assets ? '搜索日期或时间' : '搜索合约、日期或时间'} value={search}
           onChange={event => { setSearch(event.target.value); setPage(0) }} className="h-8 min-w-0 flex-1 rounded-lg border border-line bg-field px-2 text-ink-1 focus-visible:outline-accent" />
         {rows && <span>{visible.length} 条</span>}
@@ -263,7 +270,7 @@ export function ManualQuotePanel({ chart, accountId, accountName, symbol, select
                 {!assets && <td className="px-1 font-medium">{row.symbol}{fees && <span className="ml-1.5 font-normal text-ink-2">{row.action}{(row.count ?? 0) > 1 && ` · ${row.count} 笔`}</span>}</td>}
                 <td className="whitespace-nowrap px-1 py-2 text-ink-2">{fees ? time.slice(0, 8) : time}{fees && <span className="ml-1.5 text-ink-3">#{row.record_id}</span>}</td>
                 <td className="px-2 text-right">{row.original === null ? <span className="text-warn">缺失</span> :
-                  fees ? <>{quantityText(row.original)}<span className="ml-1 text-ink-3">{row.source === 'account' ? '资金' : '持仓'}</span></> : row.original}</td>
+                  fees ? <>{quantityText(row.original)}<span className="ml-1 text-ink-3">{row.source === 'settlement' ? '结算单' : row.source === 'account' ? '资金' : '持仓'}</span></> : row.original}</td>
                 <td className="px-2 py-1.5">
                   {undo ? <span className="block text-center text-ink-2">待撤销</span> :
                     <StepperNumberInput size="sm" decimal step={0.01} min={kind === 'quote' ? 0 : undefined} exclusiveMin={kind === 'quote'} selectOnFocus stepButtonTabIndex={-1} disabled={saving}

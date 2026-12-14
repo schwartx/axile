@@ -156,7 +156,12 @@ pub(super) fn repairs(c: &Connection, state: &State) -> Result<Value, AnalysisEr
     } else {
         None
     };
-    Ok(json!({"rows":rows,"trades":trades}))
+    let days = if trades.is_some() {
+        super::settlement::days(c, state, range_start(c, state)?)?
+    } else {
+        Vec::new()
+    };
+    Ok(json!({"rows":rows,"trades":trades,"settlement_days":days}))
 }
 
 fn fee_rows(
@@ -282,7 +287,11 @@ pub(crate) fn save(path: &str, q: &Value) -> Result<Value, AnalysisError> {
     let trade_edits = ["trades", "remove_trades"]
         .iter()
         .any(|k| q[*k].as_array().is_some_and(|v| !v.is_empty()));
-    if edits.is_empty() && fees.is_empty() && !trade_edits {
+    let settlements = q["settlements"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    if edits.is_empty() && fees.is_empty() && !trade_edits && settlements.is_empty() {
         return Err(failure("INVALID_REQUEST", "没有需要保存的修正"));
     }
     let c = writer_scope::open_writer(Path::new(path))?;
@@ -290,6 +299,9 @@ pub(crate) fn save(path: &str, q: &Value) -> Result<Value, AnalysisError> {
         let state = read::guard(&c, account, version, range)?;
         if trade_edits {
             super::external::save(&c, &state, q)?;
+        }
+        if !settlements.is_empty() {
+            super::settlement::apply(&c, &state, settlements, q)?;
         }
         for edit in fees {
             if let Some(amount) = edit.amount {
