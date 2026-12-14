@@ -115,10 +115,11 @@ class ConnectionRun:
     error: ConnectionStepError | None = None
 
 
+READY_STEP = ConnectionStepDefinition(id="ready", label="账户就绪")
 ACCOUNT_STEPS = (
     ConnectionStepDefinition(id="account_assets", label="核对账户资产"),
     ConnectionStepDefinition(id="pending_orders", label="核对未完成委托"),
-    ConnectionStepDefinition(id="ready", label="账户就绪"),
+    READY_STEP,
 )
 RECOVERY_STEPS = (ConnectionStepDefinition(id="recover_connection", label="恢复账户通道"), *ACCOUNT_STEPS)
 
@@ -133,6 +134,8 @@ def connection_plan(channel: str, purpose: ConnectionPurpose = "connect") -> tup
     steps = descriptor.connection_steps
     if purpose == "validation" and descriptor.connection_validation is not None:
         steps = descriptor.connection_validation.steps
+    if channel == "ctp" and purpose == "connect":
+        return (*steps, READY_STEP)
     return (*steps, *ACCOUNT_STEPS)
 
 
