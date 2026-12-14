@@ -273,6 +273,7 @@ fn open(database: &Path, flags: OpenFlags) -> Result<Connection, AnalysisError> 
         .busy_timeout(Duration::from_secs(30))
         .map_err(config)?;
     crate::calendar::register_time_function(&connection).map_err(config)?;
+    crate::analysis::settlement::register_trade_key(&connection).map_err(config)?;
     connection
         .execute_batch(
             "PRAGMA cache_size=-4096;

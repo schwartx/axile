@@ -1,5 +1,5 @@
 //! Account-level CTP fills are never attributed to an algorithm execution.
-use super::{failure, sql, State};
+use super::{failure, settlement::trade_key, sql, State};
 use crate::{error::AnalysisError, time_us};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
@@ -25,8 +25,8 @@ pub(crate) struct Trade {
 
 const KNOWN: &str = "SELECT 1 FROM business_trade t JOIN executerecord r ON r.id=t.record_id
  WHERE r.account_id=?1 AND r.result_staged=0 AND t.symbol=?2
- AND json_extract(t.extra,'$.exchange_id') || ':' || json_extract(t.extra,'$.trading_day')
- || ':' || t.symbol || ':' || trim(json_extract(t.trade_id,'$')) = ?3";
+ AND ctp_trade_key(json_extract(t.extra,'$.exchange_id') || ':' || json_extract(t.extra,'$.trading_day')
+ || ':' || t.symbol || ':' || trim(json_extract(t.trade_id,'$'))) = ?3";
 
 pub(super) fn saved(
     c: &Connection,
@@ -47,11 +47,13 @@ pub(super) fn saved(
         .map_err(sql)?;
     let mut cursor = stmt.query(params![account, after, until]).map_err(sql)?;
     let mut trades = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
     while let Some(row) = cursor.next().map_err(sql)? {
-        trades.push(
-            serde_json::from_str(&row.get::<_, String>(0).map_err(sql)?)
-                .map_err(|e| failure("ANALYSIS_FACTS", e.to_string()))?,
-        );
+        let trade: Trade = serde_json::from_str(&row.get::<_, String>(0).map_err(sql)?)
+            .map_err(|e| failure("ANALYSIS_FACTS", e.to_string()))?;
+        if seen.insert(trade_key(&trade.key)) && !known(c, account, &trade)? {
+            trades.push(trade);
+        }
     }
     Ok(trades)
 }
@@ -62,13 +64,7 @@ pub(super) fn effective(
     after: i64,
     until: i64,
 ) -> Result<Vec<Trade>, AnalysisError> {
-    let account = state.account_id;
-    let mut trades = Vec::new();
-    for trade in saved(c, account, after, until)? {
-        if !known(c, account, &trade)? {
-            trades.push(trade);
-        }
-    }
+    let mut trades = saved(c, state.account_id, after, until)?;
     if trades.iter().any(|t| t.settlement_day.is_some()) {
         crate::ctp_fees::exclude_baseline_fills(c, state, &mut trades).map_err(sql)?;
     }
@@ -78,21 +74,20 @@ pub(super) fn effective(
 fn known(c: &Connection, account: i64, t: &Trade) -> Result<bool, AnalysisError> {
     c.prepare_cached(KNOWN)
         .map_err(sql)?
-        .exists(params![account, t.symbol, t.key])
+        .exists(params![account, t.symbol, trade_key(&t.key)])
         .map_err(sql)
+}
+
+fn recorded(c: &Connection, account: i64, t: &Trade) -> Result<bool, AnalysisError> {
+    Ok(known(c,account,t)? || c.prepare_cached("SELECT 1 FROM account_external_trade WHERE account_id=?1 AND ctp_trade_key(trade_key)=?2")
+        .map_err(sql)?.exists(params![account,trade_key(&t.key)]).map_err(sql)?)
 }
 
 pub(super) fn candidates(c: &Connection, state: &State, q: &Value) -> Result<Value, AnalysisError> {
     let mut missing = Vec::new();
-    let mut saved = c
-        .prepare("SELECT 1 FROM account_external_trade WHERE account_id=?1 AND trade_key=?2")
-        .map_err(sql)?;
+    let mut seen = std::collections::BTreeSet::new();
     for t in parse(state, q)? {
-        if !known(c, state.account_id, &t)?
-            && !saved
-                .exists(params![state.account_id, t.key])
-                .map_err(sql)?
-        {
+        if seen.insert(trade_key(&t.key)) && !recorded(c, state.account_id, &t)? {
             missing.push(t);
         }
     }
@@ -111,7 +106,7 @@ pub(super) fn save(c: &Connection, state: &State, q: &Value) -> Result<(), Analy
     let account = state.account_id;
     for t in parse(state, q)? {
         let time = time_us::parse(&t.time).map_err(|e| failure("INVALID_REQUEST", e))?;
-        let inserted = !known(c, account, &t)?
+        let inserted = !recorded(c, account, &t)?
             && c.execute(
                 "INSERT INTO account_external_trade(account_id,trade_key,traded_at_us,payload)
              VALUES(?1,?2,?3,?4) ON CONFLICT DO NOTHING",
