@@ -4,6 +4,11 @@ import { SIGNAL_CHANNEL } from '@/features/signal/signalData'
 
 const overview = { value: '', label: '账户概览' }
 const notification = { value: 'edit/notification', label: '通知函数' }
+export const signalFunctions = {
+  quotes: { value: 'edit/quotes/function', label: '行情函数', section: 'quotes', docs: '/docs/signal-quotes' },
+  assets: { value: 'edit/assets/function', label: '账户函数', section: 'assets', docs: '/docs/signal-account' },
+  notification: { ...notification, section: 'notification', docs: '/docs/signal-notification' },
+} as const
 const tradingPages = [overview, { value: 'executions', label: '执行记录' }, { value: 'history', label: '实盘绩效' }]
 const signalPages = [overview, { value: 'signals', label: '信号记录' }]
 
@@ -19,9 +24,12 @@ export function useAccountNavigation() {
   const account = accounts.find(item => item.account_id === Number(match.params.id))
   if (!account) return null
   const section = match.params['*']?.replace(/\/$/, '') ?? ''
-  const pages = section === notification.value && account.trade_channel !== SIGNAL_CHANNEL
+  const editor = account.trade_channel === SIGNAL_CHANNEL
+    ? Object.values(signalFunctions).find(page => page.value === section) : undefined
+  if (editor) return { account, pages: [], current: editor, editor }
+  const pages = section === notification.value
     ? [overview, notification]
     : accountPages(account.trade_channel)
   const current = pages.find(page => page.value === section)
-  return current && { account, pages, current }
+  return current && { account, pages, current, editor }
 }

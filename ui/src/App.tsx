@@ -16,6 +16,7 @@ import { useChannelCatalogSync } from '@/stores/channels'
 import { useBusinessSync } from '@/lib/api/businessStream'
 import { DashboardPage } from '@/pages/DashboardPage'
 import { AccountDetailPage } from '@/pages/AccountDetailPage'
+import { SignalFunctionPage } from '@/pages/SignalFunctionPage'
 import { AccountEditNotificationPage } from '@/pages/AccountEditNotificationPage'
 import { ExecutionDetailPage } from '@/pages/ExecutionDetailPage'
 import { ExecutionReplayPage } from '@/pages/ExecutionReplayPage'
@@ -30,6 +31,7 @@ import { WizardLayout } from '@/features/setup/WizardLayout'
 import { SetupHub } from '@/pages/setup/SetupHub'
 import { CustomCalcDocPage } from '@/pages/docs/CustomCalcDocPage'
 import { NotificationDocPage } from '@/pages/docs/NotificationDocPage'
+import { SignalFunctionDocPage } from '@/pages/docs/SignalFunctionDocPage'
 import { SignalQuotesDocPage } from '@/pages/docs/SignalQuotesDocPage'
 import {
   AcctChannel,
@@ -117,6 +119,8 @@ const router = createBrowserRouter([
           { id: 'account-settings', path: 'accounts/:id/edit', element: <AccountEditGuard />, children: [
           { index: true, element: <Navigate to=".." relative="path" replace /> },
           { path: 'signal', element: <Navigate to=".." relative="path" replace /> },
+          { path: 'quotes/function', element: <SignalFunctionPage section="quotes" />, handle: { fullBleed: true } },
+          { path: 'assets/function', element: <SignalFunctionPage section="assets" />, handle: { fullBleed: true } },
           { path: 'notification', element: <AccountEditNotificationPage />, handle: { fullBleed: true } },
           ] },
           ...accountSettingsSections.filter(section => section !== 'holdings' && section !== 'notification').map(section => ({
@@ -137,6 +141,8 @@ const router = createBrowserRouter([
         ],
       },
       { path: 'docs/custom-calc', element: <CustomCalcDocPage /> },
+      { path: 'docs/signal-account', element: <SignalFunctionDocPage section="assets" /> },
+      { path: 'docs/signal-notification', element: <SignalFunctionDocPage section="notification" /> },
       { path: 'docs/signal-quotes', element: <SignalQuotesDocPage /> },
       { path: 'docs/system-notification', element: <SystemNotificationDocPage /> },
       { path: 'docs/notification', element: <NotificationDocPage /> },

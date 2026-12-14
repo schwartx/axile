@@ -2,8 +2,8 @@
 
 import { useSavedCodeDiff } from '@/components/ui/useSavedCodeDiff'
 import { useCallback, useEffect, useState } from 'react'
-import { Navigate, useOutletContext, useParams } from 'react-router'
-import { accountSettingsUrl } from '@/features/account/accountSettingsNavigation'
+import { useOutletContext, useParams } from 'react-router'
+import { SignalFunctionPage } from '@/pages/SignalFunctionPage'
 import type { AccountEditContext } from '@/features/account/AccountEditGuard'
 import { SIGNAL_CHANNEL } from '@/features/signal/signalData'
 import { Segmented } from '@/components/ui/Segmented'
@@ -26,7 +26,7 @@ export function AccountEditNotificationPage() {
   const { id } = useParams()
   const { data: account } = useOutletContext<AccountEditContext>()
   return account.trade_channel === SIGNAL_CHANNEL
-    ? <Navigate replace to={accountSettingsUrl({ pathname: '/accounts/' + id, search: '' }, Number(id), 'notification')} />
+    ? <SignalFunctionPage section="notification" />
     : <AccountNotificationEditor key={id} accountId={Number(id)} />
 }
 

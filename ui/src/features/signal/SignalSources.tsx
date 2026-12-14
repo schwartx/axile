@@ -1,3 +1,4 @@
+import { signalFunctions } from '@/features/account/useAccountNavigation'
 import { useId, useState, type ReactNode } from 'react'
 import { ChoiceGroup } from '@/components/ui/ChoiceGroup'
 import { ConnectionField } from '@/components/ui/ConnectionField'
@@ -33,7 +34,9 @@ function QuoteSourceSkeleton({ kind, onDone }: { kind: SignalDraft['quoteKind'];
   </div>
 }
 
-export function SignalSources({ value, onChange, identity, savedQuoteCode, market, exampleSymbols = [], quoteHeading, quoteFooter, quoteErrors, onValidateQuotes }: {
+export function SignalSources({ editorOnly, functionEntry, value, onChange, identity, savedQuoteCode, market, exampleSymbols = [], quoteHeading, quoteFooter, quoteErrors, onValidateQuotes }: {
+  editorOnly?: boolean
+  functionEntry?: ReactNode
   value: SignalDraft
   onChange: (draft: SignalDraft) => void
   identity: string
@@ -64,7 +67,7 @@ export function SignalSources({ value, onChange, identity, savedQuoteCode, marke
       </div>}
       {value.quoteKind === 'custom' && (
         <div className="grid min-h-0 min-w-0 grid-rows-[minmax(0,1fr)_auto] overflow-hidden rounded-[8px] border border-line">
-          <PythonWorkbenchPane kind="signal_quotes" title="行情函数" docHref="/docs/signal-quotes" code={value.quoteCode} savedCode={savedQuoteCode}
+          <PythonWorkbenchPane docHref={signalFunctions.quotes.docs} kind="signal_quotes" title="行情函数" code={value.quoteCode} savedCode={savedQuoteCode}
             draftKey={`${identity}:quotes`} storageKey="axile.signalQuotes.editorSplit"
             onChange={(quoteCode) => update({ quoteCode })} editorRef={null} statusTarget={quoteEditorStatus} compactStatus={false}
             running={false} stale={false} result={null} inputError={quoteErrors?.quoteCode} />
@@ -76,7 +79,7 @@ export function SignalSources({ value, onChange, identity, savedQuoteCode, marke
     </div>
   )
   return <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
-    <div className="flex shrink-0 flex-wrap items-start justify-between gap-4">
+    {!editorOnly && <div className="flex shrink-0 flex-wrap items-start justify-between gap-4">
       {quoteHeading}
       <div className="ml-auto grid min-w-0 justify-items-end">
         <ChoiceGroup variant="compact" ariaLabel="行情来源" value={value.quoteKind}
@@ -90,9 +93,9 @@ export function SignalSources({ value, onChange, identity, savedQuoteCode, marke
           options={signalQuoteOptions(market, channels ?? [])} />
         {quoteErrors?.quoteKind && <p id={sourceErrorId} role="alert" className="mt-1 text-xs text-warn">{quoteErrors.quoteKind}</p>}
       </div>
-    </div>
-    <SignalSetupColumns footer={quoteFooter} sidebar={value.quoteKind && (
+    </div>}
+    {custom && functionEntry ? functionEntry : <SignalSetupColumns footer={quoteFooter} sidebar={value.quoteKind && (
       <SignalQuoteTest key={value.quoteKind} draft={value} examples={exampleSymbols} onValidate={onValidateQuotes} />
-    )}>{quoteFields}</SignalSetupColumns>
+    )}>{quoteFields}</SignalSetupColumns>}
   </div>
 }

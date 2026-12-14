@@ -1,7 +1,9 @@
 import { useEffect, useState, type MouseEvent } from 'react'
-import { ChevronRight, CircleUserRound, X } from 'lucide-react'
+import { ChevronLeft, ChevronRight, CircleUserRound, X } from 'lucide-react'
 import { useLocation, useViewTransitionState } from 'react-router'
 import { Link, useNavigate } from '@/components/ui/nav'
+import { useReturnToAccountSettings } from '@/features/account/useAccountSettingsLink'
+import { Tooltip } from '@/components/ui/Tooltip'
 import { Chip } from '@/components/ui/Card'
 import { channelLabel } from '@/features/dashboard/display'
 import { useChannelDescriptor } from '@/stores/channels'
@@ -17,7 +19,8 @@ function keepCurrentPage(event: MouseEvent<HTMLAnchorElement>) {
 }
 
 export function AccountNavigation({ navigation }: { navigation: Navigation }) {
-  const { account, current, pages } = navigation
+  const { account, current, pages, editor } = navigation
+  const returnToSettings = useReturnToAccountSettings()
   // 直达账户时，渠道目录可能晚于账户数据返回。
   useChannelDescriptor(account.trade_channel)
   const root = `/accounts/${account.account_id}`
@@ -47,6 +50,12 @@ export function AccountNavigation({ navigation }: { navigation: Navigation }) {
   }
 
   return <nav aria-label="账户页面导航" className="order-last flex w-full min-w-0 max-w-full items-center gap-1 md:order-none md:mr-auto md:w-auto">
+    {editor && <Tooltip content="返回账户设置">
+      <button type="button" aria-label="返回账户设置" onClick={() => returnToSettings(account.account_id, editor.section)}
+        className="grid size-8 shrink-0 cursor-pointer place-items-center rounded-lg text-ink-2 hover:bg-fill hover:text-ink-1 focus-visible:outline-2 focus-visible:outline-accent">
+        <ChevronLeft size={18} aria-hidden />
+      </button>
+    </Tooltip>}
     <Link to={root} title={account.name} aria-current={!current.value ? 'page' : undefined}
       onClick={!current.value ? keepCurrentPage : undefined}
       className="flex min-h-8 min-w-0 max-w-80 items-center gap-1.5 max-[460px]:flex-col max-[460px]:items-start max-[460px]:justify-center max-[460px]:gap-0.5 rounded-lg px-2 text-sm font-semibold text-ink-2 hover:bg-fill hover:text-ink-1 aria-current:bg-fill aria-current:text-ink-1 focus-visible:outline-2 focus-visible:outline-accent">
@@ -58,7 +67,8 @@ export function AccountNavigation({ navigation }: { navigation: Navigation }) {
         {channelLabel(account.trade_channel, account.market)}
       </Chip>
     </Link>
-    {tabs.length > 0 && <ChevronRight size={15} aria-hidden className="shrink-0 text-ink-3" />}
+    {(editor || tabs.length > 0) && <ChevronRight size={15} aria-hidden className="shrink-0 text-ink-3" />}
+    {editor && <h1 aria-current="page" className="shrink-0 px-2 text-sm font-medium text-ink-1">{editor.label}</h1>}
     {tabs.map(page => <div key={page.value}
       className={`group/tab flex h-8 shrink-0 items-center rounded-lg pr-0.5 ${page === current ? 'bg-fill text-ink-1' : 'text-ink-2 hover:bg-bg-subtle'}`}>
       <Link to={url(page)} aria-current={page === current ? 'page' : undefined}

@@ -360,7 +360,7 @@ export function AppSidebar({
   const accountSettings: NavItemSpec[] = [
     {
       label: '账户设置', icon: SlidersHorizontal, to: accountPath(), openSettingsFor: accountId ?? undefined,
-      active: pathname => !signalAccount && pathname === accountPath('/edit/notification'),
+      active: pathname => pathname.startsWith(`${accountPath()}/edit/`),
     },
   ]
   const accountLinks = <>

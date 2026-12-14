@@ -4,6 +4,7 @@ import { useCallback, useLayoutEffect, useState } from 'react'
 import { EditError, EditLoading, EditSaveBar } from '@/features/account/editUi'
 import { portfolioMarketDescriptor } from '@/features/portfolio/portfolioMarkets'
 import { SignalAssetsSetup } from '@/features/signal/SignalAssetsSetup'
+import { SignalFunctionLink } from '@/features/signal/SignalFunctionLink'
 import { SignalSources } from '@/features/signal/SignalSources'
 import { getSignalConfig } from '@/features/signal/signalApi'
 import {
@@ -16,6 +17,7 @@ import { useChannelCatalogStore } from '@/stores/channels'
 import type { Account, ChannelCapability } from '@/types/api'
 
 type SignalDataProps = {
+  onExitEditor?: () => void
   id: number
   account: Account
   section: 'quotes' | 'assets'
@@ -40,7 +42,7 @@ export function SignalAccountDataPage(props: SignalDataProps) {
   </section>
 }
 
-function SignalDataEditor({ id, account, section, market, initial, onSaved, onSavingChange }: SignalDataProps & {
+function SignalDataEditor({ onExitEditor, id, account, section, market, initial, onSaved, onSavingChange }: SignalDataProps & {
   market: ChannelCapability
   initial: SignalConfig
 }) {
@@ -48,12 +50,15 @@ function SignalDataEditor({ id, account, section, market, initial, onSaved, onSa
   const [baseline, setBaseline] = useState(() => ({
     ...configToSignalDraft(initial), currency: initial.manual_assets?.currency ?? market.currency,
   }))
-  const [draft, setDraft] = useState(baseline)
+  const quotes = section === 'quotes'
+  const configured = quotes ? baseline.quoteKind === 'custom' : baseline.mode === 'function'
+  const editorOnly = !!onExitEditor
+  const [draft, setDraft] = useState<typeof baseline>(() => !editorOnly ? baseline : quotes
+    ? { ...baseline, quoteKind: 'custom' } : { ...baseline, mode: 'function' })
   const [showErrors, setShowErrors] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<Error | null>(null)
   useLayoutEffect(() => { onSavingChange?.(saving) }, [saving, onSavingChange])
-  const quotes = section === 'quotes'
   const title = quotes ? '行情设置' : '资金与持仓'
   const quoteErrors = signalQuoteErrors(draft)
   const assetErrors = signalAccountErrors(draft, account.market)
@@ -73,9 +78,7 @@ function SignalDataEditor({ id, account, section, market, initial, onSaved, onSa
       const account_config = quotes ? { quote_source: signalQuoteConfig(draft) } : signalAccountConfig(draft, account.market)
       const updated = await updateAccount(id, { account_config })
       const field = quotes ? 'quoteCode' : 'accountCode'
-      const existingFunction = quotes ? draft.quoteKind === 'custom' && baseline.quoteKind === 'custom'
-        : draft.mode === 'function' && baseline.mode === 'function'
-      if (existingFunction) diff.show(baseline[field], draft[field], async previous => {
+      if (editorOnly && configured) diff.show(baseline[field], draft[field], async previous => {
         const { account_config: current } = await getSignalConfig(id)
         const quoteCode = current.quote_source.kind === 'custom' ? current.quote_source.code : null
         assertPythonBaseline(quotes ? quoteCode : current.account_code, draft[field])
@@ -92,17 +95,24 @@ function SignalDataEditor({ id, account, section, market, initial, onSaved, onSa
       setSaving(false)
     }
   }
-  const footer = <EditSaveBar layout="inline" changes={dirty ? [`${title}已改`] : []} saving={saving}
-    onCancel={() => { setDraft(baseline); setShowErrors(false); setError(null) }}
-    onSave={() => void save()} error={error} />
+  const footer = <>
+    {editorOnly && !configured && !quotes && <p className="mb-3 text-sm text-warn">
+      切换后将清除手动录入的资金与持仓，并关闭跟随目标。
+    </p>}
+    <EditSaveBar layout="inline" changes={dirty ? [`${title}已改`] : []} saving={saving}
+      saveLabel={editorOnly && !configured ? '保存并切换' : '保存'}
+      onCancel={onExitEditor && !configured ? onExitEditor : () => { setDraft(baseline); setShowErrors(false); setError(null) }}
+      onSave={() => void save()} error={error} />
+  </>
   const label = quotes ? '行情来源' : '账户数据来源'
   const heading = <h3 data-setting={label} className="text-base font-semibold leading-6 text-ink-1">{label}</h3>
-  return <section className="flex h-full min-h-0 flex-col">
+  const functionEntry = !editorOnly && <SignalFunctionLink id={id} section={section} configured={configured} />
+  return <section className="flex h-full min-h-0 flex-1 flex-col">
     {diff.modal}
-    {quotes ? <SignalSources market={market.market ?? ''} exampleSymbols={market.portfolio?.example_symbols}
+    {quotes ? <SignalSources editorOnly={editorOnly} functionEntry={functionEntry} market={market.market ?? ''} exampleSymbols={market.portfolio?.example_symbols}
       quoteHeading={heading} quoteFooter={footer} quoteErrors={showErrors ? quoteErrors : undefined} onValidateQuotes={validate}
       value={draft} savedQuoteCode={baseline.quoteCode} onChange={update} identity={`signal:${id}`} />
-      : <SignalAssetsSetup value={draft} errors={assetErrors} showErrors={showErrors} name={account.name}
+      : <SignalAssetsSetup editorOnly={editorOnly} functionEntry={functionEntry} value={draft} errors={assetErrors} showErrors={showErrors} name={account.name}
         market={account.market} heading={heading} footer={footer} identity={`signal:${id}:account`} savedCode={baseline.accountCode}
         onChange={(patch) => update({ ...draft, ...patch })} onMissingCode={() => setShowErrors(true)} />}
   </section>
