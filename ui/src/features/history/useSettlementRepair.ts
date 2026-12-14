@@ -1,18 +1,22 @@
 import { useEffect, useState } from 'react'
+import type { DateRange } from '@/components/ui/dateRangeModel'
 import { previewStatement, type AnalysisChart, type SettlementItem, type StatementScope } from '@/lib/api/performance'
 
 const empty = { done: 0, missing: 0, skipped: 0, conflicts: 0, items: [] as SettlementItem[] }
 
 export function useSettlementRepair(accountId: number, chart: AnalysisChart, request: AbortController | null, ready: boolean) {
   const [scope, setScope] = useState<StatementScope>({ settlement_days: [] })
-  const [limit, setLimit] = useState(0)
+  const [selection, setDates] = useState<DateRange | null>(null)
   const [progress, setProgress] = useState(empty)
   const [running, setRunning] = useState(false)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
   const [checked, setChecked] = useState<string[]>([])
-  const total = Math.min(limit || scope.settlement_days.length, scope.settlement_days.length)
-  const day = scope.settlement_days[progress.done]
+  const available = scope.settlement_days
+  const dates = selection ?? { from: available.at(-1) ?? '', to: available[0] ?? '' }
+  const days = available.filter(d => d >= dates.from && d <= dates.to)
+  const total = days.length
+  const day = days[progress.done]
   const complete = progress.done === total
   const preview = scope.preview_id
   const reset = (next: StatementScope) => {
@@ -20,7 +24,7 @@ export function useSettlementRepair(accountId: number, chart: AnalysisChart, req
     setProgress(empty)
     setChecked([])
     setError('')
-    setLimit(0)
+    setDates(null)
     setPending(false)
     setRunning(false)
   }
@@ -55,12 +59,12 @@ export function useSettlementRepair(accountId: number, chart: AnalysisChart, req
     const ids = new Set(items.map(item => item.id))
     setChecked(prev => value ? [...new Set([...prev, ...ids])] : prev.filter(id => !ids.has(id)))
   }
-  return { reset, preview, progress, limit, setLimit, running, pending, ready, day, total, complete,
+  return { reset, preview, progress, dates, setDates, available, running, pending, ready, day, total, complete,
     busy: running || pending, checked, toggle, error, stop: () => setRunning(false),
     skip: () => {
       setError('')
       setProgress(prev => ({ ...prev, done: prev.done + 1, skipped: prev.skipped + 1 }))
       setRunning(progress.done + 1 < total)
     },
-    start: () => { setError(''); setRunning(true) }, days: scope.settlement_days }
+    start: () => { setError(''); setRunning(true) }, days }
 }
