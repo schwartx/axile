@@ -198,19 +198,6 @@ pub(crate) fn save(path: &str, q: &Value) -> Result<Value, AnalysisError> {
     })
 }
 
-pub(super) fn days(
-    c: &Connection,
-    s: &super::State,
-    start: i64,
-) -> Result<Vec<String>, AnalysisError> {
-    let mut stmt=c.prepare("SELECT day FROM analysis_calendar_day WHERE channel='ctp' AND status='available_open'
-      AND day BETWEEN date(?1/1000000,'unixepoch','+8 hours') AND date(?2/1000000,'unixepoch','+8 hours') ORDER BY day DESC").map_err(sql)?;
-    let rows = stmt
-        .query_map((start, s.last_time), |r| r.get(0))
-        .map_err(sql)?;
-    rows.collect::<rusqlite::Result<_>>().map_err(sql)
-}
-
 pub(super) fn preview(c: &Connection, s: &super::State, q: &Value) -> Result<Value, AnalysisError> {
     let account = s.account_id;
     let day = q["day"].as_str().unwrap_or_default();

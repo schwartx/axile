@@ -1,15 +1,16 @@
 """后端增量分析；按事实修订号读取，不提供旧快照接口。"""
 
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 from typing import Annotated, Literal, cast
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Response
 from msgspec import Meta
 
 from axile.common.serialization import to_payload
-from axile.executor.algorithms.utils.clock import clock_now_iso
+from axile.executor.algorithms.utils.clock import clock_now, clock_now_iso
 from axile.server._native import _core
 from axile.server.account_orders import query_repair_trades
 from axile.server.api.inputs import json_body, query_params
@@ -21,6 +22,7 @@ from axile.server.db.models.performance import RangeKey
 from axile.server.native_store import native_operation
 from axile.server.performance_analysis import enqueue
 from axile.server.performance_details import CostQuery, CostSelection
+from axile.server.trading_calendar import CalendarDecisionStatus, evaluate_channel_calendar_day
 
 router = APIRouter()
 AccountId = Annotated[int, Path(gt=0, le=2**63 - 1)]
@@ -125,10 +127,23 @@ async def refresh(account_id: AccountId):
     return {"status": "pending", "account_id": account_id}
 
 
+def _settlement_days(start: date) -> list[str]:
+    # 停止执行后仍可能有柜台成交，不能用最后一次执行截断结算单。
+    today = clock_now(tz=ZoneInfo("Asia/Shanghai")).date()
+    days = (today - timedelta(days=i) for i in range((today - start).days + 1))
+    return [
+        day.isoformat()
+        for day in days
+        if evaluate_channel_calendar_day("ctp", day).status == CalendarDecisionStatus.AVAILABLE_OPEN
+    ]
+
+
 @router.get("/analysis/{account_id}/repairs", response_model=None)
 async def get_repairs(account_id: AccountId, query: Annotated[AnalysisQuery, Depends(query_params(AnalysisQuery))]):
     """按需读取可修正的历史行情、账户资产和手续费。"""
     result = await _query(account_id, "repairs", **to_payload(query))
+    start = result.pop("settlement_start")
+    result["settlement_days"] = _settlement_days(date.fromisoformat(start)) if start else []
     if result["trades"] is not None:
         account = await _get_account_snapshot_or_404(account_id)
         preview = _SettlementPreview(

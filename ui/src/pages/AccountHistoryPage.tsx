@@ -72,8 +72,10 @@ function PerformanceRefresh({ busy, disabled, error, retrying, onRefresh }: {
   }, [busy])
   const spinning = busy && delayed
   const hint = error ? '绩效重算失败，查看原因并重试' : busy ? '正在重新计算，当前展示上次结果' : '刷新绩效与成本'
-  return <div className="flex w-8 shrink-0 items-center justify-end gap-1 @sm:w-[4.5rem]">
-    <span role="status" className="whitespace-nowrap text-xs text-ink-2 @max-sm:sr-only">{spinning && '重算中'}</span>
+  return <div className={`flex h-8 shrink-0 items-center justify-end rounded-lg ${spinning
+    ? 'w-20 bg-accent-soft text-accent ring-1 ring-inset ring-accent/45'
+    : 'w-8 @sm:w-20'}`}>
+    <span role="status" className="whitespace-nowrap text-xs font-semibold">{spinning && '重算中'}</span>
     <Tooltip content={hint} arrow>
       <button type="button" aria-label={hint} aria-busy={busy} aria-disabled={!error && disabled}
         aria-haspopup={error ? 'dialog' : undefined} popoverTarget={error ? panelId : undefined}
@@ -389,19 +391,22 @@ function AccountHistory({ accountId }: { accountId: number }) {
             </Tooltip>
           </div>
           <fieldset><legend className="sr-only">绩效时间范围</legend><Segmented size="sm" className="[&_button]:min-h-6" value={range} options={RANGES} onChange={setRange} /></fieldset>
-          <button type="button" aria-label="自定义区间" aria-haspopup="dialog" popoverTarget={intervalId}
-            onClick={placePanel} title={selectionLabel(selection) || '自定义区间'}
-            className={`flex h-8 min-w-0 cursor-pointer items-center gap-1 rounded-lg px-1 text-xs @sm:gap-1.5 @sm:px-2 hover:bg-fill ${selection ? 'bg-fill text-accent' : 'text-ink-2'}`}>
-            <CalendarDays size={14} className="shrink-0" aria-hidden />
-            <span className="hidden @md:inline">{selection?.kind === 'interval' ? '已选区间' : '自定义区间'}</span>
-            <ChevronDown size={13} className="shrink-0" aria-hidden />
-          </button>
+          <div className="flex items-center gap-1.5">
+            <button type="button" aria-label="自定义区间" aria-haspopup="dialog" popoverTarget={intervalId}
+              onClick={placePanel} title={selectionLabel(selection) || '自定义区间'}
+              className={`flex h-8 min-w-0 cursor-pointer items-center gap-1 rounded-lg px-1 text-xs @sm:gap-1.5 @sm:px-2 hover:bg-fill ${selection ? 'bg-fill text-accent' : 'text-ink-2'}`}>
+              <CalendarDays size={14} className="shrink-0" aria-hidden />
+              <span className="hidden @md:inline">{selection?.kind === 'interval' ? '已选区间' : '自定义区间'}</span>
+              <ChevronDown size={13} className="shrink-0" aria-hidden />
+            </button>
+            {selection && <button type="button" onClick={() => { setSelectionNotice(false); setSelection(null) }}
+              className="h-8 shrink-0 cursor-pointer rounded-lg border border-warn/45 bg-warn-soft px-2.5 text-xs font-medium text-warn hover:border-warn/75 focus-visible:outline-2 focus-visible:outline-warn">
+              取消选择
+            </button>}
+          </div>
           <div id={intervalId} popover="auto" role="dialog" aria-label="分析区间"
             className="fixed inset-auto m-0 [--panel-width:17rem] w-[var(--panel-width)] max-w-[calc(100vw-1rem)] space-y-3 rounded-xl border border-line bg-popover p-4 text-sm text-ink-2 shadow-card">
-            <div className="flex items-center justify-between">
-              <h2 className="font-semibold text-ink-1">自定义区间</h2>
-              <button type="button" aria-label="取消选择" disabled={!selection} onClick={() => { setSelectionNotice(false); setSelection(null) }} className="inline-flex h-7 px-2 shrink-0 items-center justify-center rounded hover:bg-fill focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-40">取消选择</button>
-            </div>
+            <h2 className="font-semibold text-ink-1">自定义区间</h2>
             {[{ label: '起点', value: intervalStart, other: intervalEnd }, { label: '终点', value: intervalEnd, other: intervalStart }]
               .map(({ label, value, other }) => <ObservationEndpointPicker key={label} label={label} value={value} other={other}
                 times={intervalTimes} onChange={time => {
