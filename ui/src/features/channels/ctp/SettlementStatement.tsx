@@ -1,4 +1,4 @@
-import { CircleHelp } from 'lucide-react'
+import { ChevronDown, CircleHelp } from 'lucide-react'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 
 import { DatePicker } from '@/components/ui/DatePicker'
@@ -12,6 +12,7 @@ import { formatMoney } from '@/lib/derive'
 import { StatementRange } from './StatementRange'
 
 export function SettlementStatement({ accountId, open }: AccountToolProps) {
+  const batchId = useId()
   const dateHintId = useId()
   const today = formatDay(Date.now() + 8 * 3600000)
   const [local, setLocal] = useState<string[]>([])
@@ -100,7 +101,11 @@ export function SettlementStatement({ accountId, open }: AccountToolProps) {
     <div className="mt-2 flex flex-wrap items-center justify-end gap-3 text-xs text-ink-2">
       <span>本地 {local.length} 天 · 日历加粗日期已下载</span>
       {local.length > 0 && <button type="button" disabled={busy} className="text-accent" onClick={() => { setDay(local[0]); void query(false, local[0]) }}>本地最近一份</button>}
-      <button type="button" className="text-accent" aria-expanded={batch} onClick={() => setBatch(!batch)}>批量下载</button>
+      <button type="button" aria-expanded={batch} aria-controls={batchId} onClick={() => setBatch(!batch)}
+        className="inline-flex min-h-6 cursor-pointer items-center gap-1 rounded-sm text-accent outline-none hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
+        批量下载
+        <ChevronDown aria-hidden size={14} className={`transition-transform duration-200 motion-reduce:transition-none ${batch ? 'rotate-180' : ''}`} />
+      </button>
       {local.includes(day) && <>
         <button type="button" disabled={busy} onClick={() => void query(true)}>重新下载</button>
         {version != null && <button type="button" disabled={busy} onClick={() => setConfirm(!confirm)}>{confirm ? '取消清除' : '清除原文'}</button>}
@@ -108,7 +113,14 @@ export function SettlementStatement({ accountId, open }: AccountToolProps) {
     </div>
     {confirm && version != null && <p className="mt-2 text-xs text-warn">同一 CTP 账号共用的 {day} 原文将被清除，已采用的流水和绩效修正保留。
       <button type="button" className="ml-2 underline" disabled={busy} onClick={() => void remove(version)}>确认清除</button></p>}
-    {batch && open && <StatementRange accountId={accountId} onLocal={setLocal} />}
+    {open && <div id={batchId} inert={!batch}
+      className={`grid transition-[grid-template-rows] duration-200 motion-reduce:transition-none ${batch ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'}`}>
+      <div className="min-h-0 overflow-hidden">
+        <div className="mt-2 border-t border-line">
+          <StatementRange accountId={accountId} onLocal={setLocal} expanded={batch} />
+        </div>
+      </div>
+    </div>}
     {error && <p role="alert" className="mt-3 break-words text-sm text-warn">{error}</p>}
     {documents?.length === 0 && <p role="status" className="mt-3 text-sm text-ink-2">柜台未返回结算单。</p>}
     {documents?.map((document, index) => (

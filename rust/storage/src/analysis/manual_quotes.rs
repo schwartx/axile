@@ -156,12 +156,16 @@ pub(super) fn repairs(c: &Connection, state: &State) -> Result<Value, AnalysisEr
     } else {
         None
     };
-    let days = if trades.is_some() {
-        super::settlement::days(c, state, range_start(c, state)?)?
+    let start = if trades.is_some() {
+        Some(
+            time_us::local_datetime(range_start(c, state)?)
+                .map_err(|e| failure("ANALYSIS_TIME", e))?
+                .date(),
+        )
     } else {
-        Vec::new()
+        None
     };
-    Ok(json!({"rows":rows,"trades":trades,"settlement_days":days}))
+    Ok(json!({"rows":rows,"trades":trades,"settlement_start":start}))
 }
 
 fn fee_rows(

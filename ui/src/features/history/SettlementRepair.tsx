@@ -1,4 +1,5 @@
 import { Check, Download, Info, Minus, Square } from 'lucide-react'
+import { StatementProgress } from '@/components/ui/StatementProgress'
 import { DatePicker } from '@/components/ui/DatePicker'
 import { Tooltip } from '@/components/ui/Tooltip'
 import type { SettlementItem } from '@/lib/api/performance'
@@ -43,10 +44,7 @@ export function StatementToolbar({ repair, disabled }: { repair: Repair; disable
     </div>
     {!ready && !started && repair.rangeCount > repair.localCount && <p className="text-ink-3">离线仅核对本地，连接后可补齐。</p>}
     {started && <>
-      <div role="progressbar" aria-label="结算单倒查进度" aria-valuemin={0} aria-valuemax={total} aria-valuenow={done}
-        className="h-1 overflow-hidden rounded-full bg-fill">
-        <div className="h-full rounded-full bg-accent transition-[width] duration-200 motion-reduce:transition-none" style={{ width: `${100 * done / total}%` }} />
-      </div>
+      <StatementProgress label="结算单倒查进度" done={done} total={total} />
       <div className="space-y-1 leading-5">
         {!complete && <p>{day}</p>}
         <p>已获取 {done - missing - skipped} 天 · 无单 {missing} 天</p>
