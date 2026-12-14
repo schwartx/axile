@@ -11,12 +11,14 @@ from axile.channels.rebalance_signal import SIGNAL_CHANNEL
 from axile.channels.simulation import SimulationAccount, validate_leverage
 from axile.common.serialization import copy_data, from_payload, to_payload
 from axile.executor.models.portfolio_target import PortfolioTarget
+from axile.executor.models.unified_account_assets import apply_symbol_controls
+from axile.executor.models.unified_input import matches_symbol_control
 from axile.server._native import _core
 from axile.server.api.inputs import json_body
 from axile.server.db.models import Portfolio, PortfolioCreate, PortfolioUpdate, ValidateCustomCalcRequest
 from axile.server.db.models.account import AccountContext, AccountSnapshot
 from axile.server.db.models.base import now_str
-from axile.server.db.models.portfolio import RunAndSavePortfolioRequest
+from axile.server.db.models.portfolio import RunAndSavePortfolioRequest, SymbolControlPreviewRequest
 from axile.server.error_details import exception_details
 from axile.server.execution.rebalance import _normalize_rebalance_target
 from axile.server.execution.registry import (
@@ -268,6 +270,18 @@ async def _run_custom_calc_validation(
         "error_message": None,
         "output": output,
     }
+
+
+@router.post("/preview_symbol_controls", response_model=None)
+async def preview_symbol_controls(
+    payload: Annotated[SymbolControlPreviewRequest, Depends(json_body(SymbolControlPreviewRequest))],
+) -> dict[str, float]:
+    """仅预览函数返回的目标，不读取持仓或执行组合代码。"""
+
+    def resolve(codes: list[str]) -> list[str]:
+        return [symbol for symbol in payload.target if matches_symbol_control(payload.channel, symbol, codes)]
+
+    return apply_symbol_controls(payload.target, resolve(payload.forbidden_symbols), resolve(payload.risk_symbols))
 
 
 @router.post("/validate_custom_calc", response_model=None)

@@ -265,20 +265,7 @@ class UnifiedAccountAssets:
                 if symbol and symbol not in working_target:
                     working_target[symbol] = 0.0
 
-        # 过滤禁止品种和风险品种
-        new_target: dict[str, float] = {}
-        for symbol, weight in working_target.items():
-            if symbol in forbidden_symbols:
-                # 跳过禁止交易的品种
-                continue
-            elif symbol in risk_symbols:
-                # 风险品种设置权重为0
-                new_target[symbol] = 0.0
-            else:
-                # 正常品种保持原权重
-                new_target[symbol] = weight
-
-        return new_target
+        return apply_symbol_controls(working_target, forbidden_symbols, risk_symbols)
 
     @classmethod
     def create(
@@ -361,3 +348,14 @@ class UnifiedAccountAssets:
             currency=currency,
             extra={"channel_type": channel_type},
         )
+
+
+def apply_symbol_controls(
+    target: dict[str, float], forbidden_symbols: list[str], risk_symbols: list[str]
+) -> dict[str, float]:
+    """按已匹配的合约名单过滤目标，禁投优先于风险归零。"""
+    return {
+        symbol: 0.0 if symbol in risk_symbols else weight
+        for symbol, weight in target.items()
+        if symbol not in forbidden_symbols
+    }

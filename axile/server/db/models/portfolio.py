@@ -138,6 +138,18 @@ class TrialLeverageOverrides:
 
 
 @dataclass(kw_only=True)
+class SymbolControlPreviewRequest:
+    """仅对已有试跑目标应用品种名单。"""
+
+    channel: str
+    target: dict[str, float]
+    forbidden_symbols: list[str]
+    risk_symbols: list[str]
+
+    __forbid_unknown__ = True
+
+
+@dataclass(kw_only=True)
 class ValidateCustomCalcRequest:
     """校验自定义组合脚本的请求载荷."""
 

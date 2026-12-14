@@ -371,6 +371,11 @@
 }
 
 @layer base {
+  ::selection {
+    background-color: var(--color-accent-solid);
+    color: var(--color-on-accent);
+  }
+
   /* 高度只走 100% 链；锁死根滚动，避免与工作区 overflow-y-auto 叠出双槽。 */
   html,
   body,

@@ -36,6 +36,7 @@ import { portfolioNameVtName } from '@/features/portfolio/viewTransition'
 import { usePolling } from '@/lib/hooks/usePolling'
 import { useTargetSnapshot } from '@/lib/hooks/useTargetSnapshot'
 import {
+  type TrialSymbolControls,
   getPortfolio,
   getPortfolioTargetSnapshot,
   refreshPortfolioTargetSnapshot,
@@ -101,6 +102,7 @@ export function PortfolioEditPage() {
   const batchBusy = useRef(new Set<number>())
   useEffect(() => { setBatchResults([]); batchBusy.current.clear(); return () => { batchGeneration.current += 1 } }, [portfolioId])
   // 「目标」面板默认展开生效 tab：这是组合域的「当前事实」，多数进来是为看它或试跑。
+  const [controls, setControls] = useState<TrialSymbolControls | null>(null)
   const [resultOpen, setResultOpen] = useState(true)
   const [targetTab, setTargetTab] = useState<'effective' | 'trial'>('effective')
   const [followersOpen, setFollowersOpen] = useState(true)
@@ -199,10 +201,10 @@ export function PortfolioEditPage() {
         : '目标未计算'
   // 生效 tab 时头部状态行改述快照新旧（不是试跑的 pass/fail），重算入口贴着它影响的状态。
   const snapshotStatus = (
-    <span className="ml-auto flex items-center gap-1 px-3.5 text-[12.5px]">
+    <span className="ml-auto flex min-w-0 items-center gap-1 px-3.5 text-[12.5px]">
       <span
         title={targetSnapshotText(weights.data, snapshotContextName)}
-        className="text-ink-3"
+        className="min-w-0 text-ink-3"
       >
         <InkRewrite text={snapshotStatusText} tone="label" />
       </span>
@@ -404,6 +406,7 @@ export function PortfolioEditPage() {
                   simulationChannel={calc.simulationChannel}
                   simulationAccount={calc.simulationAccount}
                   onSimulationSelect={calc.setSimulationChannel}
+                  onControlsChange={setControls}
                   onLeverageChange={calc.setLeverageDraft}
                   leverageEditing={calc.leverageEditing}
                   disabled={calc.validating || saving}
@@ -461,7 +464,13 @@ export function PortfolioEditPage() {
             )}
             statusOverride={targetTab === 'effective' ? snapshotStatus : undefined}
             contentOverride={targetTab === 'effective' ? <SnapshotResult contextKey={portfolioId} weights={weights} quantityUnit={quantityUnitForAccount(weights.data?.context_account_id)} /> : undefined}
-            resultContent={calc.result?.valid && calc.result.target ? <WeightResult target={calc.result.target} mode={calc.result.target_mode} quantityUnit={calc.accountId == null ? portfolioQuantityUnit(channels ?? [], head?.market, calc.simulationChannel?.channel) : quantityUnitForAccount(calc.accountId)} /> : null}
+            resultContent={calc.result?.valid && calc.result.target ? <WeightResult
+              target={calc.result.target} mode={calc.result.target_mode}
+              controls={calc.result.trialAccountId === calc.accountId && controls?.accountId === calc.accountId ? controls : null}
+              quantityUnit={calc.result.trialAccountId == null
+                ? portfolioQuantityUnit(channels ?? [], head?.market, calc.simulationChannel?.channel)
+                : quantityUnitForAccount(calc.result.trialAccountId)}
+            /> : null}
           />
 
           <ResizeHandle

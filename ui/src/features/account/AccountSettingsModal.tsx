@@ -30,7 +30,7 @@ import type { Account } from '@/types/api'
 const categories = [
   { id: 'basic', label: '基本信息', Icon: UserRound },
   { id: 'connection', label: '连接设置', Icon: Plug },
-  { id: 'leverage', label: '杠杆', Icon: Scale },
+  { id: 'leverage', label: '杠杆和权重', Icon: Scale },
   { id: 'symbols', label: '品种控制', Icon: ListFilter },
   { id: 'algorithm', label: '算法', Icon: Braces },
   { id: 'control', label: '流控', Icon: Gauge },
@@ -106,7 +106,7 @@ function AccountSettings({ accountId, requested, onSelect, onClose }: {
       case 'leverage': return leverageChannel
         ? <AccountLeverageDialog accountId={accountId} account={data} channel={leverageChannel} onSaved={onSaved} {...writes} />
         : catalogError || channels
-          ? <ErrorNotice intent="read" title="杠杆设置不可用" error={catalogError ?? new Error('尚未注册此账户的渠道或市场')} onRetry={refreshChannels} />
+          ? <ErrorNotice intent="read" title="杠杆和权重设置不可用" error={catalogError ?? new Error('尚未注册此账户的渠道或市场')} onRetry={refreshChannels} />
           : <EditLoading bare />
       case 'symbols': return <AccountSymbolsDialog accountId={accountId} account={data} onSaved={onSaved} {...writes} />
       case 'algorithm': return <AccountAlgorithmSettings accountId={accountId} {...writes} />

@@ -35,7 +35,7 @@ export function WorkbenchPanel({
           type="button"
           aria-expanded={open}
           aria-label={hideTitle ? `${open ? '收起' : '展开'}${title}` : undefined}
-          className={`flex cursor-pointer items-center gap-1.5 px-3.5 text-[12px] font-semibold tracking-wide text-ink-1 ${open ? 'border-b border-accent' : ''}`}
+          className={`flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap px-3.5 text-[12px] font-semibold tracking-wide text-ink-1 ${open ? 'border-b border-accent' : ''}`}
           onClick={onToggle}
         >
           <ChevronDown

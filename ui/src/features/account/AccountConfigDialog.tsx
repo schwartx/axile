@@ -4,9 +4,10 @@ import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { updateAccount, type AccountUpdatePayload } from '@/lib/api/accounts'
 import type { Account } from '@/types/api'
 
-export function AccountConfigDialog({ accountId, title, patch, dirty, hideActionsWhenClean = false, preparePatch, onReset, onSaved, onSavingChange, children }: {
+export function AccountConfigDialog({ accountId, title, compact = false, patch, dirty, hideActionsWhenClean = false, preparePatch, onReset, onSaved, onSavingChange, children }: {
   accountId: number
   title: string
+  compact?: boolean
   patch: AccountUpdatePayload | null
   hideActionsWhenClean?: boolean
   dirty?: boolean
@@ -40,10 +41,10 @@ export function AccountConfigDialog({ accountId, title, patch, dirty, hideAction
 
   return (
     <section className="@container w-full min-w-0">
-      <h3 className="mb-5 text-base font-semibold leading-6 text-ink-1">{title}</h3>
+      {!compact && <h3 className="mb-5 text-base font-semibold leading-6 text-ink-1">{title}</h3>}
       <fieldset disabled={saving} className="min-w-0 space-y-5">{children}</fieldset>
       <ErrorNotice title={`保存${title}失败`} intent="mutation" error={error} />
-      {(!hideActionsWhenClean || canReset || saving) && <div className="mt-6 flex justify-end gap-2 border-t border-line pt-4">
+      {(!hideActionsWhenClean || canReset || saving) && <div className={compact ? 'mt-4 grid grid-cols-2 gap-2 [&_button:first-child]:bg-fill' : 'mt-6 flex justify-end gap-2 border-t border-line pt-4'}>
         <button type="button" onClick={() => { setError(null); onReset() }} disabled={!canReset}
           className="h-9 cursor-pointer rounded-lg px-3 text-sm text-ink-2 enabled:hover:bg-fill focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-default disabled:opacity-45">
           取消

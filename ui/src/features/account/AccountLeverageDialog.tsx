@@ -61,7 +61,7 @@ export function AccountLeverageDialog({ accountId, account, channel, onSavingCha
   return (
     <AccountConfigDialog
       accountId={accountId}
-      title="杠杆设置"
+      title="杠杆和权重"
       hideActionsWhenClean
       dirty={Boolean(longError || shortError || precisionError) || Object.keys(patch).length > 0}
       patch={longError || shortError || precisionError ? null : patch}

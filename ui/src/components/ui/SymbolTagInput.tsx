@@ -18,6 +18,7 @@ interface SymbolTagInputProps {
   productControl?: { channel: string; products: Product[] }
   onEditing?: (editing: boolean) => void
   compact?: boolean
+  fieldBackground?: boolean
   warn?: boolean
   invalid?: boolean
   describedBy?: string
@@ -33,6 +34,7 @@ export function SymbolTagInput({
   productControl,
   onEditing,
   compact = false,
+  fieldBackground = false,
   warn = false,
   invalid = false,
   describedBy,
@@ -147,7 +149,7 @@ export function SymbolTagInput({
   return (
     <div>
       <div
-        className={`flex min-w-0 cursor-text flex-wrap content-start items-center rounded-[9px] border focus-within:border-accent ${invalid ? 'border-warn' : 'border-ink-3/25 contrast:border-border-strong'} ${compact ? 'h-[76px] gap-1 overflow-y-auto bg-bg px-2.5 py-1.5' : 'min-h-28 gap-x-1.5 gap-y-1 bg-field px-3 py-2'}`}
+        className={`flex min-w-0 cursor-text flex-wrap content-start items-center rounded-[9px] border focus-within:border-accent ${invalid ? 'border-warn' : 'border-ink-3/25 contrast:border-border-strong'} ${compact ? 'h-[76px] gap-1 overflow-y-auto px-2.5 py-1.5' : 'min-h-28 gap-x-1.5 gap-y-1 px-3 py-2'} ${compact && !fieldBackground ? 'bg-bg' : 'bg-field'}`}
         onClick={() => inputRef.current?.focus()}
       >
         {value.map((symbol) => (
@@ -209,7 +211,7 @@ export function SymbolTagInput({
       </div>
       {showSuggestions && createPortal(<div ref={panel} className="select-pop-in fixed z-50 overflow-y-auto overscroll-contain rounded-lg border border-line bg-popover p-1 text-ink-1 shadow-card">
         <ProductOptions compact id={id} matches={matches} active={active} pick={code => void commit(code)} />
-      </div>, document.body)}
+      </div>, inputRef.current?.closest('[popover]') ?? document.body)}
       {error && <p role="alert" className="mt-1 text-xs text-warn">{error}</p>}
       {/* 仅承载冲突提示（aria-live）；录入规则说明由调用方在整个分组级别给一次。 */}
       {otherGroup && <div id={`${id}-help`} className="text-xs text-ink-3 not-empty:mt-1" aria-live="polite">
