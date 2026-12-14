@@ -248,7 +248,7 @@ pub(crate) fn chart(
         s.baseline_time,
         s.contribution_time,
     ) {
-        ("ctp", Some(start), Some(end)) => super::external::effective(c, id, start, end)?,
+        ("ctp", Some(start), Some(end)) => super::external::effective(c, &s, start, end)?,
         _ => Vec::new(),
     };
     let dates = points

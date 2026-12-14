@@ -435,6 +435,7 @@ business_operations! { register_business_operations, business_operation, PyAny;
     analysis_context => crate::analysis_ops::context,
     analysis_calendar_save => crate::analysis_ops::save_calendar,
     analysis_commit_confirmed => crate::analysis_ops::commit_confirmed,
+    settlement_fees => crate::analysis::settlement::save,
     analysis_save_quotes => crate::analysis::manual_quotes::save,
     analysis_query => crate::analysis::query,
     analysis_update => crate::analysis::update,
@@ -694,8 +695,16 @@ fn scan_algorithm_directory(py: Python<'_>, path: String) -> PyResult<Py<PyAny>>
     json_to_py(py, &value)
 }
 
+#[pyfunction]
+fn settlement_trading_day(content: &str, day: &str) -> PyResult<String> {
+    crate::ctp_settlement::trading_day(content, day)
+        .map(str::to_owned)
+        .map_err(pyo3::exceptions::PyValueError::new_err)
+}
+
 #[pymodule]
 fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(settlement_trading_day, m)?)?;
     m.add("ANALYSIS_FACT_SCHEMA", 42)?;
     m.add("PUBLIC_HEAD", crate::migrations::PUBLIC_HEAD)?;
     m.add(

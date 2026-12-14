@@ -181,7 +181,7 @@ export interface RepairRow {
   action?: string
   count?: number
   currency?: string
-  source?: 'position' | 'account' | 'missing'
+  source?: 'position' | 'account' | 'settlement' | 'missing'
   record_id: number
   time: string
   symbol: string | null
@@ -190,6 +190,7 @@ export interface RepairRow {
 }
 
 export interface RepairTrade {
+  settlement_day?: string
   order_sys_id?: string | null
   multiplier: number
   key: string
@@ -205,13 +206,33 @@ export function queryTradeCandidates(id: number, version: string, range: Perform
   return apiSend<{ trades: RepairTrade[] }>('POST', `/account/analysis/${id}/trade-candidates`, { version, range }, signal)
 }
 
-export function getPerformanceRepairs(id: number, version: string, range: PerformanceRange, signal: AbortSignal) {
-  return apiGet<{ rows: RepairRow[]; trades: RepairTrade[] | null }>(`/account/analysis/${id}/repairs?${analysisQuery({ version, range })}`, signal)
+export interface SettlementItem {
+  id: string
+  kind: 'asset' | 'fee' | 'trade'
+  day: string
+  key: string
+  amount: number
+  previous: number | null
+  direction: '0' | '1'
+  offset: string
+  price: number
+  volume: number
 }
 
-export function savePerformanceRepairs(id: number, version: string, range: PerformanceRange, edits: Array<{ row: RepairRow; value: number | null }>, trades: string[], removeTrades: string[]) {
+export interface StatementScope { preview_id?: string; settlement_days: string[] }
+
+export function previewStatement(id: number, chart: AnalysisChart, preview_id: string, day: string, signal: AbortSignal) {
+  return apiSend<{ found: boolean; items: SettlementItem[]; conflicts: number }>('POST', `/account/analysis/${id}/settlement-preview`,
+    { version: chart.version, range: chart.range, preview_id, day }, signal)
+}
+
+export function getPerformanceRepairs(id: number, version: string, range: PerformanceRange, signal: AbortSignal) {
+  return apiGet<StatementScope & { rows: RepairRow[]; trades: RepairTrade[] | null }>(`/account/analysis/${id}/repairs?${analysisQuery({ version, range })}`, signal)
+}
+
+export function savePerformanceRepairs(id: number, version: string, range: PerformanceRange, edits: Array<{ row: RepairRow; value: number | null }>, trades: string[], removeTrades: string[], settlements: string[], preview_id?: string) {
   const fees = edits.filter(({ row }) => row.fee_key).map(({ row, value }) => ({ record_id: row.record_id, fee_key: row.fee_key, amount: value }))
   const quotes = edits.filter(({ row }) => !row.fee_key && row.symbol !== null).map(({ row, value }) => ({ time: row.time, symbol: row.symbol, price: value }))
   const assets = edits.filter(({ row }) => row.symbol === null).map(({ row, value }) => ({ time: row.time, total_asset: value }))
-  return apiSend('POST', `/account/analysis/${id}/quotes`, { version, range, quotes, assets, fees, trades, remove_trades: removeTrades })
+  return apiSend('POST', `/account/analysis/${id}/quotes`, { version, range, quotes, assets, fees, trades, remove_trades: removeTrades, settlements, preview_id })
 }

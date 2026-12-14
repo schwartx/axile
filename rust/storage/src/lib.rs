@@ -23,6 +23,7 @@ mod control_policy_python;
 pub(crate) mod control_store;
 pub(crate) mod cost_summary;
 mod ctp_fees;
+mod ctp_settlement;
 pub mod dashboard;
 pub(crate) mod database_probe;
 pub mod error;

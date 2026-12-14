@@ -150,7 +150,8 @@ pub(crate) fn advance(
             &cutoff,
         )?;
         if s.trade_channel == "ctp" {
-            for t in super::external::effective(source, s.account_id, after, cutoff)? {
+            let trades = super::external::effective(source, s, after, cutoff)?;
+            for t in &trades {
                 let product =
                     contributions::product("ctp", &t.symbol, &json!({"exchange_id":t.exchange}));
                 let b = balances
@@ -165,6 +166,15 @@ pub(crate) fn advance(
                 b.cash -= quantity * t.price * t.multiplier;
                 b.trades += 1;
                 b.fee_missing += 1;
+            }
+            if s.contribution_currency.as_deref() == Some("CNY") {
+                for (symbol, (amount, count)) in
+                    crate::ctp_fees::external_fees(source, s.account_id, &trades)?
+                {
+                    let b = balances.get_mut(&symbol).expect("external trade balance");
+                    b.fee += amount;
+                    b.fee_missing -= count;
+                }
             }
         }
         mark(source, stage, s, &mut balances, point)?;

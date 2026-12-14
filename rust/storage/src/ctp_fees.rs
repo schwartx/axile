@@ -1,5 +1,5 @@
 //! CTP commission is cumulative within a trading day. Match the two broker
-//! observations belonging to this execution, never two adjacent chart points.
+//! observations against fill counters, never two adjacent chart points.
 use axile_analysis_core::cost::GroupFee;
 use rusqlite::{Connection, OptionalExtension};
 use serde::Serialize;
@@ -103,8 +103,16 @@ fn snapshot(c: &Connection, record: i64, before: bool) -> rusqlite::Result<Optio
          WHERE e.id=?1 AND s.observation_valid=1 AND s.source='real' AND s.positions_kind='array'
          AND s.currency IS NOT NULL AND s.update_time_us IS NOT NULL AND s.extra IS NOT NULL
          AND s.input_id=e.input_id AND s.path=CASE WHEN ?2 THEN '/before_account_assets' ELSE '/after_account_assets' END")?;
+    read_snapshot(c, &mut query, (record, before))
+}
+
+fn read_snapshot(
+    c: &Connection,
+    query: &mut rusqlite::Statement,
+    params: impl rusqlite::Params,
+) -> rusqlite::Result<Option<Snapshot>> {
     let Some((asset, currency, time, raw)) = query
-        .query_row((record, before), |r| {
+        .query_row(params, |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
@@ -169,6 +177,7 @@ struct Leg {
     quantity: f64,
     turnover: f64,
     recorded: f64,
+    settled: Vec<f64>,
 }
 
 #[derive(Serialize)]
@@ -183,6 +192,8 @@ pub(crate) struct Fee {
     pub count: usize,
     #[serde(skip)]
     paths: Vec<String>,
+    #[serde(skip)]
+    settled: Vec<f64>,
 }
 
 impl Fee {
@@ -200,8 +211,18 @@ pub(crate) fn by_path(c: &Connection, record: i64) -> rusqlite::Result<BTreeMap<
     let mut map = BTreeMap::new();
     for fee in resolve(c, record)? {
         if let Some(total) = fee.resolved(record) {
-            for path in fee.paths {
-                map.insert(path, total.clone());
+            for (index, path) in fee.paths.into_iter().enumerate() {
+                let group = if fee.source == "settlement" && fee.corrected.is_none() {
+                    GroupFee {
+                        id: format!("{}:{index}", total.id),
+                        count: 1,
+                        amount: fee.settled[index],
+                        currency: total.currency.clone(),
+                    }
+                } else {
+                    total.clone()
+                };
+                map.insert(path, group);
             }
         }
     }
@@ -219,8 +240,8 @@ fn reconcile(
     before: &Snapshot,
     after: &Snapshot,
     key: &Position,
-    opening: bool,
-    leg: &Leg,
+    opened: &Leg,
+    closed: &Leg,
 ) -> (bool, Option<f64>) {
     let Some(b) = before
         .positions
@@ -230,10 +251,10 @@ fn reconcile(
     else {
         return (false, None);
     };
-    let delta = if opening { leg.quantity } else { -leg.quantity };
+    let delta = opened.quantity - closed.quantity;
     let Some(a) = after.positions.get(key) else {
         return (
-            after.complete && !opening && close(b.volume + delta, 0.0),
+            after.complete && opened.quantity == 0.0 && close(b.volume + delta, 0.0),
             None,
         );
     };
@@ -241,25 +262,15 @@ fn reconcile(
     let Some(mult) = a.multiplier.or(b.multiplier).filter(|m| *m > 0.0) else {
         return (false, None);
     };
-    let (op, cl) = if opening {
-        (leg.quantity, 0.0)
-    } else {
-        (0.0, leg.quantity)
-    };
-    let (oa, ca) = if opening {
-        (leg.turnover * mult, 0.0)
-    } else {
-        (0.0, leg.turnover * mult)
-    };
     if !close(a.volume - b.volume, delta)
-        || !close(a.opened - b.opened, op)
-        || !close(a.closed - b.closed, cl)
-        || !close(a.open_amount - b.open_amount, oa)
-        || !close(a.close_amount - b.close_amount, ca)
+        || !close(a.opened - b.opened, opened.quantity)
+        || !close(a.closed - b.closed, closed.quantity)
+        || !close(a.open_amount - b.open_amount, opened.turnover * mult)
+        || !close(a.close_amount - b.close_amount, closed.turnover * mult)
     {
         return (false, None);
     }
-    let fee = a.fee - b.fee - leg.recorded;
+    let fee = a.fee - b.fee - opened.recorded - closed.recorded;
     if !fee.is_finite() || fee < 0.0 {
         return (false, None);
     }
@@ -275,7 +286,7 @@ struct Execution {
 
 fn execution(c: &Connection, record: i64) -> rusqlite::Result<Option<Execution>> {
     let mut stmt = c.prepare_cached(
-        "SELECT t.path,t.symbol,t.trade_id,t.trade_volume,t.trade_price,t.extra,t.fee_state,t.fee,t.fee_currency
+        "SELECT t.path,t.symbol,t.trade_id,t.trade_volume,t.trade_price,t.extra,t.fee_state,t.fee,t.fee_currency,e.account_id
          FROM business_trade t JOIN executerecord e ON e.id=t.record_id
          WHERE t.record_id=?1 AND e.channel_type='ctp' AND e.result_staged=0 ORDER BY t.path")?;
     let mut trades = stmt.query([record])?;
@@ -308,6 +319,8 @@ fn execution(c: &Connection, record: i64) -> rusqlite::Result<Option<Execution>>
         else {
             return Ok(None);
         };
+        let trade_id = serde_json::from_str::<String>(&id).unwrap_or_default();
+        let trade_key = format!("{}:{td}:{}:{}", key.exchange, key.symbol, trade_id.trim());
         let group = execution.legs.entry((key, opening)).or_default();
         group.quantity += qty;
         group.turnover += qty * price;
@@ -326,6 +339,11 @@ fn execution(c: &Connection, record: i64) -> rusqlite::Result<Option<Execution>>
                 group.recorded += fee;
             }
             "absent" | "null" => {
+                if let Some(amount) =
+                    crate::analysis::settlement::amount(c, row.get(9)?, &trade_key)?
+                {
+                    group.settled.push(amount);
+                }
                 group.paths.push(row.get(0)?);
                 group.ids.push(id);
             }
@@ -349,13 +367,11 @@ pub(crate) fn resolve(c: &Connection, record: i64) -> rusqlite::Result<Vec<Fee>>
     };
     let before = snapshot(c, record, true)?;
     let after = snapshot(c, record, false)?;
-    // A settlement can still be entered when only one observation is usable.
-    let Some(currency) = after.as_ref().or(before.as_ref()).map(|s| &s.currency) else {
-        return Ok(vec![]);
-    };
+    let observed = after.as_ref().or(before.as_ref());
+    let currency = observed.map_or("CNY", |s| s.currency.as_str());
     if currency.is_empty()
         || native_currency.as_ref().is_some_and(|u| u != currency)
-        || before.as_ref().is_some_and(|s| &s.currency != currency)
+        || before.as_ref().is_some_and(|s| s.currency != currency)
     {
         return Ok(vec![]);
     }
@@ -371,8 +387,11 @@ pub(crate) fn resolve(c: &Connection, record: i64) -> rusqlite::Result<Vec<Fee>>
     let mut matched =
         pair.is_some_and(|(b, a)| b.complete && a.complete && unchanged_others(b, a, &legs));
     for ((key, open), mut leg) in legs {
-        let (valid, inferred) =
-            pair.map_or((false, None), |(b, a)| reconcile(b, a, &key, open, &leg));
+        let (valid, inferred) = pair.map_or((false, None), |(b, a)| {
+            let empty = Leg::default();
+            let (opened, closed) = if open { (&leg, &empty) } else { (&empty, &leg) };
+            reconcile(b, a, &key, opened, closed)
+        });
         matched &= valid;
         accounted += leg.recorded;
         if leg.paths.is_empty() {
@@ -395,20 +414,32 @@ pub(crate) fn resolve(c: &Connection, record: i64) -> rusqlite::Result<Vec<Fee>>
             .query_row((record, &fee_key), |r| r.get(0))
             .optional()?;
         accounted += inferred.unwrap_or(0.0);
+        let settled = currency == "CNY" && leg.settled.len() == leg.paths.len();
+        if observed.is_none() && !settled {
+            continue;
+        }
         result.push(Fee {
             fee_key,
             symbol: key.symbol,
             action,
-            currency: currency.clone(),
-            original: inferred,
+            currency: currency.to_owned(),
+
+            original: if settled {
+                Some(leg.settled.iter().sum())
+            } else {
+                inferred
+            },
             corrected,
-            source: if inferred.is_some() {
+            source: if settled {
+                "settlement"
+            } else if inferred.is_some() {
                 "position"
             } else {
                 "missing"
             },
             count: leg.paths.len(),
             paths: leg.paths,
+            settled: leg.settled,
         });
     }
     // Only a single unexplained leg may receive the account delta. Manual
@@ -462,4 +493,201 @@ fn unchanged_others(b: &Snapshot, a: &Snapshot, legs: &BTreeMap<(Position, bool)
             && x.close_amount == y.close_amount
             && x.fee == y.fee
     })
+}
+
+// Include pre-execution reads and independent account refreshes, including flat positions.
+fn adjacent(
+    c: &Connection,
+    account: i64,
+    time: i64,
+    before: bool,
+) -> rusqlite::Result<Option<Snapshot>> {
+    let order = if before {
+        "< ?2 ORDER BY a.update_time_us DESC"
+    } else {
+        "> ?2 ORDER BY a.update_time_us ASC"
+    };
+    let mut stmt = c.prepare_cached(&format!("WITH assets(id) AS (
+        SELECT asset_fact_id FROM account_asset_snapshot WHERE account_id=?1
+        UNION SELECT b.asset_id FROM execution_input i JOIN business_asset_snapshot b ON b.input_id=i.id
+        WHERE i.account_id=?1 AND b.path IN ('/before_account_assets','/after_account_assets'))
+        SELECT a.asset_id,a.currency,a.update_time_us,a.extra FROM assets JOIN business_asset_snapshot a ON a.asset_id=assets.id
+        WHERE a.source='real' AND a.observation_valid=1 AND a.positions_kind='array'
+        AND a.extra IS NOT NULL AND a.currency IS NOT NULL AND a.update_time_us {order} LIMIT 1"))?;
+    read_snapshot(c, &mut stmt, (account, time))
+}
+
+#[derive(Default)]
+struct ExternalLegs {
+    opened: Leg,
+    closed: Leg,
+    count: i64,
+    has_settlement: bool,
+}
+
+fn external_position(
+    after: &Snapshot,
+    t: &crate::analysis::external::Trade,
+    opening: bool,
+) -> Option<Position> {
+    let long = (t.direction == "BUY") == opening;
+    let mut keys = after.positions.keys().filter(|k| {
+        k.symbol == t.symbol
+            && k.exchange == t.exchange
+            && k.long == long
+            && t.hedge.as_ref().is_none_or(|h| h == &k.hedge)
+    });
+    let (Some(key), None) = (keys.next(), keys.next()) else {
+        return None;
+    };
+    Some(key.clone())
+}
+
+// A night-session opening balance can already include fills on the next settlement date.
+// Match a whole side, never guess which identical lots belong before the baseline.
+pub(crate) fn exclude_baseline_fills(
+    c: &Connection,
+    state: &crate::analysis::State,
+    trades: &mut Vec<crate::analysis::external::Trade>,
+) -> rusqlite::Result<()> {
+    let Some(at) = state.baseline_time else {
+        return Ok(());
+    };
+    let mut query = c.prepare_cached(&format!("SELECT asset_id,currency,update_time_us,extra
+        FROM business_asset_snapshot WHERE source='real' AND observation_valid=1 AND positions_kind='array'
+        AND update_time_us IS NOT NULL AND currency IS NOT NULL AND extra IS NOT NULL
+        AND asset_id=CASE WHEN ?2 IS NOT NULL THEN (
+            SELECT asset_id FROM business_asset_binding WHERE record_id=?2 AND path='/account_assets'
+        ) ELSE (SELECT s.asset_fact_id {} AND s.created_at_us=?3 ORDER BY s.id DESC LIMIT 1) END",
+        crate::performance::MANUAL_ASSETS))?;
+    let Some(base) = read_snapshot(c, &mut query, (state.account_id, state.baseline_id, at))?
+    else {
+        return Ok(());
+    };
+    let mut groups = BTreeMap::<(Position, bool), Leg>::new();
+    for t in trades.iter().filter(|t| {
+        t.settlement_day.is_some() && t.key.split(':').nth(1) == Some(base.day.as_str())
+    }) {
+        let opening = t.offset == "0";
+        let Some(key) = external_position(&base, t, opening) else {
+            continue;
+        };
+        let leg = groups.entry((key, opening)).or_default();
+        leg.quantity += t.volume;
+        leg.turnover += t.volume * t.price * t.multiplier;
+        leg.ids.push(t.key.clone());
+    }
+    let mut included = BTreeSet::new();
+    for ((key, opening), leg) in groups {
+        let Some(totals) = base.positions[&key] else {
+            continue;
+        };
+        let (volume, amount) = if opening {
+            (totals.opened, totals.open_amount)
+        } else {
+            (totals.closed, totals.close_amount)
+        };
+        if !close(volume, leg.quantity) || !close(amount, leg.turnover) {
+            continue;
+        }
+        // A timed fill can explain the same counters. Keep the statement in doubt in that case.
+        let recorded = c
+            .prepare_cached(
+                "SELECT 1 FROM business_trade t JOIN executerecord e ON e.id=t.record_id
+          WHERE e.account_id=?1 AND e.result_staged=0 AND e.created_at_us<=?2 AND t.symbol=?3
+          AND json_extract(t.extra,'$.trading_day')=?4 AND json_extract(t.extra,'$.direction')=?5
+          AND (json_extract(t.extra,'$.offset_flag')='0')=?6
+          UNION ALL SELECT 1 FROM account_external_trade WHERE account_id=?1 AND traded_at_us<=?2
+          AND json_extract(payload,'$.symbol')=?3 AND trade_key LIKE '%:'||?4||':%'
+          AND json_extract(payload,'$.settlement_day') IS NULL
+          AND (json_extract(payload,'$.direction')='BUY')=(?5='0')
+          AND (json_extract(payload,'$.offset')='0')=?6",
+            )?
+            .exists(rusqlite::params![
+                state.account_id,
+                at,
+                key.symbol,
+                base.day,
+                if key.long == opening { "0" } else { "1" },
+                opening
+            ])?;
+        if !recorded {
+            included.extend(leg.ids);
+        }
+    }
+    trades.retain(|t| !included.contains(&t.key));
+    Ok(())
+}
+
+// Multiple fills can share one observation interval. Only book the reconciled total.
+pub(crate) fn external_fees(
+    c: &Connection,
+    account: i64,
+    trades: &[crate::analysis::external::Trade],
+) -> Result<BTreeMap<String, (f64, i64)>, crate::error::AnalysisError> {
+    use crate::analysis::{failure, settlement, sql};
+    let mut result = BTreeMap::new();
+    let mut start = 0;
+    while start < trades.len() {
+        let t = &trades[start];
+        let time = crate::time_us::parse(&t.time).map_err(|e| failure("ANALYSIS_FACTS", e))?;
+        let before = adjacent(c, account, time, true).map_err(sql)?;
+        let after = adjacent(c, account, time, false).map_err(sql)?;
+        let mut groups = BTreeMap::<Position, ExternalLegs>::new();
+        for trade in &trades[start..] {
+            let ts =
+                crate::time_us::parse(&trade.time).map_err(|e| failure("ANALYSIS_FACTS", e))?;
+            if after.as_ref().is_some_and(|s| ts >= s.time) {
+                break;
+            }
+            start += 1;
+            let amount = settlement::amount(c, account, &trade.key).map_err(sql)?;
+            if let Some(fee) = amount {
+                let entry = result.entry(trade.symbol.clone()).or_insert((0.0, 0));
+                entry.0 += fee;
+                entry.1 += 1;
+            }
+            let (Some(b), Some(a)) = (&before, &after) else {
+                continue;
+            };
+            if b.day != a.day
+                || Some(b.day.as_str()) != trade.key.split(':').nth(1)
+                || b.currency != "CNY"
+                || a.currency != "CNY"
+            {
+                continue;
+            }
+            let opening = match trade.offset.as_str() {
+                "0" => true,
+                "1" | "3" | "4" => false,
+                _ => continue,
+            };
+            let Some(key) = external_position(a, trade, opening) else {
+                continue;
+            };
+            let group = groups.entry(key).or_default();
+            let leg = if opening {
+                &mut group.opened
+            } else {
+                &mut group.closed
+            };
+            leg.quantity += trade.volume;
+            leg.turnover += trade.volume * trade.price;
+            group.count += 1;
+            group.has_settlement |= amount.is_some();
+        }
+        if let (Some(b), Some(a)) = (before, after) {
+            for (key, group) in groups {
+                if group.has_settlement {
+                    continue;
+                }
+                if let (_, Some(fee)) = reconcile(&b, &a, &key, &group.opened, &group.closed) {
+                    let entry = result.entry(key.symbol).or_insert((0.0, 0));
+                    entry.0 += fee;
+                    entry.1 += group.count;
+                }
+            }
+        }
+    }
+    Ok(result)
 }

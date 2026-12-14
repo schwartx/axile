@@ -1,7 +1,7 @@
 """CTP 账户的柜台只读工具。"""
 
 import asyncio
-from datetime import date
+from datetime import date, timedelta
 from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query, Response
@@ -16,6 +16,7 @@ from axile.server.execution.worker_backend.manager import (
     get_worker_backend_manager,
 )
 from axile.server.execution.worker_backend.protocol import CtpAccountQuery
+from axile.server.trading_calendar import CalendarDecisionStatus, evaluate_channel_calendar_day
 
 router = APIRouter()
 FuturesSymbol = Annotated[str, Query(max_length=32, pattern=r"^[A-Za-z]+[0-9]{3,4}$")]
@@ -31,6 +32,19 @@ async def query_margin_rates(account_id: int, symbol: FuturesSymbol, response: R
 async def query_commission_rates(account_id: int, symbol: FuturesSymbol, response: Response) -> dict[str, object]:
     """查询单个期货合约的开仓、平仓及平今费率。"""
     return await _query_ctp_account(account_id, response, "query_commission_rates", symbol, "手续费率")
+
+
+@router.get("/ctp/previous-trading-day")
+async def previous_trading_day(before: date) -> date | None:
+    """返回指定日期之前最近的 CTP 交易日，日历不可用时留空。"""
+    while before > date.min:
+        before -= timedelta(days=1)
+        status = evaluate_channel_calendar_day("ctp", before).status
+        if status == CalendarDecisionStatus.AVAILABLE_OPEN:
+            return before
+        if status != CalendarDecisionStatus.AVAILABLE_CLOSED:
+            break
+    return None
 
 
 @router.get("/{account_id}/settlement-statement", response_model=None)

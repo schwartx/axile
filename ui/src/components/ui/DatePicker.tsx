@@ -9,6 +9,7 @@ interface Props {
   describedBy?: string
   min?: string
   max?: string
+  shortcut?: { label: string, day: string }
   disabled?: boolean
   required?: boolean
   className?: string
@@ -18,7 +19,7 @@ interface Props {
 const ICON_BUTTON = 'inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-md text-ink-3 outline-none hover:bg-fill hover:text-ink-1 focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-default disabled:opacity-30'
 
 /** 主题日历：popover 顶层避免裁剪，DOM 留在原表单中，沿用弹窗的焦点管理。 */
-export function DatePicker({ value, onChange, ariaLabel, describedBy, min, max, disabled, required, className = '', availableDays }: Props) {
+export function DatePicker({ value, onChange, ariaLabel, describedBy, min, max, shortcut, disabled, required, className = '', availableDays }: Props) {
   const id = useId()
   const root = useRef<HTMLDivElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
@@ -26,6 +27,7 @@ export function DatePicker({ value, onChange, ariaLabel, describedBy, min, max, 
   const focusWanted = useRef(false)
   const [open, setOpen] = useState(false)
   const today = formatDay(Date.now() + 8 * 3600000)
+  const quick = shortcut ?? { label: '今天', day: today }
   const [active, setActive] = useState(today)
   const [month, setMonth] = useState(today.slice(0, 7))
   const monthLabel = month.slice(0, 4) + ' 年 ' + Number(month.slice(5)) + ' 月'
@@ -160,7 +162,7 @@ export function DatePicker({ value, onChange, ariaLabel, describedBy, min, max, 
       </table>
       {!selectable && <div className="mt-2 flex items-center justify-between border-t border-line pt-2 text-xs">
         <button type="button" className="cursor-pointer rounded-md px-2 py-1.5 text-ink-3 outline-none hover:bg-fill hover:text-ink-1 focus-visible:ring-2 focus-visible:ring-accent" onClick={() => choose('')}>清空</button>
-        <button type="button" disabled={!allowed(today)} className="cursor-pointer rounded-md px-2 py-1.5 text-accent outline-none hover:bg-accent-soft focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-default disabled:opacity-30" onClick={() => choose(today)}>今天</button>
+        <button type="button" disabled={!allowed(quick.day)} className="cursor-pointer rounded-md px-2 py-1.5 text-accent outline-none hover:bg-accent-soft focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-default disabled:opacity-30" onClick={() => choose(quick.day)}>{quick.label}</button>
       </div>}
     </div>
   </div>

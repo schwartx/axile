@@ -215,6 +215,7 @@ function CanvasPerformanceChart({ expanded, data, executionIndex, externalTrades
   const costInterval = intervalSelected && !activeExecution
   const costDay = point.date.slice(0, 10)
   const externalCount = useMemo(() => externalTrades?.filter(t => {
+    if (t.settlement_day) return !costInterval && t.settlement_day === costDay
     if (!costInterval) return shanghaiDay(t.time) === costDay
     const time = shanghaiTime(t.time)
     return time > readingSelection.start && time <= readingSelection.end

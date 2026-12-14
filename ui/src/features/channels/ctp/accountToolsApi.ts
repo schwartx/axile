@@ -38,3 +38,7 @@ export function getSettlementStatement(id: number, day: string, signal: AbortSig
   const query = day ? `?${new URLSearchParams({ trading_day: day })}` : ''
   return apiGet<{ documents: SettlementDocument[] }>(`/account/${id}/settlement-statement${query}`, signal)
 }
+
+export function getPreviousTradingDay(before: string, signal: AbortSignal) {
+  return apiGet<string | null>(`/account/ctp/previous-trading-day?before=${before}`, signal)
+}
