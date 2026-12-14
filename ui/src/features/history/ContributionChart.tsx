@@ -8,16 +8,18 @@ import { ValueAxisZoom } from '@/components/viz/ValueAxisZoom'
 import { seriesStyle } from '@/components/viz/seriesStyle'
 import { clampViewport, intervalSelection, nearestIndex, pointTime, timeLabel, type ChartSelection, type Viewport } from '@/features/history/chartModel'
 import { rangeContributionRows, rangeExecutions, rangeZoom, type RangeCurve } from './rangeZoom'
+import { externalMarkers } from './externalTrades'
 import { ChartTradingOverlay } from './ChartTradingOverlay'
 import { drawExecutionMarkers, drawExecutionRing, drawSelectionGuide, useExecutionMarkerInteraction } from './executionMarkers'
 import { amount } from '@/features/history/costs'
 import { returnColor } from '@/features/history/performance'
 import { createTimeScale, type TimeScale, type TimeScaleMode } from '@/features/history/timeScale'
 import { displayCurrencyUnit } from '@/lib/format'
-import type { AnalysisExecutionSummary, PerformanceRange } from '@/lib/api/performance'
+import type { AnalysisExecutionSummary, PerformanceRange, RepairTrade } from '@/lib/api/performance'
 import type { ChannelCapability, PerformancePoint } from '@/types/api'
 
 interface SymbolExecutions {
+  trades?: RepairTrade[]
   rows: AnalysisExecutionSummary[]; symbol: string; accountId: number; snapshotId: string; range: PerformanceRange
   units?: ChannelCapability['units']; visible: boolean
 }
@@ -67,7 +69,7 @@ export function ContributionChart({ rows, points, navigationDomain, rangeTarget,
   const axis = useMemo(() => valueRange ? rangedValueAxis(valueRange) : niceValueAxis(rows.flatMap(row => row.values.filter((value, i): value is number => value != null && (times[i] >= viewport.start && times[i] <= viewport.end || times[i] < viewport.start && (times[i + 1] ?? Infinity) >= viewport.start || times[i] > viewport.end && (times[i - 1] ?? -Infinity) <= viewport.end))), 1), [rows, times, viewport, valueRange])
   const segmented = rows.some(row => row.baselines.some(base => base != null && base > 0))
   const live = rows.find(row => row.symbol === 'actual')
-  const markerPoint = useCallback((row: AnalysisExecutionSummary, width: number, window = viewport, timeScale = scale, anchors = times, series = live) => {
+  const markerPoint = useCallback((row: { time_ms: number }, width: number, window = viewport, timeScale = scale, anchors = times, series = live) => {
     const time = row.time_ms
     if (time < window.start || time > window.end) return null
     const plot = plotBounds(width)
@@ -79,6 +81,12 @@ export function ContributionChart({ rows, points, navigationDomain, rangeTarget,
     const fraction = (timeScale.project(time) - timeScale.project(anchors[i])) / (timeScale.project(anchors[j]) - timeScale.project(anchors[i]))
     return { x, y: valueY(value + (neighbor - value) * fraction, axis, plot) }
   }, [viewport, plotBounds, scale, times, live, axis])
+
+  const external = useMemo(() => executions?.visible ? externalMarkers(executions.trades, time_ms => {
+    const point = markerPoint({ time_ms }, width)
+    const plot = markerBounds(width)
+    return point && point.y >= plot.top && point.y <= plot.bottom ? point : null
+  }, symbol) : undefined, [executions?.visible, executions?.trades, symbol, width, markerPoint, markerBounds])
 
   const paintAxes = useCallback((ctx: CanvasRenderingContext2D, frame: CanvasFrame, window: Viewport, timeScale: TimeScale, tickDomain?: Viewport) => {
     const plot = plotBounds(frame.width), { theme } = frame
@@ -223,7 +231,7 @@ export function ContributionChart({ rows, points, navigationDomain, rangeTarget,
             && pin(cursor ?? { x: xAtTime(time), y: plotBounds(width).top, time })) event.preventDefault()
         },
       }}>
-      {width > 0 && executions && visibleExecutions && <ChartTradingOverlay width={width} xAtTime={xAtTime} {...executions}
+      {width > 0 && executions && (visibleExecutions || !!external?.length) && <ChartTradingOverlay external={external} width={width} xAtTime={xAtTime} {...executions}
         currency={currency ?? ''} cursor={cursor} selection={selected} onSelect={setSelected} onInspect={clearExecutionCursor} />}
       {executions && <ValueAxisZoom key={symbol} label="毛盈亏贡献轴缩放" testId="contribution-axis"
         top={axisPlot.top} height={axisPlot.bottom - axisPlot.top} width={width - axisPlot.right}

@@ -80,6 +80,12 @@ pub(crate) fn write_manual_snapshot(
             params![asset_id, snapshot_id],
         )
         .map_err(sql)?;
+    // Snapshot triggers already queue analysis. Backdated observations require replay.
+    connection.execute(
+        "UPDATE account_analysis SET dirty_record=0 WHERE account_id=?1
+         AND ?2 <= (SELECT last_time_us FROM analysis_state WHERE account_id=?1 AND range_key='all')",
+        params![account_id,created_at_us],
+    ).map_err(sql)?;
     Ok(
         json!({"id": snapshot_id, "account_id": account_id, "asset_fact_id": asset_id,
             "source": "manual", "execution_id": null, "created_at": crate::time_us::format(created_at_us).map_err(invalid)?}),

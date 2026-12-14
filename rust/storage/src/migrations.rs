@@ -18,7 +18,7 @@ mod quantity_targets;
 mod single_maker;
 mod structured;
 
-pub const PUBLIC_HEAD: &str = "0041";
+pub const PUBLIC_HEAD: &str = "0042";
 pub const PRIVATE_HEAD: &str = "axon_0001";
 
 const PUBLIC_VERSION_TABLE: &str = "alembic_version";
@@ -32,7 +32,8 @@ const CASH_FLOW_REVISION: u32 = 37;
 const MULTIPLIER_REVISION: u32 = 38;
 const QUOTE_REVISION: u32 = 39;
 const ASSET_REVISION: u32 = 40;
-const PUBLIC_HEAD_NUMBER: u32 = 41;
+const FEE_REVISION: u32 = 41;
+const PUBLIC_HEAD_NUMBER: u32 = 42;
 
 fn invalid(message: impl Into<String>) -> AnalysisError {
     AnalysisError::new("MIGRATION_VALUE", message)
@@ -111,6 +112,7 @@ impl<'a> Policy<'a> {
                             | MULTIPLIER_REVISION
                             | QUOTE_REVISION
                             | ASSET_REVISION
+                            | FEE_REVISION
                             | PUBLIC_HEAD_NUMBER
                     )
                 })
@@ -134,10 +136,10 @@ impl<'a> Policy<'a> {
     fn target_error(&self) -> AnalysisError {
         if self.codes.is_some() {
             invalid(
-                "supported targets: public 0033/0034/0035/0036/0037/0038/0039/0040/0041, private base/axon_0001",
+                "supported targets: public 0033/0034/0035/0036/0037/0038/0039/0040/0041/0042, private base/axon_0001",
             )
         } else {
-            invalid("supported targets: public 0033/0034/0035/0036/0037/0038/0039/0040/0041")
+            invalid("supported targets: public 0033/0034/0035/0036/0037/0038/0039/0040/0041/0042")
         }
     }
 }
@@ -319,6 +321,9 @@ fn state(connection: Option<&Connection>) -> Result<State, AnalysisError> {
                     .map_err(sql)?;
             }
             if number == PUBLIC_HEAD_NUMBER {
+                connection.prepare("SELECT account_id,trade_key,traded_at_us,payload FROM account_external_trade LIMIT 0").map_err(sql)?;
+            }
+            if number >= FEE_REVISION {
                 connection
                     .prepare("SELECT record_id,fee_key,amount FROM account_manual_fee LIMIT 0")
                     .map_err(sql)?;
@@ -464,15 +469,28 @@ fn move_public(
                 .map_err(sql)?;
             current.public = ASSET_REVISION;
         }
-        if current.public == ASSET_REVISION && target == PUBLIC_HEAD_NUMBER {
+        if current.public == ASSET_REVISION && target >= FEE_REVISION {
             connection
                 .execute_batch(include_str!("migrations/manual_fees.sql"))
+                .map_err(sql)?;
+            current.public = FEE_REVISION;
+        }
+        if current.public == FEE_REVISION && target == PUBLIC_HEAD_NUMBER {
+            connection
+                .execute_batch(include_str!("migrations/external_trades.sql"))
                 .map_err(sql)?;
             current.public = PUBLIC_HEAD_NUMBER;
         }
     } else {
         // 0037 already supports the repaired values; retain verified facts on downgrade.
         if current.public == PUBLIC_HEAD_NUMBER {
+            check_external_trades_empty(connection)?;
+            connection
+                .execute_batch("DROP TABLE account_external_trade")
+                .map_err(sql)?;
+            current.public = FEE_REVISION;
+        }
+        if current.public == FEE_REVISION && target < FEE_REVISION {
             check_manual_fees_empty(connection)?;
             connection
                 .execute_batch("DROP TABLE account_manual_fee")
@@ -522,7 +540,7 @@ fn move_public(
         }
     }
     if current.public != target {
-        return Err(invalid("supported migration paths: 0033 through 0041"));
+        return Err(invalid("supported migration paths: 0033 through 0042"));
     }
     current.public = target;
     stamp(
@@ -587,6 +605,20 @@ pub fn migration_check(path: &str, request: &Value) -> Result<Value, AnalysisErr
     })
 }
 
+fn check_external_trades_empty(connection: &Connection) -> Result<(), AnalysisError> {
+    if connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM account_external_trade)",
+            [],
+            |r| r.get::<_, bool>(0),
+        )
+        .map_err(sql)?
+    {
+        return Err(invalid("已补录成交，降级会丢失修正记录，请先撤销修正"));
+    }
+    Ok(())
+}
+
 fn check_manual_fees_empty(connection: &Connection) -> Result<(), AnalysisError> {
     if connection
         .query_row("SELECT EXISTS(SELECT 1 FROM account_manual_fee)", [], |r| {
@@ -649,6 +681,9 @@ fn scan(
     result: &mut Value,
 ) -> Result<(), AnalysisError> {
     if current.public == PUBLIC_HEAD_NUMBER && targets.public < PUBLIC_HEAD_NUMBER {
+        check_external_trades_empty(connection)?;
+    }
+    if current.public >= FEE_REVISION && targets.public < FEE_REVISION {
         check_manual_fees_empty(connection)?;
     }
     if current.public >= ASSET_REVISION && targets.public < ASSET_REVISION {
@@ -693,7 +728,7 @@ pub fn migration_upgrade(path: &str, request: &Value) -> Result<Value, AnalysisE
         let current = state(connection)?;
         if current.public == 0 && targets.public < STRUCTURED_REVISION {
             return Err(invalid(
-                "empty databases can only be initialized at 0034/0035/0036/0037/0038/0039/0040/0041",
+                "empty databases can only be initialized at 0034/0035/0036/0037/0038/0039/0040/0041/0042",
             ));
         }
         if current.public == BASELINE_REVISION && targets.public >= STRUCTURED_REVISION {

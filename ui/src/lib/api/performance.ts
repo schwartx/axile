@@ -126,6 +126,7 @@ export interface AnalysisChart {
   events: { time: string; tag: string; text: string; executionId: string | null }[]
   event_count: number
   execution_index: AnalysisExecutionSummary[]
+  external_trades?: RepairTrade[]
   contributions?: ContributionObservation[]
 }
 
@@ -188,13 +189,29 @@ export interface RepairRow {
   corrected: number | null
 }
 
-export function getPerformanceRepairs(id: number, version: string, range: PerformanceRange, signal: AbortSignal) {
-  return apiGet<{ rows: RepairRow[] }>(`/account/analysis/${id}/repairs?${analysisQuery({ version, range })}`, signal)
+export interface RepairTrade {
+  order_sys_id?: string | null
+  multiplier: number
+  key: string
+  time: string
+  symbol: string
+  direction: 'BUY' | 'SELL'
+  offset: string
+  volume: number
+  price: number
 }
 
-export function savePerformanceRepairs(id: number, version: string, range: PerformanceRange, edits: Array<{ row: RepairRow; value: number | null }>) {
+export function queryTradeCandidates(id: number, version: string, range: PerformanceRange, signal: AbortSignal) {
+  return apiSend<{ trades: RepairTrade[] }>('POST', `/account/analysis/${id}/trade-candidates`, { version, range }, signal)
+}
+
+export function getPerformanceRepairs(id: number, version: string, range: PerformanceRange, signal: AbortSignal) {
+  return apiGet<{ rows: RepairRow[]; trades: RepairTrade[] | null }>(`/account/analysis/${id}/repairs?${analysisQuery({ version, range })}`, signal)
+}
+
+export function savePerformanceRepairs(id: number, version: string, range: PerformanceRange, edits: Array<{ row: RepairRow; value: number | null }>, trades: string[], removeTrades: string[]) {
   const fees = edits.filter(({ row }) => row.fee_key).map(({ row, value }) => ({ record_id: row.record_id, fee_key: row.fee_key, amount: value }))
   const quotes = edits.filter(({ row }) => !row.fee_key && row.symbol !== null).map(({ row, value }) => ({ time: row.time, symbol: row.symbol, price: value }))
   const assets = edits.filter(({ row }) => row.symbol === null).map(({ row, value }) => ({ time: row.time, total_asset: value }))
-  return apiSend('POST', `/account/analysis/${id}/quotes`, { version, range, quotes, assets, fees })
+  return apiSend('POST', `/account/analysis/${id}/quotes`, { version, range, quotes, assets, fees, trades, remove_trades: removeTrades })
 }

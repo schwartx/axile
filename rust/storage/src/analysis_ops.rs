@@ -54,18 +54,10 @@ fn read_context(connection: &Connection, account: i64) -> Result<Value, Analysis
         .transpose()
         .map_err(|error| AnalysisError::new("ANALYSIS_DATABASE", error.to_string()))?
         .unwrap_or(Value::Null);
-    let mut bounds = Vec::new();
-    for order in ["ASC", "DESC"] {
-        let value:Option<i64>=connection.query_row(&format!("SELECT created_at_us FROM executerecord WHERE account_id=?1 AND result_staged=0 ORDER BY created_at_us {order},id {order} LIMIT 1"),[account],|r|r.get(0)).optional().map_err(database_error)?;
-        bounds.push(
-            value
-                .map(|t| crate::time_us::local_datetime(t).map(|v| v.date()))
-                .transpose()
-                .map_err(AnalysisError::from)?,
-        );
-    }
-    let mut first = bounds[0];
-    let last = bounds[1];
+    let (first, last) = crate::performance::bounds(connection, account).map_err(database_error)?;
+    let day = |time: i64| crate::time_us::local_datetime(time).map(|v| v.date());
+    let mut first = first.map(day).transpose().map_err(AnalysisError::from)?;
+    let last = last.map(day).transpose().map_err(AnalysisError::from)?;
     if let Some(state) = crate::analysis::state(connection, account, "all")? {
         let dirty: Option<i64> = connection
             .query_row(

@@ -94,8 +94,8 @@ export function useExecutionMarkerInteraction(rows: AnalysisExecutionSummary[] |
     setCursor(next)
     return next
   }
-  const pin = (point: ExecutionCursor) => {
-    const row = snap(point) ?? (rows && executionAt(rows, point.time))
+  const pin = (point: ExecutionCursor, allowPrevious = true) => {
+    const row = snap(point) ?? (allowPrevious && rows && executionAt(rows, point.time))
     if (!row) return false
     onSelect(executionSelection(row))
     return true

@@ -15,7 +15,7 @@ pub(crate) struct Position {
     pub(crate) product: String,
 }
 
-fn product(channel: &str, symbol: &str, extra: &Value) -> String {
+pub(crate) fn product(channel: &str, symbol: &str, extra: &Value) -> String {
     if !matches!(channel, "tq" | "ctp") {
         return symbol.into();
     }
@@ -48,13 +48,19 @@ fn product(channel: &str, symbol: &str, extra: &Value) -> String {
 
 pub(crate) fn positions(
     connection: &Connection,
-    record: i64,
+    account: i64,
+    record: Option<i64>,
+    at: i64,
     channel: &str,
 ) -> Result<(Option<String>, Option<BTreeMap<String, Position>>), AnalysisError> {
     let root = connection.query_row(
-        "SELECT a.asset_id,a.currency,a.positions_kind,a.positions_count,a.observation_valid,a.source
-         FROM business_asset_binding b JOIN business_asset_snapshot a ON a.asset_id=b.asset_id
-         WHERE b.record_id=?1 AND b.path='/account_assets'", [record], |r| Ok((
+        &format!("SELECT a.asset_id,a.currency,a.positions_kind,a.positions_count,a.observation_valid,a.source
+         FROM business_asset_snapshot a WHERE a.asset_id=CASE WHEN ?2 IS NOT NULL THEN (
+           SELECT asset_id FROM business_asset_binding WHERE record_id=?2 AND path='/account_assets'
+         ) ELSE (
+           SELECT s.asset_fact_id {} AND s.created_at_us=?3 ORDER BY s.id DESC LIMIT 1
+         ) END", crate::performance::MANUAL_ASSETS),
+         rusqlite::params![account,record,at], |r| Ok((
             r.get::<_,String>(0)?,r.get::<_,Option<String>>(1)?,r.get::<_,String>(2)?,
             r.get::<_,Option<usize>>(3)?,r.get::<_,bool>(4)?,r.get::<_,Option<String>>(5)?)))
         .optional().map_err(sql_error)?;

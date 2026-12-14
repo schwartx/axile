@@ -21,10 +21,11 @@ import { performanceCoordinates } from '@/features/history/curveTransitionGeomet
 import { PerformanceChartPlaceholder } from '@/features/history/PerformanceChartPlaceholder'
 import type { AnalysisChart, AnalysisExecutionSummary } from '@/lib/api/performance'
 import { chartAxis } from '@/components/viz/performanceCanvas'
-import { amount, feeText, shanghaiTime, type CostSummary } from '@/features/history/costs'
+import { amount, feeText, shanghaiDay, shanghaiTime, type CostSummary } from '@/features/history/costs'
 import { returnColor, returnText } from '@/features/history/performance'
 import { bindingSelection, clampViewport, intervalReturn, intervalSelection, nearestIndex, navigationTimes as chartNavigationTimes, pointTime, precisePoints, reconcileSelection, timeLabel, type ChartSelection, type Viewport } from '@/features/history/chartModel'
-import { BINDING_HEIGHT, bindingAtObservation, bindingObservationSpan, chartLayout, dateWithWeekday, executionMarkerPoint, drawOverlay, drawScene, PLOT, plotBounds, plotRight, pointLabel, readCanvasTheme, seriesKeys, xPosition, xTime, type ChartScene } from '@/components/viz/performanceCanvas'
+import { externalMarkers } from '@/features/history/externalTrades'
+import { tradeMarkerPoint, BINDING_HEIGHT, bindingAtObservation, bindingObservationSpan, chartLayout, dateWithWeekday, executionMarkerPoint, drawOverlay, drawScene, PLOT, plotBounds, plotRight, pointLabel, readCanvasTheme, seriesKeys, xPosition, xTime, type ChartScene } from '@/components/viz/performanceCanvas'
 import { closedDaysBetween, createTimeScale, type TimeScaleMode } from '@/features/history/timeScale'
 import { rangeExecutions, rangeReturnPoints, rangeZoom, type RangeTarget } from '@/features/history/rangeZoom'
 
@@ -36,6 +37,7 @@ interface Props {
   viewKey?: string
   data: AnalysisChart['result']
   executionIndex: AnalysisExecutionSummary[]
+  externalTrades?: AnalysisChart['external_trades']
   daily: boolean
   backtestMode: BacktestMode
   scaleMode: TimeScaleMode
@@ -123,7 +125,7 @@ export function PerformanceChart(props: Props) {
   return <CanvasPerformanceChart {...props} />
 }
 
-function CanvasPerformanceChart({ expanded, data, executionIndex, daily, backtestMode, scaleMode, costs, intervalCost, selection, slideInterval, rangeTarget, onSelect, portfolioNames, viewKey, accountId, snapshotId, showExecutions, quotePanel }: Props) {
+function CanvasPerformanceChart({ expanded, data, executionIndex, externalTrades, daily, backtestMode, scaleMode, costs, intervalCost, selection, slideInterval, rangeTarget, onSelect, portfolioNames, viewKey, accountId, snapshotId, showExecutions, quotePanel }: Props) {
   const accountInfo = useDomainStore(s => s.accounts?.find(a => a.account_id === accountId))
   const descriptor = useChannelDescriptor(accountInfo?.trade_channel)
   const times = useMemo(() => data.points.map(pointTime), [data.points])
@@ -205,11 +207,18 @@ function CanvasPerformanceChart({ expanded, data, executionIndex, daily, backtes
   const preview = marker && cursor && Math.abs(marker.y - cursor.y) < 16 && !draft ? cursor : null
   const activeExecution = selectedExecution ?? (preview ? hit : null)
   const costInterval = intervalSelected && !activeExecution
-  const defaultExecution = readingSelection || hover != null ? selectedExecution : executionIndex.at(-1)
-  const readingExecution = activeExecution ?? defaultExecution
   const costDay = point.date.slice(0, 10)
+  const externalCount = useMemo(() => externalTrades?.filter(t => {
+    if (!costInterval) return shanghaiDay(t.time) === costDay
+    const time = shanghaiTime(t.time)
+    return time > readingSelection.start && time <= readingSelection.end
+  }).length ?? 0, [externalTrades, costDay, costInterval, readingSelection])
+  const defaultExecution = readingSelection || hover != null || externalCount ? selectedExecution : executionIndex.at(-1)
+  const readingExecution = activeExecution ?? defaultExecution
   const readingCost = costInterval ? intervalCost : readingExecution?.summary ?? costs?.get(costDay)
   const costReady = costInterval ? intervalCost != null : readingExecution != null || costs != null
+  const emptyCost = costReady && (!readingCost || readingCost.count === 0)
+  const showExternalCount = !readingExecution && externalCount > 0
   const costScope = costInterval ? '区间比较' : readingExecution ? '单次执行' : '当日汇总'
   const estimated = intervalCost?.estimated ?? 0
   const currency = displayCurrencyUnit(accountInfo?.currency)
@@ -269,6 +278,14 @@ function CanvasPerformanceChart({ expanded, data, executionIndex, daily, backtes
   }, [zoomFrom, timeScale, rangeTarget, data, executionIndex, viewport, scaleMode, full, tradingScene])
   useEffect(() => { if (rangeTarget && !windowMotion) rangeTarget.finish() }, [rangeTarget, windowMotion])
 
+  const external = useMemo(() => {
+    if (!showExecutions || hiddenSeries === 0 || !externalTrades?.length) return
+    const scene = { ...tradingScene, fixedAxis: chartAxis(tradingScene) }
+    return externalMarkers(externalTrades, time => {
+      const point = tradeMarkerPoint(scene, time)
+      return point && point.y >= PLOT.top && point.y <= bottom ? point : null
+    })
+  }, [showExecutions, hiddenSeries, externalTrades, tradingScene, bottom])
   const paintOverlay = useCallback(() => {
     if (!windowMotion && overlay.current && scene.current) drawOverlay(overlay.current, scene.current, hoverRef.current, selectionRef.current, cursorRef.current, preview?.recordId ?? null, selectedExecution)
   }, [preview?.recordId, selectedExecution, windowMotion])
@@ -386,7 +403,7 @@ function CanvasPerformanceChart({ expanded, data, executionIndex, daily, backtes
     } else if (active.moved) {
       if (active.kind !== 'pan' && active.pending) onSelect(active.pending)
     } else {
-      if (!pin(p)) selectPoint(p.index)
+      if (!pin(p, data.points[p.index].record_id != null)) selectPoint(p.index)
     }
     setDraft(null)
   }
@@ -467,7 +484,7 @@ function CanvasPerformanceChart({ expanded, data, executionIndex, daily, backtes
           showHover(null)
           return chartAxis(scene.current)
         }} onChange={setReturnRange} />
-      {snapshotId && <ChartTradingOverlay width={size.width} range={data.range} xAtTime={xAtTime} rows={executionIndex} snapshotId={snapshotId} accountId={accountId} currency={accountInfo?.currency ?? ''} units={descriptor?.units} cursor={preview} selection={pinned} onSelect={setPinned} onInspect={clearExecutionCursor} />}
+      {snapshotId && <ChartTradingOverlay external={external} width={size.width} range={data.range} xAtTime={xAtTime} rows={executionIndex} snapshotId={snapshotId} accountId={accountId} currency={accountInfo?.currency ?? ''} units={descriptor?.units} cursor={preview} selection={pinned} onSelect={setPinned} onInspect={clearExecutionCursor} />}
     </TimeSeriesChart>
     {hasBindings && <div role="group" aria-label="组合绑定" className="absolute inset-x-0 h-6" style={{ top: layout.bindingTop }} inert={!!windowMotion}>
       {bindingPeriods.map(({ period, name, span, range, start, end }) => {
@@ -492,8 +509,10 @@ function CanvasPerformanceChart({ expanded, data, executionIndex, daily, backtes
     <div className="flex min-h-10 flex-wrap items-center gap-x-5 gap-y-1 border-t border-line py-2">
       <div className="min-w-0 max-w-full text-xs text-ink-2 tabular-nums" data-testid="chart-readout">
         <div className="flex min-h-7 flex-wrap content-center items-baseline gap-x-3 gap-y-1">
+          {showExternalCount && <span>外部成交 {externalCount} 笔</span>}
           {readingCost && readingCost.count > 0 && <span className="text-ink-3">{costScope}</span>}
-          {costReady && (!readingCost || readingCost.count === 0) ? <span className="text-ink-2">{costInterval ? '区间内无成交' : defaultExecution ? '本次执行无成交' : '当日无成交'}</span> : COST_LABELS.map((label, index) => <div key={label} className="whitespace-nowrap">
+          {emptyCost && !showExternalCount && <span className="text-ink-2">{costInterval ? '区间内无成交' : readingExecution ? '本次执行无成交' : '当日无成交'}</span>}
+          {!emptyCost && COST_LABELS.map((label, index) => <div key={label} className="whitespace-nowrap">
             {label}{' '}<ReadoutValue text={costValues[index]} samples={costSamples[index]} className={costColors[index]} signed={index === 1 || index === 2} coverage={index === 3} />
           </div>)}
           {costInterval && intervalCost && <><span>区间手续费 {feeText(intervalCost)}</span>{estimated > 0 && <span className="text-warn">区间内 {estimated} 笔使用执行时间</span>}</>}

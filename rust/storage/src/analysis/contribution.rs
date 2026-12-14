@@ -72,7 +72,7 @@ pub(crate) fn advance(
     points: &[Point],
     reset: bool,
 ) -> Result<(), AnalysisError> {
-    let Some(baseline) = s.baseline_id else {
+    let Some(baseline) = s.baseline_time else {
         return Ok(());
     };
     let mut balances = BTreeMap::<String, Balance>::new();
@@ -88,7 +88,13 @@ pub(crate) fn advance(
         }
     }
     if reset {
-        let (currency, positions) = contributions::positions(source, baseline, &s.trade_channel)?;
+        let (currency, positions) = contributions::positions(
+            source,
+            s.account_id,
+            s.baseline_id,
+            baseline,
+            &s.trade_channel,
+        )?;
         s.contribution_currency = currency;
         s.initial_known = i64::from(positions.is_some());
         if let Some(positions) = positions {
@@ -143,6 +149,24 @@ pub(crate) fn advance(
             &after,
             &cutoff,
         )?;
+        if s.trade_channel == "ctp" {
+            for t in super::external::effective(source, s.account_id, after, cutoff)? {
+                let product =
+                    contributions::product("ctp", &t.symbol, &json!({"exchange_id":t.exchange}));
+                let b = balances
+                    .entry(t.symbol.clone())
+                    .or_insert_with(|| new_balance(s, &t.symbol, &product));
+                let quantity = if t.direction == "BUY" {
+                    t.volume
+                } else {
+                    -t.volume
+                };
+                b.quantity += quantity;
+                b.cash -= quantity * t.price * t.multiplier;
+                b.trades += 1;
+                b.fee_missing += 1;
+            }
+        }
         mark(source, stage, s, &mut balances, point)?;
         s.contribution_time = Some(cutoff);
         s.contribution_day = Some(point.date.clone());
@@ -257,11 +281,13 @@ fn mark(
     balances: &mut BTreeMap<String, Balance>,
     point: &Point,
 ) -> Result<(), AnalysisError> {
-    let (currency, current) = point
-        .record_id
-        .map(|id| contributions::positions(source, id, &s.trade_channel))
-        .transpose()?
-        .unwrap_or((None, None));
+    let (currency, current) = contributions::positions(
+        source,
+        s.account_id,
+        point.record_id,
+        point.observed_at,
+        &s.trade_channel,
+    )?;
     if s.contribution_currency.is_none() && current.is_some() {
         s.contribution_currency = currency.clone();
     }

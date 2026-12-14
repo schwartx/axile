@@ -46,12 +46,16 @@ export interface ChartScene {
 export function executionMarkerPoint(scene: ChartScene, row: CostExecutionRow | AnalysisExecutionSummary): { x: number; y: number } | null {
   const time = 'record_id' in row ? row.time_ms : shanghaiTime(row.record.created_at)
   const recordId = 'record_id' in row ? row.record_id : row.record.id
+  return tradeMarkerPoint(scene, time, recordId)
+}
+
+export function tradeMarkerPoint(scene: ChartScene, time: number, recordId?: number) {
   const { times, data, width, viewport } = scene
   if (time < viewport.start || time > viewport.end) return null
   // 每日柱之间没有连续的收益值，成交点只按时间定位。
   if (scene.daily) return { x: xPosition(time, width, viewport, scene.scale), y: (scene.layout ?? PLOT).bottom - 8 }
   const key = seriesKeys(scene.daily, scene.backtestMode)[0]
-  const exact = data.points.findIndex(point => point.record_id === recordId)
+  const exact = recordId == null ? -1 : data.points.findIndex(point => point.record_id === recordId)
   let before = exact, after = exact
   if (exact < 0) {
     // 早于首观测/晚于末观测的执行吸附到最近观测点取值，x 仍按真实时间投影。
