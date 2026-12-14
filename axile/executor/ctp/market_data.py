@@ -293,6 +293,9 @@ class CtpMarketData(md.CThostFtdcMdSpi):
         quote = quote_to_unified(row)
         if not quote.symbol or not isfinite(quote.last_price) or quote.last_price <= 0:
             return
+        previous = getattr(row, "PreSettlementPrice", 0)
+        if previous and 0 < previous < 1.7976931348623157e308:
+            quote.extra["pre_settlement_price"] = previous
         self._normalize_quote(quote)
         with self._state:
             if generation != self._generation or quote.symbol not in self._subscriptions:

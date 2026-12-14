@@ -48,6 +48,8 @@ export interface SignalConfig {
   account_code: string | null
   follow_target?: boolean
   follow_fee_bps?: number
+  follow_hedge?: boolean
+  follow_contracts?: Record<string, Record<string, unknown>>
   quote_source: SignalQuoteSource
 }
 
@@ -75,6 +77,8 @@ export interface SignalDraft {
   positionsKnown: boolean
   followTarget: boolean
   followFeeBps: string
+  followHedge: boolean
+  followContracts: string
   positions: PositionDraft[]
   accountCode: string
   quoteKind: SignalQuoteSource['kind'] | ''
@@ -97,7 +101,7 @@ export function signalEquityPatch(draft: SignalDraft, equity: string): Partial<S
 }
 
 export const initialSignalDraft: SignalDraft = {
-  mode: 'manual', equity: '', cash: '', currency: 'CNY', positionsKnown: false, followTarget: true, followFeeBps: '5', positions: [],
+  mode: 'manual', equity: '', cash: '', currency: 'CNY', positionsKnown: false, followTarget: true, followFeeBps: '5', followHedge: false, followContracts: '', positions: [],
   accountCode: `from axile.channels.rebalance_signal import SignalAccountContext
 
 def fetch_account(_context: SignalAccountContext) -> dict[str, object]:
@@ -178,6 +182,8 @@ export function configToSignalDraft(config: SignalConfig): SignalDraft {
     ...initialSignalDraft,
     mode: config.account_code == null ? 'manual' : 'function',
     followTarget: config.follow_target ?? false,
+    followHedge: config.follow_hedge ?? false,
+    followContracts: config.follow_contracts && Object.keys(config.follow_contracts).length ? JSON.stringify(config.follow_contracts, null, 2) : '',
     followFeeBps: config.follow_fee_bps == null ? initialSignalDraft.followFeeBps : String(config.follow_fee_bps),
     equity: manual ? String(manual.total_asset) : '',
     cash: manual ? String(manual.available_cash) : '',
@@ -271,6 +277,7 @@ export interface SignalAccountErrors {
   accountCode?: string
   equity?: string
   followFeeBps?: string
+  followContracts?: string
   cash?: string
   currency?: string
   positions?: Record<string, SignalPositionErrors>
@@ -284,7 +291,16 @@ export function signalAccountErrors(draft: SignalDraft, market?: string): Signal
   const errors: SignalAccountErrors = {}
   const followLedger = market === 'A股' && draft.followTarget
   if (!followLedger && !Number.isFinite(amount(draft.equity))) errors.equity = '请填写有效的账户权益'
-  if (!Number.isFinite(amount(draft.cash))) errors.cash = '请填写有效的可用资金'
+  if (draft.followTarget && !followLedger && draft.followContracts.trim()) {
+    try {
+      const rules = JSON.parse(draft.followContracts)
+      if (!rules || Array.isArray(rules) || typeof rules !== 'object'
+        || Object.values(rules).some(item => !item || Array.isArray(item) || typeof item !== 'object')) {
+        errors.followContracts = '每个合约代码应对应一组参数'
+      }
+    } catch { errors.followContracts = '请检查合约参数 JSON 格式' }
+  }
+  if ((!draft.followTarget || followLedger) && !Number.isFinite(amount(draft.cash))) errors.cash = '请填写有效的可用资金'
   if (!draft.currency.trim()) errors.currency = '请填写计价币种'
   const fee = amount(draft.followFeeBps)
   if (followLedger && !(fee >= 0 && fee <= 10_000)) errors.followFeeBps = '请输入 0 到 10000 之间的基点数'
@@ -295,10 +311,10 @@ export function signalAccountErrors(draft: SignalDraft, market?: string): Signal
   for (const row of draft.positions) {
     const symbol = row.symbol.trim()
     const volume = amount(row.volume), available = amount(row.available)
-    const key = JSON.stringify([symbol, row.direction])
+    const key = draft.followTarget && !draft.followHedge ? symbol : JSON.stringify([symbol, row.direction])
     const fields: SignalPositionErrors = {}
     if (!symbol) fields.symbol = '请填写标的'
-    else if (seen.has(key)) fields.symbol = '该标的和方向已录入'
+    else if (seen.has(key)) fields.symbol = '持仓重复，请检查标的、方向及持仓模式'
     else seen.add(key)
     if (!Number.isFinite(volume) || volume < 0) fields.volume = '请填写非负数量'
     if (!Number.isFinite(available) || available < 0) fields.available = '请填写非负数量'
@@ -309,22 +325,24 @@ export function signalAccountErrors(draft: SignalDraft, market?: string): Signal
   return errors
 }
 
-export function signalAccountConfig(draft: SignalDraft, market?: string): Pick<SignalConfig, 'manual_assets' | 'account_code' | 'follow_target' | 'follow_fee_bps'> {
+export function signalAccountConfig(draft: SignalDraft, market?: string): Pick<SignalConfig, 'manual_assets' | 'account_code' | 'follow_target' | 'follow_fee_bps' | 'follow_hedge' | 'follow_contracts'> {
   const errors = signalAccountErrors(draft, market)
   const firstPosition = Object.values(errors.positions ?? {})[0]
-  const error = errors.accountCode ?? errors.equity ?? errors.cash ?? errors.currency ?? errors.followFeeBps ?? Object.values(firstPosition ?? {})[0]
+  const error = errors.accountCode ?? errors.equity ?? errors.cash ?? errors.currency ?? errors.followFeeBps ?? errors.followContracts ?? Object.values(firstPosition ?? {})[0]
   if (error) throw new Error(error)
   if (draft.mode === 'function') return { manual_assets: null, account_code: draft.accountCode, follow_target: false }
   const positions = draft.positionsKnown ? draft.positions.map((row) => ({
     symbol: row.symbol.trim(), direction: row.direction, volume: amount(row.volume),
     available_volume: amount(row.available), market_value: null,
   })) : null
-  const cash = amount(draft.cash)
+  const contracts = draft.followTarget && market !== 'A股'
   const equity = amount(draft.equity)
+  const cash = contracts ? equity : amount(draft.cash)
   return {
     account_code: null,
     follow_target: draft.followTarget,
-    ...(market === 'A股' && draft.followTarget ? { follow_fee_bps: amount(draft.followFeeBps) } : {}),
+    ...(contracts ? { follow_hedge: draft.followHedge, follow_contracts: JSON.parse(draft.followContracts.trim() || '{}') }
+      : draft.followTarget ? { follow_fee_bps: amount(draft.followFeeBps) } : {}),
     manual_assets: { total_asset: Number.isFinite(equity) ? equity : cash, available_cash: cash, currency: draft.currency.trim(), positions },
   }
 }

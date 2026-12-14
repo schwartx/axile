@@ -733,6 +733,11 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<crate::evidence_zip::EvidenceZip>()?;
     m.add_function(wrap_pyfunction!(account_dashboard_context, m)?)?;
     m.add_function(wrap_pyfunction!(account_target_view, m)?)?;
+    m.add_function(wrap_pyfunction!(crate::signal_follow::settle_follow, m)?)?;
+    m.add_function(wrap_pyfunction!(
+        crate::contract_follow::simulate_contracts,
+        m
+    )?)?;
     m.add_function(wrap_pyfunction!(project_target_view, m)?)?;
     m.add_function(wrap_pyfunction!(execution_notification_context, m)?)?;
     m.add_function(wrap_pyfunction!(execution_result_view, m)?)?;

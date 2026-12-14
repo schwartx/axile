@@ -54,7 +54,26 @@ export interface SignalRecord {
   order_amounts?: Record<string, number>
   daily_pnl?: SignalDailyPnl | null
   follow_ledger?: {
-    status: 'settled' | 'insufficient_cash' | 'long_only'
+    currency?: string
+    status: 'settled' | 'insufficient_cash' | 'long_only' | 'partial' | 'rejected' | 'liquidated' | 'liquidating'
+    margin?: number
+    maintenance?: number
+    unrealized?: number
+    wallet?: number
+    report?: {
+      coverage: Record<string, number>
+      funding: number
+      realized: number
+      settlement: number
+      shortfall: number
+      liquidation_fee: number
+      issues: string[]
+      events: ({ key: string; time: number; mark: number } & (
+        | { forced: true; balance: number; maintenance: number }
+        | { forced?: false; funding: number; delivery: boolean; settlement: number }
+      ))[]
+      fills: { key: string; time: number; slippage: number; open: boolean; forced: boolean; quantity: number; price: number; fee: number; penalty: number; close_today: number }[]
+    }
     cash: number
     equity: number
     fee: number

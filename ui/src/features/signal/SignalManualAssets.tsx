@@ -10,6 +10,7 @@ import { amountMagnitude } from '@/components/ui/amountMagnitude'
 import { isDecimalDraft, normalizeMoneyValue } from '@/components/ui/connectionFieldValue'
 import { MOTION_LAYOUT } from '@/lib/viewTransition'
 import { positionVolumePatch, signalEquityPatch, type PositionDraft, type SignalAccountErrors, type SignalDraft, type SignalPositionErrors } from './signalData'
+import { SignalContractRules } from './SignalContractRules'
 
 const directions = [{ value: '多头' as const, label: '多头' }, { value: '空头' as const, label: '空头' }]
 
@@ -41,7 +42,8 @@ function CellInput({ label, value, error, numeric, inputRef, onChange, large = f
   </div>
 }
 
-export function SignalManualAssets({ value, errors, onChange, stockFollow }: {
+export function SignalManualAssets({ value, errors, onChange, stockFollow, domestic }: {
+  domestic: boolean
   stockFollow: boolean
   value: SignalDraft
   errors?: SignalAccountErrors
@@ -49,6 +51,7 @@ export function SignalManualAssets({ value, errors, onChange, stockFollow }: {
 }) {
   const followDescription = useId()
   const followLedger = stockFollow && value.followTarget
+  const contracts = !stockFollow && value.followTarget
   const addButton = useRef<HTMLButtonElement>(null)
   const focusPosition = useRef<string | null>(null)
   const [closingPosition, setClosingPosition] = useState<{ row: PositionDraft; errors?: SignalPositionErrors } | null>(null)
@@ -89,7 +92,7 @@ export function SignalManualAssets({ value, errors, onChange, stockFollow }: {
             </Tooltip>
           </div>
           <p id={followDescription} className="text-sm leading-relaxed text-ink-3">
-            {value.followTarget ? '定时计算成功后，将目标记为信号持仓。' : '按生成的信号手动调仓。'}
+            {contracts ? '模拟成交后结转持仓，刷新时重新估值并检查强平。' : value.followTarget ? '定时计算成功后，将目标记为信号持仓。' : '按生成的信号手动调仓。'}
           </p>
         </div>
         <Toggle on={value.followTarget} onClick={() => onChange({ followTarget: !value.followTarget })}
@@ -100,7 +103,7 @@ export function SignalManualAssets({ value, errors, onChange, stockFollow }: {
       <div className="grid items-start gap-x-6 gap-y-4 @min-[52rem]:grid-cols-[max-content_minmax(0,1fr)]">
         <div className="flex items-center gap-1 @min-[52rem]:self-center">
           <h2 className="text-base font-semibold text-ink-1">账户资金</h2>
-          {followLedger && <Tooltip content="按变动金额计费。权益由现金和持仓市值计算，未填写起始持仓时按空仓起步。" arrow>
+          {value.followTarget && <Tooltip content={stockFollow ? "按变动金额计费。权益由现金和持仓市值计算，未填写起始持仓时按空仓起步。" : "按合约参数计算保证金、盈亏和费用。起始持仓按首次估值价起算，默认视为昨仓。可用资金由账本计算。"} arrow>
             <button type="button" aria-label="账户资金说明" onClick={(event) => event.currentTarget.focus()}
               className="inline-flex size-6 cursor-help items-center justify-center rounded text-ink-3 hover:text-ink-2 focus-visible:outline-accent">
               <CircleHelp size={14} aria-hidden />
@@ -109,11 +112,12 @@ export function SignalManualAssets({ value, errors, onChange, stockFollow }: {
         </div>
         <div className={`grid min-w-0 items-start gap-x-6 gap-y-4 ${followLedger
           ? '@min-[34rem]:grid-cols-[minmax(0,1fr)_8rem_8rem]'
+          : contracts ? '@min-[34rem]:grid-cols-[1fr_8rem]'
           : '@min-[34rem]:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_8rem]'}`}>
-          {!followLedger && <ConnectionField kind="money" appearance="flat" label="账户权益" placeholder="输入金额" required value={value.equity} error={errors?.equity}
+          {!followLedger && <ConnectionField kind="money" appearance="flat" label={contracts ? "期初权益" : "账户权益"} placeholder="输入金额" required value={value.equity} error={errors?.equity}
             valueHint={magnitudeHint(value.equity)} onChange={(equity) => onChange(signalEquityPatch(value, equity))} />}
-          <ConnectionField kind="money" appearance="flat" label={followLedger ? '期初可用资金' : '可用资金'} placeholder="输入金额" required value={value.cash} error={errors?.cash}
-            valueHint={magnitudeHint(value.cash)} onChange={(cash) => onChange({ cash, cashFromEquity: false })} />
+          {!contracts && <ConnectionField kind="money" appearance="flat" label={value.followTarget ? '期初可用资金' : '可用资金'} placeholder="输入金额" required value={value.cash} error={errors?.cash}
+            valueHint={magnitudeHint(value.cash)} onChange={(cash) => onChange({ cash, cashFromEquity: false })} />}
           {followLedger && <div className="grid min-w-0 max-w-40 gap-1.5">
             <span className="text-[13px] leading-4 text-ink-2">手续费率（bp）</span>
             <CellInput label="手续费率（bp）" value={value.followFeeBps} large numeric showMagnitude={false}
@@ -126,10 +130,11 @@ export function SignalManualAssets({ value, errors, onChange, stockFollow }: {
         </div>
       </div>
     </section>
+    {contracts && <SignalContractRules value={value} onChange={onChange} domestic={domestic} error={errors?.followContracts} />}
     <section aria-label="持仓设置" className="border-t border-line pt-5">
       <div className="flex min-h-10 flex-wrap items-center justify-between gap-x-5 gap-y-3">
         <div className="space-y-1.5">
-          <h2 className="text-base font-semibold text-ink-1">{followLedger ? "起始持仓" : "实际持仓"} <span className="text-[13px] font-normal text-ink-3">（选填）</span></h2>
+          <h2 className="text-base font-semibold text-ink-1">{value.followTarget ? "起始持仓" : "实际持仓"} <span className="text-[13px] font-normal text-ink-3">（选填）</span></h2>
           {!hasPositions && <p role="status" className="text-[13px] leading-5 text-ink-3">
             <InkRewrite text={value.positionsKnown ? '已确认当前无持仓' : '未提供持仓'} tone="label" />
           </p>}

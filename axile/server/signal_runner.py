@@ -2,13 +2,13 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from decimal import ROUND_HALF_UP, Decimal
 from functools import partial
 from math import isfinite, trunc
 from multiprocessing.connection import Connection
 from typing import cast
 
 from axile.channels import get_channel
+from axile.channels.cn_futures import signal_contract_multiplier
 from axile.channels.rebalance_signal import (
     SignalAccountConfig,
     SignalAccountContext,
@@ -25,6 +25,7 @@ from axile.executor.models.unified_account_assets import Position, PositionDirec
 from axile.executor.models.unified_order import TradeRecord, UnifiedOrder
 from axile.executor.models.unified_price import UnifiedPriceData
 from axile.server.context import Context, ContextSettings
+from axile.server.contract_follow import ContractSimulation, target_symbol
 from axile.server.market_data import read_configured_market_data
 from axile.server.portfolio_function import PortfolioFunctionError, _error_from_exception, calculate_portfolio_target
 from axile.server.portfolio_runner import (
@@ -130,6 +131,8 @@ class _SignalQueries:
         self.reuse_quotes = reuse_quotes
         self.market = _MarketPortfolioExecutor(pipe)
         self._fetch: Callable[[object], object] | None = None
+        self.history: Callable | None = None
+        self.simulation: ContractSimulation | None = None
         self.quotes: dict[str, UnifiedPriceData] = {}
 
     def get_account_assets(self) -> UnifiedAccountAssets:
@@ -146,6 +149,7 @@ class _SignalQueries:
         else:
             if self._fetch is None:
                 self._fetch = source_function(self.code, "fetch_quotes")
+                self.history = getattr(self._fetch, "__globals__", {}).get("fetch_follow_events")
             rows = _custom_quotes(self._fetch, symbols)
         self.quotes.update(rows)
         return (
@@ -172,9 +176,17 @@ class _SignalContext(Context):
 def _size_weight_target(
     market: str, targets: dict[str, float], settings: ContextSettings, queries: _SignalQueries
 ) -> tuple[dict[str, float], dict[str, float], dict[str, float]]:
+    simulation = queries.simulation
+    hedge = simulation is not None and simulation.config.follow_hedge
+    if hedge:
+        if any(v < 0 for v in targets.values()):
+            raise ValueError("双向目标的权重必须非负，方向由 :LONG / :SHORT 指定")
+        targets = {k: -v if k.endswith(":SHORT") else v for k, v in targets.items()}
     weights = normalize_target_weights(
         targets, settings.long_leverage, settings.short_leverage, settings.weight_precision
     )
+    if hedge:
+        weights = {k: abs(v) for k, v in weights.items()}
     active = [symbol for symbol, weight in weights.items() if weight]
     quantities = dict.fromkeys(weights, 0.0)
     prices: dict[str, float] = {}
@@ -186,157 +198,137 @@ def _size_weight_target(
         raise ValueError("账户总权益为负，无法按权重换算目标数量")
     if descriptor.currency and assets.currency.strip().upper() != descriptor.currency.upper():
         raise ValueError(f"{market} 的目标换算需要以 {descriptor.currency} 计价的账户权益")
-    missing = [symbol for symbol in active if symbol not in queries.quotes]
+    symbols = {key: target_symbol(key, hedge) for key in active}
+    missing = list(dict.fromkeys(symbol for symbol in symbols.values() if symbol not in queries.quotes))
     if missing:
         queries.get_market_data(missing)
     channel = get_channel(descriptor.channel)
-    for symbol in active:
+    for key, symbol in symbols.items():
         quote = queries.quotes.get(symbol)
         if quote is None or not isfinite(quote.last_price) or quote.last_price <= 0:
             raise ValueError(f"{symbol} 缺少有效价格，无法换算目标数量")
-        prices[symbol] = quote.last_price
+        prices[key] = quote.last_price
         unit_value = quote.last_price
-        if descriptor.units.quantity_kind == "contract":
-            multiplier = quote.extra.get("volume_multiple")
-            if (
-                isinstance(multiplier, bool)
-                or not isinstance(multiplier, int | float)
-                or not 0 < multiplier < float("inf")
-            ):
-                raise ValueError(
-                    f"{symbol} 缺少有效合约乘数，无法换算目标手数。"
-                    "使用 CTP 独立行情时，请在「期货合约资料」中下载对应品种。"
-                )
-            unit_value *= multiplier
-        if channel.quantize_target_quantity is not None:
-            quantity = channel.quantize_target_quantity(weights[symbol], assets.total_asset, unit_value)
+        if simulation:
+            unit_value *= simulation.contract(symbol)["unit"]
+            quantities[key] = simulation.size(symbol, assets.total_asset * weights[key] / unit_value)
+        elif channel.quantize_target_quantity is not None:
+            if descriptor.units.quantity_kind == "contract":
+                unit_value *= signal_contract_multiplier(symbol, quote.extra)
+            quantities[key] = channel.quantize_target_quantity(weights[key], assets.total_asset, unit_value)
         else:
-            raw_quantity = assets.total_asset * weights[symbol] / unit_value
-            quantity = trunc(raw_quantity / 100) * 100.0 if descriptor.units.quantity_kind == "share" else raw_quantity
-        quantities[symbol] = quantity
+            raw_quantity = assets.total_asset * weights[key] / unit_value
+            quantities[key] = (
+                trunc(raw_quantity / 100) * 100.0 if descriptor.units.quantity_kind == "share" else raw_quantity
+            )
     return weights, PortfolioTarget.validate_targets(quantities), prices
 
 
-def _money(value: Decimal) -> Decimal:
-    return value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+def _stock_assets(
+    queries: _SignalQueries,
+    market: str,
+    *,
+    result: SignalCalculation | None = None,
+    fee_bps: float = 0,
+) -> None:
+    from axile.server._native import _core
 
-
-def _follow_prices(queries: _SignalQueries, positions: dict[str, float]) -> dict[str, Decimal]:
-    missing = [symbol for symbol, quantity in positions.items() if quantity and symbol not in queries.quotes]
-    if missing:
-        queries.get_market_data(missing)
+    descriptor = signal_market_descriptor(market)
+    assets = queries.assets
+    if descriptor.currency and assets.currency.strip().upper() != descriptor.currency.upper():
+        raise ValueError(f"{market} 跟随账本需要以 {descriptor.currency} 计价")
+    previous: dict[str, float] = {}
+    for position in assets.positions:
+        signed = -position.volume if position.direction == PositionDirection.SHORT else position.volume
+        previous[position.symbol] = previous.get(position.symbol, 0) + signed
+    targets = result.target_quantities() if result else previous
+    symbols = [symbol for symbol in previous | targets if previous.get(symbol) or targets.get(symbol)]
+    if symbols:
+        queries.get_market_data(symbols)
+    rows = []
     prices = {}
-    for symbol, quantity in positions.items():
-        if not quantity:
-            continue
+    for symbol in symbols:
         quote = queries.quotes.get(symbol)
         if quote is None or not isfinite(quote.last_price) or quote.last_price <= 0:
             raise ValueError(f"{symbol} 缺少可用于跟随记账的行情")
-        prices[symbol] = Decimal(str(quote.last_price))
-    return prices
-
-
-def _valued_follow_assets(
-    assets: UnifiedAccountAssets, quantities: dict[str, float], prices: dict[str, Decimal], cash: Decimal
-) -> UnifiedAccountAssets:
-    positions = [
-        Position(
-            symbol=symbol,
-            direction=PositionDirection.LONG,
-            volume=quantity,
-            available_volume=0,
-            market_value=float(_money(Decimal(str(quantity)) * prices[symbol])),
-        )
-        for symbol, quantity in quantities.items()
-        if quantity
-    ]
-    market_value = sum((Decimal(str(position.market_value)) for position in positions), Decimal(0))
-    return copy_data(
-        assets,
-        update={
-            "total_asset": float(_money(cash + market_value)),
-            "available_cash": float(cash),
-            "market_value": float(market_value),
-            "source": "signal_follow",
-            "positions": positions,
-            "extra": {"positions_known": True},
-        },
+        price = prices[symbol] = quote.last_price
+        rows.append((previous.get(symbol, 0), targets.get(symbol, 0), price))
+    status, equity, cash, fee, market_value, values = _core.settle_follow(
+        assets.total_asset, assets.available_cash, fee_bps, rows
     )
-
-
-def _mark_follow_positions(queries: _SignalQueries) -> dict[str, float]:
-    assets = queries.assets
-    if assets.currency.strip().upper() != "CNY":
-        raise ValueError("A 股跟随账本需要以 CNY 计价")
-    if any(position.direction is PositionDirection.SHORT for position in assets.positions):
-        raise ValueError("A 股跟随账本仅支持多头起始持仓")
-    quantities: dict[str, float] = {}
-    for position in assets.positions:
-        quantities[position.symbol] = quantities.get(position.symbol, 0) + position.volume
-    cash = _money(Decimal(str(assets.available_cash)))
-    queries.assets = _valued_follow_assets(assets, quantities, _follow_prices(queries, quantities), cash)
-    return quantities
-
-
-def _settle_follow(
-    result: SignalCalculation, queries: _SignalQueries, previous: dict[str, float], fee_bps: float
-) -> None:
-    targets = result.target_quantities()
-    assets = result.assets
-    status = "settled"
-    fee = Decimal(0)
-    cash = Decimal(str(assets.available_cash))
-    positions = previous
-    if any(quantity < 0 for quantity in targets.values()):
-        status = "long_only"
-    else:
-        prices = _follow_prices(
-            queries, previous | {symbol: quantity for symbol, quantity in targets.items() if quantity}
-        )
-        result.settlement_prices = {symbol: float(price) for symbol, price in prices.items()}
-        changes = [
-            (Decimal(str(targets.get(symbol, 0))) - Decimal(str(previous.get(symbol, 0)))) * price
-            for symbol, price in prices.items()
+    if status == "settled":
+        positions = [
+            Position(
+                symbol=symbol,
+                direction=PositionDirection.LONG if quantity > 0 else PositionDirection.SHORT,
+                volume=abs(quantity),
+                available_volume=0,
+                market_value=value,
+            )
+            for symbol, value in zip(symbols, values, strict=True)
+            if (quantity := targets.get(symbol))
         ]
-        estimated_fee = _money(sum((abs(amount) for amount in changes), Decimal(0)) * Decimal(str(fee_bps)) / 10_000)
-        remaining = _money(cash - sum(changes, Decimal(0)) - estimated_fee)
-        if remaining < 0 and any(amount > 0 for amount in changes):
-            status = "insufficient_cash"
-        else:
-            cash, fee, positions = remaining, estimated_fee, targets
-            assets = _valued_follow_assets(assets, positions, prices, cash)
+        assets = copy_data(
+            assets,
+            update={
+                "total_asset": equity,
+                "available_cash": cash,
+                "market_value": market_value,
+                "source": "signal_follow",
+                "positions": positions,
+                "extra": {"positions_known": True},
+            },
+        )
+    if result is None:
+        queries.assets = assets
+        return
+    result.settlement_prices = prices
     result.follow_assets = assets
     result.follow_ledger = {
         "status": status,
-        "positions": positions,
-        "cash": assets.available_cash,
-        "equity": assets.total_asset,
-        "fee": float(fee),
+        "positions": targets if status == "settled" else previous,
+        "cash": cash,
+        "equity": equity,
+        "fee": fee,
         "fee_bps": fee_bps,
+        "currency": assets.currency,
     }
 
 
 def _run_child(
     pipe: Connection,
-    manual_assets: SignalAssets | None,
-    account_code: str | None,
+    config: SignalAccountConfig,
     quote_code: str | None,
     metadata: SignalAccountContext,
     code: str | None,
     settings: ContextSettings | None = None,
     size_weights: bool = False,
-    follow_fee_bps: float | None = None,
+    contract_state: dict | None = None,
+    follow_prices: dict[str, float] | None = None,
     settle_follow: bool = False,
     capture_output: bool = False,
 ) -> None:
     output: dict[str, str] | None = {} if capture_output else None
     payload: object
     try:
-        assets = _account_assets(manual_assets, account_code, metadata)
-        queries = _SignalQueries(assets, quote_code, pipe, reuse_quotes=follow_fee_bps is not None)
-        previous = _mark_follow_positions(queries) if follow_fee_bps is not None else {}
+        assets = _account_assets(config.manual_assets, config.account_code, metadata)
+        queries = _SignalQueries(assets, quote_code, pipe, reuse_quotes=config.follow_target)
+        if config.follow_target:
+            if signal_market_descriptor(metadata["market"]).market == "ashare":
+                _stock_assets(queries, metadata["market"])
+            else:
+                if not contract_state and assets.positions:
+                    queries.get_market_data(list(dict.fromkeys(p.symbol for p in assets.positions if p.volume)))
+                queries.simulation = ContractSimulation(
+                    queries, metadata["market"], config, contract_state, follow_prices or {}
+                )
+                queries.simulation.mark()
         result = SignalCalculation(queries.assets, None)
-        if code is not None:
+        if settle_follow and queries.simulation and queries.simulation.valuation["report"]["liquidated"]:
+            # 风险处置优先，即使组合函数异常也不能丢掉本轮强平。
+            result.target = PortfolioTarget(mode="quantity", targets=queries.simulation.valuation["positions"])
+            queries.simulation.settle(result)
+        elif code is not None:
             context = _SignalContext(queries, settings=settings)
             with capture_python_output(output):
                 result.target = calculate_portfolio_target(code, context)
@@ -344,8 +336,11 @@ def _run_child(
                 result.normalized_weights, result.quantities, result.sizing_prices = _size_weight_target(
                     metadata["market"], result.target.targets, context.settings, queries
                 )
-            if settle_follow and follow_fee_bps is not None:
-                _settle_follow(result, queries, previous, follow_fee_bps)
+            if settle_follow and config.follow_target:
+                if queries.simulation:
+                    queries.simulation.settle(result)
+                else:
+                    _stock_assets(queries, metadata["market"], result=result, fee_bps=config.follow_fee_bps)
         payload = result
     except BaseException as error:  # noqa: BLE001 - 子进程负责回传用户函数错误
         payload = error if isinstance(error, PortfolioFunctionError) else _error_from_exception(error)
@@ -360,6 +355,17 @@ def _read_channel_quotes(source: SignalQuoteSource, symbols: list[str], timeout:
         return read_configured_market_data(("gm", source.gm_config()), symbols, timeout=timeout)
     if source.kind in ("ctp", "tq"):
         rows = read_configured_market_data((source.kind, source.futures_config()), symbols, timeout=timeout)
+        if source.kind == "tq":
+            from datetime import datetime
+
+            from shinny_calendar import CalendarUtility
+
+            from axile.server.cron import SCHEDULER_TIMEZONE
+
+            calendar = CalendarUtility()
+            for quote in rows.values():
+                local = datetime.fromtimestamp(quote.timestamp / 1000, SCHEDULER_TIMEZONE)
+                quote.extra["trading_day"] = calendar.trading_day(local.replace(tzinfo=None)).strftime("%Y%m%d")
         if source.kind == "ctp":
             from axile.server.execution.worker_backend.manager import get_worker_backend_manager
 
@@ -370,7 +376,7 @@ def _read_channel_quotes(source: SignalQuoteSource, symbols: list[str], timeout:
                     and (instrument := catalog.cached_signal_specs(f"{exchange}.{quote.symbol}"))
                     and instrument.has_specs
                 ):
-                    quote.extra["volume_multiple"] = instrument.multiplier
+                    quote.extra.update(volume_multiple=instrument.multiplier, price_tick=instrument.tick)
         return rows
     return read_tushare_quotes(source.url, source.token, symbols, timeout)
 
@@ -408,7 +414,8 @@ def run_signal(
     settings: ContextSettings | None = None,
     *,
     size_weights: bool = False,
-    follow_fee_bps: float | None = None,
+    contract_state: dict | None = None,
+    follow_prices: dict[str, float] | None = None,
     settle_follow: bool = False,
     output: dict[str, str] | None = None,
 ) -> SignalCalculation:
@@ -417,18 +424,18 @@ def run_signal(
     quote_code = source.code if source.kind == "custom" else None
     read_quotes = (
         partial(_read_channel_quotes, source)
-        if quote_code is None and (code is not None or follow_fee_bps is not None)
+        if quote_code is None and (code is not None or config.follow_target)
         else None
     )
     args = (
-        config.manual_assets,
-        config.account_code,
+        config,
         quote_code,
         metadata,
         code,
         settings,
         size_weights,
-        follow_fee_bps,
+        contract_state,
+        follow_prices,
         settle_follow,
         output is not None,
     )

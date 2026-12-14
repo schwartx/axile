@@ -11,7 +11,11 @@ from axile.channels.algorithm_scopes import (
     futures_algorithm_scope,
     gm_algorithm_scope,
 )
-from axile.channels.cn_futures import canonicalize_cn_futures_symbol, quantize_cn_futures_quantity
+from axile.channels.cn_futures import (
+    canonicalize_cn_futures_symbol,
+    quantize_cn_futures_quantity,
+    signal_contract_rules,
+)
 from axile.channels.contracts import (
     AlgorithmReference,
     ChannelAccountField,
@@ -523,6 +527,7 @@ def _ctp_plugin() -> ChannelPlugin:
         order_param_model=OrderParamModel.OFFSET,
         canonicalize_symbol=canonicalize_cn_futures_symbol,
         quantize_target_quantity=quantize_cn_futures_quantity,
+        signal_contract=signal_contract_rules,
         requires_pre_connect_guard=True,
     )
 
@@ -771,6 +776,7 @@ def _tq_plugin() -> ChannelPlugin:
         order_param_model=OrderParamModel.OFFSET,
         canonicalize_symbol=canonicalize_cn_futures_symbol,
         quantize_target_quantity=quantize_cn_futures_quantity,
+        signal_contract=signal_contract_rules,
     )
 
 

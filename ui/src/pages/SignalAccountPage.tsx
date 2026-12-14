@@ -118,7 +118,13 @@ export function SignalAccountDetail({ item }: { item: AccountDashboardItem }) {
   const availableCash = latest?.assets.available_cash
   const snapshot = targets.data?.calculated_at ? targets.data : null
   const quantities = snapshot?.quantities ?? null
-  const holdings = signalHoldingPreviewRows(positions, equity ?? 0, quantities)
+  const hedge = following && config?.follow_hedge
+  const preview = hedge ? positions?.map(position => ({
+    ...position, symbol: `${position.symbol}:${position.direction === '空头' ? 'SHORT' : 'LONG'}`,
+  })) : positions
+  const signedTargets = hedge && quantities ? Object.fromEntries(Object.entries(quantities)
+    .map(([key, qty]) => [key, key.endsWith(':SHORT') ? -qty : qty])) : quantities
+  const holdings = signalHoldingPreviewRows(preview, equity ?? 0, signedTargets)
   const currentHoldings = holdings.filter(row => !row.targetOnly)
   const holdingsCount = new Set(currentHoldings.map(row => row.symbol)).size
   const totalWeight = positionsKnown && !useManual && equity != null && equity > 0
@@ -168,7 +174,12 @@ export function SignalAccountDetail({ item }: { item: AccountDashboardItem }) {
             {typeof availableCash === 'number' && <span className="num text-[14.5px] text-ink-2">
               可用资金 {availableCash.toLocaleString('zh-CN', { maximumFractionDigits: 2 })}
             </span>}
-            {following && item.market === 'A股' && <span className="text-[13px]"><SignalPnl pnl={pnl} /></span>}
+            {following && latestExtra && typeof latestExtra === 'object' && 'margin' in latestExtra && typeof latestExtra.margin === 'number' && <span className="num text-sm text-ink-2">
+              保证金 {latestExtra.margin.toLocaleString('zh-CN', { maximumFractionDigits: 2 })}
+              {'simulation_status' in latestExtra && latestExtra.simulation_status === 'liquidating' && <strong className="ml-2 text-warn">强平未完成</strong>}
+              {'simulation_status' in latestExtra && latestExtra.simulation_status === 'liquidated' && <strong className="ml-2 text-warn">模拟已强平</strong>}
+            </span>}
+            {following && <span className="text-[13px]"><SignalPnl currency={currency} pnl={pnl} /></span>}
           </>}
         />
       </div>
