@@ -1,12 +1,13 @@
 import { useEffect, useId, useRef, useState } from 'react'
 
 import { DatePicker } from '@/components/ui/DatePicker'
-import { parseDay } from '@/components/ui/datePickerModel'
+import { formatDay, parseDay } from '@/components/ui/datePickerModel'
 import { getSettlementStatement, type SettlementDocument } from '@/features/channels/ctp/accountToolsApi'
 import type { AccountToolProps } from '@/features/tools/ToolsButton'
 
 export function SettlementStatement({ accountId }: AccountToolProps) {
   const dateHintId = useId()
+  const today = formatDay(Date.now() + 8 * 3600000)
   const [day, setDay] = useState('')
   const [documents, setDocuments] = useState<SettlementDocument[] | null>(null)
   const [busy, setBusy] = useState(false)
@@ -18,6 +19,10 @@ export function SettlementStatement({ accountId }: AccountToolProps) {
     if (request.current) return
     if (day && parseDay(day) == null) {
       setError('请输入有效的交易日，格式为 YYYY-MM-DD。')
+      return
+    }
+    if (day > today) {
+      setError('交易日不能晚于今天。')
       return
     }
     const controller = new AbortController()
@@ -39,7 +44,7 @@ export function SettlementStatement({ accountId }: AccountToolProps) {
   return <>
     <form onSubmit={event => { event.preventDefault(); void query() }} className="flex flex-wrap items-center gap-2 text-sm">
       <span className="text-ink-2">交易日</span>
-      <DatePicker ariaLabel="交易日" describedBy={dateHintId} value={day} disabled={busy} className="flex-[1_1_8.5rem]"
+      <DatePicker ariaLabel="交易日" describedBy={dateHintId} value={day} max={today} disabled={busy} className="flex-[1_1_8.5rem]"
         onChange={value => { setDay(value); setDocuments(null); setError('') }} />
       <button type="submit" disabled={busy}
         className="cursor-pointer rounded-md border border-line px-2.5 py-1 hover:bg-fill disabled:cursor-not-allowed disabled:opacity-45">

@@ -543,6 +543,82 @@ fn external_position(
     Some(key.clone())
 }
 
+// A night-session opening balance can already include fills on the next settlement date.
+// Match a whole side, never guess which identical lots belong before the baseline.
+pub(crate) fn exclude_baseline_fills(
+    c: &Connection,
+    state: &crate::analysis::State,
+    trades: &mut Vec<crate::analysis::external::Trade>,
+) -> rusqlite::Result<()> {
+    let Some(at) = state.baseline_time else {
+        return Ok(());
+    };
+    let mut query = c.prepare_cached(&format!("SELECT asset_id,currency,update_time_us,extra
+        FROM business_asset_snapshot WHERE source='real' AND observation_valid=1 AND positions_kind='array'
+        AND update_time_us IS NOT NULL AND currency IS NOT NULL AND extra IS NOT NULL
+        AND asset_id=CASE WHEN ?2 IS NOT NULL THEN (
+            SELECT asset_id FROM business_asset_binding WHERE record_id=?2 AND path='/account_assets'
+        ) ELSE (SELECT s.asset_fact_id {} AND s.created_at_us=?3 ORDER BY s.id DESC LIMIT 1) END",
+        crate::performance::MANUAL_ASSETS))?;
+    let Some(base) = read_snapshot(c, &mut query, (state.account_id, state.baseline_id, at))?
+    else {
+        return Ok(());
+    };
+    let mut groups = BTreeMap::<(Position, bool), Leg>::new();
+    for t in trades.iter().filter(|t| {
+        t.settlement_day.is_some() && t.key.split(':').nth(1) == Some(base.day.as_str())
+    }) {
+        let opening = t.offset == "0";
+        let Some(key) = external_position(&base, t, opening) else {
+            continue;
+        };
+        let leg = groups.entry((key, opening)).or_default();
+        leg.quantity += t.volume;
+        leg.turnover += t.volume * t.price * t.multiplier;
+        leg.ids.push(t.key.clone());
+    }
+    let mut included = BTreeSet::new();
+    for ((key, opening), leg) in groups {
+        let Some(totals) = base.positions[&key] else {
+            continue;
+        };
+        let (volume, amount) = if opening {
+            (totals.opened, totals.open_amount)
+        } else {
+            (totals.closed, totals.close_amount)
+        };
+        if !close(volume, leg.quantity) || !close(amount, leg.turnover) {
+            continue;
+        }
+        // A timed fill can explain the same counters. Keep the statement in doubt in that case.
+        let recorded = c
+            .prepare_cached(
+                "SELECT 1 FROM business_trade t JOIN executerecord e ON e.id=t.record_id
+          WHERE e.account_id=?1 AND e.result_staged=0 AND e.created_at_us<=?2 AND t.symbol=?3
+          AND json_extract(t.extra,'$.trading_day')=?4 AND json_extract(t.extra,'$.direction')=?5
+          AND (json_extract(t.extra,'$.offset_flag')='0')=?6
+          UNION ALL SELECT 1 FROM account_external_trade WHERE account_id=?1 AND traded_at_us<=?2
+          AND json_extract(payload,'$.symbol')=?3 AND trade_key LIKE '%:'||?4||':%'
+          AND json_extract(payload,'$.settlement_day') IS NULL
+          AND (json_extract(payload,'$.direction')='BUY')=(?5='0')
+          AND (json_extract(payload,'$.offset')='0')=?6",
+            )?
+            .exists(rusqlite::params![
+                state.account_id,
+                at,
+                key.symbol,
+                base.day,
+                if key.long == opening { "0" } else { "1" },
+                opening
+            ])?;
+        if !recorded {
+            included.extend(leg.ids);
+        }
+    }
+    trades.retain(|t| !included.contains(&t.key));
+    Ok(())
+}
+
 // Multiple fills can share one observation interval. Only book the reconciled total.
 pub(crate) fn external_fees(
     c: &Connection,

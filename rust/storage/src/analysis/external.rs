@@ -58,15 +58,19 @@ pub(super) fn saved(
 
 pub(super) fn effective(
     c: &Connection,
-    account: i64,
+    state: &State,
     after: i64,
     until: i64,
 ) -> Result<Vec<Trade>, AnalysisError> {
+    let account = state.account_id;
     let mut trades = Vec::new();
     for trade in saved(c, account, after, until)? {
         if !known(c, account, &trade)? {
             trades.push(trade);
         }
+    }
+    if trades.iter().any(|t| t.settlement_day.is_some()) {
+        crate::ctp_fees::exclude_baseline_fills(c, state, &mut trades).map_err(sql)?;
     }
     Ok(trades)
 }

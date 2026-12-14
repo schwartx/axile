@@ -150,7 +150,7 @@ pub(crate) fn advance(
             &cutoff,
         )?;
         if s.trade_channel == "ctp" {
-            let trades = super::external::effective(source, s.account_id, after, cutoff)?;
+            let trades = super::external::effective(source, s, after, cutoff)?;
             for t in &trades {
                 let product =
                     contributions::product("ctp", &t.symbol, &json!({"exchange_id":t.exchange}));

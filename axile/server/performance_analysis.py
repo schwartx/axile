@@ -12,7 +12,7 @@ from axile.server.core.db import database_path
 from axile.server.native_store import native_call, native_operation
 
 # 独立的真实资产观测也参与实盘日结。
-LOGIC_VERSION = "36"
+LOGIC_VERSION = "37"
 ENGINE_VERSION = "equity-ledger-1"
 
 
