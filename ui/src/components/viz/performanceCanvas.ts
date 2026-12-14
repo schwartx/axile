@@ -4,11 +4,11 @@ export { readCanvasTheme, type CanvasTheme } from '@/components/viz/chartCanvas'
 import type { PerformancePoint } from '@/types/api'
 import type { AnalysisChart, AnalysisExecutionSummary, CostExecutionRow } from '@/lib/api/performance'
 import { axisPercent, niceReturnAxis, returnText } from '@/features/history/performance'
-import { shanghaiTime } from '@/features/history/costs'
+import { amount, shanghaiTime } from '@/features/history/costs'
 import { pointTime, timeLabel, type ChartSelection, type Viewport } from '@/features/history/chartModel'
 import type { TimeScale } from '@/features/history/timeScale'
 import type { BacktestMode } from '@/features/history/viewState'
-import { closedDaysBetween, closedRangeLabel } from '@/features/history/timeScale'
+import { type ClosedGap, closedRangeLabel } from '@/features/history/timeScale'
 import { executionGroups, type ExecutionGroup, drawExecutionMarkers, drawExecutionRing, drawSelectionGuide } from '@/features/history/executionMarkers'
 
 export const CHART_HEIGHT = 528
@@ -30,6 +30,7 @@ export interface ChartScene {
   times: number[]
   width: number
   viewport: Viewport
+  monetary: boolean
   daily: boolean
   backtestMode?: BacktestMode
   returnRange?: { min: number; max: number } | null
@@ -40,8 +41,7 @@ export interface ChartScene {
   scale?: TimeScale
   /** 是否绘制执行事件针脚；缺省绘制。关闭后磁吸交互由组件侧一并失效。 */
   showExecutions?: boolean
-  /** 相邻观测间完整休市天数缓存（len = times.length - 1）；缺省时退回逐帧现算。 */
-  closedGapDays?: number[]
+  calendarGaps: ClosedGap[]
 }
 
 export function executionMarkerPoint(scene: ChartScene, row: CostExecutionRow | AnalysisExecutionSummary): { x: number; y: number } | null {
@@ -154,7 +154,7 @@ function drawReturns(ctx: CanvasRenderingContext2D, scene: ChartScene) {
     line(ctx, plot.left, y, plot.right, y, zero ? theme.muted : theme.line)
     ctx.globalAlpha = 1
     ctx.fillStyle = theme.ink
-    ctx.fillText(axisPercent(value, axis.step), plot.right + 5, y + 4, PLOT.right - 6)
+    ctx.fillText(scene.monetary ? amount(value) : axisPercent(value, axis.step), plot.right + 5, y + 4, PLOT.right - 6)
   }
   ctx.restore()
   const [account, comparison] = seriesKeys(scene.daily, scene.backtestMode)
@@ -335,11 +335,9 @@ function measuredWidth(ctx: CanvasRenderingContext2D, text: string): number {
 function drawCalendarMarks(ctx: CanvasRenderingContext2D, scene: ChartScene) {
   if (scene.scale?.mode !== 'observations') return
   const layout = scene.layout ?? chartLayout()
-  for (let index = 0; index < scene.times.length - 1; index++) {
-    const days = scene.closedGapDays?.[index] ?? closedDaysBetween(scene.times[index], scene.times[index + 1], scene.data.calendar.closed_ranges)
-    if (!days) continue
-    const left = xPosition(scene.times[index], scene.width, scene.viewport, scene.scale)
-    const right = xPosition(scene.times[index + 1], scene.width, scene.viewport, scene.scale)
+  for (const { start, end, days } of scene.calendarGaps) {
+    const left = xPosition(start, scene.width, scene.viewport, scene.scale)
+    const right = xPosition(end, scene.width, scene.viewport, scene.scale)
     const visibleLeft = Math.max(PLOT.left, left), visibleRight = Math.min(plotRight(scene.width), right)
     const available = visibleRight - visibleLeft
     if (available <= 4) continue
@@ -376,7 +374,7 @@ export function drawOverlay(canvas: HTMLCanvasElement, scene: ChartScene, hover:
   if (cursor && magnetRecordId == null) {
     const axis = chartAxis(scene)
     const value = axis.max - (cursor.y - layout.top) / (layout.bottom - layout.top) * (axis.max - axis.min)
-    const label = returnText(value)
+    const label = scene.monetary ? amount(value) : returnText(value)
     const labelWidth = Math.min(PLOT.right - 2, Math.ceil(ctx.measureText(label).width) + 6)
     const labelY = Math.max(10, cursor.y)
     ctx.fillStyle = theme.bg

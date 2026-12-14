@@ -1,3 +1,4 @@
+import type { PerformanceUnit } from '@/features/history/performanceAmounts'
 import type { ChartSelection, Viewport } from '@/features/history/chartModel'
 import type { PerformanceRange } from '@/lib/api/performance'
 import type { TimeScaleMode } from '@/features/history/timeScale'
@@ -7,6 +8,7 @@ export const performanceViews = new Map<number, { range: PerformanceRange; view:
 export const performanceViewports = new Map<string, Viewport>()
 
 export interface PerformanceViewPrefs {
+  unit: PerformanceUnit
   scale: TimeScaleMode
   markers: boolean
   backtestMode: BacktestMode
@@ -22,6 +24,7 @@ export function loadPerformanceView(accountId: number): Partial<PerformanceViewP
     if (!raw) return {}
     const parsed = JSON.parse(raw) as Partial<PerformanceViewPrefs>
     return {
+      unit: parsed.unit === 'amount' ? 'amount' : 'rate',
       scale: SCALES.includes(parsed.scale as TimeScaleMode) ? (parsed.scale as TimeScaleMode) : undefined,
       markers: typeof parsed.markers === 'boolean' ? parsed.markers : undefined,
       backtestMode: parsed.backtestMode === 'target' ? 'target' : 'sized',

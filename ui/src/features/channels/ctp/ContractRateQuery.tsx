@@ -85,7 +85,7 @@ export function ContractRateQuery<T extends { instrument_id: string }>({
       {suggestions.panel}
       {error && <p role="alert" className="break-words text-xs text-warn">{error}</p>}
     </form>
-    {(results.size > 0 || pendingNew) && <div className="mt-3 border-t border-line pt-2 text-sm" aria-live="polite">
+    {(results.size > 0 || pendingNew) && <div className="tool-enter mt-3 border-t border-line pt-2 text-sm" aria-live="polite">
       <table aria-label={`${label}对照`} className="w-full tabular-nums">
         <thead className="text-xs text-ink-2"><tr>
           <th scope="col" className="py-1 text-left font-normal">合约</th>

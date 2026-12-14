@@ -1,9 +1,14 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { CircleHelp } from 'lucide-react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 
 import { DatePicker } from '@/components/ui/DatePicker'
 import { formatDay, parseDay } from '@/components/ui/datePickerModel'
+import { Segmented } from '@/components/ui/Segmented'
+import { Tooltip } from '@/components/ui/Tooltip'
 import { getPreviousTradingDay, getSettlementStatement, type SettlementDocument } from '@/features/channels/ctp/accountToolsApi'
+import { settlementDetails, settlementOverview, type DetailTable } from '@/features/channels/ctp/settlementDetails'
 import type { AccountToolProps } from '@/features/tools/ToolsButton'
+import { formatMoney } from '@/lib/derive'
 
 export function SettlementStatement({ accountId }: AccountToolProps) {
   const dateHintId = useId()
@@ -51,7 +56,7 @@ export function SettlementStatement({ accountId }: AccountToolProps) {
   }
 
   return <>
-    <form onSubmit={event => { event.preventDefault(); void query() }} className="flex flex-wrap items-center gap-2 text-sm">
+    <form onSubmit={event => { event.preventDefault(); void query() }} className="ml-auto flex w-fit flex-wrap items-center gap-2 text-sm">
       <span className="text-ink-2">交易日</span>
       <DatePicker ariaLabel="交易日" describedBy={dateHintId} value={day} max={today} disabled={busy} className="flex-[1_1_8.5rem]"
         shortcut={{ label: '上一交易日', day: previousDay }}
@@ -60,17 +65,133 @@ export function SettlementStatement({ accountId }: AccountToolProps) {
         className="cursor-pointer rounded-md border border-line px-2.5 py-1 hover:bg-fill disabled:cursor-not-allowed disabled:opacity-45">
         {busy ? '查询中…' : '查询结算单'}
       </button>
-      <span id={dateHintId} className="w-full text-xs text-ink-2">留空查询最近一份</span>
+      <span id={dateHintId} className="order-first text-xs text-ink-2 max-sm:order-last max-sm:w-full">留空查询最近一份</span>
     </form>
     {error && <p role="alert" className="mt-3 break-words text-sm text-warn">{error}</p>}
     {documents?.length === 0 && <p role="status" className="mt-3 text-sm text-ink-2">柜台未返回结算单。</p>}
     {documents?.map((document, index) => (
-      <section key={`${document.trading_day}-${document.settlement_id}-${document.currency}-${index}`} className="mt-4">
+      <section key={`${document.trading_day}-${document.settlement_id}-${document.currency}-${index}`} className="tool-enter mt-3 w-[min(54rem,100vw-3rem)] max-w-full text-xs tabular-nums">
         <h3 className="text-sm font-medium">{document.trading_day.replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3')}{document.currency && ` · ${document.currency === 'CNY' ? '人民币' : document.currency}`}</h3>
-        <pre role="region" tabIndex={0} aria-label="结算单原文" className="mt-2 overflow-x-auto rounded-md border border-line bg-bg p-3 text-xs leading-relaxed">
-          {document.content}
-        </pre>
+        <SettlementDetails content={document.content} />
       </section>
     ))}
   </>
+}
+
+const groups = [
+  ['结存与出入金', /结存|出入金|权益|市值/],
+  ['盈亏与费用', /盈亏|手续费|权利金/],
+  ['保证金与其他', /.*/],
+] as const
+
+function pnlTone(value: number) {
+  return value > 0 ? 'text-up' : value < 0 ? 'text-down' : 'text-ink-2'
+}
+
+function SettlementDetails({ content }: { content: string }) {
+  const { funds, tables } = useMemo(() => settlementDetails(content), [content])
+  const [showAll, setShowAll] = useState(false)
+  const overview = settlementOverview(funds)
+  const details = [...funds].filter(([name]) => !overview.some(item => item.label === name))
+  const zeros = details.filter(([, value]) => value === 0).length
+  const visible = details.filter(([, value]) => showAll || value !== 0)
+  if (!funds.size && !tables.length) return <p className="mt-2 text-ink-2">未能识别该结算单的格式。</p>
+  return <>
+    {funds.size > 0 && <>
+      <dl className="sticky -top-3 z-10 grid grid-cols-2 gap-3 border-b border-line bg-popover py-3 sm:grid-cols-4">
+        {overview.map(({ label, value, derived }) => (
+          <div key={label}>
+            <dt className="flex items-center gap-1 text-ink-2">{label}
+              {derived && <Tooltip content="按期末结存减期初结存、再减净出入金计算，已含手续费。">
+                <button type="button" aria-label="当日盈亏计算方式" className="cursor-help"><CircleHelp size={13} /></button>
+              </Tooltip>}
+            </dt>
+            <dd className={`mt-1 text-base font-semibold sm:text-xl ${label === '当日盈亏' && value != null ? pnlTone(value) : ''}`}>
+              {value == null ? '—' : formatMoney(value, 2) + (label === '风险度' ? '%' : '')}
+            </dd>
+            {label === '风险度' && value != null && <div className="mt-1 h-1 max-w-32 overflow-hidden rounded-full bg-fill">
+              <div className="h-full rounded-full bg-accent" style={{ width: `${Math.min(100, Math.max(0, value))}%` }} />
+            </div>}
+          </div>
+        ))}
+      </dl>
+      <div className="mt-3 flex items-center justify-between">
+        <h4 className="text-sm font-medium">资金明细</h4>
+        {zeros > 0 && <button type="button" aria-expanded={showAll} onClick={() => setShowAll(!showAll)}
+          className="cursor-pointer text-ink-2 hover:text-ink-1">{showAll ? '隐藏零值' : `显示全部（含 ${zeros} 项零值）`}</button>}
+      </div>
+      <div className="mt-2 grid gap-3 sm:grid-cols-3 sm:gap-6">
+        {groups.map(([title]) => {
+          const rows = visible.filter(([name]) => groups.find(([, pattern]) => pattern.test(name))?.[0] === title)
+          return rows.length > 0 && <div key={title}>
+            <h5 className="mb-1 font-medium text-ink-1">{title}</h5>
+            <dl>{rows.map(([name, value]) => (
+              <div key={name} className="flex flex-wrap justify-between gap-x-1 py-1">
+                <dt className="text-ink-2">{name}</dt>
+                <dd className={name.includes('盈亏') ? pnlTone(value) : name.includes('手续费') || !value ? 'text-ink-2' : ''}>{formatMoney(value, 2)}</dd>
+              </div>
+            ))}</dl>
+          </div>
+        })}
+      </div>
+    </>}
+    {tables.length > 0 && <StatementTables tables={tables} />}
+    <p className="mt-2 text-ink-3">仅展示已识别的结算项。</p>
+  </>
+}
+
+const secondary = /^(投资单元|交易编码|成交序号|资金账号|投\/保)$/
+const total = /^(共\s*\d+\s*条|合计|总计)/
+
+function statementCell(column: string, text: string) {
+  if (column === '买/卖' || column === '方向') {
+    const tone = text === '买' ? 'bg-up/15 text-up' : text === '卖' ? 'bg-down/15 text-down' : ''
+    return <span className={`rounded-chip px-1.5 py-0.5 ${tone}`}>{text}</span>
+  }
+  if (column === '开平' && text) return <span className="rounded-chip bg-fill px-1.5 py-0.5">{text}</span>
+  if (column === '合约') return <strong className="font-semibold">{text}</strong>
+  if (column === '品种') return <span className="text-ink-2">{text}</span>
+  if (/盈亏|手续费|金额|成交额|权利金|保证金/.test(column) && /^[+-]?[\d,]+(\.\d+)?$/.test(text)) {
+    const value = Number(text.replaceAll(',', ''))
+    return <span className={column.includes('盈亏') ? pnlTone(value) : column.includes('手续费') ? 'text-ink-2' : ''}>{formatMoney(value, 2)}</span>
+  }
+  return text
+}
+
+function StatementTables({ tables }: { tables: DetailTable[] }) {
+  const panelId = useId()
+  const [index, setIndex] = useState('0')
+  const [expanded, setExpanded] = useState(false)
+  const options = tables.map(({ title, rows }, i) => ({
+    value: String(i), label: title || `明细 ${i + 1}`,
+    badge: <span className="text-ink-2">{rows.filter(row => !total.test(row[0])).length}</span>,
+  }))
+  const { columns, rows } = tables[Number(index)]
+  const visible = columns.map((label, i) => ({ label, i })).filter(({ label }) => expanded || !secondary.test(label))
+  return <div className="mt-3 border-t border-line pt-2">
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="overflow-x-auto whitespace-nowrap">
+        <Segmented size="sm" highlight="accent" ariaLabel="结算明细" options={options} value={index} onChange={setIndex} panelId={panelId} />
+      </div>
+      {columns.some(label => secondary.test(label)) && <button type="button" className="cursor-pointer text-ink-2 hover:text-ink-1"
+        aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? '精简列' : '全部列'}</button>}
+    </div>
+    <div key={index} role="tabpanel" id={panelId} aria-labelledby={`${panelId}-${index}`} className="mt-2 max-h-[42dvh] overflow-auto">
+      <table className="w-full whitespace-nowrap text-right text-xs">
+        <thead className="sticky top-0 bg-popover text-ink-2"><tr>
+          {visible.map(({ label, i }) => <th key={i} scope="col" className="px-1.5 py-1.5 font-normal">{label}</th>)}
+        </tr></thead>
+        <tbody>
+          {rows.map((row, r) => {
+            const summary = total.test(row[0])
+            return <tr key={r} className={`border-t border-line ${summary ? 'bg-fill font-semibold' : 'hover:bg-fill'}`}>
+              {visible.map(({ label, i }, j) => <td key={i} className="px-1.5 py-2">
+                {summary && !j ? row[0] : statementCell(label, row[i] ?? '')}
+              </td>)}
+            </tr>
+          })}
+        </tbody>
+      </table>
+    </div>
+  </div>
 }
