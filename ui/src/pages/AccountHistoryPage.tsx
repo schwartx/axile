@@ -7,7 +7,7 @@ import { useLocalAnalysis } from '@/features/history/useLocalAnalysis'
 import { ContributionPanel } from '@/features/history/ContributionPanel'
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useParams } from 'react-router'
-import { CalendarDays, ChevronDown, CircleHelp, Info, Maximize, Minimize, RefreshCw, Settings } from 'lucide-react'
+import { CalendarDays, ChevronDown, CircleHelp, Info, Maximize, Minimize, RefreshCw, Settings, TriangleAlert } from 'lucide-react'
 import { Segmented } from '@/components/ui/Segmented'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
@@ -46,12 +46,10 @@ const BACKTEST_MODES: Array<{ value: BacktestMode; label: string }> = [
 const SCALES: Array<{ value: TimeScaleMode; label: string }> = [
   { value: 'observations', label: '观测序列' }, { value: 'natural', label: '自然时间' },
 ]
-/** Distinguish a ready publication from a chart that has finished loading. */
-function historyLoadingMessage(metadata: AnalysisMetadata | null, hasResult: boolean, loadingResult: boolean): string | undefined {
-  if (loadingResult) return hasResult ? '正在读取新版绩效，当前保留上次结果' : '正在读取绩效结果'
-  if (metadata?.status === 'pending' || metadata?.status === 'stale') return hasResult ? '正在重新计算，当前保留上次结果' : '正在计算绩效'
-  if (metadata?.status === 'failed' && metadata.retry_at != null) return hasResult ? '计算失败，等待重试；当前保留上次结果' : '计算失败，等待重试'
-  return undefined
+function historyLoadingMessage(metadata: AnalysisMetadata | null, loadingResult: boolean) {
+  if (loadingResult) return '正在读取绩效结果'
+  if (metadata?.status === 'pending' || metadata?.status === 'stale') return '正在计算绩效'
+  if (metadata?.status === 'failed' && metadata.retry_at != null) return '计算失败，等待重试'
 }
 
 function placePanel({ currentTarget }: { currentTarget: HTMLButtonElement }) {
@@ -59,6 +57,40 @@ function placePanel({ currentTarget }: { currentTarget: HTMLButtonElement }) {
   const panel = currentTarget.popoverTargetElement as HTMLElement
   panel.style.top = `${currentTarget.closest('[role="group"]')!.getBoundingClientRect().bottom + 6}px`
   panel.style.right = `min(${window.innerWidth - button.right}px, max(8px, 100vw - var(--panel-width) - 8px))`
+}
+
+function PerformanceRefresh({ busy, disabled, error, retrying, onRefresh }: {
+  busy: boolean; disabled: boolean; error: Error | null; retrying: boolean; onRefresh: () => void
+}) {
+  const panelId = useId()
+  const [delayed, setDelayed] = useState(false)
+  useEffect(() => {
+    if (!busy) { setDelayed(false); return }
+    const timer = window.setTimeout(() => setDelayed(true), 300)
+    return () => window.clearTimeout(timer)
+  }, [busy])
+  const spinning = busy && delayed
+  const hint = error ? '绩效重算失败，查看原因并重试' : busy ? '正在重新计算，当前展示上次结果' : '刷新绩效与成本'
+  return <div className="flex w-8 shrink-0 items-center justify-end gap-1 @sm:w-[4.5rem]">
+    <span role="status" className="whitespace-nowrap text-xs text-ink-2 @max-sm:sr-only">{spinning && '重算中'}</span>
+    <Tooltip content={hint} arrow>
+      <button type="button" aria-label={hint} aria-busy={busy} aria-disabled={!error && disabled}
+        aria-haspopup={error ? 'dialog' : undefined} popoverTarget={error ? panelId : undefined}
+        onClick={error ? placePanel : disabled ? undefined : onRefresh}
+        className={`grid size-8 shrink-0 place-items-center rounded-lg focus-visible:outline-accent ${error ? 'cursor-pointer text-warn hover:bg-fill' : disabled ? '' : 'cursor-pointer hover:bg-fill'}`}>
+        {error ? <TriangleAlert size={16} aria-hidden /> : <RefreshCw size={16} aria-hidden className={spinning ? 'animate-spin motion-reduce:animate-none' : ''} />}
+      </button>
+    </Tooltip>
+    {error && <div id={panelId} popover="auto" role="dialog" aria-label="绩效重算失败"
+      className="fixed inset-auto m-0 [--panel-width:19rem] w-[var(--panel-width)] max-w-[calc(100vw-1rem)] rounded-xl border border-line bg-popover p-3 text-sm text-ink-2 shadow-card">
+      <ErrorNotice embedded intent="read" variant="compact" title="重算失败，当前展示上次结果" error={error} />
+      <div className="mt-2 flex items-center justify-end gap-2 text-xs">
+        {retrying && <span>等待自动重试</span>}
+        <button type="button" disabled={disabled} popoverTarget={panelId} popoverTargetAction="hide" onClick={onRefresh}
+          className="min-h-8 rounded-lg border border-line px-3 text-accent hover:bg-fill disabled:opacity-45">重新计算</button>
+      </div>
+    </div>}
+  </div>
 }
 
 export function AccountHistoryPage() {
@@ -103,8 +135,12 @@ function AccountHistory({ accountId }: { accountId: number }) {
   useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
   const account = usePolling(useCallback((s: AbortSignal) => getAccount(accountId, s), [accountId]), { queryKey: `account:${accountId}`, intervalMs: 0 })
   const performance = usePerformanceSnapshot(accountId, range)
-  const refreshPerformance = useRef(performance.refresh)
-  useEffect(() => { refreshPerformance.current = performance.refresh }, [performance.refresh])
+  const [refreshing, setRefreshing] = useState(false)
+  const refresh = async (checkOnly = false) => {
+    setRefreshing(true)
+    try { await (checkOnly ? performance.check() : performance.refresh()) }
+    finally { setRefreshing(false) }
+  }
   const metadata = performance.metadata
   const [lastSnapshot, setLastSnapshot] = useState(performance.displayed)
   const [selectionNotice, setSelectionNotice] = useState(false)
@@ -266,7 +302,7 @@ function AccountHistory({ accountId }: { accountId: number }) {
       setSaved(next)
       setDraft(null)
       void account.refresh()
-      void refreshPerformance.current()
+      void refresh()
     } catch (error) {
       if (mounted.current) setSaveError(error instanceof Error ? error : new Error(String(error)))
     } finally {
@@ -275,17 +311,20 @@ function AccountHistory({ accountId }: { accountId: number }) {
     }
   }
 
-  const computing = metadata?.status === 'pending' || metadata?.status === 'stale' || metadata?.status === 'failed' && metadata.retry_at != null
+  const retrying = metadata?.status === 'failed' && metadata.retry_at != null
+  const computing = metadata?.status === 'pending' || metadata?.status === 'stale'
   const daily = view === 'daily'
   const costs = useMemo(() => snapshot?.result ? new Map(Object.entries(snapshot.daily_costs)) : null, [snapshot?.result, snapshot?.daily_costs])
-  const calculationError = useMemo(() => metadata?.error ? new Error(metadata.error) : null, [metadata?.error])
+  const calculationError = useMemo(() => metadata?.status === 'failed' ? new Error(metadata.error || '绩效计算失败') : null, [metadata?.status, metadata?.error])
   const initialError = calculationError || performance.statusError || performance.resultError || performance.refreshError
   const showingPreviousRange = displayedRange !== range
   const waitingForRange = showingPreviousRange && !initialError
   const loadingMessage = (chartSymbol ? symbolRange : rangeTarget) ? '正在切换所选范围' : showingPreviousRange
     ? waitingForRange ? '正在读取所选范围，当前保留原图' : '当前仍显示上一范围的绩效'
-    : historyLoadingMessage(metadata, !!data, performance.loadingResult)
-  const backtestBusy = computing || performance.checking || performance.loadingResult || waitingForRange
+    : snapshot ? undefined : historyLoadingMessage(metadata, performance.loadingResult)
+  const reloading = refreshing || computing || performance.loadingResult
+  const backtestBusy = reloading || performance.checking || waitingForRange || retrying
+  const refreshError = snapshot && !refreshing ? performance.refreshError || calculationError : null
   const pendingSettings = !!data && settings?.backtest_fee_rate !== data.settings.backtest_fee_rate
   const intervalTimes = useMemo(() => [...new Set(data?.points.filter(point => point.observed_at).map(pointTime).filter(Number.isFinite))], [data?.points])
   const intervalStart = selection?.kind === 'interval' ? selection.start : intervalTimes[0]
@@ -314,7 +353,7 @@ function AccountHistory({ accountId }: { accountId: number }) {
     {draft && (dirty || !parsed || saving) && <div className="mt-3 flex justify-end gap-2 border-t border-line pt-3">
       <button type="button" disabled={saving} onClick={() => setDraft(null)}
         className="cursor-pointer rounded-lg px-3 py-1.5 hover:bg-fill disabled:opacity-45">还原</button>
-      <button type="button" disabled={!dirty || saving || !settings} onClick={() => void save()}
+      <button type="button" disabled={!dirty || saving || !settings || backtestBusy} onClick={() => void save()}
         className="cursor-pointer rounded-lg bg-ink-1 px-3 py-1.5 font-medium text-surface disabled:cursor-default disabled:opacity-45">
         {saving ? '保存中' : '保存并计算'}
       </button>
@@ -322,7 +361,7 @@ function AccountHistory({ accountId }: { accountId: number }) {
   </div>
 
   const quotePanel = snapshot && <ManualQuotePanel key={`${accountId}:${snapshot.version}:${snapshot.range}`} chart={snapshot} accountId={accountId}
-    accountName={account.data?.name ?? item?.name} symbol={chartSymbol} selection={selection} onSaved={() => void performance.check()} />
+    accountName={account.data?.name ?? item?.name} symbol={chartSymbol} selection={selection} disabled={backtestBusy} onSaved={() => void refresh(true)} />
   return <section data-performance-expanded={expanded ? '' : undefined} className="min-w-0">
     <div data-testid="performance-sticky-header" className="sticky top-0 z-30 @container flex min-w-0 flex-col gap-2 border-b border-line bg-bg pb-1">
       <div className="flex min-w-0 flex-wrap items-center gap-3 has-[.account-page-title.sr-only]:absolute">
@@ -379,7 +418,9 @@ function AccountHistory({ accountId }: { accountId: number }) {
               <legend className="sr-only">收益视图</legend><Segmented size="sm" className="[&_button]:min-h-6" value={view} options={VIEWS} onChange={setView} />
             </fieldset>}
             {!chartSymbol && snapshot && <ReturnCalendar accountId={accountId} snapshot={snapshot} mode={backtestMode} trial={dirty} />}
-            <button type="button" aria-label="刷新绩效与成本" title="刷新绩效与成本" disabled={saving || backtestBusy} onClick={() => void performance.refresh()} className="flex size-8 cursor-pointer items-center justify-center rounded-lg hover:bg-fill disabled:opacity-40"><RefreshCw size={16} className={backtestBusy ? 'animate-spin motion-reduce:animate-none' : ''} /></button>
+            <PerformanceRefresh busy={!!snapshot && reloading && !showingPreviousRange && !refreshError}
+              disabled={saving || reloading || (!refreshError && (performance.checking || waitingForRange))}
+              error={refreshError} retrying={retrying} onRefresh={() => void refresh()} />
             <button type="button" aria-label="图表设置" aria-haspopup="dialog" popoverTarget={settingsId} onClick={placePanel}
               className={`grid size-8 cursor-pointer place-items-center rounded-lg hover:bg-fill ${dirty ? 'text-accent' : ''}`}>
               <Settings size={17} aria-hidden />
@@ -404,9 +445,11 @@ function AccountHistory({ accountId }: { accountId: number }) {
     </div>}
     <ErrorNotice intent="read" title="绩效状态读取失败" error={performance.statusError} hasData={metadata != null} variant="compact" onRetry={performance.check} />
     <ErrorNotice intent="read" title={data ? '新版绩效读取失败，保留上次结果' : '绩效结果读取失败'} error={performance.resultError} hasData={data != null} variant="compact" onRetry={performance.check} />
-    <ErrorNotice intent="read" title={data ? '绩效计算失败，保留上次结果' : '绩效计算失败'} error={calculationError} hasData={data != null} variant="compact" onRetry={() => void performance.refresh()} />
-    <ErrorNotice intent="mutation" title="刷新请求失败" error={performance.refreshError} variant="compact" onRetry={() => void performance.refresh()} />
-    <p role="status" className="py-1 text-xs text-ink-3 empty:py-0" data-testid="performance-loading-status">{snapshot && loadingMessage}</p>
+    {!snapshot && <>
+      <ErrorNotice intent="read" title="绩效计算失败" error={calculationError} variant="compact" onRetry={() => void refresh()} />
+      <ErrorNotice intent="mutation" title="刷新请求失败" error={performance.refreshError} variant="compact" onRetry={() => void refresh()} />
+    </>}
+    {snapshot && loadingMessage && <p role="status" className="py-1 text-xs text-ink-3" data-testid="performance-loading-status">{loadingMessage}</p>}
     {selectionNotice && <p role="status" className="py-1 text-xs text-ink-3">数据已更新，原选区已失效，请重新选择。</p>}
     <ErrorNotice intent="read" title="区间成本读取失败" error={intervalCosts.error} hasData={intervalCosts.data != null} variant="compact" onRetry={intervalCosts.refresh} />
     <ErrorNotice intent="read" title="费率试算不可用，当前保留正式曲线" error={dirty ? feeInputs.error ?? trial.error : null} variant="compact" onRetry={refreshFeeInputs} />

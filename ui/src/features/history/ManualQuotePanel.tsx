@@ -52,8 +52,8 @@ function initialFilter(rows: RepairRow[], kind: Kind): Filter {
   return scope.some(row => row.corrected !== null) ? 'corrected' : 'all'
 }
 
-export function ManualQuotePanel({ chart, accountId, accountName, symbol, selection, onSaved }: {
-  chart: AnalysisChart; accountId: number; accountName?: string; symbol: string | null; selection: ChartSelection; onSaved: () => void
+export function ManualQuotePanel({ chart, accountId, accountName, symbol, selection, disabled, onSaved }: {
+  chart: AnalysisChart; accountId: number; accountName?: string; symbol: string | null; selection: ChartSelection; disabled: boolean; onSaved: () => void
 }) {
   const [request, setRequest] = useState<AbortController | null>(null)
   const [rows, setRows] = useState<RepairRow[] | null>(null)
@@ -63,7 +63,6 @@ export function ManualQuotePanel({ chart, accountId, accountName, symbol, select
   const [page, setPage] = useState(0)
   const [draft, setDraft] = useState<Record<string, string | null>>({})
   const [saving, setSaving] = useState(false)
-  const [saved, setSaved] = useState(false)
   const [error, setError] = useState<unknown>(null)
   const [external, setExternal] = useState<RepairTrade[] | null>(null)
   const [candidates, setCandidates] = useState<RepairTrade[] | null>(null)
@@ -148,7 +147,7 @@ export function ManualQuotePanel({ chart, accountId, accountName, symbol, select
   })
   const invalidEdit = edits.find(({ row, value }) => value !== null && invalid(row, value))
   const count = edits.length + add.length + remove.length + repair.checked.length
-  const canSave = !saving && !querying && !repair.busy && count > 0 && !invalidEdit
+  const canSave = !disabled && !saving && !querying && !repair.busy && count > 0 && !invalidEdit
   const save = async () => {
     if (!canSave) return
     setSaving(true)
@@ -156,19 +155,17 @@ export function ManualQuotePanel({ chart, accountId, accountName, symbol, select
     try {
       await savePerformanceRepairs(accountId, chart.version, chart.range, edits, add, remove, repair.checked, repair.preview)
       setRequest(null)
-      setSaved(true)
       onSaved()
     } catch (cause) { setError(cause) }
     finally { setSaving(false) }
   }
   const close = () => { request?.abort(); setRequest(null) }
-  if (saved) return <p role="status" className="text-xs text-ink-2">已保存，正在重算绩效</p>
   const filters = <Segmented<Filter> size="sm" ariaLabel="数据状态" value={filter} options={[{ value: 'missing', label: '缺失' }, { value: 'corrected', label: '已修正' }, { value: 'all', label: '全部' }]}
           onChange={value => { setFilter(value); setPage(0) }} />
   const pages = Math.ceil(visible.length / PAGE_SIZE)
   const batch = visible.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE)
   return <>
-    <button className="min-h-7 text-sm text-warn hover:underline" onClick={() => void open()}>修复</button>
+    <button disabled={disabled} className="min-h-7 text-sm text-warn enabled:hover:underline disabled:opacity-45" onClick={() => void open()}>修复</button>
     <CenteredModal open={!!request} title="修复" subtitle={accountName}
       onClose={close} closeDisabled={saving} widthClassName="w-[660px] h-[min(720px,86dvh)]" scrollBody={false}
       footer={<div className="mx-[22px] flex flex-wrap items-center justify-end gap-2 border-t border-line py-3 text-sm">
