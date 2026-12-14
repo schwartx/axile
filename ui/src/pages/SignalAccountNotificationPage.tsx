@@ -1,9 +1,8 @@
 import { useSavedCodeDiff } from '@/components/ui/useSavedCodeDiff'
-import { useState } from 'react'
+import { useLayoutEffect, useState } from 'react'
 import { assertPythonBaseline, usePythonSave } from '@/components/ui/pythonWorkbenchState'
 import { EditSaveBar } from '@/features/account/editUi'
 import { extractFeishuKey } from '@/features/account/feishuUpdate'
-import { AccountPageTitle } from '@/features/account/pageHead'
 import { draftKey } from '@/features/editor/drafts'
 import { SignalNotificationSetup, type SignalNotificationMode } from '@/features/signal/SignalNotificationSetup'
 import { SIGNAL_NOTIFICATION_EXAMPLE } from '@/features/signal/signalNotificationExample'
@@ -11,7 +10,6 @@ import {
   getAccount, getDefaultAccountNotification, testAccountFeishu, testAccountNotificationFunction,
   updateAccount, type AccountUpdatePayload,
 } from '@/lib/api/accounts'
-import { useDomainStore } from '@/stores/domain'
 import type { Account } from '@/types/api'
 
 const notificationMode = (account: Account): SignalNotificationMode =>
@@ -21,7 +19,12 @@ const notificationMode = (account: Account): SignalNotificationMode =>
 const notificationCode = (account: Account) => notificationMode(account) === 'function'
   ? account.execution_notification_code ?? SIGNAL_NOTIFICATION_EXAMPLE : SIGNAL_NOTIFICATION_EXAMPLE
 
-export function SignalAccountNotificationPage({ id, account, onSaved }: { id: number; account: Account; onSaved: () => Promise<void> }) {
+export function SignalAccountNotificationPage({ id, account, onSaved, onSavingChange }: {
+  id: number
+  account: Account
+  onSaved: (updated: Account) => void
+  onSavingChange?: (saving: boolean) => void
+}) {
   const [baseline, setBaseline] = useState(account)
   const [mode, setMode] = useState(() => notificationMode(account))
   const [code, setCode] = useState(() => notificationCode(account))
@@ -29,7 +32,7 @@ export function SignalAccountNotificationPage({ id, account, onSaved }: { id: nu
   const diff = useSavedCodeDiff()
   const saveState = usePythonSave()
   const { saving, error, clearError } = saveState
-  const refreshAccounts = useDomainStore((state) => state.refreshAccounts)
+  useLayoutEffect(() => { onSavingChange?.(saving) }, [saving, onSavingChange])
   const savedMode = notificationMode(baseline)
   const key = extractFeishuKey(webhook ?? '')
   const robot = webhook === null ? null : key || undefined
@@ -55,26 +58,23 @@ export function SignalAccountNotificationPage({ id, account, onSaved }: { id: nu
     if (mode === 'function') diff.show(current.execution_notification_code, updated.execution_notification_code ?? '', async previous => {
       const latest = await getAccount(id)
       assertPythonBaseline(latest.execution_notification_code, updated.execution_notification_code)
-      setBaseline(await updateAccount(id, { execution_notification_code: previous }))
+      const restored = await updateAccount(id, { execution_notification_code: previous })
+      setBaseline(restored)
       setCode(value => value === code ? previous : value)
-      void onSaved()
-      void refreshAccounts()
+      onSaved(restored)
     })
     setBaseline(updated)
-    void onSaved()
+    onSaved(updated)
     setWebhook((value) => value === webhook ? '' : value)
-    void refreshAccounts()
   })
-  return <section className="flex h-full min-h-0 flex-col px-4 py-5 md:px-5">
+  return <section className="flex h-full min-h-0 flex-col">
     {diff.modal}
     <SignalNotificationSetup accountId={id} mode={mode} webhook={webhook} code={code} name={account.name} market={account.market}
       allowOff savedWebhook={baseline.feishu_configured} saving={saving}
       draftKey={draftKey('account_notification', `/accounts/${id}/edit/notification`)}
       savedCode={baseline.execution_notification_code ?? ''}
       testDraft={(method, draft) => method === 'feishu' ? testAccountFeishu(id, draft) : testAccountNotificationFunction(id, draft, robot)}
-      heading={<div className="flex min-w-0 flex-wrap items-center gap-3">
-        <AccountPageTitle accountId={id} page="通知" name={account.name} channel={account.trade_channel} market={account.market} />
-      </div>}
+      heading={<h3 data-setting="通知方式" className="text-base font-semibold leading-6 text-ink-1">通知方式</h3>}
       footer={(testRunning) => <EditSaveBar layout="inline" changes={dirty ? ['通知设置已改'] : []}
         blocked={blocked} saveDisabled={testRunning} saving={saving} error={error}
         onCancel={() => reset(baseline)} onSave={() => void save(testRunning)} />}

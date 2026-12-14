@@ -1,55 +1,38 @@
 import { assertPythonBaseline } from '@/components/ui/pythonWorkbenchState'
 import { useSavedCodeDiff } from '@/components/ui/useSavedCodeDiff'
-import { useCallback, useState, type ReactNode } from 'react'
-import { Navigate, Outlet, useOutletContext, useParams } from 'react-router'
-import type { AccountEditContext } from '@/features/account/AccountEditGuard'
+import { useCallback, useLayoutEffect, useState } from 'react'
 import { EditError, EditLoading, EditSaveBar } from '@/features/account/editUi'
-import { AccountPageTitle } from '@/features/account/pageHead'
 import { portfolioMarketDescriptor } from '@/features/portfolio/portfolioMarkets'
 import { SignalAssetsSetup } from '@/features/signal/SignalAssetsSetup'
 import { SignalSources } from '@/features/signal/SignalSources'
 import { getSignalConfig } from '@/features/signal/signalApi'
 import {
-  configToSignalDraft, SIGNAL_CHANNEL, signalAccountConfig, signalAccountErrors,
+  configToSignalDraft, signalAccountConfig, signalAccountErrors,
   signalQuoteConfig, signalQuoteErrors, type SignalConfig,
 } from '@/features/signal/signalData'
 import { updateAccount } from '@/lib/api/accounts'
 import { usePolling } from '@/lib/hooks/usePolling'
 import { useChannelCatalogStore } from '@/stores/channels'
-import { useDomainStore } from '@/stores/domain'
 import type { Account, ChannelCapability } from '@/types/api'
 
-interface SignalDataContext {
-  account: Account
+type SignalDataProps = {
   id: number
-  market: ChannelCapability | undefined
-  config: ReturnType<typeof usePolling<Awaited<ReturnType<typeof getSignalConfig>>>>
+  account: Account
+  section: 'quotes' | 'assets'
+  onSaved: (updated: Account) => void
+  onSavingChange?: (saving: boolean) => void
 }
 
-export function SignalAccountDataLayout() {
-  const { data: account } = useOutletContext<AccountEditContext>()
-  const id = Number(useParams().id)
+export function SignalAccountDataPage(props: SignalDataProps) {
+  const { id, account } = props
   const config = usePolling(useCallback((signal: AbortSignal) => getSignalConfig(id, signal), [id]),
-    { queryKey: `signal-settings:${id}`, intervalMs: 0, enabled: account.trade_channel === SIGNAL_CHANNEL })
+    { queryKey: `signal-settings:${id}`, intervalMs: 0 })
   const channels = useChannelCatalogStore((state) => state.channels)
   const market = portfolioMarketDescriptor(channels ?? [], account.market)
-  if (account.trade_channel !== SIGNAL_CHANNEL) return <Navigate to={`/accounts/${id}`} replace />
-  return <Outlet context={{ account, id, market, config } satisfies SignalDataContext} />
-}
-
-export function SignalAccountDataPage({ section }: { section: 'quotes' | 'assets' }) {
-  const { account, id, market, config } = useOutletContext<SignalDataContext>()
-  const channels = useChannelCatalogStore((state) => state.channels)
   const catalogError = useChannelCatalogStore((state) => state.error)
   const refreshCatalog = useChannelCatalogStore((state) => state.refresh)
-  const title = section === 'quotes' ? '行情设置' : '资金与持仓'
-  const heading = <div className="flex flex-wrap items-center gap-2">
-    <AccountPageTitle accountId={id} page={title} name={account.name} channel={account.trade_channel} market={account.market} />
-  </div>
-  if (config.data && market) return <SignalDataEditor key={section} id={id} account={account} section={section} market={market}
-    initial={config.data.account_config} onSaved={config.refresh} heading={heading} />
-  return <section className="px-4 py-5 md:px-5">
-    {heading}
+  if (config.data && market) return <SignalDataEditor {...props} market={market} initial={config.data.account_config} />
+  return <section>
     {config.error ? <EditError error={config.error} onRetry={config.refresh} />
       : !market && (catalogError || channels)
         ? <EditError error={catalogError ?? new Error('所选市场未注册')} onRetry={refreshCatalog} />
@@ -57,14 +40,9 @@ export function SignalAccountDataPage({ section }: { section: 'quotes' | 'assets
   </section>
 }
 
-function SignalDataEditor({ id, account, section, market, initial, onSaved, heading }: {
-  id: number
-  account: Account
-  section: 'quotes' | 'assets'
+function SignalDataEditor({ id, account, section, market, initial, onSaved, onSavingChange }: SignalDataProps & {
   market: ChannelCapability
   initial: SignalConfig
-  onSaved: () => Promise<void>
-  heading: ReactNode
 }) {
   const diff = useSavedCodeDiff()
   const [baseline, setBaseline] = useState(() => ({
@@ -74,7 +52,7 @@ function SignalDataEditor({ id, account, section, market, initial, onSaved, head
   const [showErrors, setShowErrors] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<Error | null>(null)
-  const refreshAccounts = useDomainStore((state) => state.refreshAccounts)
+  useLayoutEffect(() => { onSavingChange?.(saving) }, [saving, onSavingChange])
   const quotes = section === 'quotes'
   const title = quotes ? '行情设置' : '资金与持仓'
   const quoteErrors = signalQuoteErrors(draft)
@@ -93,7 +71,7 @@ function SignalDataEditor({ id, account, section, market, initial, onSaved, head
     setError(null)
     try {
       const account_config = quotes ? { quote_source: signalQuoteConfig(draft) } : signalAccountConfig(draft, account.market)
-      await updateAccount(id, { account_config })
+      const updated = await updateAccount(id, { account_config })
       const field = quotes ? 'quoteCode' : 'accountCode'
       const existingFunction = quotes ? draft.quoteKind === 'custom' && baseline.quoteKind === 'custom'
         : draft.mode === 'function' && baseline.mode === 'function'
@@ -101,15 +79,13 @@ function SignalDataEditor({ id, account, section, market, initial, onSaved, head
         const { account_config: current } = await getSignalConfig(id)
         const quoteCode = current.quote_source.kind === 'custom' ? current.quote_source.code : null
         assertPythonBaseline(quotes ? quoteCode : current.account_code, draft[field])
-        await updateAccount(id, { account_config: quotes ? { quote_source: { kind: 'custom', code: previous } } : { account_code: previous } })
+        const restored = await updateAccount(id, { account_config: quotes ? { quote_source: { kind: 'custom', code: previous } } : { account_code: previous } })
         setBaseline(value => ({ ...value, [field]: previous }))
         setDraft(value => value[field] === draft[field] ? { ...value, [field]: previous } : value)
-        void onSaved()
-        void refreshAccounts()
+        onSaved(restored)
       })
       setBaseline(draft)
-      await onSaved()
-      void refreshAccounts()
+      onSaved(updated)
     } catch (cause) {
       setError(cause instanceof Error ? cause : new Error(String(cause)))
     } finally {
@@ -119,7 +95,9 @@ function SignalDataEditor({ id, account, section, market, initial, onSaved, head
   const footer = <EditSaveBar layout="inline" changes={dirty ? [`${title}已改`] : []} saving={saving}
     onCancel={() => { setDraft(baseline); setShowErrors(false); setError(null) }}
     onSave={() => void save()} error={error} />
-  return <section className="flex h-full min-h-0 flex-col px-4 py-5 md:px-5">
+  const label = quotes ? '行情来源' : '账户数据来源'
+  const heading = <h3 data-setting={label} className="text-base font-semibold leading-6 text-ink-1">{label}</h3>
+  return <section className="flex h-full min-h-0 flex-col">
     {diff.modal}
     {quotes ? <SignalSources market={market.market ?? ''} exampleSymbols={market.portfolio?.example_symbols}
       quoteHeading={heading} quoteFooter={footer} quoteErrors={showErrors ? quoteErrors : undefined} onValidateQuotes={validate}

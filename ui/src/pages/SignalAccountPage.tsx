@@ -1,4 +1,4 @@
-import { useOpenAccountSettings } from '@/features/account/useAccountSettingsLink'
+import { useAccountSettingsLink, useOpenAccountSettings } from '@/features/account/useAccountSettingsLink'
 import { subscribeAccountSettingsSave } from '@/features/account/accountSettingsNavigation'
 import { useCallback, useEffect, useState } from 'react'
 import { Card, Chip } from '@/components/ui/Card'
@@ -36,7 +36,7 @@ export function SignalAccountDetail({ item }: { item: AccountDashboardItem }) {
   const id = item.account_id
   const navigate = useNavigate()
   const toast = useToastStore((state) => state.toast)
-  const settingsTo = `/accounts/${id}/edit`
+  const settingsLink = useAccountSettingsLink()
   const account = usePolling(useCallback((signal: AbortSignal) => getAccount(id, signal), [id]),
     { queryKey: `signal-account:${id}`, intervalMs: 15000 })
   const runtime = useAccountRuntimeSync(id)
@@ -61,7 +61,11 @@ export function SignalAccountDetail({ item }: { item: AccountDashboardItem }) {
   const openSettings = useOpenAccountSettings(id)
   const [copyOpen, setCopyOpen] = useState(false)
   const refreshAccount = account.refresh
-  useEffect(() => subscribeAccountSettingsSave(id, () => { void refreshAccount() }), [id, refreshAccount])
+  const refreshConfig = signalConfig.refresh
+  useEffect(() => subscribeAccountSettingsSave(id, () => {
+    void refreshAccount()
+    void refreshConfig()
+  }), [id, refreshAccount, refreshConfig])
   const signalChannel = useChannelDescriptor(item.trade_channel)
   const portfolioName = useDomainStore((state) => state.portfolios?.find((p) => p.id === item.portfolio_id)?.name)
   const channels = useChannelCatalogStore((state) => state.channels)
@@ -141,7 +145,7 @@ export function SignalAccountDetail({ item }: { item: AccountDashboardItem }) {
     <Card className="p-3">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <AccountOverviewPortfolio portfolioId={item.portfolio_id} portfolioName={portfolioName ?? null} accountId={id} showBindAction />
-        {config && <Link to={`${settingsTo}/assets`} title="设置资金与持仓"
+        {config && <Link {...settingsLink(id, 'assets')} title="设置资金与持仓"
           className="inline-flex rounded-chip hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
           <Chip>{config.follow_target ? '跟随目标' : '手动调仓'}</Chip>
         </Link>}

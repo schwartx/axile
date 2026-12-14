@@ -1,5 +1,4 @@
 import { SignalSetupPage } from '@/pages/setup/SignalSetupPage'
-import { SignalAccountDataPage, SignalAccountDataLayout } from '@/pages/SignalAccountDataPage'
 import { SignalRecordsPage } from '@/pages/SignalRecordsPage'
 import { accountSettingsSections, accountSettingsUrl, type AccountSettingsSection } from '@/features/account/accountSettingsNavigation'
 import { AccountEditGuard } from '@/features/account/AccountEditGuard'
@@ -118,10 +117,6 @@ const router = createBrowserRouter([
           { id: 'account-settings', path: 'accounts/:id/edit', element: <AccountEditGuard />, children: [
           { index: true, element: <Navigate to=".." relative="path" replace /> },
           { path: 'signal', element: <Navigate to=".." relative="path" replace /> },
-          { element: <SignalAccountDataLayout />, handle: { fullBleed: true }, children: [
-            { path: 'quotes', element: <SignalAccountDataPage section="quotes" /> },
-            { path: 'assets', element: <SignalAccountDataPage section="assets" /> },
-          ] },
           { path: 'notification', element: <AccountEditNotificationPage />, handle: { fullBleed: true } },
           ] },
           ...accountSettingsSections.filter(section => section !== 'holdings' && section !== 'notification').map(section => ({
