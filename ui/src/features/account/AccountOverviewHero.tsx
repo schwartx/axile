@@ -70,13 +70,15 @@ export function AccountFunds({ equity, availableCash, currency }: {
 }
 
 export function AccountOverviewEquity({
-  accountId, equity, availableCash, currency, observedAt, summary, refreshing, refreshDisabledReason, onRefresh, feedback,
+  accountId, equity, availableCash, currency, observedAt, estimateBase, estimateToggle, summary, refreshing, refreshDisabledReason, onRefresh, feedback,
 }: {
   accountId: number
   equity: number | null
   availableCash?: number | null
   currency: string
   observedAt?: string | null
+  estimateBase?: number
+  estimateToggle?: ReactNode
   summary?: ReactNode
   refreshing: boolean
   refreshDisabledReason?: string
@@ -91,12 +93,13 @@ export function AccountOverviewEquity({
           {equity == null ? '—' : <NumberTicker value={equity} format={{ minimumFractionDigits: 2, maximumFractionDigits: 2 }} />}
           <span className="ml-1.5 text-[17px] font-medium text-ink-3">{displayCurrencyUnit(currency)}</span>
         </div>
+        {estimateBase != null && <span className="text-xs text-ink-3">估算</span>}
         {summary}
         <CashFlowPanel key={accountId} accountId={accountId} />
       </div>
-      {availableCash !== undefined && <AccountFunds equity={equity} availableCash={availableCash} currency={currency} />}
+      {availableCash !== undefined && <AccountFunds equity={estimateBase ?? equity} availableCash={availableCash} currency={currency} />}
       <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-ink-3">
-        <span><AssetObservationTime observedAt={observedAt} /></span>
+        <span className="num"><AssetObservationTime observedAt={observedAt} seconds={!!estimateToggle} /></span>
         <Tooltip content={refreshLabel}>
           <span className="inline-flex">
             <button type="button" onClick={onRefresh} disabled={refreshing || !!refreshDisabledReason}
@@ -106,6 +109,7 @@ export function AccountOverviewEquity({
             </button>
           </span>
         </Tooltip>
+        {estimateToggle}
         {feedback}
       </div>
     </div>

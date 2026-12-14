@@ -1,10 +1,14 @@
 """管理 UI 的应用级业务实时订阅入口。"""
 
+import json
+from collections.abc import AsyncGenerator
+from contextlib import aclosing
 from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 
+from axile.server.account_control.ipc import equity_samples
 from axile.server.event_stream import stream_response
 
 router = APIRouter(prefix="/events", tags=["events"])
@@ -32,4 +36,21 @@ async def browser_notifications(
         feed.stream(accounts),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@router.get("/equity-estimates", response_model=None)
+async def estimated_equity(account_id: Annotated[list[int], Query()]) -> StreamingResponse:
+    """按需推送已连接账户的内存估值，不建立交易连接或保存资产快照。"""
+    ids = set(account_id)
+    if not ids or min(ids) <= 0:
+        raise HTTPException(422, "请选择有效账户")
+
+    async def frames() -> AsyncGenerator[str, None]:
+        async with aclosing(equity_samples(ids)) as samples:
+            async for sample in samples:
+                yield f"data: {json.dumps(sample, allow_nan=False)}\n\n"
+
+    return StreamingResponse(
+        frames(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
     )

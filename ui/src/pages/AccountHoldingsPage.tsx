@@ -1,3 +1,5 @@
+import { EstimatedHoldings } from '@/features/account/EstimatedHoldings'
+import { useEquityEstimate } from '@/features/account/useEquityEstimate'
 import { useAccountConnection } from '@/stores/liveConnection'
 import { useConnectedAssets } from '@/features/account/useConnectedAssets'
 import { useServiceDisconnected } from '@/lib/errorPresentation'
@@ -46,7 +48,7 @@ function ArchivedHoldings({ accountId, tradeChannel }: { accountId: number; trad
 }
 
 export function AccountHoldingsSection({ accountId, archived, tradeChannel }: { accountId: number; archived: boolean; tradeChannel: TradeChannel }) {
-  return archived ? <ArchivedHoldings accountId={accountId} tradeChannel={tradeChannel} /> : <ActiveHoldings accountId={accountId} />
+  return archived ? <ArchivedHoldings accountId={accountId} tradeChannel={tradeChannel} /> : <ActiveHoldings key={accountId} accountId={accountId} />
 }
 
 /** 持仓、目标及调仓对照始终读取同一账户的执行器口径。 */
@@ -86,6 +88,7 @@ function ActiveHoldings({ accountId }: { accountId: number }) {
   const reloadTargetSnapshot = weights.reloadSnapshot
   const refreshComparison = comparison.refresh
   const tradeChannel = item?.trade_channel ?? account.data?.trade_channel
+  const { estimate, toggle } = useEquityEstimate(accountId, tradeChannel === 'ctp', connection.status === 'ready', !!running)
   const connectedAssets = useConnectedAssets(accountId, tradeChannel, () => {
     void refreshSnapshots()
     void refreshComparison()
@@ -113,9 +116,12 @@ function ActiveHoldings({ accountId }: { accountId: number }) {
       <div className="flex flex-wrap items-center gap-3">
         <h3 className="text-[15px] font-semibold text-ink-1">持仓明细</h3>
         <AccountConnectionStatus accountId={accountId} />
+        {toggle && <div className="flex items-center gap-1 text-xs text-ink-3">{toggle}</div>}
       </div>
 
+      {estimate && <EstimatedHoldings estimate={estimate} currency={currencyOf(item?.currency)} />}
       <div className="mt-3 min-w-0">
+        {estimate && <h4 className="mb-2 text-sm font-semibold">持仓与目标 · 按上次快照</h4>}
         <div className="mb-3 border-b border-line pb-3">
           <TargetSnapshotControl
             evidence={accountEvidence}
