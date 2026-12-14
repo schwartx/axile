@@ -1,11 +1,12 @@
-import { Info } from 'lucide-react'
-import { Fragment, useEffect, useMemo, useState } from 'react'
+import { ArrowLeftRight, ChartCandlestick, Info, ReceiptText, RefreshCw, Search, Wallet } from 'lucide-react'
+import { useEffect, useMemo, useState } from 'react'
 import { CenteredModal } from '@/components/ui/CenteredModal'
 import { StepperNumberInput } from '@/components/ui/StepperNumberInput'
 import { Segmented } from '@/components/ui/Segmented'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { StatementItems, StatementToolbar, TradeCheck } from './SettlementRepair'
+import { AccountConnectionStatus } from '@/features/account/AccountConnectionStatus'
 import { useAccountConnection } from '@/stores/liveConnection'
 import { useConnectionOperation } from '@/stores/connectionOperations'
 import { useSettlementRepair } from './useSettlementRepair'
@@ -16,11 +17,12 @@ import { getPerformanceRepairs, queryTradeCandidates, type RepairTrade, savePerf
 
 type Filter = 'missing' | 'corrected' | 'all'
 type Kind = 'quote' | 'asset' | 'fee' | 'trade'
+type TradeFilter = 'all' | 'pending' | 'saved'
 const repairTypes = [
-  { value: 'quote', label: '行情' },
-  { value: 'asset', label: '账户资产' },
-  { value: 'fee', label: '手续费' },
-  { value: 'trade', label: '成交' },
+  { value: 'asset', label: '账户资产', icon: Wallet },
+  { value: 'fee', label: '手续费', icon: ReceiptText },
+  { value: 'trade', label: '成交', icon: ArrowLeftRight },
+  { value: 'quote', label: '行情', icon: ChartCandlestick },
 ] as const
 const PAGE_SIZE = 80
 
@@ -68,7 +70,7 @@ export function ManualQuotePanel({ chart, accountId, accountName, symbol, select
   const [candidates, setCandidates] = useState<RepairTrade[] | null>(null)
   const [querying, setQuerying] = useState(false)
   const [add, setAdd] = useState<string[]>([])
-  const allChecked = !add.length ? false : add.length === candidates?.length ? true : 'mixed'
+  const [tradeFilter, setTradeFilter] = useState<TradeFilter>('all')
   const [remove, setRemove] = useState<string[]>([])
   const connection = useAccountConnection(accountId)
   const operation = useConnectionOperation(accountId)
@@ -80,6 +82,8 @@ export function ManualQuotePanel({ chart, accountId, accountName, symbol, select
   const query = async () => {
     if (!request) return
     setError(null)
+    setTradeFilter('all')
+    setSearch('')
     setQuerying(true)
     setCandidates(null)
     setAdd([])
@@ -96,6 +100,7 @@ export function ManualQuotePanel({ chart, accountId, accountName, symbol, select
   const field = fees ? '手续费' : assets ? '资产' : '价格'
   const tabKey = `axon.performance-repair-tab:${accountId}`
   const changeKind = (value: Kind) => {
+    setTradeFilter('all')
     setRegular(false)
     setKind(value)
     setFilter(initialFilter(rows ?? [], value))
@@ -107,6 +112,7 @@ export function ManualQuotePanel({ chart, accountId, accountName, symbol, select
     const controller = new AbortController()
     setRequest(controller)
     setRows(null)
+    setTradeFilter('all')
     setExternal(null)
     setCandidates(null)
     setAdd([])
@@ -147,7 +153,9 @@ export function ManualQuotePanel({ chart, accountId, accountName, symbol, select
   })
   const invalidEdit = edits.find(({ row, value }) => value !== null && invalid(row, value))
   const count = edits.length + add.length + remove.length + repair.checked.length
-  const canSave = !disabled && !saving && !querying && !repair.busy && count > 0 && !invalidEdit
+  const selectedKeys = new Set(repair.progress.items.filter(i => repair.checked.includes(i.id)).map(i => i.key))
+  const conflict = [...add, ...remove].some(k => selectedKeys.has(k))
+  const canSave = !conflict && !disabled && !saving && !querying && !repair.busy && count > 0 && !invalidEdit
   const save = async () => {
     if (!canSave) return
     setSaving(true)
@@ -160,129 +168,173 @@ export function ManualQuotePanel({ chart, accountId, accountName, symbol, select
     finally { setSaving(false) }
   }
   const close = () => { request?.abort(); setRequest(null) }
-  const filters = <Segmented<Filter> size="sm" ariaLabel="数据状态" value={filter} options={[{ value: 'missing', label: '缺失' }, { value: 'corrected', label: '已修正' }, { value: 'all', label: '全部' }]}
-          onChange={value => { setFilter(value); setPage(0) }} />
+  const trades = kind === 'trade'
+  const review = !trades && items.length > 0 && !regular
+  const term = search.trim().toLowerCase()
+  const matches = (text: string) => text.toLowerCase().includes(term)
+  const statements = items.filter(item => matches(item.day + ' ' + item.key))
+  const fills = trades ? [
+    ...items.map(item => ({
+      key: item.key, symbol: item.key.split(':')[2], date: item.day, time: '—', volume: item.volume, price: item.price,
+      action: tradeAction({ direction: item.direction === '0' ? 'BUY' : 'SELL', offset: item.offset }),
+      source: '结算单', saved: false, item,
+    })),
+    ...[...(candidates ?? []), ...(external ?? [])].map(t => {
+      const [date, time] = shanghaiLabel(t.time).split(' ')
+      return { key: t.key, symbol: t.symbol, date: t.settlement_day ?? date, time: t.settlement_day ? '—' : time,
+        volume: t.volume, price: t.price, action: tradeAction(t), source: t.settlement_day ? '结算单' : '柜台',
+        saved: !!external?.includes(t), item: null }
+    }),
+  ].filter(t => (tradeFilter === 'all' || t.saved === (tradeFilter === 'saved')) &&
+    matches([t.key, t.date, t.time, t.action, t.source].join(' ')))
+    .sort((a, b) => b.date.localeCompare(a.date) || b.time.localeCompare(a.time)) : []
+  const hasAmounts = fills.some(t => t.item)
+  const pending = fills.filter(t => !t.saved)
+  const checked = (t: typeof fills[number]) => t.item ? repair.checked.includes(t.item.id) : add.includes(t.key)
+  const selectedCount = pending.filter(checked).length
+  const toggleFills = (list: typeof fills, select: boolean) => {
+    repair.toggle(list.flatMap(t => t.item ? [t.item] : []), select)
+    const keys = new Set(list.filter(t => !t.item).map(t => t.key))
+    setAdd(prev => select ? [...new Set([...prev, ...keys])] : prev.filter(k => !keys.has(k)))
+  }
   const pages = Math.ceil(visible.length / PAGE_SIZE)
   const batch = visible.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE)
+  const shown = trades ? fills.length : review ? statements.length : visible.length
+  const title = repairTypes.find(t => t.value === kind)!.label
+  const revoked = remove.length + edits.filter(e => e.value === null).length
   return <>
     <button disabled={disabled} className="min-h-7 text-sm text-warn enabled:hover:underline disabled:opacity-45" onClick={() => void open()}>修复</button>
-    <CenteredModal open={!!request} title="修复" subtitle={accountName}
-      onClose={close} closeDisabled={saving} widthClassName="w-[660px] h-[min(720px,86dvh)]" scrollBody={false}
-      footer={<div className="mx-[22px] flex flex-wrap items-center justify-end gap-2 border-t border-line py-3 text-sm">
-        <span className="mr-auto text-xs text-ink-2">{invalidEdit ? <span className="text-warn">{invalidEdit.row.fee_key ? '请填写有效手续费' : invalidEdit.row.symbol ? '行情须为正数' : '请填写有效资产金额'}</span> : count ? `待保存 ${count} 条` : '仅修正历史绩效，保留原始记录'}</span>
+    <CenteredModal open={!!request} title="历史数据修复" ariaLabel="历史数据修复"
+      titleSuffix={accountName && <span className="ml-3 border-l border-line pl-3 text-sm font-normal text-ink-2">{accountName}</span>}
+      headerActions={external !== null && <fieldset disabled={saving || querying || repair.pending}><AccountConnectionStatus accountId={accountId} /></fieldset>}
+      onClose={close} closeDisabled={saving} widthClassName="w-[1160px] h-[84dvh]" scrollBody={false} bodyPadding={false}
+      footer={<div className="flex flex-wrap items-center justify-end gap-2 border-t border-line px-5 py-3 text-sm">
+        <span role="status" className="mr-auto text-xs text-ink-2">{invalidEdit ? <span className="text-warn">{invalidEdit.row.fee_key ? '请填写有效手续费' : invalidEdit.row.symbol ? '行情须为正数' : '请填写有效资产金额'}</span>
+          : conflict ? <span className="text-warn">同一笔成交不能重复补录或同时撤销，请取消其中一项</span>
+          : count ? <>待保存 <b className="text-accent">{count}</b> 条{revoked > 0 && <span className="text-warn"> · 含撤销 {revoked} 条</span>}</> : '仅修正历史绩效，保留原始记录'}</span>
         <button disabled={saving} onClick={close} className="rounded-lg border border-line px-4 py-2 text-ink-2 hover:bg-fill">取消</button>
         <button disabled={!canSave} onClick={() => void save()} className="rounded-lg bg-neutral-solid px-4 py-2 font-semibold text-on-neutral disabled:opacity-45">{saving ? '保存中…' : '保存并重算'}</button>
       </div>}>
       {!rows && !error && <p className="py-10 text-center text-sm text-ink-2">正在读取…</p>}
-      {rows && <>
-      {external !== null && <StatementToolbar accountId={accountId} repair={repair} disabled={saving || querying} />}
-      <div className="flex flex-wrap items-center justify-between gap-2 pb-3">
-        <Segmented<Kind> ariaLabel="修复数据类型" value={kind} options={availableTypes(rows, external).map(option => {
-          const n = repair.progress.items.filter(i => i.kind === option.value).length
-          return { ...option, badge: n ? <span className="ml-1 text-xs tabular-nums text-accent">{n}</span> : undefined }
-        })}
-          onChange={changeKind} />
-        {items.length ? <Segmented ariaLabel="核对方式" size="sm" value={regular ? 'regular' : 'review'}
-          options={[{ value: 'review', label: '待核对' }, { value: 'regular', label: kind === 'trade' ? '柜台成交' : '手工修正' }]}
-          onChange={v => setRegular(v === 'regular')} /> : kind !== 'trade' && filters}
-      </div>
-      {!!items.length && !regular ? <StatementItems items={items} saving={saving} repair={repair} /> : kind === 'trade' ? <>
-        <div className="flex items-center gap-1 pb-3 text-xs text-ink-2">
-          <button className="min-h-8 rounded-lg border border-line px-3 text-accent hover:bg-fill disabled:opacity-45" disabled={!ready || saving || querying || repair.busy} onClick={() => void query()}>
-            {querying ? '查询中…' : '查询柜台成交'}
-          </button>
-          <Tooltip arrow content={<div className="space-y-1 text-xs">
-            <p>查询本账户当前交易日的成交。全选仅勾选未记录的成交。</p>
-            <p>取消勾选已补录项可撤销补录。</p>
-          </div>}>
-            <button type="button" aria-label="成交补录说明" className="inline-flex size-7 items-center justify-center rounded-chip text-ink-2 hover:bg-fill focus-visible:outline-accent">
-              <Info size={14} aria-hidden />
-            </button>
-          </Tooltip>
-          {candidates?.length === 0 && !!external?.length && <span role="status">无新增成交</span>}
-          {!!candidates?.length && <button type="button" role="checkbox" aria-checked={allChecked} disabled={saving || querying}
-            className="ml-auto inline-flex min-h-8 items-center gap-2 rounded-chip px-2 text-ink-1 hover:bg-fill focus-visible:outline-accent"
-            onClick={() => setAdd(allChecked === true ? [] : candidates.map(t => t.key))}>
-            <TradeCheck checked={allChecked} />全选
-          </button>}
-        </div>
-        <div className="quiet-scrollbar min-h-0 flex-1 overflow-auto border-t border-line">
-          {!external?.length && !candidates?.length && <p className="py-10 text-center text-sm text-ink-2">{candidates ? '没有未记录的成交' : '暂无已补录成交'}</p>}
-          {[...(candidates ?? []), ...(external ?? [])].map(t => {
-            const saved = external?.includes(t)
-            const checked = saved ? !remove.includes(t.key) : add.includes(t.key)
-            return <button key={t.key} type="button" role="checkbox" aria-checked={checked} disabled={saving || querying}
-              className="flex min-h-10 w-full cursor-pointer items-center gap-2 border-b border-line px-1 text-left text-xs tabular-nums hover:bg-fill focus-visible:-outline-offset-2 focus-visible:outline-accent"
-              onClick={() => {
-                const update = saved ? setRemove : setAdd
-                update(keys => keys.includes(t.key) ? keys.filter(k => k !== t.key) : [...keys, t.key])
-              }}>
-              <TradeCheck checked={checked} />
-              <span className="w-36 text-ink-2">{t.settlement_day ? t.settlement_day + ' · 仅日期' : shanghaiLabel(t.time)}</span>
-              <span className="w-20 font-medium">{t.symbol}</span>
-              <span>{tradeAction(t)}</span>
-              <span className="flex-1 text-right">{t.volume} 手 × {t.price}</span>
-              <span className="w-24 text-right text-ink-2">#{t.key.split(':').at(-1)}</span>
-              <span className="w-14 text-right">{saved ? checked ? '已补录' : '待撤销' : checked ? '待补录' : '未选'}</span>
-            </button>
-          })}
-        </div>
-      </> : <>
-      <div className="flex items-center gap-3 pb-2 text-xs text-ink-2">
-        {!!items.length && filters}
-        <input type="search" aria-label="搜索修复记录" placeholder={assets ? '搜索日期或时间' : '搜索合约、日期或时间'} value={search}
-          onChange={event => { setSearch(event.target.value); setPage(0) }} className="h-8 min-w-0 flex-1 rounded-lg border border-line bg-field px-2 text-ink-1 focus-visible:outline-accent" />
-        {rows && <span>{visible.length} 条</span>}
-        {pages > 1 && <>
-          <button disabled={!page} className="disabled:opacity-45" onClick={() => setPage(page - 1)}>上一页</button>
-          <span>{page + 1} / {pages}</span>
-          <button disabled={page + 1 === pages} className="disabled:opacity-45" onClick={() => setPage(page + 1)}>下一页</button>
-        </>}
-      </div>
-      {fees && <p className="pb-2 text-xs text-ink-2">请按结算单核对同一次执行、同一合约和开平方向的手续费。多笔成交填写本行合计。</p>}
-      <div key={`${kind}:${filter}:${page}:${search}`} className="quiet-scrollbar isolate min-h-0 flex-1 overflow-auto overscroll-contain border-t border-line">
-        {!batch.length && !error && <p className="py-10 text-center text-sm text-ink-2">{filter === 'missing' && !search ? '当前范围没有缺失记录' : '没有匹配记录'}</p>}
-        {!!batch.length && <table className="w-full text-left text-xs tabular-nums">
-          <thead className="sticky top-0 z-10 bg-dialog text-ink-2">
-            <tr className="h-8">
-              {!assets && <th className="px-1 font-normal">合约</th>}
-              <th className="px-1 font-normal">时间（上海）</th>
-              <th className="px-2 text-right font-normal">{fees ? '核算手续费' : `原始${field}`}</th>
-              <th className="w-[166px] px-2 text-center font-normal">修正{field}{fees && batch[0]?.currency && `（${batch[0].currency}）`}</th>
-              <th className="w-12"><span className="sr-only">操作</span></th>
-            </tr>
-          </thead>
-          <tbody>{batch.map((row, index) => {
-            const id = key(row)
-            const [day, time] = quoteTime(row.time).split(' ')
-            const undo = draft[id] === null
-            const raw = undo ? '' : draft[id] ?? String(row.corrected ?? '')
-            const label = `${day} ${time} ${row.symbol ?? '账户资产'}${fees ? ` ${row.action} 手续费` : ''}`
-            const change = (value: string | null) => setDraft(current => ({ ...current, [id]: value }))
-            return <Fragment key={id}>
-              {(!index || !quoteTime(batch[index - 1].time).startsWith(day)) && <tr className="sticky top-8 z-[1] bg-surface">
-                <th colSpan={assets ? 4 : 5} className="px-1 py-1.5 font-medium">{day}</th>
-              </tr>}
-              <tr className="border-t border-line">
-                {!assets && <td className="px-1 font-medium">{row.symbol}{fees && <span className="ml-1.5 font-normal text-ink-2">{row.action}{(row.count ?? 0) > 1 && ` · ${row.count} 笔`}</span>}</td>}
-                <td className="whitespace-nowrap px-1 py-2 text-ink-2">{fees ? time.slice(0, 8) : time}{fees && <span className="ml-1.5 text-ink-3">#{row.record_id}</span>}</td>
-                <td className="px-2 text-right">{row.original === null ? <span className="text-warn">缺失</span> :
-                  fees ? <>{quantityText(row.original)}<span className="ml-1 text-ink-3">{row.source === 'settlement' ? '结算单' : row.source === 'account' ? '资金' : '持仓'}</span></> : row.original}</td>
-                <td className="px-2 py-1.5">
-                  {undo ? <span className="block text-center text-ink-2">待撤销</span> :
-                    <StepperNumberInput size="sm" decimal step={0.01} min={kind === 'quote' ? 0 : undefined} exclusiveMin={kind === 'quote'} selectOnFocus stepButtonTabIndex={-1} disabled={saving}
-                      ariaLabel={label} value={raw} invalid={raw.trim() ? invalid(row, Number(raw)) : row.corrected !== null} onChange={change} />}
-                </td>
-                <td>{row.corrected !== null && <button disabled={saving} className="whitespace-nowrap text-accent hover:underline" aria-label={`${undo ? '保留' : '撤销'} ${label}`}
-                  onClick={() => change(undo ? String(row.corrected) : null)}>{undo ? '保留' : '撤销'}</button>}</td>
-              </tr>
-            </Fragment>
-          })}</tbody>
-        </table>}
-      </div>
-      </>}
-      </>}
-      {error != null && <ErrorNotice title={rows ? '修复失败' : '读取失败'} intent={rows ? 'mutation' : 'read'} error={error} />}
+      {rows && <div className="flex min-h-0 flex-1">
+        <aside className="quiet-scrollbar flex w-[190px] shrink-0 flex-col gap-5 overflow-auto border-r border-line bg-bg p-3 max-sm:w-[166px] max-sm:p-1.5">
+          <nav aria-label="修复数据类型" className="space-y-1">
+            {availableTypes(rows, external).map(({ value, label, icon: Icon }) => {
+              const gaps = rows.filter(r => kindOf(r) === value && missing(r)).length
+              const found = repair.progress.items.filter(i => i.kind === value).length + (value === 'trade' ? candidates?.length ?? 0 : 0)
+              return <button key={value} type="button" aria-current={kind === value ? 'page' : undefined}
+                className="flex min-h-10 w-full items-center gap-2 rounded-lg px-2 text-sm text-ink-2 hover:bg-fill aria-[current=page]:bg-selection aria-[current=page]:font-medium aria-[current=page]:text-ink-1"
+                onClick={() => changeKind(value)}>
+                <Icon size={16} aria-hidden />{label}
+                {found > 0 ? <span className="ml-auto whitespace-nowrap text-xs font-normal tabular-nums text-accent">待核对 {found}</span>
+                  : gaps > 0 && <span className="ml-auto whitespace-nowrap text-xs font-normal tabular-nums text-warn">缺失 {gaps}</span>}
+              </button>
+            })}
+          </nav>
+          {external !== null && <StatementToolbar repair={repair} disabled={saving || querying} />}
+        </aside>
+        <section aria-label={title} className="flex min-w-0 flex-1 flex-col gap-3 px-5 py-4 max-sm:p-2">
+          <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 text-xs text-ink-2">
+            <div className="flex items-center gap-2 whitespace-nowrap text-ink-1">
+              <h3 className="text-base font-semibold">{title}</h3>
+              <span className="text-xs tabular-nums text-ink-3">{shown} 条</span>
+              <Tooltip arrow content={trades ? '柜台仅查询当日成交。结算单补录只有交易日，不生成盘中成交点。撤销在保存后生效。'
+                : fees ? '手工修正按同一次执行、合约及开平方向合计，优先于逐笔结算费用。'
+                : assets ? '结算单只补日终权益，保留盘中资产快照。' : '手工修正仅用于历史绩效重算。'}>
+                <button type="button" aria-label={title + '修复说明'} className="grid size-6 place-items-center rounded-md text-ink-3 hover:bg-fill"><Info size={14} /></button>
+              </Tooltip>
+            </div>
+            <label className="ml-auto flex h-8 w-56 max-w-full items-center gap-2 rounded-lg border border-line bg-field px-2.5 focus-within:border-accent">
+              <Search size={14} className="shrink-0 text-ink-3" />
+              <input type="search" aria-label="搜索修复记录" placeholder={assets ? '搜索日期或时间' : trades || review ? '搜索合约、成交编号或日期' : '搜索合约、日期或时间'} value={search}
+                onChange={event => { setSearch(event.target.value); setPage(0) }} className="min-w-0 flex-1 bg-transparent text-ink-1 outline-none" />
+            </label>
+            {trades ? <Segmented<TradeFilter> size="sm" className="min-h-8" ariaLabel="成交状态" value={tradeFilter} onChange={setTradeFilter}
+              options={[{ value: 'all', label: '全部' }, { value: 'pending', label: '待补录' }, { value: 'saved', label: '已补录' }]} />
+              : <Segmented<Filter | 'review'> size="sm" className="min-h-8" ariaLabel="数据状态" value={review ? 'review' : filter}
+                options={[...(items.length ? [{ value: 'review' as const, label: '结算单待核对' }] : []),
+                  { value: 'all', label: '全部记录' }, { value: 'missing', label: '缺失' }, { value: 'corrected', label: '已修正' }]}
+                onChange={v => { setRegular(v !== 'review' && items.length > 0); if (v !== 'review') setFilter(v); setPage(0) }} />}
+            {trades && <div className="flex shrink-0 items-center gap-2">
+              {candidates?.length === 0 && <span role="status" className="text-ink-2">无新增成交</span>}
+              <button className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-line px-3 text-accent hover:bg-fill disabled:opacity-45"
+                disabled={!ready || saving || querying || repair.busy} onClick={() => void query()}>
+                <RefreshCw size={14} className={querying ? 'animate-spin motion-reduce:animate-none' : ''} />{querying ? '查询中…' : '查询当日成交'}
+              </button>
+            </div>}
+          </div>
+          <div key={`${kind}:${filter}:${tradeFilter}:${review}:${page}:${search}`} className="quiet-scrollbar isolate min-h-0 flex-1 overflow-auto overscroll-contain border-t border-line text-[13px] tabular-nums
+            [&_table]:whitespace-nowrap [&_thead]:sticky [&_thead]:top-0 [&_thead]:z-10 [&_thead]:bg-dialog [&_thead]:text-xs [&_thead]:text-ink-2
+            [&_th]:h-10 [&_th]:px-2 [&_th]:font-normal [&_td]:h-11 [&_td]:px-2 [&_tr]:border-b [&_tr]:border-line [&_tbody_tr:hover]:bg-fill">
+            {!shown ? <p className="py-12 text-center text-sm text-ink-3">{search ? '没有匹配记录' : trades ? tradeFilter === 'pending' ? '暂无待补录成交' : '暂无成交记录' : filter === 'missing' ? '当前范围没有缺失记录' : '暂无记录'}</p>
+              : trades ? <table className="w-full text-left" aria-label="成交明细">
+                <thead><tr>
+                  {pending.length > 0 && <th className="w-10"><TradeCheck label="全选待补录成交" disabled={saving || querying}
+                    checked={!selectedCount ? false : selectedCount === pending.length ? true : 'mixed'}
+                    toggle={() => toggleFills(pending, selectedCount !== pending.length)} /></th>}
+                  <th>成交日期</th><th>时间（上海）</th><th>合约</th><th>方向</th><th className="text-right">手数</th><th className="text-right">成交价</th>
+                  {hasAmounts && <th className="text-right">手续费</th>}<th>成交编号</th><th>来源</th><th className="text-right">操作</th>
+                </tr></thead>
+                <tbody>{fills.map(t => {
+                  const undo = remove.includes(t.key)
+                  const id = t.key.split(':').at(-1)
+                  return <tr key={t.item?.id ?? t.key}>
+                    {pending.length > 0 && <td>{!t.saved && <TradeCheck label={'补录 ' + t.source + ' ' + id} disabled={saving || querying} checked={checked(t)} toggle={() => toggleFills([t], !checked(t))} />}</td>}
+                    <td>{t.date}</td><td className="text-ink-2">{t.time}</td><td className="font-medium">{t.symbol}</td><td>{t.action}</td>
+                    <td className="text-right">{t.volume}</td><td className="text-right">{t.price}</td>{hasAmounts && <td className="text-right">{quantityText(t.item?.amount ?? null)}</td>}
+                    <td className="text-ink-2">{id}</td><td className="text-ink-2">{t.source}</td>
+                    <td className="text-right text-xs">{t.saved ? <>
+                      {undo && <span className="mr-2 text-warn">待撤销</span>}
+                      <button disabled={saving || querying} className="min-h-8 text-accent hover:underline" aria-label={`${undo ? '保留' : '撤销'}成交 ${id}`}
+                        onClick={() => setRemove(prev => undo ? prev.filter(k => k !== t.key) : [...prev, t.key])}>{undo ? '保留' : '撤销'}</button>
+                    </> : checked(t) ? '待补录' : '未选'}</td>
+                  </tr>
+                })}</tbody>
+              </table> : review ? <StatementItems items={statements} saving={saving} repair={repair} /> :
+              <table className="w-full text-left" aria-label={title + '修正'}>
+                <thead><tr>
+                  <th>日期</th><th>时间（上海）</th>
+                  {!assets && <th>合约</th>}
+                  {fees && <><th>方向</th><th className="text-right">笔数</th><th>来源</th></>}
+                  <th className="text-right">{fees ? '核算手续费' : '原始' + field}</th>
+                  <th className="w-[166px] text-center">修正{field}{fees && batch[0]?.currency && `（${batch[0].currency}）`}</th>
+                  <th className="text-right">差值</th><th className="text-right">操作</th>
+                </tr></thead>
+                <tbody>{batch.map(row => {
+                  const id = key(row)
+                  const [day, time] = quoteTime(row.time).split(' ')
+                  const undo = draft[id] === null
+                  const raw = undo ? '' : draft[id] ?? String(row.corrected ?? '')
+                  const label = `${day} ${time} ${row.symbol ?? '账户资产'}${fees ? ` ${row.action} 手续费` : ''}`
+                  const change = (value: string | null) => setDraft(current => ({ ...current, [id]: value }))
+                  const diff = row.original !== null && raw.trim() && !invalid(row, Number(raw)) ? Number(raw) - row.original : null
+                  return <tr key={id}>
+                    <td>{day}</td>
+                    <td className="text-ink-2">{fees ? time.slice(0, 8) : time}{fees && <span className="ml-1.5 text-xs text-ink-3">#{row.record_id}</span>}</td>
+                    {!assets && <td className="font-medium">{row.symbol}</td>}
+                    {fees && <><td>{row.action}</td><td className="text-right">{row.count ?? '—'}</td>
+                      <td className="text-ink-2">{row.source === 'settlement' ? '结算单' : row.source === 'account' ? '资金' : row.source === 'position' ? '持仓' : '—'}</td></>}
+                    <td className="text-right">{row.original === null ? <span className="text-warn">缺失</span> : quantityText(row.original)}</td>
+                    <td className="min-w-36">
+                      {undo ? <span className="block text-center text-warn">待撤销</span> :
+                        <StepperNumberInput size="sm" decimal step={0.01} min={kind === 'quote' ? 0 : undefined} exclusiveMin={kind === 'quote'} selectOnFocus stepButtonTabIndex={-1} disabled={saving}
+                          ariaLabel={label} value={raw} invalid={raw.trim() ? invalid(row, Number(raw)) : row.corrected !== null} onChange={change} />}
+                    </td>
+                    <td className="text-right">{quantityText(diff)}</td>
+                    <td className="text-right">{row.corrected !== null && <button disabled={saving} className="min-h-8 text-xs text-accent hover:underline" aria-label={`${undo ? '保留' : '撤销'} ${label}`}
+                      onClick={() => change(undo ? String(row.corrected) : null)}>{undo ? '保留' : '撤销'}</button>}</td>
+                  </tr>
+                })}</tbody>
+              </table>}
+          </div>
+          {!trades && !review && pages > 1 && <div className="flex items-center justify-end gap-3 text-xs text-ink-2">
+            <button disabled={!page} className="disabled:opacity-45" onClick={() => setPage(page - 1)}>上一页</button>
+            <span>{page + 1} / {pages}</span>
+            <button disabled={page + 1 === pages} className="disabled:opacity-45" onClick={() => setPage(page + 1)}>下一页</button>
+          </div>}
+        </section>
+      </div>}
+      {error != null && <div className="max-h-[30%] overflow-auto px-5"><ErrorNotice title={rows ? '修复失败' : '读取失败'} intent={rows ? 'mutation' : 'read'} error={error} /></div>}
     </CenteredModal>
   </>
 }

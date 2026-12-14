@@ -10,10 +10,11 @@ function updateModalInteraction() {
 }
 
 /** 居中弹窗共用外壳：遮罩、开关过渡、标题、关闭图标与焦点管理。 */
-export function CenteredModal({ open: requestedOpen, title, titleSuffix, subtitle, ariaLabel, onClose, closeDisabled = false, restoreFocus = true, initialFocusRef, widthClassName = 'w-[480px]', scrollBody = true, bodyPadding = true, compactHeader = false, fadeOnly = false, footer, children }: {
+export function CenteredModal({ open: requestedOpen, title, titleSuffix, subtitle, headerActions, ariaLabel, onClose, closeDisabled = false, restoreFocus = true, initialFocusRef, widthClassName = 'w-[480px]', scrollBody = true, bodyPadding = true, compactHeader = false, fadeOnly = false, footer, children }: {
   open: boolean
   title?: string
   titleSuffix?: ReactNode
+  headerActions?: ReactNode
   subtitle?: ReactNode
   ariaLabel?: string
   onClose: () => void
@@ -149,7 +150,8 @@ export function CenteredModal({ open: requestedOpen, title, titleSuffix, subtitl
             {(title || titleSuffix) && <h2 id={titleId} className="text-base font-semibold leading-6 wrap-anywhere">{title}{titleSuffix}</h2>}
             {subtitle && <div className="mt-0.5 text-sm leading-5 text-ink-2">{subtitle}</div>}
           </div>}
-          <button type="button" className="ml-auto grid size-8 shrink-0 place-items-center rounded-lg text-ink-2 hover:bg-fill hover:text-ink-1 focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-45" onClick={close} disabled={closeDisabled} aria-label="关闭"><X size={18} aria-hidden="true" /></button>
+          {headerActions && <div className="ml-auto flex shrink-0 items-center">{headerActions}</div>}
+          <button type="button" className={`grid size-8 shrink-0 place-items-center rounded-lg text-ink-2 hover:bg-fill hover:text-ink-1 focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-45 ${headerActions ? '' : 'ml-auto'}`} onClick={close} disabled={closeDisabled} aria-label="关闭"><X size={18} aria-hidden="true" /></button>
         </div>
         <div className={`min-h-0 flex-1 ${bodyPadding ? 'px-4 pt-4 pb-2 sm:px-5' : ''} ${scrollBody ? 'overflow-y-auto overscroll-contain' : 'flex flex-col overflow-hidden'}`}>{present && children}</div>
         {present && footer && <div className="shrink-0">{footer}</div>}
