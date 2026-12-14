@@ -23,14 +23,14 @@ export function TradeCheck({ checked, label, disabled, toggle }: {
 export function StatementToolbar({ repair, disabled }: { repair: Repair; disabled: boolean }) {
   const { ready, day, total, dates, available, complete, running, pending, progress: { done, missing, skipped, conflicts }, error } = repair
   const started = running || pending || done > 0 || !!error
-  const label = complete ? '核对完成' : pending ? running ? '正在获取' : '正在停止' : !ready ? '等待连接' : running ? '正在获取' : '已暂停'
+  const label = complete ? '核对完成' : pending ? running ? '正在获取' : '正在停止' : !repair.canQuery ? '等待连接' : running ? '正在获取' : '已暂停'
   return <section className="mt-auto space-y-2.5 border-t border-line px-1 pt-3 text-xs text-ink-2">
     <div className="flex items-center gap-1 font-medium text-ink-1">从结算单获取
-      <Tooltip arrow content="从结束日期逐个交易日倒查。勾选核对结果后，点击「保存并重算」生效。">
+      <Tooltip arrow content="优先读本地，离线只核对已下载日期。勾选核对结果后，点击「保存并重算」生效。">
         <button type="button" aria-label="结算单获取说明" className="grid size-6 place-items-center rounded-md text-ink-3 hover:bg-fill"><Info size={14} /></button>
       </Tooltip>
     </div>
-    {total > 0 && <div role="group" aria-label="结算单查询区间" className="grid grid-cols-[auto_1fr] items-center gap-2">
+    {available.length > 0 && <div role="group" aria-label="结算单查询区间" className="grid grid-cols-[auto_1fr] items-center gap-2">
       <span>开始</span>
       <DatePicker ariaLabel="结算单开始日期" value={dates.from} max={dates.to} availableDays={available}
         disabled={disabled || started} onChange={from => repair.setDates({ ...dates, from })} />
@@ -39,8 +39,9 @@ export function StatementToolbar({ repair, disabled }: { repair: Repair; disable
         disabled={disabled || started} onChange={to => repair.setDates({ ...dates, to })} />
     </div>}
     <div role="status" className="flex justify-between tabular-nums">
-      {started ? <><span>{label}</span><span>{done} / {total}</span></> : total ? `共 ${total} 个交易日` : '无可用交易日'}
+      {started ? <><span>{label}</span><span>{done} / {total}</span></> : repair.rangeCount ? `本地 ${repair.localCount} / ${repair.rangeCount} 天` : '无可用交易日'}
     </div>
+    {!ready && !started && repair.rangeCount > repair.localCount && <p className="text-ink-3">离线仅核对本地，连接后可补齐。</p>}
     {started && <>
       <div role="progressbar" aria-label="结算单倒查进度" aria-valuemin={0} aria-valuemax={total} aria-valuenow={done}
         className="h-1 overflow-hidden rounded-full bg-fill">
@@ -54,9 +55,9 @@ export function StatementToolbar({ repair, disabled }: { repair: Repair; disable
       </div>
     </>}
     {error && <p role="alert" className="break-words text-warn">{error}
-      <button type="button" className="ml-1 min-h-7 text-accent hover:underline disabled:opacity-45" disabled={disabled || !ready} onClick={repair.skip}>跳过当天</button>
+      <button type="button" className="ml-1 min-h-7 text-accent hover:underline disabled:opacity-45" disabled={disabled} onClick={repair.skip}>跳过当天</button>
     </p>}
-    {(!complete || !started) && <button type="button" disabled={disabled || !total || (!running && (!ready || pending))}
+    {(!complete || !started) && <button type="button" disabled={disabled || !total || (!running && (!repair.canQuery || pending))}
       onClick={running ? repair.stop : repair.start}
       className="flex min-h-8 w-full items-center justify-center gap-1.5 rounded-lg border border-line bg-surface font-medium text-accent hover:bg-fill focus-visible:outline-accent disabled:opacity-45">
       {running ? <Square size={12} /> : <Download size={14} />}{running ? '停止' : error ? '重试' : started ? '继续查询' : '开始获取'}

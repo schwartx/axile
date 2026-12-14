@@ -1,4 +1,4 @@
-//! CTP 结算单正文解析。只读取逐笔成交表，避免重复计入合计和持仓明细。
+//! CTP 结算单正文解析。资金状况与逐笔成交分开读取，避免重复计入。
 use crate::{analysis::failure, error::AnalysisError};
 use regex::Regex;
 use std::sync::LazyLock;
@@ -135,4 +135,21 @@ pub fn trades(day: &str, currency: &str, content: &str) -> Result<Vec<Trade>, An
         }
     }
     Ok(rows)
+}
+
+// 只接受资金状况中的日净额，不把出入金明细的单行或合计再算一次。
+pub(crate) fn net_transfer(content: &str) -> Option<f64> {
+    static TRANSFER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?:^|\s)(?:净?出\s*入\s*金|当日存取合计)\s*(?:[A-Za-z /&()]+)?[：:]\s*([+-]?(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.[0-9]+)?)(?:\s|$)"
+        ).unwrap()
+    });
+    let mut amounts = content
+        .lines()
+        .skip_while(|line| !line.trim().starts_with("资金状况"))
+        .take_while(|line| !line.trim().starts_with('|'))
+        .filter_map(|line| TRANSFER.captures(line))
+        .filter_map(|m| number(&m[1]));
+    let value = amounts.next()?;
+    amounts.next().is_none().then_some(value)
 }

@@ -39,7 +39,7 @@ fn audit(c: &Connection, before: &Value, now: i64) -> Result<(), AnalysisError> 
         params![before["id"].as_i64(), before.to_string(), now]).map_err(analysis::sql)?;
     Ok(())
 }
-fn changed(c: &Connection, account: i64) -> Result<(), AnalysisError> {
+pub(crate) fn changed(c: &Connection, account: i64) -> Result<(), AnalysisError> {
     c.execute(
         "INSERT INTO account_analysis(account_id) VALUES(?1) ON CONFLICT DO NOTHING",
         [account],
@@ -80,14 +80,92 @@ fn revision(before: &Value, request: &Value) -> Result<(), AnalysisError> {
     }
     Ok(())
 }
+fn statement_active(c: &Connection, account: i64, time: i64) -> Result<bool, AnalysisError> {
+    let day = time_us::local_datetime(time).map_err(invalid)?.date();
+    c.query_row("SELECT EXISTS(SELECT 1 FROM account_cash_flow WHERE account_id=?1 AND external_id=?2 AND status='active')",
+        params![account,format!("ctp-settlement:{day}")],|r|r.get(0)).map_err(analysis::sql)
+}
+
+pub(crate) fn statement_item(
+    c: &Connection,
+    account: i64,
+    day: &str,
+    amount: f64,
+) -> Result<Option<Value>, AnalysisError> {
+    let start = time_us::parse(&format!("{day}T00:00:00+08:00")).map_err(invalid)?;
+    let (count, net, pending): (i64, f64, i64) = c
+        .query_row(
+            "SELECT count(*), coalesce(sum(CASE WHEN status='pending' THEN 0
+            WHEN direction='deposit' THEN amount ELSE -amount END),0.0),
+            count(*) FILTER(WHERE status='pending')
+         FROM account_cash_flow WHERE account_id=?1 AND occurred_at_us>=?2
+           AND occurred_at_us<?3 AND status!='void'",
+            params![account, start, start + 86_400_000_000_i64],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .map_err(analysis::sql)?;
+    if pending == 0 && (net * 100.0).round() == (amount * 100.0).round() {
+        return Ok(None);
+    }
+    Ok(Some(
+        json!({"kind":"flow","day":day,"key":format!("ctp-settlement:{day}"),"amount":amount,
+        "previous":(count>0).then_some(net),"conflict":count>0}),
+    ))
+}
+
+pub(crate) fn apply_statement(
+    c: &Connection,
+    account: i64,
+    item: &Value,
+    now: i64,
+) -> Result<(), AnalysisError> {
+    let day = text(item, "day")?;
+    if item["conflict"] == true {
+        return Err(invalid("当日已有流水，请先在出入金中核对"));
+    }
+    let amount = item["amount"]
+        .as_f64()
+        .ok_or_else(|| invalid("净出入金无效"))?;
+    let time = time_us::parse(&format!("{day}T15:15:00+08:00")).map_err(invalid)?;
+    if time > now {
+        return Err(invalid("不能提前计入日终净出入金"));
+    }
+    let key = format!("ctp-settlement:{day}");
+    let direction = if amount > 0.0 { "deposit" } else { "withdraw" };
+    let previous = analysis::rows(
+        c,
+        "SELECT * FROM account_cash_flow WHERE account_id=?1 AND external_id=?2",
+        &[&account, &key],
+    )?
+    .pop();
+    if let Some(before) = previous {
+        if before["status"] != "void" {
+            return Err(invalid("当日结算单已计入"));
+        }
+        audit(c, &before, now)?;
+        c.execute("UPDATE account_cash_flow SET amount=?1,direction=?2,status='active',revision=revision+1,updated_at_us=?3 WHERE id=?4",
+          params![amount.abs(),direction,now,before["id"].as_i64()]).map_err(analysis::sql)?;
+    } else {
+        c.execute("INSERT INTO account_cash_flow(account_id,direction,amount,occurred_at_us,source,external_id,status,note,created_at_us,updated_at_us)
+          VALUES(?1,?2,?3,?4,'channel',?5,'active','结算单净出入金，按日终估算',?6,?6)",
+          params![account,direction,amount.abs(),time,key,now]).map_err(analysis::sql)?;
+    }
+    Ok(())
+}
+
 fn manual_status(
     c: &Connection,
     account: i64,
     direction: &str,
     amount: f64,
+    time: i64,
 ) -> Result<&'static str, AnalysisError> {
-    let duplicate: bool=c.query_row("SELECT EXISTS(SELECT 1 FROM account_cash_flow WHERE account_id=?1 AND source='channel' AND status='active' AND direction=?2 AND amount=?3)",params![account,direction,amount],|r|r.get(0)).map_err(analysis::sql)?;
-    Ok(if duplicate { "pending" } else { "active" })
+    let duplicate: bool=c.query_row("SELECT EXISTS(SELECT 1 FROM account_cash_flow WHERE account_id=?1 AND source='channel' AND external_id NOT LIKE 'ctp-settlement:%' AND status='active' AND direction=?2 AND amount=?3)",params![account,direction,amount],|r|r.get(0)).map_err(analysis::sql)?;
+    Ok(if duplicate || statement_active(c, account, time)? {
+        "pending"
+    } else {
+        "active"
+    })
 }
 pub(crate) fn create(
     c: &Connection,
@@ -96,7 +174,7 @@ pub(crate) fn create(
     now: i64,
 ) -> Result<Value, AnalysisError> {
     let (direction, amount, time, note) = checked(r, now)?;
-    let status = manual_status(c, account, direction, amount)?;
+    let status = manual_status(c, account, direction, amount, time)?;
     c.execute("INSERT INTO account_cash_flow(account_id,direction,amount,occurred_at_us,source,status,note,created_at_us,updated_at_us) VALUES(?1,?2,?3,?4,'manual',?7,?5,?6,?6)", params![account,direction,amount,time,note,now,status]).map_err(analysis::sql)?;
     let result = row(c, account, c.last_insert_rowid())?;
     changed(c, account)?;
@@ -110,7 +188,7 @@ fn edit(c: &Connection, account: i64, r: &Value, now: i64) -> Result<Value, Anal
         return Err(invalid("只能修改有效的手工流水"));
     }
     let (direction, amount, time, note) = checked(r, now)?;
-    let status = manual_status(c, account, direction, amount)?;
+    let status = manual_status(c, account, direction, amount, time)?;
     audit(c, &before, now)?;
     c.execute("UPDATE account_cash_flow SET direction=?2,amount=?3,occurred_at_us=?4,note=?5,status=?7,revision=revision+1,updated_at_us=?6 WHERE id=?1", params![id,direction,amount,time,note,now,status]).map_err(analysis::sql)?;
     changed(c, account)?;
@@ -124,6 +202,9 @@ fn resolve(c: &Connection, account: i64, r: &Value, now: i64) -> Result<Value, A
     if op == "confirm" || op == "link" {
         if before["status"] != "pending" {
             return Err(invalid("流水无需核对"));
+        }
+        if statement_active(c, account, before["occurred_at_us"].as_i64().unwrap())? {
+            return Err(invalid("请先撤销当日结算单净额，再确认逐笔流水"));
         }
         if op == "link" {
             let manual = row(c, account, integer(r, "manual_id")?)?;
@@ -186,7 +267,7 @@ fn sync_one(c: &Connection, account: i64, r: &Value, now: i64) -> Result<bool, A
         return Ok(true);
     }
     let duplicate: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM account_cash_flow WHERE account_id=?1 AND source='manual' AND status='active' AND direction=?2 AND amount=?3)",params![account,direction,amount],|row|row.get(0)).map_err(analysis::sql)?;
-    c.execute("INSERT INTO account_cash_flow(account_id,direction,amount,occurred_at_us,source,external_id,status,note,created_at_us,updated_at_us) VALUES(?1,?2,?3,?4,'channel',?5,?6,?7,?8,?8)",params![account,direction,amount,time,external,if cancelled {"void"} else if duplicate {"pending"} else {"active"},note,now]).map_err(analysis::sql)?;
+    c.execute("INSERT INTO account_cash_flow(account_id,direction,amount,occurred_at_us,source,external_id,status,note,created_at_us,updated_at_us) VALUES(?1,?2,?3,?4,'channel',?5,?6,?7,?8,?8)",params![account,direction,amount,time,external,if cancelled {"void"} else if duplicate || statement_active(c,account,time)? {"pending"} else {"active"},note,now]).map_err(analysis::sql)?;
     Ok(true)
 }
 fn write(c: &Connection, account: i64, r: &Value) -> Result<Value, AnalysisError> {
@@ -292,14 +373,16 @@ pub fn operation(path: &str, r: &Value) -> Result<Value, AnalysisError> {
 pub(crate) struct Flow {
     pub time: i64,
     pub amount: f64,
+    statement: bool,
 }
 pub(crate) fn load(c: &Connection, account: i64) -> Result<Vec<Flow>, AnalysisError> {
-    let mut s=c.prepare("SELECT occurred_at_us,CASE direction WHEN 'deposit' THEN amount ELSE -amount END FROM account_cash_flow WHERE account_id=?1 AND status='active' ORDER BY occurred_at_us,id").map_err(analysis::sql)?;
+    let mut s=c.prepare("SELECT occurred_at_us,CASE direction WHEN 'deposit' THEN amount ELSE -amount END,coalesce(external_id LIKE 'ctp-settlement:%',0) FROM account_cash_flow WHERE account_id=?1 AND status='active' ORDER BY occurred_at_us,id").map_err(analysis::sql)?;
     let rows = s
         .query_map([account], |r| {
             Ok(Flow {
                 time: r.get(0)?,
                 amount: r.get(1)?,
+                statement: r.get(2)?,
             })
         })
         .map_err(analysis::sql)?;
@@ -449,7 +532,24 @@ pub(crate) fn adjust(
     account: i64,
     points: &mut [Value],
 ) -> Result<Value, AnalysisError> {
-    let flows = load(c, account)?;
+    let mut flows = load(c, account)?;
+    // 日终权益沿用当天最后一次实际观测时间，可能早于 15:15。净额应落到同一绩效点。
+    if flows.iter().any(|f| f.statement) {
+        let closes: HashMap<_, _> = points
+            .iter()
+            .filter_map(|p| Some((p["date"].as_str()?, p)))
+            .collect();
+        for flow in flows.iter_mut().filter(|f| f.statement) {
+            let day = time_us::local_datetime(flow.time)
+                .map_err(invalid)?
+                .date()
+                .to_string();
+            if let Some(point) = closes.get(day.as_str()) {
+                flow.time = timestamp(point, "observed_at")?;
+            }
+        }
+        flows.sort_by_key(|f| f.time);
+    }
     let pending: i64 = c
         .query_row(
             "SELECT count(*) FROM account_cash_flow WHERE account_id=?1 AND status='pending'",
@@ -547,6 +647,20 @@ mod tests {
         assert_eq!(later["unavailable_reason"], "cash_flow");
     }
 
+    #[test]
+    fn settlement_deposit_does_not_become_profit_before_1515() {
+        let c = crate::migrations::test_database();
+        let item = json!({"day":"2026-11-27","amount":20000.0});
+        let now = time_us::parse("2026-11-27T16:00:00+08:00").unwrap();
+        let mut points = [
+            json!({"date":"2026-11-26","observed_at":"2026-11-26T15:00:00+08:00","account_equity":100000.0}),
+            json!({"date":"2026-11-27","observed_at":"2026-11-27T14:58:00+08:00","account_equity":121000.0}),
+        ];
+        apply_statement(&c, 1, &item, now).unwrap();
+        adjust(&c, 1, &mut points).unwrap();
+        assert_eq!(points[1]["account_daily_return"], 0.01);
+    }
+
     fn deposit(c: &Connection, at: &str, amount: f64) {
         c.execute(
             "INSERT INTO account_cash_flow(account_id,direction,amount,occurred_at_us,
@@ -561,10 +675,12 @@ mod tests {
     fn full_withdrawal_then_deposit_keeps_cumulative_returns() {
         let flows = [
             Flow {
+                statement: false,
                 time: time_us::parse("2026-01-02T09:00:00+08:00").unwrap(),
                 amount: -100.0,
             },
             Flow {
+                statement: false,
                 time: time_us::parse("2026-01-02T21:00:00+08:00").unwrap(),
                 amount: 100.0,
             },

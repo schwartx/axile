@@ -208,7 +208,9 @@ export function queryTradeCandidates(id: number, version: string, range: Perform
 
 export interface SettlementItem {
   id: string
-  kind: 'asset' | 'fee' | 'trade'
+  kind: 'asset' | 'fee' | 'trade' | 'flow'
+  downloaded_at_us: number
+  conflict?: boolean
   day: string
   key: string
   amount: number
@@ -219,7 +221,7 @@ export interface SettlementItem {
   volume: number
 }
 
-export interface StatementScope { preview_id?: string; settlement_days: string[] }
+export interface StatementScope { preview_id?: string; settlement_days: string[]; local_days?: string[] }
 
 export function previewStatement(id: number, chart: AnalysisChart, preview_id: string, day: string, signal: AbortSignal) {
   return apiSend<{ found: boolean; items: SettlementItem[]; conflicts: number }>('POST', `/account/analysis/${id}/settlement-preview`,

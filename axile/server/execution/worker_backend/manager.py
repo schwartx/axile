@@ -1225,6 +1225,10 @@ class WorkerBackendManager:
             if response.error is not None and response.error.type == "timeout_error":
                 raise TimeoutError("CTP 柜台查询超时")
             raise WorkerBackendExecutionError.from_payload(response.error, "CTP 柜台查询失败")
+        if command == "query_settlement_info":
+            from axile.server.ctp_statements import archive_statements
+
+            await archive_statements(account, response.output_payload)
         return response.output_payload
 
     async def get_account_cash_flows(self, account: AccountContext) -> list[dict]:

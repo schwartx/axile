@@ -40,8 +40,10 @@ fn idle(c: &Connection) -> Result<(), AnalysisError> {
     Ok(())
 }
 fn excluded(t: &str) -> bool {
-    matches!(t, "alembic_version" | "axon_alembic_version")
-        || t.starts_with("analysis_")
+    matches!(
+        t,
+        "alembic_version" | "axon_alembic_version" | "ctp_settlement_statement"
+    ) || t.starts_with("analysis_")
         || t == "account_analysis"
         || t.starts_with("account_connection")
         || t.starts_with("accountruntime")
@@ -129,7 +131,8 @@ fn export_snapshot(path: &str, request: &Value) -> Result<Value, AnalysisError> 
     }
     snapshot_file(Path::new(path), target)?;
     let c = Connection::open(target).map_err(err)?;
-    c.execute_batch("PRAGMA foreign_keys=ON; BEGIN IMMEDIATE")
+    // 原文可能属于已删除的账户，清除快照中的正文和残留页，保留已采用的账户事实。
+    c.execute_batch("PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON; BEGIN IMMEDIATE; DELETE FROM ctp_settlement_statement")
         .map_err(err)?;
     let start = request["start_us"].as_i64().unwrap_or(0);
     let end = request["end_us"]

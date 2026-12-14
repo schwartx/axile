@@ -1,4 +1,5 @@
-import { ArrowLeftRight, ChartCandlestick, Info, ReceiptText, RefreshCw, Search, Wallet } from 'lucide-react'
+import { FlowReview } from '@/features/channels/ctp/StatementFlows'
+import { HandCoins, ArrowLeftRight, ChartCandlestick, Info, ReceiptText, RefreshCw, Search, Wallet } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { CenteredModal } from '@/components/ui/CenteredModal'
 import { StepperNumberInput } from '@/components/ui/StepperNumberInput'
@@ -16,10 +17,11 @@ import type { ChartSelection } from '@/features/history/chartModel'
 import { getPerformanceRepairs, queryTradeCandidates, type RepairTrade, savePerformanceRepairs, type AnalysisChart, type RepairRow } from '@/lib/api/performance'
 
 type Filter = 'missing' | 'corrected' | 'all'
-type Kind = 'quote' | 'asset' | 'fee' | 'trade'
+type Kind = 'quote' | 'asset' | 'fee' | 'trade' | 'flow'
 type TradeFilter = 'all' | 'pending' | 'saved'
 const repairTypes = [
   { value: 'asset', label: '账户资产', icon: Wallet },
+  { value: 'flow', label: '出入金', icon: HandCoins },
   { value: 'fee', label: '手续费', icon: ReceiptText },
   { value: 'trade', label: '成交', icon: ArrowLeftRight },
   { value: 'quote', label: '行情', icon: ChartCandlestick },
@@ -27,7 +29,7 @@ const repairTypes = [
 const PAGE_SIZE = 80
 
 function availableTypes(rows: RepairRow[], external: RepairTrade[] | null) {
-  return repairTypes.filter(item => item.value === 'trade' ? external !== null : item.value !== 'fee' || external !== null || rows.some(row => row.fee_key))
+  return repairTypes.filter(item => item.value === 'trade' || item.value === 'flow' ? external !== null : item.value !== 'fee' || external !== null || rows.some(row => row.fee_key))
 }
 
 function quoteTime(time: string) {
@@ -95,6 +97,7 @@ export function ManualQuotePanel({ chart, accountId, accountName, symbol, select
     } catch (cause) { if (!request.signal.aborted) setError(cause) }
     finally { if (!request.signal.aborted) setQuerying(false) }
   }
+  const flows = kind === 'flow'
   const assets = kind === 'asset'
   const fees = kind === 'fee'
   const field = fees ? '手续费' : assets ? '资产' : '价格'
@@ -211,7 +214,7 @@ export function ManualQuotePanel({ chart, accountId, accountName, symbol, select
       footer={<div className="flex flex-wrap items-center justify-end gap-2 border-t border-line px-5 py-3 text-sm">
         <span role="status" className="mr-auto text-xs text-ink-2">{invalidEdit ? <span className="text-warn">{invalidEdit.row.fee_key ? '请填写有效手续费' : invalidEdit.row.symbol ? '行情须为正数' : '请填写有效资产金额'}</span>
           : conflict ? <span className="text-warn">同一笔成交不能重复补录或同时撤销，请取消其中一项</span>
-          : count ? <>待保存 <b className="text-accent">{count}</b> 条{revoked > 0 && <span className="text-warn"> · 含撤销 {revoked} 条</span>}</> : '仅修正历史绩效，保留原始记录'}</span>
+          : count ? <>待保存 <b className="text-accent">{count}</b> 条{revoked > 0 && <span className="text-warn"> · 含撤销 {revoked} 条</span>}</> : '出入金计入账户流水，其他修正仅用于历史绩效'}</span>
         <button disabled={saving} onClick={close} className="rounded-lg border border-line px-4 py-2 text-ink-2 hover:bg-fill">取消</button>
         <button disabled={!canSave} onClick={() => void save()} className="rounded-lg bg-neutral-solid px-4 py-2 font-semibold text-on-neutral disabled:opacity-45">{saving ? '保存中…' : '保存并重算'}</button>
       </div>}>
@@ -239,6 +242,7 @@ export function ManualQuotePanel({ chart, accountId, accountName, symbol, select
               <h3 className="text-base font-semibold">{title}</h3>
               <span className="text-xs tabular-nums text-ink-3">{shown} 条</span>
               <Tooltip arrow content={trades ? '柜台仅查询当日成交。结算单补录只有交易日，不生成盘中成交点。撤销在保存后生效。'
+                : flows ? '按交易日核对账户出入金。保存后写入账户流水，日净额按日终估算。'
                 : fees ? '手工修正按同一次执行、合约及开平方向合计，优先于逐笔结算费用。'
                 : assets ? '结算单只补日终权益，保留盘中资产快照。' : '手工修正仅用于历史绩效重算。'}>
                 <button type="button" aria-label={title + '修复说明'} className="grid size-6 place-items-center rounded-md text-ink-3 hover:bg-fill"><Info size={14} /></button>
@@ -246,12 +250,12 @@ export function ManualQuotePanel({ chart, accountId, accountName, symbol, select
             </div>
             <label className="ml-auto flex h-8 w-56 max-w-full items-center gap-2 rounded-lg border border-line bg-field px-2.5 focus-within:border-accent">
               <Search size={14} className="shrink-0 text-ink-3" />
-              <input type="search" aria-label="搜索修复记录" placeholder={assets ? '搜索日期或时间' : trades || review ? '搜索合约、成交编号或日期' : '搜索合约、日期或时间'} value={search}
+              <input type="search" aria-label="搜索修复记录" placeholder={assets || flows ? '搜索日期或时间' : trades || review ? '搜索合约、成交编号或日期' : '搜索合约、日期或时间'} value={search}
                 onChange={event => { setSearch(event.target.value); setPage(0) }} className="min-w-0 flex-1 bg-transparent text-ink-1 outline-none" />
             </label>
             {trades ? <Segmented<TradeFilter> size="sm" className="min-h-8" ariaLabel="成交状态" value={tradeFilter} onChange={setTradeFilter}
               options={[{ value: 'all', label: '全部' }, { value: 'pending', label: '待补录' }, { value: 'saved', label: '已补录' }]} />
-              : <Segmented<Filter | 'review'> size="sm" className="min-h-8" ariaLabel="数据状态" value={review ? 'review' : filter}
+              : !flows && <Segmented<Filter | 'review'> size="sm" className="min-h-8" ariaLabel="数据状态" value={review ? 'review' : filter}
                 options={[...(items.length ? [{ value: 'review' as const, label: '结算单待核对' }] : []),
                   { value: 'all', label: '全部记录' }, { value: 'missing', label: '缺失' }, { value: 'corrected', label: '已修正' }]}
                 onChange={v => { setRegular(v !== 'review' && items.length > 0); if (v !== 'review') setFilter(v); setPage(0) }} />}
@@ -266,7 +270,9 @@ export function ManualQuotePanel({ chart, accountId, accountName, symbol, select
           <div key={`${kind}:${filter}:${tradeFilter}:${review}:${page}:${search}`} className="quiet-scrollbar isolate min-h-0 flex-1 overflow-auto overscroll-contain border-t border-line text-[13px] tabular-nums
             [&_table]:whitespace-nowrap [&_thead]:sticky [&_thead]:top-0 [&_thead]:z-10 [&_thead]:bg-dialog [&_thead]:text-xs [&_thead]:text-ink-2
             [&_th]:h-10 [&_th]:px-2 [&_th]:font-normal [&_td]:h-11 [&_td]:px-2 [&_tr]:border-b [&_tr]:border-line [&_tbody_tr:hover]:bg-fill">
-            {!shown ? <p className="py-12 text-center text-sm text-ink-3">{search ? '没有匹配记录' : trades ? tradeFilter === 'pending' ? '暂无待补录成交' : '暂无成交记录' : filter === 'missing' ? '当前范围没有缺失记录' : '暂无记录'}</p>
+            {!shown ? <p className="py-12 text-center text-sm text-ink-3">{search ? '没有匹配记录' : flows ? '从结算单获取后，这里显示需核对的净出入金' : trades ? tradeFilter === 'pending' ? '暂无待补录成交' : '暂无成交记录' : filter === 'missing' ? '当前范围没有缺失记录' : '暂无记录'}</p>
+              : flows ? <FlowReview rows={statements} checked={statements.filter(i => repair.checked.includes(i.id))} busy={saving}
+                  onChange={selected => { repair.toggle(statements, false); repair.toggle(selected, true) }} />
               : trades ? <table className="w-full text-left" aria-label="成交明细">
                 <thead><tr>
                   {pending.length > 0 && <th className="w-10"><TradeCheck label="全选待补录成交" disabled={saving || querying}

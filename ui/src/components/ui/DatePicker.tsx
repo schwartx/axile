@@ -15,11 +15,12 @@ interface Props {
   className?: string
   /** 提供可选日期时，使用只允许从日历选值的紧凑触发器。 */
   availableDays?: readonly string[]
+  markedDays?: readonly string[]
 }
 const ICON_BUTTON = 'inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-md text-ink-3 outline-none hover:bg-fill hover:text-ink-1 focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-default disabled:opacity-30'
 
 /** 主题日历：popover 顶层避免裁剪，DOM 留在原表单中，沿用弹窗的焦点管理。 */
-export function DatePicker({ value, onChange, ariaLabel, describedBy, min, max, shortcut, disabled, required, className = '', availableDays }: Props) {
+export function DatePicker({ value, onChange, ariaLabel, describedBy, min, max, shortcut, disabled, required, className = '', availableDays, markedDays }: Props) {
   const id = useId()
   const root = useRef<HTMLDivElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
@@ -151,12 +152,12 @@ export function DatePicker({ value, onChange, ariaLabel, describedBy, min, max, 
       <table role="grid" aria-label={monthLabel} className="w-full table-fixed border-separate border-spacing-0 text-center text-xs">
         <thead><tr>{['一', '二', '三', '四', '五', '六', '日'].map(day => <th key={day} scope="col" className="h-8 font-normal text-ink-3">{day}</th>)}</tr></thead>
         <tbody>{Array.from({ length: 6 }, (_, week) => <tr key={week}>{days.slice(week * 7, week * 7 + 7).map(day => <td key={day} aria-selected={day === value} className="p-0.5">
-          <button type="button" data-day={day} aria-label={day} aria-current={day === today ? 'date' : undefined}
+          <button type="button" data-day={day} aria-label={markedDays?.includes(day) ? day + ' 已下载' : day} aria-current={day === today ? 'date' : undefined}
             tabIndex={day === active ? 0 : -1} disabled={!allowed(day)}
             onFocus={() => setActive(day)} onClick={() => choose(day)}
             className={'num flex h-8 min-w-0! w-full cursor-pointer items-center justify-center rounded-md outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1 focus-visible:ring-offset-surface disabled:cursor-default disabled:opacity-25 '
               + (day === value ? 'bg-accent-soft font-medium text-accent' : 'hover:bg-fill ' + (day.slice(0, 7) === month ? 'text-ink-1' : 'text-ink-3'))}>
-            <span className={day === today && day !== value ? 'border-b border-accent' : ''}>{Number(day.slice(8))}</span>
+            <span className={markedDays?.includes(day) ? 'font-semibold text-accent underline underline-offset-4' : day === today && day !== value ? 'border-b border-accent' : ''}>{Number(day.slice(8))}</span>
           </button>
         </td>)}</tr>)}</tbody>
       </table>
