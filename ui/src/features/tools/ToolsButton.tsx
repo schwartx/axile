@@ -47,29 +47,39 @@ function ChannelToolbox({ accountId, tools }: { accountId: number; tools: Accoun
   const tabPanelId = `${id}-tab-panel`
   const triggerRef = useRef<HTMLButtonElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
+  const contentRef = useRef<HTMLDivElement>(null)
   const drag = useRef<Point | null>(null)
   const [open, setOpen] = useState(false)
+  // x 记录右侧留白，宽度变化时关闭按钮保持原位。
   const [position, setPosition] = useState<Point | null>(null)
   const [tab, setTab] = useState(tools[0].value)
 
   useLayoutEffect(() => {
     const panel = panelRef.current
-    if (!open || !panel) return
+    const content = contentRef.current
+    if (!open || !panel || !content) return
     const focusTarget = panel.querySelector<HTMLElement>('[data-active-tool] [data-tool-autofocus]') ?? panel
     focusTarget.focus({ preventScroll: true })
     if (focusTarget instanceof HTMLInputElement) focusTarget.select()
+    // 内层按最终宽度排版，只让外框过渡，避免表格在动画中反复换行。
     const fit = () => {
-      const rect = panel.getBoundingClientRect()
-      const point = clampToViewport(rect, rect)
-      if (point.x !== rect.x || point.y !== rect.y) setPosition(point)
+      const rect = content.getBoundingClientRect()
+      const { right: edge, top } = panel.getBoundingClientRect()
+      panel.style.width = `${rect.width}px`
+      panel.style.height = `${rect.height}px`
+      const right = window.innerWidth - edge
+      const point = clampToViewport({ x: right, y: top }, rect)
+      if (point.x !== right || point.y !== top) setPosition(point)
     }
     fit()
     const observer = new ResizeObserver(fit)
-    observer.observe(panel)
+    observer.observe(content)
     window.addEventListener('resize', fit)
     return () => {
       observer.disconnect()
       window.removeEventListener('resize', fit)
+      panel.style.removeProperty('width')
+      panel.style.removeProperty('height')
     }
   }, [open])
 
@@ -89,50 +99,53 @@ function ChannelToolbox({ accountId, tools }: { accountId: number; tools: Accoun
     {createPortal(
       <div ref={panelRef} id={id} role="dialog" aria-modal={false} aria-label="工具箱" tabIndex={-1}
         hidden={!open}
-        className={`fixed z-30 ${open ? 'flex' : 'hidden'} max-h-[calc(100dvh-1rem)] w-[21rem] max-w-[calc(100vw-1rem)] flex-col overflow-hidden rounded-xl border border-border-strong bg-popover text-ink-1 shadow-[0_6px_18px_rgba(0,0,0,0.28)]`}
-        style={position ? { left: position.x, top: position.y } : { right: 20, top: (triggerRef.current?.getBoundingClientRect().bottom ?? 48) + 10 }}
+        className={`fixed z-30 ${open ? 'grid' : 'hidden'} grid-cols-[max-content] content-start justify-end overflow-clip rounded-xl ring-1 ring-inset ring-border-strong toolbox bg-popover text-ink-1 shadow-[0_6px_18px_rgba(0,0,0,0.28)]`}
+        style={position ? { right: position.x, top: position.y } : { right: 20, top: (triggerRef.current?.getBoundingClientRect().bottom ?? 48) + 10 }}
         onKeyDown={event => {
           if (event.key !== 'Escape' || event.defaultPrevented) return
           event.stopPropagation()
           close()
         }}>
-        <div className="flex shrink-0 items-center gap-2 border-b border-line px-2.5">
-          <div role="group" aria-label="移动工具窗" title="拖动或用方向键移动工具窗" tabIndex={0}
-            className="flex min-w-0 flex-1 cursor-grab touch-none select-none items-center gap-2 rounded-md py-1.5 active:cursor-grabbing"
-            onPointerDown={event => {
-              if (event.button !== 0 || !event.isPrimary || !panelRef.current) return
-              if (event.target instanceof Element && event.target.closest('button')) return
-              const rect = panelRef.current.getBoundingClientRect()
-              drag.current = { x: event.clientX - rect.x, y: event.clientY - rect.y }
-              event.currentTarget.setPointerCapture(event.pointerId)
-            }}
-            onPointerMove={event => {
-              if (!drag.current || !event.currentTarget.hasPointerCapture(event.pointerId) || !panelRef.current) return
-              setPosition(clampToViewport({ x: event.clientX - drag.current.x, y: event.clientY - drag.current.y }, panelRef.current.getBoundingClientRect()))
-            }}
-            onLostPointerCapture={() => { drag.current = null }}
-            onKeyDown={event => {
-              const delta = ARROWS[event.key]
-              if (event.target !== event.currentTarget || !delta || !panelRef.current) return
-              event.preventDefault()
-              const rect = panelRef.current.getBoundingClientRect()
-              setPosition(clampToViewport({ x: rect.x + delta.x, y: rect.y + delta.y }, rect))
-            }}>
-            <Wrench size={15} className="shrink-0 text-ink-3" aria-hidden />
-            <Segmented size="sm" ariaLabel="工具" panelId={tabPanelId} options={tools} value={tab} onChange={setTab} />
+        <div ref={contentRef} className="flex max-h-[calc(100dvh-1rem)] w-max min-w-[min(21rem,100vw-1rem)] max-w-[min(64rem,100vw-1rem)] flex-col">
+          <div className="flex shrink-0 items-center gap-2 border-b border-line px-2.5">
+            <div role="group" aria-label="移动工具窗" title="拖动或用方向键移动工具窗" tabIndex={0}
+              className="flex min-w-0 flex-1 justify-end cursor-grab touch-none select-none items-center gap-2 rounded-md py-1.5 active:cursor-grabbing"
+              onPointerDown={event => {
+                if (event.button !== 0 || !event.isPrimary || !panelRef.current) return
+                if (event.target instanceof Element && event.target.closest('button')) return
+                const rect = panelRef.current.getBoundingClientRect()
+                drag.current = { x: rect.right - event.clientX, y: event.clientY - rect.y }
+                event.currentTarget.setPointerCapture(event.pointerId)
+              }}
+              onPointerMove={event => {
+                if (!drag.current || !event.currentTarget.hasPointerCapture(event.pointerId) || !contentRef.current) return
+                setPosition(clampToViewport({ x: window.innerWidth - event.clientX - drag.current.x, y: event.clientY - drag.current.y }, contentRef.current.getBoundingClientRect()))
+              }}
+              onLostPointerCapture={() => { drag.current = null }}
+              onKeyDown={event => {
+                const delta = ARROWS[event.key]
+                if (event.target !== event.currentTarget || !delta || !panelRef.current) return
+                event.preventDefault()
+                const rect = panelRef.current.getBoundingClientRect()
+                setPosition(clampToViewport({ x: window.innerWidth - rect.right - delta.x, y: rect.y + delta.y }, rect))
+              }}>
+              <Wrench size={15} className="shrink-0 text-ink-3" aria-hidden />
+              <Segmented size="sm" className="max-[360px]:[&_button]:px-1" ariaLabel="工具" panelId={tabPanelId} options={tools} value={tab} onChange={setTab} />
+            </div>
+            <button type="button" aria-label="关闭工具箱" onClick={close}
+              className="grid h-7 w-7 cursor-pointer place-items-center rounded-chip text-ink-3 hover:bg-fill hover:text-ink-1">
+              <X size={16} aria-hidden />
+            </button>
           </div>
-          <button type="button" aria-label="关闭工具箱" onClick={close}
-            className="grid h-7 w-7 cursor-pointer place-items-center rounded-chip text-ink-3 hover:bg-fill hover:text-ink-1">
-            <X size={16} aria-hidden />
-          </button>
-        </div>
-        <div className="min-h-0 overflow-y-auto overscroll-contain p-3">
-          <div id={tabPanelId} role="tabpanel" aria-labelledby={`${tabPanelId}-${tab}`}>
-            {tools.map(({ value, panel: Tool }) => (
-              <div key={value} hidden={value !== tab} data-active-tool={value === tab ? '' : undefined}>
-                <Tool key={accountId} accountId={accountId} open={open && value === tab} />
-              </div>
-            ))}
+          <div className="min-h-0 overflow-y-auto overscroll-contain p-3">
+            <div className="grid grid-cols-1" id={tabPanelId} role="tabpanel" aria-labelledby={`${tabPanelId}-${tab}`}>
+              {tools.map(({ value, panel: Tool }) => (
+                <div key={value} inert={value !== tab} data-active-tool={value === tab ? '' : undefined}
+                  className={`col-start-1 row-start-1 min-w-0 self-start ${value === tab ? 'tool-enter' : 'hidden opacity-0 motion-safe:transition-[opacity,display] motion-safe:transition-discrete motion-safe:duration-75'}`}>
+                  <Tool key={accountId} accountId={accountId} open={open && value === tab} />
+                </div>
+              ))}
+            </div>
           </div>
         </div>
       </div>, document.body,

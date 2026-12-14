@@ -37,17 +37,27 @@ export function createTimeScale(mode: TimeScaleMode, rawAnchors: number[]): Time
 
 const dayStart = (day: string) => new Date(`${day}T00:00:00+08:00`).getTime()
 
-export function closedDaysBetween(start: number, end: number, ranges: CalendarRange[]): number {
-  let count = 0
+export interface ClosedGap { start: number; end: number; days: number }
+
+export function closedGaps(times: number[], ranges: CalendarRange[]): ClosedGap[] {
+  const gaps: ClosedGap[] = []
+  if (times.length < 2) return gaps
   for (const range of ranges) {
-    let day = dayStart(range.start)
     const last = dayStart(range.end)
-    while (day <= last) {
-      if (day >= start && day + 86_400_000 <= end) count++
-      day += 86_400_000
+    for (let day = dayStart(range.start); day <= last; day += 86_400_000) {
+      const index = bisect(times, day)
+      const end = day + 86_400_000
+      if (day < times[index] || end > times[index + 1]) continue
+      const previous = gaps.at(-1)
+      if (previous?.end === day) {
+        previous.end = end
+        previous.days++
+      } else {
+        gaps.push({ start: day, end, days: 1 })
+      }
     }
   }
-  return count
+  return gaps
 }
 
 export function closedRangeLabel(available: number, days: number, fullWidth: number, shortWidth: number): string {

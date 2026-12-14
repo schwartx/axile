@@ -1,3 +1,4 @@
+import { performanceUnits, type PerformanceUnit } from '@/features/history/performanceAmounts'
 import { ReturnCalendar } from '@/features/history/ReturnCalendar'
 import { ManualQuotePanel } from '@/features/history/ManualQuotePanel'
 import { PerformanceSymbolSelect, SymbolSideSelect } from '@/features/history/PerformanceSymbolSelect'
@@ -115,6 +116,7 @@ function AccountHistory({ accountId }: { accountId: number }) {
   const intervalId = useId()
   const settingsId = useId()
   const [range, setRange] = useState<RangeKey>(() => performanceViews.get(accountId)?.range ?? 'all')
+  const [unit, setUnit] = useState<PerformanceUnit>(() => loadPerformanceView(accountId).unit ?? 'rate')
   const [view, setView] = useState<'cumulative' | 'daily'>(() => performanceViews.get(accountId)?.view ?? 'cumulative')
   const [scale, setScale] = useState<TimeScaleMode>(() => performanceViews.get(accountId)?.scale ?? loadPerformanceView(accountId).scale ?? 'observations')
   const [selection, setSelection] = useState<ChartSelection>(() => {
@@ -171,8 +173,8 @@ function AccountHistory({ accountId }: { accountId: number }) {
   const restoreScroll = useRef(performanceViews.get(accountId)?.scroll ?? null)
   useEffect(() => {
     performanceViews.set(accountId, { ...performanceViews.get(accountId), range: displayedRange, view, scale, selection, markers, backtestMode })
-    savePerformanceView(accountId, { scale, markers, backtestMode })
-  }, [accountId, displayedRange, view, scale, selection, markers, backtestMode])
+    savePerformanceView(accountId, { unit, scale, markers, backtestMode })
+  }, [accountId, displayedRange, view, scale, selection, markers, backtestMode, unit])
   useEffect(() => {
     const main = document.querySelector('main.app-workspace')
     const save = () => {
@@ -411,13 +413,14 @@ function AccountHistory({ accountId }: { accountId: number }) {
                 }} />)}
             {intervalTimes.length < 2 && <p className="text-xs text-ink-3">至少需要两条有效观测才能选择区间。</p>}
           </div>
-          <div className="ml-auto flex items-center gap-1 @sm:gap-2">
+          <div className="ml-auto flex flex-wrap items-center justify-end gap-1 @sm:gap-2">
             {(chartSymbol || (chartData && chartData.observation_count >= 2 && chartData.points.length >= 2)) &&
               <div className="mr-1 flex items-center gap-1.5 text-xs @max-sm:[&>button]:scale-90"><span>成交点</span><Toggle on={markers} onClick={() => setMarkers(!markers)} ariaLabel="显示成交点" /></div>}
             {!chartSymbol && <fieldset>
               <legend className="sr-only">收益视图</legend><Segmented size="sm" className="[&_button]:min-h-6" value={view} options={VIEWS} onChange={setView} />
             </fieldset>}
-            {!chartSymbol && snapshot && <ReturnCalendar accountId={accountId} snapshot={snapshot} mode={backtestMode} trial={dirty} />}
+            {!chartSymbol && <Segmented size="sm" radio ariaLabel="绩效显示单位" value={unit} options={performanceUnits} onChange={setUnit} />}
+            {!chartSymbol && snapshot && <ReturnCalendar unit={unit} currency={item?.currency} accountId={accountId} snapshot={snapshot} mode={backtestMode} trial={dirty} />}
             <PerformanceRefresh busy={!!snapshot && reloading && !showingPreviousRange && !refreshError}
               disabled={saving || reloading || (!refreshError && (performance.checking || waitingForRange))}
               error={refreshError} retrying={retrying} onRefresh={() => void refresh()} />
@@ -467,7 +470,7 @@ function AccountHistory({ accountId }: { accountId: number }) {
           accountId={accountId} channel={account.data?.trade_channel ?? item?.trade_channel} showExecutions={markers}
           slippage={local.value} side={costSide}
           onInterval={(start, end) => setSelection({ kind: 'interval', start, end })} />
-        : <PerformanceChart expanded={expanded} quotePanel={quotePanel} accountId={accountId} rangeTarget={rangeTarget} snapshotId={snapshot.version} viewKey={`${accountId}:${displayedRange}`} data={chartData} executionIndex={snapshot.execution_index} externalTrades={snapshot.external_trades} daily={daily} backtestMode={backtestMode} scaleMode={scale} costs={costs} intervalCost={local.value?.summary ?? (intervalCosts.error || intervalCosts.loading ? null : intervalCosts.data?.summary ?? null)} onSelect={value => { setSelectionNotice(false); setSelection(value) }} selection={selection} slideInterval={slideInterval} portfolioNames={portfolioNames} showExecutions={markers} />}
+        : <PerformanceChart unit={unit} expanded={expanded} quotePanel={quotePanel} accountId={accountId} rangeTarget={rangeTarget} snapshotId={snapshot.version} viewKey={`${accountId}:${displayedRange}`} data={chartData} executionIndex={snapshot.execution_index} externalTrades={snapshot.external_trades} daily={daily} backtestMode={backtestMode} scaleMode={scale} costs={costs} intervalCost={local.value?.summary ?? (intervalCosts.error || intervalCosts.loading ? null : intervalCosts.data?.summary ?? null)} onSelect={value => { setSelectionNotice(false); setSelection(value) }} selection={selection} slideInterval={slideInterval} portfolioNames={portfolioNames} showExecutions={markers} />}
       </div>
       {costSymbol && <ErrorNotice intent="read" error={feeInputs.error ?? replay.error} title="品种回测读取失败" onRetry={refreshFeeInputs} variant="compact" />}
       <p role="status" className="text-xs leading-5 text-ink-2">{costSymbol === chartSymbol && contributionQuery && !replay.error && !feeInputs.error

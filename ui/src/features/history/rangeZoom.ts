@@ -19,7 +19,7 @@ export function rangeZoom(from: Viewport, to: Viewport, times: number[], mode: T
 }
 
 /** Show overlapping observations on the old basis until the target range is committed. */
-export function rangeReturnPoints(before: AnalysisChart['result']['points'], after: AnalysisChart['result']['points']) {
+export function rangeReturnPoints(before: AnalysisChart['result']['points'], after: AnalysisChart['result']['points'], monetary = false) {
   const old = new Map(before.map(point => [pointTime(point), point]))
   const shared = after.find(point => old.has(pointTime(point)))
   const previous = shared && old.get(pointTime(shared))
@@ -29,8 +29,9 @@ export function rangeReturnPoints(before: AnalysisChart['result']['points'], aft
     const result = { ...point }
     for (const key of keys) {
       const value = point[key], base = shared[key], oldValue = previous[key]
-      result[key] = value != null && base != null && base !== -1 && oldValue != null
-        ? (1 + value) * ((1 + oldValue) / (1 + base)) - 1 : null
+      if (value == null || base == null || oldValue == null) result[key] = null
+      else if (monetary) result[key] = value - base + oldValue
+      else result[key] = base === -1 ? null : (1 + value) * ((1 + oldValue) / (1 + base)) - 1
     }
     return result
   })

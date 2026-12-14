@@ -1,3 +1,4 @@
+import { amountPoints, signedAmount, type PerformanceUnit } from '@/features/history/performanceAmounts'
 import { ValueAxisZoom } from '@/components/viz/ValueAxisZoom'
 import { TimeSeriesChart, type CanvasFrame, type WindowMotion } from '@/components/viz/TimeSeriesChart'
 import { zoomTimeViewport } from '@/components/viz/chartCanvas'
@@ -26,7 +27,7 @@ import { returnColor, returnText } from '@/features/history/performance'
 import { bindingSelection, clampViewport, intervalReturn, intervalSelection, nearestIndex, navigationTimes as chartNavigationTimes, pointTime, precisePoints, reconcileSelection, timeLabel, type ChartSelection, type Viewport } from '@/features/history/chartModel'
 import { externalMarkers } from '@/features/history/externalTrades'
 import { tradeMarkerPoint, BINDING_HEIGHT, bindingAtObservation, bindingObservationSpan, chartLayout, dateWithWeekday, executionMarkerPoint, drawOverlay, drawScene, PLOT, plotBounds, plotRight, pointLabel, readCanvasTheme, seriesKeys, xPosition, xTime, type ChartScene } from '@/components/viz/performanceCanvas'
-import { closedDaysBetween, createTimeScale, type TimeScaleMode } from '@/features/history/timeScale'
+import { closedGaps, createTimeScale, type TimeScaleMode } from '@/features/history/timeScale'
 import { rangeExecutions, rangeReturnPoints, rangeZoom, type RangeTarget } from '@/features/history/rangeZoom'
 
 interface Props {
@@ -38,6 +39,7 @@ interface Props {
   data: AnalysisChart['result']
   executionIndex: AnalysisExecutionSummary[]
   externalTrades?: AnalysisChart['external_trades']
+  unit: PerformanceUnit
   daily: boolean
   backtestMode: BacktestMode
   scaleMode: TimeScaleMode
@@ -103,6 +105,11 @@ function ReadoutValue({ text, samples, className, signed = false, coverage = fal
   </span>
 }
 
+function amountReadoutValues(account: number | null | undefined, portfolio: number | null | undefined, currency: string) {
+  return [account, portfolio, account != null && portfolio != null ? portfolio - account : null]
+    .map(value => value != null && currency ? `${signedAmount(value)} ${currency}` : signedAmount(value))
+}
+
 function returnReadoutValues(account: number | null | undefined, portfolio: number | null | undefined) {
   return [returnText(account), returnText(portfolio), returnText(account != null && portfolio != null ? portfolio - account : null, 'pp')]
 }
@@ -125,11 +132,15 @@ export function PerformanceChart(props: Props) {
   return <CanvasPerformanceChart {...props} />
 }
 
-function CanvasPerformanceChart({ expanded, data, executionIndex, externalTrades, daily, backtestMode, scaleMode, costs, intervalCost, selection, slideInterval, rangeTarget, onSelect, portfolioNames, viewKey, accountId, snapshotId, showExecutions, quotePanel }: Props) {
+function CanvasPerformanceChart({ unit, expanded, data, executionIndex, externalTrades, daily, backtestMode, scaleMode, costs, intervalCost, selection, slideInterval, rangeTarget, onSelect, portfolioNames, viewKey, accountId, snapshotId, showExecutions, quotePanel }: Props) {
   const accountInfo = useDomainStore(s => s.accounts?.find(a => a.account_id === accountId))
   const descriptor = useChannelDescriptor(accountInfo?.trade_channel)
+  const currency = displayCurrencyUnit(accountInfo?.currency)
+  const monetary = unit === 'amount'
+  const amounts = useMemo(() => amountPoints(data), [data])
+  const plotData = useMemo(() => monetary ? { ...data, points: amounts } : data, [data, amounts, monetary])
   const times = useMemo(() => data.points.map(pointTime), [data.points])
-  const closedGapDays = useMemo(() => times.slice(0, -1).map((time, index) => closedDaysBetween(time, times[index + 1], data.calendar.closed_ranges)), [times, data.calendar.closed_ranges])
+  const calendarGaps = useMemo(() => closedGaps(times, data.calendar.closed_ranges), [times, data.calendar.closed_ranges])
   const timeScale = useMemo(() => createTimeScale(scaleMode, times), [scaleMode, times])
   const navigationTimes = useMemo(() => chartNavigationTimes(data.points, executionIndex), [data.points, executionIndex])
   const full = useMemo(() => ({ start: navigationTimes[0], end: navigationTimes[navigationTimes.length - 1] }), [navigationTimes])
@@ -148,7 +159,7 @@ function CanvasPerformanceChart({ expanded, data, executionIndex, externalTrades
   useEffect(() => { setPinned(null) }, [selection])
   useEffect(() => { setPinned(value => reconcileSelection(value, data.points, executionIndex)) }, [data.points, executionIndex])
   const [returnRange, setReturnRange] = useState<{ min: number; max: number } | null>(null)
-  useEffect(() => { setReturnRange(null) }, [daily])
+  useLayoutEffect(() => { setReturnRange(null) }, [daily, monetary])
   const [hover, setHover] = useState<number | null>(null)
   const keys = seriesKeys(daily, backtestMode)
   const comparisonKey = keys[1]
@@ -170,7 +181,7 @@ function CanvasPerformanceChart({ expanded, data, executionIndex, externalTrades
   const [draft, setDraft] = useState<ChartSelection>(null)
   const xAtTime = (time: number) => xPosition(time, size.width, viewport, timeScale)
   const container = useRef<HTMLDivElement>(null)
-  const tradingScene = useMemo<ChartScene>(() => ({ layout, hiddenSeries, data, executionIndex, times, width: size.width, viewport, daily, backtestMode, returnRange, portfolioNames, domain: full, scale: timeScale, showExecutions, closedGapDays, theme: container.current ? readCanvasTheme(container.current) : { bg: '', surface: '', ink: '', muted: '', line: '', accent: '', warn: '', fill: '', font: '' } }), [layout, hiddenSeries, data, executionIndex, times, size, viewport, daily, backtestMode, returnRange, portfolioNames, full, timeScale, showExecutions, closedGapDays])
+  const tradingScene = useMemo<ChartScene>(() => ({ layout, hiddenSeries, monetary, data: plotData, executionIndex, times, width: size.width, viewport, daily, backtestMode, returnRange, portfolioNames, domain: full, scale: timeScale, showExecutions, calendarGaps, theme: container.current ? readCanvasTheme(container.current) : { bg: '', surface: '', ink: '', muted: '', line: '', accent: '', warn: '', fill: '', font: '' } }), [layout, hiddenSeries, monetary, plotData, executionIndex, times, size, viewport, daily, backtestMode, returnRange, portfolioNames, full, timeScale, showExecutions, calendarGaps])
   const groups = useMemo(() => {
     if (!showExecutions || hiddenSeries === 0 || !size.width) return []
     const scene = { ...tradingScene, fixedAxis: chartAxis(tradingScene) }
@@ -198,15 +209,24 @@ function CanvasPerformanceChart({ expanded, data, executionIndex, externalTrades
   const skips = backtestMode === 'target' ? data.target_skips : data.skips
   const hasBacktestIssues = !!skips?.count || (backtestMode === 'sized' && !!data.sizing_fallback_count)
   const interval = shownSelection?.kind === 'interval'
+  const equity = (interval ? data.points[times.indexOf(shownSelection.end)] : point)?.account_equity
+  const equityText = equity == null ? '—' : `${amount(equity)} ${currency}`.trimEnd()
+  const equitySamples = useMemo(() => new Set(data.points.map(p => `${amount(p.account_equity ?? null)} ${currency}`.replace(/\d/g, '0'))), [data.points, currency])
+  const portfolioKey = backtestMode === 'target' ? 'target_portfolio_return' : 'portfolio_return'
   const account = interval ? intervalReturn(data.points, shownSelection, 'account_return') : point[keys[0]]
-  const portfolio = interval ? intervalReturn(data.points, shownSelection, backtestMode === 'target' ? 'target_portfolio_return' : 'portfolio_return') : point[keys[1]]
+  const portfolio = interval ? intervalReturn(data.points, shownSelection, portfolioKey) : point[keys[1]]
+  const accountPnl = interval ? intervalReturn(amounts, shownSelection, 'account_return', true) : amounts[pointIndex][keys[0]]
+  const portfolioPnl = interval ? intervalReturn(amounts, shownSelection, portfolioKey, true) : amounts[pointIndex][keys[1]]
   const returnValues = returnReadoutValues(account, portfolio)
-  const returnSamples = useMemo(() => {
+  const amountValues = amountReadoutValues(accountPnl, portfolioPnl, currency)
+  const [returnSamples, amountSamples] = useMemo(() => {
     const samples = RETURN_LABELS.map(() => new Set(['—']))
-    const [accountKey, portfolioKey] = seriesKeys(daily, backtestMode)
-    for (const observation of data.points) addReadoutSamples(samples, returnReadoutValues(observation[accountKey], observation[portfolioKey]))
-    return samples
-  }, [backtestMode, daily, data.points])
+    const money = RETURN_LABELS.map(() => new Set(['—']))
+    const [a, b] = seriesKeys(daily, backtestMode)
+    for (const p of data.points) addReadoutSamples(samples, returnReadoutValues(p[a], p[b]))
+    for (const p of amounts) addReadoutSamples(money, amountReadoutValues(p[a], p[b], currency))
+    return [samples, money]
+  }, [backtestMode, daily, data.points, amounts, currency])
   const intervalSelected = readingSelection?.kind === 'interval'
   const hit = magnet == null ? null : hoverExecution(executionIndex, cursor)
   const marker = hit && groups.find(g => g.rows.includes(hit))
@@ -228,7 +248,6 @@ function CanvasPerformanceChart({ expanded, data, executionIndex, externalTrades
   const showExternalCount = !readingExecution && externalCount > 0
   const costScope = costInterval ? '区间比较' : readingExecution ? '单次执行' : '当日汇总'
   const estimated = intervalCost?.estimated ?? 0
-  const currency = displayCurrencyUnit(accountInfo?.currency)
   const costSamples = useMemo(() => {
     const samples = COST_LABELS.map(() => new Set<string>())
     const add = (summary: CostSummary | null, ready = true) => addReadoutSamples(samples, costReadoutValues(summary, currency, ready))
@@ -268,20 +287,20 @@ function CanvasPerformanceChart({ expanded, data, executionIndex, externalTrades
     if (!rangeTarget || rangeTarget.chart.result.points.length < 2) return
     const target = rangeTarget.chart
     const targetTimes = chartNavigationTimes(target.result.points, target.execution_index)
-    const points = rangeReturnPoints(data.points, target.result.points)
+    const points = rangeReturnPoints(plotData.points, monetary ? amountPoints(target.result) : target.result.points, monetary)
     const times = points.map(pointTime)
     const zoom = rangeZoom(viewport, { start: targetTimes[0], end: targetTimes.at(-1)! }, times, scaleMode)
     if (!zoom) return
     const wider = targetTimes[0] < full.start ? target.result : data
-    const gaps = times.slice(0, -1).map((time, index) => closedDaysBetween(time, times[index + 1], wider.calendar.closed_ranges))
+    const gaps = closedGaps(times, wider.calendar.closed_ranges)
     const motionScene = { ...tradingScene, times, data: { ...wider, points },
       executionIndex: rangeExecutions(executionIndex, target.execution_index), scale: zoom.scale,
-      tickDomain: zoom.domain, fixedAxis: chartAxis(tradingScene), closedGapDays: gaps }
+      tickDomain: zoom.domain, fixedAxis: chartAxis(tradingScene), calendarGaps: gaps }
     return { finish: rangeTarget.finish, draw: (canvas, frame, progress) => {
       const { width, theme } = frame
       drawScene(canvas, { ...motionScene, width, theme, viewport: zoom.viewport(progress) }, { ...tradingScene, width, theme })
     } }
-  }, [zoomFrom, timeScale, rangeTarget, data, executionIndex, viewport, scaleMode, full, tradingScene])
+  }, [zoomFrom, timeScale, rangeTarget, plotData, monetary, data, executionIndex, viewport, scaleMode, full, tradingScene])
   useEffect(() => { if (rangeTarget && !windowMotion) rangeTarget.finish() }, [rangeTarget, windowMotion])
 
   const external = useMemo(() => {
@@ -308,16 +327,16 @@ function CanvasPerformanceChart({ expanded, data, executionIndex, externalTrades
   }, [tradingScene, groups])
   useLayoutEffect(() => {
     const element = container.current
-    const canReturn = hiddenSeries !== 0 && !daily && scaleMode === 'observations' && viewKey === `${accountId}:all` && viewport.start === full.start && viewport.end === full.end && returnRange == null
+    const canReturn = !monetary && hiddenSeries !== 0 && !daily && scaleMode === 'observations' && viewKey === `${accountId}:all` && viewport.start === full.start && viewport.end === full.end && returnRange == null
     if (!canReturn) cancelAccountCurveTransition(accountId)
-    if (!element || daily) return
+    if (!element || daily || monetary) return
     return registerCurveEndpoint({
       accountId, kind: 'chart', identity: `performance-chart-${accountId}`, element, points: data.points,
       snapshotId: snapshotId ?? null,
       coordinates: points => performanceCoordinates(tradingScene, points),
       canReturn,
     })
-  }, [hiddenSeries, accountId, data.points, daily, scaleMode, snapshotId, tradingScene, viewKey, viewport, full, returnRange])
+  }, [hiddenSeries, accountId, data.points, monetary, daily, scaleMode, snapshotId, tradingScene, viewKey, viewport, full, returnRange])
   useLayoutEffect(paintOverlay, [shownSelection, hover, cursor, paintOverlay])
 
   const changeView = (view: Viewport) => setViewport(clampViewport(view, navigationTimes))
@@ -328,7 +347,7 @@ function CanvasPerformanceChart({ expanded, data, executionIndex, externalTrades
     if (factor) zoom(factor)
     else { setViewport(full); setReturnRange(null) }
   }
-  const viewId = [daily, hiddenSeries, backtestMode, scaleMode].join(':')
+  const viewId = [unit, daily, hiddenSeries, backtestMode, scaleMode].join(':')
   const previousView = useRef(viewId)
   useLayoutEffect(() => {
     if (previousView.current === viewId) return
@@ -430,9 +449,16 @@ function CanvasPerformanceChart({ expanded, data, executionIndex, externalTrades
   return <div data-testid="performance-workbench" className="min-w-0">
     <div className="flex flex-wrap items-center justify-between gap-x-3 px-1 @sm:px-3">
       <div data-testid="performance-returns" role="group" aria-label="收益读数" className="flex flex-wrap items-center gap-x-3 text-xs text-ink-2 tabular-nums @sm:gap-x-5">
+        {monetary && <span className="inline-flex min-h-7 items-center gap-1 whitespace-nowrap @sm:gap-1.5">
+          {interval ? '期末权益' : '账户权益'}
+          <b className="text-sm font-semibold text-ink-1 @sm:text-base"><ReadoutValue text={equityText} samples={equitySamples} /></b>
+        </span>}
         {RETURN_LABELS.map((label, index) => {
           if (index > 0 && !hasComparison) return null
           const isHidden = hiddenSeries === index
+          // 两个数字始终留在各自的节点，切换单位只交换视觉顺序，避免跨单位滚数。
+          const primary = `whitespace-nowrap text-sm font-semibold @sm:text-base motion-safe:animate-[performance-series-slide-in_200ms_ease-out] ${index === 0 ? returnColor(monetary ? accountPnl : account) : 'text-ink-1'}`
+          const secondary = 'order-last whitespace-nowrap text-ink-2 motion-safe:animate-[ink-rewrite-in_180ms_ease-out]'
           const content = <>
             {index < 2 && <span aria-hidden className="grid w-5 place-items-center [&>*]:col-start-1 [&>*]:row-start-1">
               {isHidden ? <EyeOff size={13} /> : <>
@@ -444,8 +470,14 @@ function CanvasPerformanceChart({ expanded, data, executionIndex, externalTrades
                 {hasComparison && <Eye size={13} className="opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100" />}
               </>}
             </span>}
-            {label}
-            <b className={`text-sm font-semibold @sm:text-base ${index === 0 ? returnColor(account) : 'text-ink-1'}`}><ReadoutValue text={returnValues[index]} samples={returnSamples[index]} signed /></b>
+            {monetary && index === 0 ? interval ? '区间盈亏' : daily ? '当日盈亏' : '累计盈亏' : label}
+            <span className={monetary ? secondary : primary}>
+              {monetary && index === 0 && '收益率 '}
+              <ReadoutValue text={returnValues[index]} samples={returnSamples[index]} signed />
+            </span>
+            <span className={monetary ? primary : secondary}>
+              <ReadoutValue text={amountValues[index]} samples={amountSamples[index]} signed />
+            </span>
           </>
           if (index === 2 || !hasComparison) return <span key={label} title={index === 2 ? '回测收益 − 账户收益' : undefined} className="inline-flex min-h-7 items-center gap-1 @sm:gap-1.5">{content}</span>
           return <button type="button" key={label} aria-label={`显示${label}曲线`} aria-pressed={!isHidden}
@@ -467,7 +499,7 @@ function CanvasPerformanceChart({ expanded, data, executionIndex, externalTrades
       </div>
     </div>
     <div className="relative overflow-clip transition-[height] duration-200 ease-out motion-reduce:transition-none" style={{ height: layout.height }}>
-    <TimeSeriesChart height={layout.height} label={daily ? '每日收益' : '累计收益'} surfaceRef={container} overlayRef={overlay} onResize={setSize} draw={paint} drawOverlay={paintOverlay} windowMotion={windowMotion}
+    <TimeSeriesChart height={layout.height} label={(daily ? '每日' : '累计') + (monetary ? '盈亏金额' : '收益率')} surfaceRef={container} overlayRef={overlay} onResize={setSize} draw={paint} drawOverlay={paintOverlay} windowMotion={windowMotion}
       navigation={{ times, current: hoverRef.current ?? pointIndex, viewport, scale: timeScale, plot: width => plotBounds(width, layout), onFocus: focusPoint, onZoom: zoom, onReset: () => { setViewport(full); setReturnRange(null) } }}
       interval={{ selection: shownSelection, animate: !draft && slideInterval, bottom, dimOutside: true }}
       interaction={{
@@ -484,7 +516,7 @@ function CanvasPerformanceChart({ expanded, data, executionIndex, externalTrades
           else if (event.key === 'Escape' && (pinned || selection || !expanded)) { event.preventDefault(); clear() }
         },
       }}>
-      <ValueAxisZoom key={String(daily)} label="收益率轴缩放" testId="return-axis" top={PLOT.top} height={bottom - PLOT.top} width={PLOT.right}
+      <ValueAxisZoom key={unit + daily} label={monetary ? '盈亏金额轴缩放' : '收益率轴缩放'} testId="return-axis" top={PLOT.top} height={bottom - PLOT.top} width={PLOT.right}
         getRange={() => {
           if (!scene.current) return null
           showHover(null)
@@ -528,7 +560,7 @@ function CanvasPerformanceChart({ expanded, data, executionIndex, externalTrades
         </div>
       </div>
       <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-x-3 gap-y-1 text-sm">
-        <Tooltip content={<p>上海时间 · 收益差 = 回测 − 账户。账户收益按已录入出入金修正{data.cash_flow_adjustment?.approximate ? '（资金占用时间加权近似）' : ''}{data.cash_flow_adjustment?.pending ? ` · ${data.cash_flow_adjustment.pending} 笔流水待核对` : ''} · 回测单边费率 {Number((data.settings.backtest_fee_rate * 10000).toFixed(8))} BP</p>} arrow>
+        <Tooltip content={<p>上海时间 · 收益差 = 回测 − 账户。账户盈亏为权益变化减净入金，回测金额按当前范围期初权益折算。账户收益按已录入出入金修正{data.cash_flow_adjustment?.approximate ? '（资金占用时间加权近似）' : ''}{data.cash_flow_adjustment?.pending ? ` · ${data.cash_flow_adjustment.pending} 笔流水待核对` : ''} · 回测单边费率 {Number((data.settings.backtest_fee_rate * 10000).toFixed(8))} BP</p>} arrow>
           <button type="button" aria-label="收益计算口径说明" className="inline-flex min-h-7 items-center gap-1.5 rounded text-ink-3 hover:text-ink-1 focus-visible:outline-accent"><CircleHelp size={15} aria-hidden="true" /><span>计算口径</span></button>
         </Tooltip>
         {(hasBacktestIssues || data.invalid_asset_count > 0) ? <div role="status" className="text-warn">
@@ -545,8 +577,8 @@ function CanvasPerformanceChart({ expanded, data, executionIndex, externalTrades
       </div>
     </div>
 
-    <p id="performance-keyboard-reading" className="sr-only" aria-live="polite">{pointLabel(point)}，账户 {returnText(point[keys[0]])}，回测 {returnText(point[keys[1]])}。方向键选点，回车确认，Escape 清除，加减号缩放，0 恢复范围。</p>
-    {scaleMode === 'observations' && <p className="sr-only">观测序列已压缩 {closedGapDays.reduce((sum, days) => sum + days, 0)} 个完整休市日。</p>}
+    <p id="performance-keyboard-reading" className="sr-only" aria-live="polite">{interval ? timeLabel(shownSelection.end) : pointLabel(point)}，{monetary && `账户权益 ${equityText}，`}账户 {returnValues[0]} {amountValues[0]}，回测 {returnValues[1]} {amountValues[1]}。方向键选点，回车确认，Escape 清除，加减号缩放，0 恢复范围。</p>
+    {scaleMode === 'observations' && <p className="sr-only">观测序列已压缩 {calendarGaps.reduce((sum, gap) => sum + gap.days, 0)} 个完整休市日。</p>}
     <div className={zoomed ? "text-[11px] text-ink-3" : "sr-only"}>
       <span data-testid="chart-viewport" className="tabular-nums">{timeLabel(viewport.start)} → {timeLabel(viewport.end)} · 上海时间</span>
     </div>
