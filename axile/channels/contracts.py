@@ -515,6 +515,7 @@ class ChannelPlugin:
     canonicalize_symbol: CanonicalizeSymbol = _identity_symbol
     algorithm_scope_key: CanonicalizeSymbol = _identity_symbol
     quantize_target_quantity: QuantizeTargetQuantity | None = None
+    signal_contract: Callable[[str, dict, dict], dict] | None = None
     requires_pre_connect_guard: bool = False
     connect_account: Callable[[BaseAccountConfig], None] | None = None
     validate_connection: ConnectionValidator | None = None

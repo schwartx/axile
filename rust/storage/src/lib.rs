@@ -14,6 +14,8 @@ pub(crate) mod business_facts_ops;
 pub mod calendar;
 pub(crate) mod cash_flows;
 pub(crate) mod connection_state;
+#[cfg(feature = "python")]
+mod contract_follow;
 mod contributions;
 pub(crate) mod control_audit;
 pub(crate) mod control_monitor;
@@ -76,6 +78,8 @@ pub mod python;
 pub mod replay;
 pub(crate) mod result_reader;
 pub(crate) mod runtime_sync;
+#[cfg(feature = "python")]
+mod signal_follow;
 pub(crate) mod storage_connection;
 pub mod submissions;
 pub(crate) mod supplements;

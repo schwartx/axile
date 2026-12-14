@@ -47,12 +47,13 @@ export function SignalRecordList({ poll, compact = false, filtered = false }: {
 }
 
 function SignalJournalRows({ records }: { records: SignalRecord[] }) {
+  const currency = records.find(record => record.follow_ledger)?.follow_ledger?.currency ?? '¥'
   const [expandedId, setExpandedId] = useState<string | null>(null)
   return <div aria-label="信号记录列表">
     <JournalHeader>
       <span>生成时间</span><span>信号摘要</span><span>状态</span>
-      <span className="text-right">权益 ¥</span><span className="text-right">可用资金 ¥</span>
-      <span className="text-right">手续费 ¥</span><span className="text-right">通知处理</span>
+      <span className="text-right">权益 {currency}</span><span className="text-right">可用资金 {currency}</span>
+      <span className="text-right">手续费 {currency}</span><span className="text-right">通知处理</span>
     </JournalHeader>
     {records.map(record => <SignalJournalRow key={record.id} record={record} open={expandedId === record.id}
       onToggle={() => setExpandedId(expandedId === record.id ? null : record.id)} />)}
@@ -64,12 +65,29 @@ function SignalJournalRow({ record, open, onToggle }: { record: SignalRecord; op
   const failed = record.status === 'FAILED'
   const error = record.error_details ? shortErrorReason(record.error_details) : record.error
   const ledger = record.follow_ledger
+  const currency = ledger?.currency ?? '¥'
   const notificationFailed = record.notification_status === 'failed'
   const expandable = !failed || !!record.scheduled_at || !!record.notification_error || !!record.error_details
   const detail = expandable && <div className="space-y-2 text-xs">
     <SignalRecordDiagnostics record={record} showError={!failed} />
-    {ledger && ledger.status !== 'settled' && <p className="text-warn">{signalLedgerStatus(ledger)}</p>}
-    {ledger && <div className="text-[13px]"><SignalPnl pnl={record.daily_pnl} /></div>}
+    {ledger?.report && <div className="space-y-1 text-[13px]">
+      <p className="num">钱包余额 {quantity(ledger.wallet!)} · 保证金 {quantity(ledger.margin!)} · 维持保证金 {quantity(ledger.maintenance!)} · 浮盈亏 {quantity(ledger.unrealized!, true)}</p>
+      <p className="num">平仓盈亏 {quantity(ledger.report.realized, true)} · 结算盈亏 {quantity(ledger.report.settlement, true)} · 资金费净支出 {quantity(ledger.report.funding, true)} · 强平费 {quantity(ledger.report.liquidation_fee)}</p>
+      <p className="text-ink-3">区间事件 {Object.values(ledger.report.coverage).reduce((sum, count) => sum + count, 0)} 条 · 仅在已取到的行情上检查强平</p>
+      {ledger.report.shortfall > 0 && <p className="text-warn">穿仓缺口 {quantity(ledger.report.shortfall)}</p>}
+      {ledger.report.issues.map(issue => <p key={issue} className="text-warn">{issue}</p>)}
+      {ledger.report.events.map((event, i) => <p key={i} className="num">
+        {shanghaiLabel(new Date(event.time).toISOString())} · {event.key} @ {quantity(event.mark)} · {event.forced
+          ? `触发强平，权益 ${quantity(event.balance)}，维持保证金 ${quantity(event.maintenance)}`
+          : event.funding ? `资金费净支出 ${quantity(event.funding, true)}`
+            : `${event.delivery ? '交割' : '结算'}盈亏 ${quantity(event.settlement, true)}`}
+      </p>)}
+      {ledger.report.fills.map((fill, i) => <p key={i} className="num">
+        {shanghaiLabel(new Date(fill.time).toISOString())} · {fill.key} · {fill.forced ? '强平' : fill.open ? '开仓' : '平仓'} {quantity(fill.quantity)} × {quantity(fill.price)}
+        {fill.close_today > 0 && `（平今 ${quantity(fill.close_today)}）`} · 滑点成本 {quantity(fill.slippage, true)} · 费用 {quantity(fill.fee + fill.penalty)}
+      </p>)}
+    </div>}
+    {ledger && <div className="text-[13px]"><SignalPnl currency={currency} pnl={record.daily_pnl} /></div>}
     {!failed && <SignalTargets record={record} detailed />}
   </div>
   return <JournalRecordRow panelId={panelId} open={open} onToggle={expandable ? onToggle : undefined} details={detail}
@@ -79,9 +97,9 @@ function SignalJournalRow({ record, open, onToggle }: { record: SignalRecord; op
       {failed && error && <span className="mt-1 block text-xs text-warn">{error}</span>}
     </span>
     <span className={failed || (ledger && ledger.status !== 'settled') ? 'text-warn' : 'text-ink-2'}>{signalResultLabel(record)}</span>
-    <Field label="权益 ¥"><span className="num">{ledger ? quantity(ledger.equity) : '—'}</span></Field>
-    <Field label="可用资金 ¥"><span className="num">{ledger ? quantity(ledger.cash) : '—'}</span></Field>
-    <Field label="手续费 ¥"><span className="num">{ledger ? quantity(ledger.fee) : '—'}</span></Field>
+    <Field label={`权益 ${currency}`}><span className="num">{ledger ? quantity(ledger.equity) : '—'}</span></Field>
+    <Field label={`可用资金 ${currency}`}><span className="num">{ledger ? quantity(ledger.cash) : '—'}</span></Field>
+    <Field label={`手续费 ${currency}`}><span className="num">{ledger ? quantity(ledger.fee) : '—'}</span></Field>
     <Field label="通知处理"><span className={notificationFailed ? 'text-warn' : 'text-ink-2'}>{NOTIFICATION_LABELS[record.notification_status]}</span></Field>
   </JournalRecordRow>
 }
@@ -104,7 +122,7 @@ function SignalOrderCount({ record }: { record: SignalRecord }) {
 export function signalResultLabel(record: SignalRecord) {
   if (record.status === 'FAILED') return '生成失败'
   if (record.followed_target) return '跟随已结转'
-  if (record.follow_ledger) return '跟随未结转'
+  if (record.follow_ledger) return signalLedgerStatus(record.follow_ledger)
   return '信号已生成'
 }
 
@@ -162,7 +180,8 @@ function SignalRecordDiagnostics({ record, showError = true }: { record: SignalR
 
 function signalLedgerStatus(ledger: NonNullable<SignalRecord['follow_ledger']>) {
   if (ledger.status === 'settled') return '已结转为信号持仓'
-  return ledger.status === 'insufficient_cash' ? '资金不足，本次未跟随' : '目标含空头，本次未跟随'
+  return { insufficient_cash: '资金不足，本次未跟随', long_only: '目标含空头，本次未跟随',
+    partial: '模拟部分成交', rejected: '模拟未成交', liquidated: '模拟已强平', liquidating: '模拟强平未完成' }[ledger.status]
 }
 
 function quantity(value: number, signed = false) {
@@ -255,7 +274,6 @@ export function SignalOrderEvidence({ record, orders }: { record: SignalOrderRec
       </JournalEvidenceTable>
     </div>
     <div className="space-y-2 border-t border-line pt-3 pb-2 text-xs">
-      {ledger && ledger.status !== 'settled' && <p className="text-warn">{signalLedgerStatus(ledger)}</p>}
       <dl className="flex flex-wrap gap-x-4 gap-y-2">
         <div className="flex items-baseline gap-1.5"><dt className="text-ink-2">{estimate && '测算'}买入金额（¥）</dt><dd className="num">{signalAmountText(totals.buy)}</dd></div>
         <div className="flex items-baseline gap-1.5"><dt className="text-ink-2">{estimate && '测算'}卖出金额（¥）</dt><dd className="num">{signalAmountText(totals.sell)}</dd></div>
@@ -426,7 +444,7 @@ export function SignalTargets({ record, detailed = false }: { record: SignalReco
     </div>
     {!detailed && (ledger ? <div className="space-y-1 pt-2 text-xs text-ink-3">
       <p>{signalLedgerStatus(ledger)}</p>
-      <p className="num">权益 ¥{quantity(ledger.equity)} · 可用资金 ¥{quantity(ledger.cash)} · 手续费 ¥{quantity(ledger.fee)}</p>
+      <p className="num">权益 {ledger.currency ?? '¥'} {quantity(ledger.equity)} · 可用资金 {ledger.currency ?? '¥'} {quantity(ledger.cash)} · 手续费 {ledger.currency ?? '¥'} {quantity(ledger.fee)}</p>
     </div> : followed && !unchanged && <p className="text-xs text-ink-3">已结转为信号持仓</p>)}
   </div>
 }

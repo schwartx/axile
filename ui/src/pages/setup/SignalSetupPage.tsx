@@ -238,7 +238,7 @@ export function SignalSetupPage() {
             <dd>{describeLeverage(Number(leverage.long), Number(leverage.short), showShort)}</dd>
             {data.mode === 'manual' && <>
               <dt>跟随目标</dt>
-              <dd>{data.followTarget ? market === 'A股' ? `已开启 · 手续费率 ${data.followFeeBps} bp` : '已开启' : '已关闭'}</dd>
+              <dd>{!data.followTarget ? '已关闭' : market === 'A股' ? `已开启 · 手续费率 ${data.followFeeBps} bp` : data.followHedge ? '已开启 · 双向持仓' : '已开启 · 单向持仓'}</dd>
             </>}
             <dt>定时任务</dt>
             <dd>{timer?.autoOn && scheduleKind ? describeCron(scheduleKind, cron, schedule.night, gmSessions) ?? cron : '已暂停'}</dd>
@@ -284,6 +284,7 @@ export function SignalSetupPage() {
   const lead = quoteStep ? '选择组合计算使用的行情来源，可在右侧用指定标的测试。'
     : assetStep ? data.mode === 'manual' && market === 'A股' && data.followTarget
       ? '填写期初可用资金、手续费率和计价币种。起始持仓可选填。'
+      : data.mode === 'manual' && data.followTarget ? '填写期初权益，配置合约保证金、费率和持仓模式。'
       : '提供组合计算使用的账户权益、可用资金和币种。实际持仓可选填。'
     : notificationStep ? '选择调仓信号的通知方式。' : null
   const heading = <div className="min-w-0">

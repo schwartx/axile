@@ -20,6 +20,7 @@ from axile.common.serialization import copy_data, parse_input, to_payload
 from axile.executor.algorithms.utils.clock import clock_now_iso
 from axile.executor.models.portfolio_target import PortfolioTarget
 from axile.executor.models.unified_account_assets import Position, PositionDirection, UnifiedAccountAssets
+from axile.server.business_facts.assets import latest_asset_snapshot
 from axile.server.context import ContextSettings
 from axile.server.cron import SCHEDULER_TIMEZONE, is_blank_cron_expr, parse_cron_expr
 from axile.server.db.models.account import Account, AccountContext
@@ -145,18 +146,25 @@ async def calculate_signal(
 ) -> SignalCalculation:
     """手动刷新、试跑与定时计算共用账户与行情函数。"""
     config = parse_input(SignalAccountConfig, account.account_config)
-    ledger_enabled = config.follow_target and signal_market_descriptor(account.market).market == "ashare"
-    followed = False
+    state = None
+    follow_prices = None
     if config.follow_target and config.manual_assets is not None and account.id is not None:
-        previous = await _latest_signal_record(account.id, followed=not ledger_enabled, ledger=ledger_enabled)
-        if previous is not None:
-            followed = True
-            ledger = previous["follow_ledger"] if ledger_enabled else None
-            positions = ledger["positions"] if ledger is not None else previous["targets"]
-            updates = {"positions": _followed_positions(positions)}
-            if ledger is not None:
-                updates["available_cash"] = ledger["cash"]
-            config = copy_data(config, update={"manual_assets": copy_data(config.manual_assets, update=updates)})
+        stock = signal_market_descriptor(account.market).market == "ashare"
+        if not stock:
+            snapshot = await latest_asset_snapshot(account.id, follow_only=True)
+            if snapshot:
+                state = (snapshot["assets"].get("extra") or {}).get("contract_state")
+        if state is None:
+            previous = await _latest_signal_record(account.id, followed=not stock, ledger=stock)
+            if previous is not None:
+                ledger = previous["follow_ledger"]
+                updates: dict[str, object] = {
+                    "positions": _followed_positions(ledger["positions"] if ledger else previous["targets"])
+                }
+                if ledger:
+                    updates.update(available_cash=ledger["cash"], total_asset=ledger["equity"])
+                    follow_prices = previous["settlement_prices"]
+                config = copy_data(config, update={"manual_assets": copy_data(config.manual_assets, update=updates)})
     long_leverage, short_leverage = resolve_account_leverages(account)
     overrides = leverage_overrides or {}
     settings = ContextSettings(
@@ -172,12 +180,11 @@ async def calculate_signal(
         account.execution_timeout,
         settings,
         size_weights=size_weights or (trial and config.quote_source.kind == "ctp"),
-        follow_fee_bps=config.follow_fee_bps if ledger_enabled else None,
+        contract_state=state,
+        follow_prices=follow_prices,
         settle_follow=settle_follow,
         output=output,
     )
-    if followed:
-        result.assets.source = "signal_follow"
     return result
 
 
@@ -356,19 +363,12 @@ async def publish_account_signal(
                 message = {
                     "settled": "跟随已结转",
                     "insufficient_cash": "信号已生成，资金不足未结转",
+                    "partial": "跟随部分成交",
+                    "rejected": "跟随未成交",
+                    "liquidated": "模拟强平，本次未跟随",
+                    "liquidating": "模拟强平未完成",
                     "long_only": "信号已生成，目标含空头未结转",
-                }[result.follow_ledger["status"]]
-            elif account.account_config.get("follow_target") is True:
-                context["followed_target"] = True
-                message = "跟随已结转"
-                assets = copy_data(
-                    assets,
-                    update={
-                        "positions": _followed_positions(targets),
-                        "source": "signal_follow",
-                        "extra": {"positions_known": True},
-                    },
-                )
+                }[str(result.follow_ledger["status"])]
         await native_operation(
             "target_operation",
             {

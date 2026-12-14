@@ -84,3 +84,38 @@ def quantize_cn_futures_quantity(weight: float, equity: float, notional_per_unit
     if notional_per_unit <= 0:
         return 0.0
     return float(int(equity * weight / notional_per_unit))
+
+
+def signal_contract_multiplier(symbol: str, extra: dict[str, object]) -> float:
+    """从信号行情读取每手合约乘数。"""
+    multiplier = extra.get("volume_multiple")
+    if isinstance(multiplier, bool) or not isinstance(multiplier, int | float) or not 0 < multiplier < float("inf"):
+        raise ValueError(
+            f"{symbol} 缺少有效合约乘数，无法换算目标手数。使用 CTP 独立行情时，请在「期货合约资料」中下载对应品种。"
+        )
+    return multiplier
+
+
+def signal_contract_rules(symbol: str, extra: dict, params: dict) -> dict:
+    """跟随仅使用独立行情和已导入的最终保证金率及开平费率。"""
+    rules = dict(params)
+    if rules.keys() & {"book", "events", "mark", "time", "tiers", "price_bound", "history_required"}:
+        raise ValueError(f"{symbol} 请分开提供国内期货合约参数和行情事件")
+    if rules.pop("is_relative", False):
+        raise ValueError(f"{symbol} 柜台返回的是相对保证金，需先合并交易所基准")
+    if rules.pop("instrument_id", symbol).casefold() != symbol.split(".")[-1].casefold():
+        raise ValueError(f"{symbol} 合约与费率参数不匹配")
+    day = extra.get("trading_day")
+    if not day:
+        raise ValueError(f"{symbol} 缺少交易日 trading_day")
+    if not all(k in rules for k in ("long_ratio", "short_ratio", "open_ratio", "close_ratio", "close_today_ratio")):
+        raise ValueError(f"{symbol} 请提供多空保证金、开仓、平仓和平今费率")
+    if rules.get("isolated"):
+        raise ValueError("国内期货仅支持账户保证金模式")
+    return {
+        **rules,
+        "unit": signal_contract_multiplier(symbol, extra),
+        "day": str(day),
+        "step": 1.0,
+        "tick": rules.get("tick", extra.get("price_tick")),
+    }

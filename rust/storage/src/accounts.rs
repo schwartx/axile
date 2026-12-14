@@ -465,10 +465,7 @@ fn insert_on(connection: &Connection, data: &Value, now: &str) -> Result<i64, An
     connection.execute("INSERT INTO account_settings(account_id,connection,execution,schedule,notification,backtest) VALUES(?1,?2,?3,?4,?5,?6)", params_from_iter(arguments)).map_err(sql)?;
     append_binding_on(connection, account_id, portfolio_id, now)?;
     let config = &data["account_config"];
-    if data["trade_channel"] == SIGNAL_CHANNEL
-        && data["market"] == "A股"
-        && config["follow_target"] == true
-    {
+    if data["trade_channel"] == SIGNAL_CHANNEL && config["follow_target"] == true {
         let mut assets = config["manual_assets"].clone();
         let positions_known = assets["positions"].is_array();
         if !positions_known {
@@ -1004,7 +1001,6 @@ pub fn account_dashboard_context(
                 .remove(&key)
                 .unwrap_or_else(crate::target_view::empty);
             if account["trade_channel"] != SIGNAL_CHANNEL
-                || account["market"] != "A股"
                 || account["account_config"]["follow_target"] != true
             {
                 continue;

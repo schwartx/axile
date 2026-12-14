@@ -259,7 +259,7 @@ pub fn page(
     skip: i64,
     limit: i64,
 ) -> Result<Value, String> {
-    let data = read_page(connection, account_id, skip, limit)?;
+    let data = read_page(connection, account_id, skip, limit, false)?;
     let count: i64 = connection
         .query_row(
             &format!("SELECT count(*) FROM account_asset_snapshot s WHERE {FILTER}"),
@@ -270,8 +270,12 @@ pub fn page(
     Ok(json!({"data":data,"count":count}))
 }
 
-pub(crate) fn latest(connection: &Connection, account_id: i64) -> Result<Value, String> {
-    Ok(read_page(connection, account_id, 0, 1)?
+pub(crate) fn latest(
+    connection: &Connection,
+    account_id: i64,
+    follow_only: bool,
+) -> Result<Value, String> {
+    Ok(read_page(connection, account_id, 0, 1, follow_only)?
         .into_iter()
         .next()
         .unwrap_or(Value::Null))
@@ -282,6 +286,7 @@ fn read_page(
     account_id: i64,
     skip: i64,
     limit: i64,
+    follow_only: bool,
 ) -> Result<Vec<Value>, String> {
     if skip < 0 || !(1..=500).contains(&limit) {
         return Err(
@@ -298,8 +303,14 @@ fn read_page(
     if !exists {
         return Err("ACCOUNT_NOT_FOUND: account does not exist".into());
     }
+    // 暂停跟随期间的手工观测不能覆盖上次模拟的持仓成本和事件游标。
+    let source = if follow_only {
+        "AND EXISTS (SELECT 1 FROM business_asset_snapshot a WHERE a.asset_id=s.asset_fact_id AND a.source='signal_follow')"
+    } else {
+        ""
+    };
     let page_sql = format!(
-        "SELECT s.* FROM account_asset_snapshot s WHERE {FILTER}
+        "SELECT s.* FROM account_asset_snapshot s WHERE {FILTER} {source}
         ORDER BY s.id DESC LIMIT ?3 OFFSET ?2"
     );
     // Every matching record must validate, not just one favorable owner.

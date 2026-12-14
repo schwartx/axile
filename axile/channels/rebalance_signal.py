@@ -3,7 +3,7 @@
 from dataclasses import dataclass, field
 from decimal import Decimal
 from math import isfinite
-from typing import Literal, NotRequired, TypedDict
+from typing import Any, Literal, NotRequired, TypedDict
 
 from axile.channels.contracts import (
     ChannelAccountForm,
@@ -146,6 +146,8 @@ class SignalAccountConfig(BaseAccountConfig):
     account_code: str | None = None
     follow_target: bool = False
     follow_fee_bps: float = 5
+    follow_hedge: bool = False
+    follow_contracts: dict[str, dict[str, Any]] = field(default_factory=dict)
     quote_source: SignalQuoteSource
 
     @classmethod

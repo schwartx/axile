@@ -97,10 +97,13 @@ def _money(value: Decimal) -> str:
     return f"{value:,.0f}" if value == value.to_integral_value() else f"{value:,.2f}"
 
 
-def _ledger_line(ledger: dict) -> dict[str, object]:
+def _ledger_line(ledger: dict, stock: bool) -> dict[str, object]:
     equity, cash = (Decimal(str(ledger[key])) for key in ("equity", "cash"))
     fields = [f"权益 {_money(equity)}", f"可用资金 {_money(cash)}"]
-    if ledger["status"] == "settled" and equity > 0:
+    if "margin" in ledger:
+        fields.append(f"保证金 {_money(Decimal(str(ledger['margin'])))}")
+        fields.append(f"资金费支出 {_money(Decimal(str(ledger['report']['funding'])))}")
+    if ledger["status"] == "settled" and equity > 0 and stock:
         fields.append(f"总仓位 {(equity - cash) / equity:.2%}")
     return _line(" · ".join(fields))
 
@@ -185,7 +188,7 @@ def _signal_elements(
 ) -> list[dict[str, object]]:
     if error:
         return [_line(error)]
-    elements = [_ledger_line(ledger)] if ledger else []
+    elements = [_ledger_line(ledger, lots)] if ledger else []
     targets_by_symbol = targets or {}
     adjustment = adjustment or {}
     is_order = adjustment.get("kind") == "order"
@@ -236,8 +239,14 @@ def _signal_status(error: str | None, adjustment: dict | None, ledger: dict | No
     if error:
         return "信号生成失败", "orange"
     if ledger and ledger["status"] != "settled":
-        reason = "资金不足" if ledger["status"] == "insufficient_cash" else "目标含空头"
-        return f"{reason}，本次未跟随", "orange"
+        return {
+            "insufficient_cash": "资金不足，本次未跟随",
+            "long_only": "目标含空头，本次未跟随",
+            "partial": "模拟部分成交",
+            "rejected": "模拟未成交",
+            "liquidating": "模拟强平未完成",
+            "liquidated": "模拟已强平",
+        }[ledger["status"]], "orange"
     if adjustment and adjustment.get("kind") == "order" and adjustment["status"] == "compared":
         if not any(change["delta"] for change in adjustment["changes"].values()):
             return "无需调仓", "grey"

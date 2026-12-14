@@ -103,7 +103,16 @@ class TQMarketData:
             self._remaining(deadline)
             raise MarketDataUnavailable("天勤未收到所需行情")
         result = {symbol: quote_to_unified(rows[code], resolver) for symbol, code in native.items()}
-        for quote in result.values():
+        for symbol, quote in result.items():
+            row = rows[native[symbol]]
+            for source, field_name in (
+                ("pre_settlement", "pre_settlement_price"),
+                ("upper_limit", "upper_limit_price"),
+                ("lower_limit", "lower_limit_price"),
+            ):
+                value = row.get(source)
+                if isinstance(value, int | float) and 0 < value < float("inf"):
+                    quote.extra[field_name] = value
             if quote.last_price <= 0 or quote.timestamp <= 0:
                 raise MarketDataUnavailable(f"天勤暂无 {quote.symbol} 的有效报价")
             quote.extra.update(source="tq.subscription", time_basis="exchange")

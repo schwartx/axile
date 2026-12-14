@@ -27,7 +27,7 @@ export function SignalAssetsSetup({ editorOnly, functionEntry, value, errors, sh
   const [status, setStatus] = useState<HTMLDivElement | null>(null)
   const manual = value.mode === 'manual'
   const stockFollow = market === 'A股'
-  const incompleteFunds = Boolean(errors.equity || errors.cash || errors.currency || errors.followFeeBps)
+  const incompleteFunds = Boolean(errors.equity || errors.cash || errors.currency || errors.followFeeBps || errors.followContracts)
   const incompletePositions = Object.keys(errors.positions ?? {}).length
   const completePositions = value.positions.length - incompletePositions
   const positionSummary = incompletePositions > 0
@@ -39,7 +39,7 @@ export function SignalAssetsSetup({ editorOnly, functionEntry, value, errors, sh
       <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-3 gap-y-2 border-t border-line pt-3 text-[13px]">
         <dt className="text-ink-2">账户资金</dt>
         <dd className="text-right">{incompleteFunds ? '待补全' : '资金字段已填写'}</dd>
-        <dt className="text-ink-2">{stockFollow && value.followTarget ? '起始持仓' : '实际持仓'}</dt>
+        <dt className="text-ink-2">{value.followTarget ? '起始持仓' : '实际持仓'}</dt>
         <dd className="text-right">{positionSummary}</dd>
       </dl>
     </Card>
@@ -53,7 +53,7 @@ export function SignalAssetsSetup({ editorOnly, functionEntry, value, errors, sh
     </div>}
     {!manual && functionEntry ? functionEntry : <SignalSetupColumns sidebar={sidebar} footer={footer}>
       {manual ? <div className="min-h-0 flex-1 overflow-y-auto">
-        <SignalManualAssets value={value} stockFollow={stockFollow} errors={showErrors ? errors : undefined} onChange={onChange} />
+        <SignalManualAssets value={value} stockFollow={stockFollow} domestic={market === '期货'} errors={showErrors ? errors : undefined} onChange={onChange} />
       </div> : <div className="grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)_auto] overflow-hidden rounded-[8px] border border-line max-lg:min-h-72">
         <PythonWorkbenchPane docHref={signalFunctions.assets.docs} kind="signal_account" title="账户函数" code={value.accountCode} savedCode={savedCode}
           draftKey={identity} storageKey="axile.signalAccount.editorSplit"
