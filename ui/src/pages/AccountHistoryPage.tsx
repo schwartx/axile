@@ -91,7 +91,7 @@ function AccountHistory({ accountId }: { accountId: number }) {
   })
   const [pickerSelection, setPickerSelection] = useState<ChartSelection>(null)
   const slideInterval = pickerSelection != null && pickerSelection === selection
-  const [markers, setMarkers] = useState(() => performanceViews.get(accountId)?.markers ?? loadPerformanceView(accountId).markers ?? true)
+  const [markers, setMarkers] = useState(() => performanceViews.get(accountId)?.markers ?? loadPerformanceView(accountId).markers ?? false)
   const [backtestMode, setBacktestMode] = useState<BacktestMode>(() => performanceViews.get(accountId)?.backtestMode ?? loadPerformanceView(accountId).backtestMode ?? 'sized')
   const [draft, setDraft] = useState<{ fee: string } | null>(null)
   const [saved, setSaved] = useState<PerformanceSettings | null>(null)
@@ -424,7 +424,7 @@ function AccountHistory({ accountId }: { accountId: number }) {
           accountId={accountId} channel={account.data?.trade_channel ?? item?.trade_channel} showExecutions={markers}
           slippage={local.value} side={costSide}
           onInterval={(start, end) => setSelection({ kind: 'interval', start, end })} />
-        : <PerformanceChart expanded={expanded} quotePanel={quotePanel} accountId={accountId} rangeTarget={rangeTarget} snapshotId={snapshot.version} viewKey={`${accountId}:${displayedRange}`} data={chartData} executionIndex={snapshot.execution_index} daily={daily} backtestMode={backtestMode} scaleMode={scale} costs={costs} intervalCost={local.value?.summary ?? (intervalCosts.error || intervalCosts.loading ? null : intervalCosts.data?.summary ?? null)} onSelect={value => { setSelectionNotice(false); setSelection(value) }} selection={selection} slideInterval={slideInterval} portfolioNames={portfolioNames} showExecutions={markers} />}
+        : <PerformanceChart expanded={expanded} quotePanel={quotePanel} accountId={accountId} rangeTarget={rangeTarget} snapshotId={snapshot.version} viewKey={`${accountId}:${displayedRange}`} data={chartData} executionIndex={snapshot.execution_index} externalTrades={snapshot.external_trades} daily={daily} backtestMode={backtestMode} scaleMode={scale} costs={costs} intervalCost={local.value?.summary ?? (intervalCosts.error || intervalCosts.loading ? null : intervalCosts.data?.summary ?? null)} onSelect={value => { setSelectionNotice(false); setSelection(value) }} selection={selection} slideInterval={slideInterval} portfolioNames={portfolioNames} showExecutions={markers} />}
       </div>
       {costSymbol && <ErrorNotice intent="read" error={feeInputs.error ?? replay.error} title="品种回测读取失败" onRetry={refreshFeeInputs} variant="compact" />}
       <p role="status" className="text-xs leading-5 text-ink-2">{costSymbol === chartSymbol && contributionQuery && !replay.error && !feeInputs.error

@@ -2,12 +2,13 @@ import { displayCurrencyUnit } from '@/lib/format'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ExternalLink, X } from 'lucide-react'
 import { Link } from '@/components/ui/nav'
-import { amount, coverageText, feeText, quantityText } from '@/features/history/costs'
+import { amount, coverageText, feeText, quantityText, shanghaiTime } from '@/features/history/costs'
 import { executionRecordView } from '@/features/account/executionOutcome'
 import { quantityUnit } from '@/features/history/executionEvidenceModel'
 import type { ChartSelection } from '@/features/history/chartModel'
-import type { ExecutionCursor } from './executionMarkers'
-import { hoverExecution } from './executionSelection'
+import { markerY, type ExecutionGroup, type ExecutionCursor } from './executionMarkers'
+import { Tooltip } from '@/components/ui/Tooltip'
+import { executionSelection, hoverExecution } from './executionSelection'
 import { timeLabel } from '@/features/history/chartModel'
 import { useAnalysisExecutionDetail } from '@/features/history/useAnalysisExecutionDetail'
 import { checkPerformance } from '@/features/history/performanceCache'
@@ -15,8 +16,13 @@ import type { DetailTransaction, ExecutionEvidence } from '@/features/history/an
 import type { AnalysisExecutionSummary, PerformanceRange } from '@/lib/api/performance'
 import { ApiError } from '@/lib/api/client'
 import type { ChannelCapability } from '@/types/api'
+import { tradeAction, type ExternalMarker } from './externalTrades'
 
 interface Props {
+  groups: ExecutionGroup[]
+  plotTop: number
+  plotBottom: number
+  external?: ExternalMarker[]
   width: number; range: PerformanceRange; xAtTime: (time: number) => number
   rows: AnalysisExecutionSummary[]; snapshotId: string; accountId: number; currency: string; units?: ChannelCapability['units']
   symbol?: string; cursor?: ExecutionCursor | null; selection: ChartSelection; onSelect: (value: ChartSelection) => void
@@ -72,17 +78,45 @@ function detailError(error: Error, expired: boolean): string {
   return `明细读取失败：${error.message}`
 }
 
-export function ChartTradingOverlay({ width: chartWidth, range, xAtTime, rows, snapshotId, accountId, currency, units, symbol, cursor = null, selection, onSelect, onInspect }: Props) {
+function ExternalTrades({ marker }: { marker: ExternalMarker }) {
+  return <div className="tabular-nums">
+    {marker.orders.map(({ fills }) => {
+      const first = fills[0]
+      const volume = fills.reduce((n, t) => n + t.volume, 0)
+      const total = fills.reduce((n, t) => n + t.volume * t.price * t.multiplier, 0)
+      return <div key={first.key} className="border-t border-line py-2">
+        <div className="flex justify-between gap-2 font-medium">
+          <span>{first.symbol} · {tradeAction(first)} {volume} 手</span>
+          <span>成交额 {amount(total)} 元</span>
+        </div>
+        {first.order_sys_id && <p className="mt-1 text-ink-3">委托 #{first.order_sys_id}</p>}
+        {fills.map(t => <div key={t.key} className="mt-1 flex flex-wrap justify-between gap-x-2 text-ink-2">
+          <span>{timeLabel(shanghaiTime(t.time))}</span>
+          <span>{t.volume} 手 × {quantityText(t.price)}</span>
+          <span>#{t.key.split(':').at(-1)}</span>
+        </div>)}
+      </div>
+    })}
+    <p className="text-ink-3">手续费 —</p>
+  </div>
+}
+
+export function ChartTradingOverlay({ groups, plotTop, plotBottom, external, width: chartWidth, range, xAtTime, rows, snapshotId, accountId, currency, units, symbol, cursor = null, selection, onSelect, onInspect }: Props) {
   const [positionsKey, setPositionsKey] = useState<string | null>(null)
   const pinned = selection?.kind === 'execution' ? rows.find(row => row.record_id === selection.recordId) ?? null : null
-  const row = pinned ?? hoverExecution(rows, cursor)
+  const [externalKey, setExternalKey] = useState<string | null>(null)
+  const marker = !pinned && external?.find(m => m.key === externalKey)
+  useEffect(() => { if (!marker) setExternalKey(null) }, [marker])
+  const row = marker ? null : pinned ?? hoverExecution(rows, cursor)
+  const group = row && groups.find(g => g.rows.includes(row))
   const details = useAnalysisExecutionDetail(accountId, snapshotId, pinned?.record_id ?? null)
   const detail = details.data
   const transactions = symbol ? detail?.transactions.filter(trade => trade.symbol === symbol) : detail?.transactions
   const cardRef = useRef<HTMLDivElement>(null)
   const closeRef = useRef<HTMLButtonElement>(null)
   const returnFocusRef = useRef<HTMLElement | null>(null)
-  const selectedKey = pinned ? `${snapshotId}:${pinned.record_id}` : null
+  const fixed = !!pinned || !!marker
+  const selectedKey = marker ? `external:${marker.key}` : pinned ? `${snapshotId}:${pinned.record_id}` : null
   const recoveredVersions = useRef(new Set<string>())
   useEffect(() => {
     if (!details.expired || recoveredVersions.current.has(snapshotId)) return
@@ -103,22 +137,50 @@ export function ChartTradingOverlay({ width: chartWidth, range, xAtTime, rows, s
       if ((card?.contains(document.activeElement) || document.activeElement === document.body) && returnFocus?.isConnected) returnFocus.focus({ preventScroll: true })
     }
   }, [selectedKey])
-  const visible = !!pinned || !!cursor
-  const anchor = pinned ? { x: xAtTime(pinned.time_ms), y: 70 } : cursor ?? { x: 20, y: 20 }
+  const visible = fixed || !!cursor
+  const anchor = marker || (pinned ? { x: xAtTime(pinned.time_ms), y: 70 } : cursor ?? { x: 20, y: 20 })
   const width = Math.max(0, Math.min(370, chartWidth - 16))
+  const top = Math.max(8, Math.min(90, anchor.y - 55))
   const left = Math.max(8, Math.min(chartWidth - width - 8, anchor.x > chartWidth / 2 ? anchor.x - width - 20 : anchor.x + 20))
   const close = () => {
     // Restore before removing the focused button; otherwise the browser focuses body.
     if (returnFocusRef.current?.isConnected) returnFocusRef.current.focus({ preventScroll: true })
-    onInspect?.(null); onSelect(null)
+    setExternalKey(null); onInspect?.(null); onSelect(null)
   }
-  const title = pinned ? `${timeLabel(pinned.time_ms)} · ${symbol ?? (detail?.symbolsComplete ? executionRecordView(detail.rawResult).text : stateLabel(pinned))}` : cursor ? timeLabel(cursor.time) + (symbol ? ` · ${symbol}` : '') : ''
+  const title = marker ? '外部成交' : pinned ? `${timeLabel(pinned.time_ms)} · ${symbol ?? (detail?.symbolsComplete ? executionRecordView(detail.rawResult).text : stateLabel(pinned))}` : cursor ? timeLabel(cursor.time) + (symbol ? ` · ${symbol}` : '') : ''
   const executionId = detail?.executionId ?? pinned?.execution_id
   return <div className="pointer-events-none absolute inset-0" data-testid="chart-trading-overlay">
-    {visible && <div ref={cardRef} data-testid="chart-trade-card" role={pinned ? 'dialog' : 'tooltip'} aria-label={pinned ? symbol ? '品种成交详情' : '成交与持仓详情' : '执行摘要预览'} aria-modal={pinned ? false : undefined} className={`${pinned ? 'pointer-events-auto' : 'pointer-events-none'} absolute z-20 overflow-y-auto overscroll-contain rounded-md border border-line bg-popover px-3 py-2.5 text-xs text-ink-1 shadow-md`} style={{ left, top: Math.max(8, Math.min(90, anchor.y - 55)), width, maxHeight: pinned ? 400 : 340 }} onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); close() } }}>
+    {marker && <span aria-hidden className="absolute w-px bg-accent" style={{ left: marker.x, top: plotTop, height: plotBottom - plotTop }} />}
+    {external?.map(m => {
+      const first = m.orders[0]
+      const count = m.orders.reduce((total, order) => total + order.fills.length, 0)
+      const label = `外部成交 · ${timeLabel(first.time)} · ${count} 笔`
+      const center = markerY(m, plotTop, plotBottom, groups)
+      return <Tooltip key={m.key} content={label} open={fixed ? false : undefined}>
+        <button type="button" aria-haspopup="dialog" aria-expanded={marker === m}
+          aria-label={label}
+          data-trade-marker="" className="group pointer-events-auto absolute flex size-6 -translate-x-1/2 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full text-ink-1 focus-visible:outline-accent"
+          style={{ left: m.x, top: center }} onClick={() => { onSelect(null); onInspect?.(null); setExternalKey(m.key) }}>
+          <span aria-hidden className="pointer-events-none absolute w-px bg-ink-2" style={{ top: 12 + Math.min(0, m.y - center), height: Math.abs(center - m.y) }} />
+          <span aria-hidden className="absolute size-5 rounded-full group-hover:ring-1 group-hover:ring-accent group-aria-expanded:ring-2 group-aria-expanded:ring-accent" />
+          {m.orders.length > 1 && <span aria-hidden className="absolute size-2 translate-x-[3px] -translate-y-[3px] rotate-45 border-[1.5px] bg-bg" />}
+          <span aria-hidden className="size-2 rotate-45 border-[1.5px] bg-bg" />
+        </button>
+      </Tooltip>
+    })}
+    {!fixed && group && cursor?.recordId != null
+      ? <div role="tooltip" data-testid="chart-trade-card" className="absolute z-20 whitespace-nowrap rounded-md border border-line bg-popover px-3 py-2 text-xs text-ink-1 shadow-md"
+          style={{ top: Math.max(0, group.y - 54), left: Math.max(0, Math.min(chartWidth - 230, group.x - 108)) }}>
+          {timeLabel(cursor.time)} · {group.rows.length} 次执行
+        </div>
+      : visible && <div ref={cardRef} data-testid="chart-trade-card" role={fixed ? 'dialog' : 'tooltip'} aria-label={marker ? '外部成交详情' : pinned ? symbol ? '品种成交详情' : '成交与持仓详情' : '执行摘要预览'} aria-modal={fixed ? false : undefined} className={`${fixed ? 'pointer-events-auto' : 'pointer-events-none'} absolute z-20 overflow-y-auto overscroll-contain rounded-md border border-line bg-popover px-3 py-2.5 text-xs text-ink-1 shadow-md`} style={{ left, top, width, maxHeight: marker ? `min(400px, calc(100% - ${top + 8}px))` : fixed ? 400 : 340 }} onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); close() } }}>
       <div className="flex items-start justify-between gap-2"><div className="font-medium">{title}</div>
-        {pinned && <button ref={closeRef} type="button" aria-label="关闭成交浮层" className={`-mr-1 -mt-1 flex h-7 w-7 shrink-0 items-center justify-center hover:bg-fill ${focusClass}`} onClick={close}><X size={15} /></button>}
+        {fixed && <button ref={closeRef} type="button" aria-label="关闭成交浮层" className={`-mr-1 -mt-1 flex h-7 w-7 shrink-0 items-center justify-center hover:bg-fill ${focusClass}`} onClick={close}><X size={15} /></button>}
       </div>
+      {group && group.rows.length > 1 && pinned && <div className="my-2 flex flex-wrap gap-1">{group.rows.map(item => <button type="button" key={item.record_id}
+            aria-pressed={item === pinned} className={`rounded px-2 py-1 tabular-nums hover:bg-fill aria-pressed:bg-fill aria-pressed:text-accent ${focusClass}`}
+            onClick={() => onSelect(executionSelection(item))}>{timeLabel(item.time_ms).slice(11)}</button>)}</div>}
+      {marker && <ExternalTrades marker={marker} />}
       {!symbol && row && <div className="mt-2 space-y-1 text-ink-2"><p>{row.summary.covered < row.summary.count ? '已知成本' : '成本'} {amount(row.summary.cost)} {displayCurrencyUnit(currency)} · {coverageText(row.summary)}</p><p>手续费 {feeText(row.summary)}</p>{row.reason && <p className="text-warn">{row.reason}</p>}</div>}
       {pinned && <>
         {(details.loading || !detail && !details.error) && <p role="status" className="mt-2 text-ink-3">{detail ? '正在读取更多明细…' : '正在读取本次执行详情…'}</p>}
@@ -137,7 +199,7 @@ export function ChartTradingOverlay({ width: chartWidth, range, xAtTime, rows, s
           {executionId && <Link to={`/accounts/${accountId}/executions/${executionId}`} state={{ performanceReturn: `/accounts/${accountId}/history` }} className={`inline-flex min-h-9 items-center gap-1 text-accent ${focusClass}`}>执行详情 <ExternalLink size={12} /></Link>}
         </div>}
       </>}
-      {!pinned && <p className="mt-2 text-[10px] text-ink-3">{symbol ? '点击查看该品种成交' : row ? '最近执行摘要 · 点击固定后读取成交与持仓' : '点击执行标记查看成交与持仓'}</p>}
+      {!fixed && <p className="mt-2 text-[10px] text-ink-3">{symbol ? '点击查看该品种成交' : row ? '最近执行摘要 · 点击固定后读取成交与持仓' : '点击执行标记查看成交与持仓'}</p>}
     </div>}
   </div>
 }

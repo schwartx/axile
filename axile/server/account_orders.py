@@ -65,6 +65,13 @@ async def _command(account: AccountContext, payload: dict[str, Any]) -> dict[str
     return await get_worker_backend_manager().order_command(account, payload)
 
 
+async def query_repair_trades(account: AccountContext) -> list[dict]:
+    """仅用户主动核对时请求成交，不连带刷新资产。"""
+    async with _state(account).lock:
+        result = await _command(account, {"command": "repair_trades"})
+    return result["trades"]
+
+
 def _merge_snapshot(state: _OrdersState, result: dict[str, Any]) -> dict[str, Any]:
     orders = {(row["symbol"], row["order_id"]): row for row in result["data"]}
     resolved = {(row["symbol"], row["order_id"]): row for row in result.get("resolved", [])}

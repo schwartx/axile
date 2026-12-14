@@ -109,44 +109,42 @@ fn hydrate(
     s: &State,
     reader: &mut crate::fact_observation::ObservationReader<'_>,
 ) -> Result<RangeState, AnalysisError> {
-    let baseline = s
-        .baseline_time
-        .as_ref()
-        .zip(s.baseline_id)
-        .map(|(time, id)| Sample {
-            time: time.clone(),
-            id,
-            execution_id: s.baseline_execution.clone(),
-            asset: s.baseline_asset,
-        });
+    let baseline = s.baseline_time.as_ref().map(|time| Sample {
+        time: time.clone(),
+        id: s.baseline_id,
+        execution_id: s.baseline_execution.clone(),
+        asset: s.baseline_asset,
+    });
     let mut days = BTreeMap::new();
     if let Some(day) = &s.current_day {
-        let participant = if s.day_participant == 1 {
-            analysis::rows(
-                c,
-                "SELECT * FROM analysis_day WHERE account_id=?1 AND range_key=?2 AND day=?3",
-                &[&s.account_id, &s.range_key, day],
-            )?
-            .pop()
-            .map(|p| Sample {
-                time: p["observed_at_us"].as_i64().unwrap(),
-                id: p["record_id"].as_i64().unwrap(),
-                execution_id: p["execution_id"].as_str().map(str::to_owned),
-                asset: p["account_equity"].as_f64(),
-            })
-        } else {
-            None
+        let sample = analysis::rows(
+            c,
+            "SELECT * FROM analysis_day WHERE account_id=?1 AND range_key=?2 AND day=?3",
+            &[&s.account_id, &s.range_key, day],
+        )?
+        .pop()
+        .map(point)
+        .transpose()?
+        .ok_or_else(|| error("missing current day"))?;
+        let sample = Sample {
+            time: sample.observed_at,
+            id: sample.record_id,
+            execution_id: sample.execution_id,
+            asset: sample.account_equity,
         };
-        let item = reader
-            .read(s.account_id, s.last_id.unwrap())
-            .map_err(error)?;
-        let last = Sample::from_observation(&item);
+        let (last, closed) = if let Some(id) = s.last_id {
+            let item = reader.read(s.account_id, id).map_err(error)?;
+            (Sample::from_observation(&item), item.session_closed)
+        } else {
+            (sample.clone(), true)
+        };
+        let participant = (s.day_participant == 1).then_some(sample);
         days.insert(
             day.clone(),
             DaySamples {
                 last,
                 participant,
-                closed: item.session_closed,
+                closed,
             },
         );
     }
@@ -246,8 +244,19 @@ pub(crate) fn compute(
                 .map_err(error)?;
         }
         runtime
+            .merge_assets(
+                source,
+                account,
+                old.as_ref().unwrap().last_time.unwrap_or(i64::MIN),
+            )
+            .map_err(error)?;
+        runtime
     };
-    let processed = if reset { runtime.count } else { pending.len() };
+    let processed = if reset {
+        runtime.count
+    } else {
+        runtime.count - old.as_ref().unwrap().observations as usize
+    };
     let mut saved = if reset {
         State::default()
     } else {
@@ -306,13 +315,13 @@ fn save_runtime(stage: &Connection, r: &RangeState, s: &mut State) -> Result<(),
     s.fallback_count = r.fallback_count as i64;
     if let Some(b) = &r.baseline {
         s.baseline_time = Some(b.time.clone());
-        s.baseline_id = Some(b.id);
+        s.baseline_id = b.id;
         s.baseline_execution = b.execution_id.clone();
         s.baseline_asset = b.asset;
     }
     if let Some((day, d)) = r.days.iter().next_back() {
         s.current_day = Some(day.clone());
-        s.last_id = Some(d.last.id);
+        s.last_id = d.last.id;
         s.last_asset = d.last.asset;
         s.last_execution = d.last.execution_id.clone();
         s.day_participant = i64::from(d.participant.is_some());
@@ -393,8 +402,15 @@ fn needs_replay(
             })
     });
     if !reset {
-        if let (Some(s), Some(last)) = (old, pending.last()) {
-            reset = baseline_moves(source, s, last["time"].as_i64().unwrap())?;
+        if let Some(s) = old {
+            let last = if s.range_key == "all" {
+                pending.last().and_then(|v| v["time"].as_i64())
+            } else {
+                bounds(source, s.account_id).map_err(analysis::sql)?.1
+            };
+            if let Some(time) = last.filter(|t| Some(*t) > s.last_time) {
+                reset = baseline_moves(source, s, time)?;
+            }
         }
     }
     Ok(reset)

@@ -51,7 +51,7 @@ fn serialize_optional_time<S: Serializer>(
 #[derive(Clone)]
 struct Sample {
     time: i64,
-    id: i64,
+    id: Option<i64>,
     execution_id: Option<String>,
     asset: Option<f64>,
 }
@@ -60,7 +60,7 @@ impl Sample {
     fn from_observation(item: &Observation) -> Self {
         Self {
             time: item.time,
-            id: item.id,
+            id: Some(item.id),
             execution_id: item.execution_id.clone(),
             asset: item.asset,
         }
@@ -233,7 +233,70 @@ impl RangeBaseline {
     }
 }
 
+pub(crate) const MANUAL_ASSETS: &str = "FROM account_asset_snapshot s
+    JOIN business_asset_snapshot a ON a.asset_id=s.asset_fact_id AND a.account_snapshot_id=s.id
+    WHERE s.account_id=?1 AND s.source='manual' AND a.source='real'
+      AND a.observation_valid=1 AND a.total_asset IS NOT NULL";
+
+pub(crate) fn bounds(c: &Connection, account: i64) -> rusqlite::Result<(Option<i64>, Option<i64>)> {
+    c.query_row(
+        &format!(
+            "SELECT min(first),max(last) FROM (
+        SELECT min(created_at_us) AS first,max(created_at_us) AS last FROM executerecord
+        WHERE account_id=?1 AND result_staged=0
+        UNION ALL SELECT min(s.created_at_us),max(s.created_at_us) {MANUAL_ASSETS})"
+        ),
+        [account],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+}
+
 impl RangeState {
+    // Merge equity after replay so an asset refresh cannot place a theoretical trade.
+    fn merge_assets(&mut self, c: &Connection, account: i64, after: i64) -> Result<(), String> {
+        let mut stmt = c
+            .prepare(&format!(
+                "SELECT s.created_at_us,a.total_asset {MANUAL_ASSETS}
+            AND s.created_at_us>=?2 AND s.created_at_us>?3 ORDER BY s.created_at_us,s.id"
+            ))
+            .map_err(database_error)?;
+        let start = self.baseline.as_ref().map_or(self.start, |b| b.time);
+        let rows = stmt
+            .query_map(rusqlite::params![account, start, after], |row| {
+                Ok(Sample {
+                    id: None,
+                    execution_id: None,
+                    time: row.get(0)?,
+                    asset: row.get(1)?,
+                })
+            })
+            .map_err(database_error)?;
+        for row in rows {
+            let sample = row.map_err(database_error)?;
+            if self.baseline.is_none() {
+                if !sample.asset.is_some_and(|v| v > 0.0) {
+                    continue;
+                }
+                self.baseline = Some(sample.clone());
+            }
+            self.end = Some(self.end.map_or(sample.time, |end| end.max(sample.time)));
+            self.count += 1;
+            let day = parse_time(sample.time)?.date().to_string();
+            let samples = self.days.entry(day).or_insert_with(|| DaySamples {
+                last: sample.clone(),
+                participant: None,
+                closed: true,
+            });
+            if sample.time > samples.participant.as_ref().unwrap_or(&samples.last).time {
+                samples.participant = Some(sample.clone());
+                if samples.last.id.is_none() {
+                    samples.last = sample;
+                }
+            }
+        }
+        Ok(())
+    }
+
     // A closed session can settle an existing day once, never create a new day.
     fn close_session(&mut self, day: &str, item: &Observation) -> Result<(), String> {
         let Some(samples) = self.days.get_mut(day) else {
@@ -408,7 +471,7 @@ fn merge_daily(
             .format("%Y-%m-%dT%H:%M:%S%.6f")
             .to_string(),
         observed_at: base.time,
-        record_id: Some(base.id),
+        record_id: base.id,
         execution_id: base.execution_id.clone(),
         account_return: Some(0.0),
         account_equity: Some(base_asset),
@@ -444,7 +507,7 @@ fn merge_daily(
         points.push(Point {
             date: day.clone(),
             observed_at: last.time,
-            record_id: Some(last.id),
+            record_id: last.id,
             execution_id: last.execution_id.clone(),
             account_return: account,
             account_equity: last.asset,
@@ -590,10 +653,7 @@ fn calculate_states(
             |row| row.get(0),
         )
         .map_err(database_error)?;
-    let (first, last): (Option<i64>, Option<i64>) = connection.query_row(
-        "SELECT min(created_at_us),max(created_at_us) FROM executerecord WHERE account_id=?1 AND result_staged=0",
-        [account_id], |row| Ok((row.get(0)?,row.get(1)?)),
-    ).map_err(database_error)?;
+    let (first, last) = bounds(connection, account_id).map_err(database_error)?;
     let range_keys: &[&str] = match request.range {
         None => &["30", "90", "all"],
         Some("30") => &["30"],
@@ -675,6 +735,9 @@ fn calculate_states(
             }
             Ok(())
         })?;
+    }
+    for state in &mut states {
+        state.merge_assets(connection, account_id, i64::MIN)?;
     }
     Ok((states, settings, record_count))
 }

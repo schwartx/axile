@@ -65,6 +65,6 @@ export function SymbolPerformance({ chart, rangeTarget, targetSamples, selection
     <ContributionChart rows={rows} points={view.points} navigationDomain={domain} rangeTarget={target} scaleMode={scaleMode}
       currency={live?.currency ?? currency} height={CHART_HEIGHT} onInterval={onInterval} selection={selection} slideInterval={slideInterval}
       heading={<SymbolSlippage result={slippage} symbol={symbol} side={side} currency={live?.currency} />}
-      executions={{ rows: executions, symbol, accountId, snapshotId: chart.version, range: chart.range, units, visible: showExecutions }} />
+      executions={{ rows: executions, trades: chart.external_trades, symbol, accountId, snapshotId: chart.version, range: chart.range, units, visible: showExecutions }} />
   </>
 }

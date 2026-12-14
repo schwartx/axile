@@ -259,6 +259,8 @@ def _cancellation_failures(executor: Any, tracked: list, *, persist: bool = True
 
 def run_order_command(executor: Any, payload: dict[str, Any]) -> dict[str, Any]:
     """查询账户全部未完成委托，或验证身份后提交一次撤单。"""
+    if payload["command"] == "repair_trades":
+        return {"trades": executor.query_repair_trades()}
     if payload["command"] == "activity":
         from axile.server.account_activity_runtime import run_activity_command
 

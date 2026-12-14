@@ -2802,6 +2802,46 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         finally:
             replay_capture.finish_query(self, replay_query)
 
+    def query_repair_trades(self) -> list[dict]:
+        """只取柜台成交事实，外部终端的订单可能不在本会话。"""
+        rows = self._query("ReqQryTrade", build_query_trades(self._config(), ""))
+        records = [trade_to_unified(row, trading_day=self._trading_day, front_id=0, session_id=0) for row in rows]
+        symbols = {trade.symbol for trade in records}
+        self._ensure_instrument_symbols(sorted(symbols.difference(self._instruments)))
+        trades = {}
+        for trade in records:
+            symbol = trade.symbol
+            day = str(trade.extra["trading_day"])
+            exchange = str(trade.extra["exchange_id"])
+            trade_id = trade.trade_id.strip()
+            instrument = self._instruments[symbol]
+            sessions = get_ctp_product_sessions(exchange, instrument.ProductID)
+            at, _, _ = resolve_quote_time(
+                trade.trade_time, day, sessions, lambda date: self._quote_calendar.is_open(CHINA_CALENDAR_ID, date)
+            )
+            multiple = self._resolve_volume_multiple(symbol, {})
+            direction = {"0": "BUY", "1": "SELL"}.get(str(trade.extra["direction"]))
+            if (
+                day != self._trading_day
+                or not all((day, exchange, symbol, trade_id, at, multiple, direction))
+                or min(trade.trade_volume, trade.trade_price) <= 0
+            ):
+                raise CtpRequestError(f"{symbol} 柜台成交信息不完整，无法补录")
+            key = f"{exchange}:{day}:{symbol}:{trade_id}"
+            trades[key] = dict(
+                key=key,
+                time=at,
+                symbol=symbol,
+                exchange=exchange,
+                direction=direction,
+                offset=trade.extra["offset_flag"],
+                order_sys_id=trade.extra["order_sys_id"],
+                volume=trade.trade_volume,
+                price=trade.trade_price,
+                multiplier=multiple,
+            )
+        return list(trades.values())
+
     def _query_recent_trades_impl(self, symbol=None):
         """查询当前交易日柜台逐笔成交，沿用完整订单身份关联。"""
         receipt = capture_command_receipt(self)

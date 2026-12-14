@@ -27,30 +27,55 @@ export function hasExecutionMarker(row: CostExecutionRow | AnalysisExecutionSumm
 type MarkerPoint = { x: number; y: number }
 export type ExecutionCursor = MarkerPoint & { time: number; recordId?: number }
 
-export function drawExecutionMarkers(ctx: CanvasRenderingContext2D, plot: PlotBounds, theme: CanvasTheme,
-  rows: AnalysisExecutionSummary[], pointFor: (row: AnalysisExecutionSummary) => MarkerPoint | null, minSpacing = 0) {
-  if (!rows.length) return
-  ctx.save(); ctx.beginPath(); ctx.rect(plot.left, plot.top, plot.right - plot.left, plot.bottom - plot.top); ctx.clip()
-  let lastX = -Infinity
-  for (const row of rows) {
-    if (!hasExecutionMarker(row)) continue
-    const point = pointFor(row)
-    if (!point) continue
-    const warn = executionMarkerTone(row) === 'warn'
-    // 密集区只省略相邻普通圆点，异常标记和全部交互命中仍然保留。
-    if (!warn && Math.abs(point.x - lastX) < minSpacing) continue
-    lastX = point.x
-    ctx.beginPath(); ctx.arc(point.x, point.y, warn ? 1.9 : 1.65, 0, Math.PI * 2)
-    if (warn) { ctx.fillStyle = theme.warn; ctx.fill() }
-    else { ctx.fillStyle = theme.bg; ctx.fill(); ctx.strokeStyle = theme.muted; ctx.stroke() }
-  }
-  ctx.restore(); ctx.lineWidth = 1
+export type ExecutionGroup = MarkerPoint & { anchorY: number; rows: AnalysisExecutionSummary[] }
+
+export function markerY({ x, y }: MarkerPoint, top: number, bottom: number, groups?: ExecutionGroup[]) {
+  // 标记中心距曲线 17px，留出约 12px 的引线。外部成交优先避开执行圆点。
+  const above = y - 17, below = y + 17
+  const preferred = above < top + 10 ? below : above
+  const crowded = groups?.some(g => Math.abs(g.x - x) < 24 && Math.abs(g.y - preferred) < 24)
+  if (!crowded) return preferred
+  if (preferred === below) return below + 24
+  return below <= bottom - 10 ? below : above - 24
 }
 
-export function drawExecutionRing(ctx: CanvasRenderingContext2D, point: MarkerPoint | null, theme: CanvasTheme, pinned: boolean) {
+export function executionGroups(rows: AnalysisExecutionSummary[], plot: PlotBounds,
+  project: (row: AnalysisExecutionSummary) => MarkerPoint | null) {
+  const groups: ExecutionGroup[] = []
+  for (const row of rows) {
+    if (!hasExecutionMarker(row)) continue
+    const point = project(row)
+    if (!point || point.y < plot.top || point.y > plot.bottom) continue
+    const y = markerY(point, plot.top, plot.bottom)
+    const last = groups.at(-1)
+    if (last && Math.abs(point.x - last.x) < 24 && Math.abs(y - last.y) < 24) last.rows.push(row)
+    else groups.push({ x: point.x, y, anchorY: point.y, rows: [row] })
+  }
+  return groups
+}
+
+export function drawExecutionMarkers(ctx: CanvasRenderingContext2D, theme: CanvasTheme, groups: ExecutionGroup[]) {
+  ctx.save()
+  for (const { x, y, anchorY, rows } of groups) {
+    const warn = rows.some(row => executionMarkerTone(row) === 'warn')
+    ctx.lineWidth = 1
+    canvasLine(ctx, x, anchorY, x, y, theme.muted)
+    ctx.lineWidth = 1.5
+    ctx.strokeStyle = warn ? theme.warn : theme.ink
+    ctx.fillStyle = theme.bg
+    if (rows.length > 1) {
+      ctx.beginPath(); ctx.arc(x + 3, y - 3, 4, 0, Math.PI * 2); ctx.fill(); ctx.stroke()
+    }
+    if (warn) ctx.fillStyle = theme.warn
+    ctx.beginPath(); ctx.arc(x, y, 4, 0, Math.PI * 2); ctx.fill(); ctx.stroke()
+  }
+  ctx.restore()
+}
+
+export function drawExecutionRing(ctx: CanvasRenderingContext2D, point: MarkerPoint | undefined, theme: CanvasTheme, pinned: boolean) {
   if (!point) return
-  ctx.save(); ctx.strokeStyle = theme.accent; ctx.lineWidth = 1.25; ctx.globalAlpha = pinned ? 0.75 : 0.55
-  ctx.beginPath(); ctx.arc(point.x, point.y, pinned ? 7 : 5.5, 0, Math.PI * 2); ctx.stroke()
+  ctx.save(); ctx.strokeStyle = theme.accent; ctx.lineWidth = 1.5
+  ctx.beginPath(); ctx.arc(point.x, point.y, pinned ? 10 : 9, 0, Math.PI * 2); ctx.stroke()
   ctx.restore()
 }
 
@@ -77,13 +102,14 @@ export function snapExecution(rows: AnalysisExecutionSummary[], viewport: Viewpo
 }
 
 export function useExecutionMarkerInteraction(rows: AnalysisExecutionSummary[] | undefined, viewport: Viewport, plot: PlotBounds,
-  xAtTime: (time: number) => number, showExecutions: boolean, onSelect: (selection: ChartSelection) => void) {
+  xAtTime: (time: number) => number, showExecutions: boolean, onSelect: (selection: ChartSelection) => void, groups: ExecutionGroup[]) {
   const [cursor, setCursor] = useState<ExecutionCursor | null>(null)
   const retained = useRef<number | null>(null)
   const clear = useCallback(() => { retained.current = null; setCursor(null) }, [])
   const inside = (point: MarkerPoint) => point.x >= plot.left && point.x <= plot.right && point.y >= plot.top && point.y <= plot.bottom
   const snap = (point: MarkerPoint) => {
-    const row = rows && showExecutions && inside(point) ? snapExecution(rows, viewport, xAtTime, point.x, retained.current) : null
+    const hit = groups.find(g => Math.abs(g.x - point.x) <= 12 && Math.abs(g.y - point.y) <= 12)
+    const row = hit?.rows[0] ?? (rows && showExecutions && inside(point) ? snapExecution(rows, viewport, xAtTime, point.x, retained.current) : null)
     retained.current = row?.record_id ?? null
     return row
   }
@@ -94,8 +120,8 @@ export function useExecutionMarkerInteraction(rows: AnalysisExecutionSummary[] |
     setCursor(next)
     return next
   }
-  const pin = (point: ExecutionCursor) => {
-    const row = snap(point) ?? (rows && executionAt(rows, point.time))
+  const pin = (point: ExecutionCursor, allowPrevious = true) => {
+    const row = snap(point) ?? (allowPrevious && rows && executionAt(rows, point.time))
     if (!row) return false
     onSelect(executionSelection(row))
     return true

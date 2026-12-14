@@ -8,7 +8,9 @@ from msgspec import Meta
 
 from axile.common.serialization import to_payload
 from axile.server._native import _core
+from axile.server.account_orders import query_repair_trades
 from axile.server.api.inputs import json_body, query_params
+from axile.server.api.routes.account_support import _get_account_snapshot_or_404
 from axile.server.core.db import database_path
 from axile.server.db.models.performance import RangeKey
 from axile.server.native_store import native_operation
@@ -123,6 +125,25 @@ async def get_repairs(account_id: AccountId, query: Annotated[AnalysisQuery, Dep
     return await _query(account_id, "repairs", **to_payload(query))
 
 
+# 每个账户只保留最近一次查询，客户端只提交成交键，不能指定成交价或数量。
+_previews: dict[int, tuple[str, dict[str, dict]]] = {}
+
+
+@router.post("/analysis/{account_id}/trade-candidates", response_model=None)
+async def trade_candidates(account_id: AccountId, body: Annotated[AnalysisQuery, Depends(json_body(AnalysisQuery))]):
+    """核对本交易日尚未计入绩效的柜台成交。"""
+    account = await _get_account_snapshot_or_404(account_id)
+    if str(account.trade_channel) != "ctp":
+        raise HTTPException(422, detail="仅 CTP 支持查询柜台成交")
+    try:
+        trades = await query_repair_trades(account)
+    except (RuntimeError, TimeoutError, ConnectionError) as exc:
+        raise HTTPException(502, detail="柜台成交查询失败，请检查账户连接及合约资料") from exc
+    result = await _query(account_id, "trade_candidates", trades=trades, **to_payload(body))
+    _previews[account_id] = body.version, {t["key"]: t for t in result["trades"]}
+    return result
+
+
 @dataclass(kw_only=True)
 class ManualQuote:
     """一个观察时点的合约行情。"""
@@ -162,9 +183,17 @@ class ManualQuotes(AnalysisQuery):
     quotes: list[ManualQuote] = field(default_factory=list)
     assets: list[ManualAsset] = field(default_factory=list)
     fees: list[ManualFee] = field(default_factory=list)
+    trades: list[str] = field(default_factory=list)
+    remove_trades: list[str] = field(default_factory=list)
 
 
 @router.post("/analysis/{account_id}/quotes", status_code=202, response_model=None)
 async def save_quotes(account_id: AccountId, body: Annotated[ManualQuotes, Depends(json_body(ManualQuotes))]):
     """保存或撤销历史修正，并在同一事务中请求重算。"""
-    return await _query(account_id, "save_quotes", **to_payload(body))
+    data = to_payload(body)
+    if body.trades:
+        version, preview = _previews.get(account_id, ("", {}))
+        if version != body.version or not set(body.trades) <= preview.keys():
+            raise HTTPException(409, detail="成交预览已变化，请重新查询柜台成交")
+        data["trades"] = [preview[key] for key in body.trades]
+    return await _query(account_id, "save_quotes", **data)

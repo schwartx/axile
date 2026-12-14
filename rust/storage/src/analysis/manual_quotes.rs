@@ -146,7 +146,17 @@ pub(super) fn repairs(c: &Connection, state: &State) -> Result<Value, AnalysisEr
         row["time"] = json!(time_us::format(time).map_err(|e| failure("ANALYSIS_FACTS", e))?);
         rows.as_array_mut().unwrap().push(row);
     }
-    Ok(json!({"rows":rows}))
+    let trades = if state.trade_channel == "ctp" {
+        Some(super::external::saved(
+            c,
+            state.account_id,
+            i64::MIN,
+            i64::MAX,
+        )?)
+    } else {
+        None
+    };
+    Ok(json!({"rows":rows,"trades":trades}))
 }
 
 fn fee_rows(
@@ -269,12 +279,18 @@ pub(crate) fn save(path: &str, q: &Value) -> Result<Value, AnalysisError> {
         let state = read::guard(c, account, version, range)?;
         Ok((changes(c, &state, q)?, fee_changes(c, &state, q)?))
     })?;
-    if edits.is_empty() && fees.is_empty() {
+    let trade_edits = ["trades", "remove_trades"]
+        .iter()
+        .any(|k| q[*k].as_array().is_some_and(|v| !v.is_empty()));
+    if edits.is_empty() && fees.is_empty() && !trade_edits {
         return Err(failure("INVALID_REQUEST", "没有需要保存的修正"));
     }
     let c = writer_scope::open_writer(Path::new(path))?;
     writer_scope::immediate(&c, || {
-        read::guard(&c, account, version, range)?;
+        let state = read::guard(&c, account, version, range)?;
+        if trade_edits {
+            super::external::save(&c, &state, q)?;
+        }
         for edit in fees {
             if let Some(amount) = edit.amount {
                 c.execute("INSERT INTO account_manual_fee(record_id,fee_key,amount) VALUES(?1,?2,?3) ON CONFLICT(record_id,fee_key) DO UPDATE SET amount=excluded.amount",params![edit.record,edit.key,amount]).map_err(sql)?;

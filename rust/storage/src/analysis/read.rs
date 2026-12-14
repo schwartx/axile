@@ -243,6 +243,14 @@ pub(crate) fn chart(
         .map(|(day, s)| (day, s.output()))
         .collect::<serde_json::Map<_, _>>();
     let (events, count) = events(c, &s)?;
+    let external_trades = match (
+        s.trade_channel.as_str(),
+        s.baseline_time,
+        s.contribution_time,
+    ) {
+        ("ctp", Some(start), Some(end)) => super::external::effective(c, id, start, end)?,
+        _ => Vec::new(),
+    };
     let dates = points
         .iter()
         .enumerate()
@@ -257,7 +265,7 @@ pub(crate) fn chart(
             .ok_or_else(|| failure("ANALYSIS_STATE", "contribution has no daily point"))?);
     }
     Ok(
-        json!({"schema_version":1,"account_id":id,"version":version,"range":key,"computed_at":iso(s.computed_at)?,"data_until":optional_iso(s.last_time)?,"result":result,"quote_gaps":super::manual_quotes::gaps(c,&s)?,"daily_costs":daily,"events":events,"event_count":count,"execution_index":records.iter().map(execution_summary).collect::<Vec<_>>(),"contributions":contributions}),
+        json!({"schema_version":1,"account_id":id,"version":version,"range":key,"computed_at":iso(s.computed_at)?,"data_until":optional_iso(s.last_time)?,"result":result,"quote_gaps":super::manual_quotes::gaps(c,&s)?,"daily_costs":daily,"events":events,"event_count":count,"execution_index":records.iter().map(execution_summary).collect::<Vec<_>>(),"external_trades":external_trades,"contributions":contributions}),
     )
 }
 fn trade_json(t: &Trade, id: i64, index: usize, execution: &Value) -> Value {

@@ -9,7 +9,7 @@ import { pointTime, timeLabel, type ChartSelection, type Viewport } from '@/feat
 import type { TimeScale } from '@/features/history/timeScale'
 import type { BacktestMode } from '@/features/history/viewState'
 import { closedDaysBetween, closedRangeLabel } from '@/features/history/timeScale'
-import { drawExecutionMarkers, drawExecutionRing, drawSelectionGuide } from '@/features/history/executionMarkers'
+import { executionGroups, type ExecutionGroup, drawExecutionMarkers, drawExecutionRing, drawSelectionGuide } from '@/features/history/executionMarkers'
 
 export const CHART_HEIGHT = 528
 export const PLOT = { left: 12, right: 48, top: 8, bottom: 420 }
@@ -25,6 +25,7 @@ export interface ChartScene {
   hiddenSeries?: number | null
   domain?: Viewport
   data: AnalysisChart['result']
+  groups?: ExecutionGroup[]
   executionIndex?: AnalysisExecutionSummary[]
   times: number[]
   width: number
@@ -46,12 +47,16 @@ export interface ChartScene {
 export function executionMarkerPoint(scene: ChartScene, row: CostExecutionRow | AnalysisExecutionSummary): { x: number; y: number } | null {
   const time = 'record_id' in row ? row.time_ms : shanghaiTime(row.record.created_at)
   const recordId = 'record_id' in row ? row.record_id : row.record.id
+  return tradeMarkerPoint(scene, time, recordId)
+}
+
+export function tradeMarkerPoint(scene: ChartScene, time: number, recordId?: number) {
   const { times, data, width, viewport } = scene
   if (time < viewport.start || time > viewport.end) return null
   // 每日柱之间没有连续的收益值，成交点只按时间定位。
   if (scene.daily) return { x: xPosition(time, width, viewport, scene.scale), y: (scene.layout ?? PLOT).bottom - 8 }
   const key = seriesKeys(scene.daily, scene.backtestMode)[0]
-  const exact = data.points.findIndex(point => point.record_id === recordId)
+  const exact = recordId == null ? -1 : data.points.findIndex(point => point.record_id === recordId)
   let before = exact, after = exact
   if (exact < 0) {
     // 早于首观测/晚于末观测的执行吸附到最近观测点取值，x 仍按真实时间投影。
@@ -291,7 +296,7 @@ export function drawScene(canvas: HTMLCanvasElement, scene: ChartScene, navigato
   drawReturns(ctx, scene)
   if (scene.showExecutions !== false && scene.executionIndex && scene.hiddenSeries !== 0) {
     const fixed = { ...scene, fixedAxis: chartAxis(scene) }
-    drawExecutionMarkers(ctx, plotBounds(scene.width, layout), scene.theme, scene.executionIndex, row => executionMarkerPoint(fixed, row), 12)
+    drawExecutionMarkers(ctx, scene.theme, scene.groups ?? executionGroups(scene.executionIndex, plotBounds(scene.width, layout), row => executionMarkerPoint(fixed, row)))
   }
   if (layout.zoomed) drawNavigator(ctx, { ...navigatorScene, layout })
 }
@@ -356,8 +361,7 @@ export function drawOverlay(canvas: HTMLCanvasElement, scene: ChartScene, hover:
   const right = plotRight(width)
   ctx.font = `12px ${theme.font}`
   if (scene.hiddenSeries !== 0 && magnetRecordId != null && !pinned) {
-    const row = scene.executionIndex?.find(value => value.record_id === magnetRecordId)
-    if (row) drawExecutionRing(ctx, executionMarkerPoint(scene, row), theme, false)
+    drawExecutionRing(ctx, scene.groups?.find(g => g.rows.some(r => r.record_id === magnetRecordId)), theme, false)
   }
   if (selection && selection.kind !== 'interval') {
     const x = xPosition(selection.time, width, viewport, scene.scale)
@@ -366,10 +370,10 @@ export function drawOverlay(canvas: HTMLCanvasElement, scene: ChartScene, hover:
   if (pinned) {
     const x = xPosition(pinned.time_ms, width, viewport, scene.scale)
     if (x >= PLOT.left && x <= right) drawSelectionGuide(ctx, x, PLOT.top, layout.bottom, theme.accent)
-    if (scene.hiddenSeries !== 0) drawExecutionRing(ctx, executionMarkerPoint(scene, pinned), theme, true)
+    if (scene.hiddenSeries !== 0) drawExecutionRing(ctx, scene.groups?.find(g => g.rows.includes(pinned)), theme, true)
     return
   }
-  if (cursor) {
+  if (cursor && magnetRecordId == null) {
     const axis = chartAxis(scene)
     const value = axis.max - (cursor.y - layout.top) / (layout.bottom - layout.top) * (axis.max - axis.min)
     const label = returnText(value)
@@ -389,7 +393,7 @@ export function drawOverlay(canvas: HTMLCanvasElement, scene: ChartScene, hover:
   const time = magnetRecordId != null && cursor ? cursor.time : times[hover]
   const x = xPosition(time, width, viewport, scene.scale)
   if (x < PLOT.left || x > right) return
-  drawCrosshair(ctx, plotBounds(width, layout), x, theme.muted, cursor?.y)
+  drawCrosshair(ctx, plotBounds(width, layout), x, theme.muted, magnetRecordId == null ? cursor?.y : undefined)
   if (magnetRecordId != null) { drawCursorDate(ctx, scene, x, time); return }
   const axis = chartAxis(scene)
   const marks = seriesKeys(scene.daily, scene.backtestMode).flatMap((key, series) => {
