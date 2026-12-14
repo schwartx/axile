@@ -1,6 +1,6 @@
 import { useLayoutEffect, type RefObject } from 'react'
 
-export function useSuggestionPosition(input: RefObject<HTMLInputElement | null>, panel: RefObject<HTMLElement | null>, minWidth = 0) {
+export function useSuggestionPosition(input: RefObject<HTMLElement | null>, panel: RefObject<HTMLElement | null>, minWidth = 0, maxHeight = 192) {
   useLayoutEffect(() => {
     const anchor = input.current
     const popup = panel.current
@@ -9,7 +9,6 @@ export function useSuggestionPosition(input: RefObject<HTMLInputElement | null>,
       const { left, top, bottom, width } = anchor.getBoundingClientRect()
       const gap = 6
       const margin = 8
-      const maxHeight = 192
       const below = window.innerHeight - bottom - gap - margin
       const popupWidth = Math.min(Math.max(width, minWidth), window.innerWidth - margin * 2)
       const above = top - gap - margin

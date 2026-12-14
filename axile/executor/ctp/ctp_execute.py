@@ -3270,8 +3270,8 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         return f"ctp_{c.broker_id}_{c.investor_id}"
 
     @override
-    def _get_default_trade_rules_for_empty(self, symbols):
-        return {x: {"price": "PASSIVE", "max_single_order_size": 50} for x in symbols}
+    def _get_default_trade_rules_for_empty(self, _symbols: list[str]) -> dict[str, dict[str, object]]:
+        return {}
 
     @override
     def _cleanup(self):

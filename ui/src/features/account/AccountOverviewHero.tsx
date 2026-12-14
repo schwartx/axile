@@ -1,4 +1,4 @@
-import { ArrowLeftRight, RefreshCw } from 'lucide-react'
+import { ArrowLeftRight, ChevronDown, RefreshCw } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useAccountSettingsLink } from '@/features/account/useAccountSettingsLink'
 import { Link } from '@/components/ui/nav'
@@ -117,20 +117,22 @@ export function SymbolControlValue({ text }: { text: string | null }) {
   return <span className="text-warn">{text}</span>
 }
 
-export function AccountOverviewConfigButton({ label, title, value, disabled, onClick }: {
+export function AccountOverviewConfigButton({ label, title, value, disabled, onClick, popoverTarget }: {
   label: string
   title: string
   value: ReactNode
   disabled: boolean
-  onClick: () => void
+  onClick?: () => void
+  popoverTarget?: string
 }) {
   return (
-    <button type="button" title={title} aria-haspopup="dialog" disabled={disabled} onClick={onClick}
+    <button type="button" popoverTarget={popoverTarget} title={title} aria-haspopup="dialog" disabled={disabled} onClick={onClick}
       className="group flex flex-none items-center gap-1.5 rounded-sm enabled:cursor-pointer focus-visible:outline-2 focus-visible:outline-accent">
       <span className="text-ink-3">{label}</span>
       {value === null ? <SkeletonText className="w-14" /> : (
         <span className="num whitespace-nowrap font-medium text-ink-1 group-enabled:group-hover:underline">{value}</span>
       )}
+      {popoverTarget && <ChevronDown size={14} aria-hidden className="text-ink-2" />}
     </button>
   )
 }

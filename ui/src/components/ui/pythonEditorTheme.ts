@@ -15,6 +15,7 @@ export const pythonEditorTheme = [
       color: 'var(--color-code-fg)', margin: '0 2px', padding: '0',
     },
     '.cm-cursor': { borderLeftColor: 'var(--color-code-fg)' },
+    '::selection': { color: 'currentColor' },
     '&.cm-focused .cm-selectionBackground, .cm-selectionBackground, ::selection': {
       backgroundColor: 'var(--color-code-selection) !important',
     },

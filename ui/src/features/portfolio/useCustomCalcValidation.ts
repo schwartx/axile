@@ -10,10 +10,12 @@ import { useConnectionOperation } from '@/stores/connectionOperations'
 import type { AccountDashboardItem, ChannelCapability, SimulationAccount, TrialLeverageOverrides, ValidateCustomCalcResult } from '@/types/api'
 import { portfolioMarketId } from './portfolioMarkets'
 
+type TrialResult = ValidateCustomCalcResult & { trialAccountId?: number | null }
+
 export interface CustomCalcValidation {
   validating: boolean
   /** 原始校验结果（含 target 权重），供结果区渲染。 */
-  result: ValidateCustomCalcResult | null
+  result: TrialResult | null
   /** 编辑器直接消费的状态视图（错误行定位 / traceback）。 */
   editorResult: PythonValidationState | null
   /** 代码在最后一次试跑后又改过：结果保留展示但整体降级，不冒充新结论。 */
@@ -80,14 +82,15 @@ export function useCustomCalcValidation(
           : connection.status === 'ready' ? null
             : connection.status === 'unknown' ? '正在确认账户连接状态'
               : '请先连接账户，确认就绪后再试跑'
-  const trial = usePythonRun<ValidateCustomCalcResult>({
+  const trial = usePythonRun<TrialResult>({
     code, contextKey: JSON.stringify(contextAccountId === null ? [simulationChannel?.channel, simulationAccount] : [contextAccountId,
       overrides?.long_leverage ?? selected?.long_leverage ?? channel?.defaults.long_leverage ?? 1,
       overrides?.short_leverage ?? selected?.short_leverage ?? channel?.defaults.short_leverage ?? 1]),
     enabled: blockedReason === null,
     execute: (draft) => validateCustomCalc(contextAccountId === null
       ? { custom_calc_py_code: draft, account_id: null, simulation_channel: simulationChannel?.channel, simulation_account: simulationAccount }
-      : { custom_calc_py_code: draft, account_id: contextAccountId, leverage_overrides: overrides }),
+      : { custom_calc_py_code: draft, account_id: contextAccountId, leverage_overrides: overrides })
+      .then(value => ({ ...value, trialAccountId: contextAccountId })),
     failed: (error) => {
       const message = error instanceof Error ? error.message : String(error)
       return { valid: false, target: null, error: message, traceback: null, error_line: null,

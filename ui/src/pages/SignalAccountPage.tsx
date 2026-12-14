@@ -5,7 +5,8 @@ import { Card, Chip } from '@/components/ui/Card'
 import { NotificationIndicator } from '@/features/account/NotificationIndicator'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { Link, useNavigate } from '@/components/ui/nav'
-import { AccountOverviewConfigButton, AccountOverviewEquity, AccountOverviewPortfolio } from '@/features/account/AccountOverviewHero'
+import { AccountLeveragePopover } from '@/features/account/AccountLeveragePopover'
+import { AccountOverviewEquity, AccountOverviewPortfolio } from '@/features/account/AccountOverviewHero'
 import { AssetRefreshFeedback } from '@/features/account/AssetRefreshFeedback'
 import { describeLeverage } from '@/features/account/configSummary'
 import { AutomaticExecutionCard } from '@/features/account/AutomaticExecutionCard'
@@ -183,9 +184,9 @@ export function SignalAccountDetail({ item }: { item: AccountDashboardItem }) {
       {(longLeverage != null || shortLeverage != null || account.data) && (
         <div className="mt-2 flex items-center gap-2 border-t border-line pt-2 text-[14px]">
           {(longLeverage != null || shortLeverage != null) && (
-            <AccountOverviewConfigButton label="杠杆" title="编辑杠杆"
-              value={describeLeverage(longLeverage ?? null, shortLeverage ?? null, market?.ui.show_short_leverage ?? false)}
-              disabled={!account.data || !signalChannel || !market} onClick={() => openSettings('leverage')} />
+            <AccountLeveragePopover accountId={id} account={account.data}
+              channel={signalChannel && market ? { ...signalChannel, ui: market.ui } : undefined}
+              value={describeLeverage(longLeverage ?? null, shortLeverage ?? null, market?.ui.show_short_leverage ?? false)} />
           )}
           {account.data && <div className="ml-auto flex items-center">
             <NotificationIndicator account={account.data} />

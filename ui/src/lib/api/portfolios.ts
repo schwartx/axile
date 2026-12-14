@@ -111,3 +111,17 @@ export function runAndSavePortfolio(id: number, body: {
 }): Promise<ValidateCustomCalcResult> {
   return apiSend<ValidateCustomCalcResult>('POST', `/portfolio/${id}/run_and_save`, body)
 }
+
+export interface TrialSymbolControls {
+  accountId: number
+  channel: string
+  forbidden_symbols: string[]
+  risk_symbols: string[]
+}
+
+export function previewSymbolControls(target: Record<string, number>, controls: TrialSymbolControls, signal: AbortSignal) {
+  const { channel, forbidden_symbols, risk_symbols } = controls
+  return apiSend<Record<string, number>>('POST', '/portfolio/preview_symbol_controls', {
+    channel, target, forbidden_symbols, risk_symbols,
+  }, signal)
+}

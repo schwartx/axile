@@ -1,6 +1,8 @@
+import { AccountSymbolsPopover } from '@/features/account/AccountSymbolsDialog'
+import { AccountLeveragePopover } from '@/features/account/AccountLeveragePopover'
 import { useAccountSettingsLink, useOpenAccountSettings } from '@/features/account/useAccountSettingsLink'
 import { subscribeAccountSettingsSave } from '@/features/account/accountSettingsNavigation'
-import { AccountOverviewConfigButton, AccountOverviewEquity, AccountOverviewPortfolio, SymbolControlValue } from '@/features/account/AccountOverviewHero'
+import { AccountOverviewConfigButton, AccountOverviewEquity, AccountOverviewPortfolio } from '@/features/account/AccountOverviewHero'
 import { ArchiveAction } from '@/features/account/ArchiveAction'
 import { algorithmScheduleSummary } from '@/features/account/algorithmSchedule'
 import { shanghaiLabel } from '@/features/history/costs'
@@ -584,10 +586,9 @@ export function AccountDetail({
         </div>
 
         <div className="mt-2 flex flex-wrap items-center gap-x-6 gap-y-1.5 border-t border-line pt-2 text-[14px]">
-          <AccountOverviewConfigButton label="杠杆" title="杠杆设置" value={configLoading ? null : (leverageText ?? '—')}
-            disabled={!configAccount || !channelDescriptor} onClick={() => openSettings('leverage')} />
-          <AccountOverviewConfigButton label="品种" title="品种控制" value={configLoading ? null : <SymbolControlValue text={symbolsText} />}
-            disabled={!configAccount} onClick={() => openSettings('symbols')} />
+          <AccountLeveragePopover accountId={accountId} account={configAccount} channel={channelDescriptor}
+            value={configLoading ? null : (leverageText ?? '—')} />
+          <AccountSymbolsPopover accountId={accountId} account={configAccount} loading={configLoading} text={symbolsText} />
           <div className="flex min-w-0 items-center gap-1.5">
             <AccountOverviewConfigButton
               label="算法"
