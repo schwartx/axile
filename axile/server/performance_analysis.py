@@ -12,7 +12,7 @@ from axile.server.core.db import database_path
 from axile.server.native_store import native_call, native_operation
 
 # 按冻结汇率重算历史敞口，回放价格保持交易所原生单位。
-LOGIC_VERSION = "33"
+LOGIC_VERSION = "34"
 ENGINE_VERSION = "equity-ledger-1"
 
 

@@ -104,7 +104,11 @@ fn participants(c: &Connection, s: &State, mode: &str) -> Result<Participants, A
         ledger,
     })
 }
-fn hydrate(c: &Connection, s: &State) -> Result<RangeState, AnalysisError> {
+fn hydrate(
+    c: &Connection,
+    s: &State,
+    reader: &mut crate::fact_observation::ObservationReader<'_>,
+) -> Result<RangeState, AnalysisError> {
     let baseline = s
         .baseline_time
         .as_ref()
@@ -117,12 +121,6 @@ fn hydrate(c: &Connection, s: &State) -> Result<RangeState, AnalysisError> {
         });
     let mut days = BTreeMap::new();
     if let Some(day) = &s.current_day {
-        let last = Sample {
-            time: s.last_time.unwrap_or_default(),
-            id: s.last_id.unwrap(),
-            execution_id: s.last_execution.clone(),
-            asset: s.last_asset,
-        };
         let participant = if s.day_participant == 1 {
             analysis::rows(
                 c,
@@ -139,7 +137,18 @@ fn hydrate(c: &Connection, s: &State) -> Result<RangeState, AnalysisError> {
         } else {
             None
         };
-        days.insert(day.clone(), DaySamples { last, participant });
+        let item = reader
+            .read(s.account_id, s.last_id.unwrap())
+            .map_err(error)?;
+        let last = Sample::from_observation(&item);
+        days.insert(
+            day.clone(),
+            DaySamples {
+                last,
+                participant,
+                closed: item.session_closed,
+            },
+        );
     }
     Ok(RangeState{key:s.range_key.clone(),start:s.start.clone(),count:s.observations as usize,invalid_assets:s.invalid_assets as usize,end:s.last_time.clone(),baseline,days,executable:participants(c,s,"executable")?,target:participants(c,s,"target")?,fallback_days:analysis::rows(c,"SELECT day FROM analysis_day WHERE account_id=?1 AND range_key=?2 AND day=?3 AND sizing_fallback=1",&[&s.account_id,&s.range_key,&s.current_day])?.iter().filter_map(|p|p["day"].as_str().map(str::to_owned)).collect(),fallback_count:s.fallback_count as usize,fallback_ranges:Vec::new(),in_fallback:false})
 }
@@ -217,20 +226,17 @@ pub(crate) fn compute(
         .map_err(analysis::sql)?;
     let pending=analysis::rows(source,"SELECT max(id) AS id,created_at_us AS time FROM executerecord WHERE account_id=?1 AND result_staged=0 AND id>?2 GROUP BY created_at_us ORDER BY created_at_us",&[&account,&old.as_ref().map_or(0,|s|s.max_id)])?;
     let reset = needs_replay(source, old.as_ref(), dirty, &pending, fee, &channel)?;
-    let mut runtime = if reset {
+    let runtime = if reset {
         calculate_states(source, &request(account, key, fee))
             .map_err(error)?
             .0
             .remove(0)
     } else {
-        hydrate(source, old.as_ref().unwrap())?
-    };
-    let mut processed = if reset { runtime.count } else { 0 };
-    if !reset {
         crate::fact_integrity::validate_since(source, account, old.as_ref().unwrap().max_id)
             .map_err(error)?;
         let mut reader =
             crate::fact_observation::ObservationReader::new(source).map_err(analysis::sql)?;
+        let mut runtime = hydrate(source, old.as_ref().unwrap(), &mut reader)?;
         for p in &pending {
             let item = reader
                 .read(account, p["id"].as_i64().unwrap())
@@ -238,9 +244,10 @@ pub(crate) fn compute(
             runtime
                 .push(&item, p["time"].as_i64().unwrap(), true)
                 .map_err(error)?;
-            processed += 1;
         }
-    }
+        runtime
+    };
+    let processed = if reset { runtime.count } else { pending.len() };
     let mut saved = if reset {
         State::default()
     } else {
