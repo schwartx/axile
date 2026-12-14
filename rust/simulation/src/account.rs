@@ -1,15 +1,16 @@
 //! 调仓信号的线性合约模拟。只消费行情、账户快照和规则，不调用交易执行器。
-use pyo3::{exceptions::PyValueError, prelude::*};
+use crate::market::{aligned, lots, Book};
+#[path = "follow.rs"]
+mod follow;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
 type Map<T> = BTreeMap<String, T>;
-type Depth = Vec<(f64, f64)>;
 type Result<T> = std::result::Result<T, String>;
 
 #[derive(Deserialize)]
-struct Request {
+pub struct Request {
     state: State,
     contracts: Map<Contract>,
     targets: Option<Map<f64>>,
@@ -53,15 +54,6 @@ struct Tier {
     rate: f64,
     deduction: f64,
     leverage: f64,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct Book {
-    bids: Depth,
-    asks: Depth,
-    lower: f64,
-    upper: f64,
 }
 
 #[derive(Deserialize)]
@@ -143,61 +135,6 @@ struct Report {
     fills: Vec<Value>,
     issues: Vec<String>,
     events: Vec<Value>,
-}
-
-fn lots(value: f64, step: f64) -> f64 {
-    let units = value / step;
-    let count = if (units.round() - units).abs() < 1e-8 {
-        units.round()
-    } else {
-        units.floor()
-    };
-    count * step
-}
-
-fn aligned(value: f64, step: f64) -> bool {
-    ((value / step).round() - value / step).abs() < 1e-7
-}
-
-impl Book {
-    fn validate(&self, tick: Option<f64>) -> bool {
-        let valid = |levels: &Depth, direction: f64| {
-            levels
-                .iter()
-                .all(|&(p, q)| p > 0. && q > 0. && tick.is_none_or(|t| aligned(p, t)))
-                && levels
-                    .windows(2)
-                    .all(|a| direction * (a[1].0 - a[0].0) > 0.)
-        };
-        valid(&self.bids, -1.)
-            && valid(&self.asks, 1.)
-            && !matches!((self.bids.first(), self.asks.first()), (Some(b),Some(a)) if b.0>=a.0)
-    }
-
-    // 只吃看得见的对手盘。先试算，开仓通过资金检查后才消耗深度。
-    fn sweep(&mut self, buy: bool, requested: f64, step: f64, commit: bool) -> (f64, f64) {
-        let side = if buy { &mut self.asks } else { &mut self.bids };
-        let mut filled = 0.;
-        let mut amount = 0.;
-        for (price, volume) in side {
-            if *price < self.lower || (self.upper > 0. && *price > self.upper) {
-                continue;
-            }
-            let q = lots(volume.min(requested - filled), step);
-            if q <= 0. {
-                continue;
-            }
-            amount += q * *price;
-            filled += q;
-            if commit {
-                *volume -= q;
-            }
-            if filled >= requested {
-                break;
-            }
-        }
-        (filled, if filled > 0. { amount / filled } else { 0. })
-    }
 }
 
 impl Contract {
@@ -422,8 +359,10 @@ impl Request {
         // 相同时间戳的再次跟随只能使用上轮剩余深度。
         for (name, (time, bought, sold)) in &self.state.consumed {
             if let Some(c) = self.contracts.get_mut(name).filter(|c| c.time == *time) {
-                c.book.sweep(true, *bought, c.step, true);
-                c.book.sweep(false, *sold, c.step, true);
+                for (buy, qty) in [(true, *bought), (false, *sold)] {
+                    let plan = c.book.plan(buy, qty, c.step);
+                    c.book.consume(buy, plan);
+                }
             }
         }
         let mut timeline: BTreeMap<i64, Vec<(String, Event)>> = BTreeMap::new();
@@ -624,7 +563,8 @@ impl Request {
         let c = self.contracts.get_mut(&old.symbol).unwrap();
         let buy = (old.sign > 0) == open;
         let size = lots(want.min(c.max_qty.unwrap_or(want)), c.step);
-        let (qty, price) = c.book.sweep(buy, size, c.step, false);
+        let plan = c.book.plan(buy, size, c.step);
+        let (qty, price) = c.book.average(buy, &plan);
         if qty <= 0. || (open && (qty < c.min_qty || qty * c.mark * c.unit < c.min_value)) {
             if !forced {
                 self.report
@@ -680,7 +620,7 @@ impl Request {
             return;
         }
         let c = self.contracts.get_mut(&old.symbol).unwrap();
-        c.book.sweep(buy, size, c.step, true);
+        c.book.consume(buy, plan);
         if old.time == c.time {
             let entry = self.state.consumed.entry(old.symbol.clone()).or_default();
             if entry.0 != old.time {
@@ -704,204 +644,69 @@ impl Request {
             self.report.issues.push(format!("{key} 未全部成交"));
         }
     }
-
-    fn rebalance(&mut self, targets: Map<f64>) -> Result<()> {
-        let mut desired = Map::new();
-        for (symbol, target) in targets {
-            let (name, side) = split_key(&symbol, target, self.hedge)?;
-            if target == 0. {
-                continue;
-            }
-            let c = self
-                .contracts
-                .get(name)
-                .ok_or_else(|| format!("{name} 缺少合约资料"))?;
-            let key = leg_key(name, side);
-            if !aligned(target.abs(), c.step) {
-                return Err(format!("{key} 目标不符合数量步长 {}", c.step));
-            }
-            desired.insert(key, (name.to_owned(), side, target.abs()));
-        }
-        let keys: Vec<_> = self.state.legs.keys().cloned().collect();
-        for key in keys {
-            let leg = &self.state.legs[&key];
-            let reduction = leg.qty - desired.get(&key).map_or(0., |v| v.2);
-            if reduction > self.contracts[&leg.symbol].step * 0.5 {
-                self.execute(&key, reduction, false, false);
-            }
-        }
-        self.liquidate();
-        if self.report.liquidated {
-            return Ok(());
-        }
-        for (key, (symbol, sign, qty)) in desired {
-            let c = &self.contracts[&symbol];
-            if c.closed
-                || self.state.delivered.contains(&symbol)
-                || (!self.hedge && self.state.legs.contains_key(&leg_key(&symbol, -sign)))
-            {
-                self.report
-                    .issues
-                    .push(format!("{key} 合约已关闭或反向仓位未平完"));
-                continue;
-            }
-            let leg = self.state.legs.entry(key.clone()).or_insert_with(|| Leg {
-                symbol,
-                sign,
-                qty: 0.,
-                basis: c.mark,
-                mark: c.mark,
-                today: 0.,
-                isolated: c.isolated.then_some(0.),
-                pending: false,
-                time: c.time,
-                day: c.day.clone(),
-            });
-            let add = qty - leg.qty;
-            if add > c.step * 0.5 {
-                self.execute(&key, add, true, false);
-            }
-            if self.state.legs.get(&key).is_some_and(|leg| leg.qty == 0.) {
-                self.state.legs.remove(&key);
-            }
-        }
-        Ok(())
-    }
-
-    fn run(mut self) -> Result<Value> {
-        for leg in self.state.legs.values_mut().filter(|l| l.time == 0) {
-            let c = self
-                .contracts
-                .get(&leg.symbol)
-                .ok_or_else(|| format!("缺少 {} 行情", leg.symbol))?;
-            leg.time = c.time;
-            leg.day.clone_from(&c.day);
-            if c.isolated && leg.isolated.is_none() {
-                leg.isolated = Some(c.margin(leg.sign, leg.qty, leg.basis));
-            }
-        }
-        self.validate()?;
-        self.advance();
-        if let Some(targets) = self.targets.take() {
-            if !self.report.liquidated {
-                self.rebalance(targets)?;
-            }
-        }
-        let risk = self.risk();
-        let equity = self.state.wallet + risk.unrealized;
-        if ![equity, risk.available, risk.margin, risk.maintenance]
-            .iter()
-            .all(|v| v.is_finite())
-        {
-            return Err("合约模拟金额超出范围".into());
-        }
-        if self.report.liquidated
-            && risk.cross_equity < 0.
-            && self.state.legs.values().all(|l| l.isolated.is_some())
-        {
-            self.report.shortfall -= risk.cross_equity;
-        }
-        let pending = self.state.legs.values().any(|l| l.pending);
-        let status = if pending {
-            "liquidating"
-        } else if self.report.liquidated {
-            "liquidated"
-        } else if self.report.issues.is_empty() {
-            "settled"
-        } else if self.report.fills.is_empty() {
-            "rejected"
-        } else {
-            "partial"
-        };
-        self.summary(risk, equity, status)
-    }
-
-    fn summary(&self, risk: Risk, equity: f64, status: &str) -> Result<Value> {
-        let mut positions = Map::new();
-        let mut details = Map::new();
-        for (key, leg) in &self.state.legs {
-            let c = &self.contracts[&leg.symbol];
-            let value = leg.qty * leg.mark * c.unit;
-            let pnl = leg.pnl(c, leg.mark);
-            let maintenance = c.maintenance(leg);
-            let margin = leg
-                .isolated
-                .unwrap_or_else(|| c.margin(leg.sign, leg.qty, leg.mark));
-            details.insert(key.clone(), json!({
-                "notional": value, "margin": margin, "maintenance": maintenance, "unrealized": pnl
-            }));
-            if self.hedge {
-                positions.insert(key.clone(), leg.qty);
-            } else {
-                positions.insert(leg.symbol.clone(), leg.qty * leg.sign as f64);
-            }
-        }
-        Ok(
-            json!({"state":self.state,"legs":details,"positions":positions,"status":status,"report":self.report,
-            "equity":equity,"cash":risk.available,"margin":risk.margin,"maintenance":risk.maintenance,
-            "unrealized":risk.unrealized,"cross_equity":risk.cross_equity,"cross_maintenance":risk.cross_maintenance}),
-        )
-    }
 }
-
 fn leg_key(symbol: &str, sign: i8) -> String {
     format!("{symbol}:{}", if sign > 0 { "LONG" } else { "SHORT" })
 }
 
-fn split_key(symbol: &str, target: f64, hedge: bool) -> Result<(&str, i8)> {
-    if hedge {
-        if target >= 0. {
-            if let Some(s) = symbol.strip_suffix(":LONG") {
-                return Ok((s, 1));
-            }
-            if let Some(s) = symbol.strip_suffix(":SHORT") {
-                return Ok((s, -1));
-            }
-        }
-        return Err(format!(
-            "{symbol} 双向目标须使用 :LONG 或 :SHORT 后缀和非负数量"
-        ));
-    }
-    Ok((symbol, if target < 0. { -1 } else { 1 }))
+use rust_decimal::{prelude::ToPrimitive, Decimal, RoundingStrategy};
+
+// 期初股数、目标股数、当前价。
+pub type Row = (f64, f64, f64);
+pub type Settlement = (&'static str, f64, f64, f64, Option<f64>, Vec<f64>);
+
+fn money(value: Decimal) -> Decimal {
+    value.round_dp_with_strategy(2, RoundingStrategy::MidpointAwayFromZero)
 }
 
-#[pyfunction]
-pub fn simulate_contracts(py: Python<'_>, request: &str) -> PyResult<Py<PyAny>> {
-    let input: Request = serde_json::from_str(request)
-        .map_err(|e| PyValueError::new_err(format!("合约模拟输入无效：{e}")))?;
-    let result = py.detach(|| input.run()).map_err(PyValueError::new_err)?;
-    crate::python::json_to_py(py, &result)
+fn decimal(value: f64) -> Option<Decimal> {
+    value.to_string().parse().ok()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // 两次估值同一时间段，重复扣款会直接错报权益并可能触发强平。
-    #[test]
-    fn funding_is_applied_once_after_snapshot_restore() {
-        let mut input = json!({
-            "hedge": false, "state": {"wallet": 100, "legs": {"A:LONG": {
-                "symbol": "A", "qty": 2, "sign": 1, "basis": 100, "mark": 100, "time": 1
-            }}},
-            "contracts": {"A": {
-                "time": 3, "mark": 101, "book": {}, "unit": 1, "step": 1,
-                "long_ratio": 0.1, "short_ratio": 0.1,
-                "open_ratio": 0, "close_ratio": 0, "close_today_ratio": 0,
-                "events": [{"time": 2, "mark": 100, "funding": 0.01}]
-            }}
-        });
-        let first = serde_json::from_value::<Request>(input.clone())
-            .unwrap()
-            .run()
-            .unwrap();
-        input["state"] = first["state"].clone();
-        let second = serde_json::from_value::<Request>(input)
-            .unwrap()
-            .run()
-            .unwrap();
-        assert_eq!(first["equity"], 100.);
-        assert_eq!(second["equity"], first["equity"]);
-        assert_eq!(second["report"]["funding"], 0.);
+pub fn settle_follow(equity: f64, cash: f64, fee_bps: f64, rows: Vec<Row>) -> Result<Settlement> {
+    if rows.iter().any(|r| r.0 < 0.0) {
+        return Err("A 股跟随账本仅支持多头起始持仓".into());
     }
+    if rows.iter().any(|r| r.1 < 0.0) {
+        return Ok(("long_only", equity, cash, 0.0, None, vec![]));
+    }
+    calculate(equity, cash, fee_bps, rows).ok_or_else(|| "跟随估值超出有效范围".into())
+}
+
+fn calculate(equity: f64, cash: f64, fee_bps: f64, rows: Vec<Row>) -> Option<Settlement> {
+    let mut change = Decimal::ZERO;
+    let mut turnover = Decimal::ZERO;
+    let mut exposure = Decimal::ZERO;
+    let mut buying = false;
+    let mut values = Vec::with_capacity(rows.len());
+    for (before, after, price) in rows {
+        let price = decimal(price)?;
+        let after = decimal(after)?;
+        let trade = after.checked_sub(decimal(before)?)?.checked_mul(price)?;
+        buying |= trade > Decimal::ZERO;
+        turnover = turnover.checked_add(trade.abs())?;
+        change = change.checked_sub(trade)?;
+        let value = money(after.checked_mul(price)?);
+        exposure = exposure.checked_add(value)?;
+        values.push(value.to_f64()?);
+    }
+    let fee = turnover
+        .checked_mul(decimal(fee_bps)?)?
+        .checked_div(Decimal::from(10000))?;
+    let fee = money(fee);
+    let net = change.checked_sub(fee)?;
+    let balance = decimal(cash)?.checked_add(net)?;
+    let balance = money(balance);
+    if buying && balance < Decimal::ZERO {
+        return Some(("insufficient_cash", equity, cash, 0.0, None, vec![]));
+    }
+    let nav = balance.checked_add(exposure)?;
+    Some((
+        "settled",
+        nav.to_f64()?,
+        balance.to_f64()?,
+        fee.to_f64()?,
+        Some(exposure.to_f64()?),
+        values,
+    ))
 }

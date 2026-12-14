@@ -231,7 +231,7 @@ def _stock_assets(
     result: SignalCalculation | None = None,
     fee_bps: float = 0,
 ) -> None:
-    from axile.server._native import _core
+    from axile.server._native import _simulation
 
     descriptor = signal_market_descriptor(market)
     assets = queries.assets
@@ -253,7 +253,7 @@ def _stock_assets(
             raise ValueError(f"{symbol} 缺少可用于跟随记账的行情")
         price = prices[symbol] = quote.last_price
         rows.append((previous.get(symbol, 0), targets.get(symbol, 0), price))
-    status, equity, cash, fee, market_value, values = _core.settle_follow(
+    status, equity, cash, fee, market_value, values = _simulation.settle_follow(
         assets.total_asset, assets.available_cash, fee_bps, rows
     )
     if status == "settled":

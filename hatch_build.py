@@ -19,9 +19,15 @@ def verify_native_extension(extension: Path) -> None:
     probe = """
 import importlib.util
 import sys
-spec = importlib.util.spec_from_file_location('_core', sys.argv[1])
+from pathlib import Path
+name = Path(sys.argv[1]).name.split('.')[0]
+spec = importlib.util.spec_from_file_location(name, sys.argv[1])
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
+if name == '_simulation':
+    if not all(callable(getattr(module, entry, None)) for entry in ('simulate_contracts', 'settle_follow')):
+        raise RuntimeError('Missing simulation functions')
+    sys.exit(0)
 if getattr(module, 'ANALYSIS_FACT_SCHEMA', None) != 42:
     raise RuntimeError('Native extension requires analysis fact schema 42')
 if getattr(module, 'PUBLIC_HEAD', None) != '0045':
@@ -72,9 +78,10 @@ class NativeAnalysisBuildHook(BuildHookInterface):
     def initialize(self, version: str, build_data: dict[str, Any]) -> None:
         """Include validated native artifacts with the crate's CPython 3.12 stable ABI tag."""
         native_dir = Path(self.root) / "axile" / "server" / "_native"
-        extension = native_dir / ("_core.pyd" if os.name == "nt" else "_core.abi3.so")
-        verify_native_extension(extension)
-        build_data.setdefault("force_include", {})[str(extension)] = extension.relative_to(self.root).as_posix()
+        for module in ("_core", "_simulation"):
+            extension = native_dir / (module + (".pyd" if os.name == "nt" else ".abi3.so"))
+            verify_native_extension(extension)
+            build_data.setdefault("force_include", {})[str(extension)] = extension.relative_to(self.root).as_posix()
         # A local build has not been audited for manylinux/musllinux compliance.
         platform = next(tag.platform for tag in sys_tags() if not tag.platform.startswith(("manylinux", "musllinux")))
         build_data["pure_python"] = False

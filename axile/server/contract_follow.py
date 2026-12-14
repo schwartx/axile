@@ -9,7 +9,6 @@ from axile.channels import get_channel
 from axile.channels.rebalance_signal import SignalAccountConfig, signal_market_descriptor
 from axile.common.serialization import copy_data
 from axile.executor.models.unified_account_assets import Position, PositionDirection, UnifiedAccountAssets
-from axile.server._native import _core
 
 if TYPE_CHECKING:
     from axile.server.signal_runner import SignalCalculation, _SignalQueries
@@ -163,7 +162,9 @@ class ContractSimulation:
         }
         if targets is not None:
             request["report"] = self.valuation["report"]
-        data = _core.simulate_contracts(json.dumps(request, allow_nan=False))
+        from axile.server._native import _simulation
+
+        data = json.loads(_simulation.simulate_contracts(json.dumps(request, allow_nan=False)))
         data["report"]["coverage"] = {s: len(c.get("events", ())) for s, c in self.contracts.items()}
         return data
 

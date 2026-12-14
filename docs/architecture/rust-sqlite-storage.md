@@ -2,6 +2,8 @@
 
 第一方生产代码的 SQLite 查询、业务写入、初始化和迁移由 Rust 负责。Python 保留 HTTP 鉴权与参数校验、普通 dataclass 数据对象、策略、渠道 SDK、Clock 和调度编排。`db/models/` 中的模型保留业务字段、默认值和验证规则，不持有 ORM 会话。
 
+调仓跟随的撮合和结算位于独立的 `rust/simulation` 库，存储层仅保存账户快照。`scripts/build_native_analysis.py` 同时构建 `_core` 与 `_simulation`。信号进程在计算跟随账户时按需导入 `_simulation`，实盘执行路径不加载该模块。
+
 ## 调用与事务
 
 Python 通过 `native_operation()` 或 `native_operation_sync()` 调用一个完整业务阶段，每个阶段只跨一次 FFI 边界，传入数据库路径和请求。Rust 返回必要的 DTO、回执，纯 HTTP 查询直接返回最终 JSON 字节，避免结果在两种语言之间反复拆装。数据库路径来自服务配置；显式路径用于已捕获数据库的记录器、探测或测试边界，不由前端查询参数指定。原生错误保留 `(code, message)`，由所属 API 映射为既有错误响应。Rust 内部直接传递 `AnalysisError`，数据库和 I/O 失败保留底层 `source`；仅旧读取与编码接口在边界适配字符串错误，不把结构化错误拼成字符串再解析。
