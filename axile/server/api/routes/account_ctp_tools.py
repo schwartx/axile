@@ -4,10 +4,12 @@ import asyncio
 from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Annotated
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 
 from axile.common.serialization import to_payload
+from axile.executor.algorithms.utils.clock import clock_now
 from axile.server._native import _core
 from axile.server.api.inputs import json_body
 from axile.server.api.routes.account_support import _get_account_snapshot_or_404, ensure_account_current
@@ -73,12 +75,13 @@ async def _archive(account: AccountContext, op: str, **fields) -> dict:
         raise HTTPException({"INVALID_REQUEST": 422, "ACCOUNT_CONFLICT": 409}.get(code, 503), detail=message) from error
 
 
-async def local_statement_days(account: AccountContext) -> list[str]:
+async def local_statement_days(account: AccountContext) -> tuple[list[str], set[str]]:
     """未配置柜台身份时仍允许使用其他历史修复功能。"""
     if not account.account_config.get("broker_id") or not account.account_config.get("investor_id"):
-        return []
+        return [], set()
     result = await _archive(account, "days")
-    return [date.fromisoformat(day).isoformat() for day in result["days"]]
+    local = [date.fromisoformat(day).isoformat() for day in result["days"]]
+    return local, {date.fromisoformat(day).isoformat() for day in result["empty"]}
 
 
 @router.get("/{account_id}/settlement-days", response_model=None)
@@ -86,12 +89,12 @@ async def settlement_days(account_id: int, response: Response, start: date | Non
     """只读本地日期索引，按交易日历列出区间内还需下载的日期。"""
     response.headers["Cache-Control"] = "no-store"
     account = await _ctp_account(account_id, "结算单")
-    local = await local_statement_days(account)
+    local, empty = await local_statement_days(account)
     missing = []
     if start and end:
         if not 0 <= (end - start).days <= 3660:
             raise HTTPException(422, detail="请选择不超过十年的有效日期区间")
-        saved = set(local)
+        saved = set(local) | empty
         for offset in range((end - start).days + 1):
             day = end - timedelta(days=offset)
             if day.isoformat() in saved:
@@ -159,7 +162,15 @@ async def query_settlement_statement(
         cached = await _archive(account, "read", day=day)
         if cached["documents"]:
             return cached
-    return await _query_ctp_account(account, response, "query_settlement_info", day, "结算单")
+    status = None
+    if trading_day and trading_day < clock_now(tz=ZoneInfo("Asia/Shanghai")).date():
+        status = evaluate_channel_calendar_day("ctp", trading_day).status
+        if status == CalendarDecisionStatus.AVAILABLE_CLOSED and not refresh:
+            return {"documents": []}
+    result = await _query_ctp_account(account, response, "query_settlement_info", day, "结算单")
+    if status == CalendarDecisionStatus.AVAILABLE_OPEN and not result["documents"]:
+        await _archive(account, "empty", day=day)
+    return result
 
 
 async def _query_ctp_account(

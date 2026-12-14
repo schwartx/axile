@@ -139,7 +139,7 @@ async def get_repairs(account_id: AccountId, query: Annotated[AnalysisQuery, Dep
         )
         _statements[account_id] = preview
         result["preview_id"] = preview.id
-        result["local_days"] = await local_statement_days(account)
+        result["local_days"], _ = await local_statement_days(account)
     return result
 
 

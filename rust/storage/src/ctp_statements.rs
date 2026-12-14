@@ -58,24 +58,36 @@ impl Archive {
         })
     }
 
-    fn days(&self, c: &Connection) -> Result<Vec<String>, AnalysisError> {
+    fn days(&self, c: &Connection) -> Result<Value, AnalysisError> {
         let mut stmt = c
             .prepare(
-                "SELECT DISTINCT trading_day FROM ctp_settlement_statement
+                "SELECT DISTINCT trading_day, length(content) = 0 FROM ctp_settlement_statement
             WHERE broker_id=?1 AND investor_id=?2 ORDER BY trading_day DESC",
             )
             .map_err(sql)?;
         let rows = stmt
-            .query_map((&self.broker, &self.investor), |r| r.get(0))
+            .query_map((&self.broker, &self.investor), |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?))
+            })
             .map_err(sql)?;
-        rows.collect::<Result<_, _>>().map_err(sql)
+        let mut days = Vec::new();
+        let mut empty = Vec::new();
+        for row in rows {
+            let (day, absent) = row.map_err(sql)?;
+            if absent {
+                empty.push(day);
+            } else {
+                days.push(day);
+            }
+        }
+        Ok(json!({"days":days,"empty":empty}))
     }
 
     fn read(&self, c: &Connection, day: &str) -> Result<Vec<Value>, AnalysisError> {
         let mut stmt = c
             .prepare(
                 "SELECT settlement_id,content,downloaded_at_us FROM ctp_settlement_statement
-            WHERE broker_id=?1 AND investor_id=?2 AND trading_day=?3 ORDER BY settlement_id",
+            WHERE broker_id=?1 AND investor_id=?2 AND trading_day=?3 AND length(content)>0 ORDER BY settlement_id",
             )
             .map_err(sql)?;
         let mut rows = stmt
@@ -179,7 +191,7 @@ pub(crate) fn operation(path: &str, q: &Value) -> Result<Value, AnalysisError> {
         return crate::with_read_snapshot(Path::new(path), |c| {
             let a = Archive::open(c, q)?;
             match op {
-                "days" => Ok(json!({"days":a.days(c)?})),
+                "days" => a.days(c),
                 "review" => Ok(json!({"item":a.review(c,day)?})),
                 _ => Ok(json!({"documents":a.read(c,day)?,"local":true})),
             }
@@ -191,6 +203,18 @@ pub(crate) fn operation(path: &str, q: &Value) -> Result<Value, AnalysisError> {
         crate::accounts::ensure_current_on(&c, a.account)?;
         let now = time_us::parse(q["now"].as_str().unwrap_or_default()).map_err(invalid)?;
         match op {
+            "empty" => {
+                // 空 BLOB 标记历史无单，不能替换同日任何编号的原文。
+                c.execute(
+                    "INSERT INTO ctp_settlement_statement
+                    SELECT ?1,?2,?3,0,X'',?4 WHERE NOT EXISTS (
+                        SELECT 1 FROM ctp_settlement_statement
+                        WHERE broker_id=?1 AND investor_id=?2 AND trading_day=?3)",
+                    params![a.broker, a.investor, day, now],
+                )
+                .map_err(sql)?;
+                Ok(json!({}))
+            }
             "save" => a.save(&c, q, now),
             "remove" => {
                 a.verify(&c, day, q["downloaded_at_us"].as_i64())?;
