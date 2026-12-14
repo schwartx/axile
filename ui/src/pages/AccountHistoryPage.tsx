@@ -356,7 +356,7 @@ function AccountHistory({ accountId }: { accountId: number }) {
             <ChevronDown size={13} className="shrink-0" aria-hidden />
           </button>
           <div id={intervalId} popover="auto" role="dialog" aria-label="分析区间"
-            className="fixed inset-auto m-0 [--panel-width:20rem] w-[var(--panel-width)] max-w-[calc(100vw-1rem)] space-y-3 rounded-xl border border-line bg-popover p-4 text-sm text-ink-2 shadow-card">
+            className="fixed inset-auto m-0 [--panel-width:17rem] w-[var(--panel-width)] max-w-[calc(100vw-1rem)] space-y-3 rounded-xl border border-line bg-popover p-4 text-sm text-ink-2 shadow-card">
             <div className="flex items-center justify-between">
               <h2 className="font-semibold text-ink-1">自定义区间</h2>
               <button type="button" aria-label="取消选择" disabled={!selection} onClick={() => { setSelectionNotice(false); setSelection(null) }} className="inline-flex h-7 px-2 shrink-0 items-center justify-center rounded hover:bg-fill focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-40">取消选择</button>
