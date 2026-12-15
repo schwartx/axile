@@ -3,7 +3,7 @@
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import Annotated, Literal, cast
-from uuid import uuid4
+from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Response
@@ -20,7 +20,7 @@ from axile.server.api.routes.account_support import _get_account_snapshot_or_404
 from axile.server.connection_state import connection_config_key
 from axile.server.core.db import database_path
 from axile.server.db.models.performance import RangeKey
-from axile.server.history_repair import fetch_quotes, fetch_trades
+from axile.server.history_repair import HistoryProgress, fetch_quotes, fetch_trades
 from axile.server.income_statements import SHANGHAI, income_operation, preview_income
 from axile.server.native_store import native_operation
 from axile.server.performance_analysis import enqueue
@@ -204,9 +204,36 @@ class HistoryRepair(AnalysisQuery):
     symbol: str | None = None
 
 
+_repairs: dict[tuple[int, UUID], HistoryProgress] = {}
+
+
+@router.get("/analysis/{account_id}/repair-history/{progress_id}", response_model=None)
+async def repair_progress(account_id: AccountId, progress_id: UUID) -> HistoryProgress | None:
+    """只在原请求执行期间提供当前批次进度。"""
+    return _repairs.get((account_id, progress_id))
+
+
 @router.post("/analysis/{account_id}/repair-history", response_model=None)
-async def repair_history(account_id: AccountId, body: Annotated[HistoryRepair, Depends(json_body(HistoryRepair))]):
+async def repair_history(
+    account_id: AccountId,
+    body: Annotated[HistoryRepair, Depends(json_body(HistoryRepair))],
+    progress_id: UUID | None = None,
+):
     """只填缺口，在同一个版本上提交，交由后台一次重算。"""
+    progress = HistoryProgress()
+    if progress_id is None:
+        return await _repair_history(account_id, body, progress)
+    key = (account_id, progress_id)
+    if key in _repairs:
+        raise HTTPException(409, detail="修复正在进行")
+    _repairs[key] = progress
+    try:
+        return await _repair_history(account_id, body, progress)
+    finally:
+        del _repairs[key]
+
+
+async def _repair_history(account_id: int, body: HistoryRepair, progress: HistoryProgress):
     account = await _get_account_snapshot_or_404(account_id)
     ensure_account_current(account)
     config_key = connection_config_key(account.trade_channel, account.account_config)
@@ -219,7 +246,8 @@ async def repair_history(account_id: AccountId, body: Annotated[HistoryRepair, D
         for row in gaps
         if (ids is None or row["record_id"] in ids) and (not body.symbol or row["symbol"] == body.symbol)
     ]
-    rows = await (fetch_quotes(account, scoped) if quotes else fetch_trades(account, scoped))
+    fetch = fetch_quotes if quotes else fetch_trades
+    rows = await fetch(account, scoped, progress)
     if rows:
         await _query(account_id, "save_quotes", **window, config_key=config_key, automatic=True, **{body.kind: rows})
     covered = len(rows) if quotes else len({(row["symbol"], row["order_sys_id"]) for row in rows})

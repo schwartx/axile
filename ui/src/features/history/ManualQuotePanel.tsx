@@ -4,6 +4,7 @@ import { Activity, Fragment, useEffect, useEffectEvent, useMemo, useState } from
 import { BackLink } from '@/components/ui/BackLink'
 import { EquityChart } from '@/components/viz/EquityChart'
 import { CenteredModal } from '@/components/ui/CenteredModal'
+import { StatementProgress } from '@/components/ui/StatementProgress'
 import { StepperNumberInput } from '@/components/ui/StepperNumberInput'
 import { Segmented } from '@/components/ui/Segmented'
 import { Tooltip } from '@/components/ui/Tooltip'
@@ -24,7 +25,7 @@ import { amount, shanghaiDay, shanghaiLabel, quantityText } from '@/features/his
 import { inSelection, type ChartSelection } from '@/features/history/chartModel'
 import { getPerformanceRepairs, getRepairRows, queryTradeCandidates, type RepairTrade, savePerformanceRepairs, type AnalysisChart, type RepairRow } from '@/lib/api/performance'
 
-type Filter = 'reconstructed' | 'missing' | 'corrected' | 'all'
+type Filter = 'uncollected' | 'reconstructed' | 'missing' | 'corrected' | 'all'
 type Kind = 'quote' | 'asset' | 'fee' | 'trade' | 'flow' | 'income'
 type TradeFilter = 'all' | 'pending' | 'saved'
 const repairTypes = [
@@ -48,12 +49,23 @@ function quoteTime(time: string) {
 
 const kindOf = (row: RepairRow): Kind => row.fee_key ? 'fee' : row.symbol === null ? 'asset' : 'quote'
 const key = (row: RepairRow) => `${kindOf(row)}:${row.record_id}:${row.fee_key ?? row.symbol ?? ''}`
-const missing = (row: RepairRow) => row.original === null && row.corrected === null && row.reconstructed == null
+const missing = (row: RepairRow) => !row.uncollected && row.original === null && row.corrected === null && row.reconstructed == null
 const invalid = (row: RepairRow, value: number) => !Number.isFinite(value) || (kindOf(row) === 'quote' && value <= 0)
+
+function inFilter(row: RepairRow, filter: Filter) {
+  switch (filter) {
+    case 'uncollected': return row.uncollected
+    case 'missing': return missing(row)
+    case 'reconstructed': return row.reconstructed != null
+    case 'corrected': return row.corrected !== null
+    case 'all': return true
+  }
+}
 
 function initialFilter(rows: RepairRow[], kind: Kind): Filter {
   const scope = rows.filter(row => kindOf(row) === kind)
   if (scope.some(missing)) return 'missing'
+  if (scope.some(row => row.uncollected)) return 'uncollected'
   return scope.some(row => row.corrected !== null) ? 'corrected' : 'all'
 }
 
@@ -81,7 +93,7 @@ function IntradayEquity({ rows, selected }: { rows: RepairRow[]; selected: Repai
 }
 
 export function ManualQuotePanel({ chart: latest, readVersion, accountId, accountName, channel, symbol, selection, disabled, onSaved }: {
-  chart: AnalysisChart; readVersion: string; accountId: number; accountName?: string; channel?: TradeChannel; symbol: string | null; selection: ChartSelection; disabled: boolean; onSaved: (message?: string) => void
+  chart: AnalysisChart; readVersion: string; accountId: number; accountName?: string; channel?: TradeChannel; symbol: string | null; selection: ChartSelection; disabled: boolean; onSaved: (message: string) => void
 }) {
   const actions = useChannelDescriptor(channel)?.history_repair ?? []
   const historyTrades = actions.includes('trades')
@@ -224,7 +236,7 @@ export function ManualQuotePanel({ chart: latest, readVersion, accountId, accoun
   const visible = useMemo(() => {
     const query = search.trim().toLowerCase()
     return (rows ?? []).filter(row => kindOf(row) === kind &&
-      (filter === 'all' || (filter === 'missing' ? missing(row) : filter === 'reconstructed' ? row.reconstructed != null : row.corrected !== null)) &&
+      inFilter(row, filter) &&
       (!query || `${row.symbol ?? ''} ${quoteTime(row.time)}`.toLowerCase().includes(query)))
   }, [rows, kind, filter, search])
   const edits = useMemo(() => (rows ?? []).flatMap(row => {
@@ -248,7 +260,7 @@ export function ManualQuotePanel({ chart: latest, readVersion, accountId, accoun
     try {
       await savePerformanceRepairs(accountId, chart.version, chart.range, edits, add, remove, repair.checked, repair.preview)
       setSession(null)
-      onSaved()
+      onSaved(`已保存 ${count} 条修正`)
     } catch (cause) { setError(cause) }
     finally { setSaving(false) }
   }
@@ -290,6 +302,9 @@ export function ManualQuotePanel({ chart: latest, readVersion, accountId, accoun
   const title = repairTypes.find(t => t.value === kind)!.label
   const selectedIds = new Set(repair.checked)
   const showBack = !quick && actions.length > 0
+  const activity = saving ? `正在保存 ${count} 条修正…` : querying ? '正在查询成交…'
+    : !rows && !error ? '正在读取修复数据…' : details === 'loading' ? '正在读取修复明细…'
+    : trades && historyTrades && !session?.trades && !stale ? '正在读取成交…' : null
   const revoked = remove.length + edits.filter(e => e.value === null).length
     + repair.progress.income.filter(i => i.undo && selectedIds.has(i.id)).length
   return <>
@@ -304,11 +319,14 @@ export function ManualQuotePanel({ chart: latest, readVersion, accountId, accoun
       headerActions={!quick && (external !== null || repair.income) && <fieldset disabled={saving || querying || repair.pending}><AccountConnectionStatus accountId={accountId} /></fieldset>}
       onClose={close} closeDisabled={saving} widthClassName={quick ? 'w-[620px]' : 'w-[1160px] h-[84dvh]'} scrollBody={!!quick} bodyPadding={false}
       footer={!quick && <div className="flex flex-wrap items-center justify-end gap-2 border-t border-line px-5 py-3 text-sm">
-        <span role="status" className="mr-auto text-xs text-ink-2 max-sm:basis-full">{stale && rows ? <span className="text-warn">{count ? `绩效已更新，保留了 ${count} 条草稿。旧版无法保存，请重新打开核对` : '绩效已更新，请重新读取后核对'}</span>
+        {activity ? <div className="min-w-40 flex-1 space-y-1.5 pr-3 text-xs text-ink-2 max-sm:basis-full">
+          <span role="status">{activity}</span>
+          <StatementProgress label={activity} />
+        </div> : <span role="status" className="mr-auto text-xs text-ink-2 max-sm:basis-full">{stale && rows ? <span className="text-warn">{count ? `绩效已更新，保留了 ${count} 条草稿。旧版无法保存，请重新打开核对` : '绩效已更新，请重新读取后核对'}</span>
           : updating && rows ? '正在同步绩效，完成后可保存'
           : invalidEdit ? <span className="text-warn">{invalidEdit.row.fee_key ? '请填写有效手续费' : invalidEdit.row.symbol ? '行情须为正数' : '请填写有效资产金额'}</span>
           : conflict ? <span className="text-warn">同一笔成交不能重复补录或同时撤销，请取消其中一项</span>
-          : count ? <>待保存 <b className="text-accent">{count}</b> 条{revoked > 0 && <span className="text-warn"> · 含撤销 {revoked} 条</span>}</> : '出入金计入账户流水，其他修正仅用于历史绩效'}</span>
+          : count ? <>待保存 <b className="text-accent">{count}</b> 条{revoked > 0 && <span className="text-warn"> · 含撤销 {revoked} 条</span>}</> : '出入金计入账户流水，其他修正仅用于历史绩效'}</span>}
         <button disabled={saving} onClick={close} className="rounded-lg border border-line px-4 py-2 text-ink-2 hover:bg-fill">取消</button>
         <button disabled={canReload ? busy : !canSave} onClick={() => void submit()} className="rounded-lg bg-neutral-solid px-4 py-2 font-semibold text-on-neutral disabled:opacity-45">{saving ? '保存中…' : canReload ? '重新读取' : '保存并重算'}</button>
       </div>}>
@@ -366,6 +384,7 @@ export function ManualQuotePanel({ chart: latest, readVersion, accountId, accoun
               : !flows && <Segmented<Filter | 'review'> size="sm" className="min-h-8" ariaLabel="数据状态" value={review ? 'review' : filter}
                 options={[...(items.length ? [{ value: 'review' as const, label: '结算单待核对' }] : []),
                   { value: 'all', label: '全部记录' }, { value: 'missing', label: '缺失' }, { value: 'corrected', label: '已修正' },
+                  ...(assets && rows.some(r => r.uncollected) ? [{ value: 'uncollected' as const, label: '未采集' }] : []),
                   ...(assets && rows.some(r => r.reconstructed != null) ? [{ value: 'reconstructed' as const, label: '已重建' }] : [])]}
                 onChange={v => { setRegular(v !== 'review' && items.length > 0); if (v !== 'review') setFilter(v); setPage(0) }} />}
             {trades && !historyTrades && <div className="flex shrink-0 items-center gap-2">
@@ -434,7 +453,7 @@ export function ManualQuotePanel({ chart: latest, readVersion, accountId, accoun
                     {!assets && <td className="font-medium">{row.symbol}</td>}
                     {fees && <><td>{row.action}</td><td className="text-right">{row.count ?? '—'}</td>
                       <td className="text-ink-2">{row.source === 'settlement' ? '结算单' : row.source === 'account' ? '资金' : row.source === 'position' ? '持仓' : '—'}</td></>}
-                    <td className="text-right">{row.reconstructed != null ? <span title="按成交与手续费重建，已与后续柜台快照核对">重建 {amount(row.reconstructed)}</span> : row.original === null ? <span className="text-warn">缺失</span> : quantityText(row.original)}</td>
+                    <td className="text-right">{row.uncollected ? <span className="text-xs text-ink-2">执行前失败，未采集</span> : row.reconstructed != null ? <span title="按成交与手续费重建，已与后续柜台快照核对">重建 {amount(row.reconstructed)}</span> : row.original === null ? <span className="text-warn">缺失</span> : quantityText(row.original)}</td>
                     <td className="min-w-36">
                       {undo ? <span className="block text-center text-warn">待撤销</span> :
                         <StepperNumberInput size="sm" decimal step={0.01} min={kind === 'quote' ? 0 : undefined} exclusiveMin={kind === 'quote'} selectOnFocus stepButtonTabIndex={-1} disabled={saving}

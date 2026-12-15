@@ -368,6 +368,7 @@ export interface AccountPerformance {
   used_record_count: number
   target_used_record_count?: number
   invalid_asset_count: number
+  uncollected_asset_count?: number
   skips: { count: number; missing_target: number; missing_ticks: number; first_time: string | null; last_time: string | null } | null
   target_skips?: AccountPerformance['skips']
   sizing_fallback_count?: number | null

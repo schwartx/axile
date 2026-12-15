@@ -3,14 +3,28 @@
 import asyncio
 from collections import defaultdict
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime
 from math import isfinite
 
 from fastapi import HTTPException
 
 from axile.channels import get_channel
+from axile.channels.contracts import HistoryAdvance
 from axile.server.db.models.account import AccountContext
 from axile.server.execution.registry import get_queued_execution_id, get_running_execution_id
+
+
+@dataclass
+class HistoryProgress:
+    """一次查询的进度，仅由该请求串行处理的批次更新。"""
+
+    done: int = 0
+    total: int = 0
+
+    def advance(self, count: int) -> None:
+        """计入本批已核对的条目，包括无法补齐的部分。"""
+        self.done += count
 
 
 def _close(at_us: int) -> int:
@@ -19,29 +33,35 @@ def _close(at_us: int) -> int:
 
 
 async def _prices(
-    account: AccountContext, symbol: str, closes: set[int], currency: str | None = None
+    account: AccountContext,
+    symbol: str,
+    closes: set[int],
+    currency: str | None = None,
+    advance: HistoryAdvance | None = None,
 ) -> dict[int, float]:
     plugin = get_channel(account.trade_channel)
     if not plugin.history_prices or not plugin.configure_market_data:
         raise HTTPException(422, detail="该渠道不支持历史行情")
     try:
         market = plugin.configure_market_data(account.account_config)
-        prices = await asyncio.to_thread(plugin.history_prices, market, symbol, sorted(closes), currency)
+        prices = await asyncio.to_thread(plugin.history_prices, market, symbol, sorted(closes), currency, advance)
         return {at: p for at, p in prices.items() if at in closes and isfinite(p) and p > 0}
     except Exception:
         raise HTTPException(502, detail="历史行情查询失败，请稍后重试") from None
 
 
-async def fetch_quotes(account: AccountContext, gaps: list[dict]) -> list[dict]:
+async def fetch_quotes(account: AccountContext, gaps: list[dict], progress: HistoryProgress) -> list[dict]:
     """按合约批量查询，同一分钟只取一次。"""
-    grouped = defaultdict(list)
+    grouped = defaultdict(lambda: defaultdict(list))
     for gap in gaps:
         at = datetime.fromisoformat(gap["time"])
-        grouped[gap["symbol"]].append((gap["time"], _close(round(at.timestamp() * 1_000_000))))
+        grouped[gap["symbol"]][_close(round(at.timestamp() * 1_000_000))].append(gap["time"])
+    progress.total = sum(map(len, grouped.values()))
     result = []
-    for symbol, points in grouped.items():
-        prices = await _prices(account, symbol, {at for _, at in points})
-        result.extend({"symbol": symbol, "time": time, "price": prices[at]} for time, at in points if at in prices)
+    for symbol, minutes in grouped.items():
+        prices = await _prices(account, symbol, set(minutes), advance=progress.advance)
+        for at, price in prices.items():
+            result.extend({"symbol": symbol, "time": time, "price": price} for time in minutes[at])
     return result
 
 
@@ -56,14 +76,15 @@ async def read_history[T, A](account: AccountContext, provider: Callable[[dict, 
         raise HTTPException(502, detail="历史数据查询失败，请检查账户读取权限或稍后重试") from None
 
 
-async def fetch_trades(account: AccountContext, orders: list[dict]) -> list[dict]:
+async def fetch_trades(account: AccountContext, orders: list[dict], progress: HistoryProgress) -> list[dict]:
     """仅接受能与缺失委托逐笔关联的渠道返回值。"""
     provider = get_channel(account.trade_channel).history_trades
     if provider is None:
         raise HTTPException(422, detail="该渠道不支持历史成交")
     if not orders:
         return []
-    return await read_history(account, provider, orders)
+    progress.total = len(orders)
+    return await read_history(account, lambda config, rows: provider(config, rows, progress.advance), orders)
 
 
 async def supplement_rates(account: AccountContext, items: list[dict], currency: str) -> None:

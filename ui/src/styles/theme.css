@@ -788,6 +788,11 @@
  * 以免把 Segmented 滑块的「滑动」也盖成淡入。这里只给被 key 重挂的新面板
  * 一个入场淡入，时序与路由过渡一致（200ms 同款缓动）。reduce 偏好下关掉。
  */
+@keyframes statement-pending {
+  from { transform: translateX(0); }
+  to { transform: translateX(200%); }
+}
+
 @keyframes panel-fade-in {
   from {
     opacity: 0;

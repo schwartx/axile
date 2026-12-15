@@ -24,7 +24,7 @@ import type { AnalysisChart, AnalysisExecutionSummary } from '@/lib/api/performa
 import { chartAxis } from '@/components/viz/performanceCanvas'
 import { amount, feeText, shanghaiDay, shanghaiTime, type CostSummary } from '@/features/history/costs'
 import { returnColor, returnText } from '@/features/history/performance'
-import { bindingSelection, clampViewport, intervalReturn, intervalSelection, nearestIndex, navigationTimes as chartNavigationTimes, pointTime, precisePoints, reconcileSelection, timeLabel, type ChartSelection, type Viewport } from '@/features/history/chartModel'
+import { assetCoverage, bindingSelection, clampViewport, intervalReturn, intervalSelection, nearestIndex, navigationTimes as chartNavigationTimes, pointTime, precisePoints, reconcileSelection, timeLabel, type ChartSelection, type Viewport } from '@/features/history/chartModel'
 import { externalMarkers } from '@/features/history/externalTrades'
 import { tradeMarkerPoint, BINDING_HEIGHT, bindingAtObservation, bindingObservationSpan, chartLayout, dateWithWeekday, executionMarkerPoint, drawOverlay, drawScene, PLOT, plotBounds, plotRight, pointLabel, readCanvasTheme, seriesKeys, xPosition, xTime, type ChartScene } from '@/components/viz/performanceCanvas'
 import { closedGaps, createTimeScale, type TimeScaleMode } from '@/features/history/timeScale'
@@ -207,6 +207,7 @@ function CanvasPerformanceChart({ unit, expanded, data, executionIndex, external
   const point = data.points[pointIndex]
   const selectedExecution = readingSelection?.kind === 'execution' ? executionIndex.find(row => row.record_id === readingSelection.recordId) : null
   const skips = backtestMode === 'target' ? data.target_skips : data.skips
+  const { missing, uncollected } = assetCoverage(data)
   const hasBacktestIssues = !!skips?.count || (backtestMode === 'sized' && !!data.sizing_fallback_count)
   const interval = shownSelection?.kind === 'interval'
   const equity = (interval ? data.points[times.indexOf(shownSelection.end)] : point)?.account_equity
@@ -563,15 +564,16 @@ function CanvasPerformanceChart({ unit, expanded, data, executionIndex, external
         <Tooltip content={<p>上海时间 · 收益差 = 回测 − 账户。账户盈亏为权益变化减净入金，回测金额按当前范围期初权益折算。账户收益按已录入出入金修正{data.cash_flow_adjustment?.approximate ? '（资金占用时间加权近似）' : ''}{data.cash_flow_adjustment?.pending ? ` · ${data.cash_flow_adjustment.pending} 笔流水待核对` : ''} · 回测单边费率 {Number((data.settings.backtest_fee_rate * 10000).toFixed(8))} BP</p>} arrow>
           <button type="button" aria-label="收益计算口径说明" className="inline-flex min-h-7 items-center gap-1.5 rounded text-ink-3 hover:text-ink-1 focus-visible:outline-accent"><CircleHelp size={15} aria-hidden="true" /><span>计算口径</span></button>
         </Tooltip>
-        {(hasBacktestIssues || data.invalid_asset_count > 0) ? <div role="status" className="text-warn">
+        {(hasBacktestIssues || missing > 0) ? <div role="status" className="text-warn">
           <Tooltip content={<div className="space-y-2">
             {backtestMode === 'sized' && !!data.sizing_fallback_count && <p className="text-ink-2">{data.sizing_fallback_count} 条参与回测的执行记录因缺少数量换算证据，按目标权重计算，对应日期在曲线上标记</p>}
             {skips?.count ? <p className="text-ink-2">{skips.count} 条执行快照的回测数据不完整（{[skips.missing_target ? `缺少可回测的目标 ${skips.missing_target} 条` : null, skips.missing_ticks ? `缺少行情 ${skips.missing_ticks} 条` : null].filter(Boolean).join('、')}）</p> : null}
-            {data.invalid_asset_count > 0 && <p className="text-ink-2">{data.invalid_asset_count} 条账户资产快照不可用</p>}
+            {missing > 0 && <p className="text-ink-2">{missing} 条账户资产快照不可用</p>}
           </div>} arrow>
-            <button type="button" aria-label="查看回测与账户数据缺失详情" className="inline-flex min-h-7 items-center gap-1.5 rounded text-left focus-visible:outline-accent"><TriangleAlert size={14} aria-hidden="true" /><span>{!hasBacktestIssues ? `${data.invalid_asset_count} 条资产快照不可用` : data.invalid_asset_count ? '回测与账户数据存在缺失' : '回测数据不完整'}</span></button>
+            <button type="button" aria-label="查看回测与账户数据缺失详情" className="inline-flex min-h-7 items-center gap-1.5 rounded text-left focus-visible:outline-accent"><TriangleAlert size={14} aria-hidden="true" /><span>{!hasBacktestIssues ? `${missing} 条资产快照不可用` : missing ? '回测与账户数据存在缺失' : '回测数据不完整'}</span></button>
           </Tooltip>
         </div> : null}
+        {uncollected > 0 && <span className="text-ink-3">执行前失败，资产未采集 {uncollected} 次</span>}
         {quotePanel}
         {snapshotId && <Link aria-disabled={!!draft} tabIndex={draft ? -1 : undefined} onClick={event => { if (draft) event.preventDefault() }} data-testid="journal-link" to={performanceJournalPath(accountId, snapshotId, data.range, selection)} className="inline-flex min-h-7 items-center gap-1.5 whitespace-nowrap text-accent hover:underline">{selection?.kind === 'interval' ? '查看区间执行' : selection?.kind === 'day' ? '查看当日执行' : '查看执行记录'}<ArrowUpRight size={14} aria-hidden="true" /></Link>}
       </div>

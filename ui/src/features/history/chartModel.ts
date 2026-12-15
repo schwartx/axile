@@ -1,7 +1,11 @@
-import type { PerformancePoint } from '@/types/api'
+import type { AccountPerformance, PerformancePoint } from '@/types/api'
 import { chartTime } from '@/features/history/performance'
 import { executionsOnDay, shanghaiTime, summarizeCosts, type CostExecution } from '@/features/history/costs'
 import type { AnalysisExecutionSummary } from '@/lib/api/performance'
+
+export function assetCoverage({ invalid_asset_count, uncollected_asset_count = 0 }: AccountPerformance) {
+  return { missing: invalid_asset_count - uncollected_asset_count, uncollected: uncollected_asset_count }
+}
 
 export type ChartSelection = { kind: 'day'; day: string; time: number }
   | { kind: 'execution'; recordId: number; time: number }

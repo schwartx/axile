@@ -177,6 +177,7 @@ export interface ContributionObservation {
 export interface QuoteGap { time: string; symbol: string; record_id: number }
 
 export interface RepairRow {
+  uncollected?: boolean
   reconstructed?: number
   fee_key?: string
   action?: string
@@ -251,9 +252,31 @@ export interface StatementScope {
   remote_start?: string
 }
 
-export function repairHistory(id: number, chart: AnalysisChart, kind: 'quotes' | 'trades', record_ids: number[] | null, symbol: string | null, signal: AbortSignal) {
-  return apiSend<{ applied: number; remaining: number }>('POST', `/account/analysis/${id}/repair-history`,
-    { version: chart.version, range: chart.range, kind, record_ids, symbol }, signal)
+export type RepairProgress = { done: number; total: number }
+
+export async function repairHistory(id: number, chart: AnalysisChart, kind: 'quotes' | 'trades', record_ids: number[] | null, symbol: string | null, signal: AbortSignal, report: (progress: RepairProgress | null) => void) {
+  const path = `/account/analysis/${id}/repair-history`
+  const run = crypto.randomUUID()
+  const reader = new AbortController()
+  const poll = async () => {
+    try {
+      const progress = await apiGet<RepairProgress | null>(`${path}/${run}`, reader.signal)
+      if (progress?.total && !reader.signal.aborted) report(progress)
+    } catch {
+      // 进度读取失败不重发修复请求，最终结果以原请求为准。
+      if (!reader.signal.aborted) report(null)
+      return
+    }
+    if (!reader.signal.aborted) timer = window.setTimeout(poll, 500)
+  }
+  let timer = window.setTimeout(poll, 400)
+  try {
+    return await apiSend<{ applied: number; remaining: number }>('POST', `${path}?progress_id=${run}`,
+      { version: chart.version, range: chart.range, kind, record_ids, symbol }, signal)
+  } finally {
+    window.clearTimeout(timer)
+    reader.abort()
+  }
 }
 
 export function previewStatement(id: number, chart: Pick<AnalysisChart, 'version' | 'range'>, preview_id: string, day: string, signal: AbortSignal, refresh: boolean, automatic = false) {

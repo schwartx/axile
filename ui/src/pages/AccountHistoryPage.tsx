@@ -9,6 +9,7 @@ import { ContributionPanel } from '@/features/history/ContributionPanel'
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useParams } from 'react-router'
 import { CalendarDays, ChevronDown, CircleHelp, Info, Maximize, Minimize, RefreshCw, Settings, TriangleAlert } from 'lucide-react'
+import { StatementProgress } from '@/components/ui/StatementProgress'
 import { Segmented } from '@/components/ui/Segmented'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
@@ -377,10 +378,8 @@ function AccountHistory({ accountId }: { accountId: number }) {
     readVersion={metadata?.version ?? snapshot.version}
     accountName={account.data?.name ?? item?.name} channel={account.data?.archived_at || item?.archived_at ? undefined : account.data?.trade_channel ?? item?.trade_channel} symbol={chartSymbol} selection={selection} disabled={backtestBusy}
     onSaved={message => {
-      if (message) {
-        repair.current = { version: snapshot.version, message }
-        toast(`${message}，正在重算绩效`, 5000)
-      }
+      repair.current = { version: snapshot.version, message }
+      toast(`${message}，正在重算绩效`, 5000)
       void refresh(true)
     }} />
   return <section data-performance-expanded={expanded ? '' : undefined} className="min-w-0">
@@ -458,6 +457,9 @@ function AccountHistory({ accountId }: { accountId: number }) {
           </div>
         </div>
       </div>
+      {snapshot && reloading && !showingPreviousRange && !refreshError && <div className="absolute inset-x-0 bottom-0">
+        <StatementProgress label={performance.loadingResult ? '正在读取绩效结果' : '正在重算绩效'} />
+      </div>}
     </div>
     <div>
       {data && data.observation_count > 0 && (data.calendar.status === 'partial' || data.calendar.status === 'unavailable') && <p role="status" className="mt-1 text-xs text-warn">部分日期交易日历不可用，休市标记可能不完整</p>}
