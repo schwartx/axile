@@ -47,6 +47,40 @@ impl Quote {
     }
 }
 
+impl<T> Leg<T> {
+    pub fn mark(&self, quote: Quote) -> Mark {
+        let Quote {
+            price,
+            unit,
+            closed,
+            valid,
+            profit,
+        } = quote;
+        let p = &self.position;
+        let flat = p.qty == 0.;
+        let priced = if flat && valid { Some(0.) } else { price }.zip(unit);
+        let change = priced.and_then(|(v, u)| p.change(self.sign, v, u));
+        let (value, daily) = if flat {
+            (Some(0.), Some(0.))
+        } else {
+            (
+                priced.map(|(v, u)| notional(p.qty, v, u)),
+                priced
+                    .and_then(|(v, u)| p.unrealized(self.sign, v, u))
+                    .or(profit),
+            )
+        };
+        Mark {
+            unit,
+            valid,
+            closed,
+            value,
+            daily,
+            change,
+        }
+    }
+}
+
 impl<T> AccountLedger<T> {
     /// 快照权益已含持仓盈亏，只加相对快照的变化。休市可单独展示柜台盈亏。
     pub fn mark<'a>(
@@ -54,54 +88,21 @@ impl<T> AccountLedger<T> {
         mut quote: impl FnMut(&Leg<T>) -> Quote,
         emit: impl FnMut(&'a Leg<T>, Mark),
     ) -> Valuation {
-        self.value(
-            |leg| {
-                let Quote {
-                    price,
-                    unit,
-                    closed,
-                    valid,
-                    profit,
-                } = quote(leg);
-                let p = &leg.position;
-                let flat = p.qty == 0.;
-                let priced = if flat && valid { Some(0.) } else { price }.zip(unit);
-                let change = priced.and_then(|(v, u)| p.change(leg.sign, v, u));
-                let (value, daily) = if flat {
-                    (Some(0.), Some(0.))
-                } else {
-                    (
-                        priced.map(|(v, u)| notional(p.qty, v, u)),
-                        priced
-                            .and_then(|(v, u)| p.unrealized(leg.sign, v, u))
-                            .or(profit),
-                    )
-                };
-                Mark {
-                    unit,
-                    valid,
-                    closed,
-                    value,
-                    daily,
-                    change,
-                }
-            },
-            emit,
-        )
+        self.value(|leg| leg.mark(quote(leg)), emit)
     }
 }
 
 impl AccountLedger<Holding> {
-    pub fn freeze(&mut self, symbol: &str, sign: i8, change: f64) -> bool {
-        let Some(leg) = self
-            .legs
-            .iter_mut()
-            .find(|l| l.symbol == symbol && l.sign == sign)
-        else {
-            return false;
-        };
-        leg.data.frozen_change += change;
-        true
+    pub fn freeze(&mut self, symbol: &str, sign: i8, change: f64) -> Option<usize> {
+        let index = self.index(symbol, sign)?;
+        self.legs[index].data.frozen_change += change;
+        Some(index)
+    }
+
+    fn index(&self, symbol: &str, sign: i8) -> Option<usize> {
+        self.legs
+            .iter()
+            .position(|l| l.sign == sign && l.symbol == symbol)
     }
 
     pub fn restore(
@@ -143,11 +144,7 @@ impl AccountLedger<Holding> {
         offset: Offset,
         unit: Option<f64>,
     ) -> bool {
-        let index = self
-            .legs
-            .iter()
-            .position(|l| l.sign == sign && l.symbol == symbol);
-        let index = match index {
+        let index = match self.index(symbol, sign) {
             Some(i) => i,
             None if matches!(offset, Offset::Open { .. }) => {
                 self.legs.push(Leg {

@@ -13,6 +13,7 @@ pub struct Leg<T, P = Position> {
     pub data: T,
 }
 
+#[derive(Clone, Copy)]
 pub struct Mark {
     pub unit: Option<f64>,
     pub valid: bool,

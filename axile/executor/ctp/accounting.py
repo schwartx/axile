@@ -42,6 +42,7 @@ def apply_fill(
     size: float,
     price: float,
     multiplier: float | None = None,
+    order_id: str | None = None,
 ) -> bool:
     """渠道解释买卖、开平，账本按剩余今昨仓校验平仓。"""
     if direction not in _DIRECTIONS or offset not in _OFFSETS:
@@ -49,4 +50,4 @@ def apply_fill(
     opening = offset == OPEN
     long = (direction == td.THOST_FTDC_D_Buy) == opening
     today = size if offset == TODAY else 0.0 if offset == YESTERDAY else None
-    return ledger.apply(symbol, long, (size, price), opening, today, multiplier)
+    return ledger.apply(symbol, long, (size, price), opening, today, multiplier, order_id=order_id)

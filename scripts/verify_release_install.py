@@ -34,6 +34,9 @@ def main() -> None:
     ledger = _simulation.AccountLedger(1000, [])
     assert ledger.apply("A", True, (1, 100), True, None, 10)
     assert ledger.mark({"A": (102, 10, False, True)})[0] == 1020
+    assert ledger.mark_updates({"A": (102, 10, False, True)})[0] == 1020
+    assert ledger.mark_updates({})[:2] == (1020, [])
+    assert _simulation.AccountReports().missing == 0
     assert callable(_simulation.settle_follow) and callable(_simulation.mark_contracts)
     assert callable(_core.ExecutionReplayWriter.append_bytes)
     assert callable(_core.transfer_data)
