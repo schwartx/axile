@@ -1,6 +1,6 @@
 import { FlowReview } from '@/features/channels/ctp/StatementFlows'
 import { HandCoins, ArrowLeftRight, ChartCandlestick, Info, ReceiptText, RefreshCw, Search, Wallet } from 'lucide-react'
-import { Activity, Fragment, useEffect, useMemo, useState } from 'react'
+import { Activity, Fragment, useEffect, useEffectEvent, useMemo, useState } from 'react'
 import { BackLink } from '@/components/ui/BackLink'
 import { withViewTransition } from '@/lib/viewTransition'
 import { EquityChart } from '@/components/viz/EquityChart'
@@ -11,6 +11,8 @@ import { Tooltip } from '@/components/ui/Tooltip'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { useChannelDescriptor } from '@/stores/channels'
 import type { TradeChannel } from '@/types/api'
+import { ApiError } from '@/lib/api/client'
+import { checkPerformance } from './performanceCache'
 import { QuickRepair } from './QuickRepair'
 import { IncomeReview } from './IncomeReview'
 import { StatementItems, StatementToolbar, TradeCheck } from './SettlementRepair'
@@ -79,13 +81,17 @@ function IntradayEquity({ rows, selected }: { rows: RepairRow[]; selected: Repai
   </div>
 }
 
-export function ManualQuotePanel({ chart, accountId, accountName, channel, symbol, selection, disabled, onSaved }: {
+export function ManualQuotePanel({ chart: latest, accountId, accountName, channel, symbol, selection, disabled, onSaved }: {
   chart: AnalysisChart; accountId: number; accountName?: string; channel?: TradeChannel; symbol: string | null; selection: ChartSelection; disabled: boolean; onSaved: (message?: string) => void
 }) {
   const actions = useChannelDescriptor(channel)?.history_repair ?? []
   const historyTrades = actions.includes('trades')
   const [quick, setQuick] = useState<AbortController | null>(null)
-  const [request, setRequest] = useState<AbortController | null>(null)
+  // 后台更新图表时保留手工草稿，不能把旧修改提交到新版本。
+  const [session, setSession] = useState<{ controller: AbortController; chart: AnalysisChart; assets: boolean } | null>(null)
+  const request = session?.controller ?? null
+  const chart = session?.chart ?? latest
+  const stale = chart.version !== latest.version
   const [rows, setRows] = useState<RepairRow[] | null>(null)
   const [kind, setKind] = useState<Kind>('quote')
   const [curve, setCurve] = useState<number | null>(null)
@@ -133,11 +139,11 @@ export function ManualQuotePanel({ chart, accountId, accountName, channel, symbo
   const field = fees ? '手续费' : assets ? '资产' : '价格'
   const tabKey = `axon.performance-repair-tab:${accountId}`
   const inScope = (row: RepairRow) => (!row.symbol || !symbol || row.symbol === symbol) && inSelection(selection, Date.parse(row.time), row.record_id)
-  const loadDetails = async (signal: AbortSignal) => {
+  const loadDetails = async (signal: AbortSignal, source = chart) => {
     setDetails('loading')
     setDetailError(null)
     try {
-      const result = await getRepairRows(accountId, chart.version, chart.range, signal)
+      const result = await getRepairRows(accountId, source.version, source.range, signal)
       if (signal.aborted) return
       setRows(result.rows.filter(inScope))
       setDetails('ready')
@@ -158,13 +164,8 @@ export function ManualQuotePanel({ chart, accountId, accountName, channel, symbo
     try { localStorage.setItem(tabKey, value) } catch { /* 浏览器禁用存储时仍可切换 */ }
   }
   const open = async (manual = false, assets = false) => {
-    if (manual && rows) {
-      setQuick(null)
-      if (assets && kind !== 'asset') changeKind('asset')
-      return
-    }
     const controller = new AbortController()
-    setRequest(controller)
+    setSession({ controller, chart: latest, assets })
     setQuick(!manual && actions.length ? controller : null)
     setRows(null)
     setCurve(null)
@@ -181,7 +182,7 @@ export function ManualQuotePanel({ chart, accountId, accountName, channel, symbo
     repair.reset({ settlement_days: [] })
     if (!manual && actions.length) return
     try {
-      const result = await getPerformanceRepairs(accountId, chart.version, chart.range, controller.signal)
+      const result = await getPerformanceRepairs(accountId, latest.version, latest.range, controller.signal)
       if (controller.signal.aborted) return
       const scope = result.rows.filter(inScope)
       let remembered: string | null = null
@@ -195,11 +196,25 @@ export function ManualQuotePanel({ chart, accountId, accountName, channel, symbo
       setKind(tab)
       setFilter(null)
       setDetails(result.deferred ? 'deferred' : 'ready')
-      if (result.deferred && tab !== 'income' && !(historyTrades && tab === 'trade')) void loadDetails(controller.signal)
+      if (result.deferred && tab !== 'income' && !(historyTrades && tab === 'trade')) void loadDetails(controller.signal, latest)
       setExternal(result.trades)
       setRows(scope)
-    } catch (cause) { if (!controller.signal.aborted) setError(cause) }
+    } catch (cause) {
+      if (controller.signal.aborted) return
+      setError(cause)
+      if (cause instanceof ApiError && cause.status === 409) void checkPerformance(accountId, latest.range)
+    }
   }
+  const showManual = (assets = false) => {
+    if (!rows) return void open(true, assets)
+    setQuick(null)
+    if (assets && kind !== 'asset') changeKind('asset')
+  }
+  const expired = !rows && error instanceof ApiError && error.status === 409
+  const retryInitial = useEffectEvent(() => void open(true, session?.assets))
+  useEffect(() => {
+    if (!quick && expired && stale) retryInitial()
+  }, [quick, expired, stale])
   const visible = useMemo(() => {
     const query = search.trim().toLowerCase()
     return (rows ?? []).filter(row => kindOf(row) === kind &&
@@ -216,19 +231,22 @@ export function ManualQuotePanel({ chart, accountId, accountName, channel, symbo
   const count = edits.length + add.length + remove.length + repair.checked.length
   const selectedKeys = new Set(repair.progress.items.filter(i => repair.checked.includes(i.id)).map(i => i.key))
   const conflict = [...add, ...remove].some(k => selectedKeys.has(k))
-  const canSave = !conflict && !disabled && !saving && !querying && !repair.busy && count > 0 && !invalidEdit
+  const canReload = stale && !!rows && !count
+  const busy = disabled || saving || querying || repair.busy
+  const canSave = !stale && !conflict && !busy && count > 0 && !invalidEdit
   const save = async () => {
+    if (canReload && !busy) return open(true)
     if (!canSave) return
     setSaving(true)
     setError(null)
     try {
       await savePerformanceRepairs(accountId, chart.version, chart.range, edits, add, remove, repair.checked, repair.preview)
-      setRequest(null)
+      setSession(null)
       onSaved()
     } catch (cause) { setError(cause) }
     finally { setSaving(false) }
   }
-  const close = () => { request?.abort(); setRequest(null) }
+  const close = () => { request?.abort(); setSession(null) }
   const trades = kind === 'trade'
   const review = !trades && items.length > 0 && !regular
   const term = search.trim().toLowerCase()
@@ -280,16 +298,17 @@ export function ManualQuotePanel({ chart, accountId, accountName, channel, symbo
       headerActions={!quick && (external !== null || repair.income) && <fieldset disabled={saving || querying || repair.pending}><AccountConnectionStatus accountId={accountId} /></fieldset>}
       onClose={close} closeDisabled={saving} widthClassName={quick ? 'w-[620px]' : 'w-[1160px] h-[84dvh]'} scrollBody={!!quick} bodyPadding={false}
       footer={!quick && <div className="flex flex-wrap items-center justify-end gap-2 border-t border-line px-5 py-3 text-sm">
-        <span role="status" className="mr-auto text-xs text-ink-2 max-sm:basis-full">{invalidEdit ? <span className="text-warn">{invalidEdit.row.fee_key ? '请填写有效手续费' : invalidEdit.row.symbol ? '行情须为正数' : '请填写有效资产金额'}</span>
+        <span role="status" className="mr-auto text-xs text-ink-2 max-sm:basis-full">{stale && rows ? <span className="text-warn">{count ? `绩效已更新，保留了 ${count} 条草稿。旧版无法保存，请重新打开核对` : '绩效已更新，请重新读取后核对'}</span>
+          : invalidEdit ? <span className="text-warn">{invalidEdit.row.fee_key ? '请填写有效手续费' : invalidEdit.row.symbol ? '行情须为正数' : '请填写有效资产金额'}</span>
           : conflict ? <span className="text-warn">同一笔成交不能重复补录或同时撤销，请取消其中一项</span>
           : count ? <>待保存 <b className="text-accent">{count}</b> 条{revoked > 0 && <span className="text-warn"> · 含撤销 {revoked} 条</span>}</> : '出入金计入账户流水，其他修正仅用于历史绩效'}</span>
         <button disabled={saving} onClick={close} className="rounded-lg border border-line px-4 py-2 text-ink-2 hover:bg-fill">取消</button>
-        <button disabled={!canSave} onClick={() => void save()} className="rounded-lg bg-neutral-solid px-4 py-2 font-semibold text-on-neutral disabled:opacity-45">{saving ? '保存中…' : '保存并重算'}</button>
+        <button disabled={canReload ? busy : !canSave} onClick={() => void save()} className="rounded-lg bg-neutral-solid px-4 py-2 font-semibold text-on-neutral disabled:opacity-45">{saving ? '保存中…' : canReload ? '重新读取' : '保存并重算'}</button>
       </div>}>
-      {quick && <QuickRepair accountId={accountId} chart={chart} selection={selection} symbol={symbol} signal={quick.signal}
-        actions={actions} disabled={disabled} pendingEdits={count} manualScope={rows ? repair.scope : undefined} setSaving={setSaving}
-        onManual={assets => withViewTransition(() => void open(true, assets))}
-        onSaved={message => { setRequest(null); onSaved(message) }} />}
+      {quick && <QuickRepair accountId={accountId} chart={latest} selection={selection} symbol={symbol} signal={quick.signal}
+        actions={actions} disabled={disabled} pendingEdits={count} manualScope={rows && !stale ? repair.scope : undefined} setSaving={setSaving}
+        onManual={assets => withViewTransition(() => showManual(assets))}
+        onSaved={message => { setSession(null); onSaved(message) }} />}
       <Activity mode={quick ? 'hidden' : 'visible'}>
       {!rows && !error && <p className="py-10 text-center text-sm text-ink-2">正在读取…</p>}
       {rows && <div className="flex min-h-0 flex-1">
@@ -307,7 +326,7 @@ export function ManualQuotePanel({ chart, accountId, accountName, channel, symbo
               </button>
             })}
           </nav>
-          {(external !== null || repair.income) && <StatementToolbar repair={repair} disabled={saving || querying} />}
+          {(external !== null || repair.income) && <StatementToolbar repair={repair} disabled={saving || querying || (stale && !repair.running)} />}
         </aside>
         {kind === 'income' ? <IncomeReview repair={repair} saving={saving} /> :
         details !== 'ready' && !(trades && historyTrades) ? <div className="flex-1 p-5">
@@ -343,7 +362,7 @@ export function ManualQuotePanel({ chart, accountId, accountName, channel, symbo
             {trades && !historyTrades && <div className="flex shrink-0 items-center gap-2">
               {candidates?.length === 0 && <span role="status" className="text-ink-2">无新增成交</span>}
               <button className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-line px-3 text-accent hover:bg-fill disabled:opacity-45"
-                disabled={!ready || saving || querying || repair.busy} onClick={() => void query()}>
+                disabled={!ready || stale || busy} onClick={() => void query()}>
                 <RefreshCw size={14} className={querying ? 'animate-spin motion-reduce:animate-none' : ''} />{querying ? '查询中…' : '查询当日成交'}
               </button>
             </div>}
@@ -429,7 +448,8 @@ export function ManualQuotePanel({ chart, accountId, accountName, channel, symbo
           </div>}
         </section>}
       </div>}
-      {error != null && <div className="max-h-[30%] overflow-auto px-5"><ErrorNotice title={rows ? '修复失败' : '读取失败'} intent={rows ? 'mutation' : 'read'} error={error} /></div>}
+      {expired && (disabled || stale) ? <p role="status" className="py-10 text-center text-sm text-ink-2">绩效已更新，正在重新读取…</p> :
+        error != null && <div className="max-h-[30%] overflow-auto px-5"><ErrorNotice title={rows ? '修复失败' : '读取失败'} intent={rows ? 'mutation' : 'read'} error={error} onRetry={rows ? undefined : () => open(true, session?.assets)} /></div>}
       </Activity>
     </CenteredModal>
   </>
