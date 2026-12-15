@@ -374,6 +374,7 @@ function AccountHistory({ accountId }: { accountId: number }) {
   </div>
 
   const quotePanel = snapshot && <ManualQuotePanel key={`${accountId}:${snapshot.range}`} chart={snapshot} accountId={accountId}
+    readVersion={metadata?.version ?? snapshot.version}
     accountName={account.data?.name ?? item?.name} channel={account.data?.archived_at || item?.archived_at ? undefined : account.data?.trade_channel ?? item?.trade_channel} symbol={chartSymbol} selection={selection} disabled={backtestBusy}
     onSaved={message => {
       if (message) {

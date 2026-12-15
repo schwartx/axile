@@ -256,7 +256,7 @@ export function repairHistory(id: number, chart: AnalysisChart, kind: 'quotes' |
     { version: chart.version, range: chart.range, kind, record_ids, symbol }, signal)
 }
 
-export function previewStatement(id: number, chart: AnalysisChart, preview_id: string, day: string, signal: AbortSignal, refresh: boolean, automatic = false) {
+export function previewStatement(id: number, chart: Pick<AnalysisChart, 'version' | 'range'>, preview_id: string, day: string, signal: AbortSignal, refresh: boolean, automatic = false) {
   return apiSend<{ found: boolean; items: SettlementItem[]; income?: IncomeItem[]; conflicts: number; excluded?: number }>('POST', `/account/analysis/${id}/settlement-preview`,
     { version: chart.version, range: chart.range, preview_id, day, refresh, automatic }, signal)
 }

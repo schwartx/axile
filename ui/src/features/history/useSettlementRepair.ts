@@ -4,7 +4,7 @@ import { previewStatement, type AnalysisChart, type IncomeItem, type SettlementI
 
 const empty = { done: 0, missing: 0, skipped: 0, conflicts: 0, excluded: 0, items: [] as SettlementItem[], income: [] as IncomeItem[] }
 
-export function useSettlementRepair(accountId: number, chart: AnalysisChart, request: AbortController | null, ready: boolean) {
+export function useSettlementRepair(accountId: number, chart: Pick<AnalysisChart, 'version' | 'range'>, request: AbortController | null, ready: boolean) {
   const [scope, setScope] = useState<StatementScope>({ settlement_days: [] })
   const [selection, setDates] = useState<DateRange | null>(null)
   const [progress, setProgress] = useState(empty)
