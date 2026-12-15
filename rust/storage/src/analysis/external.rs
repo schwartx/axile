@@ -28,7 +28,7 @@ const KNOWN: &str = "SELECT 1 FROM business_trade t JOIN executerecord r ON r.id
  AND ctp_trade_key(json_extract(t.extra,'$.exchange_id') || ':' || json_extract(t.extra,'$.trading_day')
  || ':' || t.symbol || ':' || trim(json_extract(t.trade_id,'$'))) = ?3";
 
-pub(super) fn saved(
+pub(crate) fn saved(
     c: &Connection,
     account: i64,
     after: i64,
