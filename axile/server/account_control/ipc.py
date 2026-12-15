@@ -26,7 +26,7 @@ def serve(
     connection_snapshot: Callable[[], dict[str, object] | None] | None = None,
     orders_snapshot: Callable[[], dict[str, Any] | None] | None = None,
     execution_snapshot: Callable[[], dict[str, object] | None] | None = None,
-    estimate: Callable[[], dict[str, object] | None] | None = None,
+    estimate: Callable[[bool], dict[str, object] | None] | None = None,
 ) -> None:
     """通过独立管道采样 worker 的内存状态。"""
     try:
@@ -47,9 +47,11 @@ def serve(
                     result = {**(result or {}), "execution": execution_snapshot()}
                 except Exception:
                     logger.exception("worker 执行进度采样失败")
-            if request == "equity" and estimate is not None:
+            if estimate is not None:
                 try:
-                    result = {**(result or {}), "equity": estimate()}
+                    equity = estimate(request == "equity")
+                    if request == "equity":
+                        result = {**(result or {}), "equity": equity}
                 except Exception:
                     logger.exception("worker 账户估值采样失败")
             connection.send(result)

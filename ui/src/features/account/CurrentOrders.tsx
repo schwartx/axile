@@ -1,3 +1,4 @@
+import type { Estimate } from '@/features/account/equityStream'
 import { useId, useState } from 'react'
 import { ChevronDown, RefreshCw } from 'lucide-react'
 import { CenteredModal } from '@/components/ui/CenteredModal'
@@ -60,10 +61,10 @@ function OrderRow({ order: snapshotOrder, receipt, state, quantityLabel, compact
   </div>
 }
 
-export function CurrentOrdersDialog({ state, units, channel }: { state: OrdersState; units?: ChannelCapability['units']; channel?: string }) {
+export function CurrentOrdersDialog({ state, units, channel, estimate, estimateNotice }: { estimateNotice: string | null; estimate: Estimate | null; state: OrdersState; units?: ChannelCapability['units']; channel?: string }) {
   return <CenteredModal open={state.open} title="持仓、委托与成交" onClose={state.close} widthClassName="w-[1440px] h-[min(760px,86dvh)]" scrollBody={false}
     footer={<div className="flex justify-end border-t border-line px-[22px] py-3"><button type="button" onClick={state.close} className="min-h-9 cursor-pointer rounded-lg border border-line px-4 text-sm text-ink-2">关闭</button></div>}>
-    <AccountActivityContent key={state.accountId} state={state} units={units} channel={channel} pendingContent={<CurrentOrdersContent state={state} units={units} channel={channel} />} />
+    <AccountActivityContent estimateNotice={estimateNotice} estimate={estimate} key={state.accountId} state={state} units={units} channel={channel} pendingContent={<CurrentOrdersContent state={state} units={units} channel={channel} />} />
   </CenteredModal>
 }
 

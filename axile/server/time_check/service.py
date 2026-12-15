@@ -2,7 +2,7 @@
 
 import asyncio
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from datetime import timedelta
 from typing import Any, Literal
 
@@ -112,7 +112,7 @@ class TimeCheckService:
             if queue.empty():
                 queue.put_nowait(None)
 
-    async def frames(self) -> AsyncIterator[dict[str, Any]]:
+    async def frames(self) -> AsyncGenerator[dict[str, Any], None]:
         """注册后立即发快照，不访问外部时间源。"""
         queue: asyncio.Queue[None] = asyncio.Queue(maxsize=1)
         self.subscribers.add(queue)

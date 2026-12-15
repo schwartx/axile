@@ -76,7 +76,7 @@ export function positionColumnText(position: Position, column: PositionColumn, c
       ? extra[position.direction === '多头' ? 'long_yd' : 'short_yd'] : attrs.yesterday_volume
     return `${positionText(attrs.today_volume)} / ${positionText(yesterday)}`
   }
-  const raw = channel === 'ctp' && column.key === 'frozen' ? attrs[positionDirection(position) === '多头' ? 'long_frozen' : 'short_frozen'] : attrs[column.key]
+  const raw = channel === 'ctp' && column.key === 'frozen' ? attrs[positionDirection(position) === '多头' ? 'short_frozen' : 'long_frozen'] : attrs[column.key]
   const value = column.quantity ? positionText(raw) : positionDecimalText(raw)
   const unit = positionCurrencyUnit(column.money ? attrs.margin_asset : recordObject(position.extra).quote_asset)
   return !columns[channel ?? ''] && (column.pnl || column.money) && value !== '—' && unit ? `${value} ${unit}` : value
@@ -100,7 +100,7 @@ export function positionCommonNumber(position: Position, key: 'volume' | 'availa
     return positionNumber(attrs[field])
   }
   if (key === 'available_volume' && channel === 'tq' && positionNumber(attrs.frozen) == null) return null
-  if (key === 'available_volume' && channel === 'ctp' && positionNumber(attrs[positionDirection(position) === '多头' ? 'long_frozen' : 'short_frozen']) == null) return null
+  if (key === 'available_volume' && channel === 'ctp' && positionNumber(attrs[positionDirection(position) === '多头' ? 'short_frozen' : 'long_frozen']) == null) return null
   return positionNumber(position[key])
 }
 

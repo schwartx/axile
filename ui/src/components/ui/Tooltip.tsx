@@ -53,6 +53,7 @@ export function Tooltip({
   content,
   children,
   delay = 140,
+  placement,
   arrow = false,
   interactive = false,
   open: controlledOpen,
@@ -60,6 +61,7 @@ export function Tooltip({
   content: ReactNode
   children: ReactElement
   delay?: number
+  placement?: TipPos['placement']
   arrow?: boolean
   /** 允许进入浮层操作，离开后延迟关闭。 */
   interactive?: boolean
@@ -77,15 +79,14 @@ export function Tooltip({
   /** 箭头相对卡片左缘的水平位置（px），始终对准锚点中心并留边不脱卡。 */
   const [caretLeft, setCaretLeft] = useState(0)
 
-  /** 计算定位：默认上方，上方空间不足时下落。 */
+  /** 计算定位：未指定方向时，默认上方，上方空间不足时下落。 */
   const place = useCallback(() => {
     const el = anchorRef.current
     if (!el) return
     if (!el.getClientRects().length) { setPos(null); return }
     const r = el.getBoundingClientRect()
-    const placement: 'up' | 'down' = r.top > 140 ? 'up' : 'down'
-    setPos({ centerX: r.left + r.width / 2, anchorTop: r.top, anchorBottom: r.bottom, placement })
-  }, [])
+    setPos({ centerX: r.left + r.width / 2, anchorTop: r.top, anchorBottom: r.bottom, placement: placement ?? (r.top > 140 ? 'up' : 'down') })
+  }, [placement])
 
   const show = useCallback(() => {
     window.clearTimeout(timer.current)

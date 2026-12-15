@@ -1,3 +1,4 @@
+import type { Estimate } from '@/features/account/equityStream'
 import { useCallback, useId, useRef, useState, type ReactNode } from 'react'
 import { CircleHelp, RefreshCw } from 'lucide-react'
 import { ContentSwap } from '@/components/ui/ContentSwap'
@@ -34,7 +35,7 @@ function ActivityTable({ data, tab, units, channel, loading, emptyText }: { data
   return <ActivityRecordsTable trades={trades ? data?.trades ?? [] : undefined} orders={trades ? undefined : data?.orders ?? []} channel={data?.channel ?? channel} units={units} formatTime={time} loading={loading} emptyText={emptyText} />
 }
 
-export function AccountActivityContent({ state, units, channel, pendingContent }: { channel?: string; state: OrdersState; units?: ChannelCapability['units']; pendingContent: ReactNode }) {
+export function AccountActivityContent({ state, units, channel, pendingContent, estimate, estimateNotice }: { estimateNotice: string | null; estimate: Estimate | null; channel?: string; state: OrdersState; units?: ChannelCapability['units']; pendingContent: ReactNode }) {
   const filterId = useId()
   const panelId = useId()
   const [view, setView] = useState(() => activityView(state.accountId))
@@ -52,8 +53,9 @@ export function AccountActivityContent({ state, units, channel, pendingContent }
   const key = `${state.accountId}:${state.query.data?.instance_id ?? ''}:${symbol}`
   const beginAssetRefresh = state.beginAssetRefresh
   const fetcher = useCallback(async (signal: AbortSignal) => {
-    const refresh = request.current.key !== key || request.current.refresh
     const manual = request.current.key === key && request.current.manual
+    const refresh = channel === 'ctp' ? manual : request.current.key !== key || request.current.refresh
+    if (manual && channel === 'ctp') request.current.manual = false
     const finish = refresh ? beginAssetRefresh() : null
     try {
       // 显式核对由账户持有，关闭弹窗只取消展示读取，仍接收任务身份和最终结果。
@@ -72,7 +74,7 @@ export function AccountActivityContent({ state, units, channel, pendingContent }
       }
       throw error
     }
-  }, [state.accountId, key, symbol, limit, beginAssetRefresh])
+  }, [state.accountId, key, symbol, limit, beginAssetRefresh, channel])
   const query = usePolling(fetcher, { queryKey: `${key}:${limit}`, enabled: state.open && state.connectionReady && tab !== 'pending' && tab !== 'positions', retainDataWhenDisabled: true, intervalMs: 5000 })
   const holdings = usePositionRecords(state.accountId, state.query.data?.instance_id ?? '', state.open && tab === 'positions', state.connectionReady, beginAssetRefresh)
   const assets = holdings.snapshot?.assets
@@ -83,7 +85,8 @@ export function AccountActivityContent({ state, units, channel, pendingContent }
   ].join('')
   const positionUnavailable = holdings.readUnavailable || holdings.reconcileError != null
   const observed = !!assets && Array.isArray(assets.positions) && !['assumed', 'error', 'unavailable'].includes(String(assets.source))
-  const allPositions = observed ? assets.positions ?? [] : []
+  const projected = estimate?.projected ? estimate.positions : null
+  const allPositions = projected ?? (observed ? assets.positions ?? [] : [])
   const positions = allPositions.filter(position => (!symbol || position.symbol === symbol) && position.volume !== 0)
   const data = query.data
   const recordFailure = reconcileFailure?.key === `${key}:${limit}` ? reconcileFailure.message : null
@@ -121,7 +124,7 @@ export function AccountActivityContent({ state, units, channel, pendingContent }
               ...symbols.map(value => ({ value, label: value })),
               ...(tab === 'positions' ? [] : [{ value: '__custom__', label: '输入其他品种…' }]),
             ]} onChange={value => { if (value === '__custom__') setManual(true); else chooseSymbol(value) }} />
-            <Tooltip content={tab === 'positions' ? '账户最新持仓快照，包含此前开仓后仍持有的仓位；缺失字段显示 —。' : data?.scope || (query.loading ? '正在读取记录范围…' : '记录范围暂不可用')}>
+            <Tooltip content={tab === 'positions' ? projected ? '按成交回报估算，可用数量、保证金及手续费以柜台核对为准。' : '账户最新持仓快照，包含此前开仓后仍持有的仓位；缺失字段显示 —。' : data?.scope || (query.loading ? '正在读取记录范围…' : '记录范围暂不可用')}>
               <button type="button" aria-label="记录范围说明" onClick={event => event.currentTarget.focus()} className="flex min-h-8 w-8 shrink-0 cursor-help items-center justify-center text-ink-3 hover:text-ink-2"><CircleHelp size={15} aria-hidden /></button>
             </Tooltip>
           </div>
@@ -147,11 +150,12 @@ export function AccountActivityContent({ state, units, channel, pendingContent }
       <div ref={position.ref} onScrollCapture={position.onScrollCapture} inert={restoring} aria-hidden={restoring || undefined} className={`min-h-0 flex-1 overflow-x-hidden overflow-y-auto [scrollbar-gutter:stable] ${restoring ? 'invisible' : ''}`} data-activity-scroll>
       <ContentSwap identity={tab} animateHeight={false}>
         {tab === 'positions' ? <>
-          <p className="mb-3 text-xs text-ink-3">持仓观测：{holdings.snapshot ? time(typeof assets?.update_time === 'string' ? assets.update_time : holdings.snapshot.created_at) : '尚未查询'}
+          <p className="mb-3 text-xs text-ink-3">{projected ? '成交回报估算 · 上次核对：' : '持仓观测：'}{holdings.snapshot ? time(typeof assets?.update_time === 'string' ? assets.update_time : holdings.snapshot.created_at) : '尚未查询'}
+            {estimateNotice && <span className="ml-2 text-warn">{estimateNotice}</span>}
             {(holdings.updateDelayed || holdings.reconcileError != null) && <ReadStatusDot label={holdings.reconcileError != null ? '本次核对未完成' : '持仓更新暂不可用'}>{positionNotice}</ReadStatusDot>}
           </p>
           <PositionRecordsTable positions={positions} channel={channel} units={units} currency={assets?.currency} loading={holdings.query.loading}
-            emptyText={!observed ? positionUnavailable ? '持仓暂不可用，请稍后重试' : '持仓尚未查询' : positionUnavailable ? '上次快照无对应持仓，当前持仓待核对' : symbol ? '该品种当前无持仓' : '当前空仓'} />
+            emptyText={projected ? '按成交回报估算，当前无对应持仓' : !observed ? positionUnavailable ? '持仓暂不可用，请稍后重试' : '持仓尚未查询' : positionUnavailable ? '上次快照无对应持仓，当前持仓待核对' : symbol ? '该品种当前无持仓' : '当前空仓'} />
         </> : tab === 'pending' ? pendingContent : <>
           <ActivityTable data={data} tab={tab} units={units} channel={channel} loading={query.loading}
             emptyText={recordsUnavailable || recordFailure ? data ? '上次读取未发现对应记录，当前记录待核对' : '记录暂不可用，请稍后重试' : undefined} />

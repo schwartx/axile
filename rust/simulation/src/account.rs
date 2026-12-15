@@ -1,9 +1,10 @@
 //! 调仓信号的线性合约模拟。只消费行情、账户快照和规则，不调用交易执行器。
 use crate::market::{aligned, lots, Book};
+use axile_accounting::{equity, notional, Position};
 #[path = "follow.rs"]
 mod follow;
+pub use follow::Summary;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
 type Map<T> = BTreeMap<String, T>;
@@ -29,12 +30,46 @@ struct State {
     delivered: Vec<String>,
 }
 
+// 持久化契约沿用列表形式的已消耗深度，纯今仓或纯昨仓省略昨仓均价。
+#[cfg(feature = "python")]
+impl<'py> pyo3::IntoPyObject<'py> for State {
+    type Target = pyo3::types::PyDict;
+    type Output = pyo3::Bound<'py, Self::Target>;
+    type Error = pyo3::PyErr;
+
+    fn into_pyobject(self, py: pyo3::Python<'py>) -> pyo3::PyResult<Self::Output> {
+        use pyo3::types::{PyDict, PyDictMethods, PyTupleMethods};
+        let legs = PyDict::new(py);
+        for (key, leg) in self.legs {
+            let mixed = leg.yesterday_basis.is_some();
+            let row = leg.into_pyobject(py)?;
+            if !mixed {
+                row.del_item("yesterday_basis")?;
+            }
+            legs.set_item(key, row)?;
+        }
+        let consumed = PyDict::new(py);
+        for (symbol, entry) in self.consumed {
+            consumed.set_item(symbol, entry.into_pyobject(py)?.to_list())?;
+        }
+        let state = PyDict::new(py);
+        state.set_item("wallet", self.wallet)?;
+        state.set_item("legs", legs)?;
+        state.set_item("consumed", consumed)?;
+        state.set_item("delivered", self.delivered)?;
+        Ok(state)
+    }
+}
+
 #[derive(Clone, Deserialize, Serialize)]
+#[cfg_attr(feature = "python", derive(pyo3::IntoPyObject))]
 struct Leg {
     symbol: String,
     sign: i8,
     qty: f64,
     basis: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    yesterday_basis: Option<f64>,
     mark: f64,
     #[serde(default)]
     today: f64,
@@ -124,6 +159,7 @@ struct Contract {
 }
 
 #[derive(Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "python", derive(pyo3::IntoPyObject))]
 struct Report {
     fee: f64,
     funding: f64,
@@ -132,9 +168,47 @@ struct Report {
     liquidation_fee: f64,
     shortfall: f64,
     liquidated: bool,
-    fills: Vec<Value>,
+    fills: Vec<FillRecord>,
     issues: Vec<String>,
-    events: Vec<Value>,
+    events: Vec<AccountEvent>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[cfg_attr(feature = "python", derive(pyo3::IntoPyObject))]
+struct FillRecord {
+    key: String,
+    time: i64,
+    open: bool,
+    forced: bool,
+    quantity: f64,
+    price: f64,
+    close_today: f64,
+    fee: f64,
+    penalty: f64,
+    pnl: f64,
+    slippage: f64,
+}
+
+#[derive(Deserialize, Serialize)]
+#[cfg_attr(feature = "python", derive(pyo3::IntoPyObject))]
+#[serde(untagged)]
+enum AccountEvent {
+    Settlement {
+        key: String,
+        time: i64,
+        mark: f64,
+        funding: f64,
+        settlement: f64,
+        delivery: bool,
+    },
+    Liquidation {
+        key: String,
+        time: i64,
+        mark: f64,
+        balance: f64,
+        maintenance: f64,
+        forced: bool,
+    },
 }
 
 impl Contract {
@@ -217,7 +291,7 @@ impl Contract {
     }
 
     fn maintenance(&self, leg: &Leg) -> f64 {
-        let value = leg.qty * leg.mark * self.unit;
+        let value = notional(leg.qty, leg.mark, self.unit);
         match self.tier(value) {
             Some(tier) => value * tier.rate - tier.deduction,
             None => {
@@ -243,10 +317,24 @@ impl Contract {
 }
 
 impl Leg {
-    fn close(&mut self, qty: f64, today: f64, net: f64, forced: bool) -> f64 {
-        let before = self.qty;
-        self.qty = (before - qty).max(0.);
-        self.today = (self.today - today).clamp(0., self.qty);
+    fn position(&self) -> Position {
+        Position::from_average(self.qty, self.today, self.basis, self.yesterday_basis)
+    }
+
+    fn update(&mut self, position: Position) {
+        self.qty = position.qty;
+        self.today = position.today.expect("模拟成交已确定平今手数");
+        if let Some(basis) = position.average(Some(1.)) {
+            self.basis = basis;
+        }
+        self.yesterday_basis = if self.today > 0. {
+            position.yesterday_price(1.)
+        } else {
+            None
+        };
+    }
+
+    fn release_margin(&mut self, qty: f64, before: f64, net: f64, forced: bool) -> f64 {
         if let Some(balance) = &mut self.isolated {
             // 逐仓穿仓记为缺口，不能从其他仓位的保证金扣除。
             if forced && self.qty > 0. {
@@ -261,7 +349,9 @@ impl Leg {
     }
 
     fn pnl(&self, c: &Contract, mark: f64) -> f64 {
-        (mark - self.basis) * self.sign as f64 * self.qty * c.unit
+        self.position()
+            .unrealized(self.sign, mark, c.unit)
+            .expect("模拟持仓已有成本")
     }
 }
 
@@ -281,7 +371,7 @@ impl Request {
             cross_equity: self.state.wallet,
             ..Risk::default()
         };
-        let mut groups: Map<(f64, f64)> = Map::new();
+        let mut margins = Vec::with_capacity(self.state.legs.len());
         for leg in self.state.legs.values() {
             let c = &self.contracts[&leg.symbol];
             let pnl = leg.pnl(c, leg.mark);
@@ -294,18 +384,23 @@ impl Request {
             } else {
                 risk.cross_equity += pnl;
                 let im = c.margin(leg.sign, leg.qty, leg.mark);
-                let group = groups.entry(leg.symbol.clone()).or_default();
-                if c.single_side_margin {
-                    group.0 = group.0.max(im);
-                    group.1 = group.1.max(mm);
-                } else {
-                    group.0 += im;
-                    group.1 += mm;
-                }
+                margins.push((leg.symbol.as_str(), im, mm, c.single_side_margin));
             }
         }
+        // 维持按合约名汇总的浮点运算顺序，避免每次检查都构建一棵临时树。
+        margins.sort_unstable_by_key(|m| m.0);
         risk.available = risk.cross_equity;
-        for (im, mm) in groups.values() {
+        for group in margins.chunk_by(|a, b| a.0 == b.0) {
+            let (mut im, mut mm) = (0.0_f64, 0.0_f64);
+            for &(_, initial, maintenance, single_side) in group {
+                if single_side {
+                    im = im.max(initial);
+                    mm = mm.max(maintenance);
+                } else {
+                    im += initial;
+                    mm += maintenance;
+                }
+            }
             risk.available -= im;
             risk.margin += im;
             risk.maintenance += mm;
@@ -335,6 +430,7 @@ impl Request {
                 || leg.today > leg.qty + 1e-8
                 || !aligned(leg.qty, c.step)
                 || leg.basis <= 0.
+                || leg.yesterday_basis.is_some_and(|v| v <= 0.)
                 || leg.mark <= 0.
                 || !matches!(leg.sign, 1 | -1)
                 || leg.isolated.is_some() != c.isolated
@@ -355,7 +451,7 @@ impl Request {
         Ok(())
     }
 
-    fn advance(&mut self) {
+    fn advance(&mut self) -> Option<Risk> {
         // 相同时间戳的再次跟随只能使用上轮剩余深度。
         for (name, (time, bought, sold)) in &self.state.consumed {
             if let Some(c) = self.contracts.get_mut(name).filter(|c| c.time == *time) {
@@ -365,6 +461,19 @@ impl Request {
                 }
             }
         }
+        if self.contracts.values().any(|c| !c.events.is_empty()) {
+            self.replay_events();
+        }
+        for leg in self.state.legs.values_mut() {
+            let c = &self.contracts[&leg.symbol];
+            leg.mark = c.mark;
+            leg.time = c.time;
+            leg.day.clone_from(&c.day);
+        }
+        self.liquidate()
+    }
+
+    fn replay_events(&mut self) {
         let mut timeline: BTreeMap<i64, Vec<(String, Event)>> = BTreeMap::new();
         let mut books = Map::new();
         for (symbol, c) in &mut self.contracts {
@@ -376,18 +485,12 @@ impl Request {
                     .push((symbol.clone(), event));
             }
         }
-        for (time, events) in timeline {
+        for events in timeline.into_values() {
             let mut updated = Vec::new();
             for (symbol, event) in events {
-                if !self
-                    .state
-                    .legs
-                    .values()
-                    .any(|leg| leg.symbol == symbol && leg.time < time)
-                {
+                if !self.event(&symbol, &event) {
                     continue;
                 }
-                self.event(&symbol, &event);
                 if event.delivery {
                     self.state.delivered.push(symbol.clone());
                 }
@@ -405,26 +508,23 @@ impl Request {
         for (symbol, book) in books {
             self.contracts.get_mut(&symbol).unwrap().book = book;
         }
-        for leg in self.state.legs.values_mut() {
-            let c = &self.contracts[&leg.symbol];
-            leg.mark = c.mark;
-            leg.time = c.time;
-            leg.day.clone_from(&c.day);
-        }
-        self.liquidate();
     }
 
-    fn event(&mut self, symbol: &str, event: &Event) {
+    fn event(&mut self, symbol: &str, event: &Event) -> bool {
         let c = &self.contracts[symbol];
-        let keys: Vec<_> = self
-            .state
-            .legs
-            .iter()
-            .filter(|(_, l)| l.symbol == symbol && l.time < event.time)
-            .map(|(k, _)| k.clone())
-            .collect();
-        for key in keys {
-            let available = if event.funding != 0. {
+        let mut updated = false;
+        // 保留原账本的 LONG、SHORT 处理顺序，不为单个事件扫描全部合约。
+        for sign in [1, -1] {
+            let key = leg_key(symbol, sign);
+            let Some(leg) = self.state.legs.get(&key) else {
+                continue;
+            };
+            if leg.time >= event.time {
+                continue;
+            }
+            updated = true;
+            // 只有逐仓资金费需要比较账户可用资金与应付金额。
+            let available = if event.funding != 0. && leg.isolated.is_some() {
                 self.risk().available.max(0.)
             } else {
                 0.
@@ -440,20 +540,16 @@ impl Request {
             }
             let mut variation = 0.;
             if event.settlement || event.delivery {
-                variation = leg.pnl(c, event.mark);
+                let mut position = leg.position();
+                variation = position
+                    .settle(leg.sign, event.mark, c.unit)
+                    .expect("模拟持仓已有成本");
+                leg.update(position);
                 self.state.wallet += variation;
                 self.report.settlement += variation;
-                leg.basis = event.mark;
-                leg.today = 0.;
                 if let Some(balance) = &mut leg.isolated {
                     *balance += variation;
                 }
-            }
-            if payment != 0. || event.settlement || event.delivery {
-                self.report
-                    .events
-                    .push(json!({"key":key,"time":event.time,"mark":event.mark,
-                    "funding":payment,"settlement":variation,"delivery":event.delivery}));
             }
             if event.delivery {
                 let fee = leg.qty * (c.close_ratio * event.mark * c.unit + c.close_per_lot);
@@ -461,10 +557,22 @@ impl Request {
                 self.report.fee += fee;
                 self.state.legs.remove(&key);
             }
+            if payment != 0. || event.settlement || event.delivery {
+                self.report.events.push(AccountEvent::Settlement {
+                    key,
+                    time: event.time,
+                    mark: event.mark,
+                    funding: payment,
+                    settlement: variation,
+                    delivery: event.delivery,
+                });
+            }
         }
+        updated
     }
 
-    fn liquidate(&mut self) {
+    // 未触发强平时，最后一次风险检查可直接作为本轮估值。
+    fn liquidate(&mut self) -> Option<Risk> {
         let risk = self.risk();
         if risk.cross_equity > risk.cross_maintenance
             && self.state.legs.values().all(|l| {
@@ -475,7 +583,7 @@ impl Request {
                     })
             })
         {
-            return;
+            return Some(risk);
         }
         let mut keys: Vec<_> = self.state.legs.keys().cloned().collect();
         let cost = |k: &String| {
@@ -486,6 +594,7 @@ impl Request {
         for key in keys {
             self.reduce_risk(&key);
         }
+        None
     }
 
     // 高档位先减至下一档，按实际成交和费用重算风险；无法成交则保留待平仓位。
@@ -519,10 +628,14 @@ impl Request {
             let mark = leg.mark;
             let time = leg.time;
             if !leg.pending {
-                self.report
-                    .events
-                    .push(json!({"key":key,"time":time,"mark":mark,
-                    "balance":balance,"maintenance":maintenance,"forced":true}));
+                self.report.events.push(AccountEvent::Liquidation {
+                    key: key.to_owned(),
+                    time,
+                    mark,
+                    balance,
+                    maintenance,
+                    forced: true,
+                });
             }
             self.execute(key, qty - remaining, false, true);
             let Some(after) = self.state.legs.get_mut(key) else {
@@ -537,13 +650,12 @@ impl Request {
 
     fn open_allowed(&self, leg: &Leg) -> bool {
         let c = &self.contracts[&leg.symbol];
-        let gross: f64 = self
-            .state
-            .legs
-            .values()
-            .filter(|v| v.symbol == leg.symbol)
-            .map(|v| v.qty)
-            .sum();
+        let gross = if self.hedge && (c.max_position.is_some() || !c.tiers.is_empty()) {
+            let opposite = leg_key(&leg.symbol, -leg.sign);
+            leg.qty + self.state.legs.get(&opposite).map_or(0., |v| v.qty)
+        } else {
+            leg.qty
+        };
         let value = gross * c.mark * c.unit;
         if c.max_position.is_some_and(|max| gross > max)
             || c.tier(value)
@@ -559,7 +671,7 @@ impl Request {
     }
 
     fn execute(&mut self, key: &str, want: f64, open: bool, forced: bool) {
-        let old = self.state.legs[key].clone();
+        let old = &self.state.legs[key];
         let c = self.contracts.get_mut(&old.symbol).unwrap();
         let buy = (old.sign > 0) == open;
         let size = lots(want.min(c.max_qty.unwrap_or(want)), c.step);
@@ -573,17 +685,32 @@ impl Request {
             }
             return;
         }
-        let (fee, today) = c.charge(&old, qty, price, open);
+        let (fee, today) = c.charge(old, qty, price, open);
         let penalty = if forced {
             qty * price * c.unit * c.liquidation_fee
         } else {
             0.
         };
         let wallet = self.state.wallet;
+        let mut position = old.position();
         let realized = if open {
+            position.open(qty, price, !c.day.is_empty());
             0.
         } else {
-            (price - old.basis) * old.sign as f64 * qty * c.unit
+            // 多档成交的浮点求和可能比总仓多一个尾差。
+            let Some(pnl) = position.realize(
+                old.sign,
+                qty.min(old.qty),
+                today.min(old.today).min(old.qty),
+                price,
+                c.unit,
+            ) else {
+                self.report
+                    .issues
+                    .push(format!("{key} 平仓数量与今昨仓不一致"));
+                return;
+            };
+            pnl
         };
         let penalty = if forced && old.isolated.is_some_and(|v| v + realized - fee <= 0.) {
             0.
@@ -592,37 +719,34 @@ impl Request {
         };
         self.state.wallet += realized - fee - penalty;
         let mut next = old.clone();
+        next.update(position);
         if open {
-            next.qty += qty;
-            if !c.day.is_empty() {
-                next.today += qty;
-            }
-            next.basis = (old.basis * old.qty + price * qty) / next.qty;
             if let Some(balance) = &mut next.isolated {
                 *balance += c.margin(old.sign, qty, price);
             }
         } else {
-            let shortfall = next.close(qty, today, realized - fee - penalty, forced);
+            let shortfall = next.release_margin(qty, old.qty, realized - fee - penalty, forced);
             self.report.shortfall += shortfall;
             self.state.wallet += shortfall;
         }
-        if next.qty < c.step * 0.5 {
-            self.state.legs.remove(key);
+        let old = if next.qty < c.step * 0.5 {
+            self.state.legs.remove(key).unwrap()
         } else {
-            self.state.legs.insert(key.into(), next.clone());
-        }
-        if open && !self.open_allowed(&next) {
-            self.state.legs.insert(key.into(), old);
-            self.state.wallet = wallet;
-            self.report
-                .issues
-                .push(format!("{key} 可用资金不足或超过持仓及杠杆限制"));
-            return;
-        }
+            let old = std::mem::replace(self.state.legs.get_mut(key).unwrap(), next);
+            if open && !self.open_allowed(&self.state.legs[key]) {
+                *self.state.legs.get_mut(key).unwrap() = old;
+                self.state.wallet = wallet;
+                self.report
+                    .issues
+                    .push(format!("{key} 可用资金不足或超过持仓及杠杆限制"));
+                return;
+            }
+            old
+        };
         let c = self.contracts.get_mut(&old.symbol).unwrap();
         c.book.consume(buy, plan);
         if old.time == c.time {
-            let entry = self.state.consumed.entry(old.symbol.clone()).or_default();
+            let entry = self.state.consumed.entry(old.symbol).or_default();
             if entry.0 != old.time {
                 *entry = (old.time, 0., 0.);
             }
@@ -635,11 +759,19 @@ impl Request {
         self.report.fee += fee;
         self.report.liquidation_fee += penalty;
         self.report.realized += realized;
-        self.report.fills.push(
-            json!({"key":key,"time":old.time,"open":open,"forced":forced,
-            "quantity":qty,"price":price,"close_today":today,"fee":fee,"penalty":penalty,
-            "pnl":realized,"slippage":(price-old.mark)*qty*c.unit*if buy {1.}else{-1.}}),
-        );
+        self.report.fills.push(FillRecord {
+            key: key.to_owned(),
+            time: old.time,
+            open,
+            forced,
+            quantity: qty,
+            price,
+            close_today: today,
+            fee,
+            penalty,
+            pnl: realized,
+            slippage: (price - old.mark) * qty * c.unit * if buy { 1. } else { -1. },
+        });
         if qty + c.step * 1e-7 < want && !forced {
             self.report.issues.push(format!("{key} 未全部成交"));
         }

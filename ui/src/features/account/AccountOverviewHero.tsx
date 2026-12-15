@@ -99,16 +99,18 @@ export function AccountOverviewEquity({
       </div>
       {availableCash !== undefined && <AccountFunds equity={estimateBase ?? equity} availableCash={availableCash} currency={currency} />}
       <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-ink-3">
-        <span className="num"><AssetObservationTime observedAt={observedAt} seconds={!!estimateToggle} /></span>
-        <Tooltip content={refreshLabel}>
-          <span className="inline-flex">
-            <button type="button" onClick={onRefresh} disabled={refreshing || !!refreshDisabledReason}
-              aria-label={refreshing ? '正在查询账户资产' : '刷新账户资产'}
-              className="grid h-6 w-6 cursor-pointer place-items-center rounded-md text-ink-3 hover:bg-fill hover:text-ink-1 disabled:cursor-default disabled:opacity-40 disabled:hover:bg-transparent">
-              <RefreshCw size={14} className={refreshing ? 'animate-spin motion-reduce:animate-none' : undefined} />
-            </button>
-          </span>
-        </Tooltip>
+        <div className="flex items-center gap-1 whitespace-nowrap">
+          <Tooltip content={refreshLabel} placement="down">
+            <span className="inline-flex">
+              <button type="button" onClick={onRefresh} disabled={refreshing || !!refreshDisabledReason}
+                aria-label={refreshing ? '正在查询账户资产' : '刷新账户资产'}
+                className="grid h-6 w-6 cursor-pointer place-items-center rounded-md text-ink-3 hover:bg-fill hover:text-ink-1 disabled:cursor-default disabled:opacity-40 disabled:hover:bg-transparent">
+                <RefreshCw size={14} className={refreshing ? 'animate-spin motion-reduce:animate-none' : undefined} />
+              </button>
+            </span>
+          </Tooltip>
+          <span className="num"><AssetObservationTime observedAt={observedAt} seconds={!!estimateToggle} /></span>
+        </div>
         {estimateToggle}
         {feedback}
       </div>

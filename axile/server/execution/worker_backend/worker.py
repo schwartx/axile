@@ -739,7 +739,7 @@ def _handle_worker_request(
     return _handle_shutdown(request, state)
 
 
-def _sample_equity(state: _WorkerBackendState) -> dict[str, object] | None:
+def _sample_equity(state: _WorkerBackendState, subscribed: bool) -> dict[str, object] | None:
     """只在常驻连接空闲时采样，执行不等待估值。"""
     executor = state.executor
 
@@ -749,7 +749,7 @@ def _sample_equity(state: _WorkerBackendState) -> dict[str, object] | None:
     estimate = getattr(executor, "estimate_equity", None)
     if not estimate or not idle():
         return None
-    sample = estimate()
+    sample = estimate(subscribed=subscribed)
     return sample if idle() and state.executor is executor else None
 
 
@@ -797,29 +797,15 @@ def _bind_worker_session(state, binding, request) -> None:
             state.disconnected = state.connection_attempted = True
 
 
-def run_worker_backend_loop(
-    connection: Connection,
+def _start_worker_state(
     account_id: int,
-    control_connection: Connection,
-    catalog_connection: Connection | None = None,
-    monitor_connection: Connection | None = None,
-    orders_connection: Connection | None = None,
-    quota_connection: Connection | None = None,
-) -> None:
-    """运行多进程 worker 的阻塞请求循环.
-
-    Parameters
-    ----------
-    connection : Connection
-        与主进程通信的管道连接。
-    account_id : int
-        该 worker 绑定的账户标识。
-    """
-    from axile.server.connection_state import ConnectionBinding
-    from axile.server.core.log_config import setup_logging, shutdown_logging
+    quota_connection: Connection | None,
+    orders_connection: Connection | None,
+    monitor_connection: Connection | None,
+) -> _WorkerBackendState:
+    """初始化账户状态和独立的流控、委托与监控管道。"""
     from axile.server.execution.worker_backend.quota import QuotaClient
 
-    setup_logging()
     state = _WorkerBackendState(account_id=account_id)
     if quota_connection is not None:
         state.quota_client = QuotaClient(quota_connection)
@@ -841,11 +827,37 @@ def run_worker_backend_loop(
                 lambda: state.connection_collector.snapshot(),
                 lambda: sample_orders(state),
                 state.progress.snapshot,
-                lambda: _sample_equity(state),
+                lambda subscribed: _sample_equity(state, subscribed),
             ),
             daemon=True,
             name=f"axile-worker-monitor-{account_id}",
         ).start()
+    return state
+
+
+def run_worker_backend_loop(
+    connection: Connection,
+    account_id: int,
+    control_connection: Connection,
+    catalog_connection: Connection | None = None,
+    monitor_connection: Connection | None = None,
+    orders_connection: Connection | None = None,
+    quota_connection: Connection | None = None,
+) -> None:
+    """运行多进程 worker 的阻塞请求循环.
+
+    Parameters
+    ----------
+    connection : Connection
+        与主进程通信的管道连接。
+    account_id : int
+        该 worker 绑定的账户标识。
+    """
+    from axile.server.connection_state import ConnectionBinding
+    from axile.server.core.log_config import setup_logging, shutdown_logging
+
+    setup_logging()
+    state = _start_worker_state(account_id, quota_connection, orders_connection, monitor_connection)
     catalog = RemoteCatalogProvider(catalog_connection) if catalog_connection is not None else None
     state.catalog_provider = catalog
     control_thread = threading.Thread(

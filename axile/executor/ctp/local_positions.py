@@ -5,8 +5,10 @@ from types import SimpleNamespace
 from openctp_ctp import thosttraderapi as td
 
 from axile.executor.account_orders import AccountOrderBook
+from axile.executor.ctp.accounting import apply_fill, from_position, holding_side
 from axile.executor.models.unified_account_assets import PositionDirection, UnifiedAccountAssets
 from axile.executor.models.unified_order import OrderDirection, TradeRecord
+from axile.server._native._simulation import ContractPosition
 
 
 class LocalPositions:
@@ -16,18 +18,31 @@ class LocalPositions:
         self.day = day
         self.fills: dict[str, float] = {}
         self.orders: dict[str, str] = {}
-        self.rows = {}
+        self.rows: dict[tuple[str, bool], ContractPosition] = {}
+        self.multiples: dict[str, float | None] = {}
+        self.frozen: dict[tuple[str, bool], float] = {}
         for pos in assets.positions:
-            long = pos.direction == PositionDirection.LONG
-            self.rows[pos.symbol, long] = dict(
-                InstrumentID=pos.symbol,
+            key = pos.symbol, pos.direction == PositionDirection.LONG
+            self.rows[key] = from_position(pos)
+            self.multiples[pos.symbol] = pos.extra["volume_multiple"]
+            self.frozen[key] = pos.volume - pos.available_volume
+
+    def _rows(self) -> dict[tuple[str, bool], dict] | None:
+        rows = {}
+        for (symbol, long), book in self.rows.items():
+            if book.today is None:
+                return None
+            frozen = self.frozen.get((symbol, long), 0)
+            rows[symbol, long] = dict(
+                InstrumentID=symbol,
                 PosiDirection=td.THOST_FTDC_PD_Long if long else td.THOST_FTDC_PD_Short,
-                Position=pos.volume,
-                TodayPosition=pos.extra["long_td" if long else "short_td"],
-                ShortFrozen=pos.volume - pos.available_volume if long else 0,
-                LongFrozen=0 if long else pos.volume - pos.available_volume,
-                PositionCost=pos.extra["position_cost"],
+                Position=book.volume,
+                TodayPosition=book.today,
+                PositionCost=book.cost(self.multiples[symbol]),
+                ShortFrozen=frozen if long else 0,
+                LongFrozen=0 if long else frozen,
             )
+        return rows
 
     def snapshot(self, orders: AccountOrderBook) -> list[object] | None:
         """核对累计成交，对尚在场内的平仓委托扣除可平额度。"""
@@ -35,7 +50,9 @@ class LocalPositions:
         active = {o.order_id: o for o in snapshot["data"]}
         if not snapshot["complete"] or not active.keys() <= self.orders.keys():
             return None
-        rows = {key: dict(row) for key, row in self.rows.items()}
+        rows = self._rows()
+        if rows is None:
+            return None
         for oid, symbol in self.orders.items():
             order = active.get(oid) or orders.terminal_order(symbol, oid)
             if order is None or order.filled_volume != self.fills.get(oid, 0):
@@ -54,46 +71,14 @@ class LocalPositions:
         direction = trade.extra.get("direction")
         offset = trade.extra.get("offset_flag")
         volume = trade.trade_volume
-        if (
-            self.orders.get(trade.order_id) != trade.symbol
-            or direction not in (td.THOST_FTDC_D_Buy, td.THOST_FTDC_D_Sell)
-            or offset
-            not in (
-                td.THOST_FTDC_OF_Open,
-                td.THOST_FTDC_OF_CloseToday,
-                td.THOST_FTDC_OF_CloseYesterday,
-                td.THOST_FTDC_OF_Close,
-            )
-            or not volume > 0
-            or not multiplier > 0
-        ):
+        long = holding_side(direction, offset)
+        if self.orders.get(trade.order_id) != trade.symbol or long is None or not volume > 0 or not multiplier > 0:
             return False
-        opening = offset == td.THOST_FTDC_OF_Open
-        long = (direction == td.THOST_FTDC_D_Buy) == opening
-        row = self.rows.setdefault(
-            (trade.symbol, long),
-            dict(
-                InstrumentID=trade.symbol,
-                PosiDirection=td.THOST_FTDC_PD_Long if long else td.THOST_FTDC_PD_Short,
-                Position=0,
-                TodayPosition=0,
-                PositionCost=0,
-            ),
-        )
-        if opening:
-            row["PositionCost"] += volume * trade.trade_price * multiplier
-            row["Position"] += volume
-            row["TodayPosition"] += volume
-        else:
-            today, total = row["TodayPosition"], row["Position"]
-            if offset == td.THOST_FTDC_OF_Close and 0 < today < total:
-                return False
-            close_today = offset == td.THOST_FTDC_OF_CloseToday or (offset == td.THOST_FTDC_OF_Close and today == total)
-            if volume > (today if close_today else total - today):
-                return False
-            row["PositionCost"] *= (total - volume) / total
-            row["Position"] -= volume
-            if close_today:
-                row["TodayPosition"] -= volume
+        key = trade.symbol, long
+        if key not in self.rows:
+            self.rows[key] = ContractPosition(long)
+        if not apply_fill(self.rows[key], volume, trade.trade_price, offset, strict=True):
+            return False
+        self.multiples[trade.symbol] = multiplier
         self.fills[trade.order_id] = self.fills.get(trade.order_id, 0) + volume
         return True

@@ -265,7 +265,7 @@ def account_to_unified(
             continue
         group = groups.setdefault(
             key,
-            {"volume": 0.0, "today": 0.0, "yesterday": 0.0, "frozen": 0.0, "cost": 0.0, "origin": None, "native": []},
+            {"volume": 0.0, "today": 0.0, "yesterday": 0.0, "frozen": 0.0, "origin": None, "native": []},
         )
         group["native"].append(ctp_position_fields(row))
         today = _position_quantity(row, "TodayPosition")
@@ -279,7 +279,6 @@ def account_to_unified(
         # CTP 的冻结字段按平仓报单方向命名：卖出平多，买入平空。
         frozen_field = "ShortFrozen" if direction is PositionDirection.LONG else "LongFrozen"
         group["frozen"] += _float(row, frozen_field)
-        group["cost"] += _float(row, "PositionCost")
         group["origin"] = _value(row, "combination_origin", group["origin"])
         if progress is not None:
             progress()
@@ -297,16 +296,19 @@ def account_to_unified(
         elif quote is not None and _price({"LastPrice": quote.last_price}, "LastPrice") <= 0:
             reason = "invalid_last_price"
         market_value = volume * quote.last_price * multiplier if reason is None and quote is not None else None
-        avg_price = group["cost"] / (volume * multiplier) if volume and multiplier > 0 else None
+        attrs = ctp_position_totals(group["native"])
+        cost = native_number(attrs.get("position_cost"))
+        avg_price = cost / (volume * multiplier) if cost is not None and multiplier > 0 else None
         extra = {
-            "position_attributes": ctp_position_totals(group["native"]),
+            "position_attributes": attrs,
             "native_positions": group["native"],
             "long_td" if direction is PositionDirection.LONG else "short_td": group["today"],
             "long_yd" if direction is PositionDirection.LONG else "short_yd": group["yesterday"],
             "frozen": group["frozen"],
-            "position_cost": group["cost"],
+            "position_cost": cost,
             "volume_multiple": multiplier if multiplier > 0 else None,
             "last_price": quote.last_price if quote is not None else None,
+            "quote_trading_day": quote.extra.get("trading_day") if quote is not None else None,
             "quote_timestamp": quote.timestamp if quote is not None else None,
             "quote_update_time": quote.update_time if quote is not None else None,
             "valuation_status": "unavailable" if reason else "priced",

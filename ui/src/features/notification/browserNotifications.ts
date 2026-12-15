@@ -24,11 +24,11 @@ export function subscriptions(keys: string[], read: (key: string) => string | nu
   return params.toString()
 }
 
-async function show(scope: Scope, tag: string, title: string, body: string, path: string, active = () => true) {
-  if (!active() || !enabled(scope)) return
+async function show(scope: Scope, tag: string, title: string, body: string, path: string) {
+  if (!enabled(scope)) return
   const key = 'axile.shownNotifications.' + scope
   await navigator.locks.request(key, () => {
-    if (!active() || !enabled(scope)) return
+    if (!enabled(scope)) return
     const recent: string[] = JSON.parse(localStorage.getItem(key) ?? '[]')
     if (recent.includes(tag)) return
     const notification = new Notification(title, { body, tag })
@@ -79,13 +79,13 @@ type Fill = {
   symbol: string; direction?: string; volume?: number; price?: number; value?: number
   price_currency?: string | null; value_currency?: string | null
 }
-interface FeedEvent extends Fill {
+export interface FeedEvent extends Fill {
   id: number; kind: Kind; key: string; account: string; execution?: string; status: string
   filled?: number; trades?: Fill[]; equity?: number; currency?: string; change?: number
 }
 const labels: Record<string, string> = { SUCCEEDED: '执行成功', FAILED: '执行失败', TERMINATED: '已终止', NOOP: '无需调仓', SKIPPED: '已跳过', BLOCKED: '执行受阻', PARTIAL: '部分成功' }
 
-async function display(event: FeedEvent, active: () => boolean) {
+export async function displayAccountNotification(event: FeedEvent) {
   const account = useDomainStore.getState().accounts?.find(row => row.account_id === event.id)
   const unit = portfolioQuantityUnit(useChannelCatalogStore.getState().channels ?? [], account?.market, account?.trade_channel)
   const fill = (t: Fill) => tradeLine(t, unit)
@@ -105,49 +105,18 @@ async function display(event: FeedEvent, active: () => boolean) {
       break
   }
   const path = `/accounts/${event.id}` + (event.execution ? '/executions/' + encodeURIComponent(event.execution) : '')
-  await show(accountScope(event.id, event.kind), event.key, `${event.account} · ${title}`, body, path, active)
+  await show(accountScope(event.id, event.kind), event.key, `${event.account} · ${title}`, body, path)
 }
 
-export function startAccountNotifications() {
-  const streams = new Map<EventSource, Set<Scope>>()
-  let query = ''
-  function close(stream: EventSource) {
-    streams.delete(stream)
-    stream.close()
-  }
+export function startAccountNotifications(select: (query: string) => void) {
   function sync() {
-    const next = typeof Notification !== 'undefined' && Notification.permission === 'granted'
-      ? subscriptions(Object.keys(localStorage), key => localStorage.getItem(key)) : ''
-    if (query === next) return
-    query = next
-    const wanted = new Set<Scope>()
-    new URLSearchParams(next).forEach((id, kind) => wanted.add(accountScope(Number(id), kind as Kind)))
-    // 保留连续开启的栏目，直到新连接已取得水位；关闭再开启的栏目必须用新水位。
-    for (const [stream, scopes] of streams) {
-      for (const scope of scopes) if (!wanted.has(scope)) scopes.delete(scope)
-      if (!scopes.size) close(stream)
-    }
-    if (!next) return
-    const stream = new EventSource('/api/v1/events/browser-notifications?' + next)
-    streams.set(stream, wanted)
-    stream.addEventListener('ready', () => {
-      if (query !== next || !streams.has(stream)) return
-      for (const old of streams.keys()) if (old !== stream) close(old)
-    })
-    stream.onmessage = e => {
-      const event: FeedEvent = JSON.parse(e.data)
-      const active = () => streams.get(stream)?.has(accountScope(event.id, event.kind)) === true
-      if (active()) void display(event, active).catch(console.error)
-    }
+    select(typeof Notification !== 'undefined' && Notification.permission === 'granted'
+      ? subscriptions(Object.keys(localStorage), key => localStorage.getItem(key)) : '')
   }
-  function stop() { for (const stream of streams.keys()) close(stream); query = '' }
-  const changes = ['browser-notifications-change', 'storage', 'focus', 'pageshow']
+  const changes = ['browser-notifications-change', 'storage', 'focus']
   for (const name of changes) window.addEventListener(name, sync)
-  window.addEventListener('pagehide', stop)
   sync()
   return () => {
-    stop()
     for (const name of changes) window.removeEventListener(name, sync)
-    window.removeEventListener('pagehide', stop)
   }
 }

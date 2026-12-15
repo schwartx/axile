@@ -6,7 +6,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import PositiveInt
 
-from axile.server.event_stream import stream_response, subscribe_equity
+from axile.server.event_stream import Topic, resubscribe, stream_response, subscribe_equity
 
 router = APIRouter(prefix="/events", tags=["events"])
 
@@ -40,3 +40,10 @@ async def browser_notifications(
 async def select_equity(stream_id: str, version: PositiveInt, account_ids: set[PositiveInt]) -> None:
     """仅更新当前业务流的估值订阅。"""
     subscribe_equity(stream_id, version, account_ids)
+
+
+@router.post("/stream/{stream_id}/resubscribe/{topic}", status_code=204)
+async def resubscribe_topic(stream_id: str, topic: Topic) -> None:
+    """重新获取指定域的完整快照，保持其他订阅连续。"""
+    if not resubscribe(stream_id, topic):
+        raise HTTPException(503, "事件流已关闭或队列已满")

@@ -213,7 +213,7 @@ export function HoldingsPreviewTable({
                 const signedVolume = holding.direction === 'short' && holding.volume != null ? -holding.volume : holding.volume
                 const volume = quantityMode ? quantityText(signedVolume) : formatHoldingQuantity(holding.volume)
                 const availableVolume = quantityMode ? targetQuantityText(holding.availableVolume) : formatHoldingQuantity(holding.availableVolume)
-                const needsAdjustment = quantityMode && holding.quantityTarget?.aligned === false
+                const needsAdjustment = quantityMode && !estimate?.projected && holding.quantityTarget?.aligned === false
                 const quantities = showAvailableVolume ? `${volume}/${availableVolume}` : volume
                 const positionTone = quantityMode && signedVolume ? targetDirectionClass(signedVolume) : undefined
                 const quantitiesCell = <td className={`num h-8 ${PREVIEW_NUMBER} text-ink-2`}>

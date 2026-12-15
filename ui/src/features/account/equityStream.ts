@@ -1,62 +1,56 @@
-import { apiSend } from '@/lib/api/client'
 import type { Position } from '@/types/api'
 
 export interface EstimatedPosition extends Position {
   symbol: string
   direction: '多头' | '空头'
   volume: number
-  market_value: number
-  price: number
-  quote_time: string
-  pnl: number
+  market_value: number | null
+  price: number | null
+  quote_time: string | null
+  closed: boolean
+  pnl: number | null
   daily_holding_pnl: number | null
 }
 
 export interface Estimate {
   status: 'ok'
   base: number
-  equity: number
+  equity: number | null
+  projected: boolean
+  reconciling: boolean
+  expired: boolean
   available: number
   observed_at: string
   positions: EstimatedPosition[]
 }
 
+export function valuationNotice(estimate: Estimate): string | null {
+  if (estimate.expired) return '交易日已切换 · 估值不完整'
+  const { positions } = estimate
+  const closed = positions.filter(position => position.closed).length
+  const incomplete = estimate.equity == null || positions.some(p => p.daily_holding_pnl == null || p.market_value == null)
+  const labels = []
+  if (closed) labels.push(closed === positions.length ? '休市 · 快照估值' : '部分休市 · 快照估值')
+  if (incomplete) labels.push('估值不完整')
+  if (estimate.reconciling) labels.push('持仓待对齐 · 沿用原基准估值')
+  return labels.join(' · ') || null
+}
+
 export type Sample = Estimate | { status: 'refresh' | 'quotes' } | null
 type Listener = (value: Sample) => void
 const listeners = new Map<number, Set<Listener>>()
-let streamId: string | null = null
-let version = 0
-let selected: string | null = ''
-let retry: number | undefined
+let publish: ((ids: number[]) => void) | undefined
 
-// 挂载多张卡片只提交一次选择。切换估值不关闭业务流，也不重建执行状态。
 function sync() {
-  if (!streamId) return
-  const ids = [...listeners.keys()]
-  const key = ids.join(',')
-  if (key === selected) return
-  selected = key
-  window.clearTimeout(retry)
-  const id = streamId
-  const revision = ++version
-  void apiSend('PUT', `/events/stream/${id}/equity?version=${revision}`, ids).catch(() => {
-    if (id !== streamId || revision !== version) return
-    selected = null
-    retry = window.setTimeout(sync, 1000)
-  })
+  publish?.([...listeners.keys()])
 }
 
-export function bindEquityStream(id: string | null) {
-  window.clearTimeout(retry)
-  streamId = id
-  version = 0
-  selected = ''
-  for (const group of listeners.values()) group.forEach(receive => receive(null))
-  queueMicrotask(sync)
+export function bindEquityStream(send?: (ids: number[]) => void) {
+  publish = send
+  sync()
 }
 
-export function applyEquityFrame(frame: { version: number; data: Record<number, Sample> }) {
-  if (!streamId || version !== frame.version) return
+export function applyEquityFrame(frame: { data: Record<number, Sample> }) {
   for (const [id, group] of listeners) {
     group.forEach(receive => receive(frame.data[id] ?? null))
   }
