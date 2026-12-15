@@ -506,7 +506,7 @@ mod tests {
              VALUES(17,1,'e1','i1',1792746000000000,1)"
         ).unwrap();
         let payload = json!({"account_assets":{"total_asset":5}});
-        let before = encode::encode_input_assets("i1", &payload).unwrap();
+        let before = Some(encode::encode_input_assets("i1", &payload["account_assets"]).unwrap());
         let after = encode::encode_input_after_assets("i1", payload.as_object().unwrap()).unwrap();
         for (batch, owner, reason) in [(before, "e1", "执行前资产"), (after, "e2", "属于其他执行")]
         {

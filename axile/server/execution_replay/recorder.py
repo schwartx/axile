@@ -10,6 +10,8 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+import msgspec
+
 from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_us
 from axile.executor.replay import set_replay_observer
 from axile.server.execution_replay.contracts import encode_json, freeze_data, freeze_json
@@ -25,7 +27,7 @@ TAIL_US = 5_000_000
 class _Session:
     recording_id: str
     context: dict[str, object]
-    queue: deque[tuple[str, Any]] = field(default_factory=deque)
+    queue: deque[bytes | tuple[str, int]] = field(default_factory=deque)
     sequence: int = 0
     last_time_us: int | None = None
     stopping: bool = False
@@ -78,6 +80,8 @@ class ReplayRecorder:
         self._status_callback = status_callback
         self._writer_factory = writer_factory or native_writer
         self._now_us = now_us
+        self._encoder = msgspec.json.Encoder()
+        self._scratch = bytearray()
         self._condition = threading.Condition(threading.RLock())
         self._owner: object | None = None
         self._supported = True
@@ -300,7 +304,7 @@ class ReplayRecorder:
                 self._stop_locked(code)
 
     def _enqueue_locked(self, session: _Session, timestamp: int, topic: str, data: dict[str, object]) -> None:
-        text = encode_json(
+        self._encoder.encode_into(
             {
                 "schema_version": 2,
                 "recording_id": session.recording_id,
@@ -308,12 +312,14 @@ class ReplayRecorder:
                 "time_us": timestamp,
                 "topic": topic,
                 "data": data,
-            }
+            },
+            self._scratch,
         )
-        size = len(text.encode("utf-8"))
+        size = len(self._scratch)
         if size > MAX_EVENT_BYTES or session.queue_bytes + size > MAX_QUEUE_BYTES:
             raise ValueError("replay_capture_budget")
-        session.queue.append(("message", text))
+        # 只保留有效字节，避免每个排队事件都持有编码器的扩容余量。
+        session.queue.append(bytes(self._scratch))
         session.queue_bytes += size
         session.sequence += 1
 
@@ -512,8 +518,8 @@ class ReplayRecorder:
 
     def _seal_locked(self) -> None:
         session = self._session
-        if session is not None and not session.stopping and (not session.queue or session.queue[-1][0] != "seal"):
-            session.queue.append(("seal", ""))
+        if session is not None and not session.stopping and (not session.queue or session.queue[-1] != ("seal", 0)):
+            session.queue.append(("seal", 0))
             self._condition.notify_all()
 
     def tick(self) -> None:
@@ -540,16 +546,16 @@ class ReplayRecorder:
                         self._condition.wait(0.1)
                         continue
                     item = session.queue.popleft()
-                    if item[0] == "message":
-                        session.queue_bytes -= len(item[1].encode("utf-8"))
-                    if item[0].startswith("poll"):
+                    if isinstance(item, bytes):
+                        session.queue_bytes -= len(item)
+                    elif item[0].startswith("poll"):
                         session.poll_pending = False
-                if item[0] == "message":
-                    writer.append(item[1])
+                if isinstance(item, bytes):
+                    writer.append_bytes(item)
                 elif item[0] == "seal":
                     writer.seal()
                 else:
-                    writer.poll(int(item[1]))
+                    writer.poll(item[1])
                     if item[0] == "poll_seal":
                         writer.seal()
             writer.finish()
@@ -676,7 +682,7 @@ class ReplayRecorder:
         expired = [symbol for symbol, until in self._tails.items() if timestamp >= until]
         for symbol in expired:
             del self._tails[symbol]
-        session.queue.append(("poll_seal" if expired else "poll", str(timestamp)))
+        session.queue.append(("poll_seal" if expired else "poll", timestamp))
         session.poll_pending = True
         session.last_time_us = timestamp
         session.next_poll = now + 0.1

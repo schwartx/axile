@@ -105,7 +105,7 @@ class SignalQuoteSource:
         """从行情草稿构建独立期货行情配置。"""
         if self.kind == "ctp":
             try:
-                from axile.executor.ctp.market_data import CtpMarketDataConfig
+                from axile.executor.ctp_market_data import CtpMarketDataConfig
             except ImportError as exc:
                 raise ValueError("当前服务未安装 CTP 行情依赖") from exc
             return CtpMarketDataConfig.from_front(self.md_front)

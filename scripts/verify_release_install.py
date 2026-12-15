@@ -31,12 +31,15 @@ def main() -> None:
     package = Path(axile.__file__).resolve().parent
     assert not package.is_relative_to(repository), f"必须从隔离环境导入 wheel: {package}"
     assert version("axile") == expected
-    assert callable(_simulation.settle_follow) and callable(_simulation.simulate_contracts)
+    assert callable(_simulation.settle_follow) and callable(_simulation.mark_contracts)
+    assert callable(_core.ExecutionReplayWriter.append_bytes)
     assert callable(_core.transfer_data)
     assert _core.TRANSFER_PACKAGE_VERSION == 1
     assert _core.PUBLIC_HEAD == "0045"
     assert _core.ANALYSIS_FACT_SCHEMA == 42
     assert _core.EXECUTION_REPLAY_SCHEMA == 2
+    assert callable(_core.instrument_specs_load)
+    assert callable(_core.instrument_specs_save)
     assert callable(_core.execution_replay_rebuild)
     assert callable(_core.ReplayIndex)
     static = package / "server" / "_static"

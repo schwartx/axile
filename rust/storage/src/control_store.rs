@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 
 use crate::control_audit::context_kind;
 use crate::error::AnalysisError;
-use crate::{storage_connection, writer_scope};
+use crate::writer_scope;
 
 fn invalid(field: &str) -> AnalysisError {
     AnalysisError::new("ACCOUNT_CONTROL", format!("账户控制字段无效: {field}"))
@@ -66,9 +66,36 @@ fn metadata(row: &Value) -> Result<String, AnalysisError> {
         .ok_or_else(|| invalid("metadata"))
 }
 
+#[derive(serde::Serialize)]
+#[cfg_attr(feature = "python", derive(pyo3::IntoPyObject))]
+pub(crate) struct Baseline {
+    counters: Vec<Counter>,
+    recent_allowed: Vec<Allowed>,
+    incomplete: bool,
+}
+
+#[derive(serde::Serialize)]
+#[cfg_attr(feature = "python", derive(pyo3::IntoPyObject))]
+struct Counter {
+    bucket_type: String,
+    bucket_start: String,
+    operation: String,
+    symbol: Option<String>,
+    delta_count: i64,
+}
+
+#[derive(serde::Serialize)]
+#[cfg_attr(feature = "python", derive(pyo3::IntoPyObject))]
+struct Allowed {
+    operation: String,
+    symbol: Option<String>,
+    occurred_at_ms: i64,
+}
+
 /// 在同一只读快照内加载本次 guard 的全部历史输入。
-pub fn load_baseline(path: &str, request: &Value) -> Result<Value, AnalysisError> {
-    let connection = storage_connection::open_reader(Path::new(path))?;
+pub(crate) fn load_baseline(path: &str, request: &Value) -> Result<Baseline, AnalysisError> {
+    // guard 随后用同一连接池登记会话，读基线只开延迟事务，不提前占写锁。
+    let connection = writer_scope::open_writer(Path::new(path))?;
     connection.execute_batch("BEGIN DEFERRED").map_err(sql)?;
     let result = load_baseline_on(&connection, request)?;
     connection.execute_batch("COMMIT").map_err(sql)?;
@@ -79,11 +106,11 @@ pub fn load_baseline(path: &str, request: &Value) -> Result<Value, AnalysisError
 pub(crate) fn load_baseline_on(
     connection: &Connection,
     request: &Value,
-) -> Result<Value, AnalysisError> {
+) -> Result<Baseline, AnalysisError> {
     let account_id = number(request, "account_id")?;
     let control_date = text(request, "control_date")?;
     let mut statement = connection
-        .prepare(
+        .prepare_cached(
             "SELECT bucket_type,bucket_start,operation,
                     CASE WHEN scope_type='SYMBOL' THEN symbol ELSE NULL END AS scope_symbol,
                     SUM(delta_count)
@@ -94,43 +121,65 @@ pub(crate) fn load_baseline_on(
         .map_err(sql)?;
     let counters = statement
         .query_map(params![account_id, control_date], |row| {
-            Ok(json!({
-                "bucket_type": row.get::<_, String>(0)?.to_ascii_lowercase(),
-                "bucket_start": row.get::<_, String>(1)?,
-                "operation": row.get::<_, String>(2)?,
-                "symbol": row.get::<_, Option<String>>(3)?,
-                "delta_count": row.get::<_, i64>(4)?,
-            }))
+            Ok(Counter {
+                bucket_type: row.get::<_, String>(0)?.to_ascii_lowercase(),
+                bucket_start: row.get(1)?,
+                operation: row.get(2)?,
+                symbol: row.get(3)?,
+                delta_count: row.get(4)?,
+            })
         })
         .map_err(sql)?
         .collect::<Result<Vec<_>, _>>()
         .map_err(sql)?;
+    // 沿索引跳过同一标的、操作的历史记录。MIN 到末尾返回的 NULL 也用于查无标的的账户操作。
     let mut statement = connection
-        .prepare(
-            "SELECT operation,NULL,MAX(occurred_at_us) FROM account_control_event
-             WHERE account_id=?1 AND decision='ALLOWED' AND counted=1 GROUP BY operation
+        .prepare_cached(
+            "WITH RECURSIVE symbols(symbol) AS (
+                 SELECT MIN(symbol) FROM account_control_event WHERE account_id=?1
+                 UNION ALL
+                 SELECT (SELECT MIN(symbol) FROM account_control_event
+                         WHERE account_id=?1 AND symbol>s.symbol)
+                 FROM symbols s WHERE s.symbol IS NOT NULL
+             ), keys(symbol,operation) AS (
+                 SELECT s.symbol,(SELECT MIN(operation) FROM account_control_event
+                                  WHERE account_id=?1 AND symbol IS s.symbol)
+                 FROM symbols s
+                 UNION ALL
+                 SELECT k.symbol,(SELECT MIN(operation) FROM account_control_event
+                                  WHERE account_id=?1 AND symbol IS k.symbol AND operation>k.operation)
+                 FROM keys k WHERE k.operation IS NOT NULL
+             ), latest AS MATERIALIZED (
+                 SELECT k.operation,k.symbol,(
+                     SELECT e.occurred_at_us FROM account_control_event e
+                     WHERE e.account_id=?1 AND e.symbol IS k.symbol AND e.operation=k.operation
+                       AND e.decision='ALLOWED' AND e.counted=1
+                     ORDER BY e.occurred_at_us DESC LIMIT 1
+                 ) AS last_us
+                 FROM keys k WHERE k.operation IS NOT NULL
+             )
+             SELECT operation,NULL,MAX(last_us) FROM latest WHERE last_us IS NOT NULL GROUP BY operation
              UNION ALL
-             SELECT operation,symbol,MAX(occurred_at_us) FROM account_control_event
-             WHERE account_id=?1 AND decision='ALLOWED' AND counted=1 AND symbol IS NOT NULL
-             GROUP BY symbol,operation",
+             SELECT operation,symbol,last_us FROM latest WHERE symbol IS NOT NULL AND last_us IS NOT NULL
+             ORDER BY 2,1",
         )
         .map_err(sql)?;
     let recent_allowed = statement
         .query_map([account_id], |row| {
-            Ok(json!({
-                "operation": row.get::<_, String>(0)?,
-                "symbol": row.get::<_, Option<String>>(1)?,
-                "occurred_at_ms": row.get::<_, i64>(2)?.div_euclid(1_000),
-            }))
+            Ok(Allowed {
+                operation: row.get(0)?,
+                symbol: row.get(1)?,
+                occurred_at_ms: row.get::<_, i64>(2)?.div_euclid(1_000),
+            })
         })
         .map_err(sql)?
         .collect::<Result<Vec<_>, _>>()
         .map_err(sql)?;
-    Ok(json!({
-        "counters": counters,
-        "recent_allowed": recent_allowed,
-        "incomplete": incomplete_history_on(connection, request)?,
-    }))
+    Ok(Baseline {
+        counters,
+        recent_allowed,
+        incomplete: incomplete_history_on(connection, request)?,
+    })
 }
 
 pub(crate) fn incomplete_history_on(
@@ -139,7 +188,7 @@ pub(crate) fn incomplete_history_on(
 ) -> Result<bool, AnalysisError> {
     let active_instance = optional_text(request, "active_instance_id")?;
     let mut statement = connection
-        .prepare(
+        .prepare_cached(
             "SELECT instance_id,context_kind,execution_id,source,status
              FROM account_control_session
              WHERE account_id=?1 AND status IN ('active','incomplete') AND started_at_us<?2
@@ -180,16 +229,21 @@ pub fn register_session(path: &str, request: &Value) -> Result<Value, AnalysisEr
     let connection = writer_scope::open_writer(Path::new(path))?;
     writer_scope::immediate(&connection, || {
         connection
-            .execute(
+            .prepare_cached(
                 "INSERT INTO account_control_session
                  (instance_id,account_id,execution_id,context_kind,source,timezone,started_at_us,status)
                  VALUES (?1,?2,?3,?4,?5,?6,?7,'active')",
-                params![
-                    text(request, "instance_id")?, number(request, "account_id")?,
-                    text(request, "execution_id")?, text(request, "context_kind")?,
-                    text(request, "source")?, text(request, "timezone")?, micros(request, "started_at_ms")?,
-                ],
             )
+            .map_err(sql)?
+            .execute(params![
+                text(request, "instance_id")?,
+                number(request, "account_id")?,
+                text(request, "execution_id")?,
+                text(request, "context_kind")?,
+                text(request, "source")?,
+                text(request, "timezone")?,
+                micros(request, "started_at_ms")?,
+            ])
             .map_err(sql)?;
         Ok(Value::Null)
     })
@@ -236,7 +290,7 @@ pub fn flush_records(path: &str, request: &Value) -> Result<Value, AnalysisError
 }
 
 fn flush_records_on(connection: &Connection, request: &Value) -> Result<Value, AnalysisError> {
-    let mut delta_statement = connection.prepare(
+    let mut delta_statement = connection.prepare_cached(
         "INSERT INTO account_control_counter_delta
          (account_id,execution_id,context_kind,source,control_date,bucket_type,bucket_start,scope_type,symbol,operation,delta_count,delta_uid)
          VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12) ON CONFLICT(delta_uid) DO NOTHING",
@@ -268,7 +322,7 @@ fn flush_records_on(connection: &Connection, request: &Value) -> Result<Value, A
             ])
             .map_err(sql)?;
     }
-    let mut event_statement = connection.prepare(
+    let mut event_statement = connection.prepare_cached(
         "INSERT INTO account_control_event
          (account_id,execution_id,context_kind,source,control_date,seq,channel,operation,symbol,metadata,decision,counted,outcome,event_uid,created_at_us,occurred_at_us)
          VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16) ON CONFLICT(event_uid) DO NOTHING",
@@ -315,10 +369,13 @@ fn flush_records_on(connection: &Connection, request: &Value) -> Result<Value, A
         .get("close_session")
         .filter(|value| !value.is_null())
     {
-        connection.execute(
-            "UPDATE account_control_session SET status='closed',finished_at_us=?1 WHERE instance_id=?2",
-            params![micros(session,"finished_at_ms")?, text(session,"instance_id")?],
-        ).map_err(sql)?;
+        connection
+            .prepare_cached(
+                "UPDATE account_control_session SET status='closed',finished_at_us=?1 WHERE instance_id=?2",
+            )
+            .map_err(sql)?
+            .execute(params![micros(session, "finished_at_ms")?, text(session, "instance_id")?])
+            .map_err(sql)?;
     }
     Ok(Value::Null)
 }

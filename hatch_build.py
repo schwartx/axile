@@ -25,17 +25,17 @@ spec = importlib.util.spec_from_file_location(name, sys.argv[1])
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 if name == '_simulation':
-    if not all(callable(getattr(module, entry, None)) for entry in ('simulate_contracts', 'settle_follow', 'ContractPosition', 'equity')):
+    if not all(callable(getattr(module, entry, None)) for entry in ('mark_contracts', 'settle_follow', 'ContractPosition', 'equity')):
         raise RuntimeError('Missing simulation functions')
-    empty = {"hedge": False, "contracts": {}, "state": {"wallet": 1, "legs": {}}}
-    if module.simulate_contracts(empty)["equity"] != 1:
+    valuation, session = module.mark_contracts({"wallet": 1, "legs": {}}, {}, False)
+    if valuation["equity"] != 1 or session.settle({}, {})["equity"] != 1:
         raise RuntimeError('Incompatible contract simulation API')
     sys.exit(0)
 if getattr(module, 'ANALYSIS_FACT_SCHEMA', None) != 42:
     raise RuntimeError('Native extension requires analysis fact schema 42')
 if getattr(module, 'PUBLIC_HEAD', None) != '0045':
     raise RuntimeError('Native extension requires public migration head 0045')
-if getattr(module, 'EXECUTION_REPLAY_SCHEMA', None) != 2:
+if getattr(module, 'EXECUTION_REPLAY_SCHEMA', None) != 2 or not hasattr(module.ExecutionReplayWriter, 'append_bytes'):
     raise RuntimeError('Native extension requires execution replay schema 2')
 if getattr(module, 'TRANSFER_PACKAGE_VERSION', None) != 1:
     raise RuntimeError('Native extension requires transfer package API 1')
@@ -57,6 +57,7 @@ required = (
     'logging_console', 'logging_archive', 'logging_span', 'logging_scope',
     'logging_invalid', 'logging_console_failed', 'logging_archive_failed',
     'ExecutionReplayWriter', 'ReplayReadOwner', 'ReplayIndex', 'execution_replay_rebuild',
+    'instrument_specs_load', 'instrument_specs_save',
     'scan_algorithm_directory', 'transfer_data', 'EvidenceZip', 'account_target_view', 'project_target_view',
 )
 missing = [name for name in required if not callable(getattr(module, name, None))]

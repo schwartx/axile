@@ -1,31 +1,53 @@
 //! 可重建的期货合约规格缓存。
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use rusqlite::params;
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::error::AnalysisError;
 use crate::writer_scope;
 
-#[derive(Deserialize, Serialize)]
-struct Specs {
+type Terms = (
+    String,
+    String,
+    f64,
+    f64,
+    String,
+    Option<String>,
+    Option<String>,
+);
+pub(crate) type StoredSpecs = (Vec<(String, usize)>, Vec<Terms>);
+
+#[cfg_attr(feature = "python", derive(pyo3::FromPyObject))]
+pub(crate) struct Specs {
     exchange: String,
     symbol: String,
     kind: String,
     expiry: String,
-    multiplier: f64,
-    tick: f64,
-    underlying_instr_id: Option<String>,
-    product_id: Option<String>,
+    pub(crate) multiplier: f64,
+    pub(crate) tick: f64,
+    #[cfg_attr(feature = "python", pyo3(from_py_with = identifiers))]
+    extra: (Option<String>, Option<String>),
 }
 
-#[derive(Deserialize)]
-struct Save {
-    rows: Vec<Specs>,
-    source: String,
-    updated_at_us: i64,
+#[cfg(feature = "python")]
+fn identifiers(
+    extra: &pyo3::Bound<'_, pyo3::PyAny>,
+) -> pyo3::PyResult<(Option<String>, Option<String>)> {
+    use pyo3::prelude::*;
+    let py = extra.py();
+    let get = |key| {
+        let value = extra.call_method1(pyo3::intern!(py, "get"), (key,))?;
+        value
+            .extract::<Option<String>>()
+            .map(|v| v.filter(|s| !s.is_empty()))
+    };
+    Ok((
+        get(pyo3::intern!(py, "UnderlyingInstrID"))?,
+        get(pyo3::intern!(py, "ProductID"))?,
+    ))
 }
 
 fn sql(error: rusqlite::Error) -> AnalysisError {
@@ -93,40 +115,55 @@ pub(crate) fn delete(path: &str, request: &Value) -> Result<Value, AnalysisError
     Ok(json!(removed != 0))
 }
 
-pub(crate) fn load(path: &str, request: &Value) -> Result<Value, AnalysisError> {
-    let today = request["today"]
-        .as_str()
-        .ok_or_else(|| AnalysisError::new("INSTRUMENT_CATALOG_VALUE", "缺少交易所日期"))?;
+pub(crate) fn load(path: &str, today: &str) -> Result<StoredSpecs, AnalysisError> {
     crate::with_read_snapshot(Path::new(path), |connection| {
         let mut statement = connection
             .prepare(
-                "SELECT exchange,symbol,kind,expiry,multiplier,tick,underlying_instr_id,product_id
+                "SELECT exchange,symbol,kind,multiplier,tick,expiry,underlying_instr_id,product_id
                  FROM instrument_catalog WHERE expiry='' OR expiry>=?1",
             )
             .map_err(sql)?;
-        let rows = statement
-            .query_map([today], |row| {
-                Ok(Specs {
-                    exchange: row.get(0)?,
-                    symbol: row.get(1)?,
-                    kind: row.get(2)?,
-                    expiry: row.get(3)?,
-                    multiplier: row.get(4)?,
-                    tick: row.get(5)?,
-                    underlying_instr_id: row.get(6)?,
-                    product_id: row.get(7)?,
-                })
-            })
-            .map_err(sql)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(sql)?;
-        Ok(json!(rows))
+        // 同一标的的大量期权共享规格，单独保留代码顺序和规格索引。
+        let mut terms = Vec::new();
+        let mut indices = HashMap::new();
+        let mut symbols = Vec::new();
+        let mut rows = statement.query([today]).map_err(sql)?;
+        while let Some(row) = rows.next().map_err(sql)? {
+            let multiplier: f64 = row.get(3).map_err(sql)?;
+            let tick: f64 = row.get(4).map_err(sql)?;
+            let key = (
+                row.get::<_, String>(0).map_err(sql)?,
+                row.get::<_, String>(2).map_err(sql)?,
+                multiplier.to_bits(),
+                tick.to_bits(),
+                row.get::<_, String>(5).map_err(sql)?,
+                row.get::<_, Option<String>>(6).map_err(sql)?,
+                row.get::<_, Option<String>>(7).map_err(sql)?,
+            );
+            let index = *indices.entry(key).or_insert_with_key(|k| {
+                terms.push((
+                    k.0.clone(),
+                    k.1.clone(),
+                    multiplier,
+                    tick,
+                    k.4.clone(),
+                    k.5.clone(),
+                    k.6.clone(),
+                ));
+                terms.len() - 1
+            });
+            symbols.push((row.get(1).map_err(sql)?, index));
+        }
+        Ok((symbols, terms))
     })
 }
 
-pub(crate) fn save(path: &str, request: &Value) -> Result<Value, AnalysisError> {
-    let request = Save::deserialize(request)
-        .map_err(|error| AnalysisError::caused_by("INSTRUMENT_CATALOG_VALUE", error))?;
+pub(crate) fn save(
+    path: &str,
+    rows: Vec<Specs>,
+    source: &str,
+    updated_at_us: i64,
+) -> Result<Value, AnalysisError> {
     let connection = writer_scope::open_writer(Path::new(path))?;
     writer_scope::immediate(&connection, || {
         let mut statement = connection
@@ -147,7 +184,7 @@ pub(crate) fn save(path: &str, request: &Value) -> Result<Value, AnalysisError> 
             )
             .map_err(sql)?;
         let (mut added, mut updated, mut kept) = (0, 0, Vec::new());
-        for row in request.rows {
+        for row in rows {
             let found: bool = existing
                 .query_row(params![row.exchange, row.symbol], |row| row.get(0))
                 .map_err(sql)?;
@@ -159,10 +196,10 @@ pub(crate) fn save(path: &str, request: &Value) -> Result<Value, AnalysisError> 
                     row.expiry,
                     row.multiplier,
                     row.tick,
-                    row.underlying_instr_id,
-                    row.product_id,
-                    request.source,
-                    request.updated_at_us,
+                    row.extra.0,
+                    row.extra.1,
+                    source,
+                    updated_at_us,
                 ])
                 .map_err(sql)?;
             if changed == 0 {

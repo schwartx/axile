@@ -245,16 +245,15 @@ def _stock_assets(
     symbols = [symbol for symbol in previous | targets if previous.get(symbol) or targets.get(symbol)]
     if symbols:
         queries.get_market_data(symbols)
-    rows = []
     prices = {}
     for symbol in symbols:
         quote = queries.quotes.get(symbol)
         if quote is None or not isfinite(quote.last_price) or quote.last_price <= 0:
             raise ValueError(f"{symbol} 缺少可用于跟随记账的行情")
-        price = prices[symbol] = quote.last_price
-        rows.append((previous.get(symbol, 0), targets.get(symbol, 0), price))
+        prices[symbol] = quote.last_price
+    del symbols
     status, equity, cash, fee, market_value, values = _simulation.settle_follow(
-        assets.total_asset, assets.available_cash, fee_bps, rows
+        assets.total_asset, assets.available_cash, fee_bps, previous, targets, prices
     )
     if status == "settled":
         positions = [
@@ -265,7 +264,7 @@ def _stock_assets(
                 available_volume=0,
                 market_value=value,
             )
-            for symbol, value in zip(symbols, values, strict=True)
+            for symbol, value in zip(prices, values, strict=True)
             if (quantity := targets.get(symbol))
         ]
         assets = copy_data(
@@ -322,11 +321,11 @@ def _run_child(
                 queries.simulation = ContractSimulation(
                     queries, metadata["market"], config, contract_state, follow_prices or {}
                 )
-                queries.simulation.mark()
+                queries.simulation.mark(settle_follow=settle_follow)
         result = SignalCalculation(queries.assets, None)
-        if settle_follow and queries.simulation and queries.simulation.valuation["report"]["liquidated"]:
+        if settle_follow and queries.simulation and queries.simulation.liquidation is not None:
             # 风险处置优先，即使组合函数异常也不能丢掉本轮强平。
-            result.target = PortfolioTarget(mode="quantity", targets=queries.simulation.valuation["positions"])
+            result.target = PortfolioTarget(mode="quantity", targets=queries.simulation.liquidation["positions"])
             queries.simulation.settle(result)
         elif code is not None:
             context = _SignalContext(queries, settings=settings)

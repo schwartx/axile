@@ -904,9 +904,9 @@ pub(crate) fn encode_observation(
     result: Option<&Map<String, Value>>,
 ) -> Result<Observation, String> {
     let kind = kind_of(value);
-    let payload = value.as_object().cloned().unwrap_or_default();
-    let (columns, metadata) =
-        store_columns(&payload, ASSET_FIELDS, &["positions", "availability"])?;
+    let empty = Map::new();
+    let payload = value.as_object().unwrap_or(&empty);
+    let (columns, metadata) = store_columns(payload, ASSET_FIELDS, &["positions", "availability"])?;
     let positions_value = payload.get("positions");
     let positions_kind = if !payload.contains_key("positions") {
         "absent"
@@ -939,16 +939,16 @@ pub(crate) fn encode_observation(
     root.insert("audit_evidence".into(), Value::Object(metadata));
     root.insert(
         "cash_state".into(),
-        json!(amount_state(&payload, "available_cash", &columns, "cash")),
+        json!(amount_state(payload, "available_cash", &columns, "cash")),
     );
     root.insert(
         "equity_state".into(),
-        json!(amount_state(&payload, "total_asset", &columns, "equity")),
+        json!(amount_state(payload, "total_asset", &columns, "equity")),
     );
     root.insert(
         "market_state".into(),
         json!(amount_state(
-            &payload,
+            payload,
             "market_value",
             &columns,
             "market_value"
@@ -972,7 +972,7 @@ pub(crate) fn encode_observation(
     );
     root.insert(
         "observation_valid".into(),
-        json!(is_asset_observation(&payload, result)),
+        json!(is_asset_observation(payload, result)),
     );
     for (name, value) in columns {
         root.insert(name, value);
@@ -988,18 +988,20 @@ fn position_rows(
     asset_id: &str,
     positions: Option<&[Value]>,
 ) -> Result<Vec<Map<String, Value>>, String> {
-    let mut rows = Vec::new();
-    for (ordinal, position) in positions.unwrap_or_default().iter().enumerate() {
+    let positions = positions.unwrap_or_default();
+    let mut rows = Vec::with_capacity(positions.len());
+    let empty = Map::new();
+    for (ordinal, position) in positions.iter().enumerate() {
         let kind = kind_of(position);
-        let payload = position.as_object().cloned().unwrap_or_default();
-        let (columns, metadata) = store_columns(&payload, POSITION_FIELDS, &["availability"])?;
+        let payload = position.as_object().unwrap_or(&empty);
+        let (columns, metadata) = store_columns(payload, POSITION_FIELDS, &["availability"])?;
         let mut row = Map::new();
         row.insert("asset_id".into(), json!(asset_id));
         row.insert("ordinal".into(), json!(ordinal));
         for name in POSITION_AMOUNTS {
             row.insert(
                 format!("{name}_state"),
-                json!(amount_state(&payload, name, &columns, name)),
+                json!(amount_state(payload, name, &columns, name)),
             );
         }
         row.insert("payload_kind".into(), json!(kind));
@@ -1020,23 +1022,16 @@ fn position_rows(
     Ok(rows)
 }
 
-/// 保存下单前资产;参数通过 account_assets 键明确区分缺失与空值。
-pub(crate) fn encode_input_assets(
-    input_id: &str,
-    payload: &Value,
-) -> Result<Option<Observation>, String> {
-    let Some(assets) = payload.get("account_assets") else {
-        return Ok(None);
-    };
-    let observation = encode_observation(
+/// 直接借用调用方传入的执行前资产。
+pub(crate) fn encode_input_assets(input_id: &str, assets: &Value) -> Result<Observation, String> {
+    encode_observation(
         assets,
         &format!("input:{input_id}:/before_account_assets"),
         "/before_account_assets",
         "before",
         Some(input_id),
         None,
-    )?;
-    Ok(Some(observation))
+    )
 }
 
 /// 在 worker 返回前保存执行后观测,终态记录随后只绑定同一事实。

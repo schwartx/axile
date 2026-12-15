@@ -6,6 +6,8 @@ import argparse
 import json
 from pathlib import Path
 
+import msgspec
+
 from axile.server._native import _core
 
 
@@ -21,8 +23,8 @@ def generate(
     def emit(topic, data):
         nonlocal sequence
         sequence += 1
-        writer.append(
-            json.dumps(
+        writer.append_bytes(
+            msgspec.json.encode(
                 {
                     "schema_version": 2,
                     "recording_id": recording,
@@ -31,7 +33,6 @@ def generate(
                     "topic": topic,
                     "data": data,
                 },
-                separators=(",", ":"),
             )
         )
 

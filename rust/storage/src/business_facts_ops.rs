@@ -224,9 +224,8 @@ fn persist_before_assets(
         )
         .map_err(sql)?;
     if existing == 0 {
-        let batch = encode_input_assets(input_id, &json!({"account_assets": before_assets}))
-            .map_err(facts_error)?;
-        crate::asset_ops::write_observation(connection, batch.as_ref())?;
+        let batch = encode_input_assets(input_id, before_assets).map_err(facts_error)?;
+        crate::asset_ops::write_observation(connection, Some(&batch))?;
     }
     Ok(())
 }
@@ -370,7 +369,13 @@ pub(crate) fn insert_rows(
     let Some(first) = rows.first() else {
         return Ok(());
     };
-    let (first, columns) = storage_row(connection, table, first, columns)?;
+    let encoded_first;
+    let (first, columns) = if crate::time_us::columns(table).is_empty() {
+        (first, columns)
+    } else {
+        encoded_first = storage_row(connection, table, first, columns)?;
+        (&encoded_first.0, encoded_first.1.as_slice())
+    };
     let microseconds = crate::time_us::columns(table)
         .iter()
         .any(|column| columns.iter().any(|(name, _)| *name == column.storage));
@@ -386,18 +391,16 @@ pub(crate) fn insert_rows(
     for (index, row) in rows.iter().enumerate() {
         let encoded;
         let row = if index == 0 {
-            &first
-        } else {
-            encoded = {
-                let mut value = row.clone();
-                if microseconds {
-                    crate::time_us::encode_columns(table, &mut value).map_err(facts_error)?;
-                }
-                value
-            };
+            first
+        } else if microseconds {
+            let mut value = row.clone();
+            crate::time_us::encode_columns(table, &mut value).map_err(facts_error)?;
+            encoded = value;
             &encoded
+        } else {
+            row
         };
-        let values = bind_columns(row, &columns)?;
+        let values = bind_columns(row, columns)?;
         statement.execute(params_from_iter(values)).map_err(sql)?;
     }
     Ok(())

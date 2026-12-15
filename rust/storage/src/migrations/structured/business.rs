@@ -613,10 +613,10 @@ fn backfill_artifact_views(connection: &Connection) -> Result<()> {
                     integer(record.as_ref().unwrap(), "id")?
                 );
             } else {
-                let payload = serde_json::json!({"account_assets":assets});
                 let batch = if before {
-                    encode::encode_input_assets(&input_id, &payload)
+                    encode::encode_input_assets(&input_id, assets).map(Some)
                 } else {
+                    let payload = serde_json::json!({"account_assets":assets});
                     encode::encode_input_after_assets(&input_id, payload.as_object().unwrap())
                 }
                 .map_err(error)?;
