@@ -251,12 +251,16 @@ export interface StatementScope {
 }
 
 export function previewStatement(id: number, chart: AnalysisChart, preview_id: string, day: string, signal: AbortSignal, refresh: boolean) {
-  return apiSend<{ found: boolean; items: SettlementItem[]; income?: IncomeItem[]; conflicts: number }>('POST', `/account/analysis/${id}/settlement-preview`,
+  return apiSend<{ found: boolean; items: SettlementItem[]; income?: IncomeItem[]; conflicts: number; excluded?: number }>('POST', `/account/analysis/${id}/settlement-preview`,
     { version: chart.version, range: chart.range, preview_id, day, refresh }, signal)
 }
 
 export function getPerformanceRepairs(id: number, version: string, range: PerformanceRange, signal: AbortSignal) {
-  return apiGet<StatementScope & { rows: RepairRow[]; trades: RepairTrade[] | null }>(`/account/analysis/${id}/repairs?${analysisQuery({ version, range })}`, signal)
+  return apiGet<StatementScope & { rows: RepairRow[]; trades: RepairTrade[] | null; deferred?: boolean }>(`/account/analysis/${id}/repairs?${analysisQuery({ version, range, view: 'initial' })}`, signal)
+}
+
+export function getRepairRows(id: number, version: string, range: PerformanceRange, signal: AbortSignal) {
+  return apiGet<{ rows: RepairRow[] }>(`/account/analysis/${id}/repairs?${analysisQuery({ version, range, view: 'rows' })}`, signal)
 }
 
 export function savePerformanceRepairs(id: number, version: string, range: PerformanceRange, edits: Array<{ row: RepairRow; value: number | null }>, trades: string[], removeTrades: string[], settlements: string[], preview_id?: string) {

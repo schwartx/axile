@@ -16,7 +16,7 @@ import { useSettlementRepair } from './useSettlementRepair'
 import { tradeAction } from './externalTrades'
 import { amount, shanghaiDay, shanghaiLabel, quantityText } from '@/features/history/costs'
 import type { ChartSelection } from '@/features/history/chartModel'
-import { getPerformanceRepairs, queryTradeCandidates, type RepairTrade, savePerformanceRepairs, type AnalysisChart, type RepairRow } from '@/lib/api/performance'
+import { getPerformanceRepairs, getRepairRows, queryTradeCandidates, type RepairTrade, savePerformanceRepairs, type AnalysisChart, type RepairRow } from '@/lib/api/performance'
 
 type Filter = 'reconstructed' | 'missing' | 'corrected' | 'all'
 type Kind = 'quote' | 'asset' | 'fee' | 'trade' | 'flow' | 'income'
@@ -89,7 +89,10 @@ export function ManualQuotePanel({ chart, accountId, accountName, symbol, select
   const [rows, setRows] = useState<RepairRow[] | null>(null)
   const [kind, setKind] = useState<Kind>('quote')
   const [curve, setCurve] = useState<number | null>(null)
-  const [filter, setFilter] = useState<Filter>('missing')
+  const [details, setDetails] = useState<'ready' | 'deferred' | 'loading'>('ready')
+  const [detailError, setDetailError] = useState<unknown>(null)
+  const [chosenFilter, setFilter] = useState<Filter | null>(null)
+  const filter = useMemo(() => chosenFilter ?? initialFilter(rows ?? [], kind), [chosenFilter, rows, kind])
   const [search, setSearch] = useState('')
   const [page, setPage] = useState(0)
   const [draft, setDraft] = useState<Record<string, string | null>>({})
@@ -129,11 +132,27 @@ export function ManualQuotePanel({ chart, accountId, accountName, symbol, select
   const fees = kind === 'fee'
   const field = fees ? '手续费' : assets ? '资产' : '价格'
   const tabKey = `axon.performance-repair-tab:${accountId}`
+  const inScope = (row: RepairRow) => (!row.symbol || !symbol || row.symbol === symbol) && selected(row, selection)
+  const loadDetails = async (signal: AbortSignal) => {
+    setDetails('loading')
+    setDetailError(null)
+    try {
+      const result = await getRepairRows(accountId, chart.version, chart.range, signal)
+      if (signal.aborted) return
+      setRows(result.rows.filter(inScope))
+      setDetails('ready')
+    } catch (cause) {
+      if (signal.aborted) return
+      setDetails('deferred')
+      setDetailError(cause)
+    }
+  }
   const changeKind = (value: Kind) => {
     setTradeFilter('all')
     setRegular(false)
     setKind(value)
-    setFilter(initialFilter(rows ?? [], value))
+    setFilter(null)
+    if (value !== 'income' && details === 'deferred' && request) void loadDetails(request.signal)
     setSearch('')
     setPage(0)
     try { localStorage.setItem(tabKey, value) } catch { /* 浏览器禁用存储时仍可切换 */ }
@@ -156,7 +175,7 @@ export function ManualQuotePanel({ chart, accountId, accountName, symbol, select
     try {
       const result = await getPerformanceRepairs(accountId, chart.version, chart.range, controller.signal)
       if (controller.signal.aborted) return
-      const scope = result.rows.filter(row => (!row.symbol || !symbol || row.symbol === symbol) && selected(row, selection))
+      const scope = result.rows.filter(inScope)
       let remembered: string | null = null
       try { remembered = localStorage.getItem(tabKey) } catch { /* 使用默认选项 */ }
       const tab = availableTypes(scope, result.trades, !!result.income_statement).find(item => item.value === remembered)?.value
@@ -166,7 +185,9 @@ export function ManualQuotePanel({ chart, accountId, accountName, symbol, select
       repair.reset(result)
       setRegular(false)
       setKind(tab)
-      setFilter(initialFilter(scope, tab))
+      setFilter(null)
+      setDetails(result.deferred ? 'deferred' : 'ready')
+      if (result.deferred && tab !== 'income') void loadDetails(controller.signal)
       setExternal(result.trades)
       setRows(scope)
     } catch (cause) { if (!controller.signal.aborted) setError(cause) }
@@ -177,12 +198,12 @@ export function ManualQuotePanel({ chart, accountId, accountName, symbol, select
       (filter === 'all' || (filter === 'missing' ? missing(row) : filter === 'reconstructed' ? row.reconstructed != null : row.corrected !== null)) &&
       (!query || `${row.symbol ?? ''} ${quoteTime(row.time)}`.toLowerCase().includes(query)))
   }, [rows, kind, filter, search])
-  const edits = (rows ?? []).flatMap(row => {
+  const edits = useMemo(() => (rows ?? []).flatMap(row => {
     const raw = draft[key(row)]
     if (raw === undefined || (raw?.trim() === '' && row.corrected === null)) return []
     const value = raw === null ? null : raw.trim() ? Number(raw) : NaN
     return value === row.corrected ? [] : [{ row, value }]
-  })
+  }), [rows, draft])
   const invalidEdit = edits.find(({ row, value }) => value !== null && invalid(row, value))
   const count = edits.length + add.length + remove.length + repair.checked.length
   const selectedKeys = new Set(repair.progress.items.filter(i => repair.checked.includes(i.id)).map(i => i.key))
@@ -260,7 +281,7 @@ export function ManualQuotePanel({ chart, accountId, accountName, symbol, select
                 className="flex min-h-10 w-full items-center gap-2 rounded-lg px-2 text-sm text-ink-2 hover:bg-fill aria-[current=page]:bg-selection aria-[current=page]:font-medium aria-[current=page]:text-ink-1"
                 onClick={() => changeKind(value)}>
                 <Icon size={16} aria-hidden />{label}
-                {found > 0 ? <span className="ml-auto whitespace-nowrap text-xs font-normal tabular-nums text-accent">待核对 {found}</span>
+                {found > 0 ? <span className="ml-auto whitespace-nowrap text-xs font-normal tabular-nums text-accent">{value === 'income' ? '可采用' : '待核对'} {found}</span>
                   : gaps > 0 && <span className="ml-auto whitespace-nowrap text-xs font-normal tabular-nums text-warn">缺失 {gaps}</span>}
               </button>
             })}
@@ -268,6 +289,10 @@ export function ManualQuotePanel({ chart, accountId, accountName, symbol, select
           {(external !== null || repair.income) && <StatementToolbar repair={repair} disabled={saving || querying} />}
         </aside>
         {kind === 'income' ? <IncomeReview repair={repair} saving={saving} /> :
+        details !== 'ready' ? <div className="flex-1 p-5">
+          {details === 'loading' ? <p role="status" className="py-8 text-center text-sm text-ink-2">正在读取{title}…</p>
+            : <ErrorNotice title={`${title}读取失败`} error={detailError} intent="read" onRetry={() => changeKind(kind)} />}
+        </div> :
         <section aria-label={title} className="flex min-w-0 flex-1 flex-col gap-3 px-5 py-4 max-sm:p-2">
           <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 text-xs text-ink-2">
             <div className="flex items-center gap-2 whitespace-nowrap text-ink-1">

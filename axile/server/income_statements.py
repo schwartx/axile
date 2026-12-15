@@ -70,7 +70,12 @@ async def preview_income(
             return {"found": False, "items": [], "conflicts": 0}
         data = await income_operation(account.id, config_key, "save", **query, entries=entries, now=clock_now_iso())
     items = compare_income(data, currency, day)
-    return {"found": True, "items": items, "conflicts": sum(item["conflict"] for item in items)}
+    return {
+        "found": True,
+        "items": items,
+        "excluded": data["excluded"],
+        "conflicts": sum(item["conflict"] for item in items),
+    }
 
 
 def _trade_status(item: dict, matches: list[dict], duplicate: bool) -> str | None:
@@ -150,7 +155,6 @@ def compare_income(data: dict, currency: str, day: str) -> list[dict]:
             "value_currency": currency,
             "rate": 1.0,
             "previous": None,
-            "time_us": round(datetime.fromisoformat(row["occurred_at"]).timestamp() * 1_000_000),
         }
         key = (row["symbol"], row["trade_id"])
         status = _status(

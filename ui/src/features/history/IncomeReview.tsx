@@ -32,7 +32,7 @@ export function IncomeReview({ repair, saving }: { repair: ReturnType<typeof use
     </div>
     <p className="leading-5">仅出入金调整收益率。手续费、资金费和返佣用于盈亏归因，已实现盈亏只核对。支出为负数，收入为正数。</p>
     <div key={filter + search + page} className="quiet-scrollbar min-h-0 flex-1 overflow-auto border-t border-line">
-      {!rows.length ? <p role="status" className="py-12 text-center">{repair.progress.done ? '没有匹配的流水' : repair.busy ? '正在核对流水…' : '选择左侧日期，点击「开始获取」核对损益流水'}</p> :
+      {!rows.length ? <p role="status" className="py-12 text-center">{!repair.available.length ? '当前绩效区间内没有可核对的日期' : repair.progress.done ? '没有匹配的流水' : repair.busy ? '正在核对流水…' : '选择左侧日期，点击「开始获取」核对损益流水'}</p> :
         <table aria-label="损益流水明细" className="w-full whitespace-nowrap text-left text-[13px] tabular-nums [&_td]:h-11 [&_td]:px-2 [&_th]:h-10 [&_th]:px-2 [&_th]:font-normal [&_tr]:border-b [&_tr]:border-line">
           <thead className="sticky top-0 bg-dialog text-xs"><tr>
             <th className="w-10">{filter !== 'undo' && <TradeCheck label="全选筛选后的可采用流水" disabled={saving || repair.busy || !eligible.length}

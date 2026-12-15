@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import type { DateRange } from '@/components/ui/dateRangeModel'
 import { previewStatement, type AnalysisChart, type IncomeItem, type SettlementItem, type StatementScope } from '@/lib/api/performance'
 
-const empty = { done: 0, missing: 0, skipped: 0, conflicts: 0, items: [] as SettlementItem[], income: [] as IncomeItem[] }
+const empty = { done: 0, missing: 0, skipped: 0, conflicts: 0, excluded: 0, items: [] as SettlementItem[], income: [] as IncomeItem[] }
 
 export function useSettlementRepair(accountId: number, chart: AnalysisChart, request: AbortController | null, ready: boolean) {
   const [scope, setScope] = useState<StatementScope>({ settlement_days: [] })
@@ -51,7 +51,8 @@ export function useSettlementRepair(accountId: number, chart: AnalysisChart, req
         if (signal.aborted) return
         setProgress(prev => ({
           ...prev, done: prev.done + 1, missing: prev.missing + Number(!result.found),
-          conflicts: prev.conflicts + result.conflicts, items: [...prev.items, ...result.items],
+          excluded: prev.excluded + (result.excluded ?? 0), conflicts: prev.conflicts + result.conflicts,
+          items: [...prev.items, ...result.items],
           income: result.income ? [...prev.income, ...result.income] : prev.income,
         }))
         if (progress.done + 1 === total) setRunning(false)

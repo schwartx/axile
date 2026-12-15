@@ -140,36 +140,53 @@ def _settlement_days(start: date) -> list[str]:
     ]
 
 
+@dataclass(kw_only=True)
+class RepairQuery(AnalysisQuery):
+    """默认完整读取，流水入口可延后加载历史明细。"""
+
+    view: Literal["all", "initial", "rows"] = "all"
+
+
 @router.get("/analysis/{account_id}/repairs", response_model=None)
-async def get_repairs(account_id: AccountId, query: Annotated[AnalysisQuery, Depends(query_params(AnalysisQuery))]):
-    """按需读取可修正的历史行情、账户资产和手续费。"""
-    result = await _query(account_id, "repairs", **to_payload(query))
-    start = date.fromisoformat(result.pop("settlement_start"))
-    channel = result.pop("channel")
-    result["settlement_days"] = []
-    try:
-        plugin = get_channel(channel)
-    except KeyError:
-        return result
-    history_start = plugin.income_history_start
-    if result["trades"] is None and not history_start:
-        return result
+async def get_repairs(account_id: AccountId, query: Annotated[RepairQuery, Depends(query_params(RepairQuery))]):
+    """按需读取修复范围和历史明细。只读取明细时保留当前预览及勾选。"""
+    window = dict(version=query.version, range=query.range)
+    if query.view == "rows":
+        details = await _query(account_id, "repairs", **window)
+        return {"rows": details["rows"]}
     account = await _get_account_snapshot_or_404(account_id)
+    try:
+        plugin = get_channel(account.trade_channel)
+    except KeyError:
+        plugin = None
+    income = plugin is not None and plugin.income_history_start is not None
+    if query.view == "initial" and income:
+        result = {"rows": [], "trades": None, "deferred": True}
+    else:
+        result = await _query(account_id, "repairs", **window)
+        result.pop("channel")
+    start = result.pop("settlement_start", None)
+    result["settlement_days"] = []
+    if not plugin or (result["trades"] is None and not income):
+        return result
     config_key = connection_config_key(account.trade_channel, account.account_config)
     currency = None
-    if history_start:
+    if plugin.income_history_start:
+        result["income_statement"] = True
+        scope = await income_operation(account_id, config_key, "scope", **window)
+        if not scope:
+            return result
         now = clock_now(tz=SHANGHAI)
-        first = max(start, history_start(now))
-        remote = {(now.date() - timedelta(days=i + 1)).isoformat() for i in range((now.date() - first).days)}
-        cached = await income_operation(account_id, config_key, "days")
-        local = [row["day"] for row in cached if row["day"] >= start.isoformat()]
+        first = max(date.fromisoformat(scope["first"]), plugin.income_history_start(now))
+        last = min(date.fromisoformat(scope["last"]), now.date() - timedelta(days=1))
+        remote = {(last - timedelta(days=i)).isoformat() for i in range((last - first).days + 1)}
+        local = [row["day"] for row in scope["days"] if row["day"] <= last.isoformat()]
         result["local_days"] = local
         result["settlement_days"] = sorted(remote.union(local), reverse=True)
-        result["income_statement"] = True
         result["remote_start"] = first.isoformat()
         currency = plugin.descriptor.currency
     else:
-        result["settlement_days"] = _settlement_days(start)
+        result["settlement_days"] = _settlement_days(date.fromisoformat(start))
         result["local_days"], _ = await local_statement_days(account)
     preview = _SettlementPreview(query.version, query.range, set(result["settlement_days"]), config_key, currency)
     _statements[account_id] = preview
