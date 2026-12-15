@@ -11,6 +11,7 @@ export interface EquityPoint {
   /** 原始 ISO 时间戳（用于真空判断与按日聚合）。 */
   iso: string
   eq: number
+  gapBefore?: boolean
 }
 
 export interface ChartMarker {
@@ -34,7 +35,7 @@ function splitRuns(points: EquityPoint[]): number[][] {
   const runs: number[][] = []
   let cur: number[] = [0]
   for (let i = 1; i < points.length; i++) {
-    if (gapDays(points[i - 1].iso, points[i].iso) > VOID_GAP_DAYS) {
+    if (points[i].gapBefore || gapDays(points[i - 1].iso, points[i].iso) > VOID_GAP_DAYS) {
       runs.push(cur)
       cur = [i]
     } else {
@@ -100,7 +101,7 @@ export function EquityChart({
     <svg viewBox={`0 0 ${W} ${H}`} className="block h-auto w-full">
       {/* 各连续段：面积 + 实线；真空段以中性虚线连接、不填充。 */}
       {runs.map((run, ri) => {
-        if (run.length < 2) return null
+        if (run.length < 2) return <circle key={ri} cx={X(run[0])} cy={Y(points[run[0]].eq)} r={2} fill="var(--color-accent)" />
         const line = run.map((i) => `${X(i).toFixed(1)},${Y(points[i].eq).toFixed(1)}`).join(' ')
         const first = run[0]
         const last = run[run.length - 1]
@@ -116,6 +117,7 @@ export function EquityChart({
         // 上一段末点 → 本段首点的真空连接线（虚线，中性）。
         const prevLast = runs[ri][runs[ri].length - 1]
         const curFirst = run[0]
+        if (points[curFirst].gapBefore) return null
         const xm = (X(prevLast) + X(curFirst)) / 2
         // 标签置于连接线中段（而非顶部），避开左上角的 Y 轴刻度标签。
         const ym = (Y(points[prevLast].eq) + Y(points[curFirst].eq)) / 2

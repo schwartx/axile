@@ -390,6 +390,20 @@ fn needs_replay(
     fee: f64,
     channel: &str,
 ) -> Result<bool, AnalysisError> {
+    // The first later broker snapshot can confirm the previous missing observation.
+    if let Some(s) =
+        old.filter(|s| channel == "ctp" && s.invalid_assets > 0 && s.last_asset.is_none())
+    {
+        if let Some(id) = s.last_id {
+            let item = crate::fact_observation::ObservationReader::new(source)
+                .map_err(analysis::sql)?
+                .read(s.account_id, id)
+                .map_err(error)?;
+            if item.asset.is_some() {
+                return Ok(true);
+            }
+        }
+    }
     let mut reset = old.is_none_or(|s| {
         s.logic_version != analysis::LOGIC_VERSION
             || s.engine_version != ENGINE_VERSION

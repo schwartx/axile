@@ -7,6 +7,7 @@ use rusqlite::{params, Connection, OptionalExtension, Statement};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) struct ObservationReader<'a> {
+    connection: &'a Connection,
     header: Statement<'a>,
     target: Statement<'a>,
     snapshot: Statement<'a>,
@@ -25,6 +26,7 @@ pub(crate) struct ObservationReader<'a> {
 impl<'a> ObservationReader<'a> {
     pub(crate) fn new(connection: &'a Connection) -> rusqlite::Result<Self> {
         Ok(Self {
+            connection,
             header: connection.prepare(
                 "SELECT e.execution_id,e.created_at_us,e.execution_kind,i.id,i.curr_target_state,i.target_mode,
                     e.task_status IS 'TERMINATED', e.display_status IS 'FAILED' AND e.input_id IS NULL,
@@ -245,11 +247,20 @@ impl<'a> ObservationReader<'a> {
             .optional()
             .map_err(|error| error.to_string())?
             .flatten();
+        let mut asset = corrected_asset.or(asset);
+        if asset.is_none() && !self.originals && input_id.is_some() {
+            asset = crate::ctp_fees::reconstruction::equity(
+                self.connection,
+                account,
+                record,
+                created_at,
+            )?;
+        }
         Ok(Observation {
             id: record,
             execution_id,
             time: created_at,
-            asset: corrected_asset.or(asset).filter(|value| value.is_finite()),
+            asset: asset.filter(|value| value.is_finite()),
             carry_forward: failed_before_input && target.is_none() && target_weight.is_none(),
             target,
             target_weight,

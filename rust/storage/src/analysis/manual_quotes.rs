@@ -85,6 +85,8 @@ struct Repair {
     time: String,
     symbol: Option<String>,
     original: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reconstructed: Option<f64>,
     corrected: Option<f64>,
 }
 
@@ -116,6 +118,11 @@ fn rows(c: &Connection, state: &State) -> Result<Vec<Repair>, AnalysisError> {
             time: time.clone(),
             symbol: None,
             original: item.asset,
+            reconstructed: if item.asset.is_none() && state.trade_channel == "ctp" {
+                crate::ctp_fees::reconstruction::equity(c, state.account_id, item.id, item.time)?
+            } else {
+                None
+            },
             corrected: corrected.remove(&None),
         });
         let mut symbols = prices.remove(&item.id).unwrap_or_default();
@@ -128,6 +135,7 @@ fn rows(c: &Connection, state: &State) -> Result<Vec<Repair>, AnalysisError> {
                 record_id: item.id,
                 time: time.clone(),
                 original,
+                reconstructed: None,
                 corrected: corrected.remove(&symbol),
                 symbol,
             });
