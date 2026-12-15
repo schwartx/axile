@@ -1411,7 +1411,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         self._subscription_acks.clear()
         self._subscription_errors.clear()
         self._quotes.clear()
-        self._valuation_quotes.clear()
+        self._valuation_quotes = {}
         self._quote_rejections.clear()
         self._md_login.error = CtpRequestError(f"CTP 行情前置断开: {reason}")
         self._md_login.done.set()
@@ -1469,7 +1469,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             self._monitoring = False
             self._market_status = "disconnected"
             self._quotes.clear()
-            self._valuation_quotes.clear()
+            self._valuation_quotes = {}
             self._fail_waiters(self._connection_failure)
 
     def _require_active_connection(self):
@@ -1694,7 +1694,10 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
     @override
     def _verify_connection(self):
         with self._lock:
-            return self._ready and not self._closed and not self._invalid_reason and self._trader_connected
+            return self._trader_ready()
+
+    def _trader_ready(self) -> bool:
+        return self._ready and not self._closed and not self._invalid_reason and self._trader_connected
 
     def market_data_status(self) -> MarketDataStatus:
         """返回执行器行情会话的独立状态。"""
@@ -2081,24 +2084,20 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
 
     def estimate_equity(self) -> dict[str, object]:
         """监控线程只取已订阅的最新价，绝不等待行情或回查柜台。"""
-        if not self._lock.acquire(blocking=False):
-            return {"status": "busy"}
-        try:
-            basis = self._equity_basis
-            # 普通连接不查委托簿。展示基准只在同一连接且没有新报单、委托或成交时有效。
-            if not basis or basis[0] != self._position_events or not self._verify_connection():
-                return {"status": "refresh"}
-            if self._market_status != "ready":
-                return {"status": "quotes"}
-            assets = basis[1]
-            quotes = {p.symbol: self._valuation_quotes.get(p.symbol) for p in assets.positions}
-        finally:
-            self._lock.release()
+        basis = self._equity_basis
+        if not basis or basis[0] != self._position_events or not self._trader_ready():
+            return {"status": "refresh"}
+        if self._market_status != "ready":
+            return {"status": "quotes"}
 
+        # 行情按合约整条替换，断线时更换缓存。监控只复制引用，不占用报撤单的会话锁。
+        cache = self._valuation_quotes
+        quotes = cache.copy()
+        assets = basis[1]
         positions = []
         delta = 0.0
         for pos in assets.positions:
-            quote = quotes[pos.symbol]
+            quote = quotes.get(pos.symbol)
             if pos.extra.get("valuation_reference") or pos.market_value is None:
                 return {"status": "refresh"}
             if quote is None or self._fresh_valuation_quote_error(quote):
@@ -2119,7 +2118,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
                     "pnl": pnl,
                 }
             )
-        return {
+        result = {
             "status": "ok",
             "base": assets.total_asset,
             "available": assets.available_cash,
@@ -2127,6 +2126,13 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             "equity": assets.total_asset + delta,
             "positions": positions,
         }
+
+        # 计算期间可能收到委托、成交、资产刷新或断线，丢弃旧基准的结果。
+        if self._equity_basis is not basis or basis[0] != self._position_events or not self._trader_ready():
+            return {"status": "refresh"}
+        if self._market_status != "ready" or cache is not self._valuation_quotes:
+            return {"status": "quotes"}
+        return result
 
     def _query_account_observation(self, *, local: bool = False) -> tuple[object, list[object], bool]:
         """读取资金和持仓，保留原生账户观测。"""

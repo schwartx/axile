@@ -8,18 +8,20 @@ from collections.abc import AsyncGenerator, Callable
 from contextlib import aclosing
 from dataclasses import dataclass
 from typing import Literal, cast
+from uuid import uuid4
 
 import anyio
 from fastapi import Request
 from fastapi.responses import StreamingResponse
 from loguru import logger
 
+from axile.server.account_control.ipc import equity_samples, set_equity_accounts
 from axile.server.account_control.monitor import monitor
 from axile.server.connection_events import connection_frames, connection_hub
 from axile.server.execution.live import live_hub
 from axile.server.orders_live import orders_frames, orders_hub
 
-Topic = Literal["execution", "control", "connection", "orders", "time_check"]
+Topic = Literal["execution", "control", "connection", "orders", "time_check", "equity"]
 _QUEUE_SIZE = 32
 _CONTROL_TIMEOUT_SECONDS = 5.0
 
@@ -145,6 +147,37 @@ async def time_check_events() -> AsyncGenerator[StreamEvent, None]:
             first = False
 
 
+_equity_subscriptions: dict[str, tuple[int, set[int]]] = {}
+
+
+def _sync_equity_accounts() -> None:
+    set_equity_accounts({key for _, ids in _equity_subscriptions.values() for key in ids})
+
+
+def subscribe_equity(stream_id: str, version: int, account_ids: set[int]) -> None:
+    """只接受当前连接较新的选择，防止开关快速切换时旧请求覆盖新请求。"""
+    current = _equity_subscriptions.get(stream_id)
+    if current is not None and version > current[0]:
+        _equity_subscriptions[stream_id] = version, account_ids
+        _sync_equity_accounts()
+
+
+async def equity_events() -> AsyncGenerator[StreamEvent, None]:
+    """按页面选择推送估值，切换账户无需重连执行与委托流。"""
+    stream_id = uuid4().hex
+    _equity_subscriptions[stream_id] = 0, set()
+    try:
+        yield StreamEvent("equity.ready", stream_id)
+        while True:
+            await asyncio.sleep(1)
+            version, ids = _equity_subscriptions[stream_id]
+            if ids:
+                yield StreamEvent("equity.update", {"version": version, "data": equity_samples(ids)})
+    finally:
+        del _equity_subscriptions[stream_id]
+        _sync_equity_accounts()
+
+
 async def _forward(
     topic: Topic,
     source: Callable[[], AsyncGenerator[StreamEvent, None]],
@@ -155,6 +188,9 @@ async def _forward(
         try:
             async with aclosing(source()) as events:
                 async for event in events:
+                    # 估值只展示最新一帧，积压时给执行和委托事件让路。
+                    if event.name == "equity.update" and not queue.empty():
+                        continue
                     await queue.put(event)
         except Exception as exc:
             logger.exception("{} 实时订阅失败", topic)
@@ -163,7 +199,7 @@ async def _forward(
 
 
 async def merge_events(
-    topics: tuple[Topic, ...] = ("execution", "control", "connection", "orders", "time_check"),
+    topics: tuple[Topic, ...] = ("execution", "control", "connection", "orders", "time_check", "equity"),
     *,
     heartbeat_seconds: float = 15.0,
 ) -> AsyncGenerator[StreamEvent | None, None]:
@@ -174,6 +210,7 @@ async def merge_events(
         "connection": connection_events,
         "orders": orders_events,
         "time_check": time_check_events,
+        "equity": equity_events,
     }
     queue: asyncio.Queue[StreamEvent] = asyncio.Queue(maxsize=_QUEUE_SIZE)
     tasks = [asyncio.create_task(_forward(topic, sources[topic], queue)) for topic in topics]

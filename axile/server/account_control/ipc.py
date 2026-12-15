@@ -2,15 +2,14 @@
 
 from __future__ import annotations
 
-from collections import Counter
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import Callable
 from multiprocessing.connection import Connection
 from threading import Event, Lock, Thread
 from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
-from axile.executor.algorithms.utils.clock import clock_async_sleep, clock_now_ms
+from axile.executor.algorithms.utils.clock import clock_now_ms
 from axile.server.account_control import providers
 
 if TYPE_CHECKING:
@@ -18,7 +17,7 @@ if TYPE_CHECKING:
 
 _remotes: dict[int, RemoteMonitor] = {}
 _lock = Lock()
-_equity_viewers: Counter[int] = Counter()
+_equity_accounts: set[int] = set()
 
 
 def serve(
@@ -83,7 +82,7 @@ class RemoteMonitor:
     def _run(self) -> None:
         try:
             while not self.stop.is_set():
-                self.connection.send("equity" if _equity_viewers[self.account_id] else True)
+                self.connection.send("equity" if self.account_id in _equity_accounts else True)
                 while not self.connection.poll(0.2):
                     if self.stop.is_set():
                         return
@@ -133,21 +132,18 @@ def sample(account_id: int) -> tuple[dict[str, Any] | None, int, bool] | None:
     return remote.frame, remote.sampled_at_ms, dead
 
 
-async def equity_samples(account_ids: set[int]) -> AsyncGenerator[dict[int, dict[str, object] | None], None]:
-    """同账户的所有可见页面共享每秒一次的独立监控采样。"""
-    _equity_viewers.update(account_ids)
-    try:
-        while True:
-            now = clock_now_ms()
-            with _lock:
-                remotes = {key: _remotes.get(key) for key in account_ids}
-            yield {
-                key: remote.equity if remote and not remote.failed and now - remote.sampled_at_ms < 3000 else None
-                for key, remote in remotes.items()
-            }
-            await clock_async_sleep(1)
-    finally:
-        _equity_viewers.subtract(account_ids)
-        for key in account_ids:
-            if not _equity_viewers[key]:
-                del _equity_viewers[key]
+def set_equity_accounts(account_ids: set[int]) -> None:
+    """订阅变更时整体替换，监控线程只读。"""
+    global _equity_accounts
+    _equity_accounts = account_ids
+
+
+def equity_samples(account_ids: set[int]) -> dict[int, dict[str, object] | None]:
+    """读取共享监控的最新估值，浏览器订阅不触发 IPC。"""
+    now = clock_now_ms()
+    with _lock:
+        remotes = {key: _remotes.get(key) for key in account_ids}
+    return {
+        key: remote.equity if remote and not remote.failed and now - remote.sampled_at_ms < 3000 else None
+        for key, remote in remotes.items()
+    }

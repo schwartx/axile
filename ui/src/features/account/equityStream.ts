@@ -1,3 +1,4 @@
+import { apiSend } from '@/lib/api/client'
 import type { Position } from '@/types/api'
 
 export interface EstimatedPosition extends Position {
@@ -19,32 +20,44 @@ export interface Estimate {
   positions: EstimatedPosition[]
 }
 
-export type Sample = Estimate | { status: 'refresh' | 'quotes' | 'busy' } | null
+export type Sample = Estimate | { status: 'refresh' | 'quotes' } | null
 type Listener = (value: Sample) => void
 const listeners = new Map<number, Set<Listener>>()
-let stream: EventSource | null = null
+let streamId: string | null = null
+let version = 0
+let selected: string | null = ''
+let retry: number | undefined
 
-// 一次渲染挂载的多张账户卡共用一条 SSE，避免占满浏览器同源连接。
+// 挂载多张卡片只提交一次选择。切换估值不关闭业务流，也不重建执行状态。
 function sync() {
-  const query = new URLSearchParams()
-  for (const id of listeners.keys()) query.append('account_id', String(id))
-  const url = new URL('/api/v1/events/equity-estimates?' + query, location.origin).href
-  const active = !document.hidden && listeners.size > 0
-  if (active && stream?.url === url) return
-  stream?.close()
-  stream = null
-  const clear = () => listeners.forEach(group => group.forEach(receive => receive(null)))
-  if (!active) return clear()
-  const source = new EventSource(url)
-  stream = source
-  source.onerror = () => { if (stream === source) clear() }
-  source.onmessage = event => {
-    if (stream !== source) return
-    const data: Record<number, Sample> = JSON.parse(event.data)
-    for (const [id, group] of listeners) {
-      const sample = data[id]
-      if (sample && sample.status !== 'busy') group.forEach(receive => receive(sample))
-    }
+  if (!streamId) return
+  const ids = [...listeners.keys()]
+  const key = ids.join(',')
+  if (key === selected) return
+  selected = key
+  window.clearTimeout(retry)
+  const id = streamId
+  const revision = ++version
+  void apiSend('PUT', `/events/stream/${id}/equity?version=${revision}`, ids).catch(() => {
+    if (id !== streamId || revision !== version) return
+    selected = null
+    retry = window.setTimeout(sync, 1000)
+  })
+}
+
+export function bindEquityStream(id: string | null) {
+  window.clearTimeout(retry)
+  streamId = id
+  version = 0
+  selected = ''
+  for (const group of listeners.values()) group.forEach(receive => receive(null))
+  queueMicrotask(sync)
+}
+
+export function applyEquityFrame(frame: { version: number; data: Record<number, Sample> }) {
+  if (!streamId || version !== frame.version) return
+  for (const [id, group] of listeners) {
+    group.forEach(receive => receive(frame.data[id] ?? null))
   }
 }
 
@@ -52,12 +65,10 @@ export function subscribeEstimate(accountId: number, receive: Listener) {
   const group = listeners.get(accountId) ?? new Set<Listener>()
   group.add(receive)
   listeners.set(accountId, group)
-  document.addEventListener('visibilitychange', sync)
   queueMicrotask(sync)
   return () => {
     group.delete(receive)
     if (!group.size) listeners.delete(accountId)
-    if (!listeners.size) document.removeEventListener('visibilitychange', sync)
     queueMicrotask(sync)
   }
 }

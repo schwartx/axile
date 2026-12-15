@@ -741,10 +741,16 @@ def _handle_worker_request(
 
 def _sample_equity(state: _WorkerBackendState) -> dict[str, object] | None:
     """只在常驻连接空闲时采样，执行不等待估值。"""
-    if state.request_active or state.active_execution_id or state.disconnected:
+    executor = state.executor
+
+    def idle() -> bool:
+        return not state.request_active and state.active_execution_id is None and not state.disconnected
+
+    estimate = getattr(executor, "estimate_equity", None)
+    if not estimate or not idle():
         return None
-    estimate = getattr(state.executor, "estimate_equity", None)
-    return estimate() if estimate else None
+    sample = estimate()
+    return sample if idle() and state.executor is executor else None
 
 
 def _run_termination_control_loop(connection: Connection, state: _WorkerBackendState) -> None:
