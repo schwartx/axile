@@ -6,6 +6,7 @@ import { AccessibilitySwitch } from '@/components/ui/AccessibilitySwitch'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { cardPerformance, currentEquity } from '@/features/dashboard/performance'
 import { shanghaiDay } from '@/features/history/costs'
+import { useLiveConnection } from '@/stores/liveConnection'
 import type { AccountDashboardItem } from '@/types/api'
 
 const usePreferences = create<Record<number, boolean>>(() => ({}))
@@ -19,24 +20,39 @@ const help = '每秒根据已订阅行情估算权益，不额外查询柜台。
 export function useEquityEstimate(accountId: number, ctp: boolean, ready: boolean, busy: boolean) {
   const id = useId()
   const enabled = usePreferences(state => state[accountId] ?? (ctp && initialPreference(accountId)))
-  const [sample, setSample] = useState<Sample>(null)
-  const active = ctp && enabled && ready && !busy
+  const connected = useLiveConnection(state => state.connected)
+  const [frame, setFrame] = useState<{ accountId: number; estimate: Estimate | null; status: NonNullable<Sample>['status'] | null } | null>(null)
+  const display = ctp && enabled && !busy && (ready || !connected)
   useEffect(() => {
-    if (!active) return
+    if (!display) {
+      setFrame(null)
+      return
+    }
+    // 页面隐藏会断开事件流。重连期间只保留同一账户的展示值，不沿用连接状态。
+    const markStale = () => setFrame(last => last?.estimate ? { ...last, status: null } : null)
+    if (!ready) {
+      markStale()
+      return
+    }
     let timer: number
-    const clear = () => setSample(null)
     const unsubscribe = subscribeEstimate(accountId, next => {
       window.clearTimeout(timer)
-      setSample(next)
-      timer = window.setTimeout(clear, 3500)
+      setFrame(last => ({
+        accountId,
+        estimate: next?.status === 'ok' ? next : next?.status === 'refresh' || last?.accountId !== accountId ? null : last.estimate,
+        status: next?.status ?? null,
+      }))
+      timer = window.setTimeout(markStale, 3500)
     })
-    return () => { window.clearTimeout(timer); unsubscribe(); clear() }
-  }, [active, accountId])
+    return () => { window.clearTimeout(timer); unsubscribe() }
+  }, [display, ready, accountId])
 
-  const estimate = active && sample?.status === 'ok' ? sample : null
-  const waiting = active && (!sample || sample.status === 'quotes')
-  const reason = !ready ? '未连接' : busy ? '操作中暂停' : sample?.status === 'refresh' ? '请刷新资产'
-    : sample?.status === 'quotes' ? '等待行情' : '等待估值'
+  const current = display && frame?.accountId === accountId ? frame : null
+  const estimate = current?.estimate ?? null
+  const stale = estimate && (!ready || current?.status !== 'ok')
+  const waiting = display && ready && (!current?.status || current.status === 'quotes')
+  const reason = stale ? '上次估值 · 待更新' : !ready ? '未连接' : busy ? '操作中暂停' : current?.status === 'refresh' ? '请刷新资产'
+    : current?.status === 'quotes' ? '等待行情' : '等待估值'
   const toggle = ctp && <>
     <span className="inline-flex items-center gap-1">
       <AccessibilitySwitch compact checked={enabled} labelledBy={id} describedBy={id + '-help'} onChange={value => {
@@ -52,7 +68,7 @@ export function useEquityEstimate(accountId: number, ctp: boolean, ready: boolea
         </button>
       </Tooltip>
     </span>
-    {enabled && !estimate && <span className={waiting ? 'opacity-85 motion-safe:animate-pulse' : undefined}>{reason}</span>}
+    {enabled && (!estimate || stale) && <span className={waiting ? 'opacity-85 motion-safe:animate-pulse' : undefined}>{reason}</span>}
   </>
   return { estimate, toggle, estimateEnabled: ctp && enabled }
 }
