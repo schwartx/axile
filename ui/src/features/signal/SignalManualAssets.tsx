@@ -130,7 +130,7 @@ export function SignalManualAssets({ value, errors, onChange, stockFollow, domes
         </div>
       </div>
     </section>
-    {contracts && <SignalContractRules value={value} onChange={onChange} domestic={domestic} error={errors?.followContracts} />}
+    {contracts && <SignalContractRules value={value} onChange={onChange} domestic={domestic} error={errors?.contractSettings} />}
     <section aria-label="持仓设置" className="border-t border-line pt-5">
       <div className="flex min-h-10 flex-wrap items-center justify-between gap-x-5 gap-y-3">
         <div className="space-y-1.5">

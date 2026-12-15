@@ -75,10 +75,9 @@ class ContractSimulation:
         """先取本轮持仓和目标的参数，再取行情，组合筛选过的其他标的不查询费率。"""
         if not symbols:
             return
-        if self.config.follow_account_id is not None:
-            missing = [symbol for symbol in symbols if symbol not in self.parameters]
-            for batch in batched(missing, QUERY_BATCH_SIZE):
-                self.parameters.update(self.queries.market.contract_parameters(list(batch)))
+        missing = [symbol for symbol in symbols if symbol not in self.parameters]
+        for batch in batched(missing, QUERY_BATCH_SIZE):
+            self.parameters.update(self.queries.market.contract_parameters(list(batch)))
         self.queries.get_market_data(symbols)
 
     def _opening(self, assets: UnifiedAccountAssets, anchors: dict[str, float]) -> dict:
@@ -115,12 +114,9 @@ class ContractSimulation:
         if adapter is None:
             raise ValueError(f"{symbol} 渠道不支持合约模拟")
         extra = quote.extra
-        if self.config.follow_account_id is not None:
-            params = self.parameters.get(symbol)
-        else:
-            params = self.config.follow_contracts.get(symbol, extra.get("follow_rules"))
+        params = self.parameters.get(symbol)
         if not params:
-            raise ValueError(f"{symbol} 缺少保证金和费率，请在跟随设置中选择参数账户")
+            raise ValueError(f"{symbol} 未从所选账户读到保证金和费率")
         params = self._options(params)
         try:
             rules = adapter(symbol, extra, params)
@@ -149,10 +145,8 @@ class ContractSimulation:
         config = self.config
         values = dict(params)
         if self.plugin.descriptor.market == "ctp":
-            if config.follow_today_first is not None:
-                values["today_first"] = config.follow_today_first
-            if config.follow_single_margin is not None:
-                values["single_side_margin"] = config.follow_single_margin
+            values["today_first"] = config.follow_today_first
+            values["single_side_margin"] = config.follow_single_margin
         else:
             if config.follow_margin_mode != "account":
                 values["isolated"] = config.follow_margin_mode == "isolated"

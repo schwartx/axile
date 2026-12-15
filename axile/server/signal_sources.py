@@ -25,13 +25,18 @@ async def _source(account_id: int, channel: str) -> AccountSnapshot:
     return account
 
 
-def _parameter_channel(market: str) -> str:
+async def _parameter_account(config: SignalAccountConfig, market: str) -> AccountSnapshot | None:
+    if not config.follow_target:
+        return None
     descriptor = signal_market_descriptor(market)
-    if descriptor.market == "ctp":
-        return "ctp"
-    if get_channel(descriptor.channel).signal_parameters is None:
+    if descriptor.market == "ashare":
+        return None
+    if config.follow_account_id is None:
+        raise ValueError("请选择合约参数账户")
+    channel = "ctp" if descriptor.market == "ctp" else descriptor.channel
+    if channel != "ctp" and get_channel(channel).signal_parameters is None:
         raise ValueError("该市场不支持从账户读取合约参数")
-    return descriptor.channel
+    return await _source(config.follow_account_id, channel)
 
 
 async def validate_signal_sources(config: SignalAccountConfig, market: str) -> None:
@@ -39,8 +44,7 @@ async def validate_signal_sources(config: SignalAccountConfig, market: str) -> N
     source = config.quote_source
     if source.kind == "ctp" and source.account_id is not None:
         await _source(source.account_id, "ctp")
-    if config.follow_target and config.follow_account_id is not None:
-        await _source(config.follow_account_id, _parameter_channel(market))
+    await _parameter_account(config, market)
 
 
 async def signal_market_config(
@@ -105,9 +109,9 @@ async def _parameters(account: AccountSnapshot, symbols: list[str]) -> dict[str,
 
 async def signal_contract_reader(config: SignalAccountConfig, market: str) -> ContractReader | None:
     """把所选账户绑定到本轮只读回调。子进程只能提交合约代码。"""
-    if not config.follow_target or config.follow_account_id is None:
+    account = await _parameter_account(config, market)
+    if account is None:
         return None
-    account = await _source(config.follow_account_id, _parameter_channel(market))
     loop = asyncio.get_running_loop()
 
     def read(symbols: list[str], remaining: float) -> dict[str, dict]:

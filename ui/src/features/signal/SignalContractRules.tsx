@@ -40,8 +40,6 @@ function MarginSettings({ value, onChange }: Pick<Props, 'value' | 'onChange'>) 
 }
 
 function FuturesSettings({ value, onChange }: Pick<Props, 'value' | 'onChange'>) {
-  const saved = !value.followAccountId && Object.keys(value.followContracts).length > 0
-  const inherit = saved ? [{ value: 'saved' as const, label: '按合约' }] : []
   return <>
     {value.followAccountId != null && <Row label="取数与计算超时" hint="首次查询受柜台限频">
       <DurationInput ariaLabel="取数与计算超时" value={value.executionTimeout} min={1} step={30} size="sm"
@@ -49,22 +47,20 @@ function FuturesSettings({ value, onChange }: Pick<Props, 'value' | 'onChange'>)
     </Row>}
     <Row label="平仓顺序">
       <Segmented radio size="sm" ariaLabel="平仓顺序"
-        value={saved && value.followTodayFirst === null ? 'saved' : value.followTodayFirst ? 'today' : 'previous'}
-        options={[...inherit, { value: 'previous', label: '先平昨' }, { value: 'today', label: '先平今' }]}
-        onChange={mode => onChange({ followTodayFirst: mode === 'saved' ? null : mode === 'today' })} />
+        value={value.followTodayFirst ? 'today' : 'previous'}
+        options={[{ value: 'previous', label: '先平昨' }, { value: 'today', label: '先平今' }]}
+        onChange={mode => onChange({ followTodayFirst: mode === 'today' })} />
     </Row>
     {value.followHedge && <Row label="双向保证金">
       <Segmented radio size="sm" ariaLabel="双向保证金"
-        value={saved && value.followSingleMargin === null ? 'saved' : value.followSingleMargin ? 'single' : 'both'}
-        options={[...inherit, { value: 'both', label: '双向相加' }, { value: 'single', label: '取较大一侧' }]}
-        onChange={mode => onChange({ followSingleMargin: mode === 'saved' ? null : mode === 'single' })} />
+        value={value.followSingleMargin ? 'single' : 'both'}
+        options={[{ value: 'both', label: '双向相加' }, { value: 'single', label: '取较大一侧' }]}
+        onChange={mode => onChange({ followSingleMargin: mode === 'single' })} />
     </Row>}
   </>
 }
 
 export function SignalContractRules({ value, onChange, error, domestic }: Props) {
-  const count = Object.keys(value.followContracts).length
-  const alternative = count ? `已保存的参数（${count}）` : value.quoteKind === 'custom' ? '由行情函数提供' : undefined
   const help = domestic
     ? '计算时复用 CTP 账户，按持仓和目标自动查询保证金与手续费。已有合约资料直接复用，缺失时自动补查。主动断开的账户需手动重连。'
     : '按合约沿用参数账户的设置。合约杠杆决定模拟保证金，组合杠杆决定目标仓位。设置只影响模拟，持仓期间请保持保证金模式不变。'
@@ -80,7 +76,7 @@ export function SignalContractRules({ value, onChange, error, domestic }: Props)
     </div>
     <Row label="参数账户" hint="只读查询" top>
       <SignalAccountPicker label="合约参数账户" channel={domestic ? 'ctp' : value.quoteChannel}
-        accountId={value.followAccountId} alternative={alternative} showConnection={domestic}
+        accountId={value.followAccountId} showConnection={domestic}
         onChange={followAccountId => onChange({ followAccountId })} />
     </Row>
     <Row label="持仓模式">

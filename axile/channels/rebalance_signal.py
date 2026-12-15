@@ -1,9 +1,8 @@
 """调仓信号渠道的账户配置与静态能力。"""
 
 from dataclasses import dataclass, field
-from decimal import Decimal
 from math import isfinite
-from typing import Any, Literal, NotRequired, TypedDict
+from typing import Literal, NotRequired, TypedDict
 
 from axile.channels.contracts import (
     ChannelAccountForm,
@@ -158,25 +157,12 @@ class SignalAccountConfig(BaseAccountConfig):
     follow_target: bool = False
     follow_fee_bps: float = 5
     follow_hedge: bool = False
-    follow_contracts: dict[str, dict[str, Any]] = field(default_factory=dict)
     follow_account_id: int | None = None
     follow_margin_mode: Literal["account", "cross", "isolated"] = "account"
     follow_leverage: int | None = None
-    follow_today_first: bool | None = None
-    follow_single_margin: bool | None = None
+    follow_today_first: bool = False
+    follow_single_margin: bool = False
     quote_source: SignalQuoteSource
-
-    @classmethod
-    def prepare(cls, config: dict[str, object]) -> dict[str, object]:
-        """将已保存的小数费率转换为基点。"""
-        if "follow_fee_rate" not in config:
-            return config
-        normalized = config.copy()
-        rate = normalized.pop("follow_fee_rate")
-        if type(rate) in (int, float):
-            rate = float(Decimal(str(rate)) * 10_000)
-        normalized.setdefault("follow_fee_bps", rate)
-        return normalized
 
     def validate(self) -> None:
         """校验所选账户数据来源。"""

@@ -48,7 +48,6 @@ export interface SignalAssetSnapshot {
 }
 
 type MarginMode = 'account' | 'cross' | 'isolated'
-type ContractParameters = Record<string, Record<string, unknown>>
 
 export interface SignalConfig {
   manual_assets: SignalAssetSnapshot | null
@@ -56,12 +55,11 @@ export interface SignalConfig {
   follow_target?: boolean
   follow_fee_bps?: number
   follow_hedge?: boolean
-  follow_contracts?: ContractParameters
   follow_account_id?: number | null
   follow_margin_mode?: MarginMode
   follow_leverage?: number | null
-  follow_today_first?: boolean | null
-  follow_single_margin?: boolean | null
+  follow_today_first?: boolean
+  follow_single_margin?: boolean
   quote_source: SignalQuoteSource
 }
 
@@ -90,13 +88,12 @@ export interface SignalDraft {
   followTarget: boolean
   followFeeBps: string
   followHedge: boolean
-  followContracts: ContractParameters
   followAccountId: number | null
   executionTimeout: string
   followMarginMode: MarginMode
   followLeverage: string | null
-  followTodayFirst: boolean | null
-  followSingleMargin: boolean | null
+  followTodayFirst: boolean
+  followSingleMargin: boolean
   quoteChannel: string
   quoteAccountId: number | null
   positions: PositionDraft[]
@@ -123,8 +120,8 @@ export function signalEquityPatch(draft: SignalDraft, equity: string): Partial<S
 export const initialSignalDraft: SignalDraft = {
   mode: 'manual', equity: '', cash: '', currency: 'CNY', positionsKnown: false, followTarget: true, followFeeBps: '5', followHedge: false, positions: [],
   // 首次查询百余份合约的规格、保证金和手续费需共用柜台限频。
-  executionTimeout: '1200', followContracts: {}, followAccountId: null, followMarginMode: 'account', followLeverage: null,
-  followTodayFirst: null, followSingleMargin: null, quoteChannel: '', quoteAccountId: null,
+  executionTimeout: '1200', followAccountId: null, followMarginMode: 'account', followLeverage: null,
+  followTodayFirst: false, followSingleMargin: false, quoteChannel: '', quoteAccountId: null,
   accountCode: `from axile.channels.rebalance_signal import SignalAccountContext
 
 def fetch_account(_context: SignalAccountContext) -> dict[str, object]:
@@ -186,16 +183,8 @@ def fetch_quotes(symbols: list[str]) -> dict[str, UnifiedPriceData]:
 `,
 }
 
-const previousAccountExample = `def fetch_account(context):
-    # 返回权益、可用资金、币种和可选持仓。
-    raise NotImplementedError("请提供账户数据源")`
-
-export function refreshSignalAccountExample(code: string): string {
-  return code.trim() === previousAccountExample ? initialSignalDraft.accountCode : code
-}
-
 export function isSignalAccountExample(code: string): boolean {
-  return refreshSignalAccountExample(code).trim() === initialSignalDraft.accountCode.trim()
+  return code.trim() === initialSignalDraft.accountCode.trim()
 }
 
 export function configToSignalDraft(config: SignalConfig): SignalDraft {
@@ -206,12 +195,11 @@ export function configToSignalDraft(config: SignalConfig): SignalDraft {
     mode: config.account_code == null ? 'manual' : 'function',
     followTarget: config.follow_target ?? false,
     followHedge: config.follow_hedge ?? false,
-    followContracts: config.follow_contracts ?? {},
     followAccountId: config.follow_account_id ?? null,
     followMarginMode: config.follow_margin_mode ?? 'account',
     followLeverage: config.follow_leverage == null ? null : String(config.follow_leverage),
-    followTodayFirst: config.follow_today_first ?? null,
-    followSingleMargin: config.follow_single_margin ?? null,
+    followTodayFirst: config.follow_today_first ?? false,
+    followSingleMargin: config.follow_single_margin ?? false,
     followFeeBps: config.follow_fee_bps == null ? initialSignalDraft.followFeeBps : String(config.follow_fee_bps),
     equity: manual ? String(manual.total_asset) : '',
     cash: manual ? String(manual.available_cash) : '',
@@ -313,7 +301,7 @@ export interface SignalAccountErrors {
   accountCode?: string
   equity?: string
   followFeeBps?: string
-  followContracts?: string
+  contractSettings?: string
   cash?: string
   currency?: string
   positions?: Record<string, SignalPositionErrors>
@@ -328,14 +316,14 @@ export function signalAccountErrors(draft: SignalDraft, market?: string): Signal
   const followLedger = market === 'A股' && draft.followTarget
   if (!followLedger && !Number.isFinite(amount(draft.equity))) errors.equity = '请填写有效的账户权益'
   if (draft.followTarget && !followLedger) {
-    if (draft.followAccountId == null && !Object.keys(draft.followContracts).length && draft.quoteKind !== 'custom') {
-      errors.followContracts = '请选择合约参数账户，或关闭跟随目标'
+    if (draft.followAccountId == null) {
+      errors.contractSettings = '请选择合约参数账户，或关闭跟随目标'
     }
     if (market === '期货' && draft.followAccountId != null && executionTimeoutError(draft.executionTimeout)) {
-      errors.followContracts = '取数与计算超时须为正整数秒'
+      errors.contractSettings = '取数与计算超时须为正整数秒'
     }
     if (draft.followLeverage !== null && (!Number.isSafeInteger(Number(draft.followLeverage)) || Number(draft.followLeverage) < 1)) {
-      errors.followContracts = '合约杠杆须为正整数'
+      errors.contractSettings = '合约杠杆须为正整数'
     }
   }
   if ((!draft.followTarget || followLedger) && !Number.isFinite(amount(draft.cash))) errors.cash = '请填写有效的可用资金'
@@ -366,7 +354,7 @@ export function signalAccountErrors(draft: SignalDraft, market?: string): Signal
 export function signalAccountConfig(draft: SignalDraft, market?: string): Omit<SignalConfig, 'quote_source'> {
   const errors = signalAccountErrors(draft, market)
   const firstPosition = Object.values(errors.positions ?? {})[0]
-  const error = errors.accountCode ?? errors.equity ?? errors.cash ?? errors.currency ?? errors.followFeeBps ?? errors.followContracts ?? Object.values(firstPosition ?? {})[0]
+  const error = errors.accountCode ?? errors.equity ?? errors.cash ?? errors.currency ?? errors.followFeeBps ?? errors.contractSettings ?? Object.values(firstPosition ?? {})[0]
   if (error) throw new Error(error)
   if (draft.mode === 'function') return { manual_assets: null, account_code: draft.accountCode, follow_target: false }
   const positions = draft.positionsKnown ? draft.positions.map((row) => ({
@@ -381,7 +369,6 @@ export function signalAccountConfig(draft: SignalDraft, market?: string): Omit<S
     follow_target: draft.followTarget,
     ...(contracts ? {
       follow_hedge: draft.followHedge,
-      follow_contracts: draft.followContracts,
       follow_account_id: draft.followAccountId,
       follow_margin_mode: draft.followMarginMode,
       follow_leverage: draft.followLeverage == null ? null : Number(draft.followLeverage),

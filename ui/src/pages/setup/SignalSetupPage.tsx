@@ -1,5 +1,5 @@
 import { CircleHelp } from 'lucide-react'
-import { useLayoutEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useLocation } from 'react-router'
 import { ConnectionField } from '@/components/ui/ConnectionField'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
@@ -21,7 +21,7 @@ import { SignalLeverageFields } from '@/features/signal/SignalLeverageFields'
 import { SignalNotificationSetup, type SignalNotificationMode } from '@/features/signal/SignalNotificationSetup'
 import { SignalSources } from '@/features/signal/SignalSources'
 import { SIGNAL_NOTIFICATION_EXAMPLE } from '@/features/signal/signalNotificationExample'
-import { initialSignalDraft, refreshSignalAccountExample, SIGNAL_CHANNEL, signalAccountErrors, signalConfig, signalQuoteErrors, signalQuoteOptions, type SignalDraft } from '@/features/signal/signalData'
+import { initialSignalDraft, SIGNAL_CHANNEL, signalAccountErrors, signalConfig, signalQuoteErrors, signalQuoteOptions, type SignalDraft } from '@/features/signal/signalData'
 import { createAccount } from '@/lib/api/accounts'
 import { useRemountFade } from '@/lib/viewTransition'
 import { useChannelCatalogStore } from '@/stores/channels'
@@ -60,15 +60,6 @@ export function SignalSetupPage() {
   const [portfolioId, setPortfolioId] = useState<number | null>(null)
   const [data, setData] = useState(initialSignalDraft)
   const parameterName = useDomainStore(state => state.accounts?.find(item => item.account_id === data.followAccountId)?.name)
-  useLayoutEffect(() => {
-    const accountCode = refreshSignalAccountExample(data.accountCode)
-    if (accountCode !== data.accountCode) {
-      setData((draft) => ({
-        ...draft,
-        accountCode: refreshSignalAccountExample(draft.accountCode),
-      }))
-    }
-  }, [data.accountCode])
   const [showQuoteErrors, setShowQuoteErrors] = useState(false)
   const [showAccountErrors, setShowAccountErrors] = useState(false)
   const schedule = descriptor?.schedule
@@ -263,7 +254,7 @@ export function SignalSetupPage() {
             </>}
             {data.mode === 'manual' && data.followTarget && market !== 'A股' && <>
               <dt>参数账户</dt>
-              <dd>{parameterName ?? '由行情函数提供'}</dd>
+              <dd>{parameterName}</dd>
               {market === '期货' ? <>
                 <dt>平仓顺序</dt>
                 <dd>{data.followTodayFirst ? '先平今' : '先平昨'}</dd>

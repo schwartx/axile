@@ -41,7 +41,7 @@ export function SignalAssetsSetup({ editorOnly, functionEntry, value, errors, sh
         <dd className="text-right">{incompleteFunds ? '待补全' : '资金字段已填写'}</dd>
         {value.followTarget && !stockFollow && <>
           <dt className="text-ink-2">合约参数</dt>
-          <dd className="text-right">{errors.followContracts ? '待完善' : value.followAccountId != null ? '按需读取' : Object.keys(value.followContracts).length ? '使用已存参数' : '由行情函数提供'}</dd>
+          <dd className="text-right">{errors.contractSettings ? '待完善' : '按需读取'}</dd>
         </>}
         <dt className="text-ink-2">{value.followTarget ? '起始持仓' : '实际持仓'}</dt>
         <dd className="text-right">{positionSummary}</dd>
