@@ -34,6 +34,7 @@ export function useEquityEstimate(accountId: number, ctp: boolean, ready: boolea
   }, [active, accountId])
 
   const estimate = active && sample?.status === 'ok' ? sample : null
+  const waiting = active && (!sample || sample.status === 'quotes')
   const reason = !ready ? '未连接' : busy ? '操作中暂停' : sample?.status === 'refresh' ? '请刷新资产'
     : sample?.status === 'quotes' ? '等待行情' : '等待估值'
   const toggle = ctp && <>
@@ -51,7 +52,7 @@ export function useEquityEstimate(accountId: number, ctp: boolean, ready: boolea
         </button>
       </Tooltip>
     </span>
-    {enabled && !estimate && <span>{reason}</span>}
+    {enabled && !estimate && <span className={waiting ? 'opacity-85 motion-safe:animate-pulse' : undefined}>{reason}</span>}
   </>
   return { estimate, toggle, estimateEnabled: ctp && enabled }
 }
