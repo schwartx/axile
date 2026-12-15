@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Depends, HTTPException, Path, Response
 from msgspec import Meta
 
+from axile.channels import get_channel
 from axile.common.serialization import to_payload
 from axile.executor.algorithms.utils.clock import clock_now, clock_now_iso
 from axile.server._native import _core
@@ -19,6 +20,7 @@ from axile.server.api.routes.account_support import _get_account_snapshot_or_404
 from axile.server.connection_state import connection_config_key
 from axile.server.core.db import database_path
 from axile.server.db.models.performance import RangeKey
+from axile.server.income_statements import SHANGHAI, income_operation, preview_income
 from axile.server.native_store import native_operation
 from axile.server.performance_analysis import enqueue
 from axile.server.performance_details import CostQuery, CostSelection
@@ -142,19 +144,36 @@ def _settlement_days(start: date) -> list[str]:
 async def get_repairs(account_id: AccountId, query: Annotated[AnalysisQuery, Depends(query_params(AnalysisQuery))]):
     """按需读取可修正的历史行情、账户资产和手续费。"""
     result = await _query(account_id, "repairs", **to_payload(query))
-    start = result.pop("settlement_start")
-    result["settlement_days"] = _settlement_days(date.fromisoformat(start)) if start else []
-    if result["trades"] is not None:
-        account = await _get_account_snapshot_or_404(account_id)
-        preview = _SettlementPreview(
-            query.version,
-            query.range,
-            set(result["settlement_days"]),
-            connection_config_key(account.trade_channel, account.account_config),
-        )
-        _statements[account_id] = preview
-        result["preview_id"] = preview.id
+    start = date.fromisoformat(result.pop("settlement_start"))
+    channel = result.pop("channel")
+    result["settlement_days"] = []
+    try:
+        plugin = get_channel(channel)
+    except KeyError:
+        return result
+    history_start = plugin.income_history_start
+    if result["trades"] is None and not history_start:
+        return result
+    account = await _get_account_snapshot_or_404(account_id)
+    config_key = connection_config_key(account.trade_channel, account.account_config)
+    currency = None
+    if history_start:
+        now = clock_now(tz=SHANGHAI)
+        first = max(start, history_start(now))
+        remote = {(now.date() - timedelta(days=i + 1)).isoformat() for i in range((now.date() - first).days)}
+        cached = await income_operation(account_id, config_key, "days")
+        local = [row["day"] for row in cached if row["day"] >= start.isoformat()]
+        result["local_days"] = local
+        result["settlement_days"] = sorted(remote.union(local), reverse=True)
+        result["income_statement"] = True
+        result["remote_start"] = first.isoformat()
+        currency = plugin.descriptor.currency
+    else:
+        result["settlement_days"] = _settlement_days(start)
         result["local_days"], _ = await local_statement_days(account)
+    preview = _SettlementPreview(query.version, query.range, set(result["settlement_days"]), config_key, currency)
+    _statements[account_id] = preview
+    result["preview_id"] = preview.id
     return result
 
 
@@ -164,6 +183,7 @@ class _SettlementPreview:
     range: RangeKey
     days: set[str]
     config_key: str
+    income_currency: str | None
     id: str = field(default_factory=lambda: uuid4().hex)
     items: dict[str, dict] = field(default_factory=dict)
 
@@ -184,6 +204,7 @@ class StatementQuery(AnalysisQuery):
 
     day: str
     preview_id: str
+    refresh: bool = False
 
 
 @router.post("/analysis/{account_id}/settlement-preview", response_model=None)
@@ -194,6 +215,25 @@ async def settlement_preview(
     preview = _preview(account_id, body, body.preview_id)
     if body.day not in preview.days:
         raise HTTPException(422, detail="交易日不在当前绩效范围")
+    if preview.income_currency:
+        account = await _get_account_snapshot_or_404(account_id)
+        if connection_config_key(account.trade_channel, account.account_config) != preview.config_key:
+            raise HTTPException(409, detail="账户配置已变化，请重新核对")
+        data = await preview_income(
+            account,
+            preview.config_key,
+            preview.income_currency,
+            day=body.day,
+            version=body.version,
+            range_key=body.range,
+            refresh=body.refresh,
+        )
+        entries = data.pop("items")
+        for item in entries:
+            item["id"] = uuid4().hex
+            if item["selectable"] or item.get("undo"):
+                preview.items[item["id"]] = item
+        return {**data, "items": [], "income": entries}
     result = await query_settlement_statement(account_id, response, date.fromisoformat(body.day))
     docs = cast(list[dict], result["documents"])
     if not docs:

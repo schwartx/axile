@@ -230,6 +230,9 @@ def _handle_account_read(
                     "query_settlement_info": ctp.query_settlement_info,
                 }[request.command]
                 output = query(str(request.payload["argument"]))
+        elif request.command == "get_income_statement":
+            entries = cast(AbstractExecutor, executor).get_income_statement(str(request.payload["day"]))
+            output = {"rows": [to_payload(entry, mode="json") for entry in entries]}
         elif request.command == "get_account_cash_flows":
             flows = cast(AbstractExecutor, executor).get_account_cash_flows()
             output = {"rows": [to_payload(flow, mode="json") for flow in flows]}
@@ -714,6 +717,7 @@ def _handle_worker_request(
     if request.command in {
         "get_account_assets",
         "get_account_cash_flows",
+        "get_income_statement",
         "query_margin_rates",
         "query_commission_rates",
         "query_settlement_info",

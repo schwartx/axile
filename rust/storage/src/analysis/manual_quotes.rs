@@ -164,16 +164,10 @@ pub(super) fn repairs(c: &Connection, state: &State) -> Result<Value, AnalysisEr
     } else {
         None
     };
-    let start = if trades.is_some() {
-        Some(
-            time_us::local_datetime(range_start(c, state)?)
-                .map_err(|e| failure("ANALYSIS_TIME", e))?
-                .date(),
-        )
-    } else {
-        None
-    };
-    Ok(json!({"rows":rows,"trades":trades,"settlement_start":start}))
+    let start = time_us::local_datetime(range_start(c, state)?)
+        .map_err(|e| failure("ANALYSIS_TIME", e))?
+        .date();
+    Ok(json!({"rows":rows,"trades":trades,"settlement_start":start,"channel":state.trade_channel}))
 }
 
 fn fee_rows(
@@ -313,7 +307,11 @@ pub(crate) fn save(path: &str, q: &Value) -> Result<Value, AnalysisError> {
             super::external::save(&c, &state, q)?;
         }
         if !settlements.is_empty() {
-            super::settlement::apply(&c, &state, settlements, q)?;
+            if state.trade_channel == "ctp" {
+                super::settlement::apply(&c, &state, settlements, q)?;
+            } else {
+                super::income::apply(&c, &state, settlements, q)?;
+            }
         }
         for edit in fees {
             if let Some(amount) = edit.amount {

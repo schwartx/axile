@@ -1234,15 +1234,27 @@ class WorkerBackendManager:
     async def get_account_cash_flows(self, account: AccountContext) -> list[dict]:
         """通过已有就绪会话读取渠道流水，不创建交易执行。"""
         from axile.executor.models.cash_flow import ChannelCashFlow
+
+        rows = await self._statement_rows(account, None)
+        return [to_payload(from_payload(ChannelCashFlow, row), mode="json") for row in rows]
+
+    async def get_income_statement(self, account: AccountContext, day: str) -> list[dict]:
+        """只用已就绪的账户连接读取当日流水。"""
+        from axile.executor.models.cash_flow import IncomeEntry
+
+        rows = await self._statement_rows(account, day)
+        return [to_payload(from_payload(IncomeEntry, row), mode="json") for row in rows]
+
+    async def _statement_rows(self, account: AccountContext, day: str | None) -> list[dict]:
         from axile.server.native_store import native_call
 
         self._check_read_session(account)
         request = WorkerBackendRequest(
             request_id=uuid4().hex,
-            command="get_account_cash_flows",
+            command="get_income_statement" if day else "get_account_cash_flows",
             account_payload=to_payload(account, mode="json"),
             execution_id=None,
-            payload={},
+            payload={"day": day} if day else {},
         )
         response = await native_call(
             self._request_blocking, _require_account_id(account), request, self._query_timeout(account)
@@ -1252,7 +1264,7 @@ class WorkerBackendManager:
         rows = response.output_payload.get("rows")
         if not isinstance(rows, list) or len(rows) > 10000:
             raise ValueError("渠道流水响应无效")
-        return [to_payload(from_payload(ChannelCashFlow, row), mode="json") for row in rows]
+        return rows
 
     async def query_instruments(
         self,

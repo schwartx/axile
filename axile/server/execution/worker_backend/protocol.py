@@ -25,6 +25,7 @@ WorkerBackendCommand = Literal[
     "prepare",
     "get_account_assets",
     "get_account_cash_flows",
+    "get_income_statement",
     CtpAccountQuery,
     "calculate_portfolio",
     "execute_trade",

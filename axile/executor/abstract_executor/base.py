@@ -13,7 +13,7 @@ from axile.executor.abstract_executor.capability import AbstractExecutorCapabili
 from axile.executor.abstract_executor.execution import AbstractExecutorExecutionMixin
 from axile.executor.abstract_executor.facade import AbstractExecutorFacadeMixin
 from axile.executor.account_orders import AccountOrderBook
-from axile.executor.models.cash_flow import ChannelCashFlow
+from axile.executor.models.cash_flow import ChannelCashFlow, IncomeEntry
 from axile.executor.models.unified_account_assets import UnifiedAccountAssets
 from axile.executor.models.unified_callback import OrderUpdateCallback, PriceDataCallback
 from axile.executor.models.unified_input import AccountConfig
@@ -119,6 +119,10 @@ class AbstractExecutor(
     def get_account_cash_flows(self) -> list[ChannelCashFlow]:
         """查询渠道可提供的已发生出入金；未支持的渠道明确拒绝。"""
         raise NotImplementedError("该渠道暂不支持出入金流水查询")
+
+    def get_income_statement(self, day: str) -> list[IncomeEntry]:
+        """查询上海自然日内的全部记账流水，不提交交易。"""
+        raise NotImplementedError("该渠道暂不支持损益流水查询")
 
     @abstractmethod
     def get_market_data(self, symbols: list[str]) -> dict[str, UnifiedPriceData]:

@@ -229,7 +229,12 @@ fn resolve(c: &Connection, account: i64, r: &Value, now: i64) -> Result<Value, A
     changed(c, account)?;
     row(c, account, id)
 }
-fn sync_one(c: &Connection, account: i64, r: &Value, now: i64) -> Result<bool, AnalysisError> {
+pub(crate) fn sync_one(
+    c: &Connection,
+    account: i64,
+    r: &Value,
+    now: i64,
+) -> Result<bool, AnalysisError> {
     let (direction, amount, time, note) = checked(r, now)?;
     let external = text(r, "external_id")?;
     if external.is_empty() || external.len() > 200 {

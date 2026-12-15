@@ -506,6 +506,7 @@ business_operations! { register_business_operations, business_operation, PyAny;
     analysis_calendar_save => crate::analysis_ops::save_calendar,
     analysis_commit_confirmed => crate::analysis_ops::commit_confirmed,
     settlement_fees => crate::analysis::settlement::save,
+    income_statement => crate::analysis::income::operation,
     ctp_statements => crate::ctp_statements::operation,
     analysis_save_quotes => crate::analysis::manual_quotes::save,
     analysis_query => crate::analysis::query,

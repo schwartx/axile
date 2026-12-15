@@ -11,8 +11,8 @@ from axile.server._native import _core
 from axile.server.core.db import database_path
 from axile.server.native_store import native_call, native_operation
 
-# 独立的真实资产观测也参与实盘日结。
-LOGIC_VERSION = "39"
+# 按成交冻结汇率折算同计价币种的手续费。
+LOGIC_VERSION = "40"
 ENGINE_VERSION = "equity-ledger-1"
 
 
@@ -35,6 +35,7 @@ def ensure_native_capabilities() -> None:
         "analysis_save_quotes",
         "settlement_fees",
         "ctp_statements",
+        "income_statement",
         "persist_execution_state",
         "freeze_execution_input",
         "freeze_execution_after_assets",
@@ -49,8 +50,8 @@ def ensure_native_capabilities() -> None:
     )
     if getattr(_core, "ANALYSIS_FACT_SCHEMA", None) != 42:
         raise RuntimeError("Native analysis extension requires direct business facts schema 0035; rebuild the wheel")
-    if getattr(_core, "PUBLIC_HEAD", None) != "0045":
-        raise RuntimeError("Native analysis extension requires migration head 0045; rebuild the wheel")
+    if getattr(_core, "PUBLIC_HEAD", None) != "0046":
+        raise RuntimeError("Native analysis extension requires migration head 0046; rebuild the wheel")
     missing = [name for name in required if not callable(getattr(_core, name, None))]
     if missing:
         raise RuntimeError(f"Native analysis extension must export {', '.join(missing)}; rebuild the wheel")

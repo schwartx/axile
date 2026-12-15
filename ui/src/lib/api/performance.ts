@@ -222,11 +222,37 @@ export interface SettlementItem {
   volume: number
 }
 
-export interface StatementScope { preview_id?: string; settlement_days: string[]; local_days?: string[] }
+export interface IncomeItem {
+  id: string
+  key: string
+  entry_type: 'fee' | 'flow' | 'realized' | 'funding' | 'rebate' | 'other'
+  category: string
+  occurred_at: string
+  symbol: string
+  trade_id: string
+  currency: string
+  amount: number
+  previous: number | null
+  rate: number
+  rate_at_us?: number | null
+  undo?: boolean
+  value_currency: string
+  status: string
+  conflict: boolean
+  selectable: boolean
+}
 
-export function previewStatement(id: number, chart: AnalysisChart, preview_id: string, day: string, signal: AbortSignal) {
-  return apiSend<{ found: boolean; items: SettlementItem[]; conflicts: number }>('POST', `/account/analysis/${id}/settlement-preview`,
-    { version: chart.version, range: chart.range, preview_id, day }, signal)
+export interface StatementScope {
+  preview_id?: string
+  settlement_days: string[]
+  local_days?: string[]
+  income_statement?: boolean
+  remote_start?: string
+}
+
+export function previewStatement(id: number, chart: AnalysisChart, preview_id: string, day: string, signal: AbortSignal, refresh: boolean) {
+  return apiSend<{ found: boolean; items: SettlementItem[]; income?: IncomeItem[]; conflicts: number }>('POST', `/account/analysis/${id}/settlement-preview`,
+    { version: chart.version, range: chart.range, preview_id, day, refresh }, signal)
 }
 
 export function getPerformanceRepairs(id: number, version: string, range: PerformanceRange, signal: AbortSignal) {
