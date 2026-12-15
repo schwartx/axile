@@ -33,9 +33,10 @@ def main() -> None:
     assert version("axile") == expected
     ledger = _simulation.AccountLedger(1000, [])
     assert ledger.apply("A", True, (1, 100), True, None, 10)
-    assert ledger.mark({"A": (102, 10, False, True)})[0] == 1020
     assert ledger.mark_updates({"A": (102, 10, False, True)})[0] == 1020
     assert ledger.mark_updates({})[:2] == (1020, [])
+    wallet = _simulation.AccountLedger.from_wallet(1000, [("A", False, 2, 100, 1.25)])
+    assert wallet.mark_updates({"A": (96, None, False, True)})[0] == 1010
     assert _simulation.AccountReports().missing == 0
     assert callable(_simulation.settle_follow) and callable(_simulation.mark_contracts)
     assert callable(_core.ExecutionReplayWriter.append_bytes)

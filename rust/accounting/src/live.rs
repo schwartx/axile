@@ -62,10 +62,6 @@ impl LiveLedger {
         &self.book
     }
 
-    pub fn pending_freezes(&self) -> bool {
-        !self.frozen.is_empty()
-    }
-
     pub fn waiting(&self) -> bool {
         self.pending.is_some()
     }

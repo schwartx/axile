@@ -8,6 +8,8 @@ pub struct Holding {
     pub frozen_change: f64,
     pub profit: Option<f64>,
     pub expired: bool,
+    /// 钱包按原币算浮盈，再换算成账户币种。零表示仅展示，不计入该钱包。
+    pub wallet_rate: Option<f64>,
 }
 
 impl Holding {
@@ -19,6 +21,7 @@ impl Holding {
             closed: closed && valid,
             valid,
             profit: self.profit.filter(|_| closed && valid),
+            wallet_rate: self.wallet_rate,
         }
     }
 
@@ -33,6 +36,7 @@ pub struct Quote {
     closed: bool,
     valid: bool,
     profit: Option<f64>,
+    wallet_rate: Option<f64>,
 }
 
 impl Quote {
@@ -43,6 +47,7 @@ impl Quote {
             closed: false,
             valid: true,
             profit: None,
+            wallet_rate: None,
         }
     }
 }
@@ -55,11 +60,11 @@ impl<T> Leg<T> {
             closed,
             valid,
             profit,
+            wallet_rate,
         } = quote;
         let p = &self.position;
         let flat = p.qty == 0.;
         let priced = if flat && valid { Some(0.) } else { price }.zip(unit);
-        let change = priced.and_then(|(v, u)| p.change(self.sign, v, u));
         let (value, daily) = if flat {
             (Some(0.), Some(0.))
         } else {
@@ -69,6 +74,11 @@ impl<T> Leg<T> {
                     .and_then(|(v, u)| p.unrealized(self.sign, v, u))
                     .or(profit),
             )
+        };
+        let change = match wallet_rate {
+            Some(0.) => Some(0.),
+            Some(rate) => daily.map(|pnl| pnl * rate),
+            None => priced.and_then(|(v, u)| p.change(self.sign, v, u)),
         };
         Mark {
             unit,
@@ -129,12 +139,6 @@ impl AccountLedger<Holding> {
         });
     }
 
-    pub fn find(&self, symbol: &str, sign: i8) -> Option<&Leg<Holding>> {
-        self.legs
-            .iter()
-            .find(|l| l.sign == sign && l.symbol == symbol)
-    }
-
     pub fn apply(
         &mut self,
         symbol: &str,
@@ -177,9 +181,10 @@ impl AccountLedger<Holding> {
             return false;
         }
         target.legs.iter().all(|expected| {
-            let Some(actual) = self.find(&expected.symbol, expected.sign) else {
+            let Some(index) = self.index(&expected.symbol, expected.sign) else {
                 return false;
             };
+            let actual = &self.legs[index];
             let (a, b) = (&actual.position, &expected.position);
             if a.qty != b.qty
                 || (a.today.is_some() && a.today != b.today)

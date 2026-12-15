@@ -1,5 +1,7 @@
 //! 账户级 PyO3 边界。每个调用方持有独立实例，不保留 Python 对象。
-use axile_accounting::{AccountLedger, Holding, Leg, LiveLedger, Mark, Market, Offset, Snapshot};
+use axile_accounting::{
+    AccountLedger, Holding, Leg, LiveLedger, Mark, Market, Offset, Position, Snapshot,
+};
 use pyo3::{
     exceptions::PyValueError,
     prelude::*,
@@ -114,15 +116,6 @@ fn marked(leg: &Leg<Holding>, mark: Mark) -> Marked<'_> {
     )
 }
 
-fn market(&(price, unit, closed, valid): &QuoteRow) -> Market {
-    Market {
-        price,
-        unit,
-        closed,
-        valid,
-    }
-}
-
 #[pymethods]
 impl PyLedger {
     #[new]
@@ -136,6 +129,30 @@ impl PyLedger {
         Ok(Self {
             live: LiveLedger::new(snapshot(balance, rows)?, traded),
             strict,
+            fills: HashMap::new(),
+        })
+    }
+
+    /// 绝对持仓观测。余额已含费用及抵押折扣，浮盈只加一次。
+    #[staticmethod]
+    fn from_wallet(balance: f64, rows: &Bound<'_, PyList>) -> PyResult<Self> {
+        let mut legs = Vec::with_capacity(rows.len());
+        for row in rows {
+            let (symbol, long, qty, entry, rate): (String, bool, f64, f64, f64) = row.extract()?;
+            legs.push(Leg {
+                symbol,
+                sign: sign(long),
+                position: Position::from_average(qty, 0., entry, None),
+                data: Holding {
+                    unit: Some(1.),
+                    wallet_rate: Some(rate),
+                    ..Holding::default()
+                },
+            });
+        }
+        Ok(Self {
+            live: LiveLedger::new(AccountLedger::new(balance, legs), None),
+            strict: false,
             fills: HashMap::new(),
         })
     }
@@ -208,8 +225,7 @@ impl PyLedger {
         true
     }
 
-    #[pyo3(signature = (orders=None))]
-    fn positions(&self, orders: Option<Vec<OrderRow>>) -> Option<Vec<PositionRow<'_>>> {
+    fn positions(&self, orders: Vec<OrderRow>) -> Option<Vec<PositionRow<'_>>> {
         let mut rows: Vec<_> = self
             .live
             .book()
@@ -228,55 +244,32 @@ impl PyLedger {
             })
             .collect();
         // 每次从基准加本次在场的平仓委托，重复读取不会重复冻结。
-        if let Some(orders) = orders {
-            for (id, symbol, filled, closing, remaining) in orders {
-                if self.fills.get(&id).copied().unwrap_or(0.) != filled {
-                    return None;
-                }
-                if let Some(long) = closing {
-                    let row = rows
-                        .iter_mut()
-                        .find(|row| row.0 == symbol && row.1 == long)?;
-                    row.5 += remaining;
-                }
+        for (id, symbol, filled, closing, remaining) in orders {
+            if self.fills.get(&id).copied().unwrap_or(0.) != filled {
+                return None;
+            }
+            if let Some(long) = closing {
+                let row = rows
+                    .iter_mut()
+                    .find(|row| row.0 == symbol && row.1 == long)?;
+                row.5 += remaining;
             }
         }
         Some(rows)
     }
 
-    fn matches(&self, other: &Self) -> bool {
-        self.live.book().matches(other.live.book())
-    }
-
-    fn mark(
-        &self,
-        quotes: HashMap<String, QuoteRow>,
-    ) -> (Option<f64>, Vec<Marked<'_>>, bool, bool) {
-        let book = self.live.book();
-        let mut rows = Vec::with_capacity(book.legs.len());
-        let mut expired = false;
-        let mut projected = self.live.pending_freezes();
-        let totals = book.mark(
-            |leg| {
-                let &(price, unit, closed, valid) = quotes
-                    .get(&leg.symbol)
-                    .unwrap_or(&(None, None, false, true));
-                leg.data.quote(price, unit, closed, valid)
-            },
-            |leg, mark| {
-                expired |= !mark.valid;
-                projected |= leg.data.frozen_change != 0.;
-                if leg.position.qty > 0. {
-                    rows.push(marked(leg, mark));
-                }
-            },
-        );
-        (totals.equity, rows, expired, projected)
-    }
-
     fn mark_updates(&mut self, quotes: &Bound<'_, PyDict>) -> PyResult<Updates<'_>> {
         for (symbol, row) in quotes {
-            self.live.update(symbol.extract()?, market(&row.extract()?));
+            let (price, unit, closed, valid): QuoteRow = row.extract()?;
+            self.live.update(
+                symbol.extract()?,
+                Market {
+                    price,
+                    unit,
+                    closed,
+                    valid,
+                },
+            );
         }
         let mut rows = Vec::with_capacity(quotes.len());
         let (equity, expired, projected) = self
