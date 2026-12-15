@@ -3,7 +3,8 @@ import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { useStore, type StoreApi } from 'zustand'
 import { useLocation } from 'react-router'
 import { ChevronRight, ChevronDown, ExternalLink } from 'lucide-react'
-import { JournalLoadingRow, JournalEvidenceTable, JournalField as Field, JournalRecordRow } from '@/components/ui/JournalRecord'
+import { JournalHeader, JournalLoadingRow, JournalEvidenceTable, JournalField as Field, JournalRecordRow } from '@/components/ui/JournalRecord'
+import { Skeleton, SkeletonGroup } from '@/components/ui/Skeleton'
 import { Segmented } from '@/components/ui/Segmented'
 import { Link } from '@/components/ui/nav'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
@@ -35,6 +36,29 @@ const tableClass = 'w-full whitespace-nowrap text-left text-xs [&_td]:px-3 [&_td
 export const JOURNAL_COLS = 'grid grid-cols-2 gap-x-4 gap-y-2 xl:grid-cols-[minmax(182px,1.1fr)_minmax(150px,1.45fr)_minmax(148px,1fr)_minmax(65px,.65fr)_minmax(80px,.7fr)_minmax(98px,.8fr)_minmax(10rem,.55fr)]'
 const rowLayout = `${JOURNAL_COLS} py-2.5 xl:min-h-7! xl:py-1`
 export const SYMBOL_COLS = 'grid grid-cols-2 gap-x-4 gap-y-2 xl:grid-cols-[minmax(120px,1fr)_110px_115px_120px_80px_145px_20px]'
+
+export function JournalSkeleton({ view }: { view: 'executions' | 'symbols' }) {
+  const executions = view === 'executions'
+  const layout = executions ? rowLayout : `${SYMBOL_COLS} py-4`
+  const cells = executions
+    ? ['w-28', 'col-span-2 w-3/4 xl:col-span-1', 'w-16', 'w-16', 'w-12', 'w-16', 'w-12']
+    : ['col-span-2 w-24 xl:col-span-1', 'w-20', 'w-12', 'w-16', 'w-10', 'w-28', 'w-3']
+  const placeholders = cells.map((width, column) => (
+    <Skeleton key={column} className={`h-3 max-w-full ${width} ${column >= (executions ? 3 : 1) ? 'xl:justify-self-end' : ''}`} />
+  ))
+  return <SkeletonGroup label="正在加载执行记录">
+    <div className="flex min-h-10 items-center"><Skeleton className="h-3 w-1/2" /></div>
+    <JournalHeader columns={executions ? JOURNAL_COLS : SYMBOL_COLS}>
+      {placeholders}
+    </JournalHeader>
+    {Array.from({ length: 7 }, (_, i) => (
+      <div key={i} className={`${layout} items-center border-b border-line px-3 [&>div]:my-1`}>
+        {placeholders}
+      </div>
+    ))}
+  </SkeletonGroup>
+}
+
 const SIDES = [{ value: 'all', label: '全部方向' }, { value: 'buy', label: '买入' }, { value: 'sell', label: '卖出' }]
 type Units = ChannelCapability['units']
 type DetailLink = (id: string | null) => ReactNode
