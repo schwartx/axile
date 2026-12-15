@@ -225,15 +225,13 @@ mod tests {
         };
         ledger.update("A", quote);
         ledger.update("B", quote);
-        let initial = ledger.mark(|_, _, _| {});
+        assert_eq!(ledger.mark(|_, _, _| {}).0, Some(990.));
         let close = Offset::Close { today: 1. };
         ledger.apply("A", 1, 1., 103., close, None);
         let mut rows = Vec::new();
         let after = ledger.mark(|i, leg, _| rows.push((i, leg.position.qty)));
-        let again = ledger.mark(|i, leg, _| rows.push((i, leg.position.qty)));
-        assert_eq!(initial.0, Some(990.));
         assert_eq!(after.0, Some(1010.));
-        assert_eq!(after, again);
+        assert_eq!(after, ledger.mark(|_, _, _| panic!("unchanged leg")));
         assert_eq!(rows, [(0, 0.)]);
     }
 }

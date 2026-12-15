@@ -7,6 +7,8 @@ from openctp_ctp import thosttraderapi as td
 
 from axile.common.trade_channel import TradeChannel
 from axile.executor.ctp.ctp_execute import CTPExecutor, CtpRequestError
+from axile.executor.models.unified_account_assets import PositionDirection
+from tests.trading.test_base_executor_symbol_dispatch import _assets, _price
 
 
 @pytest.fixture
@@ -83,8 +85,6 @@ def test_ambiguous_mapping_cannot_overwrite_previous_identity(broker):
     [((86400, 0), "20260909", 100), ((0, 86400), "20260909", 100), ((0, 0), "20260908", 100), ((0, 0), "20260909", 0)],
 )
 def test_bad_quote_blocks_sizing_and_submission(broker, ages, day, last):
-    from tests.trading.test_base_executor_symbol_dispatch import _assets, _price
-
     executor = broker.executor
     executor._instruments["ag2612"] = SimpleNamespace(PriceTick=1, VolumeMultiple=15)
     quote = _price("ag2612")
@@ -102,9 +102,6 @@ def test_bad_quote_blocks_sizing_and_submission(broker, ages, day, last):
 
 
 def test_late_trade_already_in_account_snapshot_is_not_counted_twice(broker):
-    from axile.executor.models.unified_account_assets import PositionDirection
-    from tests.trading.test_base_executor_symbol_dispatch import _assets
-
     executor = broker.executor
     order = changed(broker.order, CombOffsetFlag=td.THOST_FTDC_OF_Open)
     trade = changed(broker.trade, Direction=td.THOST_FTDC_D_Buy, OffsetFlag=td.THOST_FTDC_OF_Open)
@@ -115,12 +112,9 @@ def test_late_trade_already_in_account_snapshot_is_not_counted_twice(broker):
     valuation.observe_snapshot(assets, executor._trading_day, valuation.revision)
 
     executor._on_trade(trade)
-    initial = executor.estimate_equity()
+    assert executor.estimate_equity()["positions"][0]["volume"] == 1
     executor._on_order(changed(order, OrderSysID="new", OrderRef="11"))
     second = changed(trade, OrderSysID="new", TradeID="T2")
     executor._on_trade(second)
     executor._on_trade(second)
-    current = executor.estimate_equity()
-
-    assert initial["positions"][0]["volume"] == 1
-    assert current["positions"][0]["volume"] == 2
+    assert executor.estimate_equity()["positions"][0]["volume"] == 2
