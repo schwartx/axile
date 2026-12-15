@@ -4,7 +4,7 @@ import { create } from 'zustand'
 import { subscribeEstimate, valuationNotice, type Estimate, type Sample } from '@/features/account/equityStream'
 import { AccessibilitySwitch } from '@/components/ui/AccessibilitySwitch'
 import { Tooltip } from '@/components/ui/Tooltip'
-import { cardPerformance, currentEquity } from '@/features/dashboard/performance'
+import { currentEquity } from '@/features/dashboard/performance'
 import { shanghaiDay } from '@/features/history/costs'
 import { useLiveConnection } from '@/stores/liveConnection'
 import type { AccountDashboardItem, ChannelCapability } from '@/types/api'
@@ -74,21 +74,15 @@ export function useEquityEstimate(accountId: number, channel: ChannelCapability 
   return { estimate, toggle, notice, estimateEnabled: supported && enabled }
 }
 
-// 仅在前收与已扣除出入金的日收益一致时使用前收，否则明确显示基准以来涨跌。
 export function displayedEquity(item: AccountDashboardItem, estimate: Estimate | null) {
-  if (!estimate) {
-    const equity = currentEquity(item)
-    const { pct, dayLabel } = cardPerformance(item.performance, Date.now(), {
-      equity, observedAt: item.asset_observed_at, previousClose: item.previous_close, adjustedReturn: item.live_daily_return,
-    })
-    return { equity, pct, dayLabel }
+  const equity = estimate ? estimate.equity : currentEquity(item)
+  const daily = item.live_daily_pnl
+  const today = shanghaiDay(new Date().toISOString())
+  if (equity == null || !daily || !item.asset_observed_at || shanghaiDay(item.asset_observed_at) !== today
+    || (estimate && shanghaiDay(estimate.observed_at) !== today)) {
+    return { equity, pnl: null }
   }
-  if (estimate.equity == null) return { equity: null, pct: null, dayLabel: '较查询时' }
-  const close = item.previous_close
-  const daily = estimate.price_basis !== 'mark' && close != null && close > 0 && item.live_daily_return != null && item.asset_observed_at
-    && shanghaiDay(item.asset_observed_at) === shanghaiDay(estimate.observed_at)
-    && shanghaiDay(estimate.observed_at) === shanghaiDay(new Date().toISOString())
-    && Math.abs(item.total_asset / close - 1 - item.live_daily_return) < 1e-9
-  const base = daily ? close : estimate.base
-  return { equity: estimate.equity, pct: base > 0 ? (estimate.equity / base - 1) * 100 : null, dayLabel: daily ? '今日' : '较查询时' }
+  // 观测时的盈亏已扣除净入金，实时估值只补上此后的权益变动。
+  const amount = daily.amount + (equity - item.total_asset)
+  return { equity, pnl: { amount, pct: amount / daily.capital * 100 } }
 }

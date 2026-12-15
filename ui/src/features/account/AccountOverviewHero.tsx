@@ -93,7 +93,6 @@ export function AccountOverviewEquity({
           {equity == null ? '—' : <NumberTicker value={equity} format={{ minimumFractionDigits: 2, maximumFractionDigits: 2 }} />}
           <span className="ml-1.5 text-[17px] font-medium text-ink-3">{displayCurrencyUnit(currency)}</span>
         </div>
-        {estimateBase != null && <span className="text-xs text-ink-3">估算</span>}
         {summary}
         <CashFlowPanel key={accountId} accountId={accountId} />
       </div>

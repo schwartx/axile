@@ -389,7 +389,18 @@ pub(crate) fn load(c: &Connection, account: i64) -> Result<Vec<Flow>, AnalysisEr
     rows.collect::<Result<Vec<_>, _>>().map_err(analysis::sql)
 }
 
-/// Modified Dietz approximates returns when no valuation exists at the cash-flow instant.
+#[derive(serde::Serialize)]
+pub(crate) struct IntervalPnl {
+    amount: f64,
+    capital: f64,
+}
+
+impl IntervalPnl {
+    pub(crate) fn rate(&self) -> f64 {
+        self.amount / self.capital
+    }
+}
+
 pub(crate) fn interval(
     flows: &[Flow],
     start: i64,
@@ -397,6 +408,17 @@ pub(crate) fn interval(
     before: f64,
     after: f64,
 ) -> Option<f64> {
+    interval_pnl(flows, start, end, before, after).map(|pnl| pnl.rate())
+}
+
+/// Modified Dietz approximates returns when no valuation exists at the cash-flow instant.
+fn interval_pnl(
+    flows: &[Flow],
+    start: i64,
+    end: i64,
+    before: f64,
+    after: f64,
+) -> Option<IntervalPnl> {
     if end <= start {
         return None;
     }
@@ -406,8 +428,11 @@ pub(crate) fn interval(
         net += f.amount;
         capital += f.amount * ((end - f.time) as f64 / (end - start) as f64);
     }
-    let result = (after - before - net) / capital;
-    (before >= 0.0 && capital > 0.0 && result.is_finite()).then_some(result)
+    let pnl = IntervalPnl {
+        amount: after - before - net,
+        capital,
+    };
+    (before >= 0.0 && capital > 0.0 && pnl.rate().is_finite()).then_some(pnl)
 }
 
 type SignalBaseline = (i64, f64, bool);
@@ -494,21 +519,22 @@ impl<'a> SignalDailyPnl<'a> {
     }
 }
 
-pub(crate) fn live_return(
+pub(crate) fn live_pnl(
     c: &Connection,
     account: i64,
     observation: &Value,
     performance: &Value,
-) -> Result<Option<f64>, AnalysisError> {
-    let (Some(end), Some(after)) = (
+) -> Result<Option<IntervalPnl>, AnalysisError> {
+    let (Some(end), Some(after), Some(points)) = (
         observation["created_at"].as_str(),
         observation["assets"]["total_asset"].as_f64(),
+        performance["points"].as_array(),
     ) else {
         return Ok(None);
     };
     let end = time_us::parse(end).map_err(invalid)?;
     let day = time_us::local_datetime(end).map_err(invalid)?.date();
-    for point in performance["points"].as_array().into_iter().flatten().rev() {
+    for point in points.iter().rev() {
         let Some(time) = point["observed_at"].as_str() else {
             continue;
         };
@@ -518,20 +544,31 @@ pub(crate) fn live_return(
             .as_str()
             .is_some_and(|date| date.contains('T'));
         if time_us::local_datetime(time).map_err(invalid)?.date() < day || is_baseline {
-            let flows = load(c, account)?;
-            return Ok(point["account_equity"]
-                .as_f64()
-                .and_then(|before| interval(&flows, time, end, before, after)));
+            let Some(before) = point["account_equity"].as_f64() else {
+                return Ok(None);
+            };
+            // 流水晚于资产观测时，实时权益可能已含转账，等下一次观测再计算。
+            let flows = load_for_points(c, account, points)?;
+            if flows.last().is_some_and(|flow| flow.time > end) {
+                return Ok(None);
+            }
+            if time == end && before == after && before > 0.0 {
+                return Ok(Some(IntervalPnl {
+                    amount: 0.0,
+                    capital: before,
+                }));
+            }
+            return Ok(interval_pnl(&flows, time, end, before, after));
         }
     }
     Ok(None)
 }
 
-pub(crate) fn adjust(
+fn load_for_points(
     c: &Connection,
     account: i64,
-    points: &mut [Value],
-) -> Result<Value, AnalysisError> {
+    points: &[Value],
+) -> Result<Vec<Flow>, AnalysisError> {
     let mut flows = load(c, account)?;
     // 日终权益沿用当天最后一次实际观测时间，可能早于 15:15。净额应落到同一绩效点。
     if flows.iter().any(|f| f.statement) {
@@ -550,6 +587,15 @@ pub(crate) fn adjust(
         }
         flows.sort_by_key(|f| f.time);
     }
+    Ok(flows)
+}
+
+pub(crate) fn adjust(
+    c: &Connection,
+    account: i64,
+    points: &mut [Value],
+) -> Result<Value, AnalysisError> {
+    let flows = load_for_points(c, account, points)?;
     let pending: i64 = c
         .query_row(
             "SELECT count(*) FROM account_cash_flow WHERE account_id=?1 AND status='pending'",
@@ -659,6 +705,13 @@ mod tests {
         apply_statement(&c, 1, &item, now).unwrap();
         adjust(&c, 1, &mut points).unwrap();
         assert_eq!(points[1]["account_daily_return"], 0.01);
+        let observation =
+            json!({"created_at":points[1]["observed_at"],"assets":{"total_asset":121000.0}});
+        let pnl = live_pnl(&c, 1, &observation, &json!({"points":points}))
+            .unwrap()
+            .unwrap();
+        assert_eq!(pnl.amount, 1000.0);
+        assert_eq!(pnl.rate(), 0.01);
     }
 
     fn deposit(c: &Connection, at: &str, amount: f64) {
@@ -669,6 +722,24 @@ mod tests {
             params![amount, time_us::parse(at).unwrap()],
         )
         .unwrap();
+    }
+
+    #[test]
+    fn live_pnl_waits_for_post_deposit_equity_and_weights_capital() {
+        let c = crate::migrations::test_database();
+        let summary = json!({"points":[
+            {"date":"2026-11-26","observed_at":"2026-11-26T18:00:00+08:00","account_equity":100.0}
+        ]});
+        let before =
+            json!({"created_at":"2026-11-27T05:00:00+08:00","assets":{"total_asset":100.0}});
+        let after =
+            json!({"created_at":"2026-11-27T18:00:00+08:00","assets":{"total_asset":155.0}});
+        deposit(&c, "2026-11-27T06:00:00+08:00", 50.0);
+
+        assert!(live_pnl(&c, 1, &before, &summary).unwrap().is_none());
+        let pnl = live_pnl(&c, 1, &after, &summary).unwrap().unwrap();
+        assert_eq!(pnl.amount, 5.0);
+        assert_eq!(pnl.rate(), 0.04);
     }
 
     #[test]
