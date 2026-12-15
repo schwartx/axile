@@ -137,7 +137,7 @@ export function HoldingsPreviewTable({
         tabIndex={0}
         role="region"
         aria-label="持仓表"
-        className="quiet-scrollbar relative h-48 min-w-0 overflow-auto overscroll-contain scroll-pt-8 pr-1 [scrollbar-gutter:stable] focus-visible:outline focus-visible:outline-1 focus-visible:outline-offset-2 focus-visible:outline-line"
+        className="quiet-scrollbar relative h-(--holdings-height) min-w-0 overflow-auto overscroll-contain scroll-pt-8 pr-1 [scrollbar-gutter:stable] focus-visible:outline focus-visible:outline-1 focus-visible:outline-offset-2 focus-visible:outline-line"
       >
         <table ref={table} aria-label={quantityMode ? '目标数量与持仓' : '当前持仓'}
           className={`${widths ? 'table-fixed' : 'w-full table-auto'} border-separate border-spacing-0`}
