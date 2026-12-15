@@ -35,10 +35,13 @@ def signal_market_descriptor(market: str) -> ChannelDescriptor:
     raise ValueError("请选择已注册的调仓信号市场")
 
 
-def validate_signal_quote_market(market: str, kind: str) -> None:
+def validate_signal_quote_market(market: str, kind: str, channel: str = "") -> None:
     """校验账户的预置行情与所选市场一致。"""
     descriptor = signal_market_descriptor(market)
-    if kind != "custom" and _QUOTE_MARKETS[kind] != descriptor.market:
+    if kind == "channel":
+        if channel != descriptor.channel:
+            raise ValueError("渠道行情与组合市场不匹配")
+    elif kind != "custom" and _QUOTE_MARKETS[kind] != descriptor.market:
         raise ValueError("所选行情来源不支持该市场")
 
 
@@ -80,7 +83,9 @@ class SignalAssets:
 class SignalQuoteSource:
     """调仓信号使用的一种独立行情来源。"""
 
-    kind: Literal["gm", "tushare", "ctp", "tq", "custom"]
+    kind: Literal["gm", "tushare", "ctp", "tq", "custom", "channel"]
+    channel: str = ""
+    account_id: int | None = None
     token: str = field(default="", repr=False)
     connection_mode: Literal["terminal", "service"] = "terminal"
     serv_addr: str | None = None
@@ -120,6 +125,12 @@ class SignalQuoteSource:
         """在保存和试算时校验所选来源的配置。"""
         if self.kind == "gm":
             self.gm_config()
+        elif self.kind == "channel":
+            if not any(p.descriptor.channel == self.channel and p.signal_quotes for p in list_channels()):
+                raise ValueError("该渠道未提供调仓信号行情")
+        elif self.kind == "ctp" and self.account_id is not None:
+            if self.account_id <= 0:
+                raise ValueError("请选择 CTP 行情账户")
         elif self.kind in ("ctp", "tq"):
             self.futures_config()
         elif self.kind == "tushare":
@@ -148,6 +159,11 @@ class SignalAccountConfig(BaseAccountConfig):
     follow_fee_bps: float = 5
     follow_hedge: bool = False
     follow_contracts: dict[str, dict[str, Any]] = field(default_factory=dict)
+    follow_account_id: int | None = None
+    follow_margin_mode: Literal["account", "cross", "isolated"] = "account"
+    follow_leverage: int | None = None
+    follow_today_first: bool | None = None
+    follow_single_margin: bool | None = None
     quote_source: SignalQuoteSource
 
     @classmethod
@@ -168,6 +184,10 @@ class SignalAccountConfig(BaseAccountConfig):
             raise ValueError("自定义账户函数不能为空")
         if not 0 <= self.follow_fee_bps <= 10_000:
             raise ValueError("跟随手续费率必须在 0 到 10000 bp 之间")
+        if self.follow_account_id is not None and self.follow_account_id <= 0:
+            raise ValueError("请选择合约参数账户")
+        if self.follow_leverage is not None and self.follow_leverage < 1:
+            raise ValueError("合约杠杆须为正整数")
         if self.account_code is not None and self.follow_target:
             raise ValueError("自定义账户函数提供实仓，不能开启跟随目标")
         if self.account_code is None and self.manual_assets is None:

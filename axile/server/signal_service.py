@@ -30,6 +30,7 @@ from axile.server.execution.notification_outbox import wake_notifications
 from axile.server.native_store import native_operation
 from axile.server.repositories import get_account
 from axile.server.signal_runner import SignalCalculation, run_signal
+from axile.server.signal_sources import signal_contract_reader, signal_market_config
 from axile.server.trading_calendar import CalendarDecisionStatus, evaluate_channel_calendar_moment, schedule_windows
 
 
@@ -184,6 +185,10 @@ async def calculate_signal(
         follow_prices=follow_prices,
         settle_follow=settle_follow,
         output=output,
+        market_config=await signal_market_config(
+            config.quote_source, config.follow_account_id if config.follow_target else None
+        ),
+        read_contracts=await signal_contract_reader(config, account.market),
     )
     return result
 

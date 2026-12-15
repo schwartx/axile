@@ -1,4 +1,5 @@
 import { connectionValueError, normalizeMoneyValue } from '@/components/ui/connectionFieldValue'
+import { executionTimeoutError } from '@/features/account/executionTimeout'
 import type { ChannelAccountFieldConstraints, ChannelCapability, Position } from '@/types/api'
 
 export const SIGNAL_CHANNEL = 'rebalance_signal'
@@ -17,12 +18,15 @@ const CTP_FRONT_CONSTRAINTS: ChannelAccountFieldConstraints = {
 export type SignalQuoteSource =
   | { kind: 'gm'; token: string; connection_mode: 'terminal' | 'service'; serv_addr: string | null; terminal_path?: string }
   | { kind: 'tushare'; token: string; url: string }
-  | { kind: 'ctp'; md_front: string }
+  | { kind: 'ctp'; md_front?: string; account_id?: number | null }
+  | { kind: 'channel'; channel: string }
   | { kind: 'tq'; tq_username: string; tq_password: string }
   | { kind: 'custom'; code: string }
 
 export function signalQuoteOptions(market: string, channels: ChannelCapability[]) {
+  const provider = channels.find(item => item.market === market && item.signal_quotes)
   const options = [
+    ...(provider ? [{ market, value: 'channel' as const, label: provider.label }] : []),
     { market: 'ashare', value: 'gm', label: '掘金' },
     { market: 'ashare', value: 'tushare', label: 'Tushare' },
     { market: 'ctp', value: 'ctp', label: 'CTP' },
@@ -31,7 +35,7 @@ export function signalQuoteOptions(market: string, channels: ChannelCapability[]
   ] as const
   return options.filter((option) => option.market === null || (
     option.market === market && (
-      option.value === 'tushare' || channels.some((channel) => channel.channel === option.value && channel.independent_market_data)
+      option.value === 'channel' || option.value === 'tushare' || channels.some((channel) => channel.channel === option.value && channel.independent_market_data)
     )
   ))
 }
@@ -43,13 +47,21 @@ export interface SignalAssetSnapshot {
   positions: Position[] | null
 }
 
+type MarginMode = 'account' | 'cross' | 'isolated'
+type ContractParameters = Record<string, Record<string, unknown>>
+
 export interface SignalConfig {
   manual_assets: SignalAssetSnapshot | null
   account_code: string | null
   follow_target?: boolean
   follow_fee_bps?: number
   follow_hedge?: boolean
-  follow_contracts?: Record<string, Record<string, unknown>>
+  follow_contracts?: ContractParameters
+  follow_account_id?: number | null
+  follow_margin_mode?: MarginMode
+  follow_leverage?: number | null
+  follow_today_first?: boolean | null
+  follow_single_margin?: boolean | null
   quote_source: SignalQuoteSource
 }
 
@@ -78,7 +90,15 @@ export interface SignalDraft {
   followTarget: boolean
   followFeeBps: string
   followHedge: boolean
-  followContracts: string
+  followContracts: ContractParameters
+  followAccountId: number | null
+  executionTimeout: string
+  followMarginMode: MarginMode
+  followLeverage: string | null
+  followTodayFirst: boolean | null
+  followSingleMargin: boolean | null
+  quoteChannel: string
+  quoteAccountId: number | null
   positions: PositionDraft[]
   accountCode: string
   quoteKind: SignalQuoteSource['kind'] | ''
@@ -101,7 +121,10 @@ export function signalEquityPatch(draft: SignalDraft, equity: string): Partial<S
 }
 
 export const initialSignalDraft: SignalDraft = {
-  mode: 'manual', equity: '', cash: '', currency: 'CNY', positionsKnown: false, followTarget: true, followFeeBps: '5', followHedge: false, followContracts: '', positions: [],
+  mode: 'manual', equity: '', cash: '', currency: 'CNY', positionsKnown: false, followTarget: true, followFeeBps: '5', followHedge: false, positions: [],
+  // 首次查询百余份合约的规格、保证金和手续费需共用柜台限频。
+  executionTimeout: '1200', followContracts: {}, followAccountId: null, followMarginMode: 'account', followLeverage: null,
+  followTodayFirst: null, followSingleMargin: null, quoteChannel: '', quoteAccountId: null,
   accountCode: `from axile.channels.rebalance_signal import SignalAccountContext
 
 def fetch_account(_context: SignalAccountContext) -> dict[str, object]:
@@ -183,7 +206,12 @@ export function configToSignalDraft(config: SignalConfig): SignalDraft {
     mode: config.account_code == null ? 'manual' : 'function',
     followTarget: config.follow_target ?? false,
     followHedge: config.follow_hedge ?? false,
-    followContracts: config.follow_contracts && Object.keys(config.follow_contracts).length ? JSON.stringify(config.follow_contracts, null, 2) : '',
+    followContracts: config.follow_contracts ?? {},
+    followAccountId: config.follow_account_id ?? null,
+    followMarginMode: config.follow_margin_mode ?? 'account',
+    followLeverage: config.follow_leverage == null ? null : String(config.follow_leverage),
+    followTodayFirst: config.follow_today_first ?? null,
+    followSingleMargin: config.follow_single_margin ?? null,
     followFeeBps: config.follow_fee_bps == null ? initialSignalDraft.followFeeBps : String(config.follow_fee_bps),
     equity: manual ? String(manual.total_asset) : '',
     cash: manual ? String(manual.available_cash) : '',
@@ -204,7 +232,8 @@ export function configToSignalDraft(config: SignalConfig): SignalDraft {
       gmAddress: quotes.serv_addr ?? '',
     } : {}),
     ...(quotes.kind === 'tushare' ? { tushareToken: quotes.token, tushareUrl: quotes.url } : {}),
-    ...(quotes.kind === 'ctp' ? { md_front: quotes.md_front } : {}),
+    ...(quotes.kind === 'ctp' ? { md_front: quotes.md_front ?? '', quoteAccountId: quotes.account_id ?? null } : {}),
+    ...(quotes.kind === 'channel' ? { quoteChannel: quotes.channel } : {}),
     ...(quotes.kind === 'tq' ? { tq_username: quotes.tq_username, tq_password: quotes.tq_password } : {}),
     ...(quotes.kind === 'custom' ? { quoteCode: quotes.code } : {}),
   }
@@ -234,7 +263,10 @@ export function signalQuoteErrors(draft: SignalDraft): SignalQuoteErrors {
         tushareToken: connectionValueError({ kind: 'secret', value: draft.tushareToken, required: true, label: 'Tushare Token' }),
         tushareUrl: connectionValueError({ kind: 'endpoint', value: draft.tushareUrl.trim() || TUSHARE_API_URL, required: true, label: 'API URL', constraints: TUSHARE_URL_CONSTRAINTS }),
       }
+    case 'channel':
+      return draft.quoteChannel ? {} : { quoteKind: '请选择行情渠道' }
     case 'ctp':
+      if (draft.quoteAccountId != null) return {}
       return {
         md_front: connectionValueError({ kind: 'endpoint', value: draft.md_front, required: true, label: '行情前置', constraints: CTP_FRONT_CONSTRAINTS }),
       }
@@ -261,8 +293,12 @@ export function signalQuoteConfig(draft: SignalDraft): SignalQuoteSource {
     }
     case 'tushare':
       return { kind: 'tushare', token: draft.tushareToken.trim(), url: draft.tushareUrl.trim() || TUSHARE_API_URL }
+    case 'channel':
+      return { kind: 'channel', channel: draft.quoteChannel }
     case 'ctp':
-      return { kind: 'ctp', md_front: draft.md_front.trim() }
+      return draft.quoteAccountId != null
+        ? { kind: 'ctp', account_id: draft.quoteAccountId }
+        : { kind: 'ctp', md_front: draft.md_front.trim() }
     case 'tq':
       return { kind: 'tq', tq_username: draft.tq_username, tq_password: draft.tq_password }
     case 'custom':
@@ -291,14 +327,16 @@ export function signalAccountErrors(draft: SignalDraft, market?: string): Signal
   const errors: SignalAccountErrors = {}
   const followLedger = market === 'A股' && draft.followTarget
   if (!followLedger && !Number.isFinite(amount(draft.equity))) errors.equity = '请填写有效的账户权益'
-  if (draft.followTarget && !followLedger && draft.followContracts.trim()) {
-    try {
-      const rules = JSON.parse(draft.followContracts)
-      if (!rules || Array.isArray(rules) || typeof rules !== 'object'
-        || Object.values(rules).some(item => !item || Array.isArray(item) || typeof item !== 'object')) {
-        errors.followContracts = '每个合约代码应对应一组参数'
-      }
-    } catch { errors.followContracts = '请检查合约参数 JSON 格式' }
+  if (draft.followTarget && !followLedger) {
+    if (draft.followAccountId == null && !Object.keys(draft.followContracts).length && draft.quoteKind !== 'custom') {
+      errors.followContracts = '请选择合约参数账户，或关闭跟随目标'
+    }
+    if (market === '期货' && draft.followAccountId != null && executionTimeoutError(draft.executionTimeout)) {
+      errors.followContracts = '取数与计算超时须为正整数秒'
+    }
+    if (draft.followLeverage !== null && (!Number.isSafeInteger(Number(draft.followLeverage)) || Number(draft.followLeverage) < 1)) {
+      errors.followContracts = '合约杠杆须为正整数'
+    }
   }
   if ((!draft.followTarget || followLedger) && !Number.isFinite(amount(draft.cash))) errors.cash = '请填写有效的可用资金'
   if (!draft.currency.trim()) errors.currency = '请填写计价币种'
@@ -325,7 +363,7 @@ export function signalAccountErrors(draft: SignalDraft, market?: string): Signal
   return errors
 }
 
-export function signalAccountConfig(draft: SignalDraft, market?: string): Pick<SignalConfig, 'manual_assets' | 'account_code' | 'follow_target' | 'follow_fee_bps' | 'follow_hedge' | 'follow_contracts'> {
+export function signalAccountConfig(draft: SignalDraft, market?: string): Omit<SignalConfig, 'quote_source'> {
   const errors = signalAccountErrors(draft, market)
   const firstPosition = Object.values(errors.positions ?? {})[0]
   const error = errors.accountCode ?? errors.equity ?? errors.cash ?? errors.currency ?? errors.followFeeBps ?? errors.followContracts ?? Object.values(firstPosition ?? {})[0]
@@ -341,8 +379,15 @@ export function signalAccountConfig(draft: SignalDraft, market?: string): Pick<S
   return {
     account_code: null,
     follow_target: draft.followTarget,
-    ...(contracts ? { follow_hedge: draft.followHedge, follow_contracts: JSON.parse(draft.followContracts.trim() || '{}') }
-      : draft.followTarget ? { follow_fee_bps: amount(draft.followFeeBps) } : {}),
+    ...(contracts ? {
+      follow_hedge: draft.followHedge,
+      follow_contracts: draft.followContracts,
+      follow_account_id: draft.followAccountId,
+      follow_margin_mode: draft.followMarginMode,
+      follow_leverage: draft.followLeverage == null ? null : Number(draft.followLeverage),
+      follow_today_first: draft.followTodayFirst,
+      follow_single_margin: draft.followSingleMargin,
+    } : draft.followTarget ? { follow_fee_bps: amount(draft.followFeeBps) } : {}),
     manual_assets: { total_asset: Number.isFinite(equity) ? equity : cash, available_cash: cash, currency: draft.currency.trim(), positions },
   }
 }

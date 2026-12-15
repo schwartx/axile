@@ -132,6 +132,8 @@ export interface ChannelCapability {
   equity_help?: string
   supports_trading?: boolean
   independent_market_data?: boolean
+  signal_quotes?: boolean
+  signal_parameters?: boolean
   simulation_account?: SimulationAccount | null
   algorithm_scope?: { pattern: string; example: string; description: string } | null
   futures_close?: FuturesCloseCapability | null

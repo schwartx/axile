@@ -57,6 +57,10 @@ export function SignalSources({ editorOnly, functionEntry, value, onChange, iden
   const quoteFields = value.quoteKind && (
     <div key={value.quoteKind} className={`relative isolate grid min-w-0 gap-3 min-h-0 flex-1 ${custom ? 'grid-rows-[minmax(0,1fr)] max-lg:min-h-72' : 'content-start overflow-y-auto'}`}>
       {value.quoteKind === 'gm' && <SignalGmConnection draft={value} errors={quoteErrors} onChange={update} />}
+      {value.quoteKind === 'channel' && <div className="grid gap-1.5 border-t border-line pt-4">
+        <h2 className="text-base font-semibold text-ink-1">公共行情</h2>
+        <p className="text-sm text-ink-2">自动读取最新价、标记价和盘口。跟随时沿用参数账户的网络和代理，补取持仓期间的资金费。</p>
+      </div>}
       {(value.quoteKind === 'ctp' || value.quoteKind === 'tq') && <SignalFuturesConnection
         channel={value.quoteKind} draft={value} errors={quoteErrors} onChange={update} />}
       {value.quoteKind === 'tushare' && <div className="grid min-w-0 gap-3">

@@ -34,7 +34,7 @@ from axile.server.api.inputs import json_body
 from axile.server.api.routes.account_support import _get_account_or_404
 from axile.server.connection_runtime import public_session_views
 from axile.server.core.db import analysis_store
-from axile.server.cron import SCHEDULER_TIMEZONE, parse_cron_expr
+from axile.server.cron import SCHEDULER_TIMEZONE
 from axile.server.db.models import Account, AccountCreate, AccountUpdate
 from axile.server.db.models.account_validation import _check_algorithm_channel_compat
 from axile.server.db.models.base import now_str
@@ -53,6 +53,7 @@ from axile.server.execution.scheduler import delete_job
 from axile.server.integrity import plan_executable_target
 from axile.server.native_store import native_operation
 from axile.server.performance import close_before, local_time
+from axile.server.signal_sources import validate_signal_sources
 from axile.server.target_sizing import canonical_target_symbols
 from axile.server.trading_calendar import CalendarDecisionStatus, evaluate_channel_calendar_moment, schedule_windows
 
@@ -94,15 +95,17 @@ def _account_read_request() -> dict[str, object]:
     }
 
 
-def _validate_channel_account_config(
-    channel: TradeChannel | str, config: dict[str, object], market: str
+async def _validate_channel_account_config(
+    channel: TradeChannel | str, config: dict[str, object], market: str, *, check_sources: bool = True
 ) -> dict[str, object]:
     """按渠道模型校验账户配置并返回可直接持久化的规范化结果。"""
     plugin = get_channel(str(channel))
     try:
         validated = parse_input(plugin.account_config_model, config)
         if isinstance(validated, SignalAccountConfig):
-            validate_signal_quote_market(market, validated.quote_source.kind)
+            validate_signal_quote_market(market, validated.quote_source.kind, validated.quote_source.channel)
+            if check_sources:
+                await validate_signal_sources(validated, market)
     except ValueError as exc:
         raise ValueError(f"account_config: {exc}") from exc
     normalized = cast(
@@ -299,12 +302,11 @@ async def create_account(
         config: dict[str, object] = account.account_config
         if account.trade_channel == SIGNAL_CHANNEL and "follow_target" not in config:
             config = {**config, "follow_target": config.get("account_code") is None}
-        account_config = _validate_channel_account_config(account.trade_channel, config, account.market)
+        account_config = await _validate_channel_account_config(account.trade_channel, config, account.market)
         _check_algorithm_channel_compat(account.algorithm, str(account.trade_channel), "下单算法")
         _check_algorithm_channel_compat(account.empty_positions_algorithm, str(account.trade_channel), "清仓算法")
         if account.execution_notification_code and account.execution_notification_code.strip():
             validate_notification_function(account.execution_notification_code)
-        parse_cron_expr(account.cron_expr)
         code = account.execution_notification_code
         if code is not None and not code.strip():
             code = None
@@ -384,10 +386,11 @@ async def copy_account(
                 | {"name": request.name.strip(), "is_started": False, "replay_recording_enabled": False},
             )
             ensure_account_control_preset_compatible(payload.account_control_preset, payload.trade_channel)
-            config = _validate_channel_account_config(payload.trade_channel, payload.account_config, payload.market)
+            config = await _validate_channel_account_config(
+                payload.trade_channel, payload.account_config, payload.market
+            )
             _check_algorithm_channel_compat(payload.algorithm, str(payload.trade_channel), "下单算法")
             _check_algorithm_channel_compat(payload.empty_positions_algorithm, str(payload.trade_channel), "清仓算法")
-            parse_cron_expr(payload.cron_expr)
             copied = await _account_operation(
                 "account_copy",
                 {
@@ -818,8 +821,11 @@ async def _update_account(
             if next_trade_channel != db_account.trade_channel
             else {**db_account.account_config, **account.account_config}
         )
-        normalized_account_config = _validate_channel_account_config(
-            next_trade_channel, next_account_config, db_account.market
+        normalized_account_config = await _validate_channel_account_config(
+            next_trade_channel,
+            next_account_config,
+            db_account.market,
+            check_sources=account.account_config is not UNSET,
         )
         # 算法与渠道按"更新后的目标状态"配对校验:PATCH 可能只改其一,必须取生效后的组合。
         next_close_policy = (

@@ -15,6 +15,7 @@ import { defaultTimerEditorState, describeCron, timerEditorError, timerStateToCr
 import { flowOf } from '@/features/setup/steps'
 import { TimerEditor, type TimerEditorState } from '@/features/setup/TimerEditor'
 import { WizardHeading, WizardNav, WizardPage, WizardTimerPage } from '@/features/setup/WizardNav'
+import { useLiveConnection } from '@/stores/liveConnection'
 import { SignalAssetsSetup } from '@/features/signal/SignalAssetsSetup'
 import { SignalLeverageFields } from '@/features/signal/SignalLeverageFields'
 import { SignalNotificationSetup, type SignalNotificationMode } from '@/features/signal/SignalNotificationSetup'
@@ -25,6 +26,17 @@ import { createAccount } from '@/lib/api/accounts'
 import { useRemountFade } from '@/lib/viewTransition'
 import { useChannelCatalogStore } from '@/stores/channels'
 import { useDomainStore } from '@/stores/domain'
+
+/** 只在创建时确定默认来源，连接变化不会偷偷切换已保存的账户。 */
+function preferredSignalAccount(channel: string) {
+  const options = useDomainStore.getState().accounts?.filter(item => !item.archived_at && item.trade_channel === channel) ?? []
+  const { connected, frames } = useLiveConnection.getState()
+  const ready = connected && options.find(item => {
+    const frame = frames[item.account_id]
+    return frame?.status === 'ready' && frame.worker_alive !== false
+  })
+  return (ready || options.find(item => item.is_started) || options[0])?.account_id ?? null
+}
 
 export function SignalSetupPage() {
   const navigate = useNavigate()
@@ -47,6 +59,7 @@ export function SignalSetupPage() {
   const [leverage, setLeverage] = useState({ long: '1', short: '1' })
   const [portfolioId, setPortfolioId] = useState<number | null>(null)
   const [data, setData] = useState(initialSignalDraft)
+  const parameterName = useDomainStore(state => state.accounts?.find(item => item.account_id === data.followAccountId)?.name)
   useLayoutEffect(() => {
     const accountCode = refreshSignalAccountExample(data.accountCode)
     if (accountCode !== data.accountCode) {
@@ -87,9 +100,12 @@ export function SignalSetupPage() {
     if (!next?.market) return
     setMarket(nextMarket)
     setPortfolioId(null)
+    const channel = next.market === 'ctp' ? 'ctp' : next.channel
+    const source = channel === 'ctp' || next.signal_parameters ? preferredSignalAccount(channel) : null
     setData({
-      ...initialSignalDraft, currency: next.currency,
+      ...initialSignalDraft, currency: next.currency, quoteChannel: channel,
       quoteKind: signalQuoteOptions(next.market, catalog ?? [])[0]!.value,
+      quoteAccountId: channel === 'ctp' ? source : null, followAccountId: source,
     })
     setTimerDraft(null)
     setShowQuoteErrors(false)
@@ -107,6 +123,9 @@ export function SignalSetupPage() {
   const updateDraft = (next: SignalDraft) => {
     if (next.quoteKind !== data.quoteKind) setShowQuoteErrors(false)
     if (next.mode !== data.mode) setShowAccountErrors(false)
+    if (next.quoteAccountId !== data.quoteAccountId && next.quoteAccountId !== null && data.followAccountId === data.quoteAccountId) {
+      next = { ...next, followAccountId: next.quoteAccountId }
+    }
     setData(next)
     setError(null)
   }
@@ -135,6 +154,8 @@ export function SignalSetupPage() {
         brokerage: SIGNAL_CHANNEL,
         portfolio_id: portfolioId,
         account_config: signalConfig(data, market),
+        ...(data.mode === 'manual' && data.followTarget && data.followAccountId && market === '期货'
+          ? { execution_timeout: Number(data.executionTimeout) } : {}),
         account_control_preset: 'default',
         is_started: timer.autoOn,
         cron_expr: cron,
@@ -234,11 +255,25 @@ export function SignalSetupPage() {
               : '暂不绑定组合。'}
           </div>
           <dl className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs text-ink-3">
-            <dt>杠杆</dt>
+            <dt>组合杠杆</dt>
             <dd>{describeLeverage(Number(leverage.long), Number(leverage.short), showShort)}</dd>
             {data.mode === 'manual' && <>
               <dt>跟随目标</dt>
               <dd>{!data.followTarget ? '已关闭' : market === 'A股' ? `已开启 · 手续费率 ${data.followFeeBps} bp` : data.followHedge ? '已开启 · 双向持仓' : '已开启 · 单向持仓'}</dd>
+            </>}
+            {data.mode === 'manual' && data.followTarget && market !== 'A股' && <>
+              <dt>参数账户</dt>
+              <dd>{parameterName ?? '由行情函数提供'}</dd>
+              {market === '期货' ? <>
+                <dt>平仓顺序</dt>
+                <dd>{data.followTodayFirst ? '先平今' : '先平昨'}</dd>
+                {data.followHedge && <><dt>双向保证金</dt><dd>{data.followSingleMargin ? '取较大一侧' : '双向相加'}</dd></>}
+              </> : <>
+                <dt>保证金模式</dt>
+                <dd>{{ account: '按合约', isolated: '逐仓', cross: '全仓' }[data.followMarginMode]}</dd>
+                <dt>合约杠杆</dt>
+                <dd>{data.followLeverage === null ? '按合约' : `${data.followLeverage}×`}</dd>
+              </>}
             </>}
             <dt>定时任务</dt>
             <dd>{timer?.autoOn && scheduleKind ? describeCron(scheduleKind, cron, schedule.night, gmSessions) ?? cron : '已暂停'}</dd>
@@ -284,7 +319,7 @@ export function SignalSetupPage() {
   const lead = quoteStep ? '选择组合计算使用的行情来源，可在右侧用指定标的测试。'
     : assetStep ? data.mode === 'manual' && market === 'A股' && data.followTarget
       ? '填写期初可用资金、手续费率和计价币种。起始持仓可选填。'
-      : data.mode === 'manual' && data.followTarget ? '填写期初权益，配置合约保证金、费率和持仓模式。'
+      : data.mode === 'manual' && data.followTarget ? '填写期初权益，选择合约参数来源和持仓模式。'
       : '提供组合计算使用的账户权益、可用资金和币种。实际持仓可选填。'
     : notificationStep ? '选择调仓信号的通知方式。' : null
   const heading = <div className="min-w-0">

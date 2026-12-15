@@ -97,21 +97,26 @@ def signal_contract_multiplier(symbol: str, extra: dict[str, object]) -> float:
 
 
 def signal_contract_rules(symbol: str, extra: dict, params: dict) -> dict:
-    """跟随仅使用独立行情和已导入的最终保证金率及开平费率。"""
+    """使用独立行情、最终保证金与开平费率构建期货模拟参数。"""
     rules = dict(params)
     if rules.keys() & {"book", "events", "mark", "time", "tiers", "price_bound", "history_required"}:
         raise ValueError(f"{symbol} 请分开提供国内期货合约参数和行情事件")
     if rules.pop("is_relative", False):
         raise ValueError(f"{symbol} 柜台返回的是相对保证金，需先合并交易所基准")
-    if rules.pop("instrument_id", symbol).casefold() != symbol.split(".")[-1].casefold():
-        raise ValueError(f"{symbol} 合约与费率参数不匹配")
     day = extra.get("trading_day")
     if not day:
         raise ValueError(f"{symbol} 缺少交易日 trading_day")
+    year = int(str(day)[:4])
+    contract = canonicalize_cn_futures_symbol(symbol.rsplit(".", 1)[-1], reference_year=year)
+    instrument = canonicalize_cn_futures_symbol(rules.pop("instrument_id", contract), reference_year=year)
+    if instrument.casefold() != contract.casefold():
+        raise ValueError(f"{symbol} 合约与费率参数不匹配")
     if not all(k in rules for k in ("long_ratio", "short_ratio", "open_ratio", "close_ratio", "close_today_ratio")):
         raise ValueError(f"{symbol} 请提供多空保证金、开仓、平仓和平今费率")
     if rules.get("isolated"):
         raise ValueError("国内期货仅支持账户保证金模式")
+    if "volume_multiple" in rules:
+        extra = {**extra, "volume_multiple": rules.pop("volume_multiple")}
     return {
         **rules,
         "unit": signal_contract_multiplier(symbol, extra),

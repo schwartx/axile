@@ -9,7 +9,7 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query
 from msgspec import Meta
 
-from axile.channels.market_data import MarketDataUnavailable
+from axile.channels.market_data import MarketDataConfiguration, MarketDataUnavailable
 from axile.channels.rebalance_signal import (
     SIGNAL_CHANNEL,
     SignalAccountConfig,
@@ -28,8 +28,9 @@ from axile.server.api.inputs import json_body
 from axile.server.api.routes.account_support import _get_account_or_404, ensure_account_current
 from axile.server.error_details import exception_details
 from axile.server.native_store import native_operation
-from axile.server.signal_runner import run_signal_account_test, run_signal_quote_test
+from axile.server.signal_runner import _read_channel_quotes, run_signal_account_test, run_signal_quote_test
 from axile.server.signal_service import publish_account_signal, signal_notification_sample
+from axile.server.signal_sources import signal_market_config
 from axile.server.tushare_quotes import read_tushare_quotes
 
 router = APIRouter()
@@ -41,6 +42,7 @@ class SignalQuoteTestRequest:
     """用当前行情来源的草稿测试一组标的。"""
 
     quote_source: SignalQuoteSource
+    follow_account_id: int | None = None
     symbols: Annotated[list[Annotated[str, Meta(min_length=1, max_length=80)]], Meta(min_length=1, max_length=10)]
 
     __forbid_unknown__ = True
@@ -93,7 +95,9 @@ def _read_gm_test_quotes(
     return {}
 
 
-def _test_quotes(payload: SignalQuoteTestRequest) -> dict[str, Any]:
+def _test_quotes(
+    payload: SignalQuoteTestRequest, market_config: MarketDataConfiguration | None = None
+) -> dict[str, Any]:
     source = payload.quote_source
     if source.kind in ("gm", "tushare"):
         symbols = list(dict.fromkeys(symbol.strip().upper() for symbol in payload.symbols))
@@ -107,9 +111,12 @@ def _test_quotes(payload: SignalQuoteTestRequest) -> dict[str, Any]:
         quotes = read_tushare_quotes(source.url, source.token, symbols, QUOTE_TEST_TIMEOUT, allow_partial=True)
         missing = "Tushare 未返回该标的行情"
     elif source.kind in ("ctp", "tq"):
-        with closing(source.futures_config().open()) as market:
+        with closing((market_config or source.futures_config()).open()) as market:
             quotes = market.snapshot(symbols, timeout=QUOTE_TEST_TIMEOUT)
         missing = "未返回该合约行情"
+    elif source.kind == "channel":
+        quotes = _read_channel_quotes(source, symbols, QUOTE_TEST_TIMEOUT, market_config=market_config)
+        missing = "渠道未返回该标的行情"
     else:
         quotes = run_signal_quote_test(source.code, symbols, QUOTE_TEST_TIMEOUT)
         missing = "行情函数未返回该标的行情"
@@ -138,7 +145,8 @@ async def test_signal_quotes(
 ) -> dict[str, Any]:
     """用当前草稿查询一次行情。"""
     try:
-        return await asyncio.to_thread(_test_quotes, payload)
+        market_config = await signal_market_config(payload.quote_source, payload.follow_account_id)
+        return await asyncio.to_thread(_test_quotes, payload, market_config)
     except (ValueError, TimeoutError, MarketDataUnavailable) as exc:
         raise HTTPException(422, detail=exception_details(exc, "行情测试失败")) from exc
 

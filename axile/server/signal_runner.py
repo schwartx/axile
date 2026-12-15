@@ -3,12 +3,14 @@
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
+from itertools import batched
 from math import isfinite, trunc
 from multiprocessing.connection import Connection
 from typing import cast
 
 from axile.channels import get_channel
 from axile.channels.cn_futures import signal_contract_multiplier
+from axile.channels.market_data import MarketDataConfiguration
 from axile.channels.rebalance_signal import (
     SignalAccountConfig,
     SignalAccountContext,
@@ -29,6 +31,8 @@ from axile.server.contract_follow import ContractSimulation, target_symbol
 from axile.server.market_data import read_configured_market_data
 from axile.server.portfolio_function import PortfolioFunctionError, _error_from_exception, calculate_portfolio_target
 from axile.server.portfolio_runner import (
+    QUERY_BATCH_SIZE,
+    ContractReader,
     QuoteReader,
     _MarketPortfolioExecutor,
     run_portfolio_child,
@@ -78,7 +82,7 @@ def source_function(code: str, name: str) -> Callable[[object], object]:
 
 
 def _custom_quotes(
-    fetch: Callable[[object], object], symbols: list[str], *, allow_partial: bool = False
+    fetch: Callable[[list[str]], object], symbols: list[str], *, allow_partial: bool = False
 ) -> dict[str, UnifiedPriceData]:
     values = fetch(symbols)
     if not isinstance(values, dict):
@@ -130,7 +134,7 @@ class _SignalQueries:
         self.code = code
         self.reuse_quotes = reuse_quotes
         self.market = _MarketPortfolioExecutor(pipe)
-        self._fetch: Callable[[object], object] | None = None
+        self._fetch: Callable[[list[str]], object] | None = None
         self.history: Callable | None = None
         self.simulation: ContractSimulation | None = None
         self.quotes: dict[str, UnifiedPriceData] = {}
@@ -145,7 +149,9 @@ class _SignalQueries:
             if not symbols:
                 return {symbol: self.quotes[symbol] for symbol in requested}
         if self.code is None:
-            rows = self.market.get_market_data(symbols)
+            rows = {}
+            for batch in batched(symbols, QUERY_BATCH_SIZE):
+                rows.update(self.market.get_market_data(list(batch)))
         else:
             if self._fetch is None:
                 self._fetch = source_function(self.code, "fetch_quotes")
@@ -200,7 +206,9 @@ def _size_weight_target(
         raise ValueError(f"{market} 的目标换算需要以 {descriptor.currency} 计价的账户权益")
     symbols = {key: target_symbol(key, hedge) for key in active}
     missing = list(dict.fromkeys(symbol for symbol in symbols.values() if symbol not in queries.quotes))
-    if missing:
+    if simulation:
+        simulation.prepare(list(dict.fromkeys(symbols.values())))
+    elif missing:
         queries.get_market_data(missing)
     channel = get_channel(descriptor.channel)
     for key, symbol in symbols.items():
@@ -316,8 +324,6 @@ def _run_child(
             if signal_market_descriptor(metadata["market"]).market == "ashare":
                 _stock_assets(queries, metadata["market"])
             else:
-                if not contract_state and assets.positions:
-                    queries.get_market_data(list(dict.fromkeys(p.symbol for p in assets.positions if p.volume)))
                 queries.simulation = ContractSimulation(
                     queries, metadata["market"], config, contract_state, follow_prices or {}
                 )
@@ -349,11 +355,24 @@ def _run_child(
         pipe.close()
 
 
-def _read_channel_quotes(source: SignalQuoteSource, symbols: list[str], timeout: float) -> dict[str, UnifiedPriceData]:
+def _read_channel_quotes(
+    source: SignalQuoteSource,
+    symbols: list[str],
+    timeout: float,
+    *,
+    market_config: MarketDataConfiguration | None = None,
+    starts: dict[str, int] | None = None,
+) -> dict[str, UnifiedPriceData]:
+    if source.kind == "channel":
+        fetch = get_channel(source.channel).signal_quotes
+        assert fetch is not None
+        return _custom_quotes(lambda codes: fetch(codes, market_config, starts or {}), symbols)
     if source.kind == "gm":
         return read_configured_market_data(("gm", source.gm_config()), symbols, timeout=timeout)
     if source.kind in ("ctp", "tq"):
-        rows = read_configured_market_data((source.kind, source.futures_config()), symbols, timeout=timeout)
+        rows = read_configured_market_data(
+            (source.kind, market_config or source.futures_config()), symbols, timeout=timeout
+        )
         if source.kind == "tq":
             from datetime import datetime
 
@@ -417,13 +436,20 @@ def run_signal(
     follow_prices: dict[str, float] | None = None,
     settle_follow: bool = False,
     output: dict[str, str] | None = None,
+    read_contracts: ContractReader | None = None,
+    market_config: MarketDataConfiguration | None = None,
 ) -> SignalCalculation:
     """用与组合试跑相同的进程隔离策略，超时后终止计算。"""
     source = config.quote_source
     quote_code = source.code if source.kind == "custom" else None
+    starts = (
+        {leg["symbol"]: leg["time"] for leg in contract_state["legs"].values()}
+        if contract_state and source.kind == "channel"
+        else {}
+    )
     read_quotes = (
-        partial(_read_channel_quotes, source)
-        if quote_code is None and (code is not None or config.follow_target)
+        partial(_read_channel_quotes, source, market_config=market_config, starts=starts)
+        if source.kind != "custom" and (code is not None or config.follow_target)
         else None
     )
     args = (
@@ -438,7 +464,10 @@ def run_signal(
         settle_follow,
         output is not None,
     )
-    return cast(SignalCalculation, _run_isolated_signal(_run_child, args, timeout, read_quotes, output=output))
+    return cast(
+        SignalCalculation,
+        _run_isolated_signal(_run_child, args, timeout, read_quotes, read_contracts=read_contracts, output=output),
+    )
 
 
 def _run_isolated_signal(
@@ -447,10 +476,11 @@ def _run_isolated_signal(
     timeout: float,
     read_quotes: QuoteReader | None = None,
     *,
+    read_contracts: ContractReader | None = None,
     output: dict[str, str] | None = None,
 ) -> object:
     try:
-        return run_portfolio_child(target, args, timeout, read_quotes, output=output)
+        return run_portfolio_child(target, args, timeout, read_quotes, read_contracts=read_contracts, output=output)
     except TimeoutError as error:
         raise TimeoutError("调仓信号取数或计算超时") from error
     except (EOFError, BrokenPipeError) as error:

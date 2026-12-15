@@ -164,9 +164,15 @@ class InstrumentCatalog:
             self._save_signal_specs = save
 
     def cached_signal_specs(self, symbol: str) -> Instrument | None:
-        """只读取已保存的规格；调用方提供交易所限定代码。"""
+        """只读取已保存的规格，无交易所前缀时要求代码唯一。"""
+        key = _signal_spec_key(symbol)
         with self._lock:
-            row = self._signal_specs.get(_signal_spec_key(symbol))
+            if "." not in key:
+                rows = [row for row in self._signal_specs.values() if row.symbol.upper() == key and not row.expired()]
+                if len(rows) > 1:
+                    raise CatalogError(f"合约代码存在交易所歧义: {symbol}", "CATALOG.AMBIGUOUS")
+                return rows[0] if rows else None
+            row = self._signal_specs.get(key)
             return row if row is not None and not row.expired() else None
 
     def search_saved_futures(self, prefix: str) -> list[Instrument]:

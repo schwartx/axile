@@ -11,8 +11,8 @@ export interface SignalQuoteTestResult {
   }>
 }
 
-export function testSignalQuote(quoteSource: SignalQuoteSource, symbols: string[], signal: AbortSignal) {
-  return apiSend<SignalQuoteTestResult>('POST', '/account/signal/quote-test', { quote_source: quoteSource, symbols }, signal)
+export function testSignalQuote(quoteSource: SignalQuoteSource, symbols: string[], signal: AbortSignal, accountId?: number | null) {
+  return apiSend<SignalQuoteTestResult>('POST', '/account/signal/quote-test', { quote_source: quoteSource, symbols, follow_account_id: accountId }, signal)
 }
 
 export function testSignalAccount(code: string, name: string, market: string, signal: AbortSignal) {

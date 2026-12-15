@@ -49,6 +49,7 @@ function SignalDataEditor({ onExitEditor, id, account, section, market, initial,
   const diff = useSavedCodeDiff()
   const [baseline, setBaseline] = useState(() => ({
     ...configToSignalDraft(initial), currency: initial.manual_assets?.currency ?? market.currency,
+    quoteChannel: market.channel, executionTimeout: String(account.execution_timeout),
   }))
   const quotes = section === 'quotes'
   const configured = quotes ? baseline.quoteKind === 'custom' : baseline.mode === 'function'
@@ -76,7 +77,9 @@ function SignalDataEditor({ onExitEditor, id, account, section, market, initial,
     setError(null)
     try {
       const account_config = quotes ? { quote_source: signalQuoteConfig(draft) } : signalAccountConfig(draft, account.market)
-      const updated = await updateAccount(id, { account_config })
+      const changeTimeout = !quotes && draft.mode === 'manual' && draft.followTarget && draft.followAccountId != null
+        && market.market === 'ctp' && draft.executionTimeout !== baseline.executionTimeout
+      const updated = await updateAccount(id, { account_config, ...(changeTimeout ? { execution_timeout: Number(draft.executionTimeout) } : {}) })
       const field = quotes ? 'quoteCode' : 'accountCode'
       if (editorOnly && configured) diff.show(baseline[field], draft[field], async previous => {
         const { account_config: current } = await getSignalConfig(id)
