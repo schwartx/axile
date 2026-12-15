@@ -46,7 +46,7 @@ async def query_commission_rates(account_id: int, symbol: FuturesSymbol, respons
     )
 
 
-@router.get("/ctp/previous-trading-day")
+@router.get("/ctp/previous-trading-day", response_model=None)
 async def previous_trading_day(before: date) -> date | None:
     """返回指定日期之前最近的 CTP 交易日，日历不可用时留空。"""
     while before > date.min:
