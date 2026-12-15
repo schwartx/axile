@@ -21,13 +21,13 @@ export function IncomeReview({ repair, saving }: { repair: ReturnType<typeof use
   const checked = new Set(repair.checked)
   const count = eligible.filter(i => checked.has(i.id)).length
   const pages = Math.ceil(rows.length / size)
-  return <section aria-label="损益流水" className="flex min-w-0 flex-1 flex-col gap-3 px-5 py-4 text-xs text-ink-2">
+  return <section aria-label="损益流水" className="flex min-w-0 flex-1 flex-col gap-3 px-5 py-4 text-xs text-ink-2 max-sm:p-2">
     <div className="flex flex-wrap items-center gap-2">
       <h3 className="text-base font-semibold text-ink-1">损益流水</h3>
       <span className="tabular-nums">{rows.length} 笔</span>
       <input type="search" className="ml-auto h-8 w-56 rounded-lg border border-line bg-field px-2 text-ink-1 focus-visible:outline-accent"
         aria-label="筛选损益流水" placeholder="搜索类型、日期、合约或编号" value={search} onChange={e => { setSearch(e.target.value); setPage(0) }} />
-      <Segmented<Filter> size="sm" ariaLabel="流水状态" value={filter} onChange={v => { setFilter(v); setPage(0) }}
+      <Segmented<Filter> size="sm" className="max-sm:[&_button]:px-1" ariaLabel="流水状态" value={filter} onChange={v => { setFilter(v); setPage(0) }}
         options={[{ value: 'all', label: '全部' }, { value: 'selectable', label: '可采用' }, { value: 'conflict', label: '需核对' }, { value: 'undo', label: '可撤销' }]} />
     </div>
     <p className="leading-5">仅出入金调整收益率。手续费、资金费和返佣用于盈亏归因，已实现盈亏只核对。支出为负数，收入为正数。</p>

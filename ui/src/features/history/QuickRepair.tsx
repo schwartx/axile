@@ -1,7 +1,7 @@
 import { ArrowLeftRight, ChartCandlestick, ChevronRight, LoaderCircle, ReceiptText, Wallet } from 'lucide-react'
 import { useState } from 'react'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
-import { getPerformanceRepairs, previewStatement, repairHistory, savePerformanceRepairs, type AnalysisChart } from '@/lib/api/performance'
+import { getPerformanceRepairs, previewStatement, repairHistory, savePerformanceRepairs, type AnalysisChart, type StatementScope } from '@/lib/api/performance'
 import type { ChannelCapability } from '@/types/api'
 import { inSelection, selectionLabel, type ChartSelection } from './chartModel'
 
@@ -16,11 +16,13 @@ type Props = {
   disabled: boolean
   setSaving: (value: boolean) => void
   onSaved: (message: string) => void
-  onDetails: (assets?: boolean) => void
+  pendingEdits: number
+  manualScope?: StatementScope
+  onManual: (assets?: boolean) => void
 }
 
-async function repairIncome({ accountId, chart, signal, selection, symbol, setSaving }: Props, progress: (label: string) => void) {
-  const scope = await getPerformanceRepairs(accountId, chart.version, chart.range, signal)
+async function repairIncome({ accountId, chart, signal, selection, symbol, setSaving, manualScope }: Props, progress: (label: string) => void) {
+  const scope = manualScope ?? await getPerformanceRepairs(accountId, chart.version, chart.range, signal)
   const preview = scope.preview_id
   const days = scope.settlement_days.filter(day => {
     if (!selection) return true
@@ -56,7 +58,9 @@ async function repairIncome({ accountId, chart, signal, selection, symbol, setSa
 }
 
 export function QuickRepair(props: Props) {
-  const { accountId, chart, selection, symbol, actions, signal, disabled, setSaving, onDetails, onSaved } = props
+  const { accountId, chart, selection, symbol, actions, signal, pendingEdits, setSaving, onManual, onSaved } = props
+  // 快捷保存会切换绩效版本，不能覆盖尚未提交的手工修正。
+  const disabled = props.disabled || pendingEdits > 0
   const [running, setRunning] = useState<Kind | null>(null)
   const [status, setStatus] = useState('')
   const [error, setError] = useState<unknown>(null)
@@ -97,10 +101,11 @@ export function QuickRepair(props: Props) {
     }
   }
   const scope = symbol || selection ? [symbol, selectionLabel(selection)].filter(Boolean).join(' · ') : { all: '全部历史', '30': '近 30 天', '90': '近 90 天' }[chart.range]
-  return <section aria-label="快速修复" className="text-sm">
+  return <section aria-label="快捷修复" className="text-sm">
     <div className="flex flex-wrap items-center justify-between gap-1 px-5 pt-4 text-xs text-ink-2">
       <span className="font-medium text-ink-1">{scope}</span>
-      <span>自动保存并重算，仅影响历史绩效</span>
+      {pendingEdits > 0 ? <span className="text-warn">手工修复有 {pendingEdits} 条待保存</span>
+        : <span>自动保存并重算，仅影响历史绩效</span>}
     </div>
     <div className="mx-5 divide-y divide-line">
       {options.filter(row => actions.includes(row.kind)).map(({ kind, icon: Icon, name, label, unavailable, hint }) =>
@@ -124,13 +129,13 @@ export function QuickRepair(props: Props) {
           <h3 className="font-medium">账户资产<span className="ml-2 text-xs font-normal text-warn">缺失 {missing} 次</span></h3>
           <p className="mt-1 text-xs leading-5 text-ink-2">缺少当时的资产快照，流水无法还原盘中浮盈。</p>
         </div>
-        <button className="h-9 w-24 shrink-0 rounded-lg text-ink-2 enabled:hover:bg-fill disabled:opacity-50" disabled={!!running} onClick={() => onDetails(true)}>核对资产</button>
+        <button className="h-9 w-24 shrink-0 rounded-lg text-ink-2 enabled:hover:bg-fill disabled:opacity-50" disabled={!!running} onClick={() => onManual(true)}>核对资产</button>
       </div>}
     </div>
     {error != null && <div className="px-5 pb-3"><ErrorNotice title="修复失败" intent="mutation" error={error} /></div>}
     <footer className="flex flex-wrap items-center justify-between gap-1 border-t border-line px-5 py-2.5 text-xs text-ink-2">
-      <span role="status" className="tabular-nums">{status || '出入金需手动确认，已有修正可在明细中撤销'}</span>
-      <button type="button" disabled={!!running} className="inline-flex min-h-8 items-center gap-1 rounded-lg px-2 text-accent enabled:hover:bg-fill disabled:opacity-50" onClick={() => onDetails()}>查看明细<ChevronRight size={14} aria-hidden /></button>
+      <span role="status" className="tabular-nums">{pendingEdits ? '请先保存或取消手工修改，再使用快捷修复' : status || '出入金需手工确认，已有修正可撤销'}</span>
+      <button type="button" disabled={!!running} className="ml-auto inline-flex min-h-8 shrink-0 items-center gap-1 rounded-lg px-2 text-accent enabled:hover:bg-fill disabled:opacity-50" onClick={() => onManual()}>手工修复<ChevronRight size={14} aria-hidden /></button>
     </footer>
   </section>
 }

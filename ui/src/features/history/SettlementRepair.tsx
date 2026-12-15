@@ -39,8 +39,8 @@ export function StatementToolbar({ repair, disabled }: { repair: Repair; disable
       <DatePicker ariaLabel="结算单结束日期" value={dates.to} min={dates.from} availableDays={available}
         disabled={disabled || started} onChange={to => repair.setDates({ ...dates, to })} />
     </div>}
-    {repair.income && ready && !started && repair.localCount > 0 && <label className="flex min-h-7 items-center gap-2">
-      <input type="checkbox" disabled={disabled} checked={repair.refresh} onChange={e => repair.setRefresh(e.target.checked)} />
+    {repair.income && ready && !started && repair.localCount > 0 && <label className="-ml-2 flex min-h-8 cursor-pointer items-center">
+      <TradeCheck label="重新获取可查日期" disabled={disabled} checked={repair.refresh} toggle={() => repair.setRefresh(!repair.refresh)} />
       重新获取可查日期
     </label>}
     <div role="status" className="flex justify-between tabular-nums">

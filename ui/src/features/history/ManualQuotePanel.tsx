@@ -1,6 +1,8 @@
 import { FlowReview } from '@/features/channels/ctp/StatementFlows'
 import { HandCoins, ArrowLeftRight, ChartCandlestick, Info, ReceiptText, RefreshCw, Search, Wallet } from 'lucide-react'
-import { Fragment, useEffect, useMemo, useState } from 'react'
+import { Activity, Fragment, useEffect, useMemo, useState } from 'react'
+import { BackLink } from '@/components/ui/BackLink'
+import { withViewTransition } from '@/lib/viewTransition'
 import { EquityChart } from '@/components/viz/EquityChart'
 import { CenteredModal } from '@/components/ui/CenteredModal'
 import { StepperNumberInput } from '@/components/ui/StepperNumberInput'
@@ -156,10 +158,14 @@ export function ManualQuotePanel({ chart, accountId, accountName, channel, symbo
     try { localStorage.setItem(tabKey, value) } catch { /* 浏览器禁用存储时仍可切换 */ }
   }
   const open = async (manual = false, assets = false) => {
+    if (manual && rows) {
+      setQuick(null)
+      if (assets && kind !== 'asset') changeKind('asset')
+      return
+    }
     const controller = new AbortController()
     setRequest(controller)
     setQuick(!manual && actions.length ? controller : null)
-    if (!manual && actions.length > 0) return
     setRows(null)
     setCurve(null)
     setTradeFilter('all')
@@ -172,6 +178,8 @@ export function ManualQuotePanel({ chart, accountId, accountName, channel, symbo
     setSearch('')
     setDraft({})
     setPage(0)
+    repair.reset({ settlement_days: [] })
+    if (!manual && actions.length) return
     try {
       const result = await getPerformanceRepairs(accountId, chart.version, chart.range, controller.signal)
       if (controller.signal.aborted) return
@@ -257,24 +265,32 @@ export function ManualQuotePanel({ chart, accountId, accountName, channel, symbo
   const shown = trades ? fills.length : review ? statements.length : visible.length
   const title = repairTypes.find(t => t.value === kind)!.label
   const selectedIds = new Set(repair.checked)
+  const showBack = !quick && actions.length > 0
   const revoked = remove.length + edits.filter(e => e.value === null).length
     + repair.progress.income.filter(i => i.undo && selectedIds.has(i.id)).length
   return <>
     <button disabled={disabled} className="min-h-7 text-sm text-warn enabled:hover:underline disabled:opacity-45" onClick={() => void open()}>修复</button>
-    <CenteredModal open={!!request} title="历史数据修复" ariaLabel="历史数据修复"
-      titleSuffix={accountName && <span className="ml-3 border-l border-line pl-3 text-sm font-normal text-ink-2">{accountName}</span>}
+    <CenteredModal open={!!request} ariaLabel="历史数据修复"
+      titleSuffix={<span className="flex items-center gap-3">
+        {showBack && <BackLink label="快捷修复" disabled={saving || querying || repair.busy || (!rows && !error)}
+          onClick={() => withViewTransition(() => setQuick(request))} />}
+        <span className={showBack ? 'shrink-0 border-l border-line pl-3 max-sm:sr-only' : 'shrink-0'}>{showBack ? '手工修复' : '历史数据修复'}</span>
+        {accountName && <span className="truncate border-l border-line pl-3 text-sm font-normal text-ink-2">{accountName}</span>}
+      </span>}
       headerActions={!quick && (external !== null || repair.income) && <fieldset disabled={saving || querying || repair.pending}><AccountConnectionStatus accountId={accountId} /></fieldset>}
       onClose={close} closeDisabled={saving} widthClassName={quick ? 'w-[620px]' : 'w-[1160px] h-[84dvh]'} scrollBody={!!quick} bodyPadding={false}
       footer={!quick && <div className="flex flex-wrap items-center justify-end gap-2 border-t border-line px-5 py-3 text-sm">
-        <span role="status" className="mr-auto text-xs text-ink-2">{invalidEdit ? <span className="text-warn">{invalidEdit.row.fee_key ? '请填写有效手续费' : invalidEdit.row.symbol ? '行情须为正数' : '请填写有效资产金额'}</span>
+        <span role="status" className="mr-auto text-xs text-ink-2 max-sm:basis-full">{invalidEdit ? <span className="text-warn">{invalidEdit.row.fee_key ? '请填写有效手续费' : invalidEdit.row.symbol ? '行情须为正数' : '请填写有效资产金额'}</span>
           : conflict ? <span className="text-warn">同一笔成交不能重复补录或同时撤销，请取消其中一项</span>
           : count ? <>待保存 <b className="text-accent">{count}</b> 条{revoked > 0 && <span className="text-warn"> · 含撤销 {revoked} 条</span>}</> : '出入金计入账户流水，其他修正仅用于历史绩效'}</span>
         <button disabled={saving} onClick={close} className="rounded-lg border border-line px-4 py-2 text-ink-2 hover:bg-fill">取消</button>
         <button disabled={!canSave} onClick={() => void save()} className="rounded-lg bg-neutral-solid px-4 py-2 font-semibold text-on-neutral disabled:opacity-45">{saving ? '保存中…' : '保存并重算'}</button>
       </div>}>
-      {quick ? <QuickRepair accountId={accountId} chart={chart} selection={selection} symbol={symbol} signal={quick.signal}
-        actions={actions} disabled={disabled} setSaving={setSaving} onDetails={assets => void open(true, assets)}
-        onSaved={message => { setRequest(null); onSaved(message) }} /> : <>
+      {quick && <QuickRepair accountId={accountId} chart={chart} selection={selection} symbol={symbol} signal={quick.signal}
+        actions={actions} disabled={disabled} pendingEdits={count} manualScope={rows ? repair.scope : undefined} setSaving={setSaving}
+        onManual={assets => withViewTransition(() => void open(true, assets))}
+        onSaved={message => { setRequest(null); onSaved(message) }} />}
+      <Activity mode={quick ? 'hidden' : 'visible'}>
       {!rows && !error && <p className="py-10 text-center text-sm text-ink-2">正在读取…</p>}
       {rows && <div className="flex min-h-0 flex-1">
         <aside className="quiet-scrollbar flex w-[190px] shrink-0 flex-col gap-5 overflow-auto border-r border-line bg-bg p-3 max-sm:w-[166px] max-sm:p-1.5">
@@ -414,7 +430,7 @@ export function ManualQuotePanel({ chart, accountId, accountName, channel, symbo
         </section>}
       </div>}
       {error != null && <div className="max-h-[30%] overflow-auto px-5"><ErrorNotice title={rows ? '修复失败' : '读取失败'} intent={rows ? 'mutation' : 'read'} error={error} /></div>}
-      </>}
+      </Activity>
     </CenteredModal>
   </>
 }

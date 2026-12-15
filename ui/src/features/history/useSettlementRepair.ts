@@ -72,7 +72,7 @@ export function useSettlementRepair(accountId: number, chart: AnalysisChart, req
     const ids = new Set(items.map(item => item.id))
     setChecked(prev => value ? [...new Set([...prev, ...ids])] : prev.filter(id => !ids.has(id)))
   }
-  return { reset, preview, income, refresh, setRefresh, progress, dates, setDates, available, running, pending, ready, day, total, complete,
+  return { reset, scope, preview, income, refresh, setRefresh, progress, dates, setDates, available, running, pending, ready, day, total, complete,
     localCount: cached.length, rangeCount: range.length, canQuery, busy: running || pending, checked, toggle, error, stop: () => setRunning(false),
     skip: () => {
       setError('')
