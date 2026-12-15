@@ -9,7 +9,7 @@ import { AccountConnectionStatus } from '@/features/account/AccountConnectionSta
 import { AssetObservationTime } from '@/features/account/AssetObservationTime'
 import { describeLeverage } from '@/features/account/configSummary'
 import { currentHoldingPreview, formatHoldingQuantity } from '@/features/account/holdingPreview'
-import { PerformanceStatus } from '@/features/dashboard/PerformanceStatus'
+import { PerformanceStatus, TodayPnl } from '@/features/dashboard/PerformanceStatus'
 import { Link, useNavigate } from '@/components/ui/nav'
 import { Card, Chip } from '@/components/ui/Card'
 import { NumberTicker } from '@/components/ui/NumberTicker'
@@ -58,10 +58,8 @@ function FleetCard({
   const live = useRunning(item.account_id)
   const connection = useAccountConnection(item.account_id)
   const { estimate, toggle } = useEquityEstimate(item.account_id, channel, connection.status === 'ready', !!live)
-  const { equity, pct, dayLabel } = displayedEquity(item, estimate)
+  const { equity, pnl } = displayedEquity(item, estimate)
   const holdings = currentHoldingPreview(estimate?.positions ?? item.positions ?? [], estimate ? (estimate.equity ?? 0) : item.total_asset).filter(row => row.volume !== 0)
-  // 红涨绿跌：涨→up(红)、跌→down(绿)。
-  const pctCls = pct == null ? 'text-ink-2' : pct > 0 ? 'text-up' : pct < 0 ? 'text-down' : 'text-ink-2'
 
   return <>
     <Card
@@ -128,20 +126,14 @@ function FleetCard({
         </div>
       </div>
 
-      <div className="mt-3 flex items-end justify-between gap-3">
-        <div className="flex flex-wrap items-baseline gap-2">
-          <span className="num text-[27px] font-[640] tracking-tight">
+      <div className="mt-3 flex flex-wrap items-end justify-between gap-3">
+        <div className="flex flex-1 flex-wrap items-baseline gap-x-2 gap-y-1">
+          <span className="num whitespace-nowrap text-[27px] font-[640] tracking-tight">
             {equity == null ? '—' : <NumberTicker value={equity} format={{ minimumFractionDigits: 2, maximumFractionDigits: 2 }} />}
+            <span className="ml-2 text-[14px] font-normal tracking-normal text-ink-3">{displayCurrencyUnit(item.currency)}</span>
           </span>
-          <span className="text-[14px] text-ink-3">{displayCurrencyUnit(item.currency)}</span>
-          {estimate && <span className="text-xs text-ink-3">估算</span>}
-          <span className="inline-flex items-baseline">
-            {pct == null ? <span className="text-ink-3">{dayLabel} —</span> : (
-              <span className={`num text-[14px] ${pctCls}`}>
-                {dayLabel} {pct >= 0 ? '+' : '−'}
-                <NumberTicker value={Math.abs(pct)} format={{ minimumFractionDigits: 2, maximumFractionDigits: 2 }} suffix="%" />
-              </span>
-            )}
+          <span className="inline-flex items-baseline text-[14px]">
+            <TodayPnl pnl={pnl} />
             <PerformanceStatus status={item.performance?.status} />
           </span>
         </div>

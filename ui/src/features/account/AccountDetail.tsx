@@ -27,13 +27,12 @@ import { executionOutcome } from '@/features/account/executionOutcome'
 import { formatRecentExecution } from '@/lib/scheduleTime'
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { ChevronRight, Hash, Video, VideoOff } from 'lucide-react'
-import { PerformanceStatus } from '@/features/dashboard/PerformanceStatus'
+import { PerformanceStatus, TodayPnl } from '@/features/dashboard/PerformanceStatus'
 import { Link, useNavigate } from '@/components/ui/nav'
 import { Card, Chip } from '@/components/ui/Card'
 import { DriftBar } from '@/components/viz/DriftBar'
 import { PerformanceCurveLink } from '@/features/history/PerformanceCurveLink'
 import { InkRewrite } from '@/components/ui/InkRewrite'
-import { NumberTicker } from '@/components/ui/NumberTicker'
 import { OverflowText } from '@/components/ui/OverflowText'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
@@ -219,7 +218,7 @@ export function AccountDetail({
   const positions = snapshotPositions
   const connection = useAccountConnection(accountId)
   const { estimate, toggle, estimateEnabled, notice: estimateNotice } = useEquityEstimate(accountId, channelDescriptor, connection.status === 'ready', !!live || runner.running)
-  const { equity, pct, dayLabel } = displayedEquity(item, estimate)
+  const { equity, pnl } = displayedEquity(item, estimate)
   const holdingsCount = estimate ? estimate.positions.length : positionsObserved ? snapshotPositions.length : null
   const comparisonLoading = comparison.data === null && comparison.loading
   const comparisonError = comparison.error
@@ -471,12 +470,7 @@ export function AccountDetail({
             onRefresh={onRefreshAssets}
             feedback={<AssetRefreshFeedback accountId={accountId} manualError={assetRefreshError} automaticError={connectedAssets.error} />}
             summary={<span className="inline-flex items-baseline whitespace-nowrap text-[14.5px] text-ink-2">
-              {pct == null ? <span>{dayLabel} —</span> : (
-                <span className={`num ${pct > 0 ? 'text-up' : pct < 0 ? 'text-down' : 'text-ink-2'}`}>
-                  {dayLabel} {pct >= 0 ? '+' : '−'}
-                  <NumberTicker value={Math.abs(pct)} format={{ minimumFractionDigits: 2, maximumFractionDigits: 2 }} suffix="%" />
-                </span>
-              )}
+              <TodayPnl pnl={pnl} />
               {item.performance?.status !== 'ready' && <PerformanceStatus status={item.performance?.status} />}
             </span>}
           />

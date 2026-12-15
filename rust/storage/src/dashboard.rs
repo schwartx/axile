@@ -184,13 +184,14 @@ pub fn dashboard_inputs(connection: &Connection, account_ids: &[i64]) -> Result<
             .get(id.to_string())
             .cloned()
             .unwrap_or(Value::Null);
-        let live_return = crate::cash_flows::live_return(connection, id, &observation, &summary)
+        let pnl = crate::cash_flows::live_pnl(connection, id, &observation, &summary)
             .map_err(|e| e.to_string())?;
         result.insert(
             id.to_string(),
             json!({
                 "portfolio_id":row.get::<_, Option<i64>>(1).map_err(database)?,
-                "latest":latest, "observation":observation,"live_daily_return":live_return,
+                "latest":latest, "observation":observation,
+                "live_daily_return":pnl.as_ref().map(|p| p.rate()), "live_daily_pnl":pnl,
                 "target_weights":target.as_ref().map(|target| if target["mode"] == "weight" {target["targets"].clone()} else {Value::Null}),
                 "sizing_quantities":target.as_ref().and_then(|target| target.get("sizing")).cloned(),
                 "target_mode":target.as_ref().map(|target| target["mode"].clone()).unwrap_or(json!("weight")),

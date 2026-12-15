@@ -511,6 +511,8 @@ export interface AccountDashboardItem {
   /** 该观测日之前的绩效日末权益；无观测或无更早绩效时为 null。 */
   previous_close?: number | null
   live_daily_return?: number | null
+  /** 截至本次资产观测的日盈亏（已扣净入金）和时间加权本金。 */
+  live_daily_pnl?: { amount: number; capital: number } | null
   signal_daily_pnl?: SignalDailyPnl | null
   /** 最近一次执行是否成功（1/0）；无记录为 null。 */
   last_is_success: number | null

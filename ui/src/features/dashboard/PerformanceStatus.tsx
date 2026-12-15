@@ -1,6 +1,17 @@
 import { Info, LoaderCircle, TriangleAlert } from 'lucide-react'
+import { NumberTicker } from '@/components/ui/NumberTicker'
 import { Tooltip } from '@/components/ui/Tooltip'
+import { returnColor } from '@/features/history/performance'
 import type { PerformanceSummary } from '@/types/api'
+
+const signed = { signDisplay: 'exceptZero', minimumFractionDigits: 2, maximumFractionDigits: 2 } as const
+
+export function TodayPnl({ pnl }: { pnl: { amount: number; pct: number } | null }) {
+  if (!pnl) return <span className="text-ink-3">今日 —</span>
+  return <span className={`num whitespace-nowrap ${returnColor(pnl.amount)}`}>
+    今日 <NumberTicker value={pnl.amount} format={signed} />（<NumberTicker value={pnl.pct} format={signed} suffix="%" />）
+  </span>
+}
 
 const LABELS = {
   empty: '暂无历史绩效',
