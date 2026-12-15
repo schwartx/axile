@@ -45,6 +45,9 @@ def resolve_quote_time(
         return native_time, "native", ""
     if not sessions:
         return "", "unknown", "missing_product_sessions"
+    # 大商所 20:59 撮合行情也带次日交易日期。仅按夜盘开场匹配日期，保留原始报价时刻。
+    if sessions[0].exchange_id == "DCE" and time(20, 59) <= clock < time(21):
+        clock = time(21)
     night = [s for s in sessions if s.time_begin >= time(17) or s.time_end < s.time_begin]
     matches = [
         s
