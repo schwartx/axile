@@ -218,7 +218,7 @@ export function AccountDetail({
   const snapshotPositions = positionsOfAssets(latestAssets)
   const positions = snapshotPositions
   const connection = useAccountConnection(accountId)
-  const { estimate, toggle } = useEquityEstimate(accountId, item.trade_channel === 'ctp', connection.status === 'ready', !!live || runner.running || refreshingAssets)
+  const { estimate, toggle, estimateEnabled } = useEquityEstimate(accountId, item.trade_channel === 'ctp', connection.status === 'ready', !!live || runner.running || refreshingAssets)
   const { equity, pct, dayLabel } = displayedEquity(item, estimate)
   const holdingsCount = positionsObserved ? snapshotPositions.length : null
   const comparisonLoading = comparison.data === null && comparison.loading
@@ -671,7 +671,8 @@ export function AccountDetail({
               onSelect: (symbol, keyboardOpened) => setHoldingSelection({ accountId, symbol, keyboardOpened }),
               observed: !!estimate || positionsObserved,
               estimate,
-              showWeight: !!estimate && quantityTarget,
+              estimateEnabled,
+              showWeight: estimateEnabled && quantityTarget,
               currency: item.currency,
               positionValueLabel,
               quantityMode: quantityTarget,
@@ -680,7 +681,7 @@ export function AccountDetail({
             } : undefined}
           />
           <CurrentOrdersDialog state={currentOrders} units={channelDescriptor?.units} channel={item.trade_channel} />
-          <HoldingDetailDialog estimate={estimate} symbol={selectedSymbol} restoreFocus={!!holdingSelection?.keyboardOpened}
+          <HoldingDetailDialog estimateEnabled={estimateEnabled} estimate={estimate} symbol={selectedSymbol} restoreFocus={!!holdingSelection?.keyboardOpened}
             positions={positions} observed={positionsObserved}
             observedAt={assetSnapshots.data?.data[0]?.created_at ?? null}
             target={weights.data} orders={currentOrders} currency={item.currency} units={channelDescriptor?.units}

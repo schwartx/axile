@@ -1,11 +1,22 @@
-import type { Estimate } from '@/features/account/equityStream'
+import type { Estimate, EstimatedPosition } from '@/features/account/equityStream'
 import { sameHoldingSymbol } from '@/features/account/holdingDetailModel'
 import { positionDecimalText } from '@/features/account/positionRecordsModel'
 import { returnColor } from '@/features/history/performance'
 import { displayCurrencyUnit } from '@/lib/format'
 import { formatObservedAt } from '@/lib/scheduleTime'
 
-export function EstimatePnl({ value }: { value: number }) {
+function totalPnl(rows: EstimatedPosition[]) {
+  let total = 0
+  for (const row of rows) {
+    const value = row.daily_holding_pnl
+    if (value == null) return null
+    total += value
+  }
+  return total
+}
+
+export function EstimatePnl({ value }: { value: number | null | undefined }) {
+  if (value == null) return <>—</>
   return <span className={returnColor(value)}>{value > 0 ? '+' : ''}{positionDecimalText(value)}</span>
 }
 
@@ -22,22 +33,25 @@ export function Exposure({ estimate }: { estimate: Estimate }) {
   </span>
 }
 
-export function EstimatedHoldings({ estimate, symbol, currency }: { estimate: Estimate; symbol?: string; currency: string }) {
-  const rows = symbol ? estimate.positions.filter(pos => sameHoldingSymbol(pos.symbol, symbol)) : estimate.positions
-  if (!rows.length) return null
+export function EstimatedHoldings({ estimate, symbol, currency }: { estimate: Estimate | null; symbol?: string; currency: string }) {
+  const positions = estimate?.positions ?? []
+  const rows = symbol ? positions.filter(pos => sameHoldingSymbol(pos.symbol, symbol)) : positions
+  if (estimate && !rows.length) return null
   return <section className="my-3 min-w-0" aria-label="持仓实时估值">
-    <div className="mb-1 flex flex-wrap items-baseline gap-x-4 gap-y-1 text-xs text-ink-3">
+    {estimate && <div className="mb-1 flex flex-wrap items-baseline gap-x-4 gap-y-1 text-xs text-ink-3">
       {!symbol && <><span className="num text-sm text-ink-1">估算权益 {positionDecimalText(estimate.equity)} {displayCurrencyUnit(currency)}</span>
         <Exposure estimate={estimate} /></>}
-      <span>估值基准 · {formatObservedAt(estimate.observed_at, Date.now(), 'second')}</span>
-      <span>合计盈亏变化 <EstimatePnl value={rows.reduce((sum, row) => sum + row.pnl, 0)} /></span>
-    </div>
+      <span>权益基准 · {formatObservedAt(estimate.observed_at, Date.now(), 'second')}</span>
+      <span>当日持仓盈亏合计 <EstimatePnl value={totalPnl(rows)} /></span>
+    </div>}
     <div className="overflow-x-auto">
       <table className="num w-full whitespace-nowrap text-right text-[13px] [&_th]:font-medium [&_td]:py-1.5 [&_th]:py-1.5 [&_td+td]:pl-4 [&_th+th]:pl-4">
         <thead className="text-xs text-ink-3"><tr>
-          {!symbol && <th className="text-left">合约</th>}<th>持仓</th><th>最新价</th><th>货值</th><th>仓位</th><th>盈亏变化</th><th>收益贡献</th>
+          {!symbol && <th className="text-left">合约</th>}<th>持仓</th><th>最新价</th><th>货值</th><th>仓位</th><th>当日持仓盈亏</th><th>查询后收益贡献</th>
         </tr></thead>
-        <tbody>{rows.map(pos => {
+        <tbody>{!estimate ? <tr className="border-t border-line text-ink-3">
+          <td colSpan={symbol ? 6 : 7} className="text-center">等待实时估值</td>
+        </tr> : rows.map(pos => {
           const long = pos.direction === '多头'
           const signed = long ? pos.market_value : -pos.market_value
           return <tr key={pos.symbol + pos.direction} className="border-t border-line">
@@ -46,7 +60,7 @@ export function EstimatedHoldings({ estimate, symbol, currency }: { estimate: Es
             <td title={formatObservedAt(pos.quote_time, Date.now(), 'second')}>{pos.price}</td>
             <td>{positionDecimalText(pos.market_value)}</td>
             <td>{estimate.equity > 0 ? (100 * signed / estimate.equity).toFixed(2) + '%' : '—'}</td>
-            <td><EstimatePnl value={pos.pnl} /></td>
+            <td><EstimatePnl value={pos.daily_holding_pnl} /></td>
             <td className={returnColor(pos.pnl)}>{estimate.base > 0 ? (100 * pos.pnl / estimate.base).toFixed(3) + '%' : '—'}</td>
           </tr>
         })}</tbody>

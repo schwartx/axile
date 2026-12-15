@@ -13,7 +13,8 @@ import { displayCurrencyUnit } from '@/lib/format'
 import type { ChannelCapability, Position, TargetSizingRow, TargetWeightSnapshot } from '@/types/api'
 
 interface HoldingDetailProps {
-  estimate?: Estimate | null
+  estimate: Estimate | null
+  estimateEnabled: boolean
   symbol: string | null
   positions: Position[]
   observed: boolean
@@ -233,7 +234,7 @@ export function HoldingDetailDialog(props: HoldingDetailProps) {
     <div className="grid min-w-0 grid-cols-1 gap-6 pb-4 min-[900px]:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">
       <TargetCalculationSection target={props.target} symbol={code} goal={goal} unit={unit} currency={props.currency ?? ''} />
       <div className="min-w-0 border-t border-line pt-4 min-[900px]:border-t-0 min-[900px]:border-l min-[900px]:pt-0 min-[900px]:pl-6">
-        {props.estimate && <EstimatedHoldings estimate={props.estimate} symbol={code} currency={props.currency ?? ''} />}
+        {props.estimateEnabled && <EstimatedHoldings estimate={props.estimate} symbol={code} currency={props.currency ?? ''} />}
         <HoldingBookSection book={book} unit={unit} />
         <PendingOrdersSection props={props} symbol={code} book={book} goal={goal} unit={unit} />
       </div>

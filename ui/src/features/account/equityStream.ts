@@ -9,6 +9,7 @@ export interface EstimatedPosition extends Position {
   price: number
   quote_time: string
   pnl: number
+  daily_holding_pnl: number | null
 }
 
 export interface Estimate {

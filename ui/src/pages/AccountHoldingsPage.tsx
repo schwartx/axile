@@ -88,7 +88,7 @@ function ActiveHoldings({ accountId }: { accountId: number }) {
   const reloadTargetSnapshot = weights.reloadSnapshot
   const refreshComparison = comparison.refresh
   const tradeChannel = item?.trade_channel ?? account.data?.trade_channel
-  const { estimate, toggle } = useEquityEstimate(accountId, tradeChannel === 'ctp', connection.status === 'ready', !!running)
+  const { estimate, toggle, estimateEnabled } = useEquityEstimate(accountId, tradeChannel === 'ctp', connection.status === 'ready', !!running)
   const connectedAssets = useConnectedAssets(accountId, tradeChannel, () => {
     void refreshSnapshots()
     void refreshComparison()
@@ -119,9 +119,9 @@ function ActiveHoldings({ accountId }: { accountId: number }) {
         {toggle && <div className="flex items-center gap-1 text-xs text-ink-3">{toggle}</div>}
       </div>
 
-      {estimate && <EstimatedHoldings estimate={estimate} currency={currencyOf(item?.currency)} />}
+      {estimateEnabled && <EstimatedHoldings estimate={estimate} currency={currencyOf(item?.currency)} />}
       <div className="mt-3 min-w-0">
-        {estimate && <h4 className="mb-2 text-sm font-semibold">持仓与目标 · 按上次快照</h4>}
+        {estimateEnabled && <h4 className="mb-2 text-sm font-semibold">持仓与目标 · 按上次快照</h4>}
         <div className="mb-3 border-b border-line pb-3">
           <TargetSnapshotControl
             evidence={accountEvidence}

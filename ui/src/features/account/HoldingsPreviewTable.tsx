@@ -35,6 +35,7 @@ export function HoldingsPreviewTable({
   observed = false,
   holdings,
   estimate,
+  estimateEnabled = false,
   currency = '',
   positionValueLabel,
   quantityMode = false,
@@ -48,6 +49,7 @@ export function HoldingsPreviewTable({
 }: {
   observed?: boolean
   estimate?: Estimate | null
+  estimateEnabled?: boolean
   /** `null` = 对照仍在加载，表结构在、单元格骨架占位。 */
   holdings: HoldingPreviewRow[] | null
   currency?: string
@@ -72,8 +74,8 @@ export function HoldingsPreviewTable({
   const headers = ['品种', quantityMode ? volumeLabel : '仓位', quantityMode ? (strategyQuantity ? '策略目标' : '目标') : volumeLabel]
   if (positionValueLabel) headers.push(positionValueLabel)
   if (showWeight) headers.push('仓位 %')
-  if (estimate) headers.push('估算盈亏变化')
-  const pnl = new Map(estimate?.positions.map(pos => [pos.symbol + ':' + (pos.direction === '多头' ? 'long' : 'short'), pos.pnl]))
+  if (estimateEnabled) headers.push('当日持仓盈亏')
+  const positions = new Map(estimate?.positions.map(pos => [pos.symbol + ':' + (pos.direction === '多头' ? 'long' : 'short'), pos]))
   const widths = canResize && numericWidths?.length === headers.length - 1 ? numericWidths : null
   const numberTextClass = widths ? 'block truncate' : undefined
 
@@ -108,7 +110,7 @@ export function HoldingsPreviewTable({
     measure()
     for (const cell of row.cells) observer.observe(cell, { box: 'border-box' })
     return () => observer.disconnect()
-  }, [canResize, currency, holdings, quantityMode, strategyQuantity, quantityLabel, volumeLabel, positionValueLabel, showWeight, estimate])
+  }, [canResize, currency, holdings, quantityMode, strategyQuantity, quantityLabel, volumeLabel, positionValueLabel, showWeight, estimate, estimateEnabled])
 
   const moveBoundary = (index: number, width: number) => {
     if (width === columns[index].width) return
@@ -220,7 +222,7 @@ export function HoldingsPreviewTable({
                     {showAvailableVolume && `/${availableVolume}`}
                   </span>
                 </td>
-                const delta = pnl.get(holding.key)
+                const position = positions.get(holding.key)
                 const weightValue = holding.weight == null ? '—' : holding.weight.toFixed(2)
                 const value = holding.value == null ? '—' : withCurrency(estimate ? positionDecimalText(Math.abs(holding.value)) : fmtMoney(holding.value), currency)
                 const targetQuantity = holding.quantityTarget?.target_quantity ?? holding.snapshotQuantity
@@ -251,8 +253,8 @@ export function HoldingsPreviewTable({
                     {showWeight && <td className={`num h-8 ${PREVIEW_NUMBER} text-ink-2`}>
                       <span className={numberTextClass} title={widths ? weightValue : undefined}>{weightValue}</span>
                     </td>}
-                    {estimate && <td className={`num h-8 ${PREVIEW_NUMBER}`}>
-                      <span className={numberTextClass}>{delta == null ? '—' : <EstimatePnl value={delta} />}</span>
+                    {estimateEnabled && <td className={`num h-8 ${PREVIEW_NUMBER}`}>
+                      <span className={numberTextClass}><EstimatePnl value={position?.daily_holding_pnl} /></span>
                     </td>}
                   </tr>
                 )
