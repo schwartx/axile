@@ -11,7 +11,7 @@ from typing import cast
 from axile.channels.market_data import MarketDataUnavailable
 from axile.channels.simulation import SimulationAccount
 from axile.common.python_output import capture_python_output
-from axile.common.serialization import copy_data, to_payload
+from axile.common.serialization import copy_data
 from axile.executor.algorithms.utils.clock import clock_monotonic
 from axile.executor.models.portfolio_target import PortfolioTarget
 from axile.executor.models.unified_account_assets import UnifiedAccountAssets
@@ -115,7 +115,7 @@ def _run_sample_portfolio_child(
             executor = _MarketPortfolioExecutor(connection)
         with capture_python_output(output):
             result = calculate_portfolio_target(code, Context(executor, settings=settings))
-        payload = to_payload(result)
+        payload = {"mode": result.mode, "targets": result.targets}
     except BaseException as exc:  # noqa: BLE001 - 子进程边界统一回传结构化错误
         payload = exc if isinstance(exc, PortfolioFunctionError) else _error_from_exception(exc)
     try:
@@ -234,7 +234,7 @@ def run_portfolio_child(
 ) -> object:
     """执行子进程并按需转发取价请求，超时或失败时回收进程。"""
     context = get_context("spawn")
-    parent, child = context.Pipe(duplex=read_quotes is not None or read_contracts is not None)
+    parent, child = context.Pipe()
     process = context.Process(target=target, args=(child, *args), name=name, daemon=True)
     try:
         process.start()
