@@ -2,7 +2,6 @@ import { FlowReview } from '@/features/channels/ctp/StatementFlows'
 import { HandCoins, ArrowLeftRight, ChartCandlestick, Info, ReceiptText, RefreshCw, Search, Wallet } from 'lucide-react'
 import { Activity, Fragment, useEffect, useEffectEvent, useMemo, useState } from 'react'
 import { BackLink } from '@/components/ui/BackLink'
-import { withViewTransition } from '@/lib/viewTransition'
 import { EquityChart } from '@/components/viz/EquityChart'
 import { CenteredModal } from '@/components/ui/CenteredModal'
 import { StepperNumberInput } from '@/components/ui/StepperNumberInput'
@@ -298,7 +297,7 @@ export function ManualQuotePanel({ chart: latest, readVersion, accountId, accoun
     <CenteredModal open={!!request} ariaLabel="历史数据修复"
       titleSuffix={<span className="flex items-center gap-3">
         {showBack && <BackLink label="快捷修复" disabled={saving || querying || repair.busy || (!rows && !error)}
-          onClick={() => withViewTransition(() => setQuick(request))} />}
+          onClick={() => setQuick(request)} />}
         <span className={showBack ? 'shrink-0 border-l border-line pl-3 max-sm:sr-only' : 'shrink-0'}>{showBack ? '手工修复' : '历史数据修复'}</span>
         {accountName && <span className="truncate border-l border-line pl-3 text-sm font-normal text-ink-2">{accountName}</span>}
       </span>}
@@ -313,13 +312,14 @@ export function ManualQuotePanel({ chart: latest, readVersion, accountId, accoun
         <button disabled={saving} onClick={close} className="rounded-lg border border-line px-4 py-2 text-ink-2 hover:bg-fill">取消</button>
         <button disabled={canReload ? busy : !canSave} onClick={() => void submit()} className="rounded-lg bg-neutral-solid px-4 py-2 font-semibold text-on-neutral disabled:opacity-45">{saving ? '保存中…' : canReload ? '重新读取' : '保存并重算'}</button>
       </div>}>
-      {quick && <QuickRepair accountId={accountId} chart={latest} selection={selection} symbol={symbol} signal={quick.signal}
-        actions={actions} disabled={disabled || updating} pendingEdits={count} manualScope={rows && !stale ? repair.scope : undefined} setSaving={setSaving}
-        onManual={assets => withViewTransition(() => showManual(assets))}
-        onSaved={message => { setSession(null); onSaved(message) }} />}
+      {quick && <div className={rows ? 'panel-fade-in' : undefined}>
+        <QuickRepair accountId={accountId} chart={latest} selection={selection} symbol={symbol} signal={quick.signal}
+          actions={actions} disabled={disabled || updating} pendingEdits={count} manualScope={rows && !stale ? repair.scope : undefined} setSaving={setSaving}
+          onManual={showManual} onSaved={message => { setSession(null); onSaved(message) }} />
+      </div>}
       <Activity mode={quick ? 'hidden' : 'visible'}>
       {!rows && !error && <p className="py-10 text-center text-sm text-ink-2">正在读取…</p>}
-      {rows && <div className="flex min-h-0 flex-1">
+      {rows && <div className="panel-fade-in flex min-h-0 flex-1">
         <aside className="quiet-scrollbar flex w-[190px] shrink-0 flex-col gap-5 overflow-auto border-r border-line bg-bg p-3 max-sm:w-[166px] max-sm:p-1.5">
           <nav aria-label="修复数据类型" className="space-y-1">
             {availableTypes(rows, external, repair.income, historyTrades).map(({ value, label, icon: Icon }) => {
