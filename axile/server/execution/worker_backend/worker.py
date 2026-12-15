@@ -197,6 +197,7 @@ def _handle_account_read(
         )
         if request.command in {
             "query_margin_rates",
+            "query_signal_rates",
             "query_commission_rates",
             "query_settlement_info",
             "query_valuation_quotes",
@@ -226,6 +227,7 @@ def _handle_account_read(
             else:
                 query = {
                     "query_margin_rates": ctp.query_margin_rates,
+                    "query_signal_rates": ctp.query_signal_rates,
                     "query_commission_rates": ctp.query_commission_rates,
                     "query_settlement_info": ctp.query_settlement_info,
                 }[request.command]
@@ -719,6 +721,7 @@ def _handle_worker_request(
         "get_account_cash_flows",
         "get_income_statement",
         "query_margin_rates",
+        "query_signal_rates",
         "query_commission_rates",
         "query_settlement_info",
         "query_valuation_quotes",

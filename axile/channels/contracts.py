@@ -17,7 +17,9 @@ from axile.executor.futures_close_policy import FuturesCloseCapability
 from axile.executor.models.unified_input_accounts import BaseAccountConfig
 
 if TYPE_CHECKING:
+    from axile.channels.market_data import MarketDataConfiguration
     from axile.executor.abstract_executor.base import AbstractExecutor
+    from axile.executor.models.unified_price import UnifiedPriceData
 
 type ChannelId = str
 type ExecutionBackend = Literal["process"]
@@ -519,6 +521,10 @@ class ChannelPlugin:
     algorithm_scope_key: CanonicalizeSymbol = _identity_symbol
     quantize_target_quantity: QuantizeTargetQuantity | None = None
     signal_contract: Callable[[str, dict, dict], dict] | None = None
+    signal_quotes: (
+        Callable[[list[str], MarketDataConfiguration | None, dict[str, int]], dict[str, UnifiedPriceData]] | None
+    ) = None
+    signal_parameters: Callable[[dict, list[str]], dict[str, dict]] | None = None
     requires_pre_connect_guard: bool = False
     connect_account: Callable[[BaseAccountConfig], None] | None = None
     validate_connection: ConnectionValidator | None = None

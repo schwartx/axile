@@ -2,12 +2,14 @@
 
 from datetime import datetime, timedelta
 from decimal import Decimal
+from itertools import batched
 from typing import TYPE_CHECKING, Any
 
 from axile.channels import get_channel
 from axile.channels.rebalance_signal import SignalAccountConfig, signal_market_descriptor
 from axile.common.serialization import copy_data
 from axile.executor.models.unified_account_assets import Position, PositionDirection, UnifiedAccountAssets
+from axile.server.portfolio_runner import QUERY_BATCH_SIZE
 
 if TYPE_CHECKING:
     from axile.server.signal_runner import SignalCalculation, _SignalQueries
@@ -65,10 +67,21 @@ class ContractSimulation:
         self.contracts: dict[str, dict[str, Any]] = {}
         self._marked: dict[str, dict[str, Any]] = {}
         self.history_required: set[str] = set()
+        self.parameters: dict[str, dict] = {}
         self.state = state if state is not None else self._opening(assets, anchors)
         self.liquidation: dict | None = None
 
+    def prepare(self, symbols: list[str]) -> None:
+        """先取本轮持仓和目标的参数，再取行情，组合筛选过的其他标的不查询费率。"""
+        if not symbols:
+            return
+        missing = [symbol for symbol in symbols if symbol not in self.parameters]
+        for batch in batched(missing, QUERY_BATCH_SIZE):
+            self.parameters.update(self.queries.market.contract_parameters(list(batch)))
+        self.queries.get_market_data(symbols)
+
     def _opening(self, assets: UnifiedAccountAssets, anchors: dict[str, float]) -> dict:
+        self.prepare(list(dict.fromkeys(p.symbol for p in assets.positions if p.volume)))
         legs = {}
         for p in assets.positions:
             if not p.volume:
@@ -101,9 +114,10 @@ class ContractSimulation:
         if adapter is None:
             raise ValueError(f"{symbol} 渠道不支持合约模拟")
         extra = quote.extra
-        params = self.config.follow_contracts.get(symbol, extra.get("follow_rules"))
+        params = self.parameters.get(symbol)
         if not params:
-            raise ValueError(f"{symbol} 缺少合约保证金及费率参数，请在跟随设置中导入")
+            raise ValueError(f"{symbol} 未从所选账户读到保证金和费率")
+        params = self._options(params)
         try:
             rules = adapter(symbol, extra, params)
         except KeyError as exc:
@@ -125,6 +139,20 @@ class ContractSimulation:
             c["book"].update(lower=c["mark"] * (1 - bound), upper=c["mark"] * (1 + bound))
         self.contracts[symbol] = c
         return c
+
+    def _options(self, params: dict) -> dict:
+        """仅覆盖模拟使用的选项，不修改来源账户及原始参数。"""
+        config = self.config
+        values = dict(params)
+        if self.plugin.descriptor.market == "ctp":
+            values["today_first"] = config.follow_today_first
+            values["single_side_margin"] = config.follow_single_margin
+        else:
+            if config.follow_margin_mode != "account":
+                values["isolated"] = config.follow_margin_mode == "isolated"
+            if config.follow_leverage is not None:
+                values["leverage"] = config.follow_leverage
+        return values
 
     def size(self, symbol: str, raw: float) -> float:
         """按合约步长向零取整。"""
@@ -179,8 +207,7 @@ class ContractSimulation:
     def mark(self, *, settle_follow: bool) -> None:
         """逐次重放持仓事件，组合收到的是估值后的账户。"""
         by_symbol = {leg["symbol"]: leg for leg in self.state["legs"].values()}
-        if by_symbol:
-            self.queries.get_market_data(list(by_symbol))
+        self.prepare(list(by_symbol))
         for leg in by_symbol.values():
             self._events(leg)
         from axile.server._native import _simulation
@@ -204,8 +231,7 @@ class ContractSimulation:
         """调仓与估值共用同一轮盘口，强平当轮不自动重开。"""
         targets = result.target_quantities()
         symbols = list(dict.fromkeys(target_symbol(k, self.config.follow_hedge) for k, v in targets.items() if v))
-        if symbols:
-            self.queries.get_market_data(symbols)
+        self.prepare(symbols)
         for symbol in symbols:
             self.contract(symbol)
         data = self.liquidation

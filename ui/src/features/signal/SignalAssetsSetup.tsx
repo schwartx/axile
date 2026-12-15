@@ -27,7 +27,7 @@ export function SignalAssetsSetup({ editorOnly, functionEntry, value, errors, sh
   const [status, setStatus] = useState<HTMLDivElement | null>(null)
   const manual = value.mode === 'manual'
   const stockFollow = market === 'A股'
-  const incompleteFunds = Boolean(errors.equity || errors.cash || errors.currency || errors.followFeeBps || errors.followContracts)
+  const incompleteFunds = Boolean(errors.equity || errors.cash || errors.currency || errors.followFeeBps)
   const incompletePositions = Object.keys(errors.positions ?? {}).length
   const completePositions = value.positions.length - incompletePositions
   const positionSummary = incompletePositions > 0
@@ -39,6 +39,10 @@ export function SignalAssetsSetup({ editorOnly, functionEntry, value, errors, sh
       <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-3 gap-y-2 border-t border-line pt-3 text-[13px]">
         <dt className="text-ink-2">账户资金</dt>
         <dd className="text-right">{incompleteFunds ? '待补全' : '资金字段已填写'}</dd>
+        {value.followTarget && !stockFollow && <>
+          <dt className="text-ink-2">合约参数</dt>
+          <dd className="text-right">{errors.contractSettings ? '待完善' : '按需读取'}</dd>
+        </>}
         <dt className="text-ink-2">{value.followTarget ? '起始持仓' : '实际持仓'}</dt>
         <dd className="text-right">{positionSummary}</dd>
       </dl>

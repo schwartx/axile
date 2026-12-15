@@ -452,6 +452,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         self._request_id = 0
         self._order_ref = 0
         self._trading_day = ""
+        self._signal_rates: dict[str, dict[str, object]] = {}
         self._front_id = self._session_id = 0
         self._trader_connected = self._market_connected = False
         self._market_status: MarketDataStatus = "uninitialized"
@@ -1143,6 +1144,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
                 )
                 return
             self._trading_day = str(row.TradingDay)
+            self._signal_rates = {}
             self._front_id = int(row.FrontID)
             self._session_id = int(row.SessionID)
             self._order_ref = int(row.MaxOrderRef or 0) + 1
@@ -1599,6 +1601,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
                 "ReqQryInstrument": "query_instruments",
                 "ReqQryInstrumentCommissionRate": "query_commission_rates",
                 "ReqQryInstrumentMarginRate": "query_margin_rates",
+                "ReqQryExchangeMarginRate": "query_margin_rates",
                 "ReqQryTradingAccount": "query_account",
                 "ReqQryTransferSerial": "query_account",
                 "ReqQryInvestorPosition": "query_positions",
@@ -1951,7 +1954,10 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         request.InstrumentID = symbol
         request.ExchangeID = str(getattr(self._instruments.get(symbol), "ExchangeID", ""))
         request.HedgeFlag = td.THOST_FTDC_HF_Speculation
-        rows = self._query("ReqQryInstrumentMarginRate", request, symbol=symbol, timeout=min(self._timeout, 5.0))
+        rows = cast(
+            list[Any],
+            self._query("ReqQryInstrumentMarginRate", request, symbol=symbol, timeout=min(self._timeout, 5.0)),
+        )
         matches = [
             row
             for row in rows
@@ -1960,15 +1966,54 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         if len(matches) != 1:
             raise ValueError("柜台未返回唯一的合约投机保证金参数")
         row = matches[0]
+        if row.IsRelative not in (0, 1):
+            raise ValueError("柜台返回了无效的保证金参数")
+        return {"instrument_id": row.InstrumentID, "is_relative": bool(row.IsRelative), **self._margin_fields(row)}
+
+    @staticmethod
+    def _margin_fields(row) -> dict[str, float]:
         rates = {
             "long_ratio": row.LongMarginRatioByMoney,
             "long_per_lot": row.LongMarginRatioByVolume,
             "short_ratio": row.ShortMarginRatioByMoney,
             "short_per_lot": row.ShortMarginRatioByVolume,
         }
-        if row.IsRelative not in (0, 1) or not all(abs(rate) < float_info.max for rate in rates.values()):
+        if not all(abs(rate) < float_info.max for rate in rates.values()):
             raise ValueError("柜台返回了无效的保证金参数")
-        return {"instrument_id": row.InstrumentID, "is_relative": bool(row.IsRelative), **rates}
+        return rates
+
+    def _exchange_margin(self, symbol: str) -> dict[str, float]:
+        request = td.CThostFtdcQryExchangeMarginRateField()
+        request.BrokerID = self._config().broker_id
+        request.InstrumentID = symbol
+        request.HedgeFlag = td.THOST_FTDC_HF_Speculation
+        rows = cast(
+            list[Any], self._query("ReqQryExchangeMarginRate", request, symbol=symbol, timeout=min(self._timeout, 5.0))
+        )
+        matches = [
+            row
+            for row in rows
+            if row.InstrumentID.casefold() == symbol.casefold() and row.HedgeFlag == request.HedgeFlag
+        ]
+        if len(matches) != 1:
+            raise ValueError(f"{symbol} 缺少唯一的交易所投机保证金基准")
+        return self._margin_fields(matches[0])
+
+    def query_signal_rates(self, symbol: str) -> dict[str, object]:
+        """同一柜台会话只保存查询完整的跟随费率，重新登录即失效。"""
+        symbol = self._normalize_ctp_symbol(symbol, rate_query=True)
+        cache = self._signal_rates
+        if symbol in cache:
+            return cache[symbol]
+        margin = self.query_margin_rates(symbol)
+        if margin.pop("is_relative"):
+            for key, base in self._exchange_margin(symbol).items():
+                margin[key] = base + cast(float, margin[key])
+        rates = {**margin, **self.query_commission_rates(symbol)}
+        if cache is not self._signal_rates:
+            raise ValueError("读取费率时 CTP 会话发生变化，请重试")
+        cache[symbol] = rates
+        return rates
 
     def _query_commission_row(self, symbol):
         """匹配合约费率，兼容柜台只回品种级费率。"""

@@ -83,12 +83,12 @@ export function SignalQuoteTest({ draft, examples, onValidate }: {
 }) {
   const symbolInputId = useId()
   const custom = draft.quoteKind === 'custom'
-  const uppercase = draft.quoteKind === 'gm' || draft.quoteKind === 'tushare'
-  const currency = custom ? '' : 'CNY'
+  const uppercase = draft.quoteKind === 'gm' || draft.quoteKind === 'tushare' || draft.quoteKind === 'channel'
+  const currency = custom ? '' : draft.quoteKind === 'channel' ? draft.currency : 'CNY'
   const [symbols, setSymbols] = useState(() => {
     if (draft.quoteKind === 'ctp') return ['rb2701']
     if (draft.quoteKind === 'tq') return ['SHFE.rb2701']
-    if (custom) return examples.slice(0, MAX_SYMBOLS)
+    if (custom || draft.quoteKind === 'channel') return examples.slice(0, MAX_SYMBOLS)
     return ['600000.SH', '000001.SZ', '510300.SH']
   })
   const [running, setRunning] = useState(false)
@@ -102,10 +102,12 @@ export function SignalQuoteTest({ draft, examples, onValidate }: {
 
   // 连接草稿只在内存中比较，避免把令牌写入 DOM 或持久化。
   const target = draft.gmMode === 'service' ? draft.gmAddress.trim() : draft.gmTerminalPath?.trim()
+  const accountId = draft.quoteKind === 'channel' && draft.mode === 'manual' && draft.followTarget ? draft.followAccountId : null
   const config = {
     gm: [draft.gmToken.trim(), draft.gmMode, target],
     tushare: [draft.tushareToken.trim(), draft.tushareUrl.trim()],
-    ctp: draft.md_front.trim(),
+    ctp: draft.quoteAccountId ?? draft.md_front.trim(),
+    channel: [draft.quoteChannel, accountId],
     tq: [draft.tq_username, draft.tq_password],
     custom: draft.quoteCode,
     '': null,
@@ -126,7 +128,7 @@ export function SignalQuoteTest({ draft, examples, onValidate }: {
     setTestedVersion(version)
     setRunning(true)
     try {
-      const result = await testSignalQuote(signalQuoteConfig(draft), symbols, controller.signal)
+      const result = await testSignalQuote(signalQuoteConfig(draft), symbols, controller.signal, accountId)
       if (!controller.signal.aborted) setResult(result)
     } catch (cause) {
       if (!controller.signal.aborted) setError(cause instanceof Error ? cause : new Error(String(cause)))

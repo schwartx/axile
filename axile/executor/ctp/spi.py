@@ -55,6 +55,9 @@ class TraderSpi(td.CThostFtdcTraderSpi):
     def OnRspQryInstrumentMarginRate(self, row, info, request_id, is_last):
         self.owner._query_response(row, info, request_id, is_last)
 
+    def OnRspQryExchangeMarginRate(self, row, info, request_id, is_last):
+        self.owner._query_response(row, info, request_id, is_last)
+
     def OnRspQryTradingAccount(self, row, info, request_id, is_last):
         self.owner._query_response(row, info, request_id, is_last)
 

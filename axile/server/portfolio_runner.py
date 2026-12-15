@@ -11,7 +11,7 @@ from typing import cast
 from axile.channels.market_data import MarketDataUnavailable
 from axile.channels.simulation import SimulationAccount
 from axile.common.python_output import capture_python_output
-from axile.common.serialization import copy_data, to_payload
+from axile.common.serialization import copy_data
 from axile.executor.algorithms.utils.clock import clock_monotonic
 from axile.executor.models.portfolio_target import PortfolioTarget
 from axile.executor.models.unified_account_assets import UnifiedAccountAssets
@@ -33,11 +33,14 @@ PORTFOLIO_FUNCTION_IPC_GRACE_SECONDS = 5.0
 
 
 type QuoteReader = Callable[[list[str], float], dict[str, UnifiedPriceData]]
+type ContractReader = Callable[[list[str], float], dict[str, dict]]
+QUERY_BATCH_SIZE = 50
 
 
 @dataclass(frozen=True, slots=True)
 class _QuoteRequest:
     symbols: list[str]
+    contracts: bool = False
 
 
 class _MarketPortfolioExecutor:
@@ -47,11 +50,18 @@ class _MarketPortfolioExecutor:
         self._pipe = pipe
 
     def get_market_data(self, symbols: list[str]) -> dict[str, UnifiedPriceData]:
-        self._pipe.send(_QuoteRequest(symbols))
+        return self._request(_QuoteRequest(symbols))
+
+    def contract_parameters(self, symbols: list[str]) -> dict[str, dict]:
+        """只请求参与跟随的合约参数，来源账户由父进程固定。"""
+        return self._request(_QuoteRequest(symbols, contracts=True))
+
+    def _request(self, request: _QuoteRequest) -> dict:
+        self._pipe.send(request)
         result = self._pipe.recv()
         if isinstance(result, Exception):
             raise result
-        return cast(dict[str, UnifiedPriceData], result)
+        return result
 
     def get_account_assets(self) -> UnifiedAccountAssets:
         raise ValueError("读取资产或持仓需要先连接交易账户")
@@ -105,7 +115,7 @@ def _run_sample_portfolio_child(
             executor = _MarketPortfolioExecutor(connection)
         with capture_python_output(output):
             result = calculate_portfolio_target(code, Context(executor, settings=settings))
-        payload = to_payload(result)
+        payload = {"mode": result.mode, "targets": result.targets}
     except BaseException as exc:  # noqa: BLE001 - 子进程边界统一回传结构化错误
         payload = exc if isinstance(exc, PortfolioFunctionError) else _error_from_exception(exc)
     try:
@@ -162,23 +172,29 @@ def calculate_market_portfolio(
 
 
 def _quote_reply(
-    request: _QuoteRequest, read_quotes: QuoteReader, remaining: float
-) -> dict[str, UnifiedPriceData] | Exception:
+    request: _QuoteRequest, read_quotes: QuoteReader | None, remaining: float, read_contracts: ContractReader | None
+) -> dict | Exception:
     symbols = request.symbols
     if (
         not isinstance(symbols, list)
-        or not 1 <= len(symbols) <= 50
+        or not 1 <= len(symbols) <= QUERY_BATCH_SIZE
         or any(
             not isinstance(symbol, str) or not 1 <= len(symbol) <= 80 or symbol.strip() != symbol for symbol in symbols
         )
     ):
         return ValueError("行情查询需要 1 至 50 个有效合约代码")
     try:
+        if request.contracts:
+            if read_contracts is None:
+                raise ValueError("未配置合约参数来源")
+            return read_contracts(list(dict.fromkeys(symbols)), remaining)
+        if read_quotes is None:
+            raise ValueError("未配置独立行情")
         return read_quotes(list(dict.fromkeys(symbols)), min(remaining, 5.0))
     except (MarketDataUnavailable, ValueError, TimeoutError) as exc:
         return exc
     except Exception:  # noqa: BLE001 - IPC 只回传可展示的渠道错误
-        return MarketDataUnavailable("独立行情查询失败")
+        return MarketDataUnavailable("合约参数读取失败" if request.contracts else "独立行情查询失败")
 
 
 def _run_portfolio(
@@ -213,11 +229,12 @@ def run_portfolio_child(
     read_quotes: QuoteReader | None = None,
     *,
     name: str | None = None,
+    read_contracts: ContractReader | None = None,
     output: dict[str, str] | None = None,
 ) -> object:
     """执行子进程并按需转发取价请求，超时或失败时回收进程。"""
     context = get_context("spawn")
-    parent, child = context.Pipe(duplex=read_quotes is not None)
+    parent, child = context.Pipe()
     process = context.Process(target=target, args=(child, *args), name=name, daemon=True)
     try:
         process.start()
@@ -225,11 +242,11 @@ def run_portfolio_child(
         deadline = clock_monotonic() + timeout
         while (remaining := deadline - clock_monotonic()) > 0 and parent.poll(remaining):
             payload = parent.recv()
-            if isinstance(payload, _QuoteRequest) and read_quotes is not None:
+            if isinstance(payload, _QuoteRequest):
                 remaining = deadline - clock_monotonic()
                 if remaining <= 0:
                     break
-                parent.send(_quote_reply(payload, read_quotes, remaining))
+                parent.send(_quote_reply(payload, read_quotes, remaining, read_contracts))
                 continue
             if output is not None:
                 payload, captured = cast("tuple[object, dict[str, str]]", payload)
