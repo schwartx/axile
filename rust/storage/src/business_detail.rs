@@ -323,7 +323,7 @@ pub(crate) fn load(
     value: &Value,
 ) -> Result<Rows, String> {
     let mut statement = conn
-        .prepare(&format!("SELECT * FROM {table} WHERE {column}=?1"))
+        .prepare_cached(&format!("SELECT * FROM {table} WHERE {column}=?1"))
         .map_err(db)?;
     let parameter = match value {
         Value::String(s) => rusqlite::types::Value::Text(s.clone()),

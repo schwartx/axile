@@ -8,12 +8,14 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 type Map<T> = BTreeMap<String, T>;
+// 合约包含多组费率和盘口，避免为 BTreeMap 的空槽也预留整份合约。
+type Contracts = Map<Box<Contract>>;
 type Result<T> = std::result::Result<T, String>;
 
 #[derive(Deserialize)]
 pub struct Request {
     state: State,
-    contracts: Map<Contract>,
+    contracts: Contracts,
     targets: Option<Map<f64>>,
     hedge: bool,
     #[serde(default)]
@@ -21,7 +23,7 @@ pub struct Request {
 }
 
 #[derive(Deserialize, Serialize)]
-struct State {
+pub(crate) struct State {
     wallet: f64,
     legs: Map<Leg>,
     #[serde(default)]
@@ -32,7 +34,7 @@ struct State {
 
 // 持久化契约沿用列表形式的已消耗深度，纯今仓或纯昨仓省略昨仓均价。
 #[cfg(feature = "python")]
-impl<'py> pyo3::IntoPyObject<'py> for State {
+impl<'py> pyo3::IntoPyObject<'py> for &State {
     type Target = pyo3::types::PyDict;
     type Output = pyo3::Bound<'py, Self::Target>;
     type Error = pyo3::PyErr;
@@ -40,7 +42,7 @@ impl<'py> pyo3::IntoPyObject<'py> for State {
     fn into_pyobject(self, py: pyo3::Python<'py>) -> pyo3::PyResult<Self::Output> {
         use pyo3::types::{PyDict, PyDictMethods, PyTupleMethods};
         let legs = PyDict::new(py);
-        for (key, leg) in self.legs {
+        for (key, leg) in &self.legs {
             let mixed = leg.yesterday_basis.is_some();
             let row = leg.into_pyobject(py)?;
             if !mixed {
@@ -49,20 +51,20 @@ impl<'py> pyo3::IntoPyObject<'py> for State {
             legs.set_item(key, row)?;
         }
         let consumed = PyDict::new(py);
-        for (symbol, entry) in self.consumed {
+        for (symbol, entry) in &self.consumed {
             consumed.set_item(symbol, entry.into_pyobject(py)?.to_list())?;
         }
         let state = PyDict::new(py);
         state.set_item("wallet", self.wallet)?;
         state.set_item("legs", legs)?;
         state.set_item("consumed", consumed)?;
-        state.set_item("delivered", self.delivered)?;
+        state.set_item("delivered", &self.delivered)?;
         Ok(state)
     }
 }
 
 #[derive(Clone, Deserialize, Serialize)]
-#[cfg_attr(feature = "python", derive(pyo3::IntoPyObject))]
+#[cfg_attr(feature = "python", derive(pyo3::IntoPyObjectRef))]
 struct Leg {
     symbol: String,
     sign: i8,
@@ -107,7 +109,7 @@ struct Event {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Contract {
+pub(crate) struct Contract {
     time: i64,
     mark: f64,
     unit: f64,
@@ -159,7 +161,7 @@ struct Contract {
 }
 
 #[derive(Default, Deserialize, Serialize)]
-#[cfg_attr(feature = "python", derive(pyo3::IntoPyObject))]
+#[cfg_attr(feature = "python", derive(pyo3::IntoPyObjectRef))]
 struct Report {
     fee: f64,
     funding: f64,
@@ -174,7 +176,7 @@ struct Report {
 }
 
 #[derive(Deserialize, Serialize)]
-#[cfg_attr(feature = "python", derive(pyo3::IntoPyObject))]
+#[cfg_attr(feature = "python", derive(pyo3::IntoPyObjectRef))]
 struct FillRecord {
     key: String,
     time: i64,
@@ -190,7 +192,7 @@ struct FillRecord {
 }
 
 #[derive(Deserialize, Serialize)]
-#[cfg_attr(feature = "python", derive(pyo3::IntoPyObject))]
+#[cfg_attr(feature = "python", derive(pyo3::IntoPyObjectRef))]
 #[serde(untagged)]
 enum AccountEvent {
     Settlement {
@@ -451,16 +453,20 @@ impl Request {
         Ok(())
     }
 
-    fn advance(&mut self) -> Option<Risk> {
+    fn apply_consumed(state: &State, contracts: &mut Contracts) {
         // 相同时间戳的再次跟随只能使用上轮剩余深度。
-        for (name, (time, bought, sold)) in &self.state.consumed {
-            if let Some(c) = self.contracts.get_mut(name).filter(|c| c.time == *time) {
+        for (name, (time, bought, sold)) in &state.consumed {
+            if let Some(c) = contracts.get_mut(name).filter(|c| c.time == *time) {
                 for (buy, qty) in [(true, *bought), (false, *sold)] {
                     let plan = c.book.plan(buy, qty, c.step);
                     c.book.consume(buy, plan);
                 }
             }
         }
+    }
+
+    fn advance(&mut self) -> Option<Risk> {
+        Self::apply_consumed(&self.state, &mut self.contracts);
         if self.contracts.values().any(|c| !c.events.is_empty()) {
             self.replay_events();
         }

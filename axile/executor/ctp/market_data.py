@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Sequence
 from datetime import datetime
 from math import isfinite
 from tempfile import TemporaryDirectory
@@ -16,52 +15,12 @@ from axile.common.serialization import copy_data
 from axile.executor.algorithms.utils.clock import clock_monotonic, get_default_clock
 from axile.executor.ctp.converters import quote_to_unified
 from axile.executor.ctp.quote_time import resolve_quote_time, resolve_quote_trading_day
-from axile.executor.ctp_input_validation import validate_credential, validate_instrument
+from axile.executor.ctp_input_validation import validate_instrument
+from axile.executor.ctp_market_data import CtpMarketDataConfig as CtpMarketDataConfig
 from axile.executor.ctp_product_sessions import CTP_PRODUCT_SESSIONS, get_ctp_product_sessions
 from axile.executor.instrument_catalog_records import EXCHANGES, normalize_catalog_symbol
-from axile.executor.models.unified_input_accounts import validate_connection_endpoint
 from axile.executor.models.unified_price import UnifiedPriceData
 from axile.executor.trading_calendar import CHINA_CALENDAR_ID, ShinnyTradingCalendar
-
-
-@dataclass(frozen=True, slots=True)
-class CtpMarketDataConfig:
-    """行情连接的独立配置。"""
-
-    front: str
-    broker_id: str
-    investor_id: str
-    password: str = field(repr=False)
-
-    @staticmethod
-    def _validate_front(front: str) -> str:
-        return validate_connection_endpoint(
-            front, scheme="required", allowed_schemes=frozenset({"tcp"}), port="required"
-        )
-
-    @classmethod
-    def from_front(cls, front: str) -> CtpMarketDataConfig:
-        """使用空凭据登录允许匿名访问的行情前置。"""
-        return cls(cls._validate_front(front), "", "", "")
-
-    @classmethod
-    def from_account_config(cls, values: Mapping[str, object]) -> CtpMarketDataConfig:
-        """读取行情地址和行情登录字段。"""
-        front, password = values.get("md_front"), values.get("password")
-        if not isinstance(front, str):
-            raise ValueError("缺少 CTP 行情前置地址")
-        if not isinstance(password, str) or not password or any(char in password for char in "\r\n\0"):
-            raise ValueError("CTP 行情密码格式不正确")
-        return cls(
-            cls._validate_front(front),
-            validate_credential("broker_id", values.get("broker_id")),
-            validate_credential("investor_id", values.get("investor_id")),
-            password,
-        )
-
-    def open(self) -> CtpMarketData:
-        """构造未连接的行情源。"""
-        return CtpMarketData(self)
 
 
 class CtpMarketData(md.CThostFtdcMdSpi):

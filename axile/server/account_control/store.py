@@ -25,7 +25,13 @@ def snapshots_from_baseline(raw: dict) -> tuple[AccountControlCounterSnapshot, A
     """将原生聚合结果装入 guard 使用的内存快照。"""
     baseline = AccountControlCounterSnapshot()
     for row in raw["counters"]:
-        baseline.add(**{**row, "bucket_type": AccountControlBucketType(row["bucket_type"])})
+        baseline.add(
+            bucket_type=AccountControlBucketType(row["bucket_type"]),
+            bucket_start=row["bucket_start"],
+            operation=row["operation"],
+            symbol=row["symbol"],
+            delta_count=row["delta_count"],
+        )
     recent = AccountControlRecentAllowedSnapshot()
     for row in raw["recent_allowed"]:
         recent.add(**row)

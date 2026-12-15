@@ -21,6 +21,22 @@ const BLOCK_TARGET: usize = 64 * 1024;
 const BUFFER_LIMIT: usize = 1024 * 1024;
 const STREAM_LIMIT: usize = 128;
 
+#[derive(serde::Deserialize)]
+struct Envelope {
+    schema_version: u64,
+    recording_id: String,
+    capture_seq: u64,
+    time_us: u64,
+    topic: String,
+    data: Identity,
+}
+
+#[derive(serde::Deserialize)]
+struct Identity {
+    symbol: Option<String>,
+}
+
+#[derive(Default)]
 struct Buffer {
     bytes: Vec<u8>,
     rows: Vec<(u64, u64)>,
@@ -32,7 +48,7 @@ pub struct RawWriter {
     file: File,
     _lock: File,
     recording: String,
-    buffers: BTreeMap<u16, Buffer>,
+    buffers: BTreeMap<u16, Vec<Buffer>>,
     streams: BTreeMap<(String, String), u16>,
     sequence: u64,
     time: u64,
@@ -172,32 +188,31 @@ impl RawWriter {
         })
     }
 
-    pub fn append(&mut self, text: &str) -> ReplayResult<()> {
-        if self.closed || text.len() > EVENT_LIMIT {
+    pub fn append(&mut self, bytes: &[u8]) -> ReplayResult<()> {
+        if self.closed || bytes.len() > EVENT_LIMIT {
             return Err(failure("BUDGET", "raw event or writer limit"));
         }
-        let value: Value = serde_json::from_str(text).map_err(io_error)?;
-        let seq = value["capture_seq"].as_u64().unwrap_or(0);
-        let time = value["time_us"].as_u64().unwrap_or(JS_SAFE + 1);
-        if value["schema_version"] != 2
-            || value["recording_id"] != self.recording
+        // The input is already the final NDJSON record. Decode only routing fields here.
+        let event: Envelope = serde_json::from_slice(bytes).map_err(io_error)?;
+        let seq = event.capture_seq;
+        let time = event.time_us;
+        if event.schema_version != 2
+            || event.recording_id != self.recording
             || seq != self.sequence + 1
             || time < self.time.max(self.watermark)
             || time > JS_SAFE
+            || bytes.contains(&b'\n')
         {
             return Err(failure(
                 "INVALID_REQUEST",
                 "raw observation order or schema",
             ));
         }
-        let topic = value["topic"]
-            .as_str()
-            .ok_or_else(|| failure("SCHEMA", "topic required"))?;
-        let symbol = value["data"]["symbol"].as_str().unwrap_or("");
+        let key = (event.topic, event.data.symbol.unwrap_or_default());
+        let (topic, symbol) = (key.0.as_str(), key.1.as_str());
         if topic.len() > 512 || symbol.len() > 1024 {
             return Err(failure("BUDGET", "stream identity limit"));
         }
-        let key = (topic.to_string(), symbol.to_string());
         let channel = if let Some(id) = self.streams.get(&key) {
             *id
         } else {
@@ -222,15 +237,21 @@ impl RawWriter {
             self.streams.insert(key, id);
             id
         };
-        let encoded = serde_json::to_vec(&value).map_err(io_error)?;
-        let buffer = self.buffers.entry(channel).or_insert_with(|| Buffer {
-            bytes: Vec::new(),
-            rows: Vec::new(),
-        });
-        buffer.bytes.extend_from_slice(&encoded);
+        // Build bounded blocks once, instead of splitting and copying the stream at commit.
+        let blocks = self.buffers.entry(channel).or_default();
+        let size = bytes.len() + 1;
+        if blocks
+            .last()
+            .is_none_or(|b| b.bytes.len() + size > BLOCK_TARGET)
+        {
+            blocks.push(Buffer::default());
+        }
+        let buffer = blocks.last_mut().unwrap();
+        buffer.bytes.reserve(size);
+        buffer.bytes.extend_from_slice(bytes);
         buffer.bytes.push(b'\n');
         buffer.rows.push((seq, time));
-        self.buffered += encoded.len() + 1;
+        self.buffered += size;
         self.sequence = seq;
         self.time = time;
         if self.buffered >= BUFFER_LIMIT {
@@ -332,36 +353,11 @@ impl RawWriter {
         let mut locations = Vec::new();
         let mut observations = Vec::new();
         let mut market = Vec::new();
-        for (channel, buffer) in std::mem::take(&mut self.buffers) {
-            // Bound each decoder allocation even when a single event exceeds the block target.
-            let mut batch = Buffer {
-                bytes: Vec::new(),
-                rows: Vec::new(),
-            };
-            for (line, row) in buffer
-                .bytes
-                .split_inclusive(|b| *b == b'\n')
-                .zip(buffer.rows)
-            {
-                if !batch.bytes.is_empty() && batch.bytes.len() + line.len() > BLOCK_TARGET {
-                    locations.push(self.flush_stream(
-                        channel,
-                        batch,
-                        &mut observations,
-                        &mut market,
-                    )?);
-                    batch = Buffer {
-                        bytes: Vec::new(),
-                        rows: Vec::new(),
-                    };
-                }
-                batch.bytes.extend_from_slice(line);
-                batch.rows.push(row);
-            }
-            if !batch.rows.is_empty() {
+        for (channel, blocks) in std::mem::take(&mut self.buffers) {
+            for block in blocks {
                 locations.push(self.flush_stream(
                     channel,
-                    batch,
+                    block,
                     &mut observations,
                     &mut market,
                 )?);

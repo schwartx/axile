@@ -289,7 +289,7 @@ pub fn control_quota_pending(path: &str, _request: &Value) -> Result<Value, Anal
 }
 
 fn history_on(connection: &Connection, request: &Value) -> Result<Value, AnalysisError> {
-    let mut history = crate::control_store::load_baseline_on(connection, request)?;
+    let mut history = json!(crate::control_store::load_baseline_on(connection, request)?);
     let mut statement = connection
         .prepare(&format!(
             "SELECT {EVENT_COLUMNS} FROM account_control_event WHERE account_id=?1 ORDER BY occurred_at_us DESC,id DESC LIMIT 100"

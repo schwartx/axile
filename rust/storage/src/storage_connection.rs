@@ -167,12 +167,11 @@ fn clean(connection: &Connection) -> bool {
         return false;
     }
     connection
-        .query_row(
+        .prepare_cached(
             "SELECT NOT EXISTS(SELECT 1 FROM pragma_database_list WHERE name NOT IN ('main', 'temp'))
                 AND NOT EXISTS(SELECT 1 FROM sqlite_temp_schema)",
-            [],
-            |row| row.get::<_, bool>(0),
         )
+        .and_then(|mut statement| statement.query_row([], |row| row.get::<_, bool>(0)))
         .unwrap_or(false)
 }
 
@@ -303,6 +302,8 @@ fn writer(database: &Path, foreign_keys: bool) -> Result<Connection, AnalysisErr
             format!("WAL journal mode is required, got {mode}"),
         ));
     }
+    // 执行事实与审计写入同一连接，保留常用子表语句，避免每次执行重复编译。
+    connection.set_prepared_statement_cache_capacity(32);
     connection
         .execute_batch("PRAGMA synchronous=FULL;")
         .map_err(config)?;

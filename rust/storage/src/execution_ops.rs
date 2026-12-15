@@ -138,64 +138,49 @@ fn finalize_staged_result(
     if raw_input.is_some_and(|value| !value.is_object()) {
         return Err(facts_error("执行输入必须是对象"));
     }
-    attach_inputs(
-        connection,
-        request,
-        record["id"].as_i64().unwrap(),
-        raw_input,
-        &request["raw_result"],
-    )?;
-    {
-        let head = result_head::execution_head_values(&request["raw_result"], Some(is_success))?;
-        let mut fields: Map<String, Value> = head
-            .iter()
-            .filter(|(name, _)| {
-                name.as_str() == "task_status"
-                    || name.as_str() == "result_input_kind"
-                    || name.as_str() == "result_input_value"
-                    || name.starts_with("termination_")
-                    || name.as_str() == "execution_kind"
-                        && request["raw_result"]
-                            .get(name)
-                            .is_some_and(|v| !v.is_null())
-                    || (head["task_status"] == "FAILED" && name.as_str() == "display_error")
-            })
-            .map(|(name, value)| (name.clone(), value.clone()))
-            .collect();
-        crate::time_us::encode_columns("executerecord", &mut fields).map_err(facts_error)?;
-        for (name, value) in &fields {
-            let value = match value {
-                Value::Null => rusqlite::types::Value::Null,
-                Value::Bool(v) => rusqlite::types::Value::Integer(i64::from(*v)),
-                Value::Number(v) => rusqlite::types::Value::Integer(v.as_i64().unwrap_or_default()),
-                Value::String(v) => rusqlite::types::Value::Text(v.clone()),
-                _ => rusqlite::types::Value::Text(value.to_string()),
-            };
-            connection
-                .execute(
-                    &format!("UPDATE executerecord SET {name}=?1 WHERE id=?2"),
-                    params![value, record["id"].as_i64()],
-                )
-                .map_err(sql)?;
-        }
-        connection
-            .execute(
-                "DELETE FROM execution_termination_cancel_failure WHERE record_id=?1",
-                [record["id"].as_i64().unwrap()],
-            )
-            .map_err(sql)?;
-        result_head::write_result_cancellations(
-            connection,
-            record["id"].as_i64().unwrap(),
-            &request["raw_result"],
-        )?;
-        connection
-            .execute(
-                "UPDATE executerecord SET result_staged=0,is_success=?1 WHERE id=?2",
-                params![is_success, record["id"].as_i64()],
-            )
-            .map_err(sql)?;
+    let record_id = record["id"].as_i64().unwrap();
+    let raw_result = &request["raw_result"];
+    attach_inputs(connection, request, record_id, raw_input, raw_result)?;
+
+    // 只覆盖父进程负责的终态字段，保留 worker 已冻结的交易事实。
+    let mut fields = result_head::execution_head_values(raw_result, Some(is_success))?;
+    let failed = fields["task_status"] == "FAILED";
+    fields.retain(|name, _| {
+        matches!(
+            name.as_str(),
+            "task_status" | "result_input_kind" | "result_input_value"
+        ) || name.starts_with("termination_")
+            || name == "execution_kind" && raw_result.get(name).is_some_and(|v| !v.is_null())
+            || name == "display_error" && failed
+    });
+    crate::time_us::encode_columns("executerecord", &mut fields).map_err(facts_error)?;
+    let mut update = String::from("UPDATE executerecord SET result_staged=0,is_success=?");
+    let mut values = Vec::with_capacity(fields.len() + 2);
+    values.push(rusqlite::types::Value::Integer(is_success));
+    for (name, value) in fields {
+        update.push_str(&format!(",{name}=?"));
+        values.push(match value {
+            Value::Null => rusqlite::types::Value::Null,
+            Value::Bool(v) => i64::from(v).into(),
+            Value::Number(v) => v.as_i64().unwrap_or_default().into(),
+            Value::String(v) => v.into(),
+            _ => value.to_string().into(),
+        });
     }
+    update.push_str(" WHERE id=?");
+    values.push(record_id.into());
+    connection
+        .prepare_cached(&update)
+        .map_err(sql)?
+        .execute(rusqlite::params_from_iter(values))
+        .map_err(sql)?;
+    connection
+        .execute(
+            "DELETE FROM execution_termination_cancel_failure WHERE record_id=?1",
+            [record_id],
+        )
+        .map_err(sql)?;
+    result_head::write_result_cancellations(connection, record_id, raw_result)?;
     Ok(())
 }
 

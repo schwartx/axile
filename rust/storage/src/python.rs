@@ -207,6 +207,69 @@ fn execution_notification_context(py: Python<'_>, request_json: &str) -> PyResul
     json_to_py(py, &result)
 }
 
+#[pyfunction]
+fn instrument_specs_load(
+    py: Python<'_>,
+    path: &str,
+    today: &str,
+) -> PyResult<crate::instrument_catalog::StoredSpecs> {
+    py.detach(|| {
+        crate::logging::operation("instrument_catalog_load", &Value::Null, || {
+            crate::instrument_catalog::load(path, today)
+        })
+    })
+    .map_err(raise)
+}
+
+#[pyfunction]
+fn instrument_specs_save(
+    py: Python<'_>,
+    path: &str,
+    rows: &Bound<'_, PyAny>,
+    source: &str,
+    updated_at_us: i64,
+) -> PyResult<Py<PyAny>> {
+    let rows = rows
+        .extract::<Vec<crate::instrument_catalog::Specs>>()
+        .map_err(|err| {
+            raise(AnalysisError::new(
+                "INSTRUMENT_CATALOG_VALUE",
+                err.to_string(),
+            ))
+        })?;
+    if rows
+        .iter()
+        .any(|row| !row.multiplier.is_finite() || !row.tick.is_finite())
+    {
+        return Err(pyo3::exceptions::PyValueError::new_err(
+            "合约规格须为有限数",
+        ));
+    }
+    let result = py
+        .detach(|| {
+            crate::logging::operation("instrument_catalog_save", &Value::Null, || {
+                crate::instrument_catalog::save(path, rows, source, updated_at_us)
+            })
+        })
+        .map_err(raise)?;
+    json_to_py(py, &result)
+}
+
+#[pyfunction]
+fn control_load_baseline(
+    py: Python<'_>,
+    path: &str,
+    request_json: &str,
+) -> PyResult<crate::control_store::Baseline> {
+    business_result(
+        py,
+        path,
+        "control_load_baseline",
+        request_json,
+        crate::control_store::load_baseline,
+    )
+}
+
 fn business_operation(
     py: Python<'_>,
     path: &str,
@@ -214,13 +277,22 @@ fn business_operation(
     request_json: &str,
     operation: fn(&str, &Value) -> Result<Value, AnalysisError>,
 ) -> PyResult<Py<PyAny>> {
-    let result = py
-        .detach(|| {
-            let request = business_request(stage, request_json)?;
-            crate::logging::operation(stage, &request, || operation(path, &request))
-        })
-        .map_err(raise)?;
+    let result = business_result(py, path, stage, request_json, operation)?;
     json_to_py(py, &result)
+}
+
+fn business_result<T: Send>(
+    py: Python<'_>,
+    path: &str,
+    stage: &str,
+    request_json: &str,
+    operation: fn(&str, &Value) -> Result<T, AnalysisError>,
+) -> PyResult<T> {
+    py.detach(|| {
+        let request = business_request(stage, request_json)?;
+        crate::logging::operation(stage, &request, || operation(path, &request))
+    })
+    .map_err(raise)
 }
 
 fn with_target_canonicalizer<T>(
@@ -366,8 +438,6 @@ business_operations! { register_business_operations, business_operation, PyAny;
     migration_check => crate::migrations::migration_check,
     migration_upgrade => crate::migrations::migration_upgrade,
     migration_downgrade => crate::migrations::migration_downgrade,
-    instrument_catalog_load => crate::instrument_catalog::load,
-    instrument_catalog_save => crate::instrument_catalog::save,
     instrument_catalog_list => crate::instrument_catalog::list,
     instrument_catalog_delete => crate::instrument_catalog::delete,
     database_probe => crate::database_probe::probe,
@@ -445,7 +515,6 @@ business_operations! { register_business_operations, business_operation, PyAny;
     control_monitor_refresh => crate::control_monitor::control_monitor_refresh,
     control_monitor_recover => crate::control_monitor::control_monitor_recover,
     control_quota_pending => crate::control_monitor::control_quota_pending,
-    control_load_baseline => crate::control_store::load_baseline,
     control_register_session => crate::control_store::register_session,
     control_flush_records => crate::control_store::flush_records,
     control_update_event_outcomes => crate::control_store::update_event_outcomes,
@@ -705,6 +774,9 @@ fn settlement_trading_day(content: &str, day: &str) -> PyResult<String> {
 
 #[pymodule]
 fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(control_load_baseline, m)?)?;
+    m.add_function(wrap_pyfunction!(instrument_specs_load, m)?)?;
+    m.add_function(wrap_pyfunction!(instrument_specs_save, m)?)?;
     m.add_function(wrap_pyfunction!(settlement_trading_day, m)?)?;
     m.add("ANALYSIS_FACT_SCHEMA", 42)?;
     m.add("PUBLIC_HEAD", crate::migrations::PUBLIC_HEAD)?;

@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import threading
 from collections import OrderedDict
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -13,14 +13,14 @@ from typing import Any, Protocol
 from uuid import uuid4
 
 from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_iso, get_default_clock
-from axile.executor.instrument_catalog_records import Instrument, normalize_catalog_symbol
+from axile.executor.instrument_catalog_records import Instrument, catalog_year, normalize_catalog_symbol
 
 type Query = Callable[[list[str] | None, float | None], list[Instrument]]
 type SaveSignalSpecs = Callable[[list[Instrument], str], dict[str, Any] | None]
 
 
-def _signal_spec_key(symbol: str) -> str:
-    return normalize_catalog_symbol(symbol.upper())
+def _signal_spec_key(symbol: str, year: int | None = None) -> str:
+    return normalize_catalog_symbol(symbol.upper(), reference_year=year)
 
 
 class CatalogError(RuntimeError):
@@ -156,10 +156,11 @@ class InstrumentCatalog:
         with self._lock:
             return self._find(symbol)
 
-    def configure_signal_specs(self, rows: list[Instrument], save: SaveSignalSpecs) -> None:
+    def configure_signal_specs(self, rows: Iterable[Instrument], save: SaveSignalSpecs) -> None:
         """恢复已保存的静态规格，交易目录继续由在线来源提供。"""
+        year = catalog_year()
         with self._lock:
-            self._signal_specs = {_signal_spec_key(row.key): row for row in rows}
+            self._signal_specs = {_signal_spec_key(row.key, year): row for row in rows}
             self._save_signal_specs = save
 
     def cached_signal_specs(self, symbol: str) -> Instrument | None:
@@ -188,8 +189,11 @@ class InstrumentCatalog:
             receipt = save(rows, channel)
             if receipt is not None:
                 kept = set(receipt["kept"])
+                year = catalog_year()
                 with self._lock:
-                    self._signal_specs.update((_signal_spec_key(row.key), row) for row in rows if row.key not in kept)
+                    self._signal_specs.update(
+                        (_signal_spec_key(key, year), row) for row in rows if (key := row.key) not in kept
+                    )
             return receipt
 
     def delete_signal_spec(self, key: str, delete: Callable[[], bool]) -> bool:

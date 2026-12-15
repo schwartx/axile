@@ -41,6 +41,17 @@ def _number(value: int | float) -> int | float:
     return value
 
 
+def _key_bytes(key: object) -> int:
+    if not isinstance(key, str) or key.lower() in _FORBIDDEN_KEYS:
+        raise ValueError("replay_forbidden_field")
+    if len(key) > 128:
+        raise ValueError("replay_key_budget")
+    size = len(key.encode("utf-8"))
+    if size > 128:
+        raise ValueError("replay_key_budget")
+    return size + 3
+
+
 def freeze_json(value: object) -> object:
     """有界复制 JSON 原语，在分配容器前检查节点和字节预算。"""
     remaining_bytes = MAX_FREEZE_BYTES
@@ -75,11 +86,7 @@ def freeze_json(value: object) -> object:
                 raise ValueError("replay_structure_budget")
             result = {}
             for key, nested in item.items():
-                if not isinstance(key, str) or key.lower() in _FORBIDDEN_KEYS:
-                    raise ValueError("replay_forbidden_field")
-                if len(key) > 128 or len(key.encode("utf-8")) > 128:
-                    raise ValueError("replay_key_budget")
-                charge(len(key.encode("utf-8")) + 3)
+                charge(_key_bytes(key))
                 result[key] = visit(nested, depth + 1)
             return result
         if isinstance(item, (list, tuple)):
@@ -146,5 +153,5 @@ def _validate_rows(data: dict[str, object], context: Mapping[str, object]) -> No
 
 
 def encode_json(value: object) -> str:
-    """生成唯一队列持有的 UTF-8 JSON 文本，禁止非有限数。"""
+    """编码录制上下文，禁止非有限数。"""
     return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))

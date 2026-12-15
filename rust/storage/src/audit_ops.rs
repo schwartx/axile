@@ -78,36 +78,37 @@ fn insert_event(connection: &Connection, row: &Value) -> Result<bool, AnalysisEr
         }
     }
     inserted(
-        connection.execute(
+        connection.prepare_cached(
             "INSERT INTO execution_event(execution_id,account_id,channel,algorithm,schema_version,
              event_uid,event_type,status,reason_family,reason_code,symbol,intent_id,order_id,
              client_order_id,ts_local_created_us,ts_exchange_us,ts_persisted_us,seq,details)
              VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)",
-            params![
-                text(row, "execution_id")?,
-                integer(row, "account_id")?,
-                text(row, "channel")?,
-                text(row, "algorithm")?,
-                integer(row, "schema_version")?,
-                text(row, "event_uid")?,
-                event_type,
-                text(row, "status")?,
-                text(row, "reason_family")?,
-                text(row, "reason_code")?,
-                optional_text(row, "symbol")?,
-                optional_text(row, "intent_id")?,
-                optional_text(row, "order_id")?,
-                optional_text(row, "client_order_id")?,
-                crate::time_us::parse(text(row, "ts_local_created")?).map_err(invalid)?,
-                optional_text(row, "ts_exchange")?
-                    .map(crate::time_us::parse)
-                    .transpose()
-                    .map_err(invalid)?,
-                crate::time_us::parse(text(row, "ts_persisted")?).map_err(invalid)?,
-                integer(row, "seq")?,
-                object_json(row, "details")?,
-            ],
-        ),
+        )
+        .map_err(sql)?
+        .execute(params![
+            text(row, "execution_id")?,
+            integer(row, "account_id")?,
+            text(row, "channel")?,
+            text(row, "algorithm")?,
+            integer(row, "schema_version")?,
+            text(row, "event_uid")?,
+            event_type,
+            text(row, "status")?,
+            text(row, "reason_family")?,
+            text(row, "reason_code")?,
+            optional_text(row, "symbol")?,
+            optional_text(row, "intent_id")?,
+            optional_text(row, "order_id")?,
+            optional_text(row, "client_order_id")?,
+            crate::time_us::parse(text(row, "ts_local_created")?).map_err(invalid)?,
+            optional_text(row, "ts_exchange")?
+                .map(crate::time_us::parse)
+                .transpose()
+                .map_err(invalid)?,
+            crate::time_us::parse(text(row, "ts_persisted")?).map_err(invalid)?,
+            integer(row, "seq")?,
+            object_json(row, "details")?,
+        ]),
         &["execution_event.event_uid", "uq_execution_event_event_uid"],
     )
 }
@@ -117,12 +118,18 @@ fn insert_artifact(connection: &Connection, row: &Value) -> Result<bool, Analysi
         return Err(invalid("EXECUTION_SUMMARY is derived from facts"));
     }
     inserted(
-        connection.execute(
+        connection.prepare_cached(
             "INSERT INTO execution_artifact(execution_id,artifact_type,schema_version,content,created_at_us)
              VALUES(?1,?2,?3,?4,?5)",
-            params![text(row, "execution_id")?, text(row, "artifact_type")?.to_ascii_uppercase(),
-                integer(row, "schema_version")?, object_json(row, "content")?, crate::time_us::parse(text(row, "created_at")?).map_err(invalid)?],
-        ),
+        )
+        .map_err(sql)?
+        .execute(params![
+            text(row, "execution_id")?,
+            text(row, "artifact_type")?.to_ascii_uppercase(),
+            integer(row, "schema_version")?,
+            object_json(row, "content")?,
+            crate::time_us::parse(text(row, "created_at")?).map_err(invalid)?,
+        ]),
         &["execution_artifact.execution_id", "execution_artifact.artifact_type",
             "uq_execution_artifact_execution_type"],
     )

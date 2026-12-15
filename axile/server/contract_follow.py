@@ -63,9 +63,10 @@ class ContractSimulation:
         self.queries = queries
         self.config = config
         self.contracts: dict[str, dict[str, Any]] = {}
+        self._marked: dict[str, dict[str, Any]] = {}
         self.history_required: set[str] = set()
         self.state = state if state is not None else self._opening(assets, anchors)
-        self.valuation: dict = {}
+        self.liquidation: dict | None = None
 
     def _opening(self, assets: UnifiedAccountAssets, anchors: dict[str, float]) -> dict:
         legs = {}
@@ -89,6 +90,8 @@ class ContractSimulation:
 
     def contract(self, symbol: str) -> dict[str, Any]:
         """将独立行情与该合约的只读参数快照组合。"""
+        if symbol in self._marked:
+            return self._marked[symbol]
         if symbol in self.contracts:
             return self.contracts[symbol]
         quote = self.queries.quotes.get(symbol)
@@ -152,21 +155,6 @@ class ContractSimulation:
                 raise ValueError(f"{symbol} 缺少中间交易日的结算记录，请补充 follow_events")
             c["events"] = [{"time": c["time"], "mark": extra["pre_settlement_price"], "settlement": True}]
 
-    def _run(self, targets: dict[str, float] | None) -> dict:
-        request = {
-            "state": self.state,
-            "contracts": self.contracts,
-            "hedge": self.config.follow_hedge,
-            "targets": targets,
-        }
-        if targets is not None:
-            request["report"] = self.valuation["report"]
-        from axile.server._native import _simulation
-
-        data = _simulation.simulate_contracts(request)
-        data["report"]["coverage"] = {s: len(c.get("events", ())) for s, c in self.contracts.items()}
-        return data
-
     def _assets(self, data: dict) -> UnifiedAccountAssets:
         return copy_data(
             self.queries.assets,
@@ -188,16 +176,29 @@ class ContractSimulation:
             },
         )
 
-    def mark(self) -> None:
+    def mark(self, *, settle_follow: bool) -> None:
         """逐次重放持仓事件，组合收到的是估值后的账户。"""
         by_symbol = {leg["symbol"]: leg for leg in self.state["legs"].values()}
         if by_symbol:
             self.queries.get_market_data(list(by_symbol))
         for leg in by_symbol.values():
             self._events(leg)
-        self.valuation = self._run(None)
-        self.state = self.valuation["state"]
-        self.queries.assets = self._assets(self.valuation)
+        from axile.server._native import _simulation
+
+        valuation, session = _simulation.mark_contracts(self.state, self.contracts, self.config.follow_hedge)
+        self._coverage = {symbol: len(c.get("events", ())) for symbol, c in self.contracts.items()}
+        valuation["report"]["coverage"] = self._coverage
+        if valuation["report"]["liquidated"]:
+            self.liquidation = valuation
+        elif settle_follow:
+            self._session = session
+        # 估值后 Python 只需换算数量和记录结算价。盘口、费率及已消费事件留给原生账本。
+        self._marked = {
+            symbol: {"mark": c["mark"], "unit": c["unit"], "step": c["step"]} for symbol, c in self.contracts.items()
+        }
+        self.contracts.clear()
+        self.state = valuation["state"]
+        self.queries.assets = self._assets(valuation)
 
     def settle(self, result: "SignalCalculation") -> None:
         """调仓与估值共用同一轮盘口，强平当轮不自动重开。"""
@@ -207,9 +208,19 @@ class ContractSimulation:
             self.queries.get_market_data(symbols)
         for symbol in symbols:
             self.contract(symbol)
-        data = self.valuation if self.valuation["report"]["liquidated"] else self._run(targets)
+        data = self.liquidation
+        if data is None:
+            data = self._session.settle(targets, self.contracts)
+            data["report"]["coverage"] = {
+                **self._coverage,
+                **{symbol: len(c.get("events", ())) for symbol, c in self.contracts.items()},
+            }
         result.follow_assets = self._assets(data)
-        result.settlement_prices = {symbol: c["mark"] for symbol, c in self.contracts.items()}
+        result.settlement_prices = {
+            symbol: c["mark"] for contracts in (self._marked, self.contracts) for symbol, c in contracts.items()
+        }
+        self.contracts.clear()
+        self._marked.clear()
         report = data["report"]
         result.follow_ledger = {
             **{k: v for k, v in data.items() if k != "state"},

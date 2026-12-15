@@ -1,5 +1,6 @@
 """服务启动时恢复合约规格；柜台查到的完整记录按批保存。"""
 
+from collections.abc import Iterator
 from datetime import datetime
 from functools import partial
 from math import isfinite
@@ -8,6 +9,7 @@ from zoneinfo import ZoneInfo
 
 from loguru import logger
 
+from axile.common.logging import native_log_scope
 from axile.executor.algorithms.utils.clock import clock_now, clock_now_us
 from axile.executor.instrument_catalog_records import Instrument, normalize_catalog_symbol
 from axile.executor.tq.market_data import TQMarketDataConfig
@@ -24,42 +26,29 @@ def restore_signal_specs() -> None:
     """从已迁移的数据库恢复保存的合约规格。"""
     path = database_path()
     today = clock_now(tz=_SHANGHAI).strftime("%Y%m%d")
-    rows = native_operation_sync("instrument_catalog_load", {"today": today}, database=path)
-    specs = [
-        Instrument(
-            row["exchange"],
-            row["symbol"],
-            row["kind"],
-            row["multiplier"],
-            row["tick"],
-            row["expiry"],
-            {"UnderlyingInstrID": row["underlying_instr_id"], "ProductID": row["product_id"]},
-        )
-        for row in rows
-    ]
-    get_worker_backend_manager().instrument_catalog.configure_signal_specs(specs, partial(_save, path))
+    with native_log_scope(None):
+        symbols, terms = _core.instrument_specs_load(path, today)
+
+    def specs() -> Iterator[Instrument]:
+        for symbol, index in symbols:
+            exchange, kind, multiplier, tick, expiry, underlying, product = terms[index]
+            yield Instrument(
+                exchange,
+                symbol,
+                kind,
+                multiplier,
+                tick,
+                expiry,
+                {"UnderlyingInstrID": underlying, "ProductID": product},
+            )
+
+    get_worker_backend_manager().instrument_catalog.configure_signal_specs(specs(), partial(_save, path))
 
 
 def _save(path: str, rows: list[Instrument], source: str) -> dict[str, Any] | None:
-    records = [
-        {
-            "exchange": row.exchange,
-            "symbol": row.symbol,
-            "kind": row.kind,
-            "multiplier": row.multiplier,
-            "tick": row.tick,
-            "expiry": row.expiry,
-            "underlying_instr_id": row.extra.get("UnderlyingInstrID") or None,
-            "product_id": row.extra.get("ProductID") or None,
-        }
-        for row in rows
-    ]
     try:
-        return native_operation_sync(
-            "instrument_catalog_save",
-            {"rows": records, "source": source, "updated_at_us": clock_now_us()},
-            database=path,
-        )
+        with native_log_scope(None):
+            return _core.instrument_specs_save(path, rows, source, clock_now_us())
     except _core.NativeError:
         logger.exception("保存信号合约规格失败 | 条数={}", len(rows))
         return None

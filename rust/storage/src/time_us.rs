@@ -319,11 +319,8 @@ pub(crate) fn encode_on(
 ) -> Result<(), String> {
     if let Some(column) = columns(table).first() {
         let present: bool = connection
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)",
-                [table, column.storage],
-                |r| r.get(0),
-            )
+            .prepare_cached("SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)")
+            .and_then(|mut stmt| stmt.query_row([table, column.storage], |r| r.get(0)))
             .map_err(|e| e.to_string())?;
         if present {
             encode_columns(table, row)?;

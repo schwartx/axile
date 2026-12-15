@@ -93,7 +93,7 @@ impl ExecutionReplayWriter {
             .map_err(crate::python::raise)
     }
 
-    fn append(&self, py: Python<'_>, message_json: &str) -> PyResult<()> {
+    fn append_bytes(&self, py: Python<'_>, message_json: &[u8]) -> PyResult<()> {
         py.detach(|| self.locked()?.append(message_json))
             .map_err(crate::python::raise)
     }

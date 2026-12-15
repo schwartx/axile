@@ -365,7 +365,7 @@ def _create_ctp_executor(config: BaseAccountConfig):
 
 def _configure_ctp_market_data(values: Mapping[str, object]):
     """从账户设置读取行情字段，延迟加载行情 SDK。"""
-    from axile.executor.ctp.market_data import CtpMarketDataConfig
+    from axile.executor.ctp_market_data import CtpMarketDataConfig
 
     return CtpMarketDataConfig.from_account_config(values)
 

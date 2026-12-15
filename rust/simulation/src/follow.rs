@@ -1,6 +1,6 @@
 use super::*;
 #[derive(Serialize)]
-#[cfg_attr(feature = "python", derive(pyo3::IntoPyObject))]
+#[cfg_attr(feature = "python", derive(pyo3::IntoPyObjectRef))]
 struct Detail {
     notional: f64,
     margin: f64,
@@ -9,7 +9,7 @@ struct Detail {
 }
 
 #[derive(Serialize)]
-#[cfg_attr(feature = "python", derive(pyo3::IntoPyObject))]
+#[cfg_attr(feature = "python", derive(pyo3::IntoPyObjectRef))]
 pub struct Summary {
     state: State,
     legs: Map<Detail>,
@@ -23,6 +23,19 @@ pub struct Summary {
     unrealized: f64,
     cross_equity: f64,
     cross_maintenance: f64,
+}
+
+#[cfg(feature = "python")]
+impl Summary {
+    pub(crate) fn resume(self, contracts: Contracts, hedge: bool) -> Request {
+        Request {
+            state: self.state,
+            contracts,
+            hedge,
+            report: self.report,
+            targets: None,
+        }
+    }
 }
 
 impl Request {
@@ -90,7 +103,37 @@ impl Request {
         Ok(())
     }
 
-    pub fn run(mut self) -> Result<Summary> {
+    pub fn run(self) -> Result<Summary> {
+        self.evaluate().map(|(summary, _)| summary)
+    }
+
+    #[cfg(feature = "python")]
+    pub(crate) fn opening(state: State, contracts: Contracts, hedge: bool) -> Self {
+        Self {
+            state,
+            contracts,
+            hedge,
+            report: Report::default(),
+            targets: None,
+        }
+    }
+
+    #[cfg(feature = "python")]
+    pub(crate) fn settle(mut self, targets: Map<f64>, mut additions: Contracts) -> Result<Summary> {
+        for (symbol, contract) in &additions {
+            if self.contracts.contains_key(symbol) {
+                return Err(format!("{symbol} 不能替换已估值的盘口"));
+            }
+            contract.validate(symbol)?;
+        }
+        // 估值已消费原有盘口和历史事件，只对新标的恢复同一时刻用掉的深度。
+        Self::apply_consumed(&self.state, &mut additions);
+        self.contracts.extend(additions);
+        self.targets = Some(targets);
+        self.finish(None).map(|(summary, _)| summary)
+    }
+
+    pub(crate) fn evaluate(mut self) -> Result<(Summary, Contracts)> {
         for leg in self.state.legs.values_mut().filter(|l| l.time == 0) {
             let c = self
                 .contracts
@@ -103,7 +146,11 @@ impl Request {
             }
         }
         self.validate()?;
-        let mut risk = self.advance();
+        let risk = self.advance();
+        self.finish(risk)
+    }
+
+    fn finish(mut self, mut risk: Option<Risk>) -> Result<(Summary, Contracts)> {
         if let Some(targets) = self.targets.take() {
             if !self.report.liquidated {
                 self.rebalance(targets)?;
@@ -139,7 +186,7 @@ impl Request {
         Ok(self.summary(risk, equity, status))
     }
 
-    fn summary(self, risk: Risk, equity: f64, status: &'static str) -> Summary {
+    fn summary(self, risk: Risk, equity: f64, status: &'static str) -> (Summary, Contracts) {
         let mut positions = Map::new();
         let mut details = Map::new();
         for (key, leg) in &self.state.legs {
@@ -165,7 +212,7 @@ impl Request {
                 positions.insert(leg.symbol.clone(), leg.qty * leg.sign as f64);
             }
         }
-        Summary {
+        let summary = Summary {
             state: self.state,
             legs: details,
             positions,
@@ -178,7 +225,8 @@ impl Request {
             unrealized: risk.unrealized,
             cross_equity: risk.cross_equity,
             cross_maintenance: risk.cross_maintenance,
-        }
+        };
+        (summary, self.contracts)
     }
 }
 
