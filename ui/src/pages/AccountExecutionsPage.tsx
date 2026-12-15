@@ -6,7 +6,6 @@ import { createStore } from 'zustand'
 import { Link } from '@/components/ui/nav'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { Tooltip } from '@/components/ui/Tooltip'
-import { Skeleton } from '@/components/ui/Skeleton'
 import { JournalField, JournalFilters, JournalHeader, JournalRefresh, JournalSymbolSearch } from '@/components/ui/JournalRecord'
 import { Segmented } from '@/components/ui/Segmented'
 import { Select } from '@/components/ui/Select'
@@ -15,7 +14,7 @@ import { AccountPageTitle } from '@/features/account/pageHead'
 import { EvidenceExportButton } from '@/features/account/EvidenceExportButton'
 import { evidenceDatesFromSnapshot, evidenceDatesFromWindow } from '@/features/account/evidenceExport'
 import { journalDaySummaries, journalDaySections, groupJournalExecutions, quietJournal, type QuietCounts, journalWindow, matchesJournalStatus, type JournalRange } from '@/features/account/executionJournal'
-import { Cost, Slip, ExecutionGroup, RepeatedExecutionGroup, SymbolGroup, JOURNAL_COLS, SYMBOL_COLS, closedExpansion, type Expansion } from '@/features/account/JournalRows'
+import { Cost, Slip, JournalSkeleton, ExecutionGroup, RepeatedExecutionGroup, SymbolGroup, JOURNAL_COLS, SYMBOL_COLS, closedExpansion, type Expansion } from '@/features/account/JournalRows'
 import { parseJournalScope, scopeLabel, SNAPSHOT_PARAMS, loadSnapshotJournal, loadLiveJournal, filterLiveExecutions, compareJournal, journalTotals, activityWindowQuery } from '@/features/account/journalSource'
 import { amount, durationText, coverageText, shanghaiLabel, lossClass } from '@/features/history/costs'
 import { usePolling } from '@/lib/hooks/usePolling'
@@ -233,7 +232,7 @@ function ExecutionJournal({ accountId }: { accountId: number }) {
     {parsed.error && <p role="alert" className="py-4 text-sm text-warn">{parsed.error.message}</p>}
     {!scope && !window && <p role="alert" className="py-4 text-sm text-warn">请选择有效的起止日期，结束日期不能早于开始日期。</p>}
     {expired ? <p role="alert" className="py-4 text-sm text-warn">绩效版本已变化，请返回实盘绩效刷新后重新选择区间。</p> : <ErrorNotice hasData={poll.data != null} intent="read" title="执行记录加载失败" error={poll.error} variant={poll.data ? 'stale' : 'section'} updatedAt={poll.updatedAt} onRetry={poll.refresh} />}
-    {poll.loading && <div aria-busy="true" aria-label="正在加载执行记录">{Array.from({ length: 7 }, (_, i) => <div key={i} className="flex min-h-20 items-center gap-6 border-b border-line"><Skeleton className="h-3 w-28" /><Skeleton className="h-3 w-1/3" /></div>)}</div>}
+    {poll.loading && <JournalSkeleton view={view} />}
     {poll.data && !expired && <div key={view} className={fade ? 'panel-fade-in' : ''}>
       <div data-testid="journal-summary" className="flex min-h-10 flex-wrap items-center gap-x-5 gap-y-2 py-1.5 text-xs text-ink-3">
         <span>{view === 'executions' ? `${filtered.length} 条记录` : `${symbols.length} 个品种`}{summary ? ` · 成交 ${summary.count} 笔` : ' · 成交信息未获取'}</span>
