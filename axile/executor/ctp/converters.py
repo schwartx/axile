@@ -228,13 +228,13 @@ def account_to_unified(
         expanded.extend(split if split is not None else [row])
         if progress is not None:
             progress()
-    groups: dict[tuple[str, str], dict[str, Any]] = {}
+    groups: dict[tuple[str, PositionDirection], dict[str, Any]] = {}
     closed_fees = []
     for row in expanded:
         symbol = str(_value(row, "InstrumentID", "") or "")
         native_direction = str(_value(row, "PosiDirection", "") or "")
         direction = PositionDirection.LONG if native_direction == td.THOST_FTDC_PD_Long else PositionDirection.SHORT
-        key = (symbol, direction.value)
+        key = (symbol, direction)
         volume = _position_quantity(row, "Position")
         if volume == 0:
             # 清仓分项仍可能带有当日累计手续费，不加入可交易持仓。
@@ -301,8 +301,8 @@ def account_to_unified(
         extra = {
             "position_attributes": ctp_position_totals(group["native"]),
             "native_positions": group["native"],
-            "long_td" if direction == PositionDirection.LONG.value else "short_td": group["today"],
-            "long_yd" if direction == PositionDirection.LONG.value else "short_yd": group["yesterday"],
+            "long_td" if direction is PositionDirection.LONG else "short_td": group["today"],
+            "long_yd" if direction is PositionDirection.LONG else "short_yd": group["yesterday"],
             "frozen": group["frozen"],
             "position_cost": group["cost"],
             "volume_multiple": multiplier if multiplier > 0 else None,
