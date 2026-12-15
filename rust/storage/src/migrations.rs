@@ -18,7 +18,7 @@ mod quantity_targets;
 mod single_maker;
 mod structured;
 
-pub const PUBLIC_HEAD: &str = "0045";
+pub const PUBLIC_HEAD: &str = "0046";
 pub const PRIVATE_HEAD: &str = "axon_0001";
 
 const PUBLIC_VERSION_TABLE: &str = "alembic_version";
@@ -36,7 +36,8 @@ const FEE_REVISION: u32 = 41;
 const EXTERNAL_REVISION: u32 = 42;
 const SETTLEMENT_REVISION: u32 = 43;
 const EQUITY_REVISION: u32 = 44;
-const PUBLIC_HEAD_NUMBER: u32 = 45;
+const CTP_STATEMENT_REVISION: u32 = 45;
+const PUBLIC_HEAD_NUMBER: u32 = 46;
 
 fn invalid(message: impl Into<String>) -> AnalysisError {
     AnalysisError::new("MIGRATION_VALUE", message)
@@ -119,6 +120,7 @@ impl<'a> Policy<'a> {
                             | EXTERNAL_REVISION
                             | SETTLEMENT_REVISION
                             | EQUITY_REVISION
+                            | CTP_STATEMENT_REVISION
                             | PUBLIC_HEAD_NUMBER
                     )
                 })
@@ -142,11 +144,11 @@ impl<'a> Policy<'a> {
     fn target_error(&self) -> AnalysisError {
         if self.codes.is_some() {
             invalid(
-                "supported targets: public 0033/0034/0035/0036/0037/0038/0039/0040/0041/0042/0043/0044/0045, private base/axon_0001",
+                "supported targets: public 0033/0034/0035/0036/0037/0038/0039/0040/0041/0042/0043/0044/0045/0046, private base/axon_0001",
             )
         } else {
             invalid(
-                "supported targets: public 0033/0034/0035/0036/0037/0038/0039/0040/0041/0042/0043/0044/0045",
+                "supported targets: public 0033/0034/0035/0036/0037/0038/0039/0040/0041/0042/0043/0044/0045/0046",
             )
         }
     }
@@ -329,6 +331,10 @@ fn state(connection: Option<&Connection>) -> Result<State, AnalysisError> {
                     .map_err(sql)?;
             }
             if number == PUBLIC_HEAD_NUMBER {
+                connection.prepare("SELECT account_id,config_key,day,entries,downloaded_at_us FROM account_income_statement LIMIT 0").map_err(sql)?;
+                connection.prepare("SELECT account_id,external_id,kind,occurred_at_us,symbol,amount,currency,rate,value_currency,record_id,trade_path,rate_at_us FROM account_income_adjustment LIMIT 0").map_err(sql)?;
+            }
+            if number >= CTP_STATEMENT_REVISION {
                 connection.prepare("SELECT broker_id,investor_id,trading_day,settlement_id,content,downloaded_at_us FROM ctp_settlement_statement LIMIT 0").map_err(sql)?;
             }
             if number >= EQUITY_REVISION {
@@ -514,15 +520,30 @@ fn move_public(
                 .map_err(sql)?;
             current.public = EQUITY_REVISION;
         }
-        if current.public == EQUITY_REVISION && target == PUBLIC_HEAD_NUMBER {
+        if current.public == EQUITY_REVISION && target >= CTP_STATEMENT_REVISION {
             connection
                 .execute_batch(include_str!("migrations/ctp_statements.sql"))
+                .map_err(sql)?;
+            current.public = CTP_STATEMENT_REVISION;
+        }
+        if current.public == CTP_STATEMENT_REVISION && target == PUBLIC_HEAD_NUMBER {
+            connection
+                .execute_batch(include_str!("migrations/income_statement.sql"))
                 .map_err(sql)?;
             current.public = PUBLIC_HEAD_NUMBER;
         }
     } else {
         // 0037 already supports the repaired values; retain verified facts on downgrade.
         if current.public == PUBLIC_HEAD_NUMBER {
+            check_income_empty(connection)?;
+            connection
+                .execute_batch(
+                    "DROP TABLE account_income_adjustment; DROP TABLE account_income_statement",
+                )
+                .map_err(sql)?;
+            current.public = CTP_STATEMENT_REVISION;
+        }
+        if current.public == CTP_STATEMENT_REVISION && target < CTP_STATEMENT_REVISION {
             check_settlement_empty(connection, "ctp_settlement_statement")?;
             connection
                 .execute_batch("DROP TABLE ctp_settlement_statement")
@@ -600,7 +621,7 @@ fn move_public(
         }
     }
     if current.public != target {
-        return Err(invalid("supported migration paths: 0033 through 0045"));
+        return Err(invalid("supported migration paths: 0033 through 0046"));
     }
     current.public = target;
     stamp(
@@ -663,6 +684,11 @@ pub fn migration_check(path: &str, request: &Value) -> Result<Value, AnalysisErr
         }
         Ok(result)
     })
+}
+
+fn check_income_empty(connection: &Connection) -> Result<(), AnalysisError> {
+    check_settlement_empty(connection, "account_income_adjustment")?;
+    check_settlement_empty(connection, "account_income_statement")
 }
 
 fn check_settlement_empty(connection: &Connection, table: &str) -> Result<(), AnalysisError> {
@@ -753,6 +779,9 @@ fn scan(
     result: &mut Value,
 ) -> Result<(), AnalysisError> {
     if current.public == PUBLIC_HEAD_NUMBER && targets.public < PUBLIC_HEAD_NUMBER {
+        check_income_empty(connection)?;
+    }
+    if current.public >= CTP_STATEMENT_REVISION && targets.public < CTP_STATEMENT_REVISION {
         check_settlement_empty(connection, "ctp_settlement_statement")?;
     }
     if current.public >= EQUITY_REVISION && targets.public < EQUITY_REVISION {
@@ -809,7 +838,7 @@ pub fn migration_upgrade(path: &str, request: &Value) -> Result<Value, AnalysisE
         let current = state(connection)?;
         if current.public == 0 && targets.public < STRUCTURED_REVISION {
             return Err(invalid(
-                "empty databases can only be initialized at 0034/0035/0036/0037/0038/0039/0040/0041/0042/0043/0044/0045",
+                "empty databases can only be initialized at 0034/0035/0036/0037/0038/0039/0040/0041/0042/0043/0044/0045/0046",
             ));
         }
         if current.public == BASELINE_REVISION && targets.public >= STRUCTURED_REVISION {

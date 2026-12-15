@@ -35,8 +35,8 @@ if name == '_simulation':
     sys.exit(0)
 if getattr(module, 'ANALYSIS_FACT_SCHEMA', None) != 42:
     raise RuntimeError('Native extension requires analysis fact schema 42')
-if getattr(module, 'PUBLIC_HEAD', None) != '0045':
-    raise RuntimeError('Native extension requires public migration head 0045')
+if getattr(module, 'PUBLIC_HEAD', None) != '0046':
+    raise RuntimeError('Native extension requires public migration head 0046')
 if getattr(module, 'EXECUTION_REPLAY_SCHEMA', None) != 2 or not hasattr(module.ExecutionReplayWriter, 'append_bytes'):
     raise RuntimeError('Native extension requires execution replay schema 2')
 if getattr(module, 'TRANSFER_PACKAGE_VERSION', None) != 1:

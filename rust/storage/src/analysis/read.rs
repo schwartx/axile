@@ -226,8 +226,21 @@ pub(crate) fn chart(
     let s = guard(c, id, version, key)?;
     let mut points = point_rows(c, &s)?;
     let cash_flow_adjustment = crate::cash_flows::adjust(c, id, &mut points)?;
+    let mut income = store::rows(
+        c,
+        "SELECT occurred_at_us AS occurred_at,kind,symbol,amount*rate AS amount,value_currency AS currency,rate_at_us
+        FROM account_income_adjustment WHERE account_id=?1 AND kind IN ('funding','rebate')
+        AND occurred_at_us>?2 AND occurred_at_us<=?3 ORDER BY occurred_at_us,external_id",
+        &[&id, &s.baseline_time, &s.last_time],
+    )?;
+    for entry in &mut income {
+        entry["occurred_at"] = json!(iso(entry["occurred_at"].as_i64().unwrap())?);
+    }
     let mut result = json!({"range":key,"settings":{"backtest_weight_type":"cs","backtest_fee_rate":s.fee_rate},"engine_version":s.engine_version,"backtest_included":true,"baseline":optional_iso(s.baseline_time)?,"end":optional_iso(s.last_time)?,"record_count":c.query_row("SELECT count(*) FROM executerecord WHERE account_id=?1 AND result_staged=0",[id],|r|r.get::<_,i64>(0)).map_err(sql)?,"observation_count":s.observations,"used_record_count":s.used,"target_used_record_count":s.target_used,"invalid_asset_count":s.invalid_assets,"skips":{"count":s.skipped,"missing_target":s.missing_target,"missing_ticks":s.missing_price,"first_time":optional_iso(s.skip_first)?,"last_time":optional_iso(s.skip_last)?},"target_skips":{"count":s.target_skipped,"missing_target":s.target_missing_target,"missing_ticks":s.target_missing_price,"first_time":optional_iso(s.target_skip_first)?,"last_time":optional_iso(s.target_skip_last)?},"sizing_fallback_count":s.fallback_count,"points":points,"bindings":[],"calendar":null});
     result["cash_flow_adjustment"] = cash_flow_adjustment;
+    if !income.is_empty() {
+        result["statement_income"] = Value::Array(income);
+    }
     crate::calendar::enrich(c, id, &mut result).map_err(|e| failure("ANALYSIS_CALENDAR", e))?;
     let records = records(c, &s, None)?;
     let mut days = BTreeMap::<String, Summary>::new();

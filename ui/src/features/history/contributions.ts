@@ -9,6 +9,7 @@ export interface ContributionSeries {
   gross: number | null
   fee: number
   feeMissing: number
+  income: number
   net: number | null
   issues: number
   trades: number
@@ -56,7 +57,7 @@ function contractSeries(observations: ContributionObservation[], start: number, 
     const gross = issues > 0 || base == null ? null : difference(last.gross_pnl, base.gross_pnl)
     const samples = Array.from({ length: end - start + 1 }, (_, i) => values.get(i + start) ?? (i + start < first ? zero : null))
     contracts.push({ symbol, product: last.product, currency: last.currency, gross, fee, feeMissing, issues,
-      net: gross != null && feeMissing === 0 ? gross - fee : null, trades: base == null ? 0 : last.trades - base.trades,
+      income: 0, net: gross != null && feeMissing === 0 ? gross - fee : null, trades: base == null ? 0 : last.trades - base.trades,
       samples, ...segmentCurve(samples),
     })
   }
@@ -73,7 +74,7 @@ function groupSeries(contracts: ContractSeries[], length: number) {
     symbol: key, product: items[0].product, currency: items[0].currency, contracts: items,
     gross: sum(items.map(r => r.gross)), fee: items.reduce((a, r) => a + r.fee, 0),
     feeMissing: items.reduce((a, r) => a + r.feeMissing, 0), issues: items.reduce((a, r) => a + r.issues, 0),
-    net: sum(items.map(r => r.net)), trades: items.reduce((a, r) => a + r.trades, 0),
+    income: items.reduce((a, r) => a + r.income, 0), net: sum(items.map(r => r.net)), trades: items.reduce((a, r) => a + r.trades, 0),
     // 同品种先汇总同一观测的原始值，再统一归零，避免相加不同起点的分段盈亏。
     ...segmentCurve(Array.from({ length }, (_, i) => {
       const samples = items.map(r => r.samples[i])
@@ -91,7 +92,21 @@ export function contributionView(chart: AnalysisChart, selection: ChartSelection
   const start = selection?.kind === 'interval' ? points.findIndex(p => pointTime(p) === selection.start) : 0
   const end = selection?.kind === 'interval' ? points.findIndex(p => pointTime(p) === selection.end) : points.length - 1
   if (start < 0 || end <= start) return null
-  const groups = groupSeries(contractSeries(chart.contributions ?? [], start, end), end - start + 1)
+  const contracts = contractSeries(chart.contributions ?? [], start, end)
+  const bySymbol = new Map(contracts.map(row => [row.symbol, row]))
+  const income = { funding: 0, rebate: 0, estimated: false }
+  const currency = contracts[0]?.currency
+  for (const item of chart.result.statement_income ?? []) {
+    const time = shanghaiTime(item.occurred_at)
+    if (item.currency !== currency || time <= pointTime(points[start]) || time > pointTime(points[end])) continue
+    income[item.kind] += item.amount
+    if (item.rate_at_us != null) income.estimated = true
+    const row = bySymbol.get(item.symbol)
+    if (!row || row.currency !== currency) continue
+    row.income += item.amount
+    if (row.net != null) row.net += item.amount
+  }
+  const groups = groupSeries(contracts, end - start + 1)
   const currencies = new Set(groups.map(g => g.currency))
   const accountChange = difference(points[end].account_equity, points[start].account_equity)
   const cashFlow = (chart.result.cash_flow_adjustment?.flows ?? []).reduce((sum, flow) => {
@@ -104,7 +119,8 @@ export function contributionView(chart: AnalysisChart, selection: ChartSelection
   const comparable = groups.length > 0 && currencies.size === 1 && !currencies.has(null)
   return { start, end, points: points.slice(start, end + 1), groups, accountChange, cashFlow, investmentPnl,
     knownGross: comparable ? knownGross : null, knownFees: comparable ? knownFees : null,
-    unexplained: comparable && investmentPnl != null ? investmentPnl - knownGross + knownFees : null,
+    income: comparable && chart.result.statement_income ? income : null,
+    unexplained: comparable && investmentPnl != null ? investmentPnl - knownGross + knownFees - income.funding - income.rebate : null,
     currency: currencies.size === 1 ? groups[0]?.currency : null,
   }
 }

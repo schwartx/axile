@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react'
 import type { DateRange } from '@/components/ui/dateRangeModel'
-import { previewStatement, type AnalysisChart, type SettlementItem, type StatementScope } from '@/lib/api/performance'
+import { previewStatement, type AnalysisChart, type IncomeItem, type SettlementItem, type StatementScope } from '@/lib/api/performance'
 
-const empty = { done: 0, missing: 0, skipped: 0, conflicts: 0, items: [] as SettlementItem[] }
+const empty = { done: 0, missing: 0, skipped: 0, conflicts: 0, items: [] as SettlementItem[], income: [] as IncomeItem[] }
 
 export function useSettlementRepair(accountId: number, chart: AnalysisChart, request: AbortController | null, ready: boolean) {
   const [scope, setScope] = useState<StatementScope>({ settlement_days: [] })
@@ -13,6 +13,7 @@ export function useSettlementRepair(accountId: number, chart: AnalysisChart, req
   const [error, setError] = useState('')
   const [checked, setChecked] = useState<string[]>([])
   const [localOnly, setLocalOnly] = useState<boolean | null>(null)
+  const [refresh, setRefresh] = useState(false)
   const local = new Set(scope.local_days)
   const available = scope.settlement_days
   const dates = selection ?? { from: available.at(-1) ?? '', to: available[0] ?? '' }
@@ -22,10 +23,14 @@ export function useSettlementRepair(accountId: number, chart: AnalysisChart, req
   const total = days.length
   const day = days[progress.done]
   const complete = progress.done === total
-  const canQuery = ready || local.has(day)
+  const income = !!scope.income_statement
+  const reload = refresh && !(localOnly ?? !ready) && local.has(day) && day >= (scope.remote_start ?? '')
+  const remote = income && (reload || !local.has(day))
+  const canQuery = ready || (local.has(day) && !reload)
   const preview = scope.preview_id
   const reset = (next: StatementScope) => {
     setLocalOnly(null)
+    setRefresh(false)
     setScope(next)
     setProgress(empty)
     setChecked([])
@@ -42,11 +47,12 @@ export function useSettlementRepair(accountId: number, chart: AnalysisChart, req
       if (signal.aborted) return
       setPending(true)
       try {
-        const result = await previewStatement(accountId, chart, preview, day, signal)
+        const result = await previewStatement(accountId, chart, preview, day, signal, reload)
         if (signal.aborted) return
         setProgress(prev => ({
           ...prev, done: prev.done + 1, missing: prev.missing + Number(!result.found),
           conflicts: prev.conflicts + result.conflicts, items: [...prev.items, ...result.items],
+          income: result.income ? [...prev.income, ...result.income] : prev.income,
         }))
         if (progress.done + 1 === total) setRunning(false)
       } catch (cause) {
@@ -57,15 +63,15 @@ export function useSettlementRepair(accountId: number, chart: AnalysisChart, req
       } finally {
         if (!signal.aborted) setPending(false)
       }
-    }, 0)
+    }, remote && progress.done ? 1000 : 0)
     return () => window.clearTimeout(timer)
-  }, [accountId, chart, request, preview, running, canQuery, pending, complete, day, progress.done, total])
+  }, [reload, remote, accountId, chart, request, preview, running, canQuery, pending, complete, day, progress.done, total])
 
-  const toggle = (items: SettlementItem[], value: boolean) => {
+  const toggle = (items: { id: string }[], value: boolean) => {
     const ids = new Set(items.map(item => item.id))
     setChecked(prev => value ? [...new Set([...prev, ...ids])] : prev.filter(id => !ids.has(id)))
   }
-  return { reset, preview, progress, dates, setDates, available, running, pending, ready, day, total, complete,
+  return { reset, preview, income, refresh, setRefresh, progress, dates, setDates, available, running, pending, ready, day, total, complete,
     localCount: cached.length, rangeCount: range.length, canQuery, busy: running || pending, checked, toggle, error, stop: () => setRunning(false),
     skip: () => {
       setError('')

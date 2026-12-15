@@ -26,8 +26,8 @@ export function StatementToolbar({ repair, disabled }: { repair: Repair; disable
   const started = running || pending || done > 0 || !!error
   const label = complete ? '核对完成' : pending ? running ? '正在获取' : '正在停止' : !repair.canQuery ? '等待连接' : running ? '正在获取' : '已暂停'
   return <section className="mt-auto space-y-2.5 border-t border-line px-1 pt-3 text-xs text-ink-2">
-    <div className="flex items-center gap-1 font-medium text-ink-1">从结算单获取
-      <Tooltip arrow content="优先读本地，离线只核对已下载日期。勾选核对结果后，点击「保存并重算」生效。">
+    <div className="flex items-center gap-1 font-medium text-ink-1">{repair.income ? '核对损益流水' : '从结算单获取'}
+      <Tooltip arrow content={repair.income ? '按上海时间逐日核对已结束的自然日。优先读取归档，缺少时通过已连接账户查询。仅勾选后保存生效。' : '优先读本地，离线只核对已下载日期。勾选核对结果后，点击「保存并重算」生效。'}>
         <button type="button" aria-label="结算单获取说明" className="grid size-6 place-items-center rounded-md text-ink-3 hover:bg-fill"><Info size={14} /></button>
       </Tooltip>
     </div>
@@ -39,6 +39,10 @@ export function StatementToolbar({ repair, disabled }: { repair: Repair; disable
       <DatePicker ariaLabel="结算单结束日期" value={dates.to} min={dates.from} availableDays={available}
         disabled={disabled || started} onChange={to => repair.setDates({ ...dates, to })} />
     </div>}
+    {repair.income && ready && !started && repair.localCount > 0 && <label className="flex min-h-7 items-center gap-2">
+      <input type="checkbox" disabled={disabled} checked={repair.refresh} onChange={e => repair.setRefresh(e.target.checked)} />
+      重新获取可查日期
+    </label>}
     <div role="status" className="flex justify-between tabular-nums">
       {started ? <><span>{label}</span><span>{done} / {total}</span></> : repair.rangeCount ? `本地 ${repair.localCount} / ${repair.rangeCount} 天` : '无可用交易日'}
     </div>

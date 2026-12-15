@@ -7,6 +7,7 @@ import { StepperNumberInput } from '@/components/ui/StepperNumberInput'
 import { Segmented } from '@/components/ui/Segmented'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
+import { IncomeReview } from './IncomeReview'
 import { StatementItems, StatementToolbar, TradeCheck } from './SettlementRepair'
 import { AccountConnectionStatus } from '@/features/account/AccountConnectionStatus'
 import { useAccountConnection } from '@/stores/liveConnection'
@@ -18,10 +19,11 @@ import type { ChartSelection } from '@/features/history/chartModel'
 import { getPerformanceRepairs, queryTradeCandidates, type RepairTrade, savePerformanceRepairs, type AnalysisChart, type RepairRow } from '@/lib/api/performance'
 
 type Filter = 'reconstructed' | 'missing' | 'corrected' | 'all'
-type Kind = 'quote' | 'asset' | 'fee' | 'trade' | 'flow'
+type Kind = 'quote' | 'asset' | 'fee' | 'trade' | 'flow' | 'income'
 type TradeFilter = 'all' | 'pending' | 'saved'
 const repairTypes = [
   { value: 'asset', label: '账户资产', icon: Wallet },
+  { value: 'income', label: '损益流水', icon: ReceiptText },
   { value: 'flow', label: '出入金', icon: HandCoins },
   { value: 'fee', label: '手续费', icon: ReceiptText },
   { value: 'trade', label: '成交', icon: ArrowLeftRight },
@@ -29,8 +31,8 @@ const repairTypes = [
 ] as const
 const PAGE_SIZE = 80
 
-function availableTypes(rows: RepairRow[], external: RepairTrade[] | null) {
-  return repairTypes.filter(item => item.value === 'trade' || item.value === 'flow' ? external !== null : item.value !== 'fee' || external !== null || rows.some(row => row.fee_key))
+function availableTypes(rows: RepairRow[], external: RepairTrade[] | null, income: boolean) {
+  return repairTypes.filter(item => item.value === 'income' ? income : item.value === 'trade' || item.value === 'flow' ? external !== null : item.value !== 'fee' || external !== null || rows.some(row => row.fee_key))
 }
 
 function quoteTime(time: string) {
@@ -157,7 +159,8 @@ export function ManualQuotePanel({ chart, accountId, accountName, symbol, select
       const scope = result.rows.filter(row => (!row.symbol || !symbol || row.symbol === symbol) && selected(row, selection))
       let remembered: string | null = null
       try { remembered = localStorage.getItem(tabKey) } catch { /* 使用默认选项 */ }
-      const tab = availableTypes(scope, result.trades).find(item => item.value === remembered)?.value
+      const tab = availableTypes(scope, result.trades, !!result.income_statement).find(item => item.value === remembered)?.value
+        ?? (result.income_statement ? 'income' : undefined)
         ?? repairTypes.find(({ value }) => scope.some(row => kindOf(row) === value && missing(row)))?.value
         ?? repairTypes.find(({ value }) => scope.some(row => kindOf(row) === value))?.value ?? 'quote'
       repair.reset(result)
@@ -230,12 +233,14 @@ export function ManualQuotePanel({ chart, accountId, accountName, symbol, select
   const batch = visible.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE)
   const shown = trades ? fills.length : review ? statements.length : visible.length
   const title = repairTypes.find(t => t.value === kind)!.label
+  const selectedIds = new Set(repair.checked)
   const revoked = remove.length + edits.filter(e => e.value === null).length
+    + repair.progress.income.filter(i => i.undo && selectedIds.has(i.id)).length
   return <>
     <button disabled={disabled} className="min-h-7 text-sm text-warn enabled:hover:underline disabled:opacity-45" onClick={() => void open()}>修复</button>
     <CenteredModal open={!!request} title="历史数据修复" ariaLabel="历史数据修复"
       titleSuffix={accountName && <span className="ml-3 border-l border-line pl-3 text-sm font-normal text-ink-2">{accountName}</span>}
-      headerActions={external !== null && <fieldset disabled={saving || querying || repair.pending}><AccountConnectionStatus accountId={accountId} /></fieldset>}
+      headerActions={(external !== null || repair.income) && <fieldset disabled={saving || querying || repair.pending}><AccountConnectionStatus accountId={accountId} /></fieldset>}
       onClose={close} closeDisabled={saving} widthClassName="w-[1160px] h-[84dvh]" scrollBody={false} bodyPadding={false}
       footer={<div className="flex flex-wrap items-center justify-end gap-2 border-t border-line px-5 py-3 text-sm">
         <span role="status" className="mr-auto text-xs text-ink-2">{invalidEdit ? <span className="text-warn">{invalidEdit.row.fee_key ? '请填写有效手续费' : invalidEdit.row.symbol ? '行情须为正数' : '请填写有效资产金额'}</span>
@@ -248,9 +253,9 @@ export function ManualQuotePanel({ chart, accountId, accountName, symbol, select
       {rows && <div className="flex min-h-0 flex-1">
         <aside className="quiet-scrollbar flex w-[190px] shrink-0 flex-col gap-5 overflow-auto border-r border-line bg-bg p-3 max-sm:w-[166px] max-sm:p-1.5">
           <nav aria-label="修复数据类型" className="space-y-1">
-            {availableTypes(rows, external).map(({ value, label, icon: Icon }) => {
+            {availableTypes(rows, external, repair.income).map(({ value, label, icon: Icon }) => {
               const gaps = rows.filter(r => kindOf(r) === value && missing(r)).length
-              const found = repair.progress.items.filter(i => i.kind === value).length + (value === 'trade' ? candidates?.length ?? 0 : 0)
+              const found = value === 'income' ? repair.progress.income.filter(i => i.selectable).length : repair.progress.items.filter(i => i.kind === value).length + (value === 'trade' ? candidates?.length ?? 0 : 0)
               return <button key={value} type="button" aria-current={kind === value ? 'page' : undefined}
                 className="flex min-h-10 w-full items-center gap-2 rounded-lg px-2 text-sm text-ink-2 hover:bg-fill aria-[current=page]:bg-selection aria-[current=page]:font-medium aria-[current=page]:text-ink-1"
                 onClick={() => changeKind(value)}>
@@ -260,8 +265,9 @@ export function ManualQuotePanel({ chart, accountId, accountName, symbol, select
               </button>
             })}
           </nav>
-          {external !== null && <StatementToolbar repair={repair} disabled={saving || querying} />}
+          {(external !== null || repair.income) && <StatementToolbar repair={repair} disabled={saving || querying} />}
         </aside>
+        {kind === 'income' ? <IncomeReview repair={repair} saving={saving} /> :
         <section aria-label={title} className="flex min-w-0 flex-1 flex-col gap-3 px-5 py-4 max-sm:p-2">
           <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 text-xs text-ink-2">
             <div className="flex items-center gap-2 whitespace-nowrap text-ink-1">
@@ -270,6 +276,7 @@ export function ManualQuotePanel({ chart, accountId, accountName, symbol, select
               <Tooltip arrow content={trades ? '柜台仅查询当日成交。结算单补录只有交易日，不生成盘中成交点。撤销在保存后生效。'
                 : flows ? '按交易日核对账户出入金。保存后写入账户流水，日净额按日终估算。'
                 : fees ? '手工修正按同一次执行、合约及开平方向合计，优先于逐笔结算费用。'
+                : assets && repair.income ? '流水不含完整浮盈，账户权益沿用实测快照或手工修正。'
                 : assets ? '结算单只补日终权益。盘中缺失时，按成交、手续费和持仓估值重建，并与后续柜台快照核对。点击盘中曲线查看各点来源。' : '手工修正仅用于历史绩效重算。'}>
                 <button type="button" aria-label={title + '修复说明'} className="grid size-6 place-items-center rounded-md text-ink-3 hover:bg-fill"><Info size={14} /></button>
               </Tooltip>
@@ -369,7 +376,7 @@ export function ManualQuotePanel({ chart, accountId, accountName, symbol, select
             <span>{page + 1} / {pages}</span>
             <button disabled={page + 1 === pages} className="disabled:opacity-45" onClick={() => setPage(page + 1)}>下一页</button>
           </div>}
-        </section>
+        </section>}
       </div>}
       {error != null && <div className="max-h-[30%] overflow-auto px-5"><ErrorNotice title={rows ? '修复失败' : '读取失败'} intent={rows ? 'mutation' : 'read'} error={error} /></div>}
     </CenteredModal>

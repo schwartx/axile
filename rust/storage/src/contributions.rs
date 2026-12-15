@@ -178,6 +178,21 @@ pub(crate) fn fill(row: &rusqlite::Row<'_>, channel: &str) -> rusqlite::Result<F
         None
     };
     let currency: Option<String> = row.get(9)?;
+    let price_currency: Option<String> = row.get(16)?;
+    let value_currency: Option<String> = row.get(12)?;
+    // Only the price currency is convertible with this fill's frozen rate.
+    let (fee, currency) = if conversion_recorded
+        && currency.is_some()
+        && currency == price_currency
+        && currency != value_currency
+    {
+        (
+            fee.zip(rate).and_then(|(f, fx)| finite(Some(f * fx))),
+            value_currency.clone(),
+        )
+    } else {
+        (fee, currency)
+    };
     Ok(Fill {
         symbol: symbol.clone(),
         id: row.get(2)?,
@@ -189,10 +204,7 @@ pub(crate) fn fill(row: &rusqlite::Row<'_>, channel: &str) -> rusqlite::Result<F
         currency,
         product: product(channel, &symbol, &extra),
         converted_currency: if conversion_recorded {
-            Some(
-                row.get::<_, Option<String>>(12)?
-                    .unwrap_or_else(|| "[unknown]".into()),
-            )
+            Some(value_currency.unwrap_or_else(|| "[unknown]".into()))
         } else {
             None
         },
@@ -209,11 +221,12 @@ pub(crate) const FILLS:&str="SELECT r.created_at_us,COALESCE(NULLIF(t.symbol,'')
               AND (pr.created_at_us<r.created_at_us
                 OR (pr.created_at_us=r.created_at_us AND pr.id<r.id))
             ORDER BY pr.created_at_us DESC,pr.id DESC LIMIT 1
-        )),t.extra,t.fee,t.fee_state,t.fee_currency,
+        )),t.extra,coalesce(-f.amount,t.fee),CASE WHEN f.amount IS NOT NULL THEN 'value' ELSE t.fee_state END,coalesce(f.currency,t.fee_currency),
         CASE WHEN v.state='malformed' AND v.malformed_value='null' THEN 0 ELSE t.conversion_recorded END,
         v.rate,v.value_currency,
-        (SELECT o.direction FROM execution_order o WHERE o.record_id=t.record_id AND o.order_id=t.order_id ORDER BY o.ordinal DESC LIMIT 1),r.id,t.path
+        (SELECT o.direction FROM execution_order o WHERE o.record_id=t.record_id AND o.order_id=t.order_id ORDER BY o.ordinal DESC LIMIT 1),r.id,t.path,v.price_currency
         FROM executerecord r JOIN business_trade t ON t.record_id=r.id
         LEFT JOIN execution_symbol_sizing z ON z.record_id=t.record_id AND z.path=substr(t.collection_path,1,length(t.collection_path)-7) || '/sizing'
+        LEFT JOIN account_income_adjustment f ON f.record_id=t.record_id AND f.trade_path=t.path AND f.account_id=r.account_id
         LEFT JOIN business_trade_conversion v ON v.record_id=t.record_id AND v.trade_path=t.path
         WHERE r.account_id=?1 AND r.result_staged=0 AND r.created_at_us>?2 ORDER BY r.created_at_us,r.id,t.ordinal";

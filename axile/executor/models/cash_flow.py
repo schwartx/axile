@@ -34,3 +34,19 @@ class ChannelCashFlow(CashFlowInput):
     external_id: Annotated[str, Meta(min_length=1, max_length=200)]
 
     cancelled: bool = field(default=False)
+
+
+@dataclass(kw_only=True)
+class IncomeEntry:
+    """已记账的原币有符号金额；仅 flow 可作为本金，其他项目只用于归因或核对。"""
+
+    external_id: Annotated[str, Meta(min_length=1, max_length=200)]
+    kind: Literal["flow", "fee", "funding", "rebate", "realized", "other"]
+    category: Annotated[str, Meta(min_length=1)]
+    amount: float
+    currency: Annotated[str, Meta(min_length=1)]
+    occurred_at: Annotated[datetime, Meta(tz=True)]
+    symbol: str = ""
+    trade_id: str = ""
+
+    __forbid_unknown__ = True

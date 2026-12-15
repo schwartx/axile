@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field, is_dataclass
+from datetime import date, datetime
 from typing import TYPE_CHECKING, Annotated, Literal, Protocol
 
 from msgspec import Meta
@@ -523,6 +524,8 @@ class ChannelPlugin:
     validate_connection: ConnectionValidator | None = None
     schedule_settings_model: type | None = None
     configure_market_data: MarketDataFactory | None = None
+    # 返回渠道仍能完整查询的首个上海自然日。
+    income_history_start: Callable[[datetime], date] | None = None
 
     def __post_init__(self) -> None:
         """校验插件运行时契约中的基本不变量."""

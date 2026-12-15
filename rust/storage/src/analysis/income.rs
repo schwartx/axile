@@ -1,0 +1,175 @@
+//! Daily channel ledger. Downloading never changes returns or execution facts.
+use super::{failure, read, rows, sql, State};
+use crate::{cash_flows, connection_state, error::AnalysisError, time_us, writer_scope};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::{json, Value};
+use std::{collections::BTreeSet, path::Path};
+
+fn invalid(message: impl Into<String>) -> AnalysisError {
+    failure("INVALID_REQUEST", message)
+}
+
+fn check_config(c: &Connection, account: i64, key: &str) -> Result<(), AnalysisError> {
+    if connection_state::saved_key(c, account)?.as_deref() != Some(key) {
+        return Err(failure(
+            "ACCOUNT_CONFLICT",
+            "账户配置已变化，请重新核对流水",
+        ));
+    }
+    Ok(())
+}
+
+fn guard(c: &Connection, account: i64, key: &str, q: &Value) -> Result<State, AnalysisError> {
+    check_config(c, account, key)?;
+    read::guard(
+        c,
+        account,
+        q["version"].as_str().unwrap_or_default(),
+        q["range"].as_str().unwrap_or_default(),
+    )
+}
+
+fn preview(c: &Connection, account: i64, key: &str, q: &Value) -> Result<Value, AnalysisError> {
+    let state = guard(c, account, key, q)?;
+    let day = q["day"].as_str().unwrap_or_default();
+    let start = time_us::parse(&format!("{day}T00:00:00+08:00")).map_err(invalid)?;
+    let end = start + 86_400_000_000_i64;
+    let archive = c
+        .query_row(
+            "SELECT entries,downloaded_at_us FROM account_income_statement
+        WHERE account_id=?1 AND config_key=?2 AND day=?3",
+            params![account, key, day],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
+        )
+        .optional()
+        .map_err(sql)?;
+    let Some((entries, version)) = archive else {
+        return Ok(Value::Null);
+    };
+    let entries: Value = serde_json::from_str(&entries).map_err(|e| invalid(e.to_string()))?;
+    let fills = rows(c, "SELECT t.record_id,t.path,t.symbol,CAST(json_extract(t.trade_id,'$') AS TEXT) trade_id,
+        t.trade_time_us,f.external_id AS adjustment,coalesce(-f.amount,t.fee) fee,coalesce(f.currency,t.fee_currency) fee_currency,
+        json_extract(t.extra,'$.realized_pnl') realized,v.rate,v.price_currency,v.value_currency
+        FROM executerecord e JOIN business_trade t ON t.record_id=e.id
+        LEFT JOIN business_trade_conversion v ON v.record_id=t.record_id AND v.trade_path=t.path
+        LEFT JOIN account_income_adjustment f ON f.record_id=t.record_id AND f.trade_path=t.path
+        WHERE e.account_id=?1 AND e.result_staged=0 AND e.channel_type=?2
+        AND t.trade_time_us>=?3 AND t.trade_time_us<?4 ORDER BY t.trade_time_us,t.record_id,t.path",
+        &[&account,&state.trade_channel,&start,&end])?;
+    let known = rows(c, "SELECT external_id,kind,amount,currency,occurred_at_us,symbol,'active' status,rate,rate_at_us
+        FROM account_income_adjustment WHERE account_id=?1 AND occurred_at_us>=?2 AND occurred_at_us<?3
+        UNION ALL SELECT external_id,'flow',CASE direction WHEN 'deposit' THEN amount ELSE -amount END,
+        NULL,occurred_at_us,NULL,status,NULL,NULL FROM account_cash_flow WHERE account_id=?1
+        AND occurred_at_us>=?2 AND occurred_at_us<?3 AND source='channel'", &[&account,&start,&end])?;
+    Ok(json!({"entries":entries,"downloaded_at_us":version,"fills":fills,"known":known}))
+}
+
+pub(crate) fn operation(path: &str, q: &Value) -> Result<Value, AnalysisError> {
+    let path = Path::new(path);
+    let account = q["account_id"]
+        .as_i64()
+        .ok_or_else(|| invalid("账户无效"))?;
+    let key = q["config_key"]
+        .as_str()
+        .ok_or_else(|| invalid("缺少配置版本"))?;
+    if q["op"] == "days" {
+        return crate::with_read_snapshot(path, |c| {
+            check_config(c, account, key)?;
+            let days=rows(c,"SELECT day FROM account_income_statement WHERE account_id=?1 AND config_key=?2 ORDER BY day DESC",&[&account,&key])?;
+            Ok(json!(days))
+        });
+    }
+    if let Some(entries) = q["entries"].as_array() {
+        let day = q["day"].as_str().ok_or_else(|| invalid("缺少日期"))?;
+        let now = time_us::parse(q["now"].as_str().unwrap_or_default()).map_err(invalid)?;
+        let c = writer_scope::open_writer(path)?;
+        writer_scope::immediate(&c, || {
+            guard(&c, account, key, q)?;
+            crate::accounts::ensure_current_on(&c, account)?;
+            c.execute("INSERT INTO account_income_statement VALUES(?1,?2,?3,?4,?5)
+                ON CONFLICT(account_id,config_key,day) DO UPDATE SET entries=excluded.entries,downloaded_at_us=excluded.downloaded_at_us",
+                params![account,key,day,json!(entries).to_string(),now]).map_err(sql)?;
+            Ok(())
+        })?;
+    }
+    crate::with_read_snapshot(path, |c| preview(c, account, key, q))
+}
+
+pub(super) fn apply(
+    c: &Connection,
+    s: &State,
+    items: &[Value],
+    q: &Value,
+) -> Result<(), AnalysisError> {
+    let account = s.account_id;
+    let key = q["config_key"]
+        .as_str()
+        .ok_or_else(|| invalid("缺少配置版本"))?;
+    check_config(c, account, key)?;
+    crate::accounts::ensure_current_on(c, account)?;
+    let now = time_us::parse(q["now"].as_str().unwrap_or_default()).map_err(invalid)?;
+    let mut checked = BTreeSet::new();
+    for item in items {
+        let day = item["day"].as_str().ok_or_else(|| invalid("缺少日期"))?;
+        let version = item["downloaded_at_us"]
+            .as_i64()
+            .ok_or_else(|| invalid("缺少归档版本"))?;
+        if checked.insert((day, version)) {
+            let current: bool = c
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM account_income_statement
+                WHERE account_id=?1 AND config_key=?2 AND day=?3 AND downloaded_at_us=?4)",
+                    params![account, key, day, version],
+                    |r| r.get(0),
+                )
+                .map_err(sql)?;
+            if !current {
+                return Err(failure("ACCOUNT_CONFLICT", "损益流水已更新，请重新核对"));
+            }
+        }
+        let amount = item["amount"].as_f64().ok_or_else(|| invalid("金额无效"))?;
+        if item["undo"] == true {
+            let removed = c
+                .execute(
+                    "DELETE FROM account_income_adjustment WHERE account_id=?1 AND external_id=?2",
+                    params![account, item["key"].as_str()],
+                )
+                .map_err(sql)?;
+            if removed != 1 {
+                return Err(invalid("修正已变化，请重新核对"));
+            }
+        } else if item["entry_type"] == "flow" {
+            let flow = json!({"direction":if amount>0.0 {"deposit"}else{"withdraw"},"amount":amount.abs(),
+                "external_id":item["key"],"occurred_at":item["occurred_at"]});
+            if !cash_flows::sync_one(c, account, &flow, now)? {
+                return Err(invalid("出入金已处理，请重新核对"));
+            }
+        } else {
+            insert_adjustment(c, account, item, amount)?;
+        }
+    }
+    Ok(())
+}
+
+fn insert_adjustment(
+    c: &Connection,
+    account: i64,
+    item: &Value,
+    amount: f64,
+) -> Result<(), AnalysisError> {
+    let at = time_us::parse(item["occurred_at"].as_str().unwrap_or_default()).map_err(invalid)?;
+    let record = item["record_id"].as_i64();
+    let path = item["path"].as_str();
+    let inserted=c.execute("INSERT INTO account_income_adjustment
+        SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12
+        WHERE ?3!='fee' OR EXISTS(SELECT 1 FROM executerecord e JOIN business_trade t ON e.id=t.record_id
+        WHERE e.account_id=?1 AND e.result_staged=0 AND t.record_id=?10 AND t.path=?11 AND t.symbol=?5
+        AND CAST(json_extract(t.trade_id,'$') AS TEXT)=?13)
+        ON CONFLICT DO NOTHING",
+        params![account,item["key"].as_str(),item["entry_type"].as_str(),at,item["symbol"].as_str(),amount,
+        item["currency"].as_str(),item["rate"].as_f64(),item["value_currency"].as_str(),record,path,item["rate_at_us"].as_i64(),item["trade_id"].as_str()]).map_err(sql)?;
+    if inserted != 1 {
+        return Err(invalid("流水或成交已变化，请重新核对"));
+    }
+    Ok(())
+}
