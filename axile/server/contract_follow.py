@@ -1,6 +1,5 @@
 """合约跟随的数据适配。模拟只在现有信号子进程中调用原生账本。"""
 
-import json
 from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
@@ -164,7 +163,7 @@ class ContractSimulation:
             request["report"] = self.valuation["report"]
         from axile.server._native import _simulation
 
-        data = json.loads(_simulation.simulate_contracts(json.dumps(request, allow_nan=False)))
+        data = _simulation.simulate_contracts(request)
         data["report"]["coverage"] = {s: len(c.get("events", ())) for s, c in self.contracts.items()}
         return data
 

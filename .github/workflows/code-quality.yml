@@ -48,7 +48,7 @@ jobs:
         components: rustfmt
     - name: Check Rust formatting
       run: |
-        for crate in analysis-core storage simulation replay-heat; do
+        for crate in analysis-core storage accounting simulation replay-heat; do
           cargo fmt --manifest-path "rust/$crate/Cargo.toml" -- --check
         done
 

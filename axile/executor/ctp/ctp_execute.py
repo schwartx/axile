@@ -68,6 +68,7 @@ from axile.executor.ctp.quote_validation import (
     quote_error,
     valuation_quote_error,
 )
+from axile.executor.ctp.reconciliation import CtpValuation
 from axile.executor.ctp.requests import (
     build_authenticate,
     build_logout,
@@ -412,12 +413,6 @@ class CtpExecutionEngine(ExecutionEngine):
         return super()._derive_dispatch_error(status, symbol_results)
 
 
-def _holding_pnl(market_value: float, cost: float | None, direction: PositionDirection) -> float | None:
-    if cost is None:
-        return None
-    return market_value - cost if direction == PositionDirection.LONG else cost - market_value
-
-
 class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient):
     """直接持有 OpenCTP API 的统一执行器。"""
 
@@ -434,7 +429,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         self._last_observation = None
         self._local_positions: LocalPositions | None = None
         self._position_events = 0
-        self._equity_basis: tuple[int, UnifiedAccountAssets] | None = None
+        self._valuation = CtpValuation()
         self._awaiting_order_returns: set[str] = set()
         self._trader_spi = self._market_spi = None
         self._pending_queries = {}
@@ -2068,7 +2063,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         self, *, extend_catalog: Literal["allow_fill", "cache_only"] | None = None, local: bool = False
     ) -> UnifiedAccountAssets:
         """首次规划可等待补齐资料，收尾只追加共享缓存里的资料。"""
-        watermark = self._position_events
+        revision = self._valuation.revision
         account, positions, projected = self._query_account_observation(local=local)
         if not self._validation_catalog:
             symbols = self._position_catalog_symbols(positions)
@@ -2084,62 +2079,27 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
                 position.extra.pop("native_positions", None)
                 position.extra.pop("position_attributes", None)
         else:
-            # 只有完整柜台观测可以重置展示基准，查询期间到达的回报也会使其失效。
-            self._equity_basis = watermark, assets
+            # 资金和持仓分两次查询。跨越成交的快照不能确定是否已含该笔，沿用上一份完整基准。
+            with self._lock:
+                self._valuation.observe_snapshot(assets, self._trading_day, revision)
         return assets
 
-    def estimate_equity(self) -> dict[str, object]:
-        """监控线程只取已订阅的最新价，绝不等待行情或回查柜台。"""
-        basis = self._equity_basis
-        if not basis or basis[0] != self._position_events or not self._trader_ready():
+    def estimate_equity(self, *, subscribed: bool = True) -> dict[str, object] | None:
+        """只在监控线程采样，估值不取交易锁。"""
+        if not self._trader_ready():
             return {"status": "refresh"}
-        if self._market_status != "ready":
-            return {"status": "quotes"}
-
-        # 行情按合约整条替换，断线时更换缓存。监控只复制引用，不占用报撤单的会话锁。
         cache = self._valuation_quotes
-        quotes = cache.copy()
-        assets = basis[1]
-        positions = []
-        delta = 0.0
-        for pos in assets.positions:
-            quote = quotes.get(pos.symbol)
-            if pos.extra.get("valuation_reference") or pos.market_value is None:
-                return {"status": "refresh"}
-            if quote is None or self._fresh_valuation_quote_error(quote):
-                return {"status": "quotes"}
-            signed_volume = pos.volume if pos.direction == PositionDirection.LONG else -pos.volume
-            units = signed_volume * pos.extra["volume_multiple"]
-            pnl = units * (quote.last_price - pos.extra["last_price"])
-            delta += pnl
-            market_value = abs(units) * quote.last_price
-            costs = pos.extra["position_attributes"]
-            positions.append(
-                {
-                    "symbol": pos.symbol,
-                    "direction": pos.direction.value,
-                    "volume": pos.volume,
-                    "available_volume": pos.available_volume,
-                    "market_value": market_value,
-                    "daily_holding_pnl": _holding_pnl(market_value, costs.get("position_cost"), pos.direction),
-                    "price": quote.last_price,
-                    "quote_time": quote.update_time,
-                    "pnl": pnl,
-                }
-            )
-        result = {
-            "status": "ok",
-            "base": assets.total_asset,
-            "available": assets.available_cash,
-            "observed_at": datetime.fromisoformat(assets.update_time).astimezone(_SHANGHAI).isoformat(),
-            "equity": assets.total_asset + delta,
-            "positions": positions,
-        }
-
-        # 计算期间可能收到委托、成交、资产刷新或断线，丢弃旧基准的结果。
-        if self._equity_basis is not basis or basis[0] != self._position_events or not self._trader_ready():
-            return {"status": "refresh"}
-        if self._market_status != "ready" or cache is not self._valuation_quotes:
+        result = self._valuation.estimate(
+            subscribed,
+            self._trading_day,
+            self._instruments,
+            cache,
+            self._fresh_valuation_quote_error,
+            self._market_status == "ready",
+            self._trading_calendar or self._quote_calendar,
+            self._channel_calendar_id or CHINA_CALENDAR_ID,
+        )
+        if not self._trader_ready() or cache is not self._valuation_quotes:
             return {"status": "quotes"}
         return result
 
@@ -2599,7 +2559,9 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             )
             self._position_events += 1
             try:
+                # 历史委托查询也会调用 _remember_order，只有实时回报能变更估值。
                 o = self._remember_order(row)
+                self._valuation.observe_order(self._trade_order_key(row), o)
                 if self._local_positions is not None and o.order_id not in self._local_positions.orders:
                     self._local_positions = None
                 self._awaiting_order_returns.add(o.order_id)
@@ -2629,6 +2591,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             if self._closed or self._invalid_reason:
                 return
             self._position_events += 1
+            self._valuation.observe_trade(self._trade_order_key(row), row, self._trading_day)
             if not self._ready:
                 self._startup_trades.append((_copy_native_row(row), receipt))
                 return
@@ -3334,6 +3297,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
     def _option_return(self, row):
         with self._lock:
             self._position_events += 1
+            self._valuation.invalidate()
         ref = option_ref(row)
         r = self._option_actions.get(ref)
         if not r:

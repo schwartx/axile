@@ -1,5 +1,6 @@
+import { attachPage, topics, type HubEvent, type PageRequest } from '@/lib/api/streamHub'
 import { applyEquityFrame, bindEquityStream } from '@/features/account/equityStream'
-import { startAccountNotifications, startAlertNotifications } from '@/features/notification/browserNotifications'
+import { displayAccountNotification, startAccountNotifications, startAlertNotifications } from '@/features/notification/browserNotifications'
 import { useTimeCheck } from '@/stores/timeCheck'
 import type { TimeCheckEnvelope } from '@/lib/api/timeCheck'
 import { useEffect } from 'react'
@@ -9,18 +10,9 @@ import { useLiveControl, type ControlEnvelope } from '@/stores/liveControl'
 import { useLiveConnection, type ConnectionEnvelope } from '@/stores/liveConnection'
 import { useLiveOrders, type OrdersEnvelope } from '@/stores/liveOrders'
 
-export const BUSINESS_STREAM_PATH = '/api/v1/events/stream'
-
 interface StreamCursor { stream_id: string; version: number }
 export interface ExecutionSnapshot extends StreamCursor { data: RunFrame[] }
 export interface ExecutionUpdate extends StreamCursor, RunFrame {}
-type StreamSource = Pick<EventSource, 'addEventListener' | 'close' | 'onerror'>
-interface StreamOptions {
-  visibility?: Pick<Document, 'hidden' | 'addEventListener' | 'removeEventListener'>
-  open?: (path: string) => StreamSource
-  every?: (callback: () => void) => () => void
-  later?: (callback: () => void) => () => void
-}
 
 function cursor(value: StreamCursor): StreamCursor {
   if (!value || typeof value.stream_id !== 'string' || !Number.isSafeInteger(value.version) || value.version < 0) {
@@ -29,152 +21,155 @@ function cursor(value: StreamCursor): StreamCursor {
   return value
 }
 
-/** 每次挂载拥有一条连接；原生重连与主动重连均要求各域先取得快照。 */
-export function startBusinessStream({
-  visibility = document,
-  open = (path) => new EventSource(path),
-  every = (callback) => { const timer = window.setInterval(callback, 1000); return () => window.clearInterval(timer) },
-  later = (callback) => { const timer = window.setTimeout(callback, 1000); return () => window.clearTimeout(timer) },
-}: StreamOptions = {}): () => void {
-  let stream: StreamSource | null = null
-  let disposed = false
-  let cancelRetry: (() => void) | null = null
+function openPort() {
+  if (typeof SharedWorker !== 'undefined') {
+    return new SharedWorker(new URL('./business.sharedworker.ts', import.meta.url), { type: 'module' }).port
+  }
+  const channel = new MessageChannel()
+  attachPage(channel.port1)
+  return channel.port2
+}
+
+export function startBusinessStream(): () => void {
+  let port: MessagePort | undefined
+  let stopNotifications: (() => void) | undefined
+  const send = (message: PageRequest) => port?.postMessage(message)
   const disconnect = () => {
-    bindEquityStream(null)
+    executionReady = controlReady = connectionReady = ordersReady = false
+    applyEquityFrame({ data: {} })
     useLiveExecStore.getState().disconnect()
     useLiveControl.getState().disconnect()
     useLiveConnection.getState().disconnect()
     useLiveOrders.getState().disconnect()
     useTimeCheck.getState().disconnect()
   }
-  const close = () => {
-    const previous = stream
-    stream = null
-    previous?.close()
-  }
-  const sync = () => {
-    cancelRetry?.()
-    cancelRetry = null
-    if (disposed) return
-    if (visibility.hidden) { close(); disconnect(); return }
-    if (stream) return
-    useLiveExecStore.getState().beginReconnect()
-    useLiveControl.getState().beginReconnect()
-    useLiveConnection.getState().disconnect()
-    useLiveOrders.getState().disconnect()
-    useTimeCheck.getState().disconnect()
-    const current = open(BUSINESS_STREAM_PATH)
-    stream = current
-    let executionCursor: StreamCursor | null = null
-    let executionReady = false
-    let controlReady = false
-    let connectionReady = false
-    let ordersReady = false
+  useLiveExecStore.getState().beginReconnect()
+  useLiveControl.getState().beginReconnect()
+  useLiveConnection.getState().disconnect()
+  useLiveOrders.getState().disconnect()
+  useTimeCheck.getState().disconnect()
+  let executionCursor: StreamCursor | null = null
+  let executionReady = false
+  let controlReady = false
+  let connectionReady = false
+  let ordersReady = false
 
-    const fail = (topic: 'execution' | 'control' | 'connection' | 'orders' | 'time_check', message: string) => {
-      if (topic === 'time_check') { useTimeCheck.getState().disconnect(message) }
-      else if (topic === 'execution') { executionReady = false; useLiveExecStore.getState().disconnect(message) }
-      else if (topic === 'control') { controlReady = false; useLiveControl.getState().disconnect(undefined, message) }
-      else if (topic === 'orders') { ordersReady = false; useLiveOrders.getState().disconnect() }
-      else { connectionReady = false; useLiveConnection.getState().disconnect() }
-    }
-    const listen = <T,>(name: string, receive: (data: T) => void) => {
-      current.addEventListener(name, (event) => {
-        if (disposed || stream !== current) return
-        try { receive(JSON.parse((event as MessageEvent<string>).data) as T) }
-        catch (error) {
-          if (name.startsWith('equity.')) return
-          // 无法应用的帧可能已造成缺口，重开连接取得全量；旧连接从此失效。
-          disconnect()
-          fail(name.startsWith('time_check.') ? 'time_check' : name.startsWith('execution.') ? 'execution' : name.startsWith('connection.') ? 'connection' : name.startsWith('orders.') ? 'orders' : 'control', error instanceof Error ? error.message : String(error))
-          close()
-          cancelRetry = later(sync)
-        }
-      })
-    }
-    listen('equity.ready', bindEquityStream)
-    listen('equity.update', applyEquityFrame)
-    listen('equity.error', () => bindEquityStream(null))
-    listen<ExecutionSnapshot>('execution.snapshot', (message) => {
-      const incoming = cursor(message)
-      if (!Array.isArray(message.data)) throw new Error('执行快照缺少账户列表')
-      if (executionCursor?.stream_id === incoming.stream_id && (incoming.version < executionCursor.version || (executionReady && incoming.version === executionCursor.version))) return
-      useLiveExecStore.getState().applySnapshot(message.data)
-      executionCursor = incoming
-      executionReady = true
-    })
-    listen<ExecutionUpdate>('execution.event', (message) => {
-      const incoming = cursor(message)
-      if (!executionReady || incoming.stream_id !== executionCursor?.stream_id || incoming.version <= executionCursor.version) return
-      useLiveExecStore.getState().applyEvent(message)
-      executionCursor = incoming
-    })
-    const control = (message: ControlEnvelope, snapshot: boolean) => {
-      cursor(message)
-      if (!Array.isArray(message.data) || message.kind !== (snapshot ? 'snapshot' : 'update')) throw new Error('流控事件类型或账户列表无效')
-      if (!snapshot && !controlReady) return
-      useLiveControl.getState().apply(message)
-      controlReady = useLiveControl.getState().connected
-    }
-    listen<ControlEnvelope>('control.snapshot', (message) => control(message, true))
-    listen<ControlEnvelope>('control.update', (message) => control(message, false))
-    const connection = (message: ConnectionEnvelope, snapshot: boolean) => {
-      cursor(message)
-      if (!Array.isArray(message.data) || message.kind !== (snapshot ? 'snapshot' : 'update')) throw new Error('连接状态帧无效')
-      for (const frame of message.data) {
-        if (!Number.isSafeInteger(frame.account_id) || !frame.connection
-          || !['uninitialized', 'unknown', 'ready', 'unavailable', 'connecting', 'recovering', 'disconnected'].includes(frame.connection.status)) {
-          throw new Error('连接状态缺少有效账户或会话状态')
-        }
+  const fail = (topic: typeof topics[number], message: string) => {
+    if (topic === 'time_check') { useTimeCheck.getState().disconnect(message) }
+    else if (topic === 'execution') { executionReady = false; useLiveExecStore.getState().disconnect(message) }
+    else if (topic === 'control') { controlReady = false; useLiveControl.getState().disconnect(undefined, message) }
+    else if (topic === 'orders') { ordersReady = false; useLiveOrders.getState().disconnect() }
+    else { connectionReady = false; useLiveConnection.getState().disconnect() }
+  }
+  const handlers = new Map<string, (data: unknown) => void>()
+  const listen = <T,>(name: string, receive: (data: T) => void) => {
+    handlers.set(name, data => receive(data as T))
+  }
+  listen('equity.update', applyEquityFrame)
+  listen('equity.error', () => applyEquityFrame({ data: {} }))
+  listen<ExecutionSnapshot>('execution.snapshot', (message) => {
+    const incoming = cursor(message)
+    if (!Array.isArray(message.data)) throw new Error('执行快照缺少账户列表')
+    if (executionCursor?.stream_id === incoming.stream_id && (incoming.version < executionCursor.version || (executionReady && incoming.version === executionCursor.version))) return
+    useLiveExecStore.getState().applySnapshot(message.data)
+    executionCursor = incoming
+    executionReady = true
+  })
+  listen<ExecutionUpdate>('execution.event', (message) => {
+    const incoming = cursor(message)
+    if (!executionReady || incoming.stream_id !== executionCursor?.stream_id || incoming.version <= executionCursor.version) return
+    useLiveExecStore.getState().applyEvent(message)
+    executionCursor = incoming
+  })
+  const control = (message: ControlEnvelope, snapshot: boolean) => {
+    cursor(message)
+    if (!Array.isArray(message.data) || message.kind !== (snapshot ? 'snapshot' : 'update')) throw new Error('流控事件类型或账户列表无效')
+    if (!snapshot && !controlReady) return
+    useLiveControl.getState().apply(message)
+    controlReady = useLiveControl.getState().connected
+  }
+  listen<ControlEnvelope>('control.snapshot', (message) => control(message, true))
+  listen<ControlEnvelope>('control.update', (message) => control(message, false))
+  const connection = (message: ConnectionEnvelope, snapshot: boolean) => {
+    cursor(message)
+    if (!Array.isArray(message.data) || message.kind !== (snapshot ? 'snapshot' : 'update')) throw new Error('连接状态帧无效')
+    for (const frame of message.data) {
+      if (!Number.isSafeInteger(frame.account_id) || !frame.connection
+        || !['uninitialized', 'unknown', 'ready', 'unavailable', 'connecting', 'recovering', 'disconnected'].includes(frame.connection.status)) {
+        throw new Error('连接状态缺少有效账户或会话状态')
       }
-      if (!snapshot && !connectionReady) return
-      useLiveConnection.getState().apply(message)
-      connectionReady = useLiveConnection.getState().connected
     }
-    listen<ConnectionEnvelope>('connection.snapshot', (message) => connection(message, true))
-    listen<ConnectionEnvelope>('connection.update', (message) => connection(message, false))
-    const orders = (message: OrdersEnvelope, snapshot: boolean) => {
-      cursor(message)
-      if (!Array.isArray(message.data) || message.kind !== (snapshot ? 'snapshot' : 'update')) throw new Error('委托快照无效')
-      for (const frame of message.data) {
-        if (!Number.isSafeInteger(frame.account_id) || !frame.snapshot || !Array.isArray(frame.snapshot.data)
-          || typeof frame.snapshot.complete !== 'boolean') throw new Error('账户委托数据无效')
-      }
-      if (!snapshot && !ordersReady) return
-      useLiveOrders.getState().apply(message)
-      ordersReady = useLiveOrders.getState().connected
+    if (!snapshot && !connectionReady) return
+    useLiveConnection.getState().apply(message)
+    connectionReady = useLiveConnection.getState().connected
+  }
+  listen<ConnectionEnvelope>('connection.snapshot', (message) => connection(message, true))
+  listen<ConnectionEnvelope>('connection.update', (message) => connection(message, false))
+  const orders = (message: OrdersEnvelope, snapshot: boolean) => {
+    cursor(message)
+    if (!Array.isArray(message.data) || message.kind !== (snapshot ? 'snapshot' : 'update')) throw new Error('委托快照无效')
+    for (const frame of message.data) {
+      if (!Number.isSafeInteger(frame.account_id) || !frame.snapshot || !Array.isArray(frame.snapshot.data)
+        || typeof frame.snapshot.complete !== 'boolean') throw new Error('账户委托数据无效')
     }
-    listen<OrdersEnvelope>('orders.snapshot', message => orders(message, true))
-    listen<OrdersEnvelope>('orders.update', message => orders(message, false))
-    listen<TimeCheckEnvelope>('time_check.snapshot', message => { cursor(message); useTimeCheck.getState().apply(message, true) })
-    listen<TimeCheckEnvelope>('time_check.update', message => { cursor(message); useTimeCheck.getState().apply(message) })
-    for (const topic of ['execution', 'control', 'connection', 'orders', 'time_check'] as const) {
-      listen<{ message: string }>(`${topic}.error`, (message) => fail(topic, message.message))
+    if (!snapshot && !ordersReady) return
+    useLiveOrders.getState().apply(message)
+    ordersReady = useLiveOrders.getState().connected
+  }
+  listen<OrdersEnvelope>('orders.snapshot', message => orders(message, true))
+  listen<OrdersEnvelope>('orders.update', message => orders(message, false))
+  listen<TimeCheckEnvelope>('time_check.snapshot', message => { cursor(message); useTimeCheck.getState().apply(message, true) })
+  listen<TimeCheckEnvelope>('time_check.update', message => { cursor(message); useTimeCheck.getState().apply(message) })
+  for (const topic of topics) {
+    listen<{ message: string }>(`${topic}.error`, (message) => fail(topic, message.message))
+  }
+  function receive({ data }: MessageEvent<HubEvent>) {
+    if (data.type === 'disconnected') return disconnect()
+    if (data.type === 'notification') {
+      void displayAccountNotification(data.event).catch(console.error)
+      return
     }
-    current.onerror = () => {
-      if (disposed || stream !== current) return
-      executionReady = controlReady = connectionReady = ordersReady = false
-      disconnect()
-      // EventSource 自动重连；open 不表示业务已就绪，等待各域自己的快照。
+    const { name, stream } = data
+    const topic = topics.find(key => name.startsWith(key + '.'))
+    try {
+      handlers.get(name)?.(data.data)
+      if (topic && name.endsWith('.snapshot')) send({ type: 'snapshot', topic, stream })
+    } catch (error) {
+      if (topic) fail(topic, error instanceof Error ? error.message : String(error))
+      else applyEquityFrame({ data: {} })
+      send({ type: 'retry', topic: topic ?? 'equity', stream })
     }
   }
-  sync()
-  visibility.addEventListener('visibilitychange', sync)
-  const cancelExpiry = every(() => { if (!visibility.hidden) useLiveControl.getState().expire(Date.now()) })
-  return () => {
-    disposed = true
-    visibility.removeEventListener('visibilitychange', sync)
-    cancelRetry?.()
-    cancelExpiry()
-    close()
+  function start() {
+    if (port) return
+    port = openPort()
+    port.onmessage = receive
+    bindEquityStream(ids => send({ type: 'equity', ids }))
+    stopNotifications = startAccountNotifications(query => send({ type: 'notifications', query }))
+  }
+  function stop() {
+    stopNotifications?.()
+    bindEquityStream()
+    send({ type: 'leave' })
+    port?.close()
+    port = undefined
     disconnect()
+  }
+  start()
+  window.addEventListener('pagehide', stop)
+  window.addEventListener('pageshow', start)
+  const expiry = window.setInterval(() => useLiveControl.getState().expire(Date.now()), 1000)
+  return () => {
+    window.removeEventListener('pagehide', stop)
+    window.removeEventListener('pageshow', start)
+    window.clearInterval(expiry)
+    stop()
   }
 }
 
 /** 应用根挂载一次；保留账户 REST 刷新驱动的执行态对账。 */
 export function useBusinessSync(): void {
   useEffect(() => startBusinessStream(), [])
-  useEffect(startAccountNotifications, [])
   useEffect(startAlertNotifications, [])
   const accounts = useDomainStore((state) => state.accounts)
   useEffect(() => { if (accounts) useLiveExecStore.getState().reconcile(accounts) }, [accounts])

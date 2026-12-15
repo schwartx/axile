@@ -1,20 +1,28 @@
 //! 纯内存模拟。调用方提供时钟、行情和初始状态。
 mod account;
+#[cfg(feature = "python")]
+mod accounting;
 mod exchange;
+#[cfg(feature = "python")]
+mod input;
 mod market;
-pub use account::{settle_follow, Request};
+pub use account::{settle_follow, Request, Summary};
 pub use exchange::{Exchange, Fill, Order};
 pub use market::{Quote, Side, SCALE};
 
 #[cfg(feature = "python")]
 mod python {
     use pyo3::{exceptions::PyValueError, prelude::*};
+    use serde::Deserialize;
+
     #[pyfunction]
-    fn simulate_contracts(py: Python<'_>, request: &str) -> PyResult<String> {
-        let input: crate::Request = serde_json::from_str(request)
+    fn simulate_contracts(
+        py: Python<'_>,
+        request: Bound<'_, pyo3::types::PyDict>,
+    ) -> PyResult<crate::Summary> {
+        let input = crate::Request::deserialize(crate::input::Input(request.into_any()))
             .map_err(|e| PyValueError::new_err(format!("合约模拟输入无效：{e}")))?;
-        py.detach(|| input.run().map(|result| result.to_string()))
-            .map_err(PyValueError::new_err)
+        py.detach(|| input.run()).map_err(PyValueError::new_err)
     }
     #[pyfunction]
     fn settle_follow(
@@ -27,6 +35,7 @@ mod python {
     }
     #[pymodule]
     fn _simulation(m: &Bound<'_, PyModule>) -> PyResult<()> {
+        crate::accounting::register(m)?;
         m.add_function(wrap_pyfunction!(settle_follow, m)?)?;
         m.add_function(wrap_pyfunction!(simulate_contracts, m)?)
     }

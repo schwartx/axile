@@ -1,0 +1,18 @@
+//! 线性合约记账。调用方提供已确认的成交、平今数量和结算事件。
+//! 不持有行情源、交易连接、撮合或风控规则。
+mod position;
+pub use position::{Position, Snapshot};
+
+pub fn notional(qty: f64, price: f64, unit: f64) -> f64 {
+    qty * price * unit
+}
+
+pub fn pnl(sign: i8, value: f64, cost: f64) -> f64 {
+    f64::from(sign) * (value - cost)
+}
+
+/// 模拟传入钱包余额和未实现盈亏；实盘展示传入快照权益和各腿自快照起的损益。
+pub fn equity(balance: f64, change: f64) -> Option<f64> {
+    let total = balance + change;
+    total.is_finite().then_some(total)
+}

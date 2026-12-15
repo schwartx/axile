@@ -181,7 +181,7 @@ async def equity_events() -> AsyncGenerator[StreamEvent, None]:
 async def _forward(
     topic: Topic,
     source: Callable[[], AsyncGenerator[StreamEvent, None]],
-    queue: asyncio.Queue[StreamEvent],
+    queue: asyncio.Queue[StreamEvent | Topic],
 ) -> None:
     """连接级转发允许背压；源队列负责全量恢复，故障按域重试。"""
     while True:
@@ -198,6 +198,18 @@ async def _forward(
         await asyncio.sleep(1)
 
 
+_streams: dict[str, asyncio.Queue[StreamEvent | Topic]] = {}
+
+
+def resubscribe(stream_id: str, topic: Topic) -> bool:
+    """在当前连接的发送队列内安排单域重订阅，保持快照与后续增量有序。"""
+    queue = _streams.get(stream_id)
+    if queue is None or queue.full():
+        return False
+    queue.put_nowait(topic)
+    return True
+
+
 async def merge_events(
     topics: tuple[Topic, ...] = ("execution", "control", "connection", "orders", "time_check", "equity"),
     *,
@@ -212,19 +224,30 @@ async def merge_events(
         "time_check": time_check_events,
         "equity": equity_events,
     }
-    queue: asyncio.Queue[StreamEvent] = asyncio.Queue(maxsize=_QUEUE_SIZE)
-    tasks = [asyncio.create_task(_forward(topic, sources[topic], queue)) for topic in topics]
+    stream_id = uuid4().hex
+    queue: asyncio.Queue[StreamEvent | Topic] = asyncio.Queue(maxsize=_QUEUE_SIZE)
+    _streams[stream_id] = queue
+    tasks = {topic: asyncio.create_task(_forward(topic, sources[topic], queue)) for topic in topics}
     try:
+        yield StreamEvent("stream.ready", stream_id)
         while True:
             try:
-                yield await asyncio.wait_for(queue.get(), timeout=heartbeat_seconds)
+                event = await asyncio.wait_for(queue.get(), timeout=heartbeat_seconds)
             except TimeoutError:
                 yield None
+                continue
+            if isinstance(event, StreamEvent):
+                yield event
+            elif event in tasks:
+                tasks[event].cancel()
+                await asyncio.gather(tasks[event], return_exceptions=True)
+                tasks[event] = asyncio.create_task(_forward(event, sources[event], queue))
     finally:
+        del _streams[stream_id]
         with anyio.CancelScope(shield=True):
-            for task in tasks:
+            for task in tasks.values():
                 task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
+            await asyncio.gather(*tasks.values(), return_exceptions=True)
 
 
 def _encode(event: StreamEvent | None) -> str:

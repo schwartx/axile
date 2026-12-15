@@ -218,9 +218,9 @@ export function AccountDetail({
   const snapshotPositions = positionsOfAssets(latestAssets)
   const positions = snapshotPositions
   const connection = useAccountConnection(accountId)
-  const { estimate, toggle, estimateEnabled } = useEquityEstimate(accountId, item.trade_channel === 'ctp', connection.status === 'ready', !!live || runner.running || refreshingAssets)
+  const { estimate, toggle, estimateEnabled, notice: estimateNotice } = useEquityEstimate(accountId, item.trade_channel === 'ctp', connection.status === 'ready', !!live || runner.running)
   const { equity, pct, dayLabel } = displayedEquity(item, estimate)
-  const holdingsCount = positionsObserved ? snapshotPositions.length : null
+  const holdingsCount = estimate ? estimate.positions.length : positionsObserved ? snapshotPositions.length : null
   const comparisonLoading = comparison.data === null && comparison.loading
   const comparisonError = comparison.error
   const quantityComparison = comparison.data?.target_mode === 'quantity' ? comparison.data : null
@@ -237,8 +237,8 @@ export function AccountDetail({
   const closedTargetCount = weights.data?.portfolio_closed_symbols?.length ?? 0
   const closedComparison = closedComparisonText(comparison.data)
   const currentHoldings = holdingPreviewRows(
-    estimate?.positions ?? positions, estimate?.equity ?? observedTotalAsset(latestAssets, item.total_asset),
-    weights.data, !!estimate || positionsObserved, quantityComparison?.rows,
+    estimate?.positions ?? positions, estimate ? (estimate.equity ?? 0) : observedTotalAsset(latestAssets, item.total_asset),
+    weights.data, !!estimate || positionsObserved, quantityComparison?.rows, estimate?.projected,
   )
   const state = stateVerdict({ ...item, is_started: isStarted }, false)
   const gate = gateOf({ ...item, is_started: isStarted })
@@ -641,7 +641,7 @@ export function AccountDetail({
             </>}
             summary={showComparisonPanel && <>
               <div className={`text-[23px] font-[640] ${STATUS_TEXT_CLASS[driftLevel]}`}>
-                {driftHeadline}
+                {estimate?.projected ? '按成交回报估算' : driftHeadline}
               </div>
               <div className="mt-1.5 text-[14px] text-ink-2">
                 当前 {!latestAssets ? '尚未查询' : holdingsCount == null ? '待刷新' : holdingsCount === 0 ? '空仓' : `${holdingsCount} 只`} · 目标 {targetCount > 0 || (weights.data?.calculated_at && !closedTargetCount) ? `${targetCount} 只` : '尚未计算'}
@@ -649,7 +649,7 @@ export function AccountDetail({
               </div>
               {estimate && <div className="mt-1"><Exposure estimate={estimate} /></div>}
               {closedComparison && <p className="mt-1 text-[13px] text-ink-2">{closedComparison}</p>}
-              {plan.off > 0 && (
+              {!estimate?.projected && plan.off > 0 && (
                 <>
                   <div className="mt-1 text-[14px] text-ink-2">
                     卖 {plan.sells} · 买 {plan.buys}{plan.flips > 0 ? ` · 翻向 ${plan.flips}` : ''}
@@ -680,9 +680,9 @@ export function AccountDetail({
               quantityLabel: channelDescriptor?.units?.quantity_label,
             } : undefined}
           />
-          <CurrentOrdersDialog state={currentOrders} units={channelDescriptor?.units} channel={item.trade_channel} />
+          <CurrentOrdersDialog state={currentOrders} units={channelDescriptor?.units} channel={item.trade_channel} estimate={estimate} estimateNotice={estimateNotice} />
           <HoldingDetailDialog estimateEnabled={estimateEnabled} estimate={estimate} symbol={selectedSymbol} restoreFocus={!!holdingSelection?.keyboardOpened}
-            positions={positions} observed={positionsObserved}
+            positions={estimate?.positions ?? positions} observed={!!estimate || positionsObserved}
             observedAt={assetSnapshots.data?.data[0]?.created_at ?? null}
             target={weights.data} orders={currentOrders} currency={item.currency} units={channelDescriptor?.units}
             refreshing={assetSnapshots.refreshing || weights.refreshing}

@@ -665,6 +665,27 @@ def _next_open_day(session_start_day: date, calendar_is_open: Callable[[date], b
     return None
 
 
+def ctp_valuation_session(
+    sessions: Sequence[CtpProductSession],
+    now: datetime,
+    trading_day: date,
+    calendar_is_open: Callable[[date], bool | None],
+) -> str:
+    """只供展示。夜盘开始即切换交易日，周末和长假不按自然日清零。"""
+    decision = decide_ctp_product_session(sessions, now=now, calendar_is_open=calendar_is_open)
+    if now.date() >= trading_day:
+        night = next((item for item in sessions if _is_night_session(item)), None)
+        if now.date() > trading_day or (night and now.time() >= night.time_begin):
+            following = _next_open_day(trading_day, calendar_is_open)
+            if following is None:
+                return "unknown"
+            if now.date() >= following or (night and is_regular_night_session_transition(trading_day, following)):
+                return "expired"
+    if decision.reason_code == "CTP.SESSION.CLOSED":
+        return "closed"
+    return "open" if decision.allowed else "unknown"
+
+
 def _decision_from_calendar(is_open: bool | None) -> CtpProductSessionDecision:
     if is_open is None:
         return CtpProductSessionDecision(False, "CTP.SESSION.CALENDAR_UNAVAILABLE")
@@ -677,6 +698,7 @@ __all__ = [
     "CTP_PRODUCT_SESSIONS",
     "CtpProductSession",
     "CtpProductSessionDecision",
+    "ctp_valuation_session",
     "decide_ctp_product_session",
     "get_ctp_product_sessions",
 ]

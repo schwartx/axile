@@ -25,8 +25,11 @@ spec = importlib.util.spec_from_file_location(name, sys.argv[1])
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 if name == '_simulation':
-    if not all(callable(getattr(module, entry, None)) for entry in ('simulate_contracts', 'settle_follow')):
+    if not all(callable(getattr(module, entry, None)) for entry in ('simulate_contracts', 'settle_follow', 'ContractPosition', 'equity')):
         raise RuntimeError('Missing simulation functions')
+    empty = {"hedge": False, "contracts": {}, "state": {"wallet": 1, "legs": {}}}
+    if module.simulate_contracts(empty)["equity"] != 1:
+        raise RuntimeError('Incompatible contract simulation API')
     sys.exit(0)
 if getattr(module, 'ANALYSIS_FACT_SCHEMA', None) != 42:
     raise RuntimeError('Native extension requires analysis fact schema 42')

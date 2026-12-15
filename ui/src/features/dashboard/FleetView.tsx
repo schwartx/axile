@@ -57,7 +57,7 @@ function FleetCard({
   const connection = useAccountConnection(item.account_id)
   const { estimate, toggle } = useEquityEstimate(item.account_id, item.trade_channel === 'ctp', connection.status === 'ready', !!live)
   const { equity, pct, dayLabel } = displayedEquity(item, estimate)
-  const holdings = currentHoldingPreview(estimate?.positions ?? item.positions ?? [], estimate?.equity ?? item.total_asset).filter(row => row.volume !== 0)
+  const holdings = currentHoldingPreview(estimate?.positions ?? item.positions ?? [], estimate ? (estimate.equity ?? 0) : item.total_asset).filter(row => row.volume !== 0)
   // 红涨绿跌：涨→up(红)、跌→down(绿)。
   const pctCls = pct == null ? 'text-ink-2' : pct > 0 ? 'text-up' : pct < 0 ? 'text-down' : 'text-ink-2'
 

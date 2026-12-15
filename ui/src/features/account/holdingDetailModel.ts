@@ -41,7 +41,7 @@ export interface HoldingPreviewRow extends CurrentHoldingPreview {
 /** 已有持仓保留多空分行，追加尚未持有的非零目标，排序沿用持仓货值。 */
 export function holdingPreviewRows(
   positions: Position[], equity: number, target: TargetWeightSnapshot | null, observed: boolean,
-  quantityPlan?: AccountRebalancePlanRow[],
+  quantityPlan?: AccountRebalancePlanRow[], projected = false,
 ): HoldingPreviewRow[] {
   const rows: HoldingPreviewRow[] = currentHoldingPreview(positions, equity)
   if (quantityPlan) {
@@ -55,7 +55,9 @@ export function holdingPreviewRows(
     }
     for (const quantityTarget of quantityPlan) {
       if (matched.has(quantityTarget)) continue
-      const { symbol, current_quantity: current, target_quantity: wanted } = quantityTarget
+      const { symbol, target_quantity: wanted } = quantityTarget
+      const current = projected ? 0 : quantityTarget.current_quantity
+      if (projected && wanted === 0) continue
       rows.push({ key: `${symbol}:target`, symbol, direction: (current || wanted || 0) < 0 ? 'short' : 'long',
         weight: null, volume: current == null ? null : Math.abs(current), availableVolume: current === 0 ? 0 : null,
         value: null, quantityTarget })

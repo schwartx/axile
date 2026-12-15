@@ -1,4 +1,30 @@
 use super::*;
+#[derive(Serialize)]
+#[cfg_attr(feature = "python", derive(pyo3::IntoPyObject))]
+struct Detail {
+    notional: f64,
+    margin: f64,
+    maintenance: f64,
+    unrealized: f64,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(feature = "python", derive(pyo3::IntoPyObject))]
+pub struct Summary {
+    state: State,
+    legs: Map<Detail>,
+    positions: Map<f64>,
+    status: &'static str,
+    report: Report,
+    equity: f64,
+    cash: f64,
+    margin: f64,
+    maintenance: f64,
+    unrealized: f64,
+    cross_equity: f64,
+    cross_maintenance: f64,
+}
+
 impl Request {
     fn rebalance(&mut self, targets: Map<f64>) -> Result<()> {
         let mut desired = Map::new();
@@ -45,6 +71,7 @@ impl Request {
                 sign,
                 qty: 0.,
                 basis: c.mark,
+                yesterday_basis: None,
                 mark: c.mark,
                 today: 0.,
                 isolated: c.isolated.then_some(0.),
@@ -63,7 +90,7 @@ impl Request {
         Ok(())
     }
 
-    pub fn run(mut self) -> Result<Value> {
+    pub fn run(mut self) -> Result<Summary> {
         for leg in self.state.legs.values_mut().filter(|l| l.time == 0) {
             let c = self
                 .contracts
@@ -76,14 +103,15 @@ impl Request {
             }
         }
         self.validate()?;
-        self.advance();
+        let mut risk = self.advance();
         if let Some(targets) = self.targets.take() {
             if !self.report.liquidated {
                 self.rebalance(targets)?;
+                risk = None;
             }
         }
-        let risk = self.risk();
-        let equity = self.state.wallet + risk.unrealized;
+        let risk = risk.unwrap_or_else(|| self.risk());
+        let equity = equity(self.state.wallet, risk.unrealized).ok_or("合约模拟金额超出范围")?;
         if ![equity, risk.available, risk.margin, risk.maintenance]
             .iter()
             .all(|v| v.is_finite())
@@ -108,34 +136,49 @@ impl Request {
         } else {
             "partial"
         };
-        self.summary(risk, equity, status)
+        Ok(self.summary(risk, equity, status))
     }
 
-    fn summary(&self, risk: Risk, equity: f64, status: &str) -> Result<Value> {
+    fn summary(self, risk: Risk, equity: f64, status: &'static str) -> Summary {
         let mut positions = Map::new();
         let mut details = Map::new();
         for (key, leg) in &self.state.legs {
             let c = &self.contracts[&leg.symbol];
-            let value = leg.qty * leg.mark * c.unit;
+            let value = notional(leg.qty, leg.mark, c.unit);
             let pnl = leg.pnl(c, leg.mark);
             let maintenance = c.maintenance(leg);
             let margin = leg
                 .isolated
                 .unwrap_or_else(|| c.margin(leg.sign, leg.qty, leg.mark));
-            details.insert(key.clone(), json!({
-                "notional": value, "margin": margin, "maintenance": maintenance, "unrealized": pnl
-            }));
+            details.insert(
+                key.clone(),
+                Detail {
+                    notional: value,
+                    margin,
+                    maintenance,
+                    unrealized: pnl,
+                },
+            );
             if self.hedge {
                 positions.insert(key.clone(), leg.qty);
             } else {
                 positions.insert(leg.symbol.clone(), leg.qty * leg.sign as f64);
             }
         }
-        Ok(
-            json!({"state":self.state,"legs":details,"positions":positions,"status":status,"report":self.report,
-            "equity":equity,"cash":risk.available,"margin":risk.margin,"maintenance":risk.maintenance,
-            "unrealized":risk.unrealized,"cross_equity":risk.cross_equity,"cross_maintenance":risk.cross_maintenance}),
-        )
+        Summary {
+            state: self.state,
+            legs: details,
+            positions,
+            status,
+            report: self.report,
+            equity,
+            cash: risk.available,
+            margin: risk.margin,
+            maintenance: risk.maintenance,
+            unrealized: risk.unrealized,
+            cross_equity: risk.cross_equity,
+            cross_maintenance: risk.cross_maintenance,
+        }
     }
 }
 
@@ -163,7 +206,7 @@ mod tests {
     // 两次估值同一时间段，重复扣款会直接错报权益并可能触发强平。
     #[test]
     fn funding_is_applied_once_after_snapshot_restore() {
-        let mut input = json!({
+        let mut input = serde_json::json!({
             "hedge": false, "state": {"wallet": 100, "legs": {"A:LONG": {
                 "symbol": "A", "qty": 2, "sign": 1, "basis": 100, "mark": 100, "time": 1
             }}},
@@ -178,13 +221,13 @@ mod tests {
             .unwrap()
             .run()
             .unwrap();
-        input["state"] = first["state"].clone();
+        input["state"] = serde_json::to_value(&first.state).unwrap();
         let second = serde_json::from_value::<Request>(input)
             .unwrap()
             .run()
             .unwrap();
-        assert_eq!(first["equity"], 100.);
-        assert_eq!(second["equity"], first["equity"]);
-        assert_eq!(second["report"]["funding"], 0.);
+        assert_eq!(first.equity, 100.);
+        assert_eq!(second.equity, first.equity);
+        assert_eq!(second.report.funding, 0.);
     }
 }
