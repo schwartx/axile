@@ -1,6 +1,7 @@
+import { NumberTicker } from '@/components/ui/NumberTicker'
 import { holdingPnl, type Estimate, type EstimatedPosition } from '@/features/account/equityStream'
 import { sameHoldingSymbol } from '@/features/account/holdingDetailModel'
-import { positionDecimalText } from '@/features/account/positionRecordsModel'
+import { positionDecimalText, positionNumber } from '@/features/account/positionRecordsModel'
 import { returnColor } from '@/features/history/performance'
 import { displayCurrencyUnit } from '@/lib/format'
 import { formatObservedAt } from '@/lib/scheduleTime'
@@ -16,8 +17,14 @@ function totalPnl(rows: EstimatedPosition[]) {
 }
 
 export function EstimatePnl({ value }: { value: number | null | undefined }) {
-  if (value == null) return <>—</>
-  return <span className={returnColor(value)}>{value > 0 ? '+' : ''}{positionDecimalText(value)}</span>
+  const pnl = positionNumber(value)
+  if (pnl == null) return <>—</>
+  return <NumberTicker
+    className={`[--number-flow-mask-height:0.08em] ${returnColor(pnl)}`}
+    value={pnl}
+    prefix={pnl > 0 ? '+' : undefined}
+    format={{ minimumFractionDigits: 2, maximumFractionDigits: 2 }}
+  />
 }
 
 export function Exposure({ estimate }: { estimate: Estimate }) {
