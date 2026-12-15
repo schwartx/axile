@@ -191,6 +191,7 @@ export interface RepairRow {
 }
 
 export interface RepairTrade {
+  history?: { record_id: number; trade_id: string; fee: number; fee_currency: string; realized: number; price_currency: string }
   settlement_day?: string
   order_sys_id?: string | null
   multiplier: number
@@ -250,9 +251,14 @@ export interface StatementScope {
   remote_start?: string
 }
 
-export function previewStatement(id: number, chart: AnalysisChart, preview_id: string, day: string, signal: AbortSignal, refresh: boolean) {
+export function repairHistory(id: number, chart: AnalysisChart, kind: 'quotes' | 'trades', record_ids: number[] | null, symbol: string | null, signal: AbortSignal) {
+  return apiSend<{ applied: number; remaining: number }>('POST', `/account/analysis/${id}/repair-history`,
+    { version: chart.version, range: chart.range, kind, record_ids, symbol }, signal)
+}
+
+export function previewStatement(id: number, chart: AnalysisChart, preview_id: string, day: string, signal: AbortSignal, refresh: boolean, automatic = false) {
   return apiSend<{ found: boolean; items: SettlementItem[]; income?: IncomeItem[]; conflicts: number; excluded?: number }>('POST', `/account/analysis/${id}/settlement-preview`,
-    { version: chart.version, range: chart.range, preview_id, day, refresh }, signal)
+    { version: chart.version, range: chart.range, preview_id, day, refresh, automatic }, signal)
 }
 
 export function getPerformanceRepairs(id: number, version: string, range: PerformanceRange, signal: AbortSignal) {

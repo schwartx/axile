@@ -29,6 +29,7 @@ import { usePolling } from '@/lib/hooks/usePolling'
 import { withViewTransition } from '@/lib/viewTransition'
 import type { RangeTarget } from '@/features/history/rangeZoom'
 import { useDomainStore } from '@/stores/domain'
+import { useToastStore } from '@/stores/ui'
 import { type RangeKey } from '@/features/history/derive'
 import { settingsFromDraft } from '@/features/history/performance'
 import type { PerformanceSettings } from '@/types/api'
@@ -170,6 +171,14 @@ function AccountHistory({ accountId }: { accountId: number }) {
     },
   } : undefined, [accountId, pendingTarget])
   const snapshot = lastSnapshot
+  const repair = useRef<{ version: string; message: string } | null>(null)
+  const toast = useToastStore(s => s.toast)
+  useEffect(() => {
+    if (repair.current && snapshot && snapshot.version !== repair.current.version) {
+      toast(`${repair.current.message}，绩效已更新`, 5000)
+      repair.current = null
+    }
+  }, [snapshot, toast])
   const displayedRange = snapshot?.range ?? range
   const data = snapshot?.result
   const restoreScroll = useRef(performanceViews.get(accountId)?.scroll ?? null)
@@ -365,7 +374,14 @@ function AccountHistory({ accountId }: { accountId: number }) {
   </div>
 
   const quotePanel = snapshot && <ManualQuotePanel key={`${accountId}:${snapshot.version}:${snapshot.range}`} chart={snapshot} accountId={accountId}
-    accountName={account.data?.name ?? item?.name} symbol={chartSymbol} selection={selection} disabled={backtestBusy} onSaved={() => void refresh(true)} />
+    accountName={account.data?.name ?? item?.name} channel={account.data?.archived_at || item?.archived_at ? undefined : account.data?.trade_channel ?? item?.trade_channel} symbol={chartSymbol} selection={selection} disabled={backtestBusy}
+    onSaved={message => {
+      if (message) {
+        repair.current = { version: snapshot.version, message }
+        toast(`${message}，正在重算绩效`, 5000)
+      }
+      void refresh(true)
+    }} />
   return <section data-performance-expanded={expanded ? '' : undefined} className="min-w-0">
     <div data-testid="performance-sticky-header" className="sticky top-0 z-30 @container flex min-w-0 flex-col gap-2 border-b border-line bg-bg pb-1">
       <div className="flex min-w-0 flex-wrap items-center gap-3 has-[.account-page-title.sr-only]:absolute">

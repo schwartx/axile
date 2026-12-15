@@ -84,6 +84,13 @@ export function intervalReturn(points: PerformancePoint[], selection: ChartSelec
   return amount ? b - a : (1 + b) / (1 + a) - 1
 }
 
+export function inSelection(selection: ChartSelection, time: number, recordId?: number) {
+  if (!selection) return true
+  if (selection.kind === 'execution') return selection.recordId === recordId
+  if (selection.kind === 'day') return timeLabel(time).startsWith(selection.day)
+  return time > selection.start && time <= selection.end
+}
+
 export function selectedExecutions(executions: CostExecution[], selection: ChartSelection): CostExecution[] {
   if (!selection) return executions
   if (selection.kind === 'execution') return executions.filter(e => e.record.id === selection.recordId)

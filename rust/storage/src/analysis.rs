@@ -282,6 +282,11 @@ pub(crate) fn query(path: &str, q: &Value) -> Result<Value, AnalysisError> {
         "status" => status(c, id),
         "chart" => chart(c, id, version, key),
         "repairs" => manual_quotes::repairs(c, &read::guard(c, id, version, key)?),
+        "quote_gaps" => Ok(json!(manual_quotes::gaps(
+            c,
+            &read::guard(c, id, version, key)?
+        )?)),
+        "order_gaps" => external::order_gaps(c, &read::guard(c, id, version, key)?),
         "settlement_preview" => settlement::preview(c, &read::guard(c, id, version, key)?, q),
         "trade_candidates" => external::candidates(c, &read::guard(c, id, version, key)?, q),
         "costs" => costs(c, id, version, key, q),

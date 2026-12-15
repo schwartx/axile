@@ -256,12 +256,8 @@ pub(crate) fn chart(
         .map(|(day, s)| (day, s.output()))
         .collect::<serde_json::Map<_, _>>();
     let (events, count) = events(c, &s)?;
-    let external_trades = match (
-        s.trade_channel.as_str(),
-        s.baseline_time,
-        s.contribution_time,
-    ) {
-        ("ctp", Some(start), Some(end)) => super::external::effective(c, &s, start, end)?,
+    let external_trades = match (s.baseline_time, s.contribution_time) {
+        (Some(start), Some(end)) => super::external::effective(c, &s, start, end)?,
         _ => Vec::new(),
     };
     let dates = points

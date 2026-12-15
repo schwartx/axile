@@ -149,11 +149,14 @@ pub(crate) fn advance(
             &after,
             &cutoff,
         )?;
-        if s.trade_channel == "ctp" {
-            let trades = super::external::effective(source, s, after, cutoff)?;
+        let trades = super::external::effective(source, s, after, cutoff)?;
+        if !trades.is_empty() {
             for t in &trades {
-                let product =
-                    contributions::product("ctp", &t.symbol, &json!({"exchange_id":t.exchange}));
+                let product = contributions::product(
+                    &s.trade_channel,
+                    &t.symbol,
+                    &json!({"exchange_id":t.exchange}),
+                );
                 let b = balances
                     .entry(t.symbol.clone())
                     .or_insert_with(|| new_balance(s, &t.symbol, &product));
@@ -163,11 +166,28 @@ pub(crate) fn advance(
                     -t.volume
                 };
                 b.quantity += quantity;
-                b.cash -= quantity * t.price * t.multiplier;
                 b.trades += 1;
-                b.fee_missing += 1;
+                let amount = quantity * t.price * t.multiplier;
+                if let Some(h) = &t.history {
+                    if s.contribution_currency.as_deref() != Some(h.value_currency.as_str()) {
+                        b.issues += 1;
+                        b.fee_missing += 1;
+                        continue;
+                    }
+                    b.cash -= amount * h.rate;
+                    if h.fee_currency == h.value_currency {
+                        b.fee += h.fee;
+                    } else if h.fee_currency == h.price_currency {
+                        b.fee += h.fee * h.rate;
+                    } else {
+                        b.fee_missing += 1;
+                    }
+                } else {
+                    b.cash -= amount;
+                    b.fee_missing += 1;
+                }
             }
-            if s.contribution_currency.as_deref() == Some("CNY") {
+            if s.trade_channel == "ctp" && s.contribution_currency.as_deref() == Some("CNY") {
                 for (symbol, (amount, count)) in
                     crate::ctp_fees::external_fees(source, s.account_id, &trades)?
                 {

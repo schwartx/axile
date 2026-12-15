@@ -16,10 +16,11 @@ from axile.server._native import _core
 from axile.server.account_orders import query_repair_trades
 from axile.server.api.inputs import json_body, query_params
 from axile.server.api.routes.account_ctp_tools import local_statement_days, query_settlement_statement
-from axile.server.api.routes.account_support import _get_account_snapshot_or_404
+from axile.server.api.routes.account_support import _get_account_snapshot_or_404, ensure_account_current
 from axile.server.connection_state import connection_config_key
 from axile.server.core.db import database_path
 from axile.server.db.models.performance import RangeKey
+from axile.server.history_repair import fetch_quotes, fetch_trades
 from axile.server.income_statements import SHANGHAI, income_operation, preview_income
 from axile.server.native_store import native_operation
 from axile.server.performance_analysis import enqueue
@@ -194,6 +195,37 @@ async def get_repairs(account_id: AccountId, query: Annotated[RepairQuery, Depen
     return result
 
 
+@dataclass(kw_only=True)
+class HistoryRepair(AnalysisQuery):
+    """自动修复仅允许选择范围，价格、数量和成交号来自服务端。"""
+
+    kind: Literal["quotes", "trades"]
+    record_ids: list[int] | None = None
+    symbol: str | None = None
+
+
+@router.post("/analysis/{account_id}/repair-history", response_model=None)
+async def repair_history(account_id: AccountId, body: Annotated[HistoryRepair, Depends(json_body(HistoryRepair))]):
+    """只填缺口，在同一个版本上提交，交由后台一次重算。"""
+    account = await _get_account_snapshot_or_404(account_id)
+    ensure_account_current(account)
+    config_key = connection_config_key(account.trade_channel, account.account_config)
+    window = dict(version=body.version, range=body.range)
+    quotes = body.kind == "quotes"
+    gaps = await _query(account_id, "quote_gaps" if quotes else "order_gaps", **window)
+    ids = set(body.record_ids) if body.record_ids is not None else None
+    scoped = [
+        row
+        for row in gaps
+        if (ids is None or row["record_id"] in ids) and (not body.symbol or row["symbol"] == body.symbol)
+    ]
+    rows = await (fetch_quotes(account, scoped) if quotes else fetch_trades(account, scoped))
+    if rows:
+        await _query(account_id, "save_quotes", **window, config_key=config_key, automatic=True, **{body.kind: rows})
+    covered = len(rows) if quotes else len({(row["symbol"], row["order_sys_id"]) for row in rows})
+    return {"applied": len(rows), "remaining": len(scoped) - covered}
+
+
 @dataclass
 class _SettlementPreview:
     version: str
@@ -222,6 +254,7 @@ class StatementQuery(AnalysisQuery):
     day: str
     preview_id: str
     refresh: bool = False
+    automatic: bool = False
 
 
 @router.post("/analysis/{account_id}/settlement-preview", response_model=None)
@@ -244,10 +277,13 @@ async def settlement_preview(
             version=body.version,
             range_key=body.range,
             refresh=body.refresh,
+            automatic=body.automatic,
         )
         entries = data.pop("items")
         for item in entries:
             item["id"] = uuid4().hex
+            if body.automatic and (item["entry_type"] == "flow" or item.get("undo")):
+                continue
             if item["selectable"] or item.get("undo"):
                 preview.items[item["id"]] = item
         return {**data, "items": [], "income": entries}

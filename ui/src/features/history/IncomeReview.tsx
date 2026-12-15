@@ -48,7 +48,7 @@ export function IncomeReview({ repair, saving }: { repair: ReturnType<typeof use
               <td className="text-right">{quantityText(i.previous)}</td>
               <td className="text-right font-medium text-ink-1">{quantityText(i.amount)}
                 {(i.selectable || i.undo) && i.currency !== i.value_currency && <div className="text-xs font-normal text-ink-2"
-                  title={i.rate_at_us ? `取 ${shanghaiLabel(new Date(i.rate_at_us / 1000).toISOString())} 的成交汇率 ${i.rate}` : `成交冻结汇率 ${i.rate}`}>{i.rate_at_us ? '估算 ' : '≈ '}{quantityText(i.amount * i.rate)} {i.value_currency}</div>}
+                  title={i.rate_at_us ? `取 ${shanghaiLabel(new Date(i.rate_at_us / 1000).toISOString())} 的历史汇率 ${i.rate}` : `成交冻结汇率 ${i.rate}`}>{i.rate_at_us ? '估算 ' : '≈ '}{quantityText(i.amount * i.rate)} {i.value_currency}</div>}
               </td>
               <td>{i.currency}</td><td className={i.conflict ? 'text-warn' : i.selectable ? 'text-accent' : ''}>{i.undo ? checked.has(i.id) ? '待撤销' : i.status + ' · 勾选撤销' : i.status}</td>
             </tr>)}</tbody>

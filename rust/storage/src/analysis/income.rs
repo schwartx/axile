@@ -9,7 +9,7 @@ fn invalid(message: impl Into<String>) -> AnalysisError {
     failure("INVALID_REQUEST", message)
 }
 
-fn check_config(c: &Connection, account: i64, key: &str) -> Result<(), AnalysisError> {
+pub(super) fn check_config(c: &Connection, account: i64, key: &str) -> Result<(), AnalysisError> {
     if connection_state::saved_key(c, account)?.as_deref() != Some(key) {
         return Err(failure(
             "ACCOUNT_CONFLICT",
@@ -66,7 +66,7 @@ fn preview(c: &Connection, account: i64, key: &str, q: &Value) -> Result<Value, 
         }
     }
     let excluded = count - entries.len();
-    let fills = rows(c, "SELECT t.record_id,t.path,t.symbol,CAST(json_extract(t.trade_id,'$') AS TEXT) trade_id,
+    let mut fills = rows(c, "SELECT t.record_id,t.path,t.symbol,CAST(json_extract(t.trade_id,'$') AS TEXT) trade_id,
         t.trade_time_us,f.external_id AS adjustment,coalesce(-f.amount,t.fee) fee,coalesce(f.currency,t.fee_currency) fee_currency,
         json_extract(t.extra,'$.realized_pnl') realized,v.rate,v.price_currency,v.value_currency
         FROM executerecord e JOIN business_trade t ON t.record_id=e.id
@@ -75,6 +75,17 @@ fn preview(c: &Connection, account: i64, key: &str, q: &Value) -> Result<Value, 
         WHERE e.account_id=?1 AND e.result_staged=0 AND e.channel_type=?2
         AND t.trade_time_us>=?3 AND t.trade_time_us<?4 ORDER BY t.trade_time_us,t.record_id,t.path",
         &[&account,&state.trade_channel,&start,&end])?;
+    for trade in super::external::saved(c, account, start - 1, end - 1)? {
+        if let Some(history) = trade.history {
+            let mut row = json!(history);
+            row["symbol"] = json!(trade.symbol);
+            row["trade_time_us"] = json!(time_us::parse(&trade.time).map_err(invalid)?);
+            row["adjustment"] = Value::Null;
+            row["external"] = json!(true);
+            fills.push(row);
+        }
+    }
+    fills.sort_by_key(|row| row["trade_time_us"].as_i64());
     let known = rows(c, "SELECT external_id,kind,amount,currency,occurred_at_us,symbol,'active' status,rate,rate_at_us
         FROM account_income_adjustment WHERE account_id=?1 AND occurred_at_us>=?2 AND occurred_at_us<?3
         UNION ALL SELECT external_id,'flow',CASE direction WHEN 'deposit' THEN amount ELSE -amount END,

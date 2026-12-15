@@ -241,10 +241,17 @@ fn changes(c: &Connection, state: &State, q: &Value) -> Result<Vec<Change>, Anal
     {
         return Ok(Vec::new());
     }
-    let mut allowed = rows(c, state)?
-        .into_iter()
-        .map(|r| ((r.time, r.symbol), r.corrected))
-        .collect::<BTreeMap<_, _>>();
+    let mut allowed = if q["automatic"] == true {
+        gaps(c, state)?
+            .into_iter()
+            .map(|r| ((r.time, Some(r.symbol)), None))
+            .collect::<BTreeMap<_, _>>()
+    } else {
+        rows(c, state)?
+            .into_iter()
+            .map(|r| ((r.time, r.symbol), r.corrected))
+            .collect()
+    };
     let mut changes = Vec::new();
     for (key, field) in [("quotes", "price"), ("assets", "total_asset")] {
         for row in q[key].as_array().into_iter().flatten() {
@@ -303,6 +310,10 @@ pub(crate) fn save(path: &str, q: &Value) -> Result<Value, AnalysisError> {
     let c = writer_scope::open_writer(Path::new(path))?;
     writer_scope::immediate(&c, || {
         let state = read::guard(&c, account, version, range)?;
+        if q["automatic"] == true {
+            super::income::check_config(&c, account, q["config_key"].as_str().unwrap_or_default())?;
+            crate::accounts::ensure_current_on(&c, account)?;
+        }
         if trade_edits {
             super::external::save(&c, &state, q)?;
         }
