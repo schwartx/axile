@@ -128,6 +128,8 @@ export interface SimulationAccount {
 }
 
 export interface ChannelCapability {
+  realtime_equity?: boolean
+  equity_help?: string
   supports_trading?: boolean
   independent_market_data?: boolean
   simulation_account?: SimulationAccount | null

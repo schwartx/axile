@@ -218,7 +218,7 @@ export function AccountDetail({
   const snapshotPositions = positionsOfAssets(latestAssets)
   const positions = snapshotPositions
   const connection = useAccountConnection(accountId)
-  const { estimate, toggle, estimateEnabled, notice: estimateNotice } = useEquityEstimate(accountId, item.trade_channel === 'ctp', connection.status === 'ready', !!live || runner.running)
+  const { estimate, toggle, estimateEnabled, notice: estimateNotice } = useEquityEstimate(accountId, channelDescriptor, connection.status === 'ready', !!live || runner.running)
   const { equity, pct, dayLabel } = displayedEquity(item, estimate)
   const holdingsCount = estimate ? estimate.positions.length : positionsObserved ? snapshotPositions.length : null
   const comparisonLoading = comparison.data === null && comparison.loading
@@ -641,7 +641,7 @@ export function AccountDetail({
             </>}
             summary={showComparisonPanel && <>
               <div className={`text-[23px] font-[640] ${STATUS_TEXT_CLASS[driftLevel]}`}>
-                {estimate?.projected ? '按成交回报估算' : driftHeadline}
+                {estimate?.projected ? '按账户回报估算' : driftHeadline}
               </div>
               <div className="mt-1.5 text-[14px] text-ink-2">
                 当前 {!latestAssets ? '尚未查询' : holdingsCount == null ? '待刷新' : holdingsCount === 0 ? '空仓' : `${holdingsCount} 只`} · 目标 {targetCount > 0 || (weights.data?.calculated_at && !closedTargetCount) ? `${targetCount} 只` : '尚未计算'}

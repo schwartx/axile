@@ -52,6 +52,8 @@ def list_channel_capabilities() -> list[dict[str, Any]]:
             descriptor,
             mode="json",
             include={
+                "realtime_equity",
+                "equity_help",
                 "futures_close",
                 "algorithm_scope",
                 "channel",

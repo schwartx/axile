@@ -29,6 +29,7 @@ import { useRunning } from '@/stores/liveExec'
 import type { AccountDashboardItem, ChannelCapability } from '@/types/api'
 
 function FleetCard({
+  channel,
   item,
   portfolioName,
   unit,
@@ -37,6 +38,7 @@ function FleetCard({
   pinned,
   onTogglePin,
 }: {
+  channel?: ChannelCapability | null
   item: AccountDashboardItem
   portfolioName: string | null
   unit: string
@@ -55,7 +57,7 @@ function FleetCard({
   // 服务端真源的在途执行：在跑时状态文案优先反映「正在执行」。
   const live = useRunning(item.account_id)
   const connection = useAccountConnection(item.account_id)
-  const { estimate, toggle } = useEquityEstimate(item.account_id, item.trade_channel === 'ctp', connection.status === 'ready', !!live)
+  const { estimate, toggle } = useEquityEstimate(item.account_id, channel, connection.status === 'ready', !!live)
   const { equity, pct, dayLabel } = displayedEquity(item, estimate)
   const holdings = currentHoldingPreview(estimate?.positions ?? item.positions ?? [], estimate ? (estimate.equity ?? 0) : item.total_asset).filter(row => row.volume !== 0)
   // 红涨绿跌：涨→up(红)、跌→down(绿)。
@@ -235,6 +237,7 @@ export function FleetView({
         return (
           <div key={item.account_id} data-pin-id={item.account_id} className="relative min-w-0">
             <FleetCard
+              channel={channel}
               pinned={pins.has(item.account_id)}
               onTogglePin={() => togglePin(item.account_id)}
               item={item}

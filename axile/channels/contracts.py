@@ -450,6 +450,8 @@ class ChannelDescriptor:
     market: Annotated[str, Meta(min_length=1)] | None
     currency: Annotated[str, Meta(min_length=1)]
     cash_flow_sync: bool = False
+    realtime_equity: bool = False
+    equity_help: str = ""
     units: ChannelUnits = field(default_factory=ChannelUnits)
     ui: ChannelUi = field(default_factory=ChannelUi)
     replay: ChannelReplayCapability = field(default_factory=ChannelReplayCapability)
