@@ -14,7 +14,7 @@ function initialPreference(accountId: number) {
   try { return localStorage.getItem(`axile:equity-estimate:${accountId}`) !== 'false' } catch { return true }
 }
 
-const help = '每秒根据已订阅行情估算权益，不额外查询柜台。盈亏变化从最近一次资产查询算起，收益贡献按该次查询的权益计算。可用资金和资金使用率沿用上次查询值。执行时暂停，估值不参与交易。'
+const help = '每秒根据已订阅行情估算权益，不额外查询柜台。当日持仓盈亏按昨仓昨结价和今仓开仓价计算，仅计未平仓部分，不扣手续费。收益贡献为上次查询以来的盈亏变化除以查询时权益。可用资金和资金使用率沿用上次查询值。执行时暂停，估值不参与交易。'
 
 export function useEquityEstimate(accountId: number, ctp: boolean, ready: boolean, busy: boolean) {
   const id = useId()
@@ -53,7 +53,7 @@ export function useEquityEstimate(accountId: number, ctp: boolean, ready: boolea
     </span>
     {enabled && !estimate && <span>{reason}</span>}
   </>
-  return { estimate, toggle }
+  return { estimate, toggle, estimateEnabled: ctp && enabled }
 }
 
 // 仅在前收与已扣除出入金的日收益一致时使用前收，否则明确显示基准以来涨跌。

@@ -412,6 +412,12 @@ class CtpExecutionEngine(ExecutionEngine):
         return super()._derive_dispatch_error(status, symbol_results)
 
 
+def _holding_pnl(market_value: float, cost: float | None, direction: PositionDirection) -> float | None:
+    if cost is None:
+        return None
+    return market_value - cost if direction == PositionDirection.LONG else cost - market_value
+
+
 class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient):
     """直接持有 OpenCTP API 的统一执行器。"""
 
@@ -2106,13 +2112,16 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             units = signed_volume * pos.extra["volume_multiple"]
             pnl = units * (quote.last_price - pos.extra["last_price"])
             delta += pnl
+            market_value = abs(units) * quote.last_price
+            costs = pos.extra["position_attributes"]
             positions.append(
                 {
                     "symbol": pos.symbol,
                     "direction": pos.direction.value,
                     "volume": pos.volume,
                     "available_volume": pos.available_volume,
-                    "market_value": abs(units) * quote.last_price,
+                    "market_value": market_value,
+                    "daily_holding_pnl": _holding_pnl(market_value, costs.get("position_cost"), pos.direction),
                     "price": quote.last_price,
                     "quote_time": quote.update_time,
                     "pnl": pnl,
