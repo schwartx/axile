@@ -7,6 +7,8 @@ import { ArchiveAction } from '@/features/account/ArchiveAction'
 import { algorithmScheduleSummary } from '@/features/account/algorithmSchedule'
 import { shanghaiLabel } from '@/features/history/costs'
 import { useAccountConnection } from '@/stores/liveConnection'
+import { Exposure } from '@/features/account/EstimatedHoldings'
+import { displayedEquity, useEquityEstimate } from '@/features/account/useEquityEstimate'
 import { useConnectedAssets } from '@/features/account/useConnectedAssets'
 import { RuntimeSyncStatus } from '@/features/account/RuntimeSyncStatus'
 import { AssetRefreshFeedback } from '@/features/account/AssetRefreshFeedback'
@@ -25,7 +27,6 @@ import { executionOutcome } from '@/features/account/executionOutcome'
 import { formatRecentExecution } from '@/lib/scheduleTime'
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { ChevronRight, Hash, Video, VideoOff } from 'lucide-react'
-import { cardPerformance, currentEquity } from '@/features/dashboard/performance'
 import { PerformanceStatus } from '@/features/dashboard/PerformanceStatus'
 import { Link, useNavigate } from '@/components/ui/nav'
 import { Card, Chip } from '@/components/ui/Card'
@@ -216,13 +217,9 @@ export function AccountDetail({
   const positionsObserved = Array.isArray(latestAssets?.positions)
   const snapshotPositions = positionsOfAssets(latestAssets)
   const positions = snapshotPositions
-  const equity = currentEquity(item)
-  const { pct, dayLabel } = cardPerformance(item.performance, Date.now(), {
-    equity,
-    observedAt: item.asset_observed_at,
-    previousClose: item.previous_close,
-    adjustedReturn: item.live_daily_return,
-  })
+  const connection = useAccountConnection(accountId)
+  const { estimate, toggle } = useEquityEstimate(accountId, item.trade_channel === 'ctp', connection.status === 'ready', !!live || runner.running || refreshingAssets)
+  const { equity, pct, dayLabel } = displayedEquity(item, estimate)
   const holdingsCount = positionsObserved ? snapshotPositions.length : null
   const comparisonLoading = comparison.data === null && comparison.loading
   const comparisonError = comparison.error
@@ -239,7 +236,10 @@ export function AccountDetail({
   const targetCount = weights.data ? portfolioTargetSummary(weights.data).activeCount : 0
   const closedTargetCount = weights.data?.portfolio_closed_symbols?.length ?? 0
   const closedComparison = closedComparisonText(comparison.data)
-  const currentHoldings = holdingPreviewRows(positions, observedTotalAsset(latestAssets, item.total_asset), weights.data, positionsObserved, quantityComparison?.rows)
+  const currentHoldings = holdingPreviewRows(
+    estimate?.positions ?? positions, estimate?.equity ?? observedTotalAsset(latestAssets, item.total_asset),
+    weights.data, !!estimate || positionsObserved, quantityComparison?.rows,
+  )
   const state = stateVerdict({ ...item, is_started: isStarted }, false)
   const gate = gateOf({ ...item, is_started: isStarted })
   // 执行态：服务端 live 优先，runner 仅首帧前乐观。queued ≠ 正在下单。
@@ -390,7 +390,6 @@ export function AccountDetail({
   }
 
   const remark = item.remark
-  const connection = useAccountConnection(accountId)
   const connectedAssets = useConnectedAssets(accountId, item.trade_channel, () => {
     void refreshAssetSnapshots()
     void refreshComparison()
@@ -463,8 +462,10 @@ export function AccountDetail({
 
         <div className="mt-2 flex flex-wrap items-end gap-x-6 gap-y-2">
           <AccountOverviewEquity accountId={accountId} equity={equity} currency={item.currency}
-            availableCash={item.available_cash ?? null}
-            observedAt={item.asset_observed_at}
+            availableCash={estimate?.available ?? item.available_cash ?? null}
+            observedAt={estimate?.observed_at ?? item.asset_observed_at}
+            estimateBase={estimate?.base}
+            estimateToggle={toggle}
             refreshing={refreshingAssets || connectedAssets.refreshing}
             refreshDisabledReason={connection.status !== 'ready' ? '连接账户后可刷新资产' : undefined}
             onRefresh={onRefreshAssets}
@@ -646,6 +647,7 @@ export function AccountDetail({
                 当前 {!latestAssets ? '尚未查询' : holdingsCount == null ? '待刷新' : holdingsCount === 0 ? '空仓' : `${holdingsCount} 只`} · 目标 {targetCount > 0 || (weights.data?.calculated_at && !closedTargetCount) ? `${targetCount} 只` : '尚未计算'}
                 {closedTargetCount > 0 && ` · ${closedTargetCount} 只休市跳过`}
               </div>
+              {estimate && <div className="mt-1"><Exposure estimate={estimate} /></div>}
               {closedComparison && <p className="mt-1 text-[13px] text-ink-2">{closedComparison}</p>}
               {plan.off > 0 && (
                 <>
@@ -667,7 +669,9 @@ export function AccountDetail({
             table={comparisonLoading || showComparisonPanel ? {
               holdings: comparisonLoading ? null : currentHoldings,
               onSelect: (symbol, keyboardOpened) => setHoldingSelection({ accountId, symbol, keyboardOpened }),
-              observed: positionsObserved,
+              observed: !!estimate || positionsObserved,
+              estimate,
+              showWeight: !!estimate && quantityTarget,
               currency: item.currency,
               positionValueLabel,
               quantityMode: quantityTarget,
@@ -676,7 +680,7 @@ export function AccountDetail({
             } : undefined}
           />
           <CurrentOrdersDialog state={currentOrders} units={channelDescriptor?.units} channel={item.trade_channel} />
-          <HoldingDetailDialog symbol={selectedSymbol} restoreFocus={!!holdingSelection?.keyboardOpened}
+          <HoldingDetailDialog estimate={estimate} symbol={selectedSymbol} restoreFocus={!!holdingSelection?.keyboardOpened}
             positions={positions} observed={positionsObserved}
             observedAt={assetSnapshots.data?.data[0]?.created_at ?? null}
             target={weights.data} orders={currentOrders} currency={item.currency} units={channelDescriptor?.units}

@@ -1,3 +1,4 @@
+import { applyEquityFrame, bindEquityStream } from '@/features/account/equityStream'
 import { startAccountNotifications, startAlertNotifications } from '@/features/notification/browserNotifications'
 import { useTimeCheck } from '@/stores/timeCheck'
 import type { TimeCheckEnvelope } from '@/lib/api/timeCheck'
@@ -39,6 +40,7 @@ export function startBusinessStream({
   let disposed = false
   let cancelRetry: (() => void) | null = null
   const disconnect = () => {
+    bindEquityStream(null)
     useLiveExecStore.getState().disconnect()
     useLiveControl.getState().disconnect()
     useLiveConnection.getState().disconnect()
@@ -81,6 +83,7 @@ export function startBusinessStream({
         if (disposed || stream !== current) return
         try { receive(JSON.parse((event as MessageEvent<string>).data) as T) }
         catch (error) {
+          if (name.startsWith('equity.')) return
           // 无法应用的帧可能已造成缺口，重开连接取得全量；旧连接从此失效。
           disconnect()
           fail(name.startsWith('time_check.') ? 'time_check' : name.startsWith('execution.') ? 'execution' : name.startsWith('connection.') ? 'connection' : name.startsWith('orders.') ? 'orders' : 'control', error instanceof Error ? error.message : String(error))
@@ -89,6 +92,9 @@ export function startBusinessStream({
         }
       })
     }
+    listen('equity.ready', bindEquityStream)
+    listen('equity.update', applyEquityFrame)
+    listen('equity.error', () => bindEquityStream(null))
     listen<ExecutionSnapshot>('execution.snapshot', (message) => {
       const incoming = cursor(message)
       if (!Array.isArray(message.data)) throw new Error('执行快照缺少账户列表')

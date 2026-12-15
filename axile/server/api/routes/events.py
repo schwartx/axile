@@ -4,8 +4,9 @@ from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
+from pydantic import PositiveInt
 
-from axile.server.event_stream import stream_response
+from axile.server.event_stream import stream_response, subscribe_equity
 
 router = APIRouter(prefix="/events", tags=["events"])
 
@@ -33,3 +34,9 @@ async def browser_notifications(
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+@router.put("/stream/{stream_id}/equity", status_code=204)
+async def select_equity(stream_id: str, version: PositiveInt, account_ids: set[PositiveInt]) -> None:
+    """仅更新当前业务流的估值订阅。"""
+    subscribe_equity(stream_id, version, account_ids)

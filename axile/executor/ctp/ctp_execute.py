@@ -113,7 +113,11 @@ from axile.executor.models.execution_result import (
     TargetSizingDecision,
     TargetSizingStatus,
 )
-from axile.executor.models.unified_account_assets import UnifiedAccountAssets, is_degraded_snapshot_source
+from axile.executor.models.unified_account_assets import (
+    PositionDirection,
+    UnifiedAccountAssets,
+    is_degraded_snapshot_source,
+)
 from axile.executor.models.unified_callback import (
     UnifiedCallbackClient,
 )
@@ -424,6 +428,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         self._last_observation = None
         self._local_positions: LocalPositions | None = None
         self._position_events = 0
+        self._equity_basis: tuple[int, UnifiedAccountAssets] | None = None
         self._awaiting_order_returns: set[str] = set()
         self._trader_spi = self._market_spi = None
         self._pending_queries = {}
@@ -481,7 +486,6 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
     def position_after_close(self, session, tracker, direction, current, target, assets) -> float | None:
         """用成交回报确认平仓；大商所普通平仓可沿用原可平额度补足余量。"""
         from axile.executor.algorithms.utils.outcome import confirmed_position
-        from axile.executor.models.unified_account_assets import PositionDirection
 
         if tracker.start_volume is None or self._idle_position_version() is None:
             return None
@@ -1407,7 +1411,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         self._subscription_acks.clear()
         self._subscription_errors.clear()
         self._quotes.clear()
-        self._valuation_quotes.clear()
+        self._valuation_quotes = {}
         self._quote_rejections.clear()
         self._md_login.error = CtpRequestError(f"CTP 行情前置断开: {reason}")
         self._md_login.done.set()
@@ -1465,7 +1469,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             self._monitoring = False
             self._market_status = "disconnected"
             self._quotes.clear()
-            self._valuation_quotes.clear()
+            self._valuation_quotes = {}
             self._fail_waiters(self._connection_failure)
 
     def _require_active_connection(self):
@@ -1690,7 +1694,10 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
     @override
     def _verify_connection(self):
         with self._lock:
-            return self._ready and not self._closed and not self._invalid_reason and self._trader_connected
+            return self._trader_ready()
+
+    def _trader_ready(self) -> bool:
+        return self._ready and not self._closed and not self._invalid_reason and self._trader_connected
 
     def market_data_status(self) -> MarketDataStatus:
         """返回执行器行情会话的独立状态。"""
@@ -2055,6 +2062,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         self, *, extend_catalog: Literal["allow_fill", "cache_only"] | None = None, local: bool = False
     ) -> UnifiedAccountAssets:
         """首次规划可等待补齐资料，收尾只追加共享缓存里的资料。"""
+        watermark = self._position_events
         account, positions, projected = self._query_account_observation(local=local)
         if not self._validation_catalog:
             symbols = self._position_catalog_symbols(positions)
@@ -2069,7 +2077,62 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             for position in assets.positions:
                 position.extra.pop("native_positions", None)
                 position.extra.pop("position_attributes", None)
+        else:
+            # 只有完整柜台观测可以重置展示基准，查询期间到达的回报也会使其失效。
+            self._equity_basis = watermark, assets
         return assets
+
+    def estimate_equity(self) -> dict[str, object]:
+        """监控线程只取已订阅的最新价，绝不等待行情或回查柜台。"""
+        basis = self._equity_basis
+        if not basis or basis[0] != self._position_events or not self._trader_ready():
+            return {"status": "refresh"}
+        if self._market_status != "ready":
+            return {"status": "quotes"}
+
+        # 行情按合约整条替换，断线时更换缓存。监控只复制引用，不占用报撤单的会话锁。
+        cache = self._valuation_quotes
+        quotes = cache.copy()
+        assets = basis[1]
+        positions = []
+        delta = 0.0
+        for pos in assets.positions:
+            quote = quotes.get(pos.symbol)
+            if pos.extra.get("valuation_reference") or pos.market_value is None:
+                return {"status": "refresh"}
+            if quote is None or self._fresh_valuation_quote_error(quote):
+                return {"status": "quotes"}
+            signed_volume = pos.volume if pos.direction == PositionDirection.LONG else -pos.volume
+            units = signed_volume * pos.extra["volume_multiple"]
+            pnl = units * (quote.last_price - pos.extra["last_price"])
+            delta += pnl
+            positions.append(
+                {
+                    "symbol": pos.symbol,
+                    "direction": pos.direction.value,
+                    "volume": pos.volume,
+                    "available_volume": pos.available_volume,
+                    "market_value": abs(units) * quote.last_price,
+                    "price": quote.last_price,
+                    "quote_time": quote.update_time,
+                    "pnl": pnl,
+                }
+            )
+        result = {
+            "status": "ok",
+            "base": assets.total_asset,
+            "available": assets.available_cash,
+            "observed_at": datetime.fromisoformat(assets.update_time).astimezone(_SHANGHAI).isoformat(),
+            "equity": assets.total_asset + delta,
+            "positions": positions,
+        }
+
+        # 计算期间可能收到委托、成交、资产刷新或断线，丢弃旧基准的结果。
+        if self._equity_basis is not basis or basis[0] != self._position_events or not self._trader_ready():
+            return {"status": "refresh"}
+        if self._market_status != "ready" or cache is not self._valuation_quotes:
+            return {"status": "quotes"}
+        return result
 
     def _query_account_observation(self, *, local: bool = False) -> tuple[object, list[object], bool]:
         """读取资金和持仓，保留原生账户观测。"""

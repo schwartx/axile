@@ -739,6 +739,20 @@ def _handle_worker_request(
     return _handle_shutdown(request, state)
 
 
+def _sample_equity(state: _WorkerBackendState) -> dict[str, object] | None:
+    """只在常驻连接空闲时采样，执行不等待估值。"""
+    executor = state.executor
+
+    def idle() -> bool:
+        return not state.request_active and state.active_execution_id is None and not state.disconnected
+
+    estimate = getattr(executor, "estimate_equity", None)
+    if not estimate or not idle():
+        return None
+    sample = estimate()
+    return sample if idle() and state.executor is executor else None
+
+
 def _run_termination_control_loop(connection: Connection, state: _WorkerBackendState) -> None:
     """监听独立控制管道，使业务请求阻塞时仍能接收终止信号."""
     try:
@@ -827,6 +841,7 @@ def run_worker_backend_loop(
                 lambda: state.connection_collector.snapshot(),
                 lambda: sample_orders(state),
                 state.progress.snapshot,
+                lambda: _sample_equity(state),
             ),
             daemon=True,
             name=f"axile-worker-monitor-{account_id}",

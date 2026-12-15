@@ -1,3 +1,5 @@
+import { useAccountConnection } from '@/stores/liveConnection'
+import { displayedEquity, useEquityEstimate } from '@/features/account/useEquityEstimate'
 import { useState } from 'react'
 import { usePinnedCards } from '@/hooks/usePinnedCards'
 import { useViewTransitionState } from 'react-router'
@@ -7,7 +9,6 @@ import { AccountConnectionStatus } from '@/features/account/AccountConnectionSta
 import { AssetObservationTime } from '@/features/account/AssetObservationTime'
 import { describeLeverage } from '@/features/account/configSummary'
 import { currentHoldingPreview, formatHoldingQuantity } from '@/features/account/holdingPreview'
-import { cardPerformance, currentEquity } from '@/features/dashboard/performance'
 import { PerformanceStatus } from '@/features/dashboard/PerformanceStatus'
 import { Link, useNavigate } from '@/components/ui/nav'
 import { Card, Chip } from '@/components/ui/Card'
@@ -53,15 +54,10 @@ function FleetCard({
   const gate = gateOf(item)
   // 服务端真源的在途执行：在跑时状态文案优先反映「正在执行」。
   const live = useRunning(item.account_id)
-  // 当前权益来自资产查询；日涨跌由服务端按已录入出入金修正。
-  const equity = currentEquity(item)
-  const holdings = currentHoldingPreview(item.positions ?? [], item.total_asset).filter(row => row.volume !== 0)
-  const { pct, dayLabel } = cardPerformance(item.performance, Date.now(), {
-    equity,
-    observedAt: item.asset_observed_at,
-    previousClose: item.previous_close,
-    adjustedReturn: item.live_daily_return,
-  })
+  const connection = useAccountConnection(item.account_id)
+  const { estimate, toggle } = useEquityEstimate(item.account_id, item.trade_channel === 'ctp', connection.status === 'ready', !!live)
+  const { equity, pct, dayLabel } = displayedEquity(item, estimate)
+  const holdings = currentHoldingPreview(estimate?.positions ?? item.positions ?? [], estimate?.equity ?? item.total_asset).filter(row => row.volume !== 0)
   // 红涨绿跌：涨→up(红)、跌→down(绿)。
   const pctCls = pct == null ? 'text-ink-2' : pct > 0 ? 'text-up' : pct < 0 ? 'text-down' : 'text-ink-2'
 
@@ -136,6 +132,7 @@ function FleetCard({
             {equity == null ? '—' : <NumberTicker value={equity} format={{ minimumFractionDigits: 2, maximumFractionDigits: 2 }} />}
           </span>
           <span className="text-[14px] text-ink-3">{displayCurrencyUnit(item.currency)}</span>
+          {estimate && <span className="text-xs text-ink-3">估算</span>}
           <span className="inline-flex items-baseline">
             {pct == null ? <span className="text-ink-3">{dayLabel} —</span> : (
               <span className={`num text-[14px] ${pctCls}`}>
@@ -149,7 +146,10 @@ function FleetCard({
         <PerformanceCurveLink accountId={item.account_id} summary={item.performance} source="fleet" width={120} height={34} />
       </div>
 
-      <div className="mt-1 text-xs text-ink-3"><AssetObservationTime observedAt={item.asset_observed_at} /></div>
+      <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-ink-3">
+        <AssetObservationTime observedAt={estimate?.observed_at ?? item.asset_observed_at} seconds={!!toggle} />
+        {toggle && <span className="inline-flex items-center gap-1" onClick={event => event.stopPropagation()}>{toggle}</span>}
+      </div>
       <div className="mt-3 flex items-start gap-2.5 border-t border-line pt-3 text-[14.5px]">
         <span className="min-w-14 flex-none text-ink-3">当前持仓</span>
         {holdings.length > 0 ? (
@@ -167,7 +167,7 @@ function FleetCard({
             ))}
           </ul>
         ) : (
-          <span>{!item.asset_observed_at ? '持仓尚未查询' : item.positions == null ? '持仓待刷新' : '空仓'}</span>
+          <span>{estimate ? '空仓' : !item.asset_observed_at ? '持仓尚未查询' : item.positions == null ? '持仓待刷新' : '空仓'}</span>
         )}
       </div>
     </Card>
