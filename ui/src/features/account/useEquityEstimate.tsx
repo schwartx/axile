@@ -7,7 +7,7 @@ import { Tooltip } from '@/components/ui/Tooltip'
 import { cardPerformance, currentEquity } from '@/features/dashboard/performance'
 import { shanghaiDay } from '@/features/history/costs'
 import { useLiveConnection } from '@/stores/liveConnection'
-import type { AccountDashboardItem } from '@/types/api'
+import type { AccountDashboardItem, ChannelCapability } from '@/types/api'
 
 const usePreferences = create<Record<number, boolean>>(() => ({}))
 
@@ -15,14 +15,14 @@ function initialPreference(accountId: number) {
   try { return localStorage.getItem(`axile:equity-estimate:${accountId}`) !== 'false' } catch { return true }
 }
 
-const help = '按已有快照、成交回报和已订阅行情估算持仓与权益，不额外查询柜台。休市使用同交易日最后有效行情，缺价时可显示柜台快照中的持仓盈亏。持仓未对齐时，继续按上一次已对齐的快照估值。权益含平仓价差，未扣快照后的手续费。当日持仓盈亏按昨仓昨结价和今仓开仓价计算，仅计未平仓部分，不扣手续费。收益贡献为基准以来的盈亏变化除以基准权益。可用资金和资金使用率沿用上次查询值。执行时暂停，估值不参与交易。'
-
-export function useEquityEstimate(accountId: number, ctp: boolean, ready: boolean, busy: boolean) {
+export function useEquityEstimate(accountId: number, channel: ChannelCapability | null | undefined, ready: boolean, busy: boolean) {
+  const supported = !!channel?.realtime_equity
+  const help = channel?.equity_help
   const id = useId()
-  const enabled = usePreferences(state => state[accountId] ?? (ctp && initialPreference(accountId)))
+  const enabled = usePreferences(state => state[accountId] ?? (supported && initialPreference(accountId)))
   const connected = useLiveConnection(state => state.connected)
   const [frame, setFrame] = useState<{ accountId: number; estimate: Estimate | null; status: NonNullable<Sample>['status'] | null } | null>(null)
-  const display = ctp && enabled && !busy && (ready || !connected)
+  const display = supported && enabled && !busy && (ready || !connected)
   useEffect(() => {
     if (!display) {
       setFrame(null)
@@ -48,13 +48,13 @@ export function useEquityEstimate(accountId: number, ctp: boolean, ready: boolea
   }, [display, ready, accountId])
 
   const current = display && frame?.accountId === accountId ? frame : null
-  const estimate = current?.estimate ?? null
+  const estimate = current?.estimate?.price_basis === 'mark' && current.status !== 'ok' ? null : current?.estimate ?? null
   const stale = estimate && (!ready || current?.status !== 'ok')
   const waiting = display && ready && (!current?.status || current.status === 'quotes')
   const reason = current?.status === 'refresh' ? '持仓待核对' : stale ? '上次估值 · 待更新' : !ready ? '未连接'
     : busy ? '操作中暂停' : estimate ? valuationNotice(estimate) : current?.status === 'quotes' ? '等待行情' : '等待估值'
-  const notice = ctp && enabled ? reason : null
-  const toggle = ctp && <>
+  const notice = supported && enabled ? reason : null
+  const toggle = supported && <>
     <span className="inline-flex items-center gap-1">
       <AccessibilitySwitch compact checked={enabled} labelledBy={id} describedBy={id + '-help'} onChange={value => {
         usePreferences.setState({ [accountId]: value })
@@ -71,7 +71,7 @@ export function useEquityEstimate(accountId: number, ctp: boolean, ready: boolea
     </span>
     {notice && <span className={waiting ? 'opacity-85 motion-safe:animate-pulse' : undefined}>{reason}</span>}
   </>
-  return { estimate, toggle, notice, estimateEnabled: ctp && enabled }
+  return { estimate, toggle, notice, estimateEnabled: supported && enabled }
 }
 
 // 仅在前收与已扣除出入金的日收益一致时使用前收，否则明确显示基准以来涨跌。
@@ -85,7 +85,7 @@ export function displayedEquity(item: AccountDashboardItem, estimate: Estimate |
   }
   if (estimate.equity == null) return { equity: null, pct: null, dayLabel: '较查询时' }
   const close = item.previous_close
-  const daily = close != null && close > 0 && item.live_daily_return != null && item.asset_observed_at
+  const daily = estimate.price_basis !== 'mark' && close != null && close > 0 && item.live_daily_return != null && item.asset_observed_at
     && shanghaiDay(item.asset_observed_at) === shanghaiDay(estimate.observed_at)
     && shanghaiDay(estimate.observed_at) === shanghaiDay(new Date().toISOString())
     && Math.abs(item.total_asset / close - 1 - item.live_daily_return) < 1e-9

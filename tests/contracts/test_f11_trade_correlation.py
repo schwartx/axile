@@ -7,6 +7,8 @@ from openctp_ctp import thosttraderapi as td
 
 from axile.common.trade_channel import TradeChannel
 from axile.executor.ctp.ctp_execute import CTPExecutor, CtpRequestError
+from axile.executor.models.unified_account_assets import PositionDirection
+from tests.trading.test_base_executor_symbol_dispatch import _assets, _price
 
 
 @pytest.fixture
@@ -83,8 +85,6 @@ def test_ambiguous_mapping_cannot_overwrite_previous_identity(broker):
     [((86400, 0), "20260909", 100), ((0, 86400), "20260909", 100), ((0, 0), "20260908", 100), ((0, 0), "20260909", 0)],
 )
 def test_bad_quote_blocks_sizing_and_submission(broker, ages, day, last):
-    from tests.trading.test_base_executor_symbol_dispatch import _assets, _price
-
     executor = broker.executor
     executor._instruments["ag2612"] = SimpleNamespace(PriceTick=1, VolumeMultiple=15)
     quote = _price("ag2612")
@@ -99,3 +99,22 @@ def test_bad_quote_blocks_sizing_and_submission(broker, ages, day, last):
     assert executor._calculate_generic_sizing(0.5, 100, _assets(), {}, symbol="ag2612").status == "UNAVAILABLE"
     with pytest.raises(CtpRequestError, match="行情不可用于新单"):
         executor._validate_order_quote("ag2612", 100, td.THOST_FTDC_OPT_LimitPrice)
+
+
+def test_late_trade_already_in_account_snapshot_is_not_counted_twice(broker):
+    executor = broker.executor
+    order = changed(broker.order, CombOffsetFlag=td.THOST_FTDC_OF_Open)
+    trade = changed(broker.trade, Direction=td.THOST_FTDC_D_Buy, OffsetFlag=td.THOST_FTDC_OF_Open)
+    assets = _assets(positions=[("ag2612", 1, PositionDirection.LONG)])
+    assets.positions[0].extra.update(volume_multiple=15, long_td=1, position_attributes={})
+    executor._on_order(order)
+    valuation = executor._valuation
+    valuation.observe_snapshot(assets, executor._trading_day, valuation.revision)
+
+    executor._on_trade(trade)
+    assert executor.estimate_equity()["positions"][0]["volume"] == 1
+    executor._on_order(changed(order, OrderSysID="new", OrderRef="11"))
+    second = changed(trade, OrderSysID="new", TradeID="T2")
+    executor._on_trade(second)
+    executor._on_trade(second)
+    assert executor.estimate_equity()["positions"][0]["volume"] == 2

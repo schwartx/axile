@@ -60,7 +60,6 @@ function ActiveHoldings({ accountId }: { accountId: number }) {
   const item = accounts?.find((a) => a.account_id === accountId) ?? null
   const accountEvidence = [{ label: '账户', value: `${item?.name ?? ''} (#${accountId})` }]
   const assetTerms = accountAssetTerms(item?.trade_channel)
-  const descriptor = useChannelDescriptor(item?.trade_channel)
   const running = useRunning(accountId)
 
   const account = usePolling(useCallback((s: AbortSignal) => getAccount(accountId, s), [accountId]), {
@@ -88,7 +87,8 @@ function ActiveHoldings({ accountId }: { accountId: number }) {
   const reloadTargetSnapshot = weights.reloadSnapshot
   const refreshComparison = comparison.refresh
   const tradeChannel = item?.trade_channel ?? account.data?.trade_channel
-  const { estimate, toggle, estimateEnabled } = useEquityEstimate(accountId, tradeChannel === 'ctp', connection.status === 'ready', !!running)
+  const descriptor = useChannelDescriptor(tradeChannel)
+  const { estimate, toggle, estimateEnabled } = useEquityEstimate(accountId, descriptor, connection.status === 'ready', !!running)
   const connectedAssets = useConnectedAssets(accountId, tradeChannel, () => {
     void refreshSnapshots()
     void refreshComparison()

@@ -39,7 +39,7 @@ impl Summary {
 }
 
 impl Request {
-    fn rebalance(&mut self, targets: Map<f64>) -> Result<()> {
+    fn rebalance(&mut self, targets: Map<f64>) -> Result<Option<Risk>> {
         let mut desired = Map::new();
         for (symbol, target) in targets {
             let (name, side) = split_key(&symbol, target, self.hedge)?;
@@ -56,51 +56,67 @@ impl Request {
             }
             desired.insert(key, (name.to_owned(), side, target.abs()));
         }
-        let keys: Vec<_> = self.state.legs.keys().cloned().collect();
-        for key in keys {
-            let leg = &self.state.legs[&key];
-            let reduction = leg.qty - desired.get(&key).map_or(0., |v| v.2);
+        let mut index = 0;
+        while index < self.state.ledger.legs.len() {
+            let leg = &self.state.ledger.legs[index];
+            let reduction = leg.position.qty - desired.get(&leg.data.key).map_or(0., |v| v.2);
             if reduction > self.contracts[&leg.symbol].step * 0.5 {
-                self.execute(&key, reduction, false, false);
+                let before = self.state.ledger.legs.len();
+                self.execute(index, reduction, false, false);
+                if self.state.ledger.legs.len() < before {
+                    continue;
+                }
             }
+            index += 1;
         }
-        self.liquidate();
+        // 减仓后已核对过风险，只有后续再开仓才需要重新估值。
+        let mut risk = self.liquidate();
         if self.report.liquidated {
-            return Ok(());
+            return Ok(risk);
         }
         for (key, (symbol, sign, qty)) in desired {
             let c = &self.contracts[&symbol];
             if c.closed
                 || self.state.delivered.contains(&symbol)
-                || (!self.hedge && self.state.legs.contains_key(&leg_key(&symbol, -sign)))
+                || (!self.hedge && self.state.index(&leg_key(&symbol, -sign)).is_ok())
             {
                 self.report
                     .issues
                     .push(format!("{key} 合约已关闭或反向仓位未平完"));
                 continue;
             }
-            let leg = self.state.legs.entry(key.clone()).or_insert_with(|| Leg {
-                symbol,
-                sign,
-                qty: 0.,
-                basis: c.mark,
-                yesterday_basis: None,
-                mark: c.mark,
-                today: 0.,
-                isolated: c.isolated.then_some(0.),
-                pending: false,
-                time: c.time,
-                day: c.day.clone(),
-            });
-            let add = qty - leg.qty;
+            let index = match self.state.index(&key) {
+                Ok(i) => i,
+                Err(i) => {
+                    self.state.ledger.legs.insert(
+                        i,
+                        Leg {
+                            symbol,
+                            sign,
+                            position: Default::default(),
+                            data: Simulation {
+                                key,
+                                mark: c.mark,
+                                isolated: c.isolated.then_some(0.),
+                                pending: false,
+                                time: c.time,
+                                day: c.day.clone(),
+                            },
+                        },
+                    );
+                    i
+                }
+            };
+            let add = qty - self.state.ledger.legs[index].position.qty;
             if add > c.step * 0.5 {
-                self.execute(&key, add, true, false);
+                risk = None;
+                self.execute(index, add, true, false);
             }
-            if self.state.legs.get(&key).is_some_and(|leg| leg.qty == 0.) {
-                self.state.legs.remove(&key);
+            if self.state.ledger.legs[index].position.qty == 0. {
+                self.state.ledger.legs.remove(index);
             }
         }
-        Ok(())
+        Ok(risk)
     }
 
     pub fn run(self) -> Result<Summary> {
@@ -134,15 +150,21 @@ impl Request {
     }
 
     pub(crate) fn evaluate(mut self) -> Result<(Summary, Contracts)> {
-        for leg in self.state.legs.values_mut().filter(|l| l.time == 0) {
+        for leg in self
+            .state
+            .ledger
+            .legs
+            .iter_mut()
+            .filter(|l| l.data.time == 0)
+        {
             let c = self
                 .contracts
                 .get(&leg.symbol)
                 .ok_or_else(|| format!("缺少 {} 行情", leg.symbol))?;
-            leg.time = c.time;
-            leg.day.clone_from(&c.day);
-            if c.isolated && leg.isolated.is_none() {
-                leg.isolated = Some(c.margin(leg.sign, leg.qty, leg.basis));
+            leg.data.time = c.time;
+            leg.data.day.clone_from(&c.day);
+            if c.isolated && leg.data.isolated.is_none() {
+                leg.data.isolated = Some(c.margin(leg.sign, leg.position.qty, leg.position.basis));
             }
         }
         self.validate()?;
@@ -153,12 +175,11 @@ impl Request {
     fn finish(mut self, mut risk: Option<Risk>) -> Result<(Summary, Contracts)> {
         if let Some(targets) = self.targets.take() {
             if !self.report.liquidated {
-                self.rebalance(targets)?;
-                risk = None;
+                risk = self.rebalance(targets)?;
             }
         }
         let risk = risk.unwrap_or_else(|| self.risk());
-        let equity = equity(self.state.wallet, risk.unrealized).ok_or("合约模拟金额超出范围")?;
+        let equity = risk.equity.ok_or("合约模拟金额超出范围")?;
         if ![equity, risk.available, risk.margin, risk.maintenance]
             .iter()
             .all(|v| v.is_finite())
@@ -167,11 +188,16 @@ impl Request {
         }
         if self.report.liquidated
             && risk.cross_equity < 0.
-            && self.state.legs.values().all(|l| l.isolated.is_some())
+            && self
+                .state
+                .ledger
+                .legs
+                .iter()
+                .all(|l| l.data.isolated.is_some())
         {
             self.report.shortfall -= risk.cross_equity;
         }
-        let pending = self.state.legs.values().any(|l| l.pending);
+        let pending = self.state.ledger.legs.iter().any(|l| l.data.pending);
         let status = if pending {
             "liquidating"
         } else if self.report.liquidated {
@@ -189,14 +215,16 @@ impl Request {
     fn summary(self, risk: Risk, equity: f64, status: &'static str) -> (Summary, Contracts) {
         let mut positions = Map::new();
         let mut details = Map::new();
-        for (key, leg) in &self.state.legs {
+        for leg in &self.state.ledger.legs {
+            let key = &leg.data.key;
             let c = &self.contracts[&leg.symbol];
-            let value = notional(leg.qty, leg.mark, c.unit);
-            let pnl = leg.pnl(c, leg.mark);
+            let value = notional(leg.position.qty, leg.data.mark, c.unit);
+            let pnl = leg_pnl(leg, c);
             let maintenance = c.maintenance(leg);
             let margin = leg
+                .data
                 .isolated
-                .unwrap_or_else(|| c.margin(leg.sign, leg.qty, leg.mark));
+                .unwrap_or_else(|| c.margin(leg.sign, leg.position.qty, leg.data.mark));
             details.insert(
                 key.clone(),
                 Detail {
@@ -207,9 +235,9 @@ impl Request {
                 },
             );
             if self.hedge {
-                positions.insert(key.clone(), leg.qty);
+                positions.insert(key.clone(), leg.position.qty);
             } else {
-                positions.insert(leg.symbol.clone(), leg.qty * leg.sign as f64);
+                positions.insert(leg.symbol.clone(), leg.position.qty * leg.sign as f64);
             }
         }
         let summary = Summary {

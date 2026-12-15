@@ -177,6 +177,7 @@ export interface ContributionObservation {
 export interface QuoteGap { time: string; symbol: string; record_id: number }
 
 export interface RepairRow {
+  reconstructed?: number
   fee_key?: string
   action?: string
   count?: number

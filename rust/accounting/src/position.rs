@@ -31,6 +31,38 @@ impl Cost {
     }
 }
 
+/// 钱包账本以原始均价保存。纯估值不经总成本反推均价，也不补写旧快照缺少的昨仓均价。
+#[derive(Clone, Copy, Default)]
+pub struct AveragePosition {
+    pub qty: f64,
+    pub today: f64,
+    pub basis: f64,
+    pub yesterday_basis: Option<f64>,
+}
+
+impl From<AveragePosition> for Position {
+    #[inline]
+    fn from(p: AveragePosition) -> Self {
+        Self::from_average(p.qty, p.today, p.basis, p.yesterday_basis)
+    }
+}
+
+impl AveragePosition {
+    /// 仅用于已确定今昨归属和成本的成交或结算。
+    pub(crate) fn update(&mut self, p: Position) {
+        self.qty = p.qty;
+        self.today = p.today.expect("模拟已确定平今手数");
+        if let Some(basis) = p.average(Some(1.)) {
+            self.basis = basis;
+        }
+        self.yesterday_basis = if self.today > 0. {
+            p.yesterday_price(1.)
+        } else {
+            None
+        };
+    }
+}
+
 pub struct Snapshot {
     pub qty: f64,
     pub today: f64,
@@ -218,14 +250,27 @@ impl Position {
         price: f64,
         unit: f64,
     ) -> Option<f64> {
-        let before = self.cost(Some(unit))?;
-        if !self.close(qty, price, Some(today)) {
+        let mut next = *self;
+        if !next.close(qty, price, Some(today)) {
             return None;
         }
+        let result = self.realized(&next, sign, qty, price, unit)?;
+        *self = next;
+        Some(result)
+    }
+
+    pub(crate) fn realized(
+        &self,
+        next: &Self,
+        sign: i8,
+        qty: f64,
+        price: f64,
+        unit: f64,
+    ) -> Option<f64> {
         Some(pnl(
             sign,
             notional(qty, price, unit),
-            before - self.cost(Some(unit))?,
+            self.cost(Some(unit))? - next.cost(Some(unit))?,
         ))
     }
 

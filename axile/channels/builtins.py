@@ -415,6 +415,17 @@ def _ctp_plugin() -> ChannelPlugin:
         algorithm_scope_key=futures_algorithm_scope,
         descriptor=ChannelDescriptor(
             channel="ctp",
+            realtime_equity=True,
+            equity_help=(
+                "按已有快照、成交回报和已订阅行情估算持仓与权益，不额外查询柜台。"
+                "休市使用同交易日最后有效行情，缺价时可显示柜台快照中的持仓盈亏。"
+                "持仓未对齐时，继续按上一次已对齐的快照估值。"
+                "权益含平仓价差，未扣快照后的手续费。"
+                "当日持仓盈亏按昨仓昨结价和今仓开仓价计算，仅计未平仓部分，不扣手续费。"
+                "收益贡献为基准以来的盈亏变化除以基准权益。"
+                "可用资金和资金使用率沿用上次查询值。"
+                "执行时暂停，估值不参与交易。"
+            ),
             cash_flow_sync=True,
             algorithm_scope=ChannelAlgorithmScope(
                 pattern=FUTURES_SCOPE_PATTERN,

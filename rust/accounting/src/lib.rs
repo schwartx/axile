@@ -1,7 +1,13 @@
 //! 线性合约记账。调用方提供已确认的成交、平今数量和结算事件。
 //! 不持有行情源、交易连接、撮合或风控规则。
+mod holding;
+pub use holding::{Holding, Quote};
+mod ledger;
+pub use ledger::{AccountLedger, Leg, Mark, Offset, Valuation};
+mod live;
+pub use live::{LiveLedger, Market};
 mod position;
-pub use position::{Position, Snapshot};
+pub use position::{AveragePosition, Position, Snapshot};
 
 pub fn notional(qty: f64, price: f64, unit: f64) -> f64 {
     qty * price * unit

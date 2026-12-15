@@ -1,5 +1,7 @@
 //! CTP commission is cumulative within a trading day. Match the two broker
 //! observations against fill counters, never two adjacent chart points.
+pub(crate) mod reconstruction;
+
 use axile_analysis_core::cost::GroupFee;
 use rusqlite::{Connection, OptionalExtension};
 use serde::Serialize;
@@ -43,11 +45,26 @@ struct Totals {
     close_amount: f64,
     fee: f64,
     multiplier: Option<f64>,
+    valuation: Option<(f64, f64)>,
 }
 
 impl Totals {
     fn add(&mut self, v: &Value, multiplier: Option<f64>) -> Option<()> {
-        self.volume += number(v, "volume")?;
+        let volume = number(v, "volume")?;
+        if volume > 0.0 {
+            let previous = if self.volume == 0.0 {
+                Some((0., 0.))
+            } else {
+                self.valuation
+            };
+            self.valuation = previous.and_then(|(cost, profit)| {
+                Some((
+                    cost + number(v, "position_cost")?,
+                    profit + number(v, "position_profit")?,
+                ))
+            });
+        }
+        self.volume += volume;
         self.opened += number(v, "open_volume")?;
         self.closed += number(v, "close_volume")?;
         self.open_amount += number(v, "open_amount")?;
@@ -63,6 +80,7 @@ struct Snapshot {
     currency: String,
     time: i64,
     commission: Option<f64>,
+    equity: Option<f64>,
     positions: BTreeMap<Position, Option<Totals>>,
     complete: bool,
 }
@@ -96,7 +114,7 @@ impl Snapshot {
 
 fn snapshot(c: &Connection, record: i64, before: bool) -> rusqlite::Result<Option<Snapshot>> {
     let mut query = c.prepare_cached(
-        "SELECT s.asset_id,s.currency,s.update_time_us,s.extra FROM executerecord e
+        "SELECT s.asset_id,s.currency,s.update_time_us,s.extra,s.total_asset FROM executerecord e
          JOIN business_asset_snapshot s ON s.asset_id=CASE WHEN ?2 THEN
            (SELECT asset_id FROM business_asset_snapshot WHERE input_id=e.input_id AND path='/before_account_assets')
            ELSE (SELECT asset_id FROM business_asset_binding WHERE record_id=e.id AND path='/account_assets') END
@@ -111,13 +129,14 @@ fn read_snapshot(
     query: &mut rusqlite::Statement,
     params: impl rusqlite::Params,
 ) -> rusqlite::Result<Option<Snapshot>> {
-    let Some((asset, currency, time, raw)) = query
+    let Some((asset, currency, time, raw, equity)) = query
         .query_row(params, |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
                 r.get::<_, i64>(2)?,
                 r.get::<_, String>(3)?,
+                r.get::<_, Option<f64>>(4)?,
             ))
         })
         .optional()?
@@ -135,6 +154,7 @@ fn read_snapshot(
         currency,
         time,
         commission,
+        equity,
         positions: BTreeMap::new(),
         complete: true,
     };
@@ -350,9 +370,6 @@ fn execution(c: &Connection, record: i64) -> rusqlite::Result<Option<Execution>>
             _ => return Ok(None),
         }
     }
-    if execution.legs.values().all(|leg| leg.paths.is_empty()) {
-        return Ok(None);
-    }
     Ok(Some(execution))
 }
 
@@ -365,6 +382,9 @@ pub(crate) fn resolve(c: &Connection, record: i64) -> rusqlite::Result<Vec<Fee>>
     else {
         return Ok(vec![]);
     };
+    if legs.values().all(|leg| leg.paths.is_empty()) {
+        return Ok(vec![]);
+    }
     let before = snapshot(c, record, true)?;
     let after = snapshot(c, record, false)?;
     let observed = after.as_ref().or(before.as_ref());
@@ -511,7 +531,7 @@ fn adjacent(
         SELECT asset_fact_id FROM account_asset_snapshot WHERE account_id=?1
         UNION SELECT b.asset_id FROM execution_input i JOIN business_asset_snapshot b ON b.input_id=i.id
         WHERE i.account_id=?1 AND b.path IN ('/before_account_assets','/after_account_assets'))
-        SELECT a.asset_id,a.currency,a.update_time_us,a.extra FROM assets JOIN business_asset_snapshot a ON a.asset_id=assets.id
+        SELECT a.asset_id,a.currency,a.update_time_us,a.extra,a.total_asset FROM assets JOIN business_asset_snapshot a ON a.asset_id=assets.id
         WHERE a.source='real' AND a.observation_valid=1 AND a.positions_kind='array'
         AND a.extra IS NOT NULL AND a.currency IS NOT NULL AND a.update_time_us {order} LIMIT 1"))?;
     read_snapshot(c, &mut stmt, (account, time))
@@ -553,7 +573,7 @@ pub(crate) fn exclude_baseline_fills(
     let Some(at) = state.baseline_time else {
         return Ok(());
     };
-    let mut query = c.prepare_cached(&format!("SELECT asset_id,currency,update_time_us,extra
+    let mut query = c.prepare_cached(&format!("SELECT asset_id,currency,update_time_us,extra,total_asset
         FROM business_asset_snapshot WHERE source='real' AND observation_valid=1 AND positions_kind='array'
         AND update_time_us IS NOT NULL AND currency IS NOT NULL AND extra IS NOT NULL
         AND asset_id=CASE WHEN ?2 IS NOT NULL THEN (

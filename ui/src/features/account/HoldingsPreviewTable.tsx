@@ -1,4 +1,4 @@
-import type { Estimate } from '@/features/account/equityStream'
+import { holdingPnl, type Estimate } from '@/features/account/equityStream'
 import { EstimatePnl } from '@/features/account/EstimatedHoldings'
 import { positionDecimalText } from '@/features/account/positionRecordsModel'
 import { EdgeScrollHints } from '@/components/ui/EdgeScrollHint'
@@ -74,7 +74,7 @@ export function HoldingsPreviewTable({
   const headers = ['品种', quantityMode ? volumeLabel : '仓位', quantityMode ? (strategyQuantity ? '策略目标' : '目标') : volumeLabel]
   if (positionValueLabel) headers.push(positionValueLabel)
   if (showWeight) headers.push('仓位 %')
-  if (estimateEnabled) headers.push('当日持仓盈亏')
+  if (estimateEnabled) headers.push(!estimate ? '持仓盈亏' : estimate.price_basis === 'mark' ? '浮动盈亏' : '当日持仓盈亏')
   const positions = new Map(estimate?.positions.map(pos => [pos.symbol + ':' + (pos.direction === '多头' ? 'long' : 'short'), pos]))
   const widths = canResize && numericWidths?.length === headers.length - 1 ? numericWidths : null
   const numberTextClass = widths ? 'block truncate' : undefined
@@ -254,7 +254,7 @@ export function HoldingsPreviewTable({
                       <span className={numberTextClass} title={widths ? weightValue : undefined}>{weightValue}</span>
                     </td>}
                     {estimateEnabled && <td className={`num h-8 ${PREVIEW_NUMBER}`}>
-                      <span className={numberTextClass}><EstimatePnl value={position?.daily_holding_pnl} /></span>
+                      <span className={numberTextClass}><EstimatePnl value={position && holdingPnl(position)} /></span>
                     </td>}
                   </tr>
                 )
