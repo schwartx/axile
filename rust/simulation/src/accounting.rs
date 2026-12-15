@@ -1,4 +1,5 @@
-//! 复用现有扩展，持仓实例由各调用方分别创建。
+//! 渠道既可持有完整的账户账本，也可单独使用合约持仓和权益求和。
+mod ledger;
 use axile_accounting::{notional, Position, Snapshot};
 use pyo3::prelude::*;
 
@@ -100,6 +101,7 @@ fn equity(balance: f64, changes: &Bound<'_, pyo3::types::PyList>) -> PyResult<Op
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<ledger::PyLedger>()?;
     m.add_class::<ContractPosition>()?;
     m.add_function(wrap_pyfunction!(equity, m)?)
 }

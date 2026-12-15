@@ -31,6 +31,9 @@ def main() -> None:
     package = Path(axile.__file__).resolve().parent
     assert not package.is_relative_to(repository), f"必须从隔离环境导入 wheel: {package}"
     assert version("axile") == expected
+    ledger = _simulation.AccountLedger(1000, [])
+    assert ledger.apply("A", True, (1, 100), True, None, 10)
+    assert ledger.mark({"A": (102, 10, False, True)})[0] == 1020
     assert callable(_simulation.settle_follow) and callable(_simulation.mark_contracts)
     assert callable(_core.ExecutionReplayWriter.append_bytes)
     assert callable(_core.transfer_data)

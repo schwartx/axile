@@ -5,10 +5,10 @@ from types import SimpleNamespace
 from openctp_ctp import thosttraderapi as td
 
 from axile.executor.account_orders import AccountOrderBook
-from axile.executor.ctp.accounting import apply_fill, from_position, holding_side
-from axile.executor.models.unified_account_assets import PositionDirection, UnifiedAccountAssets
+from axile.executor.ctp.accounting import apply_fill, snapshot_row
+from axile.executor.models.unified_account_assets import UnifiedAccountAssets
 from axile.executor.models.unified_order import OrderDirection, TradeRecord
-from axile.server._native._simulation import ContractPosition
+from axile.server._native._simulation import AccountLedger
 
 
 class LocalPositions:
@@ -18,27 +18,21 @@ class LocalPositions:
         self.day = day
         self.fills: dict[str, float] = {}
         self.orders: dict[str, str] = {}
-        self.rows: dict[tuple[str, bool], ContractPosition] = {}
-        self.multiples: dict[str, float | None] = {}
-        self.frozen: dict[tuple[str, bool], float] = {}
-        for pos in assets.positions:
-            key = pos.symbol, pos.direction == PositionDirection.LONG
-            self.rows[key] = from_position(pos)
-            self.multiples[pos.symbol] = pos.extra["volume_multiple"]
-            self.frozen[key] = pos.volume - pos.available_volume
+        self.ledger = AccountLedger(
+            assets.total_asset, [snapshot_row(pos, day) for pos in assets.positions], strict=True
+        )
 
     def _rows(self) -> dict[tuple[str, bool], dict] | None:
         rows = {}
-        for (symbol, long), book in self.rows.items():
-            if book.today is None:
+        for symbol, long, volume, today, cost, frozen in self.ledger.positions():
+            if today is None:
                 return None
-            frozen = self.frozen.get((symbol, long), 0)
             rows[symbol, long] = dict(
                 InstrumentID=symbol,
                 PosiDirection=td.THOST_FTDC_PD_Long if long else td.THOST_FTDC_PD_Short,
-                Position=book.volume,
-                TodayPosition=book.today,
-                PositionCost=book.cost(self.multiples[symbol]),
+                Position=volume,
+                TodayPosition=today,
+                PositionCost=cost,
                 ShortFrozen=frozen if long else 0,
                 LongFrozen=0 if long else frozen,
             )
@@ -71,14 +65,9 @@ class LocalPositions:
         direction = trade.extra.get("direction")
         offset = trade.extra.get("offset_flag")
         volume = trade.trade_volume
-        long = holding_side(direction, offset)
-        if self.orders.get(trade.order_id) != trade.symbol or long is None or not volume > 0 or not multiplier > 0:
+        if self.orders.get(trade.order_id) != trade.symbol or not multiplier > 0:
             return False
-        key = trade.symbol, long
-        if key not in self.rows:
-            self.rows[key] = ContractPosition(long)
-        if not apply_fill(self.rows[key], volume, trade.trade_price, offset, strict=True):
+        if not apply_fill(self.ledger, trade.symbol, direction, offset, volume, trade.trade_price, multiplier):
             return False
-        self.multiples[trade.symbol] = multiplier
         self.fills[trade.order_id] = self.fills.get(trade.order_id, 0) + volume
         return True

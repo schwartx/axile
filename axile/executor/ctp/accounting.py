@@ -1,52 +1,52 @@
-"""把 CTP 方向、开平标志和快照转换为独立的合约记账对象。"""
+"""CTP 持仓快照及成交标志到 Rust 账户账本的适配。"""
 
 from openctp_ctp import thosttraderapi as td
 
 from axile.executor.models.unified_account_assets import Position, PositionDirection
-from axile.server._native._simulation import ContractPosition
+from axile.server._native._simulation import AccountLedger
 
 OPEN = td.THOST_FTDC_OF_Open
 CLOSE = td.THOST_FTDC_OF_Close
 TODAY = td.THOST_FTDC_OF_CloseToday
 YESTERDAY = td.THOST_FTDC_OF_CloseYesterday
 CLOSING = (CLOSE, TODAY, YESTERDAY)
+_OFFSETS = (OPEN, *CLOSING)
+_DIRECTIONS = (td.THOST_FTDC_D_Buy, td.THOST_FTDC_D_Sell)
 
 
-def from_position(pos: Position, *, price: float | None = None, profit: float | None = None) -> ContractPosition:
-    """每个调用方独立建账，不共享可变持仓。"""
+def snapshot_row(pos: Position, day: str, price: float | None = None) -> tuple:
+    """保留柜台给出的金额和昨结，不用均价猜测缺失的成本。"""
     long = pos.direction == PositionDirection.LONG
-    attrs = pos.extra["position_attributes"]
-    return ContractPosition(
+    extra = pos.extra
+    attrs = extra["position_attributes"]
+    return (
+        pos.symbol,
         long,
         pos.volume,
-        pos.extra["long_td" if long else "short_td"],
+        extra["long_td" if long else "short_td"],
         attrs.get("position_cost"),
         attrs.get("previous_settlement_price") or None,
         price,
-        profit,
+        attrs.get("position_profit"),
+        extra["volume_multiple"],
+        pos.volume - pos.available_volume,
+        (attrs.get("trading_day") or day) != day,
     )
 
 
-def holding_side(direction: object, offset: object) -> bool | None:
-    """买开、卖平对应多头，卖开、买平对应空头。"""
-    if direction not in (td.THOST_FTDC_D_Buy, td.THOST_FTDC_D_Sell) or offset not in (OPEN, *CLOSING):
-        return None
-    return (direction == td.THOST_FTDC_D_Buy) == (offset == OPEN)
-
-
-def apply_fill(book: ContractPosition, size: float, price: float, offset: object, *, strict: bool) -> bool:
-    """混仓平仓归属未知时，执行侧放弃本地确认，展示侧仅更新总量和权益差额。"""
-    if offset == OPEN:
-        book.open(size, price)
-        return True
-    if offset == TODAY:
-        today = size
-    elif offset == YESTERDAY or book.today == 0:
-        today = 0.0
-    elif book.today == book.volume:
-        today = size
-    elif strict:
+def apply_fill(
+    ledger: AccountLedger,
+    symbol: str,
+    direction: object,
+    offset: object,
+    size: float,
+    price: float,
+    multiplier: float | None = None,
+) -> bool:
+    """渠道解释买卖、开平，账本按剩余今昨仓校验平仓。"""
+    if direction not in _DIRECTIONS or offset not in _OFFSETS:
         return False
-    else:
-        today = None
-    return book.close(size, price, today)
+    opening = offset == OPEN
+    long = (direction == td.THOST_FTDC_D_Buy) == opening
+    today = size if offset == TODAY else 0.0 if offset == YESTERDAY else None
+    return ledger.apply(symbol, long, (size, price), opening, today, multiplier)

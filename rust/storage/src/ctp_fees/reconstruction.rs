@@ -4,7 +4,7 @@ use super::{
     adjacent, execution, external_position, reconcile, snapshot, Execution, Leg, Snapshot, Totals,
 };
 use crate::analysis::external;
-use axile_accounting::Position;
+use axile_accounting::{AccountLedger, Leg as LedgerLeg, Offset, Position, Quote};
 use rusqlite::{params, Connection};
 use std::collections::BTreeMap;
 
@@ -110,6 +110,12 @@ fn marks(
     rows.collect()
 }
 
+struct Marks {
+    unit: f64,
+    at_execution: f64,
+    at_snapshot: f64,
+}
+
 fn replay(
     b: &Snapshot,
     a: &Snapshot,
@@ -120,8 +126,7 @@ fn replay(
     if fee < 0. || fills.legs.is_empty() {
         return None;
     }
-    let mut result = b.equity? - fee;
-    let mut check = result;
+    let mut ledger = AccountLedger::new(b.equity? - fee, Vec::with_capacity(a.positions.len()));
     let empty = Leg::default();
     for (key, row) in &a.positions {
         let previous = b
@@ -143,8 +148,7 @@ fn replay(
             .or(previous.multiplier)
             .filter(|n| *n > 0.)?;
         let sign = if key.long { 1 } else { -1 };
-        let book = previous.after_fills(sign, open, close)?;
-        let (mark, later) = if current.volume == 0. {
+        let (at_execution, at_snapshot) = if current.volume == 0. {
             (0., 0.)
         } else {
             let (cost, profit) = current.valuation?;
@@ -153,30 +157,57 @@ fn replay(
                 (cost + f64::from(sign) * profit) / (current.volume * unit),
             )
         };
-        result += book.change(sign, mark, unit)?;
-        check += book.change(sign, later, unit)?;
+        // 每个交易所、投保标志和方向独立入账，同名合约的核对价格可能不同。
+        let mut leg = LedgerLeg {
+            symbol: key.symbol.clone(),
+            sign,
+            position: previous.book(sign)?,
+            data: Marks {
+                unit,
+                at_execution,
+                at_snapshot,
+            },
+        };
+        if open.quantity > 0. {
+            leg.position = leg.filled(
+                open.quantity,
+                open.turnover / open.quantity,
+                Offset::Open { today: true },
+            )?;
+        }
+        if close.quantity > 0. {
+            leg.position = leg.filled(
+                close.quantity,
+                close.turnover / close.quantity,
+                Offset::AutoClose { strict: false },
+            )?;
+        }
+        ledger.legs.push(leg);
     }
     let covered = b
         .positions
         .keys()
         .chain(fills.legs.keys().map(|(key, _)| key))
         .all(|k| a.positions.contains_key(k));
-    (covered && result.is_finite() && super::close(check, a.equity?)).then_some(result)
+    if !covered {
+        return None;
+    }
+    let equity_at = |price: fn(&Marks) -> f64| {
+        ledger
+            .mark(
+                |leg| Quote::priced(price(&leg.data), leg.data.unit),
+                |_, _| {},
+            )
+            .equity
+    };
+    let check = equity_at(|m| m.at_snapshot)?;
+    if !super::close(check, a.equity?) {
+        return None;
+    }
+    equity_at(|m| m.at_execution)
 }
 
 impl Totals {
-    fn after_fills(self, sign: i8, open: &Leg, close: &Leg) -> Option<Position> {
-        let mut book = self.book(sign)?;
-        if open.quantity > 0. {
-            book.open(open.quantity, open.turnover / open.quantity, true);
-        }
-        if close.quantity > 0. && !book.close(close.quantity, close.turnover / close.quantity, None)
-        {
-            return None;
-        }
-        Some(book)
-    }
-
     fn book(self, sign: i8) -> Option<Position> {
         if self.volume == 0. {
             return Some(Position::from_average(0., 0., 0., None));
