@@ -35,12 +35,12 @@ def main() -> None:
     header = (1000, 900, None, "USD", ("", 0), "live", "{}")
     assert ledger.install_assets((header, []), False, (None, None), [], None, (None, "day", {}, 0))
     key = ("A", "1")
-    assert ledger.submit(key, 2, None)
+    assert ledger.submit(key, 2)
     extra = ("{}", None)
     assert ledger.report((key, ("BUY", "LIMIT", 2, 100, "已撤销", 1, 100, "", ""), extra), None, False, "")[0]
     trade = (("A", "", "EX", "1"), ("1", "", 1, 100, 100), extra)
     assert ledger.record_trade(trade, (True, "OPEN"), 10, False, False)[0]
-    assert ledger.replacement(key) == (1, 1)
+    assert ledger.position_quantities("A")[0] == 1
     quote = (10, (102, 1, None), False, True, True)
     assert ledger.estimate_ctp(ledger.revision, "day", 1, {"A": quote})[0][0] == 1020
     wallet = _simulation.AccountLedger()
@@ -49,6 +49,9 @@ def main() -> None:
     assert wallet.execution_position("A", "run")[0] == -2
     wallet.wallet_mark("A", 96, 1, 1, 1)
     assert wallet.estimate_wallet(1, 1)[0][0] == 1010
+    wallet.start_engine("run", None, False, False, False, False, 1, ([("A", 0.0)],[],set(),set(),set(),[]))
+    commands, _, _, _ = wallet.advance("run",0.0)
+    assert commands[0].kind == "plan" and commands[0].candidates[0][0] == "A"
     assert callable(_simulation.settle_follow) and callable(_simulation.mark_contracts)
     assert callable(_core.ExecutionReplayWriter.append_bytes)
     assert callable(_core.transfer_data)

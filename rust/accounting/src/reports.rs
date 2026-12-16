@@ -47,7 +47,7 @@ impl Order {
         }
     }
 
-    fn aligned(&self) -> bool {
+    pub(crate) fn aligned(&self) -> bool {
         self.status() != Status::Pending && same(self.fields.5, self.traded())
     }
 
@@ -72,57 +72,6 @@ pub struct Account {
 }
 
 impl Account {
-    // 仿真撮合器没有渠道连接，委托和成交仅写入本次仿真的独立账户。
-    pub(crate) fn simulated_order(
-        &mut self,
-        row: crate::activity::OrderRow,
-    ) -> crate::resident::LedgerResult<Shared<Order>> {
-        let (key, mut fields, extra) = row;
-        let entity = self.entity(&key);
-        let mut old = entity.write();
-        if !old.terminal() || crate::activity::terminal(&fields.4) {
-            if fields.5 < old.fields.5 {
-                fields.5 = old.fields.5;
-                fields.6 = old.fields.6;
-            }
-            let next = Order::merge(Some(&old), fields, extra)?;
-            old.update(next);
-        }
-        drop(old);
-        Ok(entity)
-    }
-
-    pub(crate) fn simulated_trade(
-        &mut self,
-        (key, fields, extra): crate::activity::TradeRow,
-    ) -> bool {
-        let order_key = (key.0.clone(), fields.0.clone());
-        if key.3.is_empty() {
-            if self.orders.get(&order_key).is_some_and(|o| {
-                o.read().fills.iter().any(|(_, t)| {
-                    let old = t.read();
-                    old.fields.1 == fields.1 && old.fields.2 == fields.2 && old.fields.3 == fields.3
-                })
-            }) {
-                return false;
-            }
-        } else if self.trades.contains_key(&key) {
-            return false;
-        }
-        let trade = Shared::new(Trade {
-            fields,
-            extra,
-            version: 0,
-            booked: true,
-            delivered: true,
-        });
-        if !key.3.is_empty() {
-            self.trades.insert(key.clone(), trade.clone());
-        }
-        self.entity(&order_key).write().attach(key, trade);
-        true
-    }
-
     pub fn disconnect(&mut self) {
         *self = Self {
             invalid: true,
@@ -189,7 +138,7 @@ impl Account {
     }
 
     /// 在原生发送的临界区内登记新单并占用原单的剩余量，拆单共享同一额度。
-    pub fn submit(&mut self, key: OrderKey, volume: f64, parent: Option<(String, f64)>) -> bool {
+    pub fn submit(&mut self, key: OrderKey, volume: f64) -> bool {
         if self.invalid
             || self.reconciling()
             || self.orders.iter().any(|((symbol, _), o)| {
@@ -204,16 +153,6 @@ impl Account {
         {
             return false;
         }
-        if let Some((id, expected)) = parent {
-            let parent = (key.0.clone(), id);
-            let Some((filled, remaining)) = self.replacement(&parent) else {
-                return false;
-            };
-            if filled != expected || volume > remaining {
-                return false;
-            }
-            self.orders.get_mut(&parent).unwrap().write().replaced += volume;
-        }
         let mut order = Order::default();
         order.fields.2 = volume;
         order.submitted = true;
@@ -223,19 +162,14 @@ impl Account {
     }
 
     /// 只处理柜台同步明确拒绝。超时或连接中断不能释放额度。
-    pub fn not_sent(&mut self, key: OrderKey, parent: Option<String>) {
+    pub fn not_sent(&mut self, key: OrderKey) {
         if !self.orders.get(&key).is_some_and(|o| {
             let o = o.read();
             o.status() == Status::Pending && o.traded() == 0.
         }) {
             return;
         }
-        let volume = self.orders.remove(&key).unwrap().read().fields.2;
-        if let Some(id) = parent {
-            if let Some(old) = self.orders.get_mut(&(key.0, id)) {
-                old.write().replaced -= volume;
-            }
-        }
+        self.orders.remove(&key);
         self.revision += 1;
     }
 
@@ -525,7 +459,14 @@ impl Account {
             cash.1,
             None,
         );
-        self.live.as_mut().unwrap().wallet.latest.extend(times);
+        let live=self.live.as_mut().unwrap();
+        live.wallet.latest.extend(times);
+        for ((symbol,_),order) in &self.orders {
+            let o=order.read();
+            if let Some(side)=o.close.filter(|_|o.frozen()>0.){
+                live.freeze(symbol,side,o.frozen());
+            }
+        }
         self.invalid = false;
         true
     }

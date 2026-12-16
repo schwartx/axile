@@ -1,5 +1,5 @@
-"""默认算法：SINGLE-MAKER（回调版）."""
+"""默认算法：SINGLE-MAKER."""
 
-from axile.executor.algorithms.defaults.single_maker.impl import SingleMakerParams, single_maker_callback
+from axile.executor.algorithms.defaults.single_maker.impl import SingleMakerParams, single_maker
 
-__all__ = ["SingleMakerParams", "single_maker_callback"]
+__all__ = ["SingleMakerParams", "single_maker"]

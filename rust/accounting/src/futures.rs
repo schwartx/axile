@@ -188,20 +188,27 @@ pub fn product(symbol: &str) -> Option<String> {
         .then(|| code.to_ascii_uppercase())
 }
 
+pub struct Policy {
+    pub split:bool,
+    pub product:Option<String>,
+    pub custom:Option<String>,
+    pub preset:Option<&'static str>,
+    pub fallback:String,
+}
+
 pub type CloseDecision = (Option<String>, String, &'static str, Vec<CloseLeg>);
 pub fn plan_close(
     ledger: &crate::resident::Resident,
     symbol: &str,
     sell: bool,
     volume: f64,
-    split: bool,
-    product: Option<String>,
-    policy: (Option<String>, Option<&'static str>, String),
+    policy: &Policy,
 ) -> Result<CloseDecision, String> {
+    let product=policy.product.clone();
     if !volume.is_finite() || volume <= 0. {
         return Err(format!("{symbol}: 平仓量必须是有限正数"));
     }
-    let (priority, source) = match policy {
+    let (priority, source) = match (policy.custom.clone(),policy.preset,policy.fallback.clone()) {
         (Some(p), _, _) => (p, "override"),
         (_, Some(p), _) => (p.to_owned(), "preset"),
         (_, _, p) => (p, "default"),
@@ -209,7 +216,7 @@ pub fn plan_close(
     if !matches!(priority.as_str(), "today_first" | "yesterday_first") {
         return Err("无效的平仓顺序".into());
     }
-    if !split {
+    if !policy.split {
         let (_, _, _, long, short) = ledger
             .position_quantities(symbol)
             .map_err(|_| format!("{symbol}: 账户持仓与成交尚未核清"))?;
@@ -229,4 +236,13 @@ pub fn plan_close(
         "exchange"
     };
     Ok((product, priority, source, legs))
+}
+
+
+pub fn single_offset(ledger:&crate::resident::Resident,symbol:&str,sell:bool,volume:f64,policy:&Policy)->Result<&'static str,String>{
+    let (_,_,_,legs)=plan_close(ledger,symbol,sell,volume,policy)?;
+    match legs.as_slice(){
+        [(_,offset)]=>Ok(*offset),
+        _=>Err("平仓涉及今昨两类持仓，请通过执行引擎拆单".into())
+    }
 }

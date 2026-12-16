@@ -20,12 +20,22 @@ struct Report {
     changed: u64,
 }
 
+pub struct Ownership {
+    pub phase: u64,
+    pub seq: usize,
+    pub leg:u64,
+    pub handle:u64,
+    pub saved:Option<u64>,
+    pub parent: Option<String>,
+}
+
 #[derive(Default)]
 pub struct Execution {
     pub id: Option<String>,
+    pub(crate) driver: Option<crate::engine::Driver>,
     pub interruption: Option<String>,
     // 所属执行内的阶段序号。迟到回报沿用最初归属。
-    pub owned: HashMap<Key, u64>,
+    pub owned: HashMap<Key, Ownership>,
     pub symbols: HashMap<String, crate::execution::SymbolExecution>,
     pub cancelling: HashMap<Key, f64>,
     pub sending: HashMap<String, usize>,
@@ -82,7 +92,6 @@ pub struct Session {
     pub invalidated: u64,
     pub complete: bool,
     pub error: Option<String>,
-    pub fresh_at: Option<f64>,
     pub activity: Activity,
     pub metadata: Recent<Key, String>,
     pub basis: Option<Basis>,
@@ -185,7 +194,6 @@ impl Session {
         self.invalidated = self.version;
         self.complete = false;
         self.error = Some(message);
-        self.fresh_at = None;
     }
 }
 
@@ -300,7 +308,6 @@ impl Resident {
         watermark: u64,
         drop_missing: bool,
         symbol: Option<&str>,
-        started: Option<f64>,
     ) {
         let session = &mut self.session;
         session.version += 1;
@@ -331,7 +338,6 @@ impl Resident {
             if watermark >= session.invalidated {
                 session.complete = true;
                 session.error = None;
-                session.fresh_at = started;
             }
         }
     }
@@ -365,7 +371,11 @@ impl Resident {
         } else {
             let attrs = crate::activity::attributes(&extra.0)?;
             let channel = attrs.get("channel_type").and_then(|v| v.as_str());
-            if sell && channel == Some("gm") {
+            let position_side=attrs.get("position_side").and_then(|v|v.as_str());
+            if position_side==Some(if sell{"LONG"}else{"SHORT"}) ||
+                attrs.get("reduce_only").is_some_and(|v|v.as_bool()==Some(true) || v.as_str()==Some("true")){
+                Some(sell)
+            }else if sell && channel == Some("gm") {
                 Some(true)
             } else if (channel == Some("ctp")
                 && matches!(

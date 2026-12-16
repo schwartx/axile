@@ -1,33 +1,7 @@
-"""单次 execution 的运行时状态容器.
+"""执行的外部绑定、审计序号和终止信号。
 
-这里是 execution 级可变状态的权威来源，包含：
-- 审计上下文与审计序号
-- 账户控制 guard 与 terminate controller
-- execution 共享查询 runtime
-- 本次执行的 start_time / memory
-- 本次执行的总超时（deadline）额度
-
-Notes
------
-**执行层总超时（deadline）的语义边界**：``execution_timeout`` 是「一次执行最多跑多久」的
-兜底中断，与算法级的 ``algorithm.params.max_wait_seconds``（单个 symbol 等成交的时长）
-不是一个层次。它在各个 terminate 检查点被观测。
-
-它是**硬中断，不是有序收尾**：到点即抛，**不撤挂单**（mode 报 ``graceful``）。这一点是
-刻意的——超时要防的正是渠道挂死，若终止还要先等撤单往返回话，兜底就被架在了它要兜的
-东西上：渠道真卡住时 deadline 也跟着卡住。残留挂单由下一次执行开工前的
-``cancel_all_orders`` 清理，或按审计里的订单号人工处理。人工 terminate 不受影响，
-仍按调用方指定的 mode（``cancel_pending`` 时照常撤单）。
-
-- 保证：超时后不再开始新工作，且我们自己写的协作等待（``order_tracker`` 等待循环、
-  ``sleep_or_terminate`` 片间等待、编排层的调度边界）会立即中止。
-- **不保证** ``execute()`` 在 deadline 当刻返回：按品种并行调度用的
-  ``ThreadPoolExecutor`` 上下文退出时会等所有兄弟线程各自跑到下一个检查点，
-  deadline 是「开始解绑」的时刻而非「已经返回」的时刻。
-- **不保证**能中断渠道 SDK 内部的阻塞或死循环——那里没有我们的检查点。真要覆盖这种
-  情况，只能靠进程级隔离与强杀。
-- **不覆盖**执行器构造与连接建立阶段：计时零点在 :meth:`reset_for_execute`，
-  而它在 ``execute()`` 内、连接就绪之后才被调用。
+超时从连接完成后的 reset_for_execute 单调时刻起算。Rust 停止派发新意图，
+既有 SDK 调用仍需回收回执。人工终止可指定撤挂单，硬超时保留恢复证据。
 """
 
 from __future__ import annotations
@@ -45,23 +19,21 @@ from axile.domain.execution import (
     ExecutionTerminateMode,
 )
 from axile.executor.abstract_executor.support import _coerce_int
-from axile.executor.account_control.decorators import run_controlled_call
 from axile.executor.account_control.models import (
     AccountControlCounterDeltaWrite,
     AccountControlEventWrite,
 )
-from axile.executor.algorithms.utils import clock_now
+from axile.executor.algorithms.utils.clock import clock_monotonic,clock_now
 from axile.executor.audit import ExecutionAuditSink
-from axile.executor.execution_query_runtime import ExecutionQueryRuntime
 from axile.executor.termination import (
     TERMINATION_TRIGGER_DISCONNECT,
     TERMINATION_TRIGGER_EXTERNAL_ORDER,
     TERMINATION_TRIGGER_OPERATOR,
     TERMINATION_TRIGGER_TIMEOUT,
+    ExecutionSignal,
     ExecutionTerminated,
     ExecutionTerminationController,
     termination_ack_now,
-    wait_or_terminate,
 )
 
 if TYPE_CHECKING:
@@ -117,6 +89,7 @@ class ExecutionRuntime:
         self.logger = owner.logger
         self.bindings = bindings
         self.start_time = clock_now()
+        self._started = clock_monotonic()
         # 默认 0（不启用）：只有 execute() 里的 reset_for_execute 会装入真实额度，
         # 因此绕过 execute() 直接构造 runtime 的路径（测试、只读查询）天然不受 deadline 影响。
         self.execution_timeout = 0
@@ -124,10 +97,9 @@ class ExecutionRuntime:
         self.audit_context: AuditContext = dict(bindings.audit_context)
         self.audit_sequence = count(1)
         self._connection_failure: str | None = None
-        self._wake = threading.Event()
+        self._wake = ExecutionSignal()
         self._deadline_acked_at: str | None = None
         self._deadline_ack_lock = threading.Lock()
-        self._execution_query_runtime = owner._build_execution_query_runtime()
 
     def sync_bindings(self, bindings: ExecutionRuntimeBindings | None = None) -> None:
         """将最新 bindings 同步到当前 runtime."""
@@ -151,15 +123,15 @@ class ExecutionRuntime:
         二者共同构成 deadline，分开设置会留出「新执行的起点配旧执行的额度」的窗口。
         """
         self.start_time = clock_now(tz=self.start_time.tzinfo)
+        self._started = clock_monotonic()
         self.execution_timeout = int(execution_timeout)
         self.memory = {}
         with self._deadline_ack_lock:
             self._deadline_acked_at = None
-        self._execution_query_runtime = self.owner._build_execution_query_runtime()
 
     def elapsed_seconds(self) -> float:
         """返回当前 execution 已耗时秒数."""
-        return (clock_now(tz=self.start_time.tzinfo) - self.start_time).total_seconds()
+        return clock_monotonic() - self._started
 
     @property
     def account_control_guard(self) -> AccountControlGuard | None:
@@ -176,50 +148,6 @@ class ExecutionRuntime:
         """当前 runtime 绑定的 execution 审计输出 sink."""
         return self.bindings.audit_sink
 
-    def get_execution_query_runtime(self) -> ExecutionQueryRuntime:
-        """返回当前 runtime 持有的 execution 共享查询运行时."""
-        return self._execution_query_runtime
-
-    def run_controlled_shared_fetch[R](
-        self,
-        *,
-        operation: str,
-        shared_query_key: tuple[str, ...],
-        query_scope: str,
-        fetcher: Callable[[], R],
-        symbol: str | None = None,
-        metadata: Mapping[str, object] | None = None,
-        success_outcome: str = "fetched",
-    ) -> R:
-        """执行 execution 内部共享查询，并仅对真实 leader fetch 记一次账户控制事件."""
-        resolved_metadata: dict[str, object] = {
-            "operation": operation,
-            "shared_query_key": "::".join(shared_query_key),
-            "query_scope": query_scope,
-        }
-        execution_id = getattr(self.account_control_guard, "execution_id", None)
-        if execution_id is not None:
-            resolved_metadata["execution_id"] = str(execution_id)
-        if metadata is not None:
-            resolved_metadata.update({str(key): value for key, value in metadata.items()})
-
-        return run_controlled_call(
-            guard=self.account_control_guard,
-            operation=operation,
-            symbol=symbol,
-            metadata=resolved_metadata,
-            call=fetcher,
-            success_outcome=success_outcome,
-        )
-
-    def get_pending_orders_for_execution(self, symbol: str) -> list[UnifiedOrder]:
-        """execution-internal 挂单查询入口."""
-        return self._execution_query_runtime.get_pending_orders_for_symbol(symbol)
-
-    def query_trades_for_execution(self, symbol: str, order_id: str) -> list[TradeRecord]:
-        """execution-internal 成交查询入口."""
-        return self._execution_query_runtime.get_trades_for_order(symbol, order_id)
-
     def export_account_control_records(
         self,
     ) -> tuple[list[AccountControlCounterDeltaWrite], list[AccountControlEventWrite]]:
@@ -229,26 +157,17 @@ class ExecutionRuntime:
             return [], []
         return guard.flush_records()
 
+    @property
+    def deadline(self)->float|None:
+        """从同一个单调时钟起点给引擎和外部调用划定截止时间。"""
+        return self._started+self.execution_timeout if self.execution_timeout>0 else None
+
     def deadline_remaining_seconds(self) -> float | None:
-        """
-        返回距离本次 execution 总超时的剩余秒数.
-
-        Returns
-        -------
-        float | None
-            剩余秒数（可为负，表示已超时）；未启用 deadline 时返回 ``None``。
-
-        Notes
-        -----
-        返回剩余量而非布尔值，是为了让 :meth:`sleep_or_terminate` 能把片间等待钳到
-        deadline 之内——只有布尔值拿不到钳制所需的时长。
-        """
-        if self.execution_timeout <= 0:
-            return None
-        return float(self.execution_timeout) - self.elapsed_seconds()
+        deadline=self.deadline
+        return None if deadline is None else deadline-clock_monotonic()
 
     @property
-    def wake_event(self) -> threading.Event:
+    def wake_event(self) -> ExecutionSignal:
         """有人工终止控制器时复用同一个等待事件。"""
         controller = self.termination_controller
         return controller.cancel_event if controller is not None else self._wake
@@ -299,7 +218,7 @@ class ExecutionRuntime:
 
         # 总超时是硬中断，不是「有序收尾」：它要防的就是渠道挂死，若还要等撤单往返回话，
         # 兜底本身就被架在了它要兜的东西上——渠道真卡住时 deadline 也跟着卡住。
-        # 因此报 graceful，让 ExecutionSession 跳过撤单直接抛出；残留挂单交由下一次执行
+        # 因此报 graceful，让执行引擎跳过撤单直接抛出；残留挂单交由下一次执行
         # 开工前的 cancel_all_orders 清理，或按审计里的订单号人工处理。
         return _ActiveTermination(
             trigger=TERMINATION_TRIGGER_TIMEOUT,
@@ -508,34 +427,4 @@ class ExecutionRuntime:
             reason_code="COMMON.EXECUTION_TERMINATION_ACKED",
             symbol=symbol,
             details={"termination": termination_details},
-        )
-
-    def sleep_or_terminate(self, seconds: float, symbol: str | None = None) -> None:
-        """协作式等待：睡满 ``seconds``，或在收到 terminate 请求 / 触及总超时时立即中断.
-
-        用于算法片间等待，替代纯阻塞 ``clock.sleep``。等待期间若 ``cancel_event``
-        被置位，则立即唤醒并交由 :meth:`handle_termination_checkpoint` 记录 ACK、
-        执行 ``cancel_pending`` 收尾并抛出 :class:`ExecutionTerminated`，从而让终止
-        在片间即时生效，而非睡满整个间隔才被观测。
-
-        启用 deadline 时，等待时长会被钳到剩余额度以内，并在醒来后重新过一次检查点，
-        避免「一个长片间隔把总超时整段睡过去」。
-
-        Parameters
-        ----------
-        seconds : float
-            期望等待的秒数；``<= 0`` 时不等待。
-        symbol : str | None, optional
-            当前检查点所属品种，用于审计事件标注。
-
-        Raises
-        ------
-        ExecutionTerminated
-            调用时已收到 terminate 请求或已超时，或在等待期间发生上述任一情况。
-        """
-        wait_or_terminate(
-            seconds,
-            deadline_remaining=self.deadline_remaining_seconds(),
-            cancel_event=self.wake_event,
-            checkpoint=lambda: self.handle_termination_checkpoint(symbol),
         )

@@ -9,6 +9,8 @@ from typing import TYPE_CHECKING, Any
 from axile.common.serialization import to_payload
 from axile.executor.account_control.models import AccountControlBucketType, AccountControlScopePolicy
 
+from axile.executor.account_control.quota_state import AccountControlQueuedRequest
+
 if TYPE_CHECKING:
     from axile.executor.account_control.guard import AccountControlEvaluationContext, AccountControlGuard
 
@@ -81,19 +83,13 @@ def render_guard_snapshot(guard: AccountControlGuard) -> dict[str, Any]:
     context = guard._current_context() if guard.policy is not None else None
     policy = None if guard.policy is None else to_payload(guard.policy, mode="json")
     rows: list[dict[str, Any]] = []
+    state=guard._quota_state
+    waiting=[AccountControlQueuedRequest(*q) for q in state.quota.waiting()]
     if guard.policy is not None:
         assert context is not None
-        operations = (
-            set(guard.policy.operations)
-            | {key[3] for key in guard._account_counters}
-            | {key[2] for key in guard.baseline.account_counts}
-            | {"place_order", "cancel_order"}
-        )
-        symbols = {key[1] for key in guard._symbol_counters} | {key[0] for key in guard.baseline.symbol_counts}
-        if guard._quota_state is not None:
-            operations |= {key[3] for key in guard._quota_state.account_counts}
-            symbols |= {key[1] for key in guard._quota_state.symbol_counts}
-        symbols |= {q.symbol for q in guard._wait_queue if q.symbol is not None}
+        operations,symbols=state.quota.names()
+        operations |= set(guard.policy.operations) | {"place_order","cancel_order"}
+        symbols |= {q.symbol for q in waiting if q.symbol is not None}
         for operation in sorted(operations):
             op = guard.policy.operation(operation)
             rows.extend(
@@ -121,9 +117,9 @@ def render_guard_snapshot(guard: AccountControlGuard) -> dict[str, Any]:
             "priority": q.priority,
             "entered_at_ms": q.entered_at_ms,
             "waited_ms": max(0, (now_ms or q.entered_at_ms) - q.entered_at_ms),
-            **guard._monitor_waits.get(q.seq, {"kind": "queue", "hits": []}),
+            **state.monitor_waits.get(q.seq, {"kind": "queue", "hits": []}),
         }
-        for q in sorted(guard._wait_queue, key=lambda q: (q.priority, q.seq))[:100]
+        for q in waiting[:100]
     ]
     return {
         "account_id": guard.account_id,
@@ -141,7 +137,7 @@ def render_guard_snapshot(guard: AccountControlGuard) -> dict[str, Any]:
         "actual_fingerprint": policy_fingerprint(policy),
         "rules": rows,
         "waiting": queue,
-        "waiting_total": len(guard._wait_queue),
+        "waiting_total": len(waiting),
         "records": [to_payload(event, mode="json") for event in reversed(guard._events)],
         "quota_warnings": [to_payload(warning, mode="json") for warning in guard._quota_warnings.values()],
     }

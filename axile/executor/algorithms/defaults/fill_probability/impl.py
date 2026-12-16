@@ -7,14 +7,8 @@ from typing import Annotated
 from msgspec import Meta
 
 from axile.executor.algorithms.common.arrival_execution import ArrivalLimits, run_limits
-from axile.executor.algorithms.core.base import (
-    ALL_ORDER_PARAM_MODELS,
-    AlgorithmInput,
-    AlgorithmResult,
-    ExecutorProtocol,
-    register_algorithm,
-)
-from axile.executor.models.unified_price import UnifiedPriceData
+from axile.executor.algorithms.core.base import ALL_ORDER_PARAM_MODELS,register_algorithm
+from axile.executor.algorithms.core.context import AlgorithmContext,Quote
 
 
 @dataclass(kw_only=True)
@@ -28,7 +22,7 @@ class FillProbabilityParams(ArrivalLimits):
 
 
 def choose_price(
-    quote: UnifiedPriceData, buy: bool, tick: float, seconds: float, params: FillProbabilityParams
+    quote: Quote, buy: bool, tick: float, seconds: float, params: FillProbabilityParams
 ) -> float:
     """以立即吃单为基准，对候选限价比较预计节省的跳数。"""
     own, opposite = (quote.bids[0], quote.asks[0]) if buy else (quote.asks[0], quote.bids[0])
@@ -55,13 +49,11 @@ def choose_price(
     label="成交概率限价",
     description="按距离与可等待时间估计成交概率，比较等候收益和未成交代价。",
 )
-def fill_probability(executor: ExecutorProtocol, inputs: AlgorithmInput) -> AlgorithmResult:
+async def fill_probability(ctx: AlgorithmContext) -> None:
     """以成交概率选择首笔限价，截止前按价格保护补量。"""
-    params = inputs.params
-    if not isinstance(params, FillProbabilityParams):
-        raise TypeError("FILL-PROBABILITY 参数类型不匹配")
+    params: FillProbabilityParams = ctx.params
 
-    def price(quote: UnifiedPriceData, buy: bool, tick: float, wait: float) -> float:
+    def price(quote: Quote, buy: bool, tick: float, wait: float) -> float:
         return choose_price(quote, buy, tick, wait, params)
 
-    return run_limits("FILL-PROBABILITY", executor, inputs, params, price)
+    await run_limits(ctx,price)

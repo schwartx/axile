@@ -1,285 +1,16 @@
-"""
-交易算法模块.
+"""异步执行策略注册表。"""
 
-提供函数式的交易算法实现，支持通过装饰器注册新算法。
-所有执行器均实现统一的 ExecutorProtocol 协议。
-"""
-
+from collections.abc import Awaitable,Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Callable, Literal, Protocol, overload, runtime_checkable
+from inspect import iscoroutinefunction
+from typing import Literal
 
 from axile.common.order_param_model import OrderParamModel
 from axile.common.serialization import parameter_schema, to_payload
-from axile.common.trade_channel import TradeChannel
-from axile.executor.market_data_validation import MarketDataPurpose
-from axile.executor.models.execution_result import AlgorithmResult
-from axile.executor.models.unified_account_assets import PositionQuantities, UnifiedAccountAssets
-from axile.executor.models.unified_callback import (
-    OrderUpdateCallback,
-    PriceDataCallback,
-    TradeRecordCallback,
-)
-from axile.executor.models.unified_order import OrderDirection, OrderType, TradeRecord, UnifiedOrder
-from axile.executor.models.unified_price import UnifiedPriceData
-
-if TYPE_CHECKING:
-    from contextlib import AbstractContextManager
-
-    from axile.server._native._simulation import AccountLedger
+from axile.executor.algorithms.core.context import AlgorithmContext
 
 
-@runtime_checkable
-class LoggerProtocol(Protocol):
-    """执行器和算法共用的 Loguru 兼容日志协议."""
-
-    @overload
-    def debug(self, __message: str, *args: object, **kwargs: object) -> None:
-        pass
-
-    @overload
-    def debug(self, __message: object) -> None:
-        pass
-
-    @overload
-    def info(self, __message: str, *args: object, **kwargs: object) -> None:
-        pass
-
-    @overload
-    def info(self, __message: object) -> None:
-        pass
-
-    @overload
-    def warning(self, __message: str, *args: object, **kwargs: object) -> None:
-        pass
-
-    @overload
-    def warning(self, __message: object) -> None:
-        pass
-
-    @overload
-    def error(self, __message: str, *args: object, **kwargs: object) -> None:
-        pass
-
-    @overload
-    def error(self, __message: object) -> None:
-        pass
-
-    @overload
-    def exception(self, __message: str, *args: object, **kwargs: object) -> None:
-        pass
-
-    @overload
-    def exception(self, __message: object) -> None:
-        pass
-
-
-@dataclass(slots=True, frozen=True)
-class AlgorithmInput:
-    """算法层可见的单品种输入.
-
-    该对象由通用执行层在 planning 阶段生成。
-    算法只消费已经规划好的目标数量与当前品种配置，
-    不再直接依赖 `UnifiedStandardInput`。
-    """
-
-    symbol: str
-    target_volume: int | float
-    trade_rule: dict[str, object]
-    params: object | None = None
-
-
-@runtime_checkable
-class ExecutorProtocol(Protocol):
-    """执行器协议.
-
-    定义算法可见的 symbol 级执行会话接口。
-    算法通过此协议与当前品种的执行上下文交互。
-    """
-
-    @property
-    def ledger(self) -> "AccountLedger | None":
-        """当前账户共享的委托、成交和持仓账本。"""
-        ...
-
-    @property
-    def channel_type(self) -> TradeChannel:
-        """当前执行会话所属交易渠道."""
-        ...
-
-    @property
-    def order_param_model(self) -> OrderParamModel:
-        """当前渠道的订单参数模型(未声明时为 UNKNOWN)."""
-        ...
-
-    @property
-    def symbol(self) -> str:
-        """当前执行会话绑定的品种代码."""
-        ...
-
-    def get_current_volume(self, account_assets: UnifiedAccountAssets) -> float:
-        """获取当前品种的净持仓数量（支持小数精度）."""
-        ...
-
-    def plan_close_orders(self, direction: OrderDirection, volume: float) -> list[tuple[float, dict[str, object]]]:
-        """按账户规则和渠道能力生成当前合约的平仓计划。"""
-        ...
-
-    def execution_book(self) -> "AbstractContextManager[tuple[AccountLedger, str]]":
-        """返回渠道保护下的账户账本与执行身份。"""
-        ...
-
-    def read_position(self) -> PositionQuantities | None:
-        """读取当前合约的持仓数量，未确认时不能下单。"""
-        ...
-
-    def place_order(
-        self,
-        direction: OrderDirection,
-        order_type: OrderType,
-        volume: float,
-        price: float = 0,
-        *,
-        market_data: UnifiedPriceData | None = None,
-        market_data_purpose: MarketDataPurpose | None = None,
-        quote_price: Callable[[UnifiedPriceData], float] | None = None,
-        **kwargs: object,
-    ) -> UnifiedOrder:
-        """下单，可显式携带行情证据并要求按盘口用途校验。"""
-        ...
-
-    def get_pending_orders(self) -> list[UnifiedOrder]:
-        """获取未完成订单."""
-        ...
-
-    def refresh_pending_orders(self) -> None:
-        """刷新挂单，不导出整批委托。"""
-        ...
-
-    def refresh_trades(self, order_id: str) -> None:
-        """补查并登记指定订单的成交。"""
-        ...
-
-    def query_trades(self, order_id: str) -> list[TradeRecord]:
-        """获取指定订单的成交明细."""
-        ...
-
-    def is_termination_requested(self) -> bool:
-        """当前 execution 是否已收到 terminate 请求."""
-        ...
-
-    def get_termination_mode(self) -> str | None:
-        """读取当前 terminate 模式."""
-        ...
-
-    def handle_termination_checkpoint(self) -> None:
-        """在算法检查点响应 terminate 请求."""
-        ...
-
-    def sleep_or_terminate(self, seconds: float) -> None:
-        """协作式片间等待：睡满 ``seconds``，或收到 terminate 请求时立即中断并抛出."""
-        ...
-
-    @property
-    def logger(self) -> LoggerProtocol:
-        """日志记录器."""
-        ...
-
-    @property
-    def audit_context(self) -> dict[str, Any]:
-        """当前执行的审计上下文."""
-        ...
-
-    def set_audit_context(self, context: dict[str, Any]) -> None:
-        """设置当前执行的审计上下文."""
-        ...
-
-    def next_audit_seq(self) -> int:
-        """获取下一个单调递增的审计序号."""
-        ...
-
-    def register_order_audit_metadata(self, order_id: str, metadata: dict[str, Any]) -> None:
-        """为订单附加审计元数据."""
-        ...
-
-    def get_order_audit_metadata(self, order_id: str) -> dict[str, Any]:
-        """读取订单关联的审计元数据."""
-        ...
-
-    def emit_audit_event(
-        self,
-        *,
-        event_type: object,
-        status: object,
-        reason_family: object,
-        reason_code: str,
-        symbol: str | None = None,
-        intent_id: str | None = None,
-        order_id: str | None = None,
-        client_order_id: str | None = None,
-        ts_exchange: str | None = None,
-        seq: int | None = None,
-        details: dict[str, object] | None = None,
-        audit_context: dict[str, Any] | None = None,
-    ) -> bool:
-        """为当前执行持久化一条审计事件."""
-        ...
-
-    def get_account_assets(self) -> UnifiedAccountAssets:
-        """获取账户资产."""
-        ...
-
-    def market_data_error(
-        self, quote: UnifiedPriceData | None, *, purpose: MarketDataPurpose = "order", now: float | None = None
-    ) -> str | None:
-        """检查行情是否足以用于本次定量或报价。"""
-        ...
-
-    def get_market_data(self) -> UnifiedPriceData | None:
-        """获取当前品种的市场数据快照."""
-        ...
-
-    def get_tick_size(self) -> float | None:
-        """获取当前品种的最小价格变动单位."""
-        ...
-
-    def get_min_notional(self) -> float | None:
-        """获取当前品种下单的最小名义价值（单位为计价货币）；渠道未知时返回 ``None``."""
-        ...
-
-    def register_order_callback(self, callback: OrderUpdateCallback) -> None:
-        """注册订单更新回调函数."""
-        ...
-
-    def register_price_callback(self, callback: PriceDataCallback, *, bind_order_context: bool = True) -> None:
-        """注册行情回调；纯统计可关闭隐式下单报价上下文，避免深拷贝盘口。"""
-        ...
-
-    def register_trade_callback(self, callback: TradeRecordCallback) -> None:
-        """注册成交记录回调函数."""
-        ...
-
-    def unregister_order_callback(self, callback: OrderUpdateCallback) -> None:
-        """注销订单更新回调函数."""
-        ...
-
-    def unregister_price_callback(self, callback: PriceDataCallback) -> None:
-        """注销价格数据回调函数."""
-        ...
-
-    def unregister_trade_callback(self, callback: TradeRecordCallback) -> None:
-        """注销成交记录回调函数."""
-        ...
-
-    def is_monitoring(self) -> bool:
-        """检查 WebSocket 是否正在监控."""
-        ...
-
-    def cancel_order(self, order_id: str) -> bool:
-        """提交撤单；True 不代表终态，明确未发送且禁止撤单时抛出 CancelNotAllowedError。"""
-        ...
-
-
-AlgorithmFunc = Callable[[ExecutorProtocol, AlgorithmInput], AlgorithmResult]
+AlgorithmFunc = Callable[[AlgorithmContext], Awaitable[None]]
 
 AlgorithmSlot = Literal["trade", "empty"]
 """算法可用槽位：``trade`` 为主交易（调仓到目标），``empty`` 为清仓（目标清空时平仓）."""
@@ -400,6 +131,8 @@ def register_algorithm(
     """
 
     def decorator(func: AlgorithmFunc) -> AlgorithmFunc:
+        if not iscoroutinefunction(func):
+            raise TypeError(f"{name} 需要 async def main(ctx) 形式的算法")
         resolved_description = description
         if resolved_description is None:
             docstring = (func.__doc__ or "").strip()
@@ -503,42 +236,13 @@ def get_algorithm_metadata(name: str) -> AlgorithmMetadata:
     return _algorithm_registry[name]
 
 
-def resolve_algorithm(
-    name: str,
-    executor: ExecutorProtocol,
-) -> AlgorithmFunc:
-    """
-    根据算法名称解析算法函数，并校验渠道兼容性。
-
-    Parameters
-    ----------
-    name : str
-        算法名称。
-    executor : ExecutorProtocol
-        当前执行器会话。
-
-    Returns
-    -------
-    AlgorithmFunc
-        通过兼容性校验后的算法函数。
-
-    Raises
-    ------
-    ValueError
-        算法不存在，或当前渠道不在算法支持范围内时抛出。
-    """
-    _ensure_algorithms_loaded()
-    if name not in _algorithm_registry:
-        raise ValueError(f"未找到算法: {name}")
-
-    meta = _algorithm_registry[name]
-
-    if meta.channels is not None:
-        channel = getattr(executor, "channel_type", None)
-        if channel is not None and channel not in meta.channels:
-            supported = sorted(meta.channels)
-            raise ValueError(f"算法 {name} 不支持渠道 {channel}，仅支持: {supported}")
-
+def resolve_algorithm(name: str, channel: str, model: OrderParamModel) -> AlgorithmFunc:
+    """解析插件并按渠道和委托参数模型检查能力。"""
+    meta = get_algorithm_metadata(name)
+    if meta.channels is not None and channel not in meta.channels:
+        raise ValueError(f"算法 {name} 不支持渠道 {channel}，仅支持 {sorted(meta.channels)}")
+    if meta.order_param_models is not None and model.value not in meta.order_param_models:
+        raise ValueError(f"算法 {name} 不支持委托模型 {model.value}")
     return meta.func
 
 

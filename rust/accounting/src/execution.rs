@@ -5,7 +5,6 @@ use std::collections::{HashMap, HashSet};
 pub type Dispatch = (Option<f64>, bool, bool);
 pub type Evidence = (String, String, String, f64, f64, String);
 pub type Positions = HashMap<String, f64>;
-pub type Slice = (f64, f64, f64, Option<&'static str>);
 
 #[derive(Default)]
 pub struct Recovery {
@@ -67,7 +66,7 @@ impl SymbolExecution {
         }
     }
 
-    fn target(&self) -> Option<f64> {
+    pub(crate) fn target(&self) -> Option<f64> {
         if let Some(plan) = &self.futures {
             let (long, short) = plan.legs.front().map_or(plan.target, |leg| leg.2);
             Some(long - short)
@@ -376,6 +375,15 @@ impl Resident {
             .filter(|o| o.token == token)
             .ok_or_else(|| runtime("委托占用已失效"))?;
         self.validate_reservation(symbol, order)?;
+        if order.sending {return Err(runtime("委托已经开始发送"));}
+        if let Some((id,expected))=self.replacement_basis(symbol){
+            let key=(symbol.to_owned(),id);
+            let (filled,remaining)=self.account.replacement(&key).ok_or_else(||runtime("原委托未核清"))?;
+            if !same_fill(filled,expected) || (order.qty>remaining && !same_fill(order.qty,remaining)){
+                return Err(runtime("原委托成交已变化或可补数量不足"));
+            }
+            self.account.orders[&key].write().replaced+=order.qty;
+        }
         self.session
             .execution
             .symbols
@@ -386,6 +394,11 @@ impl Resident {
             ..order
         });
         Ok(())
+    }
+    pub(crate) fn release_replacement(&mut self,symbol:&str,qty:f64){
+        if let Some((id,_))=self.replacement_basis(symbol){
+            self.account.orders[&(symbol.to_owned(),id)].write().replaced-=qty;
+        }
     }
     pub fn finish_send(
         &mut self,
@@ -411,99 +424,10 @@ impl Resident {
             self.recovery.unknown.insert(symbol.into());
             self.invalidate_orders("发送结果未知，等待柜台核对".into());
             return Ok(true);
+        } else if order.sending {
+            self.release_replacement(symbol,order.qty);
         }
         Ok(false)
-    }
-}
-
-pub fn remaining(buy: bool, target: f64, limit: f64, current: f64) -> f64 {
-    let distance = |goal: f64| if buy { goal - current } else { current - goal };
-    distance(target).min(distance(limit)).max(0.)
-}
-
-pub fn reduce_only(buy: bool, current: f64, volume: f64) -> bool {
-    (if buy { -current } else { current }) >= volume && volume > 0.
-}
-
-pub type Intent = (bool, f64, f64, bool);
-impl crate::tracking::Scope {
-    pub fn live_outcome(
-        &self,
-        book: &Resident,
-        symbol: &str,
-        execution: &str,
-        target: f64,
-    ) -> LedgerResult<(f64, Outcome)> {
-        let net = book
-            .execution_position(symbol, Some(execution))?
-            .map_or(f64::NAN, |p| p.0);
-        Ok((net, self.outcome(net, target)))
-    }
-
-    pub fn prepare_live_order(
-        &self,
-        book: &Resident,
-        symbol: &str,
-        execution: &str,
-        request: Request,
-        children: HashSet<String>,
-    ) -> LedgerResult<Option<(f64, f64, bool, bool)>> {
-        let position = book
-            .execution_position(symbol, Some(execution))?
-            .ok_or_else(|| crate::resident::invalid("持仓尚未确认"))?;
-        let before = self.before_split(position.0, &children)?;
-        Ok(self.prepare_order(before, request, children))
-    }
-
-    pub fn plan_live_slice(
-        &self,
-        book: &Resident,
-        symbol: &str,
-        execution: &str,
-        intent: Intent,
-    ) -> LedgerResult<Option<Slice>> {
-        let position = book
-            .execution_position(symbol, Some(execution))?
-            .ok_or_else(|| crate::resident::invalid("持仓尚未确认"))?;
-        Ok(self.plan_slice(position, intent, book.opening_leg(symbol, intent.0)))
-    }
-
-    pub fn plan_slice(
-        &self,
-        positions: crate::resident::PositionQuantities,
-        intent: Intent,
-        open: bool,
-    ) -> Option<Slice> {
-        let (buy, target, limit, directional) = intent;
-        let (net, long, short, _, _) = positions;
-        let current = self.position(net, buy, !directional, HashSet::new())?;
-        let remaining = remaining(buy, target, limit, current);
-        let opposite = if open {
-            0.
-        } else if directional {
-            (if buy { -current } else { current }).max(0.)
-        } else if buy {
-            short
-        } else {
-            long
-        };
-        let side = if open {
-            Some("open")
-        } else if opposite > 0. {
-            Some(if buy { "SHORT" } else { "LONG" })
-        } else {
-            None
-        };
-        Some((
-            current,
-            remaining,
-            if opposite > 0. {
-                opposite.min(remaining)
-            } else {
-                remaining
-            },
-            side,
-        ))
     }
 }
 
@@ -617,7 +541,7 @@ impl Resident {
 pub struct Reservation {
     token: u64,
     buy: bool,
-    qty: f64,
+    pub(crate) qty: f64,
     opening: bool,
     split: Option<bool>,
     pub(crate) sending: bool,
@@ -647,28 +571,6 @@ impl Resident {
             .is_some_and(|leg| leg.0 == buy && leg.1 == "open")
     }
 }
-pub type Request = (bool, f64, f64, Option<f64>, f64, f64);
-impl crate::tracking::Scope {
-    pub fn prepare_order(
-        &self,
-        current: f64,
-        request: Request,
-        skip: HashSet<String>,
-    ) -> Option<(f64, f64, bool, bool)> {
-        let (buy, quantity, target, limit, price, minimum) = request;
-        let position = self.position(current, buy, limit.is_none(), skip)?;
-        let qty = limit.map_or(quantity, |goal| {
-            quantity.min(remaining(buy, target, goal, position))
-        });
-        if qty <= 0. {
-            return None;
-        }
-        let below = minimum > 0. && price > 0. && qty * price < minimum;
-        let reduce = below && reduce_only(buy, position, qty);
-        Some((position, qty, reduce, below && !reduce))
-    }
-}
-
 pub type Outcome = (Option<f64>, Option<bool>, bool, bool, bool, bool);
 pub fn outcome(start: f64, final_qty: f64, target: Option<f64>, orders: &[Evidence]) -> Outcome {
     let terminal = orders.iter().all(|o| crate::activity::terminal(&o.5));
@@ -699,7 +601,9 @@ impl Resident {
         if let Some(token) = token {
             self.finish_send(symbol, token, Some(row.0 .1.clone()), false)?;
         }
-        self.report(row, None, false, true, sampled)?;
+        let key=row.0.clone();
+        self.report(row,None,false,true,sampled)?;
+        if let Some(o)=self.account.orders.get(&key){o.write().submitted=true;}
         Ok(())
     }
 }

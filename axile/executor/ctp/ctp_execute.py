@@ -103,7 +103,7 @@ from axile.executor.ctp_product_sessions import (
 )
 from axile.executor.ctp_query_wait import QueryIdleClock
 from axile.executor.execution_engine import ExecutionEngine
-from axile.executor.futures_order_intent import is_close_intent, single_close_offset
+from axile.executor.futures_order_intent import is_close_intent
 from axile.executor.instrument_catalog import catalog_deadline, catalog_remaining
 from axile.executor.instrument_catalog_records import EXCHANGES, Instrument, InstrumentRecord, from_ctp
 from axile.executor.market_data_validation import (
@@ -141,7 +141,7 @@ from axile.executor.order_volume_limits import (
 from axile.executor.quote_diagnostics import QuoteDiagnostics
 from axile.executor.replay import capture_command_receipt, capture_receipt
 from axile.executor.session_closed import COMMON_SESSION_CLOSED, SESSION_CLOSED_MESSAGE
-from axile.executor.termination_cleanup import cleanup_query_allowed
+from axile.executor.termination_cleanup import cleanup_query_allowed,cleanup_timeout
 from axile.executor.trading_calendar import CHINA_CALENDAR_ID, ShinnyTradingCalendar
 from axile.server._native import _core
 
@@ -254,12 +254,13 @@ def _session_block_message(reason_code: str) -> str:
 class CtpExecutionEngine(ExecutionEngine):
     """CTP 的品种时段筛选与 scoped cancel 编排器。"""
 
+    prechecked=True
+
     @override
-    def _needs_order_check(self, dispatch: bool) -> bool:
+    def _check_orders(self) -> None:
         self._owner.handle_termination_checkpoint()
         if cast("CTPExecutor", self._owner)._idle_position_version() is None:
             raise CtpRequestError("规划后出现未决委托或成交，请重新执行")
-        return False
 
     def _symbol_session_block(self, symbol: str) -> tuple[str, str] | None:
         reason_code = cast("CTPExecutor", self._owner)._get_ctp_session_block_reason(symbol)
@@ -274,7 +275,6 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
     """直接持有 OpenCTP API 的统一执行器。"""
 
     _catalog_requires_specs = True
-    supports_quote_at_send = True
     order_submission_recorder: OrderSubmissionRecorder | None = None
 
     def __init__(self, channel_type: TradeChannel, account_config: AccountConfig | None = None) -> None:
@@ -383,7 +383,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
                 execution_error=f"{name}请求未受理，返回码 {code}",
             )
 
-    def _call_trader_request(self, name, req, *, before_send=None, quote_price=None, replacement=None) -> int:
+    def _call_trader_request(self, name, req, *, before_send=None) -> int:
         """直接发送一次 TraderApi 请求，不附加账户控制或适配层重试。"""
         if hasattr(req, "InstrumentID"):
             validate_instrument(
@@ -392,19 +392,19 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             )
         guard = getattr(self._catalog_query_state, "guard", None) or self.get_account_control_guard()
         rid = self._next_id()
-        scope = self._trader_send_scope(name, req, rid, guard, before_send, quote_price, replacement)
-        if quote_price is None:
-            with scope:
-                code = self._invoke_trader_request(name, req, rid, guard)
+        scope = self._trader_send_scope(name,req,rid,guard,before_send)
+        if name=="ReqOrderInsert":
+            # 先落待发记录，进入发送临界区后复核策略报价及最新持仓。
+            code=self._invoke_trader_request(name,req,rid,guard,send_scope=scope)
         else:
-            # 待发送记录落盘时释放交易锁，让行情回调能够发布新盘口。
-            code = self._invoke_trader_request(name, req, rid, guard, send_scope=scope)
+            with scope:
+                code=self._invoke_trader_request(name,req,rid,guard)
         if code == 0:
             return rid
         if name == "ReqOrderInsert":
             with self._lock:
                 order_id = self._submitted_order_id(req)
-                self.ledger.not_sent((str(req.InstrumentID), order_id), replacement[0] if replacement else None)
+                self.ledger.not_sent((str(req.InstrumentID), order_id))
         self._control_request_result(rid, "broker_sync_rejected", {"return_code": code})
         meanings = {
             -1: "网络连接失败",
@@ -453,7 +453,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         return stable_order_id(self._trading_day, self._front_id, self._session_id, str(getattr(req, "OrderRef", "")))
 
     @contextmanager
-    def _trader_send_scope(self, name, req, rid, guard, before_send, quote_price, replacement):
+    def _trader_send_scope(self, name, req, rid, guard, before_send):
         """在原生调用期间持有会话锁；延后定价在待发送记录落盘后进行。"""
         with self._lock:
             self._require_active_connection()
@@ -461,16 +461,10 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
                 self._catalog_checkpoint()
             if name in {"ReqOrderInsert", "ReqExecOrderInsert", "ReqOptionSelfCloseInsert"}:
                 symbol = str(req.InstrumentID)
-                if quote_price is None:
-                    self._require_new_order_ready(symbol)
-                else:
-                    self._require_new_order_ready(symbol, require_quote=False)
-                if name == "ReqOrderInsert":
-                    if quote_price is None:
-                        self._validate_order_quote(symbol, req.LimitPrice, req.OrderPriceType)
-                    else:
-                        self._require_order_session(symbol)
-                        req.LimitPrice = self._price_order_at_send(symbol, quote_price)
+                self._require_new_order_ready(symbol)
+                if name=="ReqOrderInsert":
+                    self._require_order_session(symbol)
+                    self._validate_order_quote(symbol,req.LimitPrice,req.OrderPriceType)
             elif name in {"ReqOrderAction", "ReqExecOrderAction", "ReqOptionSelfCloseAction"}:
                 self._require_session_ready()
             if before_send is not None:
@@ -479,7 +473,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             if name == "ReqOrderInsert":
                 order_id = self._submitted_order_id(req)
                 validate_order_submission()
-                if not self.ledger.submit((symbol, order_id), req.VolumeTotalOriginal, replacement):
+                if not self.ledger.submit((symbol, order_id), req.VolumeTotalOriginal):
                     raise CtpRequestError("原委托不属于本轮或未核清、补单额度不足或报单编号重复，禁止下单")
             if name in {"ReqExecOrderInsert", "ReqOptionSelfCloseInsert"}:
                 self.ledger.invalidate()
@@ -1325,7 +1319,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         if self._market_status != "ready":
             raise CtpRequestError("CTP 行情会话未就绪")
 
-    def _require_new_order_ready(self, symbol=None, *, require_quote=True):
+    def _require_new_order_ready(self, symbol=None):
         """未归属成交只阻止新增委托，不阻止健康会话撤销已知订单。"""
         self._require_session_ready()
         runtime = self.get_active_execution_runtime()
@@ -1341,7 +1335,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             raise CtpSessionRecoveryRequired("本轮持仓账本失效，禁止新单")
         if self.ledger.ctp_blocked():
             raise CtpRequestError("CTP 存在未归属成交或歧义订单关联，禁止新单")
-        if symbol and require_quote:
+        if symbol:
             self._require_session_ready(symbol)
 
     def _send_stage(self, stage, operation, name, req):
@@ -2320,59 +2314,14 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         ):
             raise ValueError(f"限价 {price} 不符合 tick 或涨跌停")
 
-    def _price_order_at_send(self, symbol, quote_price):
-        quote = self._quotes.get(symbol)
-        self._require_pricing_quote(symbol, quote)
-        assert quote is not None
-        price = quote_price(quote)
-        if not price_in_bounds(
-            price,
-            tick=self.get_tick_size(symbol) or 0.0,
-            lower=quote.extra["lower_limit_price"],
-            upper=quote.extra["upper_limit_price"],
-        ):
-            raise MarketDataUnavailableError(symbol, "限价不符合最小变价单位或涨跌停")
-        self._require_pricing_quote(symbol, quote)
-        return price
-
-    def _require_pricing_quote(self, symbol, quote):
-        checked_at = self.market_data_now()
-        error = (
-            "行情订阅未就绪"
-            if symbol not in self._subscription_acks or symbol in self._subscription_errors
-            else self.market_data_error(quote, now=checked_at)
-        )
-        if error is None:
-            return
-        self.emit_audit_event(
-            event_type=ExecutionEventType.SYMBOL_SKIPPED,
-            status=ExecutionEventStatus.WARNING,
-            reason_family=ExecutionReasonFamily.MARKET_RULE,
-            reason_code=MarketDataUnavailableError.reason_code,
-            symbol=symbol,
-            audit_context=get_order_submission_context(),
-            details={
-                "reason": error,
-                "quote_timestamp": None if quote is None else quote.timestamp,
-                "checked_at": checked_at,
-                "source": None if quote is None else quote.extra.get("source"),
-                "time_basis": None if quote is None else quote.extra.get("time_basis", "exchange"),
-            },
-        )
-        raise MarketDataUnavailableError(symbol, error)
-
     def _new_ref(self):
         with self._lock:
             r = str(self._order_ref)
             self._order_ref += 1
             return r
 
-    def plan_close_orders(
-        self, symbol: str, direction: OrderDirection, volume: float
-    ) -> list[tuple[float, dict[str, object]]]:
-        """使用渠道交易所信息与常驻账本拆分平今、平昨订单。"""
-        exchange = str(getattr(self._instruments.get(symbol), "ExchangeID", ""))
-        return self._plan_futures_close(symbol, direction, volume, exchange)
+    def futures_exchange(self,symbol:str)->str:
+        return str(getattr(self._instruments.get(symbol), "ExchangeID", ""))
 
     def _require_order_session(self, symbol):
         reason_code = self._get_ctp_session_block_reason(symbol)
@@ -2394,16 +2343,9 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         for field in ("offset_flag", "offset"):
             if field in kwargs and kwargs[field] is None:
                 raise CTPInputValidationError(f"开平标志 {field} 不能为 None")
-        quote_price = kwargs.get("quote_price")
-        if quote_price is not None and (not callable(quote_price) or order_type != OrderType.LIMIT):
-            raise CTPInputValidationError("发送前定价仅支持 CTP 限价委托")
         with self._lock:
-            if quote_price is None:
-                self._require_new_order_ready(symbol)
-            else:
-                self._require_new_order_ready(symbol, require_quote=False)
-        if quote_price is None:
-            self._ensure_instrument_symbols([symbol])
+            self._require_new_order_ready(symbol)
+        self._ensure_instrument_symbols([symbol])
         if symbol not in self._instruments:
             raise ValueError(f"未知 CTP 合约: {symbol}")
         trade_rule = kwargs.get("trade_rule")
@@ -2416,17 +2358,14 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             trade_rule=trade_rule if isinstance(trade_rule, dict) else None,
         )
         native_price_type = td.THOST_FTDC_OPT_LimitPrice if order_type == OrderType.LIMIT else ""
-        if quote_price is None:
-            self._validate_order_quote(symbol, price, native_price_type)
+        self._validate_order_quote(symbol, price, native_price_type)
         raw = kwargs.get("offset_flag", kwargs.get("offset"))
         if raw is None:
-            if quote_price is not None:
-                raise CTPInputValidationError("发送前定价要求已确认开平标志")
             raw = "open"
             if is_close_intent(direction, kwargs.get("position_side")):
                 if self.account_orders.execution is None:
                     self.get_account_assets()
-                raw = single_close_offset(self.plan_close_orders(symbol, direction, volume))
+                raw = self._single_close_offset(symbol,direction==OrderDirection.SELL,volume)
         offset = resolve_offset(raw)
         self._require_order_session(symbol)
         c = self._config()
@@ -2449,11 +2388,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             "exchange_id": "",
             "order_sys_id": "",
         }
-        self._call_trader_request(
-            "ReqOrderInsert", r, quote_price=quote_price, replacement=kwargs.get("ctp_replacement")
-        )
-        if quote_price is not None:
-            price = float(getattr(r, "LimitPrice"))
+        self._call_trader_request("ReqOrderInsert", r)
         return UnifiedOrder.create(
             order_id=oid,
             symbol=symbol,
@@ -2657,6 +2592,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         self._dispatch(self._order_callbacks, rejected)
 
     def reconcile_terminal_order(self, symbol: str, order_id: str, *, timeout: float | None = None):
+        timeout = cleanup_timeout() if timeout is None else timeout
         """查询单订单终态；查不到时返回 None，不把缺失当成已撤。"""
         validate_instrument(symbol)
         if self._verify_connection() and self.account_orders.complete:
@@ -2717,6 +2653,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
 
     @override
     def _get_pending_orders_impl(self, symbol=None, *, timeout: float | None = None):
+        timeout = cleanup_timeout() if timeout is None else timeout
         # 调用方按查询前水位一次性接纳，也要交付发生在查询期间的终态。
         return self._query_recent_orders_impl(symbol, timeout=timeout)
 

@@ -1,69 +1,15 @@
-"""
-TWAP（时间加权平均价格）算法.
+"""按累计时间进度切片，片间核清未成交委托。"""
 
-将一次调仓在给定时间窗口内均匀切成若干片，逐片下单，
-以降低单笔大额订单对市场的冲击，使成交均价贴近区间时间加权价格。
-
-设计要点
---------
-- 目标语义为“净持仓”：算法先把 ``target_volume`` 转成相对当前持仓的增量，
-  再对增量做时间切片，因此天然表达“调仓到位”而非“买入 N 手”。
-- 采用累计进度表切片：第 ``i`` 片以“到该片结束应累计完成的量”减去“已成交量”
-  作为本片目标。该策略一石三鸟——等距推进、对欠量自动追平（carry-over）、
-  取整残差自动归入最后一片。
-- 全渠道通用：不在算法层做 lot / 最小下单量取整，交由各渠道执行器兜底；
-  取整误差会被累计进度表自动滚入后续片。
-- 片间等待统一走 :func:`get_default_clock`，仿真环境下会被替换为仿真时钟并自动加速。
-
-使用示例
---------
-    input_data = UnifiedStandardInput(
-        algorithm={
-            "method": "TWAP",
-            "params": {
-                "total_duration": 300,
-                "slices": 10,
-                "price_strategy": "ACTIVE",
-            },
-        },
-        ...
-    )
-"""
-
-from dataclasses import dataclass, field
-from typing import Annotated, Any, Literal
+from dataclasses import dataclass,field
+from typing import Annotated, Literal
 
 from msgspec import Meta
 
 from axile.executor.algorithms.common.params import BaseAlgorithmParams
-from axile.executor.algorithms.core.base import (
-    ALL_ORDER_PARAM_MODELS,
-    AlgorithmInput,
-    AlgorithmResult,
-    ExecutorProtocol,
-    OrderDirection,
-    register_algorithm,
-)
-from axile.executor.algorithms.exceptions import (
-    RECOVERABLE_ALGORITHM_EXCEPTIONS,
-)
-from axile.executor.algorithms.utils import (
-    get_default_clock,
-    open_order_scope,
-    setup_order_tracker,
-    teardown_order_tracker,
-)
-from axile.executor.algorithms.utils.final_position import read_final_position, result_equity
-from axile.executor.algorithms.utils.order_helper import execute_order_slice
-from axile.executor.algorithms.utils.order_tracker import OrderTracker
-from axile.executor.algorithms.utils.outcome import summarize_outcome
-from axile.executor.algorithms.utils.trading import (
-    create_empty_result,
-    create_unconfirmed_start_result,
-    require_position,
-)
-from axile.executor.models.unified_price import clone_price_data
-from axile.executor.termination import ExecutionTerminated
+from axile.executor.algorithms.core.base import ALL_ORDER_PARAM_MODELS, register_algorithm
+from axile.executor.algorithms.core.context import AlgorithmContext
+from axile.executor.algorithms.common.limits import best,execute_slice
+
 
 ALGORITHM_NAME = "TWAP"
 
@@ -216,21 +162,6 @@ def compute_slice_quantity(
     return max(scheduled_cum - filled, 0.0)
 
 
-def _wait_restricted_slice(
-    executor: ExecutorProtocol, tracker: OrderTracker, fill_wait: float, deadline: float, last_slice: bool
-) -> bool:
-    """受限单沿用当前片的截止时间，仍未终态时跳过本片报单。"""
-    if not tracker.waiting_on_restriction():
-        return False
-    clock = get_default_clock()
-    tracker.wait_for_completion(timeout=min(fill_wait, max(0.0, deadline - clock.time())))
-    if not tracker.get_pending_count():
-        return False
-    if not last_slice:
-        executor.sleep_or_terminate(max(0.0, deadline - clock.time()))
-    return True
-
-
 @register_algorithm(
     ALGORITHM_NAME,
     order_param_models=ALL_ORDER_PARAM_MODELS,
@@ -238,154 +169,26 @@ def _wait_restricted_slice(
     label="时间加权",
     description="按设定时长分片下单，前片欠量滚入后片。尾片可能集中补量，不保证全部成交。",
 )
-def twap(
-    executor: ExecutorProtocol,
-    algorithm_input: AlgorithmInput,
-) -> AlgorithmResult:
-    """
-    TWAP（时间加权平均价格）算法.
-
-    将目标净持仓相对当前持仓的增量，在 ``total_duration`` 秒内均匀切成
-    ``slices`` 片逐片下单。
-
-    Parameters
-    ----------
-    executor : ExecutorProtocol
-        当前算法绑定的执行器会话。
-    algorithm_input : AlgorithmInput
-        单品种执行输入，``params`` 应为 :class:`TwapParams`。
-
-    Returns
-    -------
-    AlgorithmResult
-        本次执行的订单、成交与账户快照汇总。
-
-    Raises
-    ------
-    TypeError
-        当 ``algorithm_input.params`` 不是 :class:`TwapParams` 时抛出。
-    """
-    params = algorithm_input.params
-    if not isinstance(params, TwapParams):
-        raise TypeError(f"TWAP 参数应为 TwapParams，实际为 {type(params).__name__}")
-
-    clock = get_default_clock()
-    symbol = algorithm_input.symbol
-    target_volume = algorithm_input.target_volume
-
-    initial, scope = open_order_scope(executor)
-    if initial is None:
-        return create_unconfirmed_start_result(
-            executor.get_account_assets(), ALGORITHM_NAME, symbol=symbol, target_volume=target_volume
-        )
-    start_volume = initial.net
-    first_tick = clone_price_data(executor.get_market_data())
-
-    delta = target_volume - start_volume
-    if delta == 0:
-        executor.logger.info(f"{symbol} 当前持仓已等于目标 {target_volume}，无需执行")
-        return create_empty_result(executor.get_account_assets(), ALGORITHM_NAME, "当前持仓已等于目标，无需执行")
-
-    direction = OrderDirection.BUY if delta > 0 else OrderDirection.SELL
-    total_qty = abs(delta)
+async def twap(ctx: AlgorithmContext) -> None:
+    """按累计计划量扣除已成及在途量，错过的时间片不补发过期委托。"""
+    params: TwapParams = ctx.params
     interval = params.interval_seconds
-    fill_wait = min(interval, float(params.max_wait_seconds))
-
-    executor.logger.info(f"{symbol} 开始执行: 目标={target_volume}, 当前={start_volume}, 增量={delta}, {params}")
-
-    tracker = setup_order_tracker(executor, scope, executor.get_market_data(), None)
-    slice_details: list[dict[str, Any]] = []
-
-    started = clock.time()
-    try:
-        for slice_index in range(1, params.slices + 1):
-            executor.handle_termination_checkpoint()
-
-            slice_deadline = started + slice_index * interval
-            if clock.time() >= slice_deadline:
-                continue
-            if _wait_restricted_slice(executor, tracker, fill_wait, slice_deadline, slice_index == params.slices):
-                slice_details.append(
-                    {"slice_index": slice_index, "skipped": True, "reason": "原委托撤单受限，继续跟踪"}
-                )
-                continue
-            current_volume = require_position(executor).net
-            filled = abs(current_volume - start_volume)
-            slice_qty = compute_slice_quantity(total_qty, params.slices, slice_index, filled)
-
-            if slice_qty > 0:
-                executor.logger.info(
-                    f"{symbol} 第 {slice_index}/{params.slices} 片: 下单 {slice_qty}（已成交 {filled}/{total_qty}）"
-                )
-                detail = execute_order_slice(
-                    executor,
-                    tracker,
-                    direction,
-                    slice_qty,
-                    params.price_strategy,
-                    current_volume,
-                    target_volume,
-                    min(fill_wait, max(0.0, slice_deadline - clock.time())),
-                )
-            else:
-                detail = {"skipped": True, "reason": "累计进度已达标，本片无需下单"}
-            detail["slice_index"] = slice_index
-            slice_details.append(detail)
-
-            # 末片无需再等待，直接结束以贴合总时长语义。
-            if slice_index < params.slices:
-                remaining = slice_deadline - clock.time()
-                if remaining > 0:
-                    executor.sleep_or_terminate(remaining)
-    except ExecutionTerminated:
-        raise
-    except RECOVERABLE_ALGORITHM_EXCEPTIONS as exc:
-        if getattr(exc, "requires_session_recovery", False):
-            raise
-        if not tracker.explicit_error:
-            tracker.record_exception(exc)
-        executor.logger.exception("TWAP 执行失败")
-    finally:
-        teardown_order_tracker(executor, tracker, None)
-
-    account_assets, final_volume, explicit_error, settlement = read_final_position(
-        executor, target=target_volume, tracker=tracker
-    )
-    orders = tracker.get_all_orders()
-    trades = tracker.get_all_trades()
-
-    executor.logger.info(
-        f"{symbol} 执行完成: 最终持仓={final_volume}, 目标={target_volume}, 订单数={len(orders)}, 成交数={len(trades)}"
-    )
-
-    return AlgorithmResult(
-        **summarize_outcome(
-            start_volume,
-            final_volume,
-            target_volume,
-            orders,
-            trades,
-            position_error=explicit_error,
-            settlement=settlement,
-            **tracker.outcome_inputs(),
-        ),
-        orders=orders,
-        trades=trades,
-        account_assets=account_assets,
-        target_volume=target_volume,
-        first_tick=first_tick,
-        memory={
-            "algorithm": ALGORITHM_NAME,
-            "target_volume": target_volume,
-            "start_volume": start_volume,
-            "final_volume": final_volume,
-            "remaining_volume": target_volume - final_volume,
-            "total_quantity": total_qty,
-            "slices": params.slices,
-            "total_duration": params.total_duration,
-            "slice_details": slice_details,
-            "orders_generated": len(orders),
-            "trades_generated": len(trades),
-            "total_asset": result_equity(executor, account_assets),
-        },
-    )
+    total = ctx.remaining
+    details = ctx.memory.setdefault("slice_details", [])
+    for index in range(1,params.slices+1):
+        start = ctx.start + (index-1)*interval
+        if ctx.now < start:
+            await ctx.until(start)
+        if ctx.now >= start + interval:
+            continue
+        state = ctx.progress()
+        if state.finished:
+            return
+        desired = compute_slice_quantity(total,params.slices,index,state.filled+state.pending)
+        quantity = min(desired,state.available)
+        if quantity <= 0:
+            continue
+        price = best(ctx.quote, ctx.buy, params.price_strategy == "PASSIVE")
+        end = min(start+interval, ctx.now+params.max_wait_seconds)
+        detail = await execute_slice(ctx,quantity,price,end)
+        details.append(dict(detail, slice_index=index))

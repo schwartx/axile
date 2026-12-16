@@ -1,5 +1,5 @@
 //! 线性合约记账。调用方提供已确认的成交、平今数量和结算事件。
-//! 不持有行情源、交易连接、撮合或风控规则。
+//! 执行决策消费已确认的账户事实，交易连接和外部时钟由宿主提供。
 pub mod futures;
 mod holding;
 pub use holding::{Holding, Quote};
@@ -31,10 +31,11 @@ pub fn equity(balance: f64, change: f64) -> Option<f64> {
 pub mod activity;
 pub mod assets;
 pub mod channels;
+pub mod control;
 pub mod execution;
 pub mod resident;
 pub mod session;
-pub mod tracking;
+pub mod engine;
 
 pub mod recovery;
 

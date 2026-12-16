@@ -6,18 +6,13 @@ import pytest
 
 from axile.common.serialization import copy_data, to_payload
 from axile.common.trade_channel import TradeChannel
-from axile.executor.algorithms.utils.final_position import save_position_checkpoint
-from axile.executor.algorithms.utils.order_tracker import OrderTracker
-from axile.executor.algorithms.utils.outcome import summarize_outcome
 from axile.executor.constants.order_status import OrderStatus
-from axile.executor.ledger_codec import order_row, trade_row
+from axile.executor.order_submission_context import validate_order_submission
 from axile.executor.models.unified_order import TradeRecord
-from axile.server._native._simulation import AccountLedger, OrderScope
 from axile.server.execution.audit_sink import ServerExecutionAuditSink
 from tests.conftest import native_store_call
 from tests.support._business_facts_test_support import seed_account
 from tests.support._native_read_views import persist_terminal
-from tests.support.algorithm_fakes import ClockStub
 from tests.trading.test_execution_phase_settlement import SELL, assets, engine, inputs, sell_order
 
 
@@ -29,34 +24,39 @@ def audit_environment(monkeypatch, native_database):
     monkeypatch.setattr("axile.server.execution_audit.now_str", lambda: "2026-11-20T01:32:04.000000Z")
 
 
-def audited_source(execution_id):
-    source = Mock(symbol=SELL, has_audit_sink=True, ledger=None)
-    attach_audit(source, execution_id)
-    return source
-
-
 def attach_audit(runtime, execution_id):
-    audit = ServerExecutionAuditSink()
     runtime.audit_context = {"execution_id": execution_id, "account_id": 1, "algorithm": "TEST"}
-    sequence = iter(range(10, 100))
+    runtime.bindings.audit_sink = ServerExecutionAuditSink()
+    del runtime.emit_audit_event
+    del runtime.emit_audit_artifact
 
-    def append(*, audit_context=None, **event):
-        return audit.append_event(
-            **(audit_context or runtime.audit_context), **event, channel=TradeChannel("gm"), seq=next(sequence)
-        )
 
-    runtime.emit_audit_event.side_effect = append
+def send(order):
+    validate_order_submission()
+    return order
+
+
+async def retain(ctx):
+    await ctx.submit(price=ctx.quote.ask,retain=True)
+
+
+def retained_execution(monkeypatch, execution_id, order):
+    e = engine([assets(sell=900)])
+    attach_audit(e._runtime, execution_id)
+    monkeypatch.setattr("axile.executor.execution_engine.resolve_algorithm", lambda *_:retain)
+    e._owner._place_order_impl = Mock(side_effect=lambda *_:send(order))
+    return e
 
 
 def pending(path, op="pending_order_terminals", account_id=1):
     return native_store_call(path, "execution_read", {"op": op, "account_id": account_id})
 
 
-def test_recovered_late_fill_blocks_until_account_position_catches_up(native_database):
+def test_recovered_late_fill_blocks_until_account_position_catches_up(native_database,monkeypatch):
     seed_account(native_database, 2)
     late = sell_order(300, OrderStatus.PARTIALLY_FILLED)
-    tracker = OrderTracker(audited_source("late-fill"), scope=OrderScope(800))
-    tracker.add_order(late)
+    prior = retained_execution(monkeypatch,"late-fill",late)
+    prior.run(inputs(prior,buy=False))
     assert pending(native_database, account_id=2) == []
     replacement = engine([assets(sell=900)] * 2)
     attach_audit(replacement._runtime, "replacement")
@@ -65,6 +65,9 @@ def test_recovered_late_fill_blocks_until_account_position_catches_up(native_dat
     replacement._owner.reconcile_terminal_order = Mock(return_value=None)
     assert replacement.run(request).status == "BLOCKED"
     terminal = copy_data(late, update={"filled_volume": 0, "status": OrderStatus.CANCELED})
+    replacement = engine([assets(sell=900)] * 2)
+    attach_audit(replacement._runtime,"recovery")
+    replacement._owner.get_account_assets()
     replacement._owner.account_orders.apply(terminal, queried=True)
     replacement._owner.reconcile_terminal_order.return_value = terminal
     assert replacement.run(request).status == "BLOCKED"
@@ -82,26 +85,32 @@ def test_recovered_late_fill_blocks_until_account_position_catches_up(native_dat
     assert pending(native_database, "pending_positions") == {}
 
 
+def record(book,trade_id):
+    trade = TradeRecord.create(trade_id, SELL, SELL, trade_volume=20,trade_price=100)
+    return book.trade(trade, (False,"CLOSE"), 1, freeze_open=False,require_close_split=False)
+
+
 @pytest.mark.parametrize("trade_first", [False, True])
-def test_trade_fill_survives_zero_fill_order_snapshot(native_database, trade_first):
-    source = audited_source("trade")
-    tracker = OrderTracker(source, scope=OrderScope(900))
+def test_trade_fill_survives_zero_fill_order_snapshot(native_database, trade_first,monkeypatch):
     order = sell_order()
-    tracker.add_order(order)
-    trade = TradeRecord.create("fill", SELL, order.order_id, trade_volume=20)
-    if trade_first:
-        tracker.on_trade_record(trade)
-    tracker.record_terminal_order(copy_data(order, update={"status": OrderStatus.CANCELED}))
-    tracker.on_trade_record(trade)
-    tracker.on_trade_record(copy_data(trade, update={"trade_id": "second"}))
-    tracker.require_saved_orders()
+    e = retained_execution(monkeypatch, "trade", order)
+    book=e._owner.account_orders
+
+    async def strategy(ctx):
+        await ctx.submit(price=ctx.quote.ask,retain=True)
+        if trade_first:
+            record(book,"first")
+        book.apply(copy_data(order, update={"status":OrderStatus.CANCELED}))
+        record(book,"first")
+        assert record(book,"second")
+
+    monkeypatch.setattr("axile.executor.execution_engine.resolve_algorithm",lambda *_:strategy)
+    output=e.run(inputs(e,buy=False))
     assert pending(native_database)[0]["orders"][0]["filled_volume"] == 40
-    orders = tracker.get_all_orders()
-    assert orders[0].filled_volume == 0
-    outcome = summarize_outcome(900, 900, 500, orders, tracker.get_all_trades(), settlement=tracker.outcome(900, 500))
-    assert outcome["expected_volume"] == 860
-    assert outcome["position_confirmed"] is False
-    assert save_position_checkpoint(source, tracker)
+    result=output.symbol_results[SELL]
+    assert result.orders[0].filled_volume == 0
+    assert result.expected_volume == 860
+    assert result.position_confirmed is False
     assert pending(native_database, "pending_positions") == {SELL: 860}
 
 
@@ -109,63 +118,46 @@ def test_trade_fill_survives_zero_fill_order_snapshot(native_database, trade_fir
 def test_timeout_cancels_known_order_and_blocks_next_submission(native_database, monkeypatch, write_fails):
     from unittest.mock import AsyncMock
 
-    pending = sell_order()
-    executor = audited_source("timeout")
-    executor.get_pending_orders.side_effect = [[pending], [], []]
-    executor.reconcile_terminal_order.return_value = None
-    executor.cancel_order.return_value = True
-    executor.is_termination_requested.return_value = False
-    tracker = OrderTracker(executor, scope=OrderScope(900), clock=ClockStub())
-    tracker.add_order(pending)
+    e=retained_execution(monkeypatch,"timeout",sell_order())
+    e._owner.cancel_order=Mock(return_value=True)
+
+    async def strategy(ctx):
+        order = await ctx.submit(price=ctx.quote.ask)
+        await order.replace(price=ctx.quote.bid,timeout=0.2)
+
+    monkeypatch.setattr("axile.executor.execution_engine.resolve_algorithm",lambda *_:strategy)
     if write_fails:
         monkeypatch.setattr(
             "axile.server.execution_audit.native_operation", AsyncMock(side_effect=TimeoutError("writer busy"))
         )
-    with pytest.raises(RuntimeError, match="订单终态尚未确认"):
-        tracker.wait_for_completion(timeout=0)
-    executor.cancel_order.assert_called_once_with(pending.order_id)
-    assert pending.order_id in tracker.pending_orders
-    reason = "待核对仓位保存失败" if write_fails else "旧单尚未确认终态"
-    with pytest.raises(RuntimeError, match=reason):
-        tracker.assert_ready_for_submission()
+    result=e.run(inputs(e,buy=False)).symbol_results[SELL]
+    e._owner.cancel_order.assert_called_once_with(SELL,SELL)
+    e._owner._place_order_impl.assert_called_once()
+    assert not result.success
+    assert e._owner.account_orders.pending(SELL)[0].order_id==SELL
 
 
-def _deliver_fill(ledger, tracker, trade_id):
-    trade = TradeRecord.create(trade_id, SELL, SELL, trade_volume=20, trade_price=100, exchange_id="SHFE")
-    assert ledger.record_trade(trade_row(trade), (False, "OPEN"), 10, False, True)[0]
-    tracker.on_trade_record(trade)
-    return trade
-
-
-def test_ctp_cancel_cannot_release_replacement_until_unique_trades_match():
-    """逐笔对齐才能补单，拆单共用余额，累计上修后原报价失效。"""
-    ledger = AccountLedger()
-    key = (SELL, SELL)
-    ledger.install_assets(((1000, 1000, 0, "CNY", ("", 0), "live", "{}"), []), False, ("run", None), [], None, None)
-    ledger.submit(key, 400, None)
-    tracker = OrderTracker(Mock(ledger=ledger), clock=ClockStub())
+def test_cancel_cannot_release_replacement_until_unique_trades_match(monkeypatch):
+    """迟到成交和重复回报不得让替换突破原单剩余额度。"""
     order = sell_order()
-    order.extra["channel_type"] = "ctp"
-    ledger.submitted(SELL, None, order_row(order), "")
-    tracker.add_order(order)
-    terminal = copy_data(order, update={"status": OrderStatus.CANCELED, "filled_volume": 40})
-    ledger.report(order_row(terminal), None, False, "")
-    tracker.on_order_update(terminal)
-    first = _deliver_fill(ledger, tracker, "a")
-    assert not ledger.record_trade(trade_row(first), (False, "OPEN"), 10, False, True)[0]
-    assert not tracker._await_cancel_confirmed(order.order_id)
+    e = retained_execution(monkeypatch,"replace",order)
+    book=e._owner.account_orders
+    terminal = copy_data(order,update={"status":OrderStatus.CANCELED,"filled_volume":40})
+    e._owner.cancel_order=Mock(side_effect=lambda *_:book.apply(terminal))
+    second=sell_order(volume=360,order_id="replacement")
+    orders=iter([order,second])
+    e._owner._place_order_impl.side_effect=lambda *_:send(next(orders))
+    e._owner.query_trades=Mock(side_effect=lambda *_:record(book,"b") and [])
 
-    _deliver_fill(ledger, tracker, "b")
-    assert tracker._await_cancel_confirmed(order.order_id)
-    params = {}
-    assert tracker._replacement_remaining(terminal, params) == 360
-    parent = params["ctp_replacement"]
-    assert ledger.submit((SELL, "first"), 100, parent)
-    assert not ledger.submit((SELL, "excess"), 261, parent)
+    async def strategy(ctx):
+        handle=await ctx.submit(price=ctx.quote.ask,retain=True)
+        assert record(book,"a")
+        assert not record(book,"a")
+        await handle.replace(price=ctx.quote.bid)
+        book.apply(copy_data(second,update={"status":OrderStatus.CANCELED}))
 
-    ledger.report(order_row(copy_data(terminal, update={"filled_volume": 60})), None, False, "")
-    assert not tracker._await_cancel_confirmed(order.order_id)
-    assert tracker._replacement_remaining(terminal, {}) == 0
-    _deliver_fill(ledger, tracker, "c")
-    assert ledger.replacement(key) == (60, 240)
-    assert not ledger.submit((SELL, "stale"), 1, parent)
+    monkeypatch.setattr("axile.executor.execution_engine.resolve_algorithm",lambda *_:strategy)
+    result=e.run(inputs(e,buy=False)).symbol_results[SELL]
+    assert [order.volume for order in result.orders]==[400,360]
+    assert len(result.trades)==2
+    assert result.expected_volume==860

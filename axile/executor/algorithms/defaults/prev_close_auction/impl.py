@@ -2,25 +2,16 @@
 
 from dataclasses import dataclass
 from math import isfinite
-from typing import Annotated, cast
+from typing import Annotated
 
 from msgspec import Meta
 
 from axile.channels.gm_sessions import AUCTION_PHASES, SHANGHAI, check_gm_operation, gm_phase
 from axile.common.order_param_model import OrderParamModel
-from axile.executor.algorithms.core.base import AlgorithmInput, ExecutorProtocol, register_algorithm
+from axile.executor.algorithms.core.base import register_algorithm
+from axile.executor.algorithms.core.context import AlgorithmContext, ExecutionError
 from axile.executor.algorithms.defaults.prev_close_auction.reference import ReferenceUnavailable, load_percent_limit
 from axile.executor.algorithms.utils.clock import clock_now
-from axile.executor.algorithms.utils.order_helper import (
-    open_order_scope,
-    setup_order_tracker,
-    submit_and_track_order,
-    teardown_order_tracker,
-)
-from axile.executor.algorithms.utils.outcome import summarize_outcome
-from axile.executor.market_data_validation import MarketDataUnavailableError
-from axile.executor.models.execution_result import AlgorithmResult, ExecutionStatus
-from axile.executor.models.unified_order import OrderDirection, OrderType
 from axile.executor.order_volume_limits import user_max_single_order_size
 
 _OFFSET_DESCRIPTION = "填 2 表示买入比昨收高 2%，卖出比昨收低 2%。"
@@ -36,16 +27,16 @@ class PrevCloseAuctionParams:
 
 
 def _order_quantity(
-    algorithm_input: AlgorithmInput,
+    ctx: AlgorithmContext,
     available: float,
     start: float,
     target: float,
 ) -> int:
     volume = int(abs(target - start))
-    max_volume = user_max_single_order_size(algorithm_input.trade_rule)
+    max_volume = user_max_single_order_size(ctx.rules)
     if volume > min(100_000, max_volume or 100_000):
         raise ReferenceUnavailable("竞价整笔数量超过单笔上限")
-    star = algorithm_input.symbol.endswith(".SH") and algorithm_input.symbol.startswith(("688", "689"))
+    star = ctx.symbol.endswith(".SH") and ctx.symbol.startswith(("688", "689"))
     valid_lot = volume >= 200 if star else volume % 100 == 0
     if target > start:
         if not valid_lot:
@@ -67,81 +58,19 @@ def _order_quantity(
     label="昨收涨跌幅竞价",
     description="开盘或收盘集合竞价，按昨收和配置的涨跌幅挂一笔限价单。",
 )
-def prev_close_auction(executor: ExecutorProtocol, algorithm_input: AlgorithmInput) -> AlgorithmResult:
-    """在已启用的集合竞价阶段按持仓差额提交一笔限价委托。"""
+async def prev_close_auction(ctx: AlgorithmContext) -> None:
+    """使用昨收公开数据定价，只申请一笔竞价委托。"""
     now = clock_now(tz=SHANGHAI)
-    session = executor.audit_context.get("gm_session")
+    session = ctx.rules.get("gm_session")
     if gm_phase(now) not in AUCTION_PHASES or not session:
-        return AlgorithmResult(
-            status=ExecutionStatus.BLOCKED,
-            target_volume=algorithm_input.target_volume,
-            error="昨收涨跌幅竞价需要已启用的 GM 集合竞价阶段",
-        )
-
-    check_gm_operation(now, context=session)
-    params = cast(PrevCloseAuctionParams, algorithm_input.params)
-    position, scope = open_order_scope(executor)
-    target = float(algorithm_input.target_volume)
-    if position is None or not isfinite(position.net) or position.net < 0:
+        raise ExecutionError("COMMON.SESSION.CLOSED", "昨收涨跌幅竞价需要已启用的 GM 集合竞价阶段", True)
+    check_gm_operation(now,context=session)
+    if not isfinite(ctx.initial) or ctx.initial < 0:
         raise ValueError("GM 多头持仓尚未确认")
-    start = position.net
-    if not target.is_integer() or target < 0 or not start.is_integer():
-        raise ValueError("竞价限价执行需要非负整数的目标和持仓")
-    if target == start:
-        return AlgorithmResult(
-            status=ExecutionStatus.NOOP,
-            account_assets=executor.get_account_assets(),
-            target_volume=target,
-            final_volume=start,
-        )
-
-    audit: dict[str, object] = {"start_volume": start}
-    skip = None
-    tracker = setup_order_tracker(executor, scope, None, None)
     try:
-        volume = _order_quantity(algorithm_input, position.available_long, start, target)
-        buy = target > start
-        price, reference = load_percent_limit(algorithm_input.symbol, now.date(), params.offset_pct, buy=buy)
-        audit.update(reference, limit_price=str(price), quantity=volume)
-        order = submit_and_track_order(
-            executor,
-            tracker,
-            OrderDirection.BUY if buy else OrderDirection.SELL,
-            OrderType.LIMIT,
-            volume,
-            float(price),
-            target_volume=target,
-            current_volume=start,
-            market_data=executor.get_market_data(),
-        )
-        if order is None:
-            skip = "通用下单检查跳过竞价委托"
-        else:
-            audit["order_id"] = order.order_id
-    except (ReferenceUnavailable, MarketDataUnavailableError) as exc:
-        skip = str(exc)
-    finally:
-        teardown_order_tracker(executor, tracker, None)
-
-    if skip is not None:
-        tracker.explicit_blocked_error = skip
-        audit["skip"] = skip
-        executor.logger.info(f"{executor.symbol} 跳过集合竞价：{skip}")
-    orders = tracker.get_all_orders()
-    trades = tracker.get_all_trades()
-    final = start if skip is not None else float("nan")
-    return AlgorithmResult(
-        **summarize_outcome(
-            start,
-            final,
-            target,
-            orders,
-            trades,
-            settlement=tracker.outcome(final, target),
-            **tracker.outcome_inputs(),
-        ),
-        orders=orders,
-        trades=trades,
-        target_volume=target,
-        memory={"auction": audit},
-    )
+        volume = _order_quantity(ctx,ctx.position.available_long,ctx.initial,ctx.target)
+        price, reference = await ctx.compute(load_percent_limit,ctx.symbol,now.date(),ctx.params.offset_pct,buy=ctx.buy)
+    except ReferenceUnavailable as exc:
+        raise ExecutionError("COMMON.MARKET_DATA.UNAVAILABLE",str(exc),True) from exc
+    ctx.memory["auction"] = dict(reference,limit_price=str(price),quantity=volume)
+    await ctx.submit(quantity=volume,price=float(price),retain=True)

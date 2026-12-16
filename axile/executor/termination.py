@@ -103,11 +103,22 @@ class ExecutionTerminated(RuntimeError):
         super().__init__(", ".join(message_parts))
 
 
+class ExecutionSignal(threading.Event):
+    """现有同步等待与运行中的账户事件循环共用同一终止信号。"""
+
+    notify: Callable[[], None] | None = None
+
+    def set(self) -> None:
+        super().set()
+        if (notify := self.notify) is not None:
+            notify()
+
+
 @dataclass
 class ExecutionTerminationController:
     """协作式终止控制器."""
 
-    cancel_event: threading.Event
+    cancel_event: ExecutionSignal
     reason_provider: Callable[[], str | None] = field(default=lambda: None)
     mode_provider: Callable[[], str | None] = field(default=lambda: None)
     acknowledge_callback: Callable[[str], None] | None = None
@@ -145,54 +156,3 @@ class ExecutionTerminationController:
             if self.acknowledge_callback is not None:
                 self.acknowledge_callback(acked_at)
             return True
-
-
-def wait_or_terminate(
-    seconds: float,
-    *,
-    deadline_remaining: float | None,
-    cancel_event: threading.Event | None,
-    checkpoint: Callable[[], None],
-) -> None:
-    """
-    协作式等待：睡满 ``seconds``，或在收到 terminate 请求 / 触及总超时时立即中断.
-
-    Parameters
-    ----------
-    seconds : float
-        期望等待的秒数；``<= 0`` 时不等待。
-    deadline_remaining : float | None
-        距离总超时的剩余秒数；``None`` 表示未启用 deadline。
-    cancel_event : threading.Event | None
-        terminate 请求的唤醒源；``None`` 时退化为不可中断的睡眠（多进程 worker 路径
-        不绑 controller，只能靠 deadline 兜底）。
-    checkpoint : Callable[[], None]
-        终止检查点。调用方决定它是 runtime 级还是 symbol 级——后者会先撤当前品种挂单。
-
-    Raises
-    ------
-    ExecutionTerminated
-        由 ``checkpoint`` 抛出：调用时已收到 terminate 请求或已超时，
-        或在等待期间发生上述任一情况。
-
-    Notes
-    -----
-    启用 deadline 时等待时长会被钳到剩余额度以内，且**醒来后必须无条件再过一次检查点**：
-    钳制本身不终止执行，只钳不查等于「睡得短一点然后照常往下跑」。
-    """
-    # 先响应可能已就绪的请求，避免先睡满再抛。
-    checkpoint()
-    if seconds <= 0:
-        return
-
-    if deadline_remaining is not None:
-        seconds = min(seconds, max(deadline_remaining, 0.0))
-
-    from axile.executor.algorithms.utils.clock import get_default_clock
-
-    clock = get_default_clock()
-    if cancel_event is not None:
-        clock.event_wait(cancel_event, seconds)
-    elif seconds > 0:
-        clock.sleep(seconds)
-    checkpoint()

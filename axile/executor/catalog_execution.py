@@ -8,14 +8,14 @@ from axile.channels.algorithm_scopes import is_futures_product_scope
 from axile.common.serialization import copy_data
 from axile.domain.execution import ExecutionEventStatus, ExecutionEventType, ExecutionReasonFamily
 from axile.executor.algorithms.utils.clock import clock_monotonic
-from axile.executor.futures_close_runtime import FuturesCloseRuntimeMixin
+from axile.executor.futures_close_policy import FuturesClosePolicy
 from axile.executor.futures_combination import parse_combination_legs
 from axile.executor.instrument_catalog import CatalogError, InstrumentCatalogProvider, LocalInstrumentCatalogProvider
 from axile.executor.instrument_catalog_records import Instrument, normalize_catalog_symbol
 from axile.executor.models.unified_input import UnifiedStandardInput
 
 
-class CatalogExecutionMixin(FuturesCloseRuntimeMixin):
+class CatalogExecutionMixin:
     """CTP/TQ 的公共准备步骤，不改变其他渠道。"""
 
     _catalog_requires_specs = False
@@ -24,7 +24,16 @@ class CatalogExecutionMixin(FuturesCloseRuntimeMixin):
     _catalog_records: dict[str, Instrument]
     _catalog_frozen: bool
 
+    def futures_exchange(self,symbol:str)->str:
+        """返回交易所标识供常驻账本选择平仓规则。"""
+        raise NotImplementedError
+
+    def _single_close_offset(self,symbol:str,sell:bool,volume:float)->str:
+        policy=self._futures_close_policy
+        return getattr(self,"ledger").single_close_offset(symbol,sell,volume,(self.futures_exchange(symbol),policy.overrides,policy.fallback))
+
     def _init_instrument_catalog(self) -> None:
+        self._futures_close_policy=FuturesClosePolicy()
         self._instrument_provider = LocalInstrumentCatalogProvider()
         self._catalog_records = {}
         self._catalog_frozen = False

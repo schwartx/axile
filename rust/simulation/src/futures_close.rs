@@ -1,6 +1,7 @@
 //! 交易所、品种预设和账户覆盖决定平仓顺序。
 use crate::product_index::product_index;
-use pyo3::{exceptions::PyValueError, prelude::*, types::PyDict};
+use pyo3::prelude::*;
+use axile_accounting::futures::Policy;
 
 const YESTERDAY: &str = "yesterday_first";
 const TODAY: &str = "today_first";
@@ -28,39 +29,19 @@ fn futures_close_priority(product: &str) -> Option<&'static str> {
     }
 }
 
-pub(crate) use axile_accounting::futures::CloseDecision;
-
-pub(crate) fn plan_close(
-    ledger: &axile_accounting::resident::Resident,
+pub(crate) fn policy(
     symbol: &str,
-    sell: bool,
-    volume: f64,
     exchange: &str,
-    overrides: &Bound<'_, PyDict>,
+    overrides: &std::collections::HashMap<String, String>,
     fallback: String,
-) -> PyResult<CloseDecision> {
+) -> Policy {
     let product = futures_product(symbol);
-    let custom = match product.as_ref() {
-        Some(code) => overrides
-            .get_item(code)?
-            .map(|value| value.extract::<String>())
-            .transpose()?,
-        None => None,
-    };
+    let custom=product.as_ref().and_then(|code|overrides.get(code)).cloned();
     let preset = product.as_deref().and_then(futures_close_priority);
     let split = include_str!(concat!(env!("OUT_DIR"), "/exchanges.txt"))
         .split(',')
         .any(|name| name == exchange);
-    axile_accounting::futures::plan_close(
-        ledger,
-        symbol,
-        sell,
-        volume,
-        split,
-        product,
-        (custom, preset, fallback),
-    )
-    .map_err(PyValueError::new_err)
+    Policy {split,product,custom,preset,fallback}
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {

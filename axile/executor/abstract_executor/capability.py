@@ -86,6 +86,10 @@ class AbstractExecutorCapabilityMixin:
         """获取必需报价；渠道可以回调交付采样时刻和已有参考价，无需等待参考价。"""
         return dict(_executor(self).get_market_data(symbols)) if symbols else {}
 
+    def execution_quantity_rule(self,symbol:str,decision:TargetSizingDecision)->tuple[float|None,float|None]:
+        """给引擎提供该合约下单步长和最小数量。"""
+        return decision.quantity_step,decision.min_quantity
+
     def _calculate_quantity_without_market_data(
         self, target: float, assets: UnifiedAccountAssets, trade_rule: dict[str, object], *, symbol: str
     ) -> TargetSizingDecision | None:
@@ -142,39 +146,6 @@ class AbstractExecutorCapabilityMixin:
             future_tolerance=QUOTE_FUTURE_TOLERANCE_SECONDS if live_account else 0.0,
         )
 
-    def get_all_symbols(
-        self,
-        curr_target: dict[str, float] | None = None,
-        last_target: dict[str, float] | None = None,
-    ) -> list[str]:
-        """
-        获取当前执行涉及的全部品种列表.
-
-        Parameters
-        ----------
-        curr_target : dict[str, float] | None, default=None
-            当前目标仓位映射。
-        last_target : dict[str, float] | None, default=None
-            上一次目标仓位映射。
-
-        Returns
-        -------
-        list[str]
-            当前执行涉及的全部品种代码列表。
-
-        Raises
-        ------
-        ValueError
-            当 ``curr_target`` 或 ``last_target`` 未提供时抛出。
-        """
-        if curr_target is None or last_target is None:
-            raise ValueError("curr_target和last_target参数必须提供")
-        symbols = list(curr_target.keys())
-        for symbol in last_target:
-            if symbol not in curr_target:
-                symbols.append(symbol)
-        return symbols
-
     def _create_non_trading_output(self, standard_input: UnifiedStandardInput) -> UnifiedStandardOutput:
         """
         创建休市跳过输出；有待核对的委托或仓位时返回受阻。
@@ -226,17 +197,6 @@ class AbstractExecutorCapabilityMixin:
             channel_type=executor.channel_type,
             inputs=standard_input,
         )
-
-    def _supports_parallel_symbol_dispatch(self) -> bool:
-        """
-        返回当前执行器是否支持安全的按品种并行调度.
-
-        Returns
-        -------
-        bool
-            支持安全并行调度时返回 ``True``。
-        """
-        return self._max_parallel_symbol_workers() > 1
 
     def _max_parallel_symbol_workers(self) -> int:
         """
@@ -326,23 +286,12 @@ class AbstractExecutorCapabilityMixin:
         account_assets: UnifiedAccountAssets,
         market_data: dict[str, UnifiedPriceData],
         trade_rules: dict[str, dict[str, object]],
-        last_target: dict[str, float],
-        forbidden_symbols: list[str] | None = None,
     ) -> dict[str, TargetSizingDecision]:
         """按统一目标集合生成逐品种数量及其换算证据."""
         executor = _executor(self)
-        forbidden_symbol_set = set(forbidden_symbols or [])
-        working_target = dict(curr_target)
-
-        for symbol in last_target:
-            if symbol in forbidden_symbol_set:
-                continue
-            if symbol not in working_target:
-                working_target[symbol] = 0.0
-
         decisions: dict[str, TargetSizingDecision] = {}
 
-        for symbol, weight in working_target.items():
+        for symbol, weight in curr_target.items():
             if weight == 0:
                 decisions[symbol] = TargetSizingDecision(
                     symbol=symbol,
@@ -522,8 +471,6 @@ class AbstractExecutorCapabilityMixin:
         account_assets: UnifiedAccountAssets,
         market_data: dict[str, UnifiedPriceData],
         trade_rules: dict[str, dict[str, object]],
-        last_target: dict[str, float],
-        forbidden_symbols: list[str] | None = None,
     ) -> dict[str, TargetSizingDecision]:
         """返回目标数量与换算证据；供执行规划与审计共用."""
         executor = _executor(self)
@@ -532,8 +479,6 @@ class AbstractExecutorCapabilityMixin:
             account_assets,
             market_data,
             trade_rules,
-            last_target,
-            forbidden_symbols,
         )
         for symbol, decision in decisions.items():
             if decision.status == TargetSizingStatus.SIZED:

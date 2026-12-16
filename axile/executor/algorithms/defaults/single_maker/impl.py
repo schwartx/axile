@@ -1,60 +1,18 @@
-"""
-单一做市商算法（回调版本）.
+"""按开平偏好报价，允许跟随盘口或到期前改价一次。"""
 
-使用事件驱动等待，支持追单功能。
-适用于提供统一订单与行情能力的执行器。
-
-使用示例：
-    input_data = UnifiedStandardInput(
-        algorithm={
-            "method": "SINGLE-MAKER",
-            "params": {
-                "max_wait_seconds": 60,
-                "chase_enabled": True,
-                "chase_ticks": 1,
-                "max_chase_count": 5,
-                "chase_interval": 5,
-            }
-        },
-        ...
-    )
-"""
-
-import math
-from dataclasses import dataclass, field
-from typing import Annotated, Any, Literal
+from decimal import Decimal
+from math import isfinite
+from dataclasses import dataclass,field
+from typing import Annotated, Literal
 
 from msgspec import Meta
 
-from axile.executor.algorithms.common.params import BaseAlgorithmParams, ChaseParamsMixin
-from axile.executor.algorithms.core.base import (
-    ALL_ORDER_PARAM_MODELS,
-    AlgorithmInput,
-    AlgorithmResult,
-    ExecutorProtocol,
-    OrderDirection,
-    OrderType,
-    register_algorithm,
-)
-from axile.executor.algorithms.exceptions import (
-    RECOVERABLE_ALGORITHM_EXCEPTIONS,
-    format_exception_message,
-)
-from axile.executor.algorithms.utils import (
-    get_default_clock,
-    open_order_scope,
-    setup_order_tracker,
-    submit_and_track_split_orders,
-    teardown_order_tracker,
-)
-from axile.executor.algorithms.utils.final_position import read_final_position, result_equity
-from axile.executor.algorithms.utils.order_tracker import ChaseConfig, OrderTracker
-from axile.executor.algorithms.utils.outcome import summarize_outcome
-from axile.executor.algorithms.utils.trading import create_unconfirmed_start_result
-from axile.executor.execution_session import ExecutionSession
-from axile.executor.market_data_validation import MarketDataUnavailableError
-from axile.executor.models.unified_price import UnifiedPriceData, clone_price_data
-from axile.executor.termination import ExecutionTerminated
+from axile.executor.algorithms.common.params import BaseAlgorithmParams
+from axile.executor.algorithms.core.base import ALL_ORDER_PARAM_MODELS, register_algorithm
+from axile.executor.algorithms.core.context import AlgorithmContext
+from axile.executor.algorithms.common.limits import best, follow
+from axile.executor.algorithms.common.params import ChaseParamsMixin
+from axile.executor.algorithms.core.context import ExecutionError, Order
 
 
 @dataclass(kw_only=True)
@@ -157,78 +115,38 @@ class SingleMakerParams(BaseAlgorithmParams, ChaseParamsMixin):
                 raise ValueError("到期前改报对手价与追单市价兜底不能同时启用")
 
 
-def _limit_price(
-    quote: UnifiedPriceData | None, direction: OrderDirection, price_strategy: str, on_missing_book: str
-) -> float:
-    """选择限价单使用的一档盘口或最新成交价。"""
-    if quote is None:
-        return 0.0
-    use_bid = (direction == OrderDirection.BUY) == (price_strategy == "PASSIVE")
-    levels = quote.bids if use_bid else quote.asks
-    if levels and (quote.book_valid or on_missing_book == "last"):
-        price = float(levels[0][0])
-        if math.isfinite(price) and price > 0:
-            return price
-    if on_missing_book == "last" and math.isfinite(quote.last_price) and quote.last_price > 0:
-        return quote.last_price
-    return 0.0
-
-
-def _read_quote(executor: ExecutorProtocol) -> UnifiedPriceData | None:
-    """区分行情查询超时和报单受理超时。"""
-    try:
-        return clone_price_data(executor.get_market_data())
-    except TimeoutError as exc:
-        raise MarketDataUnavailableError(executor.symbol, "行情等待超时，本笔未提交") from exc
-
-
-def _price_leg(
-    executor: ExecutorProtocol,
-    direction: OrderDirection,
-    params: SingleMakerParams,
-    price_strategy: str,
-    closing: bool,
-) -> tuple[OrderType, float, dict[str, object]]:
-    """按本腿开平类型选择行情和下单参数。"""
-    requested_type = params.close_order_type if closing else params.open_order_type
-    if requested_type == "MARKET":
-        return OrderType.MARKET, 0.0, {"market_data": _read_quote(executor)}
-
-    def limit_price(quote: UnifiedPriceData | None) -> float:
-        return _limit_price(quote, direction, price_strategy, params.on_missing_book)
-
-    if (
-        isinstance(executor, ExecutionSession)
-        and executor.supports_quote_at_send
-        and params.on_missing_book != "market"
-    ):
-        kwargs: dict[str, object] = {"quote_price": limit_price}
-        if not closing:
-            kwargs["offset_flag"] = "open"
-        return OrderType.LIMIT, 0.0, kwargs
-    quote = _read_quote(executor)
-    price = limit_price(quote)
-    if price > 0:
-        return OrderType.LIMIT, price, {"market_data": quote}
+def _price(ctx: AlgorithmContext, params: SingleMakerParams, passive: bool) -> float | None:
+    if (params.close_order_type if ctx.closing else params.open_order_type) == "MARKET":
+        return None
+    quote = ctx.quote
+    if quote.book_valid:
+        return best(quote, ctx.buy, passive)
     if params.on_missing_book == "market":
-        return OrderType.MARKET, 0.0, {"market_data": quote}
-    raise MarketDataUnavailableError(executor.symbol, "所需盘口报价不可用，本笔未提交")
+        return None
+    if params.on_missing_book == "last":
+        levels = quote.bids if ctx.buy == passive else quote.asks
+        value = levels[0][0] if levels and levels[0][0] > 0 else quote.last
+        if isfinite(value) and value > 0:
+            return value
+    raise ExecutionError("COMMON.MARKET_DATA.UNAVAILABLE", "缺少可用报价", True)
 
 
-def _record_submit_failure(
-    executor: ExecutorProtocol,
-    tracker: OrderTracker,
-    execution_memory: dict[str, Any],
-    symbol: str,
-    exc: BaseException,
-) -> None:
-    """把报单阶段的可恢复异常落到显式错误通道与执行记忆；原文进日志。"""
-    tracker.record_exception(exc, "报单")
-    error_message = format_exception_message(exc)
-    executor.logger.error(f"{symbol} 下单失败: {error_message}")
-    if isinstance(exc, MarketDataUnavailableError):
-        execution_memory[f"{symbol}_skipped"] = "missing_book"
-    execution_memory[f"{symbol}_error"] = error_message
+async def _last_quote(ctx: AlgorithmContext, order: Order, deadline: float) -> None:
+    params = ctx.params
+    tick = ctx.tick_size
+    if not tick or not isfinite(tick) or tick <= 0:
+        return
+    while ctx.now < deadline and order.pending:
+        quote = ctx.quote
+        if quote.book_valid:
+            bid, ask = Decimal(str(quote.bid)), Decimal(str(quote.ask))
+            initial = Decimal(str(order.snapshot().initial_price))
+            cost = ask - initial if ctx.buy else initial - bid
+            if ask - bid == Decimal(str(tick)) and cost <= params.max_slippage_ticks * Decimal(str(tick)):
+                await order.replace(price=best(quote, ctx.buy, False), timeout=min(3.0,deadline-ctx.now))
+                return
+        if await order.wait(deadline - ctx.now, or_quote=True) != "quote":
+            return
 
 
 @register_algorithm(
@@ -238,161 +156,18 @@ def _record_submit_failure(
     label="单边挂单",
     description="按本方或对手价下单，可撤单追价。适合不需要分时拆单的调仓；主动报价也可能剩量。",
 )
-def single_maker_callback(
-    executor: ExecutorProtocol,
-    algorithm_input: AlgorithmInput,
-) -> AlgorithmResult:
-    """单一做市商算法（回调版本）.
-
-    使用事件驱动等待，支持追单功能。
-    适用于提供统一订单与行情能力的执行器。
-
-    算法参数（通过 algorithm_input.params 配置）：
-        - max_wait_seconds: 最大等待时间（秒），默认 60
-        - chase_enabled: 是否启用追单，默认 False
-        - chase_ticks: 价格偏离多少跳后追单，默认 1
-        - max_chase_count: 单个订单最大追单次数，默认 5
-        - chase_interval: 追单间隔（秒），默认 5
-        - price_strategy: 下单价格策略，默认 ACTIVE
-    """
-    algorithm_name = "SINGLE-MAKER"
-
-    params = algorithm_input.params
-    if not isinstance(params, SingleMakerParams):
-        raise TypeError(f"SINGLE-MAKER 参数应为 SingleMakerParams，实际为 {type(params).__name__}")
-    max_wait_seconds = params.max_wait_seconds
-    price_strategy = str(algorithm_input.trade_rule.get("price", params.price_strategy)).upper()
-    chase_config = ChaseConfig.from_params(params, price_strategy=price_strategy)
-
-    if params.deadline_reprice_enabled and price_strategy == "PASSIVE":
-        if chase_config is None:
-            chase_config = ChaseConfig(max_count=0, market_fallback_enabled=False)
-        chase_config.deadline_reprice_scope = tuple(params.order_scope)
-        chase_config.lead_seconds = params.lead_seconds
-        chase_config.max_slippage_ticks = params.max_slippage_ticks
-
-    executor.logger.info(f"追单配置: {params.chase_enabled}")
-
-    initial, scope = open_order_scope(executor)
-
-    symbol = algorithm_input.symbol
-    target_volume = algorithm_input.target_volume
-    # 初始快照降级时尚未产生订单，直接交还上层；不能把未知持仓当成零去比较目标并下单。
-    if initial is None:
-        return create_unconfirmed_start_result(
-            executor.get_account_assets(), algorithm_name, symbol=symbol, target_volume=target_volume
-        )
-    current_volume = initial.net
-    market_data = _read_quote(executor)
-    first_tick = clone_price_data(market_data)
-
-    # 使用工具函数设置订单跟踪器
-    tracker = setup_order_tracker(executor, scope, market_data, chase_config)
-
-    execution_memory: dict[str, Any] = {}
-
-    try:
-        executor.logger.info(f"开始执行 {symbol} 的交易")
-
-        # 执行调仓
-        if target_volume != current_volume:
-            direction = OrderDirection.BUY if target_volume > current_volume else OrderDirection.SELL
-            needed_volume = abs(target_volume - current_volume)
-
-            def price_leg(closing: bool) -> tuple[OrderType, float, dict[str, object]]:
-                return _price_leg(executor, direction, params, price_strategy, closing)
-
-            executor.logger.info(
-                f"{symbol} {direction.value} {needed_volume}, 当前={current_volume}, 目标={target_volume}"
-            )
-
-            deadline = get_default_clock().time() + max_wait_seconds
-            try:
-                # 使用工具函数提交和跟踪订单;期货渠道穿零调仓自动拆成先平后开两腿
-                orders = submit_and_track_split_orders(
-                    executor,
-                    tracker,
-                    direction,
-                    OrderType.LIMIT,
-                    needed_volume,
-                    0.0,
-                    target_volume=float(target_volume),
-                    current_volume=float(current_volume),
-                    leg_timeout_seconds=max_wait_seconds,
-                    deadline=deadline,
-                    pricing=price_leg,
-                    trade_rule=algorithm_input.trade_rule,
-                )
-                if not orders:
-                    execution_memory[f"{symbol}_skipped"] = "no_order_submitted"
-                else:
-                    execution_memory[f"{symbol}_adjustment"] = {
-                        "from": current_volume,
-                        "to": target_volume,
-                        "diff": target_volume - current_volume,
-                        "direction": direction.value,
-                        "volume": needed_volume,
-                        "close_order_type": params.close_order_type,
-                        "open_order_type": params.open_order_type,
-                        "order_id": orders[0].order_id,
-                        "order_ids": [order.order_id for order in orders],
-                    }
-            except (MemoryError, ExecutionTerminated):
-                raise
-            except RECOVERABLE_ALGORITHM_EXCEPTIONS as e:
-                if getattr(e, "requires_session_recovery", False):
-                    raise
-                _record_submit_failure(executor, tracker, execution_memory, symbol, e)
-
-            # 等待订单完成
-            tracker.wait_for_completion(timeout=max(0.0, deadline - get_default_clock().time()), settle_on_timeout=True)
-
-            tracker.reconcile_terminal_trades(deadline=deadline)
-    except ExecutionTerminated:
-        raise
-    except RECOVERABLE_ALGORITHM_EXCEPTIONS as exc:
-        if getattr(exc, "requires_session_recovery", False):
-            raise
-        if not tracker.explicit_error:
-            tracker.record_exception(exc)
-        executor.logger.exception("SINGLE-MAKER 执行失败")
-    finally:
-        # 使用工具函数清理订单跟踪器
-        teardown_order_tracker(executor, tracker, chase_config)
-
-    account_assets, final_volume, explicit_error, settlement = read_final_position(
-        executor, target=target_volume, tracker=tracker
-    )
-    orders = tracker.get_all_orders()
-    trades = tracker.get_all_trades()
-
-    return AlgorithmResult(
-        **summarize_outcome(
-            current_volume,
-            final_volume,
-            target_volume,
-            orders,
-            trades,
-            position_error=explicit_error,
-            settlement=settlement,
-            **tracker.outcome_inputs(),
-        ),
-        orders=orders,
-        trades=trades,
-        account_assets=account_assets,
-        target_volume=target_volume,
-        first_tick=first_tick,
-        memory={
-            "algorithm": algorithm_name,
-            "target_volume": algorithm_input.target_volume,
-            "execution_details": execution_memory,
-            "start_volume": current_volume,
-            "final_volume": final_volume,
-            "remaining_volume": target_volume - final_volume,
-            "symbols_processed": 1,
-            "orders_generated": len(orders),
-            "trades_generated": len(trades),
-            "total_asset": result_equity(executor, account_assets),
-            "chase_enabled": params.chase_enabled,
-        },
-    )
+async def single_maker(ctx: AlgorithmContext) -> None:
+    """按本方或对手价下单，时间与报价规则全部由策略决定。"""
+    params: SingleMakerParams = ctx.params
+    passive = str(ctx.rules.get("price",params.price_strategy)).upper() == "PASSIVE"
+    deadline = ctx.start + params.max_wait_seconds
+    price = _price(ctx, params, passive)
+    order = await ctx.submit(price=price, market=price is None, deadline=deadline)
+    if price is None:
+        await order.wait(deadline-ctx.now)
+        return
+    final = params.deadline_reprice_enabled and passive and ("close" if ctx.closing else "open") in params.order_scope
+    await follow(ctx, order, params, passive, deadline - params.lead_seconds if final else deadline)
+    if final and order.pending:
+        await _last_quote(ctx, order, deadline)
+        await order.wait(deadline-ctx.now)

@@ -1,53 +1,43 @@
-"""通用执行编排层.
-
-`ExecutionEngine` 只负责编排本次 execution 的 symbol 级工作流；
-真正的 execution 状态统一从 `ExecutionRuntime` 读取，不再回写到 `AbstractExecutor`。
-"""
+"""实盘执行适配。采集换算输入、驱动策略协程并组装最终报告。"""
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from concurrent.futures import Future, ThreadPoolExecutor, as_completed
-from dataclasses import dataclass, fields, replace
+import asyncio
+from dataclasses import dataclass
 from math import isfinite
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from axile.common.order_param_model import OrderParamModel
 from axile.common.serialization import copy_data, from_payload, to_payload
 from axile.domain.execution import (
-    ExecutionArtifactType,
     ExecutionEventStatus,
     ExecutionEventType,
     ExecutionReasonFamily,
 )
-from axile.executor.account_control.exceptions import AccountControlBlockedError
-from axile.executor.algorithms.core.base import AlgorithmInput, ExecutorProtocol, resolve_algorithm
+from axile.executor.algorithms.core.base import resolve_algorithm
+from axile.executor.algorithms.core.context import ExecutionError
 from axile.executor.algorithms.exceptions import execution_error_message
-from axile.executor.algorithms.utils.outcome import TARGET_NOT_REACHED, order_evidence, summarize_outcome
 from axile.executor.execution_runtime import ExecutionRuntime
-from axile.executor.execution_session import ExecutionSession
-from axile.executor.futures_close_runtime import FuturesCloseRuntimeMixin
-from axile.executor.market_data_validation import MarketDataUnavailableError
+from axile.executor.execution_pump import Strategy
+from axile.executor.execution_venue import ExecutionVenue,answer
+from axile.executor.termination_cleanup import termination_cleanup_scope
 from axile.executor.models.execution_result import (
     AlgorithmResult,
     ExecutionStatus,
     TargetSizingDecision,
     TargetSizingStatus,
-    is_success_status,
 )
 from axile.executor.models.unified_account_assets import (
     UnifiedAccountAssets,
     is_degraded_snapshot_source,
-    position_targets,
 )
 from axile.executor.models.unified_input import UnifiedStandardInput
-from axile.executor.models.unified_order import UnifiedOrder
+from axile.executor.models.unified_order import OrderType,UnifiedOrder
 from axile.executor.models.unified_output import UnifiedStandardOutput
 from axile.executor.models.unified_price import UnifiedPriceData, clone_price_data
-from axile.executor.order_cancellation import CancelNotAllowedError
+from axile.executor.account_control.context import quota_wait_budget
 from axile.executor.order_terminal_audit import order_terminal_details
-from axile.executor.replay import observe, replay_enabled
-from axile.executor.session_closed import COMMON_SESSION_CLOSED, SESSION_CLOSED_MESSAGE, normal_session_skip
+from axile.executor.session_closed import COMMON_SESSION_CLOSED, SESSION_CLOSED_MESSAGE
 from axile.executor.termination import ExecutionTerminated
 from axile.server._native import _simulation
 
@@ -57,7 +47,6 @@ if TYPE_CHECKING:
 
 type ObjectDict = dict[str, object]
 type AuditContext = ObjectDict
-type OrderAuditMetadata = ObjectDict
 type TradeRule = ObjectDict
 type TargetVolumeValue = int | float
 
@@ -89,114 +78,6 @@ def _coerce_object_dict(value: object) -> ObjectDict:
     return {str(key): item for key, item in value.items()}
 
 
-def _derive_dispatch_status(symbol_results: dict[str, AlgorithmResult]) -> ExecutionStatus:
-    """根据按品种结果推导本次执行的整体状态.
-
-    Notes
-    -----
-    账户级结论按「最重的事实」表述：任何品种有执行进展但未完成（PARTIAL），
-    账户就是 PARTIAL——即使另有品种彻底失败，因为账户确实发生了部分成交/位移，
-    判 FAILED 会夸大；品种级的硬失败保留在 symbol_results 与审计计数里可见。
-    只有不存在任何 PARTIAL 时才进入 FAILED/BLOCKED 判定：全败（含与 BLOCKED
-    混合）即 FAILED，避免「0 成交」被 BLOCKED 稀释。
-    """
-    statuses = [result.status for result in symbol_results.values()]
-    if ExecutionStatus.PARTIAL in statuses:
-        return ExecutionStatus.PARTIAL
-    if ExecutionStatus.FAILED in statuses:
-        if ExecutionStatus.SUCCEEDED not in statuses:
-            return ExecutionStatus.FAILED
-        return ExecutionStatus.PARTIAL
-    if ExecutionStatus.BLOCKED in statuses:
-        if any(is_success_status(status) for status in statuses) and _only_session_closed_failures(symbol_results):
-            return ExecutionStatus.PARTIAL
-        if ExecutionStatus.SUCCEEDED not in statuses:
-            return ExecutionStatus.BLOCKED
-        return ExecutionStatus.PARTIAL
-    if all(status == ExecutionStatus.NOOP for status in statuses):
-        return ExecutionStatus.NOOP
-    return ExecutionStatus.SUCCEEDED
-
-
-def _only_session_closed_failures(symbol_results: dict[str, AlgorithmResult]) -> bool:
-    """确认所有未完成品种均为尚未下单的休市阻断。"""
-    affected = [result for result in symbol_results.values() if not is_success_status(result.status)]
-    return bool(affected) and all(
-        result.status == ExecutionStatus.BLOCKED
-        and result.reason_code == COMMON_SESSION_CLOSED
-        and not result.orders
-        and not result.trades
-        for result in affected
-    )
-
-
-def _derive_dispatch_error(
-    status: ExecutionStatus,
-    symbol_results: dict[str, AlgorithmResult],
-) -> str | None:
-    """根据整体状态提取顶层错误信息."""
-    failed_results = [result for result in symbol_results.values() if not is_success_status(result.status)]
-    if not failed_results:
-        return None
-    if status == ExecutionStatus.PARTIAL and _only_session_closed_failures(symbol_results):
-        return f"部分品种休市，{len(failed_results)} 个品种未处理"
-    if len(failed_results) == 1 and failed_results[0].error:
-        return failed_results[0].error
-    if status == ExecutionStatus.BLOCKED:
-        reasons = {result.error for result in failed_results}
-        if len(reasons) == 1 and failed_results[0].error:
-            return f"{failed_results[0].error}，{len(failed_results)} 个品种未执行"
-        return f"{len(failed_results)} 个品种执行受阻"
-    return f"{len(failed_results)} 个品种执行未成功"
-
-
-def _merge_symbol_terminations(terminations: list[ExecutionTerminated]) -> ExecutionTerminated:
-    """
-    把并行品种各自的终止异常合并成一个.
-
-    Parameters
-    ----------
-    terminations : list[ExecutionTerminated]
-        各品种线程抛出的终止异常，按完成先后排列。
-
-    Returns
-    -------
-    ExecutionTerminated
-        以最先完成的异常为基准，汇总全部撤单操作和订单终态证据。
-
-    Notes
-    -----
-    撤单操作与订单终态分别保留；只保留一个品种的异常会丢失其余品种的未决委托。
-    ``reason`` / ``mode`` / ``trigger`` 在同一次执行内对所有品种同源，取首个即可。
-    """
-    primary = terminations[0]
-    primary.cancel_failed_order_ids = list(
-        dict.fromkeys(order_id for termination in terminations for order_id in termination.cancel_failed_order_ids)
-    )
-    primary.cancel_unconfirmed = any(termination.cancel_unconfirmed for termination in terminations)
-    primary.cancel_details = {
-        key: reason for termination in terminations for key, reason in termination.cancel_details.items()
-    }
-    primary.cancel_outcomes = {
-        key: outcome for termination in terminations for key, outcome in termination.cancel_outcomes.items()
-    }
-    attempts = [termination.cancel_attempted for termination in terminations]
-    primary.cancel_attempted = True if any(attempts) else (False if all(value is False for value in attempts) else None)
-    return primary
-
-
-@dataclass(frozen=True)
-class _PreparedSymbolAlgorithm:
-    """按品种调度前预先整理好的执行任务."""
-
-    symbol: str
-    algorithm_name: str
-    algorithm_input: AlgorithmInput
-    audit_context: AuditContext | None = None
-    sizing: TargetSizingDecision | None = None
-    reduction_target: TargetVolumeValue | None = None
-
-
 @dataclass(frozen=True)
 class _PlannedSymbolAlgorithm:
     """按品种规划后的执行计划."""
@@ -210,60 +91,12 @@ class _PlannedSymbolAlgorithm:
     sizing: TargetSizingDecision
 
 
-@dataclass(frozen=True)
-class _DispatchPlanningResult:
-    """本次按品种调度的规划快照。"""
-
-    plans: list[_PlannedSymbolAlgorithm]
-    planning_failures: list[AlgorithmResult]
-    account_assets: UnifiedAccountAssets
-    market_data: dict[str, UnifiedPriceData]
-
-
-@dataclass(frozen=True)
-class _DispatchDecision:
-    """单个品种在两阶段调度中的归类结果。"""
-
-    phase_one_target_volume: TargetVolumeValue | None
-    run_phase_two: bool
-    is_noop: bool
-
-
-@dataclass(frozen=True)
-class _DispatchPhases:
-    """按阶段拆分后的执行任务与直接结果。"""
-
-    phase_one_tasks: list[_PreparedSymbolAlgorithm]
-    phase_two_plans: list[_PlannedSymbolAlgorithm]
-    direct_results: list[AlgorithmResult]
-
-
-@dataclass(frozen=True)
-class _PhaseTwoReplanResult:
-    """第二阶段重算后的任务与规划失败结果。"""
-
-    tasks: list[_PreparedSymbolAlgorithm]
-    planning_failures: list[AlgorithmResult]
-
-
-class ExecutionEngine:
-    """
-    通用执行编排器.
-
-    Notes
-    -----
-    阅读本类时可以按以下主线理解：
-
-    1. 基于账户快照和行情为每个 symbol 生成执行计划。
-    2. 按“先减后增”拆成两阶段调度，降低资金与方向切换冲突。
-    3. 将阶段结果重新合并成 symbol 级 `AlgorithmResult`。
-    4. 最终汇总为 `UnifiedStandardOutput`。
-    """
+class ExecutionEngine(ExecutionVenue):
+    """连接实盘渠道、策略与常驻账本。"""
 
     def __init__(self, owner: AbstractExecutor, runtime: ExecutionRuntime | None = None) -> None:
-        self._owner = owner
+        super().__init__(owner)
         self._runtime = runtime or owner.require_execution_runtime()
-        self._account_snapshot: tuple[UnifiedAccountAssets, str | None] | None = None
         self._reference_quotes: dict[str, UnifiedPriceData] = {}
         self._quantity_only: tuple[UnifiedAccountAssets, dict[str, TargetSizingDecision]] | None = None
 
@@ -271,21 +104,7 @@ class ExecutionEngine:
         """执行通用编排流程."""
         self._reference_quotes = {}
         self._quantity_only = None
-        results = self._run_symbol_algorithms(standard_input)
-        by_symbol = {result.symbol: result for result in results}
-        for symbol, expected in self._owner.ledger.resolved_positions().items():
-            if symbol not in by_symbol:
-                results.append(
-                    AlgorithmResult(
-                        symbol=symbol,
-                        algorithm="POSITION-CONFIRMATION",
-                        status=ExecutionStatus.NOOP,
-                        final_volume=expected,
-                        expected_volume=expected,
-                        position_confirmed=True,
-                    )
-                )
-        output = self._create_standard_output_from_results(standard_input, results)
+        output = self._execute(standard_input)
         self._attach_replay_references(standard_input, output)
         return output
 
@@ -321,221 +140,178 @@ class ExecutionEngine:
         sizing.unit_notional = priced.unit_notional
         sizing.target_notional = priced.target_notional
 
-    def _run_symbol_algorithm(self, task: _PreparedSymbolAlgorithm) -> AlgorithmResult:
-        """执行单个品种的算法任务."""
-        session = self._create_symbol_session(task.symbol, task.audit_context)
-        session.handle_termination_checkpoint()
-        if replay_enabled(self._owner):
-            observe(
-                self._owner,
-                "/execution",
-                {
-                    "execution_id": (task.audit_context or {}).get("execution_id"),
-                    "symbol": task.symbol,
-                    "phase": "target",
-                    "target_quantity": task.algorithm_input.target_volume,
-                    "algorithm": task.algorithm_name,
-                },
-            )
-        return self._run_algorithm_with_session(session, task.algorithm_name, task.algorithm_input)
+    prechecked = False
 
-    def _run_algorithm_with_session(
-        self,
-        session: ExecutionSession,
-        algorithm_name: str,
-        algorithm_input: AlgorithmInput,
-    ) -> AlgorithmResult:
-        """在单品种执行会话上运行算法."""
-        session.trade_rule = dict(algorithm_input.trade_rule)
-        algorithm_func = resolve_algorithm(algorithm_name, session)
-
-        def run_leg(executor: ExecutorProtocol, leg_input: AlgorithmInput) -> AlgorithmResult:
-            return self._run_symbol_algorithm_with_error_capture(
-                _PreparedSymbolAlgorithm(
-                    symbol=session.symbol,
-                    algorithm_name=algorithm_name,
-                    algorithm_input=leg_input,
-                ),
-                lambda: algorithm_func(executor, leg_input),
-            )
-
-        result = (
-            self._owner.run_futures_position_algorithm(session, algorithm_input, run_leg)
-            if isinstance(self._owner, FuturesCloseRuntimeMixin)
-            else None
-        )
-        if result is None:
-            with session.execution_book() as (book, _):
-                book.begin_phase(session.symbol, algorithm_input.target_volume)
-            result = algorithm_func(session, algorithm_input)
-        merged_memory = dict(session.memory)
-        merged_memory.update(result.memory)
-        result.memory = merged_memory
-        result.symbol = session.symbol
-        result.algorithm = algorithm_name
-        return result
-
-    def _create_symbol_session(
-        self,
-        symbol: str,
-        audit_context: AuditContext | None,
-    ) -> ExecutionSession:
-        """根据单品种输入创建执行会话."""
-        return ExecutionSession(owner=self._owner, runtime=self._runtime, symbol=symbol, audit_context=audit_context)
-
-    def _run_symbol_algorithms(self, standard_input: UnifiedStandardInput) -> list[AlgorithmResult]:
-        """按品种规划执行，并按先减后增的顺序分阶段调度."""
-        self._account_snapshot = None
+    def _execute(self, standard_input: UnifiedStandardInput) -> UnifiedStandardOutput:
+        """采集输入与投影结果，交易推进和结算由常驻账本负责。"""
         self._owner.handle_termination_checkpoint()
-        # planning 阶段只做“算清楚每个 symbol 应该做什么”，不真正触发算法执行。
         self._runtime.report_progress("planning")
-        planning = self._build_symbol_algorithm_plans(standard_input)
-        pending = standard_input.extra.get("pending_positions", {})
-        if not isinstance(pending, dict) or any(
-            not isinstance(symbol, str)
-            or not isinstance(value, (int, float))
-            or isinstance(value, bool)
-            or not isfinite(value)
-            for symbol, value in pending.items()
+        self._input = standard_input
+        self._sizing: dict[str,TargetSizingDecision] = {}
+        self._planning_quotes:dict[str,UnifiedPriceData]={}
+        self._planned=False
+        self._snapshot = self._owner.initial_account_assets(standard_input)
+        self._previous = cast("list[ObjectDict]",standard_input.extra.get("pending_order_terminals",[]))
+        clearing = standard_input.extra.get("close_all_positions") is True
+        pending = standard_input.extra.get("pending_positions",{})
+        if not isinstance(pending,dict) or any(
+            not isinstance(s,str) or not isinstance(v,(int,float)) or isinstance(v,bool) or not isfinite(v)
+            for s,v in pending.items()
         ):
             raise ValueError("待核对持仓证据无效")
         self._owner.ledger.begin_recovery(pending)
-        # 旧单的成交可能已经改变前一阶段的仓位，先收敛这些品种的委托。
-        previous_orders = cast("list[ObjectDict]", standard_input.extra.get("pending_order_terminals", []))
-        clearing = standard_input.extra.get("close_all_positions") is True
-        blocked = [] if previous_orders or clearing else self._pending_position_results(planning.account_assets)
-        if blocked:
-            self._account_snapshot = planning.account_assets, None
-            self._emit_symbol_decision_events(standard_input, blocked)
-            return blocked
-        # dispatch 阶段把计划拆成可直接返回的 NOOP、第一阶段减仓、第二阶段开仓三类。
-        dispatch_phases = self._build_dispatch_phases(planning)
-        has_dispatch = bool(dispatch_phases.phase_one_tasks or dispatch_phases.phase_two_plans)
-        # 全部被拒绝时保留原有行为，只有正常的空计划才按缓存检查余单。
-        dispatch = has_dispatch or clearing
-        eligible = dispatch or (
-            not planning.planning_failures
-            and all(row.status == ExecutionStatus.NOOP for row in dispatch_phases.direct_results)
-        )
-        cancelling = bool(previous_orders) or (eligible and self._needs_order_check(dispatch))
-        try:
-            if cancelling:
-                self._owner.handle_termination_checkpoint()
-                self._owner._cancel_active_orders()
-        except CancelNotAllowedError as exc:
-            if not has_dispatch:
-                raise
-            direct_symbols = {result.symbol for result in dispatch_phases.direct_results}
-            return [
-                *planning.planning_failures,
-                *dispatch_phases.direct_results,
-                *[
-                    self._build_failed_algorithm_result(
-                        symbol=plan.symbol,
-                        algorithm_name=plan.algorithm_name,
-                        error=exc.execution_error,
-                        status=ExecutionStatus.BLOCKED,
-                        reason_code="COMMON.CANCEL.RESTRICTED",
-                        orders=[
-                            order
-                            for order in self._owner.account_orders.snapshot()["data"]
-                            if order.symbol == plan.symbol
-                        ],
-                        account_assets=planning.account_assets,
-                        sizing=plan.sizing,
-                    )
-                    for plan in planning.plans
-                    if plan.symbol not in direct_symbols
-                ],
-            ]
-        blocked_orders = self._reconcile_previous_orders(standard_input, previous_orders)
-        # 撤单成交可能让原先无需交易的计划失效，已按历史终态核对的委托不可重复累计。
-        if cancelling and (self._owner.ledger.settle_cancel() or previous_orders):
-            planning = self._build_symbol_algorithm_plans(standard_input)
-            dispatch_phases = self._build_dispatch_phases(planning)
-            has_dispatch = bool(dispatch_phases.phase_one_tasks or dispatch_phases.phase_two_plans)
-        blocked_orders.extend(
-            self._pending_position_results(planning.account_assets, skip={row.symbol for row in blocked_orders})
-        )
-        if blocked_orders:
-            self._account_snapshot = planning.account_assets, None
-            self._emit_symbol_decision_events(standard_input, blocked_orders)
-            return blocked_orders
-        if has_dispatch:
-            self._runtime.report_progress("executing")
-        phase_one_results = self._run_phase_one_dispatch(dispatch_phases.phase_one_tasks)
-        # 第二阶段只有在第一阶段没有未成功结果时才继续，避免边减仓失败边开新仓。
-        phase_two_results = self._run_phase_two_dispatch(
-            standard_input=standard_input,
-            planning=planning,
-            dispatch_phases=dispatch_phases,
-            phase_one_results=phase_one_results,
-        )
-        results = [
-            *planning.planning_failures,
-            *dispatch_phases.direct_results,
-            *phase_one_results,
-            *phase_two_results,
-        ]
+        self.wake_event = self._runtime.wake_event
+        self.parallel = self._owner._max_parallel_symbol_workers()
+        scopes=[]
+        if standard_input.channel_type in {"ctp","tq"} and (standard_input.forbidden_symbols or standard_input.risk_symbols):
+            from axile.executor.ctp_product_sessions import CTP_PRODUCT_SESSIONS
+            scopes=list(CTP_PRODUCT_SESSIONS)
+        targets=(list(standard_input.curr_target.items()),list(standard_input.last_target),
+            set(cast("list[str]",standard_input.extra.get("portfolio_closed_symbols",[]))),
+            set(standard_input.forbidden_symbols),set(standard_input.risk_symbols),scopes)
+        rows,status,error,reason,refresh_error = asyncio.run(self.execute_engine(
+            targets=targets,deadline=self._runtime.deadline,
+            previous=bool(self._previous), clearing=clearing, prechecked=self.prechecked,
+            persist=self._runtime.audit_sink is not None and bool(self._runtime.audit_context.get("execution_id")),
+        ))
         self._runtime.report_progress("settling")
-        merged_results = self._merge_symbol_algorithm_results(results)
-        if self._account_snapshot is None:
-            self._owner.ledger.checkpoint_positions()
-            merged_results = self._settle_result_positions(merged_results)
+        if refresh_error and not self.owner.ledger.settled:
+            self._snapshot=UnifiedAccountAssets.unavailable()
+        results={}
+        for row in rows:
+            symbol=row[0]
+            algorithm=("POSITION-CONFIRMATION" if symbol not in self._planning_quotes and row[1]=="NOOP" and row[2][4]
+                       else self._get_symbol_algorithm_name(standard_input,symbol))
+            result=self.project(row,algorithm,self._sizing.get(symbol),self._snapshot)
+            if symbol not in self.strategies:
+                result.first_tick=clone_price_data(self._planning_quotes.get(symbol))
+            results[symbol]=result
+        self._emit_symbol_decision_events(standard_input,list(results.values()))
+        memory=self._runtime.memory
+        if clearing and not results and not refresh_error and not self._snapshot.positions:
+            memory={**memory,"message":"当前账户无持仓，无需清仓"}
+        return UnifiedStandardOutput(account_assets=self._snapshot,memory=memory,symbol_results=results,
+            status=ExecutionStatus(status),error=error,reason_code=reason,execution_time=self._runtime.elapsed_seconds(),
+            channel_type=self._owner.channel_type,inputs=standard_input)
+
+    def plan(self,candidates:list[tuple])->tuple:
+        if self._planned:
+            self._snapshot=self._owner.read_execution_assets(self.run_id)
+        self._planned=True
+        targets={s:w for s,w,_,closed,_ in candidates if not closed}
+        held={s for s,_,_,_,owned in candidates if owned}
+        quotes,sizing=self._plan_target_volumes_for_symbols(standard_input=self._input,account_assets=self._snapshot,
+            symbols=list(targets),effective_curr_target=targets,held=held,reference_symbols=tuple(c[0] for c in candidates))
+        self._sizing.update(sizing)
+        self._planning_quotes.update(quotes)
+        commands=[]
+        errors=[]
+        for symbol,_,risk,closed,_ in candidates:
+            result = self._plan_or_block_symbol(symbol=symbol,standard_input=self._input,risk_symbol=risk,
+                effective_curr_target=targets,planning_market_data=quotes,sizing_decisions=sizing,closed_in_portfolio=closed)
+            if isinstance(result,tuple):
+                errors.append(result)
+            else:
+                commands.append(self._strategy(result,quotes.get(symbol)))
+        return answer(plans=commands,errors=errors)
+
+    def _strategy(self,plan:_PlannedSymbolAlgorithm,quote:UnifiedPriceData | None)->tuple:
+        symbol,rule=plan.symbol,plan.trade_rule
+        model=self._owner.order_param_model
+        algorithm=resolve_algorithm(plan.algorithm_name,self._owner.channel_type,model)
+        context={**self._runtime.audit_context,**(plan.audit_context or {}),"symbol":symbol,"algorithm":plan.algorithm_name}
+        if "gm_session" in context:
+            rule["gm_session"]=context["gm_session"]
+        self.audit[symbol]=context
+        self._sizing[symbol]=plan.sizing
+        tick=self.owner.get_tick_size(symbol)
+        self.strategies[symbol]=Strategy(algorithm,plan.params,rule,tick,clone_price_data(quote))
+        offset=model==OrderParamModel.OFFSET
+        dual=model==OrderParamModel.POSITION_SIDE
+        protect=bool(rule.get("avoid_close_today"))
+        clear=bool(rule.get("close_all_positions"))
+        option=plan.algorithm_name=="CTP_OPTION_EXERCISE"
+        policy=None
+        limit=market=(None,None)
+        if offset:
+            setting=self._input.futures_close_policy
+            policy=(self.owner.futures_exchange(symbol), setting.overrides,setting.fallback)
+            limit=self.owner.get_order_volume_bounds(symbol,OrderType.LIMIT,rule)
+            market=self.owner.get_order_volume_bounds(symbol,OrderType.MARKET,rule)
+        step,minimum=self.owner.execution_quantity_rule(symbol,plan.sizing)
+        if offset:
+            step=1.
+        return (symbol,plan.final_target_volume,(offset,dual,protect,clear,dual,option),
+            (step,plan.sizing.min_notional or 0.0,minimum,tick),limit,market,policy)
+
+    def subscribe(self,symbols:list[str]) -> None:
+        self._runtime.report_progress("executing")
+        super().subscribe(symbols)
+        quotes=self._owner.get_market_data(symbols)
+        for symbol in symbols:
+            strategy=self.strategies[symbol]
+            strategy.initial=clone_price_data(quotes.get(symbol))
+
+    def _check_orders(self) -> None:
+        raise RuntimeError("该渠道未提供预核对结果")
+
+    def account_command(self,cmd:Any)->tuple:
+        if cmd.kind=="check_orders":
+            self._check_orders()
+        elif cmd.kind=="review":
+            for group in self._previous:
+                symbol=cast(str,group["symbol"])
+                if (issue:=self._reconcile_order_group(symbol,group)) is not None:
+                    raise ExecutionError("COMMON.ORDER.TERMINAL_UNCONFIRMED",issue,True)
+        elif cmd.kind=="refresh_cash":
+            self._snapshot,issue=self._read_result_assets()
+            if issue:
+                raise ExecutionError("COMMON.POSITION.UNCONFIRMED",issue,True)
+        elif cmd.kind.startswith("cleanup_"):
+            symbol,order_id=cmd.key
+            budget=cmd.cleanup_deadline-self.clock.monotonic()
+            guard=self._runtime.account_control_guard
+            with termination_cleanup_scope(self._runtime,guard,symbol,seconds=budget), quota_wait_budget(cmd.cleanup_deadline,self.clock.monotonic):
+                if budget<=0:
+                    raise TimeoutError("终止清理超过时间预算")
+                if cmd.kind=="cleanup_query":
+                    self._owner.refresh_pending_orders(symbol)
+                elif cmd.kind=="cleanup_cancel":
+                    if not self._owner.cancel_order(symbol,order_id):
+                        raise ExecutionError("COMMON.CANCEL.FAILED","撤单失败，订单终态尚未确认")
+                else:
+                    self._owner.reconcile_terminal_order(symbol,order_id)
+        elif cmd.kind=="stop":
+            self._stop(*cmd.cancellations)
         else:
-            merged_results = self._reconcile_result_positions(merged_results, self._account_snapshot[0])
-        if clearing:
-            self._check_remaining_clear_positions(standard_input, merged_results)
-        self._emit_symbol_decision_events(standard_input, merged_results)
-        return merged_results
+            return super().account_command(cmd)
+        return answer()
 
-    def _check_remaining_clear_positions(
-        self, standard_input: UnifiedStandardInput, results: list[AlgorithmResult]
-    ) -> None:
-        """收尾时才出现的持仓也属于清仓目标。"""
-        if self._account_snapshot is None:
-            return
-        assets, snapshot_error = self._account_snapshot
-        if snapshot_error:
-            return
-        planned = {row.symbol for row in results}
-        for symbol in sorted(self._held_symbols(assets) - planned):
-            if standard_input.matches_symbol_control(symbol, standard_input.forbidden_symbols):
-                continue
-            results.append(
-                self._build_failed_algorithm_result(
-                    symbol=symbol,
-                    algorithm_name=self._get_symbol_algorithm_name(standard_input, symbol),
-                    error="清仓收尾时发现未纳入计划的持仓",
-                    account_assets=assets,
-                    target_volume=0,
-                    reason_code=TARGET_NOT_REACHED,
-                )
-            )
+    def wake_calls(self)->None:
+        if (guard:=self._runtime.account_control_guard) is not None:
+            guard.wake()
 
-    def _reconcile_previous_orders(
-        self, standard_input: UnifiedStandardInput, pending: list[ObjectDict]
-    ) -> list[AlgorithmResult]:
-        """把历史委托终态转换成可跨 worker 恢复的仓位核对证据。"""
-        blocked: dict[str, AlgorithmResult] = {}
-        for previous in pending:
-            symbol = cast("str", previous["symbol"])
-            error = self._reconcile_order_group(symbol, previous)
-            if error is not None:
-                blocked[symbol] = self._build_failed_algorithm_result(
-                    symbol=symbol,
-                    algorithm_name=self._get_symbol_algorithm_name(standard_input, symbol),
-                    error=error,
-                    status=ExecutionStatus.BLOCKED,
-                    reason_code="COMMON.ORDER.TERMINAL_UNCONFIRMED",
-                    reason_family=ExecutionReasonFamily.ACCOUNT_STATE,
-                )
-        return list(blocked.values())
+    def _stop(self,unconfirmed:bool,cancellations:list[tuple])->None:
+        try:
+            self._runtime.handle_termination_checkpoint()
+        except ExecutionTerminated as exc:
+            if exc.mode=="cancel_pending":
+                exc.cancel_unconfirmed=unconfirmed
+                exc.cancel_attempted=any(row[1]!="restricted" for row in cancellations)
+                for (symbol,order_id),status,reason,terminal,error in cancellations:
+                    key=f"{symbol}:{order_id}"
+                    exc.cancel_outcomes[key]=dict(request_status=status,reason=reason,terminal=terminal,query_error=error)
+                    if not terminal:
+                        exc.cancel_details[key]=error or reason
+                    if status=="failed":
+                        exc.cancel_failed_order_ids.append(order_id)
+            raise
+        raise ExecutionTerminated(reason="执行已到截止时间",mode="graceful",trigger="timeout")
 
     @staticmethod
     def _review_basis(source: ObjectDict) -> tuple:
         rows = from_payload(list[UnifiedOrder], source["orders"] or [])
-        return source["start_volume"], [order_evidence(o) for o in rows]
+        return source["start_volume"], [(o.symbol,o.order_id,o.direction,o.volume,o.filled_volume,o.status) for o in rows]
 
     def _reconcile_order_group(self, symbol: str, previous: ObjectDict) -> str | None:
         recovery_intent = cast("str | None", self._runtime.audit_context.get("execution_id"))
@@ -604,175 +380,6 @@ class ExecutionEngine:
             return "旧委托核对结果保存失败，已阻断本次下单"
         return None
 
-    def _pending_position_results(
-        self, assets: UnifiedAccountAssets, *, skip: set[str] | None = None
-    ) -> list[AlgorithmResult]:
-        """上一轮仓位未核对时阻断新单，跨执行保留成交推导证据。"""
-        blocked = []
-        unresolved = self._owner.ledger.resolve(skip or set(), is_degraded_snapshot_source(assets.source))
-        for symbol, expected in unresolved.items():
-            blocked.append(
-                AlgorithmResult(
-                    symbol=symbol,
-                    algorithm="POSITION-CONFIRMATION",
-                    status=ExecutionStatus.BLOCKED,
-                    error="上一轮成交后的持仓尚待核对，已阻断本次下单",
-                    reason_code="COMMON.POSITION.UNCONFIRMED",
-                    reason_family=ExecutionReasonFamily.ACCOUNT_STATE,
-                    expected_volume=expected,
-                    position_confirmed=False,
-                    account_assets=assets,
-                )
-            )
-        return blocked
-
-    def _run_symbol_algorithms_serially(
-        self,
-        tasks: list[_PreparedSymbolAlgorithm],
-    ) -> list[AlgorithmResult]:
-        """在当前执行器实例上串行执行各品种算法."""
-        return [
-            self._run_symbol_algorithm_with_error_capture(
-                task,
-                runner=lambda current_task=task: self._run_symbol_algorithm(current_task),
-            )
-            for task in tasks
-        ]
-
-    def _run_symbol_algorithms_in_parallel(
-        self,
-        tasks: list[_PreparedSymbolAlgorithm],
-    ) -> list[AlgorithmResult]:
-        """
-        在通用调度层并行执行各品种算法.
-
-        Notes
-        -----
-        终止异常不在循环里直接向上抛，而是先收齐再合并后重抛：每个品种线程都会把
-        **自己**那份撤单和订单终态证据挂在自己的终止异常上，一旦提前逃出
-        循环，其余 future 上的异常就再也不会被取出，那些品种的游离挂单会在审计里
-        彻底消失——记录看着一切正常，实际敞口还挂在盘上。
-
-        这里不额外付出等待成本：``ThreadPoolExecutor`` 的上下文退出本就是
-        ``shutdown(wait=True)``，无论如何都要等所有线程返回。
-        """
-        futures: dict[Future[AlgorithmResult], _PreparedSymbolAlgorithm] = {}
-        results: list[AlgorithmResult] = []
-        terminations: list[ExecutionTerminated] = []
-
-        max_workers = min(len(tasks), self._owner._max_parallel_symbol_workers())
-        self._owner.logger.debug(
-            "symbol 并发调度 channel={} tasks={} max_workers={}",
-            str(self._owner.channel_type),
-            len(tasks),
-            max_workers,
-        )
-        with ThreadPoolExecutor(
-            max_workers=max_workers,
-            thread_name_prefix=f"{str(self._owner.channel_type)}-symbol-algo",
-        ) as pool:
-            for task in tasks:
-                futures[pool.submit(self._run_symbol_algorithm, task)] = task
-
-            for future in as_completed(futures):
-                task = futures[future]
-                try:
-                    results.append(
-                        self._run_symbol_algorithm_with_error_capture(
-                            task,
-                            runner=future.result,
-                        )
-                    )
-                except ExecutionTerminated as exc:
-                    terminations.append(exc)
-
-        if terminations:
-            raise _merge_symbol_terminations(terminations)
-
-        return results
-
-    def _run_symbol_algorithm_with_error_capture(
-        self,
-        task: _PreparedSymbolAlgorithm,
-        runner: Callable[[], AlgorithmResult],
-    ) -> AlgorithmResult:
-        """
-        执行单个品种任务，并将异常统一转换为失败结果.
-
-        Parameters
-        ----------
-        task : _PreparedSymbolAlgorithm
-            当前待执行的品种任务。
-        runner : Callable[[], AlgorithmResult]
-            实际执行任务的可调用对象。
-
-        Returns
-        -------
-        AlgorithmResult
-            成功时返回算法结果；失败时返回归一化后的错误结果。
-        """
-        reduction = task.reduction_target
-        try:
-            result = runner()
-            if reduction is not None and result.target_volume != reduction:
-                result = copy_data(result, update={"target_volume": reduction})
-            result.sizing = task.sizing
-            conversion = task.sizing.value_conversion if task.sizing is not None else None
-            if conversion is not None:
-                # 前后阶段可使用不同规划快照，换算依据必须逐笔保留，不能在合并后补填。
-                for record in [*result.orders, *result.trades]:
-                    record.value_conversion = copy_data(conversion, deep=True)
-            return result
-        except ExecutionTerminated:
-            # 协作式终止不是失败：必须穿透 symbol 级错误捕获，交给上层 lifecycle
-            # 记录为 TERMINATED（携带 reason/mode），否则会被归一化成「执行失败：未知原因」。
-            raise
-        except AccountControlBlockedError as exc:
-            return self._build_failed_algorithm_result(
-                symbol=task.symbol,
-                algorithm_name=task.algorithm_name,
-                error=exc.execution_error,
-                status=ExecutionStatus.BLOCKED,
-                reason_code=exc.reason_code,
-                reason_family=ExecutionReasonFamily.ACCOUNT_STATE,
-                target_volume=reduction,
-                sizing=task.sizing,
-            )
-        except MarketDataUnavailableError as exc:
-            return self._build_failed_algorithm_result(
-                symbol=task.symbol,
-                algorithm_name=task.algorithm_name,
-                error=exc.execution_error,
-                status=ExecutionStatus.BLOCKED,
-                reason_code=exc.reason_code,
-                reason_family=ExecutionReasonFamily.MARKET_RULE,
-                target_volume=reduction,
-                sizing=task.sizing,
-            )
-        except Exception as exc:
-            if bool(getattr(exc, "requires_session_recovery", False)):
-                raise
-            return self._build_failed_algorithm_result(
-                symbol=task.symbol,
-                algorithm_name=task.algorithm_name,
-                error=execution_error_message(exc),
-                target_volume=reduction,
-                sizing=task.sizing,
-            )
-
-    def _run_prepared_symbol_algorithms(
-        self,
-        tasks: list[_PreparedSymbolAlgorithm],
-    ) -> list[AlgorithmResult]:
-        """根据执行器能力选择串行或并行执行预先规划好的任务."""
-        if not tasks:
-            return []
-        symbols = list(dict.fromkeys(task.symbol for task in tasks))
-        self._owner.initialize_websocket(symbols)
-        if self._owner._supports_parallel_symbol_dispatch():
-            return self._run_symbol_algorithms_in_parallel(tasks)
-        return self._run_symbol_algorithms_serially(tasks)
-
     def _symbol_session_block(self, symbol: str) -> tuple[str, str] | None:
         """返回该品种因交易时段不能下单时的 ``(reason_code, message)``；可下单则 ``None``.
 
@@ -783,94 +390,22 @@ class ExecutionEngine:
         _ = symbol
         return None
 
-    def _build_symbol_algorithm_plans(
-        self,
-        standard_input: UnifiedStandardInput,
-    ) -> _DispatchPlanningResult:
-        """为本次执行规划按品种算法计划."""
-        account_assets, effective_curr_target, symbols = self._build_symbol_planning_context(standard_input)
-        closed_symbols = cast("list[str]", standard_input.extra.get("portfolio_closed_symbols", []))
-        return self._build_symbol_algorithm_plans_for_symbols(
-            standard_input=standard_input,
-            account_assets=account_assets,
-            symbols=list(dict.fromkeys([*symbols, *closed_symbols])),
-            effective_curr_target=effective_curr_target,
-            closed_symbols=set(closed_symbols),
-        )
-
-    def _build_symbol_planning_context(
-        self,
-        standard_input: UnifiedStandardInput,
-    ) -> tuple[UnifiedAccountAssets, dict[str, float], list[str]]:
-        """取得通用 planning 使用的账户快照、目标权重与候选 symbol。"""
-        account_assets = self._owner.initial_account_assets(standard_input)
-        effective_curr_target = self._build_effective_curr_target(standard_input, account_assets)
-        symbols = self._owner.get_all_symbols(effective_curr_target, standard_input.last_target)
-        # 空仓目标且没有待处理品种时，沿空计划汇总为 NOOP。
-        return account_assets, effective_curr_target, symbols
-
     def _get_symbol_algorithm_name(self, standard_input: UnifiedStandardInput, symbol: str) -> str:
         """解析单个 symbol 最终使用的算法名称。"""
         resolved_algorithm = standard_input.get_resolved_symbol_algorithm(symbol)
         return str(resolved_algorithm.get("method", standard_input.algorithm.get("method", "SINGLE-MAKER")))
-
-    def _build_symbol_algorithm_plans_for_symbols(
-        self,
-        *,
-        standard_input: UnifiedStandardInput,
-        account_assets: UnifiedAccountAssets,
-        symbols: list[str],
-        effective_curr_target: dict[str, float],
-        closed_symbols: set[str],
-        planning_failures: list[AlgorithmResult] | None = None,
-    ) -> _DispatchPlanningResult:
-        """为明确给定的 symbol 集合组装通用算法计划。"""
-        symbols = [
-            symbol
-            for symbol in symbols
-            if not standard_input.matches_symbol_control(symbol, standard_input.forbidden_symbols)
-        ]
-        planning_failures = list(planning_failures or [])
-        planning_market_data, sizing_decisions = self._plan_target_volumes_for_symbols(
-            standard_input=standard_input,
-            account_assets=account_assets,
-            symbols=[symbol for symbol in symbols if symbol not in closed_symbols],
-            effective_curr_target=effective_curr_target,
-            reference_symbols=tuple(symbols),
-        )
-        plans: list[_PlannedSymbolAlgorithm] = []
-        for symbol in symbols:
-            planned = self._plan_or_block_symbol(
-                symbol=symbol,
-                standard_input=standard_input,
-                account_assets=account_assets,
-                effective_curr_target=effective_curr_target,
-                planning_market_data=planning_market_data,
-                sizing_decisions=sizing_decisions,
-                closed_in_portfolio=symbol in closed_symbols,
-            )
-            if isinstance(planned, AlgorithmResult):
-                planning_failures.append(planned)
-            else:
-                plans.append(planned)
-        return _DispatchPlanningResult(
-            plans=plans,
-            planning_failures=planning_failures,
-            account_assets=account_assets,
-            market_data=planning_market_data,
-        )
 
     def _plan_or_block_symbol(
         self,
         *,
         symbol: str,
         standard_input: UnifiedStandardInput,
-        account_assets: UnifiedAccountAssets,
+        risk_symbol:bool,
         effective_curr_target: dict[str, float],
         planning_market_data: dict[str, UnifiedPriceData],
         sizing_decisions: dict[str, TargetSizingDecision],
         closed_in_portfolio: bool,
-    ) -> _PlannedSymbolAlgorithm | AlgorithmResult:
+    ) -> _PlannedSymbolAlgorithm | tuple:
         """先换算，再按时段决定是计划下单还是 BLOCKED 带走证据."""
         resolved_algorithm = standard_input.get_resolved_symbol_algorithm(symbol)
         algorithm_name = self._get_symbol_algorithm_name(standard_input, symbol)
@@ -885,53 +420,16 @@ class ExecutionEngine:
             reason_code, message = session_block
             if sizing is not None:
                 sizing.current_quantity = self._owner.ledger.net(symbol)
-            retained = self._owner.account_orders.pending(symbol)
-            normal_skip = reason_code == COMMON_SESSION_CLOSED and not retained
-            return self._build_failed_algorithm_result(
-                symbol=symbol,
-                algorithm_name=algorithm_name,
-                error=None if normal_skip else message,
-                outcome_reason=message,
-                status=ExecutionStatus.NOOP if normal_skip else ExecutionStatus.BLOCKED,
-                orders=retained,
-                account_assets=account_assets,
-                target_volume=target_volume,
-                first_tick=clone_price_data(planning_market_data.get(symbol)),
-                reason_code=reason_code,
-                reason_family=ExecutionReasonFamily.MARKET_RULE,
-                sizing=sizing,
-            )
+            return (symbol,target_volume,reason_code,message,True)
         if sizing is None or target_volume is None:
-            return self._build_failed_algorithm_result(
-                symbol=symbol,
-                algorithm_name=algorithm_name,
-                error=self._build_target_volume_planning_error(
-                    symbol,
-                    effective_curr_target,
-                    planning_market_data,
-                ),
-                account_assets=account_assets,
-                first_tick=clone_price_data(planning_market_data.get(symbol)),
-                sizing=sizing,
-                status=(
-                    ExecutionStatus.BLOCKED
-                    if sizing is not None
-                    and (sizing.reason_code == "COMMON.MARKET_DATA.UNAVAILABLE" or sizing.sizing_mode == "quantity")
-                    else ExecutionStatus.FAILED
-                ),
-                reason_code=sizing.reason_code if sizing is not None else None,
-                reason_family=(
-                    ExecutionReasonFamily.MARKET_RULE
-                    if sizing is not None
-                    and (sizing.reason_code == "COMMON.MARKET_DATA.UNAVAILABLE" or sizing.sizing_mode == "quantity")
-                    else None
-                ),
-            )
+            code=sizing.reason_code if sizing is not None else "COMMON.SIZING.UNAVAILABLE"
+            message=self._build_target_volume_planning_error(symbol,effective_curr_target,planning_market_data)
+            blocked=sizing is not None and (code=="COMMON.MARKET_DATA.UNAVAILABLE" or sizing.sizing_mode=="quantity")
+            return (symbol,None,code,message,blocked)
         if sizing.current_quantity is None:
             sizing.current_quantity = self._owner.ledger.net(symbol)
         trade_rule = dict(standard_input.trade_rules.get(symbol, {}))
-        futures_supported = isinstance(self._owner, FuturesCloseRuntimeMixin)
-        risk_symbol = standard_input.matches_symbol_control(symbol, standard_input.risk_symbols)
+        futures_supported = self._owner.order_param_model == OrderParamModel.OFFSET
         avoid_close_today = (
             futures_supported
             and _simulation.futures_product(symbol) in standard_input.futures_close_policy.avoid_close_today
@@ -954,29 +452,6 @@ class ExecutionEngine:
             audit_context=self._build_symbol_audit_context(standard_input, symbol, algorithm_name),
             final_target_volume=target_volume,
             sizing=sizing,
-        )
-
-    def _build_effective_curr_target(
-        self,
-        standard_input: UnifiedStandardInput,
-        account_assets: UnifiedAccountAssets,
-    ) -> dict[str, float]:
-        """基于账户快照应用风控后的有效目标权重."""
-        held = self._held_symbols(account_assets)
-        targets = set(standard_input.curr_target) | held
-        return position_targets(
-            standard_input.curr_target,
-            held,
-            [
-                symbol
-                for symbol in targets
-                if standard_input.matches_symbol_control(symbol, standard_input.forbidden_symbols)
-            ],
-            [
-                symbol
-                for symbol in targets
-                if standard_input.matches_symbol_control(symbol, standard_input.risk_symbols)
-            ],
         )
 
     def _planning_market_data(
@@ -1004,7 +479,8 @@ class ExecutionEngine:
         standard_input: UnifiedStandardInput,
         account_assets: UnifiedAccountAssets,
         symbols: list[str],
-        effective_curr_target: dict[str, float] | None = None,
+        effective_curr_target: dict[str, float],
+        held: set[str],
         reference_symbols: tuple[str, ...] = (),
     ) -> tuple[dict[str, UnifiedPriceData], dict[str, TargetSizingDecision]]:
         """基于指定账户快照为一组品种规划目标数量."""
@@ -1013,8 +489,7 @@ class ExecutionEngine:
                 self._planning_market_data([], reference_symbols)
             return {}, {}
 
-        current_target = effective_curr_target or self._build_effective_curr_target(standard_input, account_assets)
-        scoped_curr_target = {symbol: current_target[symbol] for symbol in symbols if symbol in current_target}
+        scoped_curr_target = effective_curr_target
         trade_rules = standard_input.trade_rules
         unchanged = {}
         if standard_input.target_mode == "quantity":
@@ -1027,19 +502,13 @@ class ExecutionEngine:
             scoped_curr_target = {
                 symbol: scoped_curr_target[symbol] for symbol in symbols if symbol in scoped_curr_target
             }
-        scoped_symbols = set(symbols)
-        scoped_last_target = {
-            symbol: weight for symbol, weight in standard_input.last_target.items() if symbol in scoped_symbols
-        }
-        quote_symbols = self._planning_quote_symbols(symbols, scoped_curr_target, account_assets, trade_rules)
+        quote_symbols = self._planning_quote_symbols(symbols, scoped_curr_target, account_assets, trade_rules,held)
         planning_market_data = self._planning_market_data(quote_symbols, reference_symbols)
         sizing_decisions = self._owner.calculate_target_sizing(
             scoped_curr_target,
             account_assets,
             planning_market_data,
             trade_rules,
-            scoped_last_target,
-            standard_input.forbidden_symbols,
         )
         sizing_decisions.update(unchanged)
         return planning_market_data, sizing_decisions
@@ -1060,23 +529,17 @@ class ExecutionEngine:
                 unchanged[symbol] = sizing
         return unchanged
 
-    def _held_symbols(self, assets: UnifiedAccountAssets) -> set[str]:
-        ledger = self._owner.ledger
-        if ledger.execution is not None:
-            return ledger.held_symbols()
-        return {p.symbol for p in assets.positions if p.volume != 0}
-
     def _planning_quote_symbols(
         self,
         symbols: list[str],
         targets: dict[str, float],
         assets: UnifiedAccountAssets,
         rules: dict[str, dict[str, object]],
+        held:set[str],
     ) -> list[str]:
         """仅跳过可信快照中零目标且没有任何方向持仓的定手数合约。"""
         if is_degraded_snapshot_source(assets.source):
             return symbols
-        held = self._held_symbols(assets)
         return [
             symbol
             for symbol in symbols
@@ -1084,483 +547,6 @@ class ExecutionEngine:
             or targets.get(symbol, 0) != 0
             or rules.get(symbol, {}).get("sizing_mode", "weight") not in {"lots", "quantity"}
         ]
-
-    def _classify_symbol_dispatch_phases(self, plan: _PlannedSymbolAlgorithm) -> _DispatchDecision:
-        clear = plan.trade_rule.get("close_all_positions") is True
-        futures = isinstance(self._owner, FuturesCloseRuntimeMixin)
-        return _DispatchDecision(
-            *self._owner.ledger.dispatch(
-                plan.symbol,
-                plan.final_target_volume,
-                futures and (clear or plan.trade_rule.get("avoid_close_today") is True),
-                clear,
-            )
-        )
-
-    def _build_dispatch_phases(self, planning: _DispatchPlanningResult) -> _DispatchPhases:
-        """将按品种计划拆分为第一阶段、第二阶段与直接结果。"""
-        phase_one_tasks: list[_PreparedSymbolAlgorithm] = []
-        phase_two_plans: list[_PlannedSymbolAlgorithm] = []
-        direct_results: list[AlgorithmResult] = []
-
-        for plan in planning.plans:
-            try:
-                decision = self._classify_symbol_dispatch_phases(plan)
-            except (ValueError, RuntimeError) as exc:
-                direct_results.append(
-                    self._build_failed_algorithm_result(
-                        symbol=plan.symbol,
-                        algorithm_name=plan.algorithm_name,
-                        error=execution_error_message(exc, "持仓规划"),
-                        account_assets=planning.account_assets,
-                        target_volume=plan.final_target_volume,
-                    )
-                )
-                continue
-            if decision.is_noop:
-                direct_results.append(
-                    self._build_noop_algorithm_result(
-                        plan,
-                        account_assets=planning.account_assets,
-                        market_data=planning.market_data,
-                    )
-                )
-                continue
-
-            if decision.phase_one_target_volume is not None:
-                phase_one_tasks.append(self._build_prepared_symbol_algorithm(plan, decision.phase_one_target_volume))
-            if decision.run_phase_two:
-                phase_two_plans.append(plan)
-
-        return _DispatchPhases(
-            phase_one_tasks=phase_one_tasks,
-            phase_two_plans=phase_two_plans,
-            direct_results=direct_results,
-        )
-
-    def _needs_order_check(self, dispatch: bool) -> bool:
-        """正常派单和清仓沿用全撤；无任务时仅在委托表已同步且为空时跳过。"""
-        return dispatch or self._owner.account_orders.idle_version() is None
-
-    def _run_phase_one_dispatch(
-        self,
-        phase_one_tasks: list[_PreparedSymbolAlgorithm],
-    ) -> list[AlgorithmResult]:
-        """执行第一阶段的减仓/平仓任务。"""
-        if not phase_one_tasks:
-            return []
-        self._owner.handle_termination_checkpoint()
-        tasks: list[_PreparedSymbolAlgorithm] = []
-        results: list[AlgorithmResult] = []
-        for task in phase_one_tasks:
-            rule = task.algorithm_input.trade_rule
-            if rule.get("avoid_close_today") or rule.get("close_all_positions"):
-                tasks.append(task)
-                continue
-            prepared = self._plan_reduction(task)
-            if isinstance(prepared, AlgorithmResult):
-                results.append(prepared)
-            else:
-                tasks.append(prepared)
-
-        return results + self._run_prepared_symbol_algorithms(tasks)
-
-    def _plan_reduction(self, task: _PreparedSymbolAlgorithm) -> _PreparedSymbolAlgorithm | AlgorithmResult:
-        """撤单终态确认后，用最新仓位确定本次减仓数量。"""
-        target = task.algorithm_input.target_volume
-
-        def blocked(reason: str, reason_code: str, final_volume: float | None = None) -> AlgorithmResult:
-            return AlgorithmResult(
-                symbol=task.symbol,
-                algorithm=task.algorithm_name,
-                sizing=task.sizing,
-                target_volume=target,
-                final_volume=final_volume,
-                status=ExecutionStatus.BLOCKED,
-                error=reason,
-                reason_code=reason_code,
-                reason_family=ExecutionReasonFamily.ACCOUNT_STATE,
-            )
-
-        execution = self._owner.account_execution_id or self._owner.account_orders.execution
-        try:
-            self._owner.ledger.require_execution(execution)
-            current, executable_target, action = self._owner.ledger.reduction(task.symbol, target)
-        except ExecutionTerminated:
-            raise
-        except (RuntimeError, ValueError) as exc:
-            if getattr(exc, "requires_session_recovery", False):
-                raise
-            return blocked(execution_error_message(exc, "减仓持仓查询"), "COMMON.POSITION.UNCONFIRMED")
-        if action == "done":
-            return AlgorithmResult(
-                symbol=task.symbol,
-                algorithm=task.algorithm_name,
-                sizing=task.sizing,
-                target_volume=target,
-                final_volume=current,
-                status=ExecutionStatus.NOOP,
-            )
-
-        if action == "changed":
-            return blocked("撤单后持仓已变化，原减仓任务不再适用", "COMMON.POSITION.CHANGED", current)
-        if executable_target is None:
-            return blocked("当前可平数量为 0，跳过平仓", "COMMON.NO_AVAILABLE_POSITION", current)
-        command = replace(task.algorithm_input, target_volume=executable_target)
-        return replace(task, algorithm_input=command, reduction_target=target)
-
-    def _run_phase_two_dispatch(
-        self,
-        *,
-        standard_input: UnifiedStandardInput,
-        planning: _DispatchPlanningResult,
-        dispatch_phases: _DispatchPhases,
-        phase_one_results: list[AlgorithmResult],
-    ) -> list[AlgorithmResult]:
-        """执行第二阶段的开仓/加仓任务。"""
-        if not dispatch_phases.phase_two_plans:
-            return []
-        assets = planning.account_assets
-        snapshot_error = None
-        if dispatch_phases.phase_one_tasks:
-            phase_one_results[:] = self._confirm_reduction_positions(phase_one_results)
-            assert self._account_snapshot is not None
-            assets, snapshot_error = self._account_snapshot
-        # 算法只提供显式的调度停止信号。仓位、成交与目标由账本判定。
-        stopped = any(row.reason_code != TARGET_NOT_REACHED and not row.success for row in phase_one_results)
-        if snapshot_error or stopped or not self._owner.ledger.ready_for_opening():
-            if not stopped:
-                snapshot_error = snapshot_error or "减仓成交已确认，持仓尚待核对，已阻断后续开仓"
-            return self._build_blocked_phase_two_results(
-                dispatch_phases.phase_two_plans,
-                account_assets=assets,
-                market_data=planning.market_data,
-                error=snapshot_error,
-            )
-
-        phase_two_results: list[AlgorithmResult] = []
-        if dispatch_phases.phase_one_tasks:
-            phase_two_replan = self._rebuild_phase_two_tasks(
-                standard_input, dispatch_phases.phase_two_plans, account_assets=assets
-            )
-            phase_two_tasks = phase_two_replan.tasks
-            phase_two_results.extend(phase_two_replan.planning_failures)
-        else:
-            phase_two_tasks = [
-                self._build_prepared_symbol_algorithm(plan, plan.final_target_volume)
-                for plan in dispatch_phases.phase_two_plans
-            ]
-        self._owner.handle_termination_checkpoint()
-        if phase_two_tasks:
-            # 新一阶段开始下单后，前一阶段快照不能再用于整轮收尾。
-            self._account_snapshot = None
-        phase_two_results.extend(self._run_prepared_symbol_algorithms(phase_two_tasks))
-        return phase_two_results
-
-    def _confirm_reduction_positions(self, results: list[AlgorithmResult]) -> list[AlgorithmResult]:
-        """在查仓前保存减仓成交推导的仓位，以便 worker 被回收后继续核对。"""
-        pending = self._owner.ledger.checkpoint_positions()
-        if (
-            pending
-            and self._runtime.audit_sink is not None
-            and self._runtime.audit_context.get("execution_id")
-            and not self._runtime.emit_audit_artifact(
-                artifact_type=ExecutionArtifactType.POSITION_CONFIRMATION,
-                content={"positions": pending},
-            )
-        ):
-            self._account_snapshot = (UnifiedAccountAssets.unavailable(), "待确认仓位保存失败，已阻断后续开仓")
-            return self._mark_positions_unconfirmed(results)
-
-        settled = None
-        try:
-            self._owner.handle_termination_checkpoint()
-            settled = self._settle_result_positions(results)
-            self._owner.handle_termination_checkpoint()
-        except ExecutionTerminated as exc:
-            if settled is None:
-                settled = self._mark_positions_unconfirmed(results)
-            exc.raw_result = {"symbol_results": {row.symbol: to_payload(row, mode="json") for row in settled}}
-            raise
-        return settled
-
-    def _mark_positions_unconfirmed(self, results: list[AlgorithmResult]) -> list[AlgorithmResult]:
-        outcomes = self._owner.ledger.finish_phase([row.symbol for row in results], True)
-        return [
-            copy_data(
-                row, update={"expected_volume": outcome[0], "position_confirmed": outcome[1], "final_volume": None}
-            )
-            for row, (_, outcome) in zip(results, outcomes, strict=True)
-        ]
-
-    def _settle_result_positions(self, results: list[AlgorithmResult]) -> list[AlgorithmResult]:
-        """一次账户查询核对所有品种，保留已确认的交易完成结论。"""
-        self._account_snapshot = self._read_result_assets()
-        return self._reconcile_result_positions(results, self._account_snapshot[0])
-
-    def _reconcile_result_positions(
-        self, results: list[AlgorithmResult], assets: UnifiedAccountAssets
-    ) -> list[AlgorithmResult]:
-        """分别保存交易结论与持仓核对事实，真实执行错误保持原样。"""
-        ledger = self._owner.ledger
-        degraded = is_degraded_snapshot_source(assets.source)
-        reconciled = []
-        outcomes = ledger.finish_phase([row.symbol for row in results], degraded)
-        for result, (final, settlement) in zip(results, outcomes, strict=True):
-            expected, confirmed = settlement[:2]
-            if normal_session_skip(result):
-                reconciled.append(result)
-                continue
-            values = {name: getattr(result, name) for name in (item.name for item in fields(AlgorithmResult))}
-            values.update(final_volume=final, account_assets=assets)
-            values.update(expected_volume=expected, position_confirmed=confirmed)
-            if confirmed is False or not isfinite(final):
-                values["final_volume"] = None
-            if (
-                result.target_volume is not None
-                and (isfinite(final) or expected is not None)
-                and (
-                    result.reason_code == TARGET_NOT_REACHED
-                    or result.status in {ExecutionStatus.SUCCEEDED, ExecutionStatus.NOOP}
-                    and not result.error
-                )
-            ):
-                values.update(
-                    summarize_outcome(
-                        settlement=settlement,
-                        start=result.start_volume if result.start_volume is not None else final,
-                        final=final,
-                        target=result.target_volume,
-                        orders=result.orders,
-                        trades=result.trades,
-                    )
-                )
-            reconciled.append(AlgorithmResult(**values))
-        return reconciled
-
-    def _build_prepared_symbol_algorithm(
-        self,
-        plan: _PlannedSymbolAlgorithm,
-        target_volume: TargetVolumeValue,
-        *,
-        sizing: TargetSizingDecision | None = None,
-    ) -> _PreparedSymbolAlgorithm:
-        """将阶段计划转换为可执行的算法任务."""
-        return _PreparedSymbolAlgorithm(
-            symbol=plan.symbol,
-            algorithm_name=plan.algorithm_name,
-            algorithm_input=AlgorithmInput(
-                symbol=plan.symbol,
-                target_volume=target_volume,
-                trade_rule=dict(plan.trade_rule),
-                params=plan.params,
-            ),
-            audit_context=plan.audit_context,
-            sizing=sizing or plan.sizing,
-        )
-
-    def _build_noop_algorithm_result(
-        self,
-        plan: _PlannedSymbolAlgorithm,
-        *,
-        account_assets: UnifiedAccountAssets,
-        market_data: dict[str, UnifiedPriceData],
-    ) -> AlgorithmResult:
-        """为无需执行的品种构造 NOOP 结果."""
-        return AlgorithmResult(
-            orders=[],
-            account_assets=account_assets,
-            target_volume=plan.final_target_volume,
-            sizing=plan.sizing,
-            first_tick=clone_price_data(market_data.get(plan.symbol)),
-            memory={},
-            final_volume=float(plan.final_target_volume),
-            status=ExecutionStatus.NOOP,
-            error=None,
-            symbol=plan.symbol,
-            algorithm=plan.algorithm_name,
-        )
-
-    def _build_blocked_phase_two_results(
-        self,
-        plans: list[_PlannedSymbolAlgorithm],
-        *,
-        account_assets: UnifiedAccountAssets,
-        market_data: dict[str, UnifiedPriceData],
-        error: str | None = None,
-    ) -> list[AlgorithmResult]:
-        """第一阶段失败时，为第二阶段待执行品种构造阻断结果."""
-        blocked_error = error or "第一阶段存在未成功的 symbol，已跳过后续开仓阶段"
-        blocked_results: list[AlgorithmResult] = []
-        for plan in plans:
-            blocked_results.append(
-                self._build_failed_algorithm_result(
-                    symbol=plan.symbol,
-                    algorithm_name=plan.algorithm_name,
-                    error=blocked_error,
-                    status=ExecutionStatus.BLOCKED,
-                    account_assets=account_assets,
-                    target_volume=plan.final_target_volume,
-                    sizing=plan.sizing,
-                    first_tick=clone_price_data(market_data.get(plan.symbol)),
-                )
-            )
-        return blocked_results
-
-    def _rebuild_phase_two_tasks(
-        self,
-        standard_input: UnifiedStandardInput,
-        plans: list[_PlannedSymbolAlgorithm],
-        *,
-        account_assets: UnifiedAccountAssets,
-    ) -> _PhaseTwoReplanResult:
-        """在第一阶段完成后，基于最新账户快照重算第二阶段目标."""
-        if not plans:
-            return _PhaseTwoReplanResult(tasks=[], planning_failures=[])
-
-        phase_two_symbols = [plan.symbol for plan in plans]
-        phase_two_plans = {plan.symbol: plan for plan in plans}
-        refreshed_account_assets = account_assets
-        effective_curr_target = self._build_effective_curr_target(standard_input, refreshed_account_assets)
-        planning_market_data, sizing_decisions = self._plan_target_volumes_for_symbols(
-            standard_input=standard_input,
-            account_assets=refreshed_account_assets,
-            symbols=phase_two_symbols,
-            effective_curr_target=effective_curr_target,
-        )
-
-        tasks: list[_PreparedSymbolAlgorithm] = []
-        planning_failures: list[AlgorithmResult] = []
-        for symbol in phase_two_symbols:
-            plan = phase_two_plans[symbol]
-            sizing = sizing_decisions.get(symbol)
-            target_volume = sizing.target_quantity if sizing is not None else None
-            if sizing is None or target_volume is None:
-                planning_failures.append(
-                    self._build_failed_algorithm_result(
-                        symbol=symbol,
-                        algorithm_name=plan.algorithm_name,
-                        error=self._build_target_volume_planning_error(
-                            symbol,
-                            effective_curr_target,
-                            planning_market_data,
-                        ),
-                        account_assets=refreshed_account_assets,
-                        target_volume=plan.final_target_volume,
-                        first_tick=clone_price_data(planning_market_data.get(symbol)),
-                        sizing=sizing,
-                        status=(
-                            ExecutionStatus.BLOCKED
-                            if sizing is not None
-                            and (
-                                sizing.reason_code == "COMMON.MARKET_DATA.UNAVAILABLE"
-                                or sizing.sizing_mode == "quantity"
-                            )
-                            else ExecutionStatus.FAILED
-                        ),
-                        reason_code=sizing.reason_code if sizing is not None else None,
-                        reason_family=(
-                            ExecutionReasonFamily.MARKET_RULE
-                            if sizing is not None
-                            and (
-                                sizing.reason_code == "COMMON.MARKET_DATA.UNAVAILABLE"
-                                or sizing.sizing_mode == "quantity"
-                            )
-                            else None
-                        ),
-                    )
-                )
-                continue
-            if sizing is not None:
-                sizing.current_quantity = self._owner.ledger.net(symbol)
-            tasks.append(self._build_prepared_symbol_algorithm(plan, target_volume, sizing=sizing))
-        return _PhaseTwoReplanResult(tasks=tasks, planning_failures=planning_failures)
-
-    def _merge_symbol_algorithm_results(self, results: list[AlgorithmResult]) -> list[AlgorithmResult]:
-        """将同一品种的多阶段结果合并为单个 `AlgorithmResult`."""
-        merged_results: dict[str, AlgorithmResult] = {}
-        for result in results:
-            if not result.symbol:
-                raise ValueError("AlgorithmResult 必须包含 symbol")
-            if not result.algorithm:
-                raise ValueError("AlgorithmResult 必须包含 algorithm")
-
-            existing = merged_results.get(result.symbol)
-            if existing is None:
-                merged_results[result.symbol] = result
-                continue
-
-            merged_results[result.symbol] = self._merge_algorithm_result(existing, result)
-
-        return list(merged_results.values())
-
-    def _merge_algorithm_result(
-        self,
-        previous: AlgorithmResult,
-        current: AlgorithmResult,
-    ) -> AlgorithmResult:
-        """合并同一品种的前后阶段结果."""
-        merged_memory = dict(previous.memory)
-        merged_memory.update(current.memory)
-        merged_status = self._derive_symbol_result_status([previous, current])
-        merged_error = self._derive_symbol_result_error([previous, current], merged_status)
-        reason_result = current if current.reason_code or current.reason_family else previous
-        return AlgorithmResult(
-            orders=[*previous.orders, *current.orders],
-            trades=[*previous.trades, *current.trades],
-            account_assets=current.account_assets,
-            target_volume=current.target_volume if current.target_volume is not None else previous.target_volume,
-            sizing=current.sizing if current.sizing is not None else previous.sizing,
-            start_volume=previous.start_volume,
-            first_tick=current.first_tick if current.first_tick is not None else previous.first_tick,
-            memory=merged_memory,
-            final_volume=(
-                previous.final_volume
-                if current.final_volume is None
-                and current.reason_code == "COMMON.MARKET_DATA.UNAVAILABLE"
-                and not current.orders
-                and not current.trades
-                else current.final_volume
-            ),
-            status=merged_status,
-            error=merged_error,
-            reason_code=reason_result.reason_code,
-            reason_family=reason_result.reason_family,
-            symbol=previous.symbol,
-            algorithm=current.algorithm or previous.algorithm,
-        )
-
-    def _derive_symbol_result_status(self, results: list[AlgorithmResult]) -> ExecutionStatus:
-        """根据同一品种的多阶段结果推导最终状态."""
-        statuses = [result.status for result in results]
-        if any(status == ExecutionStatus.FAILED for status in statuses):
-            if any(is_success_status(status) for status in statuses):
-                return ExecutionStatus.PARTIAL
-            return ExecutionStatus.FAILED
-        if any(status == ExecutionStatus.PARTIAL for status in statuses):
-            return ExecutionStatus.PARTIAL
-        if any(status == ExecutionStatus.BLOCKED for status in statuses):
-            if any(is_success_status(status) for status in statuses):
-                return ExecutionStatus.PARTIAL
-            return ExecutionStatus.BLOCKED
-        if statuses and all(status == ExecutionStatus.NOOP for status in statuses):
-            return ExecutionStatus.NOOP
-        return ExecutionStatus.SUCCEEDED
-
-    def _derive_symbol_result_error(
-        self,
-        results: list[AlgorithmResult],
-        status: ExecutionStatus,
-    ) -> str | None:
-        """根据合并后的品种状态提取错误信息."""
-        if is_success_status(status):
-            return None
-
-        for candidate_status in (ExecutionStatus.FAILED, ExecutionStatus.PARTIAL, ExecutionStatus.BLOCKED):
-            for result in results:
-                if result.status == candidate_status and result.error:
-                    return result.error
-        return next((result.error for result in results if result.error), None)
 
     def _build_target_volume_planning_error(
         self,
@@ -1652,130 +638,6 @@ class ExecutionEngine:
                 details=details,
                 audit_context=self._build_symbol_audit_context(standard_input, result.symbol, result.algorithm),
             )
-
-    def _build_failed_algorithm_result(
-        self,
-        symbol: str,
-        algorithm_name: str,
-        error: str | None,
-        *,
-        outcome_reason: str | None = None,
-        status: ExecutionStatus = ExecutionStatus.FAILED,
-        orders: list[UnifiedOrder] | None = None,
-        account_assets: UnifiedAccountAssets | None = None,
-        target_volume: TargetVolumeValue | None = None,
-        first_tick: UnifiedPriceData | None = None,
-        memory: dict[str, object] | None = None,
-        sizing: TargetSizingDecision | None = None,
-        reason_code: str | None = None,
-        reason_family: ExecutionReasonFamily | None = None,
-    ) -> AlgorithmResult:
-        """构造失败或明确阻断结果。"""
-        return AlgorithmResult(
-            orders=list(orders or []),
-            account_assets=account_assets or self._read_result_assets()[0],
-            target_volume=target_volume,
-            sizing=sizing,
-            first_tick=first_tick,
-            memory=dict(memory or {}),
-            status=status,
-            error=error,
-            outcome_reason=outcome_reason or error,
-            reason_code=reason_code,
-            reason_family=reason_family,
-            symbol=symbol,
-            algorithm=algorithm_name,
-        )
-
-    def _derive_dispatch_error(
-        self,
-        status: ExecutionStatus,
-        symbol_results: dict[str, AlgorithmResult],
-    ) -> str | None:
-        """根据整体状态提取通用顶层错误信息。"""
-        return _derive_dispatch_error(status, symbol_results)
-
-    def _build_symbol_results(
-        self,
-        results: list[AlgorithmResult],
-    ) -> dict[str, AlgorithmResult]:
-        """根据算法结果列表构造按品种结果."""
-        symbol_results: dict[str, AlgorithmResult] = {}
-        for result in results:
-            if not result.symbol:
-                raise ValueError("AlgorithmResult 必须包含 symbol")
-            if not result.algorithm:
-                raise ValueError("AlgorithmResult 必须包含 algorithm")
-            if result.symbol in symbol_results:
-                raise ValueError(f"重复的 symbol 结果: {result.symbol}")
-
-            symbol_results[result.symbol] = result
-
-        return symbol_results
-
-    def _create_standard_output_from_results(
-        self,
-        standard_input: UnifiedStandardInput,
-        results: list[AlgorithmResult],
-    ) -> UnifiedStandardOutput:
-        """直接根据 symbol 级 `AlgorithmResult` 列表构造统一输出."""
-        symbol_results = self._build_symbol_results(results)
-        status = _derive_dispatch_status(symbol_results)
-        error = self._derive_dispatch_error(status, symbol_results)
-        account_assets, explicit_error = (
-            self._account_snapshot if self._account_snapshot is not None else self._read_result_assets()
-        )
-        only_normal_skips = bool(results) and all(normal_session_skip(result) for result in results)
-        if (
-            explicit_error
-            and not only_normal_skips
-            and not (results and all(result.expected_volume is not None and result.success for result in results))
-            and status
-            in {
-                ExecutionStatus.SUCCEEDED,
-                ExecutionStatus.NOOP,
-                ExecutionStatus.PARTIAL,
-            }
-        ):
-            # 只有依赖持仓事实的结论才因收尾查询失败而降级。
-            # BLOCKED/FAILED 且未下单并不声称仓位，不能改写成「最终持仓查询失败」。
-            progressed = any(
-                result.orders or result.trades or result.status in {ExecutionStatus.PARTIAL, ExecutionStatus.SUCCEEDED}
-                for result in results
-            )
-            status = ExecutionStatus.PARTIAL if progressed else ExecutionStatus.FAILED
-            error = error or explicit_error
-
-        memory = self._runtime.memory
-        if (
-            standard_input.extra.get("close_all_positions")
-            and not results
-            and not explicit_error
-            and not account_assets.positions
-        ):
-            memory = {**memory, "message": "当前账户无持仓，无需清仓"}
-        return UnifiedStandardOutput(
-            account_assets=account_assets,
-            memory=memory,
-            symbol_results=symbol_results,
-            status=status,
-            error=error,
-            reason_code=self._session_reason_code(status, symbol_results, explicit_error),
-            execution_time=self._runtime.elapsed_seconds(),
-            channel_type=self._owner.channel_type,
-            inputs=standard_input,
-        )
-
-    @staticmethod
-    def _session_reason_code(
-        status: ExecutionStatus, symbol_results: dict[str, AlgorithmResult], explicit_error: str | None
-    ) -> str | None:
-        """部分休市仅在没有收尾查询错误时提升原因码，保留真实异常。"""
-        if status == ExecutionStatus.PARTIAL and not explicit_error and _only_session_closed_failures(symbol_results):
-            return COMMON_SESSION_CLOSED
-        if is_success_status(status) and any(normal_session_skip(result) for result in symbol_results.values()):
-            return COMMON_SESSION_CLOSED
-        return None
 
     def _read_result_assets(self) -> tuple[UnifiedAccountAssets, str | None]:
         """收尾查询失败也保留已生成的品种与订单证据。"""

@@ -26,7 +26,8 @@ from axile.executor.account_control.snapshot import (
 )
 from axile.executor.algorithms.utils import clock as clock_module
 from axile.executor.algorithms.utils.clock import get_default_clock
-from axile.executor.execution_session import ExecutionSession
+from axile.executor.order_submission_context import order_submission_context
+from axile.executor.order_submission_context import validate_order_submission
 from axile.executor.market_data_validation import MarketDataUnavailableError
 from axile.executor.models.unified_order import OrderDirection, OrderType
 from tests.support.algorithm_fakes import ClockStub
@@ -43,7 +44,6 @@ def order_guard(limits, clock):
         policy=resolve_account_control_policy("default", override),
         baseline=AccountControlCounterSnapshot(),
         wait_clock=clock,
-        wait_poll_interval_ms=31000,
     )
 
 
@@ -84,12 +84,17 @@ def test_submission_revalidates_consumed_quote_after_real_guard_wait(monkeypatch
     clock.current = 1000.0
     monkeypatch.setattr(clock_module, "_default_clock", clock)
     owner = _TestExecutor()
-    session = ExecutionSession(owner, "rb2610")
-    consumed = session.get_market_data()
+    symbol = "rb2610"
+    consumed = owner.get_market_data([symbol])[symbol]
+    owner._place_order_impl = lambda *_: validate_order_submission()
     guard = order_guard({"min_interval_ms": {"limit": 31000}}, clock)
     guard.begin_operation("place_order", symbol="other").record_outcome("submitted")
     monkeypatch.setattr(owner, "get_account_control_guard", lambda: guard)
 
-    with pytest.raises(MarketDataUnavailableError, match="已过期"):
-        session.place_order(OrderDirection.BUY, OrderType.LIMIT, 1, consumed.bids[0][0])
+    def validate():
+        if reason:=owner.market_data_error(consumed):
+            raise MarketDataUnavailableError(symbol,reason)
+
+    with order_submission_context({},validate=validate),pytest.raises(MarketDataUnavailableError, match="已过期"):
+        owner.place_order(symbol,OrderDirection.BUY, OrderType.LIMIT, 1, consumed.bids[0][0])
     assert clock.time() - consumed.timestamp / 1000 >= 31

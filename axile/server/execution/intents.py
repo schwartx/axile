@@ -214,7 +214,7 @@ def ensure_memory_from_intent(
     channel : TradeChannel, optional
         覆盖渠道（账户行兜底）。
     """
-    from threading import Event
+    from axile.executor.termination import ExecutionSignal
 
     existing = get_execution_task_state(intent.execution_id)
     if existing is not None:
@@ -229,7 +229,7 @@ def ensure_memory_from_intent(
         started_at=intent.started_at,
         channel=intent.channel if channel is None else channel,
         algorithm=intent.algorithm,
-        cancel_event=Event(),
+        cancel_event=ExecutionSignal(),
         cancel_requested_at=intent.cancel_requested_at,
         cancel_reason=intent.cancel_reason,
         terminate_mode=intent.terminate_mode,

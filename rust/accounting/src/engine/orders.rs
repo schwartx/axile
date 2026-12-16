@@ -1,0 +1,570 @@
+//! 协程发出意图，账本负责拆单、操作占用、撤单确认与替换。
+//! 逻辑委托只是本轮归属索引上的一组 id。改价沿用原句柄，成交量始终读真实委托。
+use super::*;
+use crate::activity::TradeRow;
+use crate::resident::PositionQuantities;
+use crate::session::Ownership;
+
+pub type PositionView=(Option<PositionQuantities>,(f64,f64,f64,bool,bool),(f64,f64,f64,f64,bool),f64);
+pub type OrderView=(Vec<String>,&'static str,f64,f64,f64,f64,f64);
+pub type QuoteRequest=(Option<f64>, f64, bool, bool);
+
+pub enum Intent {
+    Submit(QuoteRequest),
+    Cancel(u64),
+    Replace(u64,QuoteRequest),
+    Exercise(String,u64,bool,f64),
+}
+
+pub struct Submission {
+    pub buy:bool,
+    pub market:bool,
+    pub quantity:f64,
+    pub price:f64,
+    pub offset:&'static str,
+    pub side:Option<&'static str>,
+    pub reduce_only:bool,
+    pub parent:Option<(String,f64)>,
+    pub decision:Option<crate::futures::CloseDecision>,
+    pub handle:u64,
+    pub intent:u64,
+}
+
+pub(super) struct Operation {
+    ticket:u64,
+    intent:Intent,
+    pub deadline:f64,
+    cancels:HashSet<String>,
+    next_check:f64,
+    pieces:Option<VecDeque<Submission>>,
+    exercise:Option<String>,
+    pub(super) replacing:Option<(String,f64)>,
+    result:Option<Result<&'static str,Failure>>,
+}
+
+impl Operation {
+    fn new(ticket:u64,intent:Intent,deadline:f64)->Self {
+        Self{ticket,intent,deadline,cancels:HashSet::new(),next_check:0.,pieces:None,exercise:None,replacing:None,result:None}
+    }
+    fn handle(&self)->u64{
+        match self.intent{
+            Intent::Cancel(h)|Intent::Replace(h,_)=>h,
+            _=>self.ticket
+        }
+    }
+    fn cancel(&self)->bool{matches!(self.intent,Intent::Cancel(_))}
+}
+
+pub(super) struct Wait{
+    ticket:u64,
+    deadline:f64,
+    condition:Condition,
+}
+
+pub enum Condition {
+    Until,
+    Quote(u64),
+    Market(u64),
+    Trade,
+    Order(u64,Option<u64>),
+}
+
+impl Driver {
+    // 发送登记可能由原生请求或先到的回执触发，归属在首次取得委托编号时确定。
+    pub(crate) fn submission(&self,symbol:&str)->Option<(u64,u64,Option<(String,f64)>)>{
+        let job=self.jobs.iter().find(|j|j.symbol==symbol && j.pending.is_some())?;
+        let op=job.leg.operations.front()?;
+        matches!(op.intent,Intent::Submit(_)|Intent::Replace(..)).then(||(job.leg.id,op.handle(),op.replacing.clone()))
+    }
+}
+
+impl Resident {
+    pub(crate) fn replacement_basis(&self,symbol:&str)->Option<(String,f64)>{
+        self.session.execution.driver.as_ref()?.submission(symbol)?.2
+    }
+
+    fn leg_orders(&self,leg:u64,handle:Option<u64>)->Vec<(&Key,&Ownership)>{
+        let mut keys:Vec<_>=self.session.execution.owned.iter()
+            .filter(|(_,o)|o.leg==leg && handle.is_none_or(|h|h==o.handle)).collect();
+        keys.sort_unstable_by_key(|(_,o)|o.seq);
+        keys
+    }
+
+    pub fn strategy_orders(&self,run:&str,leg:u64)->LedgerResult<Vec<u64>>{
+        self.driver(run)?.job(leg)?;
+        let mut seen=HashSet::new();
+        Ok(self.leg_orders(leg,None).into_iter().filter_map(|(_,o)|seen.insert(o.handle).then_some(o.handle)).collect())
+    }
+
+    pub fn strategy_trades(&self,run:&str,leg:u64,handle:Option<u64>)->LedgerResult<Vec<TradeRow>>{
+        self.driver(run)?.job(leg)?;
+        Ok(self.trade_rows(self.leg_orders(leg,handle).into_iter().map(|(k,_)|k)))
+    }
+
+    pub fn strategy_position(&self,run:&str,leg:u64)->LedgerResult<PositionView>{
+        self.driver(run)?.job(leg)?.view(self)
+    }
+
+    pub fn strategy_order(&self,run:&str,leg:u64,handle:u64)->LedgerResult<OrderView>{
+        self.driver(run)?.job(leg)?;
+        self.order_view(leg,handle)
+    }
+
+    fn order_view(&self,leg:u64,handle:u64)->LedgerResult<OrderView>{
+        let mut ids=Vec::new();let mut initial_price=0.;
+        let (mut quantity,mut filled,mut pending,mut price)=(0.,0.,0.,0.);
+        let (mut rejected,mut sent,mut terminal,mut aligned)=(false,false,true,true);
+        for (key,owner) in self.leg_orders(leg,Some(handle)){
+            let order=self.account.orders[key].read();
+            if ids.is_empty(){initial_price=order.fields.3;}
+            ids.push(key.1.clone());
+            if owner.parent.is_none(){quantity+=order.fields.2}
+            filled+=order.effective();
+            price=order.fields.3;
+            if !order.terminal(){pending+=order.remaining();terminal=false;}
+            rejected |= order.fields.4=="已拒绝";
+            sent |= !order.reported || order.fields.4=="已报";
+            aligned &= order.aligned();
+        }
+        if ids.is_empty(){return Err(runtime("委托不属于当前执行"));}
+        let state=if terminal && !aligned {"reconciling"}
+            else if terminal && crate::execution::same_fill(filled,quantity) {"filled"}
+            else if terminal && rejected {"rejected"}
+            else if terminal {"cancelled"}
+            else if filled>0. {"partial"}
+            else if sent {"sent"}
+            else {"accepted"};
+        Ok((ids,state,quantity,filled,pending,price,initial_price))
+    }
+
+    pub fn watch(&mut self,run:&str,leg:u64,condition:Condition,deadline:Option<f64>)->LedgerResult<u64>{
+        self.with_driver(run,|d,book|{
+            if let Condition::Order(h,_)=condition{book.order_view(leg,h)?;}
+            let ticket=d.ticket();
+            let job=d.job_mut(leg)?;
+            if job.leg.returned || deadline.is_some_and(|v|!v.is_finite()){return Err(invalid("等待请求无效"))}
+            job.leg.waits.push(Wait{ticket,condition,deadline:deadline.unwrap_or(f64::INFINITY)});
+            Ok(ticket)
+        })
+    }
+
+    pub fn abandon_wait(&mut self,run:&str,leg:u64,ticket:u64){
+        if let Some(d)=self.session.execution.driver.as_mut().filter(|_|self.session.execution.id.as_deref()==Some(run)){
+            if let Ok(j)=d.job_mut(leg){j.leg.waits.retain(|w|w.ticket!=ticket);}
+        }
+    }
+
+    pub fn market_cursor(&self,run:&str,leg:u64,trade:bool)->LedgerResult<u64>{
+        let state=&self.driver(run)?.job(leg)?.leg;
+        Ok(if trade{state.market_seq}else{state.quote_seq})
+    }
+    pub fn market_event(&mut self,run:&str,leg:u64,volume:f64,trade:bool)->bool{
+        if self.execution()!=Some(run){return false}
+        let Some(d)=self.session.execution.driver.as_mut() else{return false};
+        let Ok(job)=d.job_mut(leg) else{return false};
+        if volume.is_finite() && volume>0. {job.leg.market_volume+=volume;}
+        if trade{
+            job.leg.market_seq+=1;
+        }else{job.leg.quote_seq+=1;}
+        job.leg.waits.iter().any(|w|matches!((&w.condition,trade),
+            (Condition::Market(_),true)|(Condition::Quote(_)|Condition::Order(_,Some(_)),false)))
+    }
+
+    pub fn request(&mut self,run:&str,leg:u64,intent:Intent,deadline:Option<f64>)->LedgerResult<u64>{
+        self.with_driver(run,|d,book|{
+            let ticket=d.ticket();
+            if d.stop.is_some(){return Err(runtime("执行正在终止"));}
+            let deadline=deadline.unwrap_or(f64::INFINITY).min(d.deadline.unwrap_or(f64::INFINITY));
+            let persist=d.persist;
+            let job=d.job_mut(leg)?;
+            if job.leg.returned {return Err(runtime("策略已退出"))}
+            if let Intent::Cancel(h)|Intent::Replace(h,_)=intent {book.order_view(leg,h)?;}
+            if !matches!(intent,Intent::Cancel(_)){
+                if let Some(e)=job.error.as_ref(){return Err(runtime(e.message.clone()));}
+            }
+            if let Intent::Submit((qty,price,market,keep))|Intent::Replace(_, (qty,price,market,keep))=&intent{
+                if job.option || !price.is_finite() || (!*market && *price<=0.) || qty.is_some_and(|q|q<=0. || !q.is_finite()){
+                    return Err(invalid("委托意图价格或数量无效"));
+                }
+                if *keep && (!persist || job.rules.clear){return Err(runtime("保留挂单需要持久化审计，清仓不能保留挂单"))}
+            }
+            job.leg.operations.push_back(Operation::new(ticket,intent,deadline));
+            Ok(ticket)
+        })
+    }
+}
+
+impl Job {
+    fn closing(&self,book:&Resident,p:PositionQuantities)->bool{
+        if book.opening_leg(&self.symbol,self.leg.buy){return false;}
+        if self.rules.dual || self.rules.offset {if self.leg.buy {p.2>0.}else{p.1>0.}}
+        else if self.leg.buy{p.0<0.}else{p.0>0.}
+    }
+    fn view(&self,book:&Resident)->LedgerResult<PositionView>{
+        let leg=&self.leg;
+        let target=self.target(book);
+        let mut filled=0.;
+        let mut pending=0.;
+        let mut terminal=true;
+        for (k,_) in book.session.execution.owned.iter().filter(|(_,o)|o.leg==leg.id){
+            let order=book.account.orders[k].read();
+            filled+=order.effective();
+            if !order.terminal(){terminal=false;pending+=order.remaining();}
+        }
+        if let Some(order)=book.session.execution.symbols[&self.symbol].reservation {
+            pending+=order.qty;
+            terminal=false;
+        }
+        let remaining=((target-leg.start).abs()-filled).max(0.);
+        let Ok(p)=book.position_quantities(&self.symbol) else{
+            return Ok((None,(leg.start,target,leg.started,leg.buy,(target-leg.start)*leg.start<0.),
+                (filled,pending,remaining,0.,false),leg.market_volume));
+        };
+        let closing=self.closing(book,p);
+        let residual=if leg.buy{target-p.0}else{p.0-target};
+        let mut available=(residual.min(remaining)-pending).max(0.);
+        if closing{available=available.min(if leg.buy{p.4}else{p.3});}
+        if let Some(step)=self.rules.step{available=crate::sizing::quantize(available,step)?;}
+        let finished=terminal && same(target,p.0) && same(remaining,0.);
+        Ok((Some(p),(leg.start,target,leg.started,leg.buy,closing),(filled,pending,remaining,available,finished),leg.market_volume))
+    }
+
+    pub(super) fn resolve_waits(&mut self,book:&Resident,now:f64,batch:&mut Batch){
+        let leg=&mut self.leg;
+        for w in std::mem::take(&mut leg.waits) {
+            let mut trade=None;
+            let satisfied=match &w.condition {
+                Condition::Until=>now>=w.deadline,
+                Condition::Quote(seq)=>leg.quote_seq>*seq,
+                Condition::Market(seq)=>leg.market_seq>*seq,
+                Condition::Order(handle,_)=>book.order_view(leg.id,*handle)
+                    .is_ok_and(|o| matches!(o.1,"filled"|"cancelled"|"rejected")),
+                Condition::Trade=>book.leg_orders(leg.id,None).into_iter().any(|(k,_)|{
+                    book.account.orders[k].read().fills.iter().any(|(key,t)|{
+                        if !leg.fills_read.insert(key.clone()){return false;}
+                        trade=Some(t.read().row(key));true
+                    })
+                }),
+            };
+            let quote=matches!(w.condition,Condition::Order(_,Some(seq)) if leg.quote_seq>seq);
+            if satisfied||quote||now>=w.deadline{
+                batch.completed.push(Notice{ticket:w.ticket,status:if satisfied{"ready"}else if quote{"quote"}else{"timeout"},handle:0,error:None,trade});
+            }else{batch.by(w.deadline);leg.waits.push(w);}
+        }
+    }
+}
+
+// 交易所的整手上限可能无法覆盖最后一手。给尾单留足最小量，永不凑大委托。
+fn chunks(qty:f64,(minimum,maximum):(Option<u64>,Option<u64>))->Result<Vec<f64>,Failure>{
+    if minimum.is_none() && maximum.is_none(){return Ok(vec![qty]);}
+    if qty.fract()!=0. {return Err(Failure::failed("合约委托数量必须是整手"))}
+    let total=qty as u64;
+    let min=minimum.unwrap_or(1);
+    let max=maximum.unwrap_or(total);
+    if min==0 || min>max || total<min {
+        return Err(Failure::blocked("COMMON.SIZING.BELOW_MIN_QUANTITY","下单数量低于最小手数"));
+    }
+    let n=total.div_ceil(max).min(total/min);
+    let mut left=total;
+    let mut out=Vec::new();
+    for after in (0..n).rev(){
+        let q=max.min(left-after*min);
+        out.push(q as f64);
+        left-=q;
+    }
+    Ok(out)
+}
+
+impl Job {
+    fn split(&self,book:&Resident,q:QuoteRequest,op:&Operation)->Result<VecDeque<Submission>,Failure>{
+        book.check_submission(&self.symbol)?;
+        let (requested,mut price,market,_)=q;
+        if let Some(tick)=self.rules.tick.filter(|_|!market){
+            let aligned=crate::sizing::quantize(price,tick)?;
+            if aligned<=0. || (price-aligned).abs()>tick*1e-8{
+                return Err(Failure::blocked("COMMON.ORDER.PRICE_TICK","报价不符合最小价位"));
+            }
+            price=aligned;
+        }
+        let (_,(_,_,_,buy,closing),(_,_,_,available,_),_)=self.view(book)?;
+        let mut left=requested.unwrap_or(available).min(available);
+        if let Some(step)=self.rules.step { left=crate::sizing::quantize(left,step)?; }
+        if left<=0. && available>0. {return Err(Failure::blocked("COMMON.SIZING.BELOW_MIN_QUANTITY","数量低于最小委托单位"))}
+        let mut pieces=VecDeque::new();
+        let handle=op.handle();
+        let mut limits=Vec::new();
+        if let Intent::Replace(h,_)=op.intent {
+            let keys=book.leg_orders(self.leg.id,Some(h));
+            for (key,_) in &keys {
+                let Some((filled,quantity))=book.account.replacement(key) else{continue;};
+                if quantity>0. {limits.push((Some((key.1.clone(),filled)),quantity));}
+            }
+        }else {limits.push((None,left));}
+        let bounds=if market{self.rules.market}else{self.rules.limit};
+        let side=self.rules.dual.then_some(if buy==closing{"SHORT"}else{"LONG"});
+        for (parent,amount) in limits {
+            let mut qty=amount.min(left);
+            if let Some(step)=self.rules.step {qty=crate::sizing::quantize(qty,step)?;}
+            if qty<=0.{continue;}
+            let mut decision=None;
+            let legs=if closing && self.rules.offset{
+                let p=self.rules.close.as_ref().ok_or_else(|| Failure::failed("缺少交易所平仓规则"))?;
+                let close=crate::futures::plan_close(book,&self.symbol,!buy,qty,p).map_err(Failure::failed)?;
+                let parts=close.3.clone();decision=Some(close);parts
+            }else {vec![(qty,if closing{"close"}else{"open"})]};
+            for (volume,offset) in legs {
+                for quantity in chunks(volume,bounds)? {
+                    if self.rules.min_quantity.is_some_and(|v|quantity<v && !crate::execution::same_fill(quantity,v)){
+                        return Err(Failure::blocked("COMMON.SIZING.BELOW_MIN_QUANTITY","委托量小于交易所最小数量"));
+                    }
+                    if !closing && price*quantity+1e-9<self.rules.min_notional{
+                        return Err(Failure::blocked("COMMON.SIZING.BELOW_MIN_NOTIONAL","委托金额小于最小名义金额"));
+                    }
+                    pieces.push_back(Submission{buy,market,quantity,price:if market{0.}else{price},offset,side,
+                        reduce_only:closing && self.rules.reduce_only,parent:parent.clone(),decision:decision.take(),intent:op.ticket,handle});
+                    left-=quantity;
+                }
+            }
+        }
+        Ok(pieces)
+    }
+
+    fn send(&mut self,action:Action,serial:&mut u64,batch:&mut Batch){
+        *serial+=1;
+        self.pending=Some(*serial);
+        batch.commands.push(Command{ticket:*serial,leg:self.leg.id,symbol:self.symbol.clone(),action});
+    }
+
+    // 同一品种发送串行。旧单的柜台累计成交与逐笔成交相符之前，不产生替换请求。
+    fn step(&mut self,book:&Resident,op:&mut Operation,now:f64,batch:&mut Batch)->Result<Option<Action>,Failure>{
+        if op.pieces.as_ref().is_some_and(VecDeque::is_empty) {
+            op.result=Some(Ok("sent"));
+            return Ok(None);
+        }
+        if now>=op.deadline{
+            return Err(if !op.cancels.is_empty() {
+                Failure::failed("撤单后终态或成交未确认，禁止补单")
+            }else{Failure::blocked("COMMON.EXECUTION.TIMEOUT","操作已超过截止时间")});
+        }
+        batch.by(op.deadline);
+        if let Intent::Exercise(ref action,qty,check,_) = op.intent {
+            if !self.option || self.leg.exercise_done || qty as f64!=self.target(book) {
+                return Err(Failure::failed("期权指令与本轮账户目标不符"));
+            }
+            if let Some(id)=op.exercise.as_ref(){
+                if now>=op.next_check {return Ok(Some(Action::QueryExercise(id.clone())));}
+                batch.by(op.next_check);
+                return Ok(None);
+            }
+            return Ok(Some(Action::Exercise(action.clone(),qty,check)));
+        }
+        if op.pieces.is_none() && matches!(op.intent,Intent::Replace(..)|Intent::Cancel(_)){
+            let handle=op.handle();
+            let mut unresolved=None;
+            for (key,_) in book.leg_orders(self.leg.id,Some(handle)){
+                let order=book.account.orders[key].read();
+                if !order.terminal() && op.cancels.insert(key.1.clone()) {
+                    return Ok(Some(Action::Cancel(key.clone())));
+                }
+                if !order.terminal() || !order.aligned(){
+                    unresolved.get_or_insert_with(||if order.terminal() && order.traded()<order.fields.5{Action::Trades(key.clone())}else{Action::Reconcile(key.clone())});
+                }
+            }
+            if unresolved.is_some(){
+                if now>=op.next_check {return Ok(unresolved);}
+                batch.by(op.next_check);
+                return Ok(None)
+            }
+            if op.cancel(){
+                op.result=Some(Ok("confirmed"));
+                return Ok(None)
+            }
+        }
+        let request=match op.intent{Intent::Submit(q)|Intent::Replace(_,q)=>q,_=>unreachable!()};
+        if self.leg.returned || self.persist_failed {
+            return Err(Failure::failed("策略已退出或订单审计保存失败"));
+        }
+        if op.pieces.is_none(){
+            let pieces=self.split(book,request,op)?;
+            if pieces.is_empty(){
+                if matches!(op.intent,Intent::Replace(..)){
+                    op.result=Some(Ok("unchanged"));
+                    return Ok(None)
+                }
+                return Err(Failure::blocked("COMMON.NO_AVAILABLE_POSITION","当前没有可委托数量"));
+            }
+            if request.3 {self.leg.keep.insert(op.handle());}
+            op.pieces=Some(pieces);
+        }
+        let pieces=op.pieces.as_mut().unwrap();
+        if !book.readable(Some(&self.symbol)) && self.repair_action(book).is_some(){
+            return Ok(self.repair(book,now,batch));
+        }
+        book.check_submission(&self.symbol)?;
+        let piece=pieces.pop_front().unwrap();
+        op.replacing=piece.parent.clone();
+        Ok(Some(Action::Submit(piece)))
+    }
+
+    fn complete(&mut self,book:&mut Resident,action:&Action,reply:Reply,now:f64)->LedgerResult<()>{
+        match action {
+            Action::SaveOrders(_,updates)=>{
+                if let Some(f)=reply.failure{
+                    self.persist_failed=true;
+                    self.leg.keep.clear();
+                    self.error.get_or_insert(f);
+                }else{
+                    for (revision,row) in updates {
+                        if let Some(owner)=book.session.execution.owned.get_mut(&(row.0.clone(),row.1.clone())){
+                            owner.saved=Some(*revision);
+                        }
+                    }
+                }
+                return Ok(());
+            }
+            Action::Reconcile(_)|Action::Trades(_)=>{
+                self.leg.next_check=Some(reply.retry_at.unwrap_or(now+2.));
+                if let Some(op)=self.leg.operations.front_mut(){
+                    op.next_check=self.leg.next_check.unwrap();
+                }
+                return Ok(());
+            }
+            _=>{}
+        }
+        let op=self.leg.operations.front_mut().ok_or_else(||runtime("意图已结束"))?;
+        if let Some(mut f)=reply.failure {
+            if matches!(action,Action::Cancel(_)){
+                if f.code=="COMMON.CANCEL.RESTRICTED"{
+                    self.leg.keep.insert(op.handle());
+                    self.error.get_or_insert(f.clone());
+                    op.result=Some(Err(f));
+                }else{op.next_check=now;}
+                return Ok(());
+            }
+            if book.recovery.unknown.contains(&self.symbol){
+                f.code="COMMON.ORDER.SEND_UNKNOWN".into();
+                f.blocked=false;
+                self.error.get_or_insert(f.clone());
+            }
+            op.result=Some(Err(f));
+            return Ok(());
+        }
+        match action {
+            Action::Submit(piece)=>{
+                let key=(self.symbol.clone(),reply.id.ok_or_else(||runtime("缺少下单回执"))?);
+                if !book.session.execution.owned.get(&key).is_some_and(|o|o.leg==self.leg.id && o.handle==piece.handle) {
+                    return Err(runtime("报单回执与执行归属不符"));
+                }
+                self.leg.next_check=None;
+            }
+            Action::Cancel(_)=>{op.next_check=now+0.5;}
+            Action::Exercise(..)|Action::QueryExercise(_)=>{
+                if let Some(id)=reply.id {op.exercise=Some(id);}
+                match reply.exercise_status.as_deref(){
+                    Some("executed"|"abandoned")=>{self.leg.exercise_done=true;op.result=Some(Ok("confirmed"));}
+                    Some("cancelled"|"failed")=>op.result=Some(Err(Failure::failed("期权指令撤销或执行失败"))),
+                    _=>if let Intent::Exercise(_,_,_,interval)=op.intent{op.next_check=now+interval;}
+                }
+            }
+            _=>return Err(invalid("未知品种操作")),
+        }
+        Ok(())
+    }
+
+    fn repair_action(&self,book:&Resident)->Option<Action>{
+        book.leg_orders(self.leg.id,None).into_iter().find_map(|(k,_)|{
+            let o=book.account.orders[k].read();
+            if !o.reported || book.session.missing(k) || (!book.session.complete && !o.terminal()) {Some(Action::Reconcile(k.clone()))}
+            else if !o.aligned(){
+                Some(if o.traded()<o.fields.5{Action::Trades(k.clone())}else{Action::Reconcile(k.clone())})
+            }else{None}
+        })
+    }
+
+    fn repair(&mut self,book:&Resident,now:f64,batch:&mut Batch)->Option<Action>{
+        let Some(request)=self.repair_action(book) else {self.leg.next_check=None;return None};
+        let next=*self.leg.next_check.get_or_insert(now+0.5);
+        if now>=next{return Some(request);}
+        batch.by(next);
+        None
+    }
+
+    fn checkpoint(&self,book:&Resident)->Option<Action>{
+        let mut updates=Vec::new();
+        let mut initial=true;
+        for (k,owner) in &book.session.execution.owned{
+            if k.0!=self.symbol {continue;}
+            let order=book.account.orders.get(k)?.read();
+            initial &= owner.saved.is_none();
+            if owner.saved==Some(order.revision){continue;}
+            let f=&order.fields;
+            let row=(k.0.clone(),k.1.clone(),f.0.clone(),f.1.clone(),f.2,f.3,f.4.clone(),order.effective());
+            updates.push((order.revision,row));
+        }
+        if updates.is_empty(){return None}
+        let start=book.session.execution.symbols[&self.symbol].baseline;
+        Some(Action::SaveOrders(initial.then_some(start),updates))
+    }
+
+    pub(super) fn progress(&mut self,book:&Resident,now:f64,persist:bool,serial:&mut u64,batch:&mut Batch)->LedgerResult<bool>{
+        if persist && !self.persist_failed {
+            if let Some(action)=self.checkpoint(book){
+                self.send(action,serial,batch);
+                return Ok(false);
+            }
+        }
+        self.resolve_waits(book,now,batch);
+        loop {
+            if let Some(mut op)=self.leg.operations.pop_front(){
+                if op.result.is_none(){
+                    match self.step(book,&mut op,now,batch){
+                        Ok(Some(action))=>{
+                            self.leg.operations.push_front(op);
+                            self.send(action,serial,batch);
+                            return Ok(false);
+                        }
+                        Err(f)=>op.result=Some(Err(f)),
+                        _=>{}
+                    }
+                }
+                let Some(result)=op.result.take() else{
+                    self.leg.operations.push_front(op);
+                    return Ok(false);
+                };
+                match result{
+                    Ok(status)=>batch.resolve(op.ticket,status,op.handle()),
+                    Err(f)=>{
+                        if op.cancel() || !op.cancels.is_empty() {
+                            self.leg.keep.insert(op.handle());
+                            self.error.get_or_insert(f.clone());
+                        }
+                        batch.reject(op.ticket,f);
+                    }
+                }
+                continue
+            }
+            if !self.leg.returned{
+                if let Some(action)=self.repair(book,now,batch){
+                    self.send(action,serial,batch);
+                }
+                return Ok(false)
+            }
+            let mut cancel=None;
+            for (key,owner) in book.leg_orders(self.leg.id,None) {
+                let order=book.account.orders[key].read();
+                if order.terminal() && order.aligned(){continue}
+                if self.leg.keep.contains(&owner.handle) {
+                    self.resting=true;
+                }else{
+                    cancel=Some(owner.handle);
+                    break
+                }
+            }
+            if let Some(handle)=cancel{
+                self.leg.operations.push_back(Operation::new(0,Intent::Cancel(handle),now+10.));
+                continue;
+            }
+            return Ok(true)
+        }
+    }
+}

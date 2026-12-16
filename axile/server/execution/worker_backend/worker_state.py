@@ -19,7 +19,7 @@ from axile.common.trade_channel import TradeChannel
 from axile.executor.abstract_executor.base import AbstractExecutor
 from axile.executor.account_control.models import AccountControlContextKind, AccountControlSource
 from axile.executor.connection_state import connection_observer_scope
-from axile.executor.termination import ExecutionTerminationController
+from axile.executor.termination import ExecutionSignal,ExecutionTerminationController
 from axile.server.connection_state import ConnectionBinding, ConnectionCollector
 from axile.server.db.models.account import AccountSnapshot
 from axile.server.execution.audit_sink import build_server_execution_audit_sink
@@ -58,7 +58,7 @@ class _WorkerBackendState(ResidentConnectionState):
     connection_collector: ConnectionCollector = field(default_factory=ConnectionCollector)
     termination_lock: threading.Lock = field(default_factory=threading.Lock)
     active_execution_id: str | None = None
-    termination_event: threading.Event = field(default_factory=threading.Event)
+    termination_event: ExecutionSignal = field(default_factory=ExecutionSignal)
     termination_reason: str | None = None
     termination_mode: str | None = None
     pending_terminations: dict[str, WorkerTerminationSignal] = field(default_factory=dict)

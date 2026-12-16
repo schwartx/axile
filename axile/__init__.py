@@ -13,11 +13,8 @@ from axile.executor.algorithms.common.params import BaseAlgorithmParams, ChasePa
 # 算法核心（注册表 / 协议）
 from axile.executor.algorithms.core.base import (
     AlgorithmFunc,
-    AlgorithmInput,
     AlgorithmMetadata,
-    AlgorithmResult,
     AlgorithmSlot,
-    ExecutorProtocol,
     get_algorithm,
     get_algorithm_metadata,
     list_algorithms,
@@ -27,14 +24,8 @@ from axile.executor.algorithms.core.base import (
 )
 from axile.executor.algorithms.core.loader import load_algorithm_modules, load_entrypoint_algorithms
 
-# 算法工具
-from axile.executor.algorithms.utils import (
-    ChaseConfig,
-    OrderTracker,
-    create_empty_result,
-    determine_order_price,
-    open_order_scope,
-)
+from axile.executor.algorithms.core.context import AlgorithmContext, ExecutionError, Order, Quote, MarketTrade, Progress
+from axile.executor.models.execution_result import AlgorithmResult
 
 # 统一模型
 from axile.executor.models.unified_account_assets import Position, PositionDirection, UnifiedAccountAssets
@@ -59,11 +50,9 @@ __all__ = [
     "OrderType",
     # 算法核心
     "AlgorithmFunc",
-    "AlgorithmInput",
     "AlgorithmMetadata",
     "AlgorithmSlot",
     "AlgorithmResult",
-    "ExecutorProtocol",
     "register_algorithm",
     "resolve_algorithm",
     "get_algorithm",
@@ -76,10 +65,10 @@ __all__ = [
     # 算法通用参数
     "BaseAlgorithmParams",
     "ChaseParamsMixin",
-    # 算法工具
-    "ChaseConfig",
-    "OrderTracker",
-    "create_empty_result",
-    "determine_order_price",
-    "open_order_scope",
+    "AlgorithmContext",
+    "ExecutionError",
+    "Order",
+    "Quote",
+    "MarketTrade",
+    "Progress",
 ]

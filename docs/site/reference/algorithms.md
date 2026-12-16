@@ -99,7 +99,25 @@ algorithm = {
 
 ## 开发自定义下单算法
 
-自定义算法通过 `register_algorithm` 注册，接收 `AlgorithmInput`，返回 `AlgorithmResult`。输入中包含单品种 `symbol`、已经规划的 `target_volume`、品种交易规则和参数；算法通过 `ExecutorProtocol` 与执行上下文交互。
+一个文件即可声明策略。每次调用处理一个品种的一个执行阶段。以下算法使用本方报价，等五秒后按当时盘口改价，再等五秒撤余单。
+
+```python
+from axile.executor.algorithms.api import ALL_ORDER_PARAM_MODELS, register_algorithm
+
+
+@register_algorithm("TWO-QUOTES", order_param_models=ALL_ORDER_PARAM_MODELS)
+async def main(ctx):
+    if not ctx.available:
+        return
+    quote = ctx.quote
+    order = await ctx.submit(price=quote.bid if ctx.buy else quote.ask)
+    if await order.wait(timeout=5) != "timeout":
+        return
+    quote = ctx.quote
+    await order.replace(price=quote.bid if ctx.buy else quote.ask)
+    if await order.wait(timeout=5) == "timeout":
+        await order.cancel()
+```
 
 在高级设置点击“添加算法目录”，进入存放脚本的文件夹。目录选择器会自动显示当前层发现的算法名称和来源脚本；没有算法或存在读取问题时，不能使用该目录。只检查当前层普通 `.py` 文件，不递归扫描子目录，不导入执行脚本，也不读取 `pyproject.toml`。脚本无需打包安装。
 
@@ -109,15 +127,41 @@ algorithm = {
 
 确认目录后保存并重启，系统加载当前层声明算法的脚本，并检查注册结果及来源。静态发现不代表脚本已成功加载，依赖缺失或运行时注册错误会明确报错。界面根据实际注册元数据中的参数模型、渠道和槽位显示参数并筛选可选算法。
 
-编写算法时需要处理以下问题：
+### 数量和方向
 
-1. 当前渠道的订单参数、开平仓和数量规则。
-2. 未知持仓、缺少行情、未完成订单和终态处理。
-3. 协作式终止、超时、撤单与剩余缺口。
-4. 明确的 `AlgorithmResult`、订单与成交证据、审计事件。
-5. 使用 Clock 与执行会话的等待方法，保持可测试性。
+`ctx.target` 是当前阶段的净仓目标。反向调仓、双向清仓或锁今解锁可能多次调用同一个算法。`ctx.buy` 表示买入，`ctx.closing` 表示平仓。`ctx.position` 包含净仓、多空与各自可平量。持仓尚未核清时读取会抛出 `ExecutionError`。
 
-接口定义见[算法注册与协议](https://github.com/zengbin93/axile/blob/main/axile/executor/algorithms/core/base.py)，加载过程见[加载器](https://github.com/zengbin93/axile/blob/main/axile/executor/algorithms/core/loader.py)。这里列出的是接口和现有实现，尚无完整的自定义算法开发案例。
+用一次 `state = ctx.progress()` 读取同一时点的五项指标。也可以逐项读取 `ctx` 的同名属性。
+
+| 字段 | 含义 |
+| --- | --- |
+| `filled` | 本腿有效成交量，已按逐笔身份去重并与委托累计量核对 |
+| `remaining` | 尚需成交的数量，包含在途部分 |
+| `pending` | 尚未释放的委托量，含已预留待发送部分 |
+| `available` | 扣除占用、冻结及数量步长限制后可发的数量，成交核对期间为零 |
+| `finished` | 本腿已达到目标且委托终态与成交已核清 |
+
+策略决定时间、价格和数量。例如切片可在 `await ctx.until(ctx.start + seconds)` 后计算 `min(desired - state.filled - state.pending, state.available)`，只提交正数。实际发送前会重新检查本轮身份、方向、开平、价格时效、数量和额度。`ctx.orders` 返回逻辑委托句柄，`ctx.trades` 返回本腿成交。`ctx.memory` 只保存同一品种在本轮使用的策略数据。
+
+### 异步操作
+
+| 操作 | 返回与影响 |
+| --- | --- |
+| `await ctx.submit(price=..., quantity=...)` | 取得发送回执后返回句柄。省略数量时使用允许量，市价单用 `market=True`。交易所可以随后拒绝。 |
+| `order.snapshot()` | 读取实际订单编号、价格、成交和占用。状态包括 `sent`、`accepted`、`partial`、`reconciling`、`filled`、`cancelled`、`rejected`。 |
+| `await order.wait(timeout=5)` | 核清后返回终态，或返回 `timeout` 且保留委托。加 `or_quote=True` 时新行情也可返回 `quote`。 |
+| `await order.cancel()` | 等待终态和成交核清，返回最终状态。未确认会抛出异常，保留占用。 |
+| `await order.replace(price=...)` | 先确认撤销，扣除迟到成交，按当前可用量补余单。返回同一逻辑句柄，原单全成时不补。 |
+
+明确拒单和发送结果未知分别报告 `COMMON.ORDER.REJECTED` 和 `COMMON.ORDER.SEND_UNKNOWN`。未知发送或撤单未核清时不得直接重试。策略返回后引擎负责收尾，报表以账本核算为准。需要跨轮挂单时可在提交时传 `retain=True`，仅适用于有持久化审计的非清仓任务。
+
+### 行情和时间
+
+- `ctx.quote` 读取最新盘口，含 `bid`、`ask`、`bids`、`asks`、`last`、`volume` 和毫秒 `timestamp`。最小价位见 `ctx.tick_size`。
+- `await ctx.next_quote()` 合并尚未消费的更新。需要每一帧时用 `async for quote in ctx.quotes()`，从开始迭代时订阅。处理速度须跟上输入，未读帧占用内存。
+- `await ctx.next_trade()` 消费自己的成交，`await ctx.next_market_trade()` 消费渠道支持的市场成交流。超时返回 `None`，不支持市场逐笔的渠道会明确报错。
+- `ctx.now`、`ctx.start`、`ctx.elapsed`、`ctx.time_left`、`await ctx.sleep(seconds)` 和 `await ctx.until(timestamp)` 共用单调秒时钟。不要向 `until` 传交易所毫秒时间戳。
+- 同步模型可用 `await ctx.compute(predict, quote)` 移出事件循环。纯 Python 重计算宜放入独立进程或异步服务。模型返回后按需重读行情，原报价仍受时效约束。
 
 ## 股指平今转锁仓
 

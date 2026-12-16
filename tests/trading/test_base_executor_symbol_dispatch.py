@@ -21,6 +21,7 @@ class _TestExecutor(AbstractExecutorExecutionMixin, AbstractExecutorCapabilityMi
         super().__init__(TradeChannel("ctp"))
         self._snapshots = iter(account_assets_snapshots or [])
         self._assets = _assets()
+        self.price_callbacks = []
         self.account_config = BaseAccountConfig(channel_type=self.channel_type)
 
     def get_account_assets(self, *, positions="broker") -> UnifiedAccountAssets:
@@ -34,6 +35,15 @@ class _TestExecutor(AbstractExecutorExecutionMixin, AbstractExecutorCapabilityMi
 
     def get_market_data(self, symbols: list[str]) -> dict[str, UnifiedPriceData]:
         return {symbol: _price(symbol) for symbol in symbols}
+
+    def initialize_websocket(self, symbols):
+        self.symbols = symbols
+
+    def register_price_callback(self, callback):
+        self.price_callbacks.append(callback)
+
+    def unregister_price_callback(self, callback):
+        self.price_callbacks.remove(callback)
 
     def _get_pending_orders_impl(self, symbol=None):
         return []

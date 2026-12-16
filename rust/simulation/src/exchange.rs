@@ -2,7 +2,7 @@ use crate::{market::sweep, Quote, Side, SCALE};
 use anyhow::{ensure, Context, Result};
 use serde::Serialize;
 use std::collections::BTreeMap;
-/// A simulated venue order, independent of Axile's algorithm-side OrderTracker.
+/// 虚拟交易所委托。账户账本通过回报独立核对交易所事实。
 #[derive(Clone, Debug, Serialize)]
 pub struct Order {
     pub id: String,

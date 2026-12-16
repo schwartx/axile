@@ -1,73 +1,15 @@
-"""
-POV（Percentage of Volume，参与率）算法.
+"""按市场累计成交量控制参与率。"""
 
-按「市场实时成交量」的固定比例跟单：市场成交活跃时多下、清淡时少下，
-使自身始终只占市场成交的一小部分，从而降低冲击成本、隐蔽大单。
-
-设计要点
---------
-- 目标语义为「净持仓」：先把 ``target_volume`` 转成相对当前持仓的增量，再对增量按
-  市场量参与，因此表达「调仓到位」而非「买入 N 手」。
-- 市场成交量来源：注册价格回调，累加每次行情更新携带的**增量成交量**
-  （``UnifiedPriceData.volume``）。仿真逐 tick 增量；累计型渠道（如 CTP 日内累计量）
-  需另行适配，暂不在本实现范围。
-- 累计跟踪：目标累计成交 = ``参与率 × 已见市场量``，本轮下单量 = 该目标减去已成交量，
-  与 TWAP 的累计进度表同思想——天然实现对欠量的追平，且不超过整体目标。
-- 无量安全：市场无量则不下单，跑到 ``max_duration`` 上限；``complete_on_timeout`` 为真时
-  到期按原报价方式尝试补下剩余量，不再受参与率限制，也不保证成交。
-- 全渠道通用：不在算法层做 lot / 最小下单量取整，交由各渠道执行器兜底。
-
-使用示例
---------
-    input_data = UnifiedStandardInput(
-        algorithm={
-            "method": "POV",
-            "params": {
-                "participation_rate": 0.1,
-                "interval_seconds": 5,
-                "max_duration": 600,
-                "price_strategy": "ACTIVE",
-                "complete_on_timeout": True,
-            },
-        },
-        ...
-    )
-"""
-
-from dataclasses import dataclass, field
-from typing import Annotated, Any, Literal
+from dataclasses import dataclass,field
+from typing import Annotated, Literal
 
 from msgspec import Meta
 
 from axile.executor.algorithms.common.params import BaseAlgorithmParams
-from axile.executor.algorithms.core.base import (
-    ALL_ORDER_PARAM_MODELS,
-    AlgorithmInput,
-    AlgorithmResult,
-    ExecutorProtocol,
-    OrderDirection,
-    register_algorithm,
-)
-from axile.executor.algorithms.exceptions import (
-    RECOVERABLE_ALGORITHM_EXCEPTIONS,
-)
-from axile.executor.algorithms.utils import (
-    get_default_clock,
-    open_order_scope,
-    setup_order_tracker,
-    teardown_order_tracker,
-)
-from axile.executor.algorithms.utils.final_position import read_final_position, result_equity
-from axile.executor.algorithms.utils.order_helper import execute_order_slice
-from axile.executor.algorithms.utils.order_tracker import OrderTracker
-from axile.executor.algorithms.utils.outcome import summarize_outcome
-from axile.executor.algorithms.utils.trading import (
-    create_empty_result,
-    create_unconfirmed_start_result,
-    require_position,
-)
-from axile.executor.models.unified_price import UnifiedPriceData, clone_price_data
-from axile.executor.termination import ExecutionTerminated
+from axile.executor.algorithms.core.base import ALL_ORDER_PARAM_MODELS, register_algorithm
+from axile.executor.algorithms.core.context import AlgorithmContext
+from axile.executor.algorithms.common.limits import best,execute_slice
+
 
 ALGORITHM_NAME = "POV"
 
@@ -201,32 +143,6 @@ class PovParams(BaseAlgorithmParams):
         self._validate_duration()
 
 
-class _VolumeAccumulator:
-    """累加价格回调携带的增量市场成交量.
-
-    Notes
-    -----
-    仿真下回调与算法同线程、同步触发；真实渠道下由 WebSocket 线程写、算法线程读。
-    仅有单一写入方且累加单调，读取允许轻微滞后，故不加锁。
-    """
-
-    def __init__(self) -> None:
-        """初始化累加器."""
-        self.total: float = 0.0
-
-    def on_price(self, price_data: UnifiedPriceData) -> None:
-        """价格回调：累加非负增量成交量.
-
-        Parameters
-        ----------
-        price_data : UnifiedPriceData
-            一次行情更新快照。
-        """
-        volume = price_data.volume
-        if volume and volume > 0:
-            self.total += volume
-
-
 def compute_participation_want(
     participation_rate: float,
     market_seen: float,
@@ -269,268 +185,30 @@ def compute_participation_want(
     label="成交量参与率",
     description="按收到的市场增量成交量乘参与率跟单，无量等待。到期补单不再受参与率约束，仍可能剩量。",
 )
-def pov(
-    executor: ExecutorProtocol,
-    algorithm_input: AlgorithmInput,
-) -> AlgorithmResult:
-    """
-    POV（参与率）算法.
-
-    按收到的市场增量成交量计算参与量，逐步尝试完成目标持仓差量。
-
-    Parameters
-    ----------
-    executor : ExecutorProtocol
-        当前算法绑定的执行器会话。
-    algorithm_input : AlgorithmInput
-        单品种执行输入，``params`` 应为 :class:`PovParams`。
-
-    Returns
-    -------
-    AlgorithmResult
-        本次执行的订单、成交与账户快照汇总。
-
-    Raises
-    ------
-    TypeError
-        当 ``algorithm_input.params`` 不是 :class:`PovParams` 时抛出。
-    """
-    params = algorithm_input.params
-    if not isinstance(params, PovParams):
-        raise TypeError(f"POV 参数应为 PovParams，实际为 {type(params).__name__}")
-
-    symbol = algorithm_input.symbol
-    target_volume = algorithm_input.target_volume
-
-    initial, scope = open_order_scope(executor)
-    if initial is None:
-        return create_unconfirmed_start_result(
-            executor.get_account_assets(), ALGORITHM_NAME, symbol=symbol, target_volume=target_volume
-        )
-    start_volume = initial.net
-    first_tick = clone_price_data(executor.get_market_data())
-
-    delta = target_volume - start_volume
-    if delta == 0:
-        executor.logger.info(f"{symbol} 当前持仓已等于目标 {target_volume}，无需执行")
-        return create_empty_result(executor.get_account_assets(), ALGORITHM_NAME, "当前持仓已等于目标，无需执行")
-
-    direction = OrderDirection.BUY if delta > 0 else OrderDirection.SELL
-    total_qty = abs(delta)
+async def pov(ctx: AlgorithmContext) -> None:
+    """按配置的决策节奏读取市场量，按需在截止时完成余量。"""
+    params: PovParams = ctx.params
+    deadline = ctx.start + params.max_duration
     interval = params.interval_seconds
-    fill_wait = min(interval, float(params.max_wait_seconds))
-
-    executor.logger.info(f"{symbol} 开始执行: 目标={target_volume}, 当前={start_volume}, 增量={delta}, {params}")
-
-    accumulator = _VolumeAccumulator()
-    tracker = setup_order_tracker(executor, scope, executor.get_market_data(), None)
-    executor.register_price_callback(accumulator.on_price, bind_order_context=False)
-    slice_details: list[dict[str, Any]] = []
-
-    try:
-        _run_participation_loop(
-            executor,
-            tracker,
-            accumulator,
-            params,
-            direction,
-            total_qty,
-            start_volume,
-            target_volume,
-            fill_wait,
-            slice_details,
-        )
-    except ExecutionTerminated:
-        raise
-    except RECOVERABLE_ALGORITHM_EXCEPTIONS as exc:
-        if getattr(exc, "requires_session_recovery", False):
-            raise
-        if not tracker.explicit_error:
-            tracker.record_exception(exc)
-        executor.logger.exception("POV 执行失败")
-    finally:
-        executor.unregister_price_callback(accumulator.on_price)
-        teardown_order_tracker(executor, tracker, None)
-
-    account_assets, final_volume, explicit_error, settlement = read_final_position(
-        executor, target=target_volume, tracker=tracker
-    )
-    orders = tracker.get_all_orders()
-    trades = tracker.get_all_trades()
-
-    executor.logger.info(
-        f"{symbol} 执行完成: 最终持仓={final_volume}, 目标={target_volume}, "
-        f"市场累计量={accumulator.total:.4f}, 订单数={len(orders)}, 成交数={len(trades)}"
-    )
-
-    return AlgorithmResult(
-        **summarize_outcome(
-            start_volume,
-            final_volume,
-            target_volume,
-            orders,
-            trades,
-            position_error=explicit_error,
-            settlement=settlement,
-            **tracker.outcome_inputs(),
-        ),
-        orders=orders,
-        trades=trades,
-        account_assets=account_assets,
-        target_volume=target_volume,
-        first_tick=first_tick,
-        memory={
-            "algorithm": ALGORITHM_NAME,
-            "target_volume": target_volume,
-            "start_volume": start_volume,
-            "final_volume": final_volume,
-            "remaining_volume": target_volume - final_volume,
-            "total_quantity": total_qty,
-            "participation_rate": params.participation_rate,
-            "market_volume_seen": accumulator.total,
-            "slice_details": slice_details,
-            "orders_generated": len(orders),
-            "trades_generated": len(trades),
-            "total_asset": result_equity(executor, account_assets),
-        },
-    )
-
-
-def _run_participation_loop(
-    executor: ExecutorProtocol,
-    tracker: OrderTracker,
-    accumulator: _VolumeAccumulator,
-    params: PovParams,
-    direction: OrderDirection,
-    total_qty: float,
-    start_volume: float,
-    target_volume: float,
-    fill_wait: float,
-    slice_details: list[dict[str, Any]],
-) -> None:
-    """
-    运行 POV 参与主循环，就地追加逐片执行明细.
-
-    Parameters
-    ----------
-    executor : ExecutorProtocol
-        当前算法绑定的执行器会话。
-    tracker : OrderTracker
-        跨切片复用的订单跟踪器。
-    accumulator : _VolumeAccumulator
-        市场成交量累加器。
-    params : PovParams
-        POV 参数。
-    direction : OrderDirection
-        下单方向。
-    total_qty : float
-        需要成交的总量（增量绝对值）。
-    start_volume : float
-        执行开始时的当前持仓量。
-    target_volume : float
-        整体目标持仓量。
-    fill_wait : float
-        单片等待成交的最长时间（秒）。
-    slice_details : list[dict[str, Any]]
-        执行明细列表，就地追加逐片与补单明细。
-
-    Notes
-    -----
-    循环按 ``interval`` 节奏轮询：读取已成交量与已见市场量，按累计参与率补下；
-    达到目标即提前退出；到达时间上限后，``complete_on_timeout`` 为真则尝试提交剩余量。
-    """
-    clock = get_default_clock()
-    interval = params.interval_seconds
-    deadline = clock.time() + params.max_duration
-
-    while clock.time() < deadline:
-        executor.handle_termination_checkpoint()
-
-        if tracker.waiting_on_restriction():
-            tracker.wait_for_completion(timeout=min(fill_wait, max(0.0, deadline - clock.time())))
-            if tracker.get_pending_count():
-                executor.sleep_or_terminate(min(interval, max(0.0, deadline - clock.time())))
-                continue
-        current_volume = require_position(executor).net
-        filled = abs(current_volume - start_volume)
-        if filled >= total_qty:
+    wait = min(interval, params.max_wait_seconds)
+    total = ctx.remaining
+    details = ctx.memory.setdefault("slice_details", [])
+    seen = ctx.market_volume
+    while ctx.now < deadline:
+        await ctx.until(min(ctx.now + interval, deadline))
+        if ctx.now >= deadline:
             break
-
-        want = compute_participation_want(params.participation_rate, accumulator.total, filled, total_qty)
-        remaining = deadline - clock.time()
-        if remaining <= 0:
+        state = ctx.progress()
+        if state.finished:
             break
-        if want > 0:
-            executor.logger.info(
-                f"{executor.symbol} 参与下单 {want}（已见市场量 {accumulator.total:.4f}, 已成交 {filled}/{total_qty}）"
-            )
-            detail = execute_order_slice(
-                executor,
-                tracker,
-                direction,
-                want,
-                params.price_strategy,
-                current_volume,
-                target_volume,
-                min(fill_wait, remaining),
-            )
-            detail["market_seen"] = accumulator.total
-            slice_details.append(detail)
-
-        executor.sleep_or_terminate(min(interval, max(0.0, deadline - clock.time())))
-
-    _maybe_complete_on_timeout(
-        executor, tracker, params, direction, total_qty, start_volume, target_volume, fill_wait, slice_details
-    )
-
-
-def _maybe_complete_on_timeout(
-    executor: ExecutorProtocol,
-    tracker: OrderTracker,
-    params: PovParams,
-    direction: OrderDirection,
-    total_qty: float,
-    start_volume: float,
-    target_volume: float,
-    fill_wait: float,
-    slice_details: list[dict[str, Any]],
-) -> None:
-    """
-    到达时间上限后按需尝试提交剩余量，不再受参与率限制.
-
-    Parameters
-    ----------
-    executor : ExecutorProtocol
-        当前算法绑定的执行器会话。
-    tracker : OrderTracker
-        跨切片复用的订单跟踪器。
-    params : PovParams
-        POV 参数。
-    direction : OrderDirection
-        下单方向。
-    total_qty : float
-        需要成交的总量（增量绝对值）。
-    start_volume : float
-        执行开始时的当前持仓量。
-    target_volume : float
-        整体目标持仓量。
-    fill_wait : float
-        补单等待成交的最长时间（秒）。
-    slice_details : list[dict[str, Any]]
-        执行明细列表，就地追加补单明细。
-    """
-    if not params.complete_on_timeout or tracker.get_pending_count():
-        return
-
-    current_volume = require_position(executor).net
-    filled = abs(current_volume - start_volume)
-    remaining = total_qty - filled
-    if remaining <= 0:
-        return
-
-    executor.logger.info(f"{executor.symbol} 到期补齐剩余量 {remaining}（已成交 {filled}/{total_qty}）")
-    detail = execute_order_slice(
-        executor, tracker, direction, remaining, params.price_strategy, current_volume, target_volume, fill_wait
-    )
-    detail["reason"] = "complete_on_timeout"
-    slice_details.append(detail)
+        seen = ctx.market_volume
+        want = compute_participation_want(params.participation_rate, seen, state.filled+state.pending, total)
+        if want > 0 and state.available > 0:
+            price = best(ctx.quote,ctx.buy,params.price_strategy=="PASSIVE")
+            row = await execute_slice(ctx,min(want,state.available),price,min(ctx.now+wait,deadline))
+            details.append(dict(row,market_seen=seen))
+    ctx.memory["market_volume_seen"] = ctx.market_volume
+    if params.complete_on_timeout and ctx.available > 0:
+        price = best(ctx.quote, ctx.buy, params.price_strategy=="PASSIVE")
+        row = await execute_slice(ctx,ctx.available,price,ctx.now+wait)
+        details.append(dict(row,completion=True))

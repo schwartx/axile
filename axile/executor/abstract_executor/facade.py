@@ -108,9 +108,7 @@ class AbstractExecutorFacadeMixin:
         with executor.account_orders.sending(normalized_symbol):
             try:
                 direction, order_type = normalize_order_enums(direction, order_type)
-                if get_order_submission_validator() is not None or (
-                    getattr(executor, "supports_quote_at_send", False) is True and callable(kwargs.get("quote_price"))
-                ):
+                if get_order_submission_validator() is not None:
                     validate_order_submission()
                     side = kwargs.get("position_side")
                     reservation = executor.ledger.reserve_submission(
@@ -158,7 +156,7 @@ class AbstractExecutorFacadeMixin:
                 unknown = not isinstance(exc, MarketDataUnavailableError)
                 if reservation is not None:
                     unknown = executor.ledger.fail_send(
-                        normalized_symbol, reservation, getattr(exc, "return_code", None) is not None
+                        normalized_symbol, reservation, getattr(exc, "return_code", None) is not None or getattr(exc,"order_rejected",False)
                     )
                 executor.account_orders.activity.record_failure(
                     "place_order",
@@ -174,28 +172,22 @@ class AbstractExecutorFacadeMixin:
     @controlled_operation(
         "query_order",
         symbol_arg="symbol",
+        metadata_resolver=lambda args: {"query_scope": "snapshot" if args.arguments.get("symbol") is None else "symbol"},
         success_outcome="fetched",
     )
-    def get_pending_orders(self, symbol: str | None = None) -> list[UnifiedOrder]:
-        """
-        获取未完成订单.
+    def refresh_pending_orders(self,symbol:str | None=None)->None:
+        """一次柜台查询更新同一账户委托索引，执行引擎无需导出订单列表。"""
+        executor=_executor(self)
+        normalized=None if symbol is None else executor._normalize_symbol(symbol)
+        watermark=executor.account_orders.begin_sync()
+        orders=executor._get_pending_orders_impl(normalized)
+        executor.account_orders.replace(orders,watermark,symbol=normalized)
 
-        Parameters
-        ----------
-        symbol : str | None, default=None
-            需要查询的品种代码；为空时查询全部未完成订单。
-
-        Returns
-        -------
-        list[UnifiedOrder]
-            当前仍未完成的订单列表。
-        """
-        executor = _executor(self)
-        normalized_symbol = None if symbol is None else executor._normalize_symbol(symbol)
-        watermark = executor.account_orders.begin_sync()
-        orders = executor._get_pending_orders_impl(normalized_symbol)
-        executor.account_orders.replace(orders, watermark, symbol=normalized_symbol)
-        return executor.account_orders.pending(normalized_symbol)
+    def get_pending_orders(self,symbol:str|None=None)->list[UnifiedOrder]:
+        """对外提供完成查询后的最新委托。"""
+        executor=_executor(self)
+        executor.refresh_pending_orders(symbol)
+        return executor.account_orders.pending(None if symbol is None else executor._normalize_symbol(symbol))
 
     @controlled_operation(
         "query_trades",
@@ -237,7 +229,7 @@ class AbstractExecutorFacadeMixin:
 
     def _cancel_active_orders(self) -> None:
         executor = _executor(self)
-        executor.get_pending_orders(None)
+        executor.refresh_pending_orders(None)
         active = executor.ledger.begin_cancel()
         result = cancel_orders(
             active,

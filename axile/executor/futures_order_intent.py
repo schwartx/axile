@@ -10,10 +10,3 @@ def is_close_intent(direction: OrderDirection, position_side: object) -> bool:
     return (direction == OrderDirection.SELL and position_side == "LONG") or (
         direction == OrderDirection.BUY and position_side == "SHORT"
     )
-
-
-def single_close_offset(plan: list[tuple[float, dict[str, object]]]) -> str:
-    """单笔接口不能表达混合今昨仓；要求调用方通过分单接口提交。"""
-    if len(plan) != 1:
-        raise ValueError("平仓涉及今昨两类持仓，请先调用 plan_close_orders 拆单")
-    return str(plan[0][1]["offset_flag"])

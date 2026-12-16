@@ -305,7 +305,6 @@ impl Resident {
             ..Default::default()
         };
         self.trim_terminal();
-        self.session.fresh_at = None;
     }
 
     pub fn interruption(&self) -> Option<&str> {
@@ -317,7 +316,9 @@ impl Resident {
         if run.id.is_some() {
             run.unclaimed.remove(&key);
             let phase = run.symbols.get(&key.0).map_or(0, |task| task.phase);
-            run.owned.entry(key).or_insert(phase);
+            let seq = run.owned.len();
+            let (leg,handle,parent)=run.driver.as_ref().and_then(|d|d.submission(&key.0)).unwrap_or_default();
+            run.owned.entry(key).or_insert(session::Ownership {phase,seq,leg,handle,saved:None,parent:parent.map(|p|p.0)});
         }
     }
 
@@ -566,12 +567,6 @@ impl Resident {
         Ok(Some(row))
     }
 
-    pub fn orders_fresh(&self, now: f64) -> bool {
-        self.session
-            .fresh_at
-            .is_some_and(|t| (0.0..1.0).contains(&(now - t)))
-    }
-
     pub fn pending(&self, symbol: Option<&str>) -> Vec<OrderRow> {
         self.session.active(symbol, false)
     }
@@ -597,7 +592,6 @@ impl Resident {
     }
 
     pub fn expire_orders(&mut self) {
-        self.session.fresh_at = None;
         self.session.version += 1;
         self.session.invalidated = self.session.version;
     }
@@ -613,7 +607,6 @@ impl Resident {
         watermark: u64,
         drop_missing: bool,
         symbol: Option<&str>,
-        started: Option<f64>,
         sampled: String,
     ) -> LedgerResult<(bool, Vec<usize>)> {
         if watermark < self.session.baseline.max(self.session.invalidated) {
@@ -636,7 +629,7 @@ impl Resident {
                 accepted.push(index);
             }
         }
-        self.finish_sync(keys, watermark, drop_missing, symbol, started);
+        self.finish_sync(keys, watermark, drop_missing, symbol);
         self.session.sampled = sampled;
         Ok((interrupted, accepted))
     }
@@ -792,19 +785,9 @@ impl Resident {
         self.account.order_ready(&key)
     }
 
-    pub fn replacement(&self, key: Key) -> Option<(f64, f64)> {
-        self.account.replacement(&key)
-    }
-
-    pub fn submit(&mut self, key: Key, volume: f64, parent: Option<(String, f64)>) -> bool {
-        let foreign = parent.as_ref().is_some_and(|(id, _)| {
-            !self
-                .session
-                .execution
-                .owned
-                .contains_key(&(key.0.clone(), id.clone()))
-        });
-        if foreign || !self.account.submit(key.clone(), volume, parent) {
+    pub fn submit(&mut self,key:Key,volume:f64)->bool{
+        if !self.account.submit(key.clone(),volume){
+            self.release_replacement(&key.0,volume);
             if let Some(order) = self
                 .session
                 .execution
@@ -820,9 +803,9 @@ impl Resident {
         true
     }
 
-    pub fn not_sent(&mut self, key: Key, parent: Option<String>) {
+    pub fn not_sent(&mut self, key: Key) {
         self.session.execution.owned.remove(&key);
-        self.account.not_sent(key, parent);
+        self.account.not_sent(key);
     }
 
     pub fn record_trade(

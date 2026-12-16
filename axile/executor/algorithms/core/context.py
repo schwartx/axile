@@ -1,0 +1,320 @@
+"""策略只持有当前执行腿的句柄。数量、终态和等待条件由账户账本计算。"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator, Callable
+from dataclasses import dataclass
+from math import inf
+from typing import TYPE_CHECKING, Any, NamedTuple, Self
+
+from axile.executor.ledger_codec import decode_trade
+from axile.executor.models.unified_account_assets import PositionQuantities
+from axile.executor.models.unified_order import TradeRecord
+from axile.executor.models.unified_price import UnifiedPriceData
+
+if TYPE_CHECKING:
+    from axile.executor.execution_pump import ExecutionPump, Feed
+
+
+class ExecutionError(RuntimeError):
+    """一次操作的明确错误。发送结果未知时，账本同时关闭新单入口。"""
+
+    def __init__(self, code: str, message: str, blocked: bool = False):
+        super().__init__(message)
+        self.code = code
+        self.blocked = blocked
+
+
+class MarketTrade(NamedTuple):
+    """渠道原生市场成交，时间戳以毫秒计。"""
+
+    timestamp: int
+    price: float
+    quantity: float
+    buyer_maker: bool | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Quote:
+    """只读盘口。单档访问不构造整份深度。"""
+
+    _data: UnifiedPriceData
+
+    @property
+    def bid(self) -> float:
+        return self._data.bids[0][0]
+
+    @property
+    def ask(self) -> float:
+        return self._data.asks[0][0]
+
+    @property
+    def bids(self) -> tuple[tuple[float, float], ...]:
+        return tuple(self._data.bids)
+
+    @property
+    def asks(self) -> tuple[tuple[float, float], ...]:
+        return tuple(self._data.asks)
+
+    @property
+    def last(self) -> float:
+        return self._data.last_price
+
+    @property
+    def volume(self) -> float:
+        return self._data.volume
+
+    @property
+    def timestamp(self) -> int:
+        return self._data.timestamp
+
+    @property
+    def book_valid(self) -> bool:
+        return self._data.book_valid
+
+
+class Progress(NamedTuple):
+    """remaining 含在途量。available 还受冻结、持仓及数量步长限制。"""
+
+    filled: float
+    pending: float
+    remaining: float
+    available: float
+    finished: bool
+
+
+class OrderState(NamedTuple):
+    ids: list[str]
+    status: str
+    quantity: float
+    filled_quantity: float
+    pending: float
+    price: float
+    initial_price: float
+
+
+@dataclass(frozen=True, slots=True)
+class Order:
+    """一次意图产生的委托组。拆单和改价沿用同一逻辑句柄。"""
+
+    _ctx: AlgorithmContext
+    _handle: int
+
+    def snapshot(self) -> OrderState:
+        ctx = self._ctx
+        return OrderState(*ctx._pump.book.strategy_order(ctx._pump.run, ctx._leg, self._handle))
+
+    @property
+    def status(self) -> str:
+        return self.snapshot().status
+
+    @property
+    def filled(self) -> bool:
+        return self.status == "filled"
+
+    @property
+    def filled_quantity(self) -> float:
+        return self.snapshot().filled_quantity
+
+    @property
+    def pending(self) -> float:
+        return self.snapshot().pending
+
+    @property
+    def trades(self) -> list[TradeRecord]:
+        return self._ctx._trades(self._handle)
+
+    async def wait(self, timeout: float | None = None, *, or_quote: bool = False) -> str:
+        """等到终态与逐笔核清，返回 filled、cancelled、rejected 或 timeout。超时不撤单。"""
+        if or_quote:
+            self._ctx._feed.observe_quotes()
+        outcome, _, _ = await self._ctx._watch("order_quote" if or_quote else "order", self._handle, timeout)
+        return self.status if outcome == "ready" else outcome
+
+    async def cancel(self, *, timeout: float = 10) -> str:
+        """等到撤单核清或已成交。未确认时抛出 ExecutionError 并保留占用。"""
+        await self._ctx._intent("cancel", self._handle, deadline=self._ctx.now + timeout)
+        return self.status
+
+    async def replace(
+        self, *, price: float | None = None, market: bool = False, quantity: float | None = None, timeout: float = 10
+    ) -> Self:
+        """撤单核清后仅补可替换余量。旧单已成时原样返回。"""
+        await self._ctx._intent(
+            "replace", self._handle, quantity, price, market, deadline=self._ctx.now + timeout
+        )
+        return self
+
+
+class AlgorithmContext:
+    """一条执行腿的策略接口。时间使用实盘或仿真的单调秒数。"""
+
+    def __init__(self, pump: ExecutionPump, feed: Feed, params: Any, memory: dict[str, Any]):
+        self._pump = pump
+        self._feed = feed
+        self._leg = feed.leg
+        self.symbol = feed.symbol
+        self.params = params
+        self.rules = feed.rules
+        self.memory = memory
+        self.tick_size = feed.tick
+        self.clearing = pump.clearing
+        self._deadline = pump.book.engine_deadline(pump.run)
+        self.initial, self.target, self.start, self.buy, self.closing = self._view()[1]
+        self._quote_cursor = 0
+        self._evidence: UnifiedPriceData | None = None
+
+    def _view(self) -> tuple:
+        return self._pump.book.strategy_position(self._pump.run, self._leg)
+
+    def progress(self) -> Progress:
+        """一次读取同一时点的全部执行量。"""
+        return Progress(*self._view()[2])
+
+    @property
+    def position(self) -> PositionQuantities:
+        values = self._view()[0]
+        if values is None:
+            raise ExecutionError("COMMON.POSITION.UNCONFIRMED","持仓与成交尚未核清",True)
+        return PositionQuantities(*values)
+
+    @property
+    def filled(self) -> float:
+        return self._view()[2][0]
+
+    @property
+    def pending(self) -> float:
+        return self._view()[2][1]
+
+    @property
+    def remaining(self) -> float:
+        return self._view()[2][2]
+
+    @property
+    def available(self) -> float:
+        return self._view()[2][3]
+
+    @property
+    def finished(self) -> bool:
+        return self._view()[2][4]
+
+    @property
+    def orders(self) -> list[Order]:
+        return [Order(self, handle) for handle in self._pump.book.strategy_orders(self._pump.run, self._leg)]
+
+    def _trades(self, handle: int | None) -> list[TradeRecord]:
+        return [decode_trade(row) for row in self._pump.book.strategy_trades(self._pump.run, self._leg, handle)]
+
+    @property
+    def trades(self) -> list[TradeRecord]:
+        return self._trades(None)
+
+    @property
+    def now(self) -> float:
+        return self._pump.now()
+
+    @property
+    def elapsed(self) -> float:
+        return self.now - self.start
+
+    @property
+    def time_left(self) -> float:
+        return inf if self._deadline is None else max(0.0, self._deadline - self.now)
+
+    @property
+    def quote(self) -> Quote:
+        """读取最新行情，缺失或无效时拒绝用其报价。"""
+        self._quote_cursor, data = self._feed.latest()
+        self._evidence = data
+        return Quote(data)
+
+    @property
+    def market_volume(self) -> float:
+        """从首次订阅市场量开始累计，按渠道实际提供的增量统计。"""
+        self._feed.observe_volume()
+        return self._view()[3]
+
+    async def _watch(self, kind: str, index: int, timeout: float | None) -> tuple:
+        deadline = None if timeout is None else self.now + max(0.0, timeout)
+        ident = self._pump.book.watch(self._pump.run, self._leg, kind, index, deadline, self._quote_cursor)
+        return await self._pump.suspend(ident, self._leg)
+
+    async def sleep(self, seconds: float) -> None:
+        await self._watch("time", 0, seconds)
+
+    async def until(self, timestamp: float) -> None:
+        ident = self._pump.book.watch(self._pump.run, self._leg, "time", 0, timestamp, 0)
+        await self._pump.suspend(ident, self._leg)
+
+    async def next_trade(self, timeout: float | None = None) -> TradeRecord | None:
+        """按账本成交身份逐笔消费本腿成交，截止时返回 None。"""
+        _, _, row = await self._watch("trade", 0, timeout)
+        return decode_trade(row) if row is not None else None
+
+    async def next_quote(self, timeout: float | None = None) -> Quote | None:
+        """只取最新盘口。两次读取间的多次更新会合并。"""
+        self._feed.observe_quotes()
+        result, _, _ = await self._watch("quote", self._quote_cursor, timeout)
+        return self.quote if result == "ready" else None
+
+    async def quotes(self) -> AsyncIterator[Quote]:
+        """逐条消费从迭代开始收到的盘口，按需保留尚未读取的原始帧。"""
+        with self._feed.stream() as queue:
+            while True:
+                index = self._pump.book.market_cursor(self._pump.run, self._leg, False)
+                if not queue:
+                    await self._watch("quote", index, None)
+                self._evidence=queue.popleft()
+                yield Quote(self._evidence)
+
+    async def next_market_trade(self, timeout: float | None = None) -> MarketTrade | None:
+        """逐条读取订阅后收到的市场成交，仅限提供成交流的渠道。"""
+        queue = self._feed.market_trades()
+        index = self._pump.book.market_cursor(self._pump.run, self._leg, True)
+        if not queue:
+            result, _, _ = await self._watch("market", index, timeout)
+            if result == "timeout":
+                return None
+        return queue.popleft()
+
+    async def _intent(
+        self, kind: str, handle: int, quantity: float | None = None, price: float | None = None,
+        market: bool = False, retain: bool = False, deadline: float | None = None,
+    ) -> int:
+        quote = None
+        if kind != "cancel":
+            if self._evidence is None:
+                self._quote_cursor, self._evidence = self._feed.latest()
+            quote = self._evidence
+            self._evidence = None
+            if market:
+                price = quote.last_price
+        ident = self._pump.book.request(
+            self._pump.run, self._leg, kind, handle, (quantity, 0.0 if price is None else price, market, retain), deadline
+        )
+        if quote is not None:
+            self._feed.decisions[ident] = quote
+        try:
+            _, handle, _ = await self._pump.suspend(ident)
+            return handle
+        finally:
+            self._feed.decisions.pop(ident,None)
+
+    async def submit(
+        self, *, price: float | None = None, quantity: float | None = None, market: bool = False,
+        retain: bool = False, deadline: float | None = None,
+    ) -> Order:
+        """返回已获得发送回执的句柄。柜台受理、部分成交与核清由句柄分别呈现。"""
+        return Order(self, await self._intent("submit", 0, quantity, price, market, retain, deadline))
+
+    async def exercise(self, action: str, *, check_value: bool, interval: float, timeout: float) -> None:
+        """提交渠道期权指令并等待柜台终态。"""
+        ticket = self._pump.book.request_exercise(
+            self._pump.run, self._leg, (action, int(self.target), check_value, interval), self.now + timeout
+        )
+        await self._pump.suspend(ticket)
+
+    async def compute[T](self, function: Callable[..., T], *args: Any, **kwargs: Any) -> T:
+        """在算法事件循环外运行同步推理。异步服务可直接 await。"""
+        return await asyncio.to_thread(function, *args, **kwargs)

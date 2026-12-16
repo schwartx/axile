@@ -223,7 +223,7 @@ impl Resident {
     fn execution_orders(&self, only: Option<(&str, u64)>) -> HashMap<String, Vec<Evidence>> {
         let mut orders = HashMap::<String, Vec<Evidence>>::new();
         for (key, phase) in &self.session.execution.owned {
-            if only.is_some_and(|(s, n)| key.0 != s || *phase != n) {
+            if only.is_some_and(|(s, n)| key.0 != s || phase.phase != n) {
                 continue;
             }
             if let Some(entity) = self.account.orders.get(key) {
@@ -239,7 +239,7 @@ impl Resident {
         orders
     }
     // 读仓失败只影响本品种的确认。成交证据和明确的策略错误仍应交付。
-    fn settlement(
+    pub(crate) fn settlement(
         &self,
         symbol: &str,
         rows: &[Evidence],

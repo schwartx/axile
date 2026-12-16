@@ -17,18 +17,6 @@ class _CleanupScope:
     deadline: float
 
 
-@dataclass
-class TerminationCleanupResult:
-    """清理查询、请求失败与尚未确认的终态分别保留。"""
-
-    query_complete: bool = False
-    attempted: bool = False
-    failed_order_ids: list[str] = field(default_factory=list)
-    unconfirmed: bool = False
-    details: dict[str, str] = field(default_factory=dict)
-    cancel_outcomes: dict[str, dict[str, object]] = field(default_factory=dict)
-
-
 _scope: ContextVar[_CleanupScope | None] = ContextVar("termination_cleanup", default=None)
 
 
@@ -68,3 +56,14 @@ def cleanup_guard_allowed(guard: object, operation: str, symbol: str | None) -> 
     if symbol is not None and symbol.split(".")[-1] != scope.symbol.split(".")[-1]:
         raise ExecutionTerminated(reason="终止清理不能操作其他品种", mode="cancel_pending", cancel_unconfirmed=True)
     return cleanup_query_allowed(scope.owner)
+
+
+def cleanup_timeout()->float|None:
+    """读取当前清理命令的剩余预算，渠道原生调用不得延长清理期。"""
+    scope=_scope.get()
+    if scope is None:
+        return None
+    left=scope.deadline-clock_monotonic()
+    if left<=0:
+        raise TimeoutError("终止清理超过时间预算")
+    return left

@@ -72,6 +72,7 @@ from axile.executor.models.unified_price import UnifiedPriceData
 from axile.executor.order_cancellation import CancelNotAllowedError
 from axile.executor.order_submission_context import get_order_submission_context, get_order_submission_validator
 from axile.executor.order_terminal_audit import OrderTerminalAudit
+from axile.executor.termination_cleanup import cleanup_timeout
 from axile.executor.position_attributes import native_position_attributes
 
 __all__ = [
@@ -814,7 +815,7 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
             self._identify(convert_gm_order_to_unified(order))
             for order in cast(
                 "list[dict[str, Any]]",
-                self._call_bridge("get_unfinished_orders", account_id=self.account_id, timeout=10.0),
+                self._call_bridge("get_unfinished_orders", account_id=self.account_id, timeout=cleanup_timeout() or 10.0),
             )
             if order.get("account_id") == query_account_id
         ]
@@ -863,7 +864,7 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
     ) -> None:
         """执行纯 GM 撤单请求，不处理账户控制."""
         check_gm_operation(clock_now(tz=SHANGHAI), cancel=True)
-        self._call_bridge("order_cancel", wait_cancel_orders=wait_cancel_orders, timeout=10.0)
+        self._call_bridge("order_cancel", wait_cancel_orders=wait_cancel_orders, timeout=cleanup_timeout() or 10.0)
 
     def _cancel_order_impl(self, symbol: str, order_id: str) -> bool:
         """
@@ -905,26 +906,6 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
         rows = self._query_trade_records()
         canonical = self.ledger.gm_order_id(symbol, "", order_id)
         return [trade for trade in rows if trade.symbol == symbol and trade.order_id == canonical]
-
-    @override
-    def _get_execution_pending_orders_snapshot_fetcher(self):
-        """返回 Execution 内部共享的账户级 unfinished-orders snapshot."""
-        return lambda: self._run_execution_shared_fetch(
-            operation="query_order",
-            shared_query_key=("pending_orders_snapshot",),
-            query_scope="snapshot",
-            fetcher=self._query_unfinished_order_records,
-        )
-
-    @override
-    def _get_execution_trades_snapshot_fetcher(self):
-        """返回 execution 内部共享的账户级成交原始快照 fetcher."""
-        return lambda: self._run_execution_shared_fetch(
-            operation="query_trades",
-            shared_query_key=("trades_snapshot",),
-            query_scope="snapshot",
-            fetcher=self._query_trade_records,
-        )
 
     def _audit_terminal_order(self, order: UnifiedOrder) -> None:
         """仅接受当前 GM 账户已登记委托的真实终态。"""

@@ -3,30 +3,13 @@
 from collections.abc import Callable
 from dataclasses import dataclass
 from math import ceil, floor, isfinite
-from typing import Annotated, Any
+from typing import Annotated
 
 from msgspec import Meta
 
 from axile.executor.algorithms.common.params import BaseAlgorithmParams
-from axile.executor.algorithms.core.base import AlgorithmInput, AlgorithmResult, ExecutorProtocol
-from axile.executor.algorithms.exceptions import RECOVERABLE_ALGORITHM_EXCEPTIONS
-from axile.executor.algorithms.utils import (
-    get_default_clock,
-    open_order_scope,
-    setup_order_tracker,
-    teardown_order_tracker,
-)
-from axile.executor.algorithms.utils.final_position import read_final_position
-from axile.executor.algorithms.utils.order_helper import execute_priced_slice
-from axile.executor.algorithms.utils.outcome import summarize_outcome
-from axile.executor.algorithms.utils.trading import (
-    create_empty_result,
-    create_unconfirmed_start_result,
-    require_position,
-)
-from axile.executor.models.unified_order import OrderDirection, OrderType
-from axile.executor.models.unified_price import UnifiedPriceData, clone_price_data
-from axile.executor.termination import ExecutionTerminated
+from axile.executor.algorithms.core.context import AlgorithmContext, Quote
+from axile.executor.algorithms.common.limits import execute_slice
 
 
 @dataclass(kw_only=True)
@@ -37,7 +20,7 @@ class ArrivalLimits(BaseAlgorithmParams):
     max_cost_ticks: Annotated[float, Meta(gt=0, le=100, title="相对到达中价最大让价（跳）")] = 2.0
 
 
-FirstPrice = Callable[[UnifiedPriceData, bool, float, float], float]
+FirstPrice = Callable[[Quote, bool, float, float], float]
 
 
 def protected_price(price: float, mid: float, tick: float, cap: float, buy: bool) -> float:
@@ -48,7 +31,7 @@ def protected_price(price: float, mid: float, tick: float, cap: float, buy: bool
 
 
 def _stage_order(
-    quote: UnifiedPriceData,
+    quote: Quote,
     buy: bool,
     tick: float,
     mid: float,
@@ -71,91 +54,25 @@ def _stage_order(
     return price, quantity, wait
 
 
-def run_limits(
-    name: str, executor: ExecutorProtocol, inputs: AlgorithmInput, params: ArrivalLimits, first_price: FirstPrice
-) -> AlgorithmResult:
-    """按到达价保护提交首笔与剩余量，复用跟踪器的撤单确认和持仓核对。"""
-    target = inputs.target_volume
-    initial, scope = open_order_scope(executor)
-    if initial is None:
-        return create_unconfirmed_start_result(
-            executor.get_account_assets(), name, symbol=inputs.symbol, target_volume=target
-        )
-    start = initial.net
-    if start == target:
-        return create_empty_result(executor.get_account_assets(), name)
-    clock = get_default_clock()
-    deadline = clock.monotonic() + params.max_wait_seconds
-    first = clone_price_data(executor.get_market_data())
-    tick = executor.get_tick_size()
-    if first is None or not first.book_valid or tick is None or not isfinite(tick) or tick <= 0:
+async def run_limits(ctx: AlgorithmContext, first_price: FirstPrice) -> None:
+    """先按模型报价，再用到达中价的保护区间限制补量价格。"""
+    params: ArrivalLimits = ctx.params
+    deadline = ctx.start + params.max_wait_seconds
+    first = ctx.quote
+    tick = ctx.tick_size
+    if not first.book_valid or tick is None or not isfinite(tick) or tick <= 0:
         raise ValueError("限价执行需要有效双边盘口和最小价位")
-    mid = (first.bids[0][0] + first.asks[0][0]) / 2
-    buy = target > start
-    direction = OrderDirection.BUY if buy else OrderDirection.SELL
-    tracker = setup_order_tracker(executor, scope, first, None)
-    details: list[dict[str, Any]] = []
-    try:
-        for phase in (0, 1):
-            executor.handle_termination_checkpoint()
-            position = start
-            quote = first
-            if phase:
-                if tracker.get_pending_count() or tracker.waiting_on_restriction():
-                    break
-                position = require_position(executor).net
-                if (target - position) * (1 if buy else -1) <= 0:
-                    break
-                quote = clone_price_data(executor.get_market_data())
-            if quote is None or not quote.book_valid:
-                raise ValueError("重新报价需要有效双边盘口")
-            wait = deadline - clock.monotonic()
-            if wait <= 0:
-                break
-            price, quantity, wait = _stage_order(
-                quote, buy, tick, mid, abs(target - position), wait, params, None if phase else first_price
-            )
-            detail = execute_priced_slice(
-                executor,
-                tracker,
-                direction,
-                quantity,
-                OrderType.LIMIT,
-                price,
-                quote,
-                position,
-                target,
-                wait,
-            )
-            details.append(detail)
-            if detail.get("error") or detail.get("cancel_error") or detail.get("skipped"):
-                break
-    except ExecutionTerminated:
-        raise
-    except RECOVERABLE_ALGORITHM_EXCEPTIONS as exc:
-        if getattr(exc, "requires_session_recovery", False):
-            raise
-        tracker.record_exception(exc)
-    finally:
-        teardown_order_tracker(executor, tracker, None)
-
-    assets, final, error, settlement = read_final_position(executor, target=target, tracker=tracker)
-    orders, trades = tracker.get_all_orders(), tracker.get_all_trades()
-    return AlgorithmResult(
-        **summarize_outcome(
-            start,
-            final,
-            target,
-            orders,
-            trades,
-            position_error=error,
-            settlement=settlement,
-            **tracker.outcome_inputs(),
-        ),
-        orders=orders,
-        trades=trades,
-        account_assets=assets,
-        target_volume=target,
-        first_tick=first,
-        memory={"algorithm": name, "arrival_mid": mid, "remaining_volume": target - final, "stages": details},
-    )
+    mid = (first.bid + first.ask) / 2
+    details = ctx.memory.setdefault("slice_details", [])
+    for phase in range(2):
+        wait = deadline - ctx.now
+        if wait <= 0 or ctx.finished:
+            return
+        quote = ctx.quote if phase else first
+        if not quote.book_valid:
+            raise ValueError("限价执行需要有效双边盘口")
+        price, quantity, wait = _stage_order(quote, ctx.buy, tick, mid, ctx.available, wait, params, None if phase else first_price)
+        detail = await execute_slice(ctx,quantity,price,min(deadline,ctx.now+wait))
+        details.append(detail)
+        if detail.get("skipped"):
+            return

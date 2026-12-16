@@ -115,6 +115,7 @@ class LedgerAdapter:
         self.ledger = AccountLedger(clock_now_iso())
         self.activity = ActivityAdapter(self.ledger)
         self._wake_execution = wake_execution
+        self.on_change: Callable[[], None] | None = None
         self.on_order_snapshot: Callable[[list[UnifiedOrder]], None] | None = None
 
     @property
@@ -158,14 +159,18 @@ class LedgerAdapter:
         """账本判定中断时唤醒等待中的执行。"""
         if interrupted and self._wake_execution:
             self._wake_execution()
+        if (notify := self.on_change) is not None:
+            notify()
 
     def invalidate(self, message: str) -> None:
         """标记委托快照需要重新同步。"""
         self.ledger.invalidate_orders(message)
+        self.notify(False)
 
     def disconnect(self, message: str) -> None:
         """清除连接级数据，保留跨连接恢复约束。"""
         self.ledger.disconnect(message, clock_now_iso())
+        self.notify(False)
 
     def trade(
         self,
@@ -268,12 +273,11 @@ class LedgerAdapter:
         *,
         drop_missing: bool = False,
         symbol: str | None = None,
-        started: float | None = None,
     ) -> list[int]:
         """按查询起始版本合并委托，交付已采纳行的下标。"""
         rows = [order_row(order) for order in orders]
         interrupted, accepted = self.ledger.reconcile_orders(
-            rows, watermark, drop_missing, symbol, started, clock_now_iso()
+            rows, watermark, drop_missing, symbol, clock_now_iso()
         )
         self.notify(interrupted)
         if self.on_order_snapshot is not None:

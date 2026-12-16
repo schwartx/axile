@@ -17,20 +17,12 @@ GM_SCOPE_PATTERN = r"(?:[0-9]{6}\.(?:SH|SZ|BJ)|(?:SHSE|SZSE|BJSE)\.[0-9]{6})"
 
 def futures_algorithm_scope(symbol: str) -> str:
     """将期货品种或月份合约归入交易所限定的品种，排除期权和组合。"""
-    match = re.fullmatch(r"(?:(?P<exchange>[A-Za-z]+)\.)?(?P<product>[A-Za-z]+)(?:[0-9]{3,4})?", symbol.strip())
-    if match is None:
-        raise ValueError(f"不是期货品种或月份合约: {symbol}")
-    exchange = (match.group("exchange") or "").upper()
-    product = match.group("product").lower()
-    matches = [
-        (market, code)
-        for market, code in CTP_PRODUCT_SESSIONS
-        if code.lower() == product and (not exchange or market == exchange)
-    ]
-    if len(matches) != 1:
+    from axile.server._native import _simulation
+
+    key = _simulation.AccountLedger.futures_scope(symbol,list(CTP_PRODUCT_SESSIONS))
+    if key is None:
         raise ValueError(f"期货品种未知或交易所不明确: {symbol}")
-    market, code = matches[0]
-    return f"{market}.{code}"
+    return key
 
 
 def is_futures_product_scope(code: str) -> bool:

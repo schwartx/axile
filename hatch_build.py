@@ -27,8 +27,10 @@ spec.loader.exec_module(module)
 if name == '_simulation':
     if not all(callable(getattr(module, entry, None)) for entry in ('mark_contracts', 'settle_follow', 'AccountLedger')):
         raise RuntimeError('Missing simulation functions')
-    if not module.futures_close_presets(True) or not module.futures_close_presets(False) or not callable(module.AccountLedger.plan_close):
+    if not module.futures_close_presets(True) or not module.futures_close_presets(False):
         raise RuntimeError('Missing futures close presets')
+    if not all(callable(getattr(module.AccountLedger, method, None)) for method in ('start_engine', 'advance', 'respond', 'watch', 'strategy_position', 'engine_results')):
+        raise RuntimeError('Missing resident execution engine')
     basis = ((1, 1, 0, "USD", ("", 0), "live", "{}"), [])
     if not module.AccountLedger().install_assets(basis, False, (None, None), [], None, None):
         raise RuntimeError('Incompatible account synchronization')
@@ -61,7 +63,7 @@ required = (
     'account_public', 'cash_flow_operation', 'account_archive', 'connection_accounts', 'execution_read', 'supplement_has_execution_steps',
     'account_runtime_sync_json', 'notifications_get_system_json',
     'AccountControlOverride', 'EffectiveAccountControlPolicy',
-    'control_registry', 'resolve_control_policy', 'evaluate_control_rules',
+    'control_registry', 'resolve_control_policy', 'Quota', 'QuotaDeltas',
     'logging_start', 'logging_emit', 'logging_stats', 'logging_close',
     'logging_console', 'logging_archive', 'logging_span', 'logging_scope',
     'logging_invalid', 'logging_console_failed', 'logging_archive_failed',

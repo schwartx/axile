@@ -23,7 +23,7 @@ from axile.executor.catalog_execution import CatalogExecutionMixin
 from axile.executor.china_futures_session import is_within_possible_china_futures_session
 from axile.executor.connection_state import connection_monitor
 from axile.executor.execution_engine import ExecutionEngine
-from axile.executor.futures_order_intent import is_close_intent, single_close_offset
+from axile.executor.futures_order_intent import is_close_intent
 from axile.executor.instrument_catalog import InstrumentCatalogProvider
 from axile.executor.instrument_catalog_records import normalize_catalog_symbol
 from axile.executor.market_data_validation import MarketDataUnavailableError
@@ -41,6 +41,7 @@ from axile.executor.models.unified_price import UnifiedPriceData
 from axile.executor.order_submission_context import get_order_submission_context, get_order_submission_validator
 from axile.executor.order_terminal_audit import OrderTerminalAudit
 from axile.executor.order_volume_limits import user_max_single_order_size
+from axile.executor.termination_cleanup import cleanup_timeout
 from axile.executor.session_closed import COMMON_SESSION_CLOSED, SESSION_CLOSED_MESSAGE
 from axile.executor.tq import replay
 from axile.executor.tq.converters import account_to_unified, order_to_unified, quote_to_unified, trade_to_unified
@@ -169,13 +170,6 @@ class TQExecutionEngine(ExecutionEngine):
         if check.error is None:
             return None
         return check.error, check.message or "无法确认品种交易时段"
-
-    def _derive_dispatch_error(
-        self,
-        status: ExecutionStatus,
-        symbol_results: dict[str, AlgorithmResult],
-    ) -> str | None:
-        return super()._derive_dispatch_error(status, symbol_results)
 
 
 class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
@@ -578,12 +572,8 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
             result[quote.symbol] = quote
         return result
 
-    def plan_close_orders(
-        self, symbol: str, direction: OrderDirection, volume: float
-    ) -> list[tuple[float, dict[str, object]]]:
-        """使用渠道交易所信息与常驻账本拆分平今、平昨订单。"""
-        exchange = self._require_runtime().resolver.to_tq(symbol, for_trade=True).split(".", 1)[0]
-        return self._plan_futures_close(symbol, direction, volume, exchange)
+    def futures_exchange(self,symbol:str)->str:
+        return self._require_runtime().resolver.to_tq(symbol, for_trade=True).split(".",1)[0]
 
     @override
     def _place_order_impl(
@@ -615,7 +605,7 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
             if is_close_intent(direction, kwargs.get("position_side")):
                 if not self.ledger.has_basis:
                     self.get_account_assets()
-                offset_flag = single_close_offset(self.plan_close_orders(symbol, direction, volume))
+                offset_flag = self._single_close_offset(symbol,direction==OrderDirection.SELL,volume)
         offset_flag = str(offset_flag)
         offset = _OFFSET_MAP.get(offset_flag)
         if offset is None:
@@ -750,7 +740,7 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
     ) -> list[UnifiedOrder]:
         runtime = self._require_runtime()
         symbol = normalize_catalog_symbol(symbol) if symbol is not None else None
-        rows = self._query_order_rows(timeout=timeout)
+        rows = self._query_order_rows(timeout=cleanup_timeout() if timeout is None else timeout)
         orders = [order_to_unified(row, runtime.resolver) for row in rows]
         for order in orders:
             self._terminal_audit.emit(order)
@@ -771,7 +761,7 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
         """读取 SDK 订单真实终态；缺失订单保持未知。"""
         runtime = self._require_runtime()
         watermark = self.account_orders.begin_sync()
-        rows = self._query_order_rows(timeout=timeout)
+        rows = self._query_order_rows(timeout=cleanup_timeout() if timeout is None else timeout)
         for row in rows:
             order = order_to_unified(row, runtime.resolver)
             if order.order_id == order_id and order.symbol == symbol and order.is_completed():

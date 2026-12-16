@@ -7,7 +7,7 @@ from axile.executor.models.unified_price import UnifiedPriceData
 
 MarketDataPurpose = Literal["sizing", "order"]
 DEFAULT_QUOTE_MAX_AGE_SECONDS = 30.0
-"""与 OrderTracker 共用默认三十秒时效；渠道已有配置时覆盖此默认值。"""
+"""默认报价时效三十秒；渠道已有配置时覆盖此默认值。"""
 
 QUOTE_FUTURE_TOLERANCE_SECONDS = 1.0
 
