@@ -6,8 +6,10 @@ import { displayCurrencyUnit } from '@/lib/format'
 import { Link } from '@/components/ui/nav'
 import { performanceJournalPath } from '@/features/account/journalSource'
 import { lossClass } from '@/features/history/costs'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent } from 'react'
-import { ArrowUpRight, CircleHelp, Eye, EyeOff, Layers, Minus, Plus, RotateCcw, TriangleAlert } from 'lucide-react'
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent } from 'react'
+import { ArrowUpRight, CircleHelp, Eye, EyeOff, Minus, Plus, RotateCcw, TriangleAlert } from 'lucide-react'
+import { curvePath } from '@/components/viz/sparklineGeometry'
+import { BindingTrackButton } from '@/components/viz/BindingTrackButton'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { InkRewrite } from '@/components/ui/InkRewrite'
 import { NumberTicker } from '@/components/ui/NumberTicker'
@@ -21,10 +23,10 @@ import { cancelAccountCurveTransition, registerCurveEndpoint } from '@/features/
 import { performanceCoordinates } from '@/features/history/curveTransitionGeometry'
 import { PerformanceChartPlaceholder } from '@/features/history/PerformanceChartPlaceholder'
 import type { AnalysisChart, AnalysisExecutionSummary } from '@/lib/api/performance'
-import { chartAxis } from '@/components/viz/performanceCanvas'
+import { chartAxis, returnY } from '@/components/viz/performanceCanvas'
 import { amount, feeText, shanghaiDay, shanghaiTime, type CostSummary } from '@/features/history/costs'
 import { returnColor, returnText } from '@/features/history/performance'
-import { bindingSelection, clampViewport, intervalReturn, intervalSelection, nearestIndex, navigationTimes as chartNavigationTimes, pointTime, precisePoints, reconcileSelection, timeLabel, type ChartSelection, type Viewport } from '@/features/history/chartModel'
+import { assetCoverage, bindingSelection, clampViewport, intervalReturn, intervalSelection, nearestIndex, navigationTimes as chartNavigationTimes, pointTime, precisePoints, reconcileSelection, timeLabel, type ChartSelection, type Viewport } from '@/features/history/chartModel'
 import { externalMarkers } from '@/features/history/externalTrades'
 import { tradeMarkerPoint, BINDING_HEIGHT, bindingAtObservation, bindingObservationSpan, chartLayout, dateWithWeekday, executionMarkerPoint, drawOverlay, drawScene, PLOT, plotBounds, plotRight, pointLabel, readCanvasTheme, seriesKeys, xPosition, xTime, type ChartScene } from '@/components/viz/performanceCanvas'
 import { closedGaps, createTimeScale, type TimeScaleMode } from '@/features/history/timeScale'
@@ -207,6 +209,7 @@ function CanvasPerformanceChart({ unit, expanded, data, executionIndex, external
   const point = data.points[pointIndex]
   const selectedExecution = readingSelection?.kind === 'execution' ? executionIndex.find(row => row.record_id === readingSelection.recordId) : null
   const skips = backtestMode === 'target' ? data.target_skips : data.skips
+  const { missing, uncollected } = assetCoverage(data)
   const hasBacktestIssues = !!skips?.count || (backtestMode === 'sized' && !!data.sizing_fallback_count)
   const interval = shownSelection?.kind === 'interval'
   const equity = (interval ? data.points[times.indexOf(shownSelection.end)] : point)?.account_equity
@@ -263,6 +266,7 @@ function CanvasPerformanceChart({ unit, expanded, data, executionIndex, external
   const costValues = costReadoutValues(costReady ? readingCost : null, currency, costReady)
   const costColors = [undefined, lossClass(readingCost?.lossBp), lossClass(readingCost?.cost), coverageNeedsAttention ? 'text-warn' : undefined]
   const binding = bindingAtObservation(data, times, times[pointIndex])
+  const bindingAxis = useMemo(() => hasBindings ? chartAxis(tradingScene) : null, [hasBindings, tradingScene])
   const bindingPeriods = useMemo(() => data.bindings.flatMap((period, index) => {
     const span = bindingObservationSpan(data, times, index)
     if (!span) return []
@@ -271,8 +275,12 @@ function CanvasPerformanceChart({ unit, expanded, data, executionIndex, external
     const next = data.bindings[index + 1]
     const end = next ? shanghaiTime(next.time) : times[times.length - 1]
     const range = exact ? bindingSelection(times, start, end, !next) : null
-    return [{ period, name, span, range, start, end }]
+    return [{ period, name, span, range, start, end, last: !next }]
   }), [data, times, portfolioNames, exact])
+  const fullBinding = bindingPeriods.find(({ range }) => range?.kind === 'interval' && range.start <= viewport.start && range.end >= viewport.end)
+  const bindingCurve = useMemo(() => fullBinding && bindingAxis && !daily && hiddenSeries !== 0
+    ? curvePath(performanceCoordinates({ ...tradingScene, fixedAxis: bindingAxis })) : '',
+  [fullBinding, bindingAxis, daily, hiddenSeries, tradingScene])
   const [zoomFrom, setZoomFrom] = useState<Viewport | null>(null)
   const windowMotion = useMemo<WindowMotion | undefined>(() => {
     if (zoomFrom && !rangeTarget) {
@@ -525,22 +533,41 @@ function CanvasPerformanceChart({ unit, expanded, data, executionIndex, external
       {snapshotId && <ChartTradingOverlay groups={groups} plotTop={PLOT.top} plotBottom={bottom} external={external} width={size.width} range={data.range} xAtTime={xAtTime} rows={executionIndex} snapshotId={snapshotId} accountId={accountId} currency={accountInfo?.currency ?? ''} units={descriptor?.units} cursor={preview} selection={pinned} onSelect={setPinned} onInspect={clearExecutionCursor} />}
     </TimeSeriesChart>
     {hasBindings && <div role="group" aria-label="组合绑定" className="absolute inset-x-0 h-6" style={{ top: layout.bindingTop }} inert={!!windowMotion}>
-      {bindingPeriods.map(({ period, name, span, range, start, end }) => {
+      {bindingPeriods.map(({ period, name, span, range, start, end, last }) => {
         const left = Math.max(PLOT.left, xAtTime(span.start))
         const width = Math.min(plotRight(size.width), xAtTime(span.end)) - left
         if (width <= 0) return null
         const active = binding?.binding === period && (hover != null || !!pinned)
         const selected = range?.kind === 'interval' && selection?.kind === 'interval' && selection.start === range.start && selection.end === range.end
-        return <Tooltip key={period.time} content={`${name} · ${timeLabel(start)} → ${timeLabel(end)}${range ? ' · 点击比较该区间' : ''}`} arrow>
-          <button type="button" aria-label={`组合绑定 · ${name}`} aria-disabled={!range} aria-pressed={!!selected}
-            onClick={() => range && onSelect(selected ? null : range)}
-            style={{ left, width }}
-            className={`absolute flex h-full items-center justify-center gap-1.5 overflow-hidden rounded-sm border-x border-bg text-xs transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-accent ${range ? 'cursor-pointer hover:bg-accent/10 hover:text-accent' : ''} ${selected || active ? 'bg-accent/10 text-accent' : 'bg-ink-2/8 text-ink-2'}`}>
-            {width >= 130 && <Layers size={13} className="shrink-0" aria-hidden />}
-            {width >= 200 && bindingPeriods.length === 1 && <span className="shrink-0 text-ink-2">组合绑定</span>}
-            <span className="truncate font-medium">{name}</span>
-          </button>
-        </Tooltip>
+        return <Fragment key={period.time}><BindingTrackButton name={name} start={start} end={end} last={last}
+          bound={period.portfolio_id != null} single={bindingPeriods.length === 1} left={left} width={width}
+          active={active} selected={selected} selectable={!!range} onClick={() => range && onSelect(selected ? null : range)} />
+          {range?.kind === 'interval' && bindingAxis && <div aria-hidden="true" className="binding-guides pointer-events-none absolute inset-x-0"
+            style={{ top: PLOT.top - layout.bindingTop, height: bottom - PLOT.top }}>
+            {fullBinding?.range === range ? bindingCurve && <svg className="absolute overflow-hidden"
+              style={{ left: PLOT.left }} width={plotRight(size.width) - PLOT.left} height={bottom - PLOT.top}
+              viewBox={`${PLOT.left} ${PLOT.top} ${plotRight(size.width) - PLOT.left} ${bottom - PLOT.top}`}>
+              <path d={bindingCurve} fill="none" className="stroke-accent" strokeWidth={3.5} />
+            </svg> : <div className={`absolute inset-y-0 overflow-hidden transition-opacity duration-150 motion-reduce:transition-none ${selected ? 'opacity-0' : ''}`}
+              style={{ left: PLOT.left, right: PLOT.right }}>
+              <div className="absolute inset-y-0 shadow-[0_0_0_100vmax_color-mix(in_srgb,var(--color-bg)_30%,transparent)]"
+                style={{ left: xAtTime(range.start) - PLOT.left, right: plotRight(size.width) - xAtTime(range.end) }} />
+            </div>}
+            {[range.start, range.end].map((time, index) => {
+              if (time < viewport.start || time > viewport.end) return <span key={time}
+                className="absolute bottom-1 text-xs text-ink-2" style={time < viewport.start ? { left: PLOT.left } : { right: PLOT.right }}>
+                {index === 0 ? '← 起点在视图外' : '终点在视图外 →'}
+              </span>
+              const value = plotData.points[nearestIndex(times, time)][keys[0]]
+              const y = value == null ? null : returnY(value, bindingAxis, layout)
+              return <div key={time} className="absolute inset-y-0" style={{ left: xAtTime(time) }}>
+                <span className="binding-guide-line absolute inset-y-0 w-px origin-bottom bg-accent/45" />
+                {!daily && hiddenSeries !== 0 && y != null && y >= PLOT.top && y <= bottom &&
+                  <span className="binding-guide-dot absolute size-1.5 -translate-1/2 rounded-full bg-accent ring-1 ring-bg" style={{ top: y - PLOT.top }} />}
+              </div>
+            })}
+          </div>}
+        </Fragment>
       })}
     </div>}
     </div>
@@ -563,15 +590,16 @@ function CanvasPerformanceChart({ unit, expanded, data, executionIndex, external
         <Tooltip content={<p>上海时间 · 收益差 = 回测 − 账户。账户盈亏为权益变化减净入金，回测金额按当前范围期初权益折算。账户收益按已录入出入金修正{data.cash_flow_adjustment?.approximate ? '（资金占用时间加权近似）' : ''}{data.cash_flow_adjustment?.pending ? ` · ${data.cash_flow_adjustment.pending} 笔流水待核对` : ''} · 回测单边费率 {Number((data.settings.backtest_fee_rate * 10000).toFixed(8))} BP</p>} arrow>
           <button type="button" aria-label="收益计算口径说明" className="inline-flex min-h-7 items-center gap-1.5 rounded text-ink-3 hover:text-ink-1 focus-visible:outline-accent"><CircleHelp size={15} aria-hidden="true" /><span>计算口径</span></button>
         </Tooltip>
-        {(hasBacktestIssues || data.invalid_asset_count > 0) ? <div role="status" className="text-warn">
+        {(hasBacktestIssues || missing > 0) ? <div role="status" className="text-warn">
           <Tooltip content={<div className="space-y-2">
             {backtestMode === 'sized' && !!data.sizing_fallback_count && <p className="text-ink-2">{data.sizing_fallback_count} 条参与回测的执行记录因缺少数量换算证据，按目标权重计算，对应日期在曲线上标记</p>}
             {skips?.count ? <p className="text-ink-2">{skips.count} 条执行快照的回测数据不完整（{[skips.missing_target ? `缺少可回测的目标 ${skips.missing_target} 条` : null, skips.missing_ticks ? `缺少行情 ${skips.missing_ticks} 条` : null].filter(Boolean).join('、')}）</p> : null}
-            {data.invalid_asset_count > 0 && <p className="text-ink-2">{data.invalid_asset_count} 条账户资产快照不可用</p>}
+            {missing > 0 && <p className="text-ink-2">{missing} 条账户资产快照不可用</p>}
           </div>} arrow>
-            <button type="button" aria-label="查看回测与账户数据缺失详情" className="inline-flex min-h-7 items-center gap-1.5 rounded text-left focus-visible:outline-accent"><TriangleAlert size={14} aria-hidden="true" /><span>{!hasBacktestIssues ? `${data.invalid_asset_count} 条资产快照不可用` : data.invalid_asset_count ? '回测与账户数据存在缺失' : '回测数据不完整'}</span></button>
+            <button type="button" aria-label="查看回测与账户数据缺失详情" className="inline-flex min-h-7 items-center gap-1.5 rounded text-left focus-visible:outline-accent"><TriangleAlert size={14} aria-hidden="true" /><span>{!hasBacktestIssues ? `${missing} 条资产快照不可用` : missing ? '回测与账户数据存在缺失' : '回测数据不完整'}</span></button>
           </Tooltip>
         </div> : null}
+        {uncollected > 0 && <span className="text-ink-3">执行前失败，资产未采集 {uncollected} 次</span>}
         {quotePanel}
         {snapshotId && <Link aria-disabled={!!draft} tabIndex={draft ? -1 : undefined} onClick={event => { if (draft) event.preventDefault() }} data-testid="journal-link" to={performanceJournalPath(accountId, snapshotId, data.range, selection)} className="inline-flex min-h-7 items-center gap-1.5 whitespace-nowrap text-accent hover:underline">{selection?.kind === 'interval' ? '查看区间执行' : selection?.kind === 'day' ? '查看当日执行' : '查看执行记录'}<ArrowUpRight size={14} aria-hidden="true" /></Link>}
       </div>

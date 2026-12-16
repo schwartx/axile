@@ -134,6 +134,7 @@ export interface ChannelCapability {
   independent_market_data?: boolean
   signal_quotes?: boolean
   signal_parameters?: boolean
+  history_repair?: Array<'quotes' | 'trades' | 'income'>
   simulation_account?: SimulationAccount | null
   algorithm_scope?: { pattern: string; example: string; description: string } | null
   futures_close?: FuturesCloseCapability | null
@@ -367,6 +368,7 @@ export interface AccountPerformance {
   used_record_count: number
   target_used_record_count?: number
   invalid_asset_count: number
+  uncollected_asset_count?: number
   skips: { count: number; missing_target: number; missing_ticks: number; first_time: string | null; last_time: string | null } | null
   target_skips?: AccountPerformance['skips']
   sizing_fallback_count?: number | null

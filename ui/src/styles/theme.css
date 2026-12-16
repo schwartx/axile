@@ -788,6 +788,11 @@
  * 以免把 Segmented 滑块的「滑动」也盖成淡入。这里只给被 key 重挂的新面板
  * 一个入场淡入，时序与路由过渡一致（200ms 同款缓动）。reduce 偏好下关掉。
  */
+@keyframes statement-pending {
+  from { transform: translateX(0); }
+  to { transform: translateX(200%); }
+}
+
 @keyframes panel-fade-in {
   from {
     opacity: 0;
@@ -883,6 +888,52 @@
   to {
     opacity: 1;
     transform: translateY(0);
+  }
+}
+
+.binding-guides {
+  opacity: 0;
+  transition: opacity 90ms ease-out;
+}
+button:is(:hover, :focus-visible) + .binding-guides {
+  opacity: 1;
+  --guide-delay: 180ms;
+  transition-duration: 160ms;
+  transition-delay: var(--guide-delay);
+}
+button:focus-visible + .binding-guides {
+  --guide-delay: 0ms;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .binding-guide-line {
+    transform: scaleY(0);
+    transition: transform 0s 90ms;
+  }
+  button:is(:hover, :focus-visible) + .binding-guides .binding-guide-line {
+    transform: scaleY(1);
+    transition: transform 160ms ease-out var(--guide-delay);
+  }
+  .binding-guide-dot {
+    opacity: 0;
+    transition: opacity 90ms;
+  }
+  button:is(:hover, :focus-visible) + .binding-guides .binding-guide-dot {
+    opacity: 1;
+    transition-delay: calc(var(--guide-delay) + 90ms);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .binding-guides { transition: none; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .track-tooltip {
+    animation: select-pop-in 140ms ease-out;
+    transition: opacity 90ms ease-out;
+  }
+  .track-tooltip[data-leaving] {
+    animation: none;
+    opacity: 0;
   }
 }
 

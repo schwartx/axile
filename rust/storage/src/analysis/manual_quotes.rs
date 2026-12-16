@@ -79,6 +79,37 @@ pub(super) fn gaps(c: &Connection, state: &State) -> Result<Vec<Gap>, AnalysisEr
     Ok(gaps)
 }
 
+// Keep the latest record at each observation time, as in fact_observation::scan.
+// An invalid snapshot or any execution evidence must still surface as a gap.
+pub(super) fn uncollected_assets(
+    c: &Connection,
+    state: &State,
+    start: i64,
+) -> Result<BTreeSet<i64>, AnalysisError> {
+    if state.invalid_assets == 0 && start == state.start {
+        return Ok(BTreeSet::new());
+    }
+    let mut stmt = c.prepare(
+        "SELECT e.id FROM executerecord e
+         WHERE e.account_id=?1 AND e.result_staged=0 AND e.created_at_us BETWEEN ?2 AND ?3
+           AND e.display_status='FAILED' AND e.input_id IS NULL
+           AND NOT EXISTS(SELECT 1 FROM executerecord later WHERE later.account_id=e.account_id
+               AND later.created_at_us=e.created_at_us AND later.result_staged=0 AND later.id>e.id)
+           AND NOT EXISTS(SELECT 1 FROM execution_order WHERE record_id=e.id)
+           AND NOT EXISTS(SELECT 1 FROM business_trade WHERE record_id=e.id)
+           AND NOT EXISTS(SELECT 1 FROM execution_symbol_result WHERE record_id=e.id)
+           AND NOT EXISTS(SELECT 1 FROM business_asset_binding WHERE record_id=e.id)
+           AND NOT EXISTS(SELECT 1 FROM execution_asset_reference WHERE record_id=e.id)
+           AND NOT EXISTS(SELECT 1 FROM account_manual_asset WHERE account_id=e.account_id AND observed_at_us=e.created_at_us)",
+    ).map_err(sql)?;
+    let rows = stmt
+        .query_map(params![state.account_id, start, state.last_time], |row| {
+            row.get(0)
+        })
+        .map_err(sql)?;
+    rows.collect::<Result<_, _>>().map_err(sql)
+}
+
 #[derive(Serialize)]
 struct Repair {
     record_id: i64,
@@ -88,11 +119,14 @@ struct Repair {
     #[serde(skip_serializing_if = "Option::is_none")]
     reconstructed: Option<f64>,
     corrected: Option<f64>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    uncollected: bool,
 }
 
 // Read original observations only when the editor opens. The chart stays lightweight.
 fn rows(c: &Connection, state: &State) -> Result<Vec<Repair>, AnalysisError> {
     let start = range_start(c, state)?;
+    let uncollected = uncollected_assets(c, state, start)?;
     let mut prices = BTreeMap::<i64, BTreeSet<String>>::new();
     for gap in gaps(c, state)? {
         prices.entry(gap.record_id).or_default().insert(gap.symbol);
@@ -124,6 +158,7 @@ fn rows(c: &Connection, state: &State) -> Result<Vec<Repair>, AnalysisError> {
                 None
             },
             corrected: corrected.remove(&None),
+            uncollected: uncollected.contains(&item.id),
         });
         let mut symbols = prices.remove(&item.id).unwrap_or_default();
         symbols.extend(item.prices.keys().cloned());
@@ -137,6 +172,7 @@ fn rows(c: &Connection, state: &State) -> Result<Vec<Repair>, AnalysisError> {
                 original,
                 reconstructed: None,
                 corrected: corrected.remove(&symbol),
+                uncollected: false,
                 symbol,
             });
         }
@@ -241,10 +277,17 @@ fn changes(c: &Connection, state: &State, q: &Value) -> Result<Vec<Change>, Anal
     {
         return Ok(Vec::new());
     }
-    let mut allowed = rows(c, state)?
-        .into_iter()
-        .map(|r| ((r.time, r.symbol), r.corrected))
-        .collect::<BTreeMap<_, _>>();
+    let mut allowed = if q["automatic"] == true {
+        gaps(c, state)?
+            .into_iter()
+            .map(|r| ((r.time, Some(r.symbol)), None))
+            .collect::<BTreeMap<_, _>>()
+    } else {
+        rows(c, state)?
+            .into_iter()
+            .map(|r| ((r.time, r.symbol), r.corrected))
+            .collect()
+    };
     let mut changes = Vec::new();
     for (key, field) in [("quotes", "price"), ("assets", "total_asset")] {
         for row in q[key].as_array().into_iter().flatten() {
@@ -303,6 +346,10 @@ pub(crate) fn save(path: &str, q: &Value) -> Result<Value, AnalysisError> {
     let c = writer_scope::open_writer(Path::new(path))?;
     writer_scope::immediate(&c, || {
         let state = read::guard(&c, account, version, range)?;
+        if q["automatic"] == true {
+            super::income::check_config(&c, account, q["config_key"].as_str().unwrap_or_default())?;
+            crate::accounts::ensure_current_on(&c, account)?;
+        }
         if trade_edits {
             super::external::save(&c, &state, q)?;
         }

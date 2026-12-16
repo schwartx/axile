@@ -1,4 +1,4 @@
-//! Account-level CTP fills are never attributed to an algorithm execution.
+//! Account-level fills supplement analysis only. Never rewrite an execution.
 use super::{failure, settlement::trade_key, sql, State};
 use crate::{error::AnalysisError, time_us};
 use rusqlite::{params, Connection};
@@ -21,6 +21,68 @@ pub(crate) struct Trade {
     pub volume: f64,
     pub price: f64,
     pub multiplier: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history: Option<HistoryFill>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct HistoryFill {
+    pub record_id: i64,
+    pub trade_id: String,
+    pub fee: f64,
+    pub fee_currency: String,
+    pub realized: f64,
+    pub price_currency: String,
+    pub value_currency: String,
+    pub rate: f64,
+}
+
+// Only orders without canonical fills need a channel lookup.
+pub(super) fn order_gaps(c: &Connection, s: &State) -> Result<Value, AnalysisError> {
+    let (Some(start), Some(end)) = (s.baseline_time, s.last_time) else {
+        return Ok(json!([]));
+    };
+    let orders = super::rows(
+        c,
+        "SELECT o.record_id, o.symbol, CAST(json_extract(o.order_id,'$') AS TEXT) order_id,
+  o.direction, o.filled_volume volume, o.avg_price price,
+  o.conversion_price_currency price_currency, o.conversion_value_currency value_currency,
+  o.conversion_rate rate, e.created_at_us, e.execution_kind
+  FROM executerecord e JOIN execution_order o ON o.record_id=e.id
+  WHERE e.account_id=?1 AND e.result_staged=0 AND e.channel_type=?2
+  AND e.created_at_us>?3 AND e.created_at_us<=?4 AND o.filled_volume>0
+  AND o.order_id_state='value' AND json_type(o.order_id) IN ('text','integer')
+  AND o.avg_price>0 AND o.symbol IS NOT NULL AND o.direction IN ('BUY','SELL')
+  AND NOT EXISTS (SELECT 1 FROM business_trade t WHERE t.record_id=o.record_id
+     AND t.symbol=o.symbol AND CAST(json_extract(t.order_id,'$') AS TEXT)=CAST(json_extract(o.order_id,'$') AS TEXT))
+  ORDER BY e.created_at_us, o.ordinal",
+        &[&s.account_id, &s.trade_channel, &start, &end],
+    )?;
+    let saved = saved(c, s.account_id, start, end)?;
+    let mut by_order = std::collections::BTreeMap::new();
+    for t in &saved {
+        if let (Some(h), Some(id)) = (&t.history, t.order_sys_id.as_deref()) {
+            let (volume, ids) = by_order
+                .entry((h.record_id, t.symbol.as_str(), id))
+                .or_insert((0.0, Vec::new()));
+            *volume += t.volume;
+            ids.push(&h.trade_id);
+        }
+    }
+    let mut gaps = Vec::new();
+    for mut order in orders {
+        let key = (
+            order["record_id"].as_i64().unwrap(),
+            order["symbol"].as_str().unwrap(),
+            order["order_id"].as_str().unwrap(),
+        );
+        let (volume, ids) = by_order.get(&key).cloned().unwrap_or_default();
+        if volume < order["volume"].as_f64().unwrap() * (1.0 - 1e-10) {
+            order["known"] = json!(ids);
+            gaps.push(order);
+        }
+    }
+    Ok(Value::Array(gaps))
 }
 
 const KNOWN: &str = "SELECT 1 FROM business_trade t JOIN executerecord r ON r.id=t.record_id
@@ -72,6 +134,17 @@ pub(super) fn effective(
 }
 
 fn known(c: &Connection, account: i64, t: &Trade) -> Result<bool, AnalysisError> {
+    if let Some(h) = &t.history {
+        return c
+            .prepare_cached(
+                "SELECT 1 FROM business_trade t JOIN executerecord r ON r.id=t.record_id
+           WHERE r.account_id=?1 AND r.result_staged=0 AND t.symbol=?2
+           AND CAST(json_extract(t.trade_id,'$') AS TEXT)=?3",
+            )
+            .map_err(sql)?
+            .exists(params![account, t.symbol, h.trade_id])
+            .map_err(sql);
+    }
     c.prepare_cached(KNOWN)
         .map_err(sql)?
         .exists(params![account, t.symbol, trade_key(&t.key)])
@@ -95,17 +168,45 @@ pub(super) fn candidates(c: &Connection, state: &State, q: &Value) -> Result<Val
 }
 
 fn parse(state: &State, q: &Value) -> Result<Vec<Trade>, AnalysisError> {
-    if state.trade_channel != "ctp" {
-        return Err(failure("INVALID_REQUEST", "仅 CTP 支持补录柜台成交"));
+    let trades: Vec<Trade> = serde_json::from_value(q["trades"].clone())
+        .map_err(|e| failure("INVALID_REQUEST", e.to_string()))?;
+    let history = q["automatic"] == true;
+    if !trades.is_empty() && history == (state.trade_channel == "ctp") {
+        return Err(failure("INVALID_REQUEST", "当前渠道不支持该成交来源"));
     }
-    serde_json::from_value(q["trades"].clone())
-        .map_err(|e| failure("INVALID_REQUEST", e.to_string()))
+    if trades.iter().any(|t| t.history.is_some() != history) {
+        return Err(failure("INVALID_REQUEST", "补录成交来源不匹配"));
+    }
+    Ok(trades)
+}
+
+fn validate_history(
+    c: &Connection,
+    state: &State,
+    t: &Trade,
+    h: &HistoryFill,
+    time: i64,
+) -> Result<(), AnalysisError> {
+    let in_window = matches!((state.baseline_time,state.last_time),(Some(start),Some(end)) if start<time && time<=end);
+    let positive = t.volume > 0.0 && t.price > 0.0 && t.multiplier > 0.0 && h.rate > 0.0;
+    let order = c.prepare_cached("SELECT 1 FROM execution_order o JOIN executerecord e ON o.record_id=e.id
+        WHERE e.account_id=?1 AND e.result_staged=0 AND o.record_id=?2 AND o.symbol=?3
+        AND CAST(json_extract(o.order_id,'$') AS TEXT)=?4 AND o.direction=?5 AND o.filled_volume>0
+        AND o.conversion_rate=?6 AND o.conversion_price_currency=?7 AND o.conversion_value_currency=?8")
+        .map_err(sql)?.exists(params![state.account_id,h.record_id,t.symbol,t.order_sys_id,t.direction,h.rate,h.price_currency,h.value_currency]).map_err(sql)?;
+    if !in_window || !positive || h.trade_id.is_empty() || !order {
+        return Err(failure("INVALID_REQUEST", "成交与历史委托不符"));
+    }
+    Ok(())
 }
 
 pub(super) fn save(c: &Connection, state: &State, q: &Value) -> Result<(), AnalysisError> {
     let account = state.account_id;
     for t in parse(state, q)? {
         let time = time_us::parse(&t.time).map_err(|e| failure("INVALID_REQUEST", e))?;
+        if let Some(h) = &t.history {
+            validate_history(c, state, &t, h, time)?;
+        }
         let inserted = !recorded(c, account, &t)?
             && c.execute(
                 "INSERT INTO account_external_trade(account_id,trade_key,traded_at_us,payload)

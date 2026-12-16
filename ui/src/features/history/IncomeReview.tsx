@@ -21,18 +21,18 @@ export function IncomeReview({ repair, saving }: { repair: ReturnType<typeof use
   const checked = new Set(repair.checked)
   const count = eligible.filter(i => checked.has(i.id)).length
   const pages = Math.ceil(rows.length / size)
-  return <section aria-label="损益流水" className="flex min-w-0 flex-1 flex-col gap-3 px-5 py-4 text-xs text-ink-2">
+  return <section aria-label="损益流水" className="flex min-w-0 flex-1 flex-col gap-3 px-5 py-4 text-xs text-ink-2 max-sm:p-2">
     <div className="flex flex-wrap items-center gap-2">
       <h3 className="text-base font-semibold text-ink-1">损益流水</h3>
       <span className="tabular-nums">{rows.length} 笔</span>
       <input type="search" className="ml-auto h-8 w-56 rounded-lg border border-line bg-field px-2 text-ink-1 focus-visible:outline-accent"
         aria-label="筛选损益流水" placeholder="搜索类型、日期、合约或编号" value={search} onChange={e => { setSearch(e.target.value); setPage(0) }} />
-      <Segmented<Filter> size="sm" ariaLabel="流水状态" value={filter} onChange={v => { setFilter(v); setPage(0) }}
+      <Segmented<Filter> size="sm" className="max-sm:[&_button]:px-1" ariaLabel="流水状态" value={filter} onChange={v => { setFilter(v); setPage(0) }}
         options={[{ value: 'all', label: '全部' }, { value: 'selectable', label: '可采用' }, { value: 'conflict', label: '需核对' }, { value: 'undo', label: '可撤销' }]} />
     </div>
     <p className="leading-5">仅出入金调整收益率。手续费、资金费和返佣用于盈亏归因，已实现盈亏只核对。支出为负数，收入为正数。</p>
     <div key={filter + search + page} className="quiet-scrollbar min-h-0 flex-1 overflow-auto border-t border-line">
-      {!rows.length ? <p role="status" className="py-12 text-center">{repair.progress.done ? '没有匹配的流水' : repair.busy ? '正在核对流水…' : '选择左侧日期，点击「开始获取」核对损益流水'}</p> :
+      {!rows.length ? <p role="status" className="py-12 text-center">{!repair.available.length ? '当前绩效区间内没有可核对的日期' : repair.progress.done ? '没有匹配的流水' : repair.busy ? '正在核对流水…' : '选择左侧日期，点击「开始获取」核对损益流水'}</p> :
         <table aria-label="损益流水明细" className="w-full whitespace-nowrap text-left text-[13px] tabular-nums [&_td]:h-11 [&_td]:px-2 [&_th]:h-10 [&_th]:px-2 [&_th]:font-normal [&_tr]:border-b [&_tr]:border-line">
           <thead className="sticky top-0 bg-dialog text-xs"><tr>
             <th className="w-10">{filter !== 'undo' && <TradeCheck label="全选筛选后的可采用流水" disabled={saving || repair.busy || !eligible.length}
@@ -48,7 +48,7 @@ export function IncomeReview({ repair, saving }: { repair: ReturnType<typeof use
               <td className="text-right">{quantityText(i.previous)}</td>
               <td className="text-right font-medium text-ink-1">{quantityText(i.amount)}
                 {(i.selectable || i.undo) && i.currency !== i.value_currency && <div className="text-xs font-normal text-ink-2"
-                  title={i.rate_at_us ? `取 ${shanghaiLabel(new Date(i.rate_at_us / 1000).toISOString())} 的成交汇率 ${i.rate}` : `成交冻结汇率 ${i.rate}`}>{i.rate_at_us ? '估算 ' : '≈ '}{quantityText(i.amount * i.rate)} {i.value_currency}</div>}
+                  title={i.rate_at_us ? `取 ${shanghaiLabel(new Date(i.rate_at_us / 1000).toISOString())} 的历史汇率 ${i.rate}` : `成交冻结汇率 ${i.rate}`}>{i.rate_at_us ? '估算 ' : '≈ '}{quantityText(i.amount * i.rate)} {i.value_currency}</div>}
               </td>
               <td>{i.currency}</td><td className={i.conflict ? 'text-warn' : i.selectable ? 'text-accent' : ''}>{i.undo ? checked.has(i.id) ? '待撤销' : i.status + ' · 勾选撤销' : i.status}</td>
             </tr>)}</tbody>

@@ -117,6 +117,11 @@ export interface AnalysisChartResponse extends AnalysisChart {
 /** A complete lightweight chart. It contains no execution details or holdings. */
 export interface AnalysisChart {
   quote_gaps?: QuoteGap[]
+  target_reviews?: {
+    record_id: number
+    time_ms: number
+    notes: ({ kind: 'held'; symbol?: never } | { kind: 'close_only' | 'confirmed_flat'; symbol: string })[]
+  }[]
   version: string
   range: PerformanceRange
   computed_at: string | null
@@ -177,6 +182,7 @@ export interface ContributionObservation {
 export interface QuoteGap { time: string; symbol: string; record_id: number }
 
 export interface RepairRow {
+  uncollected?: boolean
   reconstructed?: number
   fee_key?: string
   action?: string
@@ -191,6 +197,7 @@ export interface RepairRow {
 }
 
 export interface RepairTrade {
+  history?: { record_id: number; trade_id: string; fee: number; fee_currency: string; realized: number; price_currency: string }
   settlement_day?: string
   order_sys_id?: string | null
   multiplier: number
@@ -250,13 +257,44 @@ export interface StatementScope {
   remote_start?: string
 }
 
-export function previewStatement(id: number, chart: AnalysisChart, preview_id: string, day: string, signal: AbortSignal, refresh: boolean) {
-  return apiSend<{ found: boolean; items: SettlementItem[]; income?: IncomeItem[]; conflicts: number }>('POST', `/account/analysis/${id}/settlement-preview`,
-    { version: chart.version, range: chart.range, preview_id, day, refresh }, signal)
+export type RepairProgress = { done: number; total: number }
+
+export async function repairHistory(id: number, chart: AnalysisChart, kind: 'quotes' | 'trades', record_ids: number[] | null, symbol: string | null, signal: AbortSignal, report: (progress: RepairProgress | null) => void) {
+  const path = `/account/analysis/${id}/repair-history`
+  const run = crypto.randomUUID()
+  const reader = new AbortController()
+  const poll = async () => {
+    try {
+      const progress = await apiGet<RepairProgress | null>(`${path}/${run}`, reader.signal)
+      if (progress?.total && !reader.signal.aborted) report(progress)
+    } catch {
+      // 进度读取失败不重发修复请求，最终结果以原请求为准。
+      if (!reader.signal.aborted) report(null)
+      return
+    }
+    if (!reader.signal.aborted) timer = window.setTimeout(poll, 500)
+  }
+  let timer = window.setTimeout(poll, 400)
+  try {
+    return await apiSend<{ applied: number; remaining: number }>('POST', `${path}?progress_id=${run}`,
+      { version: chart.version, range: chart.range, kind, record_ids, symbol }, signal)
+  } finally {
+    window.clearTimeout(timer)
+    reader.abort()
+  }
+}
+
+export function previewStatement(id: number, chart: Pick<AnalysisChart, 'version' | 'range'>, preview_id: string, day: string, signal: AbortSignal, refresh: boolean, automatic = false) {
+  return apiSend<{ found: boolean; items: SettlementItem[]; income?: IncomeItem[]; conflicts: number; excluded?: number }>('POST', `/account/analysis/${id}/settlement-preview`,
+    { version: chart.version, range: chart.range, preview_id, day, refresh, automatic }, signal)
 }
 
 export function getPerformanceRepairs(id: number, version: string, range: PerformanceRange, signal: AbortSignal) {
-  return apiGet<StatementScope & { rows: RepairRow[]; trades: RepairTrade[] | null }>(`/account/analysis/${id}/repairs?${analysisQuery({ version, range })}`, signal)
+  return apiGet<StatementScope & { rows: RepairRow[]; trades: RepairTrade[] | null; deferred?: boolean }>(`/account/analysis/${id}/repairs?${analysisQuery({ version, range, view: 'initial' })}`, signal)
+}
+
+export function getRepairRows(id: number, version: string, range: PerformanceRange, signal: AbortSignal) {
+  return apiGet<{ rows: RepairRow[] }>(`/account/analysis/${id}/repairs?${analysisQuery({ version, range, view: 'rows' })}`, signal)
 }
 
 export function savePerformanceRepairs(id: number, version: string, range: PerformanceRange, edits: Array<{ row: RepairRow; value: number | null }>, trades: string[], removeTrades: string[], settlements: string[], preview_id?: string) {

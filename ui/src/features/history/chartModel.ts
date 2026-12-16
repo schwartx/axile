@@ -1,7 +1,11 @@
-import type { PerformancePoint } from '@/types/api'
+import type { AccountPerformance, PerformancePoint } from '@/types/api'
 import { chartTime } from '@/features/history/performance'
 import { executionsOnDay, shanghaiTime, summarizeCosts, type CostExecution } from '@/features/history/costs'
 import type { AnalysisExecutionSummary } from '@/lib/api/performance'
+
+export function assetCoverage({ invalid_asset_count, uncollected_asset_count = 0 }: AccountPerformance) {
+  return { missing: invalid_asset_count - uncollected_asset_count, uncollected: uncollected_asset_count }
+}
 
 export type ChartSelection = { kind: 'day'; day: string; time: number }
   | { kind: 'execution'; recordId: number; time: number }
@@ -82,6 +86,13 @@ export function intervalReturn(points: PerformancePoint[], selection: ChartSelec
   if (a == null || b == null || !Number.isFinite(a) || !Number.isFinite(b) || (!amount && 1 + a <= 0)) return null
   if (key !== 'account_return' && points.slice(start, end + 1).some(p => p[key] == null)) return null
   return amount ? b - a : (1 + b) / (1 + a) - 1
+}
+
+export function inSelection(selection: ChartSelection, time: number, recordId?: number) {
+  if (!selection) return true
+  if (selection.kind === 'execution') return selection.recordId === recordId
+  if (selection.kind === 'day') return timeLabel(time).startsWith(selection.day)
+  return time > selection.start && time <= selection.end
 }
 
 export function selectedExecutions(executions: CostExecution[], selection: ChartSelection): CostExecution[] {

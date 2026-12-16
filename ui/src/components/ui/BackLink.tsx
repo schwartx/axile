@@ -9,8 +9,15 @@ export interface BackLinkProps {
   state?: unknown
 }
 
-/** 标题行内的返回入口：显式指定上级页面，直达子页时同样可用。 */
-export function BackLink({ to, label, state }: BackLinkProps) {
+/** 页面返回上级路由，弹窗内返回同一会话的上层视图。 */
+export function BackLink(props: BackLinkProps | { onClick: () => void; label: string; disabled?: boolean }) {
+  if ('onClick' in props) return (
+    <button type="button" onClick={props.onClick} disabled={props.disabled} aria-label={`返回${props.label}`}
+      className="-ml-2 inline-flex min-h-8 shrink-0 items-center gap-1 rounded-lg px-2 text-sm font-medium text-accent enabled:hover:bg-fill focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-45">
+      <ChevronLeft size={16} aria-hidden />{props.label}
+    </button>
+  )
+  const { to, label, state } = props
   return (
     <Tooltip content={label}>
       <Link

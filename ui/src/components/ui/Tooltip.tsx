@@ -56,6 +56,7 @@ export function Tooltip({
   placement,
   arrow = false,
   interactive = false,
+  track = false,
   open: controlledOpen,
 }: {
   content: ReactNode
@@ -65,6 +66,8 @@ export function Tooltip({
   arrow?: boolean
   /** 允许进入浮层操作，离开后延迟关闭。 */
   interactive?: boolean
+  /** 时间轨道提示限制在轨道宽度内，键盘即时显示，离开时淡出。 */
+  track?: boolean
   /** 显式控制显示，用于无需悬停即可出现的字段校验提示。 */
   open?: boolean
 }): ReactElement {
@@ -73,6 +76,7 @@ export function Tooltip({
   const cardRef = useRef<HTMLDivElement>(null)
   const timer = useRef<number | undefined>(undefined)
   const [hoverOpen, setOpen] = useState(false)
+  const [leaving, setLeaving] = useState(false)
   const open = controlledOpen ?? hoverOpen
   const [pos, setPos] = useState<TipPos | null>(null)
   const [dx, setDx] = useState(0)
@@ -88,20 +92,26 @@ export function Tooltip({
     setPos({ centerX: r.left + r.width / 2, anchorTop: r.top, anchorBottom: r.bottom, placement: placement ?? (r.top > 140 ? 'up' : 'down') })
   }, [placement])
 
-  const show = useCallback(() => {
+  const show = useCallback((immediate = false) => {
+    setLeaving(false)
     window.clearTimeout(timer.current)
-    timer.current = window.setTimeout(() => {
+    const reveal = () => {
       place()
       setDx(0)
       setOpen(true)
-    }, delay)
+    }
+    if (immediate) reveal()
+    else timer.current = window.setTimeout(reveal, delay)
   }, [delay, place])
 
   const hide = useCallback(() => {
     window.clearTimeout(timer.current)
     if (interactive) timer.current = window.setTimeout(() => setOpen(false), 150)
-    else setOpen(false)
-  }, [interactive])
+    else if (track && cardRef.current && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      setLeaving(true)
+      timer.current = window.setTimeout(() => setOpen(false), 90)
+    } else setOpen(false)
+  }, [interactive, track])
 
   useEffect(() => () => window.clearTimeout(timer.current), [])
 
@@ -143,13 +153,16 @@ export function Tooltip({
     const leftEdge = pos.centerX - half
     const rightEdge = pos.centerX + half
     let shift = 0
-    if (leftEdge < EDGE) shift = EDGE - leftEdge
-    else if (rightEdge > window.innerWidth - EDGE) shift = window.innerWidth - EDGE - rightEdge
+    const bounds = track ? anchorRef.current?.parentElement?.getBoundingClientRect() : undefined
+    const min = Math.max(EDGE, bounds?.left ?? EDGE)
+    const max = Math.min(window.innerWidth - EDGE, bounds?.right ?? window.innerWidth)
+    if (leftEdge < min) shift = min - leftEdge
+    else if (rightEdge > max) shift = Math.max(min - leftEdge, max - rightEdge)
     if (shift !== dx) setDx(shift)
     // 箭头对准锚点中心（= 卡中心 - 夹取偏移），并留 12px 边避免脱出卡角。
     const caret = Math.max(12, Math.min(w - 12, half - shift))
     if (caret !== caretLeft) setCaretLeft(caret)
-  }, [open, pos, dx, caretLeft, content])
+  }, [open, pos, dx, caretLeft, content, track])
 
   const props = children.props as AnchorProps
   const anchor = cloneElement(children, {
@@ -169,7 +182,7 @@ export function Tooltip({
     },
     onFocus: (e: unknown) => {
       props.onFocus?.(e)
-      show()
+      show(track)
     },
     onBlur: (e: unknown) => {
       props.onBlur?.(e)
@@ -205,7 +218,8 @@ export function Tooltip({
               ref={cardRef}
               id={id}
               role={interactive ? "group" : "tooltip"}
-              className="select-pop-in relative max-w-[min(320px,90vw)] rounded-xl border border-line bg-popover px-3 py-2 text-[13.5px] leading-relaxed shadow-popover"
+              className={`${track ? 'track-tooltip' : 'select-pop-in'} relative max-w-[min(320px,90vw)] rounded-xl border border-line bg-popover px-3 py-2 text-[13.5px] leading-relaxed shadow-popover`}
+              data-leaving={track && leaving || undefined}
             >
               {content}
               {arrow && (

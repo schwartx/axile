@@ -9,6 +9,7 @@ import { ContributionPanel } from '@/features/history/ContributionPanel'
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useParams } from 'react-router'
 import { CalendarDays, ChevronDown, CircleHelp, Info, Maximize, Minimize, RefreshCw, Settings, TriangleAlert } from 'lucide-react'
+import { StatementProgress } from '@/components/ui/StatementProgress'
 import { Segmented } from '@/components/ui/Segmented'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
@@ -29,6 +30,7 @@ import { usePolling } from '@/lib/hooks/usePolling'
 import { withViewTransition } from '@/lib/viewTransition'
 import type { RangeTarget } from '@/features/history/rangeZoom'
 import { useDomainStore } from '@/stores/domain'
+import { useToastStore } from '@/stores/ui'
 import { type RangeKey } from '@/features/history/derive'
 import { settingsFromDraft } from '@/features/history/performance'
 import type { PerformanceSettings } from '@/types/api'
@@ -170,6 +172,14 @@ function AccountHistory({ accountId }: { accountId: number }) {
     },
   } : undefined, [accountId, pendingTarget])
   const snapshot = lastSnapshot
+  const repair = useRef<{ version: string; message: string } | null>(null)
+  const toast = useToastStore(s => s.toast)
+  useEffect(() => {
+    if (repair.current && snapshot && snapshot.version !== repair.current.version) {
+      toast(`${repair.current.message}，绩效已更新`, 5000)
+      repair.current = null
+    }
+  }, [snapshot, toast])
   const displayedRange = snapshot?.range ?? range
   const data = snapshot?.result
   const restoreScroll = useRef(performanceViews.get(accountId)?.scroll ?? null)
@@ -329,6 +339,8 @@ function AccountHistory({ accountId }: { accountId: number }) {
   const reloading = refreshing || computing || performance.loadingResult
   const backtestBusy = reloading || performance.checking || waitingForRange || retrying
   const refreshError = snapshot && !refreshing ? performance.refreshError || calculationError : null
+  const readingPerformance = performance.loadingResult || waitingForRange || (!metadata && performance.checking)
+  const progressLabel = readingPerformance ? '正在读取绩效结果' : snapshot ? '正在重算绩效' : '正在计算绩效'
   const pendingSettings = !!data && settings?.backtest_fee_rate !== data.settings.backtest_fee_rate
   const intervalTimes = useMemo(() => [...new Set(data?.points.filter(point => point.observed_at).map(pointTime).filter(Number.isFinite))], [data?.points])
   const intervalStart = selection?.kind === 'interval' ? selection.start : intervalTimes[0]
@@ -364,8 +376,14 @@ function AccountHistory({ accountId }: { accountId: number }) {
     </div>}
   </div>
 
-  const quotePanel = snapshot && <ManualQuotePanel key={`${accountId}:${snapshot.version}:${snapshot.range}`} chart={snapshot} accountId={accountId}
-    accountName={account.data?.name ?? item?.name} symbol={chartSymbol} selection={selection} disabled={backtestBusy} onSaved={() => void refresh(true)} />
+  const quotePanel = snapshot && <ManualQuotePanel key={`${accountId}:${snapshot.range}`} chart={snapshot} accountId={accountId}
+    readVersion={metadata?.version ?? snapshot.version}
+    accountName={account.data?.name ?? item?.name} channel={account.data?.archived_at || item?.archived_at ? undefined : account.data?.trade_channel ?? item?.trade_channel} symbol={chartSymbol} selection={selection} disabled={backtestBusy}
+    onSaved={message => {
+      repair.current = { version: snapshot.version, message }
+      toast(`${message}，正在重算绩效`, 5000)
+      void refresh(true)
+    }} />
   return <section data-performance-expanded={expanded ? '' : undefined} className="min-w-0">
     <div data-testid="performance-sticky-header" className="sticky top-0 z-30 @container flex min-w-0 flex-col gap-2 border-b border-line bg-bg pb-1">
       <div className="flex min-w-0 flex-wrap items-center gap-3 has-[.account-page-title.sr-only]:absolute">
@@ -426,7 +444,7 @@ function AccountHistory({ accountId }: { accountId: number }) {
             </fieldset>}
             {!chartSymbol && <Segmented size="sm" radio ariaLabel="绩效显示单位" value={unit} options={performanceUnits} onChange={setUnit} />}
             {!chartSymbol && snapshot && <ReturnCalendar unit={unit} currency={item?.currency} accountId={accountId} snapshot={snapshot} mode={backtestMode} trial={dirty} />}
-            <PerformanceRefresh busy={!!snapshot && reloading && !showingPreviousRange && !refreshError}
+            <PerformanceRefresh busy={!!snapshot && (refreshing || computing) && !showingPreviousRange && !refreshError}
               disabled={saving || reloading || (!refreshError && (performance.checking || waitingForRange))}
               error={refreshError} retrying={retrying} onRefresh={() => void refresh()} />
             <button type="button" aria-label="图表设置" aria-haspopup="dialog" popoverTarget={settingsId} onClick={placePanel}
@@ -441,6 +459,9 @@ function AccountHistory({ accountId }: { accountId: number }) {
           </div>
         </div>
       </div>
+      {(readingPerformance || reloading) && !initialError && <div className="absolute inset-x-0 bottom-0">
+        <StatementProgress label={progressLabel} />
+      </div>}
     </div>
     <div>
       {data && data.observation_count > 0 && (data.calendar.status === 'partial' || data.calendar.status === 'unavailable') && <p role="status" className="mt-1 text-xs text-warn">部分日期交易日历不可用，休市标记可能不完整</p>}

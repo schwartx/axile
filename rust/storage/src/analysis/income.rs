@@ -9,7 +9,7 @@ fn invalid(message: impl Into<String>) -> AnalysisError {
     failure("INVALID_REQUEST", message)
 }
 
-fn check_config(c: &Connection, account: i64, key: &str) -> Result<(), AnalysisError> {
+pub(super) fn check_config(c: &Connection, account: i64, key: &str) -> Result<(), AnalysisError> {
     if connection_state::saved_key(c, account)?.as_deref() != Some(key) {
         return Err(failure(
             "ACCOUNT_CONFLICT",
@@ -29,6 +29,15 @@ fn guard(c: &Connection, account: i64, key: &str, q: &Value) -> Result<State, An
     )
 }
 
+fn entry_time(item: &Value) -> Result<i64, AnalysisError> {
+    time_us::parse(item["occurred_at"].as_str().unwrap_or_default()).map_err(invalid)
+}
+
+// The baseline equity already includes entries through that instant.
+fn in_window(s: &State, at: i64) -> bool {
+    matches!((s.baseline_time, s.last_time), (Some(start), Some(end)) if start < at && at <= end)
+}
+
 fn preview(c: &Connection, account: i64, key: &str, q: &Value) -> Result<Value, AnalysisError> {
     let state = guard(c, account, key, q)?;
     let day = q["day"].as_str().unwrap_or_default();
@@ -46,8 +55,18 @@ fn preview(c: &Connection, account: i64, key: &str, q: &Value) -> Result<Value, 
     let Some((entries, version)) = archive else {
         return Ok(Value::Null);
     };
-    let entries: Value = serde_json::from_str(&entries).map_err(|e| invalid(e.to_string()))?;
-    let fills = rows(c, "SELECT t.record_id,t.path,t.symbol,CAST(json_extract(t.trade_id,'$') AS TEXT) trade_id,
+    let archive: Vec<Value> = serde_json::from_str(&entries).map_err(|e| invalid(e.to_string()))?;
+    let count = archive.len();
+    let mut entries = Vec::new();
+    for mut item in archive {
+        let at = entry_time(&item)?;
+        if in_window(&state, at) {
+            item["time_us"] = json!(at);
+            entries.push(item);
+        }
+    }
+    let excluded = count - entries.len();
+    let mut fills = rows(c, "SELECT t.record_id,t.path,t.symbol,CAST(json_extract(t.trade_id,'$') AS TEXT) trade_id,
         t.trade_time_us,f.external_id AS adjustment,coalesce(-f.amount,t.fee) fee,coalesce(f.currency,t.fee_currency) fee_currency,
         json_extract(t.extra,'$.realized_pnl') realized,v.rate,v.price_currency,v.value_currency
         FROM executerecord e JOIN business_trade t ON t.record_id=e.id
@@ -56,12 +75,25 @@ fn preview(c: &Connection, account: i64, key: &str, q: &Value) -> Result<Value, 
         WHERE e.account_id=?1 AND e.result_staged=0 AND e.channel_type=?2
         AND t.trade_time_us>=?3 AND t.trade_time_us<?4 ORDER BY t.trade_time_us,t.record_id,t.path",
         &[&account,&state.trade_channel,&start,&end])?;
+    for trade in super::external::saved(c, account, start - 1, end - 1)? {
+        if let Some(history) = trade.history {
+            let mut row = json!(history);
+            row["symbol"] = json!(trade.symbol);
+            row["trade_time_us"] = json!(time_us::parse(&trade.time).map_err(invalid)?);
+            row["adjustment"] = Value::Null;
+            row["external"] = json!(true);
+            fills.push(row);
+        }
+    }
+    fills.sort_by_key(|row| row["trade_time_us"].as_i64());
     let known = rows(c, "SELECT external_id,kind,amount,currency,occurred_at_us,symbol,'active' status,rate,rate_at_us
         FROM account_income_adjustment WHERE account_id=?1 AND occurred_at_us>=?2 AND occurred_at_us<?3
         UNION ALL SELECT external_id,'flow',CASE direction WHEN 'deposit' THEN amount ELSE -amount END,
         NULL,occurred_at_us,NULL,status,NULL,NULL FROM account_cash_flow WHERE account_id=?1
         AND occurred_at_us>=?2 AND occurred_at_us<?3 AND source='channel'", &[&account,&start,&end])?;
-    Ok(json!({"entries":entries,"downloaded_at_us":version,"fills":fills,"known":known}))
+    Ok(
+        json!({"entries":entries,"excluded":excluded,"downloaded_at_us":version,"fills":fills,"known":known}),
+    )
 }
 
 pub(crate) fn operation(path: &str, q: &Value) -> Result<Value, AnalysisError> {
@@ -72,11 +104,30 @@ pub(crate) fn operation(path: &str, q: &Value) -> Result<Value, AnalysisError> {
     let key = q["config_key"]
         .as_str()
         .ok_or_else(|| invalid("缺少配置版本"))?;
-    if q["op"] == "days" {
+    if q["op"] == "scope" {
         return crate::with_read_snapshot(path, |c| {
-            check_config(c, account, key)?;
-            let days=rows(c,"SELECT day FROM account_income_statement WHERE account_id=?1 AND config_key=?2 ORDER BY day DESC",&[&account,&key])?;
-            Ok(json!(days))
+            let s = guard(c, account, key, q)?;
+            let (Some(start), Some(end)) = (s.baseline_time, s.last_time) else {
+                return Ok(Value::Null);
+            };
+            if start >= end {
+                return Ok(Value::Null);
+            }
+            let first = time_us::local_datetime(start + 1)
+                .map_err(invalid)?
+                .date()
+                .to_string();
+            let last = time_us::local_datetime(end)
+                .map_err(invalid)?
+                .date()
+                .to_string();
+            let days = rows(
+                c,
+                "SELECT day FROM account_income_statement WHERE account_id=?1 AND config_key=?2
+                AND day BETWEEN ?3 AND ?4 ORDER BY day DESC",
+                &[&account, &key, &first, &last],
+            )?;
+            Ok(json!({"first":first,"last":last,"days":days}))
         });
     }
     if let Some(entries) = q["entries"].as_array() {
@@ -110,6 +161,10 @@ pub(super) fn apply(
     let now = time_us::parse(q["now"].as_str().unwrap_or_default()).map_err(invalid)?;
     let mut checked = BTreeSet::new();
     for item in items {
+        let at = entry_time(item)?;
+        if !in_window(s, at) {
+            return Err(invalid("损益流水不在当前绩效范围"));
+        }
         let day = item["day"].as_str().ok_or_else(|| invalid("缺少日期"))?;
         let version = item["downloaded_at_us"]
             .as_i64()
@@ -145,7 +200,7 @@ pub(super) fn apply(
                 return Err(invalid("出入金已处理，请重新核对"));
             }
         } else {
-            insert_adjustment(c, account, item, amount)?;
+            insert_adjustment(c, account, item, at, amount)?;
         }
     }
     Ok(())
@@ -155,9 +210,9 @@ fn insert_adjustment(
     c: &Connection,
     account: i64,
     item: &Value,
+    at: i64,
     amount: f64,
 ) -> Result<(), AnalysisError> {
-    let at = time_us::parse(item["occurred_at"].as_str().unwrap_or_default()).map_err(invalid)?;
     let record = item["record_id"].as_i64();
     let path = item["path"].as_str();
     let inserted=c.execute("INSERT INTO account_income_adjustment

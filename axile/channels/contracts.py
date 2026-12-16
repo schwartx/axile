@@ -19,9 +19,12 @@ from axile.executor.models.unified_input_accounts import BaseAccountConfig
 if TYPE_CHECKING:
     from axile.channels.market_data import MarketDataConfiguration
     from axile.executor.abstract_executor.base import AbstractExecutor
+    from axile.executor.models.cash_flow import IncomeEntry
     from axile.executor.models.unified_price import UnifiedPriceData
 
 type ChannelId = str
+# 每批报告已核对的合约分钟数或委托数，包含查询后无法补齐的项。
+type HistoryAdvance = Callable[[int], None]
 type ExecutionBackend = Literal["process"]
 type ScheduleKind = Literal["continuous", "cn_stock", "cn_futures"]
 
@@ -532,6 +535,12 @@ class ChannelPlugin:
     configure_market_data: MarketDataFactory | None = None
     # 返回渠道仍能完整查询的首个上海自然日。
     income_history_start: Callable[[datetime], date] | None = None
+    # 只读绩效修复。行情按已结束分钟的收盘毫秒返回，指定币种时查询直接汇率。
+    history_prices: (
+        Callable[[MarketDataConfiguration, str, list[int], str | None, HistoryAdvance | None], dict[int, float]] | None
+    ) = None
+    history_trades: Callable[[dict, list[dict], HistoryAdvance], list[dict]] | None = None
+    history_income: Callable[[dict, str], list[IncomeEntry]] | None = None
 
     def __post_init__(self) -> None:
         """校验插件运行时契约中的基本不变量."""

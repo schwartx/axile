@@ -8,6 +8,8 @@ from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
 
+from axile.channels import get_channel
+from axile.common.serialization import to_payload
 from axile.executor.algorithms.utils.clock import clock_now_iso
 from axile.server._native import _core
 from axile.server.api.routes.account_support import ensure_account_current
@@ -15,18 +17,24 @@ from axile.server.db.models.account import AccountContext
 from axile.server.execution.registry import clear_account_asset_refresh, try_register_account_asset_refresh
 from axile.server.execution.resident_connection import AccountConnectionUnavailable
 from axile.server.execution.worker_backend.manager import get_worker_backend_manager
+from axile.server.history_repair import read_history, supplement_rates
 from axile.server.native_store import native_operation
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 
 
-async def _download(account: AccountContext, day: str) -> list[dict]:
+async def _download(account: AccountContext, day: str, automatic: bool) -> list[dict]:
     ensure_account_current(account)
     assert account.id is not None
-    if not try_register_account_asset_refresh(account.id):
+    provider = get_channel(account.trade_channel).history_income if automatic else None
+    if not provider and not try_register_account_asset_refresh(account.id):
         raise HTTPException(409, detail="账户正在执行或查询，请稍后重试")
     try:
-        rows = await get_worker_backend_manager().get_income_statement(account, day)
+        if provider:
+            entries = await read_history(account, provider, day)
+            rows = [to_payload(entry, mode="json") for entry in entries]
+        else:
+            rows = await get_worker_backend_manager().get_income_statement(account, day)
         ids = set()
         for row in rows:
             date = datetime.fromisoformat(row["occurred_at"]).astimezone(SHANGHAI).date()
@@ -34,12 +42,15 @@ async def _download(account: AccountContext, day: str) -> list[dict]:
                 raise ValueError("日期、金额或流水号无效")
             ids.add(row["external_id"])
         return rows
+    except HTTPException:
+        raise
     except AccountConnectionUnavailable as error:
         raise HTTPException(503, detail="请先连接账户，再查询损益流水") from error
     except Exception as error:
         raise HTTPException(502, detail="未能取得完整的当日损益流水，原归档已保留") from error
     finally:
-        clear_account_asset_refresh(account.id)
+        if not provider:
+            clear_account_asset_refresh(account.id)
 
 
 async def income_operation(account_id: int, config_key: str, op: str, **fields):
@@ -56,21 +67,36 @@ async def income_operation(account_id: int, config_key: str, op: str, **fields):
 
 
 async def preview_income(
-    account: AccountContext, config_key: str, currency: str, *, day: str, version: str, range_key: str, refresh: bool
+    account: AccountContext,
+    config_key: str,
+    currency: str,
+    *,
+    day: str,
+    version: str,
+    range_key: str,
+    refresh: bool,
+    automatic: bool = False,
 ):
-    """优先从归档核对。仅显式请求且缺少归档或要求刷新时访问就绪会话。"""
+    """优先从归档核对。缺少归档或显式刷新时，快捷修复使用渠道独立查询。"""
     assert account.id is not None
     query = dict(day=day, version=version, range=range_key)
     data = None if refresh else await income_operation(account.id, config_key, "read", **query)
     if data is None:
-        entries = await _download(account, day)
+        entries = await _download(account, day, automatic)
         if not entries:
             if refresh:
                 raise HTTPException(409, detail="当日无流水，保留原归档")
             return {"found": False, "items": [], "conflicts": 0}
         data = await income_operation(account.id, config_key, "save", **query, entries=entries, now=clock_now_iso())
     items = compare_income(data, currency, day)
-    return {"found": True, "items": items, "conflicts": sum(item["conflict"] for item in items)}
+    if automatic and get_channel(account.trade_channel).history_prices:
+        await supplement_rates(account, items, currency)
+    return {
+        "found": True,
+        "items": items,
+        "excluded": data["excluded"],
+        "conflicts": sum(item["conflict"] for item in items),
+    }
 
 
 def _trade_status(item: dict, matches: list[dict], duplicate: bool) -> str | None:
@@ -89,6 +115,8 @@ def _trade_status(item: dict, matches: list[dict], duplicate: bool) -> str | Non
     item["previous"] = -fill["fee"] if fill["fee"] is not None else None
     if item["amount"] == item["previous"] and fill["fee_currency"]:
         return "一致"
+    if fill.get("external"):
+        return "补录成交手续费待核对"
     item.update(record_id=fill["record_id"], path=fill["path"])
     if item["currency"] != item["value_currency"]:
         if fill["price_currency"] != item["currency"] or fill["value_currency"] != item["value_currency"]:
@@ -122,6 +150,7 @@ def _status(
         # 同日截至入账时最后一笔冻结汇率，缺失时保留原币，不取未来或实时价格。
         index = bisect_right(rates, item["time_us"], key=lambda pair: pair[0])
         if not index:
+            item["needs_rate"] = True
             return "缺少历史汇率"
         item["rate_at_us"], item["rate"] = rates[index - 1]
     return None
@@ -150,7 +179,6 @@ def compare_income(data: dict, currency: str, day: str) -> list[dict]:
             "value_currency": currency,
             "rate": 1.0,
             "previous": None,
-            "time_us": round(datetime.fromisoformat(row["occurred_at"]).timestamp() * 1_000_000),
         }
         key = (row["symbol"], row["trade_id"])
         status = _status(
