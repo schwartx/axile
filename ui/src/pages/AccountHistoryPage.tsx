@@ -339,6 +339,8 @@ function AccountHistory({ accountId }: { accountId: number }) {
   const reloading = refreshing || computing || performance.loadingResult
   const backtestBusy = reloading || performance.checking || waitingForRange || retrying
   const refreshError = snapshot && !refreshing ? performance.refreshError || calculationError : null
+  const readingPerformance = performance.loadingResult || waitingForRange || (!metadata && performance.checking)
+  const progressLabel = readingPerformance ? '正在读取绩效结果' : snapshot ? '正在重算绩效' : '正在计算绩效'
   const pendingSettings = !!data && settings?.backtest_fee_rate !== data.settings.backtest_fee_rate
   const intervalTimes = useMemo(() => [...new Set(data?.points.filter(point => point.observed_at).map(pointTime).filter(Number.isFinite))], [data?.points])
   const intervalStart = selection?.kind === 'interval' ? selection.start : intervalTimes[0]
@@ -442,7 +444,7 @@ function AccountHistory({ accountId }: { accountId: number }) {
             </fieldset>}
             {!chartSymbol && <Segmented size="sm" radio ariaLabel="绩效显示单位" value={unit} options={performanceUnits} onChange={setUnit} />}
             {!chartSymbol && snapshot && <ReturnCalendar unit={unit} currency={item?.currency} accountId={accountId} snapshot={snapshot} mode={backtestMode} trial={dirty} />}
-            <PerformanceRefresh busy={!!snapshot && reloading && !showingPreviousRange && !refreshError}
+            <PerformanceRefresh busy={!!snapshot && (refreshing || computing) && !showingPreviousRange && !refreshError}
               disabled={saving || reloading || (!refreshError && (performance.checking || waitingForRange))}
               error={refreshError} retrying={retrying} onRefresh={() => void refresh()} />
             <button type="button" aria-label="图表设置" aria-haspopup="dialog" popoverTarget={settingsId} onClick={placePanel}
@@ -457,8 +459,8 @@ function AccountHistory({ accountId }: { accountId: number }) {
           </div>
         </div>
       </div>
-      {snapshot && reloading && !showingPreviousRange && !refreshError && <div className="absolute inset-x-0 bottom-0">
-        <StatementProgress label={performance.loadingResult ? '正在读取绩效结果' : '正在重算绩效'} />
+      {(readingPerformance || reloading) && !initialError && <div className="absolute inset-x-0 bottom-0">
+        <StatementProgress label={progressLabel} />
       </div>}
     </div>
     <div>
