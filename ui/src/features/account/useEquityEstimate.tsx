@@ -49,7 +49,7 @@ export function useEquityEstimate(accountId: number, channel: ChannelCapability 
   }, [display, ready, accountId])
 
   const current = display && frame?.accountId === accountId ? frame : null
-  const estimate = current?.estimate?.price_basis === 'mark' && current.status !== 'ok' ? null : current?.estimate ?? null
+  const estimate = current?.estimate?.price_basis && current.status !== 'ok' ? null : current?.estimate ?? null
   const stale = estimate && (!ready || current?.status !== 'ok')
   const waiting = display && ready && (!current?.status || current.status === 'quotes')
   const reason = current?.status === 'refresh' ? '持仓待核对' : stale ? '上次估值 · 待更新' : !ready ? '未连接'

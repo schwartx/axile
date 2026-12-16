@@ -52,6 +52,7 @@ from axile.executor.gm.common import (
 )
 from axile.executor.gm.connection import report_gm_failure
 from axile.executor.gm.core.api_bridge import GM_MARKET_OPERATIONS, GMSdkOperation
+from axile.executor.gm.core.bridge_context import get_gm_strategy_runtime_context
 from axile.executor.gm.core.callback_dispatcher import GMCallbackDispatcher
 from axile.executor.gm.core.strategy_bridge import GMStrategyBridge, replay_bridge_call
 from axile.executor.gm_terminal import gm_rpc_port, launch_gm_terminal, wait_for_gm_port
@@ -586,6 +587,13 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
 
     # ==================== 核心交易方法 ====================
 
+    def estimate_equity(self, *, subscribed: bool = True) -> dict[str, object] | None:
+        """只读取当前账户策略线程生成的展示估值。"""
+        context = get_gm_strategy_runtime_context()
+        if context is None or context.account_id != self.account_id:
+            return None
+        return context.equity.sample(subscribed)
+
     def get_account_assets(self, *, positions: Literal["local", "broker"] = "broker") -> UnifiedAccountAssets:
         """获取账户资产，持仓与资金查询共用执行剩余时间。"""
         if not self.account_id:
@@ -666,6 +674,9 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
             f"available_cash={available_cash}, positions={len(unified_positions)}, market_value={market_value}"
         )
 
+        context = get_gm_strategy_runtime_context()
+        if context is not None and context.account_id == self.account_id:
+            context.equity.observe(cash_diagnostics, raw_positions)
         return UnifiedAccountAssets(
             available_cash=available_cash,
             total_asset=total_asset,

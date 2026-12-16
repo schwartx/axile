@@ -407,6 +407,8 @@ def on_tick(_context: Context, tick: TickLikeDict2) -> None:
             unified_price = _convert_tick_to_unified(tick)
             unified_price.extra.update(source="gm.subscription", time_basis="exchange")
             dispatcher.dispatch_price_data(unified_price)
+            if context is not None and context.equity.quotes:
+                context.equity.tick(unified_price)
 
     except Exception as e:
         _emit_runtime_log("error", f"处理 tick 回调出错: {e}")
@@ -563,6 +565,7 @@ def on_trade_data_connected(_context: Context) -> None:
     _emit_runtime_log("info", "交易通道已连接")
     context = _get_bridge_context()
     if context is not None and context.account_was_ready:
+        context.equity.snapshot = None
         context.account_checked = False
         if context.connection_monitor is not None:
             context.connection_monitor.begin_recovery()
@@ -611,6 +614,7 @@ def on_market_data_disconnected(_context: Context) -> None:
         context = _get_bridge_context()
         if context is not None:
             context.stats["market_connected"] = 0
+            context.equity.quotes.clear()
         _observe_replay_connection(receipt, "market_transport_disconnected", False)
 
 
@@ -633,6 +637,15 @@ def _process_bridge_requests(_context: Context) -> None:
         try:
             request = request_queue.get_nowait()
         except queue.Empty:
+            if trade_ready and context.equity.request is not None:
+                try:
+                    context.equity.update(
+                        _context.inside_accounts.get(context.account_id),
+                        context.subscribe_symbols,
+                        context.stats.get("market_connected") != 0,
+                    )
+                except Exception as exc:
+                    _emit_runtime_log("error", f"GM 估值失败: {exc}")
             return
 
         # 原子地把 Future 从 PENDING 推进到 RUNNING：已被调用方取消时返回 False

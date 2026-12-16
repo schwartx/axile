@@ -452,7 +452,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         self._request_id = 0
         self._order_ref = 0
         self._trading_day = ""
-        self._signal_rates: dict[str, dict[str, object]] = {}
+        self._rates_session = object()
         self._front_id = self._session_id = 0
         self._trader_connected = self._market_connected = False
         self._market_status: MarketDataStatus = "uninitialized"
@@ -929,7 +929,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
                 response_timeout = catalog_remaining(state.deadline)
                 rows = self._query("ReqQryInstrument", request, timeout=response_timeout)
                 catalog_remaining(state.deadline)
-                converted = (from_ctp(vars(row)) for row in rows)
+                converted = (from_ctp(vars(row)) for row in rows if not by_product or row.IsTrading)
                 if by_product:
                     records.extend(
                         record
@@ -1144,7 +1144,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
                 )
                 return
             self._trading_day = str(row.TradingDay)
-            self._signal_rates = {}
+            self._rates_session = object()
             self._front_id = int(row.FrontID)
             self._session_id = int(row.SessionID)
             self._order_ref = int(row.MaxOrderRef or 0) + 1
@@ -2000,19 +2000,16 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         return self._margin_fields(matches[0])
 
     def query_signal_rates(self, symbol: str) -> dict[str, object]:
-        """同一柜台会话只保存查询完整的跟随费率，重新登录即失效。"""
+        """下载时读取当前费率，仅接受同一会话的完整结果。"""
         symbol = self._normalize_ctp_symbol(symbol, rate_query=True)
-        cache = self._signal_rates
-        if symbol in cache:
-            return cache[symbol]
+        session = self._rates_session
         margin = self.query_margin_rates(symbol)
         if margin.pop("is_relative"):
             for key, base in self._exchange_margin(symbol).items():
                 margin[key] = base + cast(float, margin[key])
         rates = {**margin, **self.query_commission_rates(symbol)}
-        if cache is not self._signal_rates:
+        if session is not self._rates_session:
             raise ValueError("读取费率时 CTP 会话发生变化，请重试")
-        cache[symbol] = rates
         return rates
 
     def _query_commission_row(self, symbol):

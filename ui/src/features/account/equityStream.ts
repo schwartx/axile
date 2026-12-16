@@ -15,7 +15,7 @@ export interface EstimatedPosition extends Position {
 
 export interface Estimate {
   status: 'ok'
-  price_basis?: 'mark'
+  price_basis?: 'mark' | 'last'
   base: number
   equity: number | null
   projected: boolean
@@ -37,6 +37,7 @@ export function valuationNotice(estimate: Estimate): string | null {
   const incomplete = estimate.equity == null || positions.some(p => holdingPnl(p) == null || p.market_value == null)
   const labels = []
   if (closed) labels.push(closed === positions.length ? '休市 · 快照估值' : '部分休市 · 快照估值')
+  if (estimate.price_basis === 'last' && positions.some(p => !p.closed && !p.quote_time)) labels.push('等待行情 · 快照估值')
   if (incomplete) labels.push('估值不完整')
   if (estimate.reconciling) labels.push('持仓待对齐 · 沿用原基准估值')
   return labels.join(' · ') || null

@@ -1,11 +1,7 @@
 import { Select } from '@/components/ui/Select'
 import { AccountConnectionStatus } from '@/features/account/AccountConnectionStatus'
 import { useDomainStore } from '@/stores/domain'
-import type { AccountDashboardItem } from '@/types/api'
-
-function candidates(accounts: AccountDashboardItem[] | null, channel: string) {
-  return accounts?.filter(item => !item.archived_at && item.trade_channel === channel) ?? []
-}
+import { signalAccountCandidates } from './signalAccountSources'
 
 export function SignalAccountPicker({ channel, accountId, onChange, label, alternative, showConnection = false }: {
   channel: string
@@ -18,7 +14,7 @@ export function SignalAccountPicker({ channel, accountId, onChange, label, alter
   const accounts = useDomainStore(state => state.accounts)
   const error = useDomainStore(state => state.accountsError)
   const refresh = useDomainStore(state => state.refreshAccounts)
-  const sources = candidates(accounts, channel)
+  const sources = signalAccountCandidates(accounts, channel)
   const options = sources.map(item => ({ value: item.account_id, label: item.name }))
   const missing = accounts && accountId != null && !sources.some(item => item.account_id === accountId)
   return <div className="grid min-w-0 justify-items-end gap-1.5">
