@@ -153,6 +153,7 @@ class AbstractExecutorExecutionLifecycleMixin(AbstractExecutorExecutionRuntimeFa
         """创建本次 execution 共享的查询运行时."""
         executor = _executor(self)
         return ExecutionQueryRuntime(
+            account=executor.account_orders,
             fetch_pending_orders_snapshot=executor._get_execution_pending_orders_snapshot_fetcher(),
             fetch_pending_orders_by_symbol=executor._fetch_execution_pending_orders,
             fetch_trades_snapshot=executor._get_execution_trades_snapshot_fetcher(),
@@ -213,7 +214,10 @@ class AbstractExecutorExecutionLifecycleMixin(AbstractExecutorExecutionRuntimeFa
         symbol = executor._normalize_symbol(symbol)
         if timeout is not None:
             # 收尾不加入可能无时间上限的共享查询。
-            return self._fetch_execution_pending_orders(symbol, deadline=clock_monotonic() + timeout)
+            watermark = executor.account_orders.begin_sync()
+            rows = self._fetch_execution_pending_orders(symbol, deadline=clock_monotonic() + timeout)
+            executor.account_orders.replace(rows, watermark, symbol=symbol)
+            return executor.account_orders.pending(symbol) or []
         return executor.require_execution_runtime().get_pending_orders_for_execution(symbol)
 
     def _query_trades_for_execution(self, symbol: str, order_id: str) -> list[TradeRecord]:
@@ -221,12 +225,14 @@ class AbstractExecutorExecutionLifecycleMixin(AbstractExecutorExecutionRuntimeFa
         executor = _executor(self)
         symbol = executor._normalize_symbol(symbol)
         runtime = executor.require_execution_runtime()
+        activity = executor.account_orders.activity
+        since = activity.version
         trades = runtime.query_trades_for_execution(symbol, order_id)
         runtime.handle_termination_checkpoint(symbol)
         for trade in trades:
             if executor.record_trade(trade):
-                executor.account_orders.activity.observe_trade(trade)
-        return trades
+                activity.observe_trade(trade)
+        return activity.reconcile_trades(trades, symbol, order_id, since)
 
     def _run_execution_shared_fetch[R](
         self,

@@ -4,7 +4,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from axile.executor.account_orders import AccountOrderBook
+from axile.executor.account_orders import LedgerAdapter
 from axile.executor.algorithms.core.base import AlgorithmInput
 from axile.executor.algorithms.defaults.pov import impl as pov
 from axile.executor.algorithms.defaults.single_maker import impl as maker
@@ -27,7 +27,7 @@ def test_algorithm_does_not_trade_when_start_snapshot_is_unknown(entry, params, 
     executor.get_account_assets.return_value = UnifiedAccountAssets(
         available_cash=1, total_asset=1, market_value=0, positions=[], source=source
     )
-    book = AccountOrderBook()
+    book = LedgerAdapter()
     assert book.ledger.sync((1, 1), [])
     book.remember_assets(executor.get_account_assets.return_value, "round")
     executor.read_position.side_effect = lambda: book.read_position(executor.symbol, "round")

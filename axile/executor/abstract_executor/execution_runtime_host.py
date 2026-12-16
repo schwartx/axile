@@ -10,7 +10,6 @@ from loguru import logger
 from axile.common.trade_channel import TradeChannel
 from axile.executor.algorithms.utils import clock_now
 from axile.executor.connection_state import connection_monitor
-from axile.executor.execution_query_runtime import ExecutionQueryRuntime, ExecutionQueryRuntimeBridge
 from axile.executor.execution_runtime import ExecutionRuntime, ExecutionRuntimeBindings
 from axile.executor.models.unified_input import AccountConfig, UnifiedStandardInput
 
@@ -49,19 +48,18 @@ class AbstractExecutorExecutionRuntimeHostMixin:
         executor.channel_type = channel_type
         executor.logger = logger
         executor.account_config = account_config
-        from axile.executor.account_orders import AccountOrderBook
+        from axile.executor.account_orders import LedgerAdapter
 
         def wake_execution() -> None:
             runtime = executor.get_active_execution_runtime()
             if runtime is not None:
                 runtime.wake_event.set()
 
-        executor.account_orders = AccountOrderBook(wake_execution)
+        executor.account_orders = LedgerAdapter(wake_execution)
         executor.ledger = executor.account_orders.ledger
         executor.pending_positions = {}
         executor._runtime_bindings = ExecutionRuntimeBindings()
         executor._active_execution_runtime = None
-        executor._execution_query_runtime_bridge = ExecutionQueryRuntimeBridge(executor)
         executor._trading_calendar = None
         executor._channel_calendar_id = None
         connection_monitor(executor)
@@ -156,8 +154,6 @@ class AbstractExecutorExecutionRuntimeHostMixin:
             executor._runtime_bindings = ExecutionRuntimeBindings()
         if "_active_execution_runtime" not in executor.__dict__:
             executor._active_execution_runtime = None
-        if "_execution_query_runtime_bridge" not in executor.__dict__:
-            executor._execution_query_runtime_bridge = ExecutionQueryRuntimeBridge(executor)
 
     def _ensure_connection(self) -> None:
         """确保连接有效，连接断开时抛出异常。"""
@@ -258,44 +254,3 @@ class AbstractExecutorExecutionRuntimeHostMixin:
         executor = _executor(self)
         executor._ensure_runtime_host()
         executor._active_execution_runtime = None
-
-    def get_active_execution_query_runtime(self) -> ExecutionQueryRuntime | None:
-        """
-        返回当前 active runtime 持有的 execution 查询运行时。
-
-        Returns
-        -------
-        ExecutionQueryRuntime | None
-            当前活跃运行时持有的查询运行时；不存在时返回 ``None``。
-        """
-        executor = _executor(self)
-        runtime = executor.get_active_execution_runtime()
-        if runtime is not None:
-            return runtime.get_execution_query_runtime()
-        return None
-
-    def set_active_execution_query_runtime(self, runtime: ExecutionQueryRuntime) -> None:
-        """
-        覆盖当前 active runtime 的 execution 查询运行时。
-
-        Parameters
-        ----------
-        runtime : ExecutionQueryRuntime
-            需要绑定到当前活跃运行时的查询运行时对象。
-        """
-        # query runtime 总是附着在 active runtime 上，不单独缓存到宿主 binding。
-        active_runtime = _executor(self).require_execution_runtime()
-        active_runtime._execution_query_runtime = runtime
-
-    def get_execution_query_runtime_bridge(self) -> ExecutionQueryRuntimeBridge:
-        """
-        返回 execution 查询 runtime 的桥接器。
-
-        Returns
-        -------
-        ExecutionQueryRuntimeBridge
-            当前执行器持有的查询运行时桥接器。
-        """
-        executor = _executor(self)
-        executor._ensure_runtime_host()
-        return executor._execution_query_runtime_bridge

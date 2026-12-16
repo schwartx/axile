@@ -417,7 +417,6 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             with self._lock:
                 order_id = self._submitted_order_id(req)
                 self.ledger.not_sent((str(req.InstrumentID), order_id), replacement[0] if replacement else None)
-                self.account_orders.reject_submission(str(req.InstrumentID), order_id)
         self._control_request_result(rid, "broker_sync_rejected", {"return_code": code})
         meanings = {
             -1: "网络连接失败",
@@ -492,11 +491,10 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             self._link_control_request(guard, rid, name, req)
             if name == "ReqOrderInsert":
                 order_id = self._submitted_order_id(req)
-                if replacement and not self.account_orders.owns_order(symbol, replacement[0]):
+                if replacement and not self.ledger.owns_order((symbol, replacement[0])):
                     raise CtpRequestError("补单原委托不属于本轮执行")
                 if not self.ledger.submit((symbol, order_id), req.VolumeTotalOriginal, replacement):
                     raise CtpRequestError("原委托未核清、补单额度不足或报单编号重复，禁止下单")
-                self.account_orders.register_submission(symbol, order_id)
             if name in {"ReqExecOrderInsert", "ReqOptionSelfCloseInsert"}:
                 self.ledger.invalidate()
             yield
@@ -829,7 +827,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
                 raise CtpSessionRecoveryRequired("CTP 实例不能重复初始化，请创建新实例")
             self._connection_started = True
             # 委托簿初始不完整，按需查询前不触发监控线程的故障恢复。
-            self.account_orders.error = None
+            self.ledger.error = None
         if not isinstance(account_config, CTPAccountConfig):
             raise TypeError("CTPExecutor requires CTPAccountConfig")
         required = ("broker_id", "investor_id", "password", "td_front", "md_front", "app_id", "auth_code")

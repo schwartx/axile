@@ -142,10 +142,7 @@ class AbstractExecutorFacadeMixin:
                     outcome="blocked" if isinstance(exc, MarketDataUnavailableError) else "unknown",
                 )
                 raise
-            if executor.account_orders.apply(order, submitted=True):
-                executor.get_execution_query_runtime_bridge().handle_place_order_result(
-                    order, fallback_symbol=normalized_symbol
-                )
+            executor.account_orders.apply(order, submitted=True)
         return order
 
     @controlled_operation(
@@ -171,9 +168,8 @@ class AbstractExecutorFacadeMixin:
         normalized_symbol = None if symbol is None else executor._normalize_symbol(symbol)
         watermark = executor.account_orders.begin_sync()
         orders = executor._get_pending_orders_impl(normalized_symbol)
-        if normalized_symbol is None:
-            executor.account_orders.replace(orders, watermark)
-        return orders
+        executor.account_orders.replace(orders, watermark, symbol=normalized_symbol)
+        return executor.account_orders.pending(normalized_symbol) or []
 
     @controlled_operation(
         "query_trades",
@@ -219,7 +215,6 @@ class AbstractExecutorFacadeMixin:
         )
         for order in result.terminal_orders:
             executor.account_orders.apply(order)
-            executor.get_execution_query_runtime_bridge().handle_order_update(order)
         for order in executor.account_orders.snapshot()["resolved"]:
             if order.is_completed():
                 item = result.orders.get((order.symbol, order.order_id))
@@ -491,7 +486,7 @@ class AbstractExecutorFacadeMixin:
                 outcome=detail.get("outcome", "unknown"),
             )
         if canceled:
-            executor.get_execution_query_runtime_bridge().handle_cancel_order_result(normalized_symbol, order_id)
+            executor.account_orders.ledger.expire_orders()
         return canceled
 
     @controlled_operation("query_order", symbol_arg="symbol", success_outcome="fetched")

@@ -1,4 +1,5 @@
 //! 账户级 PyO3 边界。每个调用方持有独立实例，不保留 Python 对象。
+mod session;
 use crate::futures_close::{plan_close, CloseDecision};
 use axile_accounting::futures::{Quantities as FuturesQuantities, TargetPlan};
 use axile_accounting::{
@@ -10,9 +11,13 @@ use pyo3::{
     prelude::*,
     types::{PyDict, PyList},
 };
+use session::{Fields, Fill, FillKey, Row, Session};
 
 #[pyclass(name = "AccountLedger", module = "axile.server._native._simulation")]
-pub(super) struct PyLedger(Account);
+pub(super) struct PyLedger {
+    account: Account,
+    session: Session,
+}
 
 type Key = (String, String);
 
@@ -122,7 +127,10 @@ fn marked(leg: &Leg<Holding>, mark: Mark) -> Marked<'_> {
 impl PyLedger {
     #[new]
     fn new() -> Self {
-        Self(Account::default())
+        Self {
+            account: Account::default(),
+            session: Session::new(0, Some("账户委托尚未同步".into())),
+        }
     }
 
     fn plan_close(
@@ -134,18 +142,26 @@ impl PyLedger {
         overrides: &Bound<'_, PyDict>,
         fallback: String,
     ) -> PyResult<CloseDecision> {
-        plan_close(&self.0, symbol, sell, volume, exchange, overrides, fallback)
+        plan_close(
+            &self.account,
+            symbol,
+            sell,
+            volume,
+            exchange,
+            overrides,
+            fallback,
+        )
     }
 
     fn plan_target(&self, symbol: &str, target: f64, clear: bool) -> PyResult<TargetPlan> {
-        self.0
+        self.account
             .futures(symbol, None)
             .and_then(|p| p.plan(target, clear))
             .map_err(|error| PyValueError::new_err(format!("{symbol}: {error}")))
     }
 
     fn futures_position(&self, symbol: &str) -> PyResult<FuturesQuantities> {
-        self.0
+        self.account
             .futures(symbol, None)
             .and_then(|p| p.quantities(false))
             .map_err(|error| PyValueError::new_err(format!("{symbol}: {error}")))
@@ -159,7 +175,7 @@ impl PyLedger {
         close: bool,
         protect_today: bool,
     ) -> PyResult<()> {
-        self.0
+        self.account
             .futures(symbol, None)
             .and_then(|p| p.validate_order(sell, volume, close, protect_today))
             .map_err(|error| PyValueError::new_err(format!("{symbol}: {error}")))
@@ -177,7 +193,7 @@ impl PyLedger {
         times: Option<std::collections::HashMap<WalletKey, i64>>,
         expected_revision: Option<u64>,
     ) -> PyResult<Option<u64>> {
-        if expected_revision.is_some_and(|revision| revision != self.0.revision) {
+        if expected_revision.is_some_and(|revision| revision != self.account.revision) {
             return Ok(None);
         }
         if !balance.is_finite()
@@ -193,19 +209,22 @@ impl PyLedger {
             return Err(PyValueError::new_err("钱包观测无效"));
         }
         if let Some(cash) = cash {
-            if !self.0.sync_wallet(cash, &rows, times.unwrap_or_default()) {
+            if !self
+                .account
+                .sync_wallet(cash, &rows, times.unwrap_or_default())
+            {
                 return Err(PyValueError::new_err("钱包快照早于已确认的成交"));
             }
         } else if !self.valid() {
             return Err(PyValueError::new_err("钱包尚未同步"));
         }
-        let live = self.0.live.as_mut().unwrap();
+        let live = self.account.live.as_mut().unwrap();
         if !live.update_wallet(balance, rows, timestamp) {
-            self.0.invalidate();
+            self.account.invalidate();
             return Err(PyValueError::new_err("钱包持仓推送早于已确认的持仓"));
         }
-        self.0.revision += 1;
-        Ok(Some(self.0.revision))
+        self.account.revision += 1;
+        Ok(Some(self.account.revision))
     }
 
     fn wallet_trade(
@@ -217,15 +236,15 @@ impl PyLedger {
         time: i64,
         rate: f64,
     ) -> bool {
-        self.0.wallet_trade(key, id, fill, side, time, rate)
+        self.account.wallet_trade(key, id, fill, side, time, rate)
     }
 
     fn defer(&mut self, total: f64) {
-        self.0.defer(total);
+        self.account.defer(total);
     }
 
     fn missing_orders(&self) -> Vec<(&str, &str)> {
-        self.0
+        self.account
             .missing_orders()
             .into_iter()
             .map(|(s, id)| (s.as_str(), id.as_str()))
@@ -233,7 +252,7 @@ impl PyLedger {
     }
 
     fn needs_fills(&self, traded: f64) -> bool {
-        self.0.needs_fills(traded)
+        self.account.needs_fills(traded)
     }
 
     #[pyo3(signature = (cash, rows, *, traded=None, confirmed=None))]
@@ -245,11 +264,211 @@ impl PyLedger {
         confirmed: Option<Vec<ConfirmedFill>>,
     ) -> PyResult<bool> {
         let book = snapshot(cash.0, rows)?;
-        Ok(self.0.sync(book, cash.1, traded, confirmed))
+        Ok(self.account.sync(book, cash.1, traded, confirmed))
     }
 
-    fn disconnect(&mut self) {
-        self.0.disconnect();
+    #[pyo3(signature = (message=None))]
+    fn disconnect(&mut self, message: Option<String>) {
+        self.account.disconnect();
+        let version = self.session.version + 1;
+        self.session = Session::new(version, message);
+    }
+
+    #[getter]
+    fn execution(&self) -> Option<&str> {
+        self.session.execution.id.as_deref()
+    }
+
+    #[setter]
+    fn set_execution(&mut self, id: Option<String>) {
+        self.session.execution = session::Execution {
+            id,
+            ..Default::default()
+        };
+        self.session.fresh_at = None;
+    }
+
+    #[getter]
+    fn interruption(&self) -> Option<&str> {
+        self.session.execution.interruption.as_deref()
+    }
+
+    fn register_submission(&mut self, key: Key) {
+        let run = &mut self.session.execution;
+        if run.id.is_some() {
+            run.unclaimed.remove(&key);
+            run.owned.insert(key);
+        }
+    }
+
+    fn owns_order(&self, key: Key) -> bool {
+        self.session.execution.owned.contains(&key)
+    }
+
+    fn begin_send(&mut self, symbol: String) {
+        *self.session.execution.sending.entry(symbol).or_default() += 1;
+    }
+
+    fn end_send(&mut self, symbol: &str) -> bool {
+        let run = &mut self.session.execution;
+        let Some(count) = run.sending.get_mut(symbol) else {
+            return false;
+        };
+        *count -= 1;
+        if *count != 0 {
+            return false;
+        }
+        run.sending.remove(symbol);
+        let key = run.unclaimed.iter().find(|k| k.0 == symbol).cloned();
+        key.is_some_and(|k| run.external(k))
+    }
+
+    fn external(&mut self, key: Key) -> bool {
+        self.session.execution.external(key)
+    }
+
+    #[getter]
+    fn order_version(&self) -> u64 {
+        self.session.version
+    }
+
+    fn touch_orders(&mut self) {
+        self.session.version += 1;
+    }
+
+    #[getter]
+    fn complete(&self) -> bool {
+        self.session.complete
+    }
+
+    #[getter]
+    fn error(&self) -> Option<&str> {
+        self.session.error.as_deref()
+    }
+
+    #[setter]
+    fn set_error(&mut self, message: Option<String>) {
+        self.session.error = message;
+    }
+
+    fn invalidate_orders(&mut self, message: String) {
+        self.account.invalidate();
+        self.session.invalidate(message);
+    }
+
+    fn idle_version(&self) -> Option<u64> {
+        self.session.idle().then_some(self.session.version)
+    }
+
+    fn order_fields(&self, key: Key) -> Option<Fields> {
+        self.session.get(&key).cloned()
+    }
+
+    fn active_orders(&self, symbol: Option<&str>, include_missing: bool) -> Vec<Row> {
+        self.session.active(symbol, include_missing)
+    }
+
+    fn resolved_orders(&self) -> Vec<Row> {
+        self.session.resolved()
+    }
+
+    fn orders_fresh(&self, now: f64) -> bool {
+        self.session
+            .fresh_at
+            .is_some_and(|t| (0.0..1.0).contains(&(now - t)))
+    }
+
+    fn expire_orders(&mut self) {
+        self.session.fresh_at = None;
+        self.session.version += 1;
+        self.session.invalidated = self.session.version;
+    }
+
+    fn accepts_sync(&self, watermark: u64) -> bool {
+        watermark >= self.session.baseline
+    }
+
+    fn reconcile_orders(
+        &mut self,
+        keys: Vec<Key>,
+        watermark: u64,
+        drop_missing: bool,
+        symbol: Option<&str>,
+        started: Option<f64>,
+    ) -> Vec<Key> {
+        self.finish_sync(
+            keys.into_iter().collect(),
+            watermark,
+            drop_missing,
+            symbol,
+            started,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn report(
+        &mut self,
+        row: Row,
+        terminal: bool,
+        canceled: bool,
+        closing: Option<bool>,
+        queried: bool,
+        submitted: bool,
+        watermark: Option<u64>,
+        changed: bool,
+    ) -> (bool, bool, Option<Key>) {
+        let (key, fields) = &row;
+        if submitted {
+            self.register_submission(key.clone());
+        }
+        let reject = (false, false, None);
+        if !self.accepts(key, fields.5, watermark) {
+            return reject;
+        }
+        let previous = self.session.get(key);
+        let increased = fields.5 > previous.map_or(0., |r| r.5);
+        let revision = self.account.revision;
+        if submitted && fields.4 == "已报" {
+            if previous.is_some() {
+                return reject;
+            }
+        } else if fields.4 == "状态未知" {
+            if self.session.is_terminal(key) {
+                return reject;
+            }
+        } else if !self.order(
+            key.clone(),
+            fields.2,
+            fields.5,
+            terminal,
+            canceled,
+            closing,
+            queried,
+        ) {
+            return reject;
+        }
+        let interrupt = !submitted
+            && revision != self.account.revision
+            && (!terminal || (increased && !(queried && self.account.order_ready(key))))
+            && self.session.execution.external(key.clone());
+        let removed = if changed || self.session.missing(key) {
+            self.publish(row, terminal)
+        } else {
+            None
+        };
+        (true, interrupt, removed)
+    }
+
+    fn fill_fields(&self, key: FillKey) -> Option<Fill> {
+        self.session.fills.get(&key).cloned()
+    }
+
+    fn store_fill(&mut self, key: FillKey, fields: Fill) {
+        self.session.fills.insert(key, fields);
+    }
+
+    fn forget_fill(&mut self, key: FillKey) {
+        self.session.fills.remove(&key);
     }
 
     #[setter]
@@ -258,58 +477,63 @@ impl PyLedger {
             return Err(PyValueError::new_err("账户资金无效"));
         }
         let live = self
-            .0
+            .account
             .live
             .as_mut()
             .ok_or_else(|| PyValueError::new_err("账户持仓尚未初始化"))?;
         live.cash = cash;
-        self.0.revision += 1;
+        self.account.revision += 1;
         Ok(())
     }
 
     #[getter]
     fn cash(&self) -> Option<(f64, f64)> {
-        self.0.live.as_ref().map(|live| live.cash)
+        self.account.live.as_ref().map(|live| live.cash)
     }
 
     #[getter]
     fn revision(&self) -> u64 {
-        self.0.revision
+        self.account.revision
     }
 
     fn invalidate(&mut self) {
-        self.0.invalidate();
+        self.account.invalidate();
     }
 
     #[getter]
     fn valid(&self) -> bool {
-        self.0.valid()
+        self.account.valid()
     }
 
     #[getter]
     fn settled(&self) -> bool {
-        self.0.settled(None)
+        self.account.settled(None)
     }
 
     #[getter]
     fn reconciling(&self) -> bool {
-        self.0.reconciling()
+        self.account.reconciling()
     }
 
     fn order_ready(&self, key: Key) -> bool {
-        self.0.order_ready(&key)
+        self.account.order_ready(&key)
     }
 
     fn replacement(&self, key: Key) -> Option<(f64, f64)> {
-        self.0.replacement(&key)
+        self.account.replacement(&key)
     }
 
     fn submit(&mut self, key: Key, volume: f64, parent: Option<(String, f64)>) -> bool {
-        self.0.submit(key, volume, parent)
+        if !self.account.submit(key.clone(), volume, parent) {
+            return false;
+        }
+        self.register_submission(key);
+        true
     }
 
     fn not_sent(&mut self, key: Key, parent: Option<String>) {
-        self.0.not_sent(key, parent);
+        self.session.execution.owned.remove(&key);
+        self.account.not_sent(key, parent);
     }
 
     #[pyo3(signature = (key, volume, filled, terminal, canceled, closing, *, queried=false))]
@@ -331,12 +555,8 @@ impl PyLedger {
         } else {
             Status::Active
         };
-        self.0
+        self.account
             .order(key, volume, filled, status, closing.map(sign), queried)
-    }
-
-    fn forget_order(&mut self, key: Key) {
-        self.0.forget_order(&key);
     }
 
     #[pyo3(signature = (key, identity, fill, side, unit, *, freeze_open=false, require_close_split=true))]
@@ -363,12 +583,13 @@ impl PyLedger {
             };
             (sign(long), offset)
         });
-        self.0.trade(key, identity, fill, side, unit, freeze_open)
+        self.account
+            .trade(key, identity, fill, side, unit, freeze_open)
     }
 
     #[getter]
     fn symbols(&self) -> Vec<&str> {
-        self.0
+        self.account
             .live
             .iter()
             .flat_map(|live| live.book().legs.iter().map(|leg| leg.symbol.as_str()))
@@ -377,13 +598,13 @@ impl PyLedger {
 
     #[pyo3(signature = (symbol=None))]
     fn readable(&self, symbol: Option<&str>) -> bool {
-        self.0.readable(symbol)
+        self.account.readable(symbol)
     }
 
     /// 同一次借用读取净仓、多空与可平量，不要求股票或钱包提供今昨仓。
     fn position_quantities(&self, symbol: &str) -> PyResult<(f64, f64, f64, f64, f64)> {
         let legs = self
-            .0
+            .account
             .readable_legs(Some(symbol))
             .ok_or_else(|| PyRuntimeError::new_err(format!("{symbol}: 账户持仓与成交尚未核清")))?;
         let (mut long, mut short, mut free_long, mut free_short) = (0., 0., 0., 0.);
@@ -408,7 +629,7 @@ impl PyLedger {
     #[pyo3(signature = (symbol=None))]
     fn positions(&self, symbol: Option<&str>) -> Option<Vec<PositionRow<'_>>> {
         Some(
-            self.0
+            self.account
                 .readable_legs(symbol)?
                 .filter(|leg| leg.position.qty > 0.)
                 .map(|leg| {
@@ -428,7 +649,7 @@ impl PyLedger {
 
     fn mark_updates(&mut self, quotes: &Bound<'_, PyDict>) -> PyResult<Updates<'_>> {
         let live = self
-            .0
+            .account
             .live
             .as_mut()
             .ok_or_else(|| PyValueError::new_err("账户持仓尚未初始化"))?;

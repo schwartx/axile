@@ -1,13 +1,13 @@
 """账户委托基线、并发回报与执行归属的离线回归。"""
 
 from axile.common.serialization import copy_data
-from axile.executor.account_orders import AccountOrderBook
+from axile.executor.account_orders import LedgerAdapter
 from axile.executor.constants.order_status import OrderStatus
 from axile.executor.models.unified_order import UnifiedOrder
 
 
 def test_missing_order_stays_unknown_until_terminal_callback_despite_stale_query():
-    book = AccountOrderBook()
+    book = LedgerAdapter()
     partial = UnifiedOrder(
         order_id="one",
         symbol="rb2610",

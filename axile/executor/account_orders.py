@@ -23,7 +23,7 @@ from axile.executor.models.unified_account_assets import (
     is_degraded_snapshot_source,
     position_day_fields,
 )
-from axile.executor.models.unified_order import OrderDirection, TradeRecord, UnifiedOrder
+from axile.executor.models.unified_order import OrderDirection, OrderType, TradeRecord, UnifiedOrder
 from axile.executor.order_observation import merge_order
 
 type FillSide = tuple[bool, bool, float | None]
@@ -48,8 +48,8 @@ class AccountRevisionChanged(RuntimeError):
     """查询期间账户已经更新，本次资金不能配给新持仓。"""
 
 
-class AccountOrderBook:
-    """合并完整查询与并发回报，保留有限终态以拒绝迟到的活跃状态。"""
+class LedgerAdapter:
+    """负责渠道扩展字段、Python 模型转换及唤醒，账户状态由原生账本持有。"""
 
     def __init__(self, wake_execution: Callable[[], None] | None = None) -> None:
         from axile.server._native._simulation import AccountLedger
@@ -59,32 +59,32 @@ class AccountOrderBook:
         self._assets_revision = -1
         self._positions_revision = -1
         self._positions: dict[str | None, list[Position]] = {}
-        self.execution: str | None = None
-        self.interruption: str | None = None
         self._wake_execution = wake_execution
-        self._submitted: set[tuple[str, str]] = set()
-        self._sending: dict[str, int] = {}
-        self._unclaimed: set[tuple[str, str]] = set()
-        self.activity = AccountActivityBook()
         self._lock = RLock()
-        self._orders: OrderedDict[tuple[str, str], UnifiedOrder] = OrderedDict()
-        self._terminal_keys: OrderedDict[tuple[str, str], None] = OrderedDict()
-        self._changed: dict[tuple[str, str], int] = {}
+        self.activity = AccountActivityBook(self.ledger, self._lock)
+        self._extensions: dict[tuple[str, str], tuple[dict, Any]] = {}
         self._metadata: OrderedDict[tuple[str, str], dict[str, Any]] = OrderedDict()
-        self.version = 0
-        self._invalidated_at = 0
-        self._baseline_version = 0
-        self.complete = False
-        self.error: str | None = "账户委托尚未同步"
         self.sampled_at = clock_now_iso()
 
+    @property
+    def execution(self) -> str | None:
+        return self.ledger.execution
+
+    @property
+    def interruption(self) -> str | None:
+        return self.ledger.interruption
+
+    @property
+    def complete(self) -> bool:
+        return self.ledger.complete
+
+    @property
+    def error(self) -> str | None:
+        return self.ledger.error
+
     def end_execution(self) -> None:
-        """只释放本轮归属，保留账户事实和成交去重记录。"""
         with self._lock:
-            self.execution = self.interruption = None
-            self._submitted.clear()
-            self._sending.clear()
-            self._unclaimed.clear()
+            self.ledger.execution = None
 
     def require_execution(self, execution: str | None) -> None:
         """拒绝已结束、被替换或已受外部交易影响的执行。"""
@@ -93,78 +93,38 @@ class AccountOrderBook:
         if self.interruption:
             raise RuntimeError(self.interruption)
 
-    def register_submission(self, symbol: str, order_id: str) -> None:
-        """登记本轮原生订单号，允许回调先于 SDK 返回。"""
-        with self._lock:
-            if self.execution:
-                key = (symbol, order_id)
-                self._submitted.add(key)
-                self._unclaimed.discard(key)
-
-    def reject_submission(self, symbol: str, order_id: str) -> None:
-        """仅同步明确拒绝时解除归属。"""
-        with self._lock:
-            self._submitted.discard((symbol, order_id))
-
-    def owns_order(self, symbol: str, order_id: str) -> bool:
-        """补单只允许引用本轮委托。"""
-        with self._lock:
-            return (symbol, order_id) in self._submitted
-
     @contextmanager
     def sending(self, symbol: str) -> Iterator[None]:
-        """部分 SDK 在返回订单号前同步回调，等发送返回后再判定归属。"""
+        """SDK 可能在返回订单号之前回调。"""
         with self._lock:
             execution = self.execution
             if execution:
                 self.require_execution(execution)
-                self._sending[symbol] = self._sending.get(symbol, 0) + 1
+                self.ledger.begin_send(symbol)
         try:
             yield
         finally:
             with self._lock:
                 if execution and self.execution == execution:
-                    self._sending[symbol] -= 1
-                    if not self._sending[symbol]:
-                        del self._sending[symbol]
-                        for key in self._unclaimed:
-                            if key[0] == symbol:
-                                self._external(key)
-                                break
+                    self._notify(self.ledger.end_send(symbol))
 
-    def _external(self, key: tuple[str, str]) -> None:
-        if not self.execution or self.interruption or key in self._submitted:
-            return
-        if key[0] in self._sending:
-            self._unclaimed.add(key)
-            return
-        self.interruption = f"检测到本轮之外的委托或成交 {key[0]} {key[1]}，停止调仓"
-        if self._wake_execution:
+    def _notify(self, interrupted: bool) -> None:
+        if interrupted and self._wake_execution:
             self._wake_execution()
 
     def invalidate(self, message: str) -> None:
-        """断线或恢复期间保留最后已知委托，但撤销完整性。"""
         with self._lock:
-            if not self.complete and self.error == message:
-                return
-            self.ledger.invalidate()
-            self.complete, self.error = False, message
-            self.version += 1
-            self._invalidated_at = self.version
+            if self.complete or self.error != message:
+                self.ledger.invalidate_orders(message)
 
     def disconnect(self, message: str) -> None:
-        """旧连接的成交去重集合、挂单和资产基准不能跨连接复用。"""
         with self._lock:
-            self.ledger.disconnect()
+            self.ledger.disconnect(message)
             self._assets = None
             self._positions.clear()
-            self.end_execution()
-            self._orders.clear()
-            self._terminal_keys.clear()
-            self._changed.clear()
-            self.complete, self.error = False, message
-            self.version += 1
-            self._invalidated_at = self._baseline_version = self.version
+            self._extensions.clear()
+            self._metadata.clear()
+            self.activity.reset()
 
     def trade(
         self,
@@ -193,7 +153,7 @@ class AccountOrderBook:
                 require_close_split=require_close_split,
             )
             if delivered and revision != self.ledger.revision:
-                self._external((trade.symbol, trade.order_id))
+                self._notify(self.ledger.external((trade.symbol, trade.order_id)))
             return delivered
 
     @contextmanager
@@ -240,7 +200,7 @@ class AccountOrderBook:
         for pos in snapshot.positions:
             self._positions.setdefault(pos.symbol, []).append(pos)
         self._assets_revision = self.ledger.revision if revision is None else revision
-        self.execution = execution
+        self.ledger.execution = execution
         return assets
 
     @property
@@ -319,148 +279,145 @@ class AccountOrderBook:
             return assets
 
     def idle_version(self) -> int | None:
-        """仅当已取得完整基线、所有委托均已终结时返回版本。"""
-        with self._lock:
-            if self.complete and len(self._orders) == len(self._terminal_keys):
-                return self.version
-            return None
+        return self.ledger.idle_version()
 
     def begin_sync(self) -> int:
-        """记录查询开始水位；后到的回报在查询完成时仍优先保留。"""
-        with self._lock:
-            return self.version
+        return self.ledger.order_version
 
-    def _observe(self, order: UnifiedOrder, *, queried: bool, closing: bool | None = None) -> bool:
-        if order.status == OrderStatus.UNKNOWN:
-            previous = self._orders.get((order.symbol, order.order_id))
-            return previous is None or (not previous.is_completed() and order.filled_volume >= previous.filled_volume)
-        if closing is None and order.extra.get("offset") in {"CLOSE", "CLOSETODAY", "CLOSEYESTERDAY"}:
-            closing = order.direction == OrderDirection.SELL
-        if order.extra.get("channel_type") == "gm" and order.direction == OrderDirection.SELL:
-            closing = True
-        return self.ledger.order(
-            (order.symbol, order.order_id),
-            order.volume,
-            order.filled_volume,
-            order.is_completed(),
-            order.status == OrderStatus.CANCELED,
-            closing,
-            queried=queried,
+    def _decode(self, key: tuple[str, str], fields: tuple) -> UnifiedOrder:
+        direction, kind, volume, price, status, filled, avg, created, updated = fields
+        extra, conversion = self._extensions[key]
+        return UnifiedOrder(
+            symbol=key[0],
+            order_id=key[1],
+            direction=OrderDirection(direction),
+            order_type=OrderType(kind),
+            volume=volume,
+            price=price,
+            status=status,
+            filled_volume=filled,
+            avg_price=avg,
+            create_time=created,
+            update_time=updated,
+            extra=extra,
+            value_conversion=conversion,
         )
 
     def apply(
-        self, order: UnifiedOrder, *, queried: bool = False, closing: bool | None = None, submitted: bool = False
+        self,
+        order: UnifiedOrder,
+        *,
+        queried: bool = False,
+        closing: bool | None = None,
+        submitted: bool = False,
+        watermark: int | None = None,
     ) -> bool:
-        """应用原生回报，返回是否接纳；累计成交和终态回退时返回 False。"""
         with self._lock:
             key = order.symbol, order.order_id
-            previous = self._orders.get(key)
-            if submitted:
-                self.register_submission(*key)
-            revision = self.ledger.revision
-            # 原生调用返回前可能已经收到真实回报，不能再用本地受理覆盖。
-            if submitted and order.status == OrderStatus.SUBMITTED:
-                if previous is not None:
-                    return False
-            elif not self._observe(order, queried=queried, closing=closing):
-                return False
-            if not submitted and revision != self.ledger.revision:
-                # 快照已覆盖的历史成交随后补到委托终态，不算本轮新增交易。
-                increased = order.filled_volume > (previous.filled_volume if previous else 0)
-                if not order.is_completed() or (increased and not (queried and self.ledger.order_ready(key))):
-                    self._external(key)
+            fields = self.ledger.order_fields(key)
+            previous = self._decode(key, fields) if fields else None
             value = merge_order(previous, order)
-            completed = value.is_completed()
-            if value == previous:
-                return True
-            self.version += 1
-            self.sampled_at = clock_now_iso()
-            self._orders[key] = value
-            self.activity.observe_order(value)
-            self._orders.move_to_end(key)
-            self._changed[key] = self.version
-            if completed:
-                self._terminal_keys[key] = None
-                self._terminal_keys.move_to_end(key)
-                self._trim()
-            return True
+            if closing is None and order.extra.get("offset") in {"CLOSE", "CLOSETODAY", "CLOSEYESTERDAY"}:
+                closing = order.direction == OrderDirection.SELL
+            if order.extra.get("channel_type") == "gm" and order.direction == OrderDirection.SELL:
+                closing = True
+            row = (
+                value.direction,
+                value.order_type,
+                value.volume,
+                value.price,
+                value.status,
+                value.filled_volume,
+                value.avg_price,
+                value.create_time,
+                value.update_time,
+            )
+            changed = value != previous
+            accepted, interrupted, removed = self.ledger.report(
+                (key, row),
+                value.is_completed(),
+                value.status == OrderStatus.CANCELED,
+                closing,
+                queried,
+                submitted,
+                watermark,
+                changed,
+            )
+            if accepted and changed:
+                self._extensions[key] = value.extra, value.value_conversion
+                if removed:
+                    self._extensions.pop(removed)
+                self.sampled_at = clock_now_iso()
+                self.activity.observe_order(value)
+            self._notify(interrupted)
+            return accepted
 
-    def replace(self, orders: list[UnifiedOrder], watermark: int, *, drop_missing: bool = False) -> None:
-        """安装完整基线；重放查询期间的回报，缺失旧挂单保持未知。"""
+    def replace(
+        self,
+        orders: list[UnifiedOrder],
+        watermark: int,
+        *,
+        drop_missing: bool = False,
+        symbol: str | None = None,
+        started: float | None = None,
+    ) -> None:
         with self._lock:
-            if watermark < self._baseline_version:
+            if not self.ledger.accepts_sync(watermark):
                 return
-            incoming = {(order.symbol, order.order_id): order for order in orders}
-            for key, previous in list(self._orders.items()):
-                if (
-                    self._changed.get(key, 0) > watermark
-                    or previous.is_completed()
-                    or key in incoming
-                    and previous.filled_volume > incoming[key].filled_volume
-                ):
-                    incoming[key] = previous
-                elif key not in incoming:
-                    if drop_missing:
-                        self.ledger.forget_order(key)
-                    else:
-                        incoming[key] = copy_data(previous, update={"status": OrderStatus.UNKNOWN}, deep=True)
-            self._orders = OrderedDict(
-                (key, merge_order(self._orders.get(key), value)) for key, value in incoming.items()
-            )
-            self._terminal_keys = OrderedDict.fromkeys(
-                key for key, order in self._orders.items() if order.is_completed()
-            )
-            for order in self._orders.values():
-                self._observe(order, queried=True)
-                self.activity.observe_order(order)
-            if self._invalidated_at <= watermark:
-                self.complete, self.error = True, None
-            self.version += 1
-            self._baseline_version = self.version
-            self._changed = {key: self._changed.get(key, self.version) for key in self._orders}
+            incoming = {(o.symbol, o.order_id): o for o in orders if symbol is None or o.symbol == symbol}
+            for order in incoming.values():
+                self.apply(order, queried=True, watermark=watermark)
+            for key in self.ledger.reconcile_orders(list(incoming), watermark, drop_missing, symbol, started):
+                self._extensions.pop(key)
             self.sampled_at = clock_now_iso()
-            self._trim()
+
+    def pending(self, symbol: str | None, *, now: float | None = None) -> list[UnifiedOrder] | None:
+        with self._lock:
+            if now is not None and not self.ledger.orders_fresh(now):
+                return None
+            # 从挂单查询消失的委托仍在账户视图中保留，算法据此缺口另查真实终态。
+            return [
+                copy_data(self._decode(key, fields), deep=True)
+                for key, fields in self.ledger.active_orders(symbol, False)
+            ]
 
     def snapshot(self) -> dict[str, Any]:
-        """复制订单与可信状态，不调用渠道、guard 或执行期 runtime。"""
         with self._lock:
-            active = [order for order in self._orders.values() if not order.is_completed()]
-            terminal = [order for order in self._orders.values() if order.is_completed()]
-            projected, trade_version = self.activity.enrich_orders(active + terminal[-512:])
-            active_count = len(active)
-            active = projected[:active_count]
-            complete = self.complete and all(order.is_active() for order in active)
+            active = [self._decode(*row) for row in self.ledger.active_orders(None, True)]
+            terminal = [self._decode(*row) for row in self.ledger.resolved_orders()]
+            projected, trade_version = self.activity.enrich_orders(active + terminal)
             return {
-                "data": active,
-                "resolved": projected[active_count:],
-                "complete": complete,
+                "data": projected[: len(active)],
+                "resolved": projected[len(active) :],
+                "complete": self.complete and all(order.is_active() for order in active),
                 "error": self.error,
-                "version": self.version + trade_version,
+                "version": self.ledger.order_version + trade_version,
                 "sampled_at": self.sampled_at,
             }
 
     def known_symbols(self) -> list[str]:
-        """只读缓存内非终态订单的品种，用于有界采集兴趣，不证明订单状态。"""
         with self._lock:
-            if len(self._orders) > 8192:
+            if len(self._extensions) > 8192:
                 raise ValueError("replay_interest_budget")
-            symbols = sorted({order.symbol for order in self._orders.values() if not order.is_completed()})
+            symbols = sorted({key[0] for key, _ in self.ledger.active_orders(None, True)})
             if len(symbols) > 4096:
                 raise ValueError("replay_interest_budget")
             return symbols
 
     def terminal_order(self, symbol: str, order_id: str) -> UnifiedOrder | None:
-        """读取指定订单已观察到的终态。"""
         with self._lock:
-            order = self._orders.get((symbol, order_id))
-            return copy_data(order, deep=True) if order is not None and order.is_completed() else None
+            key = symbol, order_id
+            fields = self.ledger.order_fields(key)
+            if fields and OrderStatus.is_completed(fields[4]):
+                return copy_data(self._decode(key, fields), deep=True)
+            return None
 
     def remember_metadata(self, order_id: str, metadata: dict[str, Any]) -> None:
         """保留订单的执行归属，执行结束后的回报仍可关联原 execution。"""
         with self._lock:
             key = str(metadata.get("symbol") or ""), order_id
             if self._metadata.get(key) != metadata:
-                self.version += 1
+                self.ledger.touch_orders()
             self._metadata[key] = deepcopy(metadata)
             self._metadata.move_to_end(key)
             while len(self._metadata) > 4096:
@@ -477,13 +434,6 @@ class AccountOrderBook:
             if len(values) != 1 or symbol is not None and values[0].get("symbol") not in {None, "", symbol}:
                 return {}
             return deepcopy(values[0])
-
-    def _trim(self) -> None:
-        while len(self._terminal_keys) > 4096:
-            key, _ = self._terminal_keys.popitem(last=False)
-            del self._orders[key]
-            self.ledger.forget_order(key)
-            self._changed.pop(key, None)
 
 
 def _copy_position(pos: Position, native: bool) -> Position:

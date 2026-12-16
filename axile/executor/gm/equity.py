@@ -5,7 +5,7 @@ from gm.api import subscribe, unsubscribe
 from axile.channels.gm_sessions import SHANGHAI, gm_phase
 from axile.common.gm_symbols import GM_SYMBOL_RESOLVER
 from axile.executor.account_estimate import estimate_last
-from axile.executor.account_orders import AccountOrderBook
+from axile.executor.account_orders import LedgerAdapter
 from axile.executor.algorithms.utils.clock import clock_now
 from axile.executor.models.unified_price import UnifiedPriceData
 from axile.executor.position_attributes import native_number
@@ -20,10 +20,10 @@ class GMEquity:
         self.frame: dict[str, object] | None = None
         self.symbols: set[str] = set()
         self.quotes: dict[str, UnifiedPriceData | None] = {}
-        self.book: AccountOrderBook | None = None
+        self.book: LedgerAdapter | None = None
         self.calendar = ShinnyTradingCalendar()
 
-    def sample(self, subscribed: bool, book: AccountOrderBook) -> dict[str, object] | None:
+    def sample(self, subscribed: bool, book: LedgerAdapter) -> dict[str, object] | None:
         """取走上一帧，避免策略线程停止后反复展示旧值。"""
         self.book = book
         frame, self.frame = self.frame, None

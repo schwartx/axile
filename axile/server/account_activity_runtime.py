@@ -139,7 +139,7 @@ def _query_symbol(executor: Any, symbol: str | None, errors: list[str], *, allow
     supported = True
     for label, query, observe in (
         ("委托", executor.query_recent_orders, activity.observe_order),
-        ("成交", executor.query_recent_trades, activity.observe_trade),
+        ("成交", executor.query_recent_trades, lambda row: activity.observe_trade(row, historical=True)),
     ):
         try:
             rows = query(symbol)
