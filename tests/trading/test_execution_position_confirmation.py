@@ -6,16 +6,21 @@ from unittest.mock import Mock
 import pytest
 
 from axile.common.serialization import copy_data, to_payload
-from axile.executor.algorithms.utils.clock import get_default_clock
 from axile.executor.constants.order_status import OrderStatus
 from axile.executor.models.unified_order import TradeRecord
 from axile.executor.order_submission_context import validate_order_submission
-from axile.server.execution.audit_sink import ServerExecutionAuditSink
 from tests.conftest import native_store_call
 from tests.support._business_facts_test_support import seed_account
 from tests.support._execution_test_support import seed_intent
 from tests.support._native_read_views import persist_terminal
-from tests.trading.test_execution_phase_settlement import SELL, assets, engine, inputs, sell_order
+from tests.trading.test_execution_phase_settlement import (
+    SELL,
+    assets,
+    attach_audit,
+    engine,
+    inputs,
+    sell_order,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -24,14 +29,6 @@ def audit_environment(monkeypatch, native_database):
     seed_account(native_database)
     monkeypatch.setattr("axile.server.core.db.database_path", lambda: str(native_database))
     monkeypatch.setattr("axile.server.execution_audit.now_str", lambda: "2026-11-20T01:32:04.000000Z")
-
-
-def attach_audit(venue, execution_id):
-    venue.virtual = False
-    venue.clock = get_default_clock()
-    runtime = venue._runtime
-    runtime.audit_context = {"execution_id": execution_id, "account_id": 1, "algorithm": "TEST"}
-    runtime.bindings.audit_sink = ServerExecutionAuditSink()
 
 
 def send(order):

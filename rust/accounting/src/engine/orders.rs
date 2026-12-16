@@ -811,7 +811,7 @@ impl Job {
         now: f64,
     ) -> LedgerResult<()> {
         match action {
-            Action::SaveOrders(_, updates) => {
+            Action::SaveOrders(_, _, updates) => {
                 if let Some(f) = reply.failure {
                     self.persist_failed = true;
                     self.error.get_or_insert(f);
@@ -974,7 +974,29 @@ impl Job {
             return None;
         }
         let start = book.session.execution.symbols[&self.symbol].baseline;
-        Some(Action::SaveOrders(initial.then_some(start), updates))
+        // 变化行与同一时刻的预期仓位原子入审计；跨阶段和改价都沿用本轮起点。
+        let expected = if updates
+            .iter()
+            .all(|(_, row)| crate::activity::terminal(&row.6))
+        {
+            let mut rows: Vec<_> = book
+                .session
+                .execution
+                .owned
+                .keys()
+                .filter(|k| k.0 == self.symbol)
+                .map(|k| book.account.orders[k].read().evidence(k))
+                .collect();
+            rows.sort_unstable_by(|a, b| a.1.cmp(&b.1));
+            crate::execution::confirmed_position(start, &rows)
+        } else {
+            None
+        };
+        Some(Action::SaveOrders(
+            initial.then_some(start),
+            expected,
+            updates,
+        ))
     }
 
     pub(super) fn progress(

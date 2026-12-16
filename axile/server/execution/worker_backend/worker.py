@@ -666,10 +666,17 @@ def _handle_worker_request(
         return _handle_account_read(request, state)
     if request.command == "calculate_portfolio":
         return _handle_calculate_portfolio(request, state)
-    if request.command == "execute_trade":
-        return _handle_execute_trade(request, state)
-    if request.command == "empty_positions":
-        return _handle_empty_positions(request, state)
+    if request.command in {"execute_trade", "empty_positions"}:
+        from axile.server.execution.worker_backend.order_monitor import sample_orders
+
+        execute = _handle_execute_trade if request.command == "execute_trade" else _handle_empty_positions
+        response = execute(request, state)
+        # 成交与撤单可能刚刚完成。无需等下一次监控采样，结果交付前即更新委托镜像。
+        try:
+            response.orders_snapshot = sample_orders(state, force=True)
+        except Exception:
+            logger.exception("执行收尾委托采样失败，保留已产生的交易结果 account_id={}", state.account_id)
+        return response
     if request.command == "disconnect":
         account = from_payload(AccountSnapshot, request.account_payload)
         with state.resource_lock:

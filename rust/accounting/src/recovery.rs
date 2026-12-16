@@ -291,19 +291,14 @@ impl Resident {
             .collect()
     }
 
-    pub fn checkpoint_positions(&mut self) -> Positions {
-        let mut positions = Positions::new();
+    // 柜台查询可能中断。只在全部品种已结束发送后冻结恢复依据，不占用同阶段其他开仓的额度。
+    pub(crate) fn checkpoint_positions(&mut self) {
         for (symbol, rows) in self.execution_orders() {
-            let Some(task) = self.session.execution.symbols.get(&symbol) else {
-                continue;
-            };
-            let expected = confirmed_position(task.baseline, &rows);
-            self.checkpoint(&symbol, &rows, expected.is_some());
-            if let Some(q) = expected {
-                positions.insert(symbol, q);
+            if let Some(task) = self.session.execution.symbols.get(&symbol) {
+                let terminal = confirmed_position(task.baseline, &rows).is_some();
+                self.checkpoint(&symbol, &rows, terminal);
             }
         }
-        positions
     }
 
     pub(crate) fn finish_phase(&mut self, degraded: bool) {

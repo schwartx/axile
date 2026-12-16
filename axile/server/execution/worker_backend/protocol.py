@@ -226,3 +226,4 @@ class WorkerBackendResponse:
     normalized_symbol_fields: dict[str, object] | None = None
     requires_worker_restart: bool = False
     connection_snapshot: dict[str, object] | None = None
+    orders_snapshot: dict[str, object] | None = None

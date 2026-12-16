@@ -26,7 +26,6 @@ from axile.server.native_store import native_operation
 class _OrdersState:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     receipts: dict[str, dict[str, Any]] = field(default_factory=dict)
-    cached: dict[str, Any] | None = None
     refresh_task: asyncio.Task | None = None
     reconciliations: dict[str, dict[str, object]] = field(default_factory=dict)
 
@@ -156,7 +155,6 @@ async def _snapshot_result(account: AccountContext, state: _OrdersState, result:
     if result is None:
         result = {"data": [], "complete": False, "sampled_at": clock_now_iso(), "error": "账户委托尚未同步"}
     snapshot = deepcopy(_merge_snapshot(state, result))
-    state.cached = snapshot
     await _link_executions(account, snapshot)
     return snapshot
 
@@ -265,6 +263,8 @@ async def query_account_activity(
 
 
 async def _cancel(account: AccountContext, state: _OrdersState, payload: OrderCancelRequest) -> dict[str, Any]:
+    from axile.server.orders_live import orders_hub, read_orders_snapshot
+
     async with state.lock:
         existing = state.receipts.get(payload.request_id)
         if existing is not None:
@@ -282,17 +282,15 @@ async def _cancel(account: AccountContext, state: _OrdersState, payload: OrderCa
         )
         if pending is not None:
             return deepcopy(pending)
-        last = (
-            next(
-                (
-                    o
-                    for o in state.cached["data"]
-                    if o["order_id"] == payload.order_id and o["symbol"] == payload.symbol
-                ),
-                None,
-            )
-            if state.cached
-            else None
+
+        snapshot = read_orders_snapshot(account)
+        last = next(
+            (
+                order
+                for order in (snapshot["data"] if snapshot else [])
+                if order["order_id"] == payload.order_id and order["symbol"] == payload.symbol
+            ),
+            None,
         )
         receipt = {
             "state": "submitting",
@@ -315,7 +313,6 @@ async def _cancel(account: AccountContext, state: _OrdersState, payload: OrderCa
             # 发送后的通信故障可能已经到达柜台，保留幂等记录，绝不自动重试。
             if receipt["state"] not in {"terminal", "failed"}:
                 receipt["state"], receipt["message"] = "unknown", "撤单结果待确认，请刷新核对；未自动重试"
-        from axile.server.orders_live import orders_hub
 
         orders_hub.changed(account.id)
         if receipt["state"] in {"submitted", "unknown"}:
@@ -338,7 +335,7 @@ async def _verify_cancel(account: AccountContext, state: _OrdersState, request_i
             return
         latest = read_orders_snapshot(account)
         if latest is not None:
-            state.cached = _merge_snapshot(state, latest)
+            _merge_snapshot(state, latest)
         receipt = state.receipts[request_id]
         if receipt["state"] in {"terminal", "failed"}:
             return
@@ -346,7 +343,7 @@ async def _verify_cancel(account: AccountContext, state: _OrdersState, request_i
             result = await _command(
                 account, {"command": "verify", "tracked": [(receipt["symbol"], receipt["order_id"])]}
             )
-            state.cached = _merge_snapshot(state, _latest_result(account, result))
+            _merge_snapshot(state, _latest_result(account, result))
         except Exception:
             logger.exception("撤单终态核实未完成 account_id={}", account.id)
         if receipt["state"] not in {"terminal", "failed"}:

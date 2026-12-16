@@ -1,4 +1,4 @@
-"""为审计分析持久化 execution 事件与附件的辅助函数."""
+"""为审计分析持久化 execution 事件的辅助函数."""
 
 from __future__ import annotations
 
@@ -13,13 +13,11 @@ import loguru
 from axile.common.serialization import to_payload
 from axile.common.trade_channel import TradeChannel
 from axile.domain.execution import (
-    ExecutionArtifactType,
     ExecutionEventStatus,
     ExecutionEventType,
     ExecutionReasonFamily,
 )
 from axile.server.db.models import (
-    ExecutionArtifact,
     ExecutionEvent,
     now_str,
 )
@@ -245,50 +243,4 @@ def append_execution_event_sync(**kwargs: object) -> bool:
         return bool(_run_coroutine_sync(lambda: append_execution_event(**typed_kwargs)))
     except TimeoutError as exc:
         loguru.logger.error(f"同步写入执行事件超时，已放弃（审计尽力而为）: {exc}")
-        return False
-
-
-async def append_execution_artifact(
-    *,
-    execution_id: str,
-    artifact_type: ExecutionArtifactType,
-    content: dict[str, object],
-    schema_version: int = 1,
-    logger: loguru.Logger = loguru.logger,
-    raise_on_error: bool = False,
-) -> bool:
-    """持久化执行附件快照，供后续审计查看."""
-    artifact = ExecutionArtifact(
-        execution_id=execution_id,
-        artifact_type=artifact_type,
-        schema_version=schema_version,
-        content=content,
-        created_at=now_str(),
-    )
-
-    try:
-        return bool(await native_operation("append_execution_artifact", to_payload(artifact, mode="python")))
-    except Exception as exc:
-        logger.error(f"写入执行附件失败: {exc}")
-        if raise_on_error:
-            raise
-        return False
-
-
-class _AppendExecutionArtifactKwargs(TypedDict):
-    execution_id: str
-    artifact_type: ExecutionArtifactType
-    content: dict[str, object]
-    schema_version: int
-    logger: loguru.Logger
-    raise_on_error: bool
-
-
-def append_execution_artifact_sync(**kwargs: object) -> bool:
-    """在线程环境中同步写入执行附件."""
-    typed_kwargs = cast(_AppendExecutionArtifactKwargs, kwargs)
-    try:
-        return bool(_run_coroutine_sync(lambda: append_execution_artifact(**typed_kwargs)))
-    except TimeoutError as exc:
-        loguru.logger.error(f"同步写入执行附件超时，已放弃（审计尽力而为）: {exc}")
         return False

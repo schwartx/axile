@@ -813,8 +813,10 @@ class WorkerBackendManager:
         if response.request_id != request.request_id:
             raise WorkerBackendExecutionError("worker backend 返回了不匹配的 request_id")
         from axile.server.connection_state import consume_connection_snapshot
+        from axile.server.orders_live import consume_orders_snapshot
 
-        consume_connection_snapshot(getattr(response, "connection_snapshot", None))
+        consume_connection_snapshot(response.connection_snapshot)
+        consume_orders_snapshot(response.orders_snapshot)
         if self._requires_ctp_session_recovery(response):
             self._force_drop_worker(account_id, handle)
         elif request.command == "disconnect" and response.kind == "result":

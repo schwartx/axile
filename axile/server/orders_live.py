@@ -47,8 +47,9 @@ def consume_orders_snapshot(frame: dict[str, Any] | None) -> None:
                 ):
                     return
             changed = previous is None or previous[0] != binding or previous[1] != value
+            value = deepcopy(value)
         recovered = previous is not None and clock_monotonic() - previous[2] > 5
-        _frames[binding.account_id] = binding, deepcopy(value), clock_monotonic()
+        _frames[binding.account_id] = binding, value, clock_monotonic()
     orders_hub.sampled(binding.account_id, 5.01)
     if changed or recovered:
         orders_hub.changed(binding.account_id)

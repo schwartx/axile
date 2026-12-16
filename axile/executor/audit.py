@@ -9,7 +9,7 @@ from axile.common.trade_channel import TradeChannel
 
 class ExecutionAuditSink(Protocol):
     """
-    定义 execution runtime 对外发出审计事件与附件的输出协议.
+    定义 execution runtime 对外发出审计事件的输出协议.
 
     Notes
     -----
@@ -42,20 +42,4 @@ class ExecutionAuditSink(Protocol):
         -------
         bool
             审计事件成功输出时返回 ``True``。
-        """
-
-    def append_artifact(
-        self,
-        *,
-        execution_id: str,
-        artifact_type: object,
-        content: dict[str, object],
-    ) -> bool:
-        """
-        输出一条 execution 审计附件.
-
-        Returns
-        -------
-        bool
-            审计附件成功输出时返回 ``True``。
         """

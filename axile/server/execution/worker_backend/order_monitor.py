@@ -39,12 +39,17 @@ def _sample_orders(state: Any, *, force: bool) -> dict[str, Any] | None:
     health = getattr(executor, "get_order_channel_health", None)
     if callable(health) and str(getattr(health(), "value", "")) in {"down", "degraded"}:
         book.invalidate("订单回报通道异常，委托状态待确认")
+    if book.error:
+        _schedule_recovery(state)
+    tracked = list(getattr(executor, "_manual_cancel_observations", {}))
+    failures = _cancellation_failures(executor, tracked, persist=False)
+    instance = f"{binding.instance_id}:{state.orders_generation}"
+    if not force and state.orders_last_sample == (instance, book.begin_sync(), failures):
+        return {"binding": asdict(binding), "heartbeat": True, "generation": state.orders_generation}
     snapshot = book.snapshot()
     snapshot["generation"] = state.orders_generation
     snapshot["worker_instance_id"] = binding.instance_id
-    snapshot["instance_id"] = f"{binding.instance_id}:{state.orders_generation}"
-    if snapshot["error"]:
-        _schedule_recovery(state)
+    snapshot["instance_id"] = instance
     rows = []
     for order in snapshot["data"]:
         metadata = book.metadata(order.order_id, order.symbol)
@@ -52,17 +57,13 @@ def _sample_orders(state: Any, *, force: bool) -> dict[str, Any] | None:
         if isinstance(context, dict) and context.get("execution_id"):
             order.extra = {**order.extra, "execution_id": context["execution_id"]}
         rows.append(public_order(order))
-    tracked = list(getattr(executor, "_manual_cancel_observations", {}))
     snapshot.update(
         data=rows,
         resolved=[public_order(order) for order in snapshot["resolved"]],
-        cancel_failures=_cancellation_failures(executor, tracked, persist=False),
+        cancel_failures=failures,
     )
-    fingerprint = (snapshot["instance_id"], snapshot["version"], repr(snapshot["cancel_failures"]))
-    if not force and getattr(state, "orders_last_sample", None) == fingerprint:
-        return {"binding": asdict(binding), "heartbeat": True, "generation": state.orders_generation}
     if not force:
-        state.orders_last_sample = fingerprint
+        state.orders_last_sample = (instance, snapshot["version"], failures)
     return {"binding": asdict(binding), "snapshot": snapshot}
 
 

@@ -291,26 +291,6 @@ class ExecutionRuntime:
             details=details or {},
         )
 
-    def emit_audit_artifact(
-        self,
-        *,
-        artifact_type: object,
-        content: dict[str, object],
-        audit_context: AuditContext | None = None,
-    ) -> bool:
-        """写入执行审计附件；未配置审计上下文时静默跳过."""
-        context = audit_context or self.audit_context
-        execution_id = context.get("execution_id")
-        audit_sink = self.audit_sink
-        if not execution_id or audit_sink is None:
-            return False
-
-        return audit_sink.append_artifact(
-            execution_id=str(execution_id),
-            artifact_type=artifact_type,
-            content=content,
-        )
-
     def handle_termination_checkpoint(self, symbol: str | None = None) -> None:
         """
         在 execution 检查点响应 terminate 请求或总超时.

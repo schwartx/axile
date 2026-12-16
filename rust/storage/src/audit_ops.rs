@@ -142,13 +142,6 @@ pub fn append_execution_event(path: &str, request: &Value) -> Result<Value, Anal
     })
 }
 
-pub fn append_execution_artifact(path: &str, request: &Value) -> Result<Value, AnalysisError> {
-    let connection = storage_connection::open_writer(Path::new(path), false)?;
-    writer_scope::immediate(&connection, || {
-        insert_artifact(&connection, request).map(Value::Bool)
-    })
-}
-
 fn notification(row: &Value) -> Value {
     json!({"execution_id":row["execution_id"],"account_id":row["account_id"],
         "event_type":row["event_type"],"symbol":row.get("symbol"),"seq":row["seq"]})

@@ -301,15 +301,6 @@ impl Driver {
                 }
             }
             Action::Subscribe(_) => self.subscribed = true,
-            Action::Checkpoint(_) => {
-                if let Some(err) = reply.failure {
-                    self.block(err.clone());
-                    self.refresh_error = Some(err);
-                    self.stage = Stage::Settle;
-                } else {
-                    self.stage = Stage::Refresh;
-                }
-            }
             Action::RefreshCash => {
                 self.refresh_error = reply.failure;
                 self.stage = Stage::Settle;
@@ -483,14 +474,7 @@ impl Driver {
                             self.stage = Stage::Finish;
                         }
                     } else {
-                        self.stage = Stage::Checkpoint;
-                    }
-                }
-                Stage::Checkpoint => {
-                    let evidence = book.checkpoint_positions();
-                    if self.persist && !evidence.is_empty() {
-                        self.issue(book, Action::Checkpoint(evidence), &mut batch);
-                    } else {
+                        book.checkpoint_positions();
                         self.stage = Stage::Refresh;
                     }
                 }

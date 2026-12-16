@@ -8,7 +8,6 @@ from typing import TYPE_CHECKING, Any
 
 from axile.common.order_param_model import OrderParamModel
 from axile.domain.execution import (
-    ExecutionArtifactType,
     ExecutionEventStatus,
     ExecutionEventType,
     ExecutionReasonFamily,
@@ -119,11 +118,6 @@ class ExecutionVenue:
                 return self._exercise(cmd)
             case "save_orders":
                 self._save(cmd)
-            case "checkpoint":
-                if not self.owner.emit_audit_artifact(
-                    artifact_type=ExecutionArtifactType.POSITION_CONFIRMATION, content={"positions": cmd.positions}
-                ):
-                    raise ExecutionError("COMMON.POSITION.UNCONFIRMED", "待确认仓位保存失败，已阻断后续开仓", True)
             case _:
                 return self.account_command(cmd)
         return answer()
@@ -236,11 +230,13 @@ class ExecutionVenue:
         )
 
     def _save(self, cmd: Any) -> None:
-        start, rows = cmd.changes
+        start, expected, rows = cmd.changes
         keys = ("symbol", "order_id", "direction", "order_type", "volume", "price", "status", "filled_volume")
         details: dict[str, Any] = {"orders": [dict(zip(keys, row, strict=True)) for row in rows]}
         if start is not None:
             details["start_volume"] = start
+        if expected is not None:
+            details["expected_volume"] = expected
         if not self.owner.emit_audit_event(
             event_type=ExecutionEventType.POSITION_CHECKPOINT,
             status=ExecutionEventStatus.INFO,

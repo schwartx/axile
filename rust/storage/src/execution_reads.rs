@@ -276,7 +276,8 @@ fn pending_order_terminals(
     connection: &Connection,
     account_id: i64,
 ) -> Result<Value, AnalysisError> {
-    // 阶段首批和全量快照都带 start_volume。从最近的起点按订单号折叠后续变化。
+    // 从最近的起点按委托折叠变化。先筛账户检查点，避免每次按品种回扫所有历史执行。
+    // 有成交但缺少最终记录时仍须恢复委托，即使检查点包含当时的预期仓位。
     // 已核对的组只有出现核对后的柜台终态才可能通过末尾的 HAVING。
     let mut statement = connection.prepare(
         "WITH checked AS (
@@ -292,25 +293,27 @@ fn pending_order_terminals(
             SELECT c.execution_id,c.symbol FROM checked c
             LEFT JOIN last_exchange t USING(execution_id,symbol)
             WHERE t.id IS NULL OR t.id<=c.id
+        ), events AS MATERIALIZED (
+            SELECT id,execution_id,algorithm,symbol,details FROM execution_event
+            WHERE account_id=?1 AND event_type='POSITION_CHECKPOINT'
         ), checkpoints AS (
             SELECT id,execution_id,symbol,json_extract(details,'$.start_volume') AS start_volume,
                    row_number() OVER (PARTITION BY execution_id,symbol ORDER BY id DESC) AS rank
-            FROM execution_event WHERE account_id=?1 AND event_type='POSITION_CHECKPOINT'
-              AND json_type(details,'$.start_volume') IN ('integer','real')
+            FROM events WHERE json_type(details,'$.start_volume') IN ('integer','real')
               AND NOT EXISTS (SELECT 1 FROM settled z
-                              WHERE z.execution_id=execution_event.execution_id AND z.symbol=execution_event.symbol)
+                              WHERE z.execution_id=events.execution_id AND z.symbol=events.symbol)
         ), changes AS (
             SELECT e.execution_id,e.algorithm,e.symbol,json_extract(o.value,'$.order_id') AS order_id,
-                   s.start_volume,o.value AS body,json_type(e.details,'$.expected_volume') IS NULL AS delta,
+                   s.start_volume,o.value AS body,
                    row_number() OVER (PARTITION BY e.execution_id,e.symbol,json_extract(o.value,'$.order_id')
                                       ORDER BY e.id DESC) AS rank
-            FROM checkpoints s JOIN execution_event e ON e.execution_id=s.execution_id AND e.symbol=s.symbol
+            FROM checkpoints s JOIN events e ON e.execution_id=s.execution_id AND e.symbol=s.symbol
             JOIN json_each(e.details,'$.orders') o
-            WHERE s.rank=1 AND e.id>=s.id AND e.account_id=?1 AND e.event_type='POSITION_CHECKPOINT'
+            WHERE s.rank=1 AND e.id>=s.id
         ), current_orders AS (
             SELECT *,json_extract(body,'$.status') IN ('已成交','已撤销','已拒绝','已过期') AS terminal
             FROM changes WHERE rank=1
-        ), recorded AS (
+        ), recorded AS MATERIALIZED (
             SELECT r.execution_id,s.map_key AS symbol,json_extract(o.order_id,'$') AS order_id,
                    COALESCE(s.algorithm,'SINGLE-MAKER') AS algorithm,o.filled_volume,
                    o.status IN ('已成交','已撤销','已拒绝','已过期') AS terminal,
@@ -342,9 +345,9 @@ fn pending_order_terminals(
             WHERE p.account_id=?1 AND p.event_type='ORDER_TERMINAL_PENDING'
               AND NOT EXISTS (SELECT 1 FROM settled z WHERE z.execution_id=p.execution_id AND z.symbol=p.symbol)
               AND NOT EXISTS (
-                  SELECT 1 FROM execution_event e JOIN json_each(e.details,'$.orders') o
-                  WHERE e.account_id=?1 AND e.execution_id=p.execution_id AND e.symbol=p.symbol
-                    AND e.event_type='POSITION_CHECKPOINT' AND json_extract(o.value,'$.order_id')=p.order_id
+                  SELECT 1 FROM events e JOIN json_each(e.details,'$.orders') o
+                  WHERE e.execution_id=p.execution_id AND e.symbol=p.symbol
+                    AND json_extract(o.value,'$.order_id')=p.order_id
               )
         ), evidence AS (
             SELECT p.*,COALESCE(t.body,CASE WHEN o.terminal THEN
@@ -352,7 +355,7 @@ fn pending_order_terminals(
                    c.id AS checked_id,t.id AS terminal_id,t.filled AS exchange_fill,
                    max(COALESCE(json_extract(o.body,'$.filled_volume'),0),COALESCE(r.filled_volume,0)) AS known_fill,
                    (NOT COALESCE(r.terminal,0) AND (o.order_id IS NULL OR NOT o.terminal
-                      OR (o.delta AND json_extract(o.body,'$.filled_volume')<>0))) AS pending
+                      OR json_extract(o.body,'$.filled_volume')<>0)) AS pending
             FROM candidates p
             LEFT JOIN current_orders o USING(execution_id,symbol,order_id)
             LEFT JOIN recorded r USING(execution_id,symbol,order_id)
@@ -477,24 +480,24 @@ fn read_on(connection: &Connection, request: &Value) -> Result<Value, AnalysisEr
                     SELECT s.map_key AS symbol,
                            json_extract(s.audit_evidence,'$.unrecognized_fields.expected_volume') AS expected,
                            json_extract(s.audit_evidence,'$.unrecognized_fields.position_confirmed') AS confirmed,
-                           r.created_at_us AS observed_at,r.id AS record_id
+                           r.created_at_us AS observed_at,r.id AS record_id,0 AS evidence_id
                     FROM executerecord r JOIN execution_symbol_result s ON s.record_id=r.id
                     WHERE r.account_id=?1 AND s.node_kind='object'
                       AND json_type(s.audit_evidence,'$.unrecognized_fields.expected_volume') IN ('integer','real')
                     UNION ALL
-                    SELECT p.key,p.value,0,a.created_at_us,0
+                    SELECT p.key,p.value,0,a.created_at_us,0,a.id
                     FROM execution_intent i JOIN execution_artifact a ON a.execution_id=i.execution_id
                     JOIN json_each(a.content,'$.positions') p
                     WHERE i.account_id=?1 AND a.artifact_type='POSITION_CONFIRMATION'
                       AND p.type IN ('integer','real')
                     UNION ALL
-                    SELECT symbol,json_extract(details,'$.expected_volume'),0,ts_persisted_us,0
+                    SELECT symbol,json_extract(details,'$.expected_volume'),0,ts_persisted_us,0,id
                     FROM execution_event WHERE account_id=?1
                       AND event_type IN ('POSITION_CHECKPOINT','ORDER_POSITION_RECONCILED')
                       AND json_type(details,'$.expected_volume') IN ('integer','real')
                 ), latest AS (
                     SELECT *,row_number() OVER (
-                        PARTITION BY symbol ORDER BY observed_at DESC,record_id DESC
+                        PARTITION BY symbol ORDER BY observed_at DESC,record_id DESC,evidence_id DESC
                     ) AS rank FROM evidence
                 ) SELECT symbol,expected FROM latest WHERE rank=1 AND confirmed=0"
             ).map_err(sql)?;

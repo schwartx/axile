@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from axile.common.trade_channel import TradeChannel
 from axile.executor.audit import ExecutionAuditSink
-from axile.server.execution_audit import append_execution_artifact_sync, append_execution_event_sync
+from axile.server.execution_audit import append_execution_event_sync
 
 
 class ServerExecutionAuditSink(ExecutionAuditSink):
@@ -59,27 +59,6 @@ class ServerExecutionAuditSink(ExecutionAuditSink):
             ts_exchange=ts_exchange,
             seq=seq,
             details=details,
-        )
-
-    def append_artifact(
-        self,
-        *,
-        execution_id: str,
-        artifact_type: object,
-        content: dict[str, object],
-    ) -> bool:
-        """
-        同步写入 execution 审计附件.
-
-        Returns
-        -------
-        bool
-            审计附件成功写入时返回 ``True``。
-        """
-        return append_execution_artifact_sync(
-            execution_id=execution_id,
-            artifact_type=artifact_type,
-            content=content,
         )
 
 

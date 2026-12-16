@@ -140,7 +140,6 @@ impl PyCommand {
             Action::Launch => "launch",
             Action::Submit(_) => "submit",
             Action::SaveOrders(..) => "save_orders",
-            Action::Checkpoint(_) => "checkpoint",
             Action::RefreshCash => "refresh_cash",
             Action::Exercise(..) => "exercise",
             Action::QueryExercise(_) => "query_exercise",
@@ -210,17 +209,13 @@ impl PyCommand {
         }
     }
     #[getter]
-    fn changes(&self) -> Option<(Option<f64>, Vec<engine::EvidenceView>)> {
-        if let Action::SaveOrders(start, rows) = &self.0.action {
-            Some((*start, rows.iter().map(|(_, r)| r.clone()).collect()))
-        } else {
-            None
-        }
-    }
-    #[getter]
-    fn positions(&self) -> Option<HashMap<String, f64>> {
-        if let Action::Checkpoint(p) = &self.0.action {
-            Some(p.clone())
+    fn changes(&self) -> Option<(Option<f64>, Option<f64>, Vec<engine::EvidenceView>)> {
+        if let Action::SaveOrders(start, expected, rows) = &self.0.action {
+            Some((
+                *start,
+                *expected,
+                rows.iter().map(|(_, r)| r.clone()).collect(),
+            ))
         } else {
             None
         }
