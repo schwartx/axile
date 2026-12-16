@@ -24,20 +24,7 @@ _LONG = PositionDirection.LONG.value
 _SHORT = PositionDirection.SHORT.value
 
 
-@dataclass(slots=True)
-class _Price:
-    last_price: float
-    timestamp: int
-    update_time: str | None
-
-
-@dataclass(slots=True)
-class _Market:
-    multiple: float | None = None
-    snapshot: _Price | None = None
-
-
-def _snapshot_price(pos: Position, day: str) -> _Price | None:
+def _snapshot_price(pos: Position, day: str) -> tuple | None:
     extra = pos.extra
     price = native_number(extra.get("last_price"))
     quote_day = extra.get("quote_trading_day")
@@ -45,7 +32,7 @@ def _snapshot_price(pos: Position, day: str) -> _Price | None:
     if not quote_day and update_time:
         quote_day = update_time[:10].replace("-", "")
     if price and price > 0 and quote_day == day:
-        return _Price(price, extra.get("quote_timestamp") or 0, update_time)
+        return price, extra.get("quote_timestamp") or 0, update_time
     return None
 
 
@@ -83,10 +70,8 @@ def _position(row: tuple, prices: dict[str, tuple]) -> dict:
 class _Source:
     """基准观测时间和展示行情，不保存另一份持仓。"""
 
-    base: float
     observed_at: str
     day: str
-    markets: dict[str, _Market]
     rows: list[dict | None] = field(default_factory=list)
 
 
@@ -97,7 +82,6 @@ class EquityBasis:
         self._ledger = ledger
         self._basis_lock = Lock()
         self._source: _Source | None = None
-        self._revision = -1
 
     def observe_snapshot(
         self,
@@ -109,17 +93,16 @@ class EquityBasis:
     ) -> bool:
         """同步柜台基准，行情信息随账本采纳的快照切换。"""
         rows = []
-        markets = {}
+        snapshots = {}
         for pos in assets.positions:
             snapshot = _snapshot_price(pos, day)
             multiple = pos.extra["volume_multiple"]
-            rows.append(pos.ledger_row(day=day, price=snapshot.last_price if snapshot else None, unit=multiple))
-            markets[pos.symbol] = _Market(multiple, snapshot)
+            rows.append(pos.ledger_row(day=day, price=snapshot[0] if snapshot else None, unit=multiple))
+            if snapshot:
+                snapshots[pos.symbol] = snapshot
         source = _Source(
-            assets.total_asset,
             datetime.fromisoformat(assets.update_time).astimezone(ZoneInfo("Asia/Shanghai")).isoformat(),
             assets.extra.get("trading_day") or day,
-            markets,
         )
         # 监控线程不能用上一份行情基准解释刚校准的账本。
         with self._basis_lock:
@@ -128,25 +111,11 @@ class EquityBasis:
                 rows,
                 traded=traded,
                 confirmed=confirmed,
+                market=(day, snapshots, clock_now(tz=ZoneInfo("Asia/Shanghai")).timestamp() * 1000),
             ):
                 return False
             self._source = source
         return True
-
-    @staticmethod
-    def _resolve_multiple(row: _Market, instrument: InstrumentRecord | None) -> bool:
-        if instrument and getattr(instrument, "ProductClass", None) != td.THOST_FTDC_PC_Futures:
-            return False
-        multiple = native_number(getattr(instrument, "VolumeMultiple", None))
-        if multiple and multiple > 0:
-            row.multiple = multiple
-        return True
-
-    def _refresh_symbols(self, source: _Source, revision: int) -> None:
-        if revision != self._revision:
-            for symbol in self._ledger.symbols:
-                source.markets.setdefault(symbol, _Market())
-            self._revision = revision
 
     def estimate(
         self,
@@ -171,7 +140,6 @@ class EquityBasis:
             source = self._source
         if source is None:
             return {"status": "refresh"}
-        self._refresh_symbols(source, revision)
 
         now = clock_now(tz=ZoneInfo("Asia/Shanghai"))
         limit = now.timestamp() * 1000
@@ -181,10 +149,11 @@ class EquityBasis:
         def is_open(d: date) -> bool | None:
             return calendar.is_open(calendar_id, d)
 
-        for symbol, market in source.markets.items():
-            if market.multiple is None and not self._resolve_multiple(market, instruments.get(symbol)):
-                return {"status": "refresh"}
+        for symbol in set(ledger.symbols):
             instrument = instruments.get(symbol)
+            if instrument and getattr(instrument, "ProductClass", None) != td.THOST_FTDC_PC_Futures:
+                return {"status": "refresh"}
+            multiple = native_number(getattr(instrument, "VolumeMultiple", None))
             sessions = get_ctp_product_sessions(
                 getattr(instrument, "ExchangeID", ""), getattr(instrument, "ProductID", "")
             )
@@ -193,20 +162,17 @@ class EquityBasis:
             closed = state == "closed" and valid_day
             quote = quotes.get(symbol)
             fresh = ready and quote is not None and quote_error(quote) is None
-            base = market.snapshot
-            snapshot = (base.last_price, base.timestamp, base.update_time) if base else None
             candidate = None
             if quote is not None and (
                 fresh or (closed and valuation_quote_error(quote) is None and quote.extra.get("trading_day") == day)
             ):
                 candidate = (quote.last_price, quote.timestamp, quote.update_time)
-            updates[symbol] = (market.multiple, snapshot, candidate, closed, valid_day, fresh)
+            updates[symbol] = (multiple if multiple and multiple > 0 else None, candidate, closed, valid_day, fresh)
         result = ledger.estimate_ctp(revision, day, limit, updates)
         if result is None:
             return {"status": "quotes"}
-        (equity, changes, expired, projected), prices, reconciling = result
+        (equity, changes, expired, projected), prices, reconciling, base = result
         for index, row in changes:
-            source.markets.setdefault(row[0], _Market())
             position = _position(row, prices) if row[2][0] else None
             if index == len(source.rows):
                 source.rows.append(position)
@@ -214,7 +180,7 @@ class EquityBasis:
                 source.rows[index] = position
         output = {
             "status": "ok",
-            "base": source.base,
+            "base": base,
             "available": cash[1],
             "observed_at": source.observed_at,
             "equity": equity,

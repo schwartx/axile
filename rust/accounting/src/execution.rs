@@ -28,8 +28,6 @@ pub struct SymbolExecution {
     pub baseline: f64,
     phase_target: Option<f64>,
     pub reservation: Option<Reservation>,
-    pub active: HashMap<String, (bool, f64)>,
-    pub confirmed: Option<bool>,
 }
 
 pub fn same(a: f64, b: f64) -> bool {
@@ -138,6 +136,7 @@ impl Resident {
             .entry(symbol)
             .or_insert_with(|| SymbolExecution {
                 baseline: current,
+                phase_target: decision.0,
                 ..Default::default()
             });
         Ok(decision)
@@ -183,6 +182,9 @@ impl Resident {
                 .collect();
             for symbol in matched {
                 let qty = self.recovery.pending.remove(&symbol).unwrap();
+                if let Some(task) = self.session.execution.symbols.get_mut(&symbol) {
+                    task.baseline = qty;
+                }
                 self.recovery.resolved.insert(symbol, qty);
             }
         }
@@ -228,21 +230,14 @@ impl Resident {
         target: f64,
     ) -> LedgerResult<()> {
         let current = self.net(symbol)?;
-        let mut pending = 0.;
-        for (id, (side, volume)) in self
+        let pending: f64 = self
             .session
             .execution
-            .symbols
-            .get(symbol)
-            .into_iter()
-            .flat_map(|task| &task.active)
-        {
-            if *side == buy {
-                pending += self
-                    .account
-                    .outstanding(&(symbol.into(), id.clone()), *volume);
-            }
-        }
+            .owned
+            .iter()
+            .filter(|k| k.0 == symbol)
+            .map(|k| self.account.outstanding(k, buy))
+            .sum();
         let remaining = if buy {
             target - current
         } else {
@@ -258,12 +253,8 @@ impl Resident {
         Ok(())
     }
     pub fn begin_phase(&mut self, symbol: String, target: f64) {
-        self.session
-            .execution
-            .symbols
-            .entry(symbol)
-            .or_default()
-            .phase_target = Some(target);
+        let task = self.session.execution.symbols.entry(symbol).or_default();
+        task.phase_target = Some(target);
     }
 
     pub fn reserve(
@@ -284,7 +275,7 @@ impl Resident {
             return Err(runtime("同品种正在发送委托"));
         }
         let opening = matches!(offset, "0" | "open");
-        if opening && task.confirmed == Some(false) {
+        if opening && self.recovery.pending.contains_key(symbol) {
             return Err(runtime("减仓尚未核对，禁止开仓"));
         }
         let token = self.recovery.serial + 1;
@@ -373,7 +364,6 @@ impl Resident {
             .ok_or_else(|| runtime("委托占用已失效"))?;
         task.reservation = None;
         if let Some(id) = id {
-            task.active.insert(id.clone(), (order.buy, order.qty));
             self.register_submission((symbol.into(), id));
         } else if unknown && order.sending {
             self.recovery.unknown.insert(symbol.into());
@@ -480,7 +470,8 @@ impl Resident {
             .as_mut()
             .ok_or_else(|| runtime("期货执行上下文已结束"))?;
         if advance {
-            if !plan.legs.front().is_some_and(|leg| leg.2 == position) {
+            if task.reservation.is_some() || !plan.legs.front().is_some_and(|leg| leg.2 == position)
+            {
                 return Err(runtime("开平持仓尚未确认，停止后续下单"));
             }
             plan.legs.pop_front();
@@ -495,6 +486,12 @@ impl Resident {
 
     pub fn ready_for_opening(&self) -> bool {
         self.interruption().is_none()
+            && self.session.idle()
+            && self.account.readable(None)
+            && self.session.execution.symbols.iter().all(|(symbol, task)| {
+                task.phase_target
+                    .is_none_or(|goal| self.net(symbol).is_ok_and(|q| same(q, goal)))
+            })
             && self.recovery.pending.is_empty()
             && self.recovery.unknown.is_empty()
             && !self.channels.blocked()
@@ -503,7 +500,7 @@ impl Resident {
                 .execution
                 .symbols
                 .values()
-                .all(|task| task.reservation.is_none() && task.confirmed != Some(false))
+                .all(|task| task.reservation.is_none())
     }
 
     pub fn unchanged(&self, symbol: &str, target: f64) -> bool {

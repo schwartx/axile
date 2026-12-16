@@ -5,6 +5,7 @@ use crate::{
 };
 use std::collections::{HashMap, HashSet};
 
+pub type Payload = Box<dyn std::any::Any + Send + Sync>;
 pub type Identity = (String, String, String);
 pub type Price = (f64, f64, Option<String>);
 pub type BalanceUpdate = (String, f64, Option<f64>);
@@ -13,18 +14,32 @@ pub type BalanceUpdate = (String, f64, Option<f64>);
 pub struct Channels {
     exchange: HashMap<Identity, String>,
     ambiguous: HashSet<Identity>,
-    pub restored: HashSet<String>,
-    pub unresolved: HashSet<Identity>,
+    // 按完整身份保留待关联的 SDK 行和回执，绑定层负责解释原生对象。
+    pub unresolved: HashMap<Identity, Payload>,
+    // 上次落盘的回执和本连接是否重新观测到它，跨连接不能沿用旧确认。
+    restored: HashMap<String, (Payload, bool)>,
     wallet: HashMap<String, f64>,
-    balance: f64,
     pub timestamp: i64,
-    pub prices: HashMap<String, Price>,
-    pub sent: HashMap<String, (Option<Price>, Option<f64>, bool, bool)>,
+    pub prices: HashMap<String, crate::valuation::CtpMarket>,
+    pub stock_ticks: HashMap<String, (f64, f64, String)>,
     pub marks: HashMap<String, (f64, i64)>,
     pub day: String,
 }
 
 impl Channels {
+    pub fn restore(&mut self, facts: impl Iterator<Item = (String, Payload)>) {
+        self.restored = facts.map(|(id, fact)| (id, (fact, false))).collect();
+    }
+    pub fn submission(&self, id: &str) -> Option<&Payload> {
+        self.restored.get(id).map(|(fact, _)| fact)
+    }
+    pub fn reported(&mut self, id: &str, fact: Option<Payload>) {
+        if let Some(updated) = fact {
+            self.restored.insert(id.into(), (updated, true));
+        } else {
+            self.restored.remove(id);
+        }
+    }
     pub fn associate(&mut self, key: Identity, id: String) -> bool {
         if self.exchange.get(&key).is_some_and(|old| old != &id) {
             self.ambiguous.insert(key);
@@ -39,54 +54,51 @@ impl Channels {
             self.ambiguous.contains(key),
         )
     }
-    pub fn pending(&mut self, key: Identity, pending: bool) {
-        if pending {
-            self.unresolved.insert(key);
-        } else {
-            self.unresolved.remove(&key);
-        }
-    }
     pub fn blocked(&self) -> bool {
-        !self.restored.is_empty() || !self.ambiguous.is_empty() || !self.unresolved.is_empty()
-    }
-    pub fn price(
-        &mut self,
-        symbol: String,
-        day: String,
-        snapshot: Option<Price>,
-        quote: Option<Price>,
-        closed: bool,
-        limit: f64,
-        fresh: bool,
-    ) -> Option<Price> {
-        if self.day != day {
-            self.prices.clear();
-            self.day = day;
-        }
-        let current = self.prices.get(&symbol);
-        let mut last = current;
-        if !fresh {
-            if let Some(base) = snapshot
-                .as_ref()
-                .filter(|p| p.1 <= limit && last.is_none_or(|old| p.1 > old.1))
-            {
-                last = Some(base)
-            }
-        }
-        if let Some(q) = quote.as_ref().filter(|q| {
-            fresh || (closed && q.1 > 0. && q.1 <= limit && last.is_none_or(|old| q.1 >= old.1))
-        }) {
-            last = Some(q)
-        }
-        let price = last.cloned()?;
-        if current != Some(&price) {
-            self.prices.insert(symbol, price.clone());
-        }
-        (closed || fresh).then_some(price)
+        self.restored.values().any(|(_, reported)| !reported)
+            || !self.ambiguous.is_empty()
+            || !self.unresolved.is_empty()
     }
 }
 
 impl Resident {
+    pub fn ctp_order_fields(&self, key: &crate::resident::Key) -> LedgerResult<Option<String>> {
+        let Some(order) = self.session.get(key) else {
+            return Ok(None);
+        };
+        let mut attrs = crate::activity::attributes(&order.extra.0)?;
+        attrs.retain(|k, _| {
+            matches!(
+                k.as_str(),
+                "front_id"
+                    | "session_id"
+                    | "order_ref"
+                    | "order_sys_id"
+                    | "exchange_id"
+                    | "offset_flag"
+            )
+        });
+        Ok(Some(serde_json::Value::Object(attrs).to_string()))
+    }
+    pub fn stock_tick(&mut self, symbol: String, price: f64, timestamp: f64, stamp: String) {
+        if price.is_finite()
+            && price > 0.
+            && self
+                .account
+                .live
+                .as_ref()
+                .is_some_and(|live| !live.indices(&symbol).is_empty())
+            && self
+                .channels
+                .stock_ticks
+                .get(&symbol)
+                .is_none_or(|t| timestamp >= t.1)
+        {
+            self.channels
+                .stock_ticks
+                .insert(symbol, (price, timestamp, stamp));
+        }
+    }
     pub fn wallet_snapshot(
         &mut self,
         wallet: HashMap<String, f64>,
@@ -102,9 +114,8 @@ impl Resident {
         let installed =
             self.sync_wallet(balance, rows, Some(cash), None, Some(times), Some(revision))?;
         if installed.is_some() {
-            self.channels.marks.clear();
+            self.account.live.as_mut().unwrap().wallet.snapshot_equity = cash.0;
             self.channels.wallet = wallet;
-            self.channels.balance = balance;
             self.channels.timestamp = 0;
         }
         Ok(installed)
@@ -119,7 +130,13 @@ impl Resident {
         if time < self.channels.timestamp {
             return Ok(false);
         }
-        let mut balance = self.channels.balance;
+        let mut balance = self
+            .account
+            .live
+            .as_ref()
+            .ok_or_else(|| invalid("钱包尚未同步"))?
+            .book()
+            .balance;
         let mut wallet = self.channels.wallet.clone();
         for (asset, value, rate) in updates {
             let delta = value - wallet.get(&asset).copied().unwrap_or_default();
@@ -133,7 +150,6 @@ impl Resident {
         }
         self.sync_wallet(balance, positions, None, order.then_some(time), None, None)?;
         self.channels.wallet = wallet;
-        self.channels.balance = balance;
         self.channels.timestamp = time;
         Ok(true)
     }

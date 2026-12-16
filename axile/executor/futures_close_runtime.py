@@ -90,6 +90,7 @@ class FuturesCloseRuntimeMixin:
             target,
             orders,
             trades,
+            execution=(self.ledger, symbol),
             explicit_error=None if blocked else error,
             explicit_blocked_error=last.error if blocked else None,
             target_reached=reached,

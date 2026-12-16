@@ -5,8 +5,8 @@ use super::{
     resident::{invalid, Key, LedgerResult, Resident},
 };
 
+use crate::activity::Shared;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::Arc;
 
 // 方向、类型、数量、价格、状态、累计成交、均价、创建及更新时间。
 pub type Fields = (String, String, f64, f64, String, f64, f64, String, String);
@@ -15,8 +15,7 @@ pub type FillKey = (String, String, String, String);
 pub type Fill = (String, String, f64, f64, f64);
 
 struct Report {
-    order: Arc<Order>,
-    terminal: bool,
+    order: Shared<Order>,
     missing: bool,
     changed: u64,
 }
@@ -27,9 +26,10 @@ pub struct Execution {
     pub interruption: Option<String>,
     pub owned: HashSet<Key>,
     pub symbols: HashMap<String, crate::execution::SymbolExecution>,
-    pub cancelling: HashMap<Key, (bool, f64)>,
+    pub cancelling: HashMap<Key, f64>,
     pub sending: HashMap<String, usize>,
     pub unclaimed: HashSet<Key>,
+    pub terminal_audits: HashSet<Key>,
 }
 
 impl Execution {
@@ -77,11 +77,11 @@ impl Session {
         }
     }
 
-    pub fn reference(&self, key: &Key) -> Option<Arc<Order>> {
+    pub fn reference(&self, key: &Key) -> Option<Shared<Order>> {
         self.reports.get(key).map(|r| r.order.clone())
     }
-    pub fn get(&self, key: &Key) -> Option<&Order> {
-        self.reports.get(key).map(|r| r.order.as_ref())
+    pub fn get(&self, key: &Key) -> Option<std::sync::RwLockReadGuard<'_, Order>> {
+        self.reports.get(key).map(|r| r.order.read())
     }
 
     pub fn missing(&self, key: &Key) -> bool {
@@ -89,14 +89,16 @@ impl Session {
     }
 
     pub fn is_terminal(&self, key: &Key) -> bool {
-        self.reports.get(key).is_some_and(|r| r.terminal)
+        self.reports
+            .get(key)
+            .is_some_and(|r| r.order.read().terminal())
     }
 
     pub fn known_symbols(&self) -> LedgerResult<Vec<String>> {
         let symbols: std::collections::BTreeSet<_> = self
             .reports
             .iter()
-            .filter(|(_, r)| !r.terminal)
+            .filter(|(_, r)| !r.order.read().terminal())
             .map(|(key, _)| key.0.clone())
             .collect();
         if self.reports.len() > 8192 || symbols.len() > 4096 {
@@ -114,13 +116,15 @@ impl Session {
             .reports
             .iter()
             .filter(|(k, r)| {
-                !r.terminal && (include_missing || !r.missing) && symbol.is_none_or(|s| k.0 == s)
+                !r.order.read().terminal()
+                    && (include_missing || !r.missing)
+                    && symbol.is_none_or(|s| k.0 == s)
             })
             .collect();
         rows.sort_unstable_by_key(|(_, r)| r.changed);
         rows.into_iter()
             .map(|(k, r)| {
-                let mut row = r.order.row(k);
+                let mut row = r.order.read().row(k);
                 if r.missing {
                     row.1 .4 = "状态未知".into();
                 }
@@ -133,7 +137,7 @@ impl Session {
         self.terminal
             .values()
             .skip(self.terminal.len().saturating_sub(512))
-            .map(|k| self.reports[k].order.row(k))
+            .map(|k| self.reports[k].order.read().row(k))
             .collect()
     }
 
@@ -147,9 +151,9 @@ impl Session {
 }
 
 impl Resident {
-    pub fn publish(&mut self, key: Key, order: Order, sampled: String) {
-        let terminal = order.terminal();
-        let order = Arc::new(order);
+    fn publish(&mut self, key: Key, sampled: String) {
+        let order = self.account.orders[&key].clone();
+        let terminal = order.read().terminal();
         let session = &mut self.session;
         session.version += 1;
         session.sampled = sampled;
@@ -159,30 +163,40 @@ impl Resident {
             key.clone(),
             Report {
                 order,
-                terminal,
                 missing: false,
                 changed,
             },
         );
-        if let Some(old) = old.filter(|r| r.terminal) {
+        if let Some(old) = old {
             session.terminal.remove(&old.changed);
         }
         if terminal {
             session.terminal.insert(changed, key);
-            if session.terminal.len() > 4096 {
-                let (_, removed) = session.terminal.pop_first().unwrap();
-                session.reports.remove(&removed);
-                if let Some(task) = session.execution.symbols.get_mut(&removed.0) {
-                    task.active.remove(&removed.1);
-                }
-                self.account.forget_order(&removed);
-            }
+            self.trim_terminal();
+        }
+    }
+
+    pub(crate) fn trim_terminal(&mut self) {
+        let session = &mut self.session;
+        while session.terminal.len() > 4096 {
+            let Some(version) = session.terminal.iter().find_map(|(version, key)| {
+                (!session.execution.owned.contains(key)
+                    && !session.execution.cancelling.contains_key(key))
+                .then_some(*version)
+            }) else {
+                break;
+            };
+            let removed = session.terminal.remove(&version).unwrap();
+            session.reports.remove(&removed);
+            self.account.forget_order(&removed);
         }
     }
 
     pub fn accepts(&self, key: &Key, filled: f64, watermark: Option<u64>) -> bool {
         self.session.reports.get(key).is_none_or(|r| {
-            filled >= r.order.fields.5 && watermark.is_none_or(|w| !r.terminal && r.changed <= w)
+            let order = r.order.read();
+            filled >= order.fields.5
+                && watermark.is_none_or(|w| !order.terminal() && r.changed <= w)
         })
     }
 
@@ -198,14 +212,14 @@ impl Resident {
         session.version += 1;
         let version = session.version;
         session.reports.retain(|key, r| {
-            if r.terminal
+            if r.order.read().terminal()
                 || r.changed > watermark
                 || keys.contains(key)
                 || symbol.is_some_and(|s| key.0 != s)
             {
                 return true;
             }
-            if drop_missing {
+            if drop_missing && !session.execution.owned.contains(key) {
                 self.account.forget_order(key);
                 return false;
             }
@@ -243,7 +257,7 @@ impl Resident {
             return reject;
         }
         let previous = self.session.get(&key);
-        let increased = fields.5 > previous.map_or(0., |r| r.fields.5);
+        let increased = fields.5 > previous.as_ref().map_or(0., |r| r.fields.5);
         let sell = fields.0 == "SELL";
         let closing = if closing.is_some() {
             closing
@@ -260,29 +274,39 @@ impl Resident {
                 None
             }
         };
-        let order = Order::merge(previous, fields, extra)?;
-        let changed = match previous {
+        let order = Order::merge(previous.as_deref(), fields, extra)?;
+        let changed = match previous.as_deref() {
             Some(old) => !order.same(old),
             None => true,
         };
+        let known = previous.is_some();
+        drop(previous);
         let terminal = order.terminal();
-        let fields = &order.fields;
         let revision = self.account.revision;
-        if submitted && fields.4 == "已报" {
-            if previous.is_some() {
+        if submitted && order.fields.4 == "已报" {
+            if known {
                 return reject;
             }
-        } else if fields.4 == "状态未知" {
+            let native = self.account.orders.contains_key(&key);
+            let entity = self.account.entity(&key);
+            let mut o = entity.write();
+            if !native {
+                o.reported = true;
+            }
+            o.update(order);
+        } else if order.fields.4 == "状态未知" {
             if self.session.is_terminal(&key) {
                 return reject;
             }
-        } else if !self.order(
-            key.clone(),
-            fields.2,
-            fields.5,
-            terminal,
-            fields.4 == "已撤销",
-            closing,
+            if known && increased {
+                self.account.invalidate();
+                return reject;
+            }
+            self.account.entity(&key).write().update(order);
+        } else if !self.account.apply_report(
+            &key,
+            order,
+            closing.map(crate::resident::sign),
             queried,
         ) {
             return reject;
@@ -292,7 +316,7 @@ impl Resident {
             && (!terminal || (increased && !(queried && self.account.order_ready(&key))))
             && self.session.execution.external(key.clone());
         if changed || self.session.missing(&key) {
-            self.publish(key, order, sampled);
+            self.publish(key, sampled);
         }
         Ok((true, interrupt))
     }

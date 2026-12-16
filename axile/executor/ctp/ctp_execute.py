@@ -295,7 +295,6 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         self._quote_rejections = {}
         self._quote_diagnostics = QuoteDiagnostics()
         self._quote_calendar = ShinnyTradingCalendar()
-        self._order_keys = {}
         self._option_actions = {}
         self._order_callbacks = []
         self._trade_callbacks = []
@@ -324,9 +323,8 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         self._subscriptions = set()
         self._subscription_acks = set()
         self._subscription_errors = {}
-        self._unassociated_trades = {}
         self._startup_trades = []
-        self._recovery_snapshot = None
+        self._recovery_assets = None
         self._monitoring = False
         self._timeout = 15.0
         self._flow_dir = None
@@ -862,7 +860,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             recorder = self.order_submission_recorder
             if recorder is not None:
                 with self._lock:
-                    self.ledger.ctp_restore(recorder.restore(self._trading_day))
+                    recorder.restore(self._trading_day, self.ledger)
             connection_monitor(self).step("trader_login", "passed", step_details(self, "trader_login"))
             connection_monitor(self).step("settlement", "running")
             self._ensure_settlement_confirmed()
@@ -1587,17 +1585,14 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         )
         connection_monitor(self).step("query_account", "passed", step_details(self, "query_account"))
         quotes, quote_errors = self._position_valuation_quotes(positions)
-        self._recovery_snapshot = {
-            "trading_day": self._trading_day,
-            "assets": account_to_unified(
-                accounts[-1],
-                positions,
-                self._instruments,
-                quotes=quotes,
-                quote_errors=quote_errors,
-                progress=lambda: self._catalog_progress("持仓转换", throttled=True),
-            ),
-        }
+        self._recovery_assets = account_to_unified(
+            accounts[-1],
+            positions,
+            self._instruments,
+            quotes=quotes,
+            quote_errors=quote_errors,
+            progress=lambda: self._catalog_progress("持仓转换", throttled=True),
+        )
 
     def _query_session_rows(self, step, request_name, request):
         """查询并逐阶段校验交易日，让失败归属于实际执行的检查项。"""
@@ -1619,10 +1614,6 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             row, trading_day=self._trading_day, front_id=self._front_id, session_id=self._session_id
         )
         with self._lock:
-            self._order_keys[order.order_id] = {
-                k: order.extra.get(k, "")
-                for k in ("order_ref", "front_id", "session_id", "exchange_id", "order_sys_id")
-            }
             key = (self._trading_day, order.extra.get("exchange_id"), order.extra.get("order_sys_id"))
             if all(key) and not self.ledger.ctp_associate(key, order.order_id):
                 raise CtpRequestError(f"CTP 订单关联有歧义: {key}")
@@ -2469,20 +2460,11 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             "exchange_id": "",
             "order_sys_id": "",
         }
-        self._order_keys[oid] = key
-
-        try:
-            self._call_trader_request(
-                "ReqOrderInsert",
-                r,
-                quote_price=quote_price,
-                replacement=kwargs.get("ctp_replacement"),
-            )
-            if quote_price is not None:
-                price = float(getattr(r, "LimitPrice"))
-        except Exception:
-            self._order_keys.pop(oid, None)
-            raise
+        self._call_trader_request(
+            "ReqOrderInsert", r, quote_price=quote_price, replacement=kwargs.get("ctp_replacement")
+        )
+        if quote_price is not None:
+            price = float(getattr(r, "LimitPrice"))
         return UnifiedOrder.create(
             order_id=oid,
             symbol=symbol,
@@ -2532,7 +2514,6 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
                 self.order_submission_recorder.broker_result(
                     order.order_id, rejected=order.status == OrderStatus.REJECTED, terminal=order.is_completed()
                 )
-            self.ledger.ctp_reported(order.order_id)
 
     def _on_trade(self, row):
         receipt = capture_receipt(self)
@@ -2561,8 +2542,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
     def _hold_trade(self, row, receipt):
         # 原始 SDK 行和采集回执不参与关联判断。
         key = self._native_trade_key(row)
-        self.ledger.ctp_pending(key, True)
-        self._unassociated_trades[key] = row, receipt
+        self.ledger.ctp_hold(key, (row, receipt))
 
     def _record_trade(self, row, receipt):
         """关联、去重、记账与原生发送共用会话锁，交付回调时已释放。"""
@@ -2574,8 +2554,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             self._invalidate_connection(str(exc))
             return None
         key = self._native_trade_key(row)
-        self.ledger.ctp_pending(key, False)
-        self._unassociated_trades.pop(key, None)
+        self.ledger.ctp_release(key)
         return trade if self.record_trade(trade) else None
 
     def record_trade(self, trade: TradeRecord) -> bool:
@@ -2597,7 +2576,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
 
     def _replay_unassociated_trades(self):
         with self._lock:
-            rows = list(self._unassociated_trades.values())
+            rows = self.ledger.ctp_waiting()
         for row, receipt in rows:
             with self._lock:
                 trade = self._record_trade(row, receipt)
@@ -2624,7 +2603,6 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
                 return
             order_id = resolve_insert_reject_order_id(
                 row=row,
-                order_keys=self._order_keys,
                 trading_day=self._trading_day,
                 front_id=self._front_id,
                 session_id=self._session_id,
@@ -2642,11 +2620,8 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
                 lambda: replay_capture.rejection(row, info, source="ctp.reject_mapping", order_id=order_id),
                 receipt=receipt,
             )
-            key = dict(self._order_keys.get(order_id, {}))
-            symbol = str(getattr(row, "InstrumentID", "") or key.get("symbol", "") or "")
-            if not symbol:
-                # 从已登记订单键无法拿 symbol 时，尽量保留可诊断信息。
-                symbol = str(getattr(row, "InstrumentID", "") or "")
+            symbol = str(getattr(row, "InstrumentID", "") or "")
+            key = self._order_fields(symbol, order_id)
             direction = getattr(row, "Direction", None)
             if direction == td.THOST_FTDC_D_Sell:
                 direction_value = OrderDirection.SELL.value
@@ -2724,14 +2699,20 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             return matched
         return None
 
+    def _order_fields(self, symbol, order_id):
+        import json
+
+        raw = self.ledger.ctp_order_fields((symbol, order_id))
+        return json.loads(raw) if raw else {}
+
     @override
     def _cancel_order_impl(self, symbol, order_id):
         validate_instrument(symbol)
         validate_cancel_id(order_id)
-        key = self._order_keys.get(order_id)
+        key = self._order_fields(symbol, order_id)
         if not key:
             self._get_pending_orders_impl(symbol)
-            key = self._order_keys.get(order_id)
+            key = self._order_fields(symbol, order_id)
         if not key:
             raise ValueError(f"找不到订单撤单键: {order_id}")
         r = build_order_cancel(self._config(), symbol=symbol, key=key)

@@ -16,9 +16,7 @@ from axile.executor.models.unified_account_assets import (
     PositionDirection,
     PositionQuantities,
     UnifiedAccountAssets,
-    closeable_volume,
     is_degraded_snapshot_source,
-    position_day_fields,
 )
 from axile.executor.models.unified_order import TradeRecord, UnifiedOrder
 
@@ -45,15 +43,16 @@ class AccountRevisionChanged(RuntimeError):
 
 
 def _position(row: tuple) -> Position:
-    symbol, long, volume, today, cost, frozen = row
+    symbol, long, volume, today, cost, frozen, yesterday, available = row
     return Position(
         symbol=symbol,
         direction=PositionDirection.LONG if long else PositionDirection.SHORT,
         volume=volume,
-        available_volume=closeable_volume(volume, frozen),
+        available_volume=available,
         market_value=None,
         extra={
-            **position_day_fields("long" if long else "short", volume, today),
+            "long_td" if long else "short_td": today,
+            "long_yd" if long else "short_yd": yesterday,
             "position_attributes": {"today_volume": today, "position_cost": cost, "frozen": frozen},
         },
     )

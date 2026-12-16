@@ -59,7 +59,7 @@ def test_trade_before_order_is_retained_blocks_new_orders_and_replayed_once(brok
     executor._on_trade(trade)
     executor._on_trade(trade)
     assert not received
-    assert len(executor._unassociated_trades) == 1
+    assert len(executor.ledger.ctp_waiting()) == 1
     with pytest.raises(CtpRequestError, match="未归属"):
         executor._require_new_order_ready()
     executor._on_order(changed(broker.order, OrderSysID="late", OrderRef="11"))
@@ -76,7 +76,7 @@ def test_ambiguous_mapping_cannot_overwrite_previous_identity(broker):
         executor._remember_order(changed(broker.order, SessionID=9))
     with pytest.raises(CtpRequestError, match="唯一"):
         executor._convert_trade(broker.trade)
-    assert len(executor._unassociated_trades) == 1
+    assert len(executor.ledger.ctp_waiting()) == 1
     with pytest.raises(CtpRequestError, match="歧义"):
         executor._require_new_order_ready()
 

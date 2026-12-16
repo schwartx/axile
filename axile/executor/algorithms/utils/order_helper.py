@@ -274,9 +274,6 @@ def submit_and_track_order(
     offset_flag = kwargs.get("offset_flag")
     tracker.add_order(
         order,
-        direction=direction,
-        target_volume=float(target_volume),
-        current_volume=float(current_volume),
         position_side=position_side if isinstance(position_side, str) else None,
         offset_flag=offset_flag if isinstance(offset_flag, str) else None,
         trade_rule=cast("dict[str, Any] | None", kwargs.get("trade_rule")),

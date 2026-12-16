@@ -34,7 +34,6 @@ def _row_value(row: object | None, name: str, default: object = "") -> object:
 def resolve_insert_reject_order_id(
     *,
     row: object | None,
-    order_keys: Mapping[str, Mapping[str, object]],
     trading_day: str,
     front_id: int,
     session_id: int,
@@ -42,8 +41,7 @@ def resolve_insert_reject_order_id(
 ) -> str | None:
     """用报单错误帧上的 OrderRef 关联稳定订单 ID。
 
-    显式会话字段优先；缺失时使用当前发单会话。完整稳定键用于精确查询
-    ``order_keys``，尚未登记时由跟踪器缓冲早到拒单，绝不跨会话搜索 OrderRef。
+    显式会话字段优先；缺失时使用当前发单会话。尚未登记时由跟踪器缓冲早到拒单，绝不跨会话搜索 OrderRef。
     """
     order_ref = str(_row_value(row, "OrderRef", "") or "").strip()
     if not order_ref:

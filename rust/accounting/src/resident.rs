@@ -4,8 +4,8 @@ use crate::assets::{Basis, BasisRow, Detail, Header};
 use crate::futures::{Quantities as FuturesQuantities, TargetPlan};
 use crate::session::{self, Session};
 use crate::{
-    Account, AccountLedger, ConfirmedFill, Holding, Leg, Mark, Market, Offset, Snapshot, Status,
-    WalletKey, WalletRow,
+    Account, AccountLedger, ConfirmedFill, Holding, Leg, Mark, Market, Offset, Snapshot, WalletKey,
+    WalletRow,
 };
 #[derive(Debug)]
 pub enum Error {
@@ -60,7 +60,16 @@ pub type SnapshotRow = (
     f64,
     bool,
 );
-pub type PositionRow<'a> = (&'a str, bool, f64, Option<f64>, Option<f64>, f64);
+pub type PositionRow<'a> = (
+    &'a str,
+    bool,
+    f64,
+    Option<f64>,
+    Option<f64>,
+    f64,
+    Option<f64>,
+    f64,
+);
 pub type QuoteRow = (Option<f64>, Option<f64>, bool, bool);
 
 // 位置和金额分别打包，Python 只需将这两组数据映射到页面字段。
@@ -75,7 +84,7 @@ pub type Amounts = (
 pub type Marked<'a> = (&'a str, bool, Quantities, Amounts, bool, bool);
 pub type Updates<'a> = (Option<f64>, Vec<(usize, Marked<'a>)>, bool, bool);
 
-fn sign(long: bool) -> i8 {
+pub(crate) fn sign(long: bool) -> i8 {
     if long {
         1
     } else {
@@ -124,19 +133,23 @@ fn snapshot(balance: f64, rows: Vec<SnapshotRow>) -> LedgerResult<AccountLedger>
     Ok(book)
 }
 
-fn marked(leg: &Leg<Holding>, mark: Mark) -> Marked<'_> {
+fn quantities(leg: &Leg<Holding>) -> Quantities {
     let p = &leg.position;
     let frozen = leg.data.frozen_volume().max(0.);
     (
+        p.qty,
+        p.today,
+        p.today.map(|n| p.qty - n),
+        frozen,
+        (p.qty - frozen).max(0.),
+    )
+}
+pub(crate) fn marked(leg: &Leg<Holding>, mark: Mark) -> Marked<'_> {
+    let p = &leg.position;
+    (
         leg.symbol.as_str(),
         leg.sign > 0,
-        (
-            p.qty,
-            p.today,
-            p.today.map(|n| p.qty - n),
-            frozen,
-            (p.qty - frozen).max(0.),
-        ),
+        quantities(leg),
         (
             mark.value,
             p.cost(mark.unit),
@@ -245,7 +258,7 @@ impl Resident {
         rate: f64,
     ) -> LedgerResult<bool> {
         let key = (row.0 .0.clone(), row.1 .0.clone());
-        let id = row.0 .3.clone();
+        let id = (row.0 .2.clone(), row.0 .3.trim().to_owned());
         let fill = (if buy { row.1 .2 } else { -row.1 .2 }, row.1 .3);
 
         let revision = self.account.revision;
@@ -287,7 +300,13 @@ impl Resident {
         let book = snapshot(cash.0, rows)?;
         let accepted = self.account.sync(book, cash.1, traded, confirmed);
         if accepted {
-            self.channels.sent.clear();
+            let live = self.account.live.as_ref().unwrap();
+            self.channels
+                .stock_ticks
+                .retain(|s, _| !live.indices(s).is_empty());
+            self.channels
+                .prices
+                .retain(|s, _| !live.indices(s).is_empty());
         }
         Ok(accepted)
     }
@@ -315,6 +334,7 @@ impl Resident {
             id,
             ..Default::default()
         };
+        self.trim_terminal();
         self.session.fresh_at = None;
     }
 
@@ -657,15 +677,45 @@ impl Resident {
 
     pub fn observe_order(&mut self, row: OrderRow) -> LedgerResult<()> {
         let (key, fields, extra) = row;
+        // 历史查询不允许覆盖柜台实时回报。
+        if let Some(entity) = self.session.reference(&key) {
+            self.session.activity.observe(key, entity);
+            return Ok(());
+        }
         let activity = &mut self.session.activity;
-        let old = activity.orders.get(&key).map(|o| o.as_ref());
-        let order = Order::merge(old, fields, extra)?;
-        activity.observe(key, std::sync::Arc::new(order));
+        let entity = activity.orders.get(&key).cloned().unwrap_or_default();
+        {
+            let mut old = entity.write();
+            if (old.terminal() && !crate::activity::terminal(&fields.4)) || old.fields.5 > fields.5
+            {
+                return Ok(());
+            }
+            let next = Order::merge((old.revision > 0).then_some(&*old), fields, extra)?;
+            old.update(next);
+        }
+        activity.observe(key, entity);
         Ok(())
     }
 
     pub fn observe_trade(&mut self, row: TradeRow, historical: bool) -> LedgerResult<()> {
-        self.session.activity.trade(row, historical)
+        let key = &row.0;
+        let id = key.3.trim().to_owned();
+        let booked = self
+            .account
+            .trades
+            .get(&(key.0.clone(), key.2.clone(), id))
+            .filter(|t| !historical || (t.read().fields.0 == row.1 .0 && t.read().version == 0))
+            .cloned();
+        if let Some(t) = &booked {
+            let order_id = t.read().fields.0.clone();
+            if let Some(o) = self.account.orders.get(&(key.0.clone(), order_id)) {
+                let mut order = o.write();
+                if let Some((k, _)) = order.fills.iter_mut().find(|(_, v)| v.same(t)) {
+                    *k = key.clone();
+                }
+            }
+        }
+        self.session.activity.trade(row, historical, booked)
     }
 
     pub fn reconcile_trades(&self, rows: Vec<TradeRow>, key: Key, since: u64) -> Vec<TradeRow> {
@@ -696,7 +746,7 @@ impl Resident {
             .orders
             .iter()
             .filter(|(k, _)| symbol.is_none_or(|s| s == k.0))
-            .map(|(k, o)| o.row(k))
+            .map(|(k, o)| o.read().row(k))
             .collect();
         let failures = a
             .failures
@@ -795,15 +845,20 @@ impl Resident {
         closing: Option<bool>,
         queried: bool,
     ) -> bool {
-        let status = if canceled {
-            Status::Canceled
+        let mut next = Order::default();
+        next.fields.2 = volume;
+        next.fields.5 = filled;
+        next.fields.4 = if canceled {
+            "已撤销"
         } else if terminal {
-            Status::Closed
+            "已成交"
         } else {
-            Status::Active
-        };
+            "已报"
+        }
+        .into();
+        next.extra.0 = "{}".into();
         self.account
-            .order(key, volume, filled, status, closing.map(sign), queried)
+            .apply_report(&key, next, closing.map(sign), queried)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -893,7 +948,7 @@ impl Resident {
                 continue;
             }
             let qty = leg.position.qty;
-            let available = (qty - leg.data.frozen_volume()).max(0.);
+            let available = quantities(leg).4;
             if leg.sign > 0 {
                 long += qty;
                 free_long += available;
@@ -907,20 +962,31 @@ impl Resident {
 
     /// 品种线程只核对并返回本品种，阶段收尾读取整个账户。
 
+    pub fn held_symbols(&self) -> LedgerResult<std::collections::HashSet<String>> {
+        Ok(self
+            .account
+            .readable_legs(None)
+            .ok_or_else(|| runtime("持仓尚未核清"))?
+            .filter(|leg| leg.position.qty > 0.)
+            .map(|leg| leg.symbol.clone())
+            .collect())
+    }
     pub fn positions(&self, symbol: Option<&str>) -> Option<Vec<PositionRow<'_>>> {
         Some(
             self.account
                 .readable_legs(symbol)?
                 .filter(|leg| leg.position.qty > 0.)
                 .map(|leg| {
-                    let p = &leg.position;
+                    let (volume, today, yesterday, frozen, available) = quantities(leg);
                     (
                         leg.symbol.as_str(),
                         leg.sign > 0,
-                        p.qty,
-                        p.today,
-                        p.cost(leg.data.unit),
-                        leg.data.frozen_volume(),
+                        volume,
+                        today,
+                        leg.position.cost(leg.data.unit),
+                        frozen,
+                        yesterday,
+                        available,
                     )
                 })
                 .collect(),

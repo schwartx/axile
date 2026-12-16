@@ -14,6 +14,7 @@ from loguru import logger
 
 from axile.common.serialization import copy_data
 from axile.executor.algorithms.utils.clock import clock_now_ms
+from axile.server._native._simulation import AccountLedger
 
 
 @dataclass(kw_only=True)
@@ -60,18 +61,20 @@ class OrderSubmissionRecorder:
         self.source = source
         self._sink = sink
         self._load_pending = load_pending
-        self._restored: dict[str, OrderSubmissionFact] = {}
+        self._ledger: AccountLedger | None = None
         self._lock = RLock()
         self._requests: OrderedDict[int, OrderSubmissionFact] = OrderedDict()
         self._orders: dict[str, int] = {}
 
-    def restore(self, trading_day: str) -> set[str]:
+    def restore(self, trading_day: str, ledger: AccountLedger | None = None) -> set[str]:
         """登录后仅按完整订单身份恢复，因为重启后原生请求编号会重复。"""
         if self._load_pending is None:
             return set()
         with self._lock:
-            self._restored = {fact.order_id: fact for fact in self._load_pending(trading_day)}
-            return set(self._restored)
+            self._ledger = ledger if ledger is not None else AccountLedger()
+            facts = {fact.order_id: fact for fact in self._load_pending(trading_day)}
+            self._ledger.ctp_restore(facts)
+            return set(facts)
 
     def submit(
         self,
@@ -133,13 +136,9 @@ class OrderSubmissionRecorder:
         with self._lock:
             status = "rejected" if rejected else "acknowledged"
             changes = dict(broker_status=status, error_id=error_id, terminal=terminal or rejected)
-            restored = self._restored.get(order_id)
-            if restored is not None:
-                updated = self._save_update(restored, **changes)
-                if updated.terminal:
-                    del self._restored[order_id]
-                else:
-                    self._restored[order_id] = updated
+            if self._ledger is not None and (data := self._ledger.ctp_submission(order_id)) is not None:
+                updated = self._save_update(data, **changes)
+                self._ledger.ctp_reported(order_id, None if updated.terminal else updated)
                 return
             request_id = self._orders.get(order_id)
             if request_id is not None:

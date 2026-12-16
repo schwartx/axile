@@ -9,6 +9,9 @@ pub type WalletKey = (String, Option<bool>);
 pub(crate) struct Wallet {
     pub(crate) latest: HashMap<WalletKey, i64>,
     pub(crate) pending_profit: bool,
+    // 用户流绝对余额到达前的已实现盈亏，不能并入下一次余额增量。
+    pub(crate) realized: f64,
+    pub(crate) snapshot_equity: f64,
     projected_at: HashMap<WalletKey, i64>,
     ahead: HashMap<(WalletKey, i64), f64>,
 }
@@ -94,6 +97,7 @@ impl LiveLedger {
         }
         self.book.balance = balance;
         self.wallet.pending_profit = false;
+        self.wallet.realized = 0.;
         self.cache.clear();
         for (symbol, side, amount, entry, rate) in changes {
             let key = (symbol, side);
@@ -188,7 +192,7 @@ impl LiveLedger {
             basis.map(|v| (old * v + change * price) / next)
         } else {
             if let Some(v) = basis {
-                self.book.balance +=
+                self.wallet.realized +=
                     old.signum() * old.abs().min(change.abs()) * (price - v) * rate;
             } else if rate > 0. {
                 self.wallet.pending_profit = true;

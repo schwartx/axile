@@ -78,12 +78,21 @@ impl Review {
 }
 
 impl Resident {
+    pub fn recover_orders(
+        &mut self,
+        symbol: String,
+        review: &Review,
+    ) -> LedgerResult<(Option<f64>, Positions)> {
+        let result = review.finish()?;
+        if let Some(q) = result.0 {
+            self.recovery.pending.insert(symbol, q);
+        }
+        Ok(result)
+    }
     pub fn begin_cancel(&mut self) -> Vec<Key> {
         let rows = self.session.active(None, true);
-        self.session.execution.cancelling = rows
-            .iter()
-            .map(|(key, f, _)| (key.clone(), (f.0 == "BUY", f.5)))
-            .collect();
+        self.session.execution.cancelling =
+            rows.iter().map(|(key, f, _)| (key.clone(), f.5)).collect();
         rows.into_iter().map(|r| r.0).collect()
     }
     pub fn cancel_deltas(&self) -> HashMap<Key, f64> {
@@ -91,11 +100,19 @@ impl Resident {
             .execution
             .cancelling
             .iter()
-            .filter_map(|(key, (buy, old))| {
+            .filter_map(|(key, old)| {
                 let order = self.session.get(key)?;
                 let delta = order.fields.5 - old;
-                (order.terminal() && delta > 0.)
-                    .then(|| (key.clone(), if *buy { delta } else { -delta }))
+                (order.terminal() && delta > 0.).then(|| {
+                    (
+                        key.clone(),
+                        if order.fields.0 == "BUY" {
+                            delta
+                        } else {
+                            -delta
+                        },
+                    )
+                })
             })
             .collect()
     }
@@ -108,18 +125,71 @@ impl Resident {
         self.cancel_changes(changes, recovered)?;
         Ok(true)
     }
+    fn execution_orders(&self, only: Option<&str>) -> HashMap<String, Vec<Evidence>> {
+        let mut orders = HashMap::<String, Vec<Evidence>>::new();
+        for key in &self.session.execution.owned {
+            if only.is_some_and(|s| key.0 != s) {
+                continue;
+            }
+            if let Some(entity) = self.account.orders.get(key) {
+                orders
+                    .entry(key.0.clone())
+                    .or_default()
+                    .push(entity.read().evidence(key));
+            }
+        }
+        orders
+    }
+    pub fn execution_outcome(
+        &self,
+        symbol: &str,
+        start: f64,
+        final_qty: f64,
+        target: f64,
+    ) -> crate::execution::Outcome {
+        let rows = self
+            .execution_orders(Some(symbol))
+            .remove(symbol)
+            .unwrap_or_default();
+        let baseline = self
+            .session
+            .execution
+            .symbols
+            .get(symbol)
+            .map_or(start, |t| t.baseline);
+        crate::execution::outcome(baseline, final_qty, target, rows, vec![], false)
+    }
+    // 本轮起仓和本轮委托共同决定预计持仓，跨阶段累计；逐笔修正可改变核对结果。
+    pub fn checkpoint_positions(&mut self) -> Positions {
+        let run = &self.session.execution;
+        let orders = self.execution_orders(None);
+        let mut positions = Positions::new();
+        for (symbol, rows) in orders {
+            let Some(task) = run.symbols.get(&symbol) else {
+                continue;
+            };
+            if let Some(q) = confirmed_position(task.baseline, rows, vec![]) {
+                positions.insert(symbol, q);
+            }
+        }
+        self.recovery.pending.extend(positions.clone());
+        positions
+    }
+
     pub fn finish_phase(
         &mut self,
-        rows: Vec<(String, Option<f64>, Option<bool>)>,
-    ) -> LedgerResult<Vec<(f64, Option<bool>)>> {
-        let mut results = Vec::with_capacity(rows.len());
-        for (symbol, expected, prior) in rows {
+        symbols: Vec<String>,
+    ) -> LedgerResult<Vec<(f64, Option<f64>, Option<bool>)>> {
+        let expected = self.checkpoint_positions();
+        let mut results = Vec::with_capacity(symbols.len());
+        for symbol in symbols {
             let net = self.net(&symbol)?;
-            let matched = expected.map(|q| crate::execution::same(net, q)).or(prior);
-            if let Some(task) = self.session.execution.symbols.get_mut(&symbol) {
-                task.confirmed = matched
+            let qty = expected.get(&symbol).copied();
+            let matched = qty.map(|q| crate::execution::same(net, q));
+            if matched == Some(true) {
+                self.recovery.pending.remove(&symbol);
             }
-            results.push((net, matched));
+            results.push((net, qty, matched));
         }
         Ok(results)
     }

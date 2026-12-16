@@ -8,7 +8,6 @@ from math import isfinite
 from typing import Any, cast
 
 from axile.common.logging import LogComponent, bind_log_context
-from axile.common.serialization import copy_data
 from axile.domain.execution import ExecutionEventStatus, ExecutionEventType, ExecutionReasonFamily
 from axile.executor.account_control.exceptions import AccountControlBlockedError
 from axile.executor.algorithms.core.base import ExecutorProtocol
@@ -360,9 +359,6 @@ class OrderTracker:
     def add_order(
         self,
         order: UnifiedOrder,
-        direction: OrderDirection | None = None,
-        target_volume: float = 0,
-        current_volume: float = 0,
         position_side: str | None = None,
         offset_flag: str | None = None,
         trade_rule: dict[str, Any] | None = None,
@@ -378,12 +374,6 @@ class OrderTracker:
         ----------
         order : UnifiedOrder
             需要开始跟踪的订单对象。
-        direction : OrderDirection | None, default=None
-            订单方向；启用追单时会写入追单元数据。缺省时回退到 ``order.direction``。
-        target_volume : float, default=0
-            本轮执行规划的目标持仓量。
-        current_volume : float, default=0
-            提交该订单前的当前持仓量。
         position_side : str | None, default=None
             双向持仓模式下的持仓方向附加参数。
         offset_flag : str | None, default=None
@@ -395,7 +385,7 @@ class OrderTracker:
         submission_deadline : float | None, default=None
             本单追价和市价兜底的绝对截止时间，换单后继续沿用。
         """
-        resolved_direction = direction or _coerce_order_direction(order.direction)
+        resolved_direction = _coerce_order_direction(order.direction)
         resolved_offset = offset_flag
         if resolved_offset is None and isinstance(order.extra, dict):
             raw_offset = order.extra.get("offset_flag")
@@ -403,10 +393,7 @@ class OrderTracker:
         chase_info = None
         if chase_enabled and self.chase_config and resolved_direction:
             chase_info = {
-                "symbol": order.symbol,
-                "direction": resolved_direction,
-                "target_volume": target_volume,
-                "current_volume": current_volume,
+                # 整条换单链以第一张限价单为滑点基准。
                 "original_price": order.price,
                 "reduce_only": reduce_only,
                 "deadline_reprice": ("close" if closing else "open") in self.chase_config.deadline_reprice_scope,
@@ -427,12 +414,7 @@ class OrderTracker:
             if chase_info is not None:
                 self._chase_info[order.order_id] = chase_info
             self.all_done_event.clear()
-            ledger = self.executor.ledger
-            terminal = self._scope.absorb(
-                order.order_id,
-                self._extract_order_candidate_ids(order),
-                ledger if isinstance(ledger, AccountLedger) else None,
-            )
+            terminal = self._scope.absorb(order.order_id, self._extract_order_candidate_ids(order))
 
         if terminal is not None:
             self.on_order_update(decode_order(terminal))
@@ -484,7 +466,7 @@ class OrderTracker:
                 # market fallback 的路径才允许在这里带着 chase_info 继续往后走，
                 # 否则旧单终态会把新单仍需要的追单上下文提前清掉。
                 if fallback_pending_cancel and chase_info is not None:
-                    remaining_volume = self._get_effective_remaining_volume(tracked_order_id, order)
+                    remaining_volume = self._scope.remaining(tracked_order_id)
                     if remaining_volume > 0 and order.extra.get("channel_type") != "ctp":
                         fallback_submission = (order, dict(chase_info))
                         self._fallback_submitting.add(tracked_order_id)
@@ -626,7 +608,7 @@ class OrderTracker:
         """
         with self.lock:
             symbols = [
-                self._chase_info[order_id]["symbol"] for order_id in self.pending_orders if order_id in self._chase_info
+                self.pending_orders[order_id].symbol for order_id in self.pending_orders if order_id in self._chase_info
             ]
         seen: set[str] = set()
         unique: list[str] = []
@@ -1206,9 +1188,10 @@ class OrderTracker:
             and 0 < deadline - now <= self.chase_config.lead_seconds
         )
 
-    def _replacement_price(self, quote: UnifiedPriceData | None, info: dict[str, Any], final: bool) -> float:
+    def _replacement_price(
+        self, quote: UnifiedPriceData | None, info: dict[str, Any], final: bool, direction: OrderDirection
+    ) -> float:
         assert self.chase_config is not None
-        direction = info["direction"]
         if not final:
             return _chase_price(quote, direction, self.chase_config.price_strategy)
         if quote is None or not quote.book_valid:
@@ -1231,14 +1214,14 @@ class OrderTracker:
         self, order_id: str, order: UnifiedOrder, chase_info: dict[str, Any], *, final: bool
     ) -> None:
         assert self.chase_config is not None
-        symbol = chase_info["symbol"]
+        symbol = order.symbol
 
         # 追价前取「可用盘口」：陈旧则刷新行情快照，避免据冻住的 WS 快照追出越点差的 taker 价。
         latest_price = self._usable_price(symbol)
         if latest_price is None:
             return
 
-        new_price = self._replacement_price(latest_price, chase_info, final)
+        new_price = self._replacement_price(latest_price, chase_info, final, OrderDirection(order.direction))
         if new_price <= 0 or new_price == order.price or self._submission_expired(chase_info):
             return
 
@@ -1310,18 +1293,18 @@ class OrderTracker:
         self, order_id: str, order: UnifiedOrder, chase_info: dict[str, Any], *, final: bool
     ) -> None:
         assert self.chase_config is not None
-        symbol = chase_info["symbol"]
-        direction = chase_info["direction"]
+        symbol = order.symbol
+        direction = OrderDirection(order.direction)
         # 剩余量必须在撤单确认之后再算：确认前的快照默认「旧单已死」，
         # 而撤单生效前旧单仍可能继续成交，据此下单会多挂。
-        order = self._latest_known_order(order_id, order)
+        order = self._latest_known_order(order_id)
         if final and order.status != OrderStatus.CANCELED:
             return
-        remaining_volume = self._get_effective_remaining_volume(order_id, order)
+        remaining_volume = self._scope.remaining(order_id)
         if remaining_volume > 0 and not self._submission_expired(chase_info):
             # 撤单确认可能耗时并接收新行情；换单必须重新定价并携带实际报价证据。
             latest_price = clone_price_data(self._usable_price(symbol))
-            new_price = self._replacement_price(latest_price, chase_info, final)
+            new_price = self._replacement_price(latest_price, chase_info, final, OrderDirection(order.direction))
             if new_price <= 0:
                 message = (
                     "到期改报：撤单后盘口不符合价格条件" if final else "追单失败：撤单确认后行情不可用或追单价格缺失"
@@ -1402,7 +1385,7 @@ class OrderTracker:
                     continue
 
                 info = self._chase_info[order_id]
-                symbol = info["symbol"]
+                symbol = order.symbol
 
                 if self._submission_expired(info) or info.get("reprice_attempted"):
                     continue
@@ -1421,7 +1404,7 @@ class OrderTracker:
                 if latest_price is None:
                     continue
 
-                direction = info["direction"]
+                direction = OrderDirection(order.direction)
 
                 price = _chase_price(latest_price, direction, self.chase_config.price_strategy)
                 if price <= 0 or not isfinite(order.price):
@@ -1521,9 +1504,9 @@ class OrderTracker:
         for order_id, order, chase_info in orders_to_fallback:
             if self._submission_expired(chase_info):
                 continue
-            symbol = chase_info["symbol"]
-            direction = chase_info["direction"]
-            remaining_volume = self._get_effective_remaining_volume(order_id, order)
+            symbol = order.symbol
+            direction = OrderDirection(order.direction)
+            remaining_volume = self._scope.remaining(order_id)
 
             if remaining_volume <= 0:
                 with self.lock:
@@ -1547,7 +1530,7 @@ class OrderTracker:
                 if order.extra.get("channel_type") == "ctp" and self._await_cancel_confirmed(
                     order_id, deadline=chase_info.get("submission_deadline")
                 ):
-                    terminal = self._latest_known_order(order_id, order)
+                    terminal = self._latest_known_order(order_id)
                     if terminal.status == OrderStatus.CANCELED:
                         self._submit_market_fallback_order(terminal, chase_info)
             except CancelNotAllowedError as exc:
@@ -1591,9 +1574,9 @@ class OrderTracker:
             self._fallback_submitting.add(order_id)
             self.all_done_event.clear()
         try:
-            symbol = chase_info["symbol"]
-            direction = chase_info["direction"]
-            remaining = self._get_effective_remaining_volume(order_id, completed_order)
+            symbol = completed_order.symbol
+            direction = OrderDirection(completed_order.direction)
+            remaining = self._scope.remaining(order_id)
             submitted = 0.0
             if remaining <= 0 or self._submission_expired(chase_info):
                 return
@@ -1639,7 +1622,6 @@ class OrderTracker:
                     submitted += chunk
                     self.add_order(
                         market_order,
-                        direction=direction,
                         position_side=chase_info.get("position_side"),
                         offset_flag=chase_info.get("offset_flag"),
                         trade_rule=chase_info.get("trade_rule"),
@@ -1709,11 +1691,11 @@ class OrderTracker:
         if price_data is None:
             return False
 
-        original_price = float(chase_info.get("original_price", completed_order.price))
+        original_price = float(chase_info["original_price"])
         if original_price <= 0:
             return False
 
-        direction = chase_info["direction"]
+        direction = OrderDirection(completed_order.direction)
         reference_price = (
             (price_data.asks[0][0] if price_data.asks else 0.0)
             if direction == OrderDirection.BUY
@@ -1777,7 +1759,7 @@ class OrderTracker:
             filled, remaining = budget
             kwargs["ctp_replacement"] = (order.order_id, filled)
             return remaining
-        return self._get_effective_remaining_volume(order.order_id, order)
+        return self._scope.remaining(order.order_id)
 
     def _await_cancel_confirmed(self, order_id: str, *, deadline: float | None = None) -> bool:
         """只在算法线程等待回调，撤单请求受理并不代表原单已终结。"""
@@ -1798,46 +1780,23 @@ class OrderTracker:
                 return False
             self.clock.sleep(min(0.05, max(0.0, confirmation_deadline - self.clock.time())))
 
-    def _latest_known_order(self, order_id: str, fallback: UnifiedOrder) -> UnifiedOrder:
-        """
-        返回该订单当前已知的最新快照.
-
-        Parameters
-        ----------
-        order_id : str
-            订单标识。
-        fallback : UnifiedOrder
-            未找到最新快照时返回的回退对象。
-
-        Returns
-        -------
-        UnifiedOrder
-            终态快照优先，其次为仍在跟踪的快照，最后回退到入参。
-
-        Notes
-        -----
-        撤单确认期间旧单可能又有成交，用确认后的快照计算剩余量才不会多挂。
-        """
+    def _latest_known_order(self, order_id: str) -> UnifiedOrder:
         with self.lock:
-            completed = self.completed_orders.get(order_id)
-            if completed is not None:
-                return completed
-            pending = self.pending_orders.get(order_id)
-            if pending is not None:
-                return pending
-        return fallback
-
-    def _get_effective_remaining_volume(self, order_id: str, order: UnifiedOrder) -> float:
-        """返回用于追单/兜底决策的有效剩余量."""
-        return self._scope.remaining(order_id)
+            return decode_order(self._scope.get(order_id, False))
 
     def _buffer_early_order_update(self, order: UnifiedOrder) -> None:
         if self._matches_tracker_symbol(order.symbol) and (ids := self._extract_order_candidate_ids(order)):
-            self._scope.buffer_order(ids, order_row(order))
+            ledger = self.executor.ledger
+            if not isinstance(ledger, AccountLedger) or not self._scope.buffer_link(
+                ledger, ids, (order.symbol, order.order_id)
+            ):
+                self._scope.buffer_order(ids, order_row(order))
 
     def _buffer_early_trade_record(self, trade: TradeRecord) -> None:
         if self._matches_tracker_symbol(trade.symbol) and (ids := self._extract_trade_order_ids(trade)):
-            self._scope.buffer_trade(ids, trade_row(trade))
+            ledger = self.executor.ledger
+            if not isinstance(ledger, AccountLedger) or not self._scope.buffer_fill(ledger, ids, trade_key(trade)):
+                self._scope.buffer_trade(ids, trade_row(trade))
 
     def _matches_tracker_symbol(self, symbol: str | None) -> bool:
         """只缓存当前 tracker 所属 symbol 的早到事件."""
@@ -1977,10 +1936,6 @@ class OrderTracker:
             f"pending={summary['pending_orders']}"
         )
 
-    def _position_order(self, order: UnifiedOrder) -> UnifiedOrder:
-        filled = self._scope.filled(order.order_id)
-        return copy_data(order, update={"filled_volume": filled}) if filled > order.filled_volume else order
-
     def plan_slice(self, buy: bool, target: float, limit: float, directional: bool):
         from axile.executor.algorithms.utils.trading import require_position
 
@@ -1992,6 +1947,12 @@ class OrderTracker:
         return self._scope.plan_simulated_slice(require_position(self.executor), self.start_volume, intent)
 
     def prepare_order(self, current: float, request: tuple, skip: set[str] | None):
+        run = getattr(self.executor, "_account_execution", None)
+        # 同一开平腿拆出的后续子单沿用该腿起点，避免已成交子单重复扣减。
+        if not skip and isinstance(run, str) and isinstance(self.executor.ledger, AccountLedger):
+            return self._scope.prepare_live_order(
+                self.executor.ledger, self.executor.symbol, run, self.start_volume, request
+            )
         return self._scope.prepare_order(self.start_volume, current, request, skip or set())
 
     def position_checkpoint(self, start: float) -> tuple[float | None, list[UnifiedOrder]]:
@@ -2002,9 +1963,12 @@ class OrderTracker:
     def get_all_orders(self, *, for_position: bool = False) -> list[UnifiedOrder]:
         """读取订单回报；仓位核对时同时计入已归属本单的成交明细。"""
         with self.lock:
-            all_orders = list(self.completed_orders.values())
-            all_orders.extend(self.pending_orders.values())
-            return [self._position_order(order) for order in all_orders] if for_position else all_orders
+            orders = []
+            for key in (*self.completed_orders, *self.pending_orders):
+                order = decode_order(self._scope.get(key, for_position))
+                order.extra.update(self._annotations.get(key, {}))
+                orders.append(order)
+            return orders
 
     def get_order_trades(self, order_id: str) -> list[TradeRecord]:
         """获取指定订单已跟踪的成交明细."""

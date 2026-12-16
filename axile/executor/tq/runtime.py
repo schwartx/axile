@@ -145,8 +145,7 @@ class TQRuntime:
         self._notifications: set[str] = set()
         self._disconnected_connections: set[str] = set()
         self._disconnected_market_connections: set[str] = set()
-        self._orders: dict[str, dict[str, object]] = {}
-        self._trades: dict[str, dict[str, object]] = {}
+        self._sdk_keys: dict[str, set[str]] = {"order": set(), "trade": set()}
         self._thread = threading.Thread(target=self._run, name="axile-tqsdk-runtime", daemon=True)
         self._thread.start()
         if wait_for_startup:
@@ -508,39 +507,43 @@ class TQRuntime:
                 self._publish_quote(state)
         if self._market_only:
             return
-        for kind, getter_name, previous in (
-            ("order", "get_order", self._orders),
-            ("trade", "get_trade", self._trades),
-        ):
-            getter = getattr(api, getter_name, None)
-            if not callable(getter):
-                continue
-            self._pump_collection(getter, kind, previous, reset)
+        for kind in ("order", "trade"):
+            getter = getattr(api, "get_" + kind, None)
+            if callable(getter):
+                self._pump_collection(getter, kind, is_changing, reset)
 
-    def _pump_collection(self, getter, kind: str, previous: dict[str, dict[str, object]], reset: bool) -> None:
+    def _pump_collection(self, getter, kind: str, is_changing, reset: bool) -> None:
+        previous = self._sdk_keys[kind]
         receipt = recording.capture_receipt(self.replay_owner)
         token = None
         try:
             rows = getter()
             if not isinstance(rows, Mapping):
                 return
-            replacing = kind == "order" and self.synchronized and (reset or previous.keys() - rows.keys())
+            keys = {str(k) for k in rows if not str(k).startswith("_")}
+            replacing = kind == "order" and self.synchronized and (reset or bool(previous - keys))
             if replacing:
                 token = replay.begin_query(self.replay_owner, receipt, [])
-            current = {str(key): snapshot_entity(value) for key, value in rows.items() if not str(key).startswith("_")}
-            for key, value in current.items():
-                if previous.get(key) != value:
-                    self._emit(kind, value, receipt=receipt)
+            current = []
+            for key, value in rows.items():
+                if str(key) not in keys:
+                    continue
+                changed = reset or str(key) not in previous or is_changing(value)
+                if changed or replacing:
+                    row = snapshot_entity(value)
+                    if changed:
+                        self._emit(kind, row, receipt=receipt)
+                    if replacing:
+                        current.append(row)
             if replacing:
                 self._emit(
                     "orders.reset",
-                    {"rows": list(current.values())},
+                    {"rows": current},
                     receipt=receipt,
                     token=token,
                     synchronized=self.synchronized,
                 )
-            previous.clear()
-            previous.update(current)
+            self._sdk_keys[kind] = keys
         finally:
             recording.finish_query(self.replay_owner, token)
 

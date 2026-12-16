@@ -110,7 +110,8 @@ impl Basis {
     }
 }
 
-pub type Quote = (f64, Option<f64>, String);
+pub type Quote = (f64, Option<f64>, String, f64);
+pub type QuoteWindow = (f64, f64, f64, f64);
 pub type Selected = HashMap<String, (Option<f64>, Option<String>)>;
 pub type Estimate<'a> = (
     f64,
@@ -127,25 +128,40 @@ impl Resident {
         stock: bool,
         closed: bool,
         quotes: HashMap<String, Quote>,
+        window: QuoteWindow,
     ) -> LedgerResult<Option<Estimate<'_>>> {
         let Some(basis) = self.session.basis.as_ref().filter(|_| self.valid()) else {
             return Ok(None);
         };
         let (base, time, prices) = basis.prices(stock)?;
+        let (observed, now, max_age, future) = window;
         let mut inputs = HashMap::new();
         let mut selected = HashMap::new();
         for symbol in self.symbols() {
             let mut price = prices.get(symbol).copied().flatten();
             let mut unit = None;
             let mut stamp = None;
-            if let Some((last, multiple, updated)) = quotes.get(symbol) {
-                if *last > 0. && last.is_finite() {
+            let quote = if stock {
+                self.channels
+                    .stock_ticks
+                    .get(symbol)
+                    .map(|(price, timestamp, stamp)| (price, None, stamp, *timestamp))
+            } else {
+                quotes.get(symbol).map(|(p, m, s, t)| (p, *m, s, *t))
+            };
+            if let Some((last, multiple, updated, timestamp)) = quote {
+                let age = now - timestamp / 1000.;
+                if *last > 0.
+                    && last.is_finite()
+                    && timestamp >= observed
+                    && (closed || (timestamp > 0. && (-future..=max_age).contains(&age)))
+                {
                     price = Some(if stock && price != Some(*last) {
                         f64::from(*last as f32)
                     } else {
                         *last
                     });
-                    unit = *multiple;
+                    unit = multiple;
                     stamp = Some(updated.clone());
                 }
             }

@@ -1,10 +1,37 @@
-//! 连接级历史。实时回报和历史视图共享不可变委托，单独查询历史不参与记账。
+//! 连接级历史。实时回报和历史视图共享可更新的实体，单独查询历史不参与记账。
 use crate::resident::{invalid, Key, LedgerResult};
 use crate::session::{Fields, Fill, FillKey};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::Hash;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
+
+// 连接、历史窗口和算法的生命周期不同，更新实体时不替换句柄。
+pub struct Shared<T>(Arc<RwLock<T>>);
+impl<T> Clone for Shared<T> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+impl<T> Shared<T> {
+    pub fn new(value: T) -> Self {
+        Self(Arc::new(RwLock::new(value)))
+    }
+    pub fn read(&self) -> RwLockReadGuard<'_, T> {
+        self.0.read().unwrap()
+    }
+    pub fn write(&self) -> RwLockWriteGuard<'_, T> {
+        self.0.write().unwrap()
+    }
+    pub fn same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+impl<T: Default> Default for Shared<T> {
+    fn default() -> Self {
+        Self::new(T::default())
+    }
+}
 
 pub const LIMIT: usize = 2000;
 pub type Extra = (String, Option<String>);
@@ -111,7 +138,14 @@ pub fn terminal(status: &str) -> bool {
     matches!(status, "已成交" | "已撤销" | "已拒绝" | "已过期")
 }
 
+#[derive(Default)]
 pub struct Order {
+    pub(crate) close: Option<i8>,
+    pub(crate) submitted: bool,
+    pub(crate) replaced: f64,
+    pub(crate) reported: bool,
+    pub(crate) fills: Vec<(FillKey, Shared<Trade>)>,
+    pub(crate) revision: u64,
     pub fields: Fields,
     pub extra: Extra,
 }
@@ -125,9 +159,78 @@ impl Order {
                 fields.6 = previous.fields.6;
             }
         }
-        Ok(Self { fields, extra })
+        Ok(Self {
+            fields,
+            extra,
+            ..Default::default()
+        })
     }
 
+    pub fn update(&mut self, next: Self) {
+        if self.fields.7.is_empty() {
+            self.fields.7 = next.fields.7.clone();
+        }
+        let created = std::mem::take(&mut self.fields.7);
+        self.fields = next.fields;
+        self.fields.7 = created;
+        self.extra = next.extra;
+        self.revision += 1;
+    }
+    pub fn attach(&mut self, key: FillKey, t: Shared<Trade>) -> bool {
+        for (k, old) in &mut self.fills {
+            if old.same(&t) {
+                return false;
+            }
+            let matches = if !key.3.trim().is_empty() && !k.3.trim().is_empty() {
+                k.2 == key.2
+                    && k.3.trim() == key.3.trim()
+                    && (k.1 == key.1 || k.1.is_empty() || key.1.is_empty())
+            } else {
+                let a = old.read();
+                let b = t.read();
+                a.fields.1 == b.fields.1 && a.fields.2 == b.fields.2 && a.fields.3 == b.fields.3
+            };
+            if matches {
+                if t.read().booked && !old.read().booked {
+                    *old = t;
+                    *k = key;
+                    self.revision += 1;
+                } else if old.read().booked && old.read().fields.3 == 0. {
+                    let detail = t.read();
+                    let mut booked = old.write();
+                    if detail.fields.2 == booked.fields.2 && detail.fields.0 == booked.fields.0 {
+                        booked.fields = detail.fields.clone();
+                        booked.extra = detail.extra.clone();
+                        *k = key;
+                        self.revision += 1;
+                    }
+                }
+                return false;
+            }
+        }
+        self.fills.push((key, t));
+        self.revision += 1;
+        true
+    }
+    pub fn traded(&self) -> f64 {
+        self.fills.iter().map(|(_, t)| t.read().fields.2).sum()
+    }
+    pub fn effective(&self) -> f64 {
+        self.fields.5.max(self.traded())
+    }
+    pub fn evidence(&self, key: &Key) -> crate::execution::Evidence {
+        (
+            key.0.clone(),
+            key.1.clone(),
+            self.fields.0.clone(),
+            self.fields.2,
+            self.effective(),
+            self.fields.4.clone(),
+        )
+    }
+    pub fn remaining(&self) -> f64 {
+        (self.fields.2 - self.effective()).max(0.)
+    }
     pub fn same(&self, old: &Self) -> bool {
         self.fields == old.fields && self.extra == old.extra
     }
@@ -141,6 +244,8 @@ impl Order {
 }
 
 pub struct Trade {
+    pub(crate) booked: bool,
+    pub(crate) delivered: bool,
     pub fields: Fill,
     pub extra: Extra,
     pub version: u64,
@@ -154,8 +259,8 @@ impl Trade {
 
 #[derive(Default)]
 pub struct Activity {
-    pub orders: Recent<Key, Arc<Order>>,
-    trades: Recent<FillKey, Arc<Trade>>,
+    pub orders: Recent<Key, Shared<Order>>,
+    trades: Recent<FillKey, Shared<Trade>>,
     pub failures: Recent<String, Failure>,
     pub queries: HashMap<String, Query>,
     pub version: u64,
@@ -164,22 +269,19 @@ pub struct Activity {
 }
 
 impl Activity {
-    pub fn fills_since(&self, order: &Key, since: u64) -> Vec<(FillKey, Arc<Trade>)> {
+    pub fn fills_since(&self, order: &Key, since: u64) -> Vec<(FillKey, Shared<Trade>)> {
         self.trades
             .iter()
-            .filter(|(k, t)| t.version > since && k.0 == order.0 && t.fields.0 == order.1)
+            .filter(|(k, t)| {
+                t.read().version > since && k.0 == order.0 && t.read().fields.0 == order.1
+            })
             .map(|(k, t)| (k.clone(), t.clone()))
             .collect()
     }
-    pub fn reference(&self, key: &FillKey) -> Option<Arc<Trade>> {
+    pub fn reference(&self, key: &FillKey) -> Option<Shared<Trade>> {
         self.trades.get(key).cloned()
     }
-    pub fn observe(&mut self, key: Key, order: Arc<Order>) {
-        if let Some(old) = self.orders.get(&key) {
-            if (old.terminal() && !order.terminal()) || old.fields.5 > order.fields.5 {
-                return;
-            }
-        }
+    pub fn observe(&mut self, key: Key, order: Shared<Order>) {
         self.dropped |= self.orders.put(key, order, LIMIT);
     }
 
@@ -187,11 +289,14 @@ impl Activity {
         &mut self,
         (key, mut fields, mut extra): TradeRow,
         historical: bool,
+        booked: Option<Shared<Trade>>,
     ) -> LedgerResult<()> {
         if key.3.is_empty() || fields.2 <= 0. {
             return Ok(());
         }
-        if let Some(old) = self.trades.get(&key) {
+        let previous = self.trades.get(&key);
+        if let Some(old) = previous {
+            let old = old.read();
             if historical {
                 return Ok(());
             }
@@ -208,15 +313,25 @@ impl Activity {
         }
         self.version += 1;
         let version = if historical { 0 } else { self.version };
-        self.dropped |= self.trades.put(
-            key,
-            Arc::new(Trade {
-                fields,
-                extra,
+        let entity = booked.or_else(|| previous.cloned()).unwrap_or_else(|| {
+            Shared::new(Trade {
+                fields: fields.clone(),
+                extra: extra.clone(),
                 version,
-            }),
-            LIMIT,
-        );
+                booked: false,
+                delivered: false,
+            })
+        });
+        {
+            let mut t = entity.write();
+            if t.booked && (t.fields.0 != fields.0 || t.fields.2 != fields.2) {
+                return Ok(());
+            }
+            t.fields = fields;
+            t.extra = extra;
+            t.version = version;
+        }
+        self.dropped |= self.trades.put(key, entity, LIMIT);
         Ok(())
     }
 
@@ -235,6 +350,7 @@ impl Activity {
             insert(row);
         }
         for (key, trade) in self.trades.iter() {
+            let trade = trade.read();
             if trade.version > since
                 && (indexes.contains_key(key) || (key.0 == order.0 && trade.fields.0 == order.1))
             {
@@ -264,7 +380,7 @@ impl Activity {
         self.trades
             .iter()
             .filter(|(k, _)| symbol.is_none_or(|s| s == k.0))
-            .map(|(k, t)| t.row(k))
+            .map(|(k, t)| t.read().row(k))
             .collect()
     }
 }
@@ -305,6 +421,7 @@ impl Activity {
         }
         let mut totals = HashMap::<AverageKey, (f64, f64)>::new();
         for (key, t) in self.trades.iter() {
+            let t = t.read();
             let k = average_key(&key.0, &t.fields.0, &attributes(&t.extra.0)?);
             let entry = totals.entry(k).or_default();
             entry.0 += t.fields.2;

@@ -23,7 +23,6 @@ impl Default for Market {
 
 #[derive(Default)]
 pub(crate) struct Cached {
-    market: Market,
     mark: Option<Mark>,
     changed: bool,
 }
@@ -39,6 +38,7 @@ pub struct LiveLedger {
     pub(crate) projected: bool,
     // 按持仓顺序保存。换基准前即使清仓也保留对应的已实现价差。
     pub(crate) cache: Vec<Cached>,
+    markets: HashMap<String, Market>,
 }
 
 impl LiveLedger {
@@ -52,6 +52,7 @@ impl LiveLedger {
             traded,
             projected: false,
             cache: Vec::new(),
+            markets: HashMap::new(),
         }
     }
 
@@ -64,6 +65,7 @@ impl LiveLedger {
         self.projected = false;
         self.frozen.clear();
         self.cache.clear();
+        self.markets.clear();
     }
 
     pub fn book(&self) -> &AccountLedger {
@@ -162,15 +164,7 @@ impl LiveLedger {
         }
         // 新开反向仓继承另一方向已经收到的行情。
         if !self.cache.is_empty() && self.cache.len() < self.book.legs.len() {
-            let market = self
-                .indices(symbol)
-                .iter()
-                .find_map(|&i| self.cache.get(i).map(|row| row.market))
-                .unwrap_or_default();
-            self.cache.push(Cached {
-                market,
-                ..Cached::default()
-            });
+            self.cache.push(Cached::default());
         }
         for &i in &self.by_symbol[symbol] {
             if self.book.legs[i].sign == sign || unit.is_some() {
@@ -195,24 +189,36 @@ impl LiveLedger {
     }
 
     pub fn update(&mut self, symbol: &str, market: Market) {
-        self.prepare();
-        let Some(indices) = self.by_symbol.get(symbol) else {
-            return;
-        };
-        for &i in indices {
-            let row = &mut self.cache[i];
-            if row.market != market {
-                row.market = market;
-                row.mark = None;
+        let different = self.markets.get(symbol) != Some(&market);
+        if different {
+            self.markets.insert(symbol.into(), market);
+        }
+        self.dirty(symbol, different);
+    }
+    pub(crate) fn dirty(&mut self, symbol: &str, reprice: bool) {
+        if let Some(indices) = self.by_symbol.get(symbol) {
+            for &i in indices {
+                if let Some(row) = self.cache.get_mut(i) {
+                    if reprice {
+                        row.mark = None;
+                    }
+                    row.changed = true;
+                }
             }
-            // 价格相同也可能需要展示新的行情时间。
-            row.changed = true;
         }
     }
-
-    /// 只重算成交或行情变化的持仓。仍按快照顺序汇总，避免反复加减浮点价差产生漂移。
     pub fn mark<'a>(
         &'a mut self,
+        emit: impl FnMut(usize, &'a Leg<Holding>, Mark),
+    ) -> (Option<f64>, bool, bool) {
+        self.mark_with(
+            |s, markets| markets.get(s).copied().unwrap_or_default(),
+            emit,
+        )
+    }
+    pub(crate) fn mark_with<'a>(
+        &'a mut self,
+        market: impl Fn(&str, &HashMap<String, Market>) -> Market,
         mut emit: impl FnMut(usize, &'a Leg<Holding>, Mark),
     ) -> (Option<f64>, bool, bool) {
         self.prepare();
@@ -222,7 +228,7 @@ impl LiveLedger {
         for (index, (leg, row)) in self.book.legs.iter().zip(&mut self.cache).enumerate() {
             let changed = row.changed || row.mark.is_none();
             let mark = *row.mark.get_or_insert_with(|| {
-                let m = row.market;
+                let m = market(&leg.symbol, &self.markets);
                 leg.mark(leg.data.quote(m.price, m.unit, m.closed, m.valid))
             });
             expired |= !mark.valid;
@@ -234,7 +240,7 @@ impl LiveLedger {
             }
         }
         (
-            total.and_then(|n| equity(self.book.balance, n)),
+            total.and_then(|n| equity(self.book.balance + self.wallet.realized, n)),
             expired,
             projected,
         )

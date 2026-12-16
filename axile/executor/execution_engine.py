@@ -291,7 +291,6 @@ class ExecutionEngine:
             ):
                 by_symbol[symbol].expected_volume = expected
                 by_symbol[symbol].position_confirmed = True
-        self._remember_unconfirmed_positions(results)
         output = self._create_standard_output_from_results(standard_input, results)
         self._attach_replay_references(standard_input, output)
         return output
@@ -327,12 +326,6 @@ class ExecutionEngine:
         sizing.unit_multiplier = priced.unit_multiplier
         sizing.unit_notional = priced.unit_notional
         sizing.target_notional = priced.target_notional
-
-    def _remember_unconfirmed_positions(self, results: list[AlgorithmResult]) -> None:
-        """保留已成交但尚待渠道核对的持仓，阻止后续报单。"""
-        for result in results:
-            if result.expected_volume is not None and result.position_confirmed is False:
-                self._owner.ledger.expect(result.symbol, result.expected_volume)
 
     def _run_symbol_algorithm(self, task: _PreparedSymbolAlgorithm) -> AlgorithmResult:
         """执行单个品种的算法任务."""
@@ -515,7 +508,7 @@ class ExecutionEngine:
         if snapshot_error:
             return
         planned = {row.symbol for row in results}
-        for symbol in sorted({pos.symbol for pos in assets.positions if pos.volume > 0} - planned):
+        for symbol in sorted(self._held_symbols(assets) - planned):
             if standard_input.matches_symbol_control(symbol, standard_input.forbidden_symbols):
                 continue
             results.append(
@@ -603,7 +596,7 @@ class ExecutionEngine:
             ):
                 return "旧委托终态保存失败，已阻断本次下单"
         try:
-            expected, reviewed = review.finish()
+            expected, reviewed = self._owner.ledger.recover_orders(symbol, review)
         except RuntimeError as exc:
             return str(exc)
         if not self._runtime.emit_audit_event(
@@ -621,8 +614,6 @@ class ExecutionEngine:
             audit_context=context,
         ):
             return "旧委托核对结果保存失败，已阻断本次下单"
-        if expected is not None:
-            self._owner.ledger.expect(symbol, expected)
         return None
 
     def _pending_position_results(
@@ -739,7 +730,8 @@ class ExecutionEngine:
                 target, start = reduction
                 summary = (
                     summarize_outcome(
-                        start=result.start_volume if result.start_volume is not None else start,
+                        execution=(self._owner.ledger, task.symbol),
+                        start=start,
                         final=result.final_volume if result.final_volume is not None else float("nan"),
                         target=target,
                         orders=result.orders,
@@ -1000,7 +992,7 @@ class ExecutionEngine:
         account_assets: UnifiedAccountAssets,
     ) -> dict[str, float]:
         """基于账户快照应用风控后的有效目标权重."""
-        symbols = set(standard_input.curr_target) | {position.symbol for position in account_assets.positions}
+        symbols = set(standard_input.curr_target) | self._held_symbols(account_assets)
         return account_assets.update_curr_target(
             standard_input.curr_target,
             [
@@ -1096,14 +1088,23 @@ class ExecutionEngine:
                 unchanged[symbol] = sizing
         return unchanged
 
-    @staticmethod
+    def _held_symbols(self, assets: UnifiedAccountAssets) -> set[str]:
+        ledger = self._owner.ledger
+        if ledger.execution is not None:
+            return ledger.held_symbols()
+        return {p.symbol for p in assets.positions if p.volume != 0}
+
     def _planning_quote_symbols(
-        symbols: list[str], targets: dict[str, float], assets: UnifiedAccountAssets, rules: dict[str, dict[str, object]]
+        self,
+        symbols: list[str],
+        targets: dict[str, float],
+        assets: UnifiedAccountAssets,
+        rules: dict[str, dict[str, object]],
     ) -> list[str]:
         """仅跳过可信快照中零目标且没有任何方向持仓的定手数合约。"""
         if is_degraded_snapshot_source(assets.source):
             return symbols
-        held = {position.symbol for position in assets.positions if position.volume != 0}
+        held = self._held_symbols(assets)
         return [
             symbol
             for symbol in symbols
@@ -1283,7 +1284,7 @@ class ExecutionEngine:
 
     def _confirm_reduction_positions(self, results: list[AlgorithmResult]) -> list[AlgorithmResult]:
         """在查仓前保存减仓成交推导的仓位，以便 worker 被回收后继续核对。"""
-        pending = {row.symbol: row.expected_volume for row in results if row.expected_volume is not None}
+        pending = self._owner.ledger.checkpoint_positions()
         if (
             pending
             and self._runtime.audit_sink is not None
@@ -1304,7 +1305,6 @@ class ExecutionEngine:
         except ExecutionTerminated as exc:
             if settled is None:
                 settled = self._mark_positions_unconfirmed(results)
-            self._remember_unconfirmed_positions(settled)
             exc.raw_result = {"symbol_results": {row.symbol: to_payload(row, mode="json") for row in settled}}
             raise
         return settled
@@ -1326,20 +1326,22 @@ class ExecutionEngine:
         self, results: list[AlgorithmResult], assets: UnifiedAccountAssets
     ) -> list[AlgorithmResult]:
         """分别保存交易结论与持仓核对事实，真实执行错误保持原样。"""
+        ledger = self._owner.ledger
         if is_degraded_snapshot_source(assets.source):
-            return results
+            ledger.checkpoint_positions()
+            return self._mark_positions_unconfirmed(results)
         reconciled = []
-        outcomes = self._owner.ledger.finish_phase(
-            [(row.symbol, row.expected_volume, row.position_confirmed) for row in results]
-        )
-        for result, (final, confirmed) in zip(results, outcomes, strict=True):
+        outcomes = ledger.finish_phase([row.symbol for row in results])
+        for result, (final, expected, confirmed) in zip(results, outcomes, strict=True):
             if not isfinite(final) or normal_session_skip(result):
                 reconciled.append(result)
                 continue
             values = {name: getattr(result, name) for name in (item.name for item in fields(AlgorithmResult))}
             values.update(final_volume=final, account_assets=assets)
-            if result.expected_volume is not None:
-                values.update(position_confirmed=confirmed, final_volume=final if confirmed else None)
+            if expected is not None:
+                values.update(
+                    expected_volume=expected, position_confirmed=confirmed, final_volume=final if confirmed else None
+                )
             elif (
                 result.target_volume is not None
                 and (result.reason_code == TARGET_NOT_REACHED or is_success_status(result.status) and not result.error)
@@ -1347,6 +1349,7 @@ class ExecutionEngine:
             ):
                 values.update(
                     summarize_outcome(
+                        execution=(ledger, result.symbol),
                         start=result.start_volume if result.start_volume is not None else float("nan"),
                         final=final,
                         target=result.target_volume,

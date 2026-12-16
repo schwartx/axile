@@ -410,7 +410,7 @@ def on_tick(_context: Context, tick: TickLikeDict2) -> None:
             unified_price = _convert_tick_to_unified(tick)
             unified_price.extra.update(source="gm.subscription", time_basis="exchange")
             dispatcher.dispatch_price_data(unified_price)
-            if context is not None and context.equity.quotes:
+            if context is not None and context.equity.monitoring:
                 context.equity.tick(unified_price)
 
     except Exception as e:
@@ -622,7 +622,7 @@ def on_market_data_disconnected(_context: Context) -> None:
         context = _get_bridge_context()
         if context is not None:
             context.stats["market_connected"] = 0
-            context.equity.quotes.clear()
+            context.equity.clear_quotes()
         _observe_replay_connection(receipt, "market_transport_disconnected", False)
 
 

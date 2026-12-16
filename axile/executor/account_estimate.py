@@ -6,7 +6,7 @@ from typing import Any
 
 from axile.executor.account_orders import LedgerAdapter
 from axile.executor.algorithms.utils.clock import clock_now
-from axile.executor.market_data_validation import DEFAULT_QUOTE_MAX_AGE_SECONDS, quote_time_error
+from axile.executor.market_data_validation import DEFAULT_QUOTE_MAX_AGE_SECONDS, QUOTE_FUTURE_TOLERANCE_SECONDS
 from axile.executor.models.unified_price import UnifiedPriceData
 from axile.executor.position_attributes import native_number
 
@@ -27,22 +27,21 @@ def estimate_last(
     observed = datetime.fromisoformat(observed_at).timestamp() * 1000
     now = clock_now().timestamp()
     inputs = {}
-    for symbol in ledger.symbols:
-        quote = quotes.get(symbol)
-        if (
-            quote
-            and quote.timestamp >= observed
-            and (native_number(quote.last_price) or 0) > 0
-            and (closed or not quote_time_error(quote.timestamp, now=now, max_age=DEFAULT_QUOTE_MAX_AGE_SECONDS))
-        ):
-            inputs[symbol] = (
-                quote.last_price,
-                native_number(quote.extra.get("volume_multiple")) or None,
-                quote.update_time,
-            )
+    if not stock:
+        for symbol in ledger.symbols:
+            quote = quotes.get(symbol)
+            if quote and (last := native_number(quote.last_price)) is not None:
+                inputs[symbol] = (
+                    last,
+                    native_number(quote.extra.get("volume_multiple")) or None,
+                    quote.update_time,
+                    quote.timestamp,
+                )
     if revision != ledger.revision:
         return {"status": "refresh"}
-    result = ledger.estimate_last(stock, closed, inputs)
+    result = ledger.estimate_last(
+        stock, closed, inputs, (observed, now, DEFAULT_QUOTE_MAX_AGE_SECONDS, QUOTE_FUTURE_TOLERANCE_SECONDS)
+    )
     if result is None or revision != ledger.revision:
         return {"status": "refresh"}
     base, observed_at, available, selected, (equity, rows, expired, projected), reconciling = result
