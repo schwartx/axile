@@ -14,7 +14,13 @@ from axile.common.serialization import copy_data
 from axile.executor.account_activity import AccountActivityBook
 from axile.executor.algorithms.utils.clock import clock_now_iso
 from axile.executor.constants.order_status import OrderStatus
-from axile.executor.models.unified_account_assets import Position, PositionDirection, UnifiedAccountAssets
+from axile.executor.models.unified_account_assets import (
+    Position,
+    PositionDirection,
+    PositionQuantities,
+    UnifiedAccountAssets,
+    is_degraded_snapshot_source,
+)
 from axile.executor.models.unified_order import OrderDirection, TradeRecord, UnifiedOrder
 from axile.executor.order_observation import merge_order
 
@@ -248,6 +254,16 @@ class AccountOrderBook:
     def basis_current(self) -> bool:
         """柜台明细是否仍对应当前账本。"""
         return self._assets is not None and self._assets_revision == self.ledger.revision
+
+    def read_position(self, symbol: str, execution: str | None) -> PositionQuantities | None:
+        """执行身份和数量在同一把账户锁下读取，降级快照不能视为空仓。"""
+        with self._lock:
+            if execution is None:
+                raise RuntimeError("当前执行未绑定账户")
+            self.require_execution(execution)
+            if self._assets is None or is_degraded_snapshot_source(self._assets.source):
+                return None
+            return PositionQuantities(*self.ledger.position_quantities(symbol))
 
     def read_assets(self, symbol: str | None = None, *, execution: str | None = None) -> UnifiedAccountAssets:
         """同一版本保留原生明细。成交后只返回仍然可信的持仓字段。"""

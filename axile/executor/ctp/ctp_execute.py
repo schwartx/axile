@@ -117,6 +117,7 @@ from axile.executor.models.execution_result import (
     TargetSizingStatus,
 )
 from axile.executor.models.unified_account_assets import (
+    PositionQuantities,
     UnifiedAccountAssets,
     is_degraded_snapshot_source,
 )
@@ -2004,6 +2005,28 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         if not execution or self.account_orders.execution != execution or not self.ledger.valid:
             raise CtpSessionRecoveryRequired("本轮持仓账本不可用，请重新执行")
 
+    @contextmanager
+    def _execution_book(self, execution: str | None):
+        book = self.account_orders
+        with self._lock:
+            self._require_execution_ledger(execution)
+            if self._restored_submissions or self._unassociated_trades or self._ambiguous_exchange_orders:
+                self.ledger.invalidate()
+                raise CtpSessionRecoveryRequired("本轮委托或成交身份未核清，已停止执行并要求重新核对")
+            book.require_execution(execution)
+            try:
+                yield book
+            except AccountRevisionChanged as exc:
+                raise CtpRequestError(str(exc)) from exc
+            except RuntimeError as exc:
+                self.ledger.invalidate()
+                raise CtpSessionRecoveryRequired(str(exc)) from exc
+
+    @override
+    def read_execution_position(self, execution: str | None, symbol: str) -> PositionQuantities | None:
+        with self._execution_book(execution) as book:
+            return book.read_position(symbol, execution)
+
     @override
     def read_execution_assets(
         self, execution: str | None, symbol: str | None = None, *, refresh_cash: bool = False
@@ -2013,25 +2036,13 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             self._require_execution_ledger(execution)
         revision = self.ledger.revision
         account = cast(Any, self._query_cash()[-1]) if refresh_cash else None
-        book = self.account_orders
-        with self._lock:
-            self._require_execution_ledger(execution)
-            if self._restored_submissions or self._unassociated_trades or self._ambiguous_exchange_orders:
-                self.ledger.invalidate()
-                raise CtpSessionRecoveryRequired("本轮委托或成交身份未核清，已停止执行并要求重新核对")
-            book.require_execution(execution)
-            try:
-                if account is None:
-                    assets = book.read_assets(symbol, execution=execution)
-                    if book.basis_current:
-                        return assets
-                else:
-                    assets = book.refresh_cash(revision, account.Balance, account.Available)
-            except AccountRevisionChanged as exc:
-                raise CtpRequestError(str(exc)) from exc
-            except RuntimeError as exc:
-                self.ledger.invalidate()
-                raise CtpSessionRecoveryRequired(str(exc)) from exc
+        with self._execution_book(execution) as book:
+            if account is None:
+                assets = book.read_assets(symbol, execution=execution)
+                if book.basis_current:
+                    return assets
+            else:
+                assets = book.refresh_cash(revision, account.Balance, account.Available)
         assets.source = "ctp_local_positions"
         if account is None:
             assets.update_time = clock_now_iso()

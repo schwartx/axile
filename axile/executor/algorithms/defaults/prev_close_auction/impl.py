@@ -19,7 +19,6 @@ from axile.executor.algorithms.utils.order_helper import (
 from axile.executor.algorithms.utils.outcome import summarize_outcome
 from axile.executor.market_data_validation import MarketDataUnavailableError
 from axile.executor.models.execution_result import AlgorithmResult, ExecutionStatus
-from axile.executor.models.unified_account_assets import UnifiedAccountAssets, is_degraded_snapshot_source
 from axile.executor.models.unified_order import OrderDirection, OrderType
 from axile.executor.order_volume_limits import user_max_single_order_size
 
@@ -37,7 +36,7 @@ class PrevCloseAuctionParams:
 
 def _order_quantity(
     algorithm_input: AlgorithmInput,
-    assets: UnifiedAccountAssets,
+    available: float,
     start: float,
     target: float,
 ) -> int:
@@ -51,8 +50,6 @@ def _order_quantity(
         if not valid_lot:
             raise ReferenceUnavailable("竞价买入数量不符合交易单位")
         return volume
-    position = assets.get_position(algorithm_input.symbol)
-    available = 0.0 if position is None else position.available_volume
     if not isfinite(available) or available < volume:
         raise ReferenceUnavailable("竞价可卖数量不足")
     if not valid_lot and not (target == 0 and volume == available):
@@ -82,23 +79,26 @@ def prev_close_auction(executor: ExecutorProtocol, algorithm_input: AlgorithmInp
 
     check_gm_operation(now, context=session)
     params = cast(PrevCloseAuctionParams, algorithm_input.params)
-    assets = executor.get_account_assets()
-    start = float(executor.get_current_volume(assets))
+    position = executor.read_position()
     target = float(algorithm_input.target_volume)
-    if is_degraded_snapshot_source(assets.source) or not isfinite(start) or start < 0:
+    if position is None or not isfinite(position.net) or position.net < 0:
         raise ValueError("GM 多头持仓尚未确认")
+    start = position.net
     if not target.is_integer() or target < 0 or not start.is_integer():
         raise ValueError("竞价限价执行需要非负整数的目标和持仓")
     if target == start:
         return AlgorithmResult(
-            status=ExecutionStatus.NOOP, account_assets=assets, target_volume=target, final_volume=start
+            status=ExecutionStatus.NOOP,
+            account_assets=executor.get_account_assets(),
+            target_volume=target,
+            final_volume=start,
         )
 
     audit: dict[str, object] = {"start_volume": start}
     skip = None
     tracker = setup_order_tracker(executor, None, None)
     try:
-        volume = _order_quantity(algorithm_input, assets, start, target)
+        volume = _order_quantity(algorithm_input, position.available_long, start, target)
         buy = target > start
         price, reference = load_percent_limit(algorithm_input.symbol, now.date(), params.offset_pct, buy=buy)
         audit.update(reference, limit_price=str(price), quantity=volume)
@@ -133,7 +133,6 @@ def prev_close_auction(executor: ExecutorProtocol, algorithm_input: AlgorithmInp
         ),
         orders=orders,
         trades=trades,
-        account_assets=assets,
         target_volume=target,
         memory={"auction": audit},
     )

@@ -27,7 +27,12 @@ from axile.executor.models.execution_result import (
     TargetSizingDecision,
     TargetSizingStatus,
 )
-from axile.executor.models.unified_account_assets import Position, PositionDirection, UnifiedAccountAssets
+from axile.executor.models.unified_account_assets import (
+    Position,
+    PositionDirection,
+    PositionQuantities,
+    UnifiedAccountAssets,
+)
 from axile.executor.models.unified_input import UnifiedStandardInput
 from axile.executor.models.unified_output import UnifiedStandardOutput
 from axile.executor.models.unified_price import UnifiedPriceData
@@ -87,6 +92,10 @@ class AbstractExecutorCapabilityMixin:
         return _executor(self)._calculate_generic_sizing(
             target, quote.last_price, assets, trade_rule, symbol=quote.symbol
         )
+
+    def read_execution_position(self, execution: str | None, symbol: str) -> PositionQuantities | None:
+        """读取执行期间单合约数量，不构造账户资产快照。"""
+        return _executor(self).account_orders.read_position(symbol, execution)
 
     def read_execution_assets(self, execution: str | None, symbol: str | None = None) -> UnifiedAccountAssets:
         """按执行会话读取本品种已核清的持仓。"""
@@ -458,30 +467,6 @@ class AbstractExecutorCapabilityMixin:
                 elif position.direction == PositionDirection.SHORT:
                     net_volume -= position.volume
         return net_volume
-
-    def get_positions_for_symbol(
-        self, symbol: str, account_assets: UnifiedAccountAssets
-    ) -> list[tuple[float, PositionDirection]]:
-        """
-        获取指定品种的所有方向持仓.
-
-        Parameters
-        ----------
-        symbol : str
-            品种代码。
-        account_assets : UnifiedAccountAssets
-            当前账户资产快照。
-
-        Returns
-        -------
-        list[tuple[float, PositionDirection]]
-            该品种各方向持仓数量与方向的列表。
-        """
-        result: list[tuple[float, PositionDirection]] = []
-        for position in account_assets.positions:
-            if position.symbol == symbol and position.volume > 0:
-                result.append((position.volume, position.direction))
-        return result
 
     def calculate_target_sizing(
         self,

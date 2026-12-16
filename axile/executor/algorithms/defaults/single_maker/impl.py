@@ -52,7 +52,7 @@ from axile.executor.algorithms.utils.outcome import summarize_outcome
 from axile.executor.algorithms.utils.trading import create_unconfirmed_start_result
 from axile.executor.execution_session import ExecutionSession
 from axile.executor.market_data_validation import MarketDataUnavailableError
-from axile.executor.models.unified_account_assets import UnifiedAccountAssets, is_degraded_snapshot_source
+from axile.executor.models.unified_account_assets import UnifiedAccountAssets
 from axile.executor.models.unified_price import UnifiedPriceData, clone_price_data
 from axile.executor.termination import ExecutionTerminated
 
@@ -288,18 +288,17 @@ def single_maker_callback(
 
     executor.logger.info(f"追单配置: {params.chase_enabled}")
 
-    account_assets = executor.get_account_assets()
+    initial = executor.read_position()
     log_debug = getattr(executor.logger, "debug", executor.logger.info)
-    log_debug(f"账户总资产: {account_assets.total_asset:.2f}")
 
     symbol = algorithm_input.symbol
     target_volume = algorithm_input.target_volume
     # 初始快照降级时尚未产生订单，直接交还上层；不能把未知持仓当成零去比较目标并下单。
-    if is_degraded_snapshot_source(account_assets.source):
+    if initial is None:
         return create_unconfirmed_start_result(
-            account_assets, algorithm_name, symbol=symbol, target_volume=target_volume
+            executor.get_account_assets(), algorithm_name, symbol=symbol, target_volume=target_volume
         )
-    current_volume = executor.get_current_volume(account_assets)
+    current_volume = initial.net
     final_volume = current_volume
     market_data = _read_quote(executor)
     first_tick = clone_price_data(market_data)
@@ -377,6 +376,8 @@ def single_maker_callback(
                 orders=tracker.get_all_orders(for_position=True),
             )
             tracker.reconcile_terminal_trades(deadline=deadline)
+        else:
+            account_assets = executor.get_account_assets()
 
     except ExecutionTerminated:
         raise

@@ -14,8 +14,11 @@ from axile.executor.algorithms.utils import get_default_clock, setup_order_track
 from axile.executor.algorithms.utils.final_position import read_final_position
 from axile.executor.algorithms.utils.order_helper import execute_priced_slice
 from axile.executor.algorithms.utils.outcome import summarize_outcome
-from axile.executor.algorithms.utils.trading import create_empty_result, create_unconfirmed_start_result
-from axile.executor.models.unified_account_assets import is_degraded_snapshot_source
+from axile.executor.algorithms.utils.trading import (
+    create_empty_result,
+    create_unconfirmed_start_result,
+    require_position,
+)
 from axile.executor.models.unified_order import OrderDirection, OrderType
 from axile.executor.models.unified_price import UnifiedPriceData, clone_price_data
 from axile.executor.termination import ExecutionTerminated
@@ -68,12 +71,14 @@ def run_limits(
 ) -> AlgorithmResult:
     """按到达价保护提交首笔与剩余量，复用跟踪器的撤单确认和持仓核对。"""
     target = inputs.target_volume
-    assets = executor.get_account_assets()
-    if is_degraded_snapshot_source(assets.source):
-        return create_unconfirmed_start_result(assets, name, symbol=inputs.symbol, target_volume=target)
-    start = executor.get_current_volume(assets)
+    initial = executor.read_position()
+    if initial is None:
+        return create_unconfirmed_start_result(
+            executor.get_account_assets(), name, symbol=inputs.symbol, target_volume=target
+        )
+    start = initial.net
     if start == target:
-        return create_empty_result(assets, name)
+        return create_empty_result(executor.get_account_assets(), name)
     clock = get_default_clock()
     deadline = clock.monotonic() + params.max_wait_seconds
     first = clone_price_data(executor.get_market_data())
@@ -94,10 +99,7 @@ def run_limits(
             if phase:
                 if tracker.get_pending_count() or tracker.waiting_on_restriction():
                     break
-                assets = executor.get_account_assets()
-                if is_degraded_snapshot_source(assets.source):
-                    raise ValueError("重新报价前持仓尚未确认")
-                position = executor.get_current_volume(assets)
+                position = require_position(executor).net
                 if (target - position) * (1 if buy else -1) <= 0:
                     break
                 quote = clone_price_data(executor.get_market_data())

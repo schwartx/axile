@@ -16,7 +16,7 @@ from axile.executor.algorithms.utils.order_helper import (
 from axile.executor.algorithms.utils.order_tracker import OrderTracker
 from axile.executor.constants.order_status import OrderStatus
 from axile.executor.models.unified_account_assets import (
-    PositionDirection,
+    PositionQuantities,
     UnifiedAccountAssets,
 )
 from axile.executor.models.unified_order import OrderDirection, OrderType, TradeRecord, UnifiedOrder
@@ -32,6 +32,7 @@ def _make_executor(model: OrderParamModel, *, late_fill=0) -> MagicMock:
     executor.get_min_notional.return_value = None
     executor.get_account_assets.return_value = _ASSETS
     executor.get_current_volume.return_value = 0.0
+    executor.read_position.return_value = PositionQuantities(0, 0, 0, 0, 0)
 
     executor.place_order.side_effect = lambda *args, **kwargs: _fill(executor, args, late_fill)
     return executor
@@ -94,12 +95,12 @@ def _submit(executor, direction, target, current):
     )
 
 
-def test_slow_snapshot_cannot_submit_after_deadline(monkeypatch):
+def test_slow_position_read_cannot_submit_after_deadline(monkeypatch):
     clock = ClockStub()
     monkeypatch.setattr("axile.executor.algorithms.utils.clock._default_clock", clock)
     executor = _make_executor(OrderParamModel.DIRECTIONAL)
 
-    executor.get_account_assets.side_effect = lambda: clock.sleep(2) or _ASSETS
+    executor.read_position.side_effect = lambda: clock.sleep(2) or PositionQuantities(0, 0, 0, 0, 0)
     assert _submit(executor, OrderDirection.BUY, target=2, current=0) == []
     executor.place_order.assert_not_called()
 
@@ -110,12 +111,14 @@ def test_mixed_today_yesterday_close_before_crossing_zero(direction, side, sign)
     from axile.server._native._simulation import AccountLedger
 
     executor = _make_executor(OrderParamModel.OFFSET)
-    pos_dir = PositionDirection[side]
     executor.ledger = AccountLedger()
     row = (executor.symbol, side == "LONG", 5, 3, None, None, None, None, None, 0, False)
     assert executor.ledger.sync((0, 0), [row])
-    executor.get_current_volume.side_effect = [sign * 5, 0, -sign * 2]
-    executor.get_positions.side_effect = [[(5, pos_dir)], []]
+    executor.read_position.side_effect = [
+        PositionQuantities(*executor.ledger.position_quantities(executor.symbol)),
+        PositionQuantities(0, 0, 0, 0, 0),
+        PositionQuantities(-sign * 2, 1 - sign, 1 + sign, 1 - sign, 1 + sign),
+    ]
     executor.get_order_volume_bounds.return_value = (1, 2)
     executor._futures_close_policy = None
     executor.plan_close_orders = lambda d, v: FuturesCloseRuntimeMixin._plan_futures_close(

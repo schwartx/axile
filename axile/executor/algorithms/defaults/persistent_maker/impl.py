@@ -17,7 +17,6 @@ from axile.executor.algorithms.utils.final_position import read_final_position
 from axile.executor.algorithms.utils.outcome import summarize_outcome
 from axile.executor.market_data_validation import MarketDataUnavailableError
 from axile.executor.models.execution_result import AlgorithmResult, ExecutionStatus
-from axile.executor.models.unified_account_assets import is_degraded_snapshot_source
 from axile.executor.models.unified_order import OrderDirection, OrderType
 
 
@@ -30,11 +29,13 @@ from axile.executor.models.unified_order import OrderDirection, OrderType
 )
 def persistent_maker(executor: ExecutorProtocol, algorithm_input: AlgorithmInput) -> AlgorithmResult:
     """按当前持仓和目标提交本轮委托。"""
-    assets = executor.get_account_assets()
+    initial = executor.read_position()
     target = algorithm_input.target_volume
-    if is_degraded_snapshot_source(assets.source):
-        return create_unconfirmed_start_result(assets, "PERSISTENT-MAKER", symbol=executor.symbol, target_volume=target)
-    current = executor.get_current_volume(assets)
+    if initial is None:
+        return create_unconfirmed_start_result(
+            executor.get_account_assets(), "PERSISTENT-MAKER", symbol=executor.symbol, target_volume=target
+        )
+    current = initial.net
     if current == target:
         return AlgorithmResult(
             status=ExecutionStatus.NOOP, start_volume=current, final_volume=current, target_volume=target

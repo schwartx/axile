@@ -1252,7 +1252,6 @@ class ExecutionEngine:
         if not phase_one_tasks:
             return []
         self._owner.handle_termination_checkpoint()
-        snapshot: tuple[UnifiedAccountAssets, str | None] | None = None
         tasks: list[_PreparedSymbolAlgorithm] = []
         results: list[AlgorithmResult] = []
         for task in phase_one_tasks:
@@ -1260,9 +1259,7 @@ class ExecutionEngine:
             if rule.get("avoid_close_today") or rule.get("close_all_positions"):
                 tasks.append(task)
                 continue
-            if snapshot is None:
-                snapshot = self._read_result_assets()
-            prepared = self._plan_reduction(task, *snapshot)
+            prepared = self._plan_reduction(task)
             if isinstance(prepared, AlgorithmResult):
                 results.append(prepared)
             else:
@@ -1270,9 +1267,7 @@ class ExecutionEngine:
 
         return results + self._run_prepared_symbol_algorithms(tasks)
 
-    def _plan_reduction(
-        self, task: _PreparedSymbolAlgorithm, assets: UnifiedAccountAssets, snapshot_error: str | None
-    ) -> _PreparedSymbolAlgorithm | AlgorithmResult:
+    def _plan_reduction(self, task: _PreparedSymbolAlgorithm) -> _PreparedSymbolAlgorithm | AlgorithmResult:
         """撤单终态确认后，用最新仓位确定本次减仓数量。"""
         target = task.algorithm_input.target_volume
 
@@ -1280,7 +1275,6 @@ class ExecutionEngine:
             return AlgorithmResult(
                 symbol=task.symbol,
                 algorithm=task.algorithm_name,
-                account_assets=assets,
                 sizing=task.sizing,
                 target_volume=target,
                 final_volume=final_volume,
@@ -1290,15 +1284,23 @@ class ExecutionEngine:
                 reason_family=ExecutionReasonFamily.ACCOUNT_STATE,
             )
 
-        if snapshot_error is not None:
-            return blocked(snapshot_error, "COMMON.POSITION.UNCONFIRMED")
+        execution = self._owner.account_execution_id or self._owner.account_orders.execution
+        try:
+            position = self._owner.read_execution_position(execution, task.symbol)
+        except ExecutionTerminated:
+            raise
+        except (RuntimeError, ValueError) as exc:
+            if getattr(exc, "requires_session_recovery", False):
+                raise
+            return blocked(execution_error_message(exc, "减仓持仓查询"), "COMMON.POSITION.UNCONFIRMED")
+        if position is None or not isfinite(position.net):
+            return blocked("减仓持仓尚未确认", "COMMON.POSITION.UNCONFIRMED")
 
-        current = self._owner.get_current_volume(task.symbol, assets)
+        current = position.net
         if self._is_same_volume(current, target):
             return AlgorithmResult(
                 symbol=task.symbol,
                 algorithm=task.algorithm_name,
-                account_assets=assets,
                 sizing=task.sizing,
                 target_volume=target,
                 final_volume=current,
@@ -1309,8 +1311,7 @@ class ExecutionEngine:
         if current * delta >= 0:
             return blocked("撤单后持仓已变化，原减仓任务不再适用", "COMMON.POSITION.CHANGED", current)
 
-        side = PositionDirection.LONG if current > 0 else PositionDirection.SHORT
-        closeable = assets.available_position_volume(task.symbol, side) or 0.0
+        closeable = position.available_long if current > 0 else position.available_short
         if closeable <= 0:
             return blocked("当前可平数量为 0，跳过平仓", "COMMON.NO_AVAILABLE_POSITION", current)
 

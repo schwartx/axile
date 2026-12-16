@@ -9,10 +9,18 @@ from typing import Any, cast
 
 from axile.executor.algorithms.core.base import AlgorithmResult, ExecutorProtocol
 from axile.executor.models.execution_result import ExecutionOutcome, ExecutionStatus
-from axile.executor.models.unified_account_assets import UnifiedAccountAssets
+from axile.executor.models.unified_account_assets import PositionQuantities, UnifiedAccountAssets
 from axile.executor.models.unified_order import OrderDirection, OrderType, UnifiedOrder
 from axile.executor.models.unified_price import UnifiedPriceData
 from axile.executor.order_cancellation import CancellationResult, cancel_orders
+
+
+def require_position(executor: ExecutorProtocol) -> PositionQuantities:
+    """切片或继续下单前必须取得可信持仓。"""
+    position = executor.read_position()
+    if position is None:
+        raise ValueError(f"{executor.symbol}: 持仓尚未确认")
+    return position
 
 
 def create_empty_result(

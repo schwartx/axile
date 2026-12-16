@@ -13,7 +13,7 @@ from axile.common.serialization import parameter_schema, to_payload
 from axile.common.trade_channel import TradeChannel
 from axile.executor.market_data_validation import MarketDataPurpose
 from axile.executor.models.execution_result import AlgorithmResult
-from axile.executor.models.unified_account_assets import PositionDirection, UnifiedAccountAssets
+from axile.executor.models.unified_account_assets import PositionQuantities, UnifiedAccountAssets
 from axile.executor.models.unified_callback import (
     OrderUpdateCallback,
     PriceDataCallback,
@@ -122,8 +122,8 @@ class ExecutorProtocol(Protocol):
         """按账户规则和渠道能力生成当前合约的平仓计划。"""
         ...
 
-    def get_positions(self, account_assets: UnifiedAccountAssets) -> list[tuple[float, PositionDirection]]:
-        """获取当前品种的所有持仓（含方向）."""
+    def read_position(self) -> PositionQuantities | None:
+        """读取当前合约的持仓数量，未确认时不能下单。"""
         ...
 
     def place_order(

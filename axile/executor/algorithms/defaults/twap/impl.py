@@ -59,8 +59,8 @@ from axile.executor.algorithms.utils.outcome import summarize_outcome
 from axile.executor.algorithms.utils.trading import (
     create_empty_result,
     create_unconfirmed_start_result,
+    require_position,
 )
-from axile.executor.models.unified_account_assets import is_degraded_snapshot_source
 from axile.executor.models.unified_price import clone_price_data
 from axile.executor.termination import ExecutionTerminated
 
@@ -272,18 +272,18 @@ def twap(
     symbol = algorithm_input.symbol
     target_volume = algorithm_input.target_volume
 
-    account_assets = executor.get_account_assets()
-    if is_degraded_snapshot_source(account_assets.source):
+    initial = executor.read_position()
+    if initial is None:
         return create_unconfirmed_start_result(
-            account_assets, ALGORITHM_NAME, symbol=symbol, target_volume=target_volume
+            executor.get_account_assets(), ALGORITHM_NAME, symbol=symbol, target_volume=target_volume
         )
-    start_volume = executor.get_current_volume(account_assets)
+    start_volume = initial.net
     first_tick = clone_price_data(executor.get_market_data())
 
     delta = target_volume - start_volume
     if delta == 0:
         executor.logger.info(f"{symbol} 当前持仓已等于目标 {target_volume}，无需执行")
-        return create_empty_result(account_assets, ALGORITHM_NAME, "当前持仓已等于目标，无需执行")
+        return create_empty_result(executor.get_account_assets(), ALGORITHM_NAME, "当前持仓已等于目标，无需执行")
 
     direction = OrderDirection.BUY if delta > 0 else OrderDirection.SELL
     total_qty = abs(delta)
@@ -309,8 +309,7 @@ def twap(
                     {"slice_index": slice_index, "skipped": True, "reason": "原委托撤单受限，继续跟踪"}
                 )
                 continue
-            account_assets = executor.get_account_assets()
-            current_volume = executor.get_current_volume(account_assets)
+            current_volume = require_position(executor).net
             filled = abs(current_volume - start_volume)
             slice_qty = compute_slice_quantity(total_qty, params.slices, slice_index, filled)
 

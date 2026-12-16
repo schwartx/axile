@@ -18,7 +18,7 @@ from axile.domain.execution import ExecutionEventStatus, ExecutionEventType, Exe
 from axile.executor.futures_order_intent import is_close_intent
 from axile.executor.market_data_validation import MarketDataPurpose, MarketDataUnavailableError
 from axile.executor.models.order_channel_health import OrderChannelHealth
-from axile.executor.models.unified_account_assets import PositionDirection, UnifiedAccountAssets
+from axile.executor.models.unified_account_assets import PositionQuantities, UnifiedAccountAssets
 from axile.executor.models.unified_callback import OrderUpdateCallback, PriceDataCallback, TradeRecordCallback
 from axile.executor.models.unified_order import OrderDirection, OrderType, TradeRecord, UnifiedOrder
 from axile.executor.models.unified_price import UnifiedPriceData, clone_price_data
@@ -124,9 +124,10 @@ class ExecutionSession:
         except ValueError:
             return OrderParamModel.UNKNOWN
 
-    def get_positions(self, account_assets: UnifiedAccountAssets) -> list[tuple[float, PositionDirection]]:
-        """获取当前 symbol 的全部方向持仓."""
-        return self._owner.get_positions_for_symbol(self.symbol, account_assets)
+    def read_position(self) -> PositionQuantities | None:
+        """读取当前合约的持仓数量，未确认时不能下单。"""
+        self.handle_termination_checkpoint()
+        return self._owner.read_execution_position(self._account_execution, self.symbol)
 
     def _validate_futures_leg(self, direction: OrderDirection, volume: float, offset: str, protect_today: bool) -> None:
         self._owner.ledger.validate_futures_order(

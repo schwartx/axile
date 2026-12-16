@@ -7,7 +7,7 @@
 import math
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Annotated, Any, cast
+from typing import Annotated, Any, NamedTuple, cast
 
 from msgspec import Meta
 from typing_extensions import override
@@ -20,6 +20,16 @@ DEGRADED_SNAPSHOT_SOURCES = frozenset({"assumed", "error", "unavailable"})
 def is_degraded_snapshot_source(source: object) -> bool:
     """识别明确降级来源；渠道自定义来源仍可提供资产与持仓事实。"""
     return isinstance(source, str) and source in DEGRADED_SNAPSHOT_SOURCES
+
+
+class PositionQuantities(NamedTuple):
+    """同一账本时点的单合约持仓。"""
+
+    net: float
+    long: float
+    short: float
+    available_long: float
+    available_short: float
 
 
 # 辅助函数（替代 lambda）
@@ -148,15 +158,6 @@ class UnifiedAccountAssets:
         default_factory=lambda: {}
     )
 
-    def available_position_volume(self, symbol: str, direction: PositionDirection) -> float | None:
-        """合计当前品种指定方向可平量；无持仓明细时返回 None。"""
-        quantities = [
-            position.available_volume
-            for position in self.positions
-            if position.symbol == symbol and position.direction == direction
-        ]
-        return sum(quantities) if quantities else None
-
     @classmethod
     def unavailable(cls) -> "UnifiedAccountAssets":
         """构造未取得账户资产的占位值，不代表真实零余额。"""
@@ -169,25 +170,6 @@ class UnifiedAccountAssets:
             f"AccountAssets(cash={self.available_cash:.2f}, "
             f"total={self.total_asset:.2f}, positions={len(self.positions)})"
         )
-
-    def get_position(self, symbol: str) -> Position | None:
-        """
-        根据品种代码查找持仓.
-
-        Parameters
-        ----------
-        symbol : str
-            待查找的品种代码。
-
-        Returns
-        -------
-        Position | None
-            命中的持仓对象；若不存在则返回 ``None``。
-        """
-        for pos in self.positions:
-            if pos.symbol == symbol:
-                return pos
-        return None
 
     def get_total_position_value(self) -> float | None:
         """

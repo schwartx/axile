@@ -6,7 +6,7 @@ use axile_accounting::{
     WalletKey, WalletRow,
 };
 use pyo3::{
-    exceptions::PyValueError,
+    exceptions::{PyRuntimeError, PyValueError},
     prelude::*,
     types::{PyDict, PyList},
 };
@@ -378,6 +378,30 @@ impl PyLedger {
     #[pyo3(signature = (symbol=None))]
     fn readable(&self, symbol: Option<&str>) -> bool {
         self.0.readable(symbol)
+    }
+
+    /// 同一次借用读取净仓、多空与可平量，不要求股票或钱包提供今昨仓。
+    fn position_quantities(&self, symbol: &str) -> PyResult<(f64, f64, f64, f64, f64)> {
+        let book = self
+            .0
+            .readable_book(Some(symbol))
+            .ok_or_else(|| PyRuntimeError::new_err(format!("{symbol}: 账户持仓与成交尚未核清")))?;
+        let (mut long, mut short, mut free_long, mut free_short) = (0., 0., 0., 0.);
+        for leg in &book.legs {
+            if leg.symbol != symbol || leg.position.qty == 0. {
+                continue;
+            }
+            let qty = leg.position.qty;
+            let available = (qty - leg.data.frozen_volume()).max(0.);
+            if leg.sign > 0 {
+                long += qty;
+                free_long += available;
+            } else {
+                short += qty;
+                free_short += available;
+            }
+        }
+        Ok((long - short, long, short, free_long, free_short))
     }
 
     /// 品种线程只等本品种的回报，阶段收尾要求整个账户对齐。

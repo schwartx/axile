@@ -18,9 +18,13 @@ from axile.executor.algorithms.exceptions import (
 )
 from axile.executor.algorithms.utils.clock import get_default_clock
 from axile.executor.algorithms.utils.order_tracker import ChaseConfig, OrderTracker
-from axile.executor.algorithms.utils.trading import cancel_pending_orders_via_query, determine_order_price
+from axile.executor.algorithms.utils.trading import (
+    cancel_pending_orders_via_query,
+    determine_order_price,
+    require_position,
+)
 from axile.executor.market_data_validation import MarketDataPurpose
-from axile.executor.models.unified_account_assets import PositionDirection, UnifiedAccountAssets
+from axile.executor.models.unified_account_assets import PositionQuantities
 from axile.executor.models.unified_order import OrderDirection, OrderType, UnifiedOrder
 from axile.executor.models.unified_price import UnifiedPriceData, clone_price_data
 from axile.executor.order_volume_limits import split_order_volumes
@@ -45,82 +49,17 @@ class CloseIntent:
 
 
 def determine_close_intent(
-    executor: ExecutorProtocol,
-    direction: OrderDirection,
-    account_assets: UnifiedAccountAssets,
+    executor: ExecutorProtocol, direction: OrderDirection, quantities: PositionQuantities
 ) -> CloseIntent:
-    """
-    推导本单的平仓意图与可平反向持仓量.
-
-    Parameters
-    ----------
-    executor : ExecutorProtocol
-        当前算法绑定的执行器会话。
-    direction : OrderDirection
-        当前订单方向。
-    account_assets : UnifiedAccountAssets
-        当前账户资产快照。
-
-    Returns
-    -------
-    CloseIntent
-        下单附加参数与可平反向持仓量；已规划开仓时沿用开仓标志，普通开仓时参数为空。
-
-    Notes
-    -----
-    该函数只在双向持仓语义下有意义。算法层不直接
-    关心账户模式细节，而是根据当前持仓方向推导应平掉哪一边仓位。
-
-    共享层已明确的开仓意图直接沿用；其余情况表达持仓侧，由渠道翻译开平标志。
-    """
-    symbol = executor.symbol
+    """锁仓时保留开仓意图，其余双向订单优先平反向持仓。"""
     planned = getattr(executor, "futures_order", None)
-    # 锁仓时反向持仓会一直保留，不能用它的数量裁剪已经规划好的开仓腿。
     if isinstance(planned, tuple) and planned[:2] == (direction, "open"):
-        return CloseIntent(kwargs={"offset_flag": "open"}, opposite_volume=0.0)
-
-    try:
-        positions = executor.get_positions(account_assets)
-    except Exception as e:
-        if executor.order_param_model in (OrderParamModel.OFFSET, OrderParamModel.POSITION_SIDE):
-            # 期货渠道上读不出持仓就无法判断本单是不是平仓意图;此时静默放行会把
-            # 平仓单发成反向开仓、形成多空锁仓(issue #53),宁可失败也不猜测。
-            raise RuntimeError(f"渠道无法读取 {symbol} 持仓,拒绝猜测开平语义") from e
-        executor.logger.warning(f"获取 {symbol} 持仓失败: {e}")
-        return CloseIntent(kwargs={}, opposite_volume=0.0)
-
-    intent = CloseIntent(kwargs={}, opposite_volume=0.0)
-    if direction == OrderDirection.SELL:
-        for pos_vol, pos_dir in positions:
-            if pos_dir == PositionDirection.LONG and pos_vol > 0:
-                intent = CloseIntent(kwargs={"position_side": "LONG"}, opposite_volume=float(pos_vol))
-                executor.logger.debug(f"{symbol} 卖出将平多头持仓")
-                break
-    elif direction == OrderDirection.BUY:
-        for pos_vol, pos_dir in positions:
-            if pos_dir == PositionDirection.SHORT and pos_vol > 0:
-                intent = CloseIntent(kwargs={"position_side": "SHORT"}, opposite_volume=float(pos_vol))
-                executor.logger.debug(f"{symbol} 买入将平空头持仓")
-                break
-
-    return intent
-
-
-def determine_position_side(
-    executor: ExecutorProtocol,
-    direction: OrderDirection,
-    account_assets: UnifiedAccountAssets,
-) -> dict[str, str]:
-    """
-    为双向持仓模式推导 ``position_side`` 参数.
-
-    Returns
-    -------
-    dict[str, str]
-        下单附加参数。涉及平已有仓位时包含 ``position_side``（指明平哪一侧），
-        已规划开仓时沿用开仓标志，其余开仓返回空字典，由渠道翻译。
-    """
-    return determine_close_intent(executor, direction, account_assets).kwargs
+        return CloseIntent({"offset_flag": "open"}, 0.0)
+    if direction == OrderDirection.SELL and quantities.long > 0:
+        return CloseIntent({"position_side": "LONG"}, quantities.long)
+    if direction == OrderDirection.BUY and quantities.short > 0:
+        return CloseIntent({"position_side": "SHORT"}, quantities.short)
+    return CloseIntent({}, 0.0)
 
 
 @dataclass(frozen=True)
@@ -668,7 +607,7 @@ def _submit_close_open_orders(
     price: float,
     target_volume: float,
     current_volume: float,
-    account_assets: UnifiedAccountAssets,
+    quantities: PositionQuantities,
     deadline: float,
     kwargs: dict[str, object],
     pricing: LegPricing | None = None,
@@ -699,7 +638,7 @@ def _submit_close_open_orders(
             opposite = max(0.0, -current_volume if direction == OrderDirection.BUY else current_volume)
             intent = CloseIntent({}, opposite)
         else:
-            intent = determine_close_intent(executor, direction, account_assets)
+            intent = determine_close_intent(executor, direction, quantities)
         closing = intent.opposite_volume > 0
         leg_volume = min(remaining, intent.opposite_volume) if closing else remaining
         leg_target = current_volume + (leg_volume if direction == OrderDirection.BUY else -leg_volume)
@@ -734,10 +673,8 @@ def _submit_close_open_orders(
         )
         if not completed or (pricing is not None and not closing):
             break
-        account_assets = executor.get_account_assets()
-        position = tracker.position_for_submission(
-            executor.get_current_volume(account_assets), direction, needs_position_detail=not directional
-        )
+        quantities = require_position(executor)
+        position = tracker.position_for_submission(quantities.net, direction, needs_position_detail=not directional)
         if position is None or (pricing is not None and position == current_volume):
             break
         current_volume = position
@@ -824,11 +761,11 @@ def submit_and_track_split_orders(
     if model is OrderParamModel.UNKNOWN:
         raise RuntimeError(f"渠道未声明订单参数模型,拒绝猜测下单语义: {executor.symbol}")
     tracker.assert_ready_for_submission()
-    # 快照必须在终态确认之后读取：回调也可能先于门控到达，此时 pending 已为空。
+    # 持仓必须在终态确认之后读取：回调也可能先于门控到达，此时 pending 已为空。
     slice_target = current_volume + (volume if direction == OrderDirection.BUY else -volume)
-    account_assets = executor.get_account_assets()
+    quantities = require_position(executor)
     position = tracker.position_for_submission(
-        executor.get_current_volume(account_assets),
+        quantities.net,
         direction,
         needs_position_detail=model != OrderParamModel.DIRECTIONAL,
     )
@@ -851,7 +788,7 @@ def submit_and_track_split_orders(
             price,
             target_volume,
             current_volume,
-            account_assets,
+            quantities,
             deadline,
             kwargs,
             pricing,
@@ -859,7 +796,7 @@ def submit_and_track_split_orders(
             return_after_submit=return_after_submit,
         )
     if model is OrderParamModel.POSITION_SIDE:
-        intent = determine_close_intent(executor, direction, account_assets)
+        intent = determine_close_intent(executor, direction, quantities)
         if 0 < intent.opposite_volume < volume:
             return _submit_close_open_orders(
                 executor,
@@ -870,7 +807,7 @@ def submit_and_track_split_orders(
                 price,
                 target_volume,
                 current_volume,
-                account_assets,
+                quantities,
                 deadline,
                 kwargs,
             )
@@ -901,7 +838,7 @@ def submit_and_track_split_orders(
         price,
         target_volume,
         current_volume,
-        account_assets,
+        quantities,
         deadline,
         kwargs,
     )
