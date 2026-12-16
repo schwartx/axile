@@ -1,4 +1,4 @@
-//! 钱包推送只替换变化的方向。用同一交易时间、方向和数量核对先到的绝对持仓。
+//! 钱包推送只替换变化的方向。用相邻观测、方向和数量核对先到的绝对持仓。
 use crate::{Holding, Leg, LiveLedger, Position, Snapshot};
 use std::collections::HashMap;
 
@@ -34,10 +34,63 @@ pub(crate) struct Wallet {
     // 余额按结算币种和交易时间覆盖逐笔实现盈亏。缺成本时沿用未知值直到余额确认。
     pub(crate) unsettled: HashMap<(String, i64), Option<f64>>,
     projected_at: HashMap<WalletKey, i64>,
-    ahead: HashMap<(WalletKey, i64), f64>,
+    ahead: HashMap<WalletKey, Vec<Change>>,
+}
+
+// 钱包入账时间可以晚于撮合。只核销此持仓侧两次观测间有数量证据的变化。
+struct Change {
+    after: i64,
+    through: i64,
+    remaining: f64,
 }
 
 impl Wallet {
+    fn observe(&mut self, key: &WalletKey, through: i64, delta: f64) {
+        if delta.abs() <= 1e-12 {
+            return;
+        }
+        let after = self
+            .latest
+            .get(key)
+            .max(self.projected_at.get(key))
+            .copied()
+            .unwrap_or_default();
+        let changes = self.ahead.entry(key.clone()).or_default();
+        if let Some(last) = changes
+            .last_mut()
+            .filter(|c| c.through == through && c.remaining * delta > 0.)
+        {
+            last.remaining += delta;
+        } else {
+            changes.push(Change {
+                after,
+                through,
+                remaining: delta,
+            });
+        }
+    }
+
+    fn covered(&mut self, key: &WalletKey, time: i64, change: f64) -> bool {
+        let Some(changes) = self.ahead.get_mut(key) else {
+            return false;
+        };
+        let Some(i) = changes.iter().position(|c| {
+            (time == c.through || (time > c.after && time < c.through))
+                && c.remaining * change > 0.
+                && change.abs() <= c.remaining.abs() + 1e-12
+        }) else {
+            return false;
+        };
+        changes[i].remaining -= change;
+        if changes[i].remaining.abs() <= 1e-12 {
+            changes.remove(i);
+            if changes.is_empty() {
+                self.ahead.remove(key);
+            }
+        }
+        true
+    }
+
     pub(crate) fn stale(&self, key: &WalletKey, time: i64) -> bool {
         self.latest.get(key).is_some_and(|last| time < *last)
             || self.projected_at.get(key).is_some_and(|last| time < *last)
@@ -127,8 +180,8 @@ impl LiveLedger {
             let index = self.wallet_leg(&key);
             if let Some((time, order)) = update {
                 let delta = amount - self.wallet_amount(index);
-                if order && delta.abs() > 1e-12 {
-                    *self.wallet.ahead.entry((key.clone(), time)).or_default() += delta;
+                if order {
+                    self.wallet.observe(&key, time, delta);
                 }
                 self.wallet.projected_at.remove(&key);
                 self.wallet.latest.insert(key.clone(), time);
@@ -152,9 +205,7 @@ impl LiveLedger {
             let key = (symbol.clone(), *side);
             if let Some(time) = times.get(&key) {
                 let delta = *amount - self.wallet_amount(self.wallet_leg(&key));
-                if delta.abs() > 1e-12 {
-                    *self.wallet.ahead.entry((key, *time)).or_default() += delta;
-                }
+                self.wallet.observe(&key, *time, delta);
             }
         }
         self.wallet.unsettled.clear();
@@ -174,15 +225,7 @@ impl LiveLedger {
             return false;
         }
         let rate = self.wallet.rates.contribution(&asset);
-        let stamp = (key.clone(), time);
-        if let Some(ahead) = self.wallet.ahead.get_mut(&stamp) {
-            if *ahead * change <= 0. || change.abs() > ahead.abs() + 1e-12 {
-                return false;
-            }
-            *ahead -= change;
-            if ahead.abs() <= 1e-12 {
-                self.wallet.ahead.remove(&stamp);
-            }
+        if self.wallet.covered(&key, time, change) {
             return true;
         }
         // 较早的成交缺少同笔绝对变化证据，不能仅凭时间猜测它已被基准覆盖。
@@ -238,5 +281,24 @@ impl LiveLedger {
         self.projected = true;
         self.cache.clear();
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // 归零持仓比平仓成交晚写入一毫秒。重复减仓会使账本失效并阻断其余品种。
+    #[test]
+    fn wallet_covers_only_unmatched_fills_since_the_previous_observation() {
+        let mut wallet = Wallet::default();
+        let key = ("A".to_owned(), Some(true));
+        wallet.latest.insert(key.clone(), 10);
+        wallet.observe(&key, 20, -3.);
+        assert!(!wallet.covered(&key, 10, -3.));
+        assert!(wallet.covered(&key, 19, -1.));
+        assert!(!wallet.covered(&key, 19, -3.));
+        assert!(wallet.covered(&key, 19, -2.));
+        assert!(!wallet.covered(&key, 19, -1.));
     }
 }

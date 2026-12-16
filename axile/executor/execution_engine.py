@@ -152,7 +152,7 @@ class ExecutionEngine(ExecutionVenue):
             persist=self._runtime.audit_sink is not None and bool(self._runtime.audit_context.get("execution_id")),
         )
         self._runtime.report_progress("settling")
-        if refresh_error and not self.owner.ledger.settled:
+        if refresh_error and not self.owner.ledger.readable():
             self._snapshot = UnifiedAccountAssets.unavailable()
         results = {}
         for row in rows:

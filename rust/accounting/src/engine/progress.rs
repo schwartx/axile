@@ -395,15 +395,16 @@ impl Driver {
                 if !job.run(self.stage) {
                     continue;
                 }
-                capacity -= 1;
-                job.launch(book, now, batch)?;
+                if job.launch(book, now, batch) {
+                    capacity -= 1;
+                }
                 continue;
             }
             if job.progress(book, now, self.persist, batch)? {
                 if job.managed() && job.error.is_none() && !job.resting {
                     match book.futures_step(&job.symbol, true) {
                         Ok(Some(_)) => {
-                            job.launch(book, now, batch)?;
+                            job.launch(book, now, batch);
                             continue;
                         }
                         Err(e) => {
@@ -422,7 +423,7 @@ impl Driver {
                         .position_quantities(&job.symbol)
                         .is_ok_and(|p| p.2 == 0. && p.1 > 0.)
                 {
-                    job.launch(book, now, batch)?;
+                    job.launch(book, now, batch);
                     continue;
                 }
                 capacity += 1;
@@ -479,7 +480,7 @@ impl Driver {
                     }
                 }
                 Stage::Refresh => {
-                    if book.settled() {
+                    if book.readable(None) {
                         self.issue(book, Action::RefreshCash, &mut batch);
                     } else {
                         self.refresh_error = Some(Failure::blocked(
@@ -552,9 +553,16 @@ impl Job {
         Ok(())
     }
 
-    fn launch(&mut self, book: &mut Resident, now: f64, batch: &mut Batch) -> LedgerResult<()> {
+    fn launch(&mut self, book: &mut Resident, now: f64, batch: &mut Batch) -> bool {
+        // 新腿不可执行时仍需处理同批其他品种的委托、成交和持久化命令。
+        let (start, long, short, ..) = match book.position_quantities(&self.symbol) {
+            Ok(p) => p,
+            Err(e) => {
+                self.fail(e.into());
+                return false;
+            }
+        };
         let id = book.ticket();
-        let (start, long, short, ..) = book.position_quantities(&self.symbol)?;
         let target = if self.rules.dual && self.rules.clear && short > 0. {
             long
         } else {
@@ -576,6 +584,6 @@ impl Job {
             symbol: self.symbol.clone(),
             action: Action::Launch,
         });
-        Ok(())
+        true
     }
 }

@@ -127,6 +127,13 @@ impl Resident {
         if d.stage != Stage::Finish {
             return Err(runtime("账户尚未完成执行"));
         }
+        let unavailable = (!self.readable(None)).then(|| {
+            Failure::blocked(
+                "COMMON.POSITION.UNCONFIRMED",
+                "委托与成交尚未核清，暂不可用整户持仓",
+            )
+        });
+        let refresh = d.refresh_error.as_ref().or(unavailable.as_ref());
         let mut rows = Vec::new();
         for (symbol, target, code, message, blocked) in &d.rejections {
             let orders = self.pending(Some(symbol));
@@ -177,7 +184,7 @@ impl Resident {
             let (net, outcome) = self.settlement(
                 &job.symbol,
                 &evidence,
-                d.refresh_error.is_some() && self.account.settled(None),
+                refresh.is_some() && self.account.settled(None),
             );
             let (expected, confirmed, terminal, progress, rejected, reached) = outcome;
             let actual = (net.is_finite() && confirmed != Some(false)).then_some(net);
@@ -197,7 +204,7 @@ impl Resident {
                     (!job.leg.exercise_done && target.is_some_and(|v| v > 0.))
                         .then(|| Failure::failed("期权指令未确认"))
                 } else if confirmed == Some(false) || actual.is_none() {
-                    Some(d.refresh_error.clone().unwrap_or_else(|| {
+                    Some(refresh.cloned().unwrap_or_else(|| {
                         Failure::blocked("COMMON.POSITION.UNCONFIRMED", "最终持仓尚未确认")
                     }))
                 } else if !reached || job.opening.is_some() {
@@ -259,7 +266,7 @@ impl Resident {
                 ));
             }
         }
-        if d.clearing && d.refresh_error.is_none() {
+        if d.clearing && refresh.is_none() {
             let mut remaining: Vec<_> = self
                 .held_symbols()?
                 .into_iter()
@@ -299,13 +306,13 @@ impl Resident {
                 ));
             }
         }
-        let (status, error, code) = summarize(&rows, d.refresh_error.as_ref());
+        let (status, error, code) = summarize(&rows, refresh);
         Ok((
             rows,
             status,
             error,
             code,
-            d.refresh_error.as_ref().map(|e| e.message.clone()),
+            refresh.map(|e| e.message.clone()),
         ))
     }
 }
