@@ -37,27 +37,31 @@ pub(crate) struct HistoryFill {
     pub rate: f64,
 }
 
-// Only orders without canonical fills need a channel lookup.
+// 展示缺口与写入前复核使用相同证据，写事务只读取对应的执行。
+fn history_orders(
+    c: &Connection,
+    s: &State,
+    record: Option<i64>,
+) -> Result<Vec<Value>, AnalysisError> {
+    super::rows(
+        c,
+        include_str!("history_orders.sql"),
+        &[
+            &s.account_id,
+            &s.trade_channel,
+            &s.baseline_time,
+            &s.last_time,
+            &record.unwrap_or(i64::MIN),
+            &record.unwrap_or(i64::MAX),
+        ],
+    )
+}
+
 pub(super) fn order_gaps(c: &Connection, s: &State) -> Result<Value, AnalysisError> {
     let (Some(start), Some(end)) = (s.baseline_time, s.last_time) else {
         return Ok(json!([]));
     };
-    let orders = super::rows(
-        c,
-        "SELECT o.record_id, o.symbol, CAST(json_extract(o.order_id,'$') AS TEXT) order_id,
-  o.direction, o.filled_volume volume, o.avg_price price,
-  o.conversion_price_currency price_currency, o.conversion_value_currency value_currency,
-  o.conversion_rate rate, e.created_at_us, e.execution_kind
-  FROM executerecord e JOIN execution_order o ON o.record_id=e.id
-  WHERE e.account_id=?1 AND e.result_staged=0 AND e.channel_type=?2
-  AND e.created_at_us>?3 AND e.created_at_us<=?4 AND o.filled_volume>0
-  AND o.order_id_state='value' AND json_type(o.order_id) IN ('text','integer')
-  AND o.avg_price>0 AND o.symbol IS NOT NULL AND o.direction IN ('BUY','SELL')
-  AND NOT EXISTS (SELECT 1 FROM business_trade t WHERE t.record_id=o.record_id
-     AND t.symbol=o.symbol AND CAST(json_extract(t.order_id,'$') AS TEXT)=CAST(json_extract(o.order_id,'$') AS TEXT))
-  ORDER BY e.created_at_us, o.ordinal",
-        &[&s.account_id, &s.trade_channel, &start, &end],
-    )?;
+    let orders = history_orders(c, s, None)?;
     let saved = saved(c, s.account_id, start, end)?;
     let mut by_order = std::collections::BTreeMap::new();
     for t in &saved {
@@ -189,11 +193,17 @@ fn validate_history(
 ) -> Result<(), AnalysisError> {
     let in_window = matches!((state.baseline_time,state.last_time),(Some(start),Some(end)) if start<time && time<=end);
     let positive = t.volume > 0.0 && t.price > 0.0 && t.multiplier > 0.0 && h.rate > 0.0;
-    let order = c.prepare_cached("SELECT 1 FROM execution_order o JOIN executerecord e ON o.record_id=e.id
-        WHERE e.account_id=?1 AND e.result_staged=0 AND o.record_id=?2 AND o.symbol=?3
-        AND CAST(json_extract(o.order_id,'$') AS TEXT)=?4 AND o.direction=?5 AND o.filled_volume>0
-        AND o.conversion_rate=?6 AND o.conversion_price_currency=?7 AND o.conversion_value_currency=?8")
-        .map_err(sql)?.exists(params![state.account_id,h.record_id,t.symbol,t.order_sys_id,t.direction,h.rate,h.price_currency,h.value_currency]).map_err(sql)?;
+    let order = history_orders(c, state, Some(h.record_id))?
+        .iter()
+        .any(|o| {
+            o["symbol"] == t.symbol
+                && o["order_id"].as_str() == t.order_sys_id.as_deref()
+                && o["direction"] == t.direction
+                && o["rate"].as_f64() == Some(h.rate)
+                && o["price_currency"] == h.price_currency
+                && o["value_currency"] == h.value_currency
+                && o["volume"].as_f64().is_some_and(|q| t.volume <= q)
+        });
     if !in_window || !positive || h.trade_id.is_empty() || !order {
         return Err(failure("INVALID_REQUEST", "成交与历史委托不符"));
     }

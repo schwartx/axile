@@ -318,8 +318,8 @@ fn pending_order_terminals(
                    COALESCE(s.algorithm,'SINGLE-MAKER') AS algorithm,o.filled_volume,
                    o.status IN ('已成交','已撤销','已拒绝','已过期') AS terminal,
                    json_extract(o.extra,'$.terminal_confirmation_pending') AS pending
-            FROM executerecord r JOIN execution_symbol_result s ON s.record_id=r.id
-            JOIN execution_order o ON o.record_id=r.id AND o.path=s.path || '/orders'
+            FROM executerecord r JOIN execution_order o ON o.record_id=r.id
+            CROSS JOIN execution_symbol_result s ON s.record_id=r.id AND o.path=s.path || '/orders'
             WHERE r.account_id=?1 AND o.kind='object'
               AND NOT EXISTS (SELECT 1 FROM settled z WHERE z.execution_id=r.execution_id AND z.symbol=s.map_key)
         ), exchange AS (
@@ -440,6 +440,44 @@ fn recorded_order_position(
         .map_err(|error| invalid(error.to_string()))
 }
 
+fn pending_positions(connection: &Connection, account_id: i64) -> Result<Value, AnalysisError> {
+    // 新字段由既有审计证据无损保存；每个品种只采用最近一次持仓核对结论。
+    let mut statement = connection.prepare(
+                "WITH evidence AS (
+                    SELECT s.map_key AS symbol,
+                           json_extract(s.audit_evidence,'$.unrecognized_fields.expected_volume') AS expected,
+                           json_extract(s.audit_evidence,'$.unrecognized_fields.position_confirmed') AS confirmed,
+                           r.created_at_us AS observed_at,r.id AS record_id,0 AS evidence_id
+                    FROM executerecord r JOIN execution_symbol_result s ON s.record_id=r.id
+                    WHERE r.account_id=?1 AND s.node_kind='object'
+                      AND json_type(s.audit_evidence,'$.unrecognized_fields.expected_volume') IN ('integer','real')
+                    UNION ALL
+                    SELECT p.key,p.value,0,a.created_at_us,0,a.id
+                    FROM execution_intent i JOIN execution_artifact a ON a.execution_id=i.execution_id
+                    JOIN json_each(a.content,'$.positions') p
+                    WHERE i.account_id=?1 AND a.artifact_type='POSITION_CONFIRMATION'
+                      AND p.type IN ('integer','real')
+                    UNION ALL
+                    SELECT symbol,json_extract(details,'$.expected_volume'),0,ts_persisted_us,0,id
+                    FROM execution_event WHERE account_id=?1
+                      AND event_type IN ('POSITION_CHECKPOINT','ORDER_POSITION_RECONCILED')
+                      AND json_type(details,'$.expected_volume') IN ('integer','real')
+                ), latest AS (
+                    SELECT *,row_number() OVER (
+                        PARTITION BY symbol ORDER BY observed_at DESC,record_id DESC,evidence_id DESC
+                    ) AS rank FROM evidence
+                ) SELECT symbol,expected FROM latest WHERE rank=1 AND confirmed=0"
+            ).map_err(sql)?;
+    let rows = statement
+        .query_map([account_id], |row| {
+            Ok((row.get::<_, String>(0)?, json!(row.get::<_, f64>(1)?)))
+        })
+        .map_err(sql)?
+        .collect::<Result<Map<_, _>, _>>()
+        .map_err(sql)?;
+    Ok(Value::Object(rows))
+}
+
 fn read_on(connection: &Connection, request: &Value) -> Result<Value, AnalysisError> {
     match text(request, "op")? {
         "pending_ctp_submissions" => {
@@ -473,45 +511,12 @@ fn read_on(connection: &Connection, request: &Value) -> Result<Value, AnalysisEr
             }
             Ok(Value::Array(facts))
         }
-        "pending_positions" => {
-            // 新字段由既有审计证据无损保存；每个品种只采用最近一次持仓核对结论。
-            let mut statement = connection.prepare(
-                "WITH evidence AS (
-                    SELECT s.map_key AS symbol,
-                           json_extract(s.audit_evidence,'$.unrecognized_fields.expected_volume') AS expected,
-                           json_extract(s.audit_evidence,'$.unrecognized_fields.position_confirmed') AS confirmed,
-                           r.created_at_us AS observed_at,r.id AS record_id,0 AS evidence_id
-                    FROM executerecord r JOIN execution_symbol_result s ON s.record_id=r.id
-                    WHERE r.account_id=?1 AND s.node_kind='object'
-                      AND json_type(s.audit_evidence,'$.unrecognized_fields.expected_volume') IN ('integer','real')
-                    UNION ALL
-                    SELECT p.key,p.value,0,a.created_at_us,0,a.id
-                    FROM execution_intent i JOIN execution_artifact a ON a.execution_id=i.execution_id
-                    JOIN json_each(a.content,'$.positions') p
-                    WHERE i.account_id=?1 AND a.artifact_type='POSITION_CONFIRMATION'
-                      AND p.type IN ('integer','real')
-                    UNION ALL
-                    SELECT symbol,json_extract(details,'$.expected_volume'),0,ts_persisted_us,0,id
-                    FROM execution_event WHERE account_id=?1
-                      AND event_type IN ('POSITION_CHECKPOINT','ORDER_POSITION_RECONCILED')
-                      AND json_type(details,'$.expected_volume') IN ('integer','real')
-                ), latest AS (
-                    SELECT *,row_number() OVER (
-                        PARTITION BY symbol ORDER BY observed_at DESC,record_id DESC,evidence_id DESC
-                    ) AS rank FROM evidence
-                ) SELECT symbol,expected FROM latest WHERE rank=1 AND confirmed=0"
-            ).map_err(sql)?;
-            let rows = statement
-                .query_map([integer(request, "account_id")?], |row| {
-                    Ok((row.get::<_, String>(0)?, json!(row.get::<_, f64>(1)?)))
-                })
-                .map_err(sql)?
-                .collect::<Result<Map<_, _>, _>>()
-                .map_err(sql)?;
-            Ok(Value::Object(rows))
-        }
-        "pending_order_terminals" => {
-            pending_order_terminals(connection, integer(request, "account_id")?)
+        "pending_recovery" => {
+            let account = integer(request, "account_id")?;
+            Ok(json!({
+                "pending_order_terminals":pending_order_terminals(connection,account)?,
+                "pending_positions":pending_positions(connection,account)?
+            }))
         }
         "detail" => {
             let Some(record) = record_on(

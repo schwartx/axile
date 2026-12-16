@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use crate::control_audit::{event, EVENT_COLUMNS};
 use crate::error::AnalysisError;
 
-const WARNING_EVENT: &str = "account_control.warning";
+use crate::notifications::{pending_system_accounts, CONTROL_WARNING};
 
 fn database(error: rusqlite::Error) -> AnalysisError {
     AnalysisError::new("CONTROL_MONITOR", error.to_string())
@@ -60,16 +60,16 @@ fn sessions_on(connection: &Connection, request: &Value) -> Result<Vec<Value>, A
     // 会话使用自己的时区；先覆盖所有合法 UTC 偏移，再由 Python 精筛缺口。
     let lower = day - 86_400_000_000;
     let upper = day + 172_800_000_000;
-    let mut selected = BTreeMap::new();
+    let mut selected = latest_sessions(connection, account_id)?;
     let mut statement = connection
         .prepare(&format!(
             "SELECT {SESSION_COLUMNS} FROM account_control_session
          WHERE account_id=?1 AND status='active'
          UNION ALL SELECT {SESSION_COLUMNS} FROM account_control_session
-         WHERE account_id=?1 AND status IN ('closed','incomplete')
+         WHERE account_id=?1 AND status='incomplete'
            AND finished_at_us>=?2 AND started_at_us<?3
          UNION ALL SELECT {SESSION_COLUMNS} FROM account_control_session
-         WHERE account_id=?1 AND status IN ('closed','incomplete')
+         WHERE account_id=?1 AND status='incomplete'
            AND finished_at_us IS NULL AND started_at_us<?3"
         ))
         .map_err(database)?;
@@ -82,6 +82,15 @@ fn sessions_on(connection: &Connection, request: &Value) -> Result<Vec<Value>, A
             session(row).map_err(database)?,
         );
     }
+    Ok(selected.into_values().collect())
+}
+
+// 最新会话用于发现新提交，最新执行用于关联采样。其它已关闭会话的计数由基线查询提供。
+fn latest_sessions(
+    connection: &Connection,
+    account_id: i64,
+) -> Result<BTreeMap<i64, Value>, AnalysisError> {
+    let mut selected = BTreeMap::new();
     // shortcut: 按旧分类倒序找最新执行，账户操作尾部过长时再增加规范分类索引。
     let mut statement = connection
         .prepare(&format!(
@@ -106,24 +115,14 @@ fn sessions_on(connection: &Connection, request: &Value) -> Result<Vec<Value>, A
         }
         newest = false;
     }
-    Ok(selected.into_values().collect())
+    Ok(selected)
 }
 
-pub fn control_monitor_inputs(path: &str, request: &Value) -> Result<Value, AnalysisError> {
+pub fn control_monitor_inputs(path: &str, _request: &Value) -> Result<Value, AnalysisError> {
     let connection = crate::storage_connection::open_reader(Path::new(path))?;
     connection
         .execute_batch("BEGIN DEFERRED")
         .map_err(database)?;
-    if let Some(scopes) = request.get("accounts") {
-        let mut sessions = Vec::new();
-        for scope in scopes
-            .as_array()
-            .ok_or_else(|| invalid("accounts 必须是数组"))?
-        {
-            sessions.extend(sessions_on(&connection, scope)?);
-        }
-        return Ok(json!({"sessions":sessions}));
-    }
     let mut statement = connection
         .prepare(
             "SELECT a.id,a.trade_channel,
@@ -141,8 +140,10 @@ pub fn control_monitor_inputs(path: &str, request: &Value) -> Result<Value, Anal
             .transpose()
             .map_err(|error| AnalysisError::new("INVALID_DATA", error.to_string()))?
             .unwrap_or(Value::Null);
+        let id = row.get::<_, i64>(0).map_err(database)?;
+        let latest: Vec<_> = latest_sessions(&connection, id)?.into_values().collect();
         accounts.push(json!({
-            "id":row.get::<_,i64>(0).map_err(database)?,
+            "id":id,"sessions":latest,
             "trade_channel":row.get::<_,String>(1).map_err(database)?,
             "account_control_preset":row.get::<_,String>(2).map_err(database)?,
             "account_control_override":override_value
@@ -215,7 +216,7 @@ impl QuotaWarning {
             quota.remove(key);
         }
         Ok(json!({
-            "event_id":self.event_id(),"event_type":WARNING_EVENT,"execution_id":self.execution_id,
+            "event_id":self.event_id(),"event_type":CONTROL_WARNING,"execution_id":self.execution_id,
             "occurred_at":at.to_rfc3339_opts(precision,false),
             "account":{"id":self.account_id,"name":name},"error":null,"quota":quota,"is_test":false
         }))
@@ -261,7 +262,7 @@ pub(crate) fn enqueue_quota_warnings_on(
                     warning.event_id(),
                     warning.account_id,
                     created_at,
-                    WARNING_EVENT,
+                    CONTROL_WARNING,
                     context.to_string()
                 ],
             )
@@ -271,21 +272,6 @@ pub(crate) fn enqueue_quota_warnings_on(
         }
     }
     Ok(json!({"queued_accounts":queued}))
-}
-
-fn pending_on(connection: &Connection) -> Result<Vec<i64>, AnalysisError> {
-    let mut statement = connection.prepare(
-        "SELECT DISTINCT account_id FROM notification_event WHERE event_type=?1 AND status='pending' ORDER BY account_id"
-    ).map_err(database)?;
-    let rows = statement
-        .query_map([WARNING_EVENT], |row| row.get(0))
-        .map_err(database)?;
-    rows.collect::<Result<Vec<_>, _>>().map_err(database)
-}
-
-pub fn control_quota_pending(path: &str, _request: &Value) -> Result<Value, AnalysisError> {
-    let connection = crate::storage_connection::open_reader(Path::new(path))?;
-    Ok(json!({"account_ids":pending_on(&connection)?}))
 }
 
 fn history_on(connection: &Connection, request: &Value) -> Result<Value, AnalysisError> {
@@ -404,9 +390,13 @@ fn refresh_on(connection: &Connection, requests: &[Value]) -> Result<Value, Anal
         } else {
             Value::Null
         };
+        let incomplete = if history.is_null() {
+            crate::control_store::incomplete_history_on(connection, request)?
+        } else {
+            history["incomplete"].as_bool().unwrap()
+        };
         let mut state = json!({
-            "account_id":account_id,"sessions":sessions,"history":history,
-            "incomplete":crate::control_store::incomplete_history_on(connection,request)?
+            "account_id":account_id,"sessions":sessions,"history":history,"incomplete":incomplete
         });
         if request["trade_channel"] == "ctp" {
             let start = integer(request, "start_ms")?;
@@ -488,6 +478,6 @@ pub fn control_monitor_refresh(path: &str, request: &Value) -> Result<Value, Ana
             result["warning_error"] = json!(error.to_string());
         }
     }
-    result["pending_accounts"] = json!(pending_on(&connection)?);
+    result["pending_accounts"] = json!(pending_system_accounts(&connection)?);
     Ok(result)
 }

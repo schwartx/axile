@@ -28,7 +28,7 @@ from axile.server.account_control.ipc import sample
 from axile.server.account_control.schema import public_frame
 from axile.server.account_control.store import snapshots_from_baseline
 from axile.server.db.models.account_control_session import AccountControlSession
-from axile.server.execution.notification_outbox import wake_pending_system_notifications
+from axile.server.execution.notification_outbox import wake_notifications
 from axile.server.native_store import native_operation
 from axile.server.order_submissions import submission_window
 
@@ -142,25 +142,8 @@ class AccountControlMonitor:
         policies = {account["id"]: self._policy(account) for account in accounts}
         # 查询、缓存和历史展示共用采样时刻，避免跨分钟或跨日混用窗口。
         sampled_at = clock_now(tz=UTC)
-        contexts = await native_operation(
-            "control_monitor_inputs",
-            {
-                "accounts": [
-                    {
-                        "account_id": account["id"],
-                        "control_date": resolve_control_window(
-                            policies[account["id"]].timezone, now=sampled_at
-                        ).control_date,
-                    }
-                    for account in accounts
-                ]
-            },
-        )
-        sessions = [from_payload(AccountControlSession, raw) for raw in contexts["sessions"]]
         await asyncio.gather(*(self._read_source(account["id"]) for account in accounts))
-        requests = [
-            self._persistence_request(account, policies[account["id"]], sessions, sampled_at) for account in accounts
-        ]
+        requests = [self._persistence_request(account, policies[account["id"]], sampled_at) for account in accounts]
         receipt = await native_operation(
             "control_monitor_refresh", {"accounts": requests, "created_at": clock_now_iso()}
         )
@@ -198,7 +181,8 @@ class AccountControlMonitor:
         removed = [key for key in self.frames if key not in frames]
         for key in removed:
             self._history.pop(key, None)
-        await wake_pending_system_notifications()
+        for account_id in receipt["pending_accounts"]:
+            wake_notifications(account_id)
         # 整轮采样完成后同步发布，订阅者只看到完整的一轮。
         self.frames = frames
         self._publish(changed, removed)
@@ -207,13 +191,7 @@ class AccountControlMonitor:
     def _policy(account: dict[str, Any]) -> EffectiveAccountControlPolicy:
         return resolve_account_control_policy(account["account_control_preset"], account["account_control_override"])
 
-    def _live_source(self, account_id: int, sessions: list[AccountControlSession]) -> tuple[Any, Any, bool]:
-        execution_sessions = [
-            session
-            for session in sessions
-            if session.effective_context_kind != AccountControlContextKind.ACCOUNT_OPERATION
-        ]
-        latest = max(execution_sessions, key=lambda session: session.id or 0, default=None)
+    def _live_source(self, account_id: int, latest: AccountControlSession | None) -> tuple[Any, Any, bool]:
         sources = self._sources.get(account_id, [])
         valid = [
             source
@@ -224,32 +202,30 @@ class AccountControlMonitor:
         return valid[0] if valid else (None, None, any(source[2] for source in sources))
 
     @staticmethod
-    def _history_signature(policy: Any, sessions: list[AccountControlSession], sampled_at: datetime) -> tuple:
+    def _history_window(policy: Any, sampled_at: datetime) -> tuple:
         window = resolve_control_window(policy.timezone, now=sampled_at)
-        return (
-            policy_fingerprint(to_payload(policy, mode="json")),
-            window.minute_bucket_start,
-            tuple((session.instance_id, session.status) for session in sessions),
-        )
+        return policy_fingerprint(to_payload(policy, mode="json")), window.minute_bucket_start
+
+    def _history_signature(self, policy: Any, sessions: list[AccountControlSession], sampled_at: datetime) -> tuple:
+        return self._history_window(policy, sampled_at), tuple((s.instance_id, s.status) for s in sessions)
 
     def _persistence_request(
         self,
         account: dict[str, Any],
         policy: EffectiveAccountControlPolicy,
-        sessions: list[AccountControlSession],
         sampled_at: datetime,
     ) -> dict[str, Any]:
         account_id = account["id"]
-        sessions = [session for session in sessions if session.account_id == account_id]
+        sessions = [from_payload(AccountControlSession, raw) for raw in account["sessions"]]
         window = resolve_control_window(policy.timezone, now=sampled_at)
         start, end = submission_window(window.control_date, policy.timezone)
-        live, _, failed = self._live_source(account_id, sessions)
         executions = [
             session
             for session in sessions
             if session.effective_context_kind != AccountControlContextKind.ACCOUNT_OPERATION
         ]
         latest = max(executions, key=lambda session: session.id or 0, default=None)
+        live, _, failed = self._live_source(account_id, latest)
         mark = (
             latest.instance_id
             if latest is not None
@@ -294,8 +270,8 @@ class AccountControlMonitor:
             "mark_incomplete": mark,
             "outcomes": outcomes,
             "warning_sources": warning_sources,
-            "read_history": cached is None or cached[0] != self._history_signature(policy, sessions, sampled_at),
-            "history_sessions": [] if cached is None else cached[0][2],
+            "read_history": cached is None or cached[0][0] != self._history_window(policy, sampled_at),
+            "history_sessions": [] if cached is None else cached[0][1],
         }
 
     @staticmethod
@@ -347,9 +323,9 @@ class AccountControlMonitor:
             if session.effective_context_kind != AccountControlContextKind.ACCOUNT_OPERATION
         ]
         latest = max(execution_sessions, key=lambda session: session.id or 0, default=None)
-        live, sampled, failed = self._live_source(account_id, sessions)
-        incomplete = any(s.status == "incomplete" and _affected(s, window.control_date, sampled_at) for s in sessions)
-        incomplete = incomplete or sum(s.status == "active" for s in execution_sessions) > 1
+        live, sampled, failed = self._live_source(account_id, latest)
+        gaps = [s for s in sessions if s.status == "incomplete" and _affected(s, window.control_date, sampled_at)]
+        incomplete = bool(gaps) or sum(s.status == "active" for s in execution_sessions) > 1
         active = (latest is not None and latest.status == "active") or (
             live is not None and live["status"] == "running" and live.get("incomplete", False)
         )
@@ -372,7 +348,6 @@ class AccountControlMonitor:
                 frame.update(status="incomplete", waiting=[], waiting_total=0)
         frame.pop("outcome_updates", None)
         now = clock_now_ms()
-        gaps = [s for s in sessions if s.status == "incomplete" and _affected(s, window.control_date, sampled_at)]
         risk_unknown = persisted["incomplete"]
         risk_unknown = risk_unknown or bool(live and live.get("incomplete", False))
         frame.update(

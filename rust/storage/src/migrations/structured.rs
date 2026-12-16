@@ -30,7 +30,8 @@ pub(super) fn upgrade(connection: &Connection) -> Result<()> {
     // 0033 predates these names; reject collisions before replacing managed SQL.
     if let Some(object) = rows(
         connection,
-        "SELECT type,name FROM sqlite_schema WHERE (type='trigger' AND lower(name) GLOB 'business_facts_0034_*') OR (type='index' AND lower(name) IN ('ix_executerecord_account_time_id','ix_schedule_skip_account_time_id','ix_target_weight_snapshot_account_portfolio_id')) ORDER BY name LIMIT 1",
+        "SELECT type,name FROM sqlite_schema WHERE (type='trigger' AND lower(name) GLOB 'business_facts_0034_*') OR (type='index' AND lower(name) IN ('ix_executerecord_account_time_id','ix_schedule_skip_account_time_id','ix_target_weight_snapshot_account_portfolio_id',
+          'ix_notification_dispatch','ix_event_recovery','ix_symbol_confirmation')) ORDER BY name LIMIT 1",
         [],
     )?.first() {
         return Err(error(format!(
@@ -69,7 +70,10 @@ pub(super) fn downgrade(connection: &Connection) -> Result<()> {
     preflight_downgrade(connection)?;
     execute(
         connection,
-        "DROP INDEX IF EXISTS ix_target_weight_snapshot_account_portfolio_id",
+        "DROP INDEX IF EXISTS ix_target_weight_snapshot_account_portfolio_id;
+         DROP INDEX IF EXISTS ix_notification_dispatch;
+         DROP INDEX IF EXISTS ix_event_recovery;
+         DROP INDEX IF EXISTS ix_symbol_confirmation;",
     )?;
     guards::drop_analysis(connection)?;
     let state = rows(
@@ -91,8 +95,16 @@ pub(super) fn downgrade(connection: &Connection) -> Result<()> {
     requeue_analysis(connection, state, "retry_at")
 }
 
-pub(super) fn install_target_query_index(connection: &Connection) -> Result<()> {
-    execute(connection, "CREATE INDEX IF NOT EXISTS ix_target_weight_snapshot_account_portfolio_id ON target_weight_snapshot(account_id,portfolio_id,id) WHERE normalized_weights_kind NOT IN ('null','missing')")
+pub(super) fn install_query_indexes(connection: &Connection) -> Result<()> {
+    execute(connection, "CREATE INDEX IF NOT EXISTS ix_target_weight_snapshot_account_portfolio_id
+            ON target_weight_snapshot(account_id,portfolio_id,id) WHERE normalized_weights_kind NOT IN ('null','missing');
+        CREATE INDEX IF NOT EXISTS ix_notification_dispatch
+            ON notification_event(status,account_id,sequence,event_type) WHERE status='pending' OR status='calling';
+        CREATE INDEX IF NOT EXISTS ix_event_recovery ON execution_event(account_id,event_type);
+        CREATE INDEX IF NOT EXISTS ix_symbol_confirmation ON execution_symbol_result(
+            record_id,node_kind,map_key,json_extract(audit_evidence,'$.unrecognized_fields.expected_volume'),
+            json_extract(audit_evidence,'$.unrecognized_fields.position_confirmed'))
+            WHERE node_kind='object' AND json_type(audit_evidence,'$.unrecognized_fields.expected_volume') IN ('integer','real')")
 }
 
 fn requeue_analysis(connection: &Connection, state: Vec<Object>, retry: &str) -> Result<()> {

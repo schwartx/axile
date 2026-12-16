@@ -49,7 +49,7 @@ def retained_execution(monkeypatch, execution_id, order, start=900):
 
 
 def pending(path, op="pending_order_terminals", account_id=1):
-    return native_store_call(path, "execution_read", {"op": op, "account_id": account_id})
+    return native_store_call(path, "execution_read", {"op": "pending_recovery", "account_id": account_id})[op]
 
 
 def test_recovered_late_fill_blocks_until_account_position_catches_up(native_database, monkeypatch):

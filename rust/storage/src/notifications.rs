@@ -8,7 +8,7 @@ use serde_json::{json, Map, Value};
 use crate::error::AnalysisError;
 use crate::writer_scope::{immediate, open_writer};
 
-const CONTROL_WARNING: &str = "account_control.warning";
+pub(crate) const CONTROL_WARNING: &str = "account_control.warning";
 pub(crate) const CONNECTION_FAILURE: &str = "account_connection_failure";
 const UNKNOWN: &str = "服务重启，通知调用结果未知";
 const EVENT_COLUMNS: &str =
@@ -172,23 +172,19 @@ pub fn claim(path: &str, request: &Value) -> Result<Value, AnalysisError> {
     })
 }
 
-pub fn pending(path: &str, _request: &Value) -> Result<Value, AnalysisError> {
-    crate::with_read_snapshot(Path::new(path), |connection| {
-        let mut statement = connection
-            .prepare(
-                "SELECT DISTINCT account_id FROM notification_event
-                 WHERE status='pending' AND event_type IN (?1,?2) ORDER BY account_id",
-            )
-            .map_err(database)?;
-        let accounts = statement
-            .query_map(params![CONTROL_WARNING, CONNECTION_FAILURE], |row| {
-                row.get::<_, i64>(0)
-            })
-            .map_err(database)?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(database)?;
-        Ok(json!({"account_ids": accounts}))
-    })
+pub(crate) fn pending_system_accounts(connection: &Connection) -> Result<Vec<i64>, AnalysisError> {
+    let mut statement = connection
+        .prepare(
+            "SELECT DISTINCT account_id FROM notification_event
+         WHERE status='pending' AND event_type IN (?1,?2) ORDER BY account_id",
+        )
+        .map_err(database)?;
+    let accounts = statement
+        .query_map(params![CONTROL_WARNING, CONNECTION_FAILURE], |row| {
+            row.get(0)
+        })
+        .map_err(database)?;
+    accounts.collect::<rusqlite::Result<_>>().map_err(database)
 }
 
 pub(crate) fn record_account_in_connection(

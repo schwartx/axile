@@ -888,7 +888,7 @@ pub fn migration_upgrade(path: &str, request: &Value) -> Result<Value, AnalysisE
             move_public(connection, &mut current, targets.public, true)?.or(initial_report);
         if current.public >= STRUCTURED_REVISION {
             // 已有 0034 数据库也需补齐索引，无需重建业务事实。
-            structured::install_target_query_index(connection)?;
+            structured::install_query_indexes(connection)?;
         }
         if current.public >= CASH_FLOW_REVISION {
             single_maker::upgrade(connection)?;

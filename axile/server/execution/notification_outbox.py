@@ -80,10 +80,3 @@ async def recover_notifications() -> None:
         loguru.logger.warning("通知事件已保留为未知，恢复摘要失败: {}", error)
     for account_id in result["account_ids"]:
         wake_notifications(account_id)
-
-
-async def wake_pending_system_notifications() -> None:
-    """主服务唤醒已持久化的连接故障与额度预警，worker 只负责入队。"""
-    pending = await native_operation("notifications_pending", {})
-    for account_id in pending["account_ids"]:
-        wake_notifications(account_id)

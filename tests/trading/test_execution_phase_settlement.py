@@ -167,5 +167,5 @@ def test_reverse_closes_before_replanning_with_new_equity(native_database, monke
     output = e.run(request)
     assert [call.args[3] for call in place.call_args_list] == [5, 6]
     assert output.symbol_results[SELL].success
-    pending = native_store_call(native_database, "execution_read", {"op": "pending_positions", "account_id": 1})
-    assert pending == {SELL: -6}
+    pending = native_store_call(native_database, "execution_read", {"op": "pending_recovery", "account_id": 1})
+    assert pending["pending_positions"] == {SELL: -6}
