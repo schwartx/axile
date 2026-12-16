@@ -51,7 +51,12 @@ class AbstractExecutorExecutionRuntimeHostMixin:
         executor.account_config = account_config
         from axile.executor.account_orders import AccountOrderBook
 
-        executor.account_orders = AccountOrderBook()
+        def wake_execution() -> None:
+            runtime = executor.get_active_execution_runtime()
+            if runtime is not None:
+                runtime.wake_event.set()
+
+        executor.account_orders = AccountOrderBook(wake_execution)
         executor.ledger = executor.account_orders.ledger
         executor.pending_positions = {}
         executor._runtime_bindings = ExecutionRuntimeBindings()
@@ -117,6 +122,10 @@ class AbstractExecutorExecutionRuntimeHostMixin:
         executor = _executor(self)
         runtime = executor.prepare_execution_runtime()
         runtime.reset_for_execute(execution_timeout=executor._resolve_execution_deadline_seconds(standard_input))
+        if not executor.account_execution_id:
+            from uuid import uuid4
+
+            runtime.audit_context["execution_id"] = executor.account_orders.execution or uuid4().hex
 
     def _resolve_execution_deadline_seconds(self, standard_input: UnifiedStandardInput) -> int:
         """

@@ -104,47 +104,48 @@ class AbstractExecutorFacadeMixin:
         """
         executor = _executor(self)
         normalized_symbol = executor._normalize_symbol(symbol)
-        try:
-            direction, order_type = normalize_order_enums(direction, order_type)
-            if get_order_submission_validator() is not None or (
-                getattr(executor, "supports_quote_at_send", False) is True and callable(kwargs.get("quote_price"))
-            ):
-                validate_order_submission()
-                order = executor._place_order_impl(normalized_symbol, direction, order_type, volume, price, **kwargs)
-            else:
-                query_symbol, quote_symbol = executor._market_data_order_symbols(normalized_symbol)
-                quote = clone_price_data(executor.get_market_data([query_symbol]).get(quote_symbol))
-                purpose = "sizing" if order_type == OrderType.MARKET else "order"
+        with executor.account_orders.sending(normalized_symbol):
+            try:
+                direction, order_type = normalize_order_enums(direction, order_type)
+                if get_order_submission_validator() is not None or (
+                    getattr(executor, "supports_quote_at_send", False) is True and callable(kwargs.get("quote_price"))
+                ):
+                    validate_order_submission()
+                    order = executor._place_order_impl(normalized_symbol, direction, order_type, volume, price, **kwargs)
+                else:
+                    query_symbol, quote_symbol = executor._market_data_order_symbols(normalized_symbol)
+                    quote = clone_price_data(executor.get_market_data([query_symbol]).get(quote_symbol))
+                    purpose = "sizing" if order_type == OrderType.MARKET else "order"
 
-                def validate() -> None:
-                    executor.account_orders.check_submission(normalized_symbol)
-                    error = (
-                        "行情品种不匹配"
-                        if quote is not None
-                        and not executor._market_data_matches_order_symbol(normalized_symbol, quote)
-                        else executor.market_data_error(quote, purpose=purpose)
-                    )
-                    if error is not None:
-                        raise MarketDataUnavailableError(normalized_symbol, error)
+                    def validate() -> None:
+                        executor.account_orders.check_submission(normalized_symbol)
+                        error = (
+                            "行情品种不匹配"
+                            if quote is not None
+                            and not executor._market_data_matches_order_symbol(normalized_symbol, quote)
+                            else executor.market_data_error(quote, purpose=purpose)
+                        )
+                        if error is not None:
+                            raise MarketDataUnavailableError(normalized_symbol, error)
 
-                validate()
-                with order_submission_context(get_order_submission_context() or {}, validate=validate):
-                    order = executor._place_order_impl(
-                        normalized_symbol, direction, order_type, volume, price, **kwargs
-                    )
-        except Exception as exc:
-            executor.account_orders.activity.record_failure(
-                "place_order",
-                normalized_symbol,
-                None,
-                getattr(exc, "execution_error", None) or "下单未确认成功，请查看执行详情；未据此认定订单已结束",
-                outcome="blocked" if isinstance(exc, MarketDataUnavailableError) else "unknown",
-            )
-            raise
-        if executor.account_orders.apply(order, submitted=True):
-            executor.get_execution_query_runtime_bridge().handle_place_order_result(
-                order, fallback_symbol=normalized_symbol
-            )
+                    validate()
+                    with order_submission_context(get_order_submission_context() or {}, validate=validate):
+                        order = executor._place_order_impl(
+                            normalized_symbol, direction, order_type, volume, price, **kwargs
+                        )
+            except Exception as exc:
+                executor.account_orders.activity.record_failure(
+                    "place_order",
+                    normalized_symbol,
+                    None,
+                    getattr(exc, "execution_error", None) or "下单未确认成功，请查看执行详情；未据此认定订单已结束",
+                    outcome="blocked" if isinstance(exc, MarketDataUnavailableError) else "unknown",
+                )
+                raise
+            if executor.account_orders.apply(order, submitted=True):
+                executor.get_execution_query_runtime_bridge().handle_place_order_result(
+                    order, fallback_symbol=normalized_symbol
+                )
         return order
 
     @controlled_operation(
@@ -555,6 +556,13 @@ class AbstractExecutorFacadeMixin:
         ValueError
             当账户配置缺失时抛出。
         """
+        executor = _executor(self)
+        try:
+            return self._empty_positions(cleanup, retain_runtime, kwargs)
+        finally:
+            executor.account_orders.end_execution()
+
+    def _empty_positions(self, cleanup: bool, retain_runtime: bool, kwargs: dict[str, object]) -> UnifiedStandardOutput:
         executor = _executor(self)
         notification_snapshot = kwargs.pop("notification_snapshot", None)
         if not isinstance(notification_snapshot, dict):

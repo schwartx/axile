@@ -108,7 +108,6 @@ class EquityBasis:
         self,
         assets: UnifiedAccountAssets,
         day: str,
-        execution: str | None = None,
         *,
         traded: float | None,
         confirmed: list[ConfirmedFill] | None = None,
@@ -133,7 +132,6 @@ class EquityBasis:
                 (assets.total_asset, assets.available_cash),
                 rows,
                 traded=traded,
-                execution=execution,
                 confirmed=confirmed,
             ):
                 return False

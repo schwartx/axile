@@ -124,7 +124,8 @@ impl PyLedger {
     }
 
     /// 整份 REST 快照带资金；用户流只替换变化行，不给可用资金补猜测值。
-    #[pyo3(signature = (balance, rows, cash, *, timestamp=None, times=None))]
+    /// 版本检查和写入在一次借用内完成，返回安装版本供后续缓存柜台明细时核对。
+    #[pyo3(signature = (balance, rows, cash, *, timestamp=None, times=None, expected_revision=None))]
     fn sync_wallet(
         &mut self,
         balance: f64,
@@ -132,9 +133,12 @@ impl PyLedger {
         cash: Option<(f64, f64)>,
         timestamp: Option<i64>,
         times: Option<std::collections::HashMap<WalletKey, i64>>,
-    ) -> PyResult<()> {
-        if self.0.execution.is_some()
-            || !balance.is_finite()
+        expected_revision: Option<u64>,
+    ) -> PyResult<Option<u64>> {
+        if expected_revision.is_some_and(|revision| revision != self.0.revision) {
+            return Ok(None);
+        }
+        if !balance.is_finite()
             || cash.is_some_and(|(total, available)| !total.is_finite() || !available.is_finite())
             || rows.iter().any(|(_, side, amount, price, rate)| {
                 !amount.is_finite()
@@ -144,7 +148,7 @@ impl PyLedger {
                     || (*amount != 0. && price.is_some_and(|v| !v.is_finite() || v <= 0.))
             })
         {
-            return Err(PyValueError::new_err("钱包观测无效或与当前执行冲突"));
+            return Err(PyValueError::new_err("钱包观测无效"));
         }
         if let Some(cash) = cash {
             if !self.0.sync_wallet(cash, &rows, times.unwrap_or_default()) {
@@ -159,7 +163,7 @@ impl PyLedger {
             return Err(PyValueError::new_err("钱包持仓推送早于已确认的持仓"));
         }
         self.0.revision += 1;
-        Ok(())
+        Ok(Some(self.0.revision))
     }
 
     fn wallet_trade(
@@ -190,17 +194,16 @@ impl PyLedger {
         self.0.needs_fills(traded)
     }
 
-    #[pyo3(signature = (cash, rows, *, traded=None, execution=None, confirmed=None))]
+    #[pyo3(signature = (cash, rows, *, traded=None, confirmed=None))]
     fn sync(
         &mut self,
         cash: (f64, f64),
         rows: &Bound<'_, PyList>,
         traded: Option<f64>,
-        execution: Option<String>,
         confirmed: Option<Vec<ConfirmedFill>>,
     ) -> PyResult<bool> {
         let book = snapshot(cash.0, rows)?;
-        Ok(self.0.sync(book, cash.1, traded, execution, confirmed))
+        Ok(self.0.sync(book, cash.1, traded, confirmed))
     }
 
     fn disconnect(&mut self) {
@@ -232,22 +235,13 @@ impl PyLedger {
         self.0.revision
     }
 
-    #[getter]
-    fn execution(&self) -> Option<&str> {
-        self.0.execution.as_deref()
-    }
-
-    fn end_execution(&mut self) {
-        self.0.end_execution();
-    }
-
     fn invalidate(&mut self) {
         self.0.invalidate();
     }
 
     #[getter]
     fn valid(&self) -> bool {
-        self.0.live.is_some() && !self.0.invalid
+        self.0.valid()
     }
 
     #[getter]
@@ -319,9 +313,7 @@ impl PyLedger {
             } else if let Some(today) = today {
                 Offset::Close { today }
             } else {
-                Offset::AutoClose {
-                    strict: self.0.execution.is_some(),
-                }
+                Offset::AutoClose { strict: !t_plus_one }
             };
             (sign(long), offset)
         });
@@ -337,14 +329,15 @@ impl PyLedger {
             .collect()
     }
 
-    fn readable(&self, symbol: &str) -> bool {
-        self.valid() && !self.reconciling() && self.0.settled(Some(symbol))
+    #[pyo3(signature = (symbol=None))]
+    fn readable(&self, symbol: Option<&str>) -> bool {
+        self.0.readable(symbol)
     }
 
     /// 品种线程只等本品种的回报，阶段收尾要求整个账户对齐。
     #[pyo3(signature = (symbol=None))]
     fn positions(&self, symbol: Option<&str>) -> Option<Vec<PositionRow<'_>>> {
-        if !self.valid() || self.reconciling() || !self.0.settled(symbol) {
+        if !self.0.readable(symbol) {
             return None;
         }
         Some(

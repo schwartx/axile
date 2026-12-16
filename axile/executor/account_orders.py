@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from collections import OrderedDict
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from copy import deepcopy
 from threading import RLock
 from typing import Any
@@ -33,16 +35,25 @@ def confirmed_fill(trade: TradeRecord, side: FillSide | None) -> ConfirmedFill:
     )
 
 
+class AccountRevisionChanged(RuntimeError):
+    """查询期间账户已经更新，本次资金不能配给新持仓。"""
+
+
 class AccountOrderBook:
     """合并完整查询与并发回报，保留有限终态以拒绝迟到的活跃状态。"""
 
-    def __init__(self) -> None:
+    def __init__(self, wake_execution: Callable[[], None] | None = None) -> None:
         from axile.server._native._simulation import AccountLedger
 
         self.ledger = AccountLedger()
         self._assets: UnifiedAccountAssets | None = None
         self._assets_revision = -1
         self.execution: str | None = None
+        self.interruption: str | None = None
+        self._wake_execution = wake_execution
+        self._submitted: set[tuple[str, str]] = set()
+        self._sending: dict[str, int] = {}
+        self._unclaimed: set[tuple[str, str]] = set()
         self.activity = AccountActivityBook()
         self._lock = RLock()
         self._orders: OrderedDict[tuple[str, str], UnifiedOrder] = OrderedDict()
@@ -55,6 +66,70 @@ class AccountOrderBook:
         self.complete = False
         self.error: str | None = "账户委托尚未同步"
         self.sampled_at = clock_now_iso()
+
+    def end_execution(self) -> None:
+        """只释放本轮归属，保留账户事实和成交去重记录。"""
+        with self._lock:
+            self.execution = self.interruption = None
+            self._submitted.clear()
+            self._sending.clear()
+            self._unclaimed.clear()
+
+    def require_execution(self, execution: str | None) -> None:
+        """拒绝已结束、被替换或已受外部交易影响的执行。"""
+        if self.execution != execution:
+            raise RuntimeError("账户执行已切换，禁止继续使用旧会话")
+        if self.interruption:
+            raise RuntimeError(self.interruption)
+
+    def register_submission(self, symbol: str, order_id: str) -> None:
+        """登记本轮原生订单号，允许回调先于 SDK 返回。"""
+        with self._lock:
+            if self.execution:
+                key = (symbol, order_id)
+                self._submitted.add(key)
+                self._unclaimed.discard(key)
+
+    def reject_submission(self, symbol: str, order_id: str) -> None:
+        """仅同步明确拒绝时解除归属。"""
+        with self._lock:
+            self._submitted.discard((symbol, order_id))
+
+    def owns_order(self, symbol: str, order_id: str) -> bool:
+        """补单只允许引用本轮委托。"""
+        with self._lock:
+            return (symbol, order_id) in self._submitted
+
+    @contextmanager
+    def sending(self, symbol: str) -> Iterator[None]:
+        """部分 SDK 在返回订单号前同步回调，等发送返回后再判定归属。"""
+        with self._lock:
+            execution = self.execution
+            if execution:
+                self.require_execution(execution)
+                self._sending[symbol] = self._sending.get(symbol, 0) + 1
+        try:
+            yield
+        finally:
+            with self._lock:
+                if execution and self.execution == execution:
+                    self._sending[symbol] -= 1
+                    if not self._sending[symbol]:
+                        del self._sending[symbol]
+                        for key in self._unclaimed:
+                            if key[0] == symbol:
+                                self._external(key)
+                                break
+
+    def _external(self, key: tuple[str, str]) -> None:
+        if not self.execution or self.interruption or key in self._submitted:
+            return
+        if key[0] in self._sending:
+            self._unclaimed.add(key)
+            return
+        self.interruption = f"检测到本轮之外的委托或成交 {key[0]} {key[1]}，停止调仓"
+        if self._wake_execution:
+            self._wake_execution()
 
     def invalidate(self, message: str) -> None:
         """断线或恢复期间保留最后已知委托，但撤销完整性。"""
@@ -71,7 +146,7 @@ class AccountOrderBook:
         with self._lock:
             self.ledger.disconnect()
             self._assets = None
-            self.execution = None
+            self.end_execution()
             self._orders.clear()
             self._terminal_keys.clear()
             self._changed.clear()
@@ -94,7 +169,8 @@ class AccountOrderBook:
             if not identity or not trade.order_id:
                 self.ledger.invalidate()
                 return False
-            return self.ledger.trade(
+            revision = self.ledger.revision
+            delivered = self.ledger.trade(
                 (trade.symbol, trade.order_id),
                 (exchange, identity),
                 (trade.trade_volume, trade.trade_price),
@@ -102,6 +178,9 @@ class AccountOrderBook:
                 unit,
                 t_plus_one=t_plus_one,
             )
+            if delivered and revision != self.ledger.revision:
+                self._external((trade.symbol, trade.order_id))
+            return delivered
 
     def observe_assets(
         self,
@@ -114,6 +193,8 @@ class AccountOrderBook:
     ) -> UnifiedAccountAssets:
         """SDK 查询跨越回报时丢弃整次观测，避免新仓配旧资金。"""
         with self._lock:
+            if self.execution is not None:
+                raise AccountRevisionChanged("执行期间禁止覆盖账户持仓基准")
             if revision != self.ledger.revision or not self.ledger.sync(
                 (assets.total_asset, assets.available_cash), rows, confirmed=confirmed
             ):
@@ -125,7 +206,9 @@ class AccountOrderBook:
     ) -> UnifiedAccountAssets:
         """缓存原生字段供审计，柜台资金与可交易数量由账本给出。"""
         with self._lock:
-            if not self.ledger.valid or self.ledger.reconciling or not self.ledger.settled:
+            if self.execution is not None:
+                raise AccountRevisionChanged("执行期间禁止覆盖账户持仓基准")
+            if not self.ledger.readable():
                 raise RuntimeError("账户账本尚未核清，无法使用本次快照")
             snapshot = copy_data(assets, deep=True)
             if revision is not None and revision != self.ledger.revision:
@@ -142,16 +225,27 @@ class AccountOrderBook:
 
     def check_submission(self, symbol: str) -> None:
         """发送前核对当前品种，CTP 在原生发送锁内另行占用补单额度。"""
-        if self._assets is not None and not self.ledger.readable(symbol):
+        if self.interruption:
+            raise RuntimeError(self.interruption)
+        if (self.execution or self._assets is not None) and not self.ledger.readable(symbol):
             raise RuntimeError("账户持仓与成交尚未核清，已阻断本次下单")
 
-    def read_assets(self, symbol: str | None = None) -> UnifiedAccountAssets:
+    @property
+    def basis_current(self) -> bool:
+        """柜台明细是否仍对应当前账本。"""
+        return self._assets is not None and self._assets_revision == self.ledger.revision
+
+    def read_assets(self, symbol: str | None = None, *, execution: str | None = None) -> UnifiedAccountAssets:
         """同一版本保留原生明细。成交后只返回仍然可信的持仓字段。"""
         with self._lock:
+            if execution is not None:
+                self.require_execution(execution)
+            elif self.interruption:
+                raise RuntimeError(self.interruption)
             rows = self.ledger.positions(symbol)
             if self._assets is None or rows is None:
                 raise RuntimeError("账户持仓与成交尚未核清，禁止按旧快照执行")
-            if self._assets_revision == self.ledger.revision:
+            if self.basis_current:
                 assets = copy_data(self._assets, deep=True)
             else:
                 assets = copy_data(self._assets)
@@ -165,7 +259,7 @@ class AccountOrderBook:
         """阶段收尾只刷新资金。跨越委托或成交的资金查询不能配给新持仓。"""
         with self._lock:
             if revision != self.ledger.revision:
-                raise RuntimeError("资金查询期间委托或成交发生变化，请重新读取账户")
+                raise AccountRevisionChanged("资金查询期间委托或成交发生变化，请重新读取账户")
             assets = self.read_assets()
             self.ledger.cash = (total, available)
             if self._assets_revision == revision:
@@ -211,12 +305,20 @@ class AccountOrderBook:
         with self._lock:
             key = order.symbol, order.order_id
             previous = self._orders.get(key)
+            if submitted:
+                self.register_submission(*key)
+            revision = self.ledger.revision
             # 原生调用返回前可能已经收到真实回报，不能再用本地受理覆盖。
             if submitted and order.status == OrderStatus.SUBMITTED:
                 if previous is not None:
                     return False
             elif not self._observe(order, queried=queried, closing=closing):
                 return False
+            if not submitted and revision != self.ledger.revision:
+                # 快照已覆盖的历史成交随后补到委托终态，不算本轮新增交易。
+                increased = order.filled_volume > (previous.filled_volume if previous else 0)
+                if not order.is_completed() or (increased and not (queried and self.ledger.order_ready(key))):
+                    self._external(key)
             value = merge_order(previous, order)
             completed = value.is_completed()
             if value == previous:

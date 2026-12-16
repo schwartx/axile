@@ -1,7 +1,6 @@
 """CTP 持仓快照及成交标志到 Rust 账户账本的适配。"""
 
 from math import isclose
-from types import SimpleNamespace
 
 from openctp_ctp import thosttraderapi as td
 
@@ -30,20 +29,6 @@ def fill_side(trade: TradeRecord) -> tuple[bool, bool, float | None] | None:
     long = (direction == td.THOST_FTDC_D_Buy) == opening
     today = trade.trade_volume if offset == TODAY else 0.0 if offset == YESTERDAY else None
     return long, opening, today
-
-
-def position_row(row: tuple) -> SimpleNamespace:
-    """复用柜台转换器的多空、今昨和冻结字段语义。"""
-    symbol, long, volume, today, cost, frozen = row
-    return SimpleNamespace(
-        InstrumentID=symbol,
-        PosiDirection=td.THOST_FTDC_PD_Long if long else td.THOST_FTDC_PD_Short,
-        Position=volume,
-        TodayPosition=today,
-        PositionCost=cost,
-        ShortFrozen=frozen if long else 0,
-        LongFrozen=0 if long else frozen,
-    )
 
 
 def turnover(assets: UnifiedAccountAssets) -> dict[tuple[str, bool, bool], tuple[float, float | None]] | None:
@@ -77,10 +62,12 @@ def match_trades(
 ) -> list[ConfirmedFill] | None:
     """只有完整逐笔与柜台各方向累计量额对应，才可把成交编号标记为已覆盖。"""
     totals: dict[tuple[str, bool, bool], tuple[float, float]] = {}
+    confirmed = []
     for trade in trades:
         side = fill_side(trade)
         if side is None or not trade.extra.get("exchange_id"):
             return None
+        confirmed.append(confirmed_fill(trade, side))
         key = (trade.symbol, side[0], side[1])
         qty, amount = totals.get(key, (0.0, 0.0))
         totals[key] = qty + trade.trade_volume, amount + trade.trade_volume * trade.trade_price
@@ -90,4 +77,4 @@ def match_trades(
         qty, amount = totals[key]
         if volume != qty or (value is not None and not isclose(value, amount, abs_tol=1e-7)):
             return None
-    return [confirmed_fill(t, fill_side(t)) for t in trades]
+    return confirmed

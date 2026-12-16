@@ -184,7 +184,11 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
         self.account_id = account_config.account_id
         if connect:
             self._initialize_connection(account_config)
-        self._register_execution_query_runtime_callback_observers()
+        dispatcher = self._callback_dispatcher
+        self.get_execution_query_runtime_bridge().register_observers(
+            dispatcher.register_order_observer, dispatcher.register_trade_observer
+        )
+        dispatcher.register_order_observer(self._audit_terminal_order)
 
     def _normalize_symbol(self, symbol: str) -> str:
         """将 GM 或 Tushare A 股代码统一为 Tushare 格式."""
@@ -628,6 +632,9 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
             assets.extra["gm_cash"] = diagnostics
             return assets
 
+        if self.account_orders.execution is not None:
+            return self.read_execution_assets(self.account_execution_id or self.account_orders.execution)
+        execution = self.account_execution_id
         if not self.account_orders.complete:
             watermark = self.account_orders.begin_sync()
             orders = self._query_order_records(timeout=query_timeout())
@@ -720,7 +727,7 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
         ]
         self.account_orders.observe_assets(
             assets,
-            self.account_execution_id,
+            execution,
             revision=revision,
             rows=rows,
             confirmed=[confirmed_fill(t, _gm_fill_side(t)) for t in fills],
@@ -912,23 +919,8 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
             operation="query_trades",
             shared_query_key=("trades_snapshot",),
             query_scope="snapshot",
-            fetcher=self._fetch_trade_records_snapshot_for_execution,
+            fetcher=self._query_trade_records,
         )
-
-    def _fetch_trade_records_snapshot_for_execution(self) -> list[TradeRecord]:
-        """将账户级 execution reports 转成统一成交快照，供 execution runtime 过滤复用."""
-        return self._query_trade_records()
-
-    def _register_execution_query_runtime_callback_observers(self) -> None:
-        """注册 execution 共享查询失效观察者."""
-        if getattr(self, "_execution_query_runtime_observers_registered", False):
-            return
-        bridge = self.get_execution_query_runtime_bridge()
-        self._callback_dispatcher.register_order_observer(bridge.observe_order_update)
-        self._callback_dispatcher.register_order_observer(self._audit_terminal_order)
-        self._callback_dispatcher.register_trade_observer(bridge.observe_trade_record)
-        self._callback_dispatcher.register_trade_observer(self.account_orders.activity.observe_trade)
-        self._execution_query_runtime_observers_registered = True
 
     def _audit_terminal_order(self, order: UnifiedOrder) -> None:
         """仅接受当前 GM 账户已登记委托的真实终态。"""

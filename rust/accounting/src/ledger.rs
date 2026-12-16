@@ -65,7 +65,7 @@ pub enum Offset {
 }
 
 impl<T, P: Copy + Into<Position>> Leg<T, P> {
-    /// 在副本上试算，未知今昨归属时执行侧拒绝，展示侧保留数量与权益变化。
+    /// 在副本上试算，需要区分今昨仓时拒绝无法确定归属的平仓。
     pub fn filled(&self, qty: f64, price: f64, offset: Offset) -> Option<Position> {
         let mut p: Position = self.position.into();
         let today = match offset {

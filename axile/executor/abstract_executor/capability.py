@@ -88,12 +88,18 @@ class AbstractExecutorCapabilityMixin:
             target, quote.last_price, assets, trade_rule, symbol=quote.symbol
         )
 
+    def read_execution_assets(self, execution: str | None, symbol: str | None = None) -> UnifiedAccountAssets:
+        """按执行会话读取本品种已核清的持仓。"""
+        if execution is None:
+            raise RuntimeError("当前执行未绑定账户")
+        return _executor(self).account_orders.read_assets(symbol, execution=execution)
+
     def initial_account_assets(self, standard_input: UnifiedStandardInput | None = None) -> UnifiedAccountAssets:
         """资金链、清仓和规划复用同一轮起始观测，禁止从新连接续跑旧资金链。"""
         owner = _executor(self)
-        execution = owner.account_execution_id
-        if execution and owner.account_orders.execution == execution:
-            return owner.account_orders.read_assets()
+        execution = owner.account_execution_id or owner.account_orders.execution
+        if owner.account_orders.execution is not None:
+            return owner.read_execution_assets(execution)
         if standard_input and standard_input.extra.get("require_portfolio_positions"):
             raise RuntimeError("资金链账户会话已丢失，请重新运行资金链")
         return owner.get_account_assets()
@@ -290,53 +296,6 @@ class AbstractExecutorCapabilityMixin:
 
         executor.logger.info(f"输入参数验证通过 - 目标持仓: {standard_input.curr_target}")
 
-    def _calculate_target_volume_base(
-        self,
-        curr_target: dict[str, float],
-        account_assets: UnifiedAccountAssets,
-        market_data: dict[str, UnifiedPriceData],
-        trade_rules: dict[str, dict[str, object]],
-        last_target: dict[str, float],
-        forbidden_symbols: list[str] | None = None,
-    ) -> dict[str, int | float]:
-        """
-        执行通用目标持仓数量计算.
-
-        Parameters
-        ----------
-        curr_target : dict[str, float]
-            当前目标仓位权重映射。
-        account_assets : UnifiedAccountAssets
-            当前账户资产快照。
-        market_data : dict[str, UnifiedPriceData]
-            品种到最新行情快照的映射。
-        trade_rules : dict[str, dict[str, object]]
-            各品种交易规则映射。
-        last_target : dict[str, float]
-            上次目标仓位权重映射。
-        forbidden_symbols : list[str] | None, default=None
-            禁止交易的品种列表。
-
-        Returns
-        -------
-        dict[str, int | float]
-            各品种计算后的目标持仓数量。
-        """
-        decisions = AbstractExecutorCapabilityMixin._calculate_target_sizing_base(
-            self,
-            curr_target,
-            account_assets,
-            market_data,
-            trade_rules,
-            last_target,
-            forbidden_symbols,
-        )
-        return {
-            symbol: decision.target_quantity
-            for symbol, decision in decisions.items()
-            if decision.target_quantity is not None
-        }
-
     def _calculate_target_sizing_base(
         self,
         curr_target: dict[str, float],
@@ -407,40 +366,6 @@ class AbstractExecutorCapabilityMixin:
                 continue
 
             trade_rule = trade_rules.get(symbol, {})
-            instance_volume = getattr(executor, "__dict__", {}).get("_calculate_generic_volume")
-            class_volume = getattr(type(executor), "_calculate_generic_volume", None)
-            if trade_rule.get("sizing_mode") != "quantity" and (
-                callable(instance_volume)
-                or (
-                    class_volume is not None
-                    and class_volume is not AbstractExecutorCapabilityMixin._calculate_generic_volume
-                )
-            ):
-                volume = executor._calculate_generic_volume(
-                    weight,
-                    price,
-                    account_assets,
-                    trade_rule,
-                    symbol=symbol,
-                )
-                raw_quantity = account_assets.total_asset * weight / price
-                decisions[symbol] = TargetSizingDecision(
-                    symbol=symbol,
-                    reason_code=(
-                        "COMMON.SIZING.EXACT"
-                        if abs(raw_quantity - float(volume)) <= 1e-12
-                        else "COMMON.SIZING.QUANTIZED"
-                    ),
-                    account_weight=weight,
-                    equity=account_assets.total_asset,
-                    reference_price=price,
-                    unit_multiplier=1.0,
-                    unit_notional=price,
-                    target_notional=abs(account_assets.total_asset * weight),
-                    raw_quantity=raw_quantity,
-                    target_quantity=float(volume),
-                )
-                continue
             decisions[symbol] = executor._calculate_generic_sizing(
                 weight,
                 price,
@@ -449,9 +374,6 @@ class AbstractExecutorCapabilityMixin:
                 symbol=symbol,
             )
         return decisions
-
-    calculate_target_volume_base = _calculate_target_volume_base
-    calculate_target_sizing_base = _calculate_target_sizing_base
 
     def _calculate_generic_sizing(
         self,
@@ -512,54 +434,6 @@ class AbstractExecutorCapabilityMixin:
             reason_code=reason_code,
         )
 
-    def _calculate_generic_volume(
-        self,
-        weight: float,
-        price: float,
-        account_assets: UnifiedAccountAssets,
-        trade_rule: dict[str, object],
-        *,
-        symbol: str | None = None,
-    ) -> float:
-        """
-        执行通用持仓数量计算.
-
-        Parameters
-        ----------
-        weight : float
-            目标仓位权重。
-        price : float
-            当前价格。
-        account_assets : UnifiedAccountAssets
-            当前账户资产快照。
-        trade_rule : dict[str, object]
-            品种交易规则；渠道实现可通过 ``contract_multiplier`` 等键
-            注入合约乘数，避免在路由元数据中夹带业务字段。
-        symbol : str | None, optional
-            正在计算目标手数的品种代码，由调度层透传。
-            通用基类不依赖 symbol，渠道 override 可用它读取合约缓存
-            （例如 CTP 的 ``InstrumentField.VolumeMultiple``）。
-
-        Returns
-        -------
-        float
-            计算得到的目标持仓数量。
-
-        Notes
-        -----
-        渠道 override 中的目标手数语义可通过 ``trade_rule['sizing_mode']``
-        切换：``weight``（默认）/ ``lots``（直接当目标手数）/
-        ``premium_weight``（按权利金权重换算，期权专用）。
-        """
-        decision = self._calculate_generic_sizing(
-            weight,
-            price,
-            account_assets,
-            trade_rule,
-            symbol=symbol,
-        )
-        return float(decision.target_quantity or 0.0)
-
     def get_current_volume(self, symbol: str, account_assets: UnifiedAccountAssets) -> float:
         """
         获取指定品种的当前净持仓数量.
@@ -608,48 +482,6 @@ class AbstractExecutorCapabilityMixin:
             if position.symbol == symbol and position.volume > 0:
                 result.append((position.volume, position.direction))
         return result
-
-    def calculate_target_volume(
-        self,
-        curr_target: dict[str, float],
-        account_assets: UnifiedAccountAssets,
-        market_data: dict[str, UnifiedPriceData],
-        trade_rules: dict[str, dict[str, object]],
-        last_target: dict[str, float],
-        forbidden_symbols: list[str] | None = None,
-    ) -> dict[str, int | float]:
-        """
-        执行默认的目标仓位数量计算逻辑.
-
-        Parameters
-        ----------
-        curr_target : dict[str, float]
-            当前目标仓位权重映射。
-        account_assets : UnifiedAccountAssets
-            当前账户资产快照。
-        market_data : dict[str, UnifiedPriceData]
-            品种到最新行情快照的映射。
-        trade_rules : dict[str, dict[str, object]]
-            各品种交易规则映射。
-        last_target : dict[str, float]
-            上次目标仓位权重映射。
-        forbidden_symbols : list[str] | None, default=None
-            禁止交易的品种列表。
-
-        Returns
-        -------
-        dict[str, int | float]
-            各品种计算后的目标持仓数量。
-        """
-        executor = _executor(self)
-        return executor._calculate_target_volume_base(
-            curr_target,
-            account_assets,
-            market_data,
-            trade_rules,
-            last_target,
-            forbidden_symbols,
-        )
 
     def calculate_target_sizing(
         self,

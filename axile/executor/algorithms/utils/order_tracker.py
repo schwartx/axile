@@ -1032,12 +1032,6 @@ class OrderTracker:
             self._order_errors[order_id] = item.query_error or item.reason
             self._order_error_reasons.pop(order_id, None)
 
-    @property
-    def pending_reason(self) -> str | None:
-        """仅在结算结果时说明仍在场的受限委托，不当作运行中的错误。"""
-        with self.lock:
-            return self._pending_reason()
-
     def _pending_reason(self) -> str | None:
         """调用方持锁读取仍在场的受限委托。"""
         reasons = [self._cancel_restrictions[key] for key in self.pending_orders if key in self._cancel_restrictions]
@@ -1453,21 +1447,19 @@ class OrderTracker:
                 # 用十进制比较，避免浮点误差漏掉恰好达到阈值的报价。
                 best_price = Decimal(str(price))
                 order_price = Decimal(str(order.price))
-                tick_size = self._get_tick_size(symbol, order.price)
+                tick_size = self._get_tick_size(order.price)
                 price_diff = best_price - order_price if direction == OrderDirection.BUY else order_price - best_price
                 if price_diff >= self.chase_config.ticks * Decimal(str(tick_size)):
                     result.append((order_id, order, info))
 
         return result
 
-    def _get_tick_size(self, symbol: str, fallback_price: float) -> float:
+    def _get_tick_size(self, fallback_price: float) -> float:
         """
         获取追单判断所需的最小价格变动单位。
 
         Parameters
         ----------
-        symbol : str
-            当前交易品种。
         fallback_price : float
             无法从执行器取得真实 tick size 时使用的估算参考价。
 
@@ -1819,21 +1811,6 @@ class OrderTracker:
             merged_order.status = incoming_status
 
         return merged_order
-
-    def _preserve_cumulative_fill(
-        self,
-        order: UnifiedOrder,
-        *,
-        baseline_filled_volume: float,
-        baseline_avg_price: float,
-    ) -> None:
-        """保持累计成交量单调不减，避免较弱的订单更新回退已观察到的成交进度."""
-        if order.filled_volume >= baseline_filled_volume:
-            return
-
-        order.filled_volume = baseline_filled_volume
-        if baseline_avg_price > 0:
-            order.avg_price = baseline_avg_price
 
     def _get_effective_filled_volume(self, order_id: str, order: UnifiedOrder) -> float:
         """返回用于追单/兜底决策的有效累计成交量."""

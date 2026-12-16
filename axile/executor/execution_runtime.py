@@ -55,6 +55,7 @@ from axile.executor.audit import ExecutionAuditSink
 from axile.executor.execution_query_runtime import ExecutionQueryRuntime
 from axile.executor.termination import (
     TERMINATION_TRIGGER_DISCONNECT,
+    TERMINATION_TRIGGER_EXTERNAL_ORDER,
     TERMINATION_TRIGGER_OPERATOR,
     TERMINATION_TRIGGER_TIMEOUT,
     ExecutionTerminated,
@@ -281,6 +282,12 @@ class ExecutionRuntime:
         if self._connection_failure is not None:
             return _ActiveTermination(
                 TERMINATION_TRIGGER_DISCONNECT, ExecutionTerminateMode.GRACEFUL.value, self._connection_failure
+            )
+        if self.owner.account_orders.interruption:
+            return _ActiveTermination(
+                TERMINATION_TRIGGER_EXTERNAL_ORDER,
+                ExecutionTerminateMode.GRACEFUL.value,
+                self.owner.account_orders.interruption,
             )
         controller = self.termination_controller
         if controller is not None and controller.is_requested():

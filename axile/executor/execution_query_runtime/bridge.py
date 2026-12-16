@@ -10,7 +10,10 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from axile.executor.abstract_executor.base import AbstractExecutor
+    from axile.executor.models.unified_callback import OrderUpdateCallback, TradeRecordCallback
     from axile.executor.models.unified_order import TradeRecord, UnifiedOrder
 
 
@@ -322,6 +325,16 @@ class ExecutionQueryRuntimeBridge:
             return True
         self.invalidate_trade_snapshot(symbol, order_id)
         return False
+
+    def register_observers(
+        self,
+        register_order: Callable[[OrderUpdateCallback], None],
+        register_trade: Callable[[TradeRecordCallback], None],
+    ) -> None:
+        """在当前分发器上订阅委托与成交，分发器对重复注册去重。"""
+        register_order(self.observe_order_update)
+        register_trade(self.observe_trade_record)
+        register_trade(self._owner.account_orders.activity.observe_trade)
 
     def observe_order_update(self, order: UnifiedOrder) -> None:
         """

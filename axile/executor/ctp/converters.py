@@ -142,9 +142,7 @@ def order_to_unified(row: object, *, trading_day: str, front_id: int, session_id
     )
 
 
-def trade_to_unified(
-    row: object, *, trading_day: str, front_id: int, session_id: int, resolved_order_id: str = ""
-) -> TradeRecord:
+def trade_to_unified(row: object, *, trading_day: str, resolved_order_id: str = "") -> TradeRecord:
     """转换原生成交帧并保持稳定订单关联。"""
     day = str(_value(row, "TradingDay", trading_day) or trading_day)
     order_ref = str(_value(row, "OrderRef", "") or "")
@@ -288,9 +286,61 @@ def account_to_unified(
             progress()
     positions: list[Position] = []
     for (symbol, direction), group in groups.items():
-        instrument = instruments.get(symbol)
-        multiplier = _float(instrument, "VolumeMultiple")
         volume = group["volume"]
+        side = "long" if direction is PositionDirection.LONG else "short"
+        extra = {
+            "position_attributes": ctp_position_totals(group["native"]),
+            "native_positions": group["native"],
+            f"{side}_td": group["today"],
+            f"{side}_yd": group["yesterday"],
+            "frozen": group["frozen"],
+        }
+        if group["origin"]:
+            extra["combination_origin"] = group["origin"]
+        positions.append(
+            Position(
+                symbol=symbol,
+                volume=volume,
+                available_volume=max(0.0, volume - group["frozen"]),
+                market_value=None,
+                direction=direction,
+                extra=extra,
+            )
+        )
+        if progress is not None:
+            progress()
+    assets = UnifiedAccountAssets(
+        available_cash=_float(account, "Available"),
+        total_asset=_float(account, "Balance"),
+        market_value=None,
+        positions=positions,
+        extra=account_fields(account),
+    )
+    if closed_fees:
+        assets.extra["closed_position_fees"] = closed_fees
+    value_positions(assets, instruments, quotes, quote_errors)
+    return assets
+
+
+def account_fields(account: object) -> dict[str, Any]:
+    """提取本次资金查询的柜台字段。"""
+    return {
+        "account_id": str(_value(account, "AccountID", "") or ""),
+        "trading_day": str(_value(account, "TradingDay", "") or ""),
+        **native_position_attributes(account, {"commission": "Commission"}, {"commission_currency": "CurrencyID"}),
+    }
+
+
+def value_positions(
+    assets: UnifiedAccountAssets,
+    instruments: Mapping[str, object],
+    quotes: Mapping[str, UnifiedPriceData] | None,
+    quote_errors: Mapping[str, str] | None,
+) -> None:
+    """柜台持仓和账本持仓共用合约乘数、成本及行情口径。"""
+    for pos in assets.positions:
+        symbol = pos.symbol
+        multiplier = _float(instruments.get(symbol), "VolumeMultiple")
         quote = quotes.get(symbol) if quotes else None
         reason = (quote_errors or {}).get(symbol)
         if multiplier <= 0:
@@ -299,57 +349,34 @@ def account_to_unified(
             reason = "missing_quote"
         elif quote is not None and _price({"LastPrice": quote.last_price}, "LastPrice") <= 0:
             reason = "invalid_last_price"
-        market_value = volume * quote.last_price * multiplier if reason is None and quote is not None else None
-        attrs = ctp_position_totals(group["native"])
+        units = pos.volume * multiplier
+        pos.market_value = pos.volume * quote.last_price * multiplier if reason is None and quote is not None else None
+        extra = pos.extra
+        attrs = extra["position_attributes"]
         cost = native_number(attrs.get("position_cost"))
-        avg_price = cost / (volume * multiplier) if cost is not None and multiplier > 0 else None
-        extra = {
-            "position_attributes": attrs,
-            "native_positions": group["native"],
-            "long_td" if direction is PositionDirection.LONG else "short_td": group["today"],
-            "long_yd" if direction is PositionDirection.LONG else "short_yd": group["yesterday"],
-            "frozen": group["frozen"],
-            "position_cost": cost,
-            "volume_multiple": multiplier if multiplier > 0 else None,
-            "last_price": quote.last_price if quote is not None else None,
-            "quote_trading_day": quote.extra.get("trading_day") if quote is not None else None,
-            "quote_timestamp": quote.timestamp if quote is not None else None,
-            "quote_update_time": quote.update_time if quote is not None else None,
-            "valuation_status": "unavailable" if reason else "priced",
-            "valuation_source": None if reason else quote.extra.get("valuation_source", "ctp_last_price"),
-            "valuation_reference": quote.extra.get("valuation_reference", False) if quote is not None else False,
-        }
+        pos.avg_price = cost / units if cost is not None and units > 0 else None
+        extra.update(
+            frozen=extra.get("frozen", attrs.get("frozen")),
+            position_cost=cost,
+            volume_multiple=multiplier if multiplier > 0 else None,
+            last_price=quote.last_price if quote is not None else None,
+            quote_trading_day=quote.extra.get("trading_day") if quote is not None else None,
+            quote_timestamp=quote.timestamp if quote is not None else None,
+            quote_update_time=quote.update_time if quote is not None else None,
+            valuation_status="unavailable" if reason else "priced",
+            valuation_source=quote.extra.get("valuation_source", "ctp_last_price") if quote and not reason else None,
+            valuation_reference=quote.extra.get("valuation_reference", False) if quote is not None else False,
+        )
         if reason:
             extra["valuation_reason"] = reason
-        if group["origin"]:
-            extra["combination_origin"] = group["origin"]
-        positions.append(
-            Position(
-                symbol=symbol,
-                volume=volume,
-                available_volume=max(0.0, volume - group["frozen"]),
-                market_value=market_value,
-                direction=direction,
-                avg_price=avg_price,
-                extra=extra,
-            )
-        )
-        if progress is not None:
-            progress()
-    return UnifiedAccountAssets(
-        available_cash=_float(account, "Available"),
-        total_asset=_float(account, "Balance"),
-        market_value=sum(position.market_value for position in positions)
-        if all(position.market_value is not None for position in positions)
-        else None,
-        positions=positions,
-        extra={
-            "account_id": str(_value(account, "AccountID", "") or ""),
-            "trading_day": str(_value(account, "TradingDay", "") or ""),
-            **native_position_attributes(account, {"commission": "Commission"}, {"commission_currency": "CurrencyID"}),
-            **({"closed_position_fees": closed_fees} if closed_fees else {}),
-        },
-    )
+        else:
+            extra.pop("valuation_reason", None)
+    assets.market_value = 0.0
+    for pos in assets.positions:
+        if pos.market_value is None:
+            assets.market_value = None
+            break
+        assets.market_value += pos.market_value
 
 
 def _position_quantity(row: object, name: str) -> float:

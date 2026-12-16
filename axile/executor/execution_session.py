@@ -33,7 +33,6 @@ from axile.executor.termination_cleanup import (
 
 if TYPE_CHECKING:
     from axile.executor.abstract_executor.base import AbstractExecutor
-    from axile.executor.ctp.ctp_execute import CTPExecutor
     from axile.executor.execution_runtime import ExecutionRuntime
     from axile.executor.futures_close_runtime import FuturesCloseRuntimeMixin
 
@@ -82,8 +81,12 @@ class ExecutionSession:
 
         if audit_context:
             self.set_audit_context(audit_context)
-        if self.ledger is not None and self.ledger.execution is not None:
-            self.audit_context.setdefault("execution_id", self.ledger.execution)
+        self._account_execution = None
+        if self.ledger is not None:
+            execution = self.audit_context.get("execution_id") or owner.account_orders.execution
+            if execution:
+                self._account_execution = str(execution)
+                self.audit_context.setdefault("execution_id", self._account_execution)
 
     def _get_runtime(self) -> ExecutionRuntime | None:
         """返回当前会话绑定的 execution runtime."""
@@ -178,6 +181,9 @@ class ExecutionSession:
         if quote_price is not None:
             if not self.supports_quote_at_send or order_type != OrderType.LIMIT:
                 raise ValueError("当前执行器或订单类型不支持发送前定价")
+            if self.ledger is not None:
+                self._owner.account_orders.require_execution(self._account_execution)
+                self._owner.account_orders.check_submission(self.symbol)
             with order_submission_context(self.audit_context):
                 return self._owner.place_order(
                     self.symbol, direction, order_type, volume, quote_price=quote_price, **kwargs
@@ -194,6 +200,7 @@ class ExecutionSession:
             if runtime is not None:
                 runtime.handle_termination_checkpoint(self.symbol)
             if self.ledger is not None:
+                self._owner.account_orders.require_execution(self._account_execution)
                 self._owner.account_orders.check_submission(self.symbol)
             self._require_market_data(quote, purpose=purpose)
 
@@ -300,13 +307,9 @@ class ExecutionSession:
     def get_account_assets(self) -> UnifiedAccountAssets:
         """品种线程只等待本品种的逐笔回报。"""
         self.handle_termination_checkpoint()
-        if self.channel_type == "ctp":
-            return cast("CTPExecutor", self._owner)._read_account(
-                refresh_cash=False, execution=str(self.audit_context.get("execution_id") or ""), symbol=self.symbol
-            )
         if self.ledger is None:
             return self._owner.get_account_assets()
-        return self._owner.account_orders.read_assets(self.symbol)
+        return self._owner.read_execution_assets(self._account_execution, self.symbol)
 
     def get_market_data(self) -> UnifiedPriceData | None:
         """获取当前 symbol 的行情快照."""

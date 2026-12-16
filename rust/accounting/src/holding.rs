@@ -175,35 +175,15 @@ impl AccountLedger<Holding> {
         true
     }
 
-    /// 执行起点由柜台重定成本与冻结，只核对数量和今昨分桶。
-    pub fn matches(&self, target: &Self, execution: bool) -> bool {
-        if self.legs.iter().filter(|l| l.position.qty > 0.).count() != target.legs.len() {
-            return false;
-        }
-        target.legs.iter().all(|expected| {
-            let Some(index) = self.index(&expected.symbol, expected.sign) else {
-                return false;
-            };
-            let actual = &self.legs[index];
-            let (a, b) = (&actual.position, &expected.position);
-            if execution {
-                return a.qty == b.qty && a.today == b.today;
-            }
-            if a.qty != b.qty
-                || (a.today.is_some() && a.today != b.today)
-                || actual.data.frozen_volume() != expected.data.frozen
-                || (a.has_reference() && !b.has_reference())
-            {
-                return false;
-            }
-            let Some(unit) = expected.data.unit else {
-                return true;
-            };
-            match (a.cost(Some(unit)), b.cost(Some(unit))) {
-                (Some(x), Some(y)) => (x - y).abs() <= 1e-7_f64.max(1e-9 * x.abs().max(y.abs())),
-                _ => true,
-            }
-        })
+    /// 数量和今昨仓一致时，允许柜台校准成本和冻结量。
+    pub fn matches(&self, target: &Self) -> bool {
+        self.legs.iter().filter(|l| l.position.qty > 0.).count() == target.legs.len()
+            && target.legs.iter().all(|leg| {
+                self.index(&leg.symbol, leg.sign).is_some_and(|i| {
+                    let actual = &self.legs[i].position;
+                    actual.qty == leg.position.qty && actual.today == leg.position.today
+                })
+            })
     }
 }
 

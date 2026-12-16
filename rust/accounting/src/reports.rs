@@ -70,7 +70,6 @@ pub struct Account {
     trades: HashMap<TradeKey, Receipt>,
     // 柜台已返回更高的当日累计量，但无法取得覆盖明细时仍要拒绝后续旧快照。
     high_water: Option<f64>,
-    pub execution: Option<String>,
     pub invalid: bool,
     pub revision: u64,
 }
@@ -89,8 +88,12 @@ impl Account {
         self.revision += 1;
     }
 
-    pub fn end_execution(&mut self) {
-        self.execution = None;
+    pub fn valid(&self) -> bool {
+        self.live.is_some() && !self.invalid
+    }
+
+    pub fn readable(&self, symbol: Option<&str>) -> bool {
+        self.valid() && !self.reconciling() && self.settled(symbol)
     }
 
     pub fn settled(&self, symbol: Option<&str>) -> bool {
@@ -100,16 +103,13 @@ impl Account {
     }
 
     pub fn order_ready(&self, key: &OrderKey) -> bool {
-        !self.invalid
-            && self.live.is_some()
+        self.valid()
             && !self.reconciling()
-            && self.orders.get(key).is_some_and(|o| {
-                (self.execution.is_none() || o.submitted) && o.terminal() && o.aligned()
-            })
+            && self.orders.get(key).is_some_and(|o| o.terminal() && o.aligned())
     }
 
     pub fn replacement(&self, key: &OrderKey) -> Option<(f64, f64)> {
-        if self.invalid || self.execution.is_none() {
+        if !self.valid() || self.reconciling() {
             return None;
         }
         self.orders.get(key)?.replacement()
@@ -119,11 +119,9 @@ impl Account {
     pub fn submit(&mut self, key: OrderKey, volume: f64, parent: Option<(String, f64)>) -> bool {
         if self.invalid
             || self.reconciling()
-            || (self.execution.is_some()
-                && self
-                    .orders
-                    .iter()
-                    .any(|((symbol, _), o)| symbol == &key.0 && o.terminal() && !o.aligned()))
+            || self.orders.iter().any(|((symbol, _), o)| {
+                symbol == &key.0 && o.terminal() && !o.aligned()
+            })
             || self.orders.contains_key(&key)
             || !volume.is_finite()
             || volume <= 0.
@@ -203,9 +201,6 @@ impl Account {
         let first_close = order.close.is_none();
         let before = order.frozen();
         let side = order.close.or(close);
-        if self.execution.is_some() && !order.submitted {
-            self.invalid = true;
-        }
         if !volume.is_finite()
             || !filled.is_finite()
             || filled < 0.
@@ -399,9 +394,7 @@ impl Account {
         let Some(live) = &mut self.live else {
             return Err(true);
         };
-        if self.execution.is_some()
-            && (!order.submitted || order.traded + order.replaced > order.volume)
-        {
+        if order.submitted && order.traded + order.replaced > order.volume {
             self.invalid = true;
         }
         let change = order.frozen() - before;
@@ -423,7 +416,6 @@ impl Account {
         unit: Option<f64>,
         t_plus_one: bool,
     ) -> bool {
-        let strict = self.execution.is_some();
         let live = match self.record(&key, identity, fill) {
             Ok(live) => live,
             Err(deliver) => return deliver,
@@ -433,8 +425,12 @@ impl Account {
             self.invalid = true;
             return true;
         };
-        if unit.is_some_and(|v| !v.is_finite() || v <= 0.)
-            || (strict && unit.is_none())
+        let unit = unit.or_else(|| {
+            live.book().legs.iter().find_map(|leg| {
+                if leg.symbol == key.0 { leg.data.unit } else { None }
+            })
+        });
+        if unit.is_none_or(|v| !v.is_finite() || v <= 0.)
             || !live.apply(&key.0, sign, qty, price, offset, unit)
         {
             self.invalid = true;
@@ -496,12 +492,10 @@ impl Account {
         book: AccountLedger,
         available: f64,
         traded: Option<f64>,
-        execution: Option<String>,
         confirmed: Option<Vec<ConfirmedFill>>,
     ) -> bool {
         let total = traded.unwrap_or_default();
-        if self.execution.is_some()
-            || !book.balance.is_finite()
+        if !book.balance.is_finite()
             || !available.is_finite()
             || total < self.traded()
             || self.high_water.is_some_and(|n| total < n)
@@ -515,7 +509,7 @@ impl Account {
                     && self
                         .live
                         .as_ref()
-                        .is_none_or(|live| live.book().matches(&book, execution.is_some()))
+                        .is_none_or(|live| live.book().matches(&book))
             }
         };
         if !aligned {
@@ -523,11 +517,7 @@ impl Account {
             return false;
         }
         self.rebase(book, available, traded);
-        for order in self.orders.values_mut() {
-            order.submitted = false;
-        }
         self.high_water = None;
-        self.execution = execution;
         self.invalid = false;
         self.revision += 1;
         true

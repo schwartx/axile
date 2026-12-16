@@ -6,7 +6,7 @@
 Notes
 -----
 本算法只关心单品种期权指令的落地执行；目标仓位 / 期权识别由
-``CTPExecutor._calculate_generic_volume`` 与 ``classify`` 工具在算法上层
+``CTPExecutor._calculate_generic_sizing`` 与 ``classify`` 工具在算法上层
 解决。算法签名仍按统一注册表的形态。
 
 调用方约定（``UnifiedStandardInput``）::

@@ -443,10 +443,6 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
     def _execution_engine(self) -> ExecutionEngine:
         return TQExecutionEngine(self, self.require_execution_runtime())
 
-    @override
-    def _validate_input(self, standard_input: UnifiedStandardInput) -> None:
-        super()._validate_input(standard_input)
-
     def estimate_equity(self, *, subscribed: bool = True) -> dict[str, object] | None:
         """只采样已订阅的行情，不从监控线程调用 SDK。"""
         return estimate_last(self.account_orders, self._quotes) if subscribed else None
@@ -454,6 +450,8 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
     @override
     def get_account_assets(self, *, positions: Literal["local", "broker"] = "broker") -> UnifiedAccountAssets:
         if positions == "broker":
+            if self.account_orders.execution is not None:
+                return self.read_execution_assets(self.account_execution_id or self.account_orders.execution)
             return self._get_account_assets(valuation_cache_only=False)
         runtime = self._require_runtime()
         revision = self.ledger.revision
@@ -479,6 +477,7 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
         return super().initial_account_assets(standard_input)
 
     def _get_account_assets(self, *, valuation_cache_only: bool) -> UnifiedAccountAssets:
+        execution = self.account_execution_id
         runtime = self._require_runtime()
         receipt = recording.capture_receipt(self)
 
@@ -538,7 +537,7 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
             quote = position.extra["market_value_provenance"]
             rows.append(position.ledger_row(price=quote["price"], unit=quote["multiplier"]))
         return self.account_orders.observe_assets(
-            assets, self.account_execution_id, revision=revision, rows=rows, confirmed=fills
+            assets, execution, revision=revision, rows=rows, confirmed=fills
         )
 
     def _quote_snapshot(self, symbol: str) -> dict[str, object]:

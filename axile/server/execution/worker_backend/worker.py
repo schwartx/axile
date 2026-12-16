@@ -82,11 +82,7 @@ def _finalize_with_orders(executor: object | None, state: _WorkerBackendState, *
     with state.resource_lock:
         try:
             if end_execution and isinstance(executor, AbstractExecutor):
-                executor.account_orders.execution = None
-                if executor.channel_type == "ctp":
-                    from axile.executor.ctp.ctp_execute import CTPExecutor
-
-                    cast(CTPExecutor, executor)._end_execution()
+                executor.account_orders.end_execution()
             _finalize_executor(executor if executor is not None else state.executor)
         except Exception:
             state.requires_worker_restart = True
@@ -309,7 +305,7 @@ def _handle_calculate_portfolio(
         except PortfolioFunctionError as exc:
             result = exc
         reference_quotes = context.reference_quotes
-        keep_positions = isinstance(result, PortfolioTarget)
+        keep_positions = isinstance(result, PortfolioTarget) and request.payload.get("trial") is not True
         return WorkerBackendResponse(
             request_id=request.request_id,
             kind="result",

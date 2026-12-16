@@ -10,6 +10,7 @@ TERMINATION_TRIGGER_OPERATOR = "operator"
 """终止来源：人工（或调用方）发起的 terminate 请求。."""
 
 TERMINATION_TRIGGER_DISCONNECT = "disconnect"
+TERMINATION_TRIGGER_EXTERNAL_ORDER = "external_order"
 """交易连接中断，本轮不得继续发单。"""
 
 TERMINATION_TRIGGER_TIMEOUT = "timeout"

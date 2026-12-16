@@ -136,11 +136,24 @@ def test_timeout_cancels_known_order_and_blocks_next_submission(native_database,
         tracker.assert_ready_for_submission()
 
 
+def _deliver_fill(ledger, tracker, trade_id):
+    trade = TradeRecord.create(
+        trade_id=trade_id,
+        order_id=SELL,
+        symbol=SELL,
+        trade_volume=20,
+        trade_price=100,
+        trade_time="2026-09-09T09:01:01",
+    )
+    assert ledger.trade((SELL, SELL), ("SHFE", trade_id), (20, 100), (False, True, None), 10)
+    tracker.on_trade_record(trade)
+
+
 def test_ctp_cancel_cannot_release_replacement_until_unique_trades_match():
     """逐笔对齐才能补单，拆单共用余额，累计上修后原报价失效。"""
     ledger = AccountLedger()
     key = (SELL, SELL)
-    ledger.sync((1000, 1000), [], execution="round")
+    ledger.sync((1000, 1000), [])
     ledger.submit(key, 400, None)
     tracker = OrderTracker(Mock(ledger=ledger), clock=ClockStub())
     order = sell_order()
@@ -149,11 +162,11 @@ def test_ctp_cancel_cannot_release_replacement_until_unique_trades_match():
     terminal = copy_data(order, update={"status": OrderStatus.CANCELED, "filled_volume": 40})
     ledger.order(key, 400, 40, True, True, None)
     tracker.on_order_update(terminal)
-    ledger.trade(key, ("SHFE", "a"), (20, 100), (False, True, None), 10)
+    _deliver_fill(ledger, tracker, "a")
     assert not ledger.trade(key, ("SHFE", "a"), (20, 100), (False, True, None), 10)
     assert not tracker._await_cancel_confirmed(order.order_id)
 
-    ledger.trade(key, ("SHFE", "b"), (20, 100), (False, True, None), 10)
+    _deliver_fill(ledger, tracker, "b")
     assert tracker._await_cancel_confirmed(order.order_id)
     params = {}
     assert tracker._replacement_remaining(terminal, params) == 360
@@ -164,6 +177,6 @@ def test_ctp_cancel_cannot_release_replacement_until_unique_trades_match():
     ledger.order(key, 400, 60, True, True, None)
     assert not tracker._await_cancel_confirmed(order.order_id)
     assert tracker._replacement_remaining(terminal, {}) == 0
-    ledger.trade(key, ("SHFE", "c"), (20, 100), (False, True, None), 10)
+    _deliver_fill(ledger, tracker, "c")
     assert ledger.replacement(key) == (60, 240)
     assert not ledger.submit((SELL, "stale"), 1, parent)

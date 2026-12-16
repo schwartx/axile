@@ -83,7 +83,7 @@ class AbstractExecutorExecutionLifecycleMixin(AbstractExecutorExecutionRuntimeFa
         executor = _executor(self)
         try:
             # 入口层只做 execution 级前置检查，不直接处理 symbol 级策略细节。
-            if not isinstance(standard_input, executor._unified_input_type()):
+            if not isinstance(standard_input, UnifiedStandardInput):
                 raise TypeError("standard_input 必须是 UnifiedStandardInput")
 
             standard_input = executor._normalize_standard_input(standard_input)
@@ -136,7 +136,7 @@ class AbstractExecutorExecutionLifecycleMixin(AbstractExecutorExecutionRuntimeFa
             executor.logger.error(f"执行失败: {exc}")
             raise
         finally:
-            executor.account_orders.execution = None
+            executor.account_orders.end_execution()
             executor._release_instrument_catalog()
             # cleanup 与 runtime 生命周期分开控制，便于长连接或排障场景单独保留 runtime。
             if cleanup:
@@ -154,7 +154,7 @@ class AbstractExecutorExecutionLifecycleMixin(AbstractExecutorExecutionRuntimeFa
         executor = _executor(self)
         return ExecutionQueryRuntime(
             fetch_pending_orders_snapshot=executor._get_execution_pending_orders_snapshot_fetcher(),
-            fetch_pending_orders_by_symbol=executor._get_execution_pending_orders_by_symbol_fetcher(),
+            fetch_pending_orders_by_symbol=executor._fetch_execution_pending_orders,
             fetch_trades_snapshot=executor._get_execution_trades_snapshot_fetcher(),
             fetch_trades_by_order=executor._get_execution_trades_by_order_fetcher(),
         )
@@ -164,12 +164,6 @@ class AbstractExecutorExecutionLifecycleMixin(AbstractExecutorExecutionRuntimeFa
     ) -> Callable[[], list[UnifiedOrder]] | None:
         """返回 execution 级挂单 snapshot fetcher；默认不提供."""
         return None
-
-    def _get_execution_pending_orders_by_symbol_fetcher(
-        self,
-    ) -> Callable[[str], list[UnifiedOrder]] | None:
-        """返回 execution 级按 symbol 挂单查询 fetcher."""
-        return self._fetch_execution_pending_orders
 
     def _fetch_execution_pending_orders(self, symbol: str, *, deadline: float | None = None) -> list[UnifiedOrder]:
         executor = _executor(self)
@@ -256,9 +250,3 @@ class AbstractExecutorExecutionLifecycleMixin(AbstractExecutorExecutionRuntimeFa
             metadata=metadata,
             success_outcome=success_outcome,
         )
-
-    def _unified_input_type(self) -> type[UnifiedStandardInput]:
-        """为 execute 提供可覆写的输入类型检查入口."""
-        from axile.executor.models.unified_input import UnifiedStandardInput
-
-        return UnifiedStandardInput
