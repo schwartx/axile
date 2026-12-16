@@ -8,7 +8,7 @@ pub use stop::{Cancellation, Cleanup};
 
 use crate::execution::{same, Positions};
 use crate::resident::{invalid, runtime, Key, LedgerResult, Resident};
-pub use orders::{Condition, Intent, OrderView, PositionView, Submission};
+pub use orders::{position_side, Condition, Intent, OrderView, PositionView, Submission};
 pub use results::{EvidenceView, ResultRow, Summary};
 use std::collections::{HashSet, VecDeque};
 pub use targets::{futures_scope, Candidate, Input, Targets};

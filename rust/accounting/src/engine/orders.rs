@@ -370,6 +370,14 @@ impl Leg {
     }
 }
 
+pub fn position_side(buy: bool, closing: bool) -> &'static str {
+    if buy == closing {
+        "SHORT"
+    } else {
+        "LONG"
+    }
+}
+
 impl Job {
     fn closing(&self, book: &Resident, p: PositionQuantities) -> bool {
         if book.opening_leg(&self.symbol, self.leg.buy) {
@@ -602,10 +610,7 @@ impl Job {
         } else {
             self.rules.limit
         };
-        let side = self
-            .rules
-            .dual
-            .then_some(if buy == closing { "SHORT" } else { "LONG" });
+        let side = self.rules.dual.then_some(position_side(buy, closing));
         let total = left.min(limits.iter().map(|(_, q)| q).sum());
         if total <= 0. {
             return Ok(pieces);

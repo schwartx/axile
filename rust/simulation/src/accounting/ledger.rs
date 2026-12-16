@@ -176,8 +176,16 @@ impl PyLedger {
             .map_err(error)
     }
     #[staticmethod]
-    fn quantize(volume: f64, step: f64) -> PyResult<f64> {
-        axile_accounting::sizing::quantize(volume, step).map_err(error)
+    fn linear_order(
+        volume: f64,
+        step: f64,
+        buy: bool,
+        closing: bool,
+    ) -> PyResult<(f64, &'static str)> {
+        Ok((
+            axile_accounting::sizing::quantize(volume, step).map_err(error)?,
+            engine::position_side(buy, closing),
+        ))
     }
     fn clear_targets(&self, include_frozen: bool) -> PyResult<(Positions, Positions)> {
         self.0.clear_targets(include_frozen).map_err(error)
