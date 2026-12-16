@@ -6,6 +6,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from copy import deepcopy
+from dataclasses import replace
 from threading import RLock
 from typing import Any
 
@@ -48,6 +49,8 @@ class AccountOrderBook:
         self.ledger = AccountLedger()
         self._assets: UnifiedAccountAssets | None = None
         self._assets_revision = -1
+        self._positions_revision = -1
+        self._positions: list[Position] = []
         self.execution: str | None = None
         self.interruption: str | None = None
         self._wake_execution = wake_execution
@@ -146,6 +149,7 @@ class AccountOrderBook:
         with self._lock:
             self.ledger.disconnect()
             self._assets = None
+            self._positions = []
             self.end_execution()
             self._orders.clear()
             self._terminal_keys.clear()
@@ -252,18 +256,29 @@ class AccountOrderBook:
                 self.require_execution(execution)
             elif self.interruption:
                 raise RuntimeError(self.interruption)
-            rows = self.ledger.positions(symbol)
-            if self._assets is None or rows is None:
+            basis = self._assets
+            revision = self.ledger.revision
+            current = self._assets_revision == revision
+            rebuild = not current and self._positions_revision != revision
+            rows = self.ledger.positions(symbol) if rebuild else None
+            readable = rows is not None if rebuild else self.ledger.readable(symbol)
+            if basis is None or not readable:
                 raise RuntimeError("账户持仓与成交尚未核清，禁止按旧快照执行")
-            if self.basis_current:
-                assets = copy_data(self._assets, deep=True)
-            else:
-                assets = copy_data(self._assets)
-                assets.extra = deepcopy(self._assets.extra)
-                assets.positions = [_position(row) for row in rows]
-                assets.market_value = None if rows else 0.0
-            assets.total_asset, assets.available_cash = self.ledger.cash
-            return assets
+            if rows is not None:
+                self._positions = [_position(row) for row in rows]
+                self._positions_revision = revision
+            positions = basis.positions if current else self._positions
+            total, available = self.ledger.cash
+
+        # 缓存只整批替换，锁外复制可变字段，避免调用方修改共享持仓。
+        return replace(
+            basis,
+            total_asset=total,
+            available_cash=available,
+            market_value=basis.market_value if current else (None if positions else 0.0),
+            extra=deepcopy(basis.extra),
+            positions=[_copy_position(pos, current) for pos in positions],
+        )
 
     def refresh_cash(self, revision: int, total: float, available: float) -> UnifiedAccountAssets:
         """阶段收尾只刷新资金。跨越委托或成交的资金查询不能配给新持仓。"""
@@ -444,6 +459,15 @@ class AccountOrderBook:
             del self._orders[key]
             self.ledger.forget_order(key)
             self._changed.pop(key, None)
+
+
+def _copy_position(pos: Position, native: bool) -> Position:
+    if native:
+        return replace(pos, extra=deepcopy(pos.extra))
+    # _position 生成的明细只有 position_attributes 是嵌套字典。
+    extra = pos.extra.copy()
+    extra["position_attributes"] = extra["position_attributes"].copy()
+    return replace(pos, extra=extra)
 
 
 def _position(row: tuple) -> Position:
