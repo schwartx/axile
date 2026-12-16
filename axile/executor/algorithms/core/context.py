@@ -263,8 +263,7 @@ class AlgorithmContext:
     @property
     def market_volume(self) -> float:
         """从首次订阅市场量开始累计，按渠道实际提供的增量统计。"""
-        self._feed.observe_volume()
-        return self._view()[3]
+        return self._feed.volume()
 
     async def _watch(self, kind: str, index: int, timeout: float | None) -> tuple:
         deadline = None if timeout is None else self.now + timeout

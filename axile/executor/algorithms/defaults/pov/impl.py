@@ -23,7 +23,7 @@ class PovParams(BaseAlgorithmParams):
     participation_rate : float
         目标市场成交量参与比例，范围 (0, 1]。
     interval_seconds : float
-        轮询与下单节奏（秒），不小于 0.1。
+        跟量与下单节奏（秒），不小于 0.1。
     max_duration : int
         跟量阶段时间上限（秒），范围 1-86400，且不小于 ``interval_seconds``；补单可延长总耗时。
     price_strategy : {"ACTIVE", "PASSIVE"}
@@ -192,7 +192,7 @@ async def pov(ctx: AlgorithmContext) -> None:
     wait = min(interval, params.max_wait_seconds)
     total = ctx.remaining
     details = ctx.memory.setdefault("slice_details", [])
-    seen = ctx.market_volume
+    _ = ctx.market_volume  # 从本腿开始订阅，首个时间片的量也要计入。
     while ctx.now < deadline:
         await ctx.until(min(ctx.now + interval, deadline))
         if ctx.now >= deadline:
@@ -206,6 +206,8 @@ async def pov(ctx: AlgorithmContext) -> None:
             price = best(ctx.quote, ctx.buy, params.price_strategy == "PASSIVE")
             row = await execute_slice(ctx, min(want, state.available), price, min(ctx.now + wait, deadline))
             details.append(dict(row, market_seen=seen))
+            if ctx.finished:
+                break
     ctx.memory["market_volume_seen"] = ctx.market_volume
     if params.complete_on_timeout and ctx.available > 0:
         price = best(ctx.quote, ctx.buy, params.price_strategy == "PASSIVE")

@@ -74,6 +74,11 @@ class ExecutionVenue:
         """为账本选中的候选品种提供目标换算和交易规则。"""
         raise NotImplementedError
 
+    def volume_delta(self, feed: Feed) -> float:
+        """实盘成交量随已订阅的行情推送到账本。"""
+        feed.observe_volume()
+        return 0.0
+
     def record_sizing(self, plans: list[tuple], projections: list[tuple]) -> None:
         """有审计输出的渠道在这里接收换算结果。"""
 

@@ -105,6 +105,12 @@ class Feed:
         if self.pump.venue.feeds.get(self.leg) is not self:
             raise RuntimeError("策略已退出")
 
+    def volume(self) -> float:
+        """只在本次执行腿存活期间消费行情增量。"""
+        self._require_active()
+        delta = self.pump.venue.volume_delta(self)
+        return self.pump.book.strategy_volume(self.pump.run, self.leg, delta)
+
     def observe_volume(self) -> None:
         """从当前订阅点开始统计增量成交量。"""
         self._volume = True

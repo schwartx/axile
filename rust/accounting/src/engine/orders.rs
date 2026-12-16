@@ -9,7 +9,6 @@ pub type PositionView = (
     Option<PositionQuantities>,
     (f64, f64, f64, bool, bool, bool),
     (f64, f64, f64, f64, bool),
-    f64,
 );
 pub type OrderView = (Vec<String>, &'static str, f64, f64, f64, f64, f64);
 type OrderOwnership = (u64, u64, Option<(String, f64)>);
@@ -168,6 +167,14 @@ impl Resident {
         self.driver(run)?.job(leg)?.view(self)
     }
 
+    pub fn strategy_volume(&mut self, run: &str, leg: u64, delta: f64) -> LedgerResult<f64> {
+        self.with_driver(run, |d, _| {
+            let leg = &mut d.job_mut(leg)?.leg;
+            leg.add_volume(delta);
+            Ok(leg.market_volume)
+        })
+    }
+
     pub fn strategy_order(&self, run: &str, leg: u64, handle: u64) -> LedgerResult<OrderView> {
         self.driver(run)?.job(leg)?;
         self.order_view(leg, handle, true)
@@ -285,9 +292,7 @@ impl Resident {
         let Ok(job) = d.job_mut(leg) else {
             return false;
         };
-        if volume.is_finite() && volume > 0. {
-            job.leg.market_volume += volume;
-        }
+        job.leg.add_volume(volume);
         let mut wake = false;
         for w in &mut job.leg.waits {
             let ready = match (&mut w.condition, trade) {
@@ -354,6 +359,14 @@ impl Resident {
                 .push_back(Operation::new(ticket, intent, deadline));
             Ok(ticket)
         })
+    }
+}
+
+impl Leg {
+    fn add_volume(&mut self, volume: f64) {
+        if volume.is_finite() && volume > 0. {
+            self.market_volume += volume;
+        }
     }
 }
 
@@ -436,7 +449,6 @@ impl Job {
                     self.rules.clear,
                 ),
                 (filled, pending, remaining, 0., false),
-                leg.market_volume,
             ));
         };
         let closing = self.closing(book, p);
@@ -458,7 +470,6 @@ impl Job {
                 self.rules.clear,
             ),
             (filled, pending, remaining, available, finished),
-            leg.market_volume,
         ))
     }
 
@@ -556,7 +567,7 @@ impl Job {
             }
             price = aligned;
         }
-        let (position, (_, _, _, buy, closing, _), (_, _, _, available, _), _) = self.view(book)?;
+        let (position, (_, _, _, buy, closing, _), (_, _, _, available, _)) = self.view(book)?;
         let left = match requested {
             Some(qty) if qty < available => self.orderable(
                 qty,

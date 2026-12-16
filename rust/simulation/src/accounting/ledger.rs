@@ -114,6 +114,9 @@ impl PyLedger {
     fn strategy_position(&self, run: &str, leg: u64) -> PyResult<engine::PositionView> {
         self.0.strategy_position(run, leg).map_err(error)
     }
+    fn strategy_volume(&mut self, run: &str, leg: u64, delta: f64) -> PyResult<f64> {
+        self.0.strategy_volume(run, leg, delta).map_err(error)
+    }
     fn strategy_orders(&self, run: &str, leg: u64) -> PyResult<Vec<u64>> {
         self.0.strategy_orders(run, leg).map_err(error)
     }
