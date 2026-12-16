@@ -6,6 +6,7 @@
 
 import math
 from dataclasses import dataclass, field
+from datetime import UTC
 from enum import Enum
 from typing import Annotated, Any, NamedTuple, cast
 
@@ -40,11 +41,11 @@ def _get_now_iso() -> str:
     Returns
     -------
     str
-        当前本地时间的 ISO 8601 字符串。
+        UTC 时间的 ISO 8601 字符串。
     """
     from axile.executor.algorithms.utils.clock import clock_now_iso
 
-    return clock_now_iso()
+    return clock_now_iso(tz=UTC)
 
 
 ExtraData = dict[str, Any]

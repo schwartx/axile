@@ -5,7 +5,7 @@
 """
 
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC
 from enum import Enum
 from typing import Annotated, cast
 
@@ -13,44 +13,18 @@ from msgspec import Meta
 from typing_extensions import override
 
 from axile.common.serialization import to_payload
+from axile.common.trade_channel import TradeChannel
+from axile.executor.constants.order_status import OrderStatus
+from axile.executor.models.value_conversion import PriceValueConversion
 
-
-# 辅助函数（替代 lambda）
-def _get_now_timestamp() -> float:
-    """
-    返回当前时间戳.
-
-    Returns
-    -------
-    float
-        当前 Unix 时间戳，单位为秒。
-    """
-    from axile.executor.algorithms.utils.clock import get_default_clock
-
-    return get_default_clock().time()
+ExtraData = dict[str, object]
 
 
 def _get_now_iso() -> str:
-    """
-    返回当前时间的 ISO 格式字符串.
+    """按注入时钟生成有时区的观测时间。"""
+    from axile.executor.algorithms.utils.clock import clock_now_iso
 
-    Returns
-    -------
-    str
-        当前本地时间的 ISO 8601 字符串。
-    """
-    return datetime.fromtimestamp(_get_now_timestamp()).isoformat()
-
-
-# 导入现有的交易渠道枚举
-from axile.common.trade_channel import TradeChannel  # noqa: E402
-
-# 导入订单状态常量
-from axile.executor.constants.order_status import OrderStatus  # noqa: E402
-from axile.executor.models.value_conversion import PriceValueConversion  # noqa: E402
-
-# 定义extra字段类型
-ExtraData = dict[str, object]
+    return clock_now_iso(tz=UTC)
 
 
 class OrderDirection(str, Enum):
@@ -340,12 +314,12 @@ class UnifiedOrder:
         status_obj = kwargs.get("status", OrderStatus.SUBMITTED)
         status = status_obj if isinstance(status_obj, str) else OrderStatus.SUBMITTED
 
-        update_time_str = kwargs.get("update_time", _get_now_iso())
+        update_time_str = kwargs.get("update_time")
 
         # 创建订单
         filled_volume_obj = kwargs.get("filled_volume", 0.0)
         avg_price_obj = kwargs.get("avg_price", 0.0)
-        create_time_obj = kwargs.get("create_time", _get_now_iso())
+        create_time_obj = kwargs.get("create_time")
 
         order = cls(
             order_id=order_id,

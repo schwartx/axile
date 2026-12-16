@@ -125,7 +125,7 @@ impl Driver {
 
     fn prepare(&mut self, book: &mut Resident) {
         let degraded = book.session.basis.as_ref().is_none_or(|b| b.degraded);
-        let pending = book.resolve(HashSet::new(), degraded);
+        let pending = book.resolve(degraded);
         if !pending.is_empty() {
             self.block(Failure::blocked(
                 "COMMON.POSITION.UNCONFIRMED",

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -40,9 +40,10 @@ def _float(row: object, name: str) -> float:
 
 def _iso_from_nano(value: object) -> str:
     try:
-        return datetime.fromtimestamp(int(value) / 1_000_000_000).isoformat()
-    except (TypeError, ValueError, OSError):
-        return datetime.now().isoformat()
+        nanos = int(value)
+        return datetime.fromtimestamp(nanos / 1_000_000_000, UTC).isoformat() if nanos > 0 else ""
+    except (TypeError, ValueError, OSError, OverflowError):
+        return ""
 
 
 def _quote_time(value: object) -> tuple[str, int]:
@@ -56,7 +57,7 @@ def _quote_time(value: object) -> tuple[str, int]:
             pass
     try:
         nanos = int(value)
-        update_time = datetime.fromtimestamp(nanos / 1_000_000_000).isoformat()
+        update_time = datetime.fromtimestamp(nanos / 1_000_000_000, UTC).isoformat()
         return update_time, nanos // 1_000_000
     except (TypeError, ValueError, OSError, OverflowError):
         return "", 0

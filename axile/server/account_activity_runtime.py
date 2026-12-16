@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from math import isfinite
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -180,7 +180,7 @@ def run_activity_command(executor: Any, payload: dict[str, Any]) -> dict[str, An
         "failures": failures[:limit],
         "scope": snapshot["scope"],
         "started_at": snapshot["started_at"],
-        "sampled_at": clock_now_iso(),
+        "sampled_at": clock_now_iso(tz=UTC),
         "queried_at": snapshot["queried_at"],
         "errors": snapshot["errors"]
         + ([f"本次连接记录较多，每类仅保留最近{snapshot['capacity']}笔"] if snapshot["dropped"] else []),

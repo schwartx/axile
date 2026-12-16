@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
@@ -43,7 +44,7 @@ class ActivityAdapter:
     ) -> None:
         """保存渠道操作失败的审计信息。"""
         self._ledger.record_failure(
-            (event_id or uuid4().hex, operation, outcome, symbol, order_id, message, clock_now_iso())
+            (event_id or uuid4().hex, operation, outcome, symbol, order_id, message, clock_now_iso(tz=UTC))
         )
 
     def symbols(self) -> list[str]:
@@ -52,7 +53,7 @@ class ActivityAdapter:
 
     def mark_query(self, symbol: str | None, *, scope: str, errors: list[str]) -> None:
         """记录最近一次查询的范围、错误和时间。"""
-        self._ledger.mark_query(symbol or "", (scope, errors, clock_now_iso()))
+        self._ledger.mark_query(symbol or "", (scope, errors, clock_now_iso(tz=UTC)))
 
     def snapshot(self, symbol: str | None = None) -> dict:
         """投影活动窗口，包含截断标记与查询范围。"""

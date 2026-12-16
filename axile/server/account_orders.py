@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from copy import deepcopy
 from dataclasses import dataclass, field
+from datetime import UTC
 from typing import Any
 from uuid import uuid4
 
@@ -153,7 +154,7 @@ def _latest_result(account: AccountContext, result: dict[str, Any]) -> dict[str,
 async def _snapshot_result(account: AccountContext, state: _OrdersState, result: dict | None) -> dict[str, Any]:
     """镜像读取不等待人工操作的柜台响应，复制回执后再补数据库关联。"""
     if result is None:
-        result = {"data": [], "complete": False, "sampled_at": clock_now_iso(), "error": "账户委托尚未同步"}
+        result = {"data": [], "complete": False, "sampled_at": clock_now_iso(tz=UTC), "error": "账户委托尚未同步"}
     snapshot = deepcopy(_merge_snapshot(state, result))
     await _link_executions(account, snapshot["data"])
     return snapshot
@@ -295,7 +296,7 @@ async def _cancel(account: AccountContext, state: _OrdersState, payload: OrderCa
         receipt = {
             "state": "submitting",
             "message": "正在提交撤单请求",
-            "requested_at": clock_now_iso(),
+            "requested_at": clock_now_iso(tz=UTC),
             "order": last,
             **to_payload(payload),
         }
@@ -364,7 +365,7 @@ async def cancel_account_order(account: AccountContext, payload: OrderCancelRequ
         return {
             "state": "unknown",
             "message": "撤单结果待确认；未自动重试",
-            "requested_at": clock_now_iso(),
+            "requested_at": clock_now_iso(tz=UTC),
             "order": previous["order"] if previous is not None else None,
             **to_payload(payload),
         }

@@ -4,7 +4,7 @@ use crate::{
     execution::{confirmed_position, Evidence, Positions},
     resident::{runtime, Key, LedgerResult, Resident},
 };
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 // 连接有效时按委托身份读取最新有效成交。断线时才把不可再更新的证据固化成数量。
 pub(crate) struct Pending {
@@ -36,22 +36,19 @@ impl Resident {
         self.recovery.resolved.clear();
     }
 
-    pub fn resolve(&mut self, skip: HashSet<String>, degraded: bool) -> Positions {
+    pub(crate) fn resolve(&mut self, degraded: bool) -> Positions {
         let mut remaining = Positions::new();
         let mut matched = Vec::new();
         for (symbol, pending) in &self.recovery.pending {
-            if skip.contains(symbol) {
-                continue;
-            }
             let expected = pending.quantity(&self.account);
-            if !degraded
-                && self
-                    .net(symbol)
-                    .is_ok_and(|net| crate::execution::same(net, expected))
-            {
-                matched.push((symbol.clone(), expected));
-            } else {
-                remaining.insert(symbol.clone(), expected);
+            match self.net(symbol) {
+                Ok(actual) if !degraded && crate::execution::same(actual, expected) => {
+                    // 预期值只核对，不用浮点加减的结果覆盖已确认的柜台数量。
+                    matched.push((symbol.clone(), actual));
+                }
+                _ => {
+                    remaining.insert(symbol.clone(), expected);
+                }
             }
         }
         for (symbol, qty) in matched {
@@ -279,15 +276,14 @@ impl Resident {
         }
     }
 
-    pub fn resolved_positions(&self) -> Positions {
+    pub(crate) fn resolved_positions(&self) -> Positions {
         self.recovery
             .resolved
             .iter()
-            .filter(|(symbol, qty)| {
-                self.net(symbol)
-                    .is_ok_and(|net| crate::execution::same(net, **qty))
+            .filter_map(|(symbol, qty)| {
+                let net = self.net(symbol).ok()?;
+                crate::execution::same(net, *qty).then(|| (symbol.clone(), net))
             })
-            .map(|(symbol, qty)| (symbol.clone(), *qty))
             .collect()
     }
 

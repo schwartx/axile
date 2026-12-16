@@ -481,12 +481,6 @@ impl PyLedger {
     ) -> PyResult<(Option<f64>, Positions)> {
         self.0.recover_orders(symbol, &mut review.0).map_err(error)
     }
-    fn resolve(&mut self, skip: HashSet<String>, degraded: bool) -> Positions {
-        self.0.resolve(skip, degraded)
-    }
-    fn resolved_positions(&self) -> Positions {
-        self.0.resolved_positions()
-    }
     fn has_pending_positions(&self) -> bool {
         self.0.recovery.has_pending()
     }

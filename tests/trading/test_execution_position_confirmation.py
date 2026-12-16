@@ -67,7 +67,6 @@ def test_recovered_late_fill_blocks_until_account_position_catches_up(native_dat
     terminal = copy_data(late, update={"filled_volume": 0, "status": OrderStatus.CANCELED})
     replacement = engine([assets(sell=900)] * 2)
     attach_audit(replacement, "recovery")
-    replacement._owner.get_account_assets()
     replacement._owner.account_orders.apply(terminal, queried=True)
     replacement._owner.reconcile_terminal_order = lambda *_: terminal
     assert replacement.run(request).status == "BLOCKED"
@@ -76,9 +75,11 @@ def test_recovered_late_fill_blocks_until_account_position_catches_up(native_dat
     assert positions == {SELL: 500}
     caught_up = engine([assets(), assets()])
     request = inputs(caught_up, buy=False)
-    request.extra["pending_positions"] = positions
+    # 前次逐笔加减比柜台观测多一个浮点尾差，不能把它写回本轮起点。
+    request.extra["pending_positions"] = {SELL: positions[SELL] + 1e-13}
     confirmed = caught_up.run(request)
     assert confirmed.status == "NOOP"
+    assert confirmed.symbol_results[SELL].final_volume == 500
     persist_terminal(
         native_database, "confirmed", to_payload(confirmed, mode="json"), created_at="2026-11-21T10:00:00+08:00"
     )

@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections import OrderedDict
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import UTC, datetime
 from math import isfinite
 from types import SimpleNamespace
 from typing import Any, cast
@@ -80,12 +80,7 @@ def public_order(order: UnifiedOrder) -> dict[str, Any]:
         created = _native_time(raw.get("created_at"))
         updated = _native_time(raw.get("updated_at"))
     if "insert_date_time" in extra:
-        try:
-            value = extra["insert_date_time"]
-            nano = int(value) if isinstance(value, (int, float, str)) else 0
-            created = datetime.fromtimestamp(nano / 1_000_000_000).isoformat() if nano > 0 else None
-        except (TypeError, ValueError, OSError, OverflowError):
-            created = None
+        created = order.create_time or None
     execution_id = extra.get("execution_id")
     return {
         "avg_price": order.avg_price
@@ -316,5 +311,5 @@ def run_order_command(executor: Any, payload: dict[str, Any]) -> dict[str, Any]:
         "version": current["version"],
         "resolved": list(terminals.values()),
         "cancel_failures": _cancellation_failures(executor, payload.get("tracked", [])),
-        "sampled_at": clock_now_iso(),
+        "sampled_at": clock_now_iso(tz=UTC),
     }

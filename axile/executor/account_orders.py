@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 import msgspec
@@ -112,7 +112,7 @@ class LedgerAdapter:
     def __init__(self, wake_execution: Callable[[], None] | None = None) -> None:
         from axile.server._native._simulation import AccountLedger
 
-        self.ledger = AccountLedger(clock_now_iso())
+        self.ledger = AccountLedger(clock_now_iso(tz=UTC))
         self.activity = ActivityAdapter(self.ledger)
         self._wake_execution = wake_execution
         self.on_change: Callable[[], None] | None = None
@@ -169,7 +169,7 @@ class LedgerAdapter:
 
     def disconnect(self, message: str) -> None:
         """清除连接级数据，保留跨连接恢复约束。"""
-        self.ledger.disconnect(message, clock_now_iso())
+        self.ledger.disconnect(message, clock_now_iso(tz=UTC))
         self.notify(False)
 
     def trade(
@@ -238,7 +238,7 @@ class LedgerAdapter:
         if row is None:
             raise AccountRevisionChanged("资金查询期间委托或成交发生变化，请重新读取账户")
         assets = _assets(*row)
-        assets.update_time = clock_now_iso()
+        assets.update_time = clock_now_iso(tz=UTC)
         return assets
 
     def idle_version(self) -> int | None:
@@ -251,7 +251,7 @@ class LedgerAdapter:
 
     def submitted(self, symbol: str, token: int | None, order: UnifiedOrder) -> None:
         """将发送回执绑定到本轮预留。"""
-        self.ledger.submitted(symbol, token, order_row(order), clock_now_iso())
+        self.ledger.submitted(symbol, token, order_row(order), clock_now_iso(tz=UTC))
 
     def apply(
         self,
@@ -262,7 +262,7 @@ class LedgerAdapter:
         watermark: int | None = None,
     ) -> bool:
         """提交一条回报，返回账本是否采纳。"""
-        accepted, interrupted = self.ledger.report(order_row(order), closing, queried, clock_now_iso(), watermark)
+        accepted, interrupted = self.ledger.report(order_row(order), closing, queried, clock_now_iso(tz=UTC), watermark)
         self.notify(interrupted)
         return accepted
 
@@ -276,7 +276,9 @@ class LedgerAdapter:
     ) -> list[int]:
         """按查询起始版本合并委托，交付已采纳行的下标。"""
         rows = [order_row(order) for order in orders]
-        interrupted, accepted = self.ledger.reconcile_orders(rows, watermark, drop_missing, symbol, clock_now_iso())
+        interrupted, accepted = self.ledger.reconcile_orders(
+            rows, watermark, drop_missing, symbol, clock_now_iso(tz=UTC)
+        )
         self.notify(interrupted)
         if self.on_order_snapshot is not None:
             self.on_order_snapshot([orders[i] for i in accepted])
