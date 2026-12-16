@@ -164,6 +164,13 @@ pub struct Activity {
 }
 
 impl Activity {
+    pub fn fills_since(&self, order: &Key, since: u64) -> Vec<(FillKey, Arc<Trade>)> {
+        self.trades
+            .iter()
+            .filter(|(k, t)| t.version > since && k.0 == order.0 && t.fields.0 == order.1)
+            .map(|(k, t)| (k.clone(), t.clone()))
+            .collect()
+    }
     pub fn reference(&self, key: &FillKey) -> Option<Arc<Trade>> {
         self.trades.get(key).cloned()
     }

@@ -167,3 +167,32 @@ impl Resident {
         self.session.basis.as_ref().map(|b| b.header.4.as_str())
     }
 }
+
+impl Resident {
+    pub fn clear_targets(
+        &self,
+        futures: bool,
+    ) -> LedgerResult<(crate::execution::Positions, crate::execution::Positions)> {
+        let mut targets = HashMap::new();
+        let mut previous = HashMap::new();
+        let view = self.read_assets(None, self.execution())?;
+        let total: Option<f64> = view.1.iter().map(|row| row.4).sum();
+        for (symbol, long, qty, free, value, _, _, _) in view.1 {
+            if qty > 0. && (futures || free > 0.) {
+                targets.insert(symbol.clone(), 0.);
+            }
+            if let (Some(total), Some(value)) = (
+                total.filter(|n| *n > 0.),
+                value.filter(|n| *n > 0. && qty > 0.),
+            ) {
+                previous.insert(symbol, if long { value / total } else { -value / total });
+            }
+        }
+        for (symbol, _, qty, _, _, frozen) in view.2 {
+            if qty > 0. && (futures || qty > frozen) {
+                targets.insert(symbol.into(), 0.);
+            }
+        }
+        Ok((targets, previous))
+    }
+}

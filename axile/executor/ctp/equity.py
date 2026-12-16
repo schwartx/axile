@@ -11,7 +11,6 @@ from zoneinfo import ZoneInfo
 
 from openctp_ctp import thosttraderapi as td
 
-from axile.executor.account_orders import ConfirmedFill
 from axile.executor.algorithms.utils import clock_now
 from axile.executor.ctp.quote_validation import valuation_quote_error
 from axile.executor.ctp_product_sessions import ctp_valuation_session, get_ctp_product_sessions
@@ -19,7 +18,7 @@ from axile.executor.instrument_catalog_records import InstrumentRecord
 from axile.executor.models.unified_account_assets import Position, PositionDirection, UnifiedAccountAssets
 from axile.executor.position_attributes import native_number
 from axile.executor.trading_calendar import TradingCalendar
-from axile.server._native._simulation import AccountLedger
+from axile.server._native._simulation import AccountLedger, ConfirmedFills
 
 _LONG = PositionDirection.LONG.value
 _SHORT = PositionDirection.SHORT.value
@@ -36,8 +35,6 @@ class _Price:
 class _Market:
     multiple: float | None = None
     snapshot: _Price | None = None
-    price: _Price | None = None
-    sent: tuple | None = None
 
 
 def _snapshot_price(pos: Position, day: str) -> _Price | None:
@@ -52,19 +49,19 @@ def _snapshot_price(pos: Position, day: str) -> _Price | None:
     return None
 
 
-def _position(row: tuple, markets: dict[str, _Market]) -> dict:
+def _position(row: tuple, prices: dict[str, tuple]) -> dict:
     symbol, long, quantities, amounts, closed, valid = row
     volume, today, yesterday, frozen, available = quantities
     value, cost, average, daily, pnl = amounts
-    quote = markets[symbol].price if valid else None
+    quote = prices.get(symbol) if valid else None
     return {
         "symbol": symbol,
         "direction": _LONG if long else _SHORT,
         "volume": volume,
         "available_volume": available,
         "market_value": value,
-        "price": quote.last_price if quote else None,
-        "quote_time": quote.update_time if quote else None,
+        "price": quote[0] if quote else None,
+        "quote_time": quote[2] if quote else None,
         "closed": closed,
         "daily_holding_pnl": daily,
         "pnl": pnl,
@@ -101,7 +98,6 @@ class EquityBasis:
         self._basis_lock = Lock()
         self._source: _Source | None = None
         self._revision = -1
-        self._result: dict[str, Any] | None = None
 
     def observe_snapshot(
         self,
@@ -109,7 +105,7 @@ class EquityBasis:
         day: str,
         *,
         traded: float | None,
-        confirmed: list[ConfirmedFill] | None = None,
+        confirmed: ConfirmedFills | None = None,
     ) -> bool:
         """同步柜台基准，行情信息随账本采纳的快照切换。"""
         rows = []
@@ -146,25 +142,10 @@ class EquityBasis:
             row.multiple = multiple
         return True
 
-    def _price(
-        self, symbol: str, row: _Market, quote: Any, closed: bool, limit: float, fresh: bool, day: str
-    ) -> _Price | None:
-        """只缓存同交易日的有效最新价。盘中继续严格要求新鲜行情。"""
-        base = row.snapshot
-        snapshot = (base.last_price, base.timestamp, base.update_time) if base else None
-        candidate = None
-        if quote is not None and (
-            fresh or (closed and valuation_quote_error(quote) is None and quote.extra.get("trading_day") == day)
-        ):
-            candidate = quote.last_price, quote.timestamp, quote.update_time
-        price = self._ledger.ctp_price(symbol, day, snapshot, candidate, closed, limit, fresh)
-        return _Price(*price) if price else None
-
     def _refresh_symbols(self, source: _Source, revision: int) -> None:
         if revision != self._revision:
             for symbol in self._ledger.symbols:
                 source.markets.setdefault(symbol, _Market())
-            self._result = None
             self._revision = revision
 
     def estimate(
@@ -212,27 +193,26 @@ class EquityBasis:
             closed = state == "closed" and valid_day
             quote = quotes.get(symbol)
             fresh = ready and quote is not None and quote_error(quote) is None
-            price = self._price(symbol, market, quote, closed, limit, fresh, day) if valid_day else None
-            inputs = (price.last_price if price else None, market.multiple, closed, valid_day)
-            if price != market.price or inputs != market.sent:
-                market.price = price
-                market.sent = updates[symbol] = inputs
-        if ledger.revision != revision:
-            for symbol in updates:
-                source.markets[symbol].sent = None
+            base = market.snapshot
+            snapshot = (base.last_price, base.timestamp, base.update_time) if base else None
+            candidate = None
+            if quote is not None and (
+                fresh or (closed and valuation_quote_error(quote) is None and quote.extra.get("trading_day") == day)
+            ):
+                candidate = (quote.last_price, quote.timestamp, quote.update_time)
+            updates[symbol] = (market.multiple, snapshot, candidate, closed, valid_day, fresh)
+        result = ledger.estimate_ctp(revision, day, limit, updates)
+        if result is None:
             return {"status": "quotes"}
-        if not updates and self._result is not None:
-            return self._result
-        equity, changes, expired, projected = ledger.mark_updates(updates)
+        (equity, changes, expired, projected), prices, reconciling = result
         for index, row in changes:
             source.markets.setdefault(row[0], _Market())
-            position = _position(row, source.markets) if row[2][0] else None
+            position = _position(row, prices) if row[2][0] else None
             if index == len(source.rows):
                 source.rows.append(position)
             else:
                 source.rows[index] = position
-        reconciling = ledger.reconciling or not ledger.settled
-        self._result = {
+        output = {
             "status": "ok",
             "base": source.base,
             "available": cash[1],
@@ -243,4 +223,4 @@ class EquityBasis:
             "reconciling": reconciling,
             "expired": expired,
         }
-        return self._result if ledger.revision == revision and ledger.valid else {"status": "quotes"}
+        return output if ledger.revision == revision and ledger.valid else {"status": "quotes"}

@@ -20,10 +20,10 @@ from axile.executor.models.unified_account_assets import (
     is_degraded_snapshot_source,
     position_day_fields,
 )
-from axile.executor.models.unified_order import OrderDirection, TradeRecord, UnifiedOrder
+from axile.executor.models.unified_order import TradeRecord, UnifiedOrder
 
-type FillSide = tuple[bool, bool, float | None]
-type ConfirmedFill = tuple[str, str, str, str, float, tuple[bool, bool]]
+type FillSide = tuple[bool, str]
+type ConfirmedFill = tuple[str, str, str, str, float, FillSide]
 
 
 def confirmed_fill(trade: TradeRecord, side: FillSide | None) -> ConfirmedFill:
@@ -36,7 +36,7 @@ def confirmed_fill(trade: TradeRecord, side: FillSide | None) -> ConfirmedFill:
         str(trade.extra.get("exchange_id") or ""),
         trade.trade_id.strip(),
         trade.trade_volume,
-        (side[0], side[1]),
+        side,
     )
 
 
@@ -110,14 +110,6 @@ def _assets(header: tuple, details: list, live: tuple | list = ()) -> UnifiedAcc
         extra=msgspec.json.decode(extra),
         positions=positions,
     )
-
-
-def _closing(order: UnifiedOrder, closing: bool | None = None) -> bool | None:
-    if order.extra.get("channel_type") == "gm" and order.direction == OrderDirection.SELL:
-        return True
-    if closing is None and order.extra.get("offset") in {"CLOSE", "CLOSETODAY", "CLOSEYESTERDAY"}:
-        return order.direction == OrderDirection.SELL
-    return closing
 
 
 class LedgerAdapter:
@@ -232,17 +224,17 @@ class LedgerAdapter:
     def begin_sync(self) -> int:
         return self.ledger.order_version
 
+    def submitted(self, symbol: str, token: int | None, order: UnifiedOrder) -> None:
+        self.ledger.submitted(symbol, token, order_row(order), clock_now_iso())
+
     def apply(
         self,
         order: UnifiedOrder,
         *,
         queried: bool = False,
         closing: bool | None = None,
-        submitted: bool = False,
     ) -> bool:
-        accepted, interrupted = self.ledger.report(
-            order_row(order), _closing(order, closing), queried, submitted, clock_now_iso()
-        )
+        accepted, interrupted = self.ledger.report(order_row(order), closing, queried, clock_now_iso())
         self.notify(interrupted)
         return accepted
 
@@ -255,7 +247,7 @@ class LedgerAdapter:
         symbol: str | None = None,
         started: float | None = None,
     ) -> None:
-        rows = [(order_row(order), _closing(order)) for order in orders]
+        rows = [order_row(order) for order in orders]
         self.notify(self.ledger.reconcile_orders(rows, watermark, drop_missing, symbol, started, clock_now_iso()))
 
     def pending(self, symbol: str | None, *, now: float | None = None) -> list[UnifiedOrder] | None:

@@ -41,19 +41,14 @@ class FuturesCloseRuntimeMixin:
         if not (clear or protect):
             return None
         executor = cast("ExecutorProtocol", session)
-        start = self.ledger.start_futures(symbol, target, clear)
+        start = self.ledger.start_futures(symbol, target, clear, protect)
         results: list[AlgorithmResult] = []
         final_net, reached, leg = self.ledger.futures_step(symbol, False)
         query_error = None
         while leg is not None:
             session.handle_termination_checkpoint()
-            buy, offset, leg_target = leg
-            direction = OrderDirection.BUY if buy else OrderDirection.SELL
-            session.futures_order = (direction, offset, protect)
-            try:
-                result = algorithm(executor, replace(algorithm_input, target_volume=leg_target))
-            finally:
-                session.futures_order = None
+            leg_target = leg[2]
+            result = algorithm(executor, replace(algorithm_input, target_volume=leg_target))
             results.append(result)
             if not result.success:
                 break

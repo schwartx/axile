@@ -27,6 +27,7 @@ pub struct Execution {
     pub interruption: Option<String>,
     pub owned: HashSet<Key>,
     pub symbols: HashMap<String, crate::execution::SymbolExecution>,
+    pub cancelling: HashMap<Key, (bool, f64)>,
     pub sending: HashMap<String, usize>,
     pub unclaimed: HashSet<Key>,
 }
@@ -243,6 +244,22 @@ impl Resident {
         }
         let previous = self.session.get(&key);
         let increased = fields.5 > previous.map_or(0., |r| r.fields.5);
+        let sell = fields.0 == "SELL";
+        let closing = if closing.is_some() {
+            closing
+        } else {
+            let attrs = crate::activity::attributes(&extra.0)?;
+            if sell && attrs.get("channel_type").is_some_and(|v| v == "gm") {
+                Some(true)
+            } else if matches!(
+                attrs.get("offset").and_then(|v| v.as_str()),
+                Some("CLOSE" | "CLOSETODAY" | "CLOSEYESTERDAY")
+            ) {
+                Some(sell)
+            } else {
+                None
+            }
+        };
         let order = Order::merge(previous, fields, extra)?;
         let changed = match previous {
             Some(old) => !order.same(old),

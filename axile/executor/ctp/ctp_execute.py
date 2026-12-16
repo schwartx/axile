@@ -469,7 +469,6 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
                 else:
                     self._require_new_order_ready(symbol, require_quote=False)
                 if name == "ReqOrderInsert":
-                    validate_order_submission()
                     if quote_price is None:
                         self._validate_order_quote(symbol, req.LimitPrice, req.OrderPriceType)
                     else:
@@ -484,6 +483,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
                 order_id = self._submitted_order_id(req)
                 if replacement and not self.ledger.owns_order((symbol, replacement[0])):
                     raise CtpRequestError("补单原委托不属于本轮执行")
+                validate_order_submission()
                 if not self.ledger.submit((symbol, order_id), req.VolumeTotalOriginal, replacement):
                     raise CtpRequestError("原委托未核清、补单额度不足或报单编号重复，禁止下单")
             if name in {"ReqExecOrderInsert", "ReqOptionSelfCloseInsert"}:
@@ -1958,7 +1958,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         )
         assets = self._convert_assets(accounts[-1], positions)
         totals = turnover(assets)
-        traded = sum(qty for qty, _ in totals.values()) if totals is not None else None
+        traded = totals.volume if totals is not None else None
         confirmed = None
         if totals is not None and traded is not None and self.ledger.needs_fills(traded):
             confirmed = match_trades(totals, self._query_recent_trades_impl())
@@ -2870,27 +2870,22 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
     ) -> TargetSizingDecision:
         """按 CTP 合约规格生成目标手数及换算证据."""
         sizing_mode = str(trade_rule.get("sizing_mode", "weight"))
+        precision = trade_rule.get("quantity_precision")
+        precision = precision if type(precision) is int else None
+        minimum = trade_rule.get("最小交易单位", 1)
+        step = float(minimum) if isinstance(minimum, (float, int)) and not isinstance(minimum, bool) else 1.0
         if sizing_mode in {"lots", "quantity"}:
-            if sizing_mode == "quantity" and not float(weight).is_integer():
-                raise ValueError(f"{symbol} 的目标手数必须为整数: {weight}")
-            target = self._round_lots(weight, trade_rule)
-            step = self._quantity_step(trade_rule)
-            multiplier = self._resolve_volume_multiple(symbol, trade_rule) if symbol else 0
-            unit_notional = price * multiplier if price > 0 and multiplier > 0 else None
-            return TargetSizingDecision(
-                symbol=symbol or "",
-                sizing_mode=sizing_mode,
-                reason_code=("COMMON.SIZING.EXACT" if abs(target - weight) <= 1e-12 else "COMMON.SIZING.QUANTIZED"),
-                account_weight=weight if sizing_mode == "lots" else 0.0,
-                equity=account_assets.total_asset,
-                reference_price=price if unit_notional is not None else None,
-                unit_multiplier=float(multiplier) if multiplier > 0 else None,
-                unit_notional=unit_notional,
-                target_notional=abs(target) * unit_notional if unit_notional is not None else None,
-                raw_quantity=weight,
-                target_quantity=target,
-                quantity_step=step,
-                min_quantity=step,
+            multiple = self._resolve_volume_multiple(symbol, trade_rule) if symbol else 0
+            return self._size_target(
+                "ctp",
+                symbol or "",
+                weight,
+                sizing_mode,
+                account_assets,
+                price,
+                multiple=multiple,
+                step=step,
+                precision=precision,
             )
         # 通用规划只传入价格标量，无法证明原快照的新鲜度；在此显式选取
         # 最新快照，校验和定量始终使用同一个对象，避免回调更新造成价格竞态。
@@ -2917,28 +2912,16 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
                 equity=account_assets.total_asset,
                 reference_price=price,
             )
-        raw_quantity = account_assets.total_asset * weight / (price * multiplier)
-        target_quantity = self._round_lots(raw_quantity, trade_rule)
-        reason = "COMMON.SIZING.EXACT"
-        if raw_quantity != 0 and target_quantity == 0:
-            reason = "COMMON.SIZING.BELOW_MIN_QUANTITY"
-        elif abs(raw_quantity - target_quantity) > 1e-12:
-            reason = "COMMON.SIZING.QUANTIZED"
-        step = self._quantity_step(trade_rule)
-        return TargetSizingDecision(
-            symbol=symbol or "",
-            sizing_mode=sizing_mode,
-            reason_code=reason,
-            account_weight=weight,
-            equity=account_assets.total_asset,
-            reference_price=price,
-            unit_multiplier=float(multiplier),
-            unit_notional=price * multiplier,
-            target_notional=abs(account_assets.total_asset * weight),
-            raw_quantity=raw_quantity,
-            target_quantity=target_quantity,
-            quantity_step=step,
-            min_quantity=step,
+        return self._size_target(
+            "ctp",
+            symbol or "",
+            weight,
+            sizing_mode,
+            account_assets,
+            price,
+            multiple=multiplier,
+            step=step,
+            precision=precision,
         )
 
     def _resolve_volume_multiple(self, symbol: str | None, trade_rule: dict[str, object]) -> int:
@@ -2950,26 +2933,6 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         if isinstance(fallback, int | float) and not isinstance(fallback, bool) and fallback > 0:
             return int(fallback)
         return 0
-
-    @staticmethod
-    def _round_lots(volume: float, trade_rule: dict[str, object]) -> float:
-        precision = trade_rule.get("quantity_precision")
-        if isinstance(precision, int) and not isinstance(precision, bool):
-            return round(volume, precision)
-        minimum = trade_rule.get("最小交易单位", 1)
-        lot = float(minimum) if isinstance(minimum, int | float) and not isinstance(minimum, bool) else 1.0
-        if lot > 1:
-            sign = 1.0 if volume >= 0 else -1.0
-            return sign * (int(abs(volume) / lot) * lot)
-        return float(int(volume)) if volume >= 0 else float(-int(-volume))
-
-    @staticmethod
-    def _quantity_step(trade_rule: dict[str, object]) -> float:
-        precision = trade_rule.get("quantity_precision")
-        if isinstance(precision, int) and not isinstance(precision, bool):
-            return 10 ** (-precision)
-        minimum = trade_rule.get("最小交易单位", 1)
-        return float(minimum) if isinstance(minimum, int | float) and not isinstance(minimum, bool) else 1.0
 
     def _on_quote(self, row):
         replay_capture.capture(

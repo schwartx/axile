@@ -91,7 +91,7 @@ def _raise_if_fatal(exc: Exception) -> None:
 
 
 def cancel_orders(
-    orders: Iterable[UnifiedOrder],
+    orders: Iterable[UnifiedOrder | tuple[str, str]],
     *,
     cancel: Callable[[str, str], bool],
     reconcile: Callable[[str, str], UnifiedOrder | None],
@@ -103,10 +103,11 @@ def cancel_orders(
     if result is None:
         result = CancellationResult()
     for order in orders:
+        symbol, order_id = order if isinstance(order, tuple) else (order.symbol, order.order_id)
         if before_cancel is not None:
             before_cancel()
         try:
-            submitted = cancel(order.symbol, order.order_id)
+            submitted = cancel(symbol, order_id)
             item = OrderCancellation(
                 CancelRequestStatus.SUBMITTED if submitted else CancelRequestStatus.FAILED,
                 "撤单请求已提交，订单终态尚未确认" if submitted else "撤单失败，订单终态尚未确认",
@@ -118,8 +119,8 @@ def cancel_orders(
             item = OrderCancellation(
                 CancelRequestStatus.UNKNOWN, getattr(exc, "execution_error", None) or "撤单请求结果未知"
             )
-        result.orders[(order.symbol, order.order_id)] = item
-        reconcile_cancellation(order.symbol, order.order_id, item, reconcile)
+        result.orders[(symbol, order_id)] = item
+        reconcile_cancellation(symbol, order_id, item, reconcile)
         if item.terminal_order is not None and on_terminal is not None:
             on_terminal(item.terminal_order)
     return result

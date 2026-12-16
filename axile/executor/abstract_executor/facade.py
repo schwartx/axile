@@ -12,11 +12,10 @@ from axile.common.order_param_model import OrderParamModel
 from axile.common.serialization import parse_input
 from axile.executor.abstract_executor.support import _coerce_object_dict, _coerce_trade_rules
 from axile.executor.account_control.decorators import controlled_operation
-from axile.executor.algorithms.exceptions import SubMinQuantityError
 from axile.executor.futures_close_policy import FuturesClosePolicy
 from axile.executor.market_data_validation import MarketDataUnavailableError
 from axile.executor.models.execution_result import ExecutionOutcome, ExecutionStatus
-from axile.executor.models.unified_account_assets import Position, UnifiedAccountAssets
+from axile.executor.models.unified_account_assets import UnifiedAccountAssets
 from axile.executor.models.unified_callback import OrderUpdateCallback, PriceDataCallback, TradeRecordCallback
 from axile.executor.models.unified_input import DEFAULT_EXECUTION_TIMEOUT_SECONDS, UnifiedStandardInput
 from axile.executor.models.unified_input_support import as_timeout_int
@@ -117,11 +116,20 @@ class AbstractExecutorFacadeMixin:
                         normalized_symbol,
                         direction == OrderDirection.BUY,
                         volume,
-                        kwargs.get("offset_flag") in ("open", "0"),
+                        str(kwargs.get("offset_flag", kwargs.get("offset", "open"))),
                     )
-                    order = executor._place_order_impl(
-                        normalized_symbol, direction, order_type, volume, price, **kwargs
-                    )
+                    validator = get_order_submission_validator()
+
+                    def at_send() -> None:
+                        if validator is not None:
+                            validator()
+                        if reservation is not None:
+                            executor.ledger.sending(normalized_symbol, reservation)
+
+                    with order_submission_context(get_order_submission_context() or {}, validate=at_send):
+                        order = executor._place_order_impl(
+                            normalized_symbol, direction, order_type, volume, price, **kwargs
+                        )
                 else:
                     query_symbol, quote_symbol = executor._market_data_order_symbols(normalized_symbol)
                     quote = clone_price_data(executor.get_market_data([query_symbol]).get(quote_symbol))
@@ -144,23 +152,20 @@ class AbstractExecutorFacadeMixin:
                             normalized_symbol, direction, order_type, volume, price, **kwargs
                         )
             except Exception as exc:
+                unknown = not isinstance(exc, MarketDataUnavailableError)
                 if reservation is not None:
-                    rejected = (
-                        isinstance(exc, (MarketDataUnavailableError, SubMinQuantityError))
-                        or getattr(exc, "return_code", None) is not None
+                    unknown = executor.ledger.fail_send(
+                        normalized_symbol, reservation, getattr(exc, "return_code", None) is not None
                     )
-                    executor.ledger.finish_send(normalized_symbol, reservation, None, not rejected)
                 executor.account_orders.activity.record_failure(
                     "place_order",
                     normalized_symbol,
                     None,
                     getattr(exc, "execution_error", None) or "下单未确认成功，请查看执行详情；未据此认定订单已结束",
-                    outcome="blocked" if isinstance(exc, MarketDataUnavailableError) else "unknown",
+                    outcome="unknown" if unknown else "blocked",
                 )
                 raise
-            if reservation is not None:
-                executor.ledger.finish_send(normalized_symbol, reservation, order.order_id, False)
-            executor.account_orders.apply(order, submitted=True)
+            executor.account_orders.submitted(normalized_symbol, reservation, order)
         return order
 
     @controlled_operation(
@@ -224,18 +229,21 @@ class AbstractExecutorFacadeMixin:
             当存在订单撤销失败时抛出。
         """
         executor = _executor(self)
+        executor._cancel_active_orders()
+        return executor.ledger.cancel_deltas()
+
+    def _cancel_active_orders(self) -> None:
+        executor = _executor(self)
         executor.get_pending_orders(None)
-        active = executor.account_orders.snapshot()["data"]
+        active = executor.ledger.begin_cancel()
         result = cancel_orders(
             active,
             cancel=executor.cancel_order,
             reconcile=executor.reconcile_terminal_order,
         )
-        for order in executor.account_orders.snapshot()["resolved"]:
-            if order.is_completed():
-                item = result.orders.get((order.symbol, order.order_id))
-                if item is not None:
-                    item.terminal_order = order
+        for (symbol, order_id), item in result.orders.items():
+            if item.terminal_order is None:
+                item.terminal_order = executor.account_orders.terminal_order(symbol, order_id)
         if result.unconfirmed:
             message = "旧委托尚未确认结束，停止新增委托: " + "; ".join(
                 f"{key} {reason}" for key, reason in result.details.items()
@@ -243,26 +251,12 @@ class AbstractExecutorFacadeMixin:
             error = CancelNotAllowedError(message) if result.only_restricted else RuntimeError(message)
             setattr(error, "execution_error", message)
             raise error
-        changes: dict[tuple[str, str], float] = {}
-        for order in active:
-            terminal = result.orders[order.symbol, order.order_id].terminal_order
-            if terminal is not None and terminal.filled_volume > order.filled_volume:
-                delta = terminal.filled_volume - order.filled_volume
-                changes[order.symbol, order.order_id] = delta if order.direction == OrderDirection.BUY else -delta
-        return changes
 
     def reconcile_terminal_order(self, symbol: str, order_id: str) -> UnifiedOrder | None:
         """默认使用已收到的真实终态回报；不以挂单查询缺失推断撤单成功。"""
         executor = _executor(self)
         normalized = executor._normalize_symbol(symbol)
-        return next(
-            (
-                order
-                for order in executor.account_orders.snapshot()["resolved"]
-                if order.symbol == normalized and order.order_id == order_id and order.is_completed()
-            ),
-            None,
-        )
+        return executor.account_orders.terminal_order(normalized, order_id)
 
     def handle_termination_checkpoint(self, symbol: str | None = None) -> None:
         """
@@ -579,7 +573,7 @@ class AbstractExecutorFacadeMixin:
         if not isinstance(notification_snapshot, dict):
             notification_snapshot = None
         account_assets = executor.initial_account_assets()
-        curr_target = self._build_empty_positions_curr_target(account_assets.positions)
+        curr_target, last_target = executor.ledger.clear_targets(executor.order_param_model == OrderParamModel.OFFSET)
         extra = _coerce_object_dict(kwargs.get("extra", {}))
         if not executor.account_config and not (
             curr_target
@@ -595,7 +589,7 @@ class AbstractExecutorFacadeMixin:
 
         standard_input = self._build_empty_positions_standard_input(
             account_config=account_config,
-            positions=account_assets.positions,
+            last_target=last_target,
             curr_target=curr_target,
             kwargs=kwargs,
         )
@@ -613,7 +607,7 @@ class AbstractExecutorFacadeMixin:
         self,
         *,
         account_config: AccountConfig,
-        positions: list[Position],
+        last_target: dict[str, float],
         curr_target: dict[str, float],
         kwargs: dict[str, object],
     ) -> UnifiedStandardInput:
@@ -624,8 +618,8 @@ class AbstractExecutorFacadeMixin:
         ----------
         account_config : object
             当前执行器持有的账户配置。
-        positions : list[Position]
-            当前账户持仓列表。
+        last_target : dict[str,float]
+            清仓前的持仓权重。
         curr_target : dict[str, float]
             已根据当前可用持仓整理好的清仓目标。
         kwargs : dict[str, object]
@@ -650,7 +644,7 @@ class AbstractExecutorFacadeMixin:
         timeout_raw = kwargs.get("execution_timeout")
         result = UnifiedStandardInput(
             curr_target=curr_target,
-            last_target=executor._calculate_last_target_unified(positions),
+            last_target=last_target,
             trade_rules={**default_rules, **user_rules},
             futures_close_policy=parse_input(
                 FuturesClosePolicy, _coerce_object_dict(kwargs.get("futures_close_policy", {}))
@@ -668,27 +662,6 @@ class AbstractExecutorFacadeMixin:
         )
         result.validate_consistency()
         return result
-
-    def _build_empty_positions_curr_target(self, positions: list[Position]) -> dict[str, float]:
-        """
-        根据当前可用持仓构造清仓目标.
-
-        Parameters
-        ----------
-        positions : list[Position]
-            当前持仓列表。
-
-        Returns
-        -------
-        dict[str, float]
-            以 ``0`` 为目标权重的清仓目标映射。
-        """
-        futures = _executor(self).order_param_model == OrderParamModel.OFFSET
-        curr_target: dict[str, float] = {}
-        for position in positions:
-            if position.volume > 0 and (futures or position.available_volume > 0):
-                curr_target[position.symbol] = 0.0
-        return curr_target
 
     def _create_empty_positions_noop_output(self, account_assets: UnifiedAccountAssets) -> UnifiedStandardOutput:
         """

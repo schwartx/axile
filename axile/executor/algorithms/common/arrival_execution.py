@@ -135,9 +135,7 @@ def run_limits(
     finally:
         teardown_order_tracker(executor, tracker, None)
 
-    assets, final, error = read_final_position(
-        executor, executor.get_current_volume, start=start, orders=tracker.get_all_orders(for_position=True)
-    )
+    assets, final, error = read_final_position(executor, executor.get_current_volume, start=start, tracker=tracker)
     orders, trades = tracker.get_all_orders(), tracker.get_all_trades()
     return AlgorithmResult(
         **summarize_outcome(start, final, target, orders, trades, position_error=error, **tracker.outcome_inputs()),

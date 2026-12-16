@@ -57,7 +57,7 @@ from axile.executor.gm.core.bridge_context import get_gm_strategy_runtime_contex
 from axile.executor.gm.core.callback_dispatcher import GMCallbackDispatcher
 from axile.executor.gm.core.strategy_bridge import GMStrategyBridge, replay_bridge_call
 from axile.executor.gm_terminal import gm_rpc_port, launch_gm_terminal, wait_for_gm_port
-from axile.executor.models.execution_result import TargetSizingDecision, TargetSizingStatus
+from axile.executor.models.execution_result import TargetSizingDecision
 from axile.executor.models.unified_account_assets import Position, PositionDirection, UnifiedAccountAssets
 from axile.executor.models.unified_callback import (
     OrderUpdateCallback,
@@ -87,7 +87,7 @@ def _is_gm_ashare_symbol(symbol: str) -> bool:
     return symbol.endswith((".SH", ".SZ", ".BJ"))
 
 
-def _gm_fill_side(trade: TradeRecord) -> tuple[bool, bool, float | None] | None:
+def _gm_fill_side(trade: TradeRecord) -> tuple[bool, str] | None:
     data = cast(dict[str, Any], trade.extra["raw_trade_data"])
     side = data.get("side")
     if side not in (OrderSide_Buy, OrderSide_Sell) or trade.trade_id.startswith("gm-fallback:"):
@@ -95,7 +95,7 @@ def _gm_fill_side(trade: TradeRecord) -> tuple[bool, bool, float | None] | None:
     opening = side == OrderSide_Buy
     if data.get("position_effect") not in (None, 0, PositionEffect_Open if opening else PositionEffect_Close):
         return None
-    return True, opening, None
+    return opening, "OPEN" if opening else "CLOSE"
 
 
 def _gm_available_volume(position: dict[str, Any]) -> float:
@@ -736,7 +736,7 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
         return assets
 
     def record_trade(self, trade: TradeRecord) -> bool:
-        """股票买入记今仓，仍以柜台可卖量和原有卖出前检查为准。"""
+        """股票买入记今仓并冻结，执行期间以账本可卖量为准。"""
         if trade.extra.get("account_id") != self.account_id:
             return False
         return self.account_orders.trade(trade, _gm_fill_side(trade), 1.0, freeze_open=True, require_close_split=False)
@@ -954,7 +954,7 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
         gm_order_type = OrderType_Limit if order_type == OrderType.LIMIT else OrderType_Market
         order_price = price if order_type == OrderType.LIMIT and price > 0 else 0
         gm_volume = int(volume)
-        if side == OrderSide_Sell and position_effect == PositionEffect_Close:
+        if side == OrderSide_Sell and self.ledger.execution is None:
             self._ensure_gm_sell_close_supported(symbol=symbol, requested_volume=gm_volume)
 
         logger.info(
@@ -964,6 +964,14 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
 
         execution_runtime = self.get_active_execution_runtime()
         audit_context = get_order_submission_context()
+        validator = get_order_submission_validator()
+
+        def validate_sell() -> None:
+            if self.ledger.execution is not None and _is_gm_ashare_symbol(symbol):
+                self.ledger.check_sell(symbol, gm_volume, None)
+            if validator is not None:
+                validator()
+
         order_result = self._call_bridge(
             "order_volume",
             symbol=GM_SYMBOL_RESOLVER.to_gm(symbol),
@@ -974,7 +982,7 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
             price=order_price,
             account=self.account_id,
             session=context,
-            submission_validator=get_order_submission_validator(),
+            submission_validator=validate_sell if side == OrderSide_Sell else validator,
             timeout=10.0,
         )
 
@@ -1003,14 +1011,8 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
         if not self.account_id or requested_volume <= 0 or not _is_gm_ashare_symbol(symbol):
             return
 
-        available_long_volume = self._get_available_long_volume(symbol)
-        if available_long_volume + 1e-9 >= requested_volume:
-            return
-
-        raise ValueError(
-            "GM A股账户不支持空仓卖平或超出可平数量: "
-            f"symbol={symbol}, requested={requested_volume}, available={available_long_volume}"
-        )
+        broker = self._get_available_long_volume(symbol)
+        self.ledger.check_sell(symbol, requested_volume, broker)
 
     def _get_available_long_volume(self, symbol: str) -> float:
         """获取指定标的当前可平的多头数量."""
@@ -1200,42 +1202,16 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
         symbol: str | None = None,
     ) -> TargetSizingDecision:
         """按股票整手规则生成目标股数及换算证据."""
-        total_asset = account_assets.total_asset
         mode = "quantity" if trade_rule.get("sizing_mode") == "quantity" else "weight"
-        if mode == "weight" and total_asset < 0 and weight != 0:
-            return TargetSizingDecision(
-                symbol=symbol or "",
-                status=TargetSizingStatus.UNAVAILABLE,
-                reason_code="GM.SIZING.NEGATIVE_EQUITY",
-                account_weight=weight,
-                equity=total_asset,
-                reference_price=price,
-            )
-        raw_lot_size = trade_rule.get("一手数量", 100)
-        lot_size = float(raw_lot_size) if isinstance(raw_lot_size, int | float) else 100.0
-        raw_quantity = weight if mode == "quantity" else total_asset * weight / price
-        target_quantity = (
-            math.trunc(raw_quantity / lot_size) if mode == "quantity" else math.floor(raw_quantity / lot_size)
-        ) * lot_size
-        reason_code = "COMMON.SIZING.EXACT"
-        if raw_quantity != 0 and target_quantity == 0:
-            reason_code = "COMMON.SIZING.BELOW_MIN_QUANTITY"
-        elif abs(raw_quantity - target_quantity) > 1e-12:
-            reason_code = "COMMON.SIZING.QUANTIZED"
-        return TargetSizingDecision(
-            symbol=symbol or "",
-            sizing_mode=mode,
-            account_weight=weight if mode == "weight" else 0.0,
-            equity=total_asset,
-            reference_price=price,
-            unit_multiplier=1.0,
-            unit_notional=price,
-            target_notional=abs(total_asset * weight) if mode == "weight" else abs(raw_quantity * price),
-            raw_quantity=raw_quantity,
-            target_quantity=float(target_quantity),
-            quantity_step=lot_size,
-            min_quantity=lot_size,
-            reason_code=reason_code,
+        lot = trade_rule.get("一手数量", 100)
+        return self._size_target(
+            "gm",
+            symbol or "",
+            weight,
+            mode,
+            account_assets,
+            price,
+            step=float(lot) if isinstance(lot, int | float) else 100.0,
         )
 
     def _get_default_trade_rules_for_empty(self, _symbols: list[str]) -> dict[str, Any]:

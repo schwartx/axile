@@ -27,7 +27,7 @@ pub struct SymbolExecution {
     pub futures: Option<FuturesRun>,
     pub baseline: f64,
     phase_target: Option<f64>,
-    pub reservation: Option<(u64, bool, f64, f64)>,
+    pub reservation: Option<Reservation>,
     pub active: HashMap<String, (bool, f64)>,
     pub confirmed: Option<bool>,
 }
@@ -271,58 +271,116 @@ impl Resident {
         symbol: &str,
         buy: bool,
         qty: f64,
-        opening: bool,
+        offset: &str,
     ) -> LedgerResult<Option<u64>> {
         self.check_submission(symbol)?;
-        let Some(target) = self
-            .session
-            .execution
-            .symbols
-            .get(symbol)
-            .and_then(|task| task.phase_target)
-        else {
+        let Some(task) = self.session.execution.symbols.get(symbol) else {
             return Ok(None);
         };
-        self.check_budget(symbol, buy, qty, target)?;
-        let task = self.session.execution.symbols.get_mut(symbol).unwrap();
+        let Some(target) = task.phase_target else {
+            return Ok(None);
+        };
         if task.reservation.is_some() {
             return Err(runtime("同品种正在发送委托"));
         }
+        let opening = matches!(offset, "0" | "open");
         if opening && task.confirmed == Some(false) {
             return Err(runtime("减仓尚未核对，禁止开仓"));
         }
-        self.recovery.serial += 1;
-        let id = self.recovery.serial;
-        task.reservation = Some((id, buy, qty, target));
-        Ok(Some(id))
+        let token = self.recovery.serial + 1;
+        let split = match offset {
+            "close_today" | "3" => Some(true),
+            "close_yesterday" | "4" => Some(false),
+            _ => None,
+        };
+        let reservation = Reservation {
+            token,
+            buy,
+            qty,
+            target,
+            opening,
+            split,
+            sending: false,
+        };
+        self.validate_reservation(symbol, reservation)?;
+        self.recovery.serial = token;
+        self.session
+            .execution
+            .symbols
+            .get_mut(symbol)
+            .unwrap()
+            .reservation = Some(reservation);
+        Ok(Some(token))
     }
 
+    pub(crate) fn validate_reservation(
+        &self,
+        symbol: &str,
+        order: Reservation,
+    ) -> LedgerResult<()> {
+        self.check_budget(symbol, order.buy, order.qty, order.target)?;
+        if let Some(today) = order.split {
+            self.account
+                .futures(symbol, Some(!order.buy))
+                .and_then(|p| p.validate_split(!order.buy, order.qty, today))
+                .map_err(runtime)?;
+        }
+        if let Some(plan) = self.session.execution.symbols[symbol].futures.as_ref() {
+            let Some((buy, offset, _)) = plan.legs.front() else {
+                return Err(runtime("期货计划已完成"));
+            };
+            if *buy != order.buy || (*offset == "open") != order.opening {
+                return Err(runtime("订单开平意图与期货执行计划不一致"));
+            }
+            self.validate_futures_order(
+                symbol,
+                !order.buy,
+                order.qty,
+                !order.opening,
+                plan.protect,
+            )?;
+        }
+        Ok(())
+    }
+    pub fn sending(&mut self, symbol: &str, token: u64) -> LedgerResult<()> {
+        let order = self
+            .session
+            .execution
+            .symbols
+            .get_mut(symbol)
+            .and_then(|t| t.reservation.as_mut())
+            .filter(|o| o.token == token)
+            .ok_or_else(|| runtime("委托占用已失效"))?;
+        order.sending = true;
+        Ok(())
+    }
     pub fn finish_send(
         &mut self,
         symbol: &str,
         token: u64,
         id: Option<String>,
         unknown: bool,
-    ) -> LedgerResult<()> {
+    ) -> LedgerResult<bool> {
         let task = self
             .session
             .execution
             .symbols
             .get_mut(symbol)
             .ok_or_else(|| runtime("执行已切换"))?;
-        let (_, side, volume, _) = task
+        let order = task
             .reservation
-            .filter(|r| r.0 == token)
+            .filter(|r| r.token == token)
             .ok_or_else(|| runtime("委托占用已失效"))?;
         task.reservation = None;
         if let Some(id) = id {
-            task.active.insert(id.clone(), (side, volume));
+            task.active.insert(id.clone(), (order.buy, order.qty));
             self.register_submission((symbol.into(), id));
-        } else if unknown {
+        } else if unknown && order.sending {
             self.recovery.unknown.insert(symbol.into());
             self.invalidate_orders("发送结果未知，等待柜台核对".into());
+            return Ok(true);
         }
-        Ok(())
+        Ok(false)
     }
 }
 
@@ -335,15 +393,16 @@ pub fn reduce_only(buy: bool, current: f64, volume: f64) -> bool {
     (if buy { -current } else { current }) >= volume && volume > 0.
 }
 
-pub type Intent = (bool, f64, f64, bool, bool);
+pub type Intent = (bool, f64, f64, bool);
 impl crate::tracking::Scope {
     pub fn plan_slice(
         &self,
         positions: crate::resident::PositionQuantities,
         start: Option<f64>,
         intent: Intent,
+        open: bool,
     ) -> Option<Slice> {
-        let (buy, target, limit, directional, open) = intent;
+        let (buy, target, limit, directional) = intent;
         let (net, long, short, _, _) = positions;
         let current = self.position(start, net, buy, !directional, HashSet::new())?;
         let remaining = remaining(buy, target, limit, current);
@@ -380,15 +439,23 @@ pub type LegCommand = (bool, &'static str, f64);
 
 #[derive(Default)]
 pub struct FuturesRun {
+    protect: bool,
     target: (f64, f64),
     legs: std::collections::VecDeque<crate::futures::TargetLeg>,
 }
 
 impl Resident {
-    pub fn start_futures(&mut self, symbol: String, target: f64, clear: bool) -> LedgerResult<f64> {
+    pub fn start_futures(
+        &mut self,
+        symbol: String,
+        target: f64,
+        clear: bool,
+        protect: bool,
+    ) -> LedgerResult<f64> {
         let (start, goal, legs) = self.plan_target(&symbol, target, clear)?;
         let task = self.session.execution.symbols.entry(symbol).or_default();
         task.futures = Some(FuturesRun {
+            protect,
             target: goal,
             legs: legs.into(),
         });
@@ -426,34 +493,122 @@ impl Resident {
         Ok((position.0 - position.1, position == plan.target, next))
     }
 
-    pub fn ready_for_opening(&self, results: Vec<(String, Option<bool>)>) -> bool {
+    pub fn ready_for_opening(&self) -> bool {
         self.interruption().is_none()
             && self.recovery.pending.is_empty()
+            && self.recovery.unknown.is_empty()
             && !self.channels.blocked()
-            && results.iter().all(|(s, ok)| {
-                *ok != Some(false)
-                    && !self.recovery.unknown.contains(s)
-                    && self.session.execution.symbols.get(s).is_none_or(|task| {
-                        task.reservation.is_none() && task.confirmed != Some(false)
-                    })
-            })
-    }
-
-    pub fn confirmed_net(
-        &mut self,
-        symbol: &str,
-        expected: Option<f64>,
-    ) -> LedgerResult<(f64, Option<bool>)> {
-        let net = self.net(symbol)?;
-        let matched = expected.map(|qty| same(net, qty));
-        if let Some(task) = self.session.execution.symbols.get_mut(symbol) {
-            task.confirmed = matched
-        }
-        Ok((net, matched))
+            && self
+                .session
+                .execution
+                .symbols
+                .values()
+                .all(|task| task.reservation.is_none() && task.confirmed != Some(false))
     }
 
     pub fn unchanged(&self, symbol: &str, target: f64) -> bool {
         self.position_quantities(symbol)
             .is_ok_and(|(net, long, short, _, _)| net == target && (long == 0. || short == 0.))
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Reservation {
+    token: u64,
+    buy: bool,
+    qty: f64,
+    target: f64,
+    opening: bool,
+    split: Option<bool>,
+    pub(crate) sending: bool,
+}
+
+impl Resident {
+    pub fn check_sell(&self, symbol: &str, qty: f64, broker: Option<f64>) -> LedgerResult<()> {
+        let available = match broker {
+            Some(q) => q,
+            None => self.position_quantities(symbol)?.3,
+        };
+        if available + 1e-9 >= qty {
+            return Ok(());
+        }
+        Err(crate::resident::invalid(format!("GM A股账户不支持空仓卖平或超出可平数量: symbol={symbol}, requested={qty}, available={available}")))
+    }
+}
+
+impl Resident {
+    pub fn opening_leg(&self, symbol: &str, buy: bool) -> bool {
+        self.session
+            .execution
+            .symbols
+            .get(symbol)
+            .and_then(|task| task.futures.as_ref())
+            .and_then(|plan| plan.legs.front())
+            .is_some_and(|leg| leg.0 == buy && leg.1 == "open")
+    }
+}
+pub type Request = (bool, f64, f64, Option<f64>, f64, f64);
+impl crate::tracking::Scope {
+    pub fn prepare_order(
+        &self,
+        start: Option<f64>,
+        current: f64,
+        request: Request,
+        skip: HashSet<String>,
+    ) -> Option<(f64, f64, bool, bool)> {
+        let (buy, quantity, target, limit, price, minimum) = request;
+        let position = self.position(start, current, buy, limit.is_none(), skip)?;
+        let qty = limit.map_or(quantity, |goal| {
+            quantity.min(remaining(buy, target, goal, position))
+        });
+        if qty <= 0. {
+            return None;
+        }
+        let below = minimum > 0. && price > 0. && qty * price < minimum;
+        let reduce = below && reduce_only(buy, position, qty);
+        Some((position, qty, reduce, below && !reduce))
+    }
+}
+
+pub type Outcome = (Option<f64>, Option<bool>, bool, bool, bool, bool);
+pub fn outcome(
+    start: f64,
+    final_qty: f64,
+    target: f64,
+    orders: Vec<Evidence>,
+    trades: Vec<(String, f64)>,
+    has_trades: bool,
+) -> Outcome {
+    let terminal = orders.iter().all(|o| crate::activity::terminal(&o.5));
+    let progress = has_trades
+        || orders.iter().any(|o| o.4 > 0.)
+        || (final_qty.is_finite() && final_qty != start)
+        || !terminal;
+    let rejected = orders.iter().any(|o| o.5 == "已拒绝");
+    let expected = confirmed_position(start, orders, trades);
+    let confirmed = expected.map(|q| same(final_qty, q));
+    (
+        expected,
+        confirmed,
+        terminal,
+        progress,
+        rejected,
+        same(expected.unwrap_or(final_qty), target),
+    )
+}
+
+impl Resident {
+    pub fn submitted(
+        &mut self,
+        symbol: &str,
+        token: Option<u64>,
+        row: crate::activity::OrderRow,
+        sampled: String,
+    ) -> LedgerResult<()> {
+        if let Some(token) = token {
+            self.finish_send(symbol, token, Some(row.0 .1.clone()), false)?;
+        }
+        self.report(row, None, false, true, sampled)?;
+        Ok(())
     }
 }

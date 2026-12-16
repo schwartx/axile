@@ -100,7 +100,7 @@ def persistent_maker(executor: ExecutorProtocol, algorithm_input: AlgorithmInput
             start_volume=current,
         )
     # 新单立即成交时按正常收尾流程保存最新预期仓位，覆盖上一轮的核对结果。
-    _, final, error = read_final_position(executor, executor.get_current_volume, start=current, orders=orders)
+    _, final, error = read_final_position(executor, executor.get_current_volume, start=current, tracker=tracker)
     return AlgorithmResult(
         **summarize_outcome(current, final, target, orders, trades, position_error=error, **tracker.outcome_inputs()),
         orders=orders,

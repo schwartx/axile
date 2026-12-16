@@ -127,18 +127,9 @@ _TQ_TRADING_SESSIONS = {
 }
 
 
-def _fill_side(trade: TradeRecord) -> tuple[bool, bool, float | None] | None:
+def _fill_side(trade: TradeRecord) -> tuple[bool, str] | None:
     direction = trade.extra["direction"]
-    offset = trade.extra["offset"]
-    if direction not in {"BUY", "SELL"} or offset not in {"OPEN", "CLOSE", "CLOSETODAY", "CLOSEYESTERDAY"}:
-        return None
-    opening = offset == "OPEN"
-    today = None
-    if offset == "CLOSETODAY":
-        today = trade.trade_volume
-    elif offset == "CLOSEYESTERDAY" or (offset == "CLOSE" and trade.extra["exchange_id"] in {"SHFE", "INE"}):
-        today = 0.0
-    return (direction == "BUY") == opening, opening, today
+    return (direction == "BUY", trade.extra["offset"]) if direction in {"BUY", "SELL"} else None
 
 
 class TQTradingTimeStatus(StrEnum):
@@ -650,12 +641,14 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
             }
             token = replay.begin_query(self, receipt, [symbol])
             try:
-                if validate is not None:
-                    validate()
-                self._terminal_audit.register(order_id, execution_runtime, audit_context)
-                native_order = replay.command(
-                    self, receipt, command_id, "place_order", arguments, lambda: insert_order(**arguments)
-                )
+
+                def send():
+                    if validate is not None:
+                        validate()
+                    self._terminal_audit.register(order_id, execution_runtime, audit_context)
+                    return insert_order(**arguments)
+
+                native_order = replay.command(self, receipt, command_id, "place_order", arguments, send)
                 row = snapshot_entity(native_order)
                 row["order_id"] = order_id
 
@@ -846,26 +839,10 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
             mode="quantity",
         )
 
-    @staticmethod
     def _build_lot_sizing(
-        raw: float, price: float, multiplier: float, assets: UnifiedAccountAssets, *, symbol: str, mode: str
+        self, raw: float, price: float, multiplier: float, assets: UnifiedAccountAssets, *, symbol: str, mode: str
     ) -> TargetSizingDecision:
-        target = float(int(raw))
-        unit_notional = price * multiplier if price > 0 and multiplier > 0 else None
-        return TargetSizingDecision(
-            symbol=symbol,
-            sizing_mode=mode,
-            reason_code="COMMON.SIZING.EXACT" if target == raw else "COMMON.SIZING.QUANTIZED",
-            account_weight=raw if mode == "lots" else 0.0,
-            equity=assets.total_asset,
-            reference_price=price if unit_notional is not None else None,
-            unit_notional=unit_notional,
-            target_notional=abs(target) * unit_notional if unit_notional is not None else None,
-            raw_quantity=raw,
-            target_quantity=target,
-            quantity_step=1.0,
-            min_quantity=1.0,
-        )
+        return self._size_target("tq", symbol, raw, mode, assets, price, multiple=multiplier, step=1.0)
 
     @override
     def _calculate_generic_sizing(
@@ -880,8 +857,6 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
         """按天勤合约规格生成整数手目标及换算证据."""
         sizing_mode = str(trade_rule.get("sizing_mode", "weight"))
         if sizing_mode in {"lots", "quantity"}:
-            if sizing_mode == "quantity" and not float(weight).is_integer():
-                raise ValueError(f"{symbol} 的目标手数必须为整数: {weight}")
             quote = self._quote_snapshot(symbol) if symbol and sizing_mode == "quantity" else {}
             return self._build_lot_sizing(
                 weight,
@@ -915,27 +890,8 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
                 equity=account_assets.total_asset,
                 reference_price=price,
             )
-        raw_quantity = account_assets.total_asset * weight / (price * multiplier)
-        target_quantity = float(int(raw_quantity))
-        reason = "COMMON.SIZING.EXACT"
-        if raw_quantity != 0 and target_quantity == 0:
-            reason = "COMMON.SIZING.BELOW_MIN_QUANTITY"
-        elif abs(raw_quantity - target_quantity) > 1e-12:
-            reason = "COMMON.SIZING.QUANTIZED"
-        return TargetSizingDecision(
-            symbol=symbol,
-            sizing_mode=sizing_mode,
-            reason_code=reason,
-            account_weight=weight,
-            equity=account_assets.total_asset,
-            reference_price=price,
-            unit_multiplier=multiplier,
-            unit_notional=price * multiplier,
-            target_notional=abs(account_assets.total_asset * weight),
-            raw_quantity=raw_quantity,
-            target_quantity=target_quantity,
-            quantity_step=1.0,
-            min_quantity=1.0,
+        return self._size_target(
+            "tq", symbol, weight, sizing_mode, account_assets, price, multiple=multiplier, step=1.0
         )
 
     @override

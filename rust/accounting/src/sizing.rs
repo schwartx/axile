@@ -1,0 +1,185 @@
+//! 规划基准、数量格点和最小可成交金额。
+use crate::resident::{invalid, LedgerResult, Resident};
+use rust_decimal::{prelude::ToPrimitive, Decimal};
+
+pub type Target = (String, String, String, f64);
+pub type Market = (Option<f64>, f64, f64, f64);
+pub type Rules = (
+    Option<f64>,
+    Option<i32>,
+    Option<f64>,
+    Option<f64>,
+    Option<f64>,
+);
+pub type Size = (
+    f64,
+    Option<f64>,
+    Option<f64>,
+    Option<f64>,
+    Option<f64>,
+    Option<f64>,
+    Option<f64>,
+    Option<f64>,
+    &'static str,
+);
+const EXACT: &str = "COMMON.SIZING.EXACT";
+const SMALL: &str = "COMMON.SIZING.BELOW_MIN_QUANTITY";
+const ROUNDED: &str = "COMMON.SIZING.QUANTIZED";
+
+pub fn quantize(volume: f64, step: f64) -> LedgerResult<f64> {
+    let error = || invalid("数量或数量步长无效");
+    let decimal = |n: f64| n.to_string().parse::<Decimal>().map_err(|_| error());
+    let step = decimal(step)?;
+    if step <= Decimal::ZERO {
+        return Err(error());
+    }
+    let units = decimal(volume)?.checked_div(step).ok_or_else(error)?;
+    let nearest = units.round();
+    let whole = if (units - nearest).abs() <= Decimal::new(1, 9) {
+        nearest
+    } else {
+        units.trunc()
+    };
+    whole
+        .checked_mul(step)
+        .and_then(|n| n.to_f64())
+        .ok_or_else(error)
+}
+
+fn rounded(raw: f64, precision: i32) -> f64 {
+    if precision >= 0 {
+        if precision > 323 {
+            return raw;
+        }
+        format!("{:.*}", precision as usize, raw)
+            .parse()
+            .unwrap_or(raw)
+    } else {
+        let step = 10f64.powf(-f64::from(precision));
+        if step.is_infinite() {
+            return 0.;
+        }
+        (raw / step).round_ties_even() * step
+    }
+}
+
+impl Resident {
+    pub fn size_target(
+        &self,
+        (kind, symbol, mode, weight): Target,
+        (equity, price, multiple, native_price): Market,
+        (mut step, precision, minimum, notional, external): Rules,
+    ) -> LedgerResult<Size> {
+        let equity = equity
+            .or_else(|| self.cash().map(|cash| cash.0))
+            .ok_or_else(|| invalid("缺少账户权益"))?;
+        let fixed = mode != "weight";
+        let futures = matches!(kind.as_str(), "ctp" | "tq");
+        if futures && mode == "quantity" && weight.fract() != 0. {
+            return Err(invalid(format!("{symbol} 的目标手数必须为整数: {weight}")));
+        }
+        if !fixed && weight != 0. && equity < 0. {
+            if kind == "linear" {
+                return Err(invalid("负账户净权益不能换算非零目标权重"));
+            }
+            if kind == "gm" {
+                return Ok((
+                    equity,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    "GM.SIZING.NEGATIVE_EQUITY",
+                ));
+            }
+        }
+        let unit = (price > 0. && multiple > 0.).then_some(price * multiple);
+        let raw = if fixed {
+            weight
+        } else {
+            equity * weight / unit.ok_or_else(|| invalid("价格或乘数无效"))?
+        };
+        if !raw.is_finite() {
+            return Err(invalid("目标数量无效"));
+        }
+        let mut target = match kind.as_str() {
+            "linear" => quantize(raw, step.ok_or_else(|| invalid("缺少数量步长"))?)?,
+            "gm" => {
+                let lot = step
+                    .filter(|s| *s > 0.)
+                    .ok_or_else(|| invalid("一手数量无效"))?;
+                let lots = raw / lot;
+                (if fixed { lots.trunc() } else { lots.floor() }) * lot
+            }
+            "tq" => raw.trunc(),
+            _ => {
+                if let Some(n) = precision {
+                    step = Some(10f64.powf(-f64::from(n)));
+                    rounded(raw, n)
+                } else if let Some(lot) = step.filter(|n| *n > 1.) {
+                    (raw / lot).trunc() * lot
+                } else if futures {
+                    raw.trunc()
+                } else {
+                    step = None;
+                    raw
+                }
+            }
+        };
+        let mut reason = if raw != 0. && target == 0. && !(fixed && futures) {
+            SMALL
+        } else if (raw - target).abs() > 1e-12 || (kind == "tq" && fixed && raw != target) {
+            ROUNDED
+        } else {
+            EXACT
+        };
+        let mut unavailable = false;
+        let mut current = None;
+        if kind == "linear" {
+            let net = match external {
+                Some(q) => q,
+                None => self.net(&symbol)?,
+            };
+            current = Some(net);
+            let delta = target - net;
+            unavailable = fixed && reason == SMALL;
+            if delta != 0. && notional.is_some_and(|m| delta.abs() * native_price < m) {
+                if net != 0. && net * target >= 0. && target.abs() < net.abs() {
+                    reason = "PURE_REDUCE_BELOW_MIN_NOTIONAL";
+                } else {
+                    target = net;
+                    unavailable = fixed;
+                    reason = "BELOW_MIN_NOTIONAL";
+                }
+            }
+            if fixed && delta != 0. && minimum.is_some_and(|m| delta.abs() < m - 1e-12) {
+                unavailable = true;
+                reason = SMALL;
+            }
+        }
+        let value = if fixed {
+            unit.map(|v| v * if futures { target.abs() } else { raw.abs() })
+        } else {
+            Some((equity * weight).abs())
+        };
+        let minimum_value = if kind == "linear" {
+            notional.map(|n| n * price / native_price)
+        } else {
+            notional
+        };
+        Ok((
+            equity,
+            Some(raw),
+            (!unavailable).then_some(target),
+            current,
+            step,
+            unit,
+            value,
+            minimum_value,
+            reason,
+        ))
+    }
+}

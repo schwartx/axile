@@ -427,18 +427,15 @@ class OrderTracker:
             if chase_info is not None:
                 self._chase_info[order.order_id] = chase_info
             self.all_done_event.clear()
-            buffered_trades, buffered_order_updates = self._pop_early_events(order)
+            ledger = self.executor.ledger
+            terminal = self._scope.absorb(
+                order.order_id,
+                self._extract_order_candidate_ids(order),
+                ledger if isinstance(ledger, AccountLedger) else None,
+            )
 
-        # 缓冲事件的回放必须放在锁外执行。对应回调内部还会再次尝试获取同一把锁，
-        # 如果在锁内直接重放，就会把“注册订单 -> 吸收早到回调”这条补偿路径卡死。
-        for trade in buffered_trades:
-            self.on_trade_record(trade)
-
-        for buffered_order in buffered_order_updates:
-            self.on_order_update(buffered_order)
-
-        if order.is_completed():
-            self.on_order_update(order)
+        if terminal is not None:
+            self.on_order_update(decode_order(terminal))
         if not self._save_checkpoint():
             self._finalize_timeout_cancellations(known_only=True)
             raise RuntimeError("待核对仓位保存失败")
@@ -1842,10 +1839,6 @@ class OrderTracker:
         if self._matches_tracker_symbol(trade.symbol) and (ids := self._extract_trade_order_ids(trade)):
             self._scope.buffer_trade(ids, trade_row(trade))
 
-    def _pop_early_events(self, order: UnifiedOrder) -> tuple[list[TradeRecord], list[UnifiedOrder]]:
-        trades, orders = self._scope.take_early(self._extract_order_candidate_ids(order))
-        return [decode_trade(row) for row in trades], [decode_order(row) for row in orders]
-
     def _matches_tracker_symbol(self, symbol: str | None) -> bool:
         """只缓存当前 tracker 所属 symbol 的早到事件."""
         if not symbol:
@@ -1991,27 +1984,20 @@ class OrderTracker:
     def plan_slice(self, buy: bool, target: float, limit: float, directional: bool):
         from axile.executor.algorithms.utils.trading import require_position
 
-        planned = getattr(self.executor, "futures_order", None)
-        opening = isinstance(planned, tuple) and planned[1] == "open" and (planned[0] == OrderDirection.BUY) == buy
-        intent = (buy, target, limit, directional, opening)
+        intent = (buy, target, limit, directional)
         run = getattr(self.executor, "_account_execution", None)
         if isinstance(run, str) and isinstance(self.executor.ledger, AccountLedger):
             self.executor.handle_termination_checkpoint()
             return self._scope.plan_slice(self.executor.ledger, self.executor.symbol, run, self.start_volume, intent)
         return self._scope.plan_simulated_slice(require_position(self.executor), self.start_volume, intent)
 
-    def position_for_submission(
-        self,
-        current: float,
-        direction: OrderDirection,
-        *,
-        needs_position_detail: bool,
-        leg_order_ids: set[str] | None = None,
-    ) -> float | None:
-        """普通买卖扣除已知成交；开平类订单须等持仓明细赶上后再拆腿。"""
-        return self._scope.position(
-            self.start_volume, current, direction == OrderDirection.BUY, needs_position_detail, leg_order_ids or set()
-        )
+    def prepare_order(self, current: float, request: tuple, skip: set[str] | None):
+        return self._scope.prepare_order(self.start_volume, current, request, skip or set())
+
+    def position_checkpoint(self, start: float) -> tuple[float | None, list[UnifiedOrder]]:
+        with self.lock:
+            expected, rows = self._scope.snapshot(start)
+        return expected, [decode_order(row) for row in rows]
 
     def get_all_orders(self, *, for_position: bool = False) -> list[UnifiedOrder]:
         """读取订单回报；仓位核对时同时计入已归属本单的成交明细。"""
@@ -2059,7 +2045,10 @@ class OrderTracker:
                     return
                 self.executor.handle_termination_checkpoint()
                 try:
-                    trades = self.executor.query_trades(order_id)
+                    if isinstance(self.executor.ledger, AccountLedger):
+                        trades = self.executor.query_trades(order_id, scope=self._scope)
+                    else:
+                        trades = self.executor.query_trades(order_id)
                 except (MemoryError, ExecutionTerminated):
                     raise
                 except Exception as exc:  # noqa: BLE001 - 渠道 SDK 补查失败不覆盖已确认的订单结果。

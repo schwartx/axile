@@ -82,11 +82,67 @@ impl Scope {
     pub fn buffer_trade(&mut self, ids: Vec<String>, row: TradeRow) {
         self.early_trades.push((ids, row));
     }
-    pub fn take_early(&mut self, ids: Vec<String>) -> (Vec<TradeRow>, Vec<OrderRow>) {
-        (
-            take_matching(&mut self.early_trades, &ids),
-            take_matching(&mut self.early_orders, &ids),
-        )
+    pub fn absorb(
+        &mut self,
+        id: &str,
+        ids: Vec<String>,
+        book: Option<&Resident>,
+    ) -> LedgerResult<Option<OrderRow>> {
+        for row in take_matching(&mut self.early_trades, &ids) {
+            if book
+                .and_then(|b| self.link_fill(b, id, row.0.clone()))
+                .is_none()
+            {
+                self.fill(id, row);
+            }
+        }
+        for mut row in take_matching(&mut self.early_orders, &ids) {
+            if !book.is_some_and(|b| self.link(b, row.0.clone(), id.into())) {
+                row.0 .1 = id.into();
+                self.observe(row)?;
+            }
+        }
+        Ok(self
+            .entries
+            .get(id)
+            .filter(|e| e.order.terminal())
+            .map(|e| e.row(false)))
+    }
+    pub fn snapshot(&self, start: f64) -> (Option<f64>, Vec<OrderRow>) {
+        let rows: Vec<_> = self
+            .ids
+            .iter()
+            .map(|id| self.entries[id].row(true))
+            .collect();
+        let expected = if rows.iter().any(|r| r.1 .5 > 0.) {
+            confirmed_position(start, self.evidence(&HashSet::new()), Vec::new())
+        } else {
+            None
+        };
+        (expected, rows)
+    }
+    pub fn reconcile(
+        &mut self,
+        book: &Resident,
+        key: Key,
+        since: u64,
+        keys: Vec<FillKey>,
+    ) -> Vec<usize> {
+        let Some(entry) = self.entries.get_mut(&key.1) else {
+            return (0..keys.len()).collect();
+        };
+        let mut missing = Vec::new();
+        for (index, k) in keys.into_iter().enumerate() {
+            if let Some(t) = book.session.activity.reference(&k) {
+                entry.attach(k, t);
+            } else {
+                missing.push(index)
+            }
+        }
+        for (k, t) in book.session.activity.fills_since(&key, since) {
+            entry.attach(k, t);
+        }
+        missing
     }
     pub fn early_terminal(&self, symbol: &str, id: &str) -> Option<OrderRow> {
         self.early_orders
@@ -284,8 +340,15 @@ impl Scope {
         evidence
     }
 
-    pub fn expected(&self, start: f64) -> Option<f64> {
-        confirmed_position(start, self.evidence(&HashSet::new()), vec![])
+    pub fn outcome(&self, start: f64, final_qty: f64, target: f64) -> crate::execution::Outcome {
+        crate::execution::outcome(
+            start,
+            final_qty,
+            target,
+            self.evidence(&HashSet::new()),
+            Vec::new(),
+            self.entries.values().any(|e| !e.trades.is_empty()),
+        )
     }
 
     pub fn position(

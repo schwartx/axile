@@ -19,6 +19,8 @@ pub struct Channels {
     balance: f64,
     pub timestamp: i64,
     pub prices: HashMap<String, Price>,
+    pub sent: HashMap<String, (Option<Price>, Option<f64>, bool, bool)>,
+    pub marks: HashMap<String, (f64, i64)>,
     pub day: String,
 }
 
@@ -100,6 +102,7 @@ impl Resident {
         let installed =
             self.sync_wallet(balance, rows, Some(cash), None, Some(times), Some(revision))?;
         if installed.is_some() {
+            self.channels.marks.clear();
             self.channels.wallet = wallet;
             self.channels.balance = balance;
             self.channels.timestamp = 0;
@@ -178,5 +181,103 @@ impl Audit {
             self.written.insert(id, filled);
         }
         false
+    }
+}
+
+pub type FillSide = (bool, String);
+pub type FillInput = (String, String, String, String, f64, FillSide);
+pub fn side(
+    exchange: &str,
+    qty: f64,
+    (buy, offset): FillSide,
+) -> Option<(bool, bool, Option<f64>)> {
+    let today = match offset.as_str() {
+        "OPEN" => return Some((buy, true, None)),
+        "CLOSETODAY" => Some(qty),
+        "CLOSEYESTERDAY" => Some(0.),
+        "CLOSE" if matches!(exchange, "SHFE" | "INE") => Some(0.),
+        "CLOSE" => None,
+        _ => return None,
+    };
+    Some((!buy, false, today))
+}
+pub fn confirmed(
+    (symbol, order, exchange, id, qty, flags): FillInput,
+) -> LedgerResult<crate::ConfirmedFill> {
+    let (long, open, _) =
+        side(&exchange, qty, flags).ok_or_else(|| invalid("无法核对成交的持仓方向和开平"))?;
+    Ok((symbol, order, exchange, id, qty, (long, open)))
+}
+pub type TotalsInput = (
+    String,
+    bool,
+    Option<f64>,
+    Option<f64>,
+    Option<f64>,
+    Option<f64>,
+    Option<f64>,
+);
+type TurnKey = (String, bool, bool);
+pub struct Turnover {
+    totals: HashMap<TurnKey, (f64, Option<f64>)>,
+    pub volume: f64,
+}
+impl Turnover {
+    pub fn new(rows: Vec<TotalsInput>) -> Option<Self> {
+        let mut result = Self {
+            totals: HashMap::new(),
+            volume: 0.,
+        };
+        for (symbol, long, unit, open, open_amount, close, close_amount) in rows {
+            for (opening, qty, amount) in
+                [(true, open?, open_amount), (false, close?, close_amount)]
+            {
+                if qty == 0. {
+                    continue;
+                }
+                result.volume += qty;
+                let item = result
+                    .totals
+                    .entry((symbol.clone(), long, opening))
+                    .or_insert((0., Some(0.)));
+                item.0 += qty;
+                item.1 = item
+                    .1
+                    .zip(amount)
+                    .zip(unit.filter(|n| *n != 0.))
+                    .map(|((base, v), u)| base + v / u);
+            }
+        }
+        Some(result)
+    }
+    pub fn match_trades(&self, rows: Vec<(FillInput, f64)>) -> Option<Vec<crate::ConfirmedFill>> {
+        let mut actual = HashMap::<TurnKey, (f64, f64)>::new();
+        let mut fills = Vec::with_capacity(rows.len());
+        for (row, price) in rows {
+            let fill = confirmed(row).ok()?;
+            if fill.2.is_empty() {
+                return None;
+            }
+            let totals = actual
+                .entry((fill.0.clone(), fill.5 .0, fill.5 .1))
+                .or_default();
+            totals.0 += fill.4;
+            totals.1 += fill.4 * price;
+            fills.push(fill);
+        }
+        if actual.len() != self.totals.len() {
+            return None;
+        }
+        for (key, (volume, value)) in &self.totals {
+            let (qty, amount) = actual.get(key)?;
+            if volume != qty
+                || value.is_some_and(|v| {
+                    !((v - amount).abs() <= 1e-7_f64.max(1e-9 * v.abs().max(amount.abs())))
+                })
+            {
+                return None;
+            }
+        }
+        Some(fills)
     }
 }

@@ -241,9 +241,7 @@ def _recover_outer_failure(
     if not tracker.explicit_error:
         tracker.record_exception(exc)
     executor.logger.exception("SINGLE-MAKER 执行失败")
-    return read_final_position(
-        executor, executor.get_current_volume, start=start, orders=tracker.get_all_orders(for_position=True)
-    )
+    return read_final_position(executor, executor.get_current_volume, start=start, tracker=tracker)
 
 
 @register_algorithm(
@@ -373,7 +371,7 @@ def single_maker_callback(
                 executor,
                 executor.get_current_volume,
                 start=current_volume,
-                orders=tracker.get_all_orders(for_position=True),
+                tracker=tracker,
             )
             tracker.reconcile_terminal_trades(deadline=deadline)
         else:

@@ -220,7 +220,7 @@ class AbstractExecutorExecutionLifecycleMixin(AbstractExecutorExecutionRuntimeFa
             return executor.account_orders.pending(symbol) or []
         return executor.require_execution_runtime().get_pending_orders_for_execution(symbol)
 
-    def _query_trades_for_execution(self, symbol: str, order_id: str) -> list[TradeRecord]:
+    def _query_trades_for_execution(self, symbol: str, order_id: str, *, scope=None) -> list[TradeRecord]:
         """execution-internal 成交查询入口."""
         executor = _executor(self)
         symbol = executor._normalize_symbol(symbol)
@@ -231,6 +231,11 @@ class AbstractExecutorExecutionLifecycleMixin(AbstractExecutorExecutionRuntimeFa
         runtime.handle_termination_checkpoint(symbol)
         for trade in trades:
             executor.record_trade(trade)
+        if scope is not None:
+            from axile.executor.ledger_codec import trade_key
+
+            missing = scope.reconcile(executor.ledger, (symbol, order_id), since, [trade_key(t) for t in trades])
+            return [trades[i] for i in missing]
         return activity.reconcile_trades(trades, symbol, order_id, since)
 
     def _run_execution_shared_fetch[R](

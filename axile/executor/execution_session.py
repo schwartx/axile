@@ -15,7 +15,6 @@ from typing import TYPE_CHECKING, cast
 from axile.common.logging import LogComponent, bind_log_context
 from axile.common.order_param_model import OrderParamModel
 from axile.domain.execution import ExecutionEventStatus, ExecutionEventType, ExecutionReasonFamily
-from axile.executor.futures_order_intent import is_close_intent
 from axile.executor.market_data_validation import MarketDataPurpose, MarketDataUnavailableError
 from axile.executor.models.order_channel_health import OrderChannelHealth
 from axile.executor.models.unified_account_assets import PositionQuantities, UnifiedAccountAssets
@@ -71,7 +70,6 @@ class ExecutionSession:
         self.logger = bind_log_context(owner.logger, component=LogComponent.ALGORITHM, symbol=symbol)
         self.memory: ObjectDict = {}
         self.trade_rule: ObjectDict = {}
-        self.futures_order: tuple[OrderDirection, str, bool] | None = None
         self.audit_context: AuditContext = {}
         self._market_data: ContextVar[UnifiedPriceData | None] = ContextVar("session_market_data", default=None)
         self._price_callbacks: dict[PriceDataCallback, PriceDataCallback] = {}
@@ -129,20 +127,8 @@ class ExecutionSession:
         self.handle_termination_checkpoint()
         return self._owner.read_execution_position(self._account_execution, self.symbol)
 
-    def _validate_futures_leg(self, direction: OrderDirection, volume: float, offset: str, protect_today: bool) -> None:
-        self._owner.ledger.validate_futures_order(
-            self.symbol, direction == OrderDirection.SELL, volume, offset == "close", protect_today
-        )
-
     def plan_close_orders(self, direction: OrderDirection, volume: float) -> list[tuple[float, dict[str, object]]]:
         """转发渠道平仓拆单计划；未提供该能力的渠道保持单笔意图。"""
-        if self.futures_order is not None:
-            expected_direction, offset, protect_today = self.futures_order
-            if direction != expected_direction:
-                raise ValueError("订单方向与期货执行计划不一致")
-            self._validate_futures_leg(direction, volume, offset, protect_today)
-            if offset == "open":
-                return [(volume, {"offset_flag": "open"})]
         planner = getattr(self._owner, "plan_close_orders", None)
         if callable(planner):
             return planner(self.symbol, direction, volume)
@@ -174,16 +160,6 @@ class ExecutionSession:
         self.handle_termination_checkpoint()
         if self.trade_rule and self.order_param_model == OrderParamModel.OFFSET:
             kwargs.setdefault("trade_rule", self.trade_rule)
-        if self.futures_order is not None:
-            expected_direction, offset, protect_today = self.futures_order
-            raw = str(kwargs.get("offset_flag", kwargs.get("offset", "")))
-            if not raw and not is_close_intent(direction, kwargs.get("position_side")):
-                raw = "open"
-                kwargs["offset_flag"] = raw
-            is_open = raw in {"0", "open"}
-            if direction != expected_direction or not raw or is_open != (offset == "open"):
-                raise ValueError("订单开平意图与期货执行计划不一致")
-            self._validate_futures_leg(direction, volume, offset, protect_today)
         if quote_price is not None:
             if not self.supports_quote_at_send or order_type != OrderType.LIMIT:
                 raise ValueError("当前执行器或订单类型不支持发送前定价")
@@ -218,9 +194,11 @@ class ExecutionSession:
                 return self._owner._get_pending_orders_for_execution(self.symbol)
             return self._owner._get_pending_orders_for_execution(self.symbol, timeout=timeout)
 
-    def query_trades(self, order_id: str) -> list[TradeRecord]:
+    def query_trades(self, order_id: str, *, scope=None) -> list[TradeRecord]:
         """获取当前 symbol 下指定订单的成交明细."""
-        return self._owner._query_trades_for_execution(self.symbol, order_id)
+        if scope is None:
+            return self._owner._query_trades_for_execution(self.symbol, order_id)
+        return self._owner._query_trades_for_execution(self.symbol, order_id, scope=scope)
 
     def is_termination_requested(self) -> bool:
         """当前 execution 是否已收到 terminate 请求."""

@@ -1,16 +1,22 @@
 """查询最终持仓失败时保留订单证据，不把未知仓位当成零。"""
 
+from __future__ import annotations
+
 from collections.abc import Callable
+from typing import TYPE_CHECKING
 from math import isfinite
 
 from axile.common.serialization import to_payload
 from axile.domain.execution import ExecutionEventStatus, ExecutionEventType, ExecutionReasonFamily
 from axile.executor.algorithms.core.base import ExecutorProtocol
 from axile.executor.algorithms.exceptions import execution_error_message
-from axile.executor.algorithms.utils.outcome import confirmed_position
 from axile.executor.models.unified_account_assets import UnifiedAccountAssets, is_degraded_snapshot_source
 from axile.executor.models.unified_order import UnifiedOrder
 from axile.executor.termination import ExecutionTerminated
+
+
+if TYPE_CHECKING:
+    from axile.executor.algorithms.utils.order_tracker import OrderTracker
 
 
 def _checkpoint_order(order: UnifiedOrder) -> dict[str, object]:
@@ -37,18 +43,17 @@ def save_order_changes(executor: ExecutorProtocol, orders: list[UnifiedOrder], s
     )
 
 
-def save_position_checkpoint(
-    executor: ExecutorProtocol, start: float | None, orders: list[UnifiedOrder] | None
-) -> bool:
+def save_position_checkpoint(executor: ExecutorProtocol, start: float | None, tracker: OrderTracker) -> bool:
     """在可能阻塞的查询或撤单前，保存重启后核对仓位所需的订单证据。"""
     if (
         start is not None
         and isfinite(start)
-        and orders
         and getattr(executor, "has_audit_sink", False) is True
         and executor.audit_context.get("execution_id")
     ):
-        expected = confirmed_position(start, orders) if any(order.filled_volume for order in orders) else None
+        expected, orders = tracker.position_checkpoint(start)
+        if not orders:
+            return True
         return executor.emit_audit_event(
             event_type=ExecutionEventType.POSITION_CHECKPOINT,
             status=ExecutionEventStatus.INFO,
@@ -69,10 +74,10 @@ def read_final_position(
     quantity: Callable[[UnifiedAccountAssets], float],
     *,
     start: float | None = None,
-    orders: list[UnifiedOrder] | None = None,
+    tracker: OrderTracker,
 ) -> tuple[UnifiedAccountAssets, float, str | None]:
     """返回资产、持仓与明确查询错误；原始异常由日志保留。"""
-    if not save_position_checkpoint(executor, start, orders):
+    if not save_position_checkpoint(executor, start, tracker):
         return UnifiedAccountAssets.unavailable(), float("nan"), "待核对仓位保存失败"
     try:
         assets = executor.get_account_assets()

@@ -285,7 +285,11 @@ impl Resident {
         confirmed: Option<Vec<ConfirmedFill>>,
     ) -> LedgerResult<bool> {
         let book = snapshot(cash.0, rows)?;
-        Ok(self.account.sync(book, cash.1, traded, confirmed))
+        let accepted = self.account.sync(book, cash.1, traded, confirmed);
+        if accepted {
+            self.channels.sent.clear();
+        }
+        Ok(accepted)
     }
 
     pub fn disconnect(&mut self, message: Option<String>, started: Option<String>) {
@@ -395,14 +399,14 @@ impl Resident {
         if self.recovery.unknown.contains(symbol) {
             return Err(runtime("上次发送结果未确认"));
         }
-        if let Some((_, buy, qty, target)) = self
+        if let Some(order) = self
             .session
             .execution
             .symbols
             .get(symbol)
             .and_then(|task| task.reservation)
         {
-            self.check_budget(symbol, buy, qty, target)?;
+            self.validate_reservation(symbol, order)?;
         }
         self.require_run(None)?;
         if (self.execution().is_some() || self.session.basis.is_some())
@@ -420,7 +424,7 @@ impl Resident {
         execution: Option<String>,
         revision: Option<u64>,
         rows: Option<Vec<SnapshotRow>>,
-        confirmed: Option<Vec<ConfirmedFill>>,
+        confirmed: Option<Vec<crate::channels::FillInput>>,
     ) -> LedgerResult<bool> {
         if self.execution().is_some() {
             return Ok(false);
@@ -429,6 +433,13 @@ impl Resident {
             return Err(runtime("账户快照已被新回报更新，请重新读取账户"));
         }
         if let Some(rows) = rows {
+            let confirmed = confirmed
+                .map(|rows| {
+                    rows.into_iter()
+                        .map(crate::channels::confirmed)
+                        .collect::<LedgerResult<Vec<_>>>()
+                })
+                .transpose()?;
             if !self.sync((basis.0 .0, basis.0 .1), rows, None, confirmed)? {
                 return Err(runtime("账户查询与委托或成交回报未对齐，请重新读取账户"));
             }
@@ -575,7 +586,7 @@ impl Resident {
     #[allow(clippy::too_many_arguments)]
     pub fn reconcile_orders(
         &mut self,
-        rows: Vec<(OrderRow, Option<bool>)>,
+        rows: Vec<OrderRow>,
         watermark: u64,
         drop_missing: bool,
         symbol: Option<&str>,
@@ -588,14 +599,14 @@ impl Resident {
         let mut keys = std::collections::HashSet::new();
         let mut interrupted = false;
         let mut incoming = Vec::new();
-        for (row, closing) in rows.into_iter().rev() {
+        for row in rows.into_iter().rev() {
             if symbol.is_none_or(|s| s == row.0 .0) && keys.insert(row.0.clone()) {
-                incoming.push((row, closing));
+                incoming.push(row);
             }
         }
-        for (row, closing) in incoming.into_iter().rev() {
+        for row in incoming.into_iter().rev() {
             interrupted |= self
-                .accept_report(row, closing, true, false, Some(watermark), sampled.clone())?
+                .accept_report(row, None, true, false, Some(watermark), sampled.clone())?
                 .1;
         }
         self.finish_sync(keys, watermark, drop_missing, symbol, started);
@@ -753,6 +764,15 @@ impl Resident {
 
     pub fn submit(&mut self, key: Key, volume: f64, parent: Option<(String, f64)>) -> bool {
         if !self.account.submit(key.clone(), volume, parent) {
+            if let Some(order) = self
+                .session
+                .execution
+                .symbols
+                .get_mut(&key.0)
+                .and_then(|s| s.reservation.as_mut())
+            {
+                order.sending = false;
+            }
             return false;
         }
         self.register_submission(key);
@@ -790,7 +810,7 @@ impl Resident {
     pub fn record_trade(
         &mut self,
         row: TradeRow,
-        side: Option<(bool, bool, Option<f64>)>,
+        side: Option<crate::channels::FillSide>,
         unit: Option<f64>,
         freeze_open: bool,
         require_close_split: bool,
@@ -798,6 +818,7 @@ impl Resident {
         let key = (row.0 .0.clone(), row.1 .0.clone());
         let identity = (row.0 .2.clone(), row.0 .3.trim().to_owned());
         let fill = (row.1 .2, row.1 .3);
+        let side = side.and_then(|s| crate::channels::side(&identity.0, fill.0, s));
 
         if key.1.is_empty() || identity.1.is_empty() {
             self.account.invalidate();

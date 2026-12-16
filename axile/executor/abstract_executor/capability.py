@@ -28,7 +28,6 @@ from axile.executor.models.execution_result import (
     TargetSizingStatus,
 )
 from axile.executor.models.unified_account_assets import (
-    Position,
     PositionDirection,
     PositionQuantities,
     UnifiedAccountAssets,
@@ -384,6 +383,60 @@ class AbstractExecutorCapabilityMixin:
             )
         return decisions
 
+    def _size_target(
+        self,
+        kind: str,
+        symbol: str,
+        weight: float,
+        mode: str,
+        assets: UnifiedAccountAssets,
+        price: float,
+        *,
+        multiple: float = 1.0,
+        step: float | None = None,
+        precision: int | None = None,
+        minimum: float | None = None,
+        notional: float | None = None,
+        native_price: float | None = None,
+    ) -> TargetSizingDecision:
+        """传入报价和渠道规格，执行中由常驻账本提供权益和仓位。"""
+        owner = _executor(self)
+        ledger = owner.ledger
+        live = ledger.execution is not None
+        external = owner.get_current_volume(symbol, assets) if not live and kind == "linear" else None
+        equity, raw, target, current, step, unit, value, minimum_value, reason = ledger.size_target(
+            (kind, symbol, mode, weight),
+            (None if live else assets.total_asset, price, multiple, price if native_price is None else native_price),
+            (step, precision, minimum, notional, external),
+        )
+        if raw is None:
+            return TargetSizingDecision(
+                symbol=symbol,
+                status=TargetSizingStatus.UNAVAILABLE,
+                reason_code=reason,
+                account_weight=weight,
+                equity=equity,
+                reference_price=price,
+            )
+        return TargetSizingDecision(
+            symbol=symbol,
+            sizing_mode=mode,
+            account_weight=0.0 if mode == "quantity" else weight,
+            equity=equity,
+            reference_price=price if unit is not None else None,
+            unit_multiplier=multiple if multiple > 0 and not (kind == "tq" and mode != "weight") else None,
+            unit_notional=unit,
+            target_notional=value,
+            raw_quantity=raw,
+            target_quantity=target,
+            current_quantity=current,
+            quantity_step=step,
+            min_quantity=minimum if kind == "linear" else step,
+            min_notional=minimum_value,
+            reason_code=reason,
+            status=TargetSizingStatus.SIZED if target is not None else TargetSizingStatus.UNAVAILABLE,
+        )
+
     def _calculate_generic_sizing(
         self,
         weight: float,
@@ -404,43 +457,22 @@ class AbstractExecutorCapabilityMixin:
         precision_raw = trade_rule.get("quantity_precision")
         precision = precision_raw if isinstance(precision_raw, int) and not isinstance(precision_raw, bool) else None
         mode = "quantity" if trade_rule.get("sizing_mode") == "quantity" else "weight"
-        raw_quantity = weight if mode == "quantity" else account_assets.total_asset * weight / price
-        target_quantity = raw_quantity
-        quantity_step: float | None = None
-        if precision is not None:
-            quantity_step = 10 ** (-precision)
-            target_quantity = round(raw_quantity, precision)
-        elif min_volume > 1:
-            quantity_step = min_volume
-            target_quantity = int(raw_quantity / min_volume) * min_volume
-
         min_notional: float | None = None
         if symbol:
             try:
                 min_notional = executor.get_min_notional(symbol)
             except Exception:
                 min_notional = None
-        reason_code = "COMMON.SIZING.EXACT"
-        if raw_quantity != 0 and target_quantity == 0:
-            reason_code = "COMMON.SIZING.BELOW_MIN_QUANTITY"
-        elif abs(raw_quantity - target_quantity) > 1e-12:
-            reason_code = "COMMON.SIZING.QUANTIZED"
-
-        return TargetSizingDecision(
-            symbol=symbol or "",
-            sizing_mode=mode,
-            account_weight=weight if mode == "weight" else 0.0,
-            equity=account_assets.total_asset,
-            reference_price=price,
-            unit_multiplier=1.0,
-            unit_notional=price,
-            target_notional=abs(account_assets.total_asset * weight) if mode == "weight" else abs(raw_quantity * price),
-            raw_quantity=raw_quantity,
-            target_quantity=float(target_quantity),
-            quantity_step=quantity_step,
-            min_quantity=quantity_step,
-            min_notional=min_notional,
-            reason_code=reason_code,
+        return self._size_target(
+            "spot",
+            symbol or "",
+            weight,
+            mode,
+            account_assets,
+            price,
+            step=min_volume,
+            precision=precision,
+            notional=min_notional,
         )
 
     def get_current_volume(self, symbol: str, account_assets: UnifiedAccountAssets) -> float:
@@ -500,37 +532,3 @@ class AbstractExecutorCapabilityMixin:
     ) -> PriceValueConversion | None:
         """返回规划快照的金额换算依据；默认渠道保持原有原生金额口径。"""
         return None
-
-    def _calculate_last_target_unified(self, positions: list[Position]) -> dict[str, float]:
-        """
-        基于当前持仓市值占比计算统一 ``last_target``.
-
-        Parameters
-        ----------
-        positions : list[Position]
-            当前持仓列表。
-
-        Returns
-        -------
-        dict[str, float]
-            各品种的历史目标权重映射。
-        """
-        empty_result: dict[str, float] = {}
-        if not positions:
-            return empty_result
-
-        if any(pos.market_value is None for pos in positions):
-            return empty_result
-        total_asset = sum(pos.market_value for pos in positions if pos.market_value is not None)
-        if total_asset <= 0:
-            return empty_result
-
-        last_target: dict[str, float] = {}
-        for pos in positions:
-            if pos.volume > 0 and pos.market_value is not None and pos.market_value > 0:
-                weight = pos.market_value / total_asset
-                if hasattr(pos, "direction") and pos.direction == PositionDirection.SHORT:
-                    weight = -weight
-                last_target[pos.symbol] = weight
-
-        return last_target

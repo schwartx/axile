@@ -340,6 +340,9 @@ def value_positions(
     quote_errors: Mapping[str, str] | None,
 ) -> None:
     """柜台持仓和账本持仓共用合约乘数、成本及行情口径。"""
+    from axile.server._native._simulation import AccountLedger
+
+    rows = []
     for pos in assets.positions:
         symbol = pos.symbol
         multiplier = _float(instruments.get(symbol), "VolumeMultiple")
@@ -351,12 +354,10 @@ def value_positions(
             reason = "missing_quote"
         elif quote is not None and _price({"LastPrice": quote.last_price}, "LastPrice") <= 0:
             reason = "invalid_last_price"
-        units = pos.volume * multiplier
-        pos.market_value = pos.volume * quote.last_price * multiplier if reason is None and quote is not None else None
         extra = pos.extra
         attrs = extra["position_attributes"]
         cost = native_number(attrs.get("position_cost"))
-        pos.avg_price = cost / units if cost is not None and units > 0 else None
+        rows.append((pos.volume, multiplier, cost, quote.last_price if reason is None and quote is not None else None))
         extra.update(
             frozen=extra.get("frozen", attrs.get("frozen")),
             position_cost=cost,
@@ -373,12 +374,9 @@ def value_positions(
             extra["valuation_reason"] = reason
         else:
             extra.pop("valuation_reason", None)
-    assets.market_value = 0.0
-    for pos in assets.positions:
-        if pos.market_value is None:
-            assets.market_value = None
-            break
-        assets.market_value += pos.market_value
+    assets.market_value, values = AccountLedger.position_values(rows)
+    for pos, value in zip(assets.positions, values, strict=True):
+        pos.market_value, pos.avg_price = value
 
 
 def _position_quantity(row: object, name: str) -> float:

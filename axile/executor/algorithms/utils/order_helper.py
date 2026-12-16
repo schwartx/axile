@@ -4,7 +4,6 @@
 """
 
 from collections.abc import Callable
-from dataclasses import dataclass
 from typing import Any, cast
 
 from axile.common.order_param_model import OrderParamModel
@@ -23,32 +22,10 @@ from axile.executor.algorithms.utils.trading import (
     determine_order_price,
 )
 from axile.executor.market_data_validation import MarketDataPurpose
-from axile.server._native._simulation import AccountLedger
 from axile.executor.models.unified_order import OrderDirection, OrderType, UnifiedOrder
 from axile.executor.models.unified_price import UnifiedPriceData, clone_price_data
 from axile.executor.order_volume_limits import split_order_volumes
 from axile.executor.termination import ExecutionTerminated
-
-
-@dataclass(frozen=True)
-class OrderDecision:
-    """
-    单向持仓下单前的可行性裁决结果.
-
-    Attributes
-    ----------
-    action : str
-        ``"SEND"`` 表示照常提交；``"SKIP"`` 表示本单不可行、应跳过不下。
-    reduce_only : bool
-        是否以 reduceOnly 方式下单。纯减仓且名义价值不足最小值时置真，
-        借交易所对减仓单的豁免突破最小名义价值限制。
-    reason : str
-        裁决原因码，用于审计事件与诊断日志。
-    """
-
-    action: str
-    reduce_only: bool = False
-    reason: str = ""
 
 
 def _reference_price(executor: ExecutorProtocol, price: float) -> float:
@@ -78,68 +55,6 @@ def _reference_price(executor: ExecutorProtocol, price: float) -> float:
     if (market.bids[0][0] if market.bids else 0.0) > 0 and (market.asks[0][0] if market.asks else 0.0) > 0:
         return ((market.bids[0][0] if market.bids else 0.0) + (market.asks[0][0] if market.asks else 0.0)) / 2
     return 0.0
-
-
-def resolve_reduce_intent(
-    executor: ExecutorProtocol,
-    direction: OrderDirection,
-    volume: float,
-    target_volume: float,
-    current_volume: float,
-    price: float,
-) -> OrderDecision:
-    """
-    在单向持仓语义下裁决订单可行性并推导 reduceOnly.
-
-    连续目标经 ``目标 - 现仓`` 得到的下单量，未必落在交易所可执行的格点上：
-    交易所对每笔增加敞口的订单设有最小名义价值下界，减仓单则可借 reduceOnly
-    豁免。本函数据此把订单归入三类之一：名义达标照常发、纯减仓借 reduceOnly
-    突破、加仓或翻向余量过小则跳过。
-
-    Parameters
-    ----------
-    executor : ExecutorProtocol
-        当前算法绑定的执行器会话，用于读取最小名义价值与行情。
-    direction : OrderDirection
-        下单方向。
-    volume : float
-        本单下单数量（恒为正）。
-    target_volume : float
-        本轮规划的目标净持仓。
-    current_volume : float
-        下单前的当前净持仓（多为正、空为负）。
-    price : float
-        下单价格；市价单传 ``0`` 时回退到行情快照估算名义价值。
-
-    Returns
-    -------
-    OrderDecision
-        裁决结果。渠道无最小名义价值信息或参考价缺失时退化为 ``"SEND"``，
-        保持既有行为不变。
-
-    Notes
-    -----
-    穿零翻向单（``volume > |current_volume|``）同时含平仓与反向开仓两段，
-    整单套 reduceOnly 会被交易所封顶在平到零、反向开仓段静默不成交，
-    因此此类订单绝不置 ``reduce_only``。
-    """
-    min_notional = executor.get_min_notional()
-    if not isinstance(min_notional, int | float) or min_notional <= 0:
-        return OrderDecision(action="SEND")
-
-    ref_price = _reference_price(executor, price)
-    if ref_price <= 0:
-        return OrderDecision(action="SEND")
-
-    if volume * ref_price >= min_notional:
-        return OrderDecision(action="SEND")
-
-    # 名义价值不足最小值：仅"纯减仓"可借 reduceOnly 突破。
-    if AccountLedger.reduce_only(direction == OrderDirection.BUY, current_volume, volume):
-        return OrderDecision(action="SEND", reduce_only=True, reason="pure_reduce_below_min_notional")
-
-    _ = target_volume  # 目标仅用于语义完整；清仓（目标为 0）已落入纯减仓分支。
-    return OrderDecision(action="SKIP", reason="increase_below_min_notional")
 
 
 def setup_order_tracker(
@@ -283,30 +198,23 @@ def submit_and_track_order(
     先下单再写入 tracker，是因为订单主键只能由执行器返回；tracker 里的追单与
     剩余量计算都依赖这份真实订单对象。
 
-    下单前先经 :func:`resolve_reduce_intent` 做单向持仓可行性裁决：纯减仓且
-    名义价值不足时注入 ``reduce_only``；加仓或翻向余量过小则记审计事件后跳过。
+    发送前由原生订单作用域根据已成交量、切片目标和最小名义金额生成委托。
     """
     symbol = executor.symbol
-
-    while True:
-        decision = resolve_reduce_intent(executor, direction, volume, target_volume, current_volume, price)
-        tracker.require_saved_orders()
-        position = tracker.position_for_submission(
-            current_volume, direction, needs_position_detail=slice_target is None, leg_order_ids=leg_order_ids
-        )
-        if position is None:
-            return None
-        if slice_target is None:
-            break
-        allowed = min(
-            volume, AccountLedger.remaining(direction == OrderDirection.BUY, target_volume, slice_target, position)
-        )
-        if allowed == volume:
-            break
-        if allowed <= 0:
-            return None
-        volume, current_volume = allowed, position
-    if decision.action == "SKIP":
+    minimum = executor.get_min_notional()
+    minimum = float(minimum) if isinstance(minimum, (int, float)) and minimum > 0 else 0.0
+    reference = _reference_price(executor, price) if minimum else price
+    tracker.require_saved_orders()
+    command = tracker.prepare_order(
+        current_volume,
+        (direction == OrderDirection.BUY, volume, target_volume, slice_target, reference, minimum),
+        leg_order_ids,
+    )
+    if command is None:
+        return None
+    current_volume, volume, reduce_only, skip = command
+    if skip:
+        reason = "increase_below_min_notional"
         executor.emit_audit_event(
             event_type=ExecutionEventType.SYMBOL_SKIPPED,
             status=ExecutionEventStatus.WARNING,
@@ -320,12 +228,12 @@ def submit_and_track_order(
                 "price": float(price),
                 "target_volume": float(target_volume),
                 "current_volume": float(current_volume),
-                "reason": decision.reason,
+                "reason": reason,
             },
         )
-        executor.logger.info(f"{symbol} {direction.value} {volume} 名义价值不足最小值，跳过下单（{decision.reason}）")
+        executor.logger.info(f"{symbol} {direction.value} {volume} 名义价值不足最小值，跳过下单（{reason}）")
         return None
-    if decision.reduce_only:
+    if reduce_only:
         kwargs["reduce_only"] = True
 
     if deadline is not None and get_default_clock().time() >= deadline:

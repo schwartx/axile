@@ -1,11 +1,9 @@
 """分别判定本次交易完成情况与渠道持仓核对结果。"""
 
-from collections.abc import Sequence
-from math import isclose, isfinite
+from math import isfinite
 from typing import TypedDict
 
 from axile.domain.execution import ExecutionReasonFamily
-from axile.executor.constants.order_status import OrderStatus
 from axile.executor.models.execution_result import ExecutionOutcome, ExecutionStatus, outcome_from_status
 from axile.executor.models.unified_order import TradeRecord, UnifiedOrder
 from axile.server._native._simulation import AccountLedger, OrderScope
@@ -28,13 +26,8 @@ class OutcomeSummary(TypedDict):
     reason_family: ExecutionReasonFamily | None
 
 
-def confirmed_position(start: float, orders: list[UnifiedOrder], trades: Sequence[TradeRecord] = ()) -> float | None:
-    """历史审计和执行结果复用原生累计量规则。"""
-    return AccountLedger.confirmed_position(
-        start,
-        [(o.symbol, o.order_id, o.direction, o.volume, o.filled_volume, o.status) for o in orders],
-        [(t.order_id, t.trade_volume) for t in trades],
-    )
+def order_evidence(o: UnifiedOrder) -> tuple:
+    return o.symbol, o.order_id, o.direction, o.volume, o.filled_volume, o.status
 
 
 def summarize_outcome(
@@ -55,24 +48,15 @@ def summarize_outcome(
     position_error: str | None = None,
 ) -> OutcomeSummary:
     """以订单、成交、持仓和明确错误聚合结果，绝不扫描调试数据。"""
-    terminal = all(OrderStatus.is_completed(order.status) for order in orders)
-    # 进展 = 真实成交、持仓位移或尚未确认终态的挂单；已终态零成交的死单（拒单/零成交撤单）不算进展，
-    # 落 FAILED——禁止把「提交过订单」稀释成 PARTIAL 告警。
-    progress = (
-        bool(trades)
-        or any(order.filled_volume > 0 for order in orders)
-        or (isfinite(final) and final != start)
-        or (bool(orders) and not terminal)
+    expected, position_confirmed, terminal, progress, rejected, reached = (
+        order_scope.outcome(start, final, target)
+        if order_scope is not None
+        else AccountLedger.outcome(
+            start, final, target, [order_evidence(o) for o in orders], [(t.order_id, t.trade_volume) for t in trades]
+        )
     )
-    rejected = any(order.status == OrderStatus.REJECTED for order in orders)
-    expected = order_scope.expected(start) if order_scope is not None else confirmed_position(start, orders, trades)
     execution_final = expected if expected is not None else final
-    position_confirmed = (
-        isfinite(final) and isclose(final, expected, rel_tol=0, abs_tol=1e-9) if expected is not None else None
-    )
-    completed = (
-        target_reached and isfinite(execution_final) and isclose(execution_final, target, rel_tol=0, abs_tol=1e-9)
-    )
+    completed = target_reached and reached
     error = explicit_error or (position_error if expected is None else None)
     reason_code = error_reason_code if error else None
     reason_family = error_reason_family if error else None
