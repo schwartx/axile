@@ -112,11 +112,14 @@ class AbstractExecutorFacadeMixin:
                     getattr(executor, "supports_quote_at_send", False) is True and callable(kwargs.get("quote_price"))
                 ):
                     validate_order_submission()
+                    side = kwargs.get("position_side")
                     reservation = executor.ledger.reserve_submission(
                         normalized_symbol,
                         direction == OrderDirection.BUY,
                         volume,
                         str(kwargs.get("offset_flag", kwargs.get("offset", "open"))),
+                        getattr(side, "value", side),
+                        kwargs.get("reduce_only") is True,
                     )
                     validator = get_order_submission_validator()
 
@@ -192,7 +195,7 @@ class AbstractExecutorFacadeMixin:
         watermark = executor.account_orders.begin_sync()
         orders = executor._get_pending_orders_impl(normalized_symbol)
         executor.account_orders.replace(orders, watermark, symbol=normalized_symbol)
-        return executor.account_orders.pending(normalized_symbol) or []
+        return executor.account_orders.pending(normalized_symbol)
 
     @controlled_operation(
         "query_trades",
@@ -573,7 +576,7 @@ class AbstractExecutorFacadeMixin:
         if not isinstance(notification_snapshot, dict):
             notification_snapshot = None
         account_assets = executor.initial_account_assets()
-        curr_target, last_target = executor.ledger.clear_targets(executor.order_param_model == OrderParamModel.OFFSET)
+        curr_target, last_target = executor.ledger.clear_targets(executor.order_param_model in (OrderParamModel.OFFSET, OrderParamModel.POSITION_SIDE))
         extra = _coerce_object_dict(kwargs.get("extra", {}))
         if not executor.account_config and not (
             curr_target

@@ -352,8 +352,8 @@ def pov(
         executor.unregister_price_callback(accumulator.on_price)
         teardown_order_tracker(executor, tracker, None)
 
-    account_assets, final_volume, explicit_error = read_final_position(
-        executor, start=start_volume, tracker=tracker
+    account_assets, final_volume, explicit_error, settlement = read_final_position(
+        executor, start=start_volume, target=target_volume, tracker=tracker
     )
     orders = tracker.get_all_orders()
     trades = tracker.get_all_trades()
@@ -371,6 +371,7 @@ def pov(
             orders,
             trades,
             position_error=explicit_error,
+            settlement=settlement,
             **tracker.outcome_inputs(),
         ),
         orders=orders,

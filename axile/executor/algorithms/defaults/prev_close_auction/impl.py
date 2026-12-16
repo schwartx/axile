@@ -97,6 +97,7 @@ def prev_close_auction(executor: ExecutorProtocol, algorithm_input: AlgorithmInp
     audit: dict[str, object] = {"start_volume": start}
     skip = None
     tracker = setup_order_tracker(executor, None, None)
+    tracker.start_volume = start
     try:
         volume = _order_quantity(algorithm_input, position.available_long, start, target)
         buy = target > start
@@ -123,13 +124,14 @@ def prev_close_auction(executor: ExecutorProtocol, algorithm_input: AlgorithmInp
         teardown_order_tracker(executor, tracker, None)
 
     if skip is not None:
+        tracker.explicit_blocked_error = skip
         audit["skip"] = skip
         executor.logger.info(f"{executor.symbol} 跳过集合竞价：{skip}")
     orders = tracker.get_all_orders()
     trades = tracker.get_all_trades()
     return AlgorithmResult(
         **summarize_outcome(
-            start, start if skip is not None else float("nan"), target, orders, trades, explicit_blocked_error=skip
+            start, start if skip is not None else float("nan"), target, orders, trades, **tracker.outcome_inputs()
         ),
         orders=orders,
         trades=trades,

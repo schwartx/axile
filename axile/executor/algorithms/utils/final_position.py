@@ -67,30 +67,28 @@ def save_position_checkpoint(executor: ExecutorProtocol, start: float | None, tr
 def read_final_position(
     executor: ExecutorProtocol,
     *,
-    start: float | None = None,
+    start: float,
+    target: float,
     tracker: OrderTracker,
-) -> tuple[UnifiedAccountAssets | None, float, str | None]:
-    """返回资产、持仓与明确查询错误；原始异常由日志保留。"""
+) -> tuple[UnifiedAccountAssets | None, float, str | None, tuple | None]:
+    """常驻账本原子核对持仓和成交，仿真从撮合引擎读取资产。"""
     if not save_position_checkpoint(executor, start, tracker):
-        return UnifiedAccountAssets.unavailable(), float("nan"), "待核对仓位保存失败"
+        return UnifiedAccountAssets.unavailable(), float("nan"), "待核对仓位保存失败", None
     try:
         if isinstance(executor.ledger, AccountLedger):
-            # 完整资产投影由执行引擎在阶段收尾时统一读取。
-            position = executor.read_position()
-            if position is None:
-                return None, float("nan"), "最终持仓尚未确认"
-            return None, position.net, None
+            net, outcome = tracker.live_outcome(start, target)
+            return None, net, None if isfinite(net) else "最终持仓尚未确认", outcome
         assets = executor.get_account_assets()
         if is_degraded_snapshot_source(assets.source):
-            return assets, float("nan"), "最终持仓尚未确认"
-        return assets, executor.get_current_volume(assets), None
+            return assets, float("nan"), "最终持仓尚未确认", None
+        return assets, executor.get_current_volume(assets), None, None
     except (ExecutionTerminated, MemoryError):
         raise
     except Exception as exc:  # noqa: BLE001 - 渠道 SDK 异常不一定继承 RuntimeError
         if getattr(exc, "requires_session_recovery", False):
             raise
         executor.logger.exception("最终持仓查询失败")
-        return UnifiedAccountAssets.unavailable(), float("nan"), execution_error_message(exc, "最终持仓查询")
+        return UnifiedAccountAssets.unavailable(), float("nan"), execution_error_message(exc, "最终持仓查询"), None
 
 
 def result_equity(executor: ExecutorProtocol, assets: UnifiedAccountAssets | None) -> float | None:

@@ -32,16 +32,20 @@ def main() -> None:
     assert not package.is_relative_to(repository), f"必须从隔离环境导入 wheel: {package}"
     assert version("axile") == expected
     ledger = _simulation.AccountLedger()
-    assert ledger.sync((1000, 900), [], execution="probe")
-    assert ledger.submit(("A", "1"), 2, None)
-    ledger.order(("A", "1"), 2, 1, True, True, None)
-    assert ledger.trade(("A", "1"), ("EX", "1"), (1, 100), (True, True, None), 10)
-    assert ledger.replacement(("A", "1")) == (1, 1)
-    assert ledger.mark_updates({"A": (102, 10, False, True)})[0] == 1020
-    assert ledger.mark_updates({})[:2] == (1020, [])
+    assert ledger.sync((1000, 900), [])
+    key = ("A", "1")
+    assert ledger.submit(key, 2, None)
+    extra = ("{}", None)
+    assert ledger.report((key, ("BUY", "LIMIT", 2, 100, "已撤销", 1, 100, "", ""), extra), None, False, "")[0]
+    trade = (("A", "", "EX", "1"), ("1", "", 1, 100, 100), extra)
+    assert ledger.record_trade(trade, (True, "OPEN"), 10, False, False)[0]
+    assert ledger.replacement(key) == (1, 1)
+    quote = (10, (102, 1, None), False, True, True)
+    assert ledger.estimate_ctp(ledger.revision, "day", 1, {"A": quote})[0][0] == 1020
     wallet = _simulation.AccountLedger()
-    wallet.sync_wallet(1000, [("A", False, -2, 100, 1.25)], (1000, 900))
-    assert wallet.mark_updates({"A": (96, None, False, True)})[0] == 1010
+    wallet.wallet_snapshot({}, [], [("A", False, -2, 100, 1.25)], (1000, 900), {}, wallet.revision)
+    wallet.wallet_mark("A", 96, 1, 1, 1)
+    assert wallet.estimate_wallet(1, 1)[0][0] == 1010
     assert callable(_simulation.settle_follow) and callable(_simulation.mark_contracts)
     assert callable(_core.ExecutionReplayWriter.append_bytes)
     assert callable(_core.transfer_data)

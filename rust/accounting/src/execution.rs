@@ -18,13 +18,18 @@ pub struct Recovery {
 impl Recovery {
     pub fn begin(&mut self, positions: Positions) {
         self.resolved.clear();
-        self.pending.extend(positions);
+        // 同进程的迟到成交可能已经修正了上次落盘的预期。
+        for (symbol, qty) in positions {
+            self.pending.entry(symbol).or_insert(qty);
+        }
     }
 }
 
 #[derive(Default)]
 pub struct SymbolExecution {
     pub futures: Option<FuturesRun>,
+    // 双向账户清仓约束两侧的实际持仓，不能按净仓抵消。
+    pub(crate) clear_sides: bool,
     pub baseline: f64,
     pub(crate) phase: u64,
     phase_target: Option<f64>,
@@ -37,6 +42,18 @@ impl SymbolExecution {
     pub(crate) fn goal(&self) -> Option<f64> {
         self.futures.as_ref().map(|p| p.target.0 - p.target.1)
             .or(self.reduction_goal).or(self.phase_target)
+    }
+
+    pub(crate) fn phase_start(&self) -> f64 {
+        self.futures.as_ref().map_or(self.baseline, |plan| plan.start)
+    }
+
+    pub(crate) fn sides_reached(&self, (_, long, short, ..): crate::resident::PositionQuantities) -> bool {
+        if self.clear_sides {
+            long == 0. && short == 0.
+        } else {
+            self.futures.as_ref().is_none_or(|p| (long, short) == p.target)
+        }
     }
 
     fn target(&self) -> Option<f64> {
@@ -53,8 +70,14 @@ pub fn same(a: f64, b: f64) -> bool {
     (a - b).abs() <= 1e-9
 }
 
+// 委托数量按相对容差比较，防止极小币种的一笔真实成交被当作零。
+// 持仓目标与下单步长另有绝对误差约束。
+pub(crate) fn same_fill(a: f64, b: f64) -> bool {
+    (a - b).abs() <= f64::EPSILON * 16. * a.abs().max(b.abs())
+}
+
 pub(crate) fn filled_quantity(volume: f64, reported: f64, traded: f64) -> f64 {
-    if traded > reported && (traded - volume).abs() <= 1e-12 * traded.abs().max(volume.abs()) {
+    if same_fill(reported.max(traded), volume) {
         volume
     } else {
         reported.max(traded)
@@ -132,11 +155,11 @@ impl Resident {
         &mut self,
         symbol: String,
         target: f64,
-        lock: bool,
+        plan_futures: bool,
         clear: bool,
     ) -> LedgerResult<Dispatch> {
-        let current = self.net(&symbol)?;
-        let decision = if lock || clear {
+        let (current, long, short, ..) = self.position_quantities(&symbol)?;
+        let decision = if plan_futures {
             let (_, _, legs) = self.plan_target(&symbol, target, clear)?;
             let reduction = legs
                 .iter()
@@ -148,17 +171,20 @@ impl Resident {
                 legs.last().is_some_and(|leg| leg.1 == "open"),
                 legs.is_empty(),
             )
+        } else if clear {
+            if target != 0. {
+                return Err(runtime("双向清仓目标必须为零"));
+            }
+            let flat = long == 0. && short == 0.;
+            ((!flat).then_some(0.), false, flat)
         } else {
             classify(current, target)
         };
-        self.session
-            .execution
-            .symbols
-            .entry(symbol)
-            .or_insert_with(|| SymbolExecution {
-                baseline: current,
-                ..Default::default()
-            });
+        let task = self.session.execution.symbols.entry(symbol).or_default();
+        task.baseline = current;
+        task.clear_sides = clear && !plan_futures;
+        // 调度可能在旧单撤回后重做，不能沿用撤单前的目标。
+        task.phase_target = decision.0.or_else(|| decision.2.then_some(target));
         Ok(decision)
     }
 
@@ -248,7 +274,7 @@ impl Resident {
         qty: f64,
         target: f64,
     ) -> LedgerResult<()> {
-        let current = self.net(symbol)?;
+        let (current, long, short, free_long, free_short) = self.position_quantities(symbol)?;
         let pending: f64 = self
             .session
             .execution
@@ -257,7 +283,13 @@ impl Resident {
             .filter(|k| k.0 == symbol)
             .map(|k| self.account.outstanding(k, buy))
             .sum();
-        let remaining = if buy {
+        let remaining = if self.session.execution.symbols[symbol].clear_sides {
+            let (held, free) = if buy { (short, free_short) } else { (long, free_long) };
+            if qty > free + 1e-9 {
+                return Err(runtime("清仓量超过该方向可平持仓"));
+            }
+            held
+        } else if buy {
             target - current
         } else {
             current - target
@@ -287,18 +319,23 @@ impl Resident {
         buy: bool,
         qty: f64,
         offset: &str,
+        side: Option<&str>,
+        reduce_only: bool,
     ) -> LedgerResult<Option<u64>> {
         self.check_submission(symbol)?;
         let Some(task) = self.session.execution.symbols.get(symbol) else {
             return Ok(None);
         };
-        let Some(target) = task.target() else {
+        if task.target().is_none() {
             return Ok(None);
-        };
+        }
         if task.reservation.is_some() {
             return Err(runtime("同品种正在发送委托"));
         }
-        let opening = matches!(offset, "0" | "open");
+        if task.clear_sides && side != Some(if buy { "SHORT" } else { "LONG" }) {
+            return Err(runtime("双向清仓委托方向与持仓不一致"));
+        }
+        let opening = !task.clear_sides && !reduce_only && matches!(offset, "0" | "open");
         if opening && self.recovery.pending.contains_key(symbol) {
             return Err(runtime("减仓尚未核对，禁止开仓"));
         }
@@ -312,7 +349,6 @@ impl Resident {
             token,
             buy,
             qty,
-            target,
             opening,
             split,
             sending: false,
@@ -333,14 +369,16 @@ impl Resident {
         symbol: &str,
         order: Reservation,
     ) -> LedgerResult<()> {
-        self.check_budget(symbol, order.buy, order.qty, order.target)?;
+        let task = &self.session.execution.symbols[symbol];
+        let target = task.target().ok_or_else(|| runtime("委托目标已失效"))?;
+        self.check_budget(symbol, order.buy, order.qty, target)?;
         if let Some(today) = order.split {
             self.account
                 .futures(symbol, Some(!order.buy))
                 .and_then(|p| p.validate_split(!order.buy, order.qty, today))
                 .map_err(runtime)?;
         }
-        if let Some(plan) = self.session.execution.symbols[symbol].futures.as_ref() {
+        if let Some(plan) = task.futures.as_ref() {
             let Some((buy, offset, _)) = plan.legs.front() else {
                 return Err(runtime("期货计划已完成"));
             };
@@ -409,6 +447,44 @@ pub fn reduce_only(buy: bool, current: f64, volume: f64) -> bool {
 
 pub type Intent = (bool, f64, f64, bool);
 impl crate::tracking::Scope {
+    pub fn live_outcome(
+        &self,
+        book: &Resident,
+        symbol: &str,
+        execution: &str,
+        start: f64,
+        target: f64,
+    ) -> LedgerResult<(f64, Outcome)> {
+        let net = book.execution_position(symbol, Some(execution))?.map_or(f64::NAN, |p| p.0);
+        Ok((net, self.outcome(start, net, target)))
+    }
+
+    pub fn prepare_live_order(
+        &self,
+        book: &Resident,
+        symbol: &str,
+        execution: &str,
+        start: Option<f64>,
+        request: Request,
+    ) -> LedgerResult<Option<(f64, f64, bool, bool)>> {
+        let position = book.execution_position(symbol, Some(execution))?
+            .ok_or_else(|| crate::resident::invalid("持仓尚未确认"))?;
+        Ok(self.prepare_order(start, position.0, request, HashSet::new()))
+    }
+
+    pub fn plan_live_slice(
+        &self,
+        book: &Resident,
+        symbol: &str,
+        execution: &str,
+        start: Option<f64>,
+        intent: Intent,
+    ) -> LedgerResult<Option<Slice>> {
+        let position = book.execution_position(symbol, Some(execution))?
+            .ok_or_else(|| crate::resident::invalid("持仓尚未确认"))?;
+        Ok(self.plan_slice(position, start, intent, book.opening_leg(symbol, intent.0)))
+    }
+
     pub fn plan_slice(
         &self,
         positions: crate::resident::PositionQuantities,
@@ -453,6 +529,7 @@ pub type LegCommand = (bool, &'static str, f64);
 
 #[derive(Default)]
 pub struct FuturesRun {
+    start: f64,
     protect: bool,
     pub(crate) target: (f64, f64),
     legs: std::collections::VecDeque<crate::futures::TargetLeg>,
@@ -467,10 +544,14 @@ impl Resident {
         protect: bool,
     ) -> LedgerResult<f64> {
         let (start, goal, legs) = self.plan_target(&symbol, target, clear)?;
-        let task = self.session.execution.symbols.entry(symbol).or_default();
+        let task = self.session.execution.symbols.entry(symbol).or_insert_with(|| SymbolExecution {
+            baseline: start,
+            ..Default::default()
+        });
         task.phase += 1;
         task.phase_target = None;
         task.futures = Some(FuturesRun {
+            start,
             protect,
             target: goal,
             legs: legs.into(),
@@ -482,10 +563,11 @@ impl Resident {
         &mut self,
         symbol: &str,
         advance: bool,
-    ) -> LedgerResult<(f64, bool, Option<LegCommand>)> {
+    ) -> LedgerResult<Option<LegCommand>> {
         self.require_run(None)?;
-        let position = self.futures_position(symbol)?;
-        if advance && (self.session.has_active(symbol)
+        let (_, long, short, ..) = self.position_quantities(symbol)?;
+        let position = (long, short);
+        if advance && (!self.session.complete || self.session.has_active(symbol)
             || self.channels.blocked() || self.recovery.unknown.contains(symbol))
         {
             return Err(runtime("委托或成交尚未核清，停止后续下单"));
@@ -511,19 +593,21 @@ impl Resident {
             .legs
             .front()
             .map(|(buy, offset, (long, short))| (*buy, *offset, long - short));
-        Ok((position.0 - position.1, position == plan.target, next))
+        let protect = plan.protect;
+        if let Some((buy, offset, target)) = next {
+            self.validate_futures_order(symbol, !buy, (target - (long - short)).abs(), offset != "open", protect)?;
+        }
+        Ok(next)
     }
 
-    pub fn ready_for_opening(&self) -> bool {
-        self.interruption().is_none()
+    pub fn ready_for_opening(&self, strategy_stopped: bool) -> bool {
+        !strategy_stopped && self.interruption().is_none()
             && self.session.idle()
             && self.account.readable(None)
             && self.session.execution.symbols.iter().all(|(symbol, task)| {
-                if let Some(plan) = &task.futures {
-                    self.futures_position(symbol).is_ok_and(|p| p == plan.target)
-                } else {
-                    task.goal().is_none_or(|goal| self.net(symbol).is_ok_and(|q| same(q, goal)))
-                }
+                task.goal().is_none_or(|goal| {
+                    self.position_quantities(symbol).is_ok_and(|p| same(p.0, goal) && task.sides_reached(p))
+                })
             })
             && self.recovery.pending.is_empty()
             && self.recovery.unknown.is_empty()
@@ -547,7 +631,6 @@ pub struct Reservation {
     token: u64,
     buy: bool,
     qty: f64,
-    target: f64,
     opening: bool,
     split: Option<bool>,
     pub(crate) sending: bool,
@@ -604,7 +687,7 @@ pub type Outcome = (Option<f64>, Option<bool>, bool, bool, bool, bool);
 pub fn outcome(
     start: f64,
     final_qty: f64,
-    target: f64,
+    target: Option<f64>,
     orders: Vec<Evidence>,
     trades: Vec<(String, f64)>,
     has_trades: bool,
@@ -623,7 +706,7 @@ pub fn outcome(
         terminal,
         progress,
         rejected,
-        same(expected.unwrap_or(final_qty), target),
+        target.is_some_and(|goal| same(expected.unwrap_or(final_qty), goal)),
     )
 }
 

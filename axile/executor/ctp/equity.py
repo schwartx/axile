@@ -177,7 +177,7 @@ class EquityBasis:
             "available": cash[1],
             "observed_at": source.observed_at,
             "equity": equity,
-            "positions": [_position(row, prices) for _, row in rows if row[2][0]],
+            "positions": [_position(row, prices) for _, row in rows],
             "projected": projected or reconciling,
             "reconciling": reconciling,
             "expired": expired,

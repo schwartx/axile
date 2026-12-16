@@ -233,8 +233,9 @@ class LedgerAdapter:
         *,
         queried: bool = False,
         closing: bool | None = None,
+        watermark: int | None = None,
     ) -> bool:
-        accepted, interrupted = self.ledger.report(order_row(order), closing, queried, clock_now_iso())
+        accepted, interrupted = self.ledger.report(order_row(order), closing, queried, clock_now_iso(), watermark)
         self.notify(interrupted)
         return accepted
 
@@ -256,9 +257,8 @@ class LedgerAdapter:
             self.on_order_snapshot([orders[i] for i in accepted])
         return accepted
 
-    def pending(self, symbol: str | None, *, now: float | None = None) -> list[UnifiedOrder] | None:
-        rows = self.ledger.pending(symbol, now)
-        return [decode_order(row) for row in rows] if rows is not None else None
+    def pending(self, symbol: str | None) -> list[UnifiedOrder]:
+        return [decode_order(row) for row in self.ledger.pending(symbol)]
 
     def snapshot(self) -> dict[str, Any]:
         active, resolved, complete, error, version, sampled = self.ledger.order_snapshot()

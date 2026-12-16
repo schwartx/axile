@@ -217,7 +217,7 @@ class AbstractExecutorExecutionLifecycleMixin(AbstractExecutorExecutionRuntimeFa
             watermark = executor.account_orders.begin_sync()
             rows = self._fetch_execution_pending_orders(symbol, deadline=clock_monotonic() + timeout)
             executor.account_orders.replace(rows, watermark, symbol=symbol)
-            return executor.account_orders.pending(symbol) or []
+            return executor.account_orders.pending(symbol)
         return executor.require_execution_runtime().get_pending_orders_for_execution(symbol)
 
     def _query_trades_for_execution(self, symbol: str, order_id: str, *, refresh_only: bool = False) -> list[TradeRecord]:
@@ -225,15 +225,13 @@ class AbstractExecutorExecutionLifecycleMixin(AbstractExecutorExecutionRuntimeFa
         executor = _executor(self)
         symbol = executor._normalize_symbol(symbol)
         runtime = executor.require_execution_runtime()
-        activity = executor.account_orders.activity
-        since = activity.version
         trades = runtime.query_trades_for_execution(symbol, order_id)
         runtime.handle_termination_checkpoint(symbol)
         for trade in trades:
             executor.record_trade(trade)
         if refresh_only:
             return []
-        return activity.reconcile_trades(trades, symbol, order_id, since)
+        return executor.account_orders.activity.order_trades(symbol, order_id)
 
     def _run_execution_shared_fetch[R](
         self,

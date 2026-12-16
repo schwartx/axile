@@ -52,7 +52,6 @@ from axile.executor.algorithms.utils.outcome import summarize_outcome
 from axile.executor.algorithms.utils.trading import create_unconfirmed_start_result
 from axile.executor.execution_session import ExecutionSession
 from axile.executor.market_data_validation import MarketDataUnavailableError
-from axile.executor.models.unified_account_assets import UnifiedAccountAssets
 from axile.executor.models.unified_price import UnifiedPriceData, clone_price_data
 from axile.executor.termination import ExecutionTerminated
 
@@ -231,19 +230,6 @@ def _record_submit_failure(
     execution_memory[f"{symbol}_error"] = error_message
 
 
-def _recover_outer_failure(
-    executor: ExecutorProtocol,
-    tracker: OrderTracker,
-    exc: BaseException,
-    start: float,
-) -> tuple[UnifiedAccountAssets | None, float, str | None]:
-    """保留执行异常，持仓查询错误独立返回。"""
-    if not tracker.explicit_error:
-        tracker.record_exception(exc)
-    executor.logger.exception("SINGLE-MAKER 执行失败")
-    return read_final_position(executor, start=start, tracker=tracker)
-
-
 @register_algorithm(
     "SINGLE-MAKER",
     order_param_models=ALL_ORDER_PARAM_MODELS,
@@ -297,7 +283,6 @@ def single_maker_callback(
             executor.get_account_assets(), algorithm_name, symbol=symbol, target_volume=target_volume
         )
     current_volume = initial.net
-    final_volume = current_volume
     market_data = _read_quote(executor)
     first_tick = clone_price_data(market_data)
     if market_data:
@@ -309,7 +294,6 @@ def single_maker_callback(
 
     execution_memory: dict[str, Any] = {}
 
-    explicit_error = None
     try:
         executor.logger.info(f"开始执行 {symbol} 的交易")
 
@@ -366,25 +350,22 @@ def single_maker_callback(
             # 等待订单完成
             tracker.wait_for_completion(timeout=max(0.0, deadline - get_default_clock().time()), settle_on_timeout=True)
 
-            account_assets, final_volume, explicit_error = read_final_position(
-                executor,
-                start=current_volume,
-                tracker=tracker,
-            )
             tracker.reconcile_terminal_trades(deadline=deadline)
-        else:
-            account_assets = executor.get_account_assets() if executor.ledger is None else None
-
     except ExecutionTerminated:
         raise
     except RECOVERABLE_ALGORITHM_EXCEPTIONS as exc:
         if getattr(exc, "requires_session_recovery", False):
             raise
-        account_assets, final_volume, explicit_error = _recover_outer_failure(executor, tracker, exc, current_volume)
+        if not tracker.explicit_error:
+            tracker.record_exception(exc)
+        executor.logger.exception("SINGLE-MAKER 执行失败")
     finally:
         # 使用工具函数清理订单跟踪器
         teardown_order_tracker(executor, tracker, chase_config)
 
+    account_assets, final_volume, explicit_error, settlement = read_final_position(
+        executor, start=current_volume, target=target_volume, tracker=tracker
+    )
     orders = tracker.get_all_orders()
     trades = tracker.get_all_trades()
 
@@ -396,6 +377,7 @@ def single_maker_callback(
             orders,
             trades,
             position_error=explicit_error,
+            settlement=settlement,
             **tracker.outcome_inputs(),
         ),
         orders=orders,

@@ -103,7 +103,7 @@ class _Orders(Mapping[str, UnifiedOrder]):
         return iter(self.scope.ids(self.done))
 
     def __len__(self) -> int:
-        return len(self.scope.ids(self.done))
+        return self.scope.count(self.done)
 
     def __contains__(self, key: object) -> bool:
         return isinstance(key, str) and self.scope.contains(key, self.done)
@@ -406,18 +406,16 @@ class OrderTracker:
         with self.lock:
             ledger = self.executor.ledger
             if isinstance(ledger, AccountLedger):
-                order = decode_order(self._scope.link(ledger, (order.symbol, order.order_id)))
-                terminal = order if order.is_completed() else None
+                terminal = self._scope.link(ledger, (order.symbol, order.order_id))
             else:
                 order = self._simulate_order(order.order_id, order)
-                row = self._scope.absorb(order.order_id, self._extract_order_candidate_ids(order))
-                terminal = decode_order(row) if row is not None else None
+                terminal = self._scope.absorb(order.order_id, self._extract_order_candidate_ids(order)) is not None
             if chase_info is not None:
                 self._chase_info[order.order_id] = chase_info
             self.all_done_event.clear()
 
-        if terminal is not None:
-            self.on_order_update(terminal)
+        if terminal:
+            self._consume_terminal(order.symbol, order.order_id)
         if not self._save_checkpoint():
             self._finalize_timeout_cancellations(known_only=True)
             raise RuntimeError("待核对仓位保存失败")
@@ -448,14 +446,12 @@ class OrderTracker:
         fallback_submission: tuple[UnifiedOrder, dict[str, Any]] | None = None
         with self.lock:
             ledger = self.executor.ledger
-            if isinstance(ledger, AccountLedger):
-                row = self._scope.consume_terminal(ledger, (symbol, tracked_order_id))
-            else:
-                row = self._scope.terminal_for_fill((symbol, tracked_order_id))
-                if row is not None:
-                    self._scope.complete(tracked_order_id)
-            if row is None:
+            terminal = self._scope.consume_terminal(
+                ledger if isinstance(ledger, AccountLedger) else None, (symbol, tracked_order_id)
+            )
+            if terminal is None:
                 return
+            row, remaining_volume = terminal
             order = decode_order(row)
             chase_info = self._chase_info.get(tracked_order_id)
             fallback_pending_cancel = bool(chase_info and chase_info.get("market_order_fallback_pending_cancel"))
@@ -468,7 +464,6 @@ class OrderTracker:
             # market fallback 的路径才允许在这里带着 chase_info 继续往后走，
             # 否则旧单终态会把新单仍需要的追单上下文提前清掉。
             if fallback_pending_cancel and chase_info is not None:
-                remaining_volume = self._scope.remaining(tracked_order_id)
                 if remaining_volume > 0 and order.extra.get("channel_type") != "ctp":
                     fallback_submission = (order, dict(chase_info))
                     self._fallback_submitting.add(tracked_order_id)
@@ -868,7 +863,7 @@ class OrderTracker:
                 for symbol, order_id in sorted(external):
                     item = cancellation.orders[symbol, order_id]
                     reconcile_cancellation(symbol, order_id, item, reconcile)
-                self._reconcile_missing_pending([], reconcile=reconcile)
+                self._reconcile_missing_pending(set(), reconcile=reconcile)
                 self.executor.handle_termination_checkpoint()
                 next_query = self.clock.monotonic() + query_interval
                 continue
@@ -1026,9 +1021,7 @@ class OrderTracker:
         self.executor.handle_termination_checkpoint()
         checked = {order_id for _, order_id in result.unconfirmed}
         checked.update(order.order_id for order in result.terminal_orders)
-        with self.lock:
-            already_checked = [order for order_id, order in self.pending_orders.items() if order_id in checked]
-        self._reconcile_missing_pending(already_checked, reconcile=reconcile)
+        self._reconcile_missing_pending(checked, reconcile=reconcile)
 
     def _get_effective_refresh_interval(
         self,
@@ -1092,8 +1085,16 @@ class OrderTracker:
 
         self._logger.info(f"定时查询挂单状态: pending={pending_before}")
 
+        ledger = self.executor.ledger
         try:
-            pending_orders = self.executor.get_pending_orders()
+            if isinstance(ledger, AccountLedger):
+                self.executor.refresh_pending_orders()
+                open_ids = self._scope.open_ids(ledger)
+            else:
+                pending_orders = self.executor.get_pending_orders()
+                for order in pending_orders:
+                    self.on_order_update(order)
+                open_ids = {order.order_id for order in pending_orders}
         except Exception as exc:
             if isinstance(exc, (MemoryError, ExecutionTerminated)) or bool(
                 getattr(exc, "requires_session_recovery", False)
@@ -1102,20 +1103,15 @@ class OrderTracker:
             self._logger.warning(f"定时查询挂单状态失败: {format_exception_message(exc)}")
             return
 
-        queried_count = 0
-        for order in pending_orders:
-            if order.order_id in self.pending_orders:
-                queried_count += 1
-            self.on_order_update(order)
-
-        self._reconcile_missing_pending(pending_orders)
+        queried_count = len(open_ids)
+        self._reconcile_missing_pending(open_ids)
 
         summary = self.get_status_summary()
         self._logger.info(f"定时查询完成: queried={queried_count}, {self._format_status_summary(summary)}")
 
     def _reconcile_missing_pending(
         self,
-        open_orders: list[UnifiedOrder],
+        open_ids: set[str],
         *,
         reconcile: Callable[[str, str], UnifiedOrder | None] | None = None,
     ) -> None:
@@ -1130,19 +1126,23 @@ class OrderTracker:
 
         Parameters
         ----------
-        open_orders : list[UnifiedOrder]
-            本次查询到的交易所仍在挂的订单。
+        open_ids : set[str]
+            本次查询到的交易所仍在挂的订单编号。
         reconcile : Callable[[str, str], UnifiedOrder | None] | None
             撤单收尾提供带整轮剩余时间的终态查询。
         """
         if reconcile is None:
             reconcile = terminal_order_reconciler(self.executor)
 
-        open_ids = {order.order_id for order in open_orders}
         with self.lock:
-            missing = [(oid, order.symbol) for oid, order in self.pending_orders.items() if oid not in open_ids]
+            missing = [oid for oid in self.pending_orders if oid not in open_ids]
 
-        for order_id, symbol in missing:
+        for order_id in missing:
+            symbol = self.executor.symbol
+            if isinstance(self.executor.ledger, AccountLedger):
+                self._consume_terminal(symbol, order_id)
+                if order_id not in self.pending_orders:
+                    continue
             try:
                 terminal_order = reconcile(symbol, order_id)
             except Exception as exc:  # noqa: BLE001
@@ -1832,42 +1832,12 @@ class OrderTracker:
     def get_status_summary(self) -> dict[str, int | float]:
         """获取订单状态摘要."""
         with self.lock:
-            all_orders = list(self.completed_orders.values())
-            all_orders.extend(self.pending_orders.values())
-            pending_count = len(self.pending_orders)
-            completed_count = len(self.completed_orders)
-
-        summary: dict[str, int | float] = {
-            "total_orders": len(all_orders),
-            "pending_orders": pending_count,
-            "completed_orders": completed_count,
-            "active_orders": 0,
-            "filled_orders": 0,
-            "canceled_orders": 0,
-            "rejected_orders": 0,
-            "expired_orders": 0,
-            "partially_filled_orders": 0,
-            "filled_volume": 0.0,
-        }
-
-        for order in all_orders:
-            summary["filled_volume"] += order.filled_volume
-            status = order.status
-            if status == OrderStatus.FILLED:
-                summary["filled_orders"] += 1
-            elif status == OrderStatus.CANCELED:
-                summary["canceled_orders"] += 1
-            elif status == OrderStatus.REJECTED:
-                summary["rejected_orders"] += 1
-            elif status == OrderStatus.EXPIRED:
-                summary["expired_orders"] += 1
-            elif status == OrderStatus.PARTIALLY_FILLED:
-                summary["partially_filled_orders"] += 1
-                summary["active_orders"] += 1
-            elif OrderStatus.is_active(status):
-                summary["active_orders"] += 1
-
-        return summary
+            counts, filled = self._scope.summary()
+        keys = (
+            "total_orders", "pending_orders", "completed_orders", "active_orders", "filled_orders",
+            "canceled_orders", "rejected_orders", "expired_orders", "partially_filled_orders",
+        )
+        return {**dict(zip(keys, counts, strict=True)), "filled_volume": filled}
 
     def _format_status_summary(self, summary: dict[str, int | float]) -> str:
         """格式化订单状态摘要."""
@@ -1886,20 +1856,21 @@ class OrderTracker:
         from axile.executor.algorithms.utils.trading import require_position
 
         intent = (buy, target, limit, directional)
-        run = getattr(self.executor, "_account_execution", None)
-        if isinstance(run, str) and isinstance(self.executor.ledger, AccountLedger):
-            self.executor.handle_termination_checkpoint()
-            return self._scope.plan_slice(self.executor.ledger, self.executor.symbol, run, self.start_volume, intent)
+        if isinstance(self.executor.ledger, AccountLedger):
+            with self.executor.execution_book() as (book, run):
+                return self._scope.plan_slice(book, self.executor.symbol, run, self.start_volume, intent)
         return self._scope.plan_simulated_slice(require_position(self.executor), self.start_volume, intent)
 
     def prepare_order(self, current: float, request: tuple, skip: set[str] | None):
-        run = getattr(self.executor, "_account_execution", None)
         # 同一开平腿拆出的后续子单沿用该腿起点，避免已成交子单重复扣减。
-        if not skip and isinstance(run, str) and isinstance(self.executor.ledger, AccountLedger):
-            return self._scope.prepare_live_order(
-                self.executor.ledger, self.executor.symbol, run, self.start_volume, request
-            )
+        if not skip and isinstance(self.executor.ledger, AccountLedger):
+            with self.executor.execution_book() as (book, run):
+                return self._scope.prepare_live_order(book, self.executor.symbol, run, self.start_volume, request)
         return self._scope.prepare_order(self.start_volume, current, request, skip or set())
+
+    def live_outcome(self, start: float, target: float) -> tuple[float, tuple]:
+        with self.executor.execution_book() as (book, run):
+            return self._scope.live_outcome(book, self.executor.symbol, run, start, target)
 
     def position_checkpoint(self, start: float) -> tuple[float | None, list[tuple]]:
         with self.lock:
@@ -1909,9 +1880,9 @@ class OrderTracker:
         """读取订单回报；仓位核对时同时计入已归属本单的成交明细。"""
         with self.lock:
             orders = []
-            for key in (*self.completed_orders, *self.pending_orders):
-                order = decode_order(self._scope.get(key, for_position))
-                order.extra.update(self._annotations.get(key, {}))
+            for row in self._scope.orders(for_position):
+                order = decode_order(row)
+                order.extra.update(self._annotations.get(order.order_id, {}))
                 orders.append(order)
             return orders
 
@@ -1956,6 +1927,7 @@ class OrderTracker:
                 try:
                     if isinstance(self.executor.ledger, AccountLedger):
                         self.executor.refresh_trades(order_id)
+                        self._consume_terminal(self.executor.symbol, order_id)
                         continue
                     else:
                         trades = self.executor.query_trades(order_id)

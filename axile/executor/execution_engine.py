@@ -12,6 +12,7 @@ from dataclasses import dataclass, fields, replace
 from math import isfinite
 from typing import TYPE_CHECKING, cast
 
+from axile.common.order_param_model import OrderParamModel
 from axile.common.serialization import copy_data, from_payload, to_payload
 from axile.domain.execution import (
     ExecutionArtifactType,
@@ -193,7 +194,7 @@ class _PreparedSymbolAlgorithm:
     algorithm_input: AlgorithmInput
     audit_context: AuditContext | None = None
     sizing: TargetSizingDecision | None = None
-    reduction_basis: tuple[TargetVolumeValue, float] | None = None
+    reduction_target: TargetVolumeValue | None = None
 
 
 @dataclass(frozen=True)
@@ -205,7 +206,6 @@ class _PlannedSymbolAlgorithm:
     params: object | None
     trade_rule: TradeRule
     audit_context: AuditContext | None
-    current_volume: float
     final_target_volume: TargetVolumeValue
     sizing: TargetSizingDecision
 
@@ -285,13 +285,6 @@ class ExecutionEngine:
                         position_confirmed=True,
                     )
                 )
-            elif (
-                by_symbol[symbol].expected_volume is None
-                and not by_symbol[symbol].orders
-                and not by_symbol[symbol].trades
-            ):
-                by_symbol[symbol].expected_volume = expected
-                by_symbol[symbol].position_confirmed = True
         output = self._create_standard_output_from_results(standard_input, results)
         self._attach_replay_references(standard_input, output)
         return output
@@ -486,6 +479,7 @@ class ExecutionEngine:
         self._runtime.report_progress("settling")
         merged_results = self._merge_symbol_algorithm_results(results)
         if self._account_snapshot is None:
+            self._owner.ledger.checkpoint_positions()
             merged_results = self._settle_result_positions(merged_results)
         else:
             merged_results = self._reconcile_result_positions(merged_results, self._account_snapshot[0])
@@ -719,24 +713,11 @@ class ExecutionEngine:
         AlgorithmResult
             成功时返回算法结果；失败时返回归一化后的错误结果。
         """
-        reduction = task.reduction_basis
+        reduction = task.reduction_target
         try:
             result = runner()
-            if reduction is not None and result.target_volume != reduction[0]:
-                target, start = reduction
-                summary = (
-                    summarize_outcome(
-                        execution=(self._owner.ledger, task.symbol),
-                        start=start,
-                        final=result.final_volume if result.final_volume is not None else float("nan"),
-                        target=target,
-                        orders=result.orders,
-                        trades=result.trades,
-                    )
-                    if result.success
-                    else {}
-                )
-                result = copy_data(result, update={**summary, "target_volume": target})
+            if reduction is not None and result.target_volume != reduction:
+                result = copy_data(result, update={"target_volume": reduction})
             result.sizing = task.sizing
             conversion = task.sizing.value_conversion if task.sizing is not None else None
             if conversion is not None:
@@ -756,7 +737,7 @@ class ExecutionEngine:
                 status=ExecutionStatus.BLOCKED,
                 reason_code=exc.reason_code,
                 reason_family=ExecutionReasonFamily.ACCOUNT_STATE,
-                target_volume=reduction[0] if reduction is not None else None,
+                target_volume=reduction,
                 sizing=task.sizing,
             )
         except MarketDataUnavailableError as exc:
@@ -767,7 +748,7 @@ class ExecutionEngine:
                 status=ExecutionStatus.BLOCKED,
                 reason_code=exc.reason_code,
                 reason_family=ExecutionReasonFamily.MARKET_RULE,
-                target_volume=reduction[0] if reduction is not None else None,
+                target_volume=reduction,
                 sizing=task.sizing,
             )
         except Exception as exc:
@@ -777,7 +758,7 @@ class ExecutionEngine:
                 symbol=task.symbol,
                 algorithm_name=task.algorithm_name,
                 error=execution_error_message(exc),
-                target_volume=reduction[0] if reduction is not None else None,
+                target_volume=reduction,
                 sizing=task.sizing,
             )
 
@@ -948,12 +929,8 @@ class ExecutionEngine:
                     else None
                 ),
             )
-        current_volume = (
-            sizing.current_quantity
-            if sizing.current_quantity is not None
-            else self._owner.get_current_volume(symbol, account_assets)
-        )
-        sizing.current_quantity = current_volume
+        if sizing.current_quantity is None:
+            sizing.current_quantity = self._owner.get_current_volume(symbol, account_assets)
         trade_rule = dict(standard_input.trade_rules.get(symbol, {}))
         futures_supported = isinstance(self._owner, FuturesCloseRuntimeMixin)
         risk_symbol = standard_input.matches_symbol_control(symbol, standard_input.risk_symbols)
@@ -962,9 +939,9 @@ class ExecutionEngine:
             and _simulation.futures_product(symbol) in standard_input.futures_close_policy.avoid_close_today
             and not risk_symbol
         )
-        close_all_positions = futures_supported and (
-            standard_input.extra.get("close_all_positions") is True or risk_symbol
-        )
+        close_all_positions = (
+            futures_supported or self._owner.order_param_model == OrderParamModel.POSITION_SIDE
+        ) and (standard_input.extra.get("close_all_positions") is True or risk_symbol)
         avoid_close_today = avoid_close_today and not close_all_positions
         trade_rule.pop("avoid_close_today", None)
         if avoid_close_today:
@@ -977,7 +954,6 @@ class ExecutionEngine:
             params=resolved_algorithm.get("params"),
             trade_rule=trade_rule,
             audit_context=self._build_symbol_audit_context(standard_input, symbol, algorithm_name),
-            current_volume=current_volume,
             final_target_volume=target_volume,
             sizing=sizing,
         )
@@ -1112,13 +1088,14 @@ class ExecutionEngine:
         ]
 
     def _classify_symbol_dispatch_phases(self, plan: _PlannedSymbolAlgorithm) -> _DispatchDecision:
+        clear = plan.trade_rule.get("close_all_positions") is True
         futures = isinstance(self._owner, FuturesCloseRuntimeMixin)
         return _DispatchDecision(
             *self._owner.ledger.dispatch(
                 plan.symbol,
                 plan.final_target_volume,
-                futures and plan.trade_rule.get("avoid_close_today") is True,
-                futures and plan.trade_rule.get("close_all_positions") is True,
+                futures and (clear or plan.trade_rule.get("avoid_close_today") is True),
+                clear,
             )
         )
 
@@ -1232,7 +1209,7 @@ class ExecutionEngine:
         if executable_target is None:
             return blocked("当前可平数量为 0，跳过平仓", "COMMON.NO_AVAILABLE_POSITION", current)
         command = replace(task.algorithm_input, target_volume=executable_target)
-        return replace(task, algorithm_input=command, reduction_basis=(target, current))
+        return replace(task, algorithm_input=command, reduction_target=target)
 
     def _run_phase_two_dispatch(
         self,
@@ -1251,11 +1228,11 @@ class ExecutionEngine:
             phase_one_results[:] = self._confirm_reduction_positions(phase_one_results)
             assert self._account_snapshot is not None
             assets, snapshot_error = self._account_snapshot
-        if not self._owner.ledger.ready_for_opening():
-            snapshot_error = snapshot_error or "减仓成交已确认，持仓尚待核对，已阻断后续开仓"
-        # 账本决定持仓是否达标，算法显式拒绝和调度异常仍有独立的停止语义。
+        # 算法只提供显式的调度停止信号。仓位、成交与目标由账本判定。
         stopped = any(row.reason_code != TARGET_NOT_REACHED and not row.success for row in phase_one_results)
-        if snapshot_error or stopped:
+        if snapshot_error or not self._owner.ledger.ready_for_opening(stopped):
+            if not stopped:
+                snapshot_error = snapshot_error or "减仓成交已确认，持仓尚待核对，已阻断后续开仓"
             return self._build_blocked_phase_two_results(
                 dispatch_phases.phase_two_plans,
                 account_assets=assets,
@@ -1331,28 +1308,27 @@ class ExecutionEngine:
     ) -> list[AlgorithmResult]:
         """分别保存交易结论与持仓核对事实，真实执行错误保持原样。"""
         ledger = self._owner.ledger
-        if is_degraded_snapshot_source(assets.source):
-            return self._mark_positions_unconfirmed(results, ledger.checkpoint_positions())
+        degraded = is_degraded_snapshot_source(assets.source)
         reconciled = []
-        outcomes = ledger.finish_phase([row.symbol for row in results])
+        outcomes = ledger.finish_phase([row.symbol for row in results], degraded)
         for result, (final, settlement) in zip(results, outcomes, strict=True):
             expected, confirmed = settlement[:2]
-            if not isfinite(final) or normal_session_skip(result):
+            if normal_session_skip(result):
                 reconciled.append(result)
                 continue
             values = {name: getattr(result, name) for name in (item.name for item in fields(AlgorithmResult))}
             values.update(final_volume=final, account_assets=assets)
             values.update(expected_volume=expected, position_confirmed=confirmed)
-            if confirmed is False:
+            if confirmed is False or not isfinite(final):
                 values["final_volume"] = None
-            if result.target_volume is not None and (
+            if result.target_volume is not None and (isfinite(final) or expected is not None) and (
                 result.reason_code == TARGET_NOT_REACHED
-                or result.status == ExecutionStatus.SUCCEEDED and not result.error
+                or result.status in {ExecutionStatus.SUCCEEDED, ExecutionStatus.NOOP} and not result.error
             ):
                 values.update(
                     summarize_outcome(
                         settlement=settlement,
-                        start=result.start_volume if result.start_volume is not None else float("nan"),
+                        start=result.start_volume if result.start_volume is not None else final,
                         final=final,
                         target=result.target_volume,
                         orders=result.orders,

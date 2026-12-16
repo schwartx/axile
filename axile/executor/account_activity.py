@@ -17,19 +17,14 @@ class ActivityAdapter:
     def __init__(self, ledger: AccountLedger) -> None:
         self._ledger = ledger
 
-    @property
-    def version(self) -> int:
-        return self._ledger.activity_version
-
     def observe_order(self, order: UnifiedOrder) -> None:
         self._ledger.observe_order(order_row(order))
 
     def observe_trade(self, trade: TradeRecord, *, historical: bool = False) -> None:
         self._ledger.observe_trade(trade_row(trade), historical)
 
-    def reconcile_trades(self, rows: list[TradeRecord], symbol: str, order_id: str, since: int) -> list[TradeRecord]:
-        trades = self._ledger.reconcile_trades([trade_row(t) for t in rows], (symbol, order_id), since)
-        return [decode_trade(row) for row in trades]
+    def order_trades(self, symbol: str, order_id: str) -> list[TradeRecord]:
+        return [decode_trade(row) for row in self._ledger.order_trades((symbol, order_id))]
 
     def enrich_order(self, order: UnifiedOrder) -> UnifiedOrder:
         return decode_order(self._ledger.enrich_order(order_row(order)))

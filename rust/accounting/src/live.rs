@@ -192,8 +192,8 @@ impl LiveLedger {
         let different = self.markets.get(symbol) != Some(&market);
         if different {
             self.markets.insert(symbol.into(), market);
+            self.dirty(symbol, true);
         }
-        self.dirty(symbol, different);
     }
     pub(crate) fn dirty(&mut self, symbol: &str, reprice: bool) {
         if let Some(indices) = self.by_symbol.get(symbol) {

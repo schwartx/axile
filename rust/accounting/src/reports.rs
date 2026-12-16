@@ -18,9 +18,7 @@ fn receipt(order: String, qty: f64, price: f64, delivered: bool) -> Shared<Trade
     })
 }
 
-fn same(a: f64, b: f64) -> bool {
-    (a - b).abs() <= f64::EPSILON * 16. * a.abs().max(b.abs())
-}
+use crate::execution::same_fill as same;
 
 #[derive(Default, PartialEq, Eq, Clone, Copy)]
 pub enum Status {
@@ -45,7 +43,7 @@ impl Order {
     }
     pub(crate) fn frozen(&self) -> f64 {
         if self.status() == Status::Active && self.close.is_some() {
-            (self.fields.2 - self.effective()).max(0.)
+            self.remaining()
         } else {
             0.
         }
@@ -57,7 +55,7 @@ impl Order {
 
     fn replacement(&self) -> Option<(f64, f64)> {
         (self.submitted && self.status() == Status::Canceled && self.aligned())
-            .then_some((self.fields.5, self.fields.2 - self.fields.5 - self.replaced))
+            .then_some((self.effective(), (self.remaining() - self.replaced).max(0.)))
     }
 }
 
@@ -237,6 +235,49 @@ impl Account {
         }
         entity
     }
+    // 同一 SDK 委托的交易所编号可能先于客户端编号到达。转移索引和成交引用，不再次记账。
+    pub(crate) fn bind_alias(&mut self, old: &OrderKey, key: &OrderKey) -> crate::resident::LedgerResult<()> {
+        if old == key {
+            return Ok(());
+        }
+        if self.unbound.contains_key(old) {
+            self.entity(old);
+        }
+        let Some(source) = self.orders.remove(old) else {
+            return Ok(());
+        };
+        if let Some(target) = self.orders.get(key) {
+            let mut from = source.write();
+            let mut to = target.write();
+            if from.reported && to.reported && (from.frozen() > 0. || to.frozen() > 0.) {
+                drop(to);
+                drop(from);
+                self.orders.insert(old.clone(), source);
+                self.invalidate();
+                return Err(crate::resident::runtime("同一委托出现两份冻结，需重新核对"));
+            }
+            if (from.reported && !to.reported) || (from.terminal() && !to.terminal()) || from.fields.5 > to.fields.5 {
+                to.fields = std::mem::take(&mut from.fields);
+                to.extra = std::mem::take(&mut from.extra);
+                to.close = from.close;
+                to.reported = from.reported;
+                to.revision += 1;
+            }
+            for (id, t) in from.fills.drain(..) {
+                t.write().fields.0.clone_from(&key.1);
+                if id.3.is_empty() || !to.fills.iter().any(|(k, _)| *k == id) {
+                    to.attach(id, t);
+                }
+            }
+        } else {
+            for (_, trade) in &source.read().fills {
+                trade.write().fields.0.clone_from(&key.1);
+            }
+            self.orders.insert(key.clone(), source);
+        }
+        Ok(())
+    }
+
     // 发送回执无法确认冻结或成交。原生预留的数量只能由正式回报核对。
     pub(crate) fn observe_submission(&mut self, key: &OrderKey, order: Order, submitted: bool) -> bool {
         let native = self.orders.contains_key(key);
@@ -305,7 +346,7 @@ impl Account {
         if !volume.is_finite()
             || !filled.is_finite()
             || filled < 0.
-            || filled + order.replaced > volume
+            || (filled + order.replaced > volume && !same(filled + order.replaced, volume))
             || (order.submitted && volume != order.fields.2 && status != Status::Closed)
         {
             self.invalid = true;

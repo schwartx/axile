@@ -132,8 +132,7 @@ def _build_gm_trade_id(
         return str(exec_id)
 
     identity_payload = {
-        "cl_ord_id": str(cl_ord_id or ""),
-        "exchange_order_id": str(exchange_order_id or ""),
+        "order_id": str(exchange_order_id or cl_ord_id or ""),
         "symbol": str(symbol or ""),
         "trade_time": str(trade_time or ""),
         "trade_volume": float(trade_volume),

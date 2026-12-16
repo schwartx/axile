@@ -7,6 +7,8 @@ pub type WalletKey = (String, Option<bool>);
 
 #[derive(Default)]
 pub(crate) struct Wallet {
+    // 原币绝对余额与该币种最后一次推送时间。账本余额另含抵押折算。
+    pub(crate) balances: HashMap<String, (f64, i64)>,
     pub(crate) latest: HashMap<WalletKey, i64>,
     // 余额按结算币种和交易时间覆盖逐笔实现盈亏。缺成本时沿用未知值直到余额确认。
     pub(crate) unsettled: HashMap<(String, i64), Option<f64>>,
@@ -16,7 +18,7 @@ pub(crate) struct Wallet {
 }
 
 impl Wallet {
-    fn stale(&self, key: &WalletKey, time: i64) -> bool {
+    pub(crate) fn stale(&self, key: &WalletKey, time: i64) -> bool {
         self.latest.get(key).is_some_and(|last| time < *last)
             || self.projected_at.get(key).is_some_and(|last| time < *last)
     }
@@ -85,23 +87,16 @@ impl LiveLedger {
         &mut self,
         balance: f64,
         changes: Vec<WalletRow>,
-        timestamp: Option<i64>,
-    ) -> bool {
-        if timestamp.is_some_and(|time| {
-            changes
-                .iter()
-                .any(|(s, side, ..)| self.wallet.stale(&(s.clone(), *side), time))
-        }) {
-            return false;
-        }
+        update: Option<(i64, bool)>,
+    ) {
         self.book.balance = balance;
         self.cache.clear();
         for (symbol, side, amount, entry, rate) in changes {
             let key = (symbol, side);
             let index = self.wallet_leg(&key);
-            if let Some(time) = timestamp {
+            if let Some((time, order)) = update {
                 let delta = amount - self.wallet_amount(index);
-                if delta.abs() > 1e-12 {
+                if order && delta.abs() > 1e-12 {
                     *self.wallet.ahead.entry((key.clone(), time)).or_default() += delta;
                 }
                 self.wallet.projected_at.remove(&key);
@@ -109,7 +104,6 @@ impl LiveLedger {
             }
             self.set_wallet_leg(index, key.0, amount, entry, rate);
         }
-        true
     }
 
     pub(crate) fn wallet_baseline(
@@ -190,7 +184,7 @@ impl LiveLedger {
         } else if old * change > 0. {
             basis.map(|v| (old * v + change * price) / next)
         } else {
-            if rate > 0. {
+            if rate > 0. && self.wallet.balances.get(&asset).is_none_or(|b| b.1 < time) {
                 let profit = self.wallet.unsettled.entry((asset, time)).or_insert(Some(0.));
                 *profit = (*profit).zip(basis).map(|(sum, v)| {
                     sum + old.signum() * old.abs().min(change.abs()) * (price - v) * rate

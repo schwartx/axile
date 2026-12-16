@@ -42,7 +42,7 @@ class FuturesCloseRuntimeMixin:
         executor = cast("ExecutorProtocol", session)
         start = self.ledger.start_futures(symbol, target, clear, protect)
         results: list[AlgorithmResult] = []
-        final_net, reached, leg = self.ledger.futures_step(symbol, False)
+        leg = self.ledger.futures_step(symbol, False)
         query_error = None
         while leg is not None:
             session.handle_termination_checkpoint()
@@ -52,9 +52,7 @@ class FuturesCloseRuntimeMixin:
             if not result.success and result.reason_code != TARGET_NOT_REACHED:
                 break
             try:
-                if session.get_pending_orders():
-                    raise ValueError("挂单尚未收敛，停止后续下单")
-                final_net, reached, leg = self.ledger.futures_step(symbol, True)
+                leg = self.ledger.futures_step(symbol, True)
             except (ExecutionTerminated, MemoryError):
                 raise
             except Exception as exc:
@@ -65,15 +63,8 @@ class FuturesCloseRuntimeMixin:
         if not results:
             results.append(algorithm(executor, algorithm_input))
         last = results[-1]
-        try:
-            final_net, reached, _ = self.ledger.futures_step(symbol, False)
-        except (ExecutionTerminated, MemoryError):
-            raise
-        except Exception as exc:
-            if getattr(exc, "requires_session_recovery", False):
-                raise
-            final_net, reached = float("nan"), False
-            query_error = query_error or execution_error_message(exc, "最终持仓查询")
+        final_net, _, settlement = self.ledger.execution_outcome(symbol)
+        reached = settlement[5]
         orders = [order for result in results for order in result.orders]
         trades = [trade for result in results for trade in result.trades]
         blocked = last.status == ExecutionStatus.BLOCKED and not query_error
@@ -88,7 +79,7 @@ class FuturesCloseRuntimeMixin:
             target,
             orders,
             trades,
-            execution=(self.ledger, symbol),
+            settlement=settlement,
             explicit_error=None if blocked else error,
             explicit_blocked_error=last.error if blocked else None,
             target_reached=reached,

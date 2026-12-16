@@ -55,7 +55,7 @@ def estimate_last(
         "projected": projected,
         "expired": expired,
         "reconciling": reconciling,
-        "positions": [_position(row, *selected[row[0]], stock) for _, row in rows if row[2][0] > 0],
+        "positions": [_position(row, *selected[row[0]], stock) for _, row in rows],
     }
 
 

@@ -769,14 +769,16 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
     ) -> UnifiedOrder | None:
         """读取 SDK 订单真实终态；缺失订单保持未知。"""
         runtime = self._require_runtime()
+        watermark = self.account_orders.begin_sync()
         rows = self._query_order_rows(timeout=timeout)
         for row in rows:
             order = order_to_unified(row, runtime.resolver)
             if order.order_id == order_id and order.symbol == symbol and order.is_completed():
-                if not self.account_orders.apply(order, queried=True):
-                    return self.account_orders.terminal_order(symbol, order_id)
-                self._terminal_audit.emit(order)
-                return order
+                self.account_orders.apply(order, queried=True, watermark=watermark)
+                terminal = self.account_orders.terminal_order(symbol, order_id)
+                if terminal is not None:
+                    self._terminal_audit.emit(terminal)
+                return terminal
         return None
 
     @override
@@ -946,14 +948,22 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
         elif kind == "orders.reset":
             watermark = self.account_orders.begin_sync()
             rows = cast(list[dict[str, object]], row["rows"])
-            orders = [order_to_unified(value, runtime.resolver) for value in rows]
-            accepted = self.account_orders.replace(orders, watermark, drop_missing=True)
+            try:
+                orders = [order_to_unified(value, runtime.resolver) for value in rows]
+                accepted = self.account_orders.replace(orders, watermark, drop_missing=True)
+            except (ValueError, TypeError, KeyError, RuntimeError):
+                self.account_orders.invalidate("天勤委托截面不完整，等待重新同步")
+                raise
             changed = set(cast(list[int], row["changed"]))
+            # 重连可重试未交付的终态，但旧截面不能覆盖已接纳的回报。
+            for order in orders:
+                if order.is_completed():
+                    terminal = self.account_orders.terminal_order(order.symbol, order.order_id)
+                    if terminal is not None:
+                        self._terminal_audit.emit(terminal)
             for index in accepted:
-                order = orders[index]
-                self._terminal_audit.emit(order)
                 if index in changed:
-                    self._dispatch(self._order_callbacks, order)
+                    self._dispatch(self._order_callbacks, orders[index])
         elif kind == "trade":
             trade = trade_to_unified(row, runtime.resolver)
             if self.record_trade(trade):

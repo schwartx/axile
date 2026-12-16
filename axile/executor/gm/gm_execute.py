@@ -185,8 +185,7 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
         if connect:
             self._initialize_connection(account_config)
         dispatcher = self._callback_dispatcher
-        dispatcher.register_order_observer(self.account_orders.apply)
-        dispatcher.register_order_observer(self._audit_terminal_order)
+        dispatcher.register_order_observer(self._accept_order)
 
     def _normalize_symbol(self, symbol: str) -> str:
         """将 GM 或 Tushare A 股代码统一为 Tushare 格式."""
@@ -735,11 +734,25 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
             context.equity.frame = None
         return assets
 
+    def _identify[T: (UnifiedOrder, TradeRecord)](self, row: T) -> T:
+        client = str(row.extra.get("cl_ord_id") or "")
+        exchange = str(row.extra.get("exchange_order_id") or "")
+        if exchange:
+            row.order_id = self.ledger.gm_order_id(row.symbol, client, exchange)
+        elif client:
+            row.order_id = client
+        return row
+
+    def _accept_order(self, order: UnifiedOrder) -> None:
+        if order.extra.get("account_id") == self.account_id:
+            if self.account_orders.apply(self._identify(order)):
+                self._audit_terminal_order(order)
+
     def record_trade(self, trade: TradeRecord) -> bool:
         """股票买入记今仓并冻结，执行期间以账本可卖量为准。"""
         if trade.extra.get("account_id") != self.account_id:
             return False
-        return self.account_orders.trade(trade, _gm_fill_side(trade), 1.0, freeze_open=True, require_close_split=False)
+        return self.account_orders.trade(self._identify(trade), _gm_fill_side(trade), 1.0, freeze_open=True, require_close_split=False)
 
     def market_data_error(self, quote, *, purpose="order", now=None):
         """竞价行情必须来自本交易日、本阶段，再检查公共时效和所需价格。"""
@@ -797,7 +810,7 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
         if not query_account_id:
             return []
         return [
-            convert_gm_order_to_unified(order)
+            self._identify(convert_gm_order_to_unified(order))
             for order in cast(
                 "list[dict[str, Any]]",
                 self._call_bridge("get_unfinished_orders", account_id=self.account_id, timeout=10.0),
@@ -811,7 +824,7 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
         if not query_account_id:
             return []
         return [
-            converted
+            self._identify(converted)
             for trade in cast(
                 "list[dict[str, Any]]",
                 self._call_bridge("get_execution_reports", account_id=self.account_id, timeout=timeout),
@@ -826,7 +839,7 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
         if not query_account_id:
             return []
         return [
-            convert_gm_order_to_unified(order)
+            self._identify(convert_gm_order_to_unified(order))
             for order in cast(
                 "list[dict[str, Any]]",
                 self._call_bridge("get_orders", account_id=self.account_id, timeout=timeout),
@@ -1004,7 +1017,7 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
             f"委托已提交，返回临时订单视图: "
             f"order_id={provisional_order.order_id}, symbol={symbol}, status={provisional_order.status}"
         )
-        return provisional_order
+        return self._identify(provisional_order)
 
     def _ensure_gm_sell_close_supported(self, symbol: str, requested_volume: int) -> None:
         """校验 GM A 股卖平单不会越过当前可平多头数量."""
@@ -1038,12 +1051,14 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
 
     def reconcile_terminal_order(self, symbol: str, order_id: str) -> UnifiedOrder | None:
         """按完整订单身份核实实际终态，不以挂单列表缺失代替撤单回报。"""
+        watermark = self.account_orders.begin_sync()
         for order in self._query_order_records():
             if order.order_id == order_id and order.symbol == symbol and order.is_completed():
-                if not self.account_orders.apply(order, queried=True):
-                    return self.account_orders.terminal_order(symbol, order_id)
-                self._audit_terminal_order(order)
-                return order
+                self.account_orders.apply(order, queried=True, watermark=watermark)
+                terminal = self.account_orders.terminal_order(symbol, order_id)
+                if terminal is not None:
+                    self._audit_terminal_order(terminal)
+                return terminal
         return None
 
     def _get_pending_orders_impl(self, symbol: str | None = None) -> list[UnifiedOrder]:
@@ -1184,11 +1199,11 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
         provisional_order.extra.update(
             {
                 "cl_ord_id": cl_ord_id,
-                "exchange_order_id": None,
+                "exchange_order_id": result[0].get("order_id"),
                 "gm_symbol": GM_SYMBOL_RESOLVER.to_gm(symbol),
             }
         )
-        return provisional_order
+        return self._identify(provisional_order)
 
     # ==================== 重写父类方法 ====================
 

@@ -16,11 +16,9 @@ pub struct Channels {
     ambiguous: HashSet<Identity>,
     // 按完整身份保留待关联的 SDK 行和回执，绑定层负责解释原生对象。
     // 保留首次到达顺序，重复查询不能把已有成交移到队尾。
-    unresolved: Vec<(Identity, Identity, Payload)>,
+    unresolved: Vec<(crate::session::FillKey, Identity, Payload)>,
     // 上次落盘的回执和本连接是否重新观测到它，跨连接不能沿用旧确认。
     restored: HashMap<String, (Payload, bool)>,
-    wallet: HashMap<String, f64>,
-    pub timestamp: i64,
     pub prices: HashMap<String, crate::valuation::CtpMarket>,
     pub stock_ticks: HashMap<String, (f64, f64, String)>,
     pub marks: HashMap<String, (f64, i64)>,
@@ -57,18 +55,26 @@ impl Channels {
             self.ambiguous.contains(key),
         )
     }
-    pub fn hold(&mut self, key: Identity, order: Identity, row: Payload) {
-        if !self.unresolved.iter().any(|(id, _, _)| id == &key) {
-            self.unresolved.push((key, order, row));
+    pub fn hold(&mut self, key: crate::session::FillKey, order: Identity, row: Payload) {
+        if let Some((_, old, payload)) = self.unresolved.iter_mut().find(|(id, _, _)| id == &key) {
+            if old.2.is_empty() && !order.2.is_empty() {
+                *old = order;
+                *payload = row;
+            } else if !order.2.is_empty() && *old != order {
+                self.ambiguous.insert(old.clone());
+                self.ambiguous.insert(order);
+            }
+            return;
         }
+        self.unresolved.push((key, order, row));
     }
-    pub fn ready_trades(&self) -> impl Iterator<Item = (&Payload, &String)> {
-        self.unresolved.iter().filter_map(|(_, order, row)| {
-            self.exchange.get(order).filter(|_| !self.ambiguous.contains(order)).map(|id| (row, id))
+    pub fn ready_trades<'a>(&'a self, day: &'a str) -> impl Iterator<Item = (&'a Payload, &'a String)> {
+        self.unresolved.iter().filter_map(move |(_, order, row)| {
+            self.exchange.get(order).filter(|_| order.0 == day && !self.ambiguous.contains(order)).map(|id| (row, id))
         })
     }
-    pub fn release(&mut self, day: &str, exchange: &str, trade: &str) {
-        self.unresolved.retain(|(k, _, _)| k.0 != day || k.1 != exchange || k.2 != trade);
+    pub fn release(&mut self, key: &crate::session::FillKey) {
+        self.unresolved.retain(|(k, _, _)| k != key);
     }
     pub fn blocked(&self) -> bool {
         self.restored.values().any(|(_, reported)| !reported)
@@ -132,9 +138,12 @@ impl Resident {
         let installed =
             self.sync_wallet(balance, rows, Some(cash), None, Some(times), Some(revision))?;
         if installed.is_some() {
-            self.account.live.as_mut().unwrap().wallet.snapshot_equity = cash.0;
-            self.channels.wallet = wallet;
-            self.channels.timestamp = 0;
+            let state = &mut self.account.live.as_mut().unwrap().wallet;
+            state.snapshot_equity = cash.0;
+            state.balances = wallet.into_iter().map(|(asset, value)| {
+                let time = state.balances.get(&asset).map_or(0, |b| b.1);
+                (asset, (value, time))
+            }).collect();
         }
         Ok(installed)
     }
@@ -145,32 +154,36 @@ impl Resident {
         time: i64,
         order: bool,
     ) -> LedgerResult<bool> {
-        if time < self.channels.timestamp {
-            return Ok(false);
-        }
-        let mut balance = self
-            .account
-            .live
-            .as_ref()
-            .ok_or_else(|| invalid("钱包尚未同步"))?
-            .book()
-            .balance;
-        for (asset, value, rate) in &updates {
-            let delta = *value - self.channels.wallet.get(asset).copied().unwrap_or_default();
-            if delta != 0. {
+        let live = self.account.live.as_ref().ok_or_else(|| invalid("钱包尚未同步"))?;
+        let mut balance = live.book().balance;
+        let mut accepted = Vec::new();
+        for (asset, value, rate) in updates {
+            let (old, last) = live.wallet.balances.get(&asset).copied().unwrap_or_default();
+            if time < last {
+                continue;
+            }
+            if value != old {
                 if !matches!(asset.as_str(), "USDT" | "USDC") {
                     return Err(invalid("抵押资产变动待核对"));
                 }
-                balance += delta * rate.ok_or_else(|| invalid("缺少折算价格"))?;
+                balance += (value - old) * rate.ok_or_else(|| invalid("缺少折算价格"))?;
             }
+            accepted.push((asset, value));
         }
-        self.sync_wallet(balance, positions, None, order.then_some(time), None, None)?;
+        // 同一个推送可以包含新余额和过时的持仓，分别按资产、品种及持仓侧判断。
+        let changes: Vec<_> = positions.into_iter().filter(|(s, side, ..)| {
+            !live.wallet.stale(&(s.clone(), *side), time)
+        }).collect();
+        if accepted.is_empty() && changes.is_empty() {
+            return Ok(false);
+        }
+        self.sync_wallet(balance, changes, None, Some((time, order)), None, None)?;
         let live = self.account.live.as_mut().unwrap();
-        for (asset, value, _) in updates {
+        for (asset, value) in accepted {
             live.wallet.unsettled.retain(|(currency, stamp), _| currency != &asset || *stamp > time);
-            self.channels.wallet.insert(asset, value);
+            live.wallet.balances.insert(asset, (value, time));
         }
-        self.channels.timestamp = time;
+        live.projected = true;
         Ok(true)
     }
 }
@@ -178,43 +191,60 @@ impl Resident {
 // 审计线程可在断开后排空，保留本连接的归属。Python 仅持有对应 sink 和序号生成器。
 pub type Origin = (String, i64, String, Option<String>);
 #[derive(Default)]
+pub struct Delivery {
+    pending: Vec<f64>,
+    written: Option<f64>,
+}
+
+impl Delivery {
+    pub fn claim(&mut self, filled: f64) -> bool {
+        if self.written.is_some_and(|q| q >= filled) || self.pending.iter().any(|q| *q >= filled) {
+            return false;
+        }
+        self.pending.push(filled);
+        true
+    }
+    pub fn finish(&mut self, filled: f64, written: bool) {
+        self.pending.retain(|q| *q != filled);
+        if written {
+            self.written = Some(self.written.map_or(filled, |q| q.max(filled)));
+        }
+    }
+}
+
+#[derive(Default)]
 pub struct Audit {
     pub origins: HashMap<String, Origin>,
-    pub pending: HashMap<String, f64>,
-    written: HashMap<String, f64>,
+    deliveries: HashMap<String, Delivery>,
 }
 impl Audit {
     pub fn register(&mut self, id: String, origin: Origin) {
-        self.written.remove(&id);
+        self.deliveries.remove(&id);
         self.origins.insert(id, origin);
     }
     pub fn discard(&mut self, id: &str) {
-        self.written.remove(id);
+        self.deliveries.remove(id);
         self.origins.remove(id);
+    }
+    pub fn idle(&self) -> bool {
+        self.deliveries.values().all(|delivery| delivery.pending.is_empty())
     }
     pub fn enqueue(&mut self, id: String, symbol: &str, filled: f64) -> bool {
         let Some(origin) = self.origins.get(&id) else {
             return false;
         };
-        if origin.3.as_deref().is_some_and(|s| s != symbol)
-            || self.pending.get(&id).is_some_and(|q| filled <= *q)
-            || self.written.get(&id).is_some_and(|q| filled <= *q)
-        {
+        if origin.3.as_deref().is_some_and(|s| s != symbol) {
             return false;
         }
-        self.pending.insert(id, filled);
-        true
+        self.deliveries.entry(id).or_default().claim(filled)
     }
     pub fn finish(&mut self, id: String, filled: f64, volume: f64, written: bool) -> bool {
-        if self.pending.get(&id) == Some(&filled) {
-            self.pending.remove(&id);
+        if let Some(delivery) = self.deliveries.get_mut(&id) {
+            delivery.finish(filled, written);
         }
         if written && filled >= volume {
             self.discard(&id);
             return true;
-        }
-        if written {
-            self.written.insert(id, filled);
         }
         false
     }

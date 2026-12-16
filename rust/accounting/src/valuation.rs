@@ -11,7 +11,6 @@ pub type WalletView<'a> = (
     Updates<'a>,
     (f64, f64),
     bool,
-    bool,
     HashMap<String, (f64, i64)>,
 );
 
@@ -68,12 +67,8 @@ impl Resident {
             let m = markets.entry(symbol.clone()).or_default();
             let previous = m.quote();
             if let Some(q) = quote.filter(|q| {
-                valid
-                    && (fresh
-                        || (closed
-                            && q.1 > 0.
-                            && q.1 <= limit
-                            && m.last.as_ref().is_none_or(|p| q.1 >= p.1)))
+                valid && (fresh || (closed && q.1 > 0. && q.1 <= limit))
+                    && m.last.as_ref().is_none_or(|p| q.1 >= p.1)
             }) {
                 m.last = Some(q);
             }
@@ -93,6 +88,9 @@ impl Resident {
             true,
             |s, _| markets.get(s).map(CtpMarket::quote).unwrap_or_default(),
             |i, leg, mark| {
+                if leg.position.qty == 0. {
+                    return;
+                }
                 if let Some(p) = markets
                     .get(&leg.symbol)
                     .filter(|m| m.enabled)
@@ -160,7 +158,6 @@ impl Resident {
             (equity, rows, expired, projected),
             cash,
             pending,
-            self.channels.timestamp != 0,
             selected,
         )))
     }

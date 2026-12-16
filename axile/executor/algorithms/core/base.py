@@ -23,6 +23,8 @@ from axile.executor.models.unified_order import OrderDirection, OrderType, Trade
 from axile.executor.models.unified_price import UnifiedPriceData
 
 if TYPE_CHECKING:
+    from contextlib import AbstractContextManager
+
     from axile.server._native._simulation import AccountLedger
 
 
@@ -122,6 +124,10 @@ class ExecutorProtocol(Protocol):
         """按账户规则和渠道能力生成当前合约的平仓计划。"""
         ...
 
+    def execution_book(self) -> "AbstractContextManager[tuple[AccountLedger, str]]":
+        """返回渠道保护下的账户账本与执行身份。"""
+        ...
+
     def read_position(self) -> PositionQuantities | None:
         """读取当前合约的持仓数量，未确认时不能下单。"""
         ...
@@ -144,6 +150,8 @@ class ExecutorProtocol(Protocol):
     def get_pending_orders(self) -> list[UnifiedOrder]:
         """获取未完成订单."""
         ...
+
+    def refresh_pending_orders(self) -> None: ...
 
     def refresh_trades(self, order_id: str) -> None: ...
 

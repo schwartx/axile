@@ -29,7 +29,7 @@ def broker():
     )
     trade = SimpleNamespace(**identity, TradeID="T1", Volume=1, Price=9000)
     try:
-        executor._remember_order(order)
+        executor._associate_order(executor._convert_order(order))
         yield SimpleNamespace(executor=executor, order=order, trade=trade)
     finally:
         executor.close()
@@ -59,7 +59,7 @@ def test_trade_before_order_is_retained_blocks_new_orders_and_replayed_once(brok
     executor._on_trade(trade)
     executor._on_trade(trade)
     assert not received
-    assert len(executor.ledger.ctp_waiting()) == 1
+    assert executor.ledger.ctp_blocked()
     with pytest.raises(CtpRequestError, match="未归属"):
         executor._require_new_order_ready()
     executor._on_order(changed(broker.order, OrderSysID="late", OrderRef="11"))
@@ -73,10 +73,10 @@ def test_trade_before_order_is_retained_blocks_new_orders_and_replayed_once(brok
 def test_ambiguous_mapping_cannot_overwrite_previous_identity(broker):
     executor = broker.executor
     with pytest.raises(CtpRequestError, match="歧义"):
-        executor._remember_order(changed(broker.order, SessionID=9))
+        executor._associate_order(executor._convert_order(changed(broker.order, SessionID=9)))
     with pytest.raises(CtpRequestError, match="唯一"):
         executor._convert_trade(broker.trade)
-    assert len(executor.ledger.ctp_waiting()) == 1
+    assert executor.ledger.ctp_blocked()
     with pytest.raises(CtpRequestError, match="歧义"):
         executor._require_new_order_ready()
 

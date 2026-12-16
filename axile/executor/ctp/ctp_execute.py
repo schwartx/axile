@@ -117,7 +117,6 @@ from axile.executor.models.execution_result import (
     TargetSizingStatus,
 )
 from axile.executor.models.unified_account_assets import (
-    PositionQuantities,
     UnifiedAccountAssets,
     is_degraded_snapshot_source,
 )
@@ -1559,7 +1558,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         )
         converted_orders = []
         for row in orders:
-            converted_orders.append(self._remember_order(row))
+            converted_orders.append(self._convert_order(row))
             self._catalog_progress("对账记录", throttled=True)
         self.connection_records["query_orders"] = orders
         connection_monitor(self).step("query_orders", "passed", step_details(self, "query_orders"))
@@ -1605,19 +1604,20 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             self._catalog_progress("对账记录", throttled=True)
         return rows
 
-    def _remember_order(self, row):
-        """保存柜台原始会话键及交易所键，供成交和撤单恢复使用。"""
+    def _convert_order(self, row):
+        """校验交易日。普通查询的关联索引由水位过滤后的接纳路径更新。"""
         day = str(getattr(row, "TradingDay", "") or "")
         if day and day != self._trading_day:
             raise CtpRequestError("订单交易日与当前 CTP 会话不一致")
-        order = order_to_unified(
+        return order_to_unified(
             row, trading_day=self._trading_day, front_id=self._front_id, session_id=self._session_id
         )
+
+    def _associate_order(self, order):
         with self._lock:
             key = (self._trading_day, order.extra.get("exchange_id"), order.extra.get("order_sys_id"))
             if all(key) and not self.ledger.ctp_associate(key, order.order_id):
                 raise CtpRequestError(f"CTP 订单关联有歧义: {key}")
-        return order
 
     def _trade_order_key(self, row):
         return (
@@ -1634,9 +1634,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             replay_capture.capture(
                 self, "/trade", lambda: replay_capture.trade(self, row, source=source), receipt=receipt
             )
-        day = str(getattr(row, "TradingDay", "") or "")
-        if day and day != self._trading_day:
-            raise CtpRequestError("成交交易日与当前 CTP 会话不一致")
+        self._trade_identity(row)
         key = self._trade_order_key(row)
         with self._lock:
             order_id, ambiguous = self.ledger.ctp_resolve(key)
@@ -1666,11 +1664,6 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
     def _check_trading_time(self) -> bool:
         """市场缝用钟判断；盘中品种时段仍由 CTP 编排器负责。"""
         return is_within_possible_china_futures_session(datetime.now(_SHANGHAI))
-
-    @override
-    def _reset_execution_state(self, standard_input: UnifiedStandardInput) -> None:
-        super()._reset_execution_state(standard_input)
-        self.ledger.clear_pending_positions()
 
     @override
     def _execution_engine(self) -> ExecutionEngine:
@@ -2000,11 +1993,6 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             except RuntimeError as exc:
                 self.ledger.invalidate()
                 raise CtpSessionRecoveryRequired(str(exc)) from exc
-
-    @override
-    def read_execution_position(self, execution: str | None, symbol: str) -> PositionQuantities | None:
-        with self._execution_book(execution) as book:
-            return book.read_position(symbol, execution)
 
     @override
     def read_execution_assets(
@@ -2490,16 +2478,16 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
                 self, "/order", lambda: replay_capture.order(row, source="ctp.order_return"), receipt=receipt
             )
             try:
-                o = self._remember_order(row)
-                accepted = self.account_orders.apply(o)
+                o = self._convert_order(row)
+                if not self.account_orders.apply(o):
+                    return
+                self._associate_order(o)
             except CtpRequestError as exc:
                 self._invalidate_connection(str(exc))
                 return
         # 订单回调可能同步触发撤单后的补单；先交付成交并解除待关联门禁，
         # 使跟踪器按完整成交量计算剩余量，再允许订单终态驱动下一步。
         self._replay_unassociated_trades()
-        if not accepted:
-            return
         if o.status != OrderStatus.UNKNOWN:
             self._control_order_result(
                 row,
@@ -2512,13 +2500,13 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
     def _accepted_orders(self, orders: list[UnifiedOrder]) -> None:
         """快照水位过滤完成后，才向持久化记录器交付委托事实。"""
         recorder = self.order_submission_recorder
-        if recorder is not None:
-            for order in orders:
-                if order.status != OrderStatus.UNKNOWN:
-                    recorder.broker_result(
-                        order.order_id, rejected=order.status == OrderStatus.REJECTED, terminal=order.is_completed()
-                    )
-        if self._ready:
+        for order in orders:
+            self._associate_order(order)
+            if recorder is not None and order.status != OrderStatus.UNKNOWN:
+                recorder.broker_result(
+                    order.order_id, rejected=order.status == OrderStatus.REJECTED, terminal=order.is_completed()
+                )
+        if orders and self._ready:
             self._replay_unassociated_trades()
 
     def _on_trade(self, row):
@@ -2536,19 +2524,18 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         if trade is not None:
             self._dispatch_trade(trade)
 
-    def _native_trade_key(self, row):
-        """交易日与交易所隔离成交身份；无 TradeID 时保留完整原生证据。"""
-        day = str(getattr(row, "TradingDay", "") or self._trading_day)
-        exchange = str(getattr(row, "ExchangeID", ""))
-        trade_id = str(getattr(row, "TradeID", "")).strip()
-        if trade_id:
-            return (day, exchange, trade_id)
-        return (day, exchange, repr(sorted(vars(_copy_native_row(row)).items())))
+    def _trade_identity(self, row):
+        day, exchange, _ = self._trade_order_key(row)
+        if day != self._trading_day:
+            raise CtpRequestError("成交交易日与当前 CTP 会话不一致")
+        symbol = str(getattr(row, "InstrumentID", "") or "")
+        trade_id = str(getattr(row, "TradeID", "") or "").strip()
+        if not (symbol and exchange and trade_id):
+            raise CtpRequestError("CTP 成交缺少合约、交易所或成交编号，无法核对")
+        return symbol, day, exchange, trade_id
 
     def _hold_trade(self, row, receipt):
-        # 原始 SDK 行和采集回执不参与关联判断。
-        key = self._native_trade_key(row)
-        self.ledger.ctp_hold(key, self._trade_order_key(row), (row, receipt))
+        self.ledger.ctp_hold(self._trade_identity(row), self._trade_order_key(row), (row, receipt))
 
     def _record_trade(self, row, receipt):
         """关联、去重、记账与原生发送共用会话锁，交付回调时已释放。"""
@@ -2581,7 +2568,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
     def _replay_unassociated_trades(self):
         with self._lock:
             trades = []
-            for (row, receipt), order_id in self.ledger.ctp_ready_trades():
+            for (row, receipt), order_id in self.ledger.ctp_ready_trades(self._trading_day):
                 trade = self._mapped_trade(row, receipt, order_id)
                 if self.record_trade(trade):
                     trades.append(trade)
@@ -2681,6 +2668,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         receipt = capture_command_receipt(self)
         r = build_query_orders(self._config(), symbol)
         matched = None
+        watermark = self.account_orders.begin_sync()
         replay_query = replay_capture.begin_query(self, symbol)
         try:
             rows = self._query("ReqQryOrder", r, timeout=timeout)
@@ -2691,8 +2679,8 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
                 receipt=receipt,
             )
             for row in rows:
-                order = self._remember_order(row)
-                if order.order_id == order_id:
+                order = self._convert_order(row)
+                if order.symbol == symbol and order.order_id == order_id:
                     matched = order
                     break
         finally:
@@ -2701,7 +2689,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             self.logger.info(f"单订单对账未找到 {order_id}，保持未知/待对账，不伪造成撤单")
             return None
         if matched.is_completed():
-            if self.account_orders.apply(matched, queried=True):
+            if self.account_orders.apply(matched, queried=True, watermark=watermark):
                 self._accepted_orders([matched])
             return self.account_orders.terminal_order(symbol, order_id)
         return None
@@ -2753,7 +2741,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
                 lambda: replay_capture.order_set(rows, symbol, synchronized=self._ready, token=replay_query),
                 receipt=receipt,
             )
-            return [self._remember_order(row) for row in rows]
+            return [self._convert_order(row) for row in rows]
         finally:
             replay_capture.finish_query(self, replay_query)
 
@@ -2806,7 +2794,8 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         rows = self._query("ReqQryTrade", build_query_trades(self._config(), symbol or ""))
         # 正式登录不预加载历史委托，遇到旧会话成交才补齐订单身份。
         if any(self.ledger.ctp_resolve(self._trade_order_key(row))[0] is None for row in rows):
-            self._query_recent_orders_impl(symbol)
+            for order in self._query_recent_orders_impl(symbol):
+                self._associate_order(order)
             self._replay_unassociated_trades()
         return [self._convert_trade(row, receipt=receipt) for row in rows]
 

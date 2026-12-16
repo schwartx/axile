@@ -145,7 +145,7 @@ class TQRuntime:
         self._notifications: set[str] = set()
         self._disconnected_connections: set[str] = set()
         self._disconnected_market_connections: set[str] = set()
-        self._sdk_keys: dict[str, set[str]] = {"order": set(), "trade": set()}
+        self._sdk_keys: dict[str, set[str] | None] = {"order": set(), "trade": set()}
         self._thread = threading.Thread(target=self._run, name="axile-tqsdk-runtime", daemon=True)
         self._thread.start()
         if wait_for_startup:
@@ -429,16 +429,18 @@ class TQRuntime:
         receipt: object = replay.MISSING,
         token: dict[str, object] | None = None,
         synchronized: bool = False,
-    ) -> None:
+    ) -> bool:
         try:
             replay.event(self.replay_owner, kind, payload, receipt=receipt, token=token, synchronized=synchronized)
         except Exception:  # noqa: BLE001 - 原始观察异常不能改变业务事件交付
             pass
+        delivered = True
         for listener in tuple(self._listeners):
             try:
                 listener(kind, dict(payload))
             except Exception:
-                continue
+                delivered = False
+        return delivered
 
     def _connection_changes(self, api: object) -> tuple[bool, bool]:
         """SDK 恢复通知在完整截面交付后到达；断线期间撤销就绪状态。"""
@@ -514,6 +516,9 @@ class TQRuntime:
 
     def _pump_collection(self, getter, kind: str, is_changing, reset: bool) -> None:
         previous = self._sdk_keys[kind]
+        if previous is None:
+            reset = True
+            previous = set()
         receipt = recording.capture_receipt(self.replay_owner)
         token = None
         try:
@@ -526,6 +531,7 @@ class TQRuntime:
                 token = replay.begin_query(self.replay_owner, receipt, [])
             current = []
             changed_indices = []
+            delivered = True
             for key, value in rows.items():
                 if str(key) not in keys:
                     continue
@@ -537,16 +543,16 @@ class TQRuntime:
                             changed_indices.append(len(current))
                         current.append(row)
                     else:
-                        self._emit(kind, row, receipt=receipt)
+                        delivered &= self._emit(kind, row, receipt=receipt)
             if replacing:
-                self._emit(
+                delivered = self._emit(
                     "orders.reset",
                     {"rows": current, "changed": changed_indices},
                     receipt=receipt,
                     token=token,
                     synchronized=self.synchronized,
                 )
-            self._sdk_keys[kind] = keys
+            self._sdk_keys[kind] = keys if delivered else None
         finally:
             recording.finish_query(self.replay_owner, token)
 

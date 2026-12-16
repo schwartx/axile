@@ -49,6 +49,10 @@ class ExecutionQueryRuntime:
                 del self._inflight[key]
 
     def get_pending_orders_for_symbol(self, symbol: str) -> list[UnifiedOrder]:
+        self.refresh_pending_orders(symbol)
+        return self._account.pending(symbol)
+
+    def refresh_pending_orders(self, symbol: str) -> None:
         snapshot = self._orders
         scope = None if snapshot else symbol
 
@@ -58,12 +62,9 @@ class ExecutionQueryRuntime:
             rows = snapshot() if snapshot else self._symbol_orders(symbol)
             self._account.replace(rows, watermark, symbol=scope, started=started)
 
-        if snapshot:
-            current = self._account.pending(symbol, now=clock_monotonic(self._clock))
-            if current is not None:
-                return current
+        if snapshot and self._account.ledger.orders_fresh(clock_monotonic(self._clock)):
+            return
         self._share(("orders", scope or "", str(self._account.ledger.invalidated_version)), refresh)
-        return self._account.pending(symbol) or []
 
     def get_trades_for_order(self, symbol: str, order_id: str) -> list[TradeRecord]:
         if snapshot := self._trades:

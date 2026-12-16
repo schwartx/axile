@@ -30,10 +30,21 @@ pub struct Execution {
     pub cancelling: HashMap<Key, f64>,
     pub sending: HashMap<String, usize>,
     pub unclaimed: HashSet<Key>,
-    pub terminal_audits: HashSet<Key>,
+    terminal_audits: HashMap<Key, crate::channels::Delivery>,
 }
 
 impl Execution {
+    pub fn claim_terminal(&mut self, key: Key, filled: f64) -> bool {
+        self.terminal_audits.entry(key).or_default().claim(filled)
+    }
+    pub fn finish_terminal(&mut self, key: Key, execution: Option<String>, filled: f64, written: bool) {
+        if self.id == execution {
+            if let Some(delivery) = self.terminal_audits.get_mut(&key) {
+                delivery.finish(filled, written);
+            }
+        }
+    }
+
     pub fn external(&mut self, key: Key) -> bool {
         if self.id.is_none() || self.interruption.is_some() || self.owned.contains_key(&key) {
             return false;
@@ -54,6 +65,7 @@ impl Execution {
 pub struct Session {
     pub execution: Execution,
     reports: HashMap<Key, Report>,
+    exchange_orders: HashMap<Key, String>,
     terminal: BTreeMap<u64, Key>,
     pub version: u64,
     pub baseline: u64,
@@ -156,6 +168,41 @@ impl Session {
 }
 
 impl Resident {
+    pub fn gm_order_id(&mut self, symbol: String, client: String, exchange: String) -> LedgerResult<String> {
+        if exchange.is_empty() {
+            return Ok(client);
+        }
+        let old = (symbol.clone(), exchange);
+        if let Some(id) = self.session.exchange_orders.get(&old) {
+            if !client.is_empty() && client != *id {
+                self.invalidate_orders("交易所委托编号关联到多个客户端编号".into());
+                return Err(crate::resident::runtime("交易所委托身份有歧义"));
+            }
+            return Ok(id.clone());
+        }
+        if client.is_empty() {
+            return Ok(old.1);
+        }
+        if client != old.1 {
+            let key = (symbol, client.clone());
+            self.account.bind_alias(&old, &key)?;
+            self.session.activity.orders.remove(&old);
+            if let Some(report) = self.session.reports.remove(&old) {
+                self.session.terminal.remove(&report.changed);
+                self.publish(key.clone(), self.session.sampled.clone());
+            }
+            let run = &mut self.session.execution;
+            if run.unclaimed.remove(&old) && !run.owned.contains_key(&key) {
+                run.unclaimed.insert(key.clone());
+            }
+            if let Some(qty) = run.cancelling.remove(&old) {
+                run.cancelling.entry(key).or_insert(qty);
+            }
+        }
+        self.session.exchange_orders.insert(old, client.clone());
+        Ok(client)
+    }
+
     fn publish(&mut self, key: Key, sampled: String) {
         let order = self.account.orders[&key].clone();
         let terminal = order.read().terminal();
@@ -202,7 +249,7 @@ impl Resident {
             let order = r.order.read();
             filled >= order.fields.5
                 && watermark.is_none_or(|w| {
-                    r.changed <= w && (!order.terminal() || filled > order.fields.5)
+                    filled > order.fields.5 || (r.changed <= w && !order.terminal())
                 })
         })
     }
@@ -263,7 +310,7 @@ impl Resident {
             self.register_submission(key.clone());
         }
         let reject = Ok((false, false));
-        if !self.accepts(&key, fields.5, watermark) {
+        if watermark.is_some_and(|w| w < self.session.baseline.max(self.session.invalidated)) || !self.accepts(&key, fields.5, watermark) {
             return reject;
         }
         let previous = self.session.get(&key);

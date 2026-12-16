@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import math
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from typing import TYPE_CHECKING, cast
 
 from axile.channels import get_channel
@@ -40,6 +41,7 @@ from axile.executor.session_closed import COMMON_SESSION_CLOSED, SESSION_CLOSED_
 
 if TYPE_CHECKING:
     from axile.executor.abstract_executor.base import AbstractExecutor
+    from axile.executor.account_orders import LedgerAdapter
 
 
 def _executor(owner: object) -> AbstractExecutor:
@@ -92,9 +94,15 @@ class AbstractExecutorCapabilityMixin:
             target, quote.last_price, assets, trade_rule, symbol=quote.symbol
         )
 
+    @contextmanager
+    def _execution_book(self, execution: str | None) -> Iterator[LedgerAdapter]:
+        """渠道可在读取同一份账本期间保护会话身份。"""
+        yield _executor(self).account_orders
+
     def read_execution_position(self, execution: str | None, symbol: str) -> PositionQuantities | None:
         """读取执行期间单合约数量，不构造账户资产快照。"""
-        return _executor(self).account_orders.read_position(symbol, execution)
+        with self._execution_book(execution) as book:
+            return book.read_position(symbol, execution)
 
     def read_execution_assets(self, execution: str | None, symbol: str | None = None) -> UnifiedAccountAssets:
         """按执行会话读取本品种已核清的持仓。"""

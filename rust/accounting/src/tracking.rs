@@ -1,7 +1,7 @@
 //! 算法作用域仅引用已接受的回报。即使连接历史淘汰，正在执行的订单仍可核对。
 use crate::activity::Shared;
 use crate::activity::{Order, OrderRow, TradeRow};
-use crate::execution::{confirmed_position, same};
+use crate::execution::{confirmed_position, same, same_fill};
 use crate::resident::{Key, LedgerResult, Resident};
 use crate::Account;
 
@@ -28,7 +28,7 @@ impl Entry {
         if position {
             row.1 .5 = crate::execution::filled_quantity(o.fields.2, o.fields.5, traded);
         }
-        if row.1 .6 <= 0. && traded > 0. && same(row.1 .5, traded) {
+        if row.1 .6 <= 0. && traded > 0. && same_fill(row.1 .5, traded) {
             row.1 .6 = o
                 .fills
                 .iter()
@@ -58,9 +58,20 @@ impl Scope {
         self.early_orders.push((ids, key, order));
         Ok(())
     }
-    pub fn absorb(&mut self, id: &str, ids: Vec<String>) -> Option<OrderRow> {
-        self.early_orders.retain(|(keys, _, _)| !keys.iter().any(|k| ids.contains(k)));
-        self.entries.get(id).filter(|e| e.order.read().terminal()).map(|e| e.row(false))
+    pub fn absorb(&mut self, id: &str, ids: Vec<String>) -> LedgerResult<Option<OrderRow>> {
+        let Some(entry) = self.entries.get(id) else { return Ok(None); };
+        let book = self.simulation.as_mut().unwrap();
+        for (keys, key, _) in &self.early_orders {
+            if key.0 == entry.key.0 && keys.iter().any(|k| ids.contains(k)) {
+                book.bind_alias(key, &entry.key)?;
+            }
+        }
+        for alias in &ids {
+            book.bind_alias(&(entry.key.0.clone(), alias.clone()), &entry.key)?;
+        }
+        self.early_orders.retain(|(keys, key, _)| key.0 != entry.key.0 || !keys.iter().any(|k| ids.contains(k)));
+        let terminal = entry.order.read().terminal();
+        Ok(terminal.then(|| entry.row(false)))
     }
     pub fn snapshot(&self, start: f64) -> (Option<f64>, Vec<Checkpoint>) {
         let rows: Vec<_> = self
@@ -113,24 +124,65 @@ impl Scope {
         Ok(())
     }
 
-    pub fn link(&mut self, book: &Resident, key: Key) -> LedgerResult<OrderRow> {
+    pub fn link(&mut self, book: &Resident, key: Key) -> LedgerResult<bool> {
         let order = book.session.reference(&key)
             .ok_or_else(|| crate::resident::runtime("委托尚未被账户账本接纳"))?;
-        let id = key.1.clone();
+        let terminal = order.read().terminal();
         self.put(key, order)?;
-        Ok(self.entries[&id].row(false))
+        Ok(terminal)
     }
 
     // 跟踪器只消费一次可交付的终态。先到成交和迟到修正都由同一委托持有。
-    pub fn consume_terminal(&mut self, book: &Resident, key: Key) -> Option<OrderRow> {
+    pub fn consume_terminal(&mut self, book: Option<&Resident>, key: Key) -> Option<(OrderRow, f64)> {
         let entry = self.entries.get_mut(&key.1)?;
-        if entry.done || entry.key != key || !book.account.order_ready(&key)
-            || !book.account.orders.get(&key)?.same(&entry.order)
-        {
+        if entry.done || entry.key != key || !entry.order.read().terminal() {
             return None;
         }
+        if let Some(book) = book {
+            if !book.account.order_ready(&key) || !book.account.orders.get(&key)?.same(&entry.order) {
+                return None;
+            }
+        }
         entry.done = true;
-        Some(entry.row(false))
+        Some((entry.row(false), entry.order.read().remaining()))
+    }
+
+    pub fn open_ids(&self, book: &Resident) -> HashSet<String> {
+        self.entries.values().filter(|e| {
+            !e.done && !book.session.missing(&e.key) && !e.order.read().terminal()
+                && book.session.reference(&e.key).is_some_and(|o| o.same(&e.order))
+        }).map(|e| e.key.1.clone()).collect()
+    }
+
+    pub fn count(&self, done: bool) -> usize {
+        self.entries.values().filter(|e| e.done == done).count()
+    }
+
+    pub fn orders(&self, position: bool) -> Vec<OrderRow> {
+        [true, false].into_iter().flat_map(|done| {
+            self.ids.iter().map(|id| &self.entries[id]).filter(move |e| e.done == done)
+        }).map(|e| e.row(position)).collect()
+    }
+
+    pub fn summary(&self) -> ([usize; 9], f64) {
+        let mut counts = [0; 9];
+        let mut filled = 0.;
+        for entry in self.entries.values() {
+            let order = entry.order.read();
+            counts[0] += 1;
+            counts[if entry.done { 2 } else { 1 }] += 1;
+            filled += order.effective();
+            match order.fields.4.as_str() {
+                "已成交" => counts[4] += 1,
+                "已撤销" => counts[5] += 1,
+                "已拒绝" => counts[6] += 1,
+                "已过期" => counts[7] += 1,
+                "部分成交" => { counts[3] += 1; counts[8] += 1; },
+                "待成交" | "已报" => counts[3] += 1,
+                _ => {}
+            }
+        }
+        (counts, filled)
     }
 
     pub fn simulate_order(&mut self, row: OrderRow) -> LedgerResult<OrderRow> {
@@ -142,18 +194,6 @@ impl Scope {
 
     pub fn simulate_trade(&mut self, row: TradeRow) -> bool {
         self.simulation.get_or_insert_with(Default::default).simulated_trade(row)
-    }
-
-    pub fn terminal_for_fill(&self, key: Key) -> Option<OrderRow> {
-        self.entries.get(&key.1)
-            .filter(|e| !e.done && e.key.0 == key.0 && e.order.read().terminal())
-            .map(|e| e.row(false))
-    }
-
-    pub fn complete(&mut self, id: &str) {
-        if let Some(e) = self.entries.get_mut(id) {
-            e.done = e.order.read().terminal();
-        }
     }
 
     pub fn resolve(&self, ids: Vec<String>) -> LedgerResult<Option<String>> {
@@ -213,7 +253,7 @@ impl Scope {
                 let e = &self.entries[*id];
                 {
                     let o = e.order.read();
-                    e.done
+                    o.terminal()
                         && o.fields.5
                             - o.fills
                                 .iter()
@@ -228,26 +268,9 @@ impl Scope {
             .collect()
     }
     pub fn trades(&self, id: Option<&str>) -> Vec<TradeRow> {
-        self.ids
-            .iter()
+        self.ids.iter()
             .filter(|k| id.is_none_or(|s| s == k.as_str()))
-            .flat_map(|id| {
-                self.entries[id]
-                    .order
-                    .read()
-                    .fills
-                    .iter()
-                    .filter_map(|(key, t)| {
-                        let t = t.read();
-                        if t.booked && t.fields.3 == 0. {
-                            return None;
-                        }
-                        let mut row = t.row(key);
-                        row.1 .0.clone_from(id);
-                        Some(row)
-                    })
-                    .collect::<Vec<_>>()
-            })
+            .flat_map(|id| self.entries[id].order.read().trades())
             .collect()
     }
     fn evidence(&self, skip: &HashSet<String>) -> Vec<crate::execution::Evidence> {
@@ -266,7 +289,7 @@ impl Scope {
         crate::execution::outcome(
             start,
             final_qty,
-            target,
+            Some(target),
             self.evidence(&HashSet::new()),
             Vec::new(),
             self.entries

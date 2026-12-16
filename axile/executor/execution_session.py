@@ -33,6 +33,7 @@ from axile.executor.termination_cleanup import (
 if TYPE_CHECKING:
     from axile.executor.abstract_executor.base import AbstractExecutor
     from axile.executor.execution_runtime import ExecutionRuntime
+    from axile.server._native._simulation import AccountLedger
 
 
 type ObjectDict = dict[str, object]
@@ -122,6 +123,15 @@ class ExecutionSession:
         except ValueError:
             return OrderParamModel.UNKNOWN
 
+    @contextmanager
+    def execution_book(self) -> Iterator[tuple[AccountLedger, str]]:
+        """在渠道会话保护下直接调用常驻账本。"""
+        self.handle_termination_checkpoint()
+        if self._account_execution is None:
+            raise RuntimeError("当前执行未绑定账户")
+        with self._owner._execution_book(self._account_execution) as book:
+            yield book.ledger, self._account_execution
+
     def read_position(self) -> PositionQuantities | None:
         """读取当前合约的持仓数量，未确认时不能下单。"""
         self.handle_termination_checkpoint()
@@ -193,6 +203,11 @@ class ExecutionSession:
             if timeout is None:
                 return self._owner._get_pending_orders_for_execution(self.symbol)
             return self._owner._get_pending_orders_for_execution(self.symbol, timeout=timeout)
+
+    def refresh_pending_orders(self) -> None:
+        """执行跟踪只刷新原生委托，不投影整批挂单。"""
+        with self._cleanup_on_termination():
+            self._owner.require_execution_runtime().get_execution_query_runtime().refresh_pending_orders(self.symbol)
 
     def query_trades(self, order_id: str) -> list[TradeRecord]:
         return self._owner._query_trades_for_execution(self.symbol, order_id)

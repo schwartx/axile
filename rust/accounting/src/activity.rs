@@ -73,6 +73,12 @@ impl<K: Clone + Hash + Eq, V> Recent<K, V> {
         self.keys.values().map(|k| (k, &self.rows[k].1))
     }
 
+    pub(crate) fn remove(&mut self, key: &K) -> Option<V> {
+        let (seq, value) = self.rows.remove(key)?;
+        self.keys.remove(&seq);
+        Some(value)
+    }
+
     pub fn put(&mut self, key: K, value: V, limit: usize) -> bool {
         self.seq += 1;
         if let Some((old, _)) = self.rows.insert(key.clone(), (self.seq, value)) {
@@ -183,6 +189,14 @@ impl Order {
             self.revision += 1;
         }
     }
+    pub(crate) fn trades(&self) -> Vec<TradeRow> {
+        self.fills.iter().filter_map(|(id, trade)| {
+            let t = trade.read();
+            // 柜台快照仅有成交量，待逐笔明细补全后才能作为成交记录返回。
+            (!t.booked || t.fields.3 > 0.).then(|| t.row(id))
+        }).collect()
+    }
+
     pub fn traded(&self) -> f64 {
         self.fills.iter().map(|(_, t)| t.read().fields.2).sum()
     }
@@ -305,36 +319,6 @@ impl Activity {
         Ok(())
     }
 
-    pub fn reconcile(&self, rows: Vec<TradeRow>, order: Key, since: u64) -> Vec<TradeRow> {
-        let mut indexes = HashMap::new();
-        let mut result = Vec::new();
-        let mut insert = |row: TradeRow| {
-            let i = *indexes.entry(row.0.clone()).or_insert(result.len());
-            if i == result.len() {
-                result.push(row);
-            } else {
-                result[i] = row;
-            }
-        };
-        for row in rows {
-            insert(row);
-        }
-        for (key, trade) in self.trades.iter() {
-            let trade = trade.read();
-            if trade.version > since
-                && (indexes.contains_key(key) || (key.0 == order.0 && trade.fields.0 == order.1))
-            {
-                let row = trade.row(key);
-                if let Some(&i) = indexes.get(key) {
-                    result[i] = row;
-                } else {
-                    result.push(row);
-                }
-            }
-        }
-        result
-    }
-
     pub fn symbols(&self) -> Vec<String> {
         let keys = self
             .orders
@@ -402,7 +386,7 @@ impl Activity {
         }
         for (k, fields, extra, mut attrs) in pending {
             if let Some(&(qty, amount)) = totals.get(&k) {
-                if amount.is_finite() && (qty - fields.5).abs() <= 1e-9 * qty.max(fields.5).max(1.)
+                if amount.is_finite() && crate::execution::same_fill(qty, fields.5)
                 {
                     fields.6 = amount / qty;
                     attrs.insert("avg_price_source".into(), "trades".into());

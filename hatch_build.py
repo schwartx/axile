@@ -27,13 +27,13 @@ spec.loader.exec_module(module)
 if name == '_simulation':
     if not all(callable(getattr(module, entry, None)) for entry in ('mark_contracts', 'settle_follow', 'AccountLedger')):
         raise RuntimeError('Missing simulation functions')
-    if not module.futures_close_presets(True) or not module.futures_close_presets(False) or not callable(module.prepare_close):
+    if not module.futures_close_presets(True) or not module.futures_close_presets(False) or not callable(module.AccountLedger.plan_close):
         raise RuntimeError('Missing futures close presets')
     if not module.AccountLedger().sync((1, 1), []):
         raise RuntimeError('Incompatible account synchronization')
     wallet = module.AccountLedger()
-    wallet.sync_wallet(1, [], (1, 1))
-    if wallet.mark_updates({})[0] != 1:
+    wallet.wallet_snapshot({}, [], [], (1, 1), {}, wallet.revision)
+    if wallet.estimate_wallet(0, 1)[0][0] != 1:
         raise RuntimeError('Incompatible account ledger')
     valuation, session = module.mark_contracts({"wallet": 1, "legs": {}}, {}, False)
     if valuation["equity"] != 1 or session.settle({}, {})["equity"] != 1:

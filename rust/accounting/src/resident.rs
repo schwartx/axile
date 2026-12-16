@@ -1,7 +1,7 @@
 //! 常驻账户。所有状态转换都在同一实例上完成。
 use crate::activity::{Failure, Order, OrderRow, Query, TradeRow, LIMIT};
 use crate::assets::{Basis, BasisRow, Detail, Header};
-use crate::futures::{Quantities as FuturesQuantities, TargetPlan};
+use crate::futures::TargetPlan;
 use crate::session::{self, Session};
 use crate::{
     Account, AccountLedger, ConfirmedFill, Holding, Leg, Mark, Market, Offset, Snapshot, WalletKey,
@@ -182,13 +182,6 @@ impl Resident {
             .map_err(|error| invalid(format!("{symbol}: {error}")))
     }
 
-    pub fn futures_position(&self, symbol: &str) -> LedgerResult<FuturesQuantities> {
-        self.account
-            .futures(symbol, None)
-            .and_then(|p| p.quantities(false))
-            .map_err(|error| invalid(format!("{symbol}: {error}")))
-    }
-
     pub fn validate_futures_order(
         &self,
         symbol: &str,
@@ -211,7 +204,7 @@ impl Resident {
         balance: f64,
         rows: Vec<WalletRow>,
         cash: Option<(f64, f64)>,
-        timestamp: Option<i64>,
+        update: Option<(i64, bool)>,
         times: Option<std::collections::HashMap<WalletKey, i64>>,
         expected_revision: Option<u64>,
     ) -> LedgerResult<Option<u64>> {
@@ -241,10 +234,7 @@ impl Resident {
             return Err(invalid("钱包尚未同步"));
         }
         let live = self.account.live.as_mut().unwrap();
-        if !live.update_wallet(balance, rows, timestamp) {
-            self.account.invalidate();
-            return Err(invalid("钱包持仓推送早于已确认的持仓"));
-        }
+        live.update_wallet(balance, rows, update);
         self.account.revision += 1;
         Ok(Some(self.account.revision))
     }
@@ -563,16 +553,12 @@ impl Resident {
             .map(|o| o.row(&key))
     }
 
-    pub fn pending(&self, symbol: Option<&str>, now: Option<f64>) -> Option<Vec<OrderRow>> {
-        if now.is_some_and(|n| {
-            !self
-                .session
-                .fresh_at
-                .is_some_and(|t| (0.0..1.0).contains(&(n - t)))
-        }) {
-            return None;
-        }
-        Some(self.session.active(symbol, false))
+    pub fn orders_fresh(&self, now: f64) -> bool {
+        self.session.fresh_at.is_some_and(|t| (0.0..1.0).contains(&(now - t)))
+    }
+
+    pub fn pending(&self, symbol: Option<&str>) -> Vec<OrderRow> {
+        self.session.active(symbol, false)
     }
 
     pub fn order_snapshot(&self) -> LedgerResult<OrderView> {
@@ -672,10 +658,6 @@ impl Resident {
         Some(data.clone())
     }
 
-    pub fn activity_version(&self) -> u64 {
-        self.session.activity.version
-    }
-
     pub fn activity_symbols(&self) -> Vec<String> {
         self.session.activity.symbols()
     }
@@ -683,7 +665,7 @@ impl Resident {
     pub fn observe_order(&mut self, row: OrderRow) -> LedgerResult<()> {
         let (key, fields, extra) = row;
         // 历史查询不允许覆盖柜台实时回报。
-        if let Some(entity) = self.session.reference(&key) {
+        if let Some(entity) = self.account.orders.get(&key).filter(|o| o.read().reported).cloned() {
             self.session.activity.observe(key, entity);
             return Ok(());
         }
@@ -730,8 +712,8 @@ impl Resident {
         self.session.activity.trade(row, historical, booked)
     }
 
-    pub fn reconcile_trades(&self, rows: Vec<TradeRow>, key: Key, since: u64) -> Vec<TradeRow> {
-        self.session.activity.reconcile(rows, key, since)
+    pub fn order_trades(&self, key: Key) -> Vec<TradeRow> {
+        self.account.orders.get(&key).map_or_else(Vec::new, |order| order.read().trades())
     }
 
     pub fn record_failure(&mut self, failure: Failure) {
@@ -849,15 +831,16 @@ impl Resident {
     #[allow(clippy::too_many_arguments)]
     pub fn record_trade(
         &mut self,
-        row: TradeRow,
+        mut row: TradeRow,
         side: Option<crate::channels::FillSide>,
         unit: Option<f64>,
         freeze_open: bool,
         require_close_split: bool,
     ) -> LedgerResult<(bool, bool)> {
         let key = (row.0 .0.clone(), row.1 .0.clone());
-        let identity = (row.0 .2.clone(), row.0 .3.trim().to_owned());
-        self.channels.release(&row.0 .1, &identity.0, &identity.1);
+        row.0 .3 = row.0 .3.trim().to_owned();
+        let identity = (row.0 .2.clone(), row.0 .3.clone());
+        self.channels.release(&row.0);
         let fill = (row.1 .2, row.1 .3);
         let side = side.and_then(|s| crate::channels::side(&identity.0, fill.0, s));
 
@@ -1002,7 +985,15 @@ impl Resident {
             );
         }
         let (equity, expired, projected) =
-            live.mark(|index, leg, mark| rows.push((index, marked(leg, mark))));
+            live.mark_with(
+                true,
+                |s, markets| markets.get(s).copied().unwrap_or_default(),
+                |index, leg, mark| {
+                    if leg.position.qty > 0. {
+                        rows.push((index, marked(leg, mark)));
+                    }
+                },
+            );
         Ok((equity, rows, expired, projected))
     }
 }
