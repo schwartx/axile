@@ -10,7 +10,7 @@ import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import TYPE_CHECKING, Literal, cast
+from typing import TYPE_CHECKING, cast
 
 from axile.common.logging import LogComponent, bind_log_context
 from axile.common.order_param_model import OrderParamModel
@@ -297,7 +297,7 @@ class ExecutionSession:
             checkpoint=self.handle_termination_checkpoint,
         )
 
-    def get_account_assets(self, *, positions: Literal["local", "broker"] | None = None) -> UnifiedAccountAssets:
+    def get_account_assets(self) -> UnifiedAccountAssets:
         """品种线程只等待本品种的逐笔回报。"""
         self.handle_termination_checkpoint()
         if self.channel_type == "ctp":
