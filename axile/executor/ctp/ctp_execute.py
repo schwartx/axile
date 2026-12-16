@@ -23,7 +23,7 @@ from openctp_ctp import thosttraderapi as td
 
 from axile.channels.cn_futures import canonicalize_cn_futures_symbol, czce_is_option_instrument
 from axile.channels.market_data import MarketDataStatus
-from axile.common.serialization import copy_data, parse_input
+from axile.common.serialization import copy_data
 from axile.common.trade_channel import TradeChannel
 from axile.domain.execution import ExecutionEventStatus, ExecutionEventType, ExecutionReasonFamily
 from axile.executor.abstract_executor.base import AbstractExecutor
@@ -1897,23 +1897,6 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             raise ValueError("柜台返回了无效的手续费参数")
         return {"instrument_id": symbol, **rates}
 
-    def _query_commission_rates(self, symbol):
-        """有界查询当前账户的实际合约费率；空响应不推断成零。"""
-        from axile.executor.futures_close_policy import CommissionRates
-
-        validate_instrument(symbol)
-        row = self._query_commission_row(symbol)
-        return parse_input(
-            CommissionRates,
-            {
-                "yesterday_money": row.CloseRatioByMoney,
-                "yesterday_volume": row.CloseRatioByVolume,
-                "today_money": row.CloseTodayRatioByMoney,
-                "today_volume": row.CloseTodayRatioByVolume,
-                "queried_at": clock_now_iso(),
-            },
-        )
-
     def query_settlement_info(self, trading_day: str) -> dict[str, object]:
         """按结算单身份重组柜台返回的原文分片。"""
         config = self._config()
@@ -2407,11 +2390,11 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             return r
 
     def plan_close_orders(
-        self, symbol: str, direction: OrderDirection, volume: float, account_assets: UnifiedAccountAssets
+        self, symbol: str, direction: OrderDirection, volume: float
     ) -> list[tuple[float, dict[str, object]]]:
-        """使用渠道交易所信息与持仓快照拆分平今、平昨订单。"""
+        """使用渠道交易所信息与常驻账本拆分平今、平昨订单。"""
         exchange = str(getattr(self._instruments.get(symbol), "ExchangeID", ""))
-        return self._plan_futures_close(symbol, direction, volume, account_assets, exchange)
+        return self._plan_futures_close(symbol, direction, volume, exchange)
 
     def _require_order_session(self, symbol):
         reason_code = self._get_ctp_session_block_reason(symbol)
@@ -2463,7 +2446,9 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
                 raise CTPInputValidationError("发送前定价要求已确认开平标志")
             raw = "open"
             if is_close_intent(direction, kwargs.get("position_side")):
-                raw = single_close_offset(self.plan_close_orders(symbol, direction, volume, self.get_account_assets()))
+                if self.account_orders.execution is None:
+                    self.get_account_assets()
+                raw = single_close_offset(self.plan_close_orders(symbol, direction, volume))
         offset = resolve_offset(raw)
         self._require_order_session(symbol)
         c = self._config()

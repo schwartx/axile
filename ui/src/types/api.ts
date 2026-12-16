@@ -75,13 +75,13 @@ export interface AlgorithmDiscovery {
 /** 单个渠道的依赖可用性，对应 `ChannelCapabilityPublic`。 */
 export type ClosePriority = 'yesterday_first' | 'today_first'
 export interface FuturesClosePolicy {
-  mode: 'rules' | 'fee'
+  mode: 'rules'
   fallback: ClosePriority
   overrides: Record<string, ClosePriority>
   avoid_close_today?: string[]
 }
 export interface FuturesCloseCapability {
-  modes: Array<'rules' | 'fee'>
+  modes: Array<'rules'>
   preset_version: string
   notice?: string
   presets: Array<{ product: string; exchange: string; priority: ClosePriority; yesterday_fee: string | null; today_fee: string | null; can_choose: boolean }>

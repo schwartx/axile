@@ -21,7 +21,7 @@ from axile.executor.models.unified_account_assets import (
 )
 from axile.executor.models.unified_order import OrderDirection, OrderType, TradeRecord, UnifiedOrder
 from tests.support.algorithm_fakes import ClockStub
-from tests.trading.test_base_executor_symbol_dispatch import _assets, _price
+from tests.trading.test_base_executor_symbol_dispatch import _price
 
 
 def _make_executor(model: OrderParamModel, *, late_fill=0) -> MagicMock:
@@ -107,18 +107,19 @@ def test_slow_snapshot_cannot_submit_after_deadline(monkeypatch):
 @pytest.mark.parametrize("direction,side,sign", [(OrderDirection.SELL, "LONG", 1), (OrderDirection.BUY, "SHORT", -1)])
 def test_mixed_today_yesterday_close_before_crossing_zero(direction, side, sign):
     from axile.executor.futures_close_runtime import FuturesCloseRuntimeMixin
+    from axile.server._native._simulation import AccountLedger
 
     executor = _make_executor(OrderParamModel.OFFSET)
     pos_dir = PositionDirection[side]
-    assets = _assets(positions=[(executor.symbol, 5, pos_dir)])
-    assets.positions[0].extra = {f"{side.lower()}_td": 3, f"{side.lower()}_yd": 2}
-    executor.get_account_assets.return_value = assets
+    executor.ledger = AccountLedger()
+    row = (executor.symbol, side == "LONG", 5, 3, None, None, None, None, None, 0, False)
+    assert executor.ledger.sync((0, 0), [row])
     executor.get_current_volume.side_effect = [sign * 5, 0, -sign * 2]
     executor.get_positions.side_effect = [[(5, pos_dir)], []]
     executor.get_order_volume_bounds.return_value = (1, 2)
     executor._futures_close_policy = None
-    executor.plan_close_orders = lambda d, v, a: FuturesCloseRuntimeMixin._plan_futures_close(
-        executor, executor.symbol, d, v, a, "SHFE"
+    executor.plan_close_orders = lambda d, v: FuturesCloseRuntimeMixin._plan_futures_close(
+        executor, executor.symbol, d, v, "SHFE"
     )
 
     orders = _submit(executor, direction, target=-sign * 2, current=sign * 5)

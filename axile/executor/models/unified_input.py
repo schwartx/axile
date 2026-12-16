@@ -190,7 +190,6 @@ class UnifiedStandardInput:
         UnifiedStandardInput
             校验完成后的当前输入对象。
         """
-        self.futures_close_policy.validate_channel(self.channel_type)
         if not isinstance(self.product_algorithms, dict):
             raise ValueError("品种算法必须是对象")
         if self.product_algorithms:

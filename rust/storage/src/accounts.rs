@@ -169,6 +169,12 @@ fn account_row(row: &Row<'_>, states: bool) -> Result<Value, AnalysisError> {
         let group: String = row.get(IDENTITY.len() + offset).map_err(sql)?;
         data.extend(object(&group)?);
     }
+    // 只转换旧账户的运行配置，历史执行记录保留当时的决策。
+    if let Some(policy) = data.get_mut("futures_close_policy") {
+        if policy["mode"] == "fee" {
+            policy["mode"] = json!("rules");
+        }
+    }
     // 账户资金权重始终使用求和口径，由当前引擎定义。
     data.insert("backtest_weight_type".into(), json!("cs"));
     if data.get("algorithm_schedule").is_none_or(Value::is_null) {

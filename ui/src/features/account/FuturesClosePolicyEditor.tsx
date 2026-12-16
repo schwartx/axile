@@ -80,9 +80,9 @@ export function FuturesClosePolicyEditor({ value, capability, onChange, compact 
       <div className="flex min-h-0 flex-1 flex-col gap-3">
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            {capability.modes.length > 1 ? <Segmented size="sm" value={draft.mode} options={capability.modes.map((mode) => ({ value: mode, label: mode === 'fee' ? '低手续费优先' : '按品种规则' }))} onChange={(mode) => setDraft((d) => ({ ...d, mode }))} /> : <p className="text-sm text-ink-1">按品种规则</p>}
+            <p className="text-sm text-ink-1">按品种规则</p>
             <Tooltip content={<>
-              <p>{draft.mode === 'fee' ? '低手续费优先；同费或不可比较时：人工覆盖 → 预设 → 默认顺序。' : '人工覆盖 → 程序预设 → 默认顺序。'}</p>
+              <p>人工覆盖 → 程序预设 → 默认顺序。</p>
               <p>平仓顺序由常规调仓与清仓共用。不支持选择平今平昨的交易所按交易所规则执行。</p>
               {lockable.length > 0 && <p>平今转锁仓用于 CTP/TQ 各算法的常规调仓：有今仓的方向保留，通过反向开仓达到净仓目标；下一交易日调仓时清理多余旧仓。锁仓占用资金，清仓与风险品种仍直接平仓。</p>}
             </>}>
@@ -106,7 +106,7 @@ export function FuturesClosePolicyEditor({ value, capability, onChange, compact 
         <div className="relative flex min-h-0 min-w-0 max-h-[440px] flex-1 flex-col">
           <div ref={rulesRef} className="isolate min-h-0 flex-1 overflow-auto rounded-lg border border-line">
             <table className="w-full min-w-[620px] text-left text-[13px]">
-              <thead className="sticky top-0 z-20 whitespace-nowrap bg-surface"><tr className="border-b border-line text-ink-3"><th className="p-3 font-normal">品种</th><th className="p-3 font-normal">平昨手续费</th><th className="p-3 font-normal">平今手续费</th><th className="p-3 font-normal" aria-live="polite"><InkRewrite text={draft.mode === 'fee' ? '兜底顺序' : '平仓顺序'} tone="label" /></th>{lockable.length > 0 && <th className="p-3 font-normal">平今转锁仓</th>}<th className="p-3 font-normal">来源</th></tr></thead>
+              <thead className="sticky top-0 z-20 whitespace-nowrap bg-surface"><tr className="border-b border-line text-ink-3"><th className="p-3 font-normal">品种</th><th className="p-3 font-normal">平昨手续费</th><th className="p-3 font-normal">平今手续费</th><th className="p-3 font-normal">平仓顺序</th>{lockable.length > 0 && <th className="p-3 font-normal">平今转锁仓</th>}<th className="p-3 font-normal">来源</th></tr></thead>
               <tbody className="relative z-0">{shown.map((product) => {
                 const preset = presets.get(product)
                 const locked = (draft.avoid_close_today ?? lockable).includes(product)

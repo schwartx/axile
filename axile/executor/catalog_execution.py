@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 from axile.channels.algorithm_scopes import is_futures_product_scope
+from axile.common.serialization import copy_data
 from axile.domain.execution import ExecutionEventStatus, ExecutionEventType, ExecutionReasonFamily
 from axile.executor.algorithms.utils.clock import clock_monotonic
 from axile.executor.futures_close_runtime import FuturesCloseRuntimeMixin
@@ -116,7 +117,7 @@ class CatalogExecutionMixin(FuturesCloseRuntimeMixin):
 
     def _prepare_instrument_catalog(self, standard_input: UnifiedStandardInput) -> None:
         """所有必要资料齐全后才允许 planning；取消及失败不发送订单。"""
-        self._prepare_futures_close_policy(standard_input.futures_close_policy)
+        self._futures_close_policy = copy_data(standard_input.futures_close_policy, deep=True)
         self._catalog_frozen = False
         self._catalog_records = {}
         symbols = []

@@ -1,5 +1,6 @@
 //! 线性合约记账。调用方提供已确认的成交、平今数量和结算事件。
 //! 不持有行情源、交易连接、撮合或风控规则。
+pub mod futures;
 mod holding;
 pub use holding::{Holding, Quote};
 mod ledger;

@@ -605,7 +605,6 @@ def _place_offset_leg(
     current_volume: float,
     leg_kwargs: dict[str, object],
     deadline: float,
-    account_assets: UnifiedAccountAssets,
     *,
     pricing: LegPricing | None,
     closing: bool,
@@ -624,7 +623,7 @@ def _place_offset_leg(
     planner = getattr(executor, "plan_close_orders", None)
     plan: list[tuple[float, dict[str, object]]] = [(volume, {})]
     if leg_kwargs.get("position_side") and callable(planner) and "offset_flag" not in leg_kwargs:
-        plan = cast("list[tuple[float, dict[str, object]]]", planner(direction, volume, account_assets))
+        plan = cast("list[tuple[float, dict[str, object]]]", planner(direction, volume))
     trade_rule = cast("dict[str, object] | None", leg_kwargs.get("trade_rule"))
     leg_order_ids: set[str] = set()
     for quantity, extra in plan:
@@ -715,7 +714,6 @@ def _submit_close_open_orders(
             current_volume,
             {**kwargs, **intent.kwargs},
             deadline,
-            account_assets,
             pricing=pricing,
             closing=closing,
             slice_target=leg_target if directional else None,

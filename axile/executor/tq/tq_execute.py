@@ -589,11 +589,11 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
         return result
 
     def plan_close_orders(
-        self, symbol: str, direction: OrderDirection, volume: float, account_assets: UnifiedAccountAssets
+        self, symbol: str, direction: OrderDirection, volume: float
     ) -> list[tuple[float, dict[str, object]]]:
-        """使用渠道交易所信息与持仓快照拆分平今、平昨订单。"""
+        """使用渠道交易所信息与常驻账本拆分平今、平昨订单。"""
         exchange = self._require_runtime().resolver.to_tq(symbol, for_trade=True).split(".", 1)[0]
-        return self._plan_futures_close(symbol, direction, volume, account_assets, exchange)
+        return self._plan_futures_close(symbol, direction, volume, exchange)
 
     @override
     def _place_order_impl(
@@ -623,10 +623,9 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
         if offset_flag is None:
             offset_flag = "0"
             if is_close_intent(direction, kwargs.get("position_side")):
-                assets = (
-                    self.account_orders.read_assets(symbol) if self.account_orders.basis else self.get_account_assets()
-                )
-                offset_flag = single_close_offset(self.plan_close_orders(symbol, direction, volume, assets))
+                if not self.account_orders.basis:
+                    self.get_account_assets()
+                offset_flag = single_close_offset(self.plan_close_orders(symbol, direction, volume))
         offset_flag = str(offset_flag)
         offset = _OFFSET_MAP.get(offset_flag)
         if offset is None:

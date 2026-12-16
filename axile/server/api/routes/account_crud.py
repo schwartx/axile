@@ -297,7 +297,6 @@ async def create_account(
                     response.status_code = status.HTTP_202_ACCEPTED
                 return await _account_response(existing, sync)
         ensure_account_control_preset_compatible(account.account_control_preset, account.trade_channel)
-        account.futures_close_policy.validate_channel(account.trade_channel)
         _validate_gm_schedule(account.trade_channel, account.market, account.channel_options)
         config: dict[str, object] = account.account_config
         if account.trade_channel == SIGNAL_CHANNEL and "follow_target" not in config:
@@ -828,12 +827,6 @@ async def _update_account(
             check_sources=account.account_config is not UNSET,
         )
         # 算法与渠道按"更新后的目标状态"配对校验:PATCH 可能只改其一,必须取生效后的组合。
-        next_close_policy = (
-            db_account.futures_close_policy
-            if account.futures_close_policy is UNSET or account.futures_close_policy is None
-            else account.futures_close_policy
-        )
-        next_close_policy.validate_channel(next_trade_channel)
         next_options = account.channel_options if account.channel_options is not UNSET else db_account.channel_options
         _validate_gm_schedule(next_trade_channel, db_account.market, next_options)
         next_algorithm = (

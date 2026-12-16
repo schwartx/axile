@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, cast
 from axile.common.logging import LogComponent, bind_log_context
 from axile.common.order_param_model import OrderParamModel
 from axile.domain.execution import ExecutionEventStatus, ExecutionEventType, ExecutionReasonFamily
-from axile.executor.futures_order_intent import is_close_intent, validate_futures_order
+from axile.executor.futures_order_intent import is_close_intent
 from axile.executor.market_data_validation import MarketDataPurpose, MarketDataUnavailableError
 from axile.executor.models.order_channel_health import OrderChannelHealth
 from axile.executor.models.unified_account_assets import PositionDirection, UnifiedAccountAssets
@@ -34,7 +34,6 @@ from axile.executor.termination_cleanup import (
 if TYPE_CHECKING:
     from axile.executor.abstract_executor.base import AbstractExecutor
     from axile.executor.execution_runtime import ExecutionRuntime
-    from axile.executor.futures_close_runtime import FuturesCloseRuntimeMixin
 
 
 type ObjectDict = dict[str, object]
@@ -129,20 +128,23 @@ class ExecutionSession:
         """获取当前 symbol 的全部方向持仓."""
         return self._owner.get_positions_for_symbol(self.symbol, account_assets)
 
-    def plan_close_orders(
-        self, direction: OrderDirection, volume: float, account_assets: UnifiedAccountAssets
-    ) -> list[tuple[float, dict[str, object]]]:
+    def _validate_futures_leg(self, direction: OrderDirection, volume: float, offset: str, protect_today: bool) -> None:
+        self._owner.ledger.validate_futures_order(
+            self.symbol, direction == OrderDirection.SELL, volume, offset == "close", protect_today
+        )
+
+    def plan_close_orders(self, direction: OrderDirection, volume: float) -> list[tuple[float, dict[str, object]]]:
         """转发渠道平仓拆单计划；未提供该能力的渠道保持单笔意图。"""
         if self.futures_order is not None:
             expected_direction, offset, protect_today = self.futures_order
             if direction != expected_direction:
                 raise ValueError("订单方向与期货执行计划不一致")
-            return cast("FuturesCloseRuntimeMixin", self._owner).plan_futures_order(
-                self.symbol, direction, volume, account_assets, offset=offset, protect_today=protect_today
-            )
+            self._validate_futures_leg(direction, volume, offset, protect_today)
+            if offset == "open":
+                return [(volume, {"offset_flag": "open"})]
         planner = getattr(self._owner, "plan_close_orders", None)
         if callable(planner):
-            return planner(self.symbol, direction, volume, account_assets)
+            return planner(self.symbol, direction, volume)
         return [(volume, {})]
 
     @property
@@ -180,9 +182,7 @@ class ExecutionSession:
             is_open = raw in {"0", "open"}
             if direction != expected_direction or not raw or is_open != (offset == "open"):
                 raise ValueError("订单开平意图与期货执行计划不一致")
-            validate_futures_order(
-                self.symbol, direction, volume, self.get_account_assets(), offset=offset, protect_today=protect_today
-            )
+            self._validate_futures_leg(direction, volume, offset, protect_today)
         if quote_price is not None:
             if not self.supports_quote_at_send or order_type != OrderType.LIMIT:
                 raise ValueError("当前执行器或订单类型不支持发送前定价")

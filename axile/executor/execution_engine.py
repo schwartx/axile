@@ -1141,37 +1141,30 @@ class ExecutionEngine:
             or rules.get(symbol, {}).get("sizing_mode", "weight") not in {"lots", "quantity"}
         ]
 
-    def _futures_dispatch(
-        self, plan: _PlannedSymbolAlgorithm, assets: UnifiedAccountAssets
-    ) -> _DispatchDecision | None:
-        """按渠道共享的多空目标分阶段，不绑定算法名称。"""
+    def _futures_dispatch(self, plan: _PlannedSymbolAlgorithm) -> _DispatchDecision | None:
+        """账本按先平后开返回每腿结束时的多空持仓。"""
         if not isinstance(self._owner, FuturesCloseRuntimeMixin):
             return None
-        position_plan = self._owner.futures_position_plan(
-            plan.symbol, plan.final_target_volume, assets, plan.trade_rule
-        )
+        position_plan = self._owner.futures_position_plan(plan.symbol, plan.final_target_volume, plan.trade_rule)
         if position_plan is None:
             return None
-        position, targets = position_plan
-        long_target, short_target = targets
-        close_long = max(0, position.long - long_target)
-        close_short = max(0, position.short - short_target)
-        opens = long_target > position.long or short_target > position.short
+        _, _, legs = position_plan
+        phase_one = None
+        for _, offset, (long, short) in legs:
+            if offset == "open":
+                break
+            phase_one = long - short
         return _DispatchDecision(
-            phase_one_target_volume=position.net - close_long + close_short if close_long or close_short else None,
-            run_phase_two=opens,
-            is_noop=not (close_long or close_short or opens),
+            phase_one_target_volume=phase_one,
+            run_phase_two=bool(legs and legs[-1][1] == "open"),
+            is_noop=not legs,
         )
 
-    def _classify_symbol_dispatch_phases(
-        self,
-        plan: _PlannedSymbolAlgorithm,
-        assets: UnifiedAccountAssets,
-    ) -> _DispatchDecision:
+    def _classify_symbol_dispatch_phases(self, plan: _PlannedSymbolAlgorithm) -> _DispatchDecision:
         """判断单个品种属于哪个阶段，并返回阶段目标."""
         current_volume = plan.current_volume
         final_target_volume = plan.final_target_volume
-        futures_dispatch = self._futures_dispatch(plan, assets)
+        futures_dispatch = self._futures_dispatch(plan)
         if futures_dispatch is not None:
             return futures_dispatch
 
@@ -1209,7 +1202,7 @@ class ExecutionEngine:
 
         for plan in planning.plans:
             try:
-                decision = self._classify_symbol_dispatch_phases(plan, planning.account_assets)
+                decision = self._classify_symbol_dispatch_phases(plan)
             except ValueError as exc:
                 direct_results.append(
                     self._build_failed_algorithm_result(

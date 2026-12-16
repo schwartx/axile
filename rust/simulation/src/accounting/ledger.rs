@@ -1,4 +1,6 @@
 //! 账户级 PyO3 边界。每个调用方持有独立实例，不保留 Python 对象。
+use crate::futures_close::{plan_close, CloseDecision};
+use axile_accounting::futures::{Quantities as FuturesQuantities, TargetPlan};
 use axile_accounting::{
     Account, AccountLedger, ConfirmedFill, Holding, Leg, Mark, Market, Offset, Snapshot, Status,
     WalletKey, WalletRow,
@@ -121,6 +123,46 @@ impl PyLedger {
     #[new]
     fn new() -> Self {
         Self(Account::default())
+    }
+
+    fn plan_close(
+        &self,
+        symbol: &str,
+        sell: bool,
+        volume: f64,
+        exchange: &str,
+        overrides: &Bound<'_, PyDict>,
+        fallback: String,
+    ) -> PyResult<CloseDecision> {
+        plan_close(&self.0, symbol, sell, volume, exchange, overrides, fallback)
+    }
+
+    fn plan_target(&self, symbol: &str, target: f64, clear: bool) -> PyResult<TargetPlan> {
+        self.0
+            .futures(symbol, None)
+            .and_then(|p| p.plan(target, clear))
+            .map_err(|error| PyValueError::new_err(format!("{symbol}: {error}")))
+    }
+
+    fn futures_position(&self, symbol: &str) -> PyResult<FuturesQuantities> {
+        self.0
+            .futures(symbol, None)
+            .and_then(|p| p.quantities(false))
+            .map_err(|error| PyValueError::new_err(format!("{symbol}: {error}")))
+    }
+
+    fn validate_futures_order(
+        &self,
+        symbol: &str,
+        sell: bool,
+        volume: f64,
+        close: bool,
+        protect_today: bool,
+    ) -> PyResult<()> {
+        self.0
+            .futures(symbol, None)
+            .and_then(|p| p.validate_order(sell, volume, close, protect_today))
+            .map_err(|error| PyValueError::new_err(format!("{symbol}: {error}")))
     }
 
     /// 整份 REST 快照带资金；用户流只替换变化行，不给可用资金补猜测值。
