@@ -133,3 +133,25 @@ def test_timeout_cancels_known_order_and_blocks_next_submission(native_database,
     reason = "待核对仓位保存失败" if write_fails else "旧单尚未确认终态"
     with pytest.raises(RuntimeError, match=reason):
         tracker.assert_ready_for_submission()
+
+
+def test_ctp_cancel_cannot_release_replacement_until_unique_trades_match():
+    """撤单回报先到时，重复逐笔不能凑足成交量提前放行补单。"""
+    tracker = OrderTracker(Mock(), clock=ClockStub())
+    order = sell_order()
+    order.extra["channel_type"] = TradeChannel("ctp")
+    tracker.add_order(order)
+    terminal = copy_data(order, update={"status": OrderStatus.CANCELED, "filled_volume": 40})
+    trade = TradeRecord.create(
+        trade_id="a", order_id=order.order_id, symbol=SELL, trade_volume=20, trade_time="2026-09-09T09:01:01"
+    )
+
+    tracker.on_order_update(terminal)
+    tracker.on_trade_record(trade)
+    tracker.on_trade_record(trade)
+    tracker.on_order_update(terminal)
+    assert not tracker._await_cancel_confirmed(order.order_id)
+
+    tracker.on_trade_record(copy_data(trade, update={"trade_id": "b"}))
+    assert tracker._await_cancel_confirmed(order.order_id)
+    assert tracker._get_effective_remaining_volume(order.order_id, terminal) == 360

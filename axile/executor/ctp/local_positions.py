@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 from openctp_ctp import thosttraderapi as td
 
+from axile.common.serialization import copy_data
 from axile.executor.account_orders import AccountOrderBook
 from axile.executor.ctp.accounting import apply_fill, snapshot_row
 from axile.executor.models.unified_account_assets import UnifiedAccountAssets
@@ -14,7 +15,10 @@ from axile.server._native._simulation import AccountLedger
 class LocalPositions:
     """只接受本轮已登记、已去重的普通期货成交。"""
 
-    def __init__(self, assets: UnifiedAccountAssets, day: str) -> None:
+    def __init__(self, assets: UnifiedAccountAssets, day: str, execution_id: str | None) -> None:
+        self.execution_id = execution_id
+        self.initial = copy_data(assets, deep=True)
+        self.valid = True
         self.day = day
         self.orders: dict[str, str] = {}
         self.ledger = AccountLedger(
@@ -59,7 +63,7 @@ class LocalPositions:
         return rows
 
     def apply(self, trade: TradeRecord, multiplier: float) -> bool:
-        """应用一笔成交；无法确定今昨分桶时让调用者回查柜台。"""
+        """应用一笔成交；无法确定今昨分桶时使本轮账本失效。"""
         direction = trade.extra.get("direction")
         offset = trade.extra.get("offset_flag")
         volume = trade.trade_volume

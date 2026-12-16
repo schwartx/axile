@@ -175,6 +175,8 @@ struct Fact {
     #[serde(default = "unknown")]
     broker_status: String,
     #[serde(default)]
+    terminal: bool,
+    #[serde(default)]
     error_id: Option<i64>,
 }
 fn channel() -> String {

@@ -35,6 +35,7 @@ class OrderSubmissionFact:
     return_code: int | None = None
     broker_status: Literal["unknown", "acknowledged", "rejected"] = "unknown"
     error_id: int | None = None
+    terminal: bool = False
 
 
 class OrderSubmissionRecorder:
@@ -125,17 +126,24 @@ class OrderSubmissionRecorder:
         )
         return code
 
-    def broker_result(self, order_id: str, *, rejected: bool, error_id: int | None = None) -> None:
+    def broker_result(
+        self, order_id: str, *, rejected: bool, terminal: bool = False, error_id: int | None = None
+    ) -> None:
         """按完整订单身份关联回报，不把查询到的其他来源委托补算为本地发送。"""
         with self._lock:
             status = "rejected" if rejected else "acknowledged"
-            restored = self._restored.pop(order_id, None)
+            changes = dict(broker_status=status, error_id=error_id, terminal=terminal or rejected)
+            restored = self._restored.get(order_id)
             if restored is not None:
-                self._save_update(restored, broker_status=status, error_id=error_id)
+                updated = self._save_update(restored, **changes)
+                if updated.terminal:
+                    del self._restored[order_id]
+                else:
+                    self._restored[order_id] = updated
                 return
             request_id = self._orders.get(order_id)
             if request_id is not None:
-                self._update(request_id, broker_status=status, error_id=error_id)
+                self._update(request_id, **changes)
 
     def _update(self, request_id: int, **changes: object) -> None:
         with self._lock:
@@ -143,7 +151,7 @@ class OrderSubmissionRecorder:
             if fact is None:
                 # 极迟到的调用结果超过关联窗口时保留持久化待确认事实，不改变交易结果。
                 return
-            if fact.broker_status == "rejected" and changes.get("broker_status") == "acknowledged":
+            if fact.terminal and "broker_status" in changes:
                 return
             self._requests[request_id] = self._save_update(fact, **changes)
 

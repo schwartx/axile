@@ -33,7 +33,6 @@ from axile.executor.termination_cleanup import (
 
 if TYPE_CHECKING:
     from axile.executor.abstract_executor.base import AbstractExecutor
-    from axile.executor.algorithms.utils.order_tracker import OrderTracker
     from axile.executor.execution_runtime import ExecutionRuntime
     from axile.executor.futures_close_runtime import FuturesCloseRuntimeMixin
 
@@ -72,8 +71,6 @@ class ExecutionSession:
         self.memory: ObjectDict = {}
         self.trade_rule: ObjectDict = {}
         self.defer_final_position = False
-        self.read_local_position_assets: Callable[[], UnifiedAccountAssets] | None = None
-        self.cached_position_assets: Callable[[], UnifiedAccountAssets | None] | None = None
         self.futures_order: tuple[OrderDirection, str, bool] | None = None
         self.audit_context: AuditContext = {}
         self._market_data: ContextVar[UnifiedPriceData | None] = ContextVar("session_market_data", default=None)
@@ -290,30 +287,10 @@ class ExecutionSession:
             checkpoint=self.handle_termination_checkpoint,
         )
 
-    def position_after_close(
-        self,
-        tracker: OrderTracker,
-        direction: OrderDirection,
-        current: float,
-        target: float,
-        assets: UnifiedAccountAssets,
-    ) -> float | None:
-        """由渠道确认平仓后的持仓，证据不足时交回调用方查询。"""
-        confirm = getattr(self._owner, "position_after_close", None)
-        return None if confirm is None else confirm(self, tracker, direction, current, target, assets)
-
     def get_account_assets(
         self, *, force_refresh: bool = False, positions: Literal["local", "broker"] | None = None
     ) -> UnifiedAccountAssets:
         """获取账户资产快照."""
-        if positions == "local" and self.read_local_position_assets is not None:
-            return self.read_local_position_assets()
-        if positions is None and not force_refresh and self.cached_position_assets is not None:
-            assets = self.cached_position_assets()
-            if assets is not None:
-                return assets
-            if self.read_local_position_assets is not None:
-                return self.read_local_position_assets()
         return self._owner.get_account_assets()
 
     def get_market_data(self) -> UnifiedPriceData | None:

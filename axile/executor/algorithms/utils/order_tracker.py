@@ -459,12 +459,21 @@ class OrderTracker:
             chase_info = self._chase_info.get(tracked_order_id)
             fallback_pending_cancel = bool(chase_info and chase_info.get("market_order_fallback_pending_cancel"))
 
+            if tracked_order.is_completed() and not order.is_completed():
+                return
+            if order.extra.get("channel_type") == "ctp" and order.filled_volume < tracked_order.filled_volume:
+                return
             order = self._merge_order_update(tracked_order_id, tracked_order, order)
             order.order_id = tracked_order.order_id
             self.pending_orders[tracked_order_id] = order
             self._checkpoint_updates[order.order_id] = order
 
             if order.is_completed():
+                # CTP 撤单终态可早于最后一笔成交。两边对齐前，追单和市价补单都不能启动。
+                if order.extra.get("channel_type") == "ctp":
+                    filled = sum(t.trade_volume for t in self.order_trades[tracked_order_id])
+                    if filled != order.filled_volume:
+                        return
                 self.completed_orders[tracked_order_id] = order
                 del self.pending_orders[tracked_order_id]
                 for candidate_id in self._extract_order_candidate_ids(order):
@@ -477,7 +486,7 @@ class OrderTracker:
                 # 否则旧单终态会把新单仍需要的追单上下文提前清掉。
                 if fallback_pending_cancel and chase_info is not None:
                     remaining_volume = self._get_effective_remaining_volume(tracked_order_id, order)
-                    if remaining_volume > 0:
+                    if remaining_volume > 0 and order.extra.get("channel_type") != "ctp":
                         fallback_submission = (order, dict(chase_info))
                         self._fallback_submitting.add(tracked_order_id)
                     if tracked_order_id in self._chase_info:
@@ -516,6 +525,10 @@ class OrderTracker:
             if evidence is not tracked_order:
                 # 新对象可区分写库期间到达的成交，已提交的旧批次不能将其清除。
                 self._checkpoint_updates[tracked_order_id] = evidence
+
+            waiting = tracked_order.is_completed() and tracked_order_id in self.pending_orders
+        if waiting:
+            self.on_order_update(tracked_order)
 
     def on_price_update(self, price_data: UnifiedPriceData) -> None:
         """接收最新盘口快照，供追单和市价兜底保护使用。"""
@@ -1411,7 +1424,7 @@ class OrderTracker:
 
         with self.lock:
             for order_id, order in self.pending_orders.items():
-                if order_id not in self._chase_info:
+                if order.is_completed() or order_id not in self._chase_info:
                     continue
 
                 info = self._chase_info[order_id]
@@ -1517,7 +1530,7 @@ class OrderTracker:
 
         with self.lock:
             for order_id, order in self.pending_orders.items():
-                if order_id not in self._chase_info:
+                if order.is_completed() or order_id not in self._chase_info:
                     continue
 
                 info = self._chase_info[order_id]
@@ -1558,6 +1571,13 @@ class OrderTracker:
                     raise RuntimeError("cancel_order returned False")
 
                 self._logger.info(f"已请求撤销限价单，等待终态后再执行市价单兜底: {symbol} 订单ID {order_id}")
+                # CTP 回调线程只交付回报，等待和提交由发起撤单的算法线程负责。
+                if order.extra.get("channel_type") == "ctp" and self._await_cancel_confirmed(
+                    order_id, deadline=chase_info.get("submission_deadline")
+                ):
+                    terminal = self._latest_known_order(order_id, order)
+                    if terminal.status == OrderStatus.CANCELED:
+                        self._submit_market_fallback_order(terminal, chase_info)
             except CancelNotAllowedError as exc:
                 self._record_cancel_restriction(order_id, chase_info, exc)
             except (MemoryError, ExecutionTerminated):
@@ -1787,7 +1807,7 @@ class OrderTracker:
 
         if OrderStatus.is_completed(incoming_status):
             merged_order.status = incoming_status
-        elif merged_order.filled_volume >= merged_order.volume > 0:
+        elif merged_order.filled_volume >= merged_order.volume > 0 and merged_order.extra.get("channel_type") != "ctp":
             merged_order.status = OrderStatus.FILLED
         elif merged_order.filled_volume > 0:
             merged_order.status = OrderStatus.PARTIALLY_FILLED

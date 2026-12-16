@@ -281,7 +281,6 @@ class ExecutionEngine:
         self._resolved_positions: dict[str, float] = {}
         self._reference_quotes: dict[str, UnifiedPriceData] = {}
         self._quantity_only: tuple[UnifiedAccountAssets, dict[str, TargetSizingDecision]] | None = None
-        self.on_planning_assets: Callable[[UnifiedAccountAssets], None] | None = None
 
     def run(self, standard_input: UnifiedStandardInput) -> UnifiedStandardOutput:
         """执行通用编排流程."""
@@ -414,10 +413,6 @@ class ExecutionEngine:
     ) -> ExecutionSession:
         """根据单品种输入创建执行会话."""
         return ExecutionSession(owner=self._owner, runtime=self._runtime, symbol=symbol, audit_context=audit_context)
-
-    def _cached_position_assets(self) -> UnifiedAccountAssets | None:
-        """渠道可提供当前执行中仍可信的持仓快照。"""
-        return None
 
     def _run_symbol_algorithms(self, standard_input: UnifiedStandardInput) -> list[AlgorithmResult]:
         """按品种规划执行，并按先减后增的顺序分阶段调度."""
@@ -894,8 +889,6 @@ class ExecutionEngine:
     ) -> tuple[UnifiedAccountAssets, dict[str, float], list[str]]:
         """取得通用 planning 使用的账户快照、目标权重与候选 symbol。"""
         account_assets = self._read_execution_account_assets(initial=True)
-        if self.on_planning_assets is not None:
-            self.on_planning_assets(account_assets)
         effective_curr_target = self._build_effective_curr_target(standard_input, account_assets)
         symbols = self._owner.get_all_symbols(effective_curr_target, standard_input.last_target)
         # 空仓目标且没有待处理品种时，沿空计划汇总为 NOOP。
@@ -1296,8 +1289,7 @@ class ExecutionEngine:
                 tasks.append(task)
                 continue
             if snapshot is None:
-                cached = self._cached_position_assets()
-                snapshot = (cached, None) if cached is not None else self._read_result_assets()
+                snapshot = self._read_result_assets()
             prepared = self._plan_reduction(task, *snapshot)
             if isinstance(prepared, AlgorithmResult):
                 results.append(prepared)

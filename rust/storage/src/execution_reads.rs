@@ -440,7 +440,7 @@ fn recorded_order_position(
 fn read_on(connection: &Connection, request: &Value) -> Result<Value, AnalysisError> {
     match text(request, "op")? {
         "pending_ctp_submissions" => {
-            // 柜台只需恢复本交易日内尚无明确报单回报的请求。先用账户时间索引缩小夜盘范围。
+            // 柜台只需恢复本交易日内尚未确认终态的请求。先用账户时间索引缩小夜盘范围。
             let mut statement = connection
                 .prepare(
                     "SELECT data FROM order_submission
@@ -448,7 +448,8 @@ fn read_on(connection: &Connection, request: &Value) -> Result<Value, AnalysisEr
                    AND substr(json_extract(data,'$.order_id'),1,9)=?3 || ':'
                    AND coalesce(json_extract(data,'$.operation'),'place_order')='place_order'
                    AND json_extract(data,'$.send_status') IN ('pending','accepted','unknown')
-                   AND coalesce(json_extract(data,'$.broker_status'),'unknown')='unknown'",
+                   AND coalesce(json_extract(data,'$.broker_status'),'unknown')<>'rejected'
+                   AND coalesce(json_extract(data,'$.terminal'),0)=0",
                 )
                 .map_err(sql)?;
             let rows = statement

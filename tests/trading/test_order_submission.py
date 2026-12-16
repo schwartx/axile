@@ -45,7 +45,7 @@ def test_submission_retries_only_before_send_and_recovers_from_broker_ack(native
 
 
 def test_ctp_restart_recovers_only_unconfirmed_orders_of_current_trading_day(native_database, monkeypatch):
-    """跨日不被旧单卡住，同日重启仍须核对尚无回报的报单。"""
+    """跨日不被旧单卡住，同日重启仍须核对已报但未终结的委托。"""
     seed_account(native_database)
     monkeypatch.setattr(submissions, "submission_database", lambda: str(native_database))
     night = datetime(2026, 12, 11, 21, tzinfo=ZoneInfo("Asia/Shanghai"))
@@ -59,6 +59,8 @@ def test_ctp_restart_recovers_only_unconfirmed_orders_of_current_trading_day(nat
     restarted = submissions.create_order_submission_recorder(1)
     assert restarted.restore("20261214") == {current}
     restarted.broker_result(current, rejected=False)
+    assert submissions.create_order_submission_recorder(1).restore("20261214") == {current}
+    restarted.broker_result(current, rejected=False, terminal=True)
 
     assert not submissions.create_order_submission_recorder(1).restore("20261214")
     assert len(rows(native_database, "order_submission")) == 2

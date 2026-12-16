@@ -78,10 +78,14 @@ _SYMBOL_FIELDS = (
 )
 
 
-def _finalize_with_orders(executor: object | None, state: _WorkerBackendState) -> None:
+def _finalize_with_orders(executor: object | None, state: _WorkerBackendState, *, end_execution: bool = False) -> None:
     """人工操作增量刷盘结束后，再收尾本次交易 guard。"""
     with state.resource_lock:
         try:
+            if end_execution and getattr(executor, "channel_type", None) == "ctp":
+                from axile.executor.ctp.ctp_execute import CTPExecutor
+
+                cast(CTPExecutor, executor)._local_positions = None
             _finalize_executor(executor if executor is not None else state.executor)
         except Exception:
             state.requires_worker_restart = True
@@ -168,7 +172,7 @@ def _capture_before_account_snapshot(
         else:
             assets = cast(UnifiedAccountAssets, get_account_assets())
     except Exception as exc:  # noqa: BLE001
-        if bool(getattr(exc, "requires_session_recovery", False)):
+        if getattr(executor, "channel_type", None) == "ctp" or bool(getattr(exc, "requires_session_recovery", False)):
             raise
         logger.warning(f"执行前账户快照读取失败，将标记为 unavailable: {exc}")
         return None
@@ -271,6 +275,7 @@ def _handle_calculate_portfolio(
     executor = None
     calculation_finished = threading.Event()
     is_account_operation = request.execution_id is None
+    keep_positions = False
     try:
         executor = _resolve_prepared_executor(
             state=state,
@@ -307,6 +312,7 @@ def _handle_calculate_portfolio(
             if is_account_operation:
                 reference_quote_reader = ctp.get_valuation_quote
             else:
+                ctp.get_account_assets()
                 session_closed_symbol = ctp.closed_portfolio_symbol
         context = Context(
             cast("PortfolioExecutor", executor),
@@ -326,6 +332,7 @@ def _handle_calculate_portfolio(
         except PortfolioFunctionError as exc:
             result = exc
         reference_quotes = context.reference_quotes
+        keep_positions = isinstance(result, PortfolioTarget)
         return WorkerBackendResponse(
             request_id=request.request_id,
             kind="result",
@@ -348,7 +355,7 @@ def _handle_calculate_portfolio(
         )
     finally:
         calculation_finished.set()
-        _finalize_with_orders(executor, state)
+        _finalize_with_orders(executor, state, end_execution=not is_account_operation and not keep_positions)
 
 
 def _terminate_stuck_portfolio_calculation(finished: threading.Event, timeout: float) -> None:
@@ -368,71 +375,27 @@ def _execute_trade_with_audit(
     executor: object,
     notification_snapshot: dict[str, object] | None,
 ) -> UnifiedStandardOutput:
-    """同步冻结调仓证据，内置 CTP 使用首次规划读取的账户快照。"""
-    execute = getattr(executor, "execute")
-    options = {"notification_snapshot": notification_snapshot} if notification_snapshot else {}
+    """执行前审计与规划读取同一份初始持仓。"""
     started = None
-    if (
-        execution_id
-        and account.trade_channel == "ctp"
-        and getattr(execute, "__func__", None) is AbstractExecutor.execute
-    ):
-        from axile.executor.ctp.ctp_execute import CTPExecutor
-
-        if type(executor) is CTPExecutor:
-            started = executor.next_audit_seq(), now_str()
-
-    def write_audit(before_account_assets: dict[str, object] | None) -> bool:
-        return _append_trade_pre_execute_audit(
-            account=account,
-            execution_id=execution_id,
-            algorithm_name=algorithm_name,
-            trigger_source=trigger_source,
-            audit_input=audit_input,
-            standard_input=standard_input,
-            executor=executor,
-            before_account_assets=before_account_assets,
-            started=started,
-        )
-
-    if started is None:
-        write_audit(_capture_before_account_snapshot(executor, standard_input=standard_input))
-        return cast(UnifiedStandardOutput, execute(standard_input, cleanup=False, retain_runtime=True, **options))
-
-    audit_attempted = False
-
-    def persist_planning_assets(assets: UnifiedAccountAssets) -> None:
-        nonlocal audit_attempted
-        if audit_attempted:  # 撤单期间成交会重新规划，执行前快照只写一次。
-            return
-        audit_attempted = True
-        if not write_audit(cast("dict[str, object]", to_payload(assets, mode="json"))):
-            raise RuntimeError("调仓执行前审计未完整写入")
-
-    try:
-        output = cast(
-            UnifiedStandardOutput,
-            execute(
-                standard_input,
-                cleanup=False,
-                retain_runtime=True,
-                _on_planning_assets=persist_planning_assets,
-                **options,
-            ),
-        )
-    except Exception:
-        if not audit_attempted:
-            # 连接恢复和提前终止应保留原始原因，此时没有可复用的规划快照。
-            try:
-                if not write_audit(None):
-                    logger.error("规划前退出的调仓审计未完整写入 execution_id={}", execution_id)
-            except Exception:
-                logger.exception("规划前退出的调仓审计写入失败 execution_id={}", execution_id)
-        raise
-
-    if not audit_attempted and not write_audit(_capture_before_account_snapshot(executor)):
-        raise RuntimeError("休市调仓审计未完整写入")
-    return output
+    if execution_id and account.trade_channel == "ctp" and isinstance(executor, AbstractExecutor):
+        started = executor.next_audit_seq(), now_str()
+    before = _capture_before_account_snapshot(executor, standard_input=standard_input)
+    saved = _append_trade_pre_execute_audit(
+        account=account,
+        execution_id=execution_id,
+        algorithm_name=algorithm_name,
+        trigger_source=trigger_source,
+        audit_input=audit_input,
+        standard_input=standard_input,
+        executor=executor,
+        before_account_assets=before,
+        started=started,
+    )
+    if started and not saved:
+        raise RuntimeError("调仓执行前审计未完整写入")
+    options = {"notification_snapshot": notification_snapshot} if notification_snapshot else {}
+    execute = getattr(executor, "execute")
+    return cast(UnifiedStandardOutput, execute(standard_input, cleanup=False, retain_runtime=True, **options))
 
 
 def _handle_execute_trade(
@@ -545,7 +508,7 @@ def _handle_execute_trade(
         )
     finally:
         end_worker_replay_execution(state, replay_end_reason)
-        _finalize_with_orders(executor, state)
+        _finalize_with_orders(executor, state, end_execution=True)
         _clear_worker_termination(state, request.execution_id)
 
 
@@ -650,7 +613,7 @@ def _handle_empty_positions(
         )
     finally:
         end_worker_replay_execution(state, replay_end_reason)
-        _finalize_with_orders(executor, state)
+        _finalize_with_orders(executor, state, end_execution=True)
         _clear_worker_termination(state, request.execution_id)
 
 
