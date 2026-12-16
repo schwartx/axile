@@ -674,6 +674,14 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
             f"available_cash={available_cash}, positions={len(unified_positions)}, market_value={market_value}"
         )
 
+        self.ledger.sync_absolute(
+            (total_asset, available_cash),
+            [
+                p.ledger_row(price=p.extra["position_attributes"].get("last_price"), unit=1.0)
+                for p in unified_positions
+                if p.volume
+            ],
+        )
         context = get_gm_strategy_runtime_context()
         if context is not None and context.account_id == self.account_id:
             context.equity.observe(cash_diagnostics, raw_positions)

@@ -27,6 +27,7 @@ if TYPE_CHECKING:
     from axile.executor.execution_query_runtime import ExecutionQueryRuntimeBridge
     from axile.executor.execution_runtime import ExecutionRuntime, ExecutionRuntimeBindings
     from axile.executor.trading_calendar import TradingCalendar
+    from axile.server._native._simulation import AccountLedger
 
 type ObjectDict = dict[str, object]
 type AuditContext = ObjectDict
@@ -62,6 +63,7 @@ class AbstractExecutor(
     # 这些宿主字段由 `AbstractExecutorExecutionMixin.__init__()` 初始化，保留在主类上仅用于
     # 静态类型表达，避免 mixin 访问它们时退化成“未知属性”。
     account_orders: AccountOrderBook
+    ledger: AccountLedger
     pending_positions: dict[str, float]
     channel_type: TradeChannel
     logger: Logger

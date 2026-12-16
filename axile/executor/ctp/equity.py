@@ -1,21 +1,22 @@
-"""仅供页面展示的 CTP 持仓和权益。监控线程消费回报，不访问柜台。"""
+"""CTP 账户快照适配与监控行情选择。持仓和成交只在共享的 Rust 账本里维护。"""
 
 from __future__ import annotations
 
-from collections import deque
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
 from openctp_ctp import thosttraderapi as td
 
-from axile.executor.ctp.accounting import CLOSE, YESTERDAY, apply_fill, snapshot_row
+from axile.executor.algorithms.utils import clock_now
 from axile.executor.ctp.quote_validation import valuation_quote_error
+from axile.executor.ctp_product_sessions import ctp_valuation_session, get_ctp_product_sessions
 from axile.executor.instrument_catalog_records import InstrumentRecord
 from axile.executor.models.unified_account_assets import Position, PositionDirection, UnifiedAccountAssets
 from axile.executor.position_attributes import native_number
+from axile.executor.trading_calendar import TradingCalendar
 from axile.server._native._simulation import AccountLedger
 
 _LONG = PositionDirection.LONG.value
@@ -92,102 +93,47 @@ def _traded_volume(assets: UnifiedAccountAssets) -> float | None:
 
 
 @dataclass(slots=True)
-class EquityObservation:
-    """在队列中保留快照与当时已确认但缺少明细的手数。"""
-
-    assets: UnifiedAccountAssets
-    missing: float
-
-
-@dataclass(slots=True)
 class _Source:
-    """仅保留页面信息和按合约取行情所需的数据。"""
+    """基准观测时间和展示行情，不保存另一份持仓。"""
 
     base: float
-    available: float
     observed_at: str
     day: str
     markets: dict[str, _Market]
 
 
 class EquityBasis:
-    """回调只入队，监控线程将事件交给常驻账本。"""
+    """与执行共享一个账本，监控线程只做行情选择和展示转换。"""
 
-    def __init__(self, assets: UnifiedAccountAssets, day: str):
-        self.day = day
+    def __init__(self, ledger: AccountLedger):
+        self._ledger = ledger
         self._last: dict[str, _Price] = {}
-        self.events: deque[tuple | EquityObservation] | None = deque([EquityObservation(assets, 0)])
-        self._ledger: AccountLedger | None = None
-        self._source: _Source
+        self._source: _Source | None = None
         self._pending: _Source | None = None
         self._rows: list[dict | None] = []
-        self._updates: dict[str, tuple] = {}
+        self._revision = -1
         self._result: dict[str, Any] | None = None
 
-    def _adopt(self) -> None:
-        assert self._ledger is not None
-        if self._pending is None or self._ledger.waiting:
-            return
-        if not self._ledger.reconciling:
-            self._source = self._pending
-            self._rows.clear()
-            self._updates.clear()
-        self._pending = None
-
-    def _apply(self, fill: tuple, instruments: Mapping[str, InstrumentRecord]) -> bool:
-        symbol, exchange, direction, offset, size, raw_price = fill
-        price = native_number(raw_price)
-        if not price or price <= 0:
-            return False
-        instrument = instruments.get(symbol)
-        if instrument and getattr(instrument, "ProductClass", None) != td.THOST_FTDC_PC_Futures:
-            return False
-        if offset == CLOSE and exchange in ("SHFE", "INE"):
-            offset = YESTERDAY
-        if not apply_fill(self._ledger, symbol, direction, offset, size, price):
-            return False
-        if symbol not in self._source.markets:
-            self._source.markets[symbol] = _Market()
-        self._adopt()
-        return True
-
-    def _observe(self, assets: UnifiedAccountAssets, missing: float) -> None:
+    def observe_snapshot(self, assets: UnifiedAccountAssets, day: str, execution: str | None = None) -> bool:
+        """同步柜台基准，行情信息随账本采纳的快照切换。"""
         rows = []
         markets = {}
         for pos in assets.positions:
-            snapshot = _snapshot_price(pos, self.day)
-            rows.append(snapshot_row(pos, self.day, snapshot.last_price if snapshot else None))
-            markets[pos.symbol] = _Market(pos.extra["volume_multiple"], snapshot)
-        traded = _traded_volume(assets)
-        if self._ledger is None:
-            self._ledger = AccountLedger(assets.total_asset, rows, traded=traded)
-        else:
-            self._ledger.observe(assets.total_asset, rows, traded, missing)
+            snapshot = _snapshot_price(pos, day)
+            multiple = pos.extra["volume_multiple"]
+            rows.append(pos.ledger_row(day=day, price=snapshot.last_price if snapshot else None, unit=multiple))
+            markets[pos.symbol] = _Market(multiple, snapshot)
+        if not self._ledger.sync(
+            (assets.total_asset, assets.available_cash), rows, traded=_traded_volume(assets), execution=execution
+        ):
+            return False
         self._pending = _Source(
             assets.total_asset,
-            assets.available_cash,
             datetime.fromisoformat(assets.update_time).astimezone(ZoneInfo("Asia/Shanghai")).isoformat(),
-            assets.extra.get("trading_day") or self.day,
+            assets.extra.get("trading_day") or day,
             markets,
         )
-        self._adopt()
-
-    def consume(self, instruments: Mapping[str, InstrumentRecord]) -> None:
-        """只在监控线程处理本批事件，未对齐的快照不覆盖本地账。"""
-        events = self.events
-        if not events:
-            return
-        self._result = None
-        for _ in range(len(events)):
-            event = events.popleft()
-            if isinstance(event, EquityObservation):
-                self._observe(event.assets, event.missing)
-            elif len(event) == 3:
-                assert self._ledger is not None
-                self._ledger.freeze(*event)
-            elif not self._apply(event, instruments):
-                self.events = None
-                return
+        return True
 
     @staticmethod
     def _resolve_multiple(row: _Market, instrument: InstrumentRecord | None) -> bool:
@@ -198,7 +144,9 @@ class EquityBasis:
             row.multiple = multiple
         return True
 
-    def _price(self, symbol: str, row: _Market, quote: Any, closed: bool, limit: float, fresh: bool) -> _Price | None:
+    def _price(
+        self, symbol: str, row: _Market, quote: Any, closed: bool, limit: float, fresh: bool, day: str
+    ) -> _Price | None:
         """只缓存同交易日的有效最新价。盘中继续严格要求新鲜行情。"""
         last = self._last.get(symbol)
         if (
@@ -212,7 +160,7 @@ class EquityBasis:
             closed
             and quote is not None
             and valuation_quote_error(quote) is None
-            and quote.extra.get("trading_day") == self.day
+            and quote.extra.get("trading_day") == day
             and 0 < quote.timestamp <= limit
             and (not last or quote.timestamp >= last.timestamp)
         ):
@@ -227,58 +175,85 @@ class EquityBasis:
 
     def estimate(
         self,
+        subscribed: bool,
+        day: str,
         instruments: Mapping[str, InstrumentRecord],
         quotes: dict,
         quote_error: Callable,
-        session: Callable[[str], str],
-        now: datetime,
         ready: bool,
-    ) -> dict[str, Any]:
-        """按成交及当前有效行情估算。"""
-        self.consume(instruments)
-        if self.events is None:
+        calendar: TradingCalendar,
+        calendar_id: str,
+    ) -> dict[str, Any] | None:
+        """只在订阅时按变化行情估值。"""
+        if not subscribed:
+            return None
+        ledger = self._ledger
+        revision = ledger.revision
+        if not ledger.valid:
             return {"status": "refresh"}
-        limit = now.timestamp() * 1000
+        if self._pending is not None and not ledger.waiting:
+            if not ledger.reconciling:
+                self._source = self._pending
+                self._rows.clear()
+            self._pending = None
         source = self._source
-        updates = self._updates
+        if source is None:
+            return {"status": "refresh"}
+        if revision != self._revision:
+            for symbol in ledger.symbols:
+                source.markets.setdefault(symbol, _Market())
+            self._result = None
+            self._revision = revision
+
+        now = clock_now(tz=ZoneInfo("Asia/Shanghai"))
+        limit = now.timestamp() * 1000
+        trading_day = date.fromisoformat(day)
+        updates = {}
+
+        def is_open(d: date) -> bool | None:
+            return calendar.is_open(calendar_id, d)
+
         for symbol, market in source.markets.items():
             if market.multiple is None and not self._resolve_multiple(market, instruments.get(symbol)):
                 return {"status": "refresh"}
-            state = session(symbol)
-            valid_day = state != "expired" and source.day == self.day
+            instrument = instruments.get(symbol)
+            sessions = get_ctp_product_sessions(
+                getattr(instrument, "ExchangeID", ""), getattr(instrument, "ProductID", "")
+            )
+            state = ctp_valuation_session(sessions, now, trading_day, is_open)
+            valid_day = state != "expired" and source.day == day
             closed = state == "closed" and valid_day
             quote = quotes.get(symbol)
             fresh = ready and quote is not None and quote_error(quote) is None
-            price = self._price(symbol, market, quote, closed, limit, fresh) if valid_day else None
+            price = self._price(symbol, market, quote, closed, limit, fresh, day) if valid_day else None
             inputs = (price.last_price if price else None, market.multiple, closed, valid_day)
             if price is not market.price or inputs != market.sent:
                 market.price = price
                 market.sent = updates[symbol] = inputs
+        if ledger.revision != revision:
+            for symbol in updates:
+                source.markets[symbol].sent = None
+            return {"status": "quotes"}
         if not updates and self._result is not None:
             return self._result
-        return self._render(updates)
-
-    def _render(self, updates: dict) -> dict[str, Any]:
-        """只替换变更行，已交给监控线程的样本保持不变。"""
-        assert self._ledger is not None
-        equity, changes, expired, projected = self._ledger.mark_updates(updates)
-        updates.clear()
-        source = self._source
+        equity, changes, expired, projected = ledger.mark_updates(updates)
         for index, row in changes:
+            source.markets.setdefault(row[0], _Market())
             position = _position(row, source.markets) if row[2][0] else None
             if index == len(self._rows):
                 self._rows.append(position)
             else:
                 self._rows[index] = position
+        reconciling = ledger.reconciling or not ledger.settled
         self._result = {
             "status": "ok",
             "base": source.base,
-            "available": source.available,
+            "available": ledger.cash[1],
             "observed_at": source.observed_at,
             "equity": equity,
             "positions": [p for p in self._rows if p is not None],
-            "projected": projected,
-            "reconciling": self._ledger.reconciling,
+            "projected": projected or reconciling,
+            "reconciling": reconciling,
             "expired": expired,
         }
         return self._result

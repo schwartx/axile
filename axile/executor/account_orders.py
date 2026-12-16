@@ -10,6 +10,7 @@ from typing import Any
 from axile.common.serialization import copy_data
 from axile.executor.account_activity import AccountActivityBook
 from axile.executor.algorithms.utils.clock import clock_now_iso
+from axile.executor.constants.order_status import OrderStatus
 from axile.executor.models.unified_order import UnifiedOrder
 from axile.executor.order_observation import merge_order
 
@@ -18,6 +19,9 @@ class AccountOrderBook:
     """合并完整查询与并发回报，保留有限终态以拒绝迟到的活跃状态。"""
 
     def __init__(self) -> None:
+        from axile.server._native._simulation import AccountLedger
+
+        self.ledger = AccountLedger()
         self.activity = AccountActivityBook()
         self._lock = RLock()
         self._orders: OrderedDict[tuple[str, str], UnifiedOrder] = OrderedDict()
@@ -36,6 +40,7 @@ class AccountOrderBook:
         with self._lock:
             if not self.complete and self.error == message:
                 return
+            self.ledger.invalidate()
             self.complete, self.error = False, message
             self.version += 1
             self._invalidated_at = self.version
@@ -52,20 +57,37 @@ class AccountOrderBook:
         with self._lock:
             return self.version
 
-    def apply(self, order: UnifiedOrder) -> bool:
+    def _observe(self, order: UnifiedOrder, *, queried: bool, closing: bool | None = None) -> bool:
+        if order.status == OrderStatus.UNKNOWN:
+            previous = self._orders.get((order.symbol, order.order_id))
+            return previous is None or (not previous.is_completed() and order.filled_volume >= previous.filled_volume)
+        return self.ledger.order(
+            (order.symbol, order.order_id),
+            order.volume,
+            order.filled_volume,
+            order.is_completed(),
+            order.status == OrderStatus.CANCELED,
+            closing,
+            queried=queried,
+        )
+
+    def apply(
+        self, order: UnifiedOrder, *, queried: bool = False, closing: bool | None = None, submitted: bool = False
+    ) -> bool:
         """应用原生回报，返回是否接纳；累计成交和终态回退时返回 False。"""
         with self._lock:
             key = order.symbol, order.order_id
             previous = self._orders.get(key)
+            # 原生调用返回前可能已经收到真实回报，不能再用本地受理覆盖。
+            if submitted and order.status == OrderStatus.SUBMITTED:
+                if previous is not None:
+                    return False
+            elif not self._observe(order, queried=queried, closing=closing):
+                return False
             value = merge_order(previous, order)
             completed = value.is_completed()
-            if previous is not None:
-                if key in self._terminal_keys and not completed:
-                    return False
-                if value.filled_volume < previous.filled_volume:
-                    return False
-                if value == previous:
-                    return True
+            if value == previous:
+                return True
             self.version += 1
             self.sampled_at = clock_now_iso()
             self._orders[key] = value
@@ -92,8 +114,11 @@ class AccountOrderBook:
                     and previous.filled_volume > incoming[key].filled_volume
                 ):
                     incoming[key] = previous
-                elif key not in incoming and not drop_missing:
-                    incoming[key] = copy_data(previous, update={"status": "状态未知"}, deep=True)
+                elif key not in incoming:
+                    if drop_missing:
+                        self.ledger.forget_order(key)
+                    else:
+                        incoming[key] = copy_data(previous, update={"status": OrderStatus.UNKNOWN}, deep=True)
             self._orders = OrderedDict(
                 (key, merge_order(self._orders.get(key), value)) for key, value in incoming.items()
             )
@@ -101,6 +126,7 @@ class AccountOrderBook:
                 key for key, order in self._orders.items() if order.is_completed()
             )
             for order in self._orders.values():
+                self._observe(order, queried=True)
                 self.activity.observe_order(order)
             if self._invalidated_at <= watermark:
                 self.complete, self.error = True, None
@@ -171,4 +197,5 @@ class AccountOrderBook:
         while len(self._terminal_keys) > 4096:
             key, _ = self._terminal_keys.popitem(last=False)
             del self._orders[key]
+            self.ledger.forget_order(key)
             self._changed.pop(key, None)

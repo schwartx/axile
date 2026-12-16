@@ -85,7 +85,7 @@ def _finalize_with_orders(executor: object | None, state: _WorkerBackendState, *
             if end_execution and getattr(executor, "channel_type", None) == "ctp":
                 from axile.executor.ctp.ctp_execute import CTPExecutor
 
-                cast(CTPExecutor, executor)._local_positions = None
+                cast(CTPExecutor, executor)._end_execution()
             _finalize_executor(executor if executor is not None else state.executor)
         except Exception:
             state.requires_worker_restart = True

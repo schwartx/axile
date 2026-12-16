@@ -11,6 +11,7 @@ from axile.executor.algorithms.utils.order_tracker import OrderTracker
 from axile.executor.algorithms.utils.outcome import summarize_outcome
 from axile.executor.constants.order_status import OrderStatus
 from axile.executor.models.unified_order import TradeRecord
+from axile.server._native._simulation import AccountLedger
 from axile.server.execution.audit_sink import ServerExecutionAuditSink
 from tests.conftest import native_store_call
 from tests.support._business_facts_test_support import seed_account
@@ -137,7 +138,11 @@ def test_timeout_cancels_known_order_and_blocks_next_submission(native_database,
 
 def test_ctp_cancel_cannot_release_replacement_until_unique_trades_match():
     """撤单回报先到时，重复逐笔不能凑足成交量提前放行补单。"""
-    tracker = OrderTracker(Mock(), clock=ClockStub())
+    ledger = AccountLedger()
+    key = (SELL, SELL)
+    ledger.sync((1000, 1000), [], execution="round")
+    ledger.submit(key, 400, None)
+    tracker = OrderTracker(Mock(ledger=ledger), clock=ClockStub())
     order = sell_order()
     order.extra["channel_type"] = TradeChannel("ctp")
     tracker.add_order(order)
@@ -146,12 +151,17 @@ def test_ctp_cancel_cannot_release_replacement_until_unique_trades_match():
         trade_id="a", order_id=order.order_id, symbol=SELL, trade_volume=20, trade_time="2026-09-09T09:01:01"
     )
 
+    ledger.order(key, 400, 40, True, True, None)
     tracker.on_order_update(terminal)
+    ledger.trade(key, ("SHFE", "a"), (20, 100), (False, True, None), 10)
     tracker.on_trade_record(trade)
-    tracker.on_trade_record(trade)
-    tracker.on_order_update(terminal)
+    assert not ledger.trade(key, ("SHFE", "a"), (20, 100), (False, True, None), 10)
     assert not tracker._await_cancel_confirmed(order.order_id)
 
+    ledger.trade(key, ("SHFE", "b"), (20, 100), (False, True, None), 10)
     tracker.on_trade_record(copy_data(trade, update={"trade_id": "b"}))
     assert tracker._await_cancel_confirmed(order.order_id)
-    assert tracker._get_effective_remaining_volume(order.order_id, terminal) == 360
+    assert tracker._replacement_remaining(terminal, {}) == 360
+    ledger.order(key, 400, 60, True, True, None)
+    assert not tracker._await_cancel_confirmed(order.order_id)
+    assert tracker._replacement_remaining(terminal, {}) == 0

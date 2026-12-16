@@ -79,6 +79,24 @@ class Position:
         default_factory=lambda: {}
     )
 
+    def ledger_row(self, *, price: float | None, unit: float | None, day: str | None = None) -> tuple:
+        """传递柜台给出的今仓、成本和昨结，不用均价猜测缺失值。"""
+        long = self.direction == PositionDirection.LONG
+        attrs = self.extra["position_attributes"]
+        return (
+            self.symbol,
+            long,
+            self.volume,
+            self.extra.get("long_td" if long else "short_td", attrs.get("today_volume")),
+            attrs.get("position_cost"),
+            attrs.get("previous_settlement_price") or None,
+            price,
+            attrs.get("position_profit"),
+            unit,
+            self.volume - self.available_volume,
+            day is not None and (attrs.get("trading_day") or day) != day,
+        )
+
     @override
     def __str__(self) -> str:
         """返回便于记录日志的简要字符串表示."""

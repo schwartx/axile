@@ -140,7 +140,7 @@ class AbstractExecutorFacadeMixin:
                 outcome="blocked" if isinstance(exc, MarketDataUnavailableError) else "unknown",
             )
             raise
-        if executor.account_orders.apply(order):
+        if executor.account_orders.apply(order, submitted=True):
             executor.get_execution_query_runtime_bridge().handle_place_order_result(
                 order, fallback_symbol=normalized_symbol
             )

@@ -470,10 +470,8 @@ class OrderTracker:
 
             if order.is_completed():
                 # CTP 撤单终态可早于最后一笔成交。两边对齐前，追单和市价补单都不能启动。
-                if order.extra.get("channel_type") == "ctp":
-                    filled = sum(t.trade_volume for t in self.order_trades[tracked_order_id])
-                    if filled != order.filled_volume:
-                        return
+                if not self._fills_match(order):
+                    return
                 self.completed_orders[tracked_order_id] = order
                 del self.pending_orders[tracked_order_id]
                 for candidate_id in self._extract_order_candidate_ids(order):
@@ -1365,10 +1363,10 @@ class OrderTracker:
                     details={"chase": {"remaining_volume": float(remaining_volume)}, "message": message},
                 )
                 return
-            kwargs = _chase_place_kwargs(chase_info)
-
             self.require_saved_orders()
-            if self._submission_expired(chase_info):
+            kwargs = _chase_place_kwargs(chase_info)
+            remaining_volume = self._replacement_remaining(order, kwargs)
+            if remaining_volume <= 0 or self._submission_expired(chase_info):
                 return
             new_order = self.executor.place_order(
                 direction,
@@ -1642,12 +1640,18 @@ class OrderTracker:
                     if callable(getter)
                     else None
                 )
+                kwargs = _chase_place_kwargs(chase_info)
+                remaining = self._replacement_remaining(completed_order, kwargs)
+                if remaining <= 0:
+                    return
                 slices = (
                     split_order_volumes(remaining, bounds[1], min_size=bounds[0]) if bounds is not None else [remaining]
                 )
                 for index, chunk in enumerate(slices, 1):
                     self.require_saved_orders()
-                    if self._submission_expired(chase_info):
+                    if self._submission_expired(chase_info) or (
+                        "ctp_replacement" in kwargs and self._replacement_remaining(completed_order, kwargs) < chunk
+                    ):
                         return
                     market_order = self.executor.place_order(
                         direction,
@@ -1656,7 +1660,7 @@ class OrderTracker:
                         price=0,
                         market_data=price_data,
                         market_data_purpose="order",
-                        **_chase_place_kwargs(chase_info),
+                        **kwargs,
                     )
                     submitted += chunk
                     self.add_order(
@@ -1836,44 +1840,35 @@ class OrderTracker:
         trade_filled_volume, _ = _summarize_trade_records(self.order_trades.get(order_id, []))
         return max(order.filled_volume, trade_filled_volume)
 
+    def _fills_match(self, order: UnifiedOrder) -> bool:
+        return order.extra.get("channel_type") != "ctp" or self.executor.ledger.order_ready(
+            (order.symbol, order.order_id)
+        )
+
+    def _replacement_remaining(self, order: UnifiedOrder, kwargs: dict[str, Any]) -> float:
+        """报价、拆单或落盘期间原单仍可能上修成交。发送时再按同一累计量核对。"""
+        if order.extra.get("channel_type") == "ctp":
+            budget = self.executor.ledger.replacement((order.symbol, order.order_id))
+            if budget is None:
+                return 0
+            filled, remaining = budget
+            kwargs["ctp_replacement"] = (order.order_id, filled)
+            return remaining
+        return self._get_effective_remaining_volume(order.order_id, order)
+
     def _await_cancel_confirmed(self, order_id: str, *, deadline: float | None = None) -> bool:
-        """
-        等待旧单撤单生效（进入终态）.
-
-        Parameters
-        ----------
-        order_id : str
-            已提交撤单请求的订单标识。
-        deadline : float | None, default=None
-            本单提交期限，撤单等待不得超过此时间。
-
-        Returns
-        -------
-        bool
-            旧单已进入终态时返回 ``True``；超时仍未确认时返回 ``False``。
-
-        Notes
-        -----
-        判定完全走**内存态**：终态由各渠道的订单回调写入 ``completed_orders``
-        （见 :meth:`on_order_update`），因此这里不额外发起任何查询——同步确认撤单
-        的渠道（REST ``cancel_order`` 返回即代表交易所已受理）通常
-        在首次检查就命中，不会多付一次往返。
-
-        ``cancel_order`` 的返回值**不能**作为确认依据：它在 GM 上只表示「撤单请求
-        已投递到 bridge」，不代表订单已经撤掉。
-        """
+        """只在算法线程等待回调，撤单请求受理并不代表原单已终结。"""
         timeout = self.chase_config.cancel_confirm_timeout if self.chase_config else 0.0
-        if timeout <= 0:
-            return order_id in self.completed_orders
-
         confirmation_deadline = self.clock.time() + timeout
         if deadline is not None:
             confirmation_deadline = min(confirmation_deadline, deadline)
         while True:
             with self.lock:
-                if order_id in self.completed_orders:
-                    return True
-                if order_id not in self.pending_orders:
+                terminal = self.completed_orders.get(order_id)
+                if terminal is not None:
+                    if self._fills_match(terminal):
+                        return True
+                elif order_id not in self.pending_orders:
                     return False
 
             if self.clock.time() >= confirmation_deadline:

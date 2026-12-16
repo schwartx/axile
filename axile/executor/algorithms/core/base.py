@@ -6,7 +6,7 @@
 """
 
 from dataclasses import dataclass
-from typing import Any, Callable, Literal, Protocol, overload, runtime_checkable
+from typing import TYPE_CHECKING, Any, Callable, Literal, Protocol, overload, runtime_checkable
 
 from axile.common.order_param_model import OrderParamModel
 from axile.common.serialization import parameter_schema, to_payload
@@ -21,6 +21,9 @@ from axile.executor.models.unified_callback import (
 )
 from axile.executor.models.unified_order import OrderDirection, OrderType, TradeRecord, UnifiedOrder
 from axile.executor.models.unified_price import UnifiedPriceData
+
+if TYPE_CHECKING:
+    from axile.server._native._simulation import AccountLedger
 
 
 @runtime_checkable
@@ -90,6 +93,11 @@ class ExecutorProtocol(Protocol):
     定义算法可见的 symbol 级执行会话接口。
     算法通过此协议与当前品种的执行上下文交互。
     """
+
+    @property
+    def ledger(self) -> "AccountLedger":
+        """当前账户共享的委托、成交和持仓账本。"""
+        ...
 
     @property
     def channel_type(self) -> TradeChannel:

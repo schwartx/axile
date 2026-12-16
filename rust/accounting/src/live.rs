@@ -58,8 +58,67 @@ impl LiveLedger {
         }
     }
 
+    /// 钱包推送只包含变化方向的绝对数量，单向模式按合约整体替换。
+    pub fn update_wallet(
+        &mut self,
+        balance: f64,
+        changes: Vec<(String, Option<bool>, f64, f64, f64)>,
+    ) {
+        self.book.balance = balance;
+        self.cache.clear();
+        for (symbol, side, amount, entry, rate) in changes {
+            let sign = if side.unwrap_or(amount > 0.) { 1 } else { -1 };
+            let index = self
+                .book
+                .legs
+                .iter()
+                .position(|leg| leg.symbol == symbol && (side.is_none() || leg.sign == sign));
+            if amount == 0. {
+                if let Some(i) = index {
+                    self.book.legs.swap_remove(i);
+                }
+                continue;
+            }
+            let leg = Leg {
+                symbol,
+                sign,
+                position: crate::Position::from_average(amount.abs(), 0., entry, None),
+                data: Holding {
+                    unit: Some(1.),
+                    wallet_rate: Some(rate),
+                    ..Holding::default()
+                },
+            };
+            if let Some(i) = index {
+                self.book.legs[i] = leg;
+            } else {
+                self.book.legs.push(leg);
+            }
+        }
+    }
+
     pub fn book(&self) -> &AccountLedger {
         &self.book
+    }
+
+    /// 执行重新采用柜台成本和行情，只比较可由逐笔确定的数量及今昨分桶。
+    pub fn matches_positions(&self, book: &AccountLedger, traded: Option<f64>) -> bool {
+        !self.traded.zip(traded).is_some_and(|(old, new)| old != new)
+            && self
+                .book
+                .legs
+                .iter()
+                .filter(|l| l.position.qty > 0.)
+                .count()
+                == book.legs.len()
+            && book.legs.iter().all(|next| {
+                self.book.legs.iter().any(|old| {
+                    old.symbol == next.symbol
+                        && old.sign == next.sign
+                        && old.position.qty == next.position.qty
+                        && old.position.today == next.position.today
+                })
+            })
     }
 
     pub fn waiting(&self) -> bool {

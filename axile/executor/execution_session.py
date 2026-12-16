@@ -33,6 +33,7 @@ from axile.executor.termination_cleanup import (
 
 if TYPE_CHECKING:
     from axile.executor.abstract_executor.base import AbstractExecutor
+    from axile.executor.ctp.ctp_execute import CTPExecutor
     from axile.executor.execution_runtime import ExecutionRuntime
     from axile.executor.futures_close_runtime import FuturesCloseRuntimeMixin
 
@@ -67,10 +68,10 @@ class ExecutionSession:
         self._runtime = runtime
         self.symbol = symbol
         self.channel_type = owner.channel_type
+        self.ledger = owner.ledger
         self.logger = bind_log_context(owner.logger, component=LogComponent.ALGORITHM, symbol=symbol)
         self.memory: ObjectDict = {}
         self.trade_rule: ObjectDict = {}
-        self.defer_final_position = False
         self.futures_order: tuple[OrderDirection, str, bool] | None = None
         self.audit_context: AuditContext = {}
         self._market_data: ContextVar[UnifiedPriceData | None] = ContextVar("session_market_data", default=None)
@@ -80,6 +81,8 @@ class ExecutionSession:
 
         if audit_context:
             self.set_audit_context(audit_context)
+        if self.ledger.execution is not None:
+            self.audit_context.setdefault("execution_id", self.ledger.execution)
 
     def _get_runtime(self) -> ExecutionRuntime | None:
         """返回当前会话绑定的 execution runtime."""
@@ -287,10 +290,12 @@ class ExecutionSession:
             checkpoint=self.handle_termination_checkpoint,
         )
 
-    def get_account_assets(
-        self, *, force_refresh: bool = False, positions: Literal["local", "broker"] | None = None
-    ) -> UnifiedAccountAssets:
-        """获取账户资产快照."""
+    def get_account_assets(self, *, positions: Literal["local", "broker"] | None = None) -> UnifiedAccountAssets:
+        """获取账户资产快照。CTP 品种线程只等待自己的逐笔回报。"""
+        if self.channel_type == "ctp":
+            return cast("CTPExecutor", self._owner)._read_account(
+                refresh_cash=False, execution=str(self.audit_context.get("execution_id") or ""), symbol=self.symbol
+            )
         return self._owner.get_account_assets()
 
     def get_market_data(self) -> UnifiedPriceData | None:
