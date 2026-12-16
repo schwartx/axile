@@ -1,15 +1,14 @@
 """按累计时间进度切片，片间核清未成交委托。"""
 
-from dataclasses import dataclass,field
+from dataclasses import dataclass, field
 from typing import Annotated, Literal
 
 from msgspec import Meta
 
+from axile.executor.algorithms.common.limits import best, execute_slice
 from axile.executor.algorithms.common.params import BaseAlgorithmParams
 from axile.executor.algorithms.core.base import ALL_ORDER_PARAM_MODELS, register_algorithm
 from axile.executor.algorithms.core.context import AlgorithmContext
-from axile.executor.algorithms.common.limits import best,execute_slice
-
 
 ALGORITHM_NAME = "TWAP"
 
@@ -175,8 +174,8 @@ async def twap(ctx: AlgorithmContext) -> None:
     interval = params.interval_seconds
     total = ctx.remaining
     details = ctx.memory.setdefault("slice_details", [])
-    for index in range(1,params.slices+1):
-        start = ctx.start + (index-1)*interval
+    for index in range(1, params.slices + 1):
+        start = ctx.start + (index - 1) * interval
         if ctx.now < start:
             await ctx.until(start)
         if ctx.now >= start + interval:
@@ -184,11 +183,11 @@ async def twap(ctx: AlgorithmContext) -> None:
         state = ctx.progress()
         if state.finished:
             return
-        desired = compute_slice_quantity(total,params.slices,index,state.filled+state.pending)
-        quantity = min(desired,state.available)
+        desired = compute_slice_quantity(total, params.slices, index, state.filled + state.pending)
+        quantity = min(desired, state.available)
         if quantity <= 0:
             continue
         price = best(ctx.quote, ctx.buy, params.price_strategy == "PASSIVE")
-        end = min(start+interval, ctx.now+params.max_wait_seconds)
-        detail = await execute_slice(ctx,quantity,price,end)
+        end = min(start + interval, ctx.now + params.max_wait_seconds)
+        detail = await execute_slice(ctx, quantity, price, end)
         details.append(dict(detail, slice_index=index))

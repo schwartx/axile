@@ -23,9 +23,9 @@ struct Report {
 pub struct Ownership {
     pub phase: u64,
     pub seq: usize,
-    pub leg:u64,
-    pub handle:u64,
-    pub saved:Option<u64>,
+    pub leg: u64,
+    pub handle: u64,
+    pub saved: Option<u64>,
     pub parent: Option<String>,
 }
 
@@ -371,11 +371,14 @@ impl Resident {
         } else {
             let attrs = crate::activity::attributes(&extra.0)?;
             let channel = attrs.get("channel_type").and_then(|v| v.as_str());
-            let position_side=attrs.get("position_side").and_then(|v|v.as_str());
-            if position_side==Some(if sell{"LONG"}else{"SHORT"}) ||
-                attrs.get("reduce_only").is_some_and(|v|v.as_bool()==Some(true) || v.as_str()==Some("true")){
+            let position_side = attrs.get("position_side").and_then(|v| v.as_str());
+            if position_side == Some(if sell { "LONG" } else { "SHORT" })
+                || attrs
+                    .get("reduce_only")
+                    .is_some_and(|v| v.as_bool() == Some(true) || v.as_str() == Some("true"))
+            {
                 Some(sell)
-            }else if sell && channel == Some("gm") {
+            } else if sell && channel == Some("gm") {
                 Some(true)
             } else if (channel == Some("ctp")
                 && matches!(

@@ -375,14 +375,21 @@ impl Resident {
             .filter(|o| o.token == token)
             .ok_or_else(|| runtime("委托占用已失效"))?;
         self.validate_reservation(symbol, order)?;
-        if order.sending {return Err(runtime("委托已经开始发送"));}
-        if let Some((id,expected))=self.replacement_basis(symbol){
-            let key=(symbol.to_owned(),id);
-            let (filled,remaining)=self.account.replacement(&key).ok_or_else(||runtime("原委托未核清"))?;
-            if !same_fill(filled,expected) || (order.qty>remaining && !same_fill(order.qty,remaining)){
+        if order.sending {
+            return Err(runtime("委托已经开始发送"));
+        }
+        if let Some((id, expected)) = self.replacement_basis(symbol) {
+            let key = (symbol.to_owned(), id);
+            let (filled, remaining) = self
+                .account
+                .replacement(&key)
+                .ok_or_else(|| runtime("原委托未核清"))?;
+            if !same_fill(filled, expected)
+                || (order.qty > remaining && !same_fill(order.qty, remaining))
+            {
                 return Err(runtime("原委托成交已变化或可补数量不足"));
             }
-            self.account.orders[&key].write().replaced+=order.qty;
+            self.account.orders[&key].write().replaced += order.qty;
         }
         self.session
             .execution
@@ -395,9 +402,11 @@ impl Resident {
         });
         Ok(())
     }
-    pub(crate) fn release_replacement(&mut self,symbol:&str,qty:f64){
-        if let Some((id,_))=self.replacement_basis(symbol){
-            self.account.orders[&(symbol.to_owned(),id)].write().replaced-=qty;
+    pub(crate) fn release_replacement(&mut self, symbol: &str, qty: f64) {
+        if let Some((id, _)) = self.replacement_basis(symbol) {
+            self.account.orders[&(symbol.to_owned(), id)]
+                .write()
+                .replaced -= qty;
         }
     }
     pub fn finish_send(
@@ -425,7 +434,7 @@ impl Resident {
             self.invalidate_orders("发送结果未知，等待柜台核对".into());
             return Ok(true);
         } else if order.sending {
-            self.release_replacement(symbol,order.qty);
+            self.release_replacement(symbol, order.qty);
         }
         Ok(false)
     }
@@ -601,9 +610,11 @@ impl Resident {
         if let Some(token) = token {
             self.finish_send(symbol, token, Some(row.0 .1.clone()), false)?;
         }
-        let key=row.0.clone();
-        self.report(row,None,false,true,sampled)?;
-        if let Some(o)=self.account.orders.get(&key){o.write().submitted=true;}
+        let key = row.0.clone();
+        self.report(row, None, false, true, sampled)?;
+        if let Some(o) = self.account.orders.get(&key) {
+            o.write().submitted = true;
+        }
         Ok(())
     }
 }

@@ -1,6 +1,6 @@
 """异步执行策略注册表。"""
 
-from collections.abc import Awaitable,Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from inspect import iscoroutinefunction
 from typing import Literal
@@ -8,7 +8,6 @@ from typing import Literal
 from axile.common.order_param_model import OrderParamModel
 from axile.common.serialization import parameter_schema, to_payload
 from axile.executor.algorithms.core.context import AlgorithmContext
-
 
 AlgorithmFunc = Callable[[AlgorithmContext], Awaitable[None]]
 

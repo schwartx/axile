@@ -8,7 +8,6 @@ from typing import TYPE_CHECKING, Any
 
 from axile.common.serialization import to_payload
 from axile.executor.account_control.models import AccountControlBucketType, AccountControlScopePolicy
-
 from axile.executor.account_control.quota_state import AccountControlQueuedRequest
 
 if TYPE_CHECKING:
@@ -83,12 +82,12 @@ def render_guard_snapshot(guard: AccountControlGuard) -> dict[str, Any]:
     context = guard._current_context() if guard.policy is not None else None
     policy = None if guard.policy is None else to_payload(guard.policy, mode="json")
     rows: list[dict[str, Any]] = []
-    state=guard._quota_state
-    waiting=[AccountControlQueuedRequest(*q) for q in state.quota.waiting()]
+    state = guard._quota_state
+    waiting = [AccountControlQueuedRequest(*q) for q in state.quota.waiting()]
     if guard.policy is not None:
         assert context is not None
-        operations,symbols=state.quota.names()
-        operations |= set(guard.policy.operations) | {"place_order","cancel_order"}
+        operations, symbols = state.quota.names()
+        operations |= set(guard.policy.operations) | {"place_order", "cancel_order"}
         symbols |= {q.symbol for q in waiting if q.symbol is not None}
         for operation in sorted(operations):
             op = guard.policy.operation(operation)

@@ -31,13 +31,11 @@ def engine(snapshots):
     owner = _TestExecutor(account_assets_snapshots=snapshots)
     owner.channel_type = TradeChannel("gm")
     owner._normalize_symbol = lambda symbol: symbol
-    owner.reconcile_terminal_order = Mock(return_value=None)
-    owner._query_trades_impl = Mock(return_value=[])
+    owner.reconcile_terminal_order = lambda *_: None
+    owner._query_trades_impl = lambda *_: []
     runtime = owner.prepare_execution_runtime()
-    runtime.audit_context = {"execution_id": "offline"}
+    runtime.audit_context = {"execution_id": "offline", "algorithm": "TEST", "account_id": 1}
     runtime.bindings.audit_sink = Mock()
-    runtime.emit_audit_event = Mock(return_value=True)
-    runtime.emit_audit_artifact = Mock(return_value=True)
     venue = ExecutionEngine(owner, runtime)
     venue.clock = ClockStub()
     venue.virtual = True
@@ -52,6 +50,12 @@ def inputs(e, buy=True):
 
 
 def execute_fill(e, order, offset, fault=None):
+    if fault == "reject":
+        raise ValueError("拒绝发送")
+    return deliver(e, order, offset, fault)
+
+
+def deliver(e, order, offset, fault):
     validate_order_submission()
     if fault != "stale":
         trade = TradeRecord.create(order.order_id, SELL, order.order_id, trade_volume=order.volume, trade_price=100)
@@ -69,11 +73,9 @@ def test_unsettled_reduction_blocks_opening(monkeypatch, fault):
     e = engine([assets(sell=900), assets()])
     if fault == "query":
         monkeypatch.setattr(e._owner.account_orders, "refresh_cash", fail_refresh)
-    e._runtime.emit_audit_artifact.return_value = fault != "checkpoint"
+    e._runtime.audit_sink.append_artifact.return_value = fault != "checkpoint"
     order = sell_order(400, OrderStatus.FILLED)
     place = Mock(side_effect=lambda *_: execute_fill(e, order, "CLOSE", fault))
-    if fault == "reject":
-        place.side_effect = ValueError("拒绝发送")
     e._owner._place_order_impl = place
     output = e.run(inputs(e))
     place.assert_called_once()
@@ -93,5 +95,5 @@ def test_reverse_closes_before_replanning_with_new_equity():
     e._owner._place_order_impl = place
     request = UnifiedStandardInput(channel_type="ctp", account_config=e._owner.account_config, curr_target={SELL: -0.3})
     output = e.run(request)
-    assert [call.args[3] for call in place.call_args_list] == [5,6]
+    assert [call.args[3] for call in place.call_args_list] == [5, 6]
     assert output.symbol_results[SELL].success

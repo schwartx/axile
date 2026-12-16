@@ -69,18 +69,22 @@ impl LiveLedger {
     ) {
         // 绝对钱包行不含可平冻结。保留委托侧的占用，直到相应成交或终态解除。
         let sign = if amount > 0. { 1 } else { -1 };
-        let mut index=index;
-        if let Some(i)=index.filter(|&i|amount==0. || self.book.legs[i].sign!=sign){
-            let old=self.book.legs[i].sign;
-            let frozen=self.book.legs[i].data.frozen_volume();
+        let mut index = index;
+        if let Some(i) = index.filter(|&i| amount == 0. || self.book.legs[i].sign != sign) {
+            let old = self.book.legs[i].sign;
+            let frozen = self.book.legs[i].data.frozen_volume();
             self.remove_leg(i);
-            if frozen!=0.{self.freeze(&symbol,old,frozen);}
-            index=None;
+            if frozen != 0. {
+                self.freeze(&symbol, old, frozen);
+            }
+            index = None;
         }
-        if amount==0.{return;}
-        let frozen_change=self.frozen(&symbol,sign);
+        if amount == 0. {
+            return;
+        }
+        let frozen_change = self.frozen(&symbol, sign);
         let leg = Leg {
-            symbol:symbol.clone(),
+            symbol: symbol.clone(),
             sign,
             // 风险明细缺失只影响成本、盈亏，不抹掉交易所确认的数量。
             position: Position::from_snapshot(
@@ -107,7 +111,7 @@ impl LiveLedger {
             self.book.legs.push(leg);
             self.index_last();
         }
-        self.attach_freeze(&symbol,sign);
+        self.attach_freeze(&symbol, sign);
     }
 
     pub fn update_wallet(

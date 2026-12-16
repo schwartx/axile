@@ -2,7 +2,7 @@
 use crate::activity::{Activity, Order, Shared, Trade, TradeRow};
 use crate::session::FillKey;
 use crate::{AccountLedger, Holding, Leg, LiveLedger, Offset};
-use std::collections::{hash_map::Entry, HashMap};
+use std::collections::{hash_map::Entry, HashMap, HashSet};
 
 type OrderKey = (String, String);
 /// 快照与实时回报使用同一逐笔身份，额外的方向和开平只用于核对持仓变化。
@@ -345,29 +345,29 @@ impl Account {
         fills: Vec<ConfirmedFill>,
         activity: &mut Activity,
     ) -> bool {
-        let mut receipts = HashMap::with_capacity(fills.len());
+        let mut receipts = HashSet::with_capacity(fills.len());
         let mut totals = HashMap::<OrderKey, f64>::new();
         let mut changes = HashMap::<(String, bool), f64>::new();
-        for ((key, fields, extra), (long, opening)) in fills {
+        for ((key, fields, _), (long, opening)) in &fills {
             let qty = fields.2;
-            if key.3.is_empty() || fields.0.is_empty() || !crate::activity::valid_fill(&fields) {
+            if key.3.is_empty() || fields.0.is_empty() || !crate::activity::valid_fill(fields) {
                 return false;
             }
-            if let Some(old) = self.trades.get(&key) {
+            if let Some(old) = self.trades.get(key) {
                 let stored = old.read();
                 if stored.fields.0 != fields.0 || !same(stored.fields.2, qty) {
                     return false;
                 }
             } else {
-                *changes.entry((key.0.clone(), long)).or_default() +=
-                    if opening { qty } else { -qty };
+                *changes.entry((key.0.clone(), *long)).or_default() +=
+                    if *opening { qty } else { -qty };
             }
             *totals.entry((key.0.clone(), fields.0.clone())).or_default() += qty;
-            if receipts.insert(key, (fields, extra)).is_some() {
+            if !receipts.insert(key) {
                 return false;
             }
         }
-        if !self.trades.keys().all(|id| receipts.contains_key(id))
+        if !self.trades.keys().all(|id| receipts.contains(id))
             || !self.confirm_totals(traded, &totals)
             // CTP 在采纳前已按合约、方向、开平和量额核对。
             || (traded.is_none() && !self.confirm_positions(book, changes))
@@ -375,7 +375,8 @@ impl Account {
             return false;
         }
         // 整份核对通过后才接纳新增逐笔。历史先到时原地转为已记账实体。
-        for (id, (fields, extra)) in receipts {
+        for ((id, fields, extra), _) in fills {
+            let seq = self.trades.len();
             let Entry::Vacant(slot) = self.trades.entry(id.clone()) else {
                 continue;
             };
@@ -384,7 +385,7 @@ impl Account {
                 fields,
                 extra,
                 version: 0,
-                booked: true,
+                booked: Some(seq),
                 delivered: false,
             };
             let entity = if let Some(old) = activity.trades.get(&id) {
@@ -459,12 +460,12 @@ impl Account {
             cash.1,
             None,
         );
-        let live=self.live.as_mut().unwrap();
+        let live = self.live.as_mut().unwrap();
         live.wallet.latest.extend(times);
-        for ((symbol,_),order) in &self.orders {
-            let o=order.read();
-            if let Some(side)=o.close.filter(|_|o.frozen()>0.){
-                live.freeze(symbol,side,o.frozen());
+        for ((symbol, _), order) in &self.orders {
+            let o = order.read();
+            if let Some(side) = o.close.filter(|_| o.frozen() > 0.) {
+                live.freeze(symbol, side, o.frozen());
             }
         }
         self.invalid = false;
@@ -485,7 +486,7 @@ impl Account {
                 .read()
                 .fills
                 .iter()
-                .filter(|(_, t)| t.read().booked)
+                .filter(|(_, t)| t.read().booked.is_some())
                 .map(|(k, _)| k.clone())
                 .collect();
             if !keys.is_empty() {
@@ -498,6 +499,7 @@ impl Account {
     fn record(&mut self, key: &OrderKey, row: &TradeRow) -> Result<&mut LiveLedger, bool> {
         let (id, fields, extra) = row;
         let qty = fields.2;
+        let seq = self.trades.len();
         let t = match self.trades.entry(id.clone()) {
             Entry::Occupied(entry) => {
                 let mut old = entry.get().write();
@@ -512,7 +514,7 @@ impl Account {
                     fields: fields.clone(),
                     extra: extra.clone(),
                     version: 0,
-                    booked: true,
+                    booked: Some(seq),
                     delivered: true,
                 }))
                 .clone(),

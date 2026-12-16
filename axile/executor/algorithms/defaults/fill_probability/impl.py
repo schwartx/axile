@@ -7,8 +7,8 @@ from typing import Annotated
 from msgspec import Meta
 
 from axile.executor.algorithms.common.arrival_execution import ArrivalLimits, run_limits
-from axile.executor.algorithms.core.base import ALL_ORDER_PARAM_MODELS,register_algorithm
-from axile.executor.algorithms.core.context import AlgorithmContext,Quote
+from axile.executor.algorithms.core.base import ALL_ORDER_PARAM_MODELS, register_algorithm
+from axile.executor.algorithms.core.context import AlgorithmContext, Quote
 
 
 @dataclass(kw_only=True)
@@ -21,9 +21,7 @@ class FillProbabilityParams(ArrivalLimits):
     miss_cost_ticks: Annotated[float, Meta(gt=0, le=100, title="等待落空的预计额外成本（跳）")] = 0.25
 
 
-def choose_price(
-    quote: Quote, buy: bool, tick: float, seconds: float, params: FillProbabilityParams
-) -> float:
+def choose_price(quote: Quote, buy: bool, tick: float, seconds: float, params: FillProbabilityParams) -> float:
     """以立即吃单为基准，对候选限价比较预计节省的跳数。"""
     own, opposite = (quote.bids[0], quote.asks[0]) if buy else (quote.asks[0], quote.bids[0])
     sign = 1 if buy else -1
@@ -56,4 +54,4 @@ async def fill_probability(ctx: AlgorithmContext) -> None:
     def price(quote: Quote, buy: bool, tick: float, wait: float) -> float:
         return choose_price(quote, buy, tick, wait, params)
 
-    await run_limits(ctx,price)
+    await run_limits(ctx, price)

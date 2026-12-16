@@ -245,7 +245,8 @@ pub(crate) fn valid_fill(fields: &Fill) -> bool {
 }
 
 pub struct Trade {
-    pub(crate) booked: bool,
+    // 首次记账顺序只在账户会话内有效，活动明细后补不改变交付顺序。
+    pub(crate) booked: Option<usize>,
     pub(crate) delivered: bool,
     pub fields: Fill,
     pub extra: Extra,
@@ -319,20 +320,20 @@ impl Activity {
                 fields: fields.clone(),
                 extra: extra.clone(),
                 version,
-                booked: false,
+                booked: None,
                 delivered: false,
             })
         });
         {
             let mut t = entity.write();
-            if t.booked && (!historical || t.version == 0) {
+            if t.booked.is_some() && (!historical || t.version == 0) {
                 // 身份和数量由记账入口确定，活动记录仅补齐明细。
                 t.fields.1 = fields.1;
                 if t.fields.3 == 0. {
                     t.fields.3 = fields.3;
                 }
                 t.fields.4 = fields.4;
-            } else if !t.booked {
+            } else if t.booked.is_none() {
                 t.fields = fields;
             }
             if !historical || t.version == 0 {

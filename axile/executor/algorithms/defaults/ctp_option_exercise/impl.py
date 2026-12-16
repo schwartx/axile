@@ -1,11 +1,15 @@
 """CTP 期权策略仅决定指令及价值检查要求。"""
-from dataclasses import dataclass,field
+
+from dataclasses import dataclass, field
 from typing import Annotated
+
 from msgspec import Meta
+
 from axile.common.trade_channel import TradeChannel
 from axile.executor.algorithms.common.params import BaseAlgorithmParams
 from axile.executor.algorithms.core.base import register_algorithm
 from axile.executor.algorithms.core.context import AlgorithmContext
+
 
 @dataclass(kw_only=True)
 class CTPOptionExerciseParams(BaseAlgorithmParams):
@@ -45,7 +49,8 @@ class CTPOptionExerciseParams(BaseAlgorithmParams):
     poll_interval_seconds: Annotated[
         float,
         Meta(
-            gt=0, title="查询间隔",
+            gt=0,
+            title="查询间隔",
             description="查询指令状态的间隔。",
             extra_json_schema={"x-order": 30, "x-unit": "秒", "x-control": "stepper"},
         ),
@@ -72,5 +77,9 @@ class CTPOptionExerciseParams(BaseAlgorithmParams):
 async def ctp_option_exercise_algorithm(ctx: AlgorithmContext) -> None:
     """等待指令终态，账本与普通委托隔离核对。"""
     params: CTPOptionExerciseParams = ctx.params
-    await ctx.exercise(params.action, check_value=params.require_value_check, interval=params.poll_interval_seconds,
-        timeout=params.max_wait_seconds)
+    await ctx.exercise(
+        params.action,
+        check_value=params.require_value_check,
+        interval=params.poll_interval_seconds,
+        timeout=params.max_wait_seconds,
+    )

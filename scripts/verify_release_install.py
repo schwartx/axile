@@ -45,12 +45,14 @@ def main() -> None:
     assert ledger.estimate_ctp(ledger.revision, "day", 1, {"A": quote})[0][0] == 1020
     wallet = _simulation.AccountLedger()
     basis = (header, [("A", False, 2, 2, None, 100, "{}", None)])
-    assert wallet.wallet_snapshot(({}, True, {"USDC": 1.25}), basis, [(False, 100, "USDC", 0, None)], wallet.revision, "run")
+    assert wallet.wallet_snapshot(
+        ({}, True, {"USDC": 1.25}), basis, [(False, 100, "USDC", 0, None)], wallet.revision, "run"
+    )
     assert wallet.execution_position("A", "run")[0] == -2
     wallet.wallet_mark("A", 96, 1, 1, 1)
     assert wallet.estimate_wallet(1, 1)[0][0] == 1010
-    wallet.start_engine("run", None, False, False, False, False, 1, ([("A", 0.0)],[],set(),set(),set(),[]))
-    commands, _, _, _ = wallet.advance("run",0.0)
+    wallet.start_engine("run", None, (False, False, False, False), 1, ([("A", 0.0)], [], set(), set(), set(), []))
+    commands, _, _, _ = wallet.advance("run", 0.0)
     assert commands[0].kind == "plan" and commands[0].candidates[0][0] == "A"
     assert callable(_simulation.settle_follow) and callable(_simulation.mark_contracts)
     assert callable(_core.ExecutionReplayWriter.append_bytes)

@@ -14,13 +14,13 @@ from axile.domain.execution import (
     ExecutionEventType,
     ExecutionReasonFamily,
 )
+from axile.executor.account_control.context import quota_wait_budget
 from axile.executor.algorithms.core.base import resolve_algorithm
 from axile.executor.algorithms.core.context import ExecutionError
 from axile.executor.algorithms.exceptions import execution_error_message
-from axile.executor.execution_runtime import ExecutionRuntime
 from axile.executor.execution_pump import Strategy
-from axile.executor.execution_venue import ExecutionVenue,answer
-from axile.executor.termination_cleanup import termination_cleanup_scope
+from axile.executor.execution_runtime import ExecutionRuntime
+from axile.executor.execution_venue import ExecutionVenue, answer
 from axile.executor.models.execution_result import (
     AlgorithmResult,
     ExecutionStatus,
@@ -32,13 +32,13 @@ from axile.executor.models.unified_account_assets import (
     is_degraded_snapshot_source,
 )
 from axile.executor.models.unified_input import UnifiedStandardInput
-from axile.executor.models.unified_order import OrderType,UnifiedOrder
+from axile.executor.models.unified_order import OrderType, UnifiedOrder
 from axile.executor.models.unified_output import UnifiedStandardOutput
 from axile.executor.models.unified_price import UnifiedPriceData, clone_price_data
-from axile.executor.account_control.context import quota_wait_budget
 from axile.executor.order_terminal_audit import order_terminal_details
 from axile.executor.session_closed import COMMON_SESSION_CLOSED, SESSION_CLOSED_MESSAGE
 from axile.executor.termination import ExecutionTerminated
+from axile.executor.termination_cleanup import termination_cleanup_scope
 from axile.server._native import _simulation
 
 if TYPE_CHECKING:
@@ -147,171 +147,231 @@ class ExecutionEngine(ExecutionVenue):
         self._owner.handle_termination_checkpoint()
         self._runtime.report_progress("planning")
         self._input = standard_input
-        self._sizing: dict[str,TargetSizingDecision] = {}
-        self._planning_quotes:dict[str,UnifiedPriceData]={}
-        self._planned=False
+        self._sizing: dict[str, TargetSizingDecision] = {}
+        self._planning_quotes: dict[str, UnifiedPriceData] = {}
+        self._planned = False
         self._snapshot = self._owner.initial_account_assets(standard_input)
-        self._previous = cast("list[ObjectDict]",standard_input.extra.get("pending_order_terminals",[]))
+        self._previous = cast("list[ObjectDict]", standard_input.extra.get("pending_order_terminals", []))
         clearing = standard_input.extra.get("close_all_positions") is True
-        pending = standard_input.extra.get("pending_positions",{})
-        if not isinstance(pending,dict) or any(
-            not isinstance(s,str) or not isinstance(v,(int,float)) or isinstance(v,bool) or not isfinite(v)
-            for s,v in pending.items()
+        pending = standard_input.extra.get("pending_positions", {})
+        if not isinstance(pending, dict) or any(
+            not isinstance(s, str) or not isinstance(v, (int, float)) or isinstance(v, bool) or not isfinite(v)
+            for s, v in pending.items()
         ):
             raise ValueError("待核对持仓证据无效")
         self._owner.ledger.begin_recovery(pending)
         self.wake_event = self._runtime.wake_event
         self.parallel = self._owner._max_parallel_symbol_workers()
-        scopes=[]
-        if standard_input.channel_type in {"ctp","tq"} and (standard_input.forbidden_symbols or standard_input.risk_symbols):
+        scopes = []
+        if standard_input.channel_type in {"ctp", "tq"} and (
+            standard_input.forbidden_symbols or standard_input.risk_symbols
+        ):
             from axile.executor.ctp_product_sessions import CTP_PRODUCT_SESSIONS
-            scopes=list(CTP_PRODUCT_SESSIONS)
-        targets=(list(standard_input.curr_target.items()),list(standard_input.last_target),
-            set(cast("list[str]",standard_input.extra.get("portfolio_closed_symbols",[]))),
-            set(standard_input.forbidden_symbols),set(standard_input.risk_symbols),scopes)
-        rows,status,error,reason,refresh_error = asyncio.run(self.execute_engine(
-            targets=targets,deadline=self._runtime.deadline,
-            previous=bool(self._previous), clearing=clearing, prechecked=self.prechecked,
-            persist=self._runtime.audit_sink is not None and bool(self._runtime.audit_context.get("execution_id")),
-        ))
+
+            scopes = list(CTP_PRODUCT_SESSIONS)
+        targets = (
+            list(standard_input.curr_target.items()),
+            list(standard_input.last_target),
+            set(cast("list[str]", standard_input.extra.get("portfolio_closed_symbols", []))),
+            set(standard_input.forbidden_symbols),
+            set(standard_input.risk_symbols),
+            scopes,
+        )
+        rows, status, error, reason, refresh_error = asyncio.run(
+            self.execute_engine(
+                targets=targets,
+                deadline=self._runtime.deadline,
+                previous=bool(self._previous),
+                clearing=clearing,
+                prechecked=self.prechecked,
+                persist=self._runtime.audit_sink is not None and bool(self._runtime.audit_context.get("execution_id")),
+            )
+        )
         self._runtime.report_progress("settling")
         if refresh_error and not self.owner.ledger.settled:
-            self._snapshot=UnifiedAccountAssets.unavailable()
-        results={}
+            self._snapshot = UnifiedAccountAssets.unavailable()
+        results = {}
         for row in rows:
-            symbol=row[0]
-            algorithm=("POSITION-CONFIRMATION" if symbol not in self._planning_quotes and row[1]=="NOOP" and row[2][4]
-                       else self._get_symbol_algorithm_name(standard_input,symbol))
-            result=self.project(row,algorithm,self._sizing.get(symbol),self._snapshot)
+            symbol = row[0]
+            algorithm = (
+                "POSITION-CONFIRMATION"
+                if symbol not in self._planning_quotes and row[1] == "NOOP" and row[2][4]
+                else self._get_symbol_algorithm_name(standard_input, symbol)
+            )
+            result = self.project(row, algorithm, self._sizing.get(symbol), self._snapshot)
             if symbol not in self.strategies:
-                result.first_tick=clone_price_data(self._planning_quotes.get(symbol))
-            results[symbol]=result
-        self._emit_symbol_decision_events(standard_input,list(results.values()))
-        memory=self._runtime.memory
+                result.first_tick = clone_price_data(self._planning_quotes.get(symbol))
+            results[symbol] = result
+        self._emit_symbol_decision_events(standard_input, list(results.values()))
+        memory = self._runtime.memory
         if clearing and not results and not refresh_error and not self._snapshot.positions:
-            memory={**memory,"message":"当前账户无持仓，无需清仓"}
-        return UnifiedStandardOutput(account_assets=self._snapshot,memory=memory,symbol_results=results,
-            status=ExecutionStatus(status),error=error,reason_code=reason,execution_time=self._runtime.elapsed_seconds(),
-            channel_type=self._owner.channel_type,inputs=standard_input)
+            memory = {**memory, "message": "当前账户无持仓，无需清仓"}
+        return UnifiedStandardOutput(
+            account_assets=self._snapshot,
+            memory=memory,
+            symbol_results=results,
+            status=ExecutionStatus(status),
+            error=error,
+            reason_code=reason,
+            execution_time=self._runtime.elapsed_seconds(),
+            channel_type=self._owner.channel_type,
+            inputs=standard_input,
+        )
 
-    def plan(self,candidates:list[tuple])->tuple:
+    def plan(self, candidates: list[tuple]) -> tuple:
+        """为账本选中的候选品种提供目标换算和交易规则。"""
         if self._planned:
-            self._snapshot=self._owner.read_execution_assets(self.run_id)
-        self._planned=True
-        targets={s:w for s,w,_,closed,_ in candidates if not closed}
-        held={s for s,_,_,_,owned in candidates if owned}
-        quotes,sizing=self._plan_target_volumes_for_symbols(standard_input=self._input,account_assets=self._snapshot,
-            symbols=list(targets),effective_curr_target=targets,held=held,reference_symbols=tuple(c[0] for c in candidates))
+            self._snapshot = self._owner.read_execution_assets(self.run_id)
+        self._planned = True
+        targets = {s: w for s, w, _, closed, _ in candidates if not closed}
+        held = {s for s, _, _, _, owned in candidates if owned}
+        quotes, sizing = self._plan_target_volumes_for_symbols(
+            standard_input=self._input,
+            account_assets=self._snapshot,
+            symbols=list(targets),
+            effective_curr_target=targets,
+            held=held,
+            reference_symbols=tuple(c[0] for c in candidates),
+        )
         self._sizing.update(sizing)
         self._planning_quotes.update(quotes)
-        commands=[]
-        errors=[]
-        for symbol,_,risk,closed,_ in candidates:
-            result = self._plan_or_block_symbol(symbol=symbol,standard_input=self._input,risk_symbol=risk,
-                effective_curr_target=targets,planning_market_data=quotes,sizing_decisions=sizing,closed_in_portfolio=closed)
-            if isinstance(result,tuple):
+        commands = []
+        errors = []
+        for symbol, _, risk, closed, _ in candidates:
+            result = self._plan_or_block_symbol(
+                symbol=symbol,
+                standard_input=self._input,
+                risk_symbol=risk,
+                effective_curr_target=targets,
+                planning_market_data=quotes,
+                sizing_decisions=sizing,
+                closed_in_portfolio=closed,
+            )
+            if isinstance(result, tuple):
                 errors.append(result)
             else:
-                commands.append(self._strategy(result,quotes.get(symbol)))
-        return answer(plans=commands,errors=errors)
+                commands.append(self._strategy(result, quotes.get(symbol)))
+        return answer(plans=commands, errors=errors)
 
-    def _strategy(self,plan:_PlannedSymbolAlgorithm,quote:UnifiedPriceData | None)->tuple:
-        symbol,rule=plan.symbol,plan.trade_rule
-        model=self._owner.order_param_model
-        algorithm=resolve_algorithm(plan.algorithm_name,self._owner.channel_type,model)
-        context={**self._runtime.audit_context,**(plan.audit_context or {}),"symbol":symbol,"algorithm":plan.algorithm_name}
+    def _strategy(self, plan: _PlannedSymbolAlgorithm, quote: UnifiedPriceData | None) -> tuple:
+        symbol, rule = plan.symbol, plan.trade_rule
+        model = self._owner.order_param_model
+        algorithm = resolve_algorithm(plan.algorithm_name, self._owner.channel_type, model)
+        context = {
+            **self._runtime.audit_context,
+            **(plan.audit_context or {}),
+            "symbol": symbol,
+            "algorithm": plan.algorithm_name,
+        }
         if "gm_session" in context:
-            rule["gm_session"]=context["gm_session"]
-        self.audit[symbol]=context
-        self._sizing[symbol]=plan.sizing
-        tick=self.owner.get_tick_size(symbol)
-        self.strategies[symbol]=Strategy(algorithm,plan.params,rule,tick,clone_price_data(quote))
-        offset=model==OrderParamModel.OFFSET
-        dual=model==OrderParamModel.POSITION_SIDE
-        protect=bool(rule.get("avoid_close_today"))
-        clear=bool(rule.get("close_all_positions"))
-        option=plan.algorithm_name=="CTP_OPTION_EXERCISE"
-        policy=None
-        limit=market=(None,None)
+            rule["gm_session"] = context["gm_session"]
+        self.audit[symbol] = context
+        self._sizing[symbol] = plan.sizing
+        tick = self.owner.get_tick_size(symbol)
+        self.strategies[symbol] = Strategy(algorithm, plan.params, rule, tick, clone_price_data(quote))
+        offset = model == OrderParamModel.OFFSET
+        dual = model == OrderParamModel.POSITION_SIDE
+        protect = bool(rule.get("avoid_close_today"))
+        clear = bool(rule.get("close_all_positions"))
+        option = plan.algorithm_name == "CTP_OPTION_EXERCISE"
+        policy = None
+        limit = market = (None, None)
         if offset:
-            setting=self._input.futures_close_policy
-            policy=(self.owner.futures_exchange(symbol), setting.overrides,setting.fallback)
-            limit=self.owner.get_order_volume_bounds(symbol,OrderType.LIMIT,rule)
-            market=self.owner.get_order_volume_bounds(symbol,OrderType.MARKET,rule)
-        step,minimum=self.owner.execution_quantity_rule(symbol,plan.sizing)
+            setting = self._input.futures_close_policy
+            policy = (self.owner.futures_exchange(symbol), setting.overrides, setting.fallback)
+            limit = self.owner.get_order_volume_bounds(symbol, OrderType.LIMIT, rule)
+            market = self.owner.get_order_volume_bounds(symbol, OrderType.MARKET, rule)
+        step, minimum = self.owner.execution_quantity_rule(symbol, plan.sizing)
         if offset:
-            step=1.
-        return (symbol,plan.final_target_volume,(offset,dual,protect,clear,dual,option),
-            (step,plan.sizing.min_notional or 0.0,minimum,tick),limit,market,policy)
+            step = 1.0
+        return (
+            symbol,
+            plan.final_target_volume,
+            (offset, dual, protect, clear, dual, option),
+            (step, plan.sizing.min_notional or 0.0, minimum, tick),
+            limit,
+            market,
+            policy,
+        )
 
-    def subscribe(self,symbols:list[str]) -> None:
+    def subscribe(self, symbols: list[str]) -> None:
+        """为当前阶段的品种准备行情。"""
         self._runtime.report_progress("executing")
         super().subscribe(symbols)
-        quotes=self._owner.get_market_data(symbols)
+        quotes = self._owner.get_market_data(symbols)
         for symbol in symbols:
-            strategy=self.strategies[symbol]
-            strategy.initial=clone_price_data(quotes.get(symbol))
+            strategy = self.strategies[symbol]
+            strategy.initial = clone_price_data(quotes.get(symbol))
 
     def _check_orders(self) -> None:
         raise RuntimeError("该渠道未提供预核对结果")
 
-    def account_command(self,cmd:Any)->tuple:
-        if cmd.kind=="check_orders":
+    def account_command(self, cmd: Any) -> tuple:
+        """执行账户级渠道请求并返回本次回执。"""
+        if cmd.kind == "check_orders":
             self._check_orders()
-        elif cmd.kind=="review":
+        elif cmd.kind == "review":
             for group in self._previous:
-                symbol=cast(str,group["symbol"])
-                if (issue:=self._reconcile_order_group(symbol,group)) is not None:
-                    raise ExecutionError("COMMON.ORDER.TERMINAL_UNCONFIRMED",issue,True)
-        elif cmd.kind=="refresh_cash":
-            self._snapshot,issue=self._read_result_assets()
+                symbol = cast(str, group["symbol"])
+                if (issue := self._reconcile_order_group(symbol, group)) is not None:
+                    raise ExecutionError("COMMON.ORDER.TERMINAL_UNCONFIRMED", issue, True)
+        elif cmd.kind == "refresh_cash":
+            self._snapshot, issue = self._read_result_assets()
             if issue:
-                raise ExecutionError("COMMON.POSITION.UNCONFIRMED",issue,True)
+                raise ExecutionError("COMMON.POSITION.UNCONFIRMED", issue, True)
         elif cmd.kind.startswith("cleanup_"):
-            symbol,order_id=cmd.key
-            budget=cmd.cleanup_deadline-self.clock.monotonic()
-            guard=self._runtime.account_control_guard
-            with termination_cleanup_scope(self._runtime,guard,symbol,seconds=budget), quota_wait_budget(cmd.cleanup_deadline,self.clock.monotonic):
-                if budget<=0:
+            symbol, order_id = cmd.key
+            budget = cmd.cleanup_deadline - self.clock.monotonic()
+            guard = self._runtime.account_control_guard
+            with (
+                termination_cleanup_scope(self._runtime, guard, symbol, seconds=budget),
+                quota_wait_budget(cmd.cleanup_deadline, self.clock.monotonic),
+            ):
+                if budget <= 0:
                     raise TimeoutError("终止清理超过时间预算")
-                if cmd.kind=="cleanup_query":
+                if cmd.kind == "cleanup_query":
                     self._owner.refresh_pending_orders(symbol)
-                elif cmd.kind=="cleanup_cancel":
-                    if not self._owner.cancel_order(symbol,order_id):
-                        raise ExecutionError("COMMON.CANCEL.FAILED","撤单失败，订单终态尚未确认")
+                elif cmd.kind == "cleanup_cancel":
+                    if not self._owner.cancel_order(symbol, order_id):
+                        raise ExecutionError("COMMON.CANCEL.FAILED", "撤单失败，订单终态尚未确认")
                 else:
-                    self._owner.reconcile_terminal_order(symbol,order_id)
-        elif cmd.kind=="stop":
+                    self._owner.reconcile_terminal_order(symbol, order_id)
+        elif cmd.kind == "stop":
             self._stop(*cmd.cancellations)
         else:
             return super().account_command(cmd)
         return answer()
 
-    def wake_calls(self)->None:
-        if (guard:=self._runtime.account_control_guard) is not None:
+    def wake_calls(self) -> None:
+        """打断正在等待账户限频的外部请求。"""
+        if (guard := self._runtime.account_control_guard) is not None:
             guard.wake()
 
-    def _stop(self,unconfirmed:bool,cancellations:list[tuple])->None:
+    def _stop(self, unconfirmed: bool, cancellations: list[tuple]) -> None:
         try:
             self._runtime.handle_termination_checkpoint()
         except ExecutionTerminated as exc:
-            if exc.mode=="cancel_pending":
-                exc.cancel_unconfirmed=unconfirmed
-                exc.cancel_attempted=any(row[1]!="restricted" for row in cancellations)
-                for (symbol,order_id),status,reason,terminal,error in cancellations:
-                    key=f"{symbol}:{order_id}"
-                    exc.cancel_outcomes[key]=dict(request_status=status,reason=reason,terminal=terminal,query_error=error)
+            if exc.mode == "cancel_pending":
+                exc.cancel_unconfirmed = unconfirmed
+                exc.cancel_attempted = any(row[1] != "restricted" for row in cancellations)
+                for (symbol, order_id), status, reason, terminal, error in cancellations:
+                    key = f"{symbol}:{order_id}"
+                    exc.cancel_outcomes[key] = dict(
+                        request_status=status, reason=reason, terminal=terminal, query_error=error
+                    )
                     if not terminal:
-                        exc.cancel_details[key]=error or reason
-                    if status=="failed":
+                        exc.cancel_details[key] = error or reason
+                    if status == "failed":
                         exc.cancel_failed_order_ids.append(order_id)
             raise
-        raise ExecutionTerminated(reason="执行已到截止时间",mode="graceful",trigger="timeout")
+        raise ExecutionTerminated(reason="执行已到截止时间", mode="graceful", trigger="timeout")
 
     @staticmethod
     def _review_basis(source: ObjectDict) -> tuple:
         rows = from_payload(list[UnifiedOrder], source["orders"] or [])
-        return source["start_volume"], [(o.symbol,o.order_id,o.direction,o.volume,o.filled_volume,o.status) for o in rows]
+        return source["start_volume"], [
+            (o.symbol, o.order_id, o.direction, o.volume, o.filled_volume, o.status) for o in rows
+        ]
 
     def _reconcile_order_group(self, symbol: str, previous: ObjectDict) -> str | None:
         recovery_intent = cast("str | None", self._runtime.audit_context.get("execution_id"))
@@ -400,7 +460,7 @@ class ExecutionEngine(ExecutionVenue):
         *,
         symbol: str,
         standard_input: UnifiedStandardInput,
-        risk_symbol:bool,
+        risk_symbol: bool,
         effective_curr_target: dict[str, float],
         planning_market_data: dict[str, UnifiedPriceData],
         sizing_decisions: dict[str, TargetSizingDecision],
@@ -420,12 +480,14 @@ class ExecutionEngine(ExecutionVenue):
             reason_code, message = session_block
             if sizing is not None:
                 sizing.current_quantity = self._owner.ledger.net(symbol)
-            return (symbol,target_volume,reason_code,message,True)
+            return (symbol, target_volume, reason_code, message, True)
         if sizing is None or target_volume is None:
-            code=sizing.reason_code if sizing is not None else "COMMON.SIZING.UNAVAILABLE"
-            message=self._build_target_volume_planning_error(symbol,effective_curr_target,planning_market_data)
-            blocked=sizing is not None and (code=="COMMON.MARKET_DATA.UNAVAILABLE" or sizing.sizing_mode=="quantity")
-            return (symbol,None,code,message,blocked)
+            code = sizing.reason_code if sizing is not None else "COMMON.SIZING.UNAVAILABLE"
+            message = self._build_target_volume_planning_error(symbol, effective_curr_target, planning_market_data)
+            blocked = sizing is not None and (
+                code == "COMMON.MARKET_DATA.UNAVAILABLE" or sizing.sizing_mode == "quantity"
+            )
+            return (symbol, None, code, message, blocked)
         if sizing.current_quantity is None:
             sizing.current_quantity = self._owner.ledger.net(symbol)
         trade_rule = dict(standard_input.trade_rules.get(symbol, {}))
@@ -502,7 +564,7 @@ class ExecutionEngine(ExecutionVenue):
             scoped_curr_target = {
                 symbol: scoped_curr_target[symbol] for symbol in symbols if symbol in scoped_curr_target
             }
-        quote_symbols = self._planning_quote_symbols(symbols, scoped_curr_target, account_assets, trade_rules,held)
+        quote_symbols = self._planning_quote_symbols(symbols, scoped_curr_target, account_assets, trade_rules, held)
         planning_market_data = self._planning_market_data(quote_symbols, reference_symbols)
         sizing_decisions = self._owner.calculate_target_sizing(
             scoped_curr_target,
@@ -535,7 +597,7 @@ class ExecutionEngine(ExecutionVenue):
         targets: dict[str, float],
         assets: UnifiedAccountAssets,
         rules: dict[str, dict[str, object]],
-        held:set[str],
+        held: set[str],
     ) -> list[str]:
         """仅跳过可信快照中零目标且没有任何方向持仓的定手数合约。"""
         if is_degraded_snapshot_source(assets.source):

@@ -2,17 +2,17 @@
 mod orders;
 mod progress;
 mod results;
-mod targets;
 mod stop;
-pub use stop::{Cancellation,Cleanup};
+mod targets;
+pub use stop::{Cancellation, Cleanup};
 
 use crate::execution::{same, Positions};
 use crate::resident::{invalid, runtime, Key, LedgerResult, Resident};
-use std::collections::{HashSet, VecDeque};
 pub use orders::{Condition, Intent, OrderView, PositionView, Submission};
 pub use results::{EvidenceView, ResultRow, Summary};
-pub use targets::{Candidate,Input,Targets,futures_scope};
-pub type Rejection=(String,Option<f64>,String,String,bool);
+use std::collections::{HashSet, VecDeque};
+pub use targets::{futures_scope, Candidate, Input, Targets};
+pub type Rejection = (String, Option<f64>, String, String, bool);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Stage {
@@ -31,7 +31,11 @@ enum Stage {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Queue { Reduce(bool), Open, Finished }
+enum Queue {
+    Reduce(bool),
+    Open,
+    Finished,
+}
 
 /// 交易所上下限、计价格点与最小金额是外部规则。实际可用量每次都从账本重算。
 #[derive(Default)]
@@ -39,12 +43,12 @@ pub struct Rules {
     pub offset: bool,
     pub dual: bool,
     pub protect: bool,
-    pub reduce_only:bool,
+    pub reduce_only: bool,
     pub clear: bool,
     pub step: Option<f64>,
     pub min_notional: f64,
-    pub min_quantity:Option<f64>,
-    pub tick:Option<f64>,
+    pub min_quantity: Option<f64>,
+    pub tick: Option<f64>,
     pub limit: (Option<u64>, Option<u64>),
     pub market: (Option<u64>, Option<u64>),
     pub close: Option<crate::futures::Policy>,
@@ -65,10 +69,18 @@ pub struct Failure {
 }
 impl Failure {
     pub fn blocked(code: &str, message: impl Into<String>) -> Self {
-        Self {code:code.into(), message:message.into(), blocked:true}
+        Self {
+            code: code.into(),
+            message: message.into(),
+            blocked: true,
+        }
     }
     fn failed(message: impl Into<String>) -> Self {
-        Self {code:"COMMON.EXECUTION.ERROR".into(), message:message.into(),blocked:false}
+        Self {
+            code: "COMMON.EXECUTION.ERROR".into(),
+            message: message.into(),
+            blocked: false,
+        }
     }
 }
 
@@ -76,7 +88,7 @@ impl From<crate::resident::Error> for Failure {
     fn from(value: crate::resident::Error) -> Self {
         use crate::resident::Error::*;
         match value {
-            Invalid(m) | Runtime(m) => Self::blocked("COMMON.POSITION.UNCONFIRMED",m)
+            Invalid(m) | Runtime(m) => Self::blocked("COMMON.POSITION.UNCONFIRMED", m),
         }
     }
 }
@@ -92,13 +104,13 @@ pub enum Action {
     Subscribe(Vec<String>),
     Launch,
     Submit(Submission),
-    SaveOrders(Option<f64>, Vec<(u64,EvidenceView)>),
+    SaveOrders(Option<f64>, Vec<(u64, EvidenceView)>),
     Checkpoint(Positions),
     RefreshCash,
-    Exercise(String,u64,bool),
+    Exercise(String, u64, bool),
     QueryExercise(String),
-    Cleanup(Cleanup,f64),
-    Stop(bool,Vec<Cancellation>),
+    Cleanup(Cleanup, f64),
+    Stop(bool, Vec<Cancellation>),
 }
 
 pub struct Command {
@@ -112,37 +124,54 @@ pub struct Command {
 pub struct Reply {
     pub failure: Option<Failure>,
     pub id: Option<String>,
-    pub retry_at: Option<f64>,
     pub plans: Option<Vec<Plan>>,
     pub rejections: Vec<Rejection>,
     pub exercise_status: Option<String>,
 }
 
 pub struct Notice {
-    pub ticket:u64,
-    pub status:&'static str,
-    pub handle:u64,
-    pub error:Option<Failure>,
-    pub trade:Option<crate::activity::TradeRow>,
+    pub ticket: u64,
+    pub status: &'static str,
+    pub handle: u64,
+    pub error: Option<Failure>,
+    pub trade: Option<crate::activity::TradeRow>,
 }
 
 #[derive(Default)]
 pub struct Batch {
     pub commands: Vec<Command>,
     pub completed: Vec<Notice>,
-    pub wake:Option<f64>,
-    pub finished:bool,
+    pub wake: Option<f64>,
+    pub finished: bool,
 }
 
 impl Batch {
-    fn by(&mut self, at:f64) {
-        if at.is_finite() { self.wake = Some(self.wake.map_or(at, |t| at.min(t))); }
+    fn by(&mut self, at: f64) {
+        if at.is_finite() {
+            self.wake = Some(self.wake.map_or(at, |t| at.min(t)));
+        }
     }
-    fn resolve(&mut self,ticket:u64,status:&'static str,handle:u64) {
-        if ticket != 0 {self.completed.push(Notice{ticket,status,handle,error:None,trade:None});}
+    fn resolve(&mut self, ticket: u64, status: &'static str, handle: u64) {
+        if ticket != 0 {
+            self.completed.push(Notice {
+                ticket,
+                status,
+                handle,
+                error: None,
+                trade: None,
+            });
+        }
     }
-    fn reject(&mut self,ticket:u64,error:Failure){
-        if ticket != 0 {self.completed.push(Notice{ticket,status:"error",handle:0,error:Some(error),trade:None});}
+    fn reject(&mut self, ticket: u64, error: Failure) {
+        if ticket != 0 {
+            self.completed.push(Notice {
+                ticket,
+                status: "error",
+                handle: 0,
+                error: Some(error),
+                trade: None,
+            });
+        }
     }
 }
 
@@ -151,166 +180,254 @@ struct Leg {
     id: u64,
     start: f64,
     started: f64,
-    buy:bool,
+    buy: bool,
     side_goal: Option<f64>,
     returned: bool,
     keep: HashSet<u64>,
-    waits:Vec<orders::Wait>,
-    operations:VecDeque<orders::Operation>,
-    quote_seq:u64,
-    market_seq:u64,
-    market_volume:f64,
-    fills_read: HashSet<crate::session::FillKey>,
-    exercise_done:bool,
-    next_check:Option<f64>,
+    waits: Vec<orders::Wait>,
+    operations: VecDeque<orders::Operation>,
+    market_volume: f64,
+    fills_read: HashSet<usize>,
+    exercise_done: bool,
+    next_check: Option<f64>,
 }
 
 struct Job {
-    symbol:String,
-    rules:Rules,
-    option:bool,
-    queue:Queue,
-    leg:Leg,
-    pending:Option<u64>,
-    error:Option<Failure>,
-    resting:bool,
-    opening:Option<f64>,
-    persist_failed:bool,
+    symbol: String,
+    rules: Rules,
+    option: bool,
+    queue: Queue,
+    leg: Leg,
+    pending: Option<u64>,
+    error: Option<Failure>,
+    resting: bool,
+    opening: Option<f64>,
+    persist_failed: bool,
 }
 
 impl Job {
     fn managed(&self) -> bool {
         self.rules.offset && (self.rules.clear || self.rules.protect)
     }
-    fn target(&self,book:&Resident)->f64 {
-        self.leg.side_goal.unwrap_or_else(||book.session.execution.symbols[&self.symbol].target().unwrap())
+    fn target(&self, book: &Resident) -> f64 {
+        self.leg.side_goal.unwrap_or_else(|| {
+            book.session.execution.symbols[&self.symbol]
+                .target()
+                .unwrap()
+        })
     }
-    fn run(&self,stage:Stage)->bool {
-        matches!((stage,self.queue),(Stage::Reduce, Queue::Reduce(_)) | (Stage::Open,Queue::Open))
+    fn run(&self, stage: Stage) -> bool {
+        matches!(
+            (stage, self.queue),
+            (Stage::Reduce, Queue::Reduce(_)) | (Stage::Open, Queue::Open)
+        )
     }
-    fn fail(&mut self,error:Failure){
+    fn fail(&mut self, error: Failure) {
         self.error.get_or_insert(error);
-        self.queue=Queue::Finished;
+        self.queue = Queue::Finished;
     }
 }
 
 pub struct Driver {
-    stage:Stage,
-    jobs:Vec<Job>,
-    serial:u64,
-    pending:Option<u64>,
-    deadline:Option<f64>,
-    parallel:usize,
-    previous:bool,
-    clearing:bool,
-    prechecked:bool,
-    persist:bool,
-    replan:bool,
-    reduced:bool,
-    subscribed:bool,
-    unresolved:Positions,
-    targets:Targets,
-    rejections:Vec<Rejection>,
-    refresh_error:Option<Failure>,
-    stop:Option<bool>,
-    shutdown:Option<stop::Shutdown>,
-    sweep:Option<progress::Sweep>,
+    stage: Stage,
+    jobs: Vec<Job>,
+    serial: u64,
+    pending: Option<u64>,
+    deadline: Option<f64>,
+    parallel: usize,
+    previous: bool,
+    clearing: bool,
+    prechecked: bool,
+    persist: bool,
+    replan: bool,
+    reduced: bool,
+    subscribed: bool,
+    unresolved: Positions,
+    targets: Targets,
+    rejections: Vec<Rejection>,
+    refresh_error: Option<Failure>,
+    stop: Option<bool>,
+    shutdown: Option<stop::Shutdown>,
+    sweep: Option<progress::Sweep>,
 }
 impl Driver {
-    fn job(&self,leg:u64)->LedgerResult<&Job>{
-        self.jobs.iter().find(|j| j.leg.id==leg && leg!=0)
-            .ok_or_else(||runtime("算法执行已结束或已切换"))
+    fn job(&self, leg: u64) -> LedgerResult<&Job> {
+        self.jobs
+            .iter()
+            .find(|j| j.leg.id == leg && leg != 0)
+            .ok_or_else(|| runtime("算法执行已结束或已切换"))
     }
-    fn job_mut(&mut self,leg:u64)->LedgerResult<&mut Job>{
-        self.jobs.iter_mut().find(|j| j.leg.id==leg && leg!=0)
-            .ok_or_else(||runtime("算法执行已结束或已切换"))
+    fn job_mut(&mut self, leg: u64) -> LedgerResult<&mut Job> {
+        self.jobs
+            .iter_mut()
+            .find(|j| j.leg.id == leg && leg != 0)
+            .ok_or_else(|| runtime("算法执行已结束或已切换"))
     }
-    fn ticket(&mut self)->u64{
-        self.serial+=1;
+    fn ticket(&mut self) -> u64 {
+        self.serial += 1;
         self.serial
     }
-    fn issue(&mut self,action:Action,batch:&mut Batch) {
-        let ticket=self.ticket();
-        self.pending=Some(ticket);
-        batch.commands.push(Command{ticket,symbol:String::new(),leg:0,action});
+    fn issue(&mut self, action: Action, batch: &mut Batch) {
+        let ticket = self.ticket();
+        self.pending = Some(ticket);
+        batch.commands.push(Command {
+            ticket,
+            symbol: String::new(),
+            leg: 0,
+            action,
+        });
     }
 }
 
 impl Resident {
-    pub fn start_engine(&mut self,execution:&str,deadline:Option<f64>,previous:bool,clearing:bool,prechecked:bool,persist:bool,parallel:usize,targets:Targets)->LedgerResult<()>{
+    pub fn start_engine(
+        &mut self,
+        execution: &str,
+        deadline: Option<f64>,
+        (previous, clearing, prechecked, persist): (bool, bool, bool, bool),
+        parallel: usize,
+        targets: Targets,
+    ) -> LedgerResult<()> {
         self.require_execution(Some(execution))?;
-        let slot=&mut self.session.execution.driver;
-        if parallel==0{return Err(invalid("渠道并发限制无效"))}
-        if slot.is_some(){return Err(runtime("账户执行引擎已启动"))}
-        *slot=Some(Driver{stage:Stage::Plan,jobs:vec![],serial:0,pending:None,deadline,
-            parallel,previous,clearing,prechecked,persist,replan:false,reduced:false,subscribed:false,
-            unresolved:Positions::new(),targets,rejections:vec![],refresh_error:None,stop:None,shutdown:None,sweep:None});
+        let slot = &mut self.session.execution.driver;
+        if parallel == 0 {
+            return Err(invalid("渠道并发限制无效"));
+        }
+        if slot.is_some() {
+            return Err(runtime("账户执行引擎已启动"));
+        }
+        *slot = Some(Driver {
+            stage: Stage::Plan,
+            jobs: vec![],
+            serial: 0,
+            pending: None,
+            deadline,
+            parallel,
+            previous,
+            clearing,
+            prechecked,
+            persist,
+            replan: false,
+            reduced: false,
+            subscribed: false,
+            unresolved: Positions::new(),
+            targets,
+            rejections: vec![],
+            refresh_error: None,
+            stop: None,
+            shutdown: None,
+            sweep: None,
+        });
         Ok(())
     }
 
-    fn driver(&self,run:&str)->LedgerResult<&Driver>{
-        if self.execution()!=Some(run) {return Err(runtime("账户执行已切换"));}
-        self.session.execution.driver.as_ref().ok_or_else(||runtime("执行引擎未启动"))
+    fn driver(&self, run: &str) -> LedgerResult<&Driver> {
+        if self.execution() != Some(run) {
+            return Err(runtime("账户执行已切换"));
+        }
+        self.session
+            .execution
+            .driver
+            .as_ref()
+            .ok_or_else(|| runtime("执行引擎未启动"))
     }
 
     // 暂取调度器仅用于在同一 Rust 调用内互斥访问账本；不跨越 PyO3 边界。
-    fn with_driver<T>(&mut self,run:&str,op:impl FnOnce(&mut Driver,&mut Resident)->LedgerResult<T>)->LedgerResult<T>{
+    fn with_driver<T>(
+        &mut self,
+        run: &str,
+        op: impl FnOnce(&mut Driver, &mut Resident) -> LedgerResult<T>,
+    ) -> LedgerResult<T> {
         self.driver(run)?;
-        let mut driver=self.session.execution.driver.take().unwrap();
-        let result=op(&mut driver,self);
-        self.session.execution.driver=Some(driver);
+        let mut driver = self.session.execution.driver.take().unwrap();
+        let result = op(&mut driver, self);
+        self.session.execution.driver = Some(driver);
         result
     }
-    pub fn advance(&mut self,run:&str,now:f64)->LedgerResult<Batch>{
-        self.with_driver(run,|driver,book|driver.advance(book,now))
+    pub fn advance(&mut self, run: &str, now: f64) -> LedgerResult<Batch> {
+        self.with_driver(run, |driver, book| driver.advance(book, now))
     }
-    pub fn respond(&mut self,run:&str,cmd:&Command,reply:Reply,now:f64)->LedgerResult<()>{
-        self.with_driver(run,|d,book|{
-            if cmd.leg==0 {
-                if d.pending!=Some(cmd.ticket) {return Err(runtime("失效的账户操作回执"));}
-                d.pending=None;
-                if d.stop.is_some() && !matches!(&cmd.action,Action::Cleanup(..)|Action::Stop(..)){
-                    return Ok(())
+    pub fn respond(
+        &mut self,
+        run: &str,
+        cmd: &Command,
+        reply: Reply,
+        now: f64,
+    ) -> LedgerResult<()> {
+        self.with_driver(run, |d, book| {
+            if cmd.leg == 0 {
+                if d.pending != Some(cmd.ticket) {
+                    return Err(runtime("失效的账户操作回执"));
                 }
-                return d.complete(book,&cmd.action,reply,now);
+                d.pending = None;
+                if d.stop.is_some()
+                    && !matches!(&cmd.action, Action::Cleanup(..) | Action::Stop(..))
+                {
+                    return Ok(());
+                }
+                return d.complete(book, &cmd.action, reply, now);
             }
-            let job=d.job_mut(cmd.leg)?;
-            if job.pending!=Some(cmd.ticket) {return Err(runtime("失效的品种操作回执"));}
-            job.pending=None;
-            job.complete(book,&cmd.action,reply,now)
+            let job = d.job_mut(cmd.leg)?;
+            if job.pending != Some(cmd.ticket) {
+                return Err(runtime("失效的品种操作回执"));
+            }
+            job.pending = None;
+            job.complete(book, &cmd.action, reply, now)
         })
     }
-    pub fn strategy_finished(&mut self,run:&str,leg:u64,failure:Option<Failure>)->LedgerResult<()>{
-        self.with_driver(run,|d,_|{
-            let job=d.job_mut(leg)?;
-            job.leg.returned=true;
+    pub fn strategy_finished(
+        &mut self,
+        run: &str,
+        leg: u64,
+        failure: Option<Failure>,
+    ) -> LedgerResult<()> {
+        self.with_driver(run, |d, _| {
+            let job = d.job_mut(leg)?;
+            job.leg.returned = true;
             job.leg.waits.clear();
-            if let Some(f)=failure{job.error.get_or_insert(f);}
+            if let Some(f) = failure {
+                job.leg.keep.clear();
+                job.error.get_or_insert(f);
+            }
             Ok(())
         })
     }
-    pub fn stop_engine(&mut self,run:&str,cancel:bool)->LedgerResult<()>{
-        self.with_driver(run,|d,_|{d.stop.get_or_insert(cancel); Ok(())})
+    pub fn stop_engine(&mut self, run: &str, cancel: bool) -> LedgerResult<()> {
+        self.with_driver(run, |d, _| {
+            d.stop.get_or_insert(cancel);
+            Ok(())
+        })
     }
-    pub fn check_command(&self,run:&str,leg:u64,ticket:u64,now:f64)->LedgerResult<()>{
-        let d=self.driver(run)?;
-        let job=d.job(leg)?;
-        if d.stop.is_some() || d.deadline.is_some_and(|t|now>=t) || job.pending!=Some(ticket)
-          || job.leg.returned || job.leg.operations.front().is_none_or(|o|now>=o.deadline) {
+    pub fn check_command(&self, run: &str, leg: u64, ticket: u64, now: f64) -> LedgerResult<()> {
+        let d = self.driver(run)?;
+        let job = d.job(leg)?;
+        if d.stop.is_some()
+            || d.deadline.is_some_and(|t| now >= t)
+            || job.pending != Some(ticket)
+            || job.leg.returned
+            || job
+                .leg
+                .operations
+                .front()
+                .is_none_or(|o| o.result.is_some() || now >= o.deadline)
+        {
             return Err(runtime("发送意图已失效或已过截止时间"));
         }
-        if let Some(op)=job.leg.operations.front(){
-            if let Some((id,fill))=op.replacing.as_ref(){
-                let key=(job.symbol.clone(),id.clone());
-                let o=self.account.orders[&key].read();
-                if !o.terminal() || !o.aligned() || !crate::execution::same_fill(o.effective(),*fill) {
-                    return Err(runtime("撤单后成交变化，补单额度已失效"))
+        if let Some(op) = job.leg.operations.front() {
+            if let Some((id, fill)) = op.replacing.as_ref() {
+                let key = (job.symbol.clone(), id.clone());
+                let o = self.account.orders[&key].read();
+                if !o.terminal()
+                    || !o.aligned()
+                    || !crate::execution::same_fill(o.effective(), *fill)
+                {
+                    return Err(runtime("撤单后成交变化，补单额度已失效"));
                 }
             }
         }
         self.check_submission(&job.symbol)
     }
-    pub fn engine_deadline(&self,run:&str)->LedgerResult<Option<f64>>{
+    pub fn engine_deadline(&self, run: &str) -> LedgerResult<Option<f64>> {
         Ok(self.driver(run)?.deadline)
     }
 }

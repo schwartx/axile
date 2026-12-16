@@ -3,7 +3,7 @@
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 from axile.executor.algorithms.utils.clock import clock_monotonic
 from axile.executor.termination import ExecutionTerminated
@@ -58,12 +58,12 @@ def cleanup_guard_allowed(guard: object, operation: str, symbol: str | None) -> 
     return cleanup_query_allowed(scope.owner)
 
 
-def cleanup_timeout()->float|None:
+def cleanup_timeout() -> float | None:
     """读取当前清理命令的剩余预算，渠道原生调用不得延长清理期。"""
-    scope=_scope.get()
+    scope = _scope.get()
     if scope is None:
         return None
-    left=scope.deadline-clock_monotonic()
-    if left<=0:
+    left = scope.deadline - clock_monotonic()
+    if left <= 0:
         raise TimeoutError("终止清理超过时间预算")
     return left

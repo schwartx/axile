@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from _thread import RLock as RLockType
 from dataclasses import dataclass, field, replace
-from threading import RLock, Event
+from threading import Event, RLock
 
 from axile.common.trade_channel import TradeChannel
 from axile.server._native import _core
@@ -47,4 +47,6 @@ class AccountControlQuotaState:
 
     def snapshot(self) -> AccountControlQuotaState:
         """调用方持锁冻结展示数据，不复制任何可唤醒的请求。"""
-        return replace(self,lock=RLock(),quota=self.quota.snapshot(),signals={},monitor_waits=dict(self.monitor_waits))
+        return replace(
+            self, lock=RLock(), quota=self.quota.snapshot(), signals={}, monitor_waits=dict(self.monitor_waits)
+        )

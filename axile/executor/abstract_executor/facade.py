@@ -28,7 +28,6 @@ from axile.executor.order_submission_context import (
     get_order_submission_context,
     get_order_submission_validator,
     order_submission_context,
-    validate_order_submission,
 )
 from axile.executor.replay_actions import replay_operation
 
@@ -80,7 +79,7 @@ class AbstractExecutorFacadeMixin:
         **kwargs: object,
     ) -> UnifiedOrder:
         """
-        下单并同步更新 execution 查询快照.
+        按账本占用发送委托并登记回执。
 
         Parameters
         ----------
@@ -105,11 +104,12 @@ class AbstractExecutorFacadeMixin:
         executor = _executor(self)
         normalized_symbol = executor._normalize_symbol(symbol)
         reservation = None
-        with executor.account_orders.sending(normalized_symbol):
+        validator = get_order_submission_validator()
+        with executor.account_orders.sending(normalized_symbol, validator is not None):
             try:
                 direction, order_type = normalize_order_enums(direction, order_type)
-                if get_order_submission_validator() is not None:
-                    validate_order_submission()
+                if validator is not None:
+                    validator()
                     side = kwargs.get("position_side")
                     reservation = executor.ledger.reserve_submission(
                         normalized_symbol,
@@ -119,11 +119,9 @@ class AbstractExecutorFacadeMixin:
                         getattr(side, "value", side),
                         kwargs.get("reduce_only") is True,
                     )
-                    validator = get_order_submission_validator()
 
                     def at_send() -> None:
-                        if validator is not None:
-                            validator()
+                        validator()
                         if reservation is not None:
                             executor.ledger.sending(normalized_symbol, reservation)
 
@@ -156,7 +154,9 @@ class AbstractExecutorFacadeMixin:
                 unknown = not isinstance(exc, MarketDataUnavailableError)
                 if reservation is not None:
                     unknown = executor.ledger.fail_send(
-                        normalized_symbol, reservation, getattr(exc, "return_code", None) is not None or getattr(exc,"order_rejected",False)
+                        normalized_symbol,
+                        reservation,
+                        getattr(exc, "return_code", None) is not None or getattr(exc, "order_rejected", False),
                     )
                 executor.account_orders.activity.record_failure(
                     "place_order",
@@ -172,20 +172,22 @@ class AbstractExecutorFacadeMixin:
     @controlled_operation(
         "query_order",
         symbol_arg="symbol",
-        metadata_resolver=lambda args: {"query_scope": "snapshot" if args.arguments.get("symbol") is None else "symbol"},
+        metadata_resolver=lambda args: {
+            "query_scope": "snapshot" if args.arguments.get("symbol") is None else "symbol"
+        },
         success_outcome="fetched",
     )
-    def refresh_pending_orders(self,symbol:str | None=None)->None:
+    def refresh_pending_orders(self, symbol: str | None = None) -> None:
         """一次柜台查询更新同一账户委托索引，执行引擎无需导出订单列表。"""
-        executor=_executor(self)
-        normalized=None if symbol is None else executor._normalize_symbol(symbol)
-        watermark=executor.account_orders.begin_sync()
-        orders=executor._get_pending_orders_impl(normalized)
-        executor.account_orders.replace(orders,watermark,symbol=normalized)
+        executor = _executor(self)
+        normalized = None if symbol is None else executor._normalize_symbol(symbol)
+        watermark = executor.account_orders.begin_sync()
+        orders = executor._get_pending_orders_impl(normalized)
+        executor.account_orders.replace(orders, watermark, symbol=normalized)
 
-    def get_pending_orders(self,symbol:str|None=None)->list[UnifiedOrder]:
+    def get_pending_orders(self, symbol: str | None = None) -> list[UnifiedOrder]:
         """对外提供完成查询后的最新委托。"""
-        executor=_executor(self)
+        executor = _executor(self)
         executor.refresh_pending_orders(symbol)
         return executor.account_orders.pending(None if symbol is None else executor._normalize_symbol(symbol))
 

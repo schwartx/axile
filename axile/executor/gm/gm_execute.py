@@ -72,8 +72,8 @@ from axile.executor.models.unified_price import UnifiedPriceData
 from axile.executor.order_cancellation import CancelNotAllowedError
 from axile.executor.order_submission_context import get_order_submission_context, get_order_submission_validator
 from axile.executor.order_terminal_audit import OrderTerminalAudit
-from axile.executor.termination_cleanup import cleanup_timeout
 from axile.executor.position_attributes import native_position_attributes
+from axile.executor.termination_cleanup import cleanup_timeout
 
 __all__ = [
     "GMExecutor",
@@ -815,7 +815,9 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
             self._identify(convert_gm_order_to_unified(order))
             for order in cast(
                 "list[dict[str, Any]]",
-                self._call_bridge("get_unfinished_orders", account_id=self.account_id, timeout=cleanup_timeout() or 10.0),
+                self._call_bridge(
+                    "get_unfinished_orders", account_id=self.account_id, timeout=cleanup_timeout() or 10.0
+                ),
             )
             if order.get("account_id") == query_account_id
         ]

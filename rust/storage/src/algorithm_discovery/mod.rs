@@ -193,12 +193,14 @@ impl<'a, const FAST: bool> Scanner<'a, FAST> {
 
     fn bind_function(&mut self, mut i: usize) {
         let b = self.bytes;
-        if !b[i..].starts_with(b"async") || !matches!(b.get(i+5),Some(b' ' | b'\t')) {
+        if !b[i..].starts_with(b"async") || !matches!(b.get(i + 5), Some(b' ' | b'\t')) {
             self.pending.clear();
             return;
         }
-        i+=5;
-        while matches!(b.get(i),Some(b' ' | b'\t')) { i+=1; }
+        i += 5;
+        while matches!(b.get(i), Some(b' ' | b'\t')) {
+            i += 1;
+        }
         if b[i..].starts_with(b"def") && b.get(i + 3).is_some_and(|v| *v == b' ' || *v == b'\t') {
             let mut j = i + 3;
             while b.get(j).is_some_and(|v| *v == b' ' || *v == b'\t') {

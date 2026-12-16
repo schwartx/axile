@@ -12,7 +12,7 @@ from __future__ import annotations
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from threading import Event, RLock, local
 from typing import Callable
 from uuid import uuid4
@@ -348,9 +348,20 @@ class AccountControlGuard:
             date = self._current_context().window.control_date
             snapshot = recent_allowed_snapshot or AccountControlRecentAllowedSnapshot()
             self._quota_state.quota.load(
-                [*(( (date, None, kind.value, start, op), n) for (kind, start, op), n in baseline.account_counts.items()),
-                *(( (date, symbol, kind.value, start, op), n) for (symbol, kind, start, op), n in baseline.symbol_counts.items())],
-                [*(((None, op), when) for (op,), when in snapshot.account_timestamps.items()), *snapshot.symbol_timestamps.items()],
+                [
+                    *(
+                        ((date, None, kind.value, start, op), n)
+                        for (kind, start, op), n in baseline.account_counts.items()
+                    ),
+                    *(
+                        ((date, symbol, kind.value, start, op), n)
+                        for (symbol, kind, start, op), n in baseline.symbol_counts.items()
+                    ),
+                ],
+                [
+                    *(((None, op), when) for (op,), when in snapshot.account_timestamps.items()),
+                    *snapshot.symbol_timestamps.items(),
+                ],
             )
         self._registry = ensure_default_account_control_registry_bootstrapped()
 
@@ -428,7 +439,7 @@ class AccountControlGuard:
         with self._locked_state():
             state = self._quota_state
             priority = (self.policy.operation(operation) or AccountControlOperationPolicy()).priority
-            ticket = state.quota.enqueue(priority, operation, symbol, int(self._wait_clock.time()*1000))
+            ticket = state.quota.enqueue(priority, operation, symbol, int(self._wait_clock.time() * 1000))
             event = state.signals[ticket] = Event()
 
         metadata = _business_metadata(metadata)
@@ -442,7 +453,7 @@ class AccountControlGuard:
                     event.clear()
                     wait_ms: int | None = None
                     if state.quota.head() != ticket:
-                        state.monitor_waits[ticket] = {"kind":"queue","hits":[]}
+                        state.monitor_waits[ticket] = {"kind": "queue", "hits": []}
                     else:
                         resolved_attempt = self._resolve_operation_attempt(operation=operation, symbol=symbol)
                         scheduling_metadata: dict[str, object] = {}
@@ -498,12 +509,12 @@ class AccountControlGuard:
                         wait_ms = hit.wait_ms
                 started = self._wait_clock.monotonic()
                 self._wait_for_quota(event, wait_ms, symbol, operation)
-                waited_ms += round((self._wait_clock.monotonic()-started)*1000)
+                waited_ms += round((self._wait_clock.monotonic() - started) * 1000)
         finally:
             with self._locked_state():
-                state.monitor_waits.pop(ticket,None)
+                state.monitor_waits.pop(ticket, None)
                 del state.signals[ticket]
-                next_ticket=state.quota.leave(priority,ticket)
+                next_ticket = state.quota.leave(priority, ticket)
                 if next_ticket is not None:
                     state.signals[next_ticket].set()
 
@@ -683,8 +694,11 @@ class AccountControlGuard:
             window = resolved_attempt.context.window
             self._mirror_order_counters(window, symbol if track_symbol_scope else None)
         self._quota_state.quota.change(
-            self._window(resolved_attempt.context), operation, symbol if track_symbol_scope else None,
-            controlled_source(self,self.source).value, self._deltas,
+            self._window(resolved_attempt.context),
+            operation,
+            symbol if track_symbol_scope else None,
+            controlled_source(self, self.source).value,
+            self._deltas,
         )
         event_index = self._append_operation_event(
             operation=operation,
@@ -751,11 +765,11 @@ class AccountControlGuard:
         return self._get_effective_symbol_scope(operation=operation, symbol=symbol) is not None
 
     @staticmethod
-    def _window(context:AccountControlEvaluationContext) -> tuple[str,str,str,int,int]:
+    def _window(context: AccountControlEvaluationContext) -> tuple[str, str, str, int, int]:
         local = context.local_now
-        wall_ms = ((local.hour*60 + local.minute)*60 + local.second)*1000 + local.microsecond//1000
+        wall_ms = ((local.hour * 60 + local.minute) * 60 + local.second) * 1000 + local.microsecond // 1000
         window = context.window
-        return window.control_date,window.day_bucket_start,window.minute_bucket_start,context.occurred_at_ms,wall_ms
+        return window.control_date, window.day_bucket_start, window.minute_bucket_start, context.occurred_at_ms, wall_ms
 
     def _append_operation_event(
         self,
@@ -795,8 +809,10 @@ class AccountControlGuard:
 
     def _build_counter_deltas(self) -> list[AccountControlCounterDeltaWrite]:
         return [
-            self._counter_delta((date,AccountControlBucketType(kind),start,op),AccountControlSource(source),count,symbol)
-            for ((date,symbol,kind,start,op),source),count in self._deltas.rows()
+            self._counter_delta(
+                (date, AccountControlBucketType(kind), start, op), AccountControlSource(source), count, symbol
+            )
+            for ((date, symbol, kind, start, op), source), count in self._deltas.rows()
         ]
 
     def _mirror_order_counters(self, window: AccountControlWindow, symbol: str | None) -> None:
@@ -809,11 +825,16 @@ class AccountControlGuard:
             (AccountControlBucketType.DAY, window.day_bucket_start),
         ):
             key = (window.control_date, bucket_type, bucket_start, "place_order")
-            count = self._deltas.get((window.control_date,None,bucket_type.value,bucket_start,"place_order"),source.value) + 1
+            count = (
+                self._deltas.get(
+                    (window.control_date, None, bucket_type.value, bucket_start, "place_order"), source.value
+                )
+                + 1
+            )
             deltas.append(self._counter_delta(key, source, count))
             if symbol is not None:
                 symbol_key = (window.control_date, symbol, bucket_type.value, bucket_start, "place_order")
-                count = self._deltas.get(symbol_key,source.value) + 1
+                count = self._deltas.get(symbol_key, source.value) + 1
                 deltas.append(self._counter_delta(key, source, count, symbol))
         self.counter_mirror(self.instance_id, deltas)
 
@@ -851,8 +872,10 @@ class AccountControlGuard:
     ) -> AccountControlEnforcementDecision:
         assert self.policy is not None
         matched = self._quota_state.quota.decide(
-            self.policy, operation, symbol,
-            [(key,self._get_group_operation_keys(key)) for key in self._get_operation_group_keys(operation)],
+            self.policy,
+            operation,
+            symbol,
+            [(key, self._get_group_operation_keys(key)) for key in self._get_operation_group_keys(operation)],
             self._window(context),
         )
         if matched is None:
@@ -939,19 +962,19 @@ class AccountControlGuard:
             retry_after_ms=None if limit == 0 else wait_ms,
         )
 
-    def _wait_for_quota(self,event: Event,wait_ms:int|None,symbol:str|None,operation:str)->None:
+    def _wait_for_quota(self, event: Event, wait_ms: int | None, symbol: str | None, operation: str) -> None:
         budget = quota_wait_remaining.get()
-        if not cleanup_guard_allowed(self,operation,symbol):
+        if not cleanup_guard_allowed(self, operation, symbol):
             self._run_termination_checkpoint(symbol)
-        delay = None if wait_ms is None else wait_ms/1000
+        delay = None if wait_ms is None else wait_ms / 1000
         if budget is not None:
-            left = max(0.0,budget())
-            delay = left if delay is None else min(left,delay)
+            left = max(0.0, budget())
+            delay = left if delay is None else min(left, delay)
         if delay is None:
             event.wait()
         else:
-            self._wait_clock.event_wait(event,delay)
-        if not cleanup_guard_allowed(self,operation,symbol):
+            self._wait_clock.event_wait(event, delay)
+        if not cleanup_guard_allowed(self, operation, symbol):
             self._run_termination_checkpoint(symbol)
         if budget is not None and budget() <= 0:
             raise TimeoutError("等待账户流控额度超时")
@@ -972,7 +995,7 @@ class AccountControlGuard:
         is_group: bool,
     ) -> int:
         ops = self._get_group_operation_keys(scope_key) if is_group else [scope_key]
-        return self._quota_state.quota.count(ops,symbol,control_date,bucket_type.value,bucket_start)
+        return self._quota_state.quota.count(ops, symbol, control_date, bucket_type.value, bucket_start)
 
     def _get_last_allowed_at_ms(
         self,
@@ -982,7 +1005,7 @@ class AccountControlGuard:
         is_group: bool,
     ) -> int | None:
         ops = self._get_group_operation_keys(scope_key) if is_group else [scope_key]
-        return self._quota_state.quota.last(ops,symbol)
+        return self._quota_state.quota.last(ops, symbol)
 
     def _get_group_operation_keys(self, group_key: str) -> list[str]:
         operation_keys = {

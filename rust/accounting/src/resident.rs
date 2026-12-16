@@ -317,16 +317,32 @@ impl Resident {
             run.unclaimed.remove(&key);
             let phase = run.symbols.get(&key.0).map_or(0, |task| task.phase);
             let seq = run.owned.len();
-            let (leg,handle,parent)=run.driver.as_ref().and_then(|d|d.submission(&key.0)).unwrap_or_default();
-            run.owned.entry(key).or_insert(session::Ownership {phase,seq,leg,handle,saved:None,parent:parent.map(|p|p.0)});
+            let (leg, handle, parent) = run
+                .driver
+                .as_ref()
+                .and_then(|d| d.submission(&key.0))
+                .unwrap_or_default();
+            run.owned.entry(key).or_insert(session::Ownership {
+                phase,
+                seq,
+                leg,
+                handle,
+                saved: None,
+                parent: parent.map(|p| p.0),
+            });
         }
     }
 
-    pub fn begin_send(&mut self, symbol: String) -> LedgerResult<Option<String>> {
+    pub fn begin_send(&mut self, symbol: String, managed: bool) -> LedgerResult<Option<String>> {
         let Some(id) = self.session.execution.id.clone() else {
             return Ok(None);
         };
         self.require_run(Some(&id))?;
+        if let Some(d) = self.session.execution.driver.as_ref() {
+            if !managed || d.submission(&symbol).is_none() {
+                return Err(runtime("账户执行期间只允许当前执行命令下单"));
+            }
+        }
         *self.session.execution.sending.entry(symbol).or_default() += 1;
         Ok(Some(id))
     }
@@ -785,9 +801,9 @@ impl Resident {
         self.account.order_ready(&key)
     }
 
-    pub fn submit(&mut self,key:Key,volume:f64)->bool{
-        if !self.account.submit(key.clone(),volume){
-            self.release_replacement(&key.0,volume);
+    pub fn submit(&mut self, key: Key, volume: f64) -> bool {
+        if !self.account.submit(key.clone(), volume) {
+            self.release_replacement(&key.0, volume);
             if let Some(order) = self
                 .session
                 .execution

@@ -1,7 +1,7 @@
 //! 交易所、品种预设和账户覆盖决定平仓顺序。
 use crate::product_index::product_index;
-use pyo3::prelude::*;
 use axile_accounting::futures::Policy;
+use pyo3::prelude::*;
 
 const YESTERDAY: &str = "yesterday_first";
 const TODAY: &str = "today_first";
@@ -36,12 +36,21 @@ pub(crate) fn policy(
     fallback: String,
 ) -> Policy {
     let product = futures_product(symbol);
-    let custom=product.as_ref().and_then(|code|overrides.get(code)).cloned();
+    let custom = product
+        .as_ref()
+        .and_then(|code| overrides.get(code))
+        .cloned();
     let preset = product.as_deref().and_then(futures_close_priority);
     let split = include_str!(concat!(env!("OUT_DIR"), "/exchanges.txt"))
         .split(',')
         .any(|name| name == exchange);
-    Policy {split,product,custom,preset,fallback}
+    Policy {
+        split,
+        product,
+        custom,
+        preset,
+        fallback,
+    }
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {

@@ -28,8 +28,6 @@ from axile.executor.instrument_catalog import InstrumentCatalogProvider
 from axile.executor.instrument_catalog_records import normalize_catalog_symbol
 from axile.executor.market_data_validation import MarketDataUnavailableError
 from axile.executor.models.execution_result import (
-    AlgorithmResult,
-    ExecutionStatus,
     TargetSizingDecision,
     TargetSizingStatus,
 )
@@ -41,8 +39,8 @@ from axile.executor.models.unified_price import UnifiedPriceData
 from axile.executor.order_submission_context import get_order_submission_context, get_order_submission_validator
 from axile.executor.order_terminal_audit import OrderTerminalAudit
 from axile.executor.order_volume_limits import user_max_single_order_size
-from axile.executor.termination_cleanup import cleanup_timeout
 from axile.executor.session_closed import COMMON_SESSION_CLOSED, SESSION_CLOSED_MESSAGE
+from axile.executor.termination_cleanup import cleanup_timeout
 from axile.executor.tq import replay
 from axile.executor.tq.converters import account_to_unified, order_to_unified, quote_to_unified, trade_to_unified
 from axile.executor.tq.runtime import TQRuntime, snapshot_entity
@@ -435,6 +433,7 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
 
     @override
     def get_account_assets(self, *, positions: Literal["local", "broker"] = "broker") -> UnifiedAccountAssets:
+        """读取虚拟交易所当前资金和持仓观测。"""
         if positions == "broker":
             if self.account_orders.execution is not None:
                 return self.read_execution_assets(self.account_execution_id or self.account_orders.execution)
@@ -559,6 +558,7 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
 
     @override
     def get_market_data(self, symbols: list[str]) -> dict[str, UnifiedPriceData]:
+        """按需读取当前虚拟盘口。"""
         runtime = self._require_runtime()
         tq_symbols = [
             normalize_catalog_symbol(symbol) if "." in symbol else runtime.resolver.to_tq(symbol) for symbol in symbols
@@ -572,8 +572,9 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
             result[quote.symbol] = quote
         return result
 
-    def futures_exchange(self,symbol:str)->str:
-        return self._require_runtime().resolver.to_tq(symbol, for_trade=True).split(".",1)[0]
+    def futures_exchange(self, symbol: str) -> str:
+        """返回账户执行规则所需的交易所代码。"""
+        return self._require_runtime().resolver.to_tq(symbol, for_trade=True).split(".", 1)[0]
 
     @override
     def _place_order_impl(
@@ -605,7 +606,7 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
             if is_close_intent(direction, kwargs.get("position_side")):
                 if not self.ledger.has_basis:
                     self.get_account_assets()
-                offset_flag = self._single_close_offset(symbol,direction==OrderDirection.SELL,volume)
+                offset_flag = self._single_close_offset(symbol, direction == OrderDirection.SELL, volume)
         offset_flag = str(offset_flag)
         offset = _OFFSET_MAP.get(offset_flag)
         if offset is None:
@@ -804,6 +805,7 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
 
     @override
     def get_tick_size(self, symbol: str) -> float | None:
+        """返回实验最小报价单位。"""
         value = self._quote_snapshot(symbol).get("price_tick", 0)
         try:
             tick = float(value or 0)

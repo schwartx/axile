@@ -64,13 +64,15 @@ async def prev_close_auction(ctx: AlgorithmContext) -> None:
     session = ctx.rules.get("gm_session")
     if gm_phase(now) not in AUCTION_PHASES or not session:
         raise ExecutionError("COMMON.SESSION.CLOSED", "昨收涨跌幅竞价需要已启用的 GM 集合竞价阶段", True)
-    check_gm_operation(now,context=session)
+    check_gm_operation(now, context=session)
     if not isfinite(ctx.initial) or ctx.initial < 0:
         raise ValueError("GM 多头持仓尚未确认")
     try:
-        volume = _order_quantity(ctx,ctx.position.available_long,ctx.initial,ctx.target)
-        price, reference = await ctx.compute(load_percent_limit,ctx.symbol,now.date(),ctx.params.offset_pct,buy=ctx.buy)
+        volume = _order_quantity(ctx, ctx.position.available_long, ctx.initial, ctx.target)
+        price, reference = await ctx.compute(
+            load_percent_limit, ctx.symbol, now.date(), ctx.params.offset_pct, buy=ctx.buy
+        )
     except ReferenceUnavailable as exc:
-        raise ExecutionError("COMMON.MARKET_DATA.UNAVAILABLE",str(exc),True) from exc
-    ctx.memory["auction"] = dict(reference,limit_price=str(price),quantity=volume)
-    await ctx.submit(quantity=volume,price=float(price),retain=True)
+        raise ExecutionError("COMMON.MARKET_DATA.UNAVAILABLE", str(exc), True) from exc
+    ctx.memory["auction"] = dict(reference, limit_price=str(price), quantity=volume)
+    await ctx.submit(quantity=volume, price=float(price), retain=True)

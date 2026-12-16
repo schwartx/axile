@@ -22,9 +22,8 @@ from axile.executor.algorithms.core.base import (
     register_algorithm,
     resolve_algorithm,
 )
+from axile.executor.algorithms.core.context import AlgorithmContext, ExecutionError, MarketTrade, Order, Progress, Quote
 from axile.executor.algorithms.core.loader import load_algorithm_modules, load_entrypoint_algorithms
-
-from axile.executor.algorithms.core.context import AlgorithmContext, ExecutionError, Order, Quote, MarketTrade, Progress
 from axile.executor.models.execution_result import AlgorithmResult
 
 # 统一模型

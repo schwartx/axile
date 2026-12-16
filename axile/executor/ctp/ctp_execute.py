@@ -25,7 +25,6 @@ from axile.channels.cn_futures import canonicalize_cn_futures_symbol, czce_is_op
 from axile.channels.market_data import MarketDataStatus
 from axile.common.serialization import copy_data
 from axile.common.trade_channel import TradeChannel
-from axile.domain.execution import ExecutionEventStatus, ExecutionEventType, ExecutionReasonFamily
 from axile.executor.abstract_executor.base import AbstractExecutor
 from axile.executor.account_control.context import quota_wait_budget
 from axile.executor.account_control.decorators import run_controlled_call
@@ -109,7 +108,6 @@ from axile.executor.instrument_catalog_records import EXCHANGES, Instrument, Ins
 from axile.executor.market_data_validation import (
     DEFAULT_QUOTE_MAX_AGE_SECONDS,
     QUOTE_FUTURE_TOLERANCE_SECONDS,
-    MarketDataUnavailableError,
     market_data_error,
 )
 from axile.executor.models.execution_result import (
@@ -141,7 +139,7 @@ from axile.executor.order_volume_limits import (
 from axile.executor.quote_diagnostics import QuoteDiagnostics
 from axile.executor.replay import capture_command_receipt, capture_receipt
 from axile.executor.session_closed import COMMON_SESSION_CLOSED, SESSION_CLOSED_MESSAGE
-from axile.executor.termination_cleanup import cleanup_query_allowed,cleanup_timeout
+from axile.executor.termination_cleanup import cleanup_query_allowed, cleanup_timeout
 from axile.executor.trading_calendar import CHINA_CALENDAR_ID, ShinnyTradingCalendar
 from axile.server._native import _core
 
@@ -254,7 +252,7 @@ def _session_block_message(reason_code: str) -> str:
 class CtpExecutionEngine(ExecutionEngine):
     """CTP 的品种时段筛选与 scoped cancel 编排器。"""
 
-    prechecked=True
+    prechecked = True
 
     @override
     def _check_orders(self) -> None:
@@ -392,13 +390,13 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             )
         guard = getattr(self._catalog_query_state, "guard", None) or self.get_account_control_guard()
         rid = self._next_id()
-        scope = self._trader_send_scope(name,req,rid,guard,before_send)
-        if name=="ReqOrderInsert":
+        scope = self._trader_send_scope(name, req, rid, guard, before_send)
+        if name == "ReqOrderInsert":
             # 先落待发记录，进入发送临界区后复核策略报价及最新持仓。
-            code=self._invoke_trader_request(name,req,rid,guard,send_scope=scope)
+            code = self._invoke_trader_request(name, req, rid, guard, send_scope=scope)
         else:
             with scope:
-                code=self._invoke_trader_request(name,req,rid,guard)
+                code = self._invoke_trader_request(name, req, rid, guard)
         if code == 0:
             return rid
         if name == "ReqOrderInsert":
@@ -462,9 +460,9 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             if name in {"ReqOrderInsert", "ReqExecOrderInsert", "ReqOptionSelfCloseInsert"}:
                 symbol = str(req.InstrumentID)
                 self._require_new_order_ready(symbol)
-                if name=="ReqOrderInsert":
+                if name == "ReqOrderInsert":
                     self._require_order_session(symbol)
-                    self._validate_order_quote(symbol,req.LimitPrice,req.OrderPriceType)
+                    self._validate_order_quote(symbol, req.LimitPrice, req.OrderPriceType)
             elif name in {"ReqOrderAction", "ReqExecOrderAction", "ReqOptionSelfCloseAction"}:
                 self._require_session_ready()
             if before_send is not None:
@@ -1877,6 +1875,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
 
     @override
     def get_account_assets(self, *, positions: Literal["local", "broker"] = "broker") -> UnifiedAccountAssets:
+        """读取虚拟交易所当前资金和持仓观测。"""
         if positions == "local":
             return self.read_execution_assets(
                 self.account_execution_id or self.account_orders.execution, refresh_cash=True
@@ -2320,7 +2319,8 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             self._order_ref += 1
             return r
 
-    def futures_exchange(self,symbol:str)->str:
+    def futures_exchange(self, symbol: str) -> str:
+        """返回账户执行规则所需的交易所代码。"""
         return str(getattr(self._instruments.get(symbol), "ExchangeID", ""))
 
     def _require_order_session(self, symbol):
@@ -2365,7 +2365,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             if is_close_intent(direction, kwargs.get("position_side")):
                 if self.account_orders.execution is None:
                     self.get_account_assets()
-                raw = self._single_close_offset(symbol,direction==OrderDirection.SELL,volume)
+                raw = self._single_close_offset(symbol, direction == OrderDirection.SELL, volume)
         offset = resolve_offset(raw)
         self._require_order_session(symbol)
         c = self._config()
@@ -2592,6 +2592,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         self._dispatch(self._order_callbacks, rejected)
 
     def reconcile_terminal_order(self, symbol: str, order_id: str, *, timeout: float | None = None):
+        """向柜台核对单笔委托并返回已确认的终态。"""
         timeout = cleanup_timeout() if timeout is None else timeout
         """查询单订单终态；查不到时返回 None，不把缺失当成已撤。"""
         validate_instrument(symbol)
@@ -2736,6 +2737,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
 
     @override
     def get_tick_size(self, symbol):
+        """返回实验最小报价单位。"""
         if symbol not in self._instruments:
             self._ensure_instrument_symbols([symbol])
         x = self._instruments.get(symbol)

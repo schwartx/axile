@@ -24,16 +24,18 @@ class CatalogExecutionMixin:
     _catalog_records: dict[str, Instrument]
     _catalog_frozen: bool
 
-    def futures_exchange(self,symbol:str)->str:
+    def futures_exchange(self, symbol: str) -> str:
         """返回交易所标识供常驻账本选择平仓规则。"""
         raise NotImplementedError
 
-    def _single_close_offset(self,symbol:str,sell:bool,volume:float)->str:
-        policy=self._futures_close_policy
-        return getattr(self,"ledger").single_close_offset(symbol,sell,volume,(self.futures_exchange(symbol),policy.overrides,policy.fallback))
+    def _single_close_offset(self, symbol: str, sell: bool, volume: float) -> str:
+        policy = self._futures_close_policy
+        return getattr(self, "ledger").single_close_offset(
+            symbol, sell, volume, (self.futures_exchange(symbol), policy.overrides, policy.fallback)
+        )
 
     def _init_instrument_catalog(self) -> None:
-        self._futures_close_policy=FuturesClosePolicy()
+        self._futures_close_policy = FuturesClosePolicy()
         self._instrument_provider = LocalInstrumentCatalogProvider()
         self._catalog_records = {}
         self._catalog_frozen = False

@@ -7,9 +7,9 @@ from typing import Annotated
 
 from msgspec import Meta
 
+from axile.executor.algorithms.common.limits import execute_slice
 from axile.executor.algorithms.common.params import BaseAlgorithmParams
 from axile.executor.algorithms.core.context import AlgorithmContext, Quote
-from axile.executor.algorithms.common.limits import execute_slice
 
 
 @dataclass(kw_only=True)
@@ -71,8 +71,10 @@ async def run_limits(ctx: AlgorithmContext, first_price: FirstPrice) -> None:
         quote = ctx.quote if phase else first
         if not quote.book_valid:
             raise ValueError("限价执行需要有效双边盘口")
-        price, quantity, wait = _stage_order(quote, ctx.buy, tick, mid, ctx.available, wait, params, None if phase else first_price)
-        detail = await execute_slice(ctx,quantity,price,min(deadline,ctx.now+wait))
+        price, quantity, wait = _stage_order(
+            quote, ctx.buy, tick, mid, ctx.available, wait, params, None if phase else first_price
+        )
+        detail = await execute_slice(ctx, quantity, price, min(deadline, ctx.now + wait))
         details.append(detail)
         if detail.get("skipped"):
             return

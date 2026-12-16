@@ -109,6 +109,7 @@ class ExecutionSignal(threading.Event):
     notify: Callable[[], None] | None = None
 
     def set(self) -> None:
+        """同时通知同步等待者和正在驱动账户的事件循环。"""
         super().set()
         if (notify := self.notify) is not None:
             notify()

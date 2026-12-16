@@ -147,9 +147,9 @@ class LedgerAdapter:
         self.ledger.require_execution(execution)
 
     @contextmanager
-    def sending(self, symbol: str) -> Iterator[None]:
+    def sending(self, symbol: str, managed: bool) -> Iterator[None]:
         """标记渠道发送窗口，退出时处理尚未归属的回报。"""
-        execution = self.ledger.begin_send(symbol)
+        execution = self.ledger.begin_send(symbol, managed)
         try:
             yield
         finally:
@@ -276,9 +276,7 @@ class LedgerAdapter:
     ) -> list[int]:
         """按查询起始版本合并委托，交付已采纳行的下标。"""
         rows = [order_row(order) for order in orders]
-        interrupted, accepted = self.ledger.reconcile_orders(
-            rows, watermark, drop_missing, symbol, clock_now_iso()
-        )
+        interrupted, accepted = self.ledger.reconcile_orders(rows, watermark, drop_missing, symbol, clock_now_iso())
         self.notify(interrupted)
         if self.on_order_snapshot is not None:
             self.on_order_snapshot([orders[i] for i in accepted])

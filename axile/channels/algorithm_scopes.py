@@ -19,7 +19,7 @@ def futures_algorithm_scope(symbol: str) -> str:
     """将期货品种或月份合约归入交易所限定的品种，排除期权和组合。"""
     from axile.server._native import _simulation
 
-    key = _simulation.AccountLedger.futures_scope(symbol,list(CTP_PRODUCT_SESSIONS))
+    key = _simulation.AccountLedger.futures_scope(symbol, list(CTP_PRODUCT_SESSIONS))
     if key is None:
         raise ValueError(f"期货品种未知或交易所不明确: {symbol}")
     return key

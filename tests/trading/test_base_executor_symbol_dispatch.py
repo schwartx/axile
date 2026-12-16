@@ -31,7 +31,7 @@ class _TestExecutor(AbstractExecutorExecutionMixin, AbstractExecutorCapabilityMi
                 self.ledger.revision, self._assets.total_asset, self._assets.available_cash
             )
         rows = [(100, (0, None, None, None, 1, False)) for _ in self._assets.positions]
-        return self.account_orders.remember_assets(self._assets, "offline", rows=rows)
+        return self.account_orders.remember_assets(self._assets, self.account_execution_id or "offline", rows=rows)
 
     def get_market_data(self, symbols: list[str]) -> dict[str, UnifiedPriceData]:
         return {symbol: _price(symbol) for symbol in symbols}

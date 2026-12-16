@@ -135,10 +135,10 @@ impl LiveLedger {
         }
     }
 
-    pub(crate) fn attach_freeze(&mut self,symbol:&str,sign:i8){
-        if let Some(i)=self.pending_freeze(symbol,sign){
-            let (_,_,change)=self.frozen.swap_remove(i);
-            self.freeze(symbol,sign,change);
+    pub(crate) fn attach_freeze(&mut self, symbol: &str, sign: i8) {
+        if let Some(i) = self.pending_freeze(symbol, sign) {
+            let (_, _, change) = self.frozen.swap_remove(i);
+            self.freeze(symbol, sign, change);
         }
     }
 
@@ -165,7 +165,7 @@ impl LiveLedger {
         if !applied {
             return false;
         }
-        self.attach_freeze(symbol,sign);
+        self.attach_freeze(symbol, sign);
         // 新开反向仓继承另一方向已经收到的行情。
         if !self.cache.is_empty() && self.cache.len() < self.book.legs.len() {
             self.cache.push(Cached::default());

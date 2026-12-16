@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from itertools import count
 from typing import TYPE_CHECKING
@@ -23,7 +23,7 @@ from axile.executor.account_control.models import (
     AccountControlCounterDeltaWrite,
     AccountControlEventWrite,
 )
-from axile.executor.algorithms.utils.clock import clock_monotonic,clock_now
+from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now
 from axile.executor.audit import ExecutionAuditSink
 from axile.executor.termination import (
     TERMINATION_TRIGGER_DISCONNECT,
@@ -39,7 +39,6 @@ from axile.executor.termination import (
 if TYPE_CHECKING:
     from axile.executor.abstract_executor.base import AbstractExecutor, AuditContext
     from axile.executor.account_control.guard import AccountControlGuard
-    from axile.executor.models.unified_order import TradeRecord, UnifiedOrder
 
 
 @dataclass(slots=True)
@@ -158,13 +157,14 @@ class ExecutionRuntime:
         return guard.flush_records()
 
     @property
-    def deadline(self)->float|None:
+    def deadline(self) -> float | None:
         """从同一个单调时钟起点给引擎和外部调用划定截止时间。"""
-        return self._started+self.execution_timeout if self.execution_timeout>0 else None
+        return self._started + self.execution_timeout if self.execution_timeout > 0 else None
 
     def deadline_remaining_seconds(self) -> float | None:
-        deadline=self.deadline
-        return None if deadline is None else deadline-clock_monotonic()
+        """返回剩余秒数，未设置截止时间时返回 None。"""
+        deadline = self.deadline
+        return None if deadline is None else deadline - clock_monotonic()
 
     @property
     def wake_event(self) -> ExecutionSignal:

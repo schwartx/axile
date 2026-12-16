@@ -31,8 +31,8 @@ def native_trade():
 
 
 def test_early_native_trade_callback_replays_after_canonical_order_is_added(monkeypatch, native_trade):
-    book=LedgerAdapter()
-    trades=[]
+    book = LedgerAdapter()
+    trades = []
     dispatcher = GMCallbackDispatcher()
     dispatcher.register_trade_callback(trades.append)
     context = SimpleNamespace(dispatcher=dispatcher, stats={"execution_report_received": 0, "errors": 0})
@@ -40,13 +40,13 @@ def test_early_native_trade_callback_replays_after_canonical_order_is_added(monk
     monkeypatch.setattr(gm_strategy, "_is_stopped", lambda: False)
 
     gm_strategy.on_execution_report(None, SimpleNamespace(**native_trade))
-    order=UnifiedOrder.create("gm-client-1","600000.SH","BUY","LIMIT",100,12.3,status="待成交")
-    assert book.trade(trades[0],None,None,freeze_open=False,require_close_split=False)
-    book.submitted(order.symbol,None,order)
+    order = UnifiedOrder.create("gm-client-1", "600000.SH", "BUY", "LIMIT", 100, 12.3, status="待成交")
+    assert book.trade(trades[0], None, None, freeze_open=False, require_close_split=False)
+    book.submitted(order.symbol, None, order)
 
     query_trade = convert_gm_trade_to_trade_record(native_trade)
     assert query_trade.trade_id
-    assert not book.trade(query_trade,None,None,freeze_open=False,require_close_split=False)
+    assert not book.trade(query_trade, None, None, freeze_open=False, require_close_split=False)
     assert [trade.trade_id for trade in trades] == [query_trade.trade_id]
     assert trades[0].symbol == query_trade.symbol == "600000.SH"
     assert trades[0].trade_time == query_trade.trade_time

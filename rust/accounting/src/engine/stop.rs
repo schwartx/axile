@@ -1,6 +1,6 @@
 //! 终止先冻结意图，再等待正在发送的命令回执。只有明确要求撤单才创建清理队列。
 use super::*;
-pub type Cancellation=(Key,&'static str,String,bool,Option<String>);
+pub type Cancellation = (Key, &'static str, String, bool, Option<String>);
 pub enum Cleanup {
     Query(String),
     Cancel(Key),
@@ -9,69 +9,78 @@ pub enum Cleanup {
 
 #[derive(Default)]
 pub(super) struct Shutdown {
-    symbols:VecDeque<String>,
-    queried:bool,
-    deadline:f64,
-    orders:VecDeque<Key>,
-    cancels:Vec<Cancellation>,
-    unconfirmed:bool,
+    symbols: VecDeque<String>,
+    queried: bool,
+    deadline: f64,
+    orders: VecDeque<Key>,
+    cancels: Vec<Cancellation>,
+    unconfirmed: bool,
 }
 
-impl Shutdown{
-    pub(super) fn new(jobs:&[Job])->Self{
-        Self{symbols:jobs.iter().map(|j|j.symbol.clone()).collect(),..Default::default()}
+impl Shutdown {
+    pub(super) fn new(jobs: &[Job]) -> Self {
+        Self {
+            symbols: jobs.iter().map(|j| j.symbol.clone()).collect(),
+            ..Default::default()
+        }
     }
-    pub(super) fn next(&mut self,book:&Resident,now:f64)->Action{
-        while let Some(symbol)=self.symbols.front(){
-            if !self.queried{
-                self.deadline=now+4.;
-                self.queried=true;
-                return Action::Cleanup(Cleanup::Query(symbol.clone()),self.deadline)
+    pub(super) fn next(&mut self, book: &Resident, now: f64) -> Action {
+        while let Some(symbol) = self.symbols.front() {
+            if !self.queried {
+                self.deadline = now + 4.;
+                self.queried = true;
+                return Action::Cleanup(Cleanup::Query(symbol.clone()), self.deadline);
             }
-            while let Some(key)=self.orders.front(){
-                if book.session.is_terminal(key){
+            while let Some(key) = self.orders.front() {
+                if book.session.is_terminal(key) {
                     self.orders.pop_front();
-                    continue
+                    continue;
                 }
-                if now>=self.deadline{
-                    self.unconfirmed=true;
+                if now >= self.deadline {
+                    self.unconfirmed = true;
                     self.orders.clear();
-                    break
+                    break;
                 }
-                if self.cancels.last().is_some_and(|r|r.0==*key){
-                    return Action::Cleanup(Cleanup::Reconcile(key.clone()),self.deadline)
+                if self.cancels.last().is_some_and(|r| r.0 == *key) {
+                    return Action::Cleanup(Cleanup::Reconcile(key.clone()), self.deadline);
                 }
-                return Action::Cleanup(Cleanup::Cancel(key.clone()),self.deadline)
+                return Action::Cleanup(Cleanup::Cancel(key.clone()), self.deadline);
             }
             self.symbols.pop_front();
-            self.queried=false;
+            self.queried = false;
         }
         for row in &mut self.cancels {
-            row.3=book.session.is_terminal(&row.0);
-            self.unconfirmed|= !row.3;
+            row.3 = book.session.is_terminal(&row.0);
+            self.unconfirmed |= !row.3;
         }
-        Action::Stop(self.unconfirmed,std::mem::take(&mut self.cancels))
+        Action::Stop(self.unconfirmed, std::mem::take(&mut self.cancels))
     }
-    pub(super) fn complete(&mut self,book:&Resident,action:&Cleanup,reply:Reply){
+    pub(super) fn complete(&mut self, book: &Resident, action: &Cleanup, reply: Reply) {
         match action {
-            Cleanup::Query(symbol)=>{
-                self.unconfirmed |= reply.failure.is_some() || book.recovery.unknown.contains(symbol);
-                let mut orders:Vec<_>=book.session.cancellation_basis().into_keys().filter(|k|k.0==*symbol && book.session.execution.owned.contains_key(k)).collect();
+            Cleanup::Query(symbol) => {
+                self.unconfirmed |=
+                    reply.failure.is_some() || book.recovery.unknown.contains(symbol);
+                let mut orders: Vec<_> = book
+                    .session
+                    .cancellation_basis()
+                    .into_keys()
+                    .filter(|k| k.0 == *symbol && book.session.execution.owned.contains_key(k))
+                    .collect();
                 orders.sort_unstable();
-                self.orders=orders.into();
+                self.orders = orders.into();
             }
-            Cleanup::Cancel(key)=>{
-                let (state,reason)=match reply.failure{
-                    Some(f) if f.code=="COMMON.CANCEL.RESTRICTED"=>("restricted",f.message),
-                    Some(f) if f.code=="COMMON.CANCEL.FAILED"=>("failed",f.message),
-                    Some(f)=>("unknown",f.message),
-                    None=>("submitted","撤单请求已提交，订单终态尚未确认".to_owned())
+            Cleanup::Cancel(key) => {
+                let (state, reason) = match reply.failure {
+                    Some(f) if f.code == "COMMON.CANCEL.RESTRICTED" => ("restricted", f.message),
+                    Some(f) if f.code == "COMMON.CANCEL.FAILED" => ("failed", f.message),
+                    Some(f) => ("unknown", f.message),
+                    None => ("submitted", "撤单请求已提交，订单终态尚未确认".to_owned()),
                 };
-                self.cancels.push((key.clone(),state,reason,false,None));
+                self.cancels.push((key.clone(), state, reason, false, None));
             }
-            Cleanup::Reconcile(_)=>{
-                if let Some(record)=self.cancels.last_mut(){
-                    record.4=reply.failure.map(|f|f.message);
+            Cleanup::Reconcile(_) => {
+                if let Some(record) = self.cancels.last_mut() {
+                    record.4 = reply.failure.map(|f| f.message);
                 }
                 self.orders.pop_front();
             }

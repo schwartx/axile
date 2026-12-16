@@ -6,15 +6,12 @@ execution 内部共享查询入口。
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, cast
 
 from axile.executor.abstract_executor.execution_runtime_facade import (
     AbstractExecutorExecutionRuntimeFacadeMixin,
 )
 from axile.executor.abstract_executor.execution_runtime_host import _executor
-from axile.executor.account_control.context import quota_wait_budget
-from axile.executor.algorithms.utils.clock import clock_monotonic
 from axile.executor.feishu_notifications import (
     FeishuNotificationSource,
     build_execution_notification_context,
@@ -25,7 +22,6 @@ from axile.executor.termination import ExecutionTerminated
 
 if TYPE_CHECKING:
     from axile.executor.execution_engine import ExecutionEngine
-    from axile.executor.models.unified_order import TradeRecord, UnifiedOrder
     from axile.executor.models.unified_output import UnifiedStandardOutput
 
 

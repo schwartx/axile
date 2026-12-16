@@ -1,18 +1,16 @@
 """按开平偏好报价，允许跟随盘口或到期前改价一次。"""
 
+from dataclasses import dataclass, field
 from decimal import Decimal
 from math import isfinite
-from dataclasses import dataclass,field
 from typing import Annotated, Literal
 
 from msgspec import Meta
 
-from axile.executor.algorithms.common.params import BaseAlgorithmParams
-from axile.executor.algorithms.core.base import ALL_ORDER_PARAM_MODELS, register_algorithm
-from axile.executor.algorithms.core.context import AlgorithmContext
 from axile.executor.algorithms.common.limits import best, follow
-from axile.executor.algorithms.common.params import ChaseParamsMixin
-from axile.executor.algorithms.core.context import ExecutionError, Order
+from axile.executor.algorithms.common.params import BaseAlgorithmParams, ChaseParamsMixin
+from axile.executor.algorithms.core.base import ALL_ORDER_PARAM_MODELS, register_algorithm
+from axile.executor.algorithms.core.context import AlgorithmContext, ExecutionError, Order
 
 
 @dataclass(kw_only=True)
@@ -143,7 +141,7 @@ async def _last_quote(ctx: AlgorithmContext, order: Order, deadline: float) -> N
             initial = Decimal(str(order.snapshot().initial_price))
             cost = ask - initial if ctx.buy else initial - bid
             if ask - bid == Decimal(str(tick)) and cost <= params.max_slippage_ticks * Decimal(str(tick)):
-                await order.replace(price=best(quote, ctx.buy, False), timeout=min(3.0,deadline-ctx.now))
+                await order.replace(price=best(quote, ctx.buy, False), timeout=min(3.0, deadline - ctx.now))
                 return
         if await order.wait(deadline - ctx.now, or_quote=True) != "quote":
             return
@@ -159,15 +157,15 @@ async def _last_quote(ctx: AlgorithmContext, order: Order, deadline: float) -> N
 async def single_maker(ctx: AlgorithmContext) -> None:
     """按本方或对手价下单，时间与报价规则全部由策略决定。"""
     params: SingleMakerParams = ctx.params
-    passive = str(ctx.rules.get("price",params.price_strategy)).upper() == "PASSIVE"
+    passive = str(ctx.rules.get("price", params.price_strategy)).upper() == "PASSIVE"
     deadline = ctx.start + params.max_wait_seconds
     price = _price(ctx, params, passive)
     order = await ctx.submit(price=price, market=price is None, deadline=deadline)
     if price is None:
-        await order.wait(deadline-ctx.now)
+        await order.wait(deadline - ctx.now)
         return
     final = params.deadline_reprice_enabled and passive and ("close" if ctx.closing else "open") in params.order_scope
     await follow(ctx, order, params, passive, deadline - params.lead_seconds if final else deadline)
     if final and order.pending:
         await _last_quote(ctx, order, deadline)
-        await order.wait(deadline-ctx.now)
+        await order.wait(deadline - ctx.now)

@@ -1,9 +1,11 @@
 //! Python 仅负责参数提取与错误类型映射。
-use super::engine::{answer, condition, failure, intent, Answer, ErrorRow, Notification, PyCommand, Request};
-use axile_accounting::engine::{self, Intent};
+use super::engine::{
+    answer, condition, failure, intent, Answer, ErrorRow, Notification, PyCommand, Request,
+};
 use axile_accounting::channels::{
     Audit, BalanceUpdate, Identity, Origin, WalletDetail, WalletSnapshot,
 };
+use axile_accounting::engine::{self, Intent};
 use axile_accounting::execution::{Evidence, Positions};
 use axile_accounting::valuation;
 use axile_accounting::{
@@ -15,9 +17,10 @@ use axile_accounting::{
 use pyo3::{
     exceptions::{PyRuntimeError, PyValueError},
     prelude::*,
-
 };
 use std::collections::{HashMap, HashSet};
+
+type Advance = (Vec<PyCommand>, Vec<Notification>, Option<f64>, bool);
 
 fn error(e: Error) -> PyErr {
     match e {
@@ -38,58 +41,125 @@ impl PyLedger {
     }
 
     #[staticmethod]
-    fn futures_scope(symbol:&str,products:Vec<(String,String)>)->Option<String>{
-        engine::futures_scope(symbol,&products)
+    fn futures_scope(symbol: &str, products: Vec<(String, String)>) -> Option<String> {
+        engine::futures_scope(symbol, &products)
     }
-    fn start_engine(&mut self,run:&str,deadline:Option<f64>,previous:bool,clearing:bool,prechecked:bool,persist:bool,parallel:usize,targets:engine::Input)->PyResult<()> {
-        self.0.start_engine(run,deadline,previous,clearing,prechecked,persist,parallel,targets.into()).map_err(error)
+    fn start_engine(
+        &mut self,
+        run: &str,
+        deadline: Option<f64>,
+        flags: (bool, bool, bool, bool),
+        parallel: usize,
+        targets: engine::Input,
+    ) -> PyResult<()> {
+        self.0
+            .start_engine(run, deadline, flags, parallel, targets.into())
+            .map_err(error)
     }
-    fn advance(&mut self,run:&str,now:f64)->PyResult<(Vec<PyCommand>,Vec<Notification>,Option<f64>,bool)>{
-        let batch=self.0.advance(run,now).map_err(error)?;
-        let commands=batch.commands.into_iter().map(PyCommand).collect();
-        let notices=batch.completed.into_iter().map(|n|(n.ticket,n.status,n.handle,n.error.map(|f|(f.code,f.message,f.blocked)),n.trade)).collect();
-        Ok((commands,notices,batch.wake,batch.finished))
+    fn advance(
+        &mut self,
+        run: &str,
+        now: f64,
+    ) -> PyResult<Advance> {
+        let batch = self.0.advance(run, now).map_err(error)?;
+        let commands = batch.commands.into_iter().map(PyCommand).collect();
+        let notices = batch
+            .completed
+            .into_iter()
+            .map(|n| {
+                (
+                    n.ticket,
+                    n.status,
+                    n.handle,
+                    n.error.map(|f| (f.code, f.message, f.blocked)),
+                    n.trade,
+                )
+            })
+            .collect();
+        Ok((commands, notices, batch.wake, batch.finished))
     }
-    fn respond(&mut self,run:&str,cmd:&PyCommand,reply:Answer,now:f64)->PyResult<()>{
-        self.0.respond(run,&cmd.0,answer(reply),now).map_err(error)
+    fn respond(&mut self, run: &str, cmd: &PyCommand, reply: Answer, now: f64) -> PyResult<()> {
+        self.0
+            .respond(run, &cmd.0, answer(reply), now)
+            .map_err(error)
     }
-    fn strategy_finished(&mut self,run:&str,leg:u64,issue:Option<ErrorRow>)->PyResult<()> {
-        self.0.strategy_finished(run,leg,issue.map(failure)).map_err(error)
+    fn strategy_finished(&mut self, run: &str, leg: u64, issue: Option<ErrorRow>) -> PyResult<()> {
+        self.0
+            .strategy_finished(run, leg, issue.map(failure))
+            .map_err(error)
     }
-    fn stop_engine(&mut self,run:&str,cancel:bool)->PyResult<()>{self.0.stop_engine(run,cancel).map_err(error)}
-    fn check_command(&self,run:&str,leg:u64,ticket:u64,now:f64)->PyResult<()>{
-        self.0.check_command(run,leg,ticket,now).map_err(error)
+    fn stop_engine(&mut self, run: &str, cancel: bool) -> PyResult<()> {
+        self.0.stop_engine(run, cancel).map_err(error)
     }
-    fn engine_deadline(&self,run:&str)->PyResult<Option<f64>>{self.0.engine_deadline(run).map_err(error)}
-    fn engine_results(&self,run:&str)->PyResult<engine::Summary>{self.0.engine_results(run).map_err(error)}
-    fn strategy_position(&self,run:&str,leg:u64)->PyResult<engine::PositionView>{
-        self.0.strategy_position(run,leg).map_err(error)
+    fn check_command(&self, run: &str, leg: u64, ticket: u64, now: f64) -> PyResult<()> {
+        self.0.check_command(run, leg, ticket, now).map_err(error)
     }
-    fn strategy_orders(&self,run:&str,leg:u64)->PyResult<Vec<u64>>{
-        self.0.strategy_orders(run,leg).map_err(error)
+    fn engine_deadline(&self, run: &str) -> PyResult<Option<f64>> {
+        self.0.engine_deadline(run).map_err(error)
     }
-    fn strategy_trades(&self,run:&str,leg:u64,handle:Option<u64>)->PyResult<Vec<TradeRow>>{
-        self.0.strategy_trades(run,leg,handle).map_err(error)
+    fn engine_results(&self, run: &str) -> PyResult<engine::Summary> {
+        self.0.engine_results(run).map_err(error)
     }
-    fn strategy_order(&self,run:&str,leg:u64,handle:u64)->PyResult<engine::OrderView>{
-        self.0.strategy_order(run,leg,handle).map_err(error)
+    fn strategy_position(&self, run: &str, leg: u64) -> PyResult<engine::PositionView> {
+        self.0.strategy_position(run, leg).map_err(error)
     }
-    fn watch(&mut self,run:&str,leg:u64,kind:&str,index:u64,deadline:Option<f64>,cursor:u64)->PyResult<u64>{
-        self.0.watch(run,leg,condition(kind,index,cursor)?,deadline).map_err(error)
+    fn strategy_orders(&self, run: &str, leg: u64) -> PyResult<Vec<u64>> {
+        self.0.strategy_orders(run, leg).map_err(error)
     }
-    fn abandon_wait(&mut self,run:&str,leg:u64,ticket:u64){self.0.abandon_wait(run,leg,ticket)}
-    fn market_event(&mut self,run:&str,leg:u64,volume:f64,trade:bool)->bool{
-        self.0.market_event(run,leg,volume,trade)
+    fn strategy_trades(&self, run: &str, leg: u64, handle: Option<u64>) -> PyResult<Vec<TradeRow>> {
+        self.0.strategy_trades(run, leg, handle).map_err(error)
     }
-    fn market_cursor(&self,run:&str,leg:u64,trade:bool)->PyResult<u64>{
-        self.0.market_cursor(run,leg,trade).map_err(error)
+    fn strategy_order(&self, run: &str, leg: u64, handle: u64) -> PyResult<engine::OrderView> {
+        self.0.strategy_order(run, leg, handle).map_err(error)
     }
-    fn request(&mut self,run:&str,leg:u64,kind:&str,handle:u64,q:Request,deadline:Option<f64>)->PyResult<u64>{
-        self.0.request(run,leg,intent(kind,handle,q)?,deadline).map_err(error)
+    fn watch(
+        &mut self,
+        run: &str,
+        leg: u64,
+        kind: &str,
+        index: u64,
+        deadline: Option<f64>,
+        ready: bool,
+    ) -> PyResult<u64> {
+        self.0
+            .watch(run, leg, condition(kind, index, ready)?, deadline)
+            .map_err(error)
     }
-    fn request_exercise(&mut self,run:&str,leg:u64,request:(String,u64,bool,f64),deadline:f64)->PyResult<u64>{
-        let (action,qty,check,interval)=request;
-        self.0.request(run,leg,Intent::Exercise(action,qty,check,interval),Some(deadline)).map_err(error)
+    fn withdraw(&mut self, run: &str, leg: u64, ticket: u64) {
+        self.0.withdraw(run, leg, ticket)
+    }
+    fn market_event(&mut self, run: &str, leg: u64, volume: f64, trade: bool) -> bool {
+        self.0.market_event(run, leg, volume, trade)
+    }
+    fn request(
+        &mut self,
+        run: &str,
+        leg: u64,
+        kind: &str,
+        handle: u64,
+        q: Request,
+        deadline: Option<f64>,
+    ) -> PyResult<u64> {
+        self.0
+            .request(run, leg, intent(kind, handle, q)?, deadline)
+            .map_err(error)
+    }
+    fn request_exercise(
+        &mut self,
+        run: &str,
+        leg: u64,
+        request: (String, u64, bool, f64),
+        deadline: f64,
+    ) -> PyResult<u64> {
+        let (action, qty, check, interval) = request;
+        self.0
+            .request(
+                run,
+                leg,
+                Intent::Exercise(action, qty, check, interval),
+                Some(deadline),
+            )
+            .map_err(error)
     }
     fn size_target(
         &self,
@@ -140,8 +210,8 @@ impl PyLedger {
     fn interruption(&self) -> Option<&str> {
         self.0.interruption()
     }
-    fn begin_send(&mut self, symbol: String) -> PyResult<Option<String>> {
-        self.0.begin_send(symbol).map_err(error)
+    fn begin_send(&mut self, symbol: String, managed: bool) -> PyResult<Option<String>> {
+        self.0.begin_send(symbol, managed).map_err(error)
     }
     fn end_send(&mut self, symbol: &str, execution: Option<&str>) -> bool {
         self.0.end_send(symbol, execution)
@@ -332,8 +402,8 @@ impl PyLedger {
     fn order_ready(&self, key: Key) -> bool {
         self.0.order_ready(key)
     }
-    fn submit(&mut self,key:Key,volume:f64)->bool{
-        self.0.submit(key,volume)
+    fn submit(&mut self, key: Key, volume: f64) -> bool {
+        self.0.submit(key, volume)
     }
     fn not_sent(&mut self, key: Key) {
         self.0.not_sent(key)
@@ -372,10 +442,17 @@ impl PyLedger {
     fn net(&self, symbol: &str) -> PyResult<f64> {
         self.0.net(symbol).map_err(error)
     }
-    fn single_close_offset(&self,symbol:&str,sell:bool,volume:f64,policy:(String,HashMap<String,String>,String))->PyResult<&'static str>{
-        let (exchange,overrides,fallback)=policy;
-        let rules=crate::futures_close::policy(symbol,&exchange,&overrides,fallback);
-        axile_accounting::futures::single_offset(&self.0,symbol,sell,volume,&rules).map_err(PyValueError::new_err)
+    fn single_close_offset(
+        &self,
+        symbol: &str,
+        sell: bool,
+        volume: f64,
+        policy: (String, HashMap<String, String>, String),
+    ) -> PyResult<&'static str> {
+        let (exchange, overrides, fallback) = policy;
+        let rules = crate::futures_close::policy(symbol, &exchange, &overrides, fallback);
+        axile_accounting::futures::single_offset(&self.0, symbol, sell, volume, &rules)
+            .map_err(PyValueError::new_err)
     }
     fn begin_recovery(&mut self, positions: Positions) {
         self.0.recovery.begin(positions)
@@ -399,7 +476,9 @@ impl PyLedger {
     fn unchanged(&self, symbol: &str, target: f64) -> bool {
         self.0.unchanged(symbol, target)
     }
-    fn begin_cancel(&mut self)->Vec<Key>{self.0.begin_cancel()}
+    fn begin_cancel(&mut self) -> Vec<Key> {
+        self.0.begin_cancel()
+    }
     fn cancel_deltas(&mut self) -> HashMap<Key, f64> {
         self.0.cancel_deltas()
     }

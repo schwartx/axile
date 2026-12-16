@@ -86,9 +86,9 @@ class AbstractExecutorCapabilityMixin:
         """获取必需报价；渠道可以回调交付采样时刻和已有参考价，无需等待参考价。"""
         return dict(_executor(self).get_market_data(symbols)) if symbols else {}
 
-    def execution_quantity_rule(self,symbol:str,decision:TargetSizingDecision)->tuple[float|None,float|None]:
+    def execution_quantity_rule(self, symbol: str, decision: TargetSizingDecision) -> tuple[float | None, float | None]:
         """给引擎提供该合约下单步长和最小数量。"""
-        return decision.quantity_step,decision.min_quantity
+        return decision.quantity_step, decision.min_quantity
 
     def _calculate_quantity_without_market_data(
         self, target: float, assets: UnifiedAccountAssets, trade_rule: dict[str, object], *, symbol: str

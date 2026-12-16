@@ -1,15 +1,14 @@
 """按市场累计成交量控制参与率。"""
 
-from dataclasses import dataclass,field
+from dataclasses import dataclass, field
 from typing import Annotated, Literal
 
 from msgspec import Meta
 
+from axile.executor.algorithms.common.limits import best, execute_slice
 from axile.executor.algorithms.common.params import BaseAlgorithmParams
 from axile.executor.algorithms.core.base import ALL_ORDER_PARAM_MODELS, register_algorithm
 from axile.executor.algorithms.core.context import AlgorithmContext
-from axile.executor.algorithms.common.limits import best,execute_slice
-
 
 ALGORITHM_NAME = "POV"
 
@@ -202,13 +201,13 @@ async def pov(ctx: AlgorithmContext) -> None:
         if state.finished:
             break
         seen = ctx.market_volume
-        want = compute_participation_want(params.participation_rate, seen, state.filled+state.pending, total)
+        want = compute_participation_want(params.participation_rate, seen, state.filled + state.pending, total)
         if want > 0 and state.available > 0:
-            price = best(ctx.quote,ctx.buy,params.price_strategy=="PASSIVE")
-            row = await execute_slice(ctx,min(want,state.available),price,min(ctx.now+wait,deadline))
-            details.append(dict(row,market_seen=seen))
+            price = best(ctx.quote, ctx.buy, params.price_strategy == "PASSIVE")
+            row = await execute_slice(ctx, min(want, state.available), price, min(ctx.now + wait, deadline))
+            details.append(dict(row, market_seen=seen))
     ctx.memory["market_volume_seen"] = ctx.market_volume
     if params.complete_on_timeout and ctx.available > 0:
-        price = best(ctx.quote, ctx.buy, params.price_strategy=="PASSIVE")
-        row = await execute_slice(ctx,ctx.available,price,ctx.now+wait)
-        details.append(dict(row,completion=True))
+        price = best(ctx.quote, ctx.buy, params.price_strategy == "PASSIVE")
+        row = await execute_slice(ctx, ctx.available, price, ctx.now + wait)
+        details.append(dict(row, completion=True))
