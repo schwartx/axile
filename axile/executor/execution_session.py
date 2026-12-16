@@ -69,6 +69,7 @@ class ExecutionSession:
         self.symbol = symbol
         self.channel_type = owner.channel_type
         self.ledger = owner.ledger
+        self.uses_account_ledger = owner.uses_account_ledger
         self.logger = bind_log_context(owner.logger, component=LogComponent.ALGORITHM, symbol=symbol)
         self.memory: ObjectDict = {}
         self.trade_rule: ObjectDict = {}
@@ -187,6 +188,7 @@ class ExecutionSession:
         )
 
         def validate() -> None:
+            self._owner.check_order_submission(self.symbol)
             self._require_market_data(quote, purpose=purpose)
 
         validate()
@@ -281,21 +283,23 @@ class ExecutionSession:
             调用时已收到 terminate 请求或已超时，或在等待期间发生上述任一情况。
         """
         runtime = self._get_runtime()
-        controller = runtime.termination_controller if runtime is not None else None
         wait_or_terminate(
             seconds,
             deadline_remaining=runtime.deadline_remaining_seconds() if runtime is not None else None,
-            cancel_event=None if controller is None else controller.cancel_event,
+            cancel_event=runtime.wake_event if runtime is not None else None,
             # 必须传本会话的检查点：它才会先清理当前 symbol 挂单、再把撤单和终态证据挂到异常上。
             checkpoint=self.handle_termination_checkpoint,
         )
 
     def get_account_assets(self, *, positions: Literal["local", "broker"] | None = None) -> UnifiedAccountAssets:
-        """获取账户资产快照。CTP 品种线程只等待自己的逐笔回报。"""
+        """品种线程只等待本品种的逐笔回报。"""
+        self.handle_termination_checkpoint()
         if self.channel_type == "ctp":
             return cast("CTPExecutor", self._owner)._read_account(
                 refresh_cash=False, execution=str(self.audit_context.get("execution_id") or ""), symbol=self.symbol
             )
+        if self._owner.account_orders.basis is not None:
+            return self._owner.account_orders.read_assets(self.symbol)
         return self._owner.get_account_assets()
 
     def get_market_data(self) -> UnifiedPriceData | None:

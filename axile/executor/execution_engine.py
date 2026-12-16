@@ -878,7 +878,12 @@ class ExecutionEngine:
 
     def _read_execution_account_assets(self, *, initial: bool) -> UnifiedAccountAssets:
         """读取规划或收尾使用的账户快照。"""
-        return self._owner.get_account_assets()
+        owner = self._owner
+        if initial:
+            return owner.initial_account_assets()
+        if owner.uses_account_ledger and owner.account_orders.basis is not None:
+            return owner.get_account_assets(positions="local")
+        return owner.get_account_assets()
 
     def _build_symbol_planning_context(
         self,

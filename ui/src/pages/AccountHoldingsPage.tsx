@@ -88,7 +88,7 @@ function ActiveHoldings({ accountId }: { accountId: number }) {
   const refreshComparison = comparison.refresh
   const tradeChannel = item?.trade_channel ?? account.data?.trade_channel
   const descriptor = useChannelDescriptor(tradeChannel)
-  const { estimate, toggle, estimateEnabled } = useEquityEstimate(accountId, descriptor, connection.status === 'ready', !!running)
+  const { estimate, toggle, estimateEnabled } = useEquityEstimate(accountId, descriptor, connection.status === 'ready')
   const connectedAssets = useConnectedAssets(accountId, tradeChannel, () => {
     void refreshSnapshots()
     void refreshComparison()

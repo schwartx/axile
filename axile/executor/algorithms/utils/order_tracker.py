@@ -1841,9 +1841,9 @@ class OrderTracker:
         return max(order.filled_volume, trade_filled_volume)
 
     def _fills_match(self, order: UnifiedOrder) -> bool:
-        return order.extra.get("channel_type") != "ctp" or self.executor.ledger.order_ready(
-            (order.symbol, order.order_id)
-        )
+        if order.extra.get("channel_type") == "ctp" or getattr(self.executor, "uses_account_ledger", False) is True:
+            return self.executor.ledger.order_ready((order.symbol, order.order_id))
+        return True
 
     def _replacement_remaining(self, order: UnifiedOrder, kwargs: dict[str, Any]) -> float:
         """报价、拆单或落盘期间原单仍可能上修成交。发送时再按同一累计量核对。"""

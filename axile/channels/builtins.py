@@ -572,7 +572,7 @@ def _gm_plugin() -> ChannelPlugin:
             realtime_equity=True,
             equity_help=(
                 "以掘金账户净资产为基准，按最新价更新持仓市值和浮动盈亏。"
-                "未收到行情时沿用掘金持仓快照。仅供展示，执行期间暂停。"
+                "未收到行情时沿用掘金持仓快照。执行期间继续更新，估值仅供展示。"
             ),
             label="掘金",
             description="通过本机终端或 RPC 服务连接掘金量化",
@@ -685,6 +685,11 @@ def _tq_plugin() -> ChannelPlugin:
                 steps=_TQ_STEPS, notice="使用当前配置建立临时会话并核对账户；不保存配置、不下单。"
             ),
             channel="tq",
+            realtime_equity=True,
+            equity_help=(
+                "按天勤账户快照、逐笔成交和已订阅的最新价估算持仓与权益。"
+                "缺少行情时沿用快照价格，可用资金沿用查询值。执行期间继续更新，估值仅供展示。"
+            ),
             algorithm_scope=ChannelAlgorithmScope(
                 pattern=FUTURES_SCOPE_PATTERN,
                 example="ag",

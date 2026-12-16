@@ -6,8 +6,10 @@ mod ledger;
 pub use ledger::{AccountLedger, Leg, Mark, Offset, Valuation};
 mod live;
 pub use live::{LiveLedger, Market};
+mod wallet;
+pub use wallet::{WalletKey, WalletRow};
 mod reports;
-pub use reports::{Account, Status};
+pub use reports::{Account, ConfirmedFill, Status};
 mod position;
 pub use position::{AveragePosition, Position, Snapshot};
 

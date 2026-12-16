@@ -109,16 +109,21 @@ def _order_status(row: object) -> str:
     return OrderStatus.CANCELED
 
 
+def _trade_symbol(exchange: str, full_symbol: str, resolver: TQSymbolResolver) -> str:
+    """首份合约目录加载前收到的成交，也必须与委托使用相同代码。"""
+    return (
+        normalize_catalog_symbol(full_symbol).split(".", 1)[-1]
+        if exchange in EXCHANGES
+        else resolver.to_axile(full_symbol)
+    )
+
+
 def order_to_unified(row: object, resolver: TQSymbolResolver) -> UnifiedOrder:
     """转换天勤订单快照."""
     exchange = str(_value(row, "exchange_id", "") or "")
     local = str(_value(row, "instrument_id", "") or "")
     full_symbol = f"{exchange}.{local}" if exchange and "." not in local else local
-    symbol = (
-        normalize_catalog_symbol(full_symbol).split(".", 1)[-1]
-        if exchange in EXCHANGES
-        else resolver.to_axile(full_symbol)
-    )
+    symbol = _trade_symbol(exchange, full_symbol, resolver)
     volume = _float(row, "volume_orign")
     left = _float(row, "volume_left")
     return UnifiedOrder.create(
@@ -154,7 +159,7 @@ def trade_to_unified(row: object, resolver: TQSymbolResolver) -> TradeRecord:
     full_symbol = f"{exchange}.{local}" if exchange and "." not in local else local
     return TradeRecord.create(
         trade_id=str(_value(row, "trade_id", "") or _value(row, "exchange_trade_id", "")),
-        symbol=resolver.to_axile(full_symbol),
+        symbol=_trade_symbol(exchange, full_symbol, resolver),
         order_id=str(_value(row, "order_id", "") or ""),
         trade_time=_iso_from_nano(_value(row, "trade_date_time", 0)),
         trade_volume=_float(row, "volume"),

@@ -593,6 +593,8 @@ class TQRuntime:
                     raise
         except BaseException as exc:  # noqa: BLE001 - 保存事件泵异常供同步调用方读取
             self._runtime_error = exc
+            self.synchronized = False
+            self._emit("connection", {"ready": False})
             report_tq_failure(self._connection, exc, "天勤运行时异常", "事件泵运行")
         finally:
             self._shutdown(api)

@@ -21,7 +21,7 @@ impl Default for Market {
 }
 
 #[derive(Default)]
-struct Cached {
+pub(crate) struct Cached {
     market: Market,
     mark: Option<Mark>,
     changed: bool,
@@ -36,15 +36,16 @@ struct Pending {
 
 pub struct LiveLedger {
     pub cash: (f64, f64),
-    book: AccountLedger,
+    pub(crate) book: AccountLedger,
+    pub(crate) wallet: crate::wallet::Wallet,
     // 平仓委托可能先于建仓明细到达。
     frozen: Vec<(String, i8, f64)>,
     traded: Option<f64>,
     pending: Option<Box<Pending>>,
     pub reconciling: bool,
-    projected: bool,
+    pub(crate) projected: bool,
     // 按持仓顺序保存。换基准前即使清仓也保留对应的已实现价差。
-    cache: Vec<Cached>,
+    pub(crate) cache: Vec<Cached>,
 }
 
 impl LiveLedger {
@@ -52,6 +53,7 @@ impl LiveLedger {
         Self {
             cash: (book.balance, available),
             book,
+            wallet: Default::default(),
             frozen: Vec::new(),
             traded,
             pending: None,
@@ -71,45 +73,6 @@ impl LiveLedger {
         self.projected = false;
         self.frozen.clear();
         self.cache.clear();
-    }
-
-    /// 钱包推送只包含变化方向的绝对数量，单向模式按合约整体替换。
-    pub fn update_wallet(
-        &mut self,
-        balance: f64,
-        changes: Vec<(String, Option<bool>, f64, f64, f64)>,
-    ) {
-        self.book.balance = balance;
-        self.cache.clear();
-        for (symbol, side, amount, entry, rate) in changes {
-            let sign = if side.unwrap_or(amount > 0.) { 1 } else { -1 };
-            let index = self
-                .book
-                .legs
-                .iter()
-                .position(|leg| leg.symbol == symbol && (side.is_none() || leg.sign == sign));
-            if amount == 0. {
-                if let Some(i) = index {
-                    self.book.legs.swap_remove(i);
-                }
-                continue;
-            }
-            let leg = Leg {
-                symbol,
-                sign,
-                position: crate::Position::from_average(amount.abs(), 0., entry, None),
-                data: Holding {
-                    unit: Some(1.),
-                    wallet_rate: Some(rate),
-                    ..Holding::default()
-                },
-            };
-            if let Some(i) = index {
-                self.book.legs[i] = leg;
-            } else {
-                self.book.legs.push(leg);
-            }
-        }
     }
 
     pub fn book(&self) -> &AccountLedger {
@@ -140,29 +103,56 @@ impl LiveLedger {
         self.pending.is_some()
     }
 
-    /// 累计开平量识别净持仓相同的旧快照。无累计量时使用已报未收到明细的手数。
+    /// 不能用较旧的持仓和资金抹掉已经看到的更高累计成交量。
+    pub(crate) fn accepts(&self, traded: Option<f64>) -> bool {
+        let latest = self.pending.as_ref().and_then(|p| p.traded).or(self.traded);
+        latest.is_none_or(|old| traded.is_some_and(|new| new >= old))
+    }
+
+    pub(crate) fn traded(&self) -> Option<f64> {
+        self.traded
+    }
+
+    /// 没有逐笔身份的快照只做待核对基准。委托累计量和持仓累计量必须同时满足。
     pub fn observe(
         &mut self,
         book: AccountLedger,
         available: f64,
         traded: Option<f64>,
         missing: f64,
-    ) {
-        self.pending = None;
-        self.reconciling = true;
-        let missing = traded
+    ) -> bool {
+        if !self.accepts(traded) {
+            return false;
+        }
+        let ahead = traded
             .zip(self.traded)
             .map_or(missing, |(new, old)| new - old);
-        if missing > 0. {
+        if ahead < missing || self.pending.as_ref().is_some_and(|p| ahead < p.missing) {
+            return false;
+        }
+        if ahead > 0. {
+            self.reconciling = true;
             self.pending = Some(Box::new(Pending {
                 available,
                 book,
                 traded,
-                missing,
+                missing: ahead,
             }));
-        } else if missing == 0. && self.book.matches(&book) {
+        } else if self.book.matches(&book) {
             self.rebase(book, available, traded);
+        } else {
+            self.reconciling = true;
+            return false;
         }
+        true
+    }
+
+    pub(crate) fn frozen(&self, symbol: &str, sign: i8) -> f64 {
+        self.book
+            .legs
+            .iter()
+            .find(|l| l.symbol == symbol && l.sign == sign)
+            .map_or(0., |l| l.data.frozen_volume())
     }
 
     pub fn freeze(&mut self, symbol: &str, sign: i8, change: f64) {
@@ -230,7 +220,7 @@ impl LiveLedger {
             p.missing -= qty;
             if p.missing <= 0. {
                 let p = self.pending.take().unwrap();
-                self.observe(p.book, p.available, p.traded, p.missing);
+                self.observe(p.book, p.available, p.traded, 0.);
             }
         }
         true
@@ -264,7 +254,7 @@ impl LiveLedger {
         mut emit: impl FnMut(usize, &'a Leg<Holding>, Mark),
     ) -> (Option<f64>, bool, bool) {
         self.prepare();
-        let mut total = Some(0.);
+        let mut total = (!self.wallet.pending_profit).then_some(0.);
         let mut expired = false;
         let mut projected = self.projected || self.reconciling || !self.frozen.is_empty();
         for (index, (leg, row)) in self.book.legs.iter().zip(&mut self.cache).enumerate() {

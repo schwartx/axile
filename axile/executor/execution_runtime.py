@@ -54,6 +54,7 @@ from axile.executor.algorithms.utils import clock_now
 from axile.executor.audit import ExecutionAuditSink
 from axile.executor.execution_query_runtime import ExecutionQueryRuntime
 from axile.executor.termination import (
+    TERMINATION_TRIGGER_DISCONNECT,
     TERMINATION_TRIGGER_OPERATOR,
     TERMINATION_TRIGGER_TIMEOUT,
     ExecutionTerminated,
@@ -87,7 +88,7 @@ class _ActiveTermination:
     Attributes
     ----------
     trigger : str
-        终止来源：``operator`` 或 ``timeout``。
+        终止来源为人工、超时或交易断线。
     mode : str | None
         终止模式，决定下游是否撤挂单。
     reason : str | None
@@ -123,6 +124,8 @@ class ExecutionRuntime:
         self.audit_sequence = count(1)
         self._order_audit_metadata: dict[str, OrderAuditMetadata] = {}
         self._order_audit_metadata_lock = threading.Lock()
+        self._connection_failure: str | None = None
+        self._wake = threading.Event()
         self._deadline_acked_at: str | None = None
         self._deadline_ack_lock = threading.Lock()
         self._execution_query_runtime = owner._build_execution_query_runtime()
@@ -247,6 +250,17 @@ class ExecutionRuntime:
             return None
         return float(self.execution_timeout) - self.elapsed_seconds()
 
+    @property
+    def wake_event(self) -> threading.Event:
+        """有人工终止控制器时复用同一个等待事件。"""
+        controller = self.termination_controller
+        return controller.cancel_event if controller is not None else self._wake
+
+    def disconnect(self, reason: str) -> None:
+        """只终止这一轮。重连不得清除正在运行的线程已经收到的断线信号。"""
+        self._connection_failure = reason
+        self.wake_event.set()
+
     def _current_termination(self) -> _ActiveTermination | None:
         """
         以统一优先级判定当前是否处于终止状态.
@@ -264,6 +278,10 @@ class ExecutionRuntime:
         controller，那样会让总超时在该渠道上完全失效。这里没有任何按 controller 的早返回，
         两个来源各自独立判定。
         """
+        if self._connection_failure is not None:
+            return _ActiveTermination(
+                TERMINATION_TRIGGER_DISCONNECT, ExecutionTerminateMode.GRACEFUL.value, self._connection_failure
+            )
         controller = self.termination_controller
         if controller is not None and controller.is_requested():
             return _ActiveTermination(
@@ -442,7 +460,7 @@ class ExecutionRuntime:
         用「``acked_at`` 是否已落地」本身充当幂等标记，而不是另立一个布尔位——后者可由
         前者推导，两份状态迟早会不同步。
         """
-        if active.trigger == TERMINATION_TRIGGER_TIMEOUT:
+        if active.trigger != TERMINATION_TRIGGER_OPERATOR:
             with self._deadline_ack_lock:
                 if self._deadline_acked_at is not None:
                     return self._deadline_acked_at
@@ -527,10 +545,9 @@ class ExecutionRuntime:
         ExecutionTerminated
             调用时已收到 terminate 请求或已超时，或在等待期间发生上述任一情况。
         """
-        controller = self.termination_controller
         wait_or_terminate(
             seconds,
             deadline_remaining=self.deadline_remaining_seconds(),
-            cancel_event=None if controller is None else controller.cancel_event,
+            cancel_event=self.wake_event,
             checkpoint=lambda: self.handle_termination_checkpoint(symbol),
         )

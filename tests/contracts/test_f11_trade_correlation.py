@@ -6,6 +6,7 @@ import pytest
 from openctp_ctp import thosttraderapi as td
 
 from axile.common.trade_channel import TradeChannel
+from axile.executor.ctp.accounting import match_trades, turnover
 from axile.executor.ctp.ctp_execute import CTPExecutor, CtpRequestError
 from axile.executor.models.unified_account_assets import PositionDirection
 from tests.trading.test_base_executor_symbol_dispatch import _assets, _price
@@ -102,19 +103,28 @@ def test_bad_quote_blocks_sizing_and_submission(broker, ages, day, last):
 
 
 def test_late_trade_already_in_account_snapshot_is_not_counted_twice(broker):
+    """同一订单第二笔先到时，先到的成交量不能替代被快照覆盖的第一笔。"""
     executor = broker.executor
-    order = changed(broker.order, CombOffsetFlag=td.THOST_FTDC_OF_Open)
+    order = changed(
+        broker.order,
+        CombOffsetFlag=td.THOST_FTDC_OF_Open,
+        VolumeTotalOriginal=2,
+        OrderStatus=td.THOST_FTDC_OST_PartTradedQueueing,
+    )
     trade = changed(broker.trade, Direction=td.THOST_FTDC_D_Buy, OffsetFlag=td.THOST_FTDC_OF_Open)
     assets = _assets(positions=[("ag2612", 1, PositionDirection.LONG)])
-    assets.positions[0].extra.update(volume_multiple=15, long_td=1, position_attributes={})
+    attrs = {"open_volume": 1, "close_volume": 0, "open_amount": 135000, "position_cost": 135000}
+    assets.positions[0].extra.update(volume_multiple=15, long_td=1, position_attributes=attrs)
     executor._on_order(order)
     valuation = executor._valuation
-    assert valuation.observe_snapshot(assets, executor._trading_day)
+    assert not valuation.observe_snapshot(assets, executor._trading_day)
+    confirmed = match_trades(turnover(assets), [executor._convert_trade(trade)])
+    assert valuation.observe_snapshot(assets, executor._trading_day, confirmed=confirmed)
 
-    executor._on_trade(trade)
     assert executor.estimate_equity()["positions"][0]["volume"] == 1
-    executor._on_order(changed(order, OrderSysID="new", OrderRef="11"))
-    second = changed(trade, OrderSysID="new", TradeID="T2")
-    executor._on_trade(second)
-    executor._on_trade(second)
+    executor._on_trade(changed(trade, TradeID="T2", Price=9100))
+    executor._on_trade(trade)
+    executor._on_trade(trade)
+    executor._on_order(changed(order, VolumeTraded=2, OrderStatus=td.THOST_FTDC_OST_AllTraded))
     assert executor.estimate_equity()["positions"][0]["volume"] == 2
+    assert executor.ledger.positions()[0][4] == 271500

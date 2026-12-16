@@ -61,6 +61,19 @@ def _system_max_parallel_symbol_workers() -> int:
 class AbstractExecutorCapabilityMixin:
     """承载渠道可复用、可重写的默认能力实现."""
 
+    uses_account_ledger = False
+
+    def check_order_submission(self, symbol: str) -> None:
+        """只检查发送条件，终止清理由执行线程退出 SDK 的锁后处理。"""
+        if not self.uses_account_ledger:
+            return
+        executor = _executor(self)
+        runtime = executor.get_active_execution_runtime()
+        if runtime is not None:
+            runtime.handle_termination_checkpoint(symbol)
+        if executor.account_orders.basis is not None and not executor.ledger.readable(symbol):
+            raise RuntimeError("账户持仓与成交尚未核清，已阻断本次下单")
+
     def market_data_now(self) -> float:
         """返回行情校验时钟；仿真渠道覆盖为回放时间。"""
         return get_default_clock().time()
@@ -88,9 +101,19 @@ class AbstractExecutorCapabilityMixin:
             target, quote.last_price, assets, trade_rule, symbol=quote.symbol
         )
 
+    def initial_account_assets(self, *, require_portfolio: bool = False) -> UnifiedAccountAssets:
+        """资金链、清仓和规划复用同一轮起始观测，禁止从新连接续跑旧资金链。"""
+        owner = _executor(self)
+        if owner.uses_account_ledger:
+            if owner.account_execution_id and owner.account_orders.execution == owner.account_execution_id:
+                return owner.account_orders.read_assets()
+            if require_portfolio:
+                raise RuntimeError("资金链账户会话已丢失，请重新运行资金链")
+        return owner.get_account_assets()
+
     def _get_pre_execute_account_assets(self, standard_input: UnifiedStandardInput) -> UnifiedAccountAssets:
         """读取本次调仓开始前的账户证据。"""
-        return _executor(self).get_account_assets()
+        return self.initial_account_assets(require_portfolio=bool(standard_input.extra.get("require_portfolio_positions")))
 
     def market_data_error(
         self, quote: UnifiedPriceData | None, *, purpose: MarketDataPurpose = "order", now: float | None = None

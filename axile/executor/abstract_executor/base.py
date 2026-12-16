@@ -289,6 +289,10 @@ class AbstractExecutor(
             渠道返回的未完成订单列表。
         """
 
+    def record_trade(self, trade: TradeRecord) -> bool:
+        """常驻账本渠道在推送和执行补查中复用同一个成交入口。"""
+        raise NotImplementedError
+
     @abstractmethod
     def _query_trades_impl(self, symbol: str, order_id: str) -> list[TradeRecord]:
         """

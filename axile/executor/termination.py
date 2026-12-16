@@ -9,6 +9,9 @@ from dataclasses import dataclass, field
 TERMINATION_TRIGGER_OPERATOR = "operator"
 """终止来源：人工（或调用方）发起的 terminate 请求。."""
 
+TERMINATION_TRIGGER_DISCONNECT = "disconnect"
+"""交易连接中断，本轮不得继续发单。"""
+
 TERMINATION_TRIGGER_TIMEOUT = "timeout"
 """终止来源：执行层总超时兜底。."""
 
@@ -53,7 +56,7 @@ class ExecutionTerminated(RuntimeError):
     acked_at : str | None
         执行线程首次确认终止的时间。
     trigger : str
-        终止来源：``operator``（人工请求）或 ``timeout``（总超时兜底）。
+        终止来源为 ``operator``（人工）、``timeout``（总超时）或 ``disconnect``（交易断线）。
 
     Notes
     -----

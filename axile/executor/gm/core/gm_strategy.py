@@ -215,6 +215,8 @@ def _convert_execrpt_to_trade(execrpt: DictLikeExecRpt) -> TradeRecord | None:
             "symbol": str(getattr(execrpt, "symbol", "") or ""),
             "created_at": str(trade_time) if trade_time else "",
             "exec_type": getattr(execrpt, "exec_type", None),
+            "side": getattr(execrpt, "side", None),
+            "position_effect": getattr(execrpt, "position_effect", None),
             "volume": getattr(execrpt, "volume", None),
             "price": getattr(execrpt, "price", None),
             "account_id": getattr(execrpt, "account_id", None),
@@ -222,7 +224,8 @@ def _convert_execrpt_to_trade(execrpt: DictLikeExecRpt) -> TradeRecord | None:
     )
     if trade is None:
         return None
-    trade.extra["raw_trade_data"] = dict(execrpt) if hasattr(execrpt, "__iter__") else {}  # pyright: ignore[reportUnknownArgumentType]
+    if hasattr(execrpt, "__iter__"):
+        trade.extra["raw_trade_data"].update(dict(execrpt))
     return trade
 
 
@@ -439,7 +442,8 @@ def on_order_status(_context: Context, order: DictLikeOrder) -> None:
 
         if dispatcher:
             unified_order = _convert_order_to_unified(order)
-            dispatcher.dispatch_order_update(unified_order)
+            if owner is None or unified_order.extra.get("account_id") == owner.account_id:
+                dispatcher.dispatch_order_update(unified_order)
 
     except Exception as e:
         _emit_runtime_log("error", f"处理订单状态回调出错: {e}")
@@ -470,7 +474,7 @@ def on_execution_report(_context: Context, execrpt: DictLikeExecRpt) -> None:
 
         if dispatcher:
             trade_record = _convert_execrpt_to_trade(execrpt)
-            if trade_record is not None:
+            if trade_record is not None and (owner is None or owner.record_trade(trade_record)):
                 dispatcher.dispatch_trade_record(trade_record)
 
     except Exception as e:
@@ -482,7 +486,7 @@ def on_execution_report(_context: Context, execrpt: DictLikeExecRpt) -> None:
 
 def on_account_status(_context: Context, account: DictLikeAccountStatus) -> None:
     """交易账户状态更新事件."""
-    _, receipt = _capture_replay_receipt()
+    owner, receipt = _capture_replay_receipt()
     if _is_stopped():
         return
     _emit_runtime_log("info", f"账户状态更新: {account}")
@@ -513,6 +517,8 @@ def on_account_status(_context: Context, account: DictLikeAccountStatus) -> None
         if context.ready_event.is_set():
             context.stats["connection_revision"] = context.stats.get("connection_revision", 0) + 1
         context.ready_event.clear()
+        if owner is not None:
+            owner.trading_disconnected("GM 账户连接已断开")
         report_account_status(
             context.connection_monitor,
             RuntimeError(f"账户连接异常: {status}"),
@@ -565,7 +571,7 @@ def on_trade_data_connected(_context: Context) -> None:
     _emit_runtime_log("info", "交易通道已连接")
     context = _get_bridge_context()
     if context is not None and context.account_was_ready:
-        context.equity.snapshot = None
+        context.equity.frame = None
         context.account_checked = False
         if context.connection_monitor is not None:
             context.connection_monitor.begin_recovery()
@@ -573,7 +579,7 @@ def on_trade_data_connected(_context: Context) -> None:
 
 def on_trade_data_disconnected(_context: Context) -> None:
     """交易通道网络连接断开事件."""
-    _, receipt = _capture_replay_receipt()
+    owner, receipt = _capture_replay_receipt()
     if _is_stopped():
         return
     _observe_replay_connection(receipt, "trade_transport_disconnected", False)
@@ -584,6 +590,8 @@ def on_trade_data_disconnected(_context: Context) -> None:
     if context.ready_event.is_set():
         context.stats["connection_revision"] = context.stats.get("connection_revision", 0) + 1
     context.ready_event.clear()
+    if owner is not None:
+        owner.trading_disconnected("GM 交易通道已断开")
     if context.connection_monitor is not None:
         report_gm_failure(
             context.connection_monitor,
@@ -640,7 +648,6 @@ def _process_bridge_requests(_context: Context) -> None:
             if trade_ready and context.equity.request is not None:
                 try:
                     context.equity.update(
-                        _context.inside_accounts.get(context.account_id),
                         context.subscribe_symbols,
                         context.stats.get("market_connected") != 0,
                     )

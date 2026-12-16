@@ -15,15 +15,14 @@ function initialPreference(accountId: number) {
   try { return localStorage.getItem(`axile:equity-estimate:${accountId}`) !== 'false' } catch { return true }
 }
 
-export function useEquityEstimate(accountId: number, channel: ChannelCapability | null | undefined, ready: boolean, busy: boolean) {
+export function useEquityEstimate(accountId: number, channel: ChannelCapability | null | undefined, ready: boolean) {
   const supported = !!channel?.realtime_equity
   const help = channel?.equity_help
   const id = useId()
   const enabled = usePreferences(state => state[accountId] ?? (supported && initialPreference(accountId)))
   const connected = useLiveConnection(state => state.connected)
   const [frame, setFrame] = useState<{ accountId: number; estimate: Estimate | null; status: NonNullable<Sample>['status'] | null } | null>(null)
-  const paused = busy && channel?.channel !== 'ctp'
-  const display = supported && enabled && !paused && (ready || !connected)
+  const display = supported && enabled && (ready || !connected)
   useEffect(() => {
     if (!display) {
       setFrame(null)
@@ -40,7 +39,7 @@ export function useEquityEstimate(accountId: number, channel: ChannelCapability 
       window.clearTimeout(timer)
       setFrame(last => ({
         accountId,
-        estimate: next?.status === 'ok' ? next : last?.accountId === accountId ? last.estimate : null,
+        estimate: next?.status === 'ok' ? next : next?.status === 'refresh' ? null : last?.accountId === accountId ? last.estimate : null,
         status: next?.status ?? null,
       }))
       timer = window.setTimeout(markStale, 3500)
@@ -53,7 +52,7 @@ export function useEquityEstimate(accountId: number, channel: ChannelCapability 
   const stale = estimate && (!ready || current?.status !== 'ok')
   const waiting = display && ready && (!current?.status || current.status === 'quotes')
   const reason = current?.status === 'refresh' ? '持仓待核对' : stale ? '上次估值 · 待更新' : !ready ? '未连接'
-    : paused ? '操作中暂停' : estimate ? valuationNotice(estimate) : current?.status === 'quotes' ? '等待行情' : '等待估值'
+    : estimate ? valuationNotice(estimate) : current?.status === 'quotes' ? '等待行情' : '等待估值'
   const notice = supported && enabled ? reason : null
   const toggle = supported && <>
     <span className="inline-flex items-center gap-1">

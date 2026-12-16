@@ -40,6 +40,7 @@ from axile.common.gm_symbols import GM_SYMBOL_RESOLVER, normalize_gm_standard_in
 from axile.common.trade_channel import TradeChannel
 from axile.executor import replay as recording
 from axile.executor.abstract_executor.base import AbstractExecutor
+from axile.executor.account_orders import confirmed_fill
 from axile.executor.algorithms.utils.clock import clock_now
 from axile.executor.connection_state import connection_monitor, preserve_connection_failure
 from axile.executor.constants.order_status import OrderStatus
@@ -84,6 +85,17 @@ __all__ = [
 def _is_gm_ashare_symbol(symbol: str) -> bool:
     """判断是否为 Axile 统一格式的沪深北 A 股标的."""
     return symbol.endswith((".SH", ".SZ", ".BJ"))
+
+
+def _gm_fill_side(trade: TradeRecord) -> tuple[bool, bool, float | None] | None:
+    data = cast(dict[str, Any], trade.extra["raw_trade_data"])
+    side = data.get("side")
+    if side not in (OrderSide_Buy, OrderSide_Sell) or trade.trade_id.startswith("gm-fallback:"):
+        return None
+    opening = side == OrderSide_Buy
+    if data.get("position_effect") not in (None, 0, PositionEffect_Open if opening else PositionEffect_Close):
+        return None
+    return True, opening, None
 
 
 def _gm_available_volume(position: dict[str, Any]) -> float:
@@ -146,6 +158,8 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
     创建实例时会尝试启动单账户 bridge 回调。执行期订单跟踪不再回退到挂单轮询，
     GM 下单链路统一依赖回调事件收敛状态。
     """
+
+    uses_account_ledger = True
 
     def __init__(self, account_config: GMAccountConfig, *, connect: bool = True) -> None:
         """初始化GM执行器."""
@@ -592,7 +606,7 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
         context = get_gm_strategy_runtime_context()
         if context is None or context.account_id != self.account_id:
             return None
-        return context.equity.sample(subscribed)
+        return context.equity.sample(subscribed, self.account_orders)
 
     def get_account_assets(self, *, positions: Literal["local", "broker"] = "broker") -> UnifiedAccountAssets:
         """获取账户资产，持仓与资金查询共用执行剩余时间。"""
@@ -608,6 +622,20 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
                 raise TimeoutError("GM 资产查询已到截止时间")
             return min(10.0, remaining)
 
+        if positions == "local":
+            revision = self.ledger.revision
+            cash = self._call_bridge("get_cash", account_id=self.account_id, timeout=query_timeout())
+            total, available, diagnostics = _gm_cash_snapshot(cash)
+            assets = self.account_orders.refresh_cash(revision, total, available)
+            assets.extra["gm_cash"] = diagnostics
+            return assets
+
+        if not self.account_orders.complete:
+            watermark = self.account_orders.begin_sync()
+            orders = self._query_order_records(timeout=query_timeout())
+            self.account_orders.replace(orders, watermark, drop_missing=True)
+        revision = self.ledger.revision
+        fills = self._query_trade_records(timeout=query_timeout())
         logger.info(f"开始获取账户资产: account_id={self.account_id}")
         logger.info(f"准备查询持仓: account_id={self.account_id}")
         raw_positions = cast(
@@ -674,18 +702,7 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
             f"available_cash={available_cash}, positions={len(unified_positions)}, market_value={market_value}"
         )
 
-        self.ledger.sync_absolute(
-            (total_asset, available_cash),
-            [
-                p.ledger_row(price=p.extra["position_attributes"].get("last_price"), unit=1.0)
-                for p in unified_positions
-                if p.volume
-            ],
-        )
-        context = get_gm_strategy_runtime_context()
-        if context is not None and context.account_id == self.account_id:
-            context.equity.observe(cash_diagnostics, raw_positions)
-        return UnifiedAccountAssets(
+        assets = UnifiedAccountAssets(
             available_cash=available_cash,
             total_asset=total_asset,
             market_value=market_value,
@@ -697,6 +714,29 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
                 "gm_cash": cash_diagnostics,
             },
         )
+
+        rows = [
+            p.ledger_row(price=p.market_value / p.volume if p.market_value is not None else None, unit=1.0)
+            for p in unified_positions
+            if p.volume
+        ]
+        self.account_orders.observe_assets(
+            assets,
+            self.account_execution_id,
+            revision=revision,
+            rows=rows,
+            confirmed=[confirmed_fill(t, _gm_fill_side(t)) for t in fills],
+        )
+        context = get_gm_strategy_runtime_context()
+        if context is not None and context.account_id == self.account_id:
+            context.equity.frame = None
+        return assets
+
+    def record_trade(self, trade: TradeRecord) -> bool:
+        """股票买入记今仓，仍以柜台可卖量和原有卖出前检查为准。"""
+        if trade.extra.get("account_id") != self.account_id:
+            return False
+        return self.account_orders.trade(trade, _gm_fill_side(trade), 1.0, t_plus_one=True)
 
     def market_data_error(self, quote, *, purpose="order", now=None):
         """竞价行情必须来自本交易日、本阶段，再检查公共时效和所需价格。"""
@@ -762,7 +802,7 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
             if order.get("account_id") == query_account_id
         ]
 
-    def _query_trade_records(self, account_id: str | None = None) -> list[TradeRecord]:
+    def _query_trade_records(self, account_id: str | None = None, *, timeout: float = 10.0) -> list[TradeRecord]:
         """获取账户级 execution reports 统一成交快照，不处理账户控制."""
         query_account_id = account_id or self.account_id
         if not query_account_id:
@@ -771,13 +811,13 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
             converted
             for trade in cast(
                 "list[dict[str, Any]]",
-                self._call_bridge("get_execution_reports", account_id=self.account_id, timeout=10.0),
+                self._call_bridge("get_execution_reports", account_id=self.account_id, timeout=timeout),
             )
             if trade.get("account_id") == query_account_id
             and (converted := convert_gm_trade_to_trade_record(trade)) is not None
         ]
 
-    def _query_order_records(self, account_id: str | None = None) -> list[UnifiedOrder]:
+    def _query_order_records(self, account_id: str | None = None, *, timeout: float = 10.0) -> list[UnifiedOrder]:
         """获取账户级 all-orders 统一订单快照，不处理账户控制."""
         query_account_id = account_id or self.account_id
         if not query_account_id:
@@ -786,7 +826,7 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
             convert_gm_order_to_unified(order)
             for order in cast(
                 "list[dict[str, Any]]",
-                self._call_bridge("get_orders", account_id=self.account_id, timeout=10.0),
+                self._call_bridge("get_orders", account_id=self.account_id, timeout=timeout),
             )
             if order.get("account_id") == query_account_id
         ]

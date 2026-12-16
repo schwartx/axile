@@ -136,6 +136,7 @@ class AbstractExecutorExecutionLifecycleMixin(AbstractExecutorExecutionRuntimeFa
             executor.logger.error(f"执行失败: {exc}")
             raise
         finally:
+            executor.account_orders.execution = None
             executor._release_instrument_catalog()
             # cleanup 与 runtime 生命周期分开控制，便于长连接或排障场景单独保留 runtime。
             if cleanup:
@@ -225,10 +226,14 @@ class AbstractExecutorExecutionLifecycleMixin(AbstractExecutorExecutionRuntimeFa
         """execution-internal 成交查询入口."""
         executor = _executor(self)
         symbol = executor._normalize_symbol(symbol)
-        return cast(
-            "list[TradeRecord]",
-            executor.require_execution_runtime().query_trades_for_execution(symbol, order_id),
-        )
+        runtime = executor.require_execution_runtime()
+        trades = cast("list[TradeRecord]", runtime.query_trades_for_execution(symbol, order_id))
+        if executor.uses_account_ledger:
+            runtime.handle_termination_checkpoint(symbol)
+            for trade in trades:
+                if executor.record_trade(trade):
+                    executor.account_orders.activity.observe_trade(trade)
+        return trades
 
     def _run_execution_shared_fetch[R](
         self,

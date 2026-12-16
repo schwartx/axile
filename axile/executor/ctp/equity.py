@@ -11,7 +11,9 @@ from zoneinfo import ZoneInfo
 
 from openctp_ctp import thosttraderapi as td
 
+from axile.executor.account_orders import ConfirmedFill
 from axile.executor.algorithms.utils import clock_now
+from axile.executor.ctp.accounting import turnover
 from axile.executor.ctp.quote_validation import valuation_quote_error
 from axile.executor.ctp_product_sessions import ctp_valuation_session, get_ctp_product_sessions
 from axile.executor.instrument_catalog_records import InstrumentRecord
@@ -81,18 +83,6 @@ def _position(row: tuple, markets: dict[str, _Market]) -> dict:
     }
 
 
-def _traded_volume(assets: UnifiedAccountAssets) -> float | None:
-    """累计开平手数只增不减，避免净持仓相同的旧快照在后续成交时被误用。"""
-    rows = [p.extra["position_attributes"] for p in assets.positions]
-    rows.extend(assets.extra.get("closed_position_fees", []))
-    total = 0.0
-    for attrs in rows:
-        if "open_volume" not in attrs or "close_volume" not in attrs:
-            return None
-        total += attrs["open_volume"] + attrs["close_volume"]
-    return total
-
-
 @dataclass(slots=True)
 class _Source:
     """基准观测时间和展示行情，不保存另一份持仓。"""
@@ -116,7 +106,14 @@ class EquityBasis:
         self._revision = -1
         self._result: dict[str, Any] | None = None
 
-    def observe_snapshot(self, assets: UnifiedAccountAssets, day: str, execution: str | None = None) -> bool:
+    def observe_snapshot(
+        self,
+        assets: UnifiedAccountAssets,
+        day: str,
+        execution: str | None = None,
+        *,
+        confirmed: list[ConfirmedFill] | None = None,
+    ) -> bool:
         """同步柜台基准，行情信息随账本采纳的快照切换。"""
         rows = []
         markets = {}
@@ -131,10 +128,16 @@ class EquityBasis:
             assets.extra.get("trading_day") or day,
             markets,
         )
+        totals = turnover(assets)
+        traded = sum(qty for qty, _ in totals.values()) if totals is not None else None
         # 监控线程不能用上一份行情基准解释刚校准的账本。
         with self._basis_lock:
             if not self._ledger.sync(
-                (assets.total_asset, assets.available_cash), rows, traded=_traded_volume(assets), execution=execution
+                (assets.total_asset, assets.available_cash),
+                rows,
+                traded=traded,
+                execution=execution,
+                confirmed=confirmed,
             ):
                 return False
             self._pending = source
@@ -178,6 +181,13 @@ class EquityBasis:
                 self._last[symbol] = last = _Price(quote.last_price, quote.timestamp, quote.update_time)
         return last if closed or fresh else None
 
+    def _refresh_symbols(self, source: _Source, revision: int) -> None:
+        if revision != self._revision:
+            for symbol in self._ledger.symbols:
+                source.markets.setdefault(symbol, _Market())
+            self._result = None
+            self._revision = revision
+
     def estimate(
         self,
         subscribed: bool,
@@ -195,7 +205,8 @@ class EquityBasis:
         ledger = self._ledger
         with self._basis_lock:
             revision = ledger.revision
-            if not ledger.valid:
+            cash = ledger.cash
+            if cash is None or not ledger.valid:
                 return {"status": "refresh"}
             if self._pending is not None and not ledger.waiting:
                 if not ledger.reconciling:
@@ -205,11 +216,7 @@ class EquityBasis:
             source = self._source
         if source is None:
             return {"status": "refresh"}
-        if revision != self._revision:
-            for symbol in ledger.symbols:
-                source.markets.setdefault(symbol, _Market())
-            self._result = None
-            self._revision = revision
+        self._refresh_symbols(source, revision)
 
         now = clock_now(tz=ZoneInfo("Asia/Shanghai"))
         limit = now.timestamp() * 1000
@@ -254,7 +261,7 @@ class EquityBasis:
         self._result = {
             "status": "ok",
             "base": source.base,
-            "available": ledger.cash[1],
+            "available": cash[1],
             "observed_at": source.observed_at,
             "equity": equity,
             "positions": [p for p in self._rows if p is not None],

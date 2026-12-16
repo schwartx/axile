@@ -16,6 +16,8 @@ from axile.common.trade_channel import TradeChannel
 from axile.executor import replay as recording
 from axile.executor.abstract_executor.base import AbstractExecutor
 from axile.executor.account_control.exceptions import AccountControlBlockedError
+from axile.executor.account_estimate import estimate_last
+from axile.executor.account_orders import confirmed_fill
 from axile.executor.catalog_execution import CatalogExecutionMixin
 from axile.executor.china_futures_session import is_within_possible_china_futures_session
 from axile.executor.connection_state import connection_monitor
@@ -126,6 +128,20 @@ _TQ_TRADING_SESSIONS = {
 }
 
 
+def _fill_side(trade: TradeRecord) -> tuple[bool, bool, float | None] | None:
+    direction = trade.extra["direction"]
+    offset = trade.extra["offset"]
+    if direction not in {"BUY", "SELL"} or offset not in {"OPEN", "CLOSE", "CLOSETODAY", "CLOSEYESTERDAY"}:
+        return None
+    opening = offset == "OPEN"
+    today = None
+    if offset == "CLOSETODAY":
+        today = trade.trade_volume
+    elif offset == "CLOSEYESTERDAY" or (offset == "CLOSE" and trade.extra["exchange_id"] in {"SHFE", "INE"}):
+        today = 0.0
+    return (direction == "BUY") == opening, opening, today
+
+
 class TQTradingTimeStatus(StrEnum):
     OPEN = "OPEN"
     CLOSED = "CLOSED"
@@ -183,6 +199,8 @@ class TQExecutionEngine(ExecutionEngine):
 
 class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
     """将 TqSdk 原语适配到 Axile 通用执行器契约."""
+
+    uses_account_ledger = True
 
     def __init__(self, account_config: TQAccountConfig) -> None:
         self._init_instrument_catalog()
@@ -443,12 +461,30 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
     def _validate_input(self, standard_input: UnifiedStandardInput) -> None:
         super()._validate_input(standard_input)
 
+    def estimate_equity(self, *, subscribed: bool = True) -> dict[str, object] | None:
+        """只采样已订阅的行情，不从监控线程调用 SDK。"""
+        return estimate_last(self.account_orders, self._quotes) if subscribed else None
+
     @override
     def get_account_assets(self, *, positions: Literal["local", "broker"] = "broker") -> UnifiedAccountAssets:
-        return self._get_account_assets(valuation_cache_only=self._position_valuation_cache_only)
+        if positions == "broker":
+            return self._get_account_assets(valuation_cache_only=self._position_valuation_cache_only)
+        runtime = self._require_runtime()
+        revision = self.ledger.revision
+
+        def query(api: object) -> dict[str, object]:
+            if not runtime.synchronized:
+                raise ConnectionError("天勤交易连接尚未恢复")
+            with connection_monitor(self).accessing():
+                return snapshot_entity(getattr(api, "get_account")())
+
+        cash = account_to_unified(runtime.call(query), {}, runtime.resolver)
+        return self.account_orders.refresh_cash(revision, cash.total_asset, cash.available_cash)
 
     @override
     def _get_pre_execute_account_assets(self, standard_input: UnifiedStandardInput) -> UnifiedAccountAssets:
+        if standard_input.extra.get("require_portfolio_positions"):
+            return super()._get_pre_execute_account_assets(standard_input)
         if standard_input.target_mode == "quantity":
             return self._get_account_assets(valuation_cache_only=True)
         return super()._get_pre_execute_account_assets(standard_input)
@@ -457,10 +493,29 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
         runtime = self._require_runtime()
         receipt = recording.capture_receipt(self)
 
-        def query(api: object) -> tuple[dict[str, object], dict[str, dict[str, object]]]:
+        def query(api: object):
+            if not runtime.synchronized:
+                raise ConnectionError("天勤交易连接尚未恢复")
             with connection_monitor(self).accessing():
                 native_account = getattr(api, "get_account")()
                 native_positions = getattr(api, "get_position")()
+                if not self.account_orders.complete:
+                    watermark = self.account_orders.begin_sync()
+                    orders = [
+                        order_to_unified(row, runtime.resolver)
+                        for key, row in getattr(api, "get_order")().items()
+                        if not str(key).startswith("_")
+                    ]
+                    self.account_orders.replace(orders, watermark, drop_missing=True)
+                # 同一次 wait_update 中的原生持仓和逐笔共享一个观测时点。
+                fills = [
+                    confirmed_fill(trade, _fill_side(trade))
+                    for trade in (
+                        trade_to_unified(row, runtime.resolver)
+                        for key, row in getattr(api, "get_trade")().items()
+                        if not str(key).startswith("_")
+                    )
+                ]
             account = snapshot_entity(native_account)
             replay.capture(
                 self,
@@ -478,9 +533,9 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
                     for name in ("pos_long_today", "pos_long_his", "pos_short_today", "pos_short_his")
                 )
             }
-            return account, positions
+            return account, positions, fills, self.ledger.revision
 
-        account, positions = runtime.call(query)
+        account, positions, fills, revision = runtime.call(query)
         symbols = list(positions)
         self._ensure_instrument_symbols(symbols)
         # 权益和手数来自账户快照，定手数执行无需等待持仓市值的行情。
@@ -493,8 +548,9 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
         for position in assets.positions:
             quote = position.extra["market_value_provenance"]
             rows.append(position.ledger_row(price=quote["price"], unit=quote["multiplier"]))
-        self.ledger.sync_absolute((assets.total_asset, assets.available_cash), rows)
-        return assets
+        return self.account_orders.observe_assets(
+            assets, self.account_execution_id, revision=revision, rows=rows, confirmed=fills
+        )
 
     def _quote_snapshot(self, symbol: str) -> dict[str, object]:
         runtime = self._require_runtime()
@@ -579,9 +635,10 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
         if offset_flag is None:
             offset_flag = "0"
             if is_close_intent(direction, kwargs.get("position_side")):
-                offset_flag = single_close_offset(
-                    self.plan_close_orders(symbol, direction, volume, self.get_account_assets())
+                assets = (
+                    self.account_orders.read_assets(symbol) if self.account_orders.basis else self.get_account_assets()
                 )
+                offset_flag = single_close_offset(self.plan_close_orders(symbol, direction, volume, assets))
         offset_flag = str(offset_flag)
         offset = _OFFSET_MAP.get(offset_flag)
         if offset is None:
@@ -917,6 +974,11 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
             except Exception:
                 self.logger.exception("TqSdk callback 执行失败")
 
+    def record_trade(self, trade: TradeRecord) -> bool:
+        """用合约乘数将当日成交写入账户账本。"""
+        instrument = self._catalog_records.get(str(trade.extra["tq_symbol"]))
+        return self.account_orders.trade(trade, _fill_side(trade), instrument.multiplier if instrument else None)
+
     def _on_runtime_event(self, kind: str, row: dict[str, object]) -> None:
         runtime = self._require_runtime()
         if kind == "quote":
@@ -929,7 +991,7 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
             self.account_orders.apply(order)
             self._dispatch(self._order_callbacks, order)
         elif kind == "connection" and row.get("ready") is not True:
-            self.account_orders.invalidate("天勤连接已断开，委托状态待确认")
+            self.trading_disconnected("天勤交易连接已断开，委托状态待确认")
         elif kind == "market_connection" and row.get("ready") is not True:
             self._quotes.clear()
         elif kind == "orders.reset":
@@ -941,8 +1003,9 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
                 self._terminal_audit.emit(order)
         elif kind == "trade":
             trade = trade_to_unified(row, runtime.resolver)
-            self.account_orders.activity.observe_trade(trade)
-            self._dispatch(self._trade_callbacks, trade)
+            if self.record_trade(trade):
+                self.account_orders.activity.observe_trade(trade)
+                self._dispatch(self._trade_callbacks, trade)
         elif kind == "notification":
             message = str(row.get("content") or "")
             if "撤单" in message and any(word in message for word in ("失败", "拒绝")):

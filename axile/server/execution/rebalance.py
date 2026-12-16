@@ -508,11 +508,7 @@ async def trade(
         **standard_input.extra,
         **({"portfolio_closed_symbols": portfolio_closed_symbols} if portfolio_closed_symbols else {}),
         "algorithm_selection": algorithm_selection,
-        **(
-            {"require_portfolio_positions": True}
-            if portfolio_id is not None and execution_id and account.trade_channel == "ctp"
-            else {}
-        ),
+        **({"require_portfolio_positions": True} if portfolio_id is not None and execution_id else {}),
         **await pending_recovery(account),
     }
     if is_supplement_step or (execution_id and requires_notification_data(account.execution_notification_code)):

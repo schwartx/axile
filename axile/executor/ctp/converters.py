@@ -238,7 +238,11 @@ def account_to_unified(
         volume = _position_quantity(row, "Position")
         if volume == 0:
             # 清仓分项仍可能带有当日累计手续费，不加入可交易持仓。
-            if not _value(row, "combination_origin") and native_number(_value(row, "Commission")) is not None:
+            if not _value(row, "combination_origin") and (
+                native_number(_value(row, "Commission")) is not None
+                or _value(row, "OpenVolume")
+                or _value(row, "CloseVolume")
+            ):
                 fields = ctp_position_fields(row)
                 closed_fees.append(
                     {

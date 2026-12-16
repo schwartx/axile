@@ -137,7 +137,7 @@ def test_timeout_cancels_known_order_and_blocks_next_submission(native_database,
 
 
 def test_ctp_cancel_cannot_release_replacement_until_unique_trades_match():
-    """撤单回报先到时，重复逐笔不能凑足成交量提前放行补单。"""
+    """逐笔对齐才能补单，拆单共用余额，累计上修后原报价失效。"""
     ledger = AccountLedger()
     key = (SELL, SELL)
     ledger.sync((1000, 1000), [], execution="round")
@@ -147,21 +147,23 @@ def test_ctp_cancel_cannot_release_replacement_until_unique_trades_match():
     order.extra["channel_type"] = TradeChannel("ctp")
     tracker.add_order(order)
     terminal = copy_data(order, update={"status": OrderStatus.CANCELED, "filled_volume": 40})
-    trade = TradeRecord.create(
-        trade_id="a", order_id=order.order_id, symbol=SELL, trade_volume=20, trade_time="2026-09-09T09:01:01"
-    )
-
     ledger.order(key, 400, 40, True, True, None)
     tracker.on_order_update(terminal)
     ledger.trade(key, ("SHFE", "a"), (20, 100), (False, True, None), 10)
-    tracker.on_trade_record(trade)
     assert not ledger.trade(key, ("SHFE", "a"), (20, 100), (False, True, None), 10)
     assert not tracker._await_cancel_confirmed(order.order_id)
 
     ledger.trade(key, ("SHFE", "b"), (20, 100), (False, True, None), 10)
-    tracker.on_trade_record(copy_data(trade, update={"trade_id": "b"}))
     assert tracker._await_cancel_confirmed(order.order_id)
-    assert tracker._replacement_remaining(terminal, {}) == 360
+    params = {}
+    assert tracker._replacement_remaining(terminal, params) == 360
+    parent = params["ctp_replacement"]
+    assert ledger.submit((SELL, "first"), 100, parent)
+    assert not ledger.submit((SELL, "excess"), 261, parent)
+
     ledger.order(key, 400, 60, True, True, None)
     assert not tracker._await_cancel_confirmed(order.order_id)
     assert tracker._replacement_remaining(terminal, {}) == 0
+    ledger.trade(key, ("SHFE", "c"), (20, 100), (False, True, None), 10)
+    assert ledger.replacement(key) == (60, 240)
+    assert not ledger.submit((SELL, "stale"), 1, parent)

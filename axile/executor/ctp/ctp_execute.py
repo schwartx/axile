@@ -40,7 +40,7 @@ from axile.executor.connection_presentation import connection_problem
 from axile.executor.connection_state import connection_error_scope, connection_monitor, preserve_connection_failure
 from axile.executor.constants.order_status import OrderStatus
 from axile.executor.ctp import replay as replay_capture
-from axile.executor.ctp.accounting import CLOSING, fill_side, position_row
+from axile.executor.ctp.accounting import CLOSING, fill_side, match_trades, position_row, turnover
 from axile.executor.ctp.combination import split_combination_position
 from axile.executor.ctp.connection import report_ctp_failure, report_ctp_stage
 from axile.executor.ctp.connection_details import step_details
@@ -121,7 +121,7 @@ from axile.executor.models.unified_callback import (
     UnifiedCallbackClient,
 )
 from axile.executor.models.unified_input import AccountConfig, CTPAccountConfig, UnifiedStandardInput
-from axile.executor.models.unified_order import OrderDirection, OrderType, UnifiedOrder
+from axile.executor.models.unified_order import OrderDirection, OrderType, TradeRecord, UnifiedOrder
 from axile.executor.models.unified_price import UnifiedPriceData
 from axile.executor.order_input_validation import normalize_order_enums
 from axile.executor.order_insert_rejects import (
@@ -281,6 +281,8 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
     supports_quote_at_send = True
     order_submission_recorder: OrderSubmissionRecorder | None = None
 
+    uses_account_ledger = True
+
     def __init__(self, channel_type: TradeChannel, account_config: AccountConfig | None = None) -> None:
         self._init_instrument_catalog()
         self._catalog_query_state = threading.local()
@@ -344,7 +346,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         super().__init__(channel_type, account_config)
         self._valuation = EquityBasis(self.ledger)
 
-    def _idle_position_version(self) -> tuple[int, int] | None:
+    def _idle_position_version(self, *, reconciling: bool = False) -> tuple[int, int] | None:
         """登记账户无挂单时的回报水位，报撤请求从发送时起即使旧快照失效。"""
         with self._lock:
             if (
@@ -356,7 +358,11 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             ):
                 return None
             version = self.account_orders.idle_version()
-            return (self.ledger.revision, version) if version is not None and self.ledger.settled else None
+            return (
+                (self.ledger.revision, version)
+                if version is not None and (reconciling or self.ledger.settled)
+                else None
+            )
 
     def _config(self):
         if not isinstance(self.account_config, CTPAccountConfig):
@@ -1285,7 +1291,8 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
                     source = reason if isinstance(reason, BaseException) else self._connection_failure
                     connection_monitor(self).failed(source, label=label, presentation=presentation)
                     preserve_connection_failure(self._connection_failure, source)
-            self.account_orders.invalidate(str(reason))
+            self._snapshot_details = None
+            self.trading_disconnected(str(reason))
             self._ready = False
             replay_capture.capture(
                 self,
@@ -1953,9 +1960,9 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         if self.ledger.execution == execution:
             return self._read_account(refresh_cash=False)
         self._end_execution()
-        if self._idle_position_version() is None:
+        if self._idle_position_version(reconciling=True) is None:
             self.cancel_all_orders()
-        version = self._idle_position_version()
+        version = self._idle_position_version(reconciling=True)
         if version is None:
             raise CtpRequestError("上轮委托或成交尚未核清，已阻断本次下单")
         return self._sync_account(execution=execution, version=version)
@@ -1991,6 +1998,8 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         self, *, execution: str | None = None, version: tuple[int, int] | None = None
     ) -> UnifiedAccountAssets:
         """只有完整且未跨越交易回报的柜台快照可以重置权益基准。"""
+        if not self.account_orders.complete:
+            self.get_pending_orders()
         receipt = capture_command_receipt(self)
         revision = self.ledger.revision
         accounts = self._query_cash()
@@ -2002,9 +2011,18 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             receipt=receipt,
         )
         assets = self._convert_assets(accounts[-1], positions)
+        totals = turnover(assets)
+        confirmed = None
+        if totals is not None and self.ledger.needs_fills(sum(qty for qty, _ in totals.values())):
+            confirmed = match_trades(totals, self._query_recent_trades_impl())
+            if confirmed is None:
+                with self._lock:
+                    if revision == self.ledger.revision:
+                        self.ledger.defer(sum(qty for qty, _ in totals.values()))
+                raise CtpRequestError("柜台持仓与逐笔成交的开平量额尚未对齐")
         with self._lock:
             if execution is not None:
-                if version != self._idle_position_version():
+                if version != self._idle_position_version(reconciling=True):
                     raise CtpRequestError("读取初始持仓期间委托或成交发生变化，请重新执行")
                 if is_degraded_snapshot_source(assets.source) or any(
                     not isfinite(p.volume)
@@ -2016,7 +2034,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             self._require_session_ready()
             if revision != self.ledger.revision:
                 raise CtpRequestError("查询期间委托或成交发生变化，请重新读取账户")
-            if not self._valuation.observe_snapshot(assets, self._trading_day, execution):
+            if not self._valuation.observe_snapshot(assets, self._trading_day, execution, confirmed=confirmed):
                 raise CtpRequestError("柜台持仓与本地逐笔成交不符，已阻断本次下单")
             if execution is not None:
                 self._snapshot_details = (self.ledger.revision, assets)
@@ -2043,9 +2061,12 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             execution = str(self.audit_context.get("execution_id") or self.ledger.execution or "")
         if self.ledger.execution != execution or not self.ledger.valid:
             raise CtpSessionRecoveryRequired("本轮持仓账本不可用，请重新执行")
+        revision = self.ledger.revision
         account = cast(Any, self._query_cash()[-1]) if refresh_cash else None
         with self._lock:
             self._require_session_ready()
+            if refresh_cash and self.ledger.revision != revision:
+                raise CtpRequestError("资金查询期间委托或成交发生变化，请重新读取账户")
             if self.ledger.execution != execution:
                 raise CtpSessionRecoveryRequired("执行已切换，禁止读取其他轮次的持仓")
             if self._restored_submissions or self._unassociated_trades or self._ambiguous_exchange_orders:
@@ -2589,20 +2610,17 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             self._invalidate_connection(str(exc))
             return None
         self._unassociated_trades.pop(self._native_trade_key(row), None)
-        identity = trade.trade_id.strip()
-        exchange = trade.extra.get("exchange_id")
-        if not identity or not exchange:
-            self.ledger.invalidate()
-            return None
-        if self.ledger.trade(
-            (trade.symbol, trade.order_id),
-            (exchange, identity),
-            (trade.trade_volume, trade.trade_price),
-            fill_side(trade),
-            getattr(self._instruments.get(trade.symbol), "VolumeMultiple", None),
-        ):
-            return trade
-        return None
+        return trade if self.record_trade(trade) else None
+
+    def record_trade(self, trade: TradeRecord) -> bool:
+        """按柜台关联的订单、交易所和成交编号记账。"""
+        with self._lock:
+            if not trade.extra.get("exchange_id"):
+                self.ledger.invalidate()
+                return False
+            return self.account_orders.trade(
+                trade, fill_side(trade), getattr(self._instruments.get(trade.symbol), "VolumeMultiple", None)
+            )
 
     def _dispatch_trade(self, trade):
         self.account_orders.activity.observe_trade(trade)
@@ -3317,7 +3335,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             if self._closed:
                 return
             self._closed = True
-            self.ledger.invalidate()
+            self.account_orders.disconnect("CTP 连接已关闭")
             self._ready = False
             self._market_status = "disconnected"
             replay_capture.capture(

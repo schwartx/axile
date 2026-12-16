@@ -82,10 +82,12 @@ def _finalize_with_orders(executor: object | None, state: _WorkerBackendState, *
     """人工操作增量刷盘结束后，再收尾本次交易 guard。"""
     with state.resource_lock:
         try:
-            if end_execution and getattr(executor, "channel_type", None) == "ctp":
-                from axile.executor.ctp.ctp_execute import CTPExecutor
+            if end_execution and isinstance(executor, AbstractExecutor):
+                executor.account_orders.execution = None
+                if executor.channel_type == "ctp":
+                    from axile.executor.ctp.ctp_execute import CTPExecutor
 
-                cast(CTPExecutor, executor)._end_execution()
+                    cast(CTPExecutor, executor)._end_execution()
             _finalize_executor(executor if executor is not None else state.executor)
         except Exception:
             state.requires_worker_restart = True
@@ -160,8 +162,7 @@ def _capture_before_account_snapshot(
     Returns
     -------
     dict[str, object] | None
-        账户快照的 JSON 化内容；读取失败或执行器不支持时返回 ``None``（由下游按
-        ``unavailable`` 处理），不影响执行主线。
+        账户快照的 JSON 化内容。常驻账本渠道读取失败时中止本轮执行。
     """
     get_account_assets = getattr(executor, "get_account_assets", None)
     if not callable(get_account_assets):
@@ -172,7 +173,7 @@ def _capture_before_account_snapshot(
         else:
             assets = cast(UnifiedAccountAssets, get_account_assets())
     except Exception as exc:  # noqa: BLE001
-        if getattr(executor, "channel_type", None) == "ctp" or bool(getattr(exc, "requires_session_recovery", False)):
+        if getattr(executor, "uses_account_ledger", False) or bool(getattr(exc, "requires_session_recovery", False)):
             raise
         logger.warning(f"执行前账户快照读取失败，将标记为 unavailable: {exc}")
         return None
@@ -312,7 +313,6 @@ def _handle_calculate_portfolio(
             if is_account_operation:
                 reference_quote_reader = ctp.get_valuation_quote
             else:
-                ctp.get_account_assets()
                 session_closed_symbol = ctp.closed_portfolio_symbol
         context = Context(
             cast("PortfolioExecutor", executor),
@@ -325,6 +325,9 @@ def _handle_calculate_portfolio(
                 weight_precision=account.weight_precision,
             ),
         )
+        if not is_account_operation and getattr(executor, "uses_account_ledger", False):
+            # 固定资金链与执行的同一份起始观测，脚本不访问持仓时也不能跳过。
+            _ = context.account
         try:
             output: dict[str, str] | None = {} if request.payload.get("capture_output") else None
             with capture_python_output(output):
@@ -710,13 +713,13 @@ def _handle_worker_request(
 
 
 def _sample_equity(state: _WorkerBackendState, subscribed: bool) -> dict[str, object] | None:
-    """CTP 页面订阅可在执行期间从监控线程采样。"""
+    """常驻账本的估值只读本地状态，执行期间也允许页面采样。"""
     executor = state.executor
 
     def can_sample() -> bool:
         if state.disconnected or state.executor is not executor:
             return False
-        if subscribed and getattr(executor, "channel_type", None) == "ctp":
+        if getattr(executor, "uses_account_ledger", False):
             return True
         return not state.request_active and state.active_execution_id is None
 

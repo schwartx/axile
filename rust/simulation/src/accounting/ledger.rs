@@ -1,6 +1,7 @@
 //! 账户级 PyO3 边界。每个调用方持有独立实例，不保留 Python 对象。
 use axile_accounting::{
-    Account, AccountLedger, Holding, Leg, LiveLedger, Mark, Market, Offset, Snapshot, Status,
+    Account, AccountLedger, ConfirmedFill, Holding, Leg, LiveLedger, Mark, Market, Offset,
+    Snapshot, Status, WalletKey, WalletRow,
 };
 use pyo3::{
     exceptions::PyValueError,
@@ -12,7 +13,7 @@ use pyo3::{
 pub(super) struct PyLedger(Account);
 
 type Key = (String, String);
-type WalletRow = (String, Option<bool>, f64, f64, f64);
+
 type SnapshotRow = (
     String,
     bool,
@@ -123,60 +124,99 @@ impl PyLedger {
     }
 
     /// 整份 REST 快照带资金；用户流只替换变化行，不给可用资金补猜测值。
+    #[pyo3(signature = (balance, rows, cash, *, timestamp=None, times=None))]
     fn sync_wallet(
         &mut self,
         balance: f64,
         rows: Vec<WalletRow>,
         cash: Option<(f64, f64)>,
+        timestamp: Option<i64>,
+        times: Option<std::collections::HashMap<WalletKey, i64>>,
     ) -> PyResult<()> {
         if self.0.execution.is_some()
             || !balance.is_finite()
             || cash.is_some_and(|(total, available)| !total.is_finite() || !available.is_finite())
-            || rows.iter().any(|(_, _, amount, price, rate)| {
+            || rows.iter().any(|(_, side, amount, price, rate)| {
                 !amount.is_finite()
+                    || (*amount != 0. && side.is_some_and(|long| long != (*amount > 0.)))
                     || !rate.is_finite()
                     || *rate < 0.
-                    || (*amount != 0. && (!price.is_finite() || *price <= 0.))
+                    || (*amount != 0. && price.is_some_and(|v| !v.is_finite() || v <= 0.))
             })
         {
             return Err(PyValueError::new_err("钱包观测无效或与当前执行冲突"));
         }
-        if let Some((total, available)) = cash {
-            self.0.sync_absolute(
-                AccountLedger::new(total, Vec::with_capacity(rows.len())),
-                available,
-            );
+        if let Some(cash) = cash {
+            if !self.0.sync_wallet(cash, &rows, times.unwrap_or_default()) {
+                return Err(PyValueError::new_err("钱包快照早于已确认的成交"));
+            }
         } else if !self.valid() {
             return Err(PyValueError::new_err("钱包尚未同步"));
         }
-        self.0.live.as_mut().unwrap().update_wallet(balance, rows);
+        let live = self.0.live.as_mut().unwrap();
+        if !live.update_wallet(balance, rows, timestamp) {
+            self.0.invalidate();
+            return Err(PyValueError::new_err("钱包持仓推送早于已确认的持仓"));
+        }
         self.0.revision += 1;
         Ok(())
     }
 
-    #[pyo3(signature = (cash, rows, *, traded=None, execution=None))]
+    fn wallet_trade(
+        &mut self,
+        key: Key,
+        id: String,
+        fill: (f64, f64),
+        side: Option<bool>,
+        time: i64,
+        rate: f64,
+    ) -> bool {
+        self.0.wallet_trade(key, id, fill, side, time, rate)
+    }
+
+    fn defer(&mut self, total: f64) {
+        self.0.defer(total);
+    }
+
+    fn missing_orders(&self) -> Vec<(&str, &str)> {
+        self.0
+            .missing_orders()
+            .into_iter()
+            .map(|(s, id)| (s.as_str(), id.as_str()))
+            .collect()
+    }
+
+    fn needs_fills(&self, traded: Option<f64>) -> bool {
+        self.0.needs_fills(traded)
+    }
+
+    #[pyo3(signature = (cash, rows, *, traded=None, execution=None, confirmed=None))]
     fn sync(
         &mut self,
         cash: (f64, f64),
         rows: &Bound<'_, PyList>,
         traded: Option<f64>,
         execution: Option<String>,
+        confirmed: Option<Vec<ConfirmedFill>>,
     ) -> PyResult<bool> {
-        Ok(self
-            .0
-            .sync(snapshot(cash.0, rows)?, cash.1, traded, execution))
+        let book = snapshot(cash.0, rows)?;
+        Ok(match confirmed {
+            Some(fills) => self
+                .0
+                .sync_confirmed(book, cash.1, traded, execution, fills),
+            None => self.0.sync(book, cash.1, traded, execution),
+        })
     }
 
-    fn sync_absolute(&mut self, cash: (f64, f64), rows: &Bound<'_, PyList>) -> PyResult<()> {
-        if self.0.execution.is_some() || !cash.0.is_finite() || !cash.1.is_finite() {
-            return Err(PyValueError::new_err("资金观测无效或与当前执行冲突"));
-        }
-        self.0.sync_absolute(snapshot(cash.0, rows)?, cash.1);
-        Ok(())
+    fn disconnect(&mut self) {
+        self.0.disconnect();
     }
 
     #[setter]
     fn set_cash(&mut self, cash: (f64, f64)) -> PyResult<()> {
+        if !cash.0.is_finite() || !cash.1.is_finite() {
+            return Err(PyValueError::new_err("账户资金无效"));
+        }
         let live = self
             .0
             .live
@@ -273,6 +313,7 @@ impl PyLedger {
         self.0.forget_order(&key);
     }
 
+    #[pyo3(signature = (key, identity, fill, side, unit, *, t_plus_one=false))]
     fn trade(
         &mut self,
         key: Key,
@@ -280,6 +321,7 @@ impl PyLedger {
         fill: (f64, f64),
         side: Option<(bool, bool, Option<f64>)>,
         unit: Option<f64>,
+        t_plus_one: bool,
     ) -> bool {
         let side = side.map(|(long, opening, today)| {
             let offset = if opening {
@@ -293,7 +335,7 @@ impl PyLedger {
             };
             (sign(long), offset)
         });
-        self.0.trade(key, identity, fill, side, unit)
+        self.0.trade(key, identity, fill, side, unit, t_plus_one)
     }
 
     #[getter]
@@ -303,6 +345,10 @@ impl PyLedger {
             .iter()
             .flat_map(|live| live.book().legs.iter().map(|leg| leg.symbol.as_str()))
             .collect()
+    }
+
+    fn readable(&self, symbol: &str) -> bool {
+        self.valid() && !self.reconciling() && self.0.settled(Some(symbol))
     }
 
     /// 品种线程只等本品种的回报，阶段收尾要求整个账户对齐。

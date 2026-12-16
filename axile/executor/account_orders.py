@@ -11,8 +11,26 @@ from axile.common.serialization import copy_data
 from axile.executor.account_activity import AccountActivityBook
 from axile.executor.algorithms.utils.clock import clock_now_iso
 from axile.executor.constants.order_status import OrderStatus
-from axile.executor.models.unified_order import UnifiedOrder
+from axile.executor.models.unified_account_assets import Position, PositionDirection, UnifiedAccountAssets
+from axile.executor.models.unified_order import OrderDirection, TradeRecord, UnifiedOrder
 from axile.executor.order_observation import merge_order
+
+type FillSide = tuple[bool, bool, float | None]
+type ConfirmedFill = tuple[str, str, str, str, float, tuple[bool, bool]]
+
+
+def confirmed_fill(trade: TradeRecord, side: FillSide | None) -> ConfirmedFill:
+    """查询与回调使用同一个交易所、合约和成交编号。"""
+    if side is None:
+        raise ValueError("无法核对成交的持仓方向和开平")
+    return (
+        trade.symbol,
+        trade.order_id,
+        str(trade.extra.get("exchange_id") or ""),
+        trade.trade_id.strip(),
+        trade.trade_volume,
+        (side[0], side[1]),
+    )
 
 
 class AccountOrderBook:
@@ -22,6 +40,9 @@ class AccountOrderBook:
         from axile.server._native._simulation import AccountLedger
 
         self.ledger = AccountLedger()
+        self._assets: UnifiedAccountAssets | None = None
+        self._assets_revision = -1
+        self.execution: str | None = None
         self.activity = AccountActivityBook()
         self._lock = RLock()
         self._orders: OrderedDict[tuple[str, str], UnifiedOrder] = OrderedDict()
@@ -45,6 +66,109 @@ class AccountOrderBook:
             self.version += 1
             self._invalidated_at = self.version
 
+    def disconnect(self, message: str) -> None:
+        """旧连接的成交去重集合、挂单和资产基准不能跨连接复用。"""
+        with self._lock:
+            self.ledger.disconnect()
+            self._assets = None
+            self.execution = None
+            self._orders.clear()
+            self._terminal_keys.clear()
+            self._changed.clear()
+            self.complete, self.error = False, message
+            self.version += 1
+            self._invalidated_at = self._baseline_version = self.version
+
+    def trade(
+        self,
+        trade: TradeRecord,
+        side: tuple[bool, bool, float | None] | None,
+        unit: float | None,
+        *,
+        t_plus_one: bool = False,
+    ) -> bool:
+        """只在首次收到明细时通知算法，持仓更新在通知前完成。"""
+        identity = trade.trade_id.strip()
+        exchange = str(trade.extra.get("exchange_id") or "")
+        with self._lock:
+            if not identity or not trade.order_id:
+                self.ledger.invalidate()
+                return False
+            return self.ledger.trade(
+                (trade.symbol, trade.order_id),
+                (exchange, identity),
+                (trade.trade_volume, trade.trade_price),
+                side,
+                unit,
+                t_plus_one=t_plus_one,
+            )
+
+    def observe_assets(
+        self,
+        assets: UnifiedAccountAssets,
+        execution: str | None,
+        *,
+        revision: int,
+        rows: list[tuple],
+        confirmed: list[ConfirmedFill] | None,
+    ) -> UnifiedAccountAssets:
+        """SDK 查询跨越回报时丢弃整次观测，避免新仓配旧资金。"""
+        with self._lock:
+            if revision != self.ledger.revision or not self.ledger.sync(
+                (assets.total_asset, assets.available_cash), rows, confirmed=confirmed
+            ):
+                raise RuntimeError("账户查询与委托或成交回报未对齐，请重新读取账户")
+            return self.remember_assets(assets, execution)
+
+    def remember_assets(
+        self, assets: UnifiedAccountAssets, execution: str | None, *, revision: int | None = None
+    ) -> UnifiedAccountAssets:
+        """缓存原生字段供审计，柜台资金与可交易数量由账本给出。"""
+        with self._lock:
+            if not self.ledger.valid or self.ledger.reconciling or not self.ledger.settled:
+                raise RuntimeError("账户账本尚未核清，无法使用本次快照")
+            snapshot = copy_data(assets, deep=True)
+            if revision is not None and revision != self.ledger.revision:
+                raise RuntimeError("账户快照已被新回报更新，请重新读取账户")
+            self._assets = snapshot
+            self._assets_revision = self.ledger.revision if revision is None else revision
+            self.execution = execution
+            return assets
+
+    @property
+    def basis(self) -> UnifiedAccountAssets | None:
+        """估值只读取已安装的柜台元数据，持仓与成交仍由账本提供。"""
+        return self._assets
+
+    def read_assets(self, symbol: str | None = None) -> UnifiedAccountAssets:
+        """同一版本保留原生明细。成交后只返回仍然可信的持仓字段。"""
+        with self._lock:
+            rows = self.ledger.positions(symbol)
+            if self._assets is None or rows is None:
+                raise RuntimeError("账户持仓与成交尚未核清，禁止按旧快照执行")
+            if self._assets_revision == self.ledger.revision:
+                assets = copy_data(self._assets, deep=True)
+            else:
+                assets = copy_data(self._assets)
+                assets.extra = deepcopy(self._assets.extra)
+                assets.positions = [_position(row) for row in rows]
+                assets.market_value = None if rows else 0.0
+            assets.total_asset, assets.available_cash = self.ledger.cash
+            return assets
+
+    def refresh_cash(self, revision: int, total: float, available: float) -> UnifiedAccountAssets:
+        """阶段收尾只刷新资金。跨越委托或成交的资金查询不能配给新持仓。"""
+        with self._lock:
+            if revision != self.ledger.revision:
+                raise RuntimeError("资金查询期间委托或成交发生变化，请重新读取账户")
+            assets = self.read_assets()
+            self.ledger.cash = (total, available)
+            if self._assets_revision == revision:
+                self._assets_revision = self.ledger.revision
+            assets.total_asset, assets.available_cash = total, available
+            assets.update_time = clock_now_iso()
+            return assets
+
     def idle_version(self) -> int | None:
         """仅当已取得完整基线、所有委托均已终结时返回版本。"""
         with self._lock:
@@ -61,6 +185,10 @@ class AccountOrderBook:
         if order.status == OrderStatus.UNKNOWN:
             previous = self._orders.get((order.symbol, order.order_id))
             return previous is None or (not previous.is_completed() and order.filled_volume >= previous.filled_volume)
+        if closing is None and order.extra.get("offset") in {"CLOSE", "CLOSETODAY", "CLOSEYESTERDAY"}:
+            closing = order.direction == OrderDirection.SELL
+        if order.extra.get("channel_type") == "gm" and order.direction == OrderDirection.SELL:
+            closing = True
         return self.ledger.order(
             (order.symbol, order.order_id),
             order.volume,
@@ -199,3 +327,20 @@ class AccountOrderBook:
             del self._orders[key]
             self.ledger.forget_order(key)
             self._changed.pop(key, None)
+
+
+def _position(row: tuple) -> Position:
+    symbol, long, volume, today, cost, frozen = row
+    side = "long" if long else "short"
+    return Position(
+        symbol=symbol,
+        direction=PositionDirection.LONG if long else PositionDirection.SHORT,
+        volume=volume,
+        available_volume=max(0.0, volume - frozen),
+        market_value=None,
+        extra={
+            f"{side}_td": today,
+            f"{side}_yd": None if today is None else volume - today,
+            "position_attributes": {"today_volume": today, "position_cost": cost, "frozen": frozen},
+        },
+    )

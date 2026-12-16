@@ -63,6 +63,20 @@ class AbstractExecutorExecutionRuntimeHostMixin:
         if account_config is not None:
             executor._initialize_connection(account_config)
 
+    def trading_disconnected(self, reason: str) -> None:
+        """唤醒全部执行线程，并废弃此交易连接上的账本。"""
+        executor = _executor(self)
+        runtime = executor.get_active_execution_runtime()
+        if runtime is not None:
+            runtime.disconnect(reason)
+        executor.account_orders.disconnect(reason)
+
+    @property
+    def account_execution_id(self) -> str | None:
+        """资金链、预执行和规划共用的执行编号。"""
+        value = _executor(self).audit_context.get("execution_id")
+        return str(value) if value else None
+
     def set_trading_calendar(self, calendar: TradingCalendar | None) -> None:
         """绑定执行器使用的轻量交易日历。"""
         _executor(self)._trading_calendar = calendar
