@@ -29,9 +29,22 @@ const EXACT: &str = "COMMON.SIZING.EXACT";
 const SMALL: &str = "COMMON.SIZING.BELOW_MIN_QUANTITY";
 const ROUNDED: &str = "COMMON.SIZING.QUANTIZED";
 
+fn decimal(n: f64) -> LedgerResult<Decimal> {
+    n.to_string().parse().map_err(|_| invalid("价格或数量无效"))
+}
+
+pub(crate) fn below_notional(quantity: f64, price: f64, minimum: f64) -> LedgerResult<bool> {
+    if minimum == 0. {
+        return Ok(false);
+    }
+    let value = decimal(quantity)?
+        .checked_mul(decimal(price)?)
+        .ok_or_else(|| invalid("委托金额无效"))?;
+    Ok(value < decimal(minimum)?)
+}
+
 pub fn quantize(volume: f64, step: f64) -> LedgerResult<f64> {
     let error = || invalid("数量或数量步长无效");
-    let decimal = |n: f64| n.to_string().parse::<Decimal>().map_err(|_| error());
     let step = decimal(step)?;
     if step <= Decimal::ZERO {
         return Err(error());
@@ -77,7 +90,7 @@ impl Resident {
             *spec;
         let native_price = native.unwrap_or(price);
         let equity = self.cash().ok_or_else(|| invalid("缺少账户权益"))?.0;
-        let current = self.net(symbol)?;
+        let (current, long, short, ..) = self.position_quantities(symbol)?;
         if weight == 0. {
             return Ok((
                 equity,
@@ -158,19 +171,19 @@ impl Resident {
         };
         let mut unavailable = false;
         if kind == "linear" {
-            let net = current;
-            let delta = target - net;
+            let quantity = quantize((target - current).abs(), step.unwrap())?;
+            let changed = !crate::execution::same(target, current);
             unavailable = fixed && reason == SMALL;
-            if delta != 0. && notional.is_some_and(|m| delta.abs() * native_price < m) {
-                if net != 0. && net * target >= 0. && target.abs() < net.abs() {
+            if changed && below_notional(quantity, native_price, notional.unwrap_or_default())? {
+                if (-short..=long).contains(&target) {
                     reason = "PURE_REDUCE_BELOW_MIN_NOTIONAL";
                 } else {
-                    target = net;
+                    target = current;
                     unavailable = fixed;
                     reason = "BELOW_MIN_NOTIONAL";
                 }
             }
-            if fixed && delta != 0. && minimum.is_some_and(|m| delta.abs() < m - 1e-12) {
+            if fixed && changed && minimum.is_some_and(|m| quantity < m) {
                 unavailable = true;
                 reason = SMALL;
             }

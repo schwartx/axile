@@ -26,7 +26,7 @@ pub type Summary = (
     Option<String>,
     Option<String>,
 );
-const CLOSED: &str = "COMMON.SESSION.CLOSED";
+pub(super) const CLOSED: &str = "COMMON.SESSION.CLOSED";
 
 fn reason(row: &ResultRow) -> Option<&str> {
     row.3.as_ref().map(|r| r.0.as_str())

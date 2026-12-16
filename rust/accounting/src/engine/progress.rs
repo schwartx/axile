@@ -333,8 +333,15 @@ impl Driver {
     }
 
     fn open(&mut self, book: &Resident) {
+        // 未能定量的持仓不会创建减仓任务。除按交易时段隔离的品种外，不能假定它无需减仓。
+        let unplanned = self.rejections.iter().any(|(symbol, _, code, ..)| {
+            code != results::CLOSED
+                && !book
+                    .position_quantities(symbol)
+                    .is_ok_and(|p| p.1 == 0. && p.2 == 0.)
+        });
         let failed = self.jobs.iter().any(|j| j.error.is_some() || j.resting);
-        if failed || self.refresh_error.is_some() || !book.ready_for_opening() {
+        if unplanned || failed || self.refresh_error.is_some() || !book.ready_for_opening() {
             self.block(Failure::blocked(
                 "COMMON.POSITION.UNCONFIRMED",
                 "减仓未完成或持仓尚未核清，已阻断后续开仓",

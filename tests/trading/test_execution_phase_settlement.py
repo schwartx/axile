@@ -102,6 +102,17 @@ def test_unsettled_reduction_blocks_opening(monkeypatch, fault):
     assert output.symbol_results[BUY].status == ExecutionStatus.BLOCKED
 
 
+def test_missing_reduction_quote_blocks_opening():
+    """持仓无法定量时不会创建减仓任务，不能把空的减仓队列当作已完成。"""
+    e = engine([assets(sell=900)])
+    quotes = e._owner.get_market_data([BUY])
+    e._owner.get_market_data = Mock(return_value=quotes)
+    output = e.run(inputs(e))
+    assert output.symbol_results[BUY].reason_code == "COMMON.POSITION.UNCONFIRMED"
+    assert output.symbol_results[SELL].reason_code == "COMMON.SIZING.MISSING_MARKET_DATA"
+    assert output.symbol_results[BUY].status == ExecutionStatus.BLOCKED
+
+
 def test_reverse_closes_before_replanning_with_new_equity():
     held = _assets(positions=[(SELL, 5, PositionDirection.LONG)])
     flat = _assets(total_asset=2000)

@@ -648,7 +648,9 @@ impl Job {
                             "委托量小于交易所最小数量",
                         ));
                     }
-                    if !closing && price * quantity + 1e-9 < self.rules.min_notional {
+                    if !closing
+                        && crate::sizing::below_notional(quantity, price, self.rules.min_notional)?
+                    {
                         return Err(Failure::blocked(
                             "COMMON.SIZING.BELOW_MIN_NOTIONAL",
                             "委托金额小于最小名义金额",

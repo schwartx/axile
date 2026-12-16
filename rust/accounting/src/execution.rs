@@ -126,20 +126,17 @@ pub(crate) fn confirmed_position<'a>(
     expected.is_finite().then_some(expected)
 }
 
-fn classify(current: f64, target: f64) -> Dispatch {
+fn classify(current: f64, long: f64, short: f64, target: f64) -> Dispatch {
     if same(current, target) {
-        (None, false, true)
-    } else if same(current, 0.) {
-        (None, !same(target, 0.), false)
-    } else if same(target, 0.) {
-        (Some(0.), false, false)
-    } else if current.signum() != target.signum() {
-        (Some(0.), true, false)
-    } else if target.abs() < current.abs() {
-        (Some(target), false, false)
-    } else {
-        (None, true, false)
+        return (None, false, true);
     }
+    // 只平现有另一侧即可到达的净仓区间。超出部分须在减仓核清后再开仓。
+    let reduced = target.clamp(-short, long);
+    (
+        (!same(current, reduced)).then_some(reduced),
+        !same(reduced, target),
+        false,
+    )
 }
 
 impl Resident {
@@ -174,7 +171,7 @@ impl Resident {
             let flat = long == 0. && short == 0.;
             ((!flat).then_some(0.), false, flat)
         } else {
-            classify(current, target)
+            classify(current, long, short, target)
         };
         let task = self.session.execution.symbols.entry(symbol).or_default();
         task.baseline = current;
@@ -185,21 +182,21 @@ impl Resident {
     }
 
     pub(crate) fn reduction(&mut self, symbol: &str, target: f64) -> LedgerResult<&'static str> {
-        let (current, _, _, long, short) = self.position_quantities(symbol)?;
+        let (current, long, short, free_long, free_short) = self.position_quantities(symbol)?;
         if same(current, target) {
             return Ok("done");
         }
         let delta = target - current;
-        if current * delta >= 0. {
+        if (target > long && !same(target, long)) || (target < -short && !same(target, -short)) {
             return Ok("changed");
         }
-        let available = if current > 0. { long } else { short };
+        let available = if delta < 0. { free_long } else { free_short };
         if available <= 0. {
             return Ok("frozen");
         }
-        let qty = delta.abs().min(current.abs()).min(available);
+        let qty = delta.abs().min(available);
         let task = self.session.execution.symbols.get_mut(symbol).unwrap();
-        if qty < delta.abs() {
+        if !same(qty, delta.abs()) {
             task.reduction_goal = Some(target);
             task.phase_target = Some(current + delta.signum() * qty);
         }
