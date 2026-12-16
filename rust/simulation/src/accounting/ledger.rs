@@ -382,13 +382,13 @@ impl PyLedger {
 
     /// 同一次借用读取净仓、多空与可平量，不要求股票或钱包提供今昨仓。
     fn position_quantities(&self, symbol: &str) -> PyResult<(f64, f64, f64, f64, f64)> {
-        let book = self
+        let legs = self
             .0
-            .readable_book(Some(symbol))
+            .readable_legs(Some(symbol))
             .ok_or_else(|| PyRuntimeError::new_err(format!("{symbol}: 账户持仓与成交尚未核清")))?;
         let (mut long, mut short, mut free_long, mut free_short) = (0., 0., 0., 0.);
-        for leg in &book.legs {
-            if leg.symbol != symbol || leg.position.qty == 0. {
+        for leg in legs {
+            if leg.position.qty == 0. {
                 continue;
             }
             let qty = leg.position.qty;
@@ -404,14 +404,12 @@ impl PyLedger {
         Ok((long - short, long, short, free_long, free_short))
     }
 
-    /// 品种线程只等本品种的回报，阶段收尾要求整个账户对齐。
+    /// 品种线程只核对并返回本品种，阶段收尾读取整个账户。
     #[pyo3(signature = (symbol=None))]
     fn positions(&self, symbol: Option<&str>) -> Option<Vec<PositionRow<'_>>> {
         Some(
             self.0
-                .readable_book(symbol)?
-                .legs
-                .iter()
+                .readable_legs(symbol)?
                 .filter(|leg| leg.position.qty > 0.)
                 .map(|leg| {
                     let p = &leg.position;

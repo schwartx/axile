@@ -1,5 +1,6 @@
 //! 以已核对的柜台快照为基准，逐笔记账。成交与估值分离，只有读者调用 mark。
 use crate::{equity, AccountLedger, Holding, Leg, Mark, Offset};
+use std::collections::HashMap;
 
 #[derive(Clone, Copy, PartialEq)]
 pub struct Market {
@@ -30,6 +31,7 @@ pub(crate) struct Cached {
 pub struct LiveLedger {
     pub cash: (f64, f64),
     pub(crate) book: AccountLedger,
+    by_symbol: HashMap<String, Vec<usize>>,
     pub(crate) wallet: crate::wallet::Wallet,
     // 平仓委托可能先于建仓明细到达。
     frozen: Vec<(String, i8, f64)>,
@@ -43,6 +45,7 @@ impl LiveLedger {
     pub fn new(book: AccountLedger, available: f64, traded: Option<f64>) -> Self {
         Self {
             cash: (book.balance, available),
+            by_symbol: Self::index(&book),
             book,
             wallet: Default::default(),
             frozen: Vec::new(),
@@ -55,6 +58,7 @@ impl LiveLedger {
     /// 复用账户会话，换基准时清除旧持仓顺序对应的估值和冻结增量。
     pub(crate) fn rebase(&mut self, book: AccountLedger, available: f64, traded: Option<f64>) {
         self.cash = (book.balance, available);
+        self.by_symbol = Self::index(&book);
         self.book = book;
         self.traded = traded;
         self.projected = false;
@@ -66,16 +70,56 @@ impl LiveLedger {
         &self.book
     }
 
-    pub(crate) fn frozen(&self, symbol: &str, sign: i8) -> f64 {
-        self.book
-            .legs
+    fn index(book: &AccountLedger) -> HashMap<String, Vec<usize>> {
+        let mut index = HashMap::<String, Vec<usize>>::new();
+        for (i, leg) in book.legs.iter().enumerate() {
+            index.entry(leg.symbol.clone()).or_default().push(i);
+        }
+        index
+    }
+
+    pub(crate) fn indices(&self, symbol: &str) -> &[usize] {
+        self.by_symbol.get(symbol).map_or(&[], Vec::as_slice)
+    }
+
+    pub(crate) fn index_last(&mut self) {
+        let i = self.book.legs.len() - 1;
+        self.by_symbol
+            .entry(self.book.legs[i].symbol.clone())
+            .or_default()
+            .push(i);
+    }
+
+    pub(crate) fn remove_leg(&mut self, i: usize) {
+        let removed = self.book.legs.swap_remove(i);
+        let indices = self.by_symbol.get_mut(&removed.symbol).unwrap();
+        indices.retain(|&j| j != i);
+        if indices.is_empty() {
+            self.by_symbol.remove(&removed.symbol);
+        }
+        // swap_remove 将末尾持仓移到 i，同品种的下标仍按账本顺序排列。
+        if let Some(moved) = self.book.legs.get(i) {
+            let indices = self.by_symbol.get_mut(&moved.symbol).unwrap();
+            *indices.last_mut().unwrap() = i;
+            indices.sort_unstable();
+        }
+    }
+
+    fn side_index(&self, symbol: &str, sign: i8) -> Option<usize> {
+        self.indices(symbol)
             .iter()
-            .find(|l| l.symbol == symbol && l.sign == sign)
-            .map_or(0., |l| l.data.frozen_volume())
+            .copied()
+            .find(|&i| self.book.legs[i].sign == sign)
+    }
+
+    pub(crate) fn frozen(&self, symbol: &str, sign: i8) -> f64 {
+        self.side_index(symbol, sign)
+            .map_or(0., |i| self.book.legs[i].data.frozen_volume())
     }
 
     pub fn freeze(&mut self, symbol: &str, sign: i8, change: f64) {
-        if let Some(index) = self.book.freeze(symbol, sign, change) {
+        if let Some(index) = self.side_index(symbol, sign) {
+            self.book.legs[index].data.frozen_change += change;
             if let Some(row) = self.cache.get_mut(index) {
                 row.changed = true;
             }
@@ -104,7 +148,12 @@ impl LiveLedger {
         offset: Offset,
         unit: Option<f64>,
     ) -> bool {
-        if !self.book.apply(symbol, sign, qty, price, offset, unit) {
+        let len = self.book.legs.len();
+        let applied = self.book.apply(symbol, sign, qty, price, offset, unit);
+        if self.book.legs.len() != len {
+            self.index_last();
+        }
+        if !applied {
             return false;
         }
         if let Some(i) = self.pending_freeze(symbol, sign) {
@@ -114,21 +163,20 @@ impl LiveLedger {
         // 新开反向仓继承另一方向已经收到的行情。
         if !self.cache.is_empty() && self.cache.len() < self.book.legs.len() {
             let market = self
-                .book
-                .legs
+                .indices(symbol)
                 .iter()
-                .zip(&self.cache)
-                .find(|(leg, _)| leg.symbol == symbol)
-                .map(|(_, row)| row.market)
+                .find_map(|&i| self.cache.get(i).map(|row| row.market))
                 .unwrap_or_default();
             self.cache.push(Cached {
                 market,
                 ..Cached::default()
             });
         }
-        for (leg, row) in self.book.legs.iter().zip(&mut self.cache) {
-            if leg.symbol == symbol && (leg.sign == sign || unit.is_some()) {
-                row.mark = None;
+        for &i in &self.by_symbol[symbol] {
+            if self.book.legs[i].sign == sign || unit.is_some() {
+                if let Some(row) = self.cache.get_mut(i) {
+                    row.mark = None;
+                }
             }
         }
         self.projected = true;
@@ -148,15 +196,17 @@ impl LiveLedger {
 
     pub fn update(&mut self, symbol: &str, market: Market) {
         self.prepare();
-        for (leg, row) in self.book.legs.iter().zip(&mut self.cache) {
-            if leg.symbol == symbol {
-                if row.market != market {
-                    row.market = market;
-                    row.mark = None;
-                }
-                // 价格相同也可能需要展示新的行情时间。
-                row.changed = true;
+        let Some(indices) = self.by_symbol.get(symbol) else {
+            return;
+        };
+        for &i in indices {
+            let row = &mut self.cache[i];
+            if row.market != market {
+                row.market = market;
+                row.mark = None;
             }
+            // 价格相同也可能需要展示新的行情时间。
+            row.changed = true;
         }
     }
 

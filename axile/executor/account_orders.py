@@ -56,7 +56,7 @@ class AccountOrderBook:
         self._assets: UnifiedAccountAssets | None = None
         self._assets_revision = -1
         self._positions_revision = -1
-        self._positions: list[Position] = []
+        self._positions: dict[str | None, list[Position]] = {}
         self.execution: str | None = None
         self.interruption: str | None = None
         self._wake_execution = wake_execution
@@ -155,7 +155,7 @@ class AccountOrderBook:
         with self._lock:
             self.ledger.disconnect()
             self._assets = None
-            self._positions = []
+            self._positions.clear()
             self.end_execution()
             self._orders.clear()
             self._terminal_keys.clear()
@@ -234,6 +234,9 @@ class AccountOrderBook:
         if revision is not None and revision != self.ledger.revision:
             raise RuntimeError("账户快照已被新回报更新，请重新读取账户")
         self._assets = snapshot
+        self._positions = {None: snapshot.positions}
+        for pos in snapshot.positions:
+            self._positions.setdefault(pos.symbol, []).append(pos)
         self._assets_revision = self.ledger.revision if revision is None else revision
         self.execution = execution
         return assets
@@ -266,7 +269,7 @@ class AccountOrderBook:
             return PositionQuantities(*self.ledger.position_quantities(symbol))
 
     def read_assets(self, symbol: str | None = None, *, execution: str | None = None) -> UnifiedAccountAssets:
-        """同一版本保留原生明细。成交后只返回仍然可信的持仓字段。"""
+        """资金按整户返回，持仓和市值按指定品种返回；省略品种时读取整户。"""
         with self._lock:
             if execution is not None:
                 self.require_execution(execution)
@@ -275,26 +278,30 @@ class AccountOrderBook:
             basis = self._assets
             revision = self.ledger.revision
             current = self._assets_revision == revision
-            rebuild = not current and self._positions_revision != revision
+            if not current and self._positions_revision != revision:
+                self._positions.clear()
+                self._positions_revision = revision
+            rebuild = not current and symbol not in self._positions
             rows = self.ledger.positions(symbol) if rebuild else None
             readable = rows is not None if rebuild else self.ledger.readable(symbol)
             if basis is None or not readable:
                 raise RuntimeError("账户持仓与成交尚未核清，禁止按旧快照执行")
             if rows is not None:
-                self._positions = [_position(row) for row in rows]
-                self._positions_revision = revision
-            positions = basis.positions if current else self._positions
+                self._positions[symbol] = [_position(row) for row in rows]
+            positions = self._positions.get(symbol, ())
             total, available = self.ledger.cash
 
-        # 缓存只整批替换，锁外复制可变字段，避免调用方修改共享持仓。
-        return replace(
+        # 缓存中的持仓列表不原地修改，可在锁外复制。
+        assets = replace(
             basis,
             total_asset=total,
             available_cash=available,
-            market_value=basis.market_value if current else (None if positions else 0.0),
             extra=deepcopy(basis.extra),
             positions=[_copy_position(pos, current) for pos in positions],
         )
+        if symbol is not None or not current:
+            assets.market_value = assets.get_total_position_value()
+        return assets
 
     def refresh_cash(self, revision: int, total: float, available: float) -> UnifiedAccountAssets:
         """阶段收尾只刷新资金。跨越委托或成交的资金查询不能配给新持仓。"""
