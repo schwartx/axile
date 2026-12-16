@@ -150,6 +150,11 @@ class ExecutionSession:
         """只有在原生发送点校验和定价的执行器才能接收延后报价。"""
         return getattr(self._owner, "supports_quote_at_send", False) is True
 
+    def _check_submission(self) -> None:
+        if self.ledger is not None:
+            self._owner.account_orders.require_execution(self._account_execution)
+            self._owner.account_orders.check_submission(self.symbol)
+
     def place_order(
         self,
         direction: OrderDirection,
@@ -181,9 +186,7 @@ class ExecutionSession:
         if quote_price is not None:
             if not self.supports_quote_at_send or order_type != OrderType.LIMIT:
                 raise ValueError("当前执行器或订单类型不支持发送前定价")
-            if self.ledger is not None:
-                self._owner.account_orders.require_execution(self._account_execution)
-                self._owner.account_orders.check_submission(self.symbol)
+            self._check_submission()
             with order_submission_context(self.audit_context):
                 return self._owner.place_order(
                     self.symbol, direction, order_type, volume, quote_price=quote_price, **kwargs
@@ -199,9 +202,7 @@ class ExecutionSession:
             # SDK 线程只检查终止状态，清理工作留给执行线程。
             if runtime is not None:
                 runtime.handle_termination_checkpoint(self.symbol)
-            if self.ledger is not None:
-                self._owner.account_orders.require_execution(self._account_execution)
-                self._owner.account_orders.check_submission(self.symbol)
+            self._check_submission()
             self._require_market_data(quote, purpose=purpose)
 
         validate()

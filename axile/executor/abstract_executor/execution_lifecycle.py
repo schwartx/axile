@@ -214,14 +214,14 @@ class AbstractExecutorExecutionLifecycleMixin(AbstractExecutorExecutionRuntimeFa
         if timeout is not None:
             # 收尾不加入可能无时间上限的共享查询。
             return self._fetch_execution_pending_orders(symbol, deadline=clock_monotonic() + timeout)
-        return cast("list[UnifiedOrder]", executor.require_execution_runtime().get_pending_orders_for_execution(symbol))
+        return executor.require_execution_runtime().get_pending_orders_for_execution(symbol)
 
     def _query_trades_for_execution(self, symbol: str, order_id: str) -> list[TradeRecord]:
         """execution-internal 成交查询入口."""
         executor = _executor(self)
         symbol = executor._normalize_symbol(symbol)
         runtime = executor.require_execution_runtime()
-        trades = cast("list[TradeRecord]", runtime.query_trades_for_execution(symbol, order_id))
+        trades = runtime.query_trades_for_execution(symbol, order_id)
         runtime.handle_termination_checkpoint(symbol)
         for trade in trades:
             if executor.record_trade(trade):

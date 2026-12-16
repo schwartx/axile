@@ -152,10 +152,6 @@ impl Position {
         Some(self.yesterday?.value(unit) / (qty * unit))
     }
 
-    pub fn has_reference(&self) -> bool {
-        self.reference.is_some()
-    }
-
     #[inline]
     pub fn change(&self, sign: i8, price: f64, unit: f64) -> Option<f64> {
         Some(pnl(

@@ -9,7 +9,6 @@ Notes
 
 from __future__ import annotations
 
-from _thread import RLock as RLockType
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
@@ -386,16 +385,6 @@ class AccountControlGuard:
             等待轮询期间反复调用的检查函数；参数为当前 symbol。
         """
         self._termination_checkpoint = callback
-
-    def share_group_timestamps(self, timestamps: dict[GroupRecentKey, int], lock: RLockType) -> None:
-        """同一物理会话的独立任务共用发送间隔，不共用审计事件。"""
-        with self._state_lock, lock:
-            if self._quota_state is not None:
-                raise ValueError("已共享完整额度状态，不能改为仅共享发送间隔")
-            for key, value in self._recent_group_allowed_at.items():
-                timestamps[key] = max(timestamps.get(key, value), value)
-            self._recent_group_allowed_at = timestamps
-            self._state_lock = lock
 
     def share_quota_state(self, state: AccountControlQuotaState) -> None:
         """首个操作前绑定账户额度；计数及调度共享，审计身份和落库增量保持独立。"""

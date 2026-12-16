@@ -2016,21 +2016,23 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
                 raise CtpRequestError("柜台持仓与本地逐笔成交不符，已阻断本次下单")
             return self.account_orders.remember_assets(assets, execution)
 
+    def _require_execution_ledger(self, execution: str | None) -> None:
+        self._require_session_ready()
+        if not execution or self.account_orders.execution != execution or not self.ledger.valid:
+            raise CtpSessionRecoveryRequired("本轮持仓账本不可用，请重新执行")
+
     @override
     def read_execution_assets(
         self, execution: str | None, symbol: str | None = None, *, refresh_cash: bool = False
     ) -> UnifiedAccountAssets:
         """柜台身份和交易日由 CTP 核对，持仓与资金由公共账本读取。"""
-        self._require_session_ready()
-        if not execution or self.account_orders.execution != execution or not self.ledger.valid:
-            raise CtpSessionRecoveryRequired("本轮持仓账本不可用，请重新执行")
+        if refresh_cash:
+            self._require_execution_ledger(execution)
         revision = self.ledger.revision
         account = cast(Any, self._query_cash()[-1]) if refresh_cash else None
         book = self.account_orders
         with self._lock:
-            self._require_session_ready()
-            if self.account_orders.execution != execution:
-                raise CtpSessionRecoveryRequired("执行已切换，禁止读取其他轮次的持仓")
+            self._require_execution_ledger(execution)
             if self._restored_submissions or self._unassociated_trades or self._ambiguous_exchange_orders:
                 self.ledger.invalidate()
                 raise CtpSessionRecoveryRequired("本轮委托或成交身份未核清，已停止执行并要求重新核对")

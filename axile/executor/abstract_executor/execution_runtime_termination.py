@@ -65,15 +65,3 @@ class AbstractExecutorExecutionTerminationFacadeMixin:
         if controller is None:
             return None
         return controller.mode()
-
-    def _get_termination_reason(self) -> str | None:
-        """读取当前 terminate 原因。"""
-        executor = _executor(self)
-        runtime = executor.get_active_execution_runtime()
-        if runtime is not None:
-            return runtime.get_termination_reason()
-        executor._ensure_runtime_host()
-        controller = executor._runtime_bindings.termination_controller
-        if controller is None:
-            return None
-        return controller.reason()

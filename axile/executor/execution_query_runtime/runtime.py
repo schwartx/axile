@@ -230,17 +230,6 @@ class ExecutionQueryRuntime:
 
             self._invalidated_trade_orders.add((symbol, order_id))
 
-    def invalidate_all(self) -> None:
-        """清除当前 execution 内部已缓存的所有快照."""
-        with self._lock:
-            self._orders_invalidation_version += 1
-            self._trades_invalidation_version += 1
-            self._snapshot_cache.clear()
-            self._snapshot_cached_at.clear()
-            self._invalidated_order_symbols.clear()
-            self._invalidated_trade_symbols.clear()
-            self._invalidated_trade_orders.clear()
-
     def apply_pending_order_update(self, order: UnifiedOrder) -> None:
         """
         将最新订单状态 patch 到已缓存的 pending-orders 快照.

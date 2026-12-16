@@ -88,20 +88,6 @@ def _coerce_object_dict(value: object) -> ObjectDict:
     return {str(key): item for key, item in value.items()}
 
 
-def _coerce_int(value: object) -> int | None:
-    """将常见整型输入安全收敛为 `int`."""
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, int):
-        return value
-    if isinstance(value, str):
-        try:
-            return int(value)
-        except ValueError:
-            return None
-    return None
-
-
 def _derive_dispatch_status(symbol_results: dict[str, AlgorithmResult]) -> ExecutionStatus:
     """根据按品种结果推导本次执行的整体状态.
 

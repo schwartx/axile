@@ -224,54 +224,6 @@ class AccountControlRegistry:
         """
         return self._groups.get(key)
 
-    def require_operation(self, key: str) -> RegisteredAccountControlOperation:
-        """
-        获取指定操作定义，未注册时抛出异常.
-
-        Parameters
-        ----------
-        key : str
-            操作唯一键。
-
-        Returns
-        -------
-        RegisteredAccountControlOperation
-            已注册的操作定义。
-
-        Raises
-        ------
-        ValueError
-            未找到对应操作键时抛出。
-        """
-        operation = self.get_operation(key)
-        if operation is None:
-            raise ValueError(f"未注册的 operation key: {key}")
-        return operation
-
-    def require_group(self, key: str) -> RegisteredThrottleGroup:
-        """
-        获取指定节流组定义，未注册时抛出异常.
-
-        Parameters
-        ----------
-        key : str
-            节流组唯一键。
-
-        Returns
-        -------
-        RegisteredThrottleGroup
-            已注册的节流组定义。
-
-        Raises
-        ------
-        ValueError
-            未找到对应组键时抛出。
-        """
-        group = self.get_group(key)
-        if group is None:
-            raise ValueError(f"未注册的 group key: {key}")
-        return group
-
     def _sync_native(self) -> None:
         """仅发布默认注册表的声明，独立测试注册表不影响运行时。"""
         native = sys.modules.get("axile.server._native._core")

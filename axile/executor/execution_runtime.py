@@ -320,11 +320,6 @@ class ExecutionRuntime:
         active = self._current_termination()
         return None if active is None else active.mode
 
-    def get_termination_reason(self) -> str | None:
-        """读取当前 terminate 原因."""
-        active = self._current_termination()
-        return None if active is None else active.reason
-
     def report_progress(self, phase: str) -> None:
         """报告当前阶段；观测失败不能改变执行结果。"""
         observer = self.bindings.progress_observer

@@ -137,28 +137,3 @@ class AccountControlRecentAllowedSnapshot:
 
         key = (symbol, operation)
         self.symbol_timestamps[key] = max(self.symbol_timestamps.get(key, occurred_at_ms), occurred_at_ms)
-
-    def get_last_allowed_at_ms(
-        self,
-        operation: str,
-        *,
-        symbol: str | None = None,
-    ) -> int | None:
-        """
-        获取最近一次放行时间.
-
-        Parameters
-        ----------
-        operation : str
-            对应的操作键。
-        symbol : str | None, optional
-            标的代码；为空时查询账户级记录。
-
-        Returns
-        -------
-        int | None
-            最近一次放行的毫秒时间戳；未命中时返回 ``None``。
-        """
-        if symbol is None:
-            return self.account_timestamps.get((operation,))
-        return self.symbol_timestamps.get((symbol, operation))

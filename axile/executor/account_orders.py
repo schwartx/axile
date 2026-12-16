@@ -182,6 +182,13 @@ class AccountOrderBook:
                 self._external((trade.symbol, trade.order_id))
             return delivered
 
+    @contextmanager
+    def _snapshot_update(self) -> Iterator[None]:
+        with self._lock:
+            if self.execution is not None:
+                raise AccountRevisionChanged("执行期间禁止覆盖账户持仓基准")
+            yield
+
     def observe_assets(
         self,
         assets: UnifiedAccountAssets,
@@ -192,31 +199,32 @@ class AccountOrderBook:
         confirmed: list[ConfirmedFill] | None,
     ) -> UnifiedAccountAssets:
         """SDK 查询跨越回报时丢弃整次观测，避免新仓配旧资金。"""
-        with self._lock:
-            if self.execution is not None:
-                raise AccountRevisionChanged("执行期间禁止覆盖账户持仓基准")
+        with self._snapshot_update():
             if revision != self.ledger.revision or not self.ledger.sync(
                 (assets.total_asset, assets.available_cash), rows, confirmed=confirmed
             ):
                 raise RuntimeError("账户查询与委托或成交回报未对齐，请重新读取账户")
-            return self.remember_assets(assets, execution)
+            return self._remember_assets(assets, execution, None)
 
     def remember_assets(
         self, assets: UnifiedAccountAssets, execution: str | None, *, revision: int | None = None
     ) -> UnifiedAccountAssets:
         """缓存原生字段供审计，柜台资金与可交易数量由账本给出。"""
-        with self._lock:
-            if self.execution is not None:
-                raise AccountRevisionChanged("执行期间禁止覆盖账户持仓基准")
-            if not self.ledger.readable():
-                raise RuntimeError("账户账本尚未核清，无法使用本次快照")
-            snapshot = copy_data(assets, deep=True)
-            if revision is not None and revision != self.ledger.revision:
-                raise RuntimeError("账户快照已被新回报更新，请重新读取账户")
-            self._assets = snapshot
-            self._assets_revision = self.ledger.revision if revision is None else revision
-            self.execution = execution
-            return assets
+        with self._snapshot_update():
+            return self._remember_assets(assets, execution, revision)
+
+    def _remember_assets(
+        self, assets: UnifiedAccountAssets, execution: str | None, revision: int | None
+    ) -> UnifiedAccountAssets:
+        if not self.ledger.readable():
+            raise RuntimeError("账户账本尚未核清，无法使用本次快照")
+        snapshot = copy_data(assets, deep=True)
+        if revision is not None and revision != self.ledger.revision:
+            raise RuntimeError("账户快照已被新回报更新，请重新读取账户")
+        self._assets = snapshot
+        self._assets_revision = self.ledger.revision if revision is None else revision
+        self.execution = execution
+        return assets
 
     @property
     def basis(self) -> UnifiedAccountAssets | None:
