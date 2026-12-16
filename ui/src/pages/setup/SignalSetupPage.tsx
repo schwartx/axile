@@ -15,7 +15,7 @@ import { defaultTimerEditorState, describeCron, timerEditorError, timerStateToCr
 import { flowOf } from '@/features/setup/steps'
 import { TimerEditor, type TimerEditorState } from '@/features/setup/TimerEditor'
 import { WizardHeading, WizardNav, WizardPage, WizardTimerPage } from '@/features/setup/WizardNav'
-import { useLiveConnection } from '@/stores/liveConnection'
+import { preferredSignalAccount } from '@/features/signal/signalAccountSources'
 import { SignalAssetsSetup } from '@/features/signal/SignalAssetsSetup'
 import { SignalLeverageFields } from '@/features/signal/SignalLeverageFields'
 import { SignalNotificationSetup, type SignalNotificationMode } from '@/features/signal/SignalNotificationSetup'
@@ -26,17 +26,6 @@ import { createAccount } from '@/lib/api/accounts'
 import { useRemountFade } from '@/lib/viewTransition'
 import { useChannelCatalogStore } from '@/stores/channels'
 import { useDomainStore } from '@/stores/domain'
-
-/** 只在创建时确定默认来源，连接变化不会偷偷切换已保存的账户。 */
-function preferredSignalAccount(channel: string) {
-  const options = useDomainStore.getState().accounts?.filter(item => !item.archived_at && item.trade_channel === channel) ?? []
-  const { connected, frames } = useLiveConnection.getState()
-  const ready = connected && options.find(item => {
-    const frame = frames[item.account_id]
-    return frame?.status === 'ready' && frame.worker_alive !== false
-  })
-  return (ready || options.find(item => item.is_started) || options[0])?.account_id ?? null
-}
 
 export function SignalSetupPage() {
   const navigate = useNavigate()

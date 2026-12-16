@@ -6,7 +6,9 @@ import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { StatementProgress } from '@/components/ui/StatementProgress'
 import { StepperNumberInput } from '@/components/ui/StepperNumberInput'
 import { ApiError, apiGet, apiSend } from '@/lib/api/client'
+import { useDomainStore } from '@/stores/domain'
 import { SignalAccountPicker } from './SignalAccountPicker'
+import { preferredSignalAccount } from './signalAccountSources'
 
 const path = '/instrument-catalog/product-rules'
 const rates = { long: '多头保证金', short: '空头保证金', open: '开仓手续费', close: '平仓手续费', close_today: '平今手续费' }
@@ -38,12 +40,16 @@ function RulesDialog({ close }: { close: () => void }) {
   const [busy, setBusy] = useState(false)
   const cancelRequested = useRef(false)
   const [stopping, setStopping] = useState(false)
-  const [downloadIndex, setDownloadIndex] = useState<number | null>(null)
+  const [progress, setProgress] = useState<{ name: string; done: number; total: number } | null>(null)
   const [status, setStatus] = useState('')
   const [errors, setErrors] = useState<string[]>([])
   const [editing, setEditing] = useState(false)
   const [downloadingPanel, setDownloadingPanel] = useState(false)
   const [loadError, setLoadError] = useState<unknown>(null)
+  const accounts = useDomainStore(state => state.accounts)
+  useEffect(() => {
+    if (downloadingPanel && accounts && account === null) setAccount(preferredSignalAccount('ctp'))
+  }, [downloadingPanel, accounts, account])
   const [retry, setRetry] = useState(0)
   useEffect(() => {
     setLoadError(null)
@@ -59,7 +65,8 @@ function RulesDialog({ close }: { close: () => void }) {
   const current = rules[code]
   const value = (key: string) => draft[key] ?? String(current?.values[key] ?? '')
   const complete = fields.every(key => value(key).trim() && Number.isFinite(Number(value(key))))
-  async function download() {
+  const missing = products.filter(product => !rules[product.code])
+  async function download(batch: Product[]) {
     setBusy(true)
     setErrors([])
     setDraft({})
@@ -67,9 +74,9 @@ function RulesDialog({ close }: { close: () => void }) {
     setStopping(false)
     let count = 0
     let processed = 0
-    for (const [i, product] of products.entries()) {
+    for (const [i, product] of batch.entries()) {
       if (cancelRequested.current) break
-      setDownloadIndex(i)
+      setProgress({ name: product.name, done: i, total: batch.length })
       try {
         const rule = await apiSend<Rule>('POST', `${path}/${product.code}/download?account_id=${account}`)
         setRules(old => ({ ...old, [product.code]: rule }))
@@ -78,8 +85,8 @@ function RulesDialog({ close }: { close: () => void }) {
       processed++
     }
     setBusy(false)
-    setDownloadIndex(null)
-    const result = processed < products.length ? `已取消 · 剩余 ${products.length - processed} 个未下载` : '下载完成'
+    setProgress(null)
+    const result = processed < batch.length ? `已取消 · 剩余 ${batch.length - processed} 个未下载` : '下载完成'
     setStatus(`${result} · 已更新 ${count} 个品种${count < processed ? ` · 失败 ${processed - count} 个` : ''}`)
   }
   async function save() {
@@ -108,7 +115,7 @@ function RulesDialog({ close }: { close: () => void }) {
       ariaLabel={label} step={step} value={raw} displayValue={Number.isFinite(parsed) ? parsed : undefined} disabled={busy} stepButtonTabIndex={-1}
       onChange={next => setDraft({ ...draft, [key]: next })} /></div>
   }
-  const footer = ready && downloadIndex === null && <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line px-5 py-3 text-[13px]">
+  const footer = ready && !progress && <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line px-5 py-3 text-[13px]">
     <span role="status" className="text-ink-2">{status || (dirty ? '有未保存的修改' : `已配置 ${Object.keys(rules).length} / ${products.length} 个品种`)}</span>
     {editing ? <div className="flex gap-2">
       <button type="button" className={catalogButton} disabled={busy} onClick={cancelEdit}>取消</button>
@@ -130,23 +137,28 @@ function RulesDialog({ close }: { close: () => void }) {
         </div>
         <div className={`grid transition-[grid-template-rows] duration-200 motion-reduce:transition-none ${downloadingPanel ? 'grid-rows-[1fr]' : 'grid-rows-[0fr] !mt-0'}`} inert={!downloadingPanel}>
           <div className="min-h-0 overflow-hidden"><div className="space-y-3 rounded-lg bg-fill p-3">
-            <p className="text-ink-2">按品种下载到期最晚的在市合约。成功后覆盖该品种的本地参数。</p>
+            <p className="text-ink-2">按品种下载到期最晚的在市合约。全量更新会覆盖已有参数，包括手工修改。</p>
             <fieldset disabled={busy} className="flex flex-wrap items-center justify-between gap-2">
               <SignalAccountPicker channel="ctp" label="下载来源" accountId={account} onChange={setAccount} showConnection />
-              {downloadIndex === null && <button type="button" className={catalogButton} disabled={!account} onClick={() => void download()}>
-                {Object.keys(rules).length ? '更新' : '下载'}全部 {products.length} 个品种
-              </button>}
+              {!progress && <div className="flex flex-wrap gap-2">
+                <button type="button" className={catalogButton} disabled={!account || !missing.length} onClick={() => void download(missing)}>
+                  补齐缺失 {missing.length} 个品种
+                </button>
+                <button type="button" className={catalogButton} disabled={!account} onClick={() => void download(products)}>
+                  更新全部 {products.length} 个品种
+                </button>
+              </div>}
             </fieldset>
-            {downloadIndex !== null && <div className="space-y-1.5 text-xs text-ink-2">
+            {progress && <div className="space-y-1.5 text-xs text-ink-2">
               <div className="flex items-center gap-3">
                 <div role="status" className="flex flex-1 flex-wrap justify-between gap-x-2 tabular-nums">
-                  <span>{stopping ? '正在结束当前查询' : '正在下载'} · {products[downloadIndex]?.name}</span>
-                  <span>已处理 {downloadIndex} / {products.length} 个品种</span>
+                  <span>{stopping ? '正在结束当前查询' : '正在下载'} · {progress.name}</span>
+                  <span>已处理 {progress.done} / {progress.total} 个品种</span>
                 </div>
                 <button type="button" className={catalogButton} disabled={stopping}
                   onClick={() => { cancelRequested.current = true; setStopping(true) }}>取消下载</button>
               </div>
-              <StatementProgress label="品种参数下载进度" done={downloadIndex} total={products.length} />
+              <StatementProgress label="品种参数下载进度" done={progress.done} total={progress.total} />
             </div>}
           </div></div>
         </div>
