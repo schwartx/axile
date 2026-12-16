@@ -226,7 +226,8 @@ def account_to_unified(
         ):
             if not total:
                 continue
-            frozen = _float(row, f"volume_{side}_frozen")
+            attrs = _position_attributes(row, side)
+            frozen = float(attrs.get("frozen", 0.0))
             value = _position_value(total, price, multiplier)
             positions.append(
                 Position(
@@ -235,12 +236,10 @@ def account_to_unified(
                     available_volume=closeable_volume(total, frozen),
                     market_value=value,
                     direction=direction,
-                    avg_price=_float(row, f"open_price_{side}") or None,
+                    avg_price=native_number(attrs.get("position_price")),
                     extra={
                         **common_extra,
-                        "position_attributes": _position_attributes(row, side),
-                        "frozen": frozen,
-                        "position_cost": _float(row, f"position_cost_{side}"),
+                        "position_attributes": attrs,
                         "market_value_provenance": _valuation_provenance(price, multiplier, quote_time, reason, value),
                     },
                 )

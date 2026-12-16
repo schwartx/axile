@@ -69,6 +69,7 @@ pub type PositionRow<'a> = (
     f64,
     Option<f64>,
     f64,
+    Option<f64>,
 );
 pub type QuoteRow = (Option<f64>, Option<f64>, bool, bool);
 
@@ -130,7 +131,7 @@ fn snapshot(basis: &BasisRow, rows: Vec<SnapshotRow>) -> LedgerResult<AccountLed
     Ok(book)
 }
 
-fn quantities(leg: &Leg<Holding>) -> Quantities {
+pub(crate) fn quantities(leg: &Leg<Holding>) -> Quantities {
     let p = &leg.position;
     let frozen = leg.data.frozen_volume().max(0.);
     (
@@ -949,6 +950,7 @@ impl Resident {
                         frozen,
                         yesterday,
                         available,
+                        leg.position.average(leg.data.unit),
                     )
                 })
                 .collect(),

@@ -37,13 +37,14 @@ class AccountRevisionChanged(RuntimeError):
 
 
 def _position(row: tuple) -> Position:
-    symbol, long, volume, today, cost, frozen, yesterday, available = row
+    symbol, long, volume, today, cost, frozen, yesterday, available, average = row
     return Position(
         symbol=symbol,
         direction=PositionDirection.LONG if long else PositionDirection.SHORT,
         volume=volume,
         available_volume=available,
         market_value=None,
+        avg_price=average,
         extra={
             "long_td" if long else "short_td": today,
             "long_yd" if long else "short_yd": yesterday,

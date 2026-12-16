@@ -641,10 +641,10 @@ impl PyLedger {
         basis: BasisRow,
         details: Vec<WalletDetail>,
         revision: u64,
-        execution: Option<String>,
-    ) -> PyResult<bool> {
+        scope: (Option<String>, bool),
+    ) -> PyResult<Option<axile_accounting::channels::WalletProjection>> {
         self.0
-            .wallet_snapshot(wallet, basis, details, revision, execution)
+            .wallet_snapshot(wallet, basis, details, revision, scope)
             .map_err(error)
     }
     fn wallet_update(

@@ -1,4 +1,5 @@
 //! 钱包推送只替换变化的方向。用相邻观测、方向和数量核对先到的绝对持仓。
+use crate::resident::{invalid, LedgerResult};
 use crate::{Holding, Leg, LiveLedger, Position, Snapshot};
 use std::collections::HashMap;
 
@@ -45,6 +46,21 @@ struct Change {
 }
 
 impl Wallet {
+    pub(crate) fn check_balances(
+        &self,
+        balances: &mut HashMap<String, (f64, i64)>,
+    ) -> LedgerResult<()> {
+        for (asset, (amount, at)) in balances {
+            if let Some((old, last)) = self.balances.get(asset) {
+                if *at < *last && *amount != *old {
+                    return Err(invalid("钱包余额早于已确认的账户回报"));
+                }
+                *at = (*at).max(*last);
+            }
+        }
+        Ok(())
+    }
+
     fn observe(&mut self, key: &WalletKey, through: i64, delta: f64) {
         if delta.abs() <= 1e-12 {
             return;
@@ -98,6 +114,58 @@ impl Wallet {
 }
 
 impl LiveLedger {
+    pub(crate) fn confirm_wallet(
+        &mut self,
+        rows: &[WalletRow],
+        times: HashMap<WalletKey, i64>,
+        balance: f64,
+        cash: (f64, f64),
+    ) -> LedgerResult<()> {
+        if !balance.is_finite() || !cash.1.is_finite() {
+            return Err(invalid("钱包观测无效"));
+        }
+        if self.book.legs.len() != rows.len()
+            || rows.iter().any(|(s, side, amount, _, asset)| {
+                let key = (s.clone(), *side);
+                let index = self.wallet_leg(&key);
+                !crate::execution::same_fill(self.wallet_amount(index), *amount)
+                    || index
+                        .is_none_or(|i| self.book.legs[i].data.wallet_asset.as_ref() != Some(asset))
+            })
+        {
+            return Err(invalid("资金观测中的持仓与实时账本不一致"));
+        }
+        if !self.wallet_baseline(rows, &times) {
+            return Err(invalid("钱包快照早于已确认的成交"));
+        }
+        self.wallet.latest.extend(times);
+        self.book.balance = balance;
+        self.cash = cash;
+        self.projected = false;
+        self.cache.clear();
+        Ok(())
+    }
+
+    pub(crate) fn wallet_projection(
+        &self,
+        details: &mut [crate::assets::Detail],
+    ) -> LedgerResult<crate::channels::WalletProjection> {
+        details
+            .iter_mut()
+            .map(|row| {
+                let leg = self
+                    .indices(&row.0)
+                    .iter()
+                    .map(|&i| &self.book.legs[i])
+                    .find(|leg| (leg.sign > 0) == row.1)
+                    .ok_or_else(|| invalid("钱包缺少对应持仓"))?;
+                row.3 = crate::resident::quantities(leg).4;
+                row.5 = leg.position.average(leg.data.unit);
+                Ok((row.3, row.5))
+            })
+            .collect()
+    }
+
     fn wallet_leg(&self, key: &WalletKey) -> Option<usize> {
         self.indices(&key.0).iter().copied().find(|&i| {
             key.1

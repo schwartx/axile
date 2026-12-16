@@ -46,7 +46,7 @@ def main() -> None:
     wallet = _simulation.AccountLedger()
     basis = (header, [("A", False, 2, 2, None, 100, "{}", None)])
     assert wallet.wallet_snapshot(
-        ({}, True, {"USDC": 1.25}), basis, [(False, 100, "USDC", 0, None)], wallet.revision, "run"
+        ({}, True, {"USDC": 1.25}), basis, [(False, "USDC", 0, None)], wallet.revision, ("run", False)
     )
     assert wallet.execution_position("A", "run")[0] == -2
     wallet.wallet_mark("A", 96, 1, 1, 1)

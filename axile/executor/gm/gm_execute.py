@@ -72,7 +72,7 @@ from axile.executor.models.unified_price import UnifiedPriceData
 from axile.executor.order_cancellation import CancelNotAllowedError
 from axile.executor.order_submission_context import get_order_submission_context, get_order_submission_validator
 from axile.executor.order_terminal_audit import OrderTerminalAudit
-from axile.executor.position_attributes import native_position_attributes
+from axile.executor.position_attributes import native_number, native_position_attributes
 from axile.executor.pricing import Pricing
 from axile.executor.termination_cleanup import cleanup_timeout
 
@@ -657,44 +657,44 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
             pos_dict = cast("dict[str, Any]", pos)
             direction = PositionDirection.LONG if pos_dict.get("side", 1) == 1 else PositionDirection.SHORT
 
+            attrs = native_position_attributes(
+                pos_dict,
+                {
+                    "position_price": "vwap",
+                    "diluted_price": "vwap_diluted",
+                    "open_price": "vwap_open",
+                    "float_profit": "fpnl",
+                    "open_profit": "fpnl_open",
+                    "diluted_profit": "fpnl_diluted",
+                    "today_volume": "volume_today",
+                    "frozen": "order_frozen",
+                    "frozen_today": "order_frozen_today",
+                    "available": "available",
+                    "available_today": "available_today",
+                    "available_now": "available_now",
+                    "volume": "volume",
+                    "market_value": "market_value",
+                    "last_price": "price",
+                    "position_cost": "cost",
+                    "amount": "amount",
+                    "last_trade_price": "last_price",
+                    "last_trade_volume": "last_volume",
+                    "change_reason": "change_reason",
+                    "credit_sellable_volume": "credit_position_sellable_volume",
+                },
+                {"created_at": "created_at", "updated_at": "updated_at", "change_event_id": "change_event_id"},
+            )
             position = Position(
                 symbol=GM_SYMBOL_RESOLVER.to_axile(str(pos_dict.get("symbol", ""))),
                 volume=float(pos_dict.get("volume", 0)),
                 available_volume=_gm_available_volume(pos_dict),
                 market_value=float(pos_dict.get("market_value", 0)),
                 direction=direction,
-                avg_price=0.0,
+                avg_price=native_number(attrs.get("position_price")),
                 extra={
                     "channel_type": TradeChannel("gm"),
-                    "position_attributes": native_position_attributes(
-                        pos_dict,
-                        {
-                            "position_price": "vwap",
-                            "diluted_price": "vwap_diluted",
-                            "open_price": "vwap_open",
-                            "float_profit": "fpnl",
-                            "open_profit": "fpnl_open",
-                            "diluted_profit": "fpnl_diluted",
-                            "today_volume": "volume_today",
-                            "frozen": "order_frozen",
-                            "frozen_today": "order_frozen_today",
-                            "available": "available",
-                            "available_today": "available_today",
-                            "available_now": "available_now",
-                            "volume": "volume",
-                            "market_value": "market_value",
-                            "last_price": "price",
-                            "position_cost": "cost",
-                            "amount": "amount",
-                            "last_trade_price": "last_price",
-                            "last_trade_volume": "last_volume",
-                            "change_reason": "change_reason",
-                            "credit_sellable_volume": "credit_position_sellable_volume",
-                        },
-                        {"created_at": "created_at", "updated_at": "updated_at", "change_event_id": "change_event_id"},
-                    ),
+                    "position_attributes": attrs,
                     "gm_symbol": str(pos_dict.get("symbol", "")),
-                    "raw_position_data": pos_dict,
                 },
             )
             unified_positions.append(position)
