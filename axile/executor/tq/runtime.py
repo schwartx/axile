@@ -525,20 +525,23 @@ class TQRuntime:
             if replacing:
                 token = replay.begin_query(self.replay_owner, receipt, [])
             current = []
+            changed_indices = []
             for key, value in rows.items():
                 if str(key) not in keys:
                     continue
                 changed = reset or str(key) not in previous or is_changing(value)
                 if changed or replacing:
                     row = snapshot_entity(value)
-                    if changed:
-                        self._emit(kind, row, receipt=receipt)
                     if replacing:
+                        if changed:
+                            changed_indices.append(len(current))
                         current.append(row)
+                    else:
+                        self._emit(kind, row, receipt=receipt)
             if replacing:
                 self._emit(
                     "orders.reset",
-                    {"rows": current},
+                    {"rows": current, "changed": changed_indices},
                     receipt=receipt,
                     token=token,
                     synchronized=self.synchronized,

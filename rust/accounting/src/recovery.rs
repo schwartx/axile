@@ -4,7 +4,7 @@ use crate::{
     execution::{confirmed_position, Evidence, Positions},
     resident::{runtime, Key, LedgerResult, Resident},
 };
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 pub type Basis = (Option<f64>, Vec<Evidence>);
 pub struct Review {
@@ -84,6 +84,10 @@ impl Resident {
         review: &Review,
     ) -> LedgerResult<(Option<f64>, Positions)> {
         let result = review.finish()?;
+        // 恢复核对包含查询时才发现的委托，不能再叠加撤单期间的成交。
+        for id in result.1.keys() {
+            self.session.execution.cancelling.remove(&(symbol.clone(), id.clone()));
+        }
         if let Some(q) = result.0 {
             self.recovery.pending.insert(symbol, q);
         }
@@ -116,19 +120,19 @@ impl Resident {
             })
             .collect()
     }
-    pub fn settle_cancel(&mut self, recovered: HashSet<Key>) -> LedgerResult<bool> {
+    pub fn settle_cancel(&mut self) -> LedgerResult<bool> {
         let changes = self.cancel_deltas();
         self.session.execution.cancelling.clear();
         if changes.is_empty() {
             return Ok(false);
         }
-        self.cancel_changes(changes, recovered)?;
+        self.cancel_changes(changes)?;
         Ok(true)
     }
-    fn execution_orders(&self, only: Option<&str>) -> HashMap<String, Vec<Evidence>> {
+    fn execution_orders(&self, only: Option<(&str, u64)>) -> HashMap<String, Vec<Evidence>> {
         let mut orders = HashMap::<String, Vec<Evidence>>::new();
-        for key in &self.session.execution.owned {
-            if only.is_some_and(|s| key.0 != s) {
+        for (key, phase) in &self.session.execution.owned {
+            if only.is_some_and(|(s, n)| key.0 != s || *phase != n) {
                 continue;
             }
             if let Some(entity) = self.account.orders.get(key) {
@@ -147,17 +151,9 @@ impl Resident {
         final_qty: f64,
         target: f64,
     ) -> crate::execution::Outcome {
-        let rows = self
-            .execution_orders(Some(symbol))
-            .remove(symbol)
-            .unwrap_or_default();
-        let baseline = self
-            .session
-            .execution
-            .symbols
-            .get(symbol)
-            .map_or(start, |t| t.baseline);
-        crate::execution::outcome(baseline, final_qty, target, rows, vec![], false)
+        let phase = self.session.execution.symbols.get(symbol).map_or(0, |t| t.phase);
+        let rows = self.execution_orders(Some((symbol, phase))).remove(symbol).unwrap_or_default();
+        crate::execution::outcome(start, final_qty, target, rows, vec![], false)
     }
     // 本轮起仓和本轮委托共同决定预计持仓，跨阶段累计；逐笔修正可改变核对结果。
     pub fn checkpoint_positions(&mut self) -> Positions {
@@ -179,17 +175,27 @@ impl Resident {
     pub fn finish_phase(
         &mut self,
         symbols: Vec<String>,
-    ) -> LedgerResult<Vec<(f64, Option<f64>, Option<bool>)>> {
-        let expected = self.checkpoint_positions();
+    ) -> LedgerResult<Vec<(f64, crate::execution::Outcome)>> {
+        let mut orders = self.execution_orders(None);
         let mut results = Vec::with_capacity(symbols.len());
         for symbol in symbols {
             let net = self.net(&symbol)?;
-            let qty = expected.get(&symbol).copied();
-            let matched = qty.map(|q| crate::execution::same(net, q));
-            if matched == Some(true) {
-                self.recovery.pending.remove(&symbol);
+            let task = self.session.execution.symbols.get(&symbol);
+            let start = task.map_or(net, |t| t.baseline);
+            let target = task.and_then(|t| t.goal());
+            let rows = orders.remove(&symbol).unwrap_or_default();
+            let mut outcome = crate::execution::outcome(start, net, target.unwrap_or(net), rows, vec![], false);
+            if let Some(plan) = task.and_then(|t| t.futures.as_ref()) {
+                outcome.5 &= self.futures_position(&symbol)? == plan.target;
             }
-            results.push((net, qty, matched));
+            if let Some(expected) = outcome.0 {
+                if outcome.1 == Some(true) {
+                    self.recovery.pending.remove(&symbol);
+                } else {
+                    self.recovery.pending.insert(symbol, expected);
+                }
+            }
+            results.push((net, outcome));
         }
         Ok(results)
     }

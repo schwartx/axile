@@ -43,24 +43,16 @@ impl Order {
             Status::Active
         }
     }
-    fn booked(&self) -> f64 {
-        self.fills
-            .iter()
-            .map(|(_, t)| t.read())
-            .filter(|t| t.booked)
-            .map(|t| t.fields.2)
-            .sum()
-    }
-    fn frozen(&self) -> f64 {
+    pub(crate) fn frozen(&self) -> f64 {
         if self.status() == Status::Active && self.close.is_some() {
-            (self.fields.2 - self.fields.5.max(self.booked())).max(0.)
+            (self.fields.2 - self.effective()).max(0.)
         } else {
             0.
         }
     }
 
     fn aligned(&self) -> bool {
-        self.status() != Status::Pending && same(self.fields.5, self.booked())
+        self.status() != Status::Pending && same(self.fields.5, self.traded())
     }
 
     fn replacement(&self) -> Option<(f64, f64)> {
@@ -84,6 +76,39 @@ pub struct Account {
 }
 
 impl Account {
+    // 仿真撮合器没有渠道连接，委托和成交仅写入本次仿真的独立账户。
+    pub(crate) fn simulated_order(&mut self, row: crate::activity::OrderRow) -> crate::resident::LedgerResult<Shared<Order>> {
+        let (key, mut fields, extra) = row;
+        let entity = self.entity(&key);
+        let mut old = entity.write();
+        if !old.terminal() || crate::activity::terminal(&fields.4) {
+            if fields.5 < old.fields.5 {
+                fields.5 = old.fields.5;
+                fields.6 = old.fields.6;
+            }
+            let next = Order::merge((old.revision > 0).then_some(&*old), fields, extra)?;
+            old.update(next);
+        }
+        drop(old);
+        Ok(entity)
+    }
+
+    pub(crate) fn simulated_trade(&mut self, (key, fields, extra): crate::activity::TradeRow) -> bool {
+        let order = self.entity(&(key.0.clone(), fields.0.clone()));
+        let mut order = order.write();
+        if order.fills.iter().any(|(id, t)| {
+            if !key.3.is_empty() {
+                return key == *id;
+            }
+            let old = t.read();
+            old.fields.1 == fields.1 && old.fields.2 == fields.2 && old.fields.3 == fields.3
+        }) {
+            return false;
+        }
+        order.attach(key, Shared::new(Trade { fields, extra, version: 0, booked: false, delivered: true }));
+        true
+    }
+
     pub fn disconnect(&mut self) {
         *self = Self {
             invalid: true,
@@ -187,7 +212,7 @@ impl Account {
     pub fn not_sent(&mut self, key: OrderKey, parent: Option<String>) {
         if !self.orders.get(&key).is_some_and(|o| {
             let o = o.read();
-            o.status() == Status::Pending && o.booked() == 0.
+            o.status() == Status::Pending && o.traded() == 0.
         }) {
             return;
         }
@@ -212,6 +237,21 @@ impl Account {
         }
         entity
     }
+    // 发送回执无法确认冻结或成交。原生预留的数量只能由正式回报核对。
+    pub(crate) fn observe_submission(&mut self, key: &OrderKey, order: Order, submitted: bool) -> bool {
+        let native = self.orders.contains_key(key);
+        let entity = self.entity(key);
+        let mut o = entity.write();
+        if o.reported || (o.submitted && o.fields.2 != order.fields.2) || order.fields.5 != 0. {
+            drop(o);
+            self.invalidate();
+            return false;
+        }
+        o.reported = submitted && !native && order.fields.4 == "已报";
+        o.update(order);
+        true
+    }
+
     pub(crate) fn apply_report(
         &mut self,
         key: &OrderKey,
@@ -230,6 +270,12 @@ impl Account {
         };
         let entity = self.entity(key);
         let mut order = entity.write();
+        if order.reported && (!order.fields.0.is_empty() && order.fields.0 != next.fields.0
+            || order.close.zip(close).is_some_and(|(old, new)| old != new))
+        {
+            self.invalidate();
+            return false;
+        }
         if filled < order.fields.5 {
             return false;
         }
@@ -299,6 +345,7 @@ impl Account {
         let mut totals = HashMap::<OrderKey, f64>::new();
         let mut changes = HashMap::<(String, bool), f64>::new();
         for (symbol, order, exchange, id, qty, (long, opening)) in fills {
+            let id = id.trim().to_owned();
             if id.is_empty() || order.is_empty() || !qty.is_finite() || qty <= 0. {
                 return false;
             }
@@ -461,7 +508,8 @@ impl Account {
         let Some(live) = &mut self.live else {
             return Err(true);
         };
-        if order.submitted && order.booked() + order.replaced > order.fields.2 {
+        let occupied = order.traded() + order.replaced;
+        if order.submitted && occupied > order.fields.2 && !same(occupied, order.fields.2) {
             self.invalid = true;
         }
         let change = order.frozen() - before;
@@ -515,6 +563,7 @@ impl Account {
         side: Option<bool>,
         time: i64,
         rate: f64,
+        asset: String,
     ) -> bool {
         let (change, price) = fill;
         let live = match self.record(&key, id, (change.abs(), price)) {
@@ -524,7 +573,7 @@ impl Account {
         if time <= 0
             || !rate.is_finite()
             || rate < 0.
-            || !live.wallet_fill((key.0, side), time, change, price, rate)
+            || !live.wallet_fill((key.0, side), time, change, price, rate, asset)
         {
             self.invalid = true;
         }
@@ -536,7 +585,7 @@ impl Account {
             .iter()
             .filter(|(_, o)| {
                 let o = o.read();
-                o.fields.5 > o.booked() && !o.aligned()
+                o.fields.5 > o.traded() && !o.aligned()
             })
             .map(|(key, _)| key)
             .collect()
@@ -603,7 +652,7 @@ impl Account {
         if o.terminal() || (o.fields.0 == "BUY") != buy {
             0.
         } else {
-            (o.fields.2 - o.fields.5.max(o.booked())).max(0.)
+            o.remaining()
         }
     }
 }

@@ -20,7 +20,7 @@ impl<T> Shared<T> {
     pub fn read(&self) -> RwLockReadGuard<'_, T> {
         self.0.read().unwrap()
     }
-    pub fn write(&self) -> RwLockWriteGuard<'_, T> {
+    pub(crate) fn write(&self) -> RwLockWriteGuard<'_, T> {
         self.0.write().unwrap()
     }
     pub fn same(&self, other: &Self) -> bool {
@@ -166,7 +166,7 @@ impl Order {
         })
     }
 
-    pub fn update(&mut self, next: Self) {
+    pub(crate) fn update(&mut self, next: Self) {
         if self.fields.7.is_empty() {
             self.fields.7 = next.fields.7.clone();
         }
@@ -176,47 +176,18 @@ impl Order {
         self.extra = next.extra;
         self.revision += 1;
     }
-    pub fn attach(&mut self, key: FillKey, t: Shared<Trade>) -> bool {
-        for (k, old) in &mut self.fills {
-            if old.same(&t) {
-                return false;
-            }
-            let matches = if !key.3.trim().is_empty() && !k.3.trim().is_empty() {
-                k.2 == key.2
-                    && k.3.trim() == key.3.trim()
-                    && (k.1 == key.1 || k.1.is_empty() || key.1.is_empty())
-            } else {
-                let a = old.read();
-                let b = t.read();
-                a.fields.1 == b.fields.1 && a.fields.2 == b.fields.2 && a.fields.3 == b.fields.3
-            };
-            if matches {
-                if t.read().booked && !old.read().booked {
-                    *old = t;
-                    *k = key;
-                    self.revision += 1;
-                } else if old.read().booked && old.read().fields.3 == 0. {
-                    let detail = t.read();
-                    let mut booked = old.write();
-                    if detail.fields.2 == booked.fields.2 && detail.fields.0 == booked.fields.0 {
-                        booked.fields = detail.fields.clone();
-                        booked.extra = detail.extra.clone();
-                        *k = key;
-                        self.revision += 1;
-                    }
-                }
-                return false;
-            }
+    // 实盘成交已经由 Account 按交易所身份去重，重复快照只会带回同一实体。
+    pub(crate) fn attach(&mut self, key: FillKey, trade: Shared<Trade>) {
+        if !self.fills.iter().any(|(_, old)| old.same(&trade)) {
+            self.fills.push((key, trade));
+            self.revision += 1;
         }
-        self.fills.push((key, t));
-        self.revision += 1;
-        true
     }
     pub fn traded(&self) -> f64 {
         self.fills.iter().map(|(_, t)| t.read().fields.2).sum()
     }
     pub fn effective(&self) -> f64 {
-        self.fields.5.max(self.traded())
+        crate::execution::filled_quantity(self.fields.2, self.fields.5, self.traded())
     }
     pub fn evidence(&self, key: &Key) -> crate::execution::Evidence {
         (
@@ -269,18 +240,6 @@ pub struct Activity {
 }
 
 impl Activity {
-    pub fn fills_since(&self, order: &Key, since: u64) -> Vec<(FillKey, Shared<Trade>)> {
-        self.trades
-            .iter()
-            .filter(|(k, t)| {
-                t.read().version > since && k.0 == order.0 && t.read().fields.0 == order.1
-            })
-            .map(|(k, t)| (k.clone(), t.clone()))
-            .collect()
-    }
-    pub fn reference(&self, key: &FillKey) -> Option<Shared<Trade>> {
-        self.trades.get(key).cloned()
-    }
     pub fn observe(&mut self, key: Key, order: Shared<Order>) {
         self.dropped |= self.orders.put(key, order, LIMIT);
     }
@@ -307,7 +266,9 @@ impl Activity {
                 fields.1.clone_from(&old.fields.1);
             }
             extra = merge_extra(&old.extra, extra, false, true, false)?;
-            if old.version != 0 && old.fields == fields && old.extra == extra {
+            if old.version != 0 && old.fields == fields && old.extra == extra
+                && booked.as_ref().is_none_or(|t| previous.is_some_and(|p| p.same(t)))
+            {
                 return Ok(());
             }
         }
@@ -327,7 +288,16 @@ impl Activity {
             if t.booked && (t.fields.0 != fields.0 || t.fields.2 != fields.2) {
                 return Ok(());
             }
-            t.fields = fields;
+            if t.booked {
+                // 身份和数量由记账入口确定，活动记录仅补齐明细。
+                t.fields.1 = fields.1;
+                if t.fields.3 == 0. {
+                    t.fields.3 = fields.3;
+                }
+                t.fields.4 = fields.4;
+            } else {
+                t.fields = fields;
+            }
             t.extra = extra;
             t.version = version;
         }

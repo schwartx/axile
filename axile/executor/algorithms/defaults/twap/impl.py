@@ -52,7 +52,7 @@ from axile.executor.algorithms.utils import (
     setup_order_tracker,
     teardown_order_tracker,
 )
-from axile.executor.algorithms.utils.final_position import read_final_position
+from axile.executor.algorithms.utils.final_position import read_final_position, result_equity
 from axile.executor.algorithms.utils.order_helper import execute_order_slice
 from axile.executor.algorithms.utils.order_tracker import OrderTracker
 from axile.executor.algorithms.utils.outcome import summarize_outcome
@@ -349,7 +349,7 @@ def twap(
         teardown_order_tracker(executor, tracker, None)
 
     account_assets, final_volume, explicit_error = read_final_position(
-        executor, executor.get_current_volume, start=start_volume, tracker=tracker
+        executor, start=start_volume, tracker=tracker
     )
     orders = tracker.get_all_orders()
     trades = tracker.get_all_trades()
@@ -385,6 +385,6 @@ def twap(
             "slice_details": slice_details,
             "orders_generated": len(orders),
             "trades_generated": len(trades),
-            "total_asset": account_assets.total_asset,
+            "total_asset": result_equity(executor, account_assets),
         },
     )

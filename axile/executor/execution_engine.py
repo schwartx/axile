@@ -37,6 +37,7 @@ from axile.executor.models.execution_result import (
 from axile.executor.models.unified_account_assets import (
     UnifiedAccountAssets,
     is_degraded_snapshot_source,
+    position_targets,
 )
 from axile.executor.models.unified_input import UnifiedStandardInput
 from axile.executor.models.unified_order import UnifiedOrder
@@ -455,12 +456,7 @@ class ExecutionEngine:
             ]
         blocked_orders = self._reconcile_previous_orders(standard_input, previous_orders)
         # 撤单成交可能让原先无需交易的计划失效，已按历史终态核对的委托不可重复累计。
-        recovered = {
-            (group["symbol"], order_id)
-            for group in previous_orders
-            for order_id in cast("dict[str, object]", group["pending"])
-        }
-        if cancelling and self._owner.ledger.settle_cancel(recovered):
+        if cancelling and (self._owner.ledger.settle_cancel() or previous_orders):
             planning = self._build_symbol_algorithm_plans(standard_input)
             dispatch_phases = self._build_dispatch_phases(planning)
             has_dispatch = bool(dispatch_phases.phase_one_tasks or dispatch_phases.phase_two_plans)
@@ -992,17 +988,19 @@ class ExecutionEngine:
         account_assets: UnifiedAccountAssets,
     ) -> dict[str, float]:
         """基于账户快照应用风控后的有效目标权重."""
-        symbols = set(standard_input.curr_target) | self._held_symbols(account_assets)
-        return account_assets.update_curr_target(
+        held = self._held_symbols(account_assets)
+        targets = set(standard_input.curr_target) | held
+        return position_targets(
             standard_input.curr_target,
+            held,
             [
                 symbol
-                for symbol in symbols
+                for symbol in targets
                 if standard_input.matches_symbol_control(symbol, standard_input.forbidden_symbols)
             ],
             [
                 symbol
-                for symbol in symbols
+                for symbol in targets
                 if standard_input.matches_symbol_control(symbol, standard_input.risk_symbols)
             ],
         )
@@ -1255,7 +1253,9 @@ class ExecutionEngine:
             assets, snapshot_error = self._account_snapshot
         if not self._owner.ledger.ready_for_opening():
             snapshot_error = snapshot_error or "减仓成交已确认，持仓尚待核对，已阻断后续开仓"
-        if snapshot_error or self._has_unsuccessful_results(phase_one_results):
+        # 账本决定持仓是否达标，算法显式拒绝和调度异常仍有独立的停止语义。
+        stopped = any(row.reason_code != TARGET_NOT_REACHED and not row.success for row in phase_one_results)
+        if snapshot_error or stopped:
             return self._build_blocked_phase_two_results(
                 dispatch_phases.phase_two_plans,
                 account_assets=assets,
@@ -1295,7 +1295,7 @@ class ExecutionEngine:
             )
         ):
             self._account_snapshot = (UnifiedAccountAssets.unavailable(), "待确认仓位保存失败，已阻断后续开仓")
-            return self._mark_positions_unconfirmed(results)
+            return self._mark_positions_unconfirmed(results, pending)
 
         settled = None
         try:
@@ -1304,16 +1304,20 @@ class ExecutionEngine:
             self._owner.handle_termination_checkpoint()
         except ExecutionTerminated as exc:
             if settled is None:
-                settled = self._mark_positions_unconfirmed(results)
+                settled = self._mark_positions_unconfirmed(results, pending)
             exc.raw_result = {"symbol_results": {row.symbol: to_payload(row, mode="json") for row in settled}}
             raise
         return settled
 
-    def _mark_positions_unconfirmed(self, results: list[AlgorithmResult]) -> list[AlgorithmResult]:
+    def _mark_positions_unconfirmed(
+        self, results: list[AlgorithmResult], pending: dict[str, float]
+    ) -> list[AlgorithmResult]:
         return [
-            copy_data(row, update={"position_confirmed": False, "final_volume": None})
-            if row.expected_volume is not None
-            else row
+            copy_data(row, update={
+                "expected_volume": pending.get(row.symbol),
+                "position_confirmed": False if row.symbol in pending else None,
+                "final_volume": None,
+            })
             for row in results
         ]
 
@@ -1328,28 +1332,26 @@ class ExecutionEngine:
         """分别保存交易结论与持仓核对事实，真实执行错误保持原样。"""
         ledger = self._owner.ledger
         if is_degraded_snapshot_source(assets.source):
-            ledger.checkpoint_positions()
-            return self._mark_positions_unconfirmed(results)
+            return self._mark_positions_unconfirmed(results, ledger.checkpoint_positions())
         reconciled = []
         outcomes = ledger.finish_phase([row.symbol for row in results])
-        for result, (final, expected, confirmed) in zip(results, outcomes, strict=True):
+        for result, (final, settlement) in zip(results, outcomes, strict=True):
+            expected, confirmed = settlement[:2]
             if not isfinite(final) or normal_session_skip(result):
                 reconciled.append(result)
                 continue
             values = {name: getattr(result, name) for name in (item.name for item in fields(AlgorithmResult))}
             values.update(final_volume=final, account_assets=assets)
-            if expected is not None:
-                values.update(
-                    expected_volume=expected, position_confirmed=confirmed, final_volume=final if confirmed else None
-                )
-            elif (
-                result.target_volume is not None
-                and (result.reason_code == TARGET_NOT_REACHED or is_success_status(result.status) and not result.error)
-                and (result.reason_code == TARGET_NOT_REACHED or not self._is_same_volume(final, result.target_volume))
+            values.update(expected_volume=expected, position_confirmed=confirmed)
+            if confirmed is False:
+                values["final_volume"] = None
+            if result.target_volume is not None and (
+                result.reason_code == TARGET_NOT_REACHED
+                or result.status == ExecutionStatus.SUCCEEDED and not result.error
             ):
                 values.update(
                     summarize_outcome(
-                        execution=(ledger, result.symbol),
+                        settlement=settlement,
                         start=result.start_volume if result.start_volume is not None else float("nan"),
                         final=final,
                         target=result.target_volume,
@@ -1498,10 +1500,6 @@ class ExecutionEngine:
             tasks.append(self._build_prepared_symbol_algorithm(plan, target_volume, sizing=sizing))
         return _PhaseTwoReplanResult(tasks=tasks, planning_failures=planning_failures)
 
-    def _has_unsuccessful_results(self, results: list[AlgorithmResult]) -> bool:
-        """判断结果列表中是否存在未成功状态."""
-        return any(not is_success_status(result.status) for result in results)
-
     def _merge_symbol_algorithm_results(self, results: list[AlgorithmResult]) -> list[AlgorithmResult]:
         """将同一品种的多阶段结果合并为单个 `AlgorithmResult`."""
         merged_results: dict[str, AlgorithmResult] = {}
@@ -1531,10 +1529,6 @@ class ExecutionEngine:
         merged_status = self._derive_symbol_result_status([previous, current])
         merged_error = self._derive_symbol_result_error([previous, current], merged_status)
         reason_result = current if current.reason_code or current.reason_family else previous
-        position_result = (
-            current if current.expected_volume is not None or current.orders or current.trades else previous
-        )
-
         return AlgorithmResult(
             orders=[*previous.orders, *current.orders],
             trades=[*previous.trades, *current.trades],
@@ -1542,8 +1536,6 @@ class ExecutionEngine:
             target_volume=current.target_volume if current.target_volume is not None else previous.target_volume,
             sizing=current.sizing if current.sizing is not None else previous.sizing,
             start_volume=previous.start_volume,
-            expected_volume=position_result.expected_volume,
-            position_confirmed=position_result.position_confirmed,
             first_tick=current.first_tick if current.first_tick is not None else previous.first_tick,
             memory=merged_memory,
             final_volume=(
@@ -1593,10 +1585,6 @@ class ExecutionEngine:
                 if result.status == candidate_status and result.error:
                     return result.error
         return next((result.error for result in results if result.error), None)
-
-    def _is_same_volume(self, left: int | float, right: int | float, *, tolerance: float = 1e-9) -> bool:
-        """判断两个持仓数量是否在容忍误差内相等."""
-        return abs(float(left) - float(right)) <= tolerance
 
     def _build_target_volume_planning_error(
         self,

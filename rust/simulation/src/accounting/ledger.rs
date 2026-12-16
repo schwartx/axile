@@ -87,20 +87,6 @@ impl PyLedger {
             .validate_futures_order(symbol, sell, volume, close, protect_today)
             .map_err(error)
     }
-    #[pyo3(signature = (balance, rows, cash, *, timestamp=None, times=None, expected_revision=None))]
-    fn sync_wallet(
-        &mut self,
-        balance: f64,
-        rows: Vec<WalletRow>,
-        cash: Option<(f64, f64)>,
-        timestamp: Option<i64>,
-        times: Option<std::collections::HashMap<WalletKey, i64>>,
-        expected_revision: Option<u64>,
-    ) -> PyResult<Option<u64>> {
-        self.0
-            .sync_wallet(balance, rows, cash, timestamp, times, expected_revision)
-            .map_err(error)
-    }
     fn wallet_trade(
         &mut self,
         row: TradeRow,
@@ -108,9 +94,10 @@ impl PyLedger {
         side: Option<bool>,
         time: i64,
         rate: f64,
+        asset: String,
     ) -> PyResult<bool> {
         self.0
-            .wallet_trade(row, buy, side, time, rate)
+            .wallet_trade(row, buy, side, time, rate, asset)
             .map_err(error)
     }
     fn defer(&mut self, total: f64) {
@@ -161,9 +148,6 @@ impl PyLedger {
     #[getter]
     fn interruption(&self) -> Option<&str> {
         self.0.interruption()
-    }
-    fn register_submission(&mut self, key: Key) {
-        self.0.register_submission(key)
     }
     fn owns_order(&self, key: Key) -> bool {
         self.0.owns_order(key)
@@ -283,7 +267,7 @@ impl PyLedger {
         symbol: Option<&str>,
         started: Option<f64>,
         sampled: String,
-    ) -> PyResult<bool> {
+    ) -> PyResult<(bool, Vec<usize>)> {
         self.0
             .reconcile_orders(rows, watermark, drop_missing, symbol, started, sampled)
             .map_err(error)
@@ -372,21 +356,6 @@ impl PyLedger {
     fn not_sent(&mut self, key: Key, parent: Option<String>) {
         self.0.not_sent(key, parent)
     }
-    #[pyo3(signature = (key, volume, filled, terminal, canceled, closing, *, queried=false))]
-    #[allow(clippy::too_many_arguments)]
-    fn order(
-        &mut self,
-        key: Key,
-        volume: f64,
-        filled: f64,
-        terminal: bool,
-        canceled: bool,
-        closing: Option<bool>,
-        queried: bool,
-    ) -> bool {
-        self.0
-            .order(key, volume, filled, terminal, canceled, closing, queried)
-    }
     #[allow(clippy::too_many_arguments)]
     fn record_trade(
         &mut self,
@@ -399,28 +368,6 @@ impl PyLedger {
         self.0
             .record_trade(row, side, unit, freeze_open, require_close_split)
             .map_err(error)
-    }
-    #[pyo3(signature = (key, identity, fill, side, unit, *, freeze_open=false, require_close_split=true))]
-    #[allow(clippy::too_many_arguments)]
-    fn trade(
-        &mut self,
-        key: Key,
-        identity: (String, String),
-        fill: (f64, f64),
-        side: Option<(bool, bool, Option<f64>)>,
-        unit: Option<f64>,
-        freeze_open: bool,
-        require_close_split: bool,
-    ) -> bool {
-        self.0.trade(
-            key,
-            identity,
-            fill,
-            side,
-            unit,
-            freeze_open,
-            require_close_split,
-        )
     }
     #[getter]
     fn symbols(&self) -> Vec<&str> {
@@ -439,12 +386,6 @@ impl PyLedger {
     }
     fn held_symbols(&self) -> PyResult<HashSet<String>> {
         self.0.held_symbols().map_err(error)
-    }
-    fn mark_updates(
-        &mut self,
-        quotes: std::collections::HashMap<String, QuoteRow>,
-    ) -> PyResult<Updates<'_>> {
-        self.0.mark_updates(quotes).map_err(error)
     }
     fn plan_close(
         &self,
@@ -478,7 +419,7 @@ impl PyLedger {
     fn net(&self, symbol: &str) -> PyResult<f64> {
         self.0.net(symbol).map_err(error)
     }
-    fn reduction(&self, symbol: &str, target: f64) -> PyResult<(f64, Option<f64>, &'static str)> {
+    fn reduction(&mut self, symbol: &str, target: f64) -> PyResult<(f64, Option<f64>, &'static str)> {
         self.0.reduction(symbol, target).map_err(error)
     }
     fn begin_recovery(&mut self, positions: Positions) {
@@ -509,7 +450,7 @@ impl PyLedger {
     fn finish_phase(
         &mut self,
         symbols: Vec<String>,
-    ) -> PyResult<Vec<(f64, Option<f64>, Option<bool>)>> {
+    ) -> PyResult<Vec<(f64, execution::Outcome)>> {
         self.0.finish_phase(symbols).map_err(error)
     }
     fn ready_for_opening(&self) -> bool {
@@ -542,8 +483,8 @@ impl PyLedger {
     fn cancel_deltas(&self) -> HashMap<Key, f64> {
         self.0.cancel_deltas()
     }
-    fn settle_cancel(&mut self, recovered: HashSet<Key>) -> PyResult<bool> {
-        self.0.settle_cancel(recovered).map_err(error)
+    fn settle_cancel(&mut self) -> PyResult<bool> {
+        self.0.settle_cancel().map_err(error)
     }
     fn begin_phase(&mut self, symbol: String, target: f64) {
         self.0.begin_phase(symbol, target)
@@ -577,7 +518,7 @@ impl PyLedger {
     ) -> PyResult<()> {
         self.0.submitted(symbol, token, row, sampled).map_err(error)
     }
-    fn ctp_order_fields(&self, key: Key) -> PyResult<Option<String>> {
+    fn ctp_order_fields(&self, key: Key) -> PyResult<Option<HashMap<String, String>>> {
         self.0.ctp_order_fields(&key).map_err(error)
     }
     fn stock_tick(&mut self, symbol: String, price: f64, timestamp: f64, stamp: String) {
@@ -614,18 +555,12 @@ impl PyLedger {
             fact.map(|f| Box::new(f) as axile_accounting::channels::Payload),
         )
     }
-    fn ctp_hold(&mut self, key: Identity, payload: Py<PyAny>) {
-        self.0.channels.unresolved.insert(key, Box::new(payload));
+    fn ctp_hold(&mut self, key: Identity, order: Identity, payload: Py<PyAny>) {
+        self.0.channels.hold(key, order, Box::new(payload));
     }
-    fn ctp_release(&mut self, key: Identity) {
-        self.0.channels.unresolved.remove(&key);
-    }
-    fn ctp_waiting(&self, py: Python<'_>) -> Vec<Py<PyAny>> {
-        self.0
-            .channels
-            .unresolved
-            .values()
-            .map(|v| v.downcast_ref::<Py<PyAny>>().unwrap().clone_ref(py))
+    fn ctp_ready_trades(&self, py: Python<'_>) -> Vec<(Py<PyAny>, String)> {
+        self.0.channels.ready_trades()
+            .map(|(v, id)| (v.downcast_ref::<Py<PyAny>>().unwrap().clone_ref(py), id.clone()))
             .collect()
     }
     fn claim_terminal(&mut self, key: Key) -> bool {
@@ -720,7 +655,7 @@ impl PyAudit {
     }
 }
 
-use axile_accounting::{session::FillKey, tracking::Scope};
+use axile_accounting::tracking::{Checkpoint, Scope};
 
 #[pyclass(name = "OrderScope", module = "axile.server._native._simulation")]
 pub(super) struct PyScope(Scope);
@@ -731,53 +666,38 @@ impl PyScope {
     fn new() -> Self {
         Self(Scope::default())
     }
-    fn buffer_order(&mut self, ids: Vec<String>, row: OrderRow) {
-        self.0.buffer_order(ids, row)
+    fn buffer_order(&mut self, ids: Vec<String>, row: OrderRow) -> PyResult<()> {
+        self.0.buffer_order(ids, row).map_err(error)
     }
-    fn buffer_trade(&mut self, ids: Vec<String>, row: TradeRow) {
-        self.0.buffer_trade(ids, row)
+    fn absorb(&mut self, id: &str, ids: Vec<String>) -> Option<OrderRow> {
+        self.0.absorb(id, ids)
     }
-    fn buffer_link(&mut self, book: &PyLedger, ids: Vec<String>, key: Key) -> bool {
-        self.0.buffer_link(&book.0, ids, key)
-    }
-    fn buffer_fill(&mut self, book: &PyLedger, ids: Vec<String>, key: FillKey) -> bool {
-        self.0.buffer_fill(&book.0, ids, key)
-    }
-    fn absorb(&mut self, id: &str, ids: Vec<String>) -> PyResult<Option<OrderRow>> {
-        self.0.absorb(id, ids).map_err(error)
-    }
-    fn snapshot(&self, start: f64) -> (Option<f64>, Vec<OrderRow>) {
+    fn snapshot(&self, start: f64) -> (Option<f64>, Vec<Checkpoint>) {
         self.0.snapshot(start)
-    }
-    fn reconcile(
-        &mut self,
-        book: &PyLedger,
-        key: Key,
-        since: u64,
-        keys: Vec<FillKey>,
-    ) -> Vec<usize> {
-        self.0.reconcile(&book.0, key, since, keys)
     }
     fn early_terminal(&self, symbol: &str, id: &str) -> Option<OrderRow> {
         self.0.early_terminal(symbol, id)
     }
-    fn checkpoint(&self, terminal: bool, refresh: bool) -> Vec<(u64, OrderRow)> {
+    fn checkpoint(&self, terminal: bool, refresh: bool) -> Vec<(u64, Checkpoint)> {
         self.0.checkpoint(terminal, refresh)
     }
     fn acknowledge(&mut self, versions: Vec<(String, u64)>) {
         self.0.acknowledge(versions)
     }
-    fn link(&mut self, book: &PyLedger, key: Key, id: String) -> bool {
-        self.0.link(&book.0, key, id)
+    fn link(&mut self, book: &PyLedger, key: Key) -> PyResult<OrderRow> {
+        self.0.link(&book.0, key).map_err(error)
     }
-    fn observe(&mut self, row: OrderRow) -> PyResult<()> {
-        self.0.observe(row).map_err(error)
+    fn consume_terminal(&mut self, book: &PyLedger, key: Key) -> Option<OrderRow> {
+        self.0.consume_terminal(&book.0, key)
     }
-    fn link_fill(&mut self, book: &PyLedger, id: &str, key: FillKey) -> Option<bool> {
-        self.0.link_fill(&book.0, id, key)
+    fn simulate_order(&mut self, row: OrderRow) -> PyResult<OrderRow> {
+        self.0.simulate_order(row).map_err(error)
     }
-    fn fill(&mut self, id: &str, row: TradeRow) -> bool {
-        self.0.fill(id, row)
+    fn simulate_trade(&mut self, row: TradeRow) -> bool {
+        self.0.simulate_trade(row)
+    }
+    fn terminal_for_fill(&self, key: Key) -> Option<OrderRow> {
+        self.0.terminal_for_fill(key)
     }
     fn complete(&mut self, id: &str) {
         self.0.complete(id)
@@ -820,8 +740,8 @@ impl PyScope {
     ) -> Option<(f64, f64, bool, bool)> {
         self.0.prepare_order(start, current, request, skip)
     }
-    fn resolve(&self, ids: Vec<String>, trade: bool) -> PyResult<Option<String>> {
-        self.0.resolve(ids, trade).map_err(error)
+    fn resolve(&self, ids: Vec<String>) -> PyResult<Option<String>> {
+        self.0.resolve(ids).map_err(error)
     }
     fn contains(&self, id: &str, done: bool) -> bool {
         self.0.contains(id, done)

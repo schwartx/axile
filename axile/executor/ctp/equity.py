@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import date, datetime
 from threading import Lock
 from typing import Any
@@ -72,7 +72,6 @@ class _Source:
 
     observed_at: str
     day: str
-    rows: list[dict | None] = field(default_factory=list)
 
 
 class EquityBasis:
@@ -171,20 +170,14 @@ class EquityBasis:
         result = ledger.estimate_ctp(revision, day, limit, updates)
         if result is None:
             return {"status": "quotes"}
-        (equity, changes, expired, projected), prices, reconciling, base = result
-        for index, row in changes:
-            position = _position(row, prices) if row[2][0] else None
-            if index == len(source.rows):
-                source.rows.append(position)
-            else:
-                source.rows[index] = position
+        (equity, rows, expired, projected), prices, reconciling, base = result
         output = {
             "status": "ok",
             "base": base,
             "available": cash[1],
             "observed_at": source.observed_at,
             "equity": equity,
-            "positions": [p for p in source.rows if p is not None],
+            "positions": [_position(row, prices) for _, row in rows if row[2][0]],
             "projected": projected or reconciling,
             "reconciling": reconciling,
             "expired": expired,

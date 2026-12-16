@@ -41,7 +41,7 @@ from axile.executor.connection_presentation import connection_problem
 from axile.executor.connection_state import connection_error_scope, connection_monitor, preserve_connection_failure
 from axile.executor.constants.order_status import OrderStatus
 from axile.executor.ctp import replay as replay_capture
-from axile.executor.ctp.accounting import CLOSING, fill_side, match_trades, turnover
+from axile.executor.ctp.accounting import fill_side, match_trades, turnover
 from axile.executor.ctp.combination import split_combination_position
 from axile.executor.ctp.connection import report_ctp_failure, report_ctp_stage
 from axile.executor.ctp.connection_details import step_details
@@ -810,6 +810,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
 
     def _initialize_connection(self, account_config):
         validate_config(account_config)
+        self.account_orders.on_order_snapshot = self._accepted_orders
         with self._lock:
             self._require_active_connection()
             if self._connection_started:
@@ -1563,7 +1564,6 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         self.connection_records["query_orders"] = orders
         connection_monitor(self).step("query_orders", "passed", step_details(self, "query_orders"))
         self.account_orders.replace(converted_orders, watermark)
-        self._resolve_queried_submissions(converted_orders)
         trades = self._query_session_rows("query_trades", "ReqQryTrade", build_query_trades(c, ""))
         for row in trades:
             self._convert_trade(row, receipt=receipt)
@@ -1646,6 +1646,9 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             if ambiguous:
                 raise CtpRequestError(f"CTP 成交缺少唯一可验证的订单关联: {key}")
             raise _TradeAssociationPending(f"CTP 成交缺少唯一可验证的订单关联: {key}")
+        return self._mapped_trade(row, receipt, order_id)
+
+    def _mapped_trade(self, row, receipt, order_id):
         trade = trade_to_unified(
             row,
             trading_day=self._trading_day,
@@ -2488,13 +2491,15 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             )
             try:
                 o = self._remember_order(row)
-                self._apply_order_observation(o)
+                accepted = self.account_orders.apply(o)
             except CtpRequestError as exc:
                 self._invalidate_connection(str(exc))
                 return
         # 订单回调可能同步触发撤单后的补单；先交付成交并解除待关联门禁，
         # 使跟踪器按完整成交量计算剩余量，再允许订单终态驱动下一步。
         self._replay_unassociated_trades()
+        if not accepted:
+            return
         if o.status != OrderStatus.UNKNOWN:
             self._control_order_result(
                 row,
@@ -2504,16 +2509,17 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             )
         self._dispatch(self._order_callbacks, o)
 
-    def _apply_order_observation(self, order: UnifiedOrder, *, queried: bool = False) -> None:
-        with self._lock:
-            closing = order.direction == OrderDirection.SELL if order.extra.get("offset_flag") in CLOSING else None
-            self.account_orders.apply(order, queried=queried, closing=closing)
-            if order.status == OrderStatus.UNKNOWN:
-                return
-            if queried and self.order_submission_recorder is not None:
-                self.order_submission_recorder.broker_result(
-                    order.order_id, rejected=order.status == OrderStatus.REJECTED, terminal=order.is_completed()
-                )
+    def _accepted_orders(self, orders: list[UnifiedOrder]) -> None:
+        """快照水位过滤完成后，才向持久化记录器交付委托事实。"""
+        recorder = self.order_submission_recorder
+        if recorder is not None:
+            for order in orders:
+                if order.status != OrderStatus.UNKNOWN:
+                    recorder.broker_result(
+                        order.order_id, rejected=order.status == OrderStatus.REJECTED, terminal=order.is_completed()
+                    )
+        if self._ready:
+            self._replay_unassociated_trades()
 
     def _on_trade(self, row):
         receipt = capture_receipt(self)
@@ -2542,7 +2548,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
     def _hold_trade(self, row, receipt):
         # 原始 SDK 行和采集回执不参与关联判断。
         key = self._native_trade_key(row)
-        self.ledger.ctp_hold(key, (row, receipt))
+        self.ledger.ctp_hold(key, self._trade_order_key(row), (row, receipt))
 
     def _record_trade(self, row, receipt):
         """关联、去重、记账与原生发送共用会话锁，交付回调时已释放。"""
@@ -2553,8 +2559,6 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         except CtpRequestError as exc:
             self._invalidate_connection(str(exc))
             return None
-        key = self._native_trade_key(row)
-        self.ledger.ctp_release(key)
         return trade if self.record_trade(trade) else None
 
     def record_trade(self, trade: TradeRecord) -> bool:
@@ -2576,12 +2580,13 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
 
     def _replay_unassociated_trades(self):
         with self._lock:
-            rows = self.ledger.ctp_waiting()
-        for row, receipt in rows:
-            with self._lock:
-                trade = self._record_trade(row, receipt)
-            if trade is not None:
-                self._dispatch_trade(trade)
+            trades = []
+            for (row, receipt), order_id in self.ledger.ctp_ready_trades():
+                trade = self._mapped_trade(row, receipt, order_id)
+                if self.record_trade(trade):
+                    trades.append(trade)
+        for trade in trades:
+            self._dispatch_trade(trade)
 
     def _log_error(self, info, name):
         e = self._error(info, name)
@@ -2611,9 +2616,6 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             if not order_id:
                 self.logger.error(f"报单拒绝无法关联订单: ErrorID={error_id}, {error_msg}, source={source}")
                 return
-            self._control_order_result(
-                row, "broker_rejected", {"error_id": error_id, "error_msg": error_msg}, order_id=order_id
-            )
             replay_capture.capture(
                 self,
                 "/order",
@@ -2662,7 +2664,11 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             )
             rejected = UnifiedOrder.create(**fields)
             self.logger.error(f"报单拒绝已关联订单 {order_id}: ErrorID={error_id}, {error_msg}, source={source}")
-        self._apply_order_observation(rejected)
+            if not self.account_orders.apply(rejected):
+                return
+            self._control_order_result(
+                row, "broker_rejected", {"error_id": error_id, "error_msg": error_msg}, order_id=order_id
+            )
         self._dispatch(self._order_callbacks, rejected)
 
     def reconcile_terminal_order(self, symbol: str, order_id: str, *, timeout: float | None = None):
@@ -2695,15 +2701,13 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             self.logger.info(f"单订单对账未找到 {order_id}，保持未知/待对账，不伪造成撤单")
             return None
         if matched.is_completed():
-            self._apply_order_observation(matched, queried=True)
-            return matched
+            if self.account_orders.apply(matched, queried=True):
+                self._accepted_orders([matched])
+            return self.account_orders.terminal_order(symbol, order_id)
         return None
 
     def _order_fields(self, symbol, order_id):
-        import json
-
-        raw = self.ledger.ctp_order_fields((symbol, order_id))
-        return json.loads(raw) if raw else {}
+        return self.ledger.ctp_order_fields((symbol, order_id)) or {}
 
     @override
     def _cancel_order_impl(self, symbol, order_id):
@@ -2711,7 +2715,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         validate_cancel_id(order_id)
         key = self._order_fields(symbol, order_id)
         if not key:
-            self._get_pending_orders_impl(symbol)
+            self.get_pending_orders(symbol)
             key = self._order_fields(symbol, order_id)
         if not key:
             raise ValueError(f"找不到订单撤单键: {order_id}")
@@ -2725,17 +2729,10 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         )
         return True
 
-    def _resolve_queried_submissions(self, orders: list[UnifiedOrder]) -> None:
-        with self._lock:
-            for order in orders:
-                self._apply_order_observation(order, queried=True)
-
     @override
     def _get_pending_orders_impl(self, symbol=None, *, timeout: float | None = None):
-        orders = self._query_recent_orders_impl(symbol, timeout=timeout)
-        self._resolve_queried_submissions(orders)
-        self._replay_unassociated_trades()
-        return [o for o in orders if not o.is_completed() and (not symbol or o.symbol == symbol)]
+        # 调用方按查询前水位一次性接纳，也要交付发生在查询期间的终态。
+        return self._query_recent_orders_impl(symbol, timeout=timeout)
 
     @override
     def _query_trades_impl(self, symbol, order_id):

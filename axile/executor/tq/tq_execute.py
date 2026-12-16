@@ -936,9 +936,9 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
             self._dispatch(self._price_callbacks, value)
         elif kind == "order":
             order = order_to_unified(row, runtime.resolver)
-            self._terminal_audit.emit(order)
-            self.account_orders.apply(order)
-            self._dispatch(self._order_callbacks, order)
+            if self.account_orders.apply(order):
+                self._terminal_audit.emit(order)
+                self._dispatch(self._order_callbacks, order)
         elif kind == "connection" and row.get("ready") is not True:
             self.trading_disconnected("天勤交易连接已断开，委托状态待确认")
         elif kind == "market_connection" and row.get("ready") is not True:
@@ -947,9 +947,13 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
             watermark = self.account_orders.begin_sync()
             rows = cast(list[dict[str, object]], row["rows"])
             orders = [order_to_unified(value, runtime.resolver) for value in rows]
-            self.account_orders.replace(orders, watermark, drop_missing=True)
-            for order in orders:
+            accepted = self.account_orders.replace(orders, watermark, drop_missing=True)
+            changed = set(cast(list[int], row["changed"]))
+            for index in accepted:
+                order = orders[index]
                 self._terminal_audit.emit(order)
+                if index in changed:
+                    self._dispatch(self._order_callbacks, order)
         elif kind == "trade":
             trade = trade_to_unified(row, runtime.resolver)
             if self.record_trade(trade):

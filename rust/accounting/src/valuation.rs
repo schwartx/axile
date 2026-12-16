@@ -67,7 +67,6 @@ impl Resident {
         for (symbol, (unit, quote, closed, valid, fresh)) in inputs {
             let m = markets.entry(symbol.clone()).or_default();
             let previous = m.quote();
-            let mut changed = rollover;
             if let Some(q) = quote.filter(|q| {
                 valid
                     && (fresh
@@ -76,24 +75,22 @@ impl Resident {
                             && q.1 <= limit
                             && m.last.as_ref().is_none_or(|p| q.1 >= p.1)))
             }) {
-                if m.last.as_ref() != Some(&q) {
-                    m.last = Some(q);
-                    changed = true;
-                }
+                m.last = Some(q);
             }
             m.unit = unit;
             m.closed = closed;
             m.valid = valid;
             m.enabled = valid && (closed || fresh);
             let reprice = rollover || previous != m.quote();
-            if changed || reprice {
-                live.dirty(&symbol, reprice);
+            if reprice {
+                live.dirty(&symbol, true);
             }
         }
         let mut rows = Vec::new();
         let mut prices = HashMap::new();
         let base = live.book().balance;
         let (equity, expired, projected) = live.mark_with(
+            true,
             |s, _| markets.get(s).map(CtpMarket::quote).unwrap_or_default(),
             |i, leg, mark| {
                 if let Some(p) = markets
@@ -147,14 +144,15 @@ impl Resident {
         let live = self.account.live.as_mut().unwrap();
         let cash = (live.wallet.snapshot_equity, live.cash.1);
         let mut rows = Vec::new();
-        let mut changed = HashMap::new();
+        let mut selected = HashMap::new();
         let (equity, expired, projected) = live.mark_with(
+            true,
             |s, _| crate::Market {
                 price: Some(marks[s].0),
                 ..Default::default()
             },
             |i, leg, mark| {
-                changed.insert(leg.symbol.clone(), marks[&leg.symbol]);
+                selected.insert(leg.symbol.clone(), marks[&leg.symbol]);
                 rows.push((i, crate::resident::marked(leg, mark)));
             },
         );
@@ -163,7 +161,7 @@ impl Resident {
             cash,
             pending,
             self.channels.timestamp != 0,
-            changed,
+            selected,
         )))
     }
 }

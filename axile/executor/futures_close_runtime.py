@@ -13,7 +13,6 @@ from axile.executor.termination import ExecutionTerminated
 from axile.executor.algorithms.utils.outcome import TARGET_NOT_REACHED, summarize_outcome
 from axile.executor.futures_close_policy import FuturesClosePolicy
 from axile.executor.models.execution_result import AlgorithmResult, ExecutionStatus
-from axile.executor.models.unified_account_assets import UnifiedAccountAssets
 from axile.executor.models.unified_order import OrderDirection
 from axile.server._native import _simulation
 
@@ -50,7 +49,7 @@ class FuturesCloseRuntimeMixin:
             leg_target = leg[2]
             result = algorithm(executor, replace(algorithm_input, target_volume=leg_target))
             results.append(result)
-            if not result.success:
+            if not result.success and result.reason_code != TARGET_NOT_REACHED:
                 break
             try:
                 if session.get_pending_orders():
@@ -67,20 +66,19 @@ class FuturesCloseRuntimeMixin:
             results.append(algorithm(executor, algorithm_input))
         last = results[-1]
         try:
-            assets = executor.get_account_assets()
             final_net, reached, _ = self.ledger.futures_step(symbol, False)
         except (ExecutionTerminated, MemoryError):
             raise
         except Exception as exc:
             if getattr(exc, "requires_session_recovery", False):
                 raise
-            assets = UnifiedAccountAssets.unavailable()
             final_net, reached = float("nan"), False
             query_error = query_error or execution_error_message(exc, "最终持仓查询")
         orders = [order for result in results for order in result.orders]
         trades = [trade for result in results for trade in result.trades]
         blocked = last.status == ExecutionStatus.BLOCKED and not query_error
-        error = last.error or query_error or (None if reached else "多空持仓尚未达到执行目标")
+        strategy_error = last.error if last.reason_code != TARGET_NOT_REACHED else None
+        error = strategy_error or query_error or (None if reached else "多空持仓尚未达到执行目标")
         reason_code = last.reason_code
         if not reached and reason_code == TARGET_NOT_REACHED:
             reason_code = "FUTURES.POSITION.NOT_REACHED"
@@ -105,7 +103,6 @@ class FuturesCloseRuntimeMixin:
                 **summary,
                 "orders": orders,
                 "trades": trades,
-                "account_assets": assets,
                 "target_volume": target,
                 "memory": {key: value for result in results for key, value in result.memory.items()},
             },

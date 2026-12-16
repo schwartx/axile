@@ -10,6 +10,7 @@ from axile.executor.algorithms.utils.final_position import save_position_checkpo
 from axile.executor.algorithms.utils.order_tracker import OrderTracker
 from axile.executor.algorithms.utils.outcome import summarize_outcome
 from axile.executor.constants.order_status import OrderStatus
+from axile.executor.ledger_codec import order_row, trade_row
 from axile.executor.models.unified_order import TradeRecord
 from axile.server._native._simulation import AccountLedger
 from axile.server.execution.audit_sink import ServerExecutionAuditSink
@@ -145,8 +146,10 @@ def _deliver_fill(ledger, tracker, trade_id):
         trade_price=100,
         trade_time="2026-09-09T09:01:01",
     )
-    assert ledger.trade((SELL, SELL), ("SHFE", trade_id), (20, 100), (False, True, None), 10)
+    trade.extra["exchange_id"] = "SHFE"
+    assert ledger.record_trade(trade_row(trade), (False, "OPEN"), 10, False, True)[0]
     tracker.on_trade_record(trade)
+    return trade
 
 
 def test_ctp_cancel_cannot_release_replacement_until_unique_trades_match():
@@ -158,12 +161,13 @@ def test_ctp_cancel_cannot_release_replacement_until_unique_trades_match():
     tracker = OrderTracker(Mock(ledger=ledger), clock=ClockStub())
     order = sell_order()
     order.extra["channel_type"] = TradeChannel("ctp")
+    ledger.submitted(SELL, None, order_row(order), "")
     tracker.add_order(order)
     terminal = copy_data(order, update={"status": OrderStatus.CANCELED, "filled_volume": 40})
-    ledger.order(key, 400, 40, True, True, None)
+    ledger.report(order_row(terminal), None, False, "")
     tracker.on_order_update(terminal)
-    _deliver_fill(ledger, tracker, "a")
-    assert not ledger.trade(key, ("SHFE", "a"), (20, 100), (False, True, None), 10)
+    first = _deliver_fill(ledger, tracker, "a")
+    assert not ledger.record_trade(trade_row(first), (False, "OPEN"), 10, False, True)[0]
     assert not tracker._await_cancel_confirmed(order.order_id)
 
     _deliver_fill(ledger, tracker, "b")
@@ -174,7 +178,7 @@ def test_ctp_cancel_cannot_release_replacement_until_unique_trades_match():
     assert ledger.submit((SELL, "first"), 100, parent)
     assert not ledger.submit((SELL, "excess"), 261, parent)
 
-    ledger.order(key, 400, 60, True, True, None)
+    ledger.report(order_row(copy_data(terminal, update={"filled_volume": 60})), None, False, "")
     assert not tracker._await_cancel_confirmed(order.order_id)
     assert tracker._replacement_remaining(terminal, {}) == 0
     _deliver_fill(ledger, tracker, "c")

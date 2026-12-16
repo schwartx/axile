@@ -15,7 +15,8 @@ pub struct Channels {
     exchange: HashMap<Identity, String>,
     ambiguous: HashSet<Identity>,
     // 按完整身份保留待关联的 SDK 行和回执，绑定层负责解释原生对象。
-    pub unresolved: HashMap<Identity, Payload>,
+    // 保留首次到达顺序，重复查询不能把已有成交移到队尾。
+    unresolved: Vec<(Identity, Identity, Payload)>,
     // 上次落盘的回执和本连接是否重新观测到它，跨连接不能沿用旧确认。
     restored: HashMap<String, (Payload, bool)>,
     wallet: HashMap<String, f64>,
@@ -35,7 +36,9 @@ impl Channels {
     }
     pub fn reported(&mut self, id: &str, fact: Option<Payload>) {
         if let Some(updated) = fact {
-            self.restored.insert(id.into(), (updated, true));
+            if let Some(entry) = self.restored.get_mut(id) {
+                *entry = (updated, true);
+            }
         } else {
             self.restored.remove(id);
         }
@@ -54,6 +57,19 @@ impl Channels {
             self.ambiguous.contains(key),
         )
     }
+    pub fn hold(&mut self, key: Identity, order: Identity, row: Payload) {
+        if !self.unresolved.iter().any(|(id, _, _)| id == &key) {
+            self.unresolved.push((key, order, row));
+        }
+    }
+    pub fn ready_trades(&self) -> impl Iterator<Item = (&Payload, &String)> {
+        self.unresolved.iter().filter_map(|(_, order, row)| {
+            self.exchange.get(order).filter(|_| !self.ambiguous.contains(order)).map(|id| (row, id))
+        })
+    }
+    pub fn release(&mut self, day: &str, exchange: &str, trade: &str) {
+        self.unresolved.retain(|(k, _, _)| k.0 != day || k.1 != exchange || k.2 != trade);
+    }
     pub fn blocked(&self) -> bool {
         self.restored.values().any(|(_, reported)| !reported)
             || !self.ambiguous.is_empty()
@@ -62,7 +78,7 @@ impl Channels {
 }
 
 impl Resident {
-    pub fn ctp_order_fields(&self, key: &crate::resident::Key) -> LedgerResult<Option<String>> {
+    pub fn ctp_order_fields(&self, key: &crate::resident::Key) -> LedgerResult<Option<HashMap<String, String>>> {
         let Some(order) = self.session.get(key) else {
             return Ok(None);
         };
@@ -78,7 +94,9 @@ impl Resident {
                     | "offset_flag"
             )
         });
-        Ok(Some(serde_json::Value::Object(attrs).to_string()))
+        Ok(Some(attrs.into_iter().filter(|(_, v)| !v.is_null()).map(|(k, v)| {
+            (k, v.as_str().map(str::to_owned).unwrap_or_else(|| v.to_string()))
+        }).collect()))
     }
     pub fn stock_tick(&mut self, symbol: String, price: f64, timestamp: f64, stamp: String) {
         if price.is_finite()
@@ -137,19 +155,21 @@ impl Resident {
             .ok_or_else(|| invalid("钱包尚未同步"))?
             .book()
             .balance;
-        let mut wallet = self.channels.wallet.clone();
-        for (asset, value, rate) in updates {
-            let delta = value - wallet.get(&asset).copied().unwrap_or_default();
+        for (asset, value, rate) in &updates {
+            let delta = *value - self.channels.wallet.get(asset).copied().unwrap_or_default();
             if delta != 0. {
                 if !matches!(asset.as_str(), "USDT" | "USDC") {
                     return Err(invalid("抵押资产变动待核对"));
                 }
                 balance += delta * rate.ok_or_else(|| invalid("缺少折算价格"))?;
-                wallet.insert(asset, value);
             }
         }
         self.sync_wallet(balance, positions, None, order.then_some(time), None, None)?;
-        self.channels.wallet = wallet;
+        let live = self.account.live.as_mut().unwrap();
+        for (asset, value, _) in updates {
+            live.wallet.unsettled.retain(|(currency, stamp), _| currency != &asset || *stamp > time);
+            self.channels.wallet.insert(asset, value);
+        }
         self.channels.timestamp = time;
         Ok(true)
     }

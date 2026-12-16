@@ -212,21 +212,23 @@ impl LiveLedger {
         emit: impl FnMut(usize, &'a Leg<Holding>, Mark),
     ) -> (Option<f64>, bool, bool) {
         self.mark_with(
+            false,
             |s, markets| markets.get(s).copied().unwrap_or_default(),
             emit,
         )
     }
     pub(crate) fn mark_with<'a>(
         &'a mut self,
+        complete: bool,
         market: impl Fn(&str, &HashMap<String, Market>) -> Market,
         mut emit: impl FnMut(usize, &'a Leg<Holding>, Mark),
     ) -> (Option<f64>, bool, bool) {
         self.prepare();
-        let mut total = (!self.wallet.pending_profit).then_some(0.);
+        let mut total = self.wallet.unsettled.values().copied().sum::<Option<f64>>();
         let mut expired = false;
         let mut projected = self.projected || !self.frozen.is_empty();
         for (index, (leg, row)) in self.book.legs.iter().zip(&mut self.cache).enumerate() {
-            let changed = row.changed || row.mark.is_none();
+            let changed = complete || row.changed || row.mark.is_none();
             let mark = *row.mark.get_or_insert_with(|| {
                 let m = market(&leg.symbol, &self.markets);
                 leg.mark(leg.data.quote(m.price, m.unit, m.closed, m.valid))
@@ -240,7 +242,7 @@ impl LiveLedger {
             }
         }
         (
-            total.and_then(|n| equity(self.book.balance + self.wallet.realized, n)),
+            total.and_then(|n| equity(self.book.balance, n)),
             expired,
             projected,
         )

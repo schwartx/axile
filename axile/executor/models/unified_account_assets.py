@@ -240,42 +240,10 @@ class UnifiedAccountAssets:
         forbidden_symbols: list[str] | None = None,
         risk_symbols: list[str] | None = None,
     ) -> dict[str, float]:
-        """
-        基于当前账户持仓更新目标仓位映射.
-
-        Parameters
-        ----------
-        curr_target : dict[str, float] | None
-            当前目标仓位权重映射。
-        forbidden_symbols : list[str] | None, default=None
-            禁止交易的品种列表。
-        risk_symbols : list[str] | None, default=None
-            风险品种列表，命中后其权重会被置为 ``0``。
-
-        Returns
-        -------
-        dict[str, float]
-            根据当前持仓、禁止品种与风险品种调整后的目标仓位映射。
-        """
-        # 参数初始化
-        forbidden_symbols = forbidden_symbols or []
-        risk_symbols = risk_symbols or []
-
-        # 处理None输入
-        if curr_target is None:
-            working_target = {}
-        else:
-            # 复制原目标，避免修改传入参数
-            working_target = curr_target.copy()
-
-        # 获取账户最新持仓，将不存在于目标中的品种权重设置为0
-        if self.positions:
-            for position in self.positions:
-                symbol = position.symbol
-                if symbol and symbol not in working_target:
-                    working_target[symbol] = 0.0
-
-        return apply_symbol_controls(working_target, forbidden_symbols, risk_symbols)
+        """对离线快照生成目标，执行期间的品种集合由常驻账本提供。"""
+        return position_targets(
+            curr_target or {}, {p.symbol for p in self.positions if p.symbol}, forbidden_symbols or [], risk_symbols or []
+        )
 
     @classmethod
     def create(
@@ -358,6 +326,15 @@ class UnifiedAccountAssets:
             currency=currency,
             extra={"channel_type": channel_type},
         )
+
+
+def position_targets(
+    target: dict[str, float], held: set[str], forbidden_symbols: list[str], risk_symbols: list[str]
+) -> dict[str, float]:
+    planned = target.copy()
+    for symbol in sorted(held):
+        planned.setdefault(symbol, 0.0)
+    return apply_symbol_controls(planned, forbidden_symbols, risk_symbols)
 
 
 def apply_symbol_controls(

@@ -41,6 +41,7 @@ def summarize_outcome(
     *,
     order_scope: OrderScope | None = None,
     execution: tuple[AccountLedger, str] | None = None,
+    settlement: tuple | None = None,
     target_reached: bool = True,
     error_reason_code: str | None = None,
     error_reason_family: ExecutionReasonFamily | None = None,
@@ -50,7 +51,9 @@ def summarize_outcome(
 ) -> OutcomeSummary:
     """以订单、成交、持仓和明确错误聚合结果，绝不扫描调试数据。"""
     expected, position_confirmed, terminal, progress, rejected, reached = (
-        execution[0].execution_outcome(execution[1], start, final, target)
+        settlement
+        if settlement is not None
+        else execution[0].execution_outcome(execution[1], start, final, target)
         if execution is not None
         else order_scope.outcome(start, final, target)
         if order_scope is not None

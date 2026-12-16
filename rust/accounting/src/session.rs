@@ -24,7 +24,8 @@ struct Report {
 pub struct Execution {
     pub id: Option<String>,
     pub interruption: Option<String>,
-    pub owned: HashSet<Key>,
+    // 所属执行内的阶段序号。迟到回报沿用最初归属。
+    pub owned: HashMap<Key, u64>,
     pub symbols: HashMap<String, crate::execution::SymbolExecution>,
     pub cancelling: HashMap<Key, f64>,
     pub sending: HashMap<String, usize>,
@@ -34,7 +35,7 @@ pub struct Execution {
 
 impl Execution {
     pub fn external(&mut self, key: Key) -> bool {
-        if self.id.is_none() || self.interruption.is_some() || self.owned.contains(&key) {
+        if self.id.is_none() || self.interruption.is_some() || self.owned.contains_key(&key) {
             return false;
         }
         if self.sending.contains_key(&key.0) {
@@ -111,6 +112,10 @@ impl Session {
         self.complete && self.reports.len() == self.terminal.len()
     }
 
+    pub fn has_active(&self, symbol: &str) -> bool {
+        self.reports.iter().any(|(key, r)| key.0 == symbol && !r.order.read().terminal())
+    }
+
     pub fn active(&self, symbol: Option<&str>, include_missing: bool) -> Vec<OrderRow> {
         let mut rows: Vec<_> = self
             .reports
@@ -180,7 +185,7 @@ impl Resident {
         let session = &mut self.session;
         while session.terminal.len() > 4096 {
             let Some(version) = session.terminal.iter().find_map(|(version, key)| {
-                (!session.execution.owned.contains(key)
+                (!session.execution.owned.contains_key(key)
                     && !session.execution.cancelling.contains_key(key))
                 .then_some(*version)
             }) else {
@@ -196,7 +201,9 @@ impl Resident {
         self.session.reports.get(key).is_none_or(|r| {
             let order = r.order.read();
             filled >= order.fields.5
-                && watermark.is_none_or(|w| !order.terminal() && r.changed <= w)
+                && watermark.is_none_or(|w| {
+                    r.changed <= w && (!order.terminal() || filled > order.fields.5)
+                })
         })
     }
 
@@ -219,7 +226,10 @@ impl Resident {
             {
                 return true;
             }
-            if drop_missing && !session.execution.owned.contains(key) {
+            // 集合中消失不能作为释放平仓冻结的证据。
+            if drop_missing && !session.execution.owned.contains_key(key)
+                && r.order.read().frozen() == 0. && !r.order.read().submitted
+            {
                 self.account.forget_order(key);
                 return false;
             }
@@ -263,9 +273,12 @@ impl Resident {
             closing
         } else {
             let attrs = crate::activity::attributes(&extra.0)?;
-            if sell && attrs.get("channel_type").is_some_and(|v| v == "gm") {
+            let channel = attrs.get("channel_type").and_then(|v| v.as_str());
+            if sell && channel == Some("gm") {
                 Some(true)
-            } else if matches!(
+            } else if (channel == Some("ctp")
+                && matches!(attrs.get("offset_flag").and_then(|v| v.as_str()), Some("1" | "3" | "4")))
+                || matches!(
                 attrs.get("offset").and_then(|v| v.as_str()),
                 Some("CLOSE" | "CLOSETODAY" | "CLOSEYESTERDAY")
             ) {
@@ -283,26 +296,16 @@ impl Resident {
         drop(previous);
         let terminal = order.terminal();
         let revision = self.account.revision;
-        if submitted && order.fields.4 == "已报" {
+        if (submitted && order.fields.4 == "已报") || order.fields.4 == "状态未知" {
             if known {
+                if !submitted && increased && !self.session.is_terminal(&key) {
+                    self.account.invalidate();
+                }
                 return reject;
             }
-            let native = self.account.orders.contains_key(&key);
-            let entity = self.account.entity(&key);
-            let mut o = entity.write();
-            if !native {
-                o.reported = true;
-            }
-            o.update(order);
-        } else if order.fields.4 == "状态未知" {
-            if self.session.is_terminal(&key) {
+            if !self.account.observe_submission(&key, order, submitted) {
                 return reject;
             }
-            if known && increased {
-                self.account.invalidate();
-                return reject;
-            }
-            self.account.entity(&key).write().update(order);
         } else if !self.account.apply_report(
             &key,
             order,

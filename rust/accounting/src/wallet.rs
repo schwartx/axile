@@ -8,9 +8,8 @@ pub type WalletKey = (String, Option<bool>);
 #[derive(Default)]
 pub(crate) struct Wallet {
     pub(crate) latest: HashMap<WalletKey, i64>,
-    pub(crate) pending_profit: bool,
-    // 用户流绝对余额到达前的已实现盈亏，不能并入下一次余额增量。
-    pub(crate) realized: f64,
+    // 余额按结算币种和交易时间覆盖逐笔实现盈亏。缺成本时沿用未知值直到余额确认。
+    pub(crate) unsettled: HashMap<(String, i64), Option<f64>>,
     pub(crate) snapshot_equity: f64,
     projected_at: HashMap<WalletKey, i64>,
     ahead: HashMap<(WalletKey, i64), f64>,
@@ -96,8 +95,6 @@ impl LiveLedger {
             return false;
         }
         self.book.balance = balance;
-        self.wallet.pending_profit = false;
-        self.wallet.realized = 0.;
         self.cache.clear();
         for (symbol, side, amount, entry, rate) in changes {
             let key = (symbol, side);
@@ -135,6 +132,7 @@ impl LiveLedger {
                 }
             }
         }
+        self.wallet.unsettled.clear();
         self.wallet.projected_at.clear();
         true
     }
@@ -146,6 +144,7 @@ impl LiveLedger {
         change: f64,
         price: f64,
         rate: f64,
+        asset: String,
     ) -> bool {
         let stamp = (key.clone(), time);
         if let Some(ahead) = self.wallet.ahead.get_mut(&stamp) {
@@ -191,11 +190,11 @@ impl LiveLedger {
         } else if old * change > 0. {
             basis.map(|v| (old * v + change * price) / next)
         } else {
-            if let Some(v) = basis {
-                self.wallet.realized +=
-                    old.signum() * old.abs().min(change.abs()) * (price - v) * rate;
-            } else if rate > 0. {
-                self.wallet.pending_profit = true;
+            if rate > 0. {
+                let profit = self.wallet.unsettled.entry((asset, time)).or_insert(Some(0.));
+                *profit = (*profit).zip(basis).map(|(sum, v)| {
+                    sum + old.signum() * old.abs().min(change.abs()) * (price - v) * rate
+                });
             }
             if next * old > 0. {
                 basis

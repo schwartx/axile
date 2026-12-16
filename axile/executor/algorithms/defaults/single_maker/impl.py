@@ -46,7 +46,7 @@ from axile.executor.algorithms.utils import (
     submit_and_track_split_orders,
     teardown_order_tracker,
 )
-from axile.executor.algorithms.utils.final_position import read_final_position
+from axile.executor.algorithms.utils.final_position import read_final_position, result_equity
 from axile.executor.algorithms.utils.order_tracker import ChaseConfig, OrderTracker
 from axile.executor.algorithms.utils.outcome import summarize_outcome
 from axile.executor.algorithms.utils.trading import create_unconfirmed_start_result
@@ -236,12 +236,12 @@ def _recover_outer_failure(
     tracker: OrderTracker,
     exc: BaseException,
     start: float,
-) -> tuple[UnifiedAccountAssets, float, str | None]:
+) -> tuple[UnifiedAccountAssets | None, float, str | None]:
     """保留执行异常，持仓查询错误独立返回。"""
     if not tracker.explicit_error:
         tracker.record_exception(exc)
     executor.logger.exception("SINGLE-MAKER 执行失败")
-    return read_final_position(executor, executor.get_current_volume, start=start, tracker=tracker)
+    return read_final_position(executor, start=start, tracker=tracker)
 
 
 @register_algorithm(
@@ -366,16 +366,14 @@ def single_maker_callback(
             # 等待订单完成
             tracker.wait_for_completion(timeout=max(0.0, deadline - get_default_clock().time()), settle_on_timeout=True)
 
-            # 重新获取账户资产
             account_assets, final_volume, explicit_error = read_final_position(
                 executor,
-                executor.get_current_volume,
                 start=current_volume,
                 tracker=tracker,
             )
             tracker.reconcile_terminal_trades(deadline=deadline)
         else:
-            account_assets = executor.get_account_assets()
+            account_assets = executor.get_account_assets() if executor.ledger is None else None
 
     except ExecutionTerminated:
         raise
@@ -415,7 +413,7 @@ def single_maker_callback(
             "symbols_processed": 1,
             "orders_generated": len(orders),
             "trades_generated": len(trades),
-            "total_asset": account_assets.total_asset,
+            "total_asset": result_equity(executor, account_assets),
             "chase_enabled": params.chase_enabled,
         },
     )

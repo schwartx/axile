@@ -120,6 +120,7 @@ class LedgerAdapter:
         self.ledger = AccountLedger(clock_now_iso())
         self.activity = ActivityAdapter(self.ledger)
         self._wake_execution = wake_execution
+        self.on_order_snapshot: Callable[[list[UnifiedOrder]], None] | None = None
 
     @property
     def execution(self) -> str | None:
@@ -245,9 +246,15 @@ class LedgerAdapter:
         drop_missing: bool = False,
         symbol: str | None = None,
         started: float | None = None,
-    ) -> None:
+    ) -> list[int]:
         rows = [order_row(order) for order in orders]
-        self.notify(self.ledger.reconcile_orders(rows, watermark, drop_missing, symbol, started, clock_now_iso()))
+        interrupted, accepted = self.ledger.reconcile_orders(
+            rows, watermark, drop_missing, symbol, started, clock_now_iso()
+        )
+        self.notify(interrupted)
+        if self.on_order_snapshot is not None:
+            self.on_order_snapshot([orders[i] for i in accepted])
+        return accepted
 
     def pending(self, symbol: str | None, *, now: float | None = None) -> list[UnifiedOrder] | None:
         rows = self.ledger.pending(symbol, now)

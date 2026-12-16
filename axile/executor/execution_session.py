@@ -194,11 +194,12 @@ class ExecutionSession:
                 return self._owner._get_pending_orders_for_execution(self.symbol)
             return self._owner._get_pending_orders_for_execution(self.symbol, timeout=timeout)
 
-    def query_trades(self, order_id: str, *, scope=None) -> list[TradeRecord]:
-        """获取当前 symbol 下指定订单的成交明细."""
-        if scope is None:
-            return self._owner._query_trades_for_execution(self.symbol, order_id)
-        return self._owner._query_trades_for_execution(self.symbol, order_id, scope=scope)
+    def query_trades(self, order_id: str) -> list[TradeRecord]:
+        return self._owner._query_trades_for_execution(self.symbol, order_id)
+
+    def refresh_trades(self, order_id: str) -> None:
+        """补查成交并入账，跟踪器直接读取已关联的成交。"""
+        self._owner._query_trades_for_execution(self.symbol, order_id, refresh_only=True)
 
     def is_termination_requested(self) -> bool:
         """当前 execution 是否已收到 terminate 请求."""

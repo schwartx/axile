@@ -145,7 +145,9 @@ class ExecutorProtocol(Protocol):
         """获取未完成订单."""
         ...
 
-    def query_trades(self, order_id: str, *, scope=None) -> list[TradeRecord]:
+    def refresh_trades(self, order_id: str) -> None: ...
+
+    def query_trades(self, order_id: str) -> list[TradeRecord]:
         """获取指定订单的成交明细."""
         ...
 

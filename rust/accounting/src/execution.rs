@@ -26,12 +26,39 @@ impl Recovery {
 pub struct SymbolExecution {
     pub futures: Option<FuturesRun>,
     pub baseline: f64,
+    pub(crate) phase: u64,
     phase_target: Option<f64>,
+    // 冻结导致本次只能部分减仓时，发送上限与开仓前必须达到的目标不同。
+    reduction_goal: Option<f64>,
     pub reservation: Option<Reservation>,
+}
+
+impl SymbolExecution {
+    pub(crate) fn goal(&self) -> Option<f64> {
+        self.futures.as_ref().map(|p| p.target.0 - p.target.1)
+            .or(self.reduction_goal).or(self.phase_target)
+    }
+
+    fn target(&self) -> Option<f64> {
+        if let Some(plan) = &self.futures {
+            let (long, short) = plan.legs.front().map_or(plan.target, |leg| leg.2);
+            Some(long - short)
+        } else {
+            self.phase_target
+        }
+    }
 }
 
 pub fn same(a: f64, b: f64) -> bool {
     (a - b).abs() <= 1e-9
+}
+
+pub(crate) fn filled_quantity(volume: f64, reported: f64, traded: f64) -> f64 {
+    if traded > reported && (traded - volume).abs() <= 1e-12 * traded.abs().max(volume.abs()) {
+        volume
+    } else {
+        reported.max(traded)
+    }
 }
 
 pub fn confirmed_position(
@@ -50,13 +77,7 @@ pub fn confirmed_position(
     let symbol = &orders[0].0;
     for (name, id, direction, volume, reported, status) in &orders {
         let traded = totals.get(id).copied().unwrap_or_default();
-        let qty = if traded > *reported
-            && (traded - volume).abs() <= 1e-12 * traded.abs().max(volume.abs())
-        {
-            *volume
-        } else {
-            reported.max(traded)
-        };
+        let qty = filled_quantity(*volume, *reported, traded);
         if name != symbol
             || id.is_empty()
             || !volume.is_finite()
@@ -136,14 +157,13 @@ impl Resident {
             .entry(symbol)
             .or_insert_with(|| SymbolExecution {
                 baseline: current,
-                phase_target: decision.0,
                 ..Default::default()
             });
         Ok(decision)
     }
 
     pub fn reduction(
-        &self,
+        &mut self,
         symbol: &str,
         target: f64,
     ) -> LedgerResult<(f64, Option<f64>, &'static str)> {
@@ -160,6 +180,9 @@ impl Resident {
             return Ok((current, None, "frozen"));
         }
         let qty = delta.abs().min(current.abs()).min(available);
+        if let Some(task) = self.session.execution.symbols.get_mut(symbol) {
+            task.reduction_goal = (qty < delta.abs()).then_some(target);
+        }
         Ok((
             current,
             Some(if qty == delta.abs() {
@@ -199,12 +222,8 @@ impl Resident {
     pub fn cancel_changes(
         &mut self,
         changes: HashMap<Key, f64>,
-        recovered: HashSet<Key>,
     ) -> LedgerResult<()> {
-        for ((symbol, id), delta) in changes {
-            if recovered.contains(&(symbol.clone(), id)) {
-                continue;
-            }
+        for ((symbol, _), delta) in changes {
             let before = match self.recovery.pending.get(&symbol) {
                 Some(q) => *q,
                 None => match self.session.execution.symbols.get(&symbol) {
@@ -234,7 +253,7 @@ impl Resident {
             .session
             .execution
             .owned
-            .iter()
+            .keys()
             .filter(|k| k.0 == symbol)
             .map(|k| self.account.outstanding(k, buy))
             .sum();
@@ -254,6 +273,11 @@ impl Resident {
     }
     pub fn begin_phase(&mut self, symbol: String, target: f64) {
         let task = self.session.execution.symbols.entry(symbol).or_default();
+        if task.phase > 0 {
+            task.reduction_goal = None;
+        }
+        task.phase += 1;
+        task.futures = None;
         task.phase_target = Some(target);
     }
 
@@ -268,7 +292,7 @@ impl Resident {
         let Some(task) = self.session.execution.symbols.get(symbol) else {
             return Ok(None);
         };
-        let Some(target) = task.phase_target else {
+        let Some(target) = task.target() else {
             return Ok(None);
         };
         if task.reservation.is_some() {
@@ -430,7 +454,7 @@ pub type LegCommand = (bool, &'static str, f64);
 #[derive(Default)]
 pub struct FuturesRun {
     protect: bool,
-    target: (f64, f64),
+    pub(crate) target: (f64, f64),
     legs: std::collections::VecDeque<crate::futures::TargetLeg>,
 }
 
@@ -444,6 +468,8 @@ impl Resident {
     ) -> LedgerResult<f64> {
         let (start, goal, legs) = self.plan_target(&symbol, target, clear)?;
         let task = self.session.execution.symbols.entry(symbol).or_default();
+        task.phase += 1;
+        task.phase_target = None;
         task.futures = Some(FuturesRun {
             protect,
             target: goal,
@@ -459,6 +485,11 @@ impl Resident {
     ) -> LedgerResult<(f64, bool, Option<LegCommand>)> {
         self.require_run(None)?;
         let position = self.futures_position(symbol)?;
+        if advance && (self.session.has_active(symbol)
+            || self.channels.blocked() || self.recovery.unknown.contains(symbol))
+        {
+            return Err(runtime("委托或成交尚未核清，停止后续下单"));
+        }
         let task = self
             .session
             .execution
@@ -480,7 +511,6 @@ impl Resident {
             .legs
             .front()
             .map(|(buy, offset, (long, short))| (*buy, *offset, long - short));
-        task.phase_target = Some(next.map_or(plan.target.0 - plan.target.1, |leg| leg.2));
         Ok((position.0 - position.1, position == plan.target, next))
     }
 
@@ -489,8 +519,11 @@ impl Resident {
             && self.session.idle()
             && self.account.readable(None)
             && self.session.execution.symbols.iter().all(|(symbol, task)| {
-                task.phase_target
-                    .is_none_or(|goal| self.net(symbol).is_ok_and(|q| same(q, goal)))
+                if let Some(plan) = &task.futures {
+                    self.futures_position(symbol).is_ok_and(|p| p == plan.target)
+                } else {
+                    task.goal().is_none_or(|goal| self.net(symbol).is_ok_and(|q| same(q, goal)))
+                }
             })
             && self.recovery.pending.is_empty()
             && self.recovery.unknown.is_empty()
