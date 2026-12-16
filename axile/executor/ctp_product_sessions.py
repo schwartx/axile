@@ -10,8 +10,11 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
+from zoneinfo import ZoneInfo
 
+from axile.channels.schedule_clock import CN_FUTURES_NIGHT_PREPARE
 from axile.executor.china_futures_session import is_regular_night_session_transition
+from axile.executor.trading_calendar import TradingSession
 
 
 @dataclass(frozen=True)
@@ -663,6 +666,15 @@ def _next_open_day(session_start_day: date, calendar_is_open: Callable[[date], b
         if state:
             return candidate
     return None
+
+
+def ctp_trading_session(day: date, calendar_is_open: Callable[[date], bool | None]) -> TradingSession:
+    """周一包含周五夜盘，节前无夜盘时从交易日零点开始。"""
+    previous = day - timedelta(days=3 if day.weekday() == 0 else 1)
+    shanghai = ZoneInfo("Asia/Shanghai")
+    if calendar_is_open(previous) is False:
+        return TradingSession(day, datetime.combine(day, time.min, shanghai))
+    return TradingSession(day, datetime.combine(previous, CN_FUTURES_NIGHT_PREPARE, shanghai))
 
 
 def ctp_valuation_session(

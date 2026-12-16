@@ -94,6 +94,7 @@ from axile.executor.ctp_input_validation import (
 )
 from axile.executor.ctp_product_sessions import (
     CTP_PRODUCT_SESSIONS,
+    ctp_trading_session,
     decide_ctp_product_session,
     get_ctp_product_sessions,
 )
@@ -140,7 +141,7 @@ from axile.executor.quote_diagnostics import QuoteDiagnostics
 from axile.executor.replay import capture_command_receipt, capture_receipt
 from axile.executor.session_closed import COMMON_SESSION_CLOSED, SESSION_CLOSED_MESSAGE
 from axile.executor.termination_cleanup import cleanup_query_allowed
-from axile.executor.trading_calendar import CHINA_CALENDAR_ID, ShinnyTradingCalendar
+from axile.executor.trading_calendar import CHINA_CALENDAR_ID, ShinnyTradingCalendar, TradingSession
 from axile.server._native import _core
 
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
@@ -1873,6 +1874,12 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             now=now,
             calendar_is_open=lambda day: calendar.is_open(calendar_id, day),
         ).reason_code
+
+    @property
+    @override
+    def trading_session(self) -> TradingSession:
+        """用本次登录返回的交易日限定当日有效报单的恢复范围。"""
+        return ctp_trading_session(date.fromisoformat(self._trading_day), self._is_channel_calendar_open)
 
     def closed_portfolio_symbol(self, symbol: str) -> str | None:
         """用合约目录确认组合标的休市，不订阅行情。"""
