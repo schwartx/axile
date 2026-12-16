@@ -40,3 +40,22 @@ def test_submission_retries_only_before_send_and_recovers_from_broker_ack(native
     assert persisted["send_status"] == "accepted"
     assert persisted["broker_status"] == "acknowledged"
     send.assert_called_once()
+
+
+def test_ctp_restart_recovers_only_unconfirmed_orders_of_current_trading_day(native_database, monkeypatch):
+    """跨日不被旧单卡住，同日重启仍须核对尚无回报的报单。"""
+    from axile.server.execution.recovery import pending_recovery
+
+    seed_account(native_database)
+    monkeypatch.setattr("axile.server.core.db.database_path", lambda: str(native_database))
+    recorder = OrderSubmissionRecorder(1, lambda fact: submissions._save_fact(str(native_database), fact))
+    old = "20261130:1:-1014012581:21"
+    current = "20261216:1:-1014012581:21"
+    recorder.submit(lambda: 0, symbol="ag2702", order_id=old, request_id=1, execution_id="old")
+    recorder.submit(lambda: 0, symbol="ag2702", order_id=current, request_id=2, execution_id="current")
+
+    groups = pending_recovery(1, "20261216")["pending_order_terminals"]
+
+    assert isinstance(groups, list)
+    assert [group["pending"] for group in groups] == [{current: None}]
+    assert len(rows(native_database, "order_submission")) == 2

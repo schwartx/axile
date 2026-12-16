@@ -41,12 +41,14 @@ from axile.server.execution.records import (
     append_execute_record_from_output,
     append_success_execute_record,
 )
+from axile.server.execution.recovery import initial_recovery, pending_recovery
 from axile.server.execution.worker_backend.manager import get_worker_backend_manager
 from axile.server.futures_products import PRODUCTS
-from axile.server.native_store import native_operation
+from axile.server.native_store import native_call, native_operation
 from axile.server.portfolio_targets import calculate_portfolio_for_account
 from axile.server.repositories import get_account_snapshot
 from axile.server.target_weight_snapshots import append_target_weight_snapshot, get_execution_target_snapshot
+from axile.server.trading_calendar import CalendarDecisionStatus, evaluate_channel_calendar_moment
 from axile.server.utils import trade_channel_check
 
 
@@ -408,11 +410,7 @@ async def _record_closed_session(
     account: AccountContext, standard: UnifiedStandardInput, audit_input: dict[str, object], execution_id: str | None
 ) -> dict[str, Any] | None:
     """全休市时复用历史资产 ID，保留逐合约休市证据，不派发交易。"""
-    if (
-        str(account.trade_channel) != "ctp"
-        or standard.extra["pending_positions"]
-        or standard.extra["pending_order_terminals"]
-    ):
+    if str(account.trade_channel) != "ctp":
         return None
     symbols = set(standard.curr_target) | set(cast("list[str]", standard.extra.get("portfolio_closed_symbols", [])))
     now = clock_now(tz=SHANGHAI)
@@ -423,6 +421,12 @@ async def _record_closed_session(
         return None
     held = {p["symbol"] for p in snapshot["assets"]["positions"] if p["volume"]}
     if not all(_outside_ctp_hours(symbol, now) for symbol in held - symbols):
+        return None
+    # 免连接路径只决定能否跳过本轮，实际下单仍使用登录交易日。
+    decision = evaluate_channel_calendar_moment("ctp", now, windows=())
+    day = decision.day.strftime("%Y%m%d") if decision.status == CalendarDecisionStatus.AVAILABLE_OPEN else None
+    pending = await native_call(pending_recovery, cast(int, account.id), day)
+    if any(pending.values()):
         return None
     skipped = {"status": "NOOP", "reason_code": COMMON_SESSION_CLOSED, "success": True, "outcome": "completed"}
     return await append_success_execute_record(
@@ -511,12 +515,7 @@ async def trade(
         **standard_input.extra,
         **({"portfolio_closed_symbols": portfolio_closed_symbols} if portfolio_closed_symbols else {}),
         "algorithm_selection": algorithm_selection,
-        "pending_order_terminals": await native_operation(
-            "execution_read", {"op": "pending_order_terminals", "account_id": account.id}
-        ),
-        "pending_positions": await native_operation(
-            "execution_read", {"op": "pending_positions", "account_id": account.id}
-        ),
+        **await initial_recovery(account),
     }
     if is_supplement_step or (execution_id and requires_notification_data(account.execution_notification_code)):
         standard_input.execution_notification_code = None

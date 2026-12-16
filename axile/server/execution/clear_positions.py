@@ -16,9 +16,9 @@ from axile.server.execution.input_persistence import sanitize_execution_input
 from axile.server.execution.notification_assets import load_notification_snapshot
 from axile.server.execution.notification_data import requires_notification_data
 from axile.server.execution.records import append_error_execute_record, append_execute_record_from_output
+from axile.server.execution.recovery import initial_recovery
 from axile.server.execution.worker_backend.manager import get_worker_backend_manager
 from axile.server.execution_audit import append_execution_event
-from axile.server.native_store import native_operation
 from axile.server.utils import trade_channel_check
 
 
@@ -76,12 +76,7 @@ async def _run_clear_positions(
                 "short_leverage": account.short_leverage,
             },
             "extra": {
-                "pending_order_terminals": await native_operation(
-                    "execution_read", {"op": "pending_order_terminals", "account_id": account.id}
-                ),
-                "pending_positions": await native_operation(
-                    "execution_read", {"op": "pending_positions", "account_id": account.id}
-                ),
+                **await initial_recovery(account),
                 "audit": {
                     "execution_id": execution_id,
                     "account_id": account.id,

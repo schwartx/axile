@@ -33,6 +33,7 @@ from axile.server.db.models.account import AccountSnapshot
 from axile.server.execution.execution_algorithms import resolve_account_leverages, resolve_execution_algorithm_name
 from axile.server.execution.input_persistence import sanitize_execution_input
 from axile.server.execution.records import stage_execute_result_sync
+from axile.server.execution.recovery import pending_recovery
 from axile.server.execution.resident_connection import disconnect_resident_executor, executor_config_signature
 from axile.server.execution.worker_backend.catalog import RemoteCatalogProvider
 from axile.server.execution.worker_backend.protocol import (
@@ -479,6 +480,8 @@ def _handle_execute_trade(
             audit_context=audit_context,
             termination_controller=termination_controller,
         )
+        if str(account.trade_channel) == "ctp":
+            standard_input.extra.update(pending_recovery(cast(int, account.id), getattr(executor, "_trading_day")))
         normalize = getattr(executor, "_normalize_standard_input", lambda value: value)
         normalize_connected = getattr(executor, "_normalize_connected_standard_input", lambda value: value)
         standard_input = cast(UnifiedStandardInput, normalize(standard_input))
@@ -592,6 +595,10 @@ def _handle_empty_positions(
             audit_context=audit_context,
             termination_controller=termination_controller,
         )
+        if str(account.trade_channel) == "ctp":
+            extra = cast(dict[str, object], empty_kwargs["extra"])
+            extra.update(pending_recovery(cast(int, account.id), getattr(executor, "_trading_day")))
+            audit_input["extra"] = extra
         state.progress.report(request.execution_id, "snapshot")
         before_account_assets = _capture_before_account_snapshot(executor)
         positions = before_account_assets.get("positions", []) if before_account_assets is not None else []
