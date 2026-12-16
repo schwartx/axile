@@ -1,10 +1,11 @@
 import { ArrowLeftRight, ChartCandlestick, ChevronRight, LoaderCircle, ReceiptText, Wallet } from 'lucide-react'
 import { useState } from 'react'
+import { JournalEvidenceTable, JournalRecordRow } from '@/components/ui/JournalRecord'
 import { StatementProgress } from '@/components/ui/StatementProgress'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { getPerformanceRepairs, previewStatement, repairHistory, savePerformanceRepairs, type AnalysisChart, type RepairProgress, type StatementScope } from '@/lib/api/performance'
 import type { ChannelCapability } from '@/types/api'
-import { assetCoverage, inSelection, selectionLabel, type ChartSelection } from './chartModel'
+import { assetCoverage, inSelection, selectionLabel, timeLabel, type ChartSelection } from './chartModel'
 
 type Kind = NonNullable<ChannelCapability['history_repair']>[number]
 type Props = {
@@ -56,6 +57,39 @@ async function repairIncome({ accountId, chart, signal, selection, symbol, setSa
     await savePerformanceRepairs(accountId, chart.version, chart.range, [], [], [], ids, preview)
   }
   return { applied: ids.length, remaining }
+}
+
+function TargetReviews({ chart, symbol, selection }: Pick<Props, 'chart' | 'symbol' | 'selection'>) {
+  const [open, setOpen] = useState(false)
+  const reviews = (chart.target_reviews ?? [])
+    .filter(row => inSelection(selection, row.time_ms, row.record_id))
+    .map(row => ({ ...row, notes: row.notes.filter(note => !symbol || note.symbol === symbol) }))
+    .filter(row => row.notes.length)
+  const missing = selection || symbol ? 0 : Math.max(chart.result.skips?.missing_target ?? 0, chart.result.target_skips?.missing_target ?? 0)
+  if (!reviews.length && !missing) return null
+  const held = reviews.filter(row => row.notes.some(note => note.kind === 'held')).length
+  const summary = [
+    reviews.length > held && `按确认结果回测 ${reviews.length - held} 次`,
+    held > 0 && `沿用持仓 ${held} 次`,
+  ].filter(Boolean).join(' · ')
+  return <div className="mx-5 border-t border-line text-xs text-ink-2">
+    {missing > 0 && <p className="py-3 text-warn">缺少回测目标 {missing} 次，请核对原始执行记录。行情和流水无法补全目标。</p>}
+    {reviews.length > 0 && <JournalRecordRow open={open} onToggle={() => setOpen(!open)} label="回测目标处理明细"
+      panelId="replay-target-reviews" rowLayout="flex flex-wrap justify-between gap-2 py-3"
+      time={<span className="text-sm font-medium text-ink-1">回测目标</span>}
+      details={<div className="quiet-scrollbar max-h-48 overflow-auto">
+        <JournalEvidenceTable label="回测目标处理记录" className="w-full text-left text-xs [&_td]:py-1.5 [&_td]:pr-2 [&_th]:pb-1.5">
+          <thead className="text-ink-3"><tr><th>执行时间</th><th>品种</th><th>回测处理</th></tr></thead>
+          <tbody>{reviews.flatMap(row => row.notes.map(note => <tr key={`${row.record_id}:${note.symbol ?? note.kind}`}>
+            <td className="tabular-nums">{timeLabel(row.time_ms)}</td>
+            <td className="break-all">{note.symbol ?? '整轮'}</td>
+            <td>{note.kind === 'held' ? '持仓待确认，未下单，沿用原持仓' : note.kind === 'confirmed_flat' ? '已确认空仓，保留其他品种目标' : '反向开仓低于最低金额，仅平仓'}</td>
+          </tr>))}</tbody>
+        </JournalEvidenceTable>
+      </div>}>
+      <span className="tabular-nums text-ink-2">{summary}</span>
+    </JournalRecordRow>}
+  </div>
 }
 
 export function QuickRepair(props: Props) {
@@ -146,6 +180,7 @@ export function QuickRepair(props: Props) {
         <button className="h-9 w-24 shrink-0 rounded-lg text-ink-2 enabled:hover:bg-fill disabled:opacity-50" disabled={!!running} onClick={() => onManual(true)}>{missing ? '核对资产' : '查看记录'}</button>
       </div>}
     </div>
+    <TargetReviews chart={chart} symbol={symbol} selection={selection} />
     {error != null && <div className="px-5 pb-3"><ErrorNotice title="修复失败" intent="mutation" error={error} /></div>}
     <footer className="flex flex-wrap items-center justify-between gap-1 border-t border-line px-5 py-2.5 text-xs text-ink-2">
       {running ? <div className="min-w-40 flex-1 space-y-1.5 pr-3">

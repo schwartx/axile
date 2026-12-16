@@ -1,7 +1,10 @@
 //! Derive one replay observation from canonical business facts.
 
 use crate::{
-    fact_prices::positive, fact_sizing::SizingReader, fact_ticks::TickReader, replay::Observation,
+    fact_prices::positive,
+    fact_sizing::{SizingReader, TargetNote},
+    fact_ticks::TickReader,
+    replay::Observation,
 };
 use rusqlite::{params, Connection, OptionalExtension, Statement};
 use std::collections::{BTreeMap, BTreeSet};
@@ -35,7 +38,12 @@ impl<'a> ObservationReader<'a> {
                               OR (e.display_status='BLOCKED' AND e.task_status='SKIPPED'))
                          AND NOT EXISTS(SELECT 1 FROM execution_order WHERE record_id=e.id AND path='/orders')
                          AND NOT EXISTS(SELECT 1 FROM business_trade WHERE record_id=e.id AND collection_path='/trades')
-                    THEN (SELECT count(*) FROM execution_symbol_result WHERE record_id=e.id) END
+                    THEN (SELECT count(*) FROM execution_symbol_result WHERE record_id=e.id) END,
+                    e.display_status IS 'BLOCKED' AND e.reason_code IS 'COMMON.POSITION.UNCONFIRMED'
+                      AND NOT EXISTS(SELECT 1 FROM execution_order WHERE record_id=e.id)
+                      AND NOT EXISTS(SELECT 1 FROM business_trade WHERE record_id=e.id)
+                      AND NOT EXISTS(SELECT 1 FROM execution_symbol_result s WHERE s.record_id=e.id
+                          AND (s.status IS NOT 'BLOCKED' OR s.reason_code IS NOT 'COMMON.POSITION.UNCONFIRMED'))
                  FROM executerecord e LEFT JOIN execution_input i ON i.id=e.input_id AND i.account_id=e.account_id
                  WHERE e.id=?1 AND e.account_id=?2",
             )?,
@@ -98,6 +106,14 @@ impl<'a> ObservationReader<'a> {
     }
 
     pub(crate) fn read(&mut self, account: i64, record: i64) -> Result<Observation, String> {
+        self.reviewed(account, record).map(|(item, _)| item)
+    }
+
+    pub(crate) fn reviewed(
+        &mut self,
+        account: i64,
+        record: i64,
+    ) -> Result<(Observation, Vec<TargetNote>), String> {
         let (
             execution_id,
             created_at,
@@ -108,6 +124,7 @@ impl<'a> ObservationReader<'a> {
             terminated,
             failed_before_input,
             closed_count,
+            position_blocked,
         ) = self
             .header
             .query_row(params![record, account], |row| {
@@ -121,6 +138,7 @@ impl<'a> ObservationReader<'a> {
                     row.get::<_, bool>(6)?,
                     row.get::<_, bool>(7)?,
                     row.get::<_, Option<usize>>(8)?,
+                    row.get::<_, bool>(9)?,
                 ))
             })
             .map_err(|error| error.to_string())?;
@@ -216,20 +234,23 @@ impl<'a> ObservationReader<'a> {
                 }
             }
         }
+        let quantity_rebalance =
+            quantity_target && kind.as_deref() == Some("rebalance") && !terminated;
         let sizing = self
             .sizing
-            .read(record, &closed_symbols, &prices)
+            .read(record, &closed_symbols, &prices, quantity_rebalance)
             .map_err(|error| error.to_string())?;
         if quantity_target {
             target_weight = sizing.as_ref().map(|sizing| sizing.weights.clone());
         }
-        let (mut target, mut target_units, mut target_quantities) = match sizing {
+        let (mut target, mut target_units, mut target_quantities, mut notes) = match sizing {
             Some(sizing) => (
                 Some(sizing.weights),
                 Some(sizing.units),
                 Some(sizing.quantities),
+                sizing.notes,
             ),
-            None => (target_weight.clone(), None, None),
+            None => (target_weight.clone(), None, None, Vec::new()),
         };
         if kind.as_deref() == Some("clear_positions") {
             target = Some(BTreeMap::new());
@@ -256,22 +277,32 @@ impl<'a> ObservationReader<'a> {
                 created_at,
             )?;
         }
-        Ok(Observation {
-            id: record,
-            execution_id,
-            time: created_at,
-            asset: asset.filter(|value| value.is_finite()),
-            carry_forward: failed_before_input && target.is_none() && target_weight.is_none(),
-            target,
-            target_weight,
-            target_units,
-            target_quantities,
-            sizing_fallback,
-            quantity_target,
-            prices,
-            closed_symbols,
-            session_closed,
-        })
+        // No order was sent. Mark the simulated holdings without replacing them
+        // with the live position or charging another rebalance.
+        let held = quantity_rebalance && position_blocked && target_units.is_none();
+        if held {
+            notes.push(TargetNote::Held);
+        }
+        Ok((
+            Observation {
+                id: record,
+                execution_id,
+                time: created_at,
+                asset: asset.filter(|value| value.is_finite()),
+                carry_forward: held
+                    || (failed_before_input && target.is_none() && target_weight.is_none()),
+                target,
+                target_weight,
+                target_units,
+                target_quantities,
+                sizing_fallback,
+                quantity_target,
+                prices,
+                closed_symbols,
+                session_closed,
+            },
+            notes,
+        ))
     }
 }
 

@@ -217,6 +217,37 @@ fn events(c: &Connection, s: &State) -> Result<(Vec<Value>, usize), AnalysisErro
     }
     Ok((rows, total))
 }
+/// Re-read only exceptional quantity decisions, using the same evidence as the ledger.
+fn target_reviews(c: &Connection, state: &State) -> Result<Vec<Value>, AnalysisError> {
+    let mut query = c.prepare(
+        "SELECT e.id FROM executerecord e JOIN execution_input i ON i.id=e.input_id AND i.account_id=e.account_id
+         WHERE e.id IN (SELECT max(id) FROM executerecord WHERE account_id=?1 AND result_staged=0
+                        AND created_at_us BETWEEN ?2 AND ?3 GROUP BY created_at_us)
+           AND e.execution_kind='rebalance' AND i.target_mode='quantity'
+           AND (e.reason_code='COMMON.POSITION.UNCONFIRMED' OR EXISTS(
+                SELECT 1 FROM execution_symbol_result s WHERE s.record_id=e.id
+                AND (s.algorithm='POSITION-CONFIRMATION' OR s.status='PARTIAL')))
+         ORDER BY e.created_at_us DESC",
+    ).map_err(sql)?;
+    let mut reader = crate::fact_observation::ObservationReader::new(c).map_err(sql)?;
+    let mut reviews = Vec::new();
+    let ids = query
+        .query_map(
+            rusqlite::params![state.account_id, state.start, state.last_time],
+            |r| r.get(0),
+        )
+        .map_err(sql)?;
+    for id in ids {
+        let (item, notes) = reader
+            .reviewed(state.account_id, id.map_err(sql)?)
+            .map_err(|e| failure("ANALYSIS_FACTS", e))?;
+        if !notes.is_empty() {
+            reviews.push(json!({"record_id":item.id,"time_ms":ms(item.time),"notes":notes}));
+        }
+    }
+    Ok(reviews)
+}
+
 pub(crate) fn chart(
     c: &Connection,
     id: i64,
@@ -276,7 +307,7 @@ pub(crate) fn chart(
             .ok_or_else(|| failure("ANALYSIS_STATE", "contribution has no daily point"))?);
     }
     Ok(
-        json!({"schema_version":1,"account_id":id,"version":version,"range":key,"computed_at":iso(s.computed_at)?,"data_until":optional_iso(s.last_time)?,"result":result,"quote_gaps":super::manual_quotes::gaps(c,&s)?,"daily_costs":daily,"events":events,"event_count":count,"execution_index":records.iter().map(execution_summary).collect::<Vec<_>>(),"external_trades":external_trades,"contributions":contributions}),
+        json!({"schema_version":1,"account_id":id,"version":version,"range":key,"computed_at":iso(s.computed_at)?,"data_until":optional_iso(s.last_time)?,"result":result,"target_reviews":target_reviews(c,&s)?,"quote_gaps":super::manual_quotes::gaps(c,&s)?,"daily_costs":daily,"events":events,"event_count":count,"execution_index":records.iter().map(execution_summary).collect::<Vec<_>>(),"external_trades":external_trades,"contributions":contributions}),
     )
 }
 fn trade_json(t: &Trade, id: i64, index: usize, execution: &Value) -> Value {

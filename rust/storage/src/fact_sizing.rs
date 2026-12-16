@@ -4,7 +4,16 @@ use crate::fact_prices::{positive, Sizing};
 use rusqlite::{Connection, Statement};
 use std::collections::{BTreeMap, BTreeSet};
 
+#[derive(serde::Serialize)]
+#[serde(tag = "kind", content = "symbol", rename_all = "snake_case")]
+pub(crate) enum TargetNote {
+    CloseOnly(String),
+    ConfirmedFlat(String),
+    Held,
+}
+
 pub(crate) struct Targets {
+    pub notes: Vec<TargetNote>,
     pub weights: BTreeMap<String, f64>,
     pub units: BTreeMap<String, f64>,
     pub quantities: BTreeMap<String, f64>,
@@ -22,7 +31,23 @@ impl<'a> SizingReader<'a> {
             "SELECT s.map_key,z.sizing_mode,z.status,z.target_quantity,z.equity,
                 z.unit_notional,z.reference_price,z.unit_multiplier,
                 CASE WHEN c.node_kind='value' AND c.invalid_value='null' THEN 0
-                     ELSE z.conversion_recorded END,c.rate
+                     ELSE z.conversion_recorded END,c.rate,
+                CASE WHEN z.status IS NOT 'SIZED' AND s.final_volume=0
+                       AND json_type(s.audit_evidence,'$.unrecognized_fields.position_confirmed')='true'
+                       AND json_extract(s.audit_evidence,'$.unrecognized_fields.expected_volume')=0
+                THEN CASE
+                    WHEN s.algorithm='POSITION-CONFIRMATION' AND s.status='NOOP'
+                       AND s.target_volume IS NULL AND z.status IS NULL
+                       AND NOT EXISTS(SELECT 1 FROM execution_order o WHERE o.record_id=s.record_id AND o.symbol=s.map_key)
+                       AND NOT EXISTS(SELECT 1 FROM business_trade t WHERE t.record_id=s.record_id AND t.symbol=s.map_key)
+                     THEN 'confirmed'
+                    WHEN s.status='PARTIAL' AND z.sizing_mode='quantity' AND z.status='UNAVAILABLE'
+                       AND z.current_quantity=0 AND z.target_quantity IS NULL AND z.raw_quantity=s.target_volume
+                       AND json_extract(s.audit_evidence,'$.unrecognized_fields.start_volume')*s.target_volume<0
+                       AND z.unit_notional>0 AND abs(s.target_volume)*z.unit_notional<z.min_notional
+                       AND EXISTS(SELECT 1 FROM business_trade t WHERE t.record_id=s.record_id
+                                  AND t.symbol=s.map_key AND t.trade_volume>0) THEN 'closed'
+                END END
              FROM execution_symbol_result s
              LEFT JOIN execution_symbol_sizing z ON z.record_id=s.record_id AND z.path=s.path || '/sizing'
              LEFT JOIN execution_symbol_conversion c ON c.record_id=s.record_id AND c.path=z.path || '/value_conversion'
@@ -35,8 +60,10 @@ impl<'a> SizingReader<'a> {
         record: i64,
         closed: &BTreeSet<String>,
         prices: &BTreeMap<String, f64>,
+        quantity_rebalance: bool,
     ) -> rusqlite::Result<Option<Targets>> {
         let mut result = Targets {
+            notes: Vec::new(),
             weights: BTreeMap::new(),
             units: BTreeMap::new(),
             quantities: BTreeMap::new(),
@@ -49,6 +76,24 @@ impl<'a> SizingReader<'a> {
             };
             if closed.contains(&symbol) {
                 continue;
+            }
+            // A confirmation is not a new instruction. In a reversal the close may
+            // have filled even though the remaining opening leg was too small.
+            if quantity_rebalance {
+                match row.get::<_, Option<String>>(10)?.as_deref() {
+                    Some("confirmed") => {
+                        result.notes.push(TargetNote::ConfirmedFlat(symbol));
+                        continue;
+                    }
+                    Some("closed") => {
+                        result.notes.push(TargetNote::CloseOnly(symbol.clone()));
+                        result.weights.insert(symbol.clone(), 0.0);
+                        result.units.insert(symbol.clone(), 0.0);
+                        result.quantities.insert(symbol, 0.0);
+                        continue;
+                    }
+                    _ => {}
+                }
             }
             let mode: Option<String> = row.get(1)?;
             let status: Option<String> = row.get(2)?;
@@ -102,6 +147,35 @@ impl<'a> SizingReader<'a> {
 #[cfg(test)]
 mod tests {
     use crate::business_facts_ops::result_symbols::write_result_symbols;
+
+    #[test]
+    fn confirmed_close_keeps_other_targets_without_inventing_the_reverse_leg() {
+        use crate::business_facts_ops::result_trades;
+        let db = crate::migrations::test_database();
+        db.execute_batch(
+            "INSERT INTO executerecord(id,account_id,is_success,created_at_us) VALUES(1,1,0,0)",
+        )
+        .unwrap();
+        let result = serde_json::json!({"symbol_results":{
+            "A":{"status":"PARTIAL","start_volume":2,"target_volume":-1,"final_volume":0,
+                "position_confirmed":true,"expected_volume":0,"trades":[{"symbol":"A","trade_volume":2}],
+                "sizing":{"sizing_mode":"quantity","status":"UNAVAILABLE","current_quantity":0,
+                "raw_quantity":-1,"unit_notional":3,"min_notional":5}},
+            "B":{"sizing":{"sizing_mode":"quantity","status":"SIZED","target_quantity":4,
+                "equity":100,"unit_multiplier":1,"unit_notional":3}},
+            "C":{"algorithm":"POSITION-CONFIRMATION","status":"NOOP","final_volume":0,
+                "position_confirmed":true,"expected_volume":0,"sizing":null}
+        }});
+        write_result_symbols(&db, 1, &result).unwrap();
+        result_trades::insert_trades(&db, 1, result.as_object().unwrap()).unwrap();
+        let mut reader = super::SizingReader::new(&db).unwrap();
+        let closed = Default::default();
+        let prices = Default::default();
+        let targets = reader.read(1, &closed, &prices, true).unwrap().unwrap();
+        assert_eq!(targets.units, [("A".into(), 0.0), ("B".into(), 4.0)].into());
+        db.execute("DELETE FROM business_trade", []).unwrap();
+        assert!(reader.read(1, &closed, &prices, true).unwrap().is_none());
+    }
 
     #[test]
     fn replay_distinguishes_missing_flat_and_converted_targets() {
