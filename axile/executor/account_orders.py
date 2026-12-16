@@ -14,7 +14,13 @@ from axile.common.serialization import copy_data
 from axile.executor.account_activity import AccountActivityBook
 from axile.executor.algorithms.utils.clock import clock_now_iso
 from axile.executor.constants.order_status import OrderStatus
-from axile.executor.models.unified_account_assets import Position, PositionDirection, UnifiedAccountAssets
+from axile.executor.models.unified_account_assets import (
+    Position,
+    PositionDirection,
+    UnifiedAccountAssets,
+    closeable_volume,
+    position_day_fields,
+)
 from axile.executor.models.unified_order import OrderDirection, TradeRecord, UnifiedOrder
 from axile.executor.order_observation import merge_order
 
@@ -472,16 +478,14 @@ def _copy_position(pos: Position, native: bool) -> Position:
 
 def _position(row: tuple) -> Position:
     symbol, long, volume, today, cost, frozen = row
-    side = "long" if long else "short"
     return Position(
         symbol=symbol,
         direction=PositionDirection.LONG if long else PositionDirection.SHORT,
         volume=volume,
-        available_volume=max(0.0, volume - frozen),
+        available_volume=closeable_volume(volume, frozen),
         market_value=None,
         extra={
-            f"{side}_td": today,
-            f"{side}_yd": None if today is None else volume - today,
+            **position_day_fields("long" if long else "short", volume, today),
             "position_attributes": {"today_volume": today, "position_cost": cost, "frozen": frozen},
         },
     )

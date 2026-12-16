@@ -13,6 +13,15 @@ struct Side {
     frozen: f64,
 }
 
+impl Side {
+    fn check_close_volume(&self, volume: f64) -> Result<(), &'static str> {
+        if volume > self.qty - self.frozen {
+            return Err("平仓量超过可用持仓");
+        }
+        Ok(())
+    }
+}
+
 #[derive(Default)]
 pub struct FuturesPosition {
     long: Side,
@@ -117,14 +126,14 @@ impl FuturesPosition {
         protect_today: bool,
     ) -> Result<(), &'static str> {
         self.quantities(close)?;
+        if !close {
+            return Ok(());
+        }
         let side = self.closing(sell);
-        if close && protect_today && side.today > 0. {
+        if protect_today && side.today > 0. {
             return Err("待平方向出现今仓，停止解锁并等待重新规划");
         }
-        if close && volume > side.qty - side.frozen {
-            return Err("平仓量超过可用持仓");
-        }
-        Ok(())
+        side.check_close_volume(volume)
     }
 
     pub fn split_close(
@@ -137,9 +146,7 @@ impl FuturesPosition {
         if side.frozen > 0. {
             return Err("持仓存在冻结量，无法安全分配今昨平仓");
         }
-        if volume > side.qty {
-            return Err("平仓量超过可用持仓");
-        }
+        side.check_close_volume(volume)?;
         let mut candidates = [
             (side.qty - side.today, "close_yesterday"),
             (side.today, "close_today"),

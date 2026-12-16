@@ -11,7 +11,13 @@ from axile.common.trade_channel import TradeChannel
 from axile.executor.algorithms.utils.clock import clock_now
 from axile.executor.constants.order_status import OrderStatus
 from axile.executor.instrument_catalog_records import EXCHANGES, normalize_catalog_symbol
-from axile.executor.models.unified_account_assets import Position, PositionDirection, UnifiedAccountAssets
+from axile.executor.models.unified_account_assets import (
+    Position,
+    PositionDirection,
+    UnifiedAccountAssets,
+    closeable_volume,
+    position_day_fields,
+)
 from axile.executor.models.unified_order import OrderDirection, OrderType, TradeRecord, UnifiedOrder
 from axile.executor.models.unified_price import UnifiedPriceData
 from axile.executor.position_attributes import native_position_attributes
@@ -203,51 +209,34 @@ def account_to_unified(
         long_total = long_td + long_yd
         short_total = short_td + short_yd
         common_extra = {
-            "long_td": long_td,
-            "long_yd": long_yd,
-            "short_td": short_td,
-            "short_yd": short_yd,
+            **position_day_fields("long", long_total, long_td),
+            **position_day_fields("short", short_total, short_td),
             "long_total": long_total,
             "short_total": short_total,
             "net_position": long_total - short_total,
             "tq_symbol": full_symbol,
         }
-        if long_total:
-            frozen = _float(row, "volume_long_frozen")
-            value = _position_value(long_total, price, multiplier)
+        for direction, side, total in (
+            (PositionDirection.LONG, "long", long_total),
+            (PositionDirection.SHORT, "short", short_total),
+        ):
+            if not total:
+                continue
+            frozen = _float(row, f"volume_{side}_frozen")
+            value = _position_value(total, price, multiplier)
             positions.append(
                 Position(
                     symbol=symbol,
-                    volume=long_total,
-                    available_volume=max(0.0, long_total - frozen),
+                    volume=total,
+                    available_volume=closeable_volume(total, frozen),
                     market_value=value,
-                    direction=PositionDirection.LONG,
-                    avg_price=_float(row, "open_price_long") or None,
+                    direction=direction,
+                    avg_price=_float(row, f"open_price_{side}") or None,
                     extra={
                         **common_extra,
-                        "position_attributes": _position_attributes(row, "long"),
+                        "position_attributes": _position_attributes(row, side),
                         "frozen": frozen,
-                        "position_cost": _float(row, "position_cost_long"),
-                        "market_value_provenance": _valuation_provenance(price, multiplier, quote_time, reason, value),
-                    },
-                )
-            )
-        if short_total:
-            frozen = _float(row, "volume_short_frozen")
-            value = _position_value(short_total, price, multiplier)
-            positions.append(
-                Position(
-                    symbol=symbol,
-                    volume=short_total,
-                    available_volume=max(0.0, short_total - frozen),
-                    market_value=value,
-                    direction=PositionDirection.SHORT,
-                    avg_price=_float(row, "open_price_short") or None,
-                    extra={
-                        **common_extra,
-                        "position_attributes": _position_attributes(row, "short"),
-                        "frozen": frozen,
-                        "position_cost": _float(row, "position_cost_short"),
+                        "position_cost": _float(row, f"position_cost_{side}"),
                         "market_value_provenance": _valuation_provenance(price, multiplier, quote_time, reason, value),
                     },
                 )
