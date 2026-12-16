@@ -32,7 +32,7 @@ class _TestExecutor(AbstractExecutorExecutionMixin, AbstractExecutorCapabilityMi
             auth_code="auth",
         )
 
-    def get_account_assets(self) -> UnifiedAccountAssets:
+    def get_account_assets(self, *, positions="broker") -> UnifiedAccountAssets:
         self._assets = next(self._snapshots, self._assets)
         return copy_data(self._assets, deep=True)
 

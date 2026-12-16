@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from threading import Lock
 from typing import Any
@@ -13,7 +13,6 @@ from openctp_ctp import thosttraderapi as td
 
 from axile.executor.account_orders import ConfirmedFill
 from axile.executor.algorithms.utils import clock_now
-from axile.executor.ctp.accounting import turnover
 from axile.executor.ctp.quote_validation import valuation_quote_error
 from axile.executor.ctp_product_sessions import ctp_valuation_session, get_ctp_product_sessions
 from axile.executor.instrument_catalog_records import InstrumentRecord
@@ -91,6 +90,7 @@ class _Source:
     observed_at: str
     day: str
     markets: dict[str, _Market]
+    rows: list[dict | None] = field(default_factory=list)
 
 
 class EquityBasis:
@@ -101,8 +101,6 @@ class EquityBasis:
         self._basis_lock = Lock()
         self._last: dict[str, _Price] = {}
         self._source: _Source | None = None
-        self._pending: _Source | None = None
-        self._rows: list[dict | None] = []
         self._revision = -1
         self._result: dict[str, Any] | None = None
 
@@ -112,6 +110,7 @@ class EquityBasis:
         day: str,
         execution: str | None = None,
         *,
+        traded: float | None,
         confirmed: list[ConfirmedFill] | None = None,
     ) -> bool:
         """同步柜台基准，行情信息随账本采纳的快照切换。"""
@@ -128,8 +127,6 @@ class EquityBasis:
             assets.extra.get("trading_day") or day,
             markets,
         )
-        totals = turnover(assets)
-        traded = sum(qty for qty, _ in totals.values()) if totals is not None else None
         # 监控线程不能用上一份行情基准解释刚校准的账本。
         with self._basis_lock:
             if not self._ledger.sync(
@@ -140,7 +137,7 @@ class EquityBasis:
                 confirmed=confirmed,
             ):
                 return False
-            self._pending = source
+            self._source = source
         return True
 
     @staticmethod
@@ -208,11 +205,6 @@ class EquityBasis:
             cash = ledger.cash
             if cash is None or not ledger.valid:
                 return {"status": "refresh"}
-            if self._pending is not None and not ledger.waiting:
-                if not ledger.reconciling:
-                    self._source = self._pending
-                    self._rows.clear()
-                self._pending = None
             source = self._source
         if source is None:
             return {"status": "refresh"}
@@ -253,10 +245,10 @@ class EquityBasis:
         for index, row in changes:
             source.markets.setdefault(row[0], _Market())
             position = _position(row, source.markets) if row[2][0] else None
-            if index == len(self._rows):
-                self._rows.append(position)
+            if index == len(source.rows):
+                source.rows.append(position)
             else:
-                self._rows[index] = position
+                source.rows[index] = position
         reconciling = ledger.reconciling or not ledger.settled
         self._result = {
             "status": "ok",
@@ -264,7 +256,7 @@ class EquityBasis:
             "available": cash[1],
             "observed_at": source.observed_at,
             "equity": equity,
-            "positions": [p for p in self._rows if p is not None],
+            "positions": [p for p in source.rows if p is not None],
             "projected": projected or reconciling,
             "reconciling": reconciling,
             "expired": expired,

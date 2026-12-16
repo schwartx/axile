@@ -105,7 +105,6 @@ class AbstractExecutorFacadeMixin:
         executor = _executor(self)
         normalized_symbol = executor._normalize_symbol(symbol)
         try:
-            executor.check_order_submission(normalized_symbol)
             direction, order_type = normalize_order_enums(direction, order_type)
             if get_order_submission_validator() is not None or (
                 getattr(executor, "supports_quote_at_send", False) is True and callable(kwargs.get("quote_price"))
@@ -118,7 +117,7 @@ class AbstractExecutorFacadeMixin:
                 purpose = "sizing" if order_type == OrderType.MARKET else "order"
 
                 def validate() -> None:
-                    executor.check_order_submission(normalized_symbol)
+                    executor.account_orders.check_submission(normalized_symbol)
                     error = (
                         "行情品种不匹配"
                         if quote is not None

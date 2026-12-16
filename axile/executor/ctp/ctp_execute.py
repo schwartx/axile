@@ -252,13 +252,6 @@ class CtpExecutionEngine(ExecutionEngine):
     """CTP 的品种时段筛选与 scoped cancel 编排器。"""
 
     @override
-    def _read_execution_account_assets(self, *, initial: bool) -> UnifiedAccountAssets:
-        owner = cast("CTPExecutor", self._owner)
-        if not initial:
-            return owner.get_account_assets(positions="local")
-        return owner._execution_assets()
-
-    @override
     def _needs_order_check(self, dispatch: bool) -> bool:
         self._owner.handle_termination_checkpoint()
         if cast("CTPExecutor", self._owner)._idle_position_version() is None:
@@ -280,8 +273,6 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
     _catalog_requires_specs = True
     supports_quote_at_send = True
     order_submission_recorder: OrderSubmissionRecorder | None = None
-
-    uses_account_ledger = True
 
     def __init__(self, channel_type: TradeChannel, account_config: AccountConfig | None = None) -> None:
         self._init_instrument_catalog()
@@ -704,7 +695,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         self._instruments = {row.symbol: row.ctp() for row in self._catalog_records.values()}
 
     def _catalog_related_symbols(self) -> list[str]:
-        return [p.symbol for p in self._execution_assets().positions]
+        return [p.symbol for p in self.initial_account_assets().positions]
 
     @staticmethod
     def _position_catalog_symbols(positions) -> list[str]:
@@ -1940,21 +1931,20 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             "portfolio_calculation",
             "empty_positions",
         }:
-            return self._execution_assets()
+            return self.initial_account_assets()
         if self.ledger.execution is not None:
             return self._read_account(refresh_cash=False)
         return self._sync_account()
 
     @override
-    def _get_pre_execute_account_assets(self, standard_input: UnifiedStandardInput) -> UnifiedAccountAssets:
-        if standard_input.extra.get("require_portfolio_positions") and self.ledger.execution != self.audit_context.get(
-            "execution_id"
+    def initial_account_assets(self, standard_input: UnifiedStandardInput | None = None) -> UnifiedAccountAssets:
+        """资金链、独立清仓和规划共用本轮唯一一次柜台持仓查询。"""
+        if (
+            standard_input
+            and standard_input.extra.get("require_portfolio_positions")
+            and self.ledger.execution != self.account_execution_id
         ):
             raise CtpRequestError("资金链会话已丢失，请重新运行资金链")
-        return self._execution_assets()
-
-    def _execution_assets(self) -> UnifiedAccountAssets:
-        """资金链、独立清仓和规划共用本轮唯一一次柜台持仓查询。"""
         self._require_session_ready()
         execution = str(self.audit_context.get("execution_id") or self.ledger.execution or uuid4().hex)
         if self.ledger.execution == execution:
@@ -1975,7 +1965,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
     @override
     def empty_positions(self, cleanup=True, retain_runtime=False, **kwargs):
         try:
-            self._execution_assets()
+            self.initial_account_assets()
             return super().empty_positions(cleanup=cleanup, retain_runtime=retain_runtime, **kwargs)
         finally:
             self._end_execution()
@@ -2012,13 +2002,14 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         )
         assets = self._convert_assets(accounts[-1], positions)
         totals = turnover(assets)
+        traded = sum(qty for qty, _ in totals.values()) if totals is not None else None
         confirmed = None
-        if totals is not None and self.ledger.needs_fills(sum(qty for qty, _ in totals.values())):
+        if totals is not None and traded is not None and self.ledger.needs_fills(traded):
             confirmed = match_trades(totals, self._query_recent_trades_impl())
             if confirmed is None:
                 with self._lock:
                     if revision == self.ledger.revision:
-                        self.ledger.defer(sum(qty for qty, _ in totals.values()))
+                        self.ledger.defer(traded)
                 raise CtpRequestError("柜台持仓与逐笔成交的开平量额尚未对齐")
         with self._lock:
             if execution is not None:
@@ -2034,7 +2025,9 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             self._require_session_ready()
             if revision != self.ledger.revision:
                 raise CtpRequestError("查询期间委托或成交发生变化，请重新读取账户")
-            if not self._valuation.observe_snapshot(assets, self._trading_day, execution, confirmed=confirmed):
+            if not self._valuation.observe_snapshot(
+                assets, self._trading_day, execution, traded=traded, confirmed=confirmed
+            ):
                 raise CtpRequestError("柜台持仓与本地逐笔成交不符，已阻断本次下单")
             if execution is not None:
                 self._snapshot_details = (self.ledger.revision, assets)

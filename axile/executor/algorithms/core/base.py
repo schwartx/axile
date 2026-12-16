@@ -95,7 +95,7 @@ class ExecutorProtocol(Protocol):
     """
 
     @property
-    def ledger(self) -> "AccountLedger":
+    def ledger(self) -> "AccountLedger | None":
         """当前账户共享的委托、成交和持仓账本。"""
         ...
 

@@ -175,8 +175,8 @@ impl AccountLedger<Holding> {
         true
     }
 
-    /// 只核对已知成本和分桶，不允许缺少基准的快照覆盖可用基准。
-    pub fn matches(&self, target: &Self) -> bool {
+    /// 执行起点由柜台重定成本与冻结，只核对数量和今昨分桶。
+    pub fn matches(&self, target: &Self, execution: bool) -> bool {
         if self.legs.iter().filter(|l| l.position.qty > 0.).count() != target.legs.len() {
             return false;
         }
@@ -186,6 +186,9 @@ impl AccountLedger<Holding> {
             };
             let actual = &self.legs[index];
             let (a, b) = (&actual.position, &expected.position);
+            if execution {
+                return a.qty == b.qty && a.today == b.today;
+            }
             if a.qty != b.qty
                 || (a.today.is_some() && a.today != b.today)
                 || actual.data.frozen_volume() != expected.data.frozen

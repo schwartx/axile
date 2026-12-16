@@ -117,9 +117,9 @@ def test_late_trade_already_in_account_snapshot_is_not_counted_twice(broker):
     assets.positions[0].extra.update(volume_multiple=15, long_td=1, position_attributes=attrs)
     executor._on_order(order)
     valuation = executor._valuation
-    assert not valuation.observe_snapshot(assets, executor._trading_day)
+    assert not valuation.observe_snapshot(assets, executor._trading_day, traded=1)
     confirmed = match_trades(turnover(assets), [executor._convert_trade(trade)])
-    assert valuation.observe_snapshot(assets, executor._trading_day, confirmed=confirmed)
+    assert valuation.observe_snapshot(assets, executor._trading_day, traded=1, confirmed=confirmed)
 
     assert executor.estimate_equity()["positions"][0]["volume"] == 1
     executor._on_trade(changed(trade, TradeID="T2", Price=9100))

@@ -1841,14 +1841,14 @@ class OrderTracker:
         return max(order.filled_volume, trade_filled_volume)
 
     def _fills_match(self, order: UnifiedOrder) -> bool:
-        if order.extra.get("channel_type") == "ctp" or getattr(self.executor, "uses_account_ledger", False) is True:
-            return self.executor.ledger.order_ready((order.symbol, order.order_id))
-        return True
+        ledger = self.executor.ledger
+        return ledger is None or ledger.order_ready((order.symbol, order.order_id))
 
     def _replacement_remaining(self, order: UnifiedOrder, kwargs: dict[str, Any]) -> float:
         """报价、拆单或落盘期间原单仍可能上修成交。发送时再按同一累计量核对。"""
-        if order.extra.get("channel_type") == "ctp":
-            budget = self.executor.ledger.replacement((order.symbol, order.order_id))
+        ledger = self.executor.ledger
+        if ledger is not None and order.extra.get("channel_type") == "ctp":
+            budget = ledger.replacement((order.symbol, order.order_id))
             if budget is None:
                 return 0
             filled, remaining = budget

@@ -27,22 +27,13 @@ pub(crate) struct Cached {
     changed: bool,
 }
 
-struct Pending {
-    available: f64,
-    book: AccountLedger,
-    traded: Option<f64>,
-    missing: f64,
-}
-
 pub struct LiveLedger {
     pub cash: (f64, f64),
     pub(crate) book: AccountLedger,
     pub(crate) wallet: crate::wallet::Wallet,
     // 平仓委托可能先于建仓明细到达。
     frozen: Vec<(String, i8, f64)>,
-    traded: Option<f64>,
-    pending: Option<Box<Pending>>,
-    pub reconciling: bool,
+    pub(crate) traded: Option<f64>,
     pub(crate) projected: bool,
     // 按持仓顺序保存。换基准前即使清仓也保留对应的已实现价差。
     pub(crate) cache: Vec<Cached>,
@@ -56,8 +47,6 @@ impl LiveLedger {
             wallet: Default::default(),
             frozen: Vec::new(),
             traded,
-            pending: None,
-            reconciling: false,
             projected: false,
             cache: Vec::new(),
         }
@@ -68,8 +57,6 @@ impl LiveLedger {
         self.cash = (book.balance, available);
         self.book = book;
         self.traded = traded;
-        self.pending = None;
-        self.reconciling = false;
         self.projected = false;
         self.frozen.clear();
         self.cache.clear();
@@ -77,74 +64,6 @@ impl LiveLedger {
 
     pub fn book(&self) -> &AccountLedger {
         &self.book
-    }
-
-    /// 执行重新采用柜台成本和行情，只比较可由逐笔确定的数量及今昨分桶。
-    pub fn matches_positions(&self, book: &AccountLedger, traded: Option<f64>) -> bool {
-        !self.traded.zip(traded).is_some_and(|(old, new)| old != new)
-            && self
-                .book
-                .legs
-                .iter()
-                .filter(|l| l.position.qty > 0.)
-                .count()
-                == book.legs.len()
-            && book.legs.iter().all(|next| {
-                self.book.legs.iter().any(|old| {
-                    old.symbol == next.symbol
-                        && old.sign == next.sign
-                        && old.position.qty == next.position.qty
-                        && old.position.today == next.position.today
-                })
-            })
-    }
-
-    pub fn waiting(&self) -> bool {
-        self.pending.is_some()
-    }
-
-    /// 不能用较旧的持仓和资金抹掉已经看到的更高累计成交量。
-    pub(crate) fn accepts(&self, traded: Option<f64>) -> bool {
-        let latest = self.pending.as_ref().and_then(|p| p.traded).or(self.traded);
-        latest.is_none_or(|old| traded.is_some_and(|new| new >= old))
-    }
-
-    pub(crate) fn traded(&self) -> Option<f64> {
-        self.traded
-    }
-
-    /// 没有逐笔身份的快照只做待核对基准。委托累计量和持仓累计量必须同时满足。
-    pub fn observe(
-        &mut self,
-        book: AccountLedger,
-        available: f64,
-        traded: Option<f64>,
-        missing: f64,
-    ) -> bool {
-        if !self.accepts(traded) {
-            return false;
-        }
-        let ahead = traded
-            .zip(self.traded)
-            .map_or(missing, |(new, old)| new - old);
-        if ahead < missing || self.pending.as_ref().is_some_and(|p| ahead < p.missing) {
-            return false;
-        }
-        if ahead > 0. {
-            self.reconciling = true;
-            self.pending = Some(Box::new(Pending {
-                available,
-                book,
-                traded,
-                missing: ahead,
-            }));
-        } else if self.book.matches(&book) {
-            self.rebase(book, available, traded);
-        } else {
-            self.reconciling = true;
-            return false;
-        }
-        true
     }
 
     pub(crate) fn frozen(&self, symbol: &str, sign: i8) -> f64 {
@@ -216,13 +135,6 @@ impl LiveLedger {
         if let Some(total) = &mut self.traded {
             *total += qty;
         }
-        if let Some(p) = self.pending.as_mut() {
-            p.missing -= qty;
-            if p.missing <= 0. {
-                let p = self.pending.take().unwrap();
-                self.observe(p.book, p.available, p.traded, 0.);
-            }
-        }
         true
     }
 
@@ -256,7 +168,7 @@ impl LiveLedger {
         self.prepare();
         let mut total = (!self.wallet.pending_profit).then_some(0.);
         let mut expired = false;
-        let mut projected = self.projected || self.reconciling || !self.frozen.is_empty();
+        let mut projected = self.projected || !self.frozen.is_empty();
         for (index, (leg, row)) in self.book.legs.iter().zip(&mut self.cache).enumerate() {
             let changed = row.changed || row.mark.is_none();
             let mark = *row.mark.get_or_insert_with(|| {

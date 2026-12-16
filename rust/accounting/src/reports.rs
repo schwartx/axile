@@ -94,16 +94,15 @@ impl Account {
     }
 
     pub fn settled(&self, symbol: Option<&str>) -> bool {
-        self.orders.iter().all(|((name, _), o)| {
-            symbol.is_some_and(|s| s != name)
-                || o.aligned()
-                || (!o.submitted && self.live.is_none())
-        })
+        self.orders
+            .iter()
+            .all(|((name, _), o)| symbol.is_some_and(|s| s != name) || o.aligned())
     }
 
     pub fn order_ready(&self, key: &OrderKey) -> bool {
         !self.invalid
-            && self.live.as_ref().is_some_and(|live| !live.reconciling)
+            && self.live.is_some()
+            && !self.reconciling()
             && self.orders.get(key).is_some_and(|o| {
                 (self.execution.is_none() || o.submitted) && o.terminal() && o.aligned()
             })
@@ -119,12 +118,12 @@ impl Account {
     /// 在原生发送的临界区内登记新单并占用原单的剩余量，拆单共享同一额度。
     pub fn submit(&mut self, key: OrderKey, volume: f64, parent: Option<(String, f64)>) -> bool {
         if self.invalid
+            || self.reconciling()
             || (self.execution.is_some()
-                && (self.live.as_ref().is_none_or(|l| l.reconciling)
-                    || self
-                        .orders
-                        .iter()
-                        .any(|((symbol, _), o)| symbol == &key.0 && o.terminal() && !o.aligned())))
+                && self
+                    .orders
+                    .iter()
+                    .any(|((symbol, _), o)| symbol == &key.0 && o.terminal() && !o.aligned()))
             || self.orders.contains_key(&key)
             || !volume.is_finite()
             || volume <= 0.
@@ -319,29 +318,11 @@ impl Account {
 
     pub fn defer(&mut self, total: f64) {
         self.high_water = Some(self.high_water.unwrap_or_default().max(total));
-        if let Some(live) = &mut self.live {
-            live.reconciling = true;
-        }
         self.revision += 1;
     }
 
-    pub fn sync_confirmed(
-        &mut self,
-        book: AccountLedger,
-        available: f64,
-        traded: Option<f64>,
-        execution: Option<String>,
-        fills: Vec<ConfirmedFill>,
-    ) -> bool {
-        if !self.accepts(&book, available, traded) {
-            return false;
-        }
-        if !self.confirm(&book, traded, fills) {
-            self.defer(traded.unwrap_or_default());
-            return false;
-        }
-        self.install(book, available, traded, execution);
-        true
+    pub fn reconciling(&self) -> bool {
+        self.high_water.is_some()
     }
 
     pub fn sync_wallet(
@@ -495,30 +476,52 @@ impl Account {
             .collect()
     }
 
-    pub fn missing(&self) -> f64 {
-        self.orders
-            .values()
-            .map(|o| (o.filled - o.traded).max(0.))
-            .sum()
+    fn traded(&self) -> f64 {
+        self.live
+            .as_ref()
+            .and_then(|live| live.traded)
+            .unwrap_or_default()
     }
 
-    fn accepts(&self, book: &AccountLedger, available: f64, traded: Option<f64>) -> bool {
-        self.execution.is_none()
-            && book.balance.is_finite()
-            && available.is_finite()
-            && self
-                .high_water
-                .is_none_or(|n| traded.unwrap_or_default() >= n)
-            && self.live.as_ref().is_none_or(|live| live.accepts(traded))
+    pub fn needs_fills(&self, total: f64) -> bool {
+        self.reconciling()
+            || (self.invalid && self.live.is_some())
+            || !self.settled(None)
+            || total > self.traded()
     }
 
-    fn install(
+    /// 采纳整份观测或保留原账本。不能按未核对的累计量抵扣下一笔回报。
+    pub fn sync(
         &mut self,
         book: AccountLedger,
         available: f64,
         traded: Option<f64>,
         execution: Option<String>,
-    ) {
+        confirmed: Option<Vec<ConfirmedFill>>,
+    ) -> bool {
+        let total = traded.unwrap_or_default();
+        if self.execution.is_some()
+            || !book.balance.is_finite()
+            || !available.is_finite()
+            || total < self.traded()
+            || self.high_water.is_some_and(|n| total < n)
+        {
+            return false;
+        }
+        let aligned = match confirmed {
+            Some(fills) => self.confirm(&book, traded, fills),
+            None => {
+                !self.needs_fills(total)
+                    && self
+                        .live
+                        .as_ref()
+                        .is_none_or(|live| live.book().matches(&book, execution.is_some()))
+            }
+        };
+        if !aligned {
+            self.defer(total);
+            return false;
+        }
         self.rebase(book, available, traded);
         for order in self.orders.values_mut() {
             order.submitted = false;
@@ -527,58 +530,6 @@ impl Account {
         self.execution = execution;
         self.invalid = false;
         self.revision += 1;
-    }
-
-    pub fn needs_fills(&self, traded: Option<f64>) -> bool {
-        let local = self
-            .live
-            .as_ref()
-            .and_then(LiveLedger::traded)
-            .unwrap_or(0.);
-        self.invalid
-            || self.live.as_ref().is_some_and(|live| live.reconciling)
-            || self.high_water.is_some()
-            || !self.settled(None)
-            || self.missing() > 0.
-            || traded.is_some_and(|total| total > local)
-    }
-
-    /// 工作中的挂单可以随快照校准。能否开新一轮由执行器的撤单流程决定。
-    pub fn sync(
-        &mut self,
-        book: AccountLedger,
-        available: f64,
-        traded: Option<f64>,
-        execution: Option<String>,
-    ) -> bool {
-        if !self.accepts(&book, available, traded) {
-            return false;
-        }
-        if self.high_water.is_some()
-            || self
-                .orders
-                .values()
-                .any(|o| o.status == Status::Pending || (o.traded > o.filled && !o.aligned()))
-        {
-            return false;
-        }
-        let missing = self.missing();
-        if let Some(live) = &mut self.live {
-            if execution.is_none() && !self.invalid {
-                if !live.observe(book, available, traded, missing) {
-                    return false;
-                }
-                self.revision += 1;
-                return true;
-            }
-            if live.waiting() || !live.matches_positions(&book, traded) || !self.settled(None) {
-                return false;
-            }
-        } else if missing > 0. || traded.is_some_and(|n| n > 0.) {
-            // 没有委托及逐笔身份时，不能把首次观测的累计量分给后到的某笔成交。
-            return false;
-        }
-        self.install(book, available, traded, execution);
         true
     }
 }

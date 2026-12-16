@@ -22,7 +22,6 @@ from axile.executor.account_control.models import AccountControlContextKind, Acc
 from axile.executor.algorithms.utils.clock import clock_monotonic, get_default_clock
 from axile.executor.instrument_catalog import CatalogError
 from axile.executor.models.portfolio_target import PortfolioTarget
-from axile.executor.models.unified_account_assets import UnifiedAccountAssets
 from axile.executor.models.unified_input import UnifiedStandardInput
 from axile.executor.models.unified_output import UnifiedStandardOutput
 from axile.executor.session_closed import session_closed_scope
@@ -149,35 +148,10 @@ def _handle_prepare(request: WorkerBackendRequest, state: _WorkerBackendState) -
 
 def _capture_before_account_snapshot(
     executor: object, *, standard_input: UnifiedStandardInput | None = None
-) -> dict[str, object] | None:
-    """执行前拉取一次账户快照作为对账基线（worker 同步路径）.
-
-    Parameters
-    ----------
-    executor : object
-        已就绪的执行器实例。
-    standard_input : UnifiedStandardInput or None
-        调仓输入，供渠道选择账户快照的取价方式。
-
-    Returns
-    -------
-    dict[str, object] | None
-        账户快照的 JSON 化内容。常驻账本渠道读取失败时中止本轮执行。
-    """
-    get_account_assets = getattr(executor, "get_account_assets", None)
-    if not callable(get_account_assets):
-        return None
-    try:
-        if standard_input is not None and isinstance(executor, AbstractExecutor):
-            assets = executor._get_pre_execute_account_assets(standard_input)
-        else:
-            assets = cast(UnifiedAccountAssets, get_account_assets())
-    except Exception as exc:  # noqa: BLE001
-        if getattr(executor, "uses_account_ledger", False) or bool(getattr(exc, "requires_session_recovery", False)):
-            raise
-        logger.warning(f"执行前账户快照读取失败，将标记为 unavailable: {exc}")
-        return None
-    return cast("dict[str, object]", to_payload(assets, mode="json"))
+) -> dict[str, object]:
+    """执行前审计复用初始观测，读取失败直接停止本轮。"""
+    assets = cast(AbstractExecutor, executor).initial_account_assets(standard_input)
+    return to_payload(assets, mode="json")
 
 
 def _handle_account_read(
@@ -325,7 +299,7 @@ def _handle_calculate_portfolio(
                 weight_precision=account.weight_precision,
             ),
         )
-        if not is_account_operation and getattr(executor, "uses_account_ledger", False):
+        if not is_account_operation:
             # 固定资金链与执行的同一份起始观测，脚本不访问持仓时也不能跳过。
             _ = context.account
         try:
@@ -560,7 +534,7 @@ def _handle_empty_positions(
         )
         state.progress.report(request.execution_id, "snapshot")
         before_account_assets = _capture_before_account_snapshot(executor)
-        positions = before_account_assets.get("positions", []) if before_account_assets is not None else []
+        positions = before_account_assets["positions"]
         positions = positions if isinstance(positions, list) else []
         symbols = tuple(str(row["symbol"]) for row in positions if isinstance(row, dict) and row.get("symbol"))
         begin_worker_replay_execution(state, request.execution_id, symbols)
@@ -716,18 +690,11 @@ def _sample_equity(state: _WorkerBackendState, subscribed: bool) -> dict[str, ob
     """常驻账本的估值只读本地状态，执行期间也允许页面采样。"""
     executor = state.executor
 
-    def can_sample() -> bool:
-        if state.disconnected or state.executor is not executor:
-            return False
-        if getattr(executor, "uses_account_ledger", False):
-            return True
-        return not state.request_active and state.active_execution_id is None
-
     estimate = getattr(executor, "estimate_equity", None)
-    if not estimate or not can_sample():
+    if state.disconnected or estimate is None:
         return None
     sample = estimate(subscribed=subscribed)
-    return sample if can_sample() else None
+    return sample if not state.disconnected and state.executor is executor else None
 
 
 def _run_termination_control_loop(connection: Connection, state: _WorkerBackendState) -> None:

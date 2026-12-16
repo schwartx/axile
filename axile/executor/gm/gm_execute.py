@@ -159,8 +159,6 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
     GM 下单链路统一依赖回调事件收敛状态。
     """
 
-    uses_account_ledger = True
-
     def __init__(self, account_config: GMAccountConfig, *, connect: bool = True) -> None:
         """初始化GM执行器."""
         self.account_id: str | None = None

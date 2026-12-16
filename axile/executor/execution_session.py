@@ -68,8 +68,8 @@ class ExecutionSession:
         self._runtime = runtime
         self.symbol = symbol
         self.channel_type = owner.channel_type
-        self.ledger = owner.ledger
-        self.uses_account_ledger = owner.uses_account_ledger
+        # 仿真会话直接读取撮合引擎的账户。
+        self.ledger = getattr(owner, "ledger", None)
         self.logger = bind_log_context(owner.logger, component=LogComponent.ALGORITHM, symbol=symbol)
         self.memory: ObjectDict = {}
         self.trade_rule: ObjectDict = {}
@@ -82,7 +82,7 @@ class ExecutionSession:
 
         if audit_context:
             self.set_audit_context(audit_context)
-        if self.ledger.execution is not None:
+        if self.ledger is not None and self.ledger.execution is not None:
             self.audit_context.setdefault("execution_id", self.ledger.execution)
 
     def _get_runtime(self) -> ExecutionRuntime | None:
@@ -187,8 +187,14 @@ class ExecutionSession:
             "order" if order_type != OrderType.MARKET or market_data_purpose == "order" else "sizing"
         )
 
+        runtime = self._get_runtime()
+
         def validate() -> None:
-            self._owner.check_order_submission(self.symbol)
+            # SDK 线程只检查终止状态，清理工作留给执行线程。
+            if runtime is not None:
+                runtime.handle_termination_checkpoint(self.symbol)
+            if self.ledger is not None:
+                self._owner.account_orders.check_submission(self.symbol)
             self._require_market_data(quote, purpose=purpose)
 
         validate()
@@ -298,9 +304,9 @@ class ExecutionSession:
             return cast("CTPExecutor", self._owner)._read_account(
                 refresh_cash=False, execution=str(self.audit_context.get("execution_id") or ""), symbol=self.symbol
             )
-        if self._owner.account_orders.basis is not None:
-            return self._owner.account_orders.read_assets(self.symbol)
-        return self._owner.get_account_assets()
+        if self.ledger is None:
+            return self._owner.get_account_assets()
+        return self._owner.account_orders.read_assets(self.symbol)
 
     def get_market_data(self) -> UnifiedPriceData | None:
         """获取当前 symbol 的行情快照."""

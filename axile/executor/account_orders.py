@@ -140,6 +140,11 @@ class AccountOrderBook:
         """估值只读取已安装的柜台元数据，持仓与成交仍由账本提供。"""
         return self._assets
 
+    def check_submission(self, symbol: str) -> None:
+        """发送前核对当前品种，CTP 在原生发送锁内另行占用补单额度。"""
+        if self._assets is not None and not self.ledger.readable(symbol):
+            raise RuntimeError("账户持仓与成交尚未核清，已阻断本次下单")
+
     def read_assets(self, symbol: str | None = None) -> UnifiedAccountAssets:
         """同一版本保留原生明细。成交后只返回仍然可信的持仓字段。"""
         with self._lock:

@@ -1,7 +1,7 @@
 //! 账户级 PyO3 边界。每个调用方持有独立实例，不保留 Python 对象。
 use axile_accounting::{
-    Account, AccountLedger, ConfirmedFill, Holding, Leg, LiveLedger, Mark, Market, Offset,
-    Snapshot, Status, WalletKey, WalletRow,
+    Account, AccountLedger, ConfirmedFill, Holding, Leg, Mark, Market, Offset, Snapshot, Status,
+    WalletKey, WalletRow,
 };
 use pyo3::{
     exceptions::PyValueError,
@@ -186,7 +186,7 @@ impl PyLedger {
             .collect()
     }
 
-    fn needs_fills(&self, traded: Option<f64>) -> bool {
+    fn needs_fills(&self, traded: f64) -> bool {
         self.0.needs_fills(traded)
     }
 
@@ -200,12 +200,7 @@ impl PyLedger {
         confirmed: Option<Vec<ConfirmedFill>>,
     ) -> PyResult<bool> {
         let book = snapshot(cash.0, rows)?;
-        Ok(match confirmed {
-            Some(fills) => self
-                .0
-                .sync_confirmed(book, cash.1, traded, execution, fills),
-            None => self.0.sync(book, cash.1, traded, execution),
-        })
+        Ok(self.0.sync(book, cash.1, traded, execution, confirmed))
     }
 
     fn disconnect(&mut self) {
@@ -261,13 +256,8 @@ impl PyLedger {
     }
 
     #[getter]
-    fn waiting(&self) -> bool {
-        self.0.live.as_ref().is_some_and(LiveLedger::waiting)
-    }
-
-    #[getter]
     fn reconciling(&self) -> bool {
-        self.0.live.as_ref().is_some_and(|live| live.reconciling)
+        self.0.reconciling()
     }
 
     fn order_ready(&self, key: Key) -> bool {

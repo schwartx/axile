@@ -228,11 +228,10 @@ class AbstractExecutorExecutionLifecycleMixin(AbstractExecutorExecutionRuntimeFa
         symbol = executor._normalize_symbol(symbol)
         runtime = executor.require_execution_runtime()
         trades = cast("list[TradeRecord]", runtime.query_trades_for_execution(symbol, order_id))
-        if executor.uses_account_ledger:
-            runtime.handle_termination_checkpoint(symbol)
-            for trade in trades:
-                if executor.record_trade(trade):
-                    executor.account_orders.activity.observe_trade(trade)
+        runtime.handle_termination_checkpoint(symbol)
+        for trade in trades:
+            if executor.record_trade(trade):
+                executor.account_orders.activity.observe_trade(trade)
         return trades
 
     def _run_execution_shared_fetch[R](

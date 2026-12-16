@@ -36,7 +36,6 @@ from axile.executor.models.unified_account_assets import UnifiedAccountAssets
 from axile.executor.models.unified_callback import OrderUpdateCallback, PriceDataCallback, TradeRecordCallback
 from axile.executor.models.unified_input import AccountConfig, TQAccountConfig, UnifiedStandardInput
 from axile.executor.models.unified_order import OrderDirection, OrderType, TradeRecord, UnifiedOrder
-from axile.executor.models.unified_output import UnifiedStandardOutput
 from axile.executor.models.unified_price import UnifiedPriceData
 from axile.executor.order_submission_context import get_order_submission_context, get_order_submission_validator
 from axile.executor.order_terminal_audit import OrderTerminalAudit
@@ -171,16 +170,6 @@ class TQTradingTimeCheck:
 class TQExecutionEngine(ExecutionEngine):
     """TQ 品种时段筛选编排器。"""
 
-    @override
-    def run(self, standard_input: UnifiedStandardInput) -> UnifiedStandardOutput:
-        executor = cast("TQExecutor", self._owner)
-        previous = executor._position_valuation_cache_only
-        executor._position_valuation_cache_only = standard_input.target_mode == "quantity"
-        try:
-            return super().run(standard_input)
-        finally:
-            executor._position_valuation_cache_only = previous
-
     def _symbol_session_block(self, symbol: str) -> tuple[str, str] | None:
         check = cast("TQExecutor", self._owner)._check_symbol_trading_time(symbol)
         if check.status is TQTradingTimeStatus.CLOSED:
@@ -200,8 +189,6 @@ class TQExecutionEngine(ExecutionEngine):
 class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
     """将 TqSdk 原语适配到 Axile 通用执行器契约."""
 
-    uses_account_ledger = True
-
     def __init__(self, account_config: TQAccountConfig) -> None:
         self._init_instrument_catalog()
         self._runtime: TQRuntime | None = None
@@ -212,7 +199,6 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
         self._lock = threading.RLock()
         self._monitoring = False
         self._closed = False
-        self._position_valuation_cache_only = False
         super().__init__(TradeChannel("tq"), account_config)
 
     def _config(self) -> TQAccountConfig:
@@ -468,7 +454,7 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
     @override
     def get_account_assets(self, *, positions: Literal["local", "broker"] = "broker") -> UnifiedAccountAssets:
         if positions == "broker":
-            return self._get_account_assets(valuation_cache_only=self._position_valuation_cache_only)
+            return self._get_account_assets(valuation_cache_only=False)
         runtime = self._require_runtime()
         revision = self.ledger.revision
 
@@ -482,12 +468,15 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
         return self.account_orders.refresh_cash(revision, cash.total_asset, cash.available_cash)
 
     @override
-    def _get_pre_execute_account_assets(self, standard_input: UnifiedStandardInput) -> UnifiedAccountAssets:
-        if standard_input.extra.get("require_portfolio_positions"):
-            return super()._get_pre_execute_account_assets(standard_input)
-        if standard_input.target_mode == "quantity":
+    def initial_account_assets(self, standard_input: UnifiedStandardInput | None = None) -> UnifiedAccountAssets:
+        if (
+            standard_input
+            and standard_input.target_mode == "quantity"
+            and not standard_input.extra.get("require_portfolio_positions")
+            and not self.account_orders.execution
+        ):
             return self._get_account_assets(valuation_cache_only=True)
-        return super()._get_pre_execute_account_assets(standard_input)
+        return super().initial_account_assets(standard_input)
 
     def _get_account_assets(self, *, valuation_cache_only: bool) -> UnifiedAccountAssets:
         runtime = self._require_runtime()
