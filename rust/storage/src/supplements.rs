@@ -202,6 +202,10 @@ fn linked_steps(connection: &Connection, execution_id: &str) -> Result<Vec<Value
     )
 }
 
+fn pending_at(step: &Value, now: &str) -> Result<bool, AnalysisError> {
+    Ok(step["status"] == "pending" && moment(text(step, "scheduled_at")?)? <= moment(now)?)
+}
+
 fn runnable_group(
     connection: &Connection,
     step: &Value,
@@ -211,7 +215,8 @@ fn runnable_group(
     let Some(group) = load(connection, "supplement_group", "id", &step["group_id"])? else {
         return Ok(None);
     };
-    if group["status"] != "active" || (pending && step["status"] != "pending") {
+    let now = text(request, "now")?;
+    if group["status"] != "active" || (pending && !pending_at(step, now)?) {
         return Ok(None);
     }
     let Some(account) = account_schedule(connection, integer(&group, "account_id")?)? else {
@@ -219,7 +224,7 @@ fn runnable_group(
     };
     if !enabled(&account)
         || fingerprint(&account)? != text(&group, "fingerprint")?
-        || moment(text(request, "now")?)? >= moment(text(&group, "expires_at")?)?
+        || moment(now)? >= moment(text(&group, "expires_at")?)?
     {
         return Ok(None);
     }
@@ -277,13 +282,25 @@ pub fn step(path: &str, request: &Value) -> Result<Value, AnalysisError> {
         else {
             return Ok(Value::Null);
         };
+        if !pending_at(&step, text(request, "now")?)? {
+            return Ok(Value::Null);
+        }
         let Some(group) = load(connection, "supplement_group", "id", &step["group_id"])? else {
             return Ok(Value::Null);
         };
-        let account = account_schedule(connection, integer(&group, "account_id")?)?;
-        Ok(
-            json!({"step":step,"group":group,"channel":account.as_ref().map(|account| &account["trade_channel"]),"market":account.as_ref().map(|account| &account["market"]),"channel_options":account.as_ref().map(|account| &account["schedule"]["channel_options"])}),
-        )
+        if group["status"] != "active" {
+            return Ok(Value::Null);
+        }
+        let Some(account) = account_schedule(connection, integer(&group, "account_id")?)? else {
+            return Ok(Value::Null);
+        };
+        Ok(json!({
+            "account_id": group["account_id"],
+            "scheduled_at": step["scheduled_at"],
+            "channel": account["trade_channel"],
+            "market": account["market"],
+            "channel_options": account["schedule"]["channel_options"]
+        }))
     })
 }
 
@@ -313,9 +330,7 @@ pub fn signal_step(path: &str, request: &Value) -> Result<Value, AnalysisError> 
             )?;
             return Ok(json!(true));
         }
-        if moment(text(&step, "scheduled_at")?)? > moment(now)?
-            || runnable_group(connection, &step, request, true)?.is_none()
-        {
+        if runnable_group(connection, &step, request, true)?.is_none() {
             return Ok(json!(false));
         }
         connection
@@ -544,12 +559,22 @@ pub(crate) fn cancel_groups_in_connection(
 
 pub fn cancel_groups(path: &str, request: &Value) -> Result<Value, AnalysisError> {
     write(path, |connection| {
+        // 读取排程后可能已有另一次唤醒完成认领。检查和取消必须共用写事务。
+        let now = text(request, "now")?;
+        let group_id = match request.get("pending_step") {
+            Some(Value::Null) => None,
+            Some(id @ Value::String(_)) => match load(connection, "supplement_step", "id", id)? {
+                Some(step) if pending_at(&step, now)? => Some(text(&step, "group_id")?.to_owned()),
+                _ => return Ok(json!(false)),
+            },
+            _ => return Err(invalid("pending_step must be a step id or null")),
+        };
         Ok(json!(cancel_groups_in_connection(
             connection,
             integer(request, "account_id")?,
             text(request, "reason")?,
-            request["group_id"].as_str(),
-            text(request, "now")?
+            group_id.as_deref(),
+            now
         )?))
     })
 }

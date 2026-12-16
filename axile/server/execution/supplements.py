@@ -136,49 +136,50 @@ async def fire_step(step_id: str) -> None:
     """日历在事务外判断，关联 intent 时原子校验步骤仍然有效。"""
     from axile.server.execution.intents import submit_intent
 
-    snapshot = await native_operation("supplement_step", {"step_id": step_id})
-    if snapshot is None or snapshot["step"]["status"] != "pending" or snapshot["group"]["status"] != "active":
+    snapshot = await native_operation(
+        "supplement_step", {"step_id": step_id, "now": clock_now(tz=SCHEDULER_TIMEZONE).isoformat()}
+    )
+    if snapshot is None:
         return
-    group = snapshot["group"]
+    account_id = snapshot["account_id"]
     sessions = GMSessionSettings.from_channel_options(snapshot["channel_options"])
     channel = snapshot["channel"]
     calendar_channel = signal_market_descriptor(snapshot["market"]).channel if channel == SIGNAL_CHANNEL else channel
     context = calendar_context(calendar_channel, sessions)
     status = context["calendar_status_by_channel"].get(calendar_channel)
     if status in {CalendarDecisionStatus.AVAILABLE_CLOSED, CalendarDecisionStatus.UNAVAILABLE}:
-        await cancel_groups(group["account_id"], "schedule_interrupted", group_id=group["id"])
+        await _interrupt_step(account_id, step_id)
         return
     if channel == SIGNAL_CHANNEL:
         context["calendar_status_by_channel"] = {channel: status}
-        await fire_signal_step(snapshot["step"], group["account_id"], context)
+        await fire_signal_step(step_id, account_id, snapshot["scheduled_at"], context)
         return
 
     try:
         result = await submit_intent(
-            group["account_id"],
+            account_id,
             ExecutionKind.REBALANCE,
             "scheduler",
             payload={"supplement_step_id": step_id},
             on_conflict="skip",
         )
     except SupplementNotRunnable:
-        await cancel_groups(group["account_id"], "schedule_interrupted", group_id=group["id"])
+        await _interrupt_step(account_id, step_id)
         return
     if result.outcome == "skipped_busy":
-        await cancel_groups(group["account_id"], "schedule_interrupted", group_id=group["id"])
+        await _interrupt_step(account_id, step_id)
 
 
-async def fire_signal_step(step: dict[str, Any], account_id: int, context: dict[str, Any]) -> None:
+async def fire_signal_step(step_id: str, account_id: int, scheduled_at: str, context: dict[str, Any]) -> None:
     """认领补发后重新计算信号；失败或取消时释放已认领步骤。"""
     from axile.server.signal_service import run_scheduled_signal
 
-    step_id = step["id"]
     if not await native_operation("supplement_signal_step", {"step_id": step_id, **context}):
         return
     published = False
     try:
         published = await run_scheduled_signal(
-            account_id, datetime.fromisoformat(step["scheduled_at"]), supplement_step_id=step_id
+            account_id, datetime.fromisoformat(scheduled_at), supplement_step_id=step_id
         )
     finally:
         if not published and await native_operation(
@@ -187,17 +188,22 @@ async def fire_signal_step(step: dict[str, Any], account_id: int, context: dict[
             await _after_cancel(account_id)
 
 
-async def cancel_groups(account_id: int, reason: str, *, group_id: str | None = None) -> bool:
-    """取消剩余需求；重复操作不生成第二个取消事件。"""
+async def _interrupt_step(account_id: int, step_id: str) -> None:
+    """只中断尚未被其他唤醒认领的步骤所在组。"""
     async with account_lock(account_id):
-        return await cancel_groups_locked(account_id, reason, group_id=group_id)
+        await cancel_groups_locked(account_id, "schedule_interrupted", pending_step=step_id)
 
 
-async def cancel_groups_locked(account_id: int, reason: str, *, group_id: str | None = None) -> bool:
-    """调用方持有账户锁；先提交取消，再清理内存队列并唤醒通知。"""
+async def cancel_groups_locked(account_id: int, reason: str, *, pending_step: str | None = None) -> bool:
+    """人工终止覆盖账户全部补发组，调度中断由写事务复核触发步骤。"""
     changed = await native_operation(
         "supplement_cancel_groups",
-        {"account_id": account_id, "reason": reason, "group_id": group_id, "now": clock_now().isoformat()},
+        {
+            "account_id": account_id,
+            "reason": reason,
+            "pending_step": pending_step,
+            "now": clock_now(tz=SCHEDULER_TIMEZONE).isoformat(),
+        },
     )
     await _after_cancel(account_id)
     return changed
