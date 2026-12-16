@@ -155,18 +155,18 @@ async def _snapshot_result(account: AccountContext, state: _OrdersState, result:
     if result is None:
         result = {"data": [], "complete": False, "sampled_at": clock_now_iso(), "error": "账户委托尚未同步"}
     snapshot = deepcopy(_merge_snapshot(state, result))
-    await _link_executions(account, snapshot)
+    await _link_executions(account, snapshot["data"])
     return snapshot
 
 
-async def _link_executions(account: AccountContext, result: dict[str, Any]) -> None:
-    """REST 与 SSE 复用同一订单执行关联，外部终端委托保持未关联。"""
-    identities = [(order["symbol"], order["order_id"]) for order in result["data"] if order["execution_id"] is None]
+async def _link_executions(account: AccountContext, orders: list[dict[str, Any]]) -> None:
+    """挂单和活动明细按账户、品种、委托号批量关联，外部终端委托保持未关联。"""
+    identities = {(order["symbol"], order["order_id"]) for order in orders if order["execution_id"] is None}
     if not identities:
         return
-    rows = await native_operation("order_execution_links", {"account_id": account.id, "identities": identities})
+    rows = await native_operation("order_execution_links", {"account_id": account.id, "identities": sorted(identities)})
     linked = {(symbol, order_id): execution_id for symbol, order_id, execution_id in rows}
-    for order in result["data"]:
+    for order in orders:
         if order["execution_id"] is None:
             order["execution_id"] = linked.get((order["symbol"], order["order_id"]))
 
@@ -249,8 +249,8 @@ async def query_account_activity(
             result = await _command(
                 account, {"command": "activity", "refresh": refresh, "symbol": symbol, "limit": limit}
             )
-            snapshot = deepcopy(result)
-        return snapshot, _background(_reconcile_assets(account, deadline)) if refresh else None
+        await _link_executions(account, result["orders"] + result["ended_orders"])
+        return result, _background(_reconcile_assets(account, deadline)) if refresh else None
 
     async def query() -> dict[str, Any]:
         task = _background(records())
