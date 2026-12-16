@@ -268,7 +268,7 @@ def run_order_command(executor: Any, payload: dict[str, Any]) -> dict[str, Any]:
     book = executor.account_orders
 
     def publish(order: UnifiedOrder) -> dict[str, Any]:
-        order = book.activity.enrich_orders([order])[0][0]
+        order = book.activity.enrich_order(order)
         return public_order(order)
 
     snapshot = book.snapshot()
@@ -313,9 +313,9 @@ def run_order_command(executor: Any, payload: dict[str, Any]) -> dict[str, Any]:
     current = book.snapshot()
     terminals = {(row["symbol"], row["order_id"]): row for row in resolved}
     for order in current["resolved"]:
-        terminals.setdefault((order.symbol, order.order_id), publish(order))
+        terminals.setdefault((order.symbol, order.order_id), public_order(order))
     return {
-        "data": [publish(order) for order in current["data"]],
+        "data": [public_order(order) for order in current["data"]],
         "complete": current["complete"],
         "error": current["error"],
         "version": current["version"],

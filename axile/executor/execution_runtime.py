@@ -65,7 +65,7 @@ from axile.executor.termination import (
 )
 
 if TYPE_CHECKING:
-    from axile.executor.abstract_executor.base import AbstractExecutor, AuditContext, OrderAuditMetadata
+    from axile.executor.abstract_executor.base import AbstractExecutor, AuditContext
     from axile.executor.account_control.guard import AccountControlGuard
     from axile.executor.models.unified_order import TradeRecord, UnifiedOrder
 
@@ -123,8 +123,6 @@ class ExecutionRuntime:
         self.memory: dict[str, object] = {}
         self.audit_context: AuditContext = dict(bindings.audit_context)
         self.audit_sequence = count(1)
-        self._order_audit_metadata: dict[str, OrderAuditMetadata] = {}
-        self._order_audit_metadata_lock = threading.Lock()
         self._connection_failure: str | None = None
         self._wake = threading.Event()
         self._deadline_acked_at: str | None = None
@@ -155,8 +153,6 @@ class ExecutionRuntime:
         self.start_time = clock_now(tz=self.start_time.tzinfo)
         self.execution_timeout = int(execution_timeout)
         self.memory = {}
-        with self._order_audit_metadata_lock:
-            self._order_audit_metadata = {}
         with self._deadline_ack_lock:
             self._deadline_acked_at = None
         self._execution_query_runtime = self.owner._build_execution_query_runtime()
@@ -332,16 +328,6 @@ class ExecutionRuntime:
     def next_audit_seq(self) -> int:
         """获取本次 execution 内单调递增的审计序号."""
         return next(self.audit_sequence)
-
-    def register_order_audit_metadata(self, order_id: str, metadata: OrderAuditMetadata) -> None:
-        """为订单注册审计关联元数据."""
-        with self._order_audit_metadata_lock:
-            self._order_audit_metadata[str(order_id)] = dict(metadata)
-
-    def get_order_audit_metadata(self, order_id: str) -> OrderAuditMetadata:
-        """获取订单的审计关联元数据."""
-        with self._order_audit_metadata_lock:
-            return dict(self._order_audit_metadata.get(str(order_id), {}))
 
     def emit_audit_event(
         self,

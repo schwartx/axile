@@ -22,18 +22,13 @@ def estimate_last(
     """只用上一次柜台资产和此后逐笔记账的变化。缺价时保留快照价。"""
     ledger = book.ledger
     revision = ledger.revision
-    basis = book.basis
+    basis = ledger.valuation_basis(stock)
     cash = ledger.cash
     if basis is None or cash is None or not ledger.valid:
         return {"status": "refresh"}
     now = clock_now().timestamp()
-    observed = datetime.fromisoformat(basis.update_time).timestamp() * 1000
-    prices = {}
-    for pos in basis.positions:
-        if stock:
-            prices[pos.symbol] = pos.market_value / pos.volume if pos.market_value and pos.volume else None
-        else:
-            prices[pos.symbol] = pos.extra["market_value_provenance"]["price"]
+    base, observed_at, prices = basis
+    observed = datetime.fromisoformat(observed_at).timestamp() * 1000
     updates = {}
     times = {}
     for symbol in ledger.symbols:
@@ -59,9 +54,9 @@ def estimate_last(
     return {
         "status": "ok",
         **({"price_basis": "last"} if stock else {}),
-        "base": basis.total_asset,
+        "base": base,
         "available": cash[1],
-        "observed_at": basis.update_time,
+        "observed_at": observed_at,
         "equity": equity,
         "projected": projected,
         "expired": expired,

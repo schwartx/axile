@@ -62,7 +62,6 @@ class AbstractExecutor(
     # 这些宿主字段由 `AbstractExecutorExecutionMixin.__init__()` 初始化，保留在主类上仅用于
     # 静态类型表达，避免 mixin 访问它们时退化成“未知属性”。
     account_orders: LedgerAdapter
-    ledger: AccountLedger
     pending_positions: dict[str, float]
     channel_type: TradeChannel
     logger: Logger
@@ -71,6 +70,11 @@ class AbstractExecutor(
     _active_execution_runtime: ExecutionRuntime | None
     _trading_calendar: TradingCalendar | None
     _channel_calendar_id: str | None
+
+    @property
+    def ledger(self) -> AccountLedger:
+        """所有渠道与执行会话共用适配器绑定的原生账本。"""
+        return self.account_orders.ledger
 
     @abstractmethod
     def _initialize_connection(self, account_config: AccountConfig) -> None:

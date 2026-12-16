@@ -486,7 +486,7 @@ class AbstractExecutorFacadeMixin:
                 outcome=detail.get("outcome", "unknown"),
             )
         if canceled:
-            executor.account_orders.ledger.expire_orders()
+            executor.ledger.expire_orders()
         return canceled
 
     @controlled_operation("query_order", symbol_arg="symbol", success_outcome="fetched")

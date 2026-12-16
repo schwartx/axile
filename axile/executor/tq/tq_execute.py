@@ -536,7 +536,7 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
         for position in assets.positions:
             quote = position.extra["market_value_provenance"]
             rows.append(position.ledger_row(price=quote["price"], unit=quote["multiplier"]))
-        return self.account_orders.observe_assets(
+        return self.account_orders.remember_assets(
             assets, execution, revision=revision, rows=rows, confirmed=fills
         )
 
@@ -623,7 +623,7 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
         if offset_flag is None:
             offset_flag = "0"
             if is_close_intent(direction, kwargs.get("position_side")):
-                if not self.account_orders.basis:
+                if not self.ledger.has_basis:
                     self.get_account_assets()
                 offset_flag = single_close_offset(self.plan_close_orders(symbol, direction, volume))
         offset_flag = str(offset_flag)

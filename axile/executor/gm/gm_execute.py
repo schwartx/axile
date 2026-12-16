@@ -724,7 +724,7 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
             for p in unified_positions
             if p.volume
         ]
-        self.account_orders.observe_assets(
+        self.account_orders.remember_assets(
             assets,
             execution,
             revision=revision,

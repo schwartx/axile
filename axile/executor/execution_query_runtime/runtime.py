@@ -62,7 +62,7 @@ class ExecutionQueryRuntime:
             current = self._account.pending(symbol, now=clock_monotonic(self._clock))
             if current is not None:
                 return current
-        self._share(("orders", scope or ""), refresh)
+        self._share(("orders", scope or "", str(self._account.ledger.invalidated_version)), refresh)
         return self._account.pending(symbol) or []
 
     def get_trades_for_order(self, symbol: str, order_id: str) -> list[TradeRecord]:

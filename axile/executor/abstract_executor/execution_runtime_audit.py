@@ -96,7 +96,6 @@ class AbstractExecutorExecutionAuditFacadeMixin:
         """
         executor = _executor(self)
         executor.account_orders.remember_metadata(order_id, metadata)
-        executor.require_execution_runtime().register_order_audit_metadata(order_id, metadata)
 
     def get_order_audit_metadata(self, order_id: str) -> OrderAuditMetadata:
         """
