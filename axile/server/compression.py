@@ -4,6 +4,7 @@ from functools import partial
 
 import anyio
 import zstandard
+from anyio.to_thread import run_sync
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -25,6 +26,14 @@ def _quality(header: str, encoding: str) -> float:
     return qualities.get(encoding, qualities.get("*", 0.0))
 
 
+def preferred_encoding(accept: str) -> bytes:
+    """选择客户端接受的压缩算法，质量相同时优先 Zstd。"""
+    zstd_quality, gzip_quality = _quality(accept, "zstd"), _quality(accept, "gzip")
+    if zstd_quality > 0 and zstd_quality >= gzip_quality:
+        return b"zstd"
+    return b"gzip" if gzip_quality > 0 else b"identity"
+
+
 class CompressionMiddleware:
     """Prefer zstd level 1, with gzip fallback and bounded worker concurrency."""
 
@@ -40,11 +49,9 @@ class CompressionMiddleware:
             await self.app(scope, receive, send)
             return
         accept = Headers(scope=scope).get("accept-encoding", "")
-        zstd_quality, gzip_quality = _quality(accept, "zstd"), _quality(accept, "gzip")
-        if zstd_quality <= 0 or gzip_quality > zstd_quality:
-            # Pass only the selected coding: Starlette's gzip negotiation does
-            # not interpret q=0, and must not compress an explicitly refused coding.
-            selected = b"gzip" if gzip_quality > 0 else b"identity"
+        selected = preferred_encoding(accept)
+        if selected != b"zstd":
+            # GZipMiddleware 只检查子串，不能把 gzip;q=0 原样转发。
             headers = [(k, v) for k, v in scope["headers"] if k.lower() != b"accept-encoding"]
             await self.gzip({**scope, "headers": [*headers, (b"accept-encoding", selected)]}, receive, send)
             return
@@ -73,7 +80,7 @@ class CompressionMiddleware:
                         if self._limiter is None:
                             self._limiter = anyio.CapacityLimiter(2)
                         compress = partial(_compress, body)
-                        encoded = await anyio.to_thread.run_sync(compress, limiter=self._limiter)
+                        encoded = await run_sync(compress, limiter=self._limiter)
                         if len(encoded) < len(body):
                             headers["Content-Encoding"] = "zstd"
                             headers["Content-Length"] = str(len(encoded))

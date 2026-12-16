@@ -741,7 +741,7 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
         """股票买入记今仓，仍以柜台可卖量和原有卖出前检查为准。"""
         if trade.extra.get("account_id") != self.account_id:
             return False
-        return self.account_orders.trade(trade, _gm_fill_side(trade), 1.0, t_plus_one=True)
+        return self.account_orders.trade(trade, _gm_fill_side(trade), 1.0, freeze_open=True, require_close_split=False)
 
     def market_data_error(self, quote, *, purpose="order", now=None):
         """竞价行情必须来自本交易日、本阶段，再检查公共时效和所需价格。"""

@@ -965,7 +965,13 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
     def record_trade(self, trade: TradeRecord) -> bool:
         """用合约乘数将当日成交写入账户账本。"""
         instrument = self._catalog_records.get(str(trade.extra["tq_symbol"]))
-        return self.account_orders.trade(trade, _fill_side(trade), instrument.multiplier if instrument else None)
+        return self.account_orders.trade(
+            trade,
+            _fill_side(trade),
+            instrument.multiplier if instrument else None,
+            freeze_open=False,
+            require_close_split=True,
+        )
 
     def _on_runtime_event(self, kind: str, row: dict[str, object]) -> None:
         runtime = self._require_runtime()

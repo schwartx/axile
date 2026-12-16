@@ -2,7 +2,7 @@
 
 from typing import Annotated, Any
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 
 from axile.channels import (
     get_channel,
@@ -12,6 +12,7 @@ from axile.channels.algorithm_scopes import normalize_algorithm_scopes
 from axile.common.serialization import to_payload
 from axile.executor.connection_progress import connection_plan
 from axile.server.channel_capabilities import install_extra, missing_packages
+from axile.server.compression import preferred_encoding
 
 router = APIRouter(prefix="/capabilities", tags=["capabilities"])
 
@@ -30,8 +31,22 @@ def validate_algorithm_scope(channel: str, code: Annotated[str, Query(min_length
     return {"code": next(iter(normalized))}
 
 
+@router.get("/futures-close-presets")
+def futures_close_presets(request: Request) -> Response:
+    """CTP 和 TQ 共用同一份构建时压缩的品种预设。"""
+    from axile.server._native import _simulation
+
+    headers = {"Vary": "Accept-Encoding"}
+    if preferred_encoding(request.headers.get("accept-encoding", "")) == b"zstd":
+        headers["Content-Encoding"] = "zstd"
+        body = _simulation.FUTURES_PRESETS_ZSTD
+    else:
+        body = _simulation.FUTURES_PRESETS
+    return Response(body, media_type="application/json", headers=headers)
+
+
 @router.get("/channels", response_model=None)
-def list_channel_capabilities() -> list[dict[str, Any]]:
+def list_channel_capabilities(compact: bool = False) -> list[dict[str, Any]]:
     """
     返回各交易渠道的依赖可用性.
 
@@ -51,6 +66,7 @@ def list_channel_capabilities() -> list[dict[str, Any]]:
         public = to_payload(
             descriptor,
             mode="json",
+            exclude={"futures_close": {"presets"}} if compact and descriptor.channel in ("ctp", "tq") else None,
             include={
                 "realtime_equity",
                 "equity_help",

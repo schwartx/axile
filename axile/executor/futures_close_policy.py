@@ -12,7 +12,7 @@ from typing import Annotated, Literal
 
 from msgspec import Meta
 
-from axile.common.serialization import copy_data, provided_fields
+from axile.common.serialization import provided_fields
 from axile.common.trade_channel import TradeChannel
 
 type ClosePriority = Literal["yesterday_first", "today_first"]
@@ -90,10 +90,19 @@ class FuturesClosePreset:
     __forbid_unknown__ = True
 
 
-_PRESETS = {
-    row["product"]: FuturesClosePreset(**row, can_choose=row["exchange"] in {"SHFE", "INE"})
-    for row in _PRESET_DATA["products"]
-}
+_PRIORITIES: dict[str, ClosePriority] = {"Y": "yesterday_first", "T": "today_first"}
+_PRESETS = [
+    FuturesClosePreset(
+        product=product,
+        exchange=exchange,
+        priority=_PRIORITIES[priority],
+        yesterday_fee=yesterday,
+        today_fee=today,
+        can_choose=rules["can_choose"],
+    )
+    for exchange, rules in _PRESET_DATA["exchanges"].items()
+    for product, (priority, yesterday, today) in rules["products"].items()
+]
 
 
 @dataclass(kw_only=True)
@@ -111,7 +120,7 @@ def close_capability(*, automatic: bool) -> FuturesCloseCapability:
     """生成渠道独立的预设展示副本。"""
     return FuturesCloseCapability(
         modes=["rules", "fee"] if automatic else ["rules"],
-        presets=[copy_data(preset, deep=True) for preset in _PRESETS.values()],
+        presets=_PRESETS.copy(),
         avoid_close_today_products=["IF", "IH", "IC", "IM"],
     )
 
@@ -120,8 +129,12 @@ def rule_priority(policy: FuturesClosePolicy, product: str | None) -> tuple[Clos
     """人工覆盖优先于程序预设，未知品种使用账户兜底。"""
     if product in policy.overrides:
         return policy.overrides[product], "override"
-    if product in _PRESETS:
-        return _PRESETS[product].priority, "preset"
+    if product:
+        from axile.server._native import _simulation
+
+        priority = _simulation.futures_close_priority(product)
+        if priority is not None:
+            return priority, "preset"
     return policy.fallback, "default"
 
 

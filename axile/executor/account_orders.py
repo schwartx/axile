@@ -160,7 +160,8 @@ class AccountOrderBook:
         side: tuple[bool, bool, float | None] | None,
         unit: float | None,
         *,
-        t_plus_one: bool = False,
+        freeze_open: bool,
+        require_close_split: bool,
     ) -> bool:
         """只在首次收到明细时通知算法，持仓更新在通知前完成。"""
         identity = trade.trade_id.strip()
@@ -176,7 +177,8 @@ class AccountOrderBook:
                 (trade.trade_volume, trade.trade_price),
                 side,
                 unit,
-                t_plus_one=t_plus_one,
+                freeze_open=freeze_open,
+                require_close_split=require_close_split,
             )
             if delivered and revision != self.ledger.revision:
                 self._external((trade.symbol, trade.order_id))

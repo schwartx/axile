@@ -2594,7 +2594,11 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
                 self.ledger.invalidate()
                 return False
             return self.account_orders.trade(
-                trade, fill_side(trade), getattr(self._instruments.get(trade.symbol), "VolumeMultiple", None)
+                trade,
+                fill_side(trade),
+                getattr(self._instruments.get(trade.symbol), "VolumeMultiple", None),
+                freeze_open=False,
+                require_close_split=True,
             )
 
     def _dispatch_trade(self, trade):

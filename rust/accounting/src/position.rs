@@ -238,23 +238,6 @@ impl Position {
     }
 
     /// 由平仓前后成本之差确定已实现损益，保留原有的今昨仓归属。
-    pub fn realize(
-        &mut self,
-        sign: i8,
-        qty: f64,
-        today: f64,
-        price: f64,
-        unit: f64,
-    ) -> Option<f64> {
-        let mut next = *self;
-        if !next.close(qty, price, Some(today)) {
-            return None;
-        }
-        let result = self.realized(&next, sign, qty, price, unit)?;
-        *self = next;
-        Some(result)
-    }
-
     pub(crate) fn realized(
         &self,
         next: &Self,
@@ -291,7 +274,9 @@ mod tests {
         let previous = position.yesterday_price(10.);
         let mut restored = Position::from_average(2., 1., average, previous);
 
-        let realized = restored.realize(1, 1., 1., 115., 10.);
+        let before = restored;
+        assert!(restored.close(1., 115., Some(1.)));
+        let realized = before.realized(&restored, 1, 1., 115., 10.);
 
         assert_eq!(realized, Some(50.));
         assert_eq!(restored.cost(Some(10.)), Some(1000.));

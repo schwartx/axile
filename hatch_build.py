@@ -27,7 +27,9 @@ spec.loader.exec_module(module)
 if name == '_simulation':
     if not all(callable(getattr(module, entry, None)) for entry in ('mark_contracts', 'settle_follow', 'AccountLedger')):
         raise RuntimeError('Missing simulation functions')
-    if not module.AccountLedger().sync((1, 1), [], execution='probe'):
+    if not module.FUTURES_PRESETS_ZSTD or not module.FUTURES_PRESETS or not callable(module.futures_close_priority):
+        raise RuntimeError('Missing futures close presets')
+    if not module.AccountLedger().sync((1, 1), []):
         raise RuntimeError('Incompatible account synchronization')
     wallet = module.AccountLedger()
     wallet.sync_wallet(1, [], (1, 1))

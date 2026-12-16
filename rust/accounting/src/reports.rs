@@ -88,12 +88,25 @@ impl Account {
         self.revision += 1;
     }
 
+    fn valid_live(&self) -> Option<&LiveLedger> {
+        self.live.as_ref().filter(|_| !self.invalid)
+    }
+
     pub fn valid(&self) -> bool {
-        self.live.is_some() && !self.invalid
+        self.valid_live().is_some()
+    }
+
+    fn ready_live(&self) -> Option<&LiveLedger> {
+        self.valid_live().filter(|_| !self.reconciling())
+    }
+
+    pub fn readable_book(&self, symbol: Option<&str>) -> Option<&AccountLedger> {
+        let live = self.ready_live()?;
+        self.settled(symbol).then(|| live.book())
     }
 
     pub fn readable(&self, symbol: Option<&str>) -> bool {
-        self.valid() && !self.reconciling() && self.settled(symbol)
+        self.readable_book(symbol).is_some()
     }
 
     pub fn settled(&self, symbol: Option<&str>) -> bool {
@@ -103,15 +116,15 @@ impl Account {
     }
 
     pub fn order_ready(&self, key: &OrderKey) -> bool {
-        self.valid()
-            && !self.reconciling()
-            && self.orders.get(key).is_some_and(|o| o.terminal() && o.aligned())
+        self.ready_live().is_some()
+            && self
+                .orders
+                .get(key)
+                .is_some_and(|o| o.terminal() && o.aligned())
     }
 
     pub fn replacement(&self, key: &OrderKey) -> Option<(f64, f64)> {
-        if !self.valid() || self.reconciling() {
-            return None;
-        }
+        self.ready_live()?;
         self.orders.get(key)?.replacement()
     }
 
@@ -414,7 +427,7 @@ impl Account {
         fill: (f64, f64),
         side: Option<(i8, Offset)>,
         unit: Option<f64>,
-        t_plus_one: bool,
+        freeze_open: bool,
     ) -> bool {
         let live = match self.record(&key, identity, fill) {
             Ok(live) => live,
@@ -434,7 +447,7 @@ impl Account {
             || !live.apply(&key.0, sign, qty, price, offset, unit)
         {
             self.invalid = true;
-        } else if t_plus_one && matches!(offset, Offset::Open { .. }) {
+        } else if freeze_open && matches!(offset, Offset::Open { .. }) {
             live.freeze(&key.0, sign, qty);
         }
         true

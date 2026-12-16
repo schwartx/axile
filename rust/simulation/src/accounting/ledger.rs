@@ -297,7 +297,8 @@ impl PyLedger {
         self.0.forget_order(&key);
     }
 
-    #[pyo3(signature = (key, identity, fill, side, unit, *, t_plus_one=false))]
+    #[pyo3(signature = (key, identity, fill, side, unit, *, freeze_open=false, require_close_split=true))]
+    #[allow(clippy::too_many_arguments)]
     fn trade(
         &mut self,
         key: Key,
@@ -305,7 +306,8 @@ impl PyLedger {
         fill: (f64, f64),
         side: Option<(bool, bool, Option<f64>)>,
         unit: Option<f64>,
-        t_plus_one: bool,
+        freeze_open: bool,
+        require_close_split: bool,
     ) -> bool {
         let side = side.map(|(long, opening, today)| {
             let offset = if opening {
@@ -313,11 +315,13 @@ impl PyLedger {
             } else if let Some(today) = today {
                 Offset::Close { today }
             } else {
-                Offset::AutoClose { strict: !t_plus_one }
+                Offset::AutoClose {
+                    strict: require_close_split,
+                }
             };
             (sign(long), offset)
         });
-        self.0.trade(key, identity, fill, side, unit, t_plus_one)
+        self.0.trade(key, identity, fill, side, unit, freeze_open)
     }
 
     #[getter]
@@ -337,14 +341,9 @@ impl PyLedger {
     /// 品种线程只等本品种的回报，阶段收尾要求整个账户对齐。
     #[pyo3(signature = (symbol=None))]
     fn positions(&self, symbol: Option<&str>) -> Option<Vec<PositionRow<'_>>> {
-        if !self.0.readable(symbol) {
-            return None;
-        }
         Some(
             self.0
-                .live
-                .as_ref()?
-                .book()
+                .readable_book(symbol)?
                 .legs
                 .iter()
                 .filter(|leg| leg.position.qty > 0.)
