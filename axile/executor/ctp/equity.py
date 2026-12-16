@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import date, datetime
+from threading import Lock
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -107,6 +108,7 @@ class EquityBasis:
 
     def __init__(self, ledger: AccountLedger):
         self._ledger = ledger
+        self._basis_lock = Lock()
         self._last: dict[str, _Price] = {}
         self._source: _Source | None = None
         self._pending: _Source | None = None
@@ -123,16 +125,19 @@ class EquityBasis:
             multiple = pos.extra["volume_multiple"]
             rows.append(pos.ledger_row(day=day, price=snapshot.last_price if snapshot else None, unit=multiple))
             markets[pos.symbol] = _Market(multiple, snapshot)
-        if not self._ledger.sync(
-            (assets.total_asset, assets.available_cash), rows, traded=_traded_volume(assets), execution=execution
-        ):
-            return False
-        self._pending = _Source(
+        source = _Source(
             assets.total_asset,
             datetime.fromisoformat(assets.update_time).astimezone(ZoneInfo("Asia/Shanghai")).isoformat(),
             assets.extra.get("trading_day") or day,
             markets,
         )
+        # 监控线程不能用上一份行情基准解释刚校准的账本。
+        with self._basis_lock:
+            if not self._ledger.sync(
+                (assets.total_asset, assets.available_cash), rows, traded=_traded_volume(assets), execution=execution
+            ):
+                return False
+            self._pending = source
         return True
 
     @staticmethod
@@ -188,15 +193,16 @@ class EquityBasis:
         if not subscribed:
             return None
         ledger = self._ledger
-        revision = ledger.revision
-        if not ledger.valid:
-            return {"status": "refresh"}
-        if self._pending is not None and not ledger.waiting:
-            if not ledger.reconciling:
-                self._source = self._pending
-                self._rows.clear()
-            self._pending = None
-        source = self._source
+        with self._basis_lock:
+            revision = ledger.revision
+            if not ledger.valid:
+                return {"status": "refresh"}
+            if self._pending is not None and not ledger.waiting:
+                if not ledger.reconciling:
+                    self._source = self._pending
+                    self._rows.clear()
+                self._pending = None
+            source = self._source
         if source is None:
             return {"status": "refresh"}
         if revision != self._revision:
@@ -256,4 +262,4 @@ class EquityBasis:
             "reconciling": reconciling,
             "expired": expired,
         }
-        return self._result
+        return self._result if ledger.revision == revision and ledger.valid else {"status": "quotes"}

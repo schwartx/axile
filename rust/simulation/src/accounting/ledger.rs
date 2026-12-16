@@ -176,14 +176,20 @@ impl PyLedger {
     }
 
     #[setter]
-    fn set_cash(&mut self, cash: (f64, f64)) {
-        self.0.cash = Some(cash);
+    fn set_cash(&mut self, cash: (f64, f64)) -> PyResult<()> {
+        let live = self
+            .0
+            .live
+            .as_mut()
+            .ok_or_else(|| PyValueError::new_err("账户持仓尚未初始化"))?;
+        live.cash = cash;
         self.0.revision += 1;
+        Ok(())
     }
 
     #[getter]
     fn cash(&self) -> Option<(f64, f64)> {
-        self.0.cash
+        self.0.live.as_ref().map(|live| live.cash)
     }
 
     #[getter]
@@ -302,7 +308,7 @@ impl PyLedger {
     /// 品种线程只等本品种的回报，阶段收尾要求整个账户对齐。
     #[pyo3(signature = (symbol=None))]
     fn positions(&self, symbol: Option<&str>) -> Option<Vec<PositionRow<'_>>> {
-        if !self.valid() || !self.0.settled(symbol) {
+        if !self.valid() || self.reconciling() || !self.0.settled(symbol) {
             return None;
         }
         Some(

@@ -54,7 +54,6 @@ impl Order {
 #[derive(Default)]
 pub struct Account {
     pub live: Option<LiveLedger>,
-    pub cash: Option<(f64, f64)>,
     orders: HashMap<OrderKey, Order>,
     trades: HashSet<TradeKey>,
     pub execution: Option<String>,
@@ -214,10 +213,16 @@ impl Account {
     /// SDK 提供整份绝对持仓时直接采用，不从逐笔重复推算。
     pub fn sync_absolute(&mut self, book: AccountLedger, available: f64) {
         self.absolute = true;
-        self.cash = Some((book.balance, available));
-        self.live = Some(LiveLedger::new(book, None));
+        self.rebase(book, available, None);
         self.invalid = false;
         self.revision += 1;
+    }
+
+    fn rebase(&mut self, book: AccountLedger, available: f64, traded: Option<f64>) {
+        match &mut self.live {
+            Some(live) => live.rebase(book, available, traded),
+            None => self.live = Some(LiveLedger::new(book, available, traded)),
+        }
     }
 
     pub fn forget_order(&mut self, key: &OrderKey) {
@@ -301,7 +306,6 @@ impl Account {
         if self.execution.is_some() || !book.balance.is_finite() || !available.is_finite() {
             return false;
         }
-        let cash = (book.balance, available);
         if let Some(live) = &self.live {
             if execution.is_some() && !live.matches_positions(&book, traded) {
                 return false;
@@ -315,15 +319,14 @@ impl Account {
             return false;
         }
         self.revision += 1;
-        self.cash = Some(cash);
         let missing = self.missing();
         if let Some(live) = &mut self.live {
             if execution.is_none() && !self.invalid {
-                live.observe(book, traded, missing);
+                live.observe(book, available, traded, missing);
                 return true;
             }
         }
-        self.live = Some(LiveLedger::new(book, traded));
+        self.rebase(book, available, traded);
         for order in self.orders.values_mut() {
             order.submitted = false;
         }

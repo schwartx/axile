@@ -28,12 +28,14 @@ struct Cached {
 }
 
 struct Pending {
+    available: f64,
     book: AccountLedger,
     traded: Option<f64>,
     missing: f64,
 }
 
 pub struct LiveLedger {
+    pub cash: (f64, f64),
     book: AccountLedger,
     // 平仓委托可能先于建仓明细到达。
     frozen: Vec<(String, i8, f64)>,
@@ -46,8 +48,9 @@ pub struct LiveLedger {
 }
 
 impl LiveLedger {
-    pub fn new(book: AccountLedger, traded: Option<f64>) -> Self {
+    pub fn new(book: AccountLedger, available: f64, traded: Option<f64>) -> Self {
         Self {
+            cash: (book.balance, available),
             book,
             frozen: Vec::new(),
             traded,
@@ -56,6 +59,18 @@ impl LiveLedger {
             projected: false,
             cache: Vec::new(),
         }
+    }
+
+    /// 复用账户会话，换基准时清除旧持仓顺序对应的估值和冻结增量。
+    pub(crate) fn rebase(&mut self, book: AccountLedger, available: f64, traded: Option<f64>) {
+        self.cash = (book.balance, available);
+        self.book = book;
+        self.traded = traded;
+        self.pending = None;
+        self.reconciling = false;
+        self.projected = false;
+        self.frozen.clear();
+        self.cache.clear();
     }
 
     /// 钱包推送只包含变化方向的绝对数量，单向模式按合约整体替换。
@@ -126,7 +141,13 @@ impl LiveLedger {
     }
 
     /// 累计开平量识别净持仓相同的旧快照。无累计量时使用已报未收到明细的手数。
-    pub fn observe(&mut self, book: AccountLedger, traded: Option<f64>, missing: f64) {
+    pub fn observe(
+        &mut self,
+        book: AccountLedger,
+        available: f64,
+        traded: Option<f64>,
+        missing: f64,
+    ) {
         self.pending = None;
         self.reconciling = true;
         let missing = traded
@@ -134,12 +155,13 @@ impl LiveLedger {
             .map_or(missing, |(new, old)| new - old);
         if missing > 0. {
             self.pending = Some(Box::new(Pending {
+                available,
                 book,
                 traded,
                 missing,
             }));
         } else if missing == 0. && self.book.matches(&book) {
-            *self = Self::new(book, traded);
+            self.rebase(book, available, traded);
         }
     }
 
@@ -208,7 +230,7 @@ impl LiveLedger {
             p.missing -= qty;
             if p.missing <= 0. {
                 let p = self.pending.take().unwrap();
-                self.observe(p.book, p.traded, p.missing);
+                self.observe(p.book, p.available, p.traded, p.missing);
             }
         }
         true
@@ -274,7 +296,7 @@ mod tests {
     // 价格未变的平仓也必须撤下旧行，已实现价差不能随行消失或在下一次更新重复计入。
     #[test]
     fn close_at_unchanged_quotes_replaces_only_the_closed_leg() {
-        let mut ledger = LiveLedger::new(AccountLedger::new(1000., vec![]), Some(0.));
+        let mut ledger = LiveLedger::new(AccountLedger::new(1000., vec![]), 1000., Some(0.));
         let open = Offset::Open { today: true };
         ledger.apply("A", 1, 1., 100., open, Some(10.));
         ledger.apply("B", -1, 2., 100., open, Some(10.));
