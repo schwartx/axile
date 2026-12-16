@@ -11,8 +11,8 @@ from axile.server._native import _core
 from axile.server.core.db import database_path
 from axile.server.native_store import native_call, native_operation
 
-# 按成交冻结汇率折算同计价币种的手续费。
-LOGIC_VERSION = "40"
+# 按已确认的平仓和持仓核对结果回放数量目标。
+LOGIC_VERSION = "41"
 ENGINE_VERSION = "equity-ledger-1"
 
 

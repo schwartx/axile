@@ -117,6 +117,11 @@ export interface AnalysisChartResponse extends AnalysisChart {
 /** A complete lightweight chart. It contains no execution details or holdings. */
 export interface AnalysisChart {
   quote_gaps?: QuoteGap[]
+  target_reviews?: {
+    record_id: number
+    time_ms: number
+    notes: ({ kind: 'held'; symbol?: never } | { kind: 'close_only' | 'confirmed_flat'; symbol: string })[]
+  }[]
   version: string
   range: PerformanceRange
   computed_at: string | null
