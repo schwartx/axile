@@ -15,6 +15,8 @@ from axile.executor.models.unified_input import UnifiedStandardInput
 from axile.executor.models.unified_order import TradeRecord, UnifiedOrder
 from axile.executor.order_submission_context import validate_order_submission
 from axile.server._native._simulation import LedgerCommandError
+from axile.server.execution.worker_backend.worker import _capture_before_account_snapshot, _finalize_with_orders
+from axile.server.execution.worker_backend.worker_state import _WorkerBackendState
 from tests.support.algorithm_fakes import ClockStub
 from tests.trading.test_base_executor_symbol_dispatch import _assets, _TestExecutor
 
@@ -66,6 +68,24 @@ def inputs(e, buy=True):
     if buy:
         targets[BUY] = 0.5
     return UnifiedStandardInput(channel_type="ctp", account_config=e._owner.account_config, curr_target=targets)
+
+
+def test_portfolio_handoff_survives_request_cleanup_but_cannot_cross_executions():
+    """清掉组合请求时若同时释放账本，正式执行将丢失起始持仓或重新查询柜台。"""
+    venue = engine([assets(500), assets(0)])
+    owner = venue.owner
+    plan = inputs(venue)
+    plan.extra["require_portfolio_positions"] = True
+    owner.get_account_assets()
+    state = _WorkerBackendState(executor=owner)
+    _finalize_with_orders(owner, state)
+
+    owner.set_audit_context({"execution_id": "offline"})
+    before = _capture_before_account_snapshot(owner, standard_input=plan)
+    assert before["positions"][0]["volume"] == 500
+    owner.ledger.prepare_execution("next")
+    with pytest.raises(RuntimeError, match="会话已丢失"):
+        _capture_before_account_snapshot(owner, standard_input=plan)
 
 
 def execute_fill(e, order, offset, fault=None):

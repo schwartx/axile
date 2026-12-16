@@ -554,7 +554,8 @@ class AbstractExecutorFacadeMixin:
         try:
             return self._empty_positions(cleanup, retain_runtime, kwargs)
         finally:
-            executor.account_orders.end_execution()
+            if not retain_runtime and executor.account_orders.execution is not None:
+                executor.account_orders.end_execution()
 
     def _empty_positions(self, cleanup: bool, retain_runtime: bool, kwargs: dict[str, object]) -> UnifiedStandardOutput:
         executor = _executor(self)

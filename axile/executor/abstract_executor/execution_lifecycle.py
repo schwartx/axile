@@ -131,9 +131,8 @@ class AbstractExecutorExecutionLifecycleMixin(AbstractExecutorExecutionRuntimeFa
             executor.logger.error(f"执行失败: {exc}")
             raise
         finally:
-            if retain_runtime:
+            if not retain_runtime:
                 executor.account_orders.end_execution()
-            else:
                 executor.clear_execution_runtime()
             executor._release_instrument_catalog()
             if cleanup:

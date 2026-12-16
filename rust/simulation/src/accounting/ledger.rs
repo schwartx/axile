@@ -217,9 +217,11 @@ impl PyLedger {
     fn execution(&self) -> Option<&str> {
         self.0.execution()
     }
-    #[setter]
-    fn set_execution(&mut self, id: Option<String>) {
-        self.0.set_execution(id)
+    fn prepare_execution(&mut self, id: &str) -> PyResult<()> {
+        self.0.prepare_execution(id).map_err(error)
+    }
+    fn end_execution(&mut self) {
+        self.0.end_execution();
     }
     #[getter]
     fn interruption(&self) -> Option<&str> {

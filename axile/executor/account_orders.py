@@ -140,7 +140,7 @@ class LedgerAdapter:
 
     def end_execution(self) -> None:
         """结束本轮归属，保留待恢复证据。"""
-        self.ledger.execution = None
+        self.ledger.end_execution()
 
     def require_execution(self, execution: str | None) -> None:
         """检查调用者是否仍持有本次执行。"""

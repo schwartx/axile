@@ -299,7 +299,24 @@ impl Resident {
         self.session.execution.id.as_deref()
     }
 
-    pub fn set_execution(&mut self, id: Option<String>) {
+    /// A portfolio can finish just before its caller aborts. Only a new execution,
+    /// never an intervening read or another request for the same run, retires it.
+    pub fn prepare_execution(&mut self, id: &str) -> LedgerResult<()> {
+        let run = &self.session.execution;
+        if run.id.as_deref().is_some_and(|owner| owner != id) {
+            if run.driver.is_some() || !run.sending.is_empty() || !run.owned.is_empty() {
+                return Err(runtime("上一轮账户执行尚未结束"));
+            }
+            self.end_execution();
+        }
+        Ok(())
+    }
+
+    pub fn end_execution(&mut self) {
+        self.set_execution(None);
+    }
+
+    fn set_execution(&mut self, id: Option<String>) {
         self.session.execution = session::Execution {
             id,
             ..Default::default()

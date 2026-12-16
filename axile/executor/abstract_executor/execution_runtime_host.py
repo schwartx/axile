@@ -248,8 +248,7 @@ class AbstractExecutorExecutionRuntimeHostMixin:
         return _executor(self).require_execution_runtime()
 
     def clear_execution_runtime(self) -> None:
-        """清空当前 active execution runtime。"""
+        """释放请求绑定。组合计算、准备和交易请求共用同一轮账本。"""
         executor = _executor(self)
         executor._ensure_runtime_host()
-        executor.account_orders.end_execution()
         executor._active_execution_runtime = None

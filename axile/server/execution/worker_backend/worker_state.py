@@ -219,6 +219,8 @@ def _prepare_executor(
     即使执行器实例被缓存复用，请求级 audit sink、账户控制 guard
     和 runtime 准备步骤也必须逐次重绑。
     """
+    if execution_id and context_kind == AccountControlContextKind.EXECUTION and isinstance(executor, AbstractExecutor):
+        executor.ledger.prepare_execution(execution_id)
     # 这里每次请求都重新绑定 audit / guard，即使执行器实例被复用，请求级上下文也不能复用。
     set_audit_context = getattr(executor, "set_audit_context", None)
     if callable(set_audit_context):
