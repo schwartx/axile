@@ -6,12 +6,28 @@ use crate::{
 use std::collections::HashMap;
 
 pub type CtpInput = (Option<f64>, Option<Price>, bool, bool, bool);
-pub type CtpView<'a> = (Updates<'a>, HashMap<String, Price>, bool, f64);
-pub type WalletView<'a> = (
+pub type CtpView<'a> = (
     Updates<'a>,
-    (f64, f64),
+    HashMap<String, Price>,
     bool,
-    HashMap<String, (f64, i64)>,
+    (f64, f64, &'a str),
+);
+// 原生均价、行情与浮盈保留计价币，市值和展示浮盈用同一基准折算。
+type WalletPosition<'a> = (
+    &'a str,
+    bool,
+    f64,
+    f64,
+    Option<f64>,
+    (f64, i64),
+    Option<f64>,
+    Option<f64>,
+    Option<f64>,
+);
+pub type WalletView<'a> = (
+    (Option<f64>, Vec<WalletPosition<'a>>, bool),
+    (f64, f64, &'a str),
+    bool,
 );
 
 #[derive(Default, PartialEq)]
@@ -33,7 +49,7 @@ impl CtpMarket {
     }
 }
 impl Resident {
-    pub fn ctp_basis(&mut self, day: String, snapshots: HashMap<String, Price>, limit: f64) {
+    pub(crate) fn ctp_basis(&mut self, day: String, snapshots: HashMap<String, Price>, limit: f64) {
         if self.channels.day != day {
             self.channels.day = day;
             self.channels.prices.clear();
@@ -58,16 +74,18 @@ impl Resident {
         let pending = self.reconciling() || !self.settled();
         let live = self.account.live.as_mut().unwrap();
         let markets = &mut self.channels.prices;
-        let rollover = self.channels.day != day;
-        if rollover {
-            markets.clear();
-            self.channels.day = day;
-        }
+        let Some(basis) = &self.session.basis else {
+            return Ok(None);
+        };
+        let (base, observed) = basis.observation();
+        let cash = (base, live.cash.1, observed);
         for (symbol, (unit, quote, closed, valid, fresh)) in inputs {
+            let valid = valid && self.channels.day == day;
             let m = markets.entry(symbol.clone()).or_default();
             let previous = m.quote();
             if let Some(q) = quote.filter(|q| {
-                valid && (fresh || (closed && q.1 > 0. && q.1 <= limit))
+                valid
+                    && (fresh || (closed && q.1 > 0. && q.1 <= limit))
                     && m.last.as_ref().is_none_or(|p| q.1 >= p.1)
             }) {
                 m.last = Some(q);
@@ -76,14 +94,13 @@ impl Resident {
             m.closed = closed;
             m.valid = valid;
             m.enabled = valid && (closed || fresh);
-            let reprice = rollover || previous != m.quote();
+            let reprice = previous != m.quote();
             if reprice {
                 live.dirty(&symbol, true);
             }
         }
         let mut rows = Vec::new();
         let mut prices = HashMap::new();
-        let base = live.book().balance;
         let (equity, expired, projected) = live.mark_with(
             true,
             |s, _| markets.get(s).map(CtpMarket::quote).unwrap_or_default(),
@@ -105,7 +122,7 @@ impl Resident {
             (equity, rows, expired, projected),
             prices,
             pending,
-            base,
+            cash,
         )))
     }
     pub fn wallet_mark(&mut self, symbol: String, price: f64, time: i64, now: i64, age: u64) {
@@ -140,26 +157,40 @@ impl Resident {
         }
         let pending = !self.settled();
         let live = self.account.live.as_mut().unwrap();
-        let cash = (live.wallet.snapshot_equity, live.cash.1);
-        let mut rows = Vec::new();
-        let mut selected = HashMap::new();
-        let (equity, expired, projected) = live.mark_with(
-            true,
+        let Some(basis) = &self.session.basis else {
+            return Ok(None);
+        };
+        let (base, observed) = basis.observation();
+        let cash = (base, live.cash.1, observed);
+        let (equity, _, projected) = live.mark_with(
+            false,
             |s, _| crate::Market {
                 price: Some(marks[s].0),
                 ..Default::default()
             },
-            |i, leg, mark| {
-                selected.insert(leg.symbol.clone(), marks[&leg.symbol]);
-                rows.push((i, crate::resident::marked(leg, mark)));
-            },
+            |_, _, _| {},
         );
-        Ok(Some((
-            (equity, rows, expired, projected),
-            cash,
-            pending,
-            selected,
-        )))
+        let mut rows = Vec::with_capacity(live.book.legs.len());
+        for (leg, cached) in live.book.legs.iter().zip(&live.cache) {
+            let Some(asset) = &leg.data.wallet_asset else {
+                return Ok(None);
+            };
+            let rate = live.wallet.rates.display[asset];
+            let mark = cached.mark.unwrap();
+            let (symbol, long, qty, amounts, ..) = crate::resident::marked(leg, mark);
+            rows.push((
+                symbol,
+                long,
+                qty.0,
+                qty.4,
+                amounts.2,
+                marks[symbol],
+                mark.value.map(|v| v * rate),
+                mark.daily,
+                mark.daily.map(|v| v * rate),
+            ));
+        }
+        Ok(Some(((equity, rows, projected), cash, pending)))
     }
 }
 pub type ValueInput = (f64, f64, Option<f64>, Option<f64>);

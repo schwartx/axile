@@ -18,26 +18,25 @@ impl Entry {
     fn checkpoint(&self) -> Checkpoint {
         let o = self.order.read();
         let f = &o.fields;
-        (self.key.0.clone(), self.key.1.clone(), f.0.clone(), f.1.clone(), f.2, f.3, f.4.clone(), o.effective())
+        (
+            self.key.0.clone(),
+            self.key.1.clone(),
+            f.0.clone(),
+            f.1.clone(),
+            f.2,
+            f.3,
+            f.4.clone(),
+            o.effective(),
+        )
     }
 
-    fn row(&self, position: bool) -> OrderRow {
+    fn row(&self) -> OrderRow {
         let o = self.order.read();
         let mut row = o.row(&self.key);
-        let traded = o.traded();
-        if position {
-            row.1 .5 = crate::execution::filled_quantity(o.fields.2, o.fields.5, traded);
-        }
-        if row.1 .6 <= 0. && traded > 0. && same_fill(row.1 .5, traded) {
-            row.1 .6 = o
-                .fills
-                .iter()
-                .map(|(_, t)| {
-                    let t = t.read();
-                    t.fields.2 * t.fields.3
-                })
-                .sum::<f64>()
-                / traded;
+        if row.1 .6 <= 0. {
+            if let Some(avg) = crate::activity::average(o.priced_fills(), row.1 .5) {
+                row.1 .6 = avg;
+            }
         }
         row
     }
@@ -45,21 +44,48 @@ impl Entry {
 
 #[derive(Default)]
 pub struct Scope {
+    // 每个算法腿的起点只在首次读仓时确定，和整轮执行的基准分别用于核对。
+    start: Option<f64>,
     ids: Vec<String>,
     entries: HashMap<String, Entry>,
     early_orders: Vec<(Vec<String>, Key, Shared<Order>)>,
     simulation: Option<Box<Account>>,
 }
 
+impl Resident {
+    pub fn order_scope(
+        &self,
+        symbol: &str,
+        execution: &str,
+    ) -> LedgerResult<(Option<crate::resident::PositionQuantities>, Scope)> {
+        let position = self.execution_position(symbol, Some(execution))?;
+        Ok((position, Scope::new(position.map(|p| p.0))))
+    }
+}
+
 impl Scope {
+    pub fn new(start: Option<f64>) -> Self {
+        Self {
+            start,
+            ..Self::default()
+        }
+    }
+    pub fn start(&self) -> Option<f64> {
+        self.start
+    }
     pub fn buffer_order(&mut self, ids: Vec<String>, row: OrderRow) -> LedgerResult<()> {
         let key = row.0.clone();
-        let order = self.simulation.get_or_insert_with(Default::default).simulated_order(row)?;
+        let order = self
+            .simulation
+            .get_or_insert_with(Default::default)
+            .simulated_order(row)?;
         self.early_orders.push((ids, key, order));
         Ok(())
     }
     pub fn absorb(&mut self, id: &str, ids: Vec<String>) -> LedgerResult<Option<OrderRow>> {
-        let Some(entry) = self.entries.get(id) else { return Ok(None); };
+        let Some(entry) = self.entries.get(id) else {
+            return Ok(None);
+        };
         let book = self.simulation.as_mut().unwrap();
         for (keys, key, _) in &self.early_orders {
             if key.0 == entry.key.0 && keys.iter().any(|k| ids.contains(k)) {
@@ -69,28 +95,34 @@ impl Scope {
         for alias in &ids {
             book.bind_alias(&(entry.key.0.clone(), alias.clone()), &entry.key)?;
         }
-        self.early_orders.retain(|(keys, key, _)| key.0 != entry.key.0 || !keys.iter().any(|k| ids.contains(k)));
+        self.early_orders
+            .retain(|(keys, key, _)| key.0 != entry.key.0 || !keys.iter().any(|k| ids.contains(k)));
         let terminal = entry.order.read().terminal();
-        Ok(terminal.then(|| entry.row(false)))
+        Ok(terminal.then(|| entry.row()))
     }
-    pub fn snapshot(&self, start: f64) -> (Option<f64>, Vec<Checkpoint>) {
+    pub fn snapshot(&self) -> (Option<f64>, Option<f64>, Vec<Checkpoint>) {
         let rows: Vec<_> = self
             .ids
             .iter()
             .map(|id| self.entries[id].checkpoint())
             .collect();
         let expected = if rows.iter().any(|r| r.7 > 0.) {
-            confirmed_position(start, self.evidence(&HashSet::new()), Vec::new())
+            self.start
+                .and_then(|start| confirmed_position(start, &self.evidence(&HashSet::new())))
         } else {
             None
         };
-        (expected, rows)
+        (self.start, expected, rows)
     }
     pub fn early_terminal(&self, symbol: &str, id: &str) -> Option<OrderRow> {
-        self.early_orders.iter().rev().find_map(|(keys, key, order)| {
-            let o = order.read();
-            (key.0 == symbol && keys.iter().any(|k| k == id) && o.terminal()).then(|| o.row(key))
-        })
+        self.early_orders
+            .iter()
+            .rev()
+            .find_map(|(keys, key, order)| {
+                let o = order.read();
+                (key.0 == symbol && keys.iter().any(|k| k == id) && o.terminal())
+                    .then(|| o.row(key))
+            })
     }
     pub fn checkpoint(&self, terminal: bool, refresh: bool) -> Vec<(u64, Checkpoint)> {
         self.ids
@@ -119,13 +151,23 @@ impl Scope {
             }
         } else {
             self.ids.push(key.1.clone());
-            self.entries.insert(key.1.clone(), Entry { key, order, done: false, saved: 0 });
+            self.entries.insert(
+                key.1.clone(),
+                Entry {
+                    key,
+                    order,
+                    done: false,
+                    saved: 0,
+                },
+            );
         }
         Ok(())
     }
 
     pub fn link(&mut self, book: &Resident, key: Key) -> LedgerResult<bool> {
-        let order = book.session.reference(&key)
+        let order = book
+            .session
+            .reference(&key)
             .ok_or_else(|| crate::resident::runtime("委托尚未被账户账本接纳"))?;
         let terminal = order.read().terminal();
         self.put(key, order)?;
@@ -133,35 +175,56 @@ impl Scope {
     }
 
     // 跟踪器只消费一次可交付的终态。先到成交和迟到修正都由同一委托持有。
-    pub fn consume_terminal(&mut self, book: Option<&Resident>, key: Key) -> Option<(OrderRow, f64)> {
+    pub fn consume_terminal(
+        &mut self,
+        book: Option<&Resident>,
+        key: Key,
+    ) -> Option<(OrderRow, f64)> {
         let entry = self.entries.get_mut(&key.1)?;
         if entry.done || entry.key != key || !entry.order.read().terminal() {
             return None;
         }
         if let Some(book) = book {
-            if !book.account.order_ready(&key) || !book.account.orders.get(&key)?.same(&entry.order) {
+            if !book.account.order_ready(&key) || !book.account.orders.get(&key)?.same(&entry.order)
+            {
                 return None;
             }
         }
         entry.done = true;
-        Some((entry.row(false), entry.order.read().remaining()))
+        Some((entry.row(), entry.order.read().remaining()))
     }
 
     pub fn open_ids(&self, book: &Resident) -> HashSet<String> {
-        self.entries.values().filter(|e| {
-            !e.done && !book.session.missing(&e.key) && !e.order.read().terminal()
-                && book.session.reference(&e.key).is_some_and(|o| o.same(&e.order))
-        }).map(|e| e.key.1.clone()).collect()
+        self.entries
+            .values()
+            .filter(|e| {
+                !e.done
+                    && !book.session.missing(&e.key)
+                    && !e.order.read().terminal()
+                    && book
+                        .session
+                        .reference(&e.key)
+                        .is_some_and(|o| o.same(&e.order))
+            })
+            .map(|e| e.key.1.clone())
+            .collect()
     }
 
     pub fn count(&self, done: bool) -> usize {
         self.entries.values().filter(|e| e.done == done).count()
     }
 
-    pub fn orders(&self, position: bool) -> Vec<OrderRow> {
-        [true, false].into_iter().flat_map(|done| {
-            self.ids.iter().map(|id| &self.entries[id]).filter(move |e| e.done == done)
-        }).map(|e| e.row(position)).collect()
+    pub fn orders(&self) -> Vec<OrderRow> {
+        [true, false]
+            .into_iter()
+            .flat_map(|done| {
+                self.ids
+                    .iter()
+                    .map(|id| &self.entries[id])
+                    .filter(move |e| e.done == done)
+            })
+            .map(|e| e.row())
+            .collect()
     }
 
     pub fn summary(&self) -> ([usize; 9], f64) {
@@ -177,7 +240,10 @@ impl Scope {
                 "已撤销" => counts[5] += 1,
                 "已拒绝" => counts[6] += 1,
                 "已过期" => counts[7] += 1,
-                "部分成交" => { counts[3] += 1; counts[8] += 1; },
+                "部分成交" => {
+                    counts[3] += 1;
+                    counts[8] += 1;
+                }
                 "待成交" | "已报" => counts[3] += 1,
                 _ => {}
             }
@@ -187,13 +253,18 @@ impl Scope {
 
     pub fn simulate_order(&mut self, row: OrderRow) -> LedgerResult<OrderRow> {
         let key = row.0.clone();
-        let order = self.simulation.get_or_insert_with(Default::default).simulated_order(row)?;
+        let order = self
+            .simulation
+            .get_or_insert_with(Default::default)
+            .simulated_order(row)?;
         self.put(key.clone(), order)?;
-        Ok(self.entries[&key.1].row(false))
+        Ok(self.entries[&key.1].row())
     }
 
     pub fn simulate_trade(&mut self, row: TradeRow) -> bool {
-        self.simulation.get_or_insert_with(Default::default).simulated_trade(row)
+        self.simulation
+            .get_or_insert_with(Default::default)
+            .simulated_trade(row)
     }
 
     pub fn resolve(&self, ids: Vec<String>) -> LedgerResult<Option<String>> {
@@ -238,8 +309,8 @@ impl Scope {
             .cloned()
             .collect()
     }
-    pub fn get(&self, id: &str, position: bool) -> Option<OrderRow> {
-        self.entries.get(id).map(|e| e.row(position))
+    pub fn get(&self, id: &str) -> Option<OrderRow> {
+        self.entries.get(id).map(|e| e.row())
     }
     pub fn remaining(&self, id: &str) -> f64 {
         self.entries
@@ -250,25 +321,16 @@ impl Scope {
         self.ids
             .iter()
             .filter(|id| {
-                let e = &self.entries[*id];
-                {
-                    let o = e.order.read();
-                    o.terminal()
-                        && o.fields.5
-                            - o.fills
-                                .iter()
-                                .map(|(_, t)| t.read())
-                                .filter(|t| t.fields.3 > 0.)
-                                .map(|t| t.fields.2)
-                                .sum::<f64>()
-                            > 1e-9
-                }
+                let o = self.entries[*id].order.read();
+                let priced = o.priced_fills().0;
+                o.terminal() && o.fields.5 > priced && !same_fill(o.fields.5, priced)
             })
             .cloned()
             .collect()
     }
     pub fn trades(&self, id: Option<&str>) -> Vec<TradeRow> {
-        self.ids.iter()
+        self.ids
+            .iter()
             .filter(|k| id.is_none_or(|s| s == k.as_str()))
             .flat_map(|id| self.entries[id].order.read().trades())
             .collect()
@@ -285,35 +347,42 @@ impl Scope {
         evidence
     }
 
-    pub fn outcome(&self, start: f64, final_qty: f64, target: f64) -> crate::execution::Outcome {
+    pub fn outcome(&self, final_qty: f64, target: f64) -> crate::execution::Outcome {
         crate::execution::outcome(
-            start,
+            self.start.unwrap_or(f64::NAN),
             final_qty,
             Some(target),
-            self.evidence(&HashSet::new()),
-            Vec::new(),
-            self.entries
-                .values()
-                .any(|e| !e.order.read().fills.is_empty()),
+            &self.evidence(&HashSet::new()),
         )
+    }
+
+    pub(crate) fn before_split(&self, net: f64, children: &HashSet<String>) -> LedgerResult<f64> {
+        // 本腿的分单已分配额度；从当前净仓扣回其逐笔，只与此前各腿的证据比较。
+        children.iter().try_fold(net, |qty, id| {
+            let entry = self
+                .entries
+                .get(id)
+                .ok_or_else(|| crate::resident::runtime("分单不属于当前算法"))?;
+            let order = entry.order.read();
+            Ok(qty - order.signed(order.traded()))
+        })
     }
 
     pub fn position(
         &self,
-        start: Option<f64>,
         current: f64,
         buy: bool,
         detail: bool,
         skip: HashSet<String>,
     ) -> Option<f64> {
-        let Some(start) = start else {
+        let Some(start) = self.start else {
             return Some(current);
         };
         let evidence = self.evidence(&skip);
         if evidence.iter().all(|row| row.4 == 0.) {
             return Some(current);
         }
-        let expected = confirmed_position(start, evidence, vec![])?;
+        let expected = confirmed_position(start, &evidence)?;
         if detail && !same(expected, current) {
             return None;
         }

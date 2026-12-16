@@ -30,14 +30,20 @@ pub struct Execution {
     pub cancelling: HashMap<Key, f64>,
     pub sending: HashMap<String, usize>,
     pub unclaimed: HashSet<Key>,
-    terminal_audits: HashMap<Key, crate::channels::Delivery>,
+    pub(crate) terminal_audits: HashMap<Key, crate::channels::Delivery>,
 }
 
 impl Execution {
     pub fn claim_terminal(&mut self, key: Key, filled: f64) -> bool {
         self.terminal_audits.entry(key).or_default().claim(filled)
     }
-    pub fn finish_terminal(&mut self, key: Key, execution: Option<String>, filled: f64, written: bool) {
+    pub fn finish_terminal(
+        &mut self,
+        key: Key,
+        execution: Option<String>,
+        filled: f64,
+        written: bool,
+    ) {
         if self.id == execution {
             if let Some(delivery) = self.terminal_audits.get_mut(&key) {
                 delivery.finish(filled, written);
@@ -46,7 +52,11 @@ impl Execution {
     }
 
     pub fn external(&mut self, key: Key) -> bool {
-        if self.id.is_none() || self.interruption.is_some() || self.owned.contains_key(&key) {
+        if self.id.is_none()
+            || self.interruption.is_some()
+            || self.owned.contains_key(&key)
+            || self.cancelling.contains_key(&key)
+        {
             return false;
         }
         if self.sending.contains_key(&key.0) {
@@ -125,7 +135,19 @@ impl Session {
     }
 
     pub fn has_active(&self, symbol: &str) -> bool {
-        self.reports.iter().any(|(key, r)| key.0 == symbol && !r.order.read().terminal())
+        self.reports
+            .iter()
+            .any(|(key, r)| key.0 == symbol && !r.order.read().terminal())
+    }
+
+    pub(crate) fn cancellation_basis(&self) -> HashMap<Key, f64> {
+        self.reports
+            .iter()
+            .filter_map(|(key, report)| {
+                let order = report.order.read();
+                (!order.terminal()).then(|| (key.clone(), order.effective()))
+            })
+            .collect()
     }
 
     pub fn active(&self, symbol: Option<&str>, include_missing: bool) -> Vec<OrderRow> {
@@ -168,7 +190,12 @@ impl Session {
 }
 
 impl Resident {
-    pub fn gm_order_id(&mut self, symbol: String, client: String, exchange: String) -> LedgerResult<String> {
+    pub fn gm_order_id(
+        &mut self,
+        symbol: String,
+        client: String,
+        exchange: String,
+    ) -> LedgerResult<String> {
         if exchange.is_empty() {
             return Ok(client);
         }
@@ -186,12 +213,20 @@ impl Resident {
         if client != old.1 {
             let key = (symbol, client.clone());
             self.account.bind_alias(&old, &key)?;
+            if let Some(pending) = self.recovery.pending.get_mut(&key.0) {
+                if let Some(minimum) = pending.orders.remove(&old) {
+                    pending.orders.insert(key.clone(), minimum);
+                }
+            }
             self.session.activity.orders.remove(&old);
             if let Some(report) = self.session.reports.remove(&old) {
                 self.session.terminal.remove(&report.changed);
                 self.publish(key.clone(), self.session.sampled.clone());
             }
             let run = &mut self.session.execution;
+            if let Some(phase) = run.owned.remove(&old) {
+                run.owned.entry(key.clone()).or_insert(phase);
+            }
             if run.unclaimed.remove(&old) && !run.owned.contains_key(&key) {
                 run.unclaimed.insert(key.clone());
             }
@@ -233,7 +268,12 @@ impl Resident {
         while session.terminal.len() > 4096 {
             let Some(version) = session.terminal.iter().find_map(|(version, key)| {
                 (!session.execution.owned.contains_key(key)
-                    && !session.execution.cancelling.contains_key(key))
+                    && !session.execution.cancelling.contains_key(key)
+                    && !self
+                        .recovery
+                        .pending
+                        .get(&key.0)
+                        .is_some_and(|p| p.orders.contains_key(key)))
                 .then_some(*version)
             }) else {
                 break;
@@ -274,8 +314,10 @@ impl Resident {
                 return true;
             }
             // 集合中消失不能作为释放平仓冻结的证据。
-            if drop_missing && !session.execution.owned.contains_key(key)
-                && r.order.read().frozen() == 0. && !r.order.read().submitted
+            if drop_missing
+                && !session.execution.owned.contains_key(key)
+                && r.order.read().frozen() == 0.
+                && !r.order.read().submitted
             {
                 self.account.forget_order(key);
                 return false;
@@ -310,7 +352,9 @@ impl Resident {
             self.register_submission(key.clone());
         }
         let reject = Ok((false, false));
-        if watermark.is_some_and(|w| w < self.session.baseline.max(self.session.invalidated)) || !self.accepts(&key, fields.5, watermark) {
+        if watermark.is_some_and(|w| w < self.session.baseline.max(self.session.invalidated))
+            || !self.accepts(&key, fields.5, watermark)
+        {
             return reject;
         }
         let previous = self.session.get(&key);
@@ -324,11 +368,15 @@ impl Resident {
             if sell && channel == Some("gm") {
                 Some(true)
             } else if (channel == Some("ctp")
-                && matches!(attrs.get("offset_flag").and_then(|v| v.as_str()), Some("1" | "3" | "4")))
+                && matches!(
+                    attrs.get("offset_flag").and_then(|v| v.as_str()),
+                    Some("1" | "3" | "4")
+                ))
                 || matches!(
-                attrs.get("offset").and_then(|v| v.as_str()),
-                Some("CLOSE" | "CLOSETODAY" | "CLOSEYESTERDAY")
-            ) {
+                    attrs.get("offset").and_then(|v| v.as_str()),
+                    Some("CLOSE" | "CLOSETODAY" | "CLOSEYESTERDAY")
+                )
+            {
                 Some(sell)
             } else {
                 None

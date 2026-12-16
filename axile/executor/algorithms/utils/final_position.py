@@ -2,16 +2,14 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
 from math import isfinite
+from typing import TYPE_CHECKING
 
 from axile.domain.execution import ExecutionEventStatus, ExecutionEventType, ExecutionReasonFamily
 from axile.executor.algorithms.core.base import ExecutorProtocol
 from axile.executor.algorithms.exceptions import execution_error_message
 from axile.executor.models.unified_account_assets import UnifiedAccountAssets, is_degraded_snapshot_source
 from axile.executor.termination import ExecutionTerminated
-from axile.server._native._simulation import AccountLedger
-
 
 if TYPE_CHECKING:
     from axile.executor.algorithms.utils.order_tracker import OrderTracker
@@ -38,16 +36,11 @@ def save_order_changes(executor: ExecutorProtocol, orders: list[tuple], start: f
     )
 
 
-def save_position_checkpoint(executor: ExecutorProtocol, start: float | None, tracker: OrderTracker) -> bool:
+def save_position_checkpoint(executor: ExecutorProtocol, tracker: OrderTracker) -> bool:
     """在可能阻塞的查询或撤单前，保存重启后核对仓位所需的订单证据。"""
-    if (
-        start is not None
-        and isfinite(start)
-        and getattr(executor, "has_audit_sink", False) is True
-        and executor.audit_context.get("execution_id")
-    ):
-        expected, orders = tracker.position_checkpoint(start)
-        if not orders:
+    if getattr(executor, "has_audit_sink", False) is True and executor.audit_context.get("execution_id"):
+        start, expected, orders = tracker.position_checkpoint()
+        if start is None or not isfinite(start) or not orders:
             return True
         return executor.emit_audit_event(
             event_type=ExecutionEventType.POSITION_CHECKPOINT,
@@ -67,28 +60,33 @@ def save_position_checkpoint(executor: ExecutorProtocol, start: float | None, tr
 def read_final_position(
     executor: ExecutorProtocol,
     *,
-    start: float,
     target: float,
     tracker: OrderTracker,
-) -> tuple[UnifiedAccountAssets | None, float, str | None, tuple | None]:
+) -> tuple[UnifiedAccountAssets | None, float, str | None, tuple]:
     """常驻账本原子核对持仓和成交，仿真从撮合引擎读取资产。"""
-    if not save_position_checkpoint(executor, start, tracker):
-        return UnifiedAccountAssets.unavailable(), float("nan"), "待核对仓位保存失败", None
-    try:
-        if isinstance(executor.ledger, AccountLedger):
-            net, outcome = tracker.live_outcome(start, target)
-            return None, net, None if isfinite(net) else "最终持仓尚未确认", outcome
-        assets = executor.get_account_assets()
-        if is_degraded_snapshot_source(assets.source):
-            return assets, float("nan"), "最终持仓尚未确认", None
-        return assets, executor.get_current_volume(assets), None, None
-    except (ExecutionTerminated, MemoryError):
-        raise
-    except Exception as exc:  # noqa: BLE001 - 渠道 SDK 异常不一定继承 RuntimeError
-        if getattr(exc, "requires_session_recovery", False):
+    net = float("nan")
+    assets = None
+    error = None
+    if not save_position_checkpoint(executor, tracker):
+        assets, error = UnifiedAccountAssets.unavailable(), "待核对仓位保存失败"
+    else:
+        try:
+            if executor.ledger is not None:
+                net, outcome = tracker.live_outcome(target)
+                return None, net, None if isfinite(net) else "最终持仓尚未确认", outcome
+            assets = executor.get_account_assets()
+            if is_degraded_snapshot_source(assets.source):
+                error = "最终持仓尚未确认"
+            else:
+                net = executor.get_current_volume(assets)
+        except (ExecutionTerminated, MemoryError):
             raise
-        executor.logger.exception("最终持仓查询失败")
-        return UnifiedAccountAssets.unavailable(), float("nan"), execution_error_message(exc, "最终持仓查询"), None
+        except Exception as exc:  # noqa: BLE001 - 渠道 SDK 异常不一定继承 RuntimeError
+            if getattr(exc, "requires_session_recovery", False):
+                raise
+            executor.logger.exception("最终持仓查询失败")
+            assets, error = UnifiedAccountAssets.unavailable(), execution_error_message(exc, "最终持仓查询")
+    return assets, net, error, tracker.outcome(net, target)
 
 
 def result_equity(executor: ExecutorProtocol, assets: UnifiedAccountAssets | None) -> float | None:

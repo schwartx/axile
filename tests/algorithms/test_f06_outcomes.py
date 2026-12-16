@@ -1,5 +1,6 @@
 """持仓未知时禁止算法下单。"""
 
+from contextlib import nullcontext
 from unittest.mock import MagicMock
 
 import pytest
@@ -28,9 +29,9 @@ def test_algorithm_does_not_trade_when_start_snapshot_is_unknown(entry, params, 
         available_cash=1, total_asset=1, market_value=0, positions=[], source=source
     )
     book = LedgerAdapter()
-    assert book.ledger.sync((1, 1), [])
-    book.remember_assets(executor.get_account_assets.return_value, "round")
-    executor.read_position.side_effect = lambda: book.read_position(executor.symbol, "round")
+    book.remember_assets(executor.get_account_assets.return_value, "round", rows=[])
+    executor.ledger = book.ledger
+    executor.execution_book.return_value = nullcontext((book.ledger, "round"))
     result = entry(executor, AlgorithmInput(symbol="rb2610", target_volume=2, trade_rule={}, params=params))
     assert result.status == ExecutionStatus.FAILED
     executor.get_market_data.assert_not_called()

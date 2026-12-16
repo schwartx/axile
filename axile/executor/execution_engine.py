@@ -365,7 +365,8 @@ class ExecutionEngine:
             else None
         )
         if result is None:
-            self._owner.ledger.begin_phase(session.symbol, algorithm_input.target_volume)
+            with session.execution_book() as (book, _):
+                book.begin_phase(session.symbol, algorithm_input.target_volume)
             result = algorithm_func(session, algorithm_input)
         merged_memory = dict(session.memory)
         merged_memory.update(result.memory)
@@ -552,28 +553,25 @@ class ExecutionEngine:
             pending.setdefault(order_id, None)
         for order_id, evidence in pending.items():
             self._owner.handle_termination_checkpoint()
-            if evidence is None:
-                terminal = self._owner.reconcile_terminal_order(symbol, order_id)
-                if terminal is None:
-                    return f"上一轮委托 {order_id} 终态尚未确认，已阻断本次下单"
-            else:
-                terminal = from_payload(
-                    UnifiedOrder,
-                    {
-                        "order_id": order_id,
-                        "symbol": symbol,
-                        "direction": str(evidence["direction"]).rsplit(".", 1)[-1],
-                        "order_type": str(evidence["order_type"]).rsplit(".", 1)[-1],
-                        "price": 0.0,
-                        "status": evidence["terminal_status"],
-                        "volume": evidence["volume"],
-                        "filled_volume": evidence["filled_volume"],
-                    },
+            if evidence is not None:
+                review.accept(
+                    (
+                        symbol,
+                        order_id,
+                        str(evidence["direction"]).rsplit(".", 1)[-1],
+                        evidence["volume"],
+                        evidence["filled_volume"],
+                        evidence["terminal_status"],
+                    )
                 )
-            filled = review.accept(order_evidence(terminal))
+                continue
+            terminal = self._owner.reconcile_terminal_order(symbol, order_id)
+            filled = review.accept_terminal(self._owner.ledger, (symbol, order_id))
+            if terminal is None or filled is None:
+                return f"上一轮委托 {order_id} 终态尚未确认，已阻断本次下单"
             if filled != terminal.filled_volume:
                 terminal = copy_data(terminal, update={"filled_volume": filled})
-            if evidence is None and not self._runtime.emit_audit_event(
+            if not self._runtime.emit_audit_event(
                 event_type=ExecutionEventType.ORDER_TERMINAL,
                 status=ExecutionEventStatus.SUCCESS,
                 reason_family=ExecutionReasonFamily.EXCHANGE,
@@ -886,8 +884,8 @@ class ExecutionEngine:
         if session_block is not None:
             reason_code, message = session_block
             if sizing is not None:
-                sizing.current_quantity = self._owner.get_current_volume(symbol, account_assets)
-            retained = [order for order in self._owner.account_orders.snapshot()["data"] if order.symbol == symbol]
+                sizing.current_quantity = self._owner.ledger.net(symbol)
+            retained = self._owner.account_orders.pending(symbol)
             normal_skip = reason_code == COMMON_SESSION_CLOSED and not retained
             return self._build_failed_algorithm_result(
                 symbol=symbol,
@@ -930,7 +928,7 @@ class ExecutionEngine:
                 ),
             )
         if sizing.current_quantity is None:
-            sizing.current_quantity = self._owner.get_current_volume(symbol, account_assets)
+            sizing.current_quantity = self._owner.ledger.net(symbol)
         trade_rule = dict(standard_input.trade_rules.get(symbol, {}))
         futures_supported = isinstance(self._owner, FuturesCloseRuntimeMixin)
         risk_symbol = standard_input.matches_symbol_control(symbol, standard_input.risk_symbols)
@@ -1230,7 +1228,7 @@ class ExecutionEngine:
             assets, snapshot_error = self._account_snapshot
         # 算法只提供显式的调度停止信号。仓位、成交与目标由账本判定。
         stopped = any(row.reason_code != TARGET_NOT_REACHED and not row.success for row in phase_one_results)
-        if snapshot_error or not self._owner.ledger.ready_for_opening(stopped):
+        if snapshot_error or stopped or not self._owner.ledger.ready_for_opening():
             if not stopped:
                 snapshot_error = snapshot_error or "减仓成交已确认，持仓尚待核对，已阻断后续开仓"
             return self._build_blocked_phase_two_results(
@@ -1272,7 +1270,7 @@ class ExecutionEngine:
             )
         ):
             self._account_snapshot = (UnifiedAccountAssets.unavailable(), "待确认仓位保存失败，已阻断后续开仓")
-            return self._mark_positions_unconfirmed(results, pending)
+            return self._mark_positions_unconfirmed(results)
 
         settled = None
         try:
@@ -1281,21 +1279,18 @@ class ExecutionEngine:
             self._owner.handle_termination_checkpoint()
         except ExecutionTerminated as exc:
             if settled is None:
-                settled = self._mark_positions_unconfirmed(results, pending)
+                settled = self._mark_positions_unconfirmed(results)
             exc.raw_result = {"symbol_results": {row.symbol: to_payload(row, mode="json") for row in settled}}
             raise
         return settled
 
-    def _mark_positions_unconfirmed(
-        self, results: list[AlgorithmResult], pending: dict[str, float]
-    ) -> list[AlgorithmResult]:
+    def _mark_positions_unconfirmed(self, results: list[AlgorithmResult]) -> list[AlgorithmResult]:
+        outcomes = self._owner.ledger.finish_phase([row.symbol for row in results], True)
         return [
-            copy_data(row, update={
-                "expected_volume": pending.get(row.symbol),
-                "position_confirmed": False if row.symbol in pending else None,
-                "final_volume": None,
-            })
-            for row in results
+            copy_data(
+                row, update={"expected_volume": outcome[0], "position_confirmed": outcome[1], "final_volume": None}
+            )
+            for row, (_, outcome) in zip(results, outcomes, strict=True)
         ]
 
     def _settle_result_positions(self, results: list[AlgorithmResult]) -> list[AlgorithmResult]:
@@ -1321,9 +1316,14 @@ class ExecutionEngine:
             values.update(expected_volume=expected, position_confirmed=confirmed)
             if confirmed is False or not isfinite(final):
                 values["final_volume"] = None
-            if result.target_volume is not None and (isfinite(final) or expected is not None) and (
-                result.reason_code == TARGET_NOT_REACHED
-                or result.status in {ExecutionStatus.SUCCEEDED, ExecutionStatus.NOOP} and not result.error
+            if (
+                result.target_volume is not None
+                and (isfinite(final) or expected is not None)
+                and (
+                    result.reason_code == TARGET_NOT_REACHED
+                    or result.status in {ExecutionStatus.SUCCEEDED, ExecutionStatus.NOOP}
+                    and not result.error
+                )
             ):
                 values.update(
                     summarize_outcome(
@@ -1472,7 +1472,7 @@ class ExecutionEngine:
                 )
                 continue
             if sizing is not None:
-                sizing.current_quantity = self._owner.get_current_volume(symbol, refreshed_account_assets)
+                sizing.current_quantity = self._owner.ledger.net(symbol)
             tasks.append(self._build_prepared_symbol_algorithm(plan, target_volume, sizing=sizing))
         return _PhaseTwoReplanResult(tasks=tasks, planning_failures=planning_failures)
 
@@ -1779,6 +1779,8 @@ class ExecutionEngine:
 
     def _read_result_assets(self) -> tuple[UnifiedAccountAssets, str | None]:
         """收尾查询失败也保留已生成的品种与订单证据。"""
+        if not self._owner.ledger.settled:
+            return UnifiedAccountAssets.unavailable(), "委托与成交尚未核清，暂不可用整户持仓"
         try:
             assets = self._owner.get_account_assets(positions="local")
             if any(not isfinite(position.volume) for position in assets.positions):

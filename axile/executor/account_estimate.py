@@ -1,7 +1,6 @@
 """股票与国内期货从同一账户账本按最新价展示估值，仅读取已有行情。"""
 
 from collections.abc import Mapping
-from datetime import datetime
 from typing import Any
 
 from axile.executor.account_orders import LedgerAdapter
@@ -21,10 +20,6 @@ def estimate_last(
     """只用上一次柜台资产和此后逐笔记账的变化。缺价时保留快照价。"""
     ledger = book.ledger
     revision = ledger.revision
-    observed_at = ledger.observed_at
-    if not observed_at:
-        return {"status": "refresh"}
-    observed = datetime.fromisoformat(observed_at).timestamp() * 1000
     now = clock_now().timestamp()
     inputs = {}
     if not stock:
@@ -37,10 +32,8 @@ def estimate_last(
                     quote.update_time,
                     quote.timestamp,
                 )
-    if revision != ledger.revision:
-        return {"status": "refresh"}
     result = ledger.estimate_last(
-        stock, closed, inputs, (observed, now, DEFAULT_QUOTE_MAX_AGE_SECONDS, QUOTE_FUTURE_TOLERANCE_SECONDS)
+        stock, closed, inputs, (now, DEFAULT_QUOTE_MAX_AGE_SECONDS, QUOTE_FUTURE_TOLERANCE_SECONDS)
     )
     if result is None or revision != ledger.revision:
         return {"status": "refresh"}

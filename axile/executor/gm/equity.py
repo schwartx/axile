@@ -38,6 +38,7 @@ class GMEquity:
             self.book.ledger.stock_tick(quote.symbol, price, quote.timestamp, quote.update_time)
 
     def clear_quotes(self) -> None:
+        """连接切换时丢弃已失效的股票行情。"""
         if self.book is not None:
             self.book.ledger.clear_stock_ticks()
 

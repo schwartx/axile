@@ -158,7 +158,8 @@ pub struct Order {
 
 impl Order {
     pub fn merge(old: Option<&Self>, mut fields: Fields, mut extra: Extra) -> LedgerResult<Self> {
-        if let Some(previous) = old {
+        // 成交可以先到并增加版本，尚无委托回报时没有可合并的扩展字段。
+        if let Some(previous) = old.filter(|o| !o.fields.4.is_empty()) {
             let changed = previous.fields.5 != fields.5;
             extra = merge_extra(&previous.extra, extra, changed, false, fields.6 > 0.)?;
             if !changed && fields.6 == 0. {
@@ -190,15 +191,26 @@ impl Order {
         }
     }
     pub(crate) fn trades(&self) -> Vec<TradeRow> {
-        self.fills.iter().filter_map(|(id, trade)| {
-            let t = trade.read();
-            // 柜台快照仅有成交量，待逐笔明细补全后才能作为成交记录返回。
-            (!t.booked || t.fields.3 > 0.).then(|| t.row(id))
-        }).collect()
+        self.fills
+            .iter()
+            .map(|(id, trade)| trade.read().row(id))
+            .collect()
     }
 
     pub fn traded(&self) -> f64 {
         self.fills.iter().map(|(_, t)| t.read().fields.2).sum()
+    }
+    pub(crate) fn priced_fills(&self) -> (f64, f64) {
+        self.fills
+            .iter()
+            .fold((0., 0.), |(qty, amount), (_, trade)| {
+                let t = trade.read();
+                if valid_fill(&t.fields) {
+                    (qty + t.fields.2, amount + t.fields.2 * t.fields.3)
+                } else {
+                    (qty, amount)
+                }
+            })
     }
     pub fn effective(&self) -> f64 {
         crate::execution::filled_quantity(self.fields.2, self.fields.5, self.traded())
@@ -228,6 +240,10 @@ impl Order {
     }
 }
 
+pub(crate) fn valid_fill(fields: &Fill) -> bool {
+    fields.2.is_finite() && fields.2 > 0. && fields.3.is_finite() && fields.3 > 0.
+}
+
 pub struct Trade {
     pub(crate) booked: bool,
     pub(crate) delivered: bool,
@@ -245,7 +261,7 @@ impl Trade {
 #[derive(Default)]
 pub struct Activity {
     pub orders: Recent<Key, Shared<Order>>,
-    trades: Recent<FillKey, Shared<Trade>>,
+    pub(crate) trades: Recent<FillKey, Shared<Trade>>,
     pub failures: Recent<String, Failure>,
     pub queries: HashMap<String, Query>,
     pub version: u64,
@@ -267,6 +283,12 @@ impl Activity {
         if key.3.is_empty() || fields.2 <= 0. {
             return Ok(());
         }
+        if let Some(t) = &booked {
+            let t = t.read();
+            if t.fields.0 != fields.0 || t.fields.2 != fields.2 {
+                return Ok(());
+            }
+        }
         let previous = self.trades.get(&key);
         if let Some(old) = previous {
             let old = old.read();
@@ -280,8 +302,12 @@ impl Activity {
                 fields.1.clone_from(&old.fields.1);
             }
             extra = merge_extra(&old.extra, extra, false, true, false)?;
-            if old.version != 0 && old.fields == fields && old.extra == extra
-                && booked.as_ref().is_none_or(|t| previous.is_some_and(|p| p.same(t)))
+            if old.version != 0
+                && old.fields == fields
+                && old.extra == extra
+                && booked
+                    .as_ref()
+                    .is_none_or(|t| previous.is_some_and(|p| p.same(t)))
             {
                 return Ok(());
             }
@@ -299,21 +325,20 @@ impl Activity {
         });
         {
             let mut t = entity.write();
-            if t.booked && (t.fields.0 != fields.0 || t.fields.2 != fields.2) {
-                return Ok(());
-            }
-            if t.booked {
+            if t.booked && (!historical || t.version == 0) {
                 // 身份和数量由记账入口确定，活动记录仅补齐明细。
                 t.fields.1 = fields.1;
                 if t.fields.3 == 0. {
                     t.fields.3 = fields.3;
                 }
                 t.fields.4 = fields.4;
-            } else {
+            } else if !t.booked {
                 t.fields = fields;
             }
-            t.extra = extra;
-            t.version = version;
+            if !historical || t.version == 0 {
+                t.extra = extra;
+                t.version = version;
+            }
         }
         self.dropped |= self.trades.put(key, entity, LIMIT);
         Ok(())
@@ -339,6 +364,17 @@ impl Activity {
     }
 }
 
+pub(crate) fn average((qty, amount): (f64, f64), reported: f64) -> Option<f64> {
+    (qty > 0. && amount.is_finite() && crate::execution::same_fill(qty, reported))
+        .then(|| amount / qty)
+}
+
+fn set_average(fields: &mut Fields, extra: &mut Extra, mut attrs: Attributes, price: f64) {
+    fields.6 = price;
+    attrs.insert("avg_price_source".into(), "trades".into());
+    extra.0 = Value::Object(attrs).to_string();
+}
+
 type AverageKey = (String, String, Option<String>, Option<String>);
 
 fn average_key(symbol: &str, id: &str, attrs: &Attributes) -> AverageKey {
@@ -352,7 +388,7 @@ fn average_key(symbol: &str, id: &str, attrs: &Attributes) -> AverageKey {
 }
 
 impl Activity {
-    pub fn enrich(&self, rows: &mut [OrderRow]) -> LedgerResult<()> {
+    pub fn enrich(&self, rows: &mut [OrderRow], account: &crate::Account) -> LedgerResult<()> {
         let mut pending = Vec::new();
         for (key, fields, extra) in rows {
             if !extra.0.contains("avg_price_source")
@@ -367,6 +403,16 @@ impl Activity {
                 extra.0 = Value::Object(attrs.clone()).to_string();
             }
             if fields.5 > 0. && !(fields.6 > 0. && fields.6.is_finite()) {
+                // 实时单直接读所关联的全部逐笔，历史窗口淘汰不可改变成交均价。
+                if let Some(entity) = account.orders.get(key) {
+                    let order = entity.read();
+                    if !order.fills.is_empty() {
+                        if let Some(avg) = average(order.priced_fills(), fields.5) {
+                            set_average(fields, extra, attrs, avg);
+                        }
+                        continue;
+                    }
+                }
                 pending.push((average_key(&key.0, &key.1, &attrs), fields, extra, attrs));
             }
         }
@@ -384,14 +430,9 @@ impl Activity {
             }
             entry.1 += t.fields.2 * t.fields.3;
         }
-        for (k, fields, extra, mut attrs) in pending {
-            if let Some(&(qty, amount)) = totals.get(&k) {
-                if amount.is_finite() && crate::execution::same_fill(qty, fields.5)
-                {
-                    fields.6 = amount / qty;
-                    attrs.insert("avg_price_source".into(), "trades".into());
-                    extra.0 = Value::Object(attrs).to_string();
-                }
+        for (k, fields, extra, attrs) in pending {
+            if let Some(avg) = totals.get(&k).and_then(|total| average(*total, fields.5)) {
+                set_average(fields, extra, attrs, avg);
             }
         }
         Ok(())

@@ -12,6 +12,7 @@ from axile.executor.algorithms.core.base import AlgorithmInput, ExecutorProtocol
 from axile.executor.algorithms.defaults.prev_close_auction.reference import ReferenceUnavailable, load_percent_limit
 from axile.executor.algorithms.utils.clock import clock_now
 from axile.executor.algorithms.utils.order_helper import (
+    open_order_scope,
     setup_order_tracker,
     submit_and_track_order,
     teardown_order_tracker,
@@ -79,7 +80,7 @@ def prev_close_auction(executor: ExecutorProtocol, algorithm_input: AlgorithmInp
 
     check_gm_operation(now, context=session)
     params = cast(PrevCloseAuctionParams, algorithm_input.params)
-    position = executor.read_position()
+    position, scope = open_order_scope(executor)
     target = float(algorithm_input.target_volume)
     if position is None or not isfinite(position.net) or position.net < 0:
         raise ValueError("GM 多头持仓尚未确认")
@@ -96,8 +97,7 @@ def prev_close_auction(executor: ExecutorProtocol, algorithm_input: AlgorithmInp
 
     audit: dict[str, object] = {"start_volume": start}
     skip = None
-    tracker = setup_order_tracker(executor, None, None)
-    tracker.start_volume = start
+    tracker = setup_order_tracker(executor, scope, None, None)
     try:
         volume = _order_quantity(algorithm_input, position.available_long, start, target)
         buy = target > start
@@ -129,9 +129,16 @@ def prev_close_auction(executor: ExecutorProtocol, algorithm_input: AlgorithmInp
         executor.logger.info(f"{executor.symbol} 跳过集合竞价：{skip}")
     orders = tracker.get_all_orders()
     trades = tracker.get_all_trades()
+    final = start if skip is not None else float("nan")
     return AlgorithmResult(
         **summarize_outcome(
-            start, start if skip is not None else float("nan"), target, orders, trades, **tracker.outcome_inputs()
+            start,
+            final,
+            target,
+            orders,
+            trades,
+            settlement=tracker.outcome(final, target),
+            **tracker.outcome_inputs(),
         ),
         orders=orders,
         trades=trades,

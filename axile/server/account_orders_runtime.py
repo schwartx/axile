@@ -267,10 +267,6 @@ def run_order_command(executor: Any, payload: dict[str, Any]) -> dict[str, Any]:
         return run_activity_command(executor, payload)
     book = executor.account_orders
 
-    def publish(order: UnifiedOrder) -> dict[str, Any]:
-        order = book.activity.enrich_order(order)
-        return public_order(order)
-
     snapshot = book.snapshot()
     if payload["command"] == "query" or payload["command"] == "cancel" and not snapshot["complete"]:
         executor.get_pending_orders(None)
@@ -283,18 +279,18 @@ def run_order_command(executor: Any, payload: dict[str, Any]) -> dict[str, Any]:
             terminal = terminal_order(executor, *key)
             return {
                 "state": "terminal" if terminal else "unknown",
-                "order": publish(terminal) if terminal else None,
+                "order": public_order(terminal) if terminal else None,
                 "message": "订单已结束，未提交撤单" if terminal else "未找到当前委托，订单状态待确认；未提交撤单",
             }
         if not order.is_active():
-            return {"state": "unknown", "order": publish(order), "message": "订单状态未知，未提交撤单"}
+            return {"state": "unknown", "order": public_order(order), "message": "订单状态未知，未提交撤单"}
         try:
             submitted = executor.cancel_order(order.symbol, order.order_id)
         finally:
             _observe_cancellation(executor, order.symbol, order.order_id)
         return {
             "state": "submitted" if submitted else "failed",
-            "order": publish(order),
+            "order": public_order(order),
             "message": "撤单请求已提交，等待实际回报" if submitted else "撤单请求未提交成功",
         }
     resolved = []
@@ -308,7 +304,7 @@ def run_order_command(executor: Any, payload: dict[str, Any]) -> dict[str, Any]:
             # 局部终态核实失败不丢弃已经成功读取的账户委托；上层继续保留未知状态。
             order = None
         if order is not None:
-            resolved.append(publish(order))
+            resolved.append(public_order(order))
     current = book.snapshot()
     terminals = {(row["symbol"], row["order_id"]): row for row in resolved}
     for order in current["resolved"]:

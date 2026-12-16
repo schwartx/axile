@@ -9,6 +9,7 @@ from axile.executor.algorithms.core.base import (
 )
 from axile.executor.algorithms.utils import (
     create_unconfirmed_start_result,
+    open_order_scope,
     setup_order_tracker,
     submit_and_track_split_orders,
     teardown_order_tracker,
@@ -29,7 +30,7 @@ from axile.executor.models.unified_order import OrderDirection, OrderType
 )
 def persistent_maker(executor: ExecutorProtocol, algorithm_input: AlgorithmInput) -> AlgorithmResult:
     """按当前持仓和目标提交本轮委托。"""
-    initial = executor.read_position()
+    initial, scope = open_order_scope(executor)
     target = algorithm_input.target_volume
     if initial is None:
         return create_unconfirmed_start_result(
@@ -65,8 +66,7 @@ def persistent_maker(executor: ExecutorProtocol, algorithm_input: AlgorithmInput
         price = (quote.bids if use_bid else quote.asks)[0][0]
         return OrderType.LIMIT, price, {"market_data": quote}
 
-    tracker = setup_order_tracker(executor, None, None)
-    tracker.start_volume = current
+    tracker = setup_order_tracker(executor, scope, None, None)
     try:
         submit_and_track_split_orders(
             executor,
@@ -82,7 +82,7 @@ def persistent_maker(executor: ExecutorProtocol, algorithm_input: AlgorithmInput
             return_after_submit=not clearing,
         )
         executor.handle_termination_checkpoint()
-        orders = tracker.get_all_orders(for_position=True)
+        orders = tracker.get_all_orders()
         trades = tracker.get_all_trades()
     finally:
         teardown_order_tracker(executor, tracker, None)
@@ -100,9 +100,18 @@ def persistent_maker(executor: ExecutorProtocol, algorithm_input: AlgorithmInput
             start_volume=current,
         )
     # 新单立即成交时按正常收尾流程保存最新预期仓位，覆盖上一轮的核对结果。
-    _, final, error, settlement = read_final_position(executor, start=current, target=target, tracker=tracker)
+    _, final, error, settlement = read_final_position(executor, target=target, tracker=tracker)
     return AlgorithmResult(
-        **summarize_outcome(current, final, target, orders, trades, position_error=error, settlement=settlement, **tracker.outcome_inputs()),
+        **summarize_outcome(
+            current,
+            final,
+            target,
+            orders,
+            trades,
+            position_error=error,
+            settlement=settlement,
+            **tracker.outcome_inputs(),
+        ),
         orders=orders,
         trades=trades,
         first_tick=first_tick,

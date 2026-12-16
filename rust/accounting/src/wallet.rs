@@ -2,17 +2,37 @@
 use crate::{Holding, Leg, LiveLedger, Position, Snapshot};
 use std::collections::HashMap;
 
-pub type WalletRow = (String, Option<bool>, f64, Option<f64>, f64);
+pub type WalletRow = (String, Option<bool>, f64, Option<f64>, String);
 pub type WalletKey = (String, Option<bool>);
 
 #[derive(Default)]
+pub(crate) struct Rates {
+    pub multi: bool,
+    pub display: HashMap<String, f64>,
+}
+
+impl Rates {
+    // 非联合钱包仍展示其他计价币的市值与浮盈。
+    pub fn includes(&self, asset: &str) -> bool {
+        self.multi || asset == "USDT"
+    }
+    pub fn contribution(&self, asset: &str) -> f64 {
+        if self.includes(asset) {
+            self.display[asset]
+        } else {
+            0.
+        }
+    }
+}
+
+#[derive(Default)]
 pub(crate) struct Wallet {
+    pub rates: Rates,
     // 原币绝对余额与该币种最后一次推送时间。账本余额另含抵押折算。
     pub(crate) balances: HashMap<String, (f64, i64)>,
     pub(crate) latest: HashMap<WalletKey, i64>,
     // 余额按结算币种和交易时间覆盖逐笔实现盈亏。缺成本时沿用未知值直到余额确认。
     pub(crate) unsettled: HashMap<(String, i64), Option<f64>>,
-    pub(crate) snapshot_equity: f64,
     projected_at: HashMap<WalletKey, i64>,
     ahead: HashMap<(WalletKey, i64), f64>,
 }
@@ -45,7 +65,7 @@ impl LiveLedger {
         symbol: String,
         amount: f64,
         entry: Option<f64>,
-        rate: f64,
+        asset: String,
     ) {
         if amount == 0. {
             if let Some(i) = index {
@@ -71,7 +91,7 @@ impl LiveLedger {
             ),
             data: Holding {
                 unit: Some(1.),
-                wallet_rate: Some(rate),
+                wallet_asset: Some(asset),
                 ..Holding::default()
             },
         };
@@ -91,7 +111,7 @@ impl LiveLedger {
     ) {
         self.book.balance = balance;
         self.cache.clear();
-        for (symbol, side, amount, entry, rate) in changes {
+        for (symbol, side, amount, entry, asset) in changes {
             let key = (symbol, side);
             let index = self.wallet_leg(&key);
             if let Some((time, order)) = update {
@@ -102,7 +122,7 @@ impl LiveLedger {
                 self.wallet.projected_at.remove(&key);
                 self.wallet.latest.insert(key.clone(), time);
             }
-            self.set_wallet_leg(index, key.0, amount, entry, rate);
+            self.set_wallet_leg(index, key.0, amount, entry, asset);
         }
     }
 
@@ -137,9 +157,12 @@ impl LiveLedger {
         time: i64,
         change: f64,
         price: f64,
-        rate: f64,
         asset: String,
     ) -> bool {
+        if !self.wallet.rates.display.contains_key(&asset) {
+            return false;
+        }
+        let rate = self.wallet.rates.contribution(&asset);
         let stamp = (key.clone(), time);
         if let Some(ahead) = self.wallet.ahead.get_mut(&stamp) {
             if *ahead * change <= 0. || change.abs() > ahead.abs() + 1e-12 {
@@ -185,7 +208,11 @@ impl LiveLedger {
             basis.map(|v| (old * v + change * price) / next)
         } else {
             if rate > 0. && self.wallet.balances.get(&asset).is_none_or(|b| b.1 < time) {
-                let profit = self.wallet.unsettled.entry((asset, time)).or_insert(Some(0.));
+                let profit = self
+                    .wallet
+                    .unsettled
+                    .entry((asset.clone(), time))
+                    .or_insert(Some(0.));
                 *profit = (*profit).zip(basis).map(|(sum, v)| {
                     sum + old.signum() * old.abs().min(change.abs()) * (price - v) * rate
                 });
@@ -196,7 +223,7 @@ impl LiveLedger {
                 Some(price)
             }
         };
-        self.set_wallet_leg(index, key.0, next, entry, rate);
+        self.set_wallet_leg(index, key.0, next, entry, asset);
         self.projected = true;
         self.cache.clear();
         true

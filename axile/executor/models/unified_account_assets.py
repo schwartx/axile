@@ -103,17 +103,12 @@ class Position:
         """传递柜台给出的今仓、成本和昨结，不用均价猜测缺失值。"""
         long = self.direction == PositionDirection.LONG
         attrs = self.extra["position_attributes"]
-        return (
-            self.symbol,
-            long,
-            self.volume,
+        return price, (
             self.extra.get("long_td" if long else "short_td", attrs.get("today_volume")),
             attrs.get("position_cost"),
             attrs.get("previous_settlement_price") or None,
-            price,
             attrs.get("position_profit"),
             unit,
-            self.volume - self.available_volume,
             day is not None and (attrs.get("trading_day") or day) != day,
         )
 
@@ -242,7 +237,10 @@ class UnifiedAccountAssets:
     ) -> dict[str, float]:
         """对离线快照生成目标，执行期间的品种集合由常驻账本提供。"""
         return position_targets(
-            curr_target or {}, {p.symbol for p in self.positions if p.symbol}, forbidden_symbols or [], risk_symbols or []
+            curr_target or {},
+            {p.symbol for p in self.positions if p.symbol},
+            forbidden_symbols or [],
+            risk_symbols or [],
         )
 
     @classmethod
@@ -331,6 +329,7 @@ class UnifiedAccountAssets:
 def position_targets(
     target: dict[str, float], held: set[str], forbidden_symbols: list[str], risk_symbols: list[str]
 ) -> dict[str, float]:
+    """为持有但未指定目标的品种补零，并应用交易限制。"""
     planned = target.copy()
     for symbol in sorted(held):
         planned.setdefault(symbol, 0.0)

@@ -14,20 +14,22 @@ if TYPE_CHECKING:
 
 
 class ActivityAdapter:
+    """在渠道对象与账本的连接历史视图之间转换。"""
+
     def __init__(self, ledger: AccountLedger) -> None:
         self._ledger = ledger
 
     def observe_order(self, order: UnifiedOrder) -> None:
+        """记录单独查询的历史委托，保留实时回报的优先级。"""
         self._ledger.observe_order(order_row(order))
 
     def observe_trade(self, trade: TradeRecord, *, historical: bool = False) -> None:
+        """补全成交展示字段，历史查询不改变持仓。"""
         self._ledger.observe_trade(trade_row(trade), historical)
 
     def order_trades(self, symbol: str, order_id: str) -> list[TradeRecord]:
+        """按委托读取已归属的逐笔成交。"""
         return [decode_trade(row) for row in self._ledger.order_trades((symbol, order_id))]
-
-    def enrich_order(self, order: UnifiedOrder) -> UnifiedOrder:
-        return decode_order(self._ledger.enrich_order(order_row(order)))
 
     def record_failure(
         self,
@@ -39,17 +41,21 @@ class ActivityAdapter:
         event_id: str | None = None,
         outcome: str = "unknown",
     ) -> None:
+        """保存渠道操作失败的审计信息。"""
         self._ledger.record_failure(
             (event_id or uuid4().hex, operation, outcome, symbol, order_id, message, clock_now_iso())
         )
 
     def symbols(self) -> list[str]:
+        """列出本次连接已观测的品种。"""
         return self._ledger.activity_symbols()
 
     def mark_query(self, symbol: str | None, *, scope: str, errors: list[str]) -> None:
+        """记录最近一次查询的范围、错误和时间。"""
         self._ledger.mark_query(symbol or "", (scope, errors, clock_now_iso()))
 
     def snapshot(self, symbol: str | None = None) -> dict:
+        """投影活动窗口，包含截断标记与查询范围。"""
         orders, trades, failures, started, capacity, dropped, query = self._ledger.activity_snapshot(symbol)
         scope, errors, queried_at = query or ("本次连接观测记录，尚未核对渠道记录", [], None)
         names = ("event_id", "operation", "outcome", "symbol", "order_id", "message", "time")

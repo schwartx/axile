@@ -10,7 +10,12 @@ from msgspec import Meta
 from axile.executor.algorithms.common.params import BaseAlgorithmParams
 from axile.executor.algorithms.core.base import AlgorithmInput, AlgorithmResult, ExecutorProtocol
 from axile.executor.algorithms.exceptions import RECOVERABLE_ALGORITHM_EXCEPTIONS
-from axile.executor.algorithms.utils import get_default_clock, setup_order_tracker, teardown_order_tracker
+from axile.executor.algorithms.utils import (
+    get_default_clock,
+    open_order_scope,
+    setup_order_tracker,
+    teardown_order_tracker,
+)
 from axile.executor.algorithms.utils.final_position import read_final_position
 from axile.executor.algorithms.utils.order_helper import execute_priced_slice
 from axile.executor.algorithms.utils.outcome import summarize_outcome
@@ -71,7 +76,7 @@ def run_limits(
 ) -> AlgorithmResult:
     """按到达价保护提交首笔与剩余量，复用跟踪器的撤单确认和持仓核对。"""
     target = inputs.target_volume
-    initial = executor.read_position()
+    initial, scope = open_order_scope(executor)
     if initial is None:
         return create_unconfirmed_start_result(
             executor.get_account_assets(), name, symbol=inputs.symbol, target_volume=target
@@ -88,8 +93,7 @@ def run_limits(
     mid = (first.bids[0][0] + first.asks[0][0]) / 2
     buy = target > start
     direction = OrderDirection.BUY if buy else OrderDirection.SELL
-    tracker = setup_order_tracker(executor, first, None)
-    tracker.start_volume = start
+    tracker = setup_order_tracker(executor, scope, first, None)
     details: list[dict[str, Any]] = []
     try:
         for phase in (0, 1):
@@ -135,10 +139,19 @@ def run_limits(
     finally:
         teardown_order_tracker(executor, tracker, None)
 
-    assets, final, error, settlement = read_final_position(executor, start=start, target=target, tracker=tracker)
+    assets, final, error, settlement = read_final_position(executor, target=target, tracker=tracker)
     orders, trades = tracker.get_all_orders(), tracker.get_all_trades()
     return AlgorithmResult(
-        **summarize_outcome(start, final, target, orders, trades, position_error=error, settlement=settlement, **tracker.outcome_inputs()),
+        **summarize_outcome(
+            start,
+            final,
+            target,
+            orders,
+            trades,
+            position_error=error,
+            settlement=settlement,
+            **tracker.outcome_inputs(),
+        ),
         orders=orders,
         trades=trades,
         account_assets=assets,

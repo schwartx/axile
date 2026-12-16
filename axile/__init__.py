@@ -33,6 +33,7 @@ from axile.executor.algorithms.utils import (
     OrderTracker,
     create_empty_result,
     determine_order_price,
+    open_order_scope,
 )
 
 # 统一模型
@@ -80,4 +81,5 @@ __all__ = [
     "OrderTracker",
     "create_empty_result",
     "determine_order_price",
+    "open_order_scope",
 ]

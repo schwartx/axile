@@ -718,9 +718,8 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
         )
 
         rows = [
-            p.ledger_row(price=p.market_value / p.volume if p.market_value is not None else None, unit=1.0)
+            p.ledger_row(price=p.market_value / p.volume if p.market_value is not None and p.volume else None, unit=1.0)
             for p in unified_positions
-            if p.volume
         ]
         self.account_orders.remember_assets(
             assets,
@@ -752,7 +751,9 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
         """股票买入记今仓并冻结，执行期间以账本可卖量为准。"""
         if trade.extra.get("account_id") != self.account_id:
             return False
-        return self.account_orders.trade(self._identify(trade), _gm_fill_side(trade), 1.0, freeze_open=True, require_close_split=False)
+        return self.account_orders.trade(
+            self._identify(trade), _gm_fill_side(trade), 1.0, freeze_open=True, require_close_split=False
+        )
 
     def market_data_error(self, quote, *, purpose="order", now=None):
         """竞价行情必须来自本交易日、本阶段，再检查公共时效和所需价格。"""
@@ -901,17 +902,9 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
     def _query_trades_impl(self, symbol: str, order_id: str) -> list[TradeRecord]:
         """获取指定订单的成交明细."""
         symbol = self._normalize_symbol(symbol)
-        return [
-            trade
-            for trade in self._query_trade_records()
-            if trade.symbol == symbol
-            and order_id
-            in {
-                trade.order_id,
-                str(trade.extra.get("cl_ord_id") or ""),
-                str(trade.extra.get("exchange_order_id") or ""),
-            }
-        ]
+        rows = self._query_trade_records()
+        canonical = self.ledger.gm_order_id(symbol, "", order_id)
+        return [trade for trade in rows if trade.symbol == symbol and trade.order_id == canonical]
 
     @override
     def _get_execution_pending_orders_snapshot_fetcher(self):
@@ -1017,7 +1010,7 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
             f"委托已提交，返回临时订单视图: "
             f"order_id={provisional_order.order_id}, symbol={symbol}, status={provisional_order.status}"
         )
-        return self._identify(provisional_order)
+        return provisional_order
 
     def _ensure_gm_sell_close_supported(self, symbol: str, requested_volume: int) -> None:
         """校验 GM A 股卖平单不会越过当前可平多头数量."""

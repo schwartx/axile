@@ -1,14 +1,17 @@
 //! 渠道只传入协议字段。交易日身份、余额增量与审计推进由账户管理。
 use crate::{
     resident::{invalid, LedgerResult, Resident},
-    WalletKey, WalletRow,
+    WalletRow,
 };
 use std::collections::{HashMap, HashSet};
 
 pub type Payload = Box<dyn std::any::Any + Send + Sync>;
 pub type Identity = (String, String, String);
 pub type Price = (f64, f64, Option<String>);
-pub type BalanceUpdate = (String, f64, Option<f64>);
+pub type WalletSnapshot = (HashMap<String, f64>, bool, HashMap<String, f64>);
+pub type BalanceUpdate = (String, f64);
+// 与快照持仓逐行对应，方向模式、开仓价、计价币、原币浮盈、柜台时刻。
+pub type WalletDetail = (Option<bool>, Option<f64>, String, f64, Option<i64>);
 
 #[derive(Default)]
 pub struct Channels {
@@ -68,9 +71,15 @@ impl Channels {
         }
         self.unresolved.push((key, order, row));
     }
-    pub fn ready_trades<'a>(&'a self, day: &'a str) -> impl Iterator<Item = (&'a Payload, &'a String)> {
+    pub fn ready_trades<'a>(
+        &'a self,
+        day: &'a str,
+    ) -> impl Iterator<Item = (&'a Payload, &'a String)> {
         self.unresolved.iter().filter_map(move |(_, order, row)| {
-            self.exchange.get(order).filter(|_| order.0 == day && !self.ambiguous.contains(order)).map(|id| (row, id))
+            self.exchange
+                .get(order)
+                .filter(|_| order.0 == day && !self.ambiguous.contains(order))
+                .map(|id| (row, id))
         })
     }
     pub fn release(&mut self, key: &crate::session::FillKey) {
@@ -84,7 +93,10 @@ impl Channels {
 }
 
 impl Resident {
-    pub fn ctp_order_fields(&self, key: &crate::resident::Key) -> LedgerResult<Option<HashMap<String, String>>> {
+    pub fn ctp_order_fields(
+        &self,
+        key: &crate::resident::Key,
+    ) -> LedgerResult<Option<HashMap<String, String>>> {
         let Some(order) = self.session.get(key) else {
             return Ok(None);
         };
@@ -100,9 +112,20 @@ impl Resident {
                     | "offset_flag"
             )
         });
-        Ok(Some(attrs.into_iter().filter(|(_, v)| !v.is_null()).map(|(k, v)| {
-            (k, v.as_str().map(str::to_owned).unwrap_or_else(|| v.to_string()))
-        }).collect()))
+        Ok(Some(
+            attrs
+                .into_iter()
+                .filter(|(_, v)| !v.is_null())
+                .map(|(k, v)| {
+                    (
+                        k,
+                        v.as_str()
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| v.to_string()),
+                    )
+                })
+                .collect(),
+        ))
     }
     pub fn stock_tick(&mut self, symbol: String, price: f64, timestamp: f64, stamp: String) {
         if price.is_finite()
@@ -125,28 +148,56 @@ impl Resident {
     }
     pub fn wallet_snapshot(
         &mut self,
-        wallet: HashMap<String, f64>,
-        pnl: Vec<(f64, f64)>,
-        rows: Vec<WalletRow>,
-        cash: (f64, f64),
-        times: HashMap<WalletKey, i64>,
+        (wallet, multi, display): WalletSnapshot,
+        basis: crate::assets::BasisRow,
+        details: Vec<WalletDetail>,
         revision: u64,
-    ) -> LedgerResult<Option<u64>> {
-        let balance = pnl
+        execution: Option<String>,
+    ) -> LedgerResult<bool> {
+        if self.execution().is_some() || revision != self.account.revision {
+            return Ok(false);
+        }
+        if basis.1.len() != details.len() {
+            return Err(invalid("钱包持仓与估值明细数量不一致"));
+        }
+        if display.values().any(|v| !v.is_finite() || *v <= 0.) {
+            return Err(invalid("钱包估值折算价格无效"));
+        }
+        let rates = crate::wallet::Rates { multi, display };
+        let cash = (basis.0 .0, basis.0 .1);
+        let mut balance = cash.0;
+        let mut rows = Vec::with_capacity(details.len());
+        let mut times = HashMap::new();
+        for (position, (side, entry, asset, pnl, time)) in basis.1.iter().zip(details) {
+            let (symbol, long, qty, ..) = position;
+            if !rates.display.contains_key(&asset) {
+                return Err(invalid("持仓缺少折算价格"));
+            }
+            balance -= pnl * rates.contribution(&asset);
+            if let Some(time) = time {
+                times.insert((symbol.clone(), side), time);
+            }
+            rows.push((
+                symbol.clone(),
+                side,
+                if *long { *qty } else { -*qty },
+                entry,
+                asset,
+            ));
+        }
+        self.sync_wallet(balance, rows, Some((cash, times)), None)?;
+        let state = &mut self.account.live.as_mut().unwrap().wallet;
+        state.rates = rates;
+        state.balances = wallet
             .into_iter()
-            .fold(cash.0, |b, (profit, rate)| b - profit * rate);
-        let installed =
-            self.sync_wallet(balance, rows, Some(cash), None, Some(times), Some(revision))?;
-        if installed.is_some() {
-            let state = &mut self.account.live.as_mut().unwrap().wallet;
-            state.snapshot_equity = cash.0;
-            state.balances = wallet.into_iter().map(|(asset, value)| {
+            .map(|(asset, value)| {
                 let time = state.balances.get(&asset).map_or(0, |b| b.1);
                 (asset, (value, time))
-            }).collect();
-        }
-        Ok(installed)
+            })
+            .collect();
+        self.install_basis(basis, false, execution)
     }
+
     pub fn wallet_update(
         &mut self,
         updates: Vec<BalanceUpdate>,
@@ -154,11 +205,23 @@ impl Resident {
         time: i64,
         order: bool,
     ) -> LedgerResult<bool> {
-        let live = self.account.live.as_ref().ok_or_else(|| invalid("钱包尚未同步"))?;
+        let Some(live) = self.account.valid_live() else {
+            // 首次同步或重连期间不能应用增量，也不能让在途快照覆盖这次回报。
+            self.account.invalidate();
+            return Ok(false);
+        };
         let mut balance = live.book().balance;
         let mut accepted = Vec::new();
-        for (asset, value, rate) in updates {
-            let (old, last) = live.wallet.balances.get(&asset).copied().unwrap_or_default();
+        for (asset, value) in updates {
+            if !live.wallet.rates.includes(&asset) {
+                continue;
+            }
+            let (old, last) = live
+                .wallet
+                .balances
+                .get(&asset)
+                .copied()
+                .unwrap_or_default();
             if time < last {
                 continue;
             }
@@ -166,21 +229,35 @@ impl Resident {
                 if !matches!(asset.as_str(), "USDT" | "USDC") {
                     return Err(invalid("抵押资产变动待核对"));
                 }
-                balance += (value - old) * rate.ok_or_else(|| invalid("缺少折算价格"))?;
+                balance += (value - old)
+                    * live
+                        .wallet
+                        .rates
+                        .display
+                        .get(&asset)
+                        .ok_or_else(|| invalid("缺少折算价格"))?;
             }
             accepted.push((asset, value));
         }
         // 同一个推送可以包含新余额和过时的持仓，分别按资产、品种及持仓侧判断。
-        let changes: Vec<_> = positions.into_iter().filter(|(s, side, ..)| {
-            !live.wallet.stale(&(s.clone(), *side), time)
-        }).collect();
+        let changes: Vec<_> = positions
+            .into_iter()
+            .filter(|(s, side, ..)| !live.wallet.stale(&(s.clone(), *side), time))
+            .collect();
+        if changes.iter().any(|(_, _, amount, _, asset)| {
+            *amount != 0. && !live.wallet.rates.display.contains_key(asset)
+        }) {
+            return Err(invalid("持仓缺少折算价格"));
+        }
         if accepted.is_empty() && changes.is_empty() {
             return Ok(false);
         }
-        self.sync_wallet(balance, changes, None, Some((time, order)), None, None)?;
+        self.sync_wallet(balance, changes, None, Some((time, order)))?;
         let live = self.account.live.as_mut().unwrap();
         for (asset, value) in accepted {
-            live.wallet.unsettled.retain(|(currency, stamp), _| currency != &asset || *stamp > time);
+            live.wallet
+                .unsettled
+                .retain(|(currency, stamp), _| currency != &asset || *stamp > time);
             live.wallet.balances.insert(asset, (value, time));
         }
         live.projected = true;
@@ -227,7 +304,9 @@ impl Audit {
         self.origins.remove(id);
     }
     pub fn idle(&self) -> bool {
-        self.deliveries.values().all(|delivery| delivery.pending.is_empty())
+        self.deliveries
+            .values()
+            .all(|delivery| delivery.pending.is_empty())
     }
     pub fn enqueue(&mut self, id: String, symbol: &str, filled: f64) -> bool {
         let Some(origin) = self.origins.get(&id) else {
@@ -251,7 +330,7 @@ impl Audit {
 }
 
 pub type FillSide = (bool, String);
-pub type FillInput = (String, String, String, String, f64, FillSide);
+pub type FillInput = (crate::activity::TradeRow, FillSide);
 pub fn side(
     exchange: &str,
     qty: f64,
@@ -267,12 +346,12 @@ pub fn side(
     };
     Some((!buy, false, today))
 }
-pub fn confirmed(
-    (symbol, order, exchange, id, qty, flags): FillInput,
-) -> LedgerResult<crate::ConfirmedFill> {
+pub fn confirmed((mut row, flags): FillInput) -> LedgerResult<crate::ConfirmedFill> {
+    let (key, fields, _) = &mut row;
+    key.3 = key.3.trim().to_owned();
     let (long, open, _) =
-        side(&exchange, qty, flags).ok_or_else(|| invalid("无法核对成交的持仓方向和开平"))?;
-    Ok((symbol, order, exchange, id, qty, (long, open)))
+        side(&key.2, fields.2, flags).ok_or_else(|| invalid("无法核对成交的持仓方向和开平"))?;
+    Ok((row, (long, open)))
 }
 pub type TotalsInput = (
     String,
@@ -316,19 +395,18 @@ impl Turnover {
         }
         Some(result)
     }
-    pub fn match_trades(&self, rows: Vec<(FillInput, f64)>) -> Option<Vec<crate::ConfirmedFill>> {
+    pub fn match_trades(&self, rows: Vec<FillInput>) -> Option<Vec<crate::ConfirmedFill>> {
         let mut actual = HashMap::<TurnKey, (f64, f64)>::new();
         let mut fills = Vec::with_capacity(rows.len());
-        for (row, price) in rows {
+        for row in rows {
             let fill = confirmed(row).ok()?;
-            if fill.2.is_empty() {
+            let ((key, fields, _), (long, open)) = &fill;
+            if key.2.is_empty() {
                 return None;
             }
-            let totals = actual
-                .entry((fill.0.clone(), fill.5 .0, fill.5 .1))
-                .or_default();
-            totals.0 += fill.4;
-            totals.1 += fill.4 * price;
+            let totals = actual.entry((key.0.clone(), *long, *open)).or_default();
+            totals.0 += fields.2;
+            totals.1 += fields.2 * fields.3;
             fills.push(fill);
         }
         if actual.len() != self.totals.len() {
@@ -338,7 +416,9 @@ impl Turnover {
             let (qty, amount) = actual.get(key)?;
             if volume != qty
                 || value.is_some_and(|v| {
-                    !((v - amount).abs() <= 1e-7_f64.max(1e-9 * v.abs().max(amount.abs())))
+                    !v.is_finite()
+                        || !amount.is_finite()
+                        || (v - amount).abs() > 1e-7_f64.max(1e-9 * v.abs().max(amount.abs()))
                 })
             {
                 return None;

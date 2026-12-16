@@ -42,6 +42,7 @@ from axile.executor.session_closed import COMMON_SESSION_CLOSED, SESSION_CLOSED_
 if TYPE_CHECKING:
     from axile.executor.abstract_executor.base import AbstractExecutor
     from axile.executor.account_orders import LedgerAdapter
+    from axile.server._native._simulation import AccountLedger
 
 
 def _executor(owner: object) -> AbstractExecutor:
@@ -66,6 +67,11 @@ def _system_max_parallel_symbol_workers() -> int:
 
 class AbstractExecutorCapabilityMixin:
     """承载渠道可复用、可重写的默认能力实现."""
+
+    @property
+    def ledger(self) -> AccountLedger:
+        """所有渠道与执行会话共用适配器绑定的原生账本。"""
+        return _executor(self).account_orders.ledger
 
     def market_data_now(self) -> float:
         """返回行情校验时钟；仿真渠道覆盖为回放时间。"""
@@ -97,7 +103,9 @@ class AbstractExecutorCapabilityMixin:
     @contextmanager
     def _execution_book(self, execution: str | None) -> Iterator[LedgerAdapter]:
         """渠道可在读取同一份账本期间保护会话身份。"""
-        yield _executor(self).account_orders
+        book = _executor(self).account_orders
+        book.require_execution(execution)
+        yield book
 
     def read_execution_position(self, execution: str | None, symbol: str) -> PositionQuantities | None:
         """读取执行期间单合约数量，不构造账户资产快照。"""
@@ -499,9 +507,6 @@ class AbstractExecutorCapabilityMixin:
         float
             将多头与空头方向合并后的净持仓数量。
         """
-        owner = _executor(self)
-        if owner.ledger.execution is not None:
-            return owner.ledger.net(symbol)
         net_volume = 0.0
         for position in account_assets.positions:
             if position.symbol == symbol:

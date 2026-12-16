@@ -26,7 +26,6 @@ if TYPE_CHECKING:
     from axile.common.trade_channel import TradeChannel
     from axile.executor.execution_runtime import ExecutionRuntime, ExecutionRuntimeBindings
     from axile.executor.trading_calendar import TradingCalendar
-    from axile.server._native._simulation import AccountLedger
 
 type ObjectDict = dict[str, object]
 type AuditContext = ObjectDict
@@ -69,11 +68,6 @@ class AbstractExecutor(
     _active_execution_runtime: ExecutionRuntime | None
     _trading_calendar: TradingCalendar | None
     _channel_calendar_id: str | None
-
-    @property
-    def ledger(self) -> AccountLedger:
-        """所有渠道与执行会话共用适配器绑定的原生账本。"""
-        return self.account_orders.ledger
 
     @abstractmethod
     def _initialize_connection(self, account_config: AccountConfig) -> None:

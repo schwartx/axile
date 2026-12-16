@@ -11,6 +11,8 @@ from axile.executor.models.unified_order import TradeRecord, UnifiedOrder
 
 
 class ExecutionQueryRuntime:
+    """只合并同一执行内同时发起的渠道查询。"""
+
     def __init__(
         self,
         *,
@@ -49,10 +51,12 @@ class ExecutionQueryRuntime:
                 del self._inflight[key]
 
     def get_pending_orders_for_symbol(self, symbol: str) -> list[UnifiedOrder]:
+        """同步后读取指定品种的挂单。"""
         self.refresh_pending_orders(symbol)
         return self._account.pending(symbol)
 
     def refresh_pending_orders(self, symbol: str) -> None:
+        """按渠道查询范围将挂单写入账户账本。"""
         snapshot = self._orders
         scope = None if snapshot else symbol
 
@@ -67,22 +71,10 @@ class ExecutionQueryRuntime:
         self._share(("orders", scope or "", str(self._account.ledger.invalidated_version)), refresh)
 
     def get_trades_for_order(self, symbol: str, order_id: str) -> list[TradeRecord]:
+        """通过账户快照或按单查询取得指定委托的逐笔。"""
         if snapshot := self._trades:
             rows = self._share(("trades",), snapshot)
-            return [row for row in rows if _matches(row, symbol, order_id)]
+            return [row for row in rows if row.symbol == symbol and row.order_id == order_id]
         if fetch := self._order_trades:
             return list(self._share(("trades", symbol, order_id), lambda: fetch(symbol, order_id)))
         raise NotImplementedError("渠道未提供成交查询")
-
-
-def _matches(trade: TradeRecord, symbol: str, order_id: str) -> bool:
-    extra = trade.extra
-    if (trade.symbol or extra.get("symbol")) != symbol:
-        return False
-    if order_id == trade.order_id or any(
-        order_id == str(extra.get(key) or "")
-        for key in ("order_id", "order_ref", "order_sysid", "cl_ord_id", "exchange_order_id")
-    ):
-        return True
-    candidates = extra.get("order_id_candidates")
-    return isinstance(candidates, (list, tuple, set)) and any(str(item) == order_id for item in candidates)

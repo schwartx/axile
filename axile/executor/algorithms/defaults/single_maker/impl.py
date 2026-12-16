@@ -42,6 +42,7 @@ from axile.executor.algorithms.exceptions import (
 )
 from axile.executor.algorithms.utils import (
     get_default_clock,
+    open_order_scope,
     setup_order_tracker,
     submit_and_track_split_orders,
     teardown_order_tracker,
@@ -272,8 +273,7 @@ def single_maker_callback(
 
     executor.logger.info(f"追单配置: {params.chase_enabled}")
 
-    initial = executor.read_position()
-    log_debug = getattr(executor.logger, "debug", executor.logger.info)
+    initial, scope = open_order_scope(executor)
 
     symbol = algorithm_input.symbol
     target_volume = algorithm_input.target_volume
@@ -285,12 +285,9 @@ def single_maker_callback(
     current_volume = initial.net
     market_data = _read_quote(executor)
     first_tick = clone_price_data(market_data)
-    if market_data:
-        log_debug(f"获取到 {symbol} 的价格数据")
 
     # 使用工具函数设置订单跟踪器
-    tracker = setup_order_tracker(executor, market_data, chase_config)
-    tracker.start_volume = current_volume
+    tracker = setup_order_tracker(executor, scope, market_data, chase_config)
 
     execution_memory: dict[str, Any] = {}
 
@@ -364,7 +361,7 @@ def single_maker_callback(
         teardown_order_tracker(executor, tracker, chase_config)
 
     account_assets, final_volume, explicit_error, settlement = read_final_position(
-        executor, start=current_volume, target=target_volume, tracker=tracker
+        executor, target=target_volume, tracker=tracker
     )
     orders = tracker.get_all_orders()
     trades = tracker.get_all_trades()

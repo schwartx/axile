@@ -210,6 +210,7 @@ class ExecutionSession:
             self._owner.require_execution_runtime().get_execution_query_runtime().refresh_pending_orders(self.symbol)
 
     def query_trades(self, order_id: str) -> list[TradeRecord]:
+        """补查并返回当前品种指定订单的成交。"""
         return self._owner._query_trades_for_execution(self.symbol, order_id)
 
     def refresh_trades(self, order_id: str) -> None:

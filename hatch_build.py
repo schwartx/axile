@@ -29,10 +29,11 @@ if name == '_simulation':
         raise RuntimeError('Missing simulation functions')
     if not module.futures_close_presets(True) or not module.futures_close_presets(False) or not callable(module.AccountLedger.plan_close):
         raise RuntimeError('Missing futures close presets')
-    if not module.AccountLedger().sync((1, 1), []):
+    basis = ((1, 1, 0, "USD", ("", 0), "live", "{}"), [])
+    if not module.AccountLedger().install_assets(basis, False, (None, None), [], None, None):
         raise RuntimeError('Incompatible account synchronization')
     wallet = module.AccountLedger()
-    wallet.wallet_snapshot({}, [], [], (1, 1), {}, wallet.revision)
+    wallet.wallet_snapshot(({}, False, {"USDT": 1}), basis, [], wallet.revision, None)
     if wallet.estimate_wallet(0, 1)[0][0] != 1:
         raise RuntimeError('Incompatible account ledger')
     valuation, session = module.mark_contracts({"wallet": 1, "legs": {}}, {}, False)

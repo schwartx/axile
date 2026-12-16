@@ -15,7 +15,6 @@ from axile.executor.abstract_executor.execution_runtime_facade import (
 from axile.executor.abstract_executor.execution_runtime_host import _executor
 from axile.executor.account_control.context import quota_wait_budget
 from axile.executor.algorithms.utils.clock import clock_monotonic
-from axile.executor.execution_engine import ExecutionEngine
 from axile.executor.execution_query_runtime import ExecutionQueryRuntime
 from axile.executor.feishu_notifications import (
     FeishuNotificationSource,
@@ -26,6 +25,7 @@ from axile.executor.models.unified_input import UnifiedStandardInput
 from axile.executor.termination import ExecutionTerminated
 
 if TYPE_CHECKING:
+    from axile.executor.execution_engine import ExecutionEngine
     from axile.executor.models.unified_order import TradeRecord, UnifiedOrder
     from axile.executor.models.unified_output import UnifiedStandardOutput
 
@@ -136,16 +136,18 @@ class AbstractExecutorExecutionLifecycleMixin(AbstractExecutorExecutionRuntimeFa
             executor.logger.error(f"执行失败: {exc}")
             raise
         finally:
-            executor.account_orders.end_execution()
+            if retain_runtime:
+                executor.account_orders.end_execution()
+            else:
+                executor.clear_execution_runtime()
             executor._release_instrument_catalog()
-            # cleanup 与 runtime 生命周期分开控制，便于长连接或排障场景单独保留 runtime。
             if cleanup:
                 executor._cleanup()
-            if not retain_runtime:
-                executor.clear_execution_runtime()
 
     def _execution_engine(self) -> ExecutionEngine:
         """创建本次执行使用的通用编排器."""
+        from axile.executor.execution_engine import ExecutionEngine
+
         executor = _executor(self)
         return ExecutionEngine(executor, executor.require_execution_runtime())
 
@@ -220,7 +222,9 @@ class AbstractExecutorExecutionLifecycleMixin(AbstractExecutorExecutionRuntimeFa
             return executor.account_orders.pending(symbol)
         return executor.require_execution_runtime().get_pending_orders_for_execution(symbol)
 
-    def _query_trades_for_execution(self, symbol: str, order_id: str, *, refresh_only: bool = False) -> list[TradeRecord]:
+    def _query_trades_for_execution(
+        self, symbol: str, order_id: str, *, refresh_only: bool = False
+    ) -> list[TradeRecord]:
         """execution-internal 成交查询入口."""
         executor = _executor(self)
         symbol = executor._normalize_symbol(symbol)

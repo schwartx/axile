@@ -2,7 +2,8 @@
 use crate::resident::{runtime, LedgerResult, Resident};
 use std::collections::HashMap;
 
-pub type Header = (f64, f64, Option<f64>, String, String, String, String);
+// 原始时区格式用于输出，毫秒值是同一次观测不可变的行情时间索引。
+pub type Header = (f64, f64, Option<f64>, String, (String, f64), String, String);
 pub type Detail = (
     String,
     bool,
@@ -13,7 +14,6 @@ pub type Detail = (
     String,
     Option<f64>,
 );
-pub type Prices = (f64, String, HashMap<String, Option<f64>>);
 pub type BasisRow = (Header, Vec<Detail>);
 
 pub struct Basis {
@@ -39,17 +39,8 @@ impl Basis {
         }
     }
 
-    pub fn prices(&self, stock: bool) -> LedgerResult<Prices> {
-        let mut prices = HashMap::new();
-        for row in &self.rows {
-            let price = if stock {
-                row.4.filter(|v| *v != 0. && row.2 != 0.).map(|v| v / row.2)
-            } else {
-                row.7
-            };
-            prices.insert(row.0.clone(), price);
-        }
-        Ok((self.header.0, self.header.4.clone(), prices))
+    pub(crate) fn observation(&self) -> (f64, &str) {
+        (self.header.0, &self.header.4 .0)
     }
 
     pub fn header(&self) -> Header {
@@ -111,7 +102,7 @@ impl Basis {
 }
 
 pub type Quote = (f64, Option<f64>, String, f64);
-pub type QuoteWindow = (f64, f64, f64, f64);
+pub type QuoteWindow = (f64, f64, f64);
 pub type Selected = HashMap<String, (Option<f64>, Option<String>)>;
 pub type Estimate<'a> = (
     f64,
@@ -133,12 +124,17 @@ impl Resident {
         let Some(basis) = self.session.basis.as_ref().filter(|_| self.valid()) else {
             return Ok(None);
         };
-        let (base, time, prices) = basis.prices(stock)?;
-        let (observed, now, max_age, future) = window;
+        let (base, time) = basis.observation();
+        let time = time.to_owned();
+        let observed = basis.header.4 .1;
+        let (now, max_age, future) = window;
         let mut inputs = HashMap::new();
         let mut selected = HashMap::new();
         for symbol in self.symbols() {
-            let mut price = prices.get(symbol).copied().flatten();
+            let mut price = basis
+                .symbols
+                .get(symbol)
+                .and_then(|indices| basis.rows[indices[0]].7);
             let mut unit = None;
             let mut stamp = None;
             let quote = if stock {
@@ -179,9 +175,6 @@ impl Resident {
             reconciling,
         )))
     }
-    pub fn observed_at(&self) -> Option<&str> {
-        self.session.basis.as_ref().map(|b| b.header.4.as_str())
-    }
 }
 
 impl Resident {
@@ -201,11 +194,12 @@ impl Resident {
                 total.filter(|n| *n > 0.),
                 value.filter(|n| *n > 0. && qty > 0.),
             ) {
-                *previous.entry(symbol).or_default() += if long { value / total } else { -value / total };
+                *previous.entry(symbol).or_default() +=
+                    if long { value / total } else { -value / total };
             }
         }
-        for (symbol, _, qty, _, _, frozen) in view.2 {
-            if qty > 0. && (include_frozen || qty > frozen) {
+        for (symbol, _, qty, .., available) in view.2 {
+            if qty > 0. && (include_frozen || available > 0.) {
                 targets.insert(symbol.into(), 0.);
             }
         }

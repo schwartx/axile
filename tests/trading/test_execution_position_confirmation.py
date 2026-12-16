@@ -12,19 +12,13 @@ from axile.executor.algorithms.utils.outcome import summarize_outcome
 from axile.executor.constants.order_status import OrderStatus
 from axile.executor.ledger_codec import order_row, trade_row
 from axile.executor.models.unified_order import TradeRecord
-from axile.server._native._simulation import AccountLedger
+from axile.server._native._simulation import AccountLedger, OrderScope
 from axile.server.execution.audit_sink import ServerExecutionAuditSink
 from tests.conftest import native_store_call
 from tests.support._business_facts_test_support import seed_account
 from tests.support._native_read_views import persist_terminal
 from tests.support.algorithm_fakes import ClockStub
-from tests.trading.test_execution_phase_settlement import (
-    SELL,
-    assets,
-    engine,
-    inputs,
-    sell_order,
-)
+from tests.trading.test_execution_phase_settlement import SELL, assets, engine, inputs, sell_order
 
 
 @pytest.fixture(autouse=True)
@@ -36,7 +30,7 @@ def audit_environment(monkeypatch, native_database):
 
 
 def audited_source(execution_id):
-    source = Mock(symbol=SELL, has_audit_sink=True)
+    source = Mock(symbol=SELL, has_audit_sink=True, ledger=None)
     attach_audit(source, execution_id)
     return source
 
@@ -61,7 +55,7 @@ def pending(path, op="pending_order_terminals", account_id=1):
 def test_recovered_late_fill_blocks_until_account_position_catches_up(native_database):
     seed_account(native_database, 2)
     late = sell_order(300, OrderStatus.PARTIALLY_FILLED)
-    tracker = OrderTracker(audited_source("late-fill"), start_volume=800)
+    tracker = OrderTracker(audited_source("late-fill"), scope=OrderScope(800))
     tracker.add_order(late)
     assert pending(native_database, account_id=2) == []
     replacement = engine([assets(sell=900)] * 2)
@@ -71,6 +65,7 @@ def test_recovered_late_fill_blocks_until_account_position_catches_up(native_dat
     replacement._owner.reconcile_terminal_order = Mock(return_value=None)
     assert replacement.run(request).status == "BLOCKED"
     terminal = copy_data(late, update={"filled_volume": 0, "status": OrderStatus.CANCELED})
+    replacement._owner.account_orders.apply(terminal, queried=True)
     replacement._owner.reconcile_terminal_order.return_value = terminal
     assert replacement.run(request).status == "BLOCKED"
 
@@ -90,12 +85,10 @@ def test_recovered_late_fill_blocks_until_account_position_catches_up(native_dat
 @pytest.mark.parametrize("trade_first", [False, True])
 def test_trade_fill_survives_zero_fill_order_snapshot(native_database, trade_first):
     source = audited_source("trade")
-    tracker = OrderTracker(source, start_volume=900)
+    tracker = OrderTracker(source, scope=OrderScope(900))
     order = sell_order()
     tracker.add_order(order)
-    trade = TradeRecord.create(
-        trade_id="fill", order_id=order.order_id, symbol=SELL, trade_volume=20, trade_time="2026-09-09T09:01:01"
-    )
+    trade = TradeRecord.create("fill", SELL, order.order_id, trade_volume=20)
     if trade_first:
         tracker.on_trade_record(trade)
     tracker.record_terminal_order(copy_data(order, update={"status": OrderStatus.CANCELED}))
@@ -105,10 +98,10 @@ def test_trade_fill_survives_zero_fill_order_snapshot(native_database, trade_fir
     assert pending(native_database)[0]["orders"][0]["filled_volume"] == 40
     orders = tracker.get_all_orders()
     assert orders[0].filled_volume == 0
-    outcome = summarize_outcome(900, 900, 500, orders, tracker.get_all_trades())
+    outcome = summarize_outcome(900, 900, 500, orders, tracker.get_all_trades(), settlement=tracker.outcome(900, 500))
     assert outcome["expected_volume"] == 860
     assert outcome["position_confirmed"] is False
-    assert save_position_checkpoint(source, 900, tracker.get_all_orders(for_position=True))
+    assert save_position_checkpoint(source, tracker)
     assert pending(native_database, "pending_positions") == {SELL: 860}
 
 
@@ -122,7 +115,7 @@ def test_timeout_cancels_known_order_and_blocks_next_submission(native_database,
     executor.reconcile_terminal_order.return_value = None
     executor.cancel_order.return_value = True
     executor.is_termination_requested.return_value = False
-    tracker = OrderTracker(executor=executor, clock=ClockStub(), start_volume=900)
+    tracker = OrderTracker(executor, scope=OrderScope(900), clock=ClockStub())
     tracker.add_order(pending)
     if write_fails:
         monkeypatch.setattr(
@@ -138,15 +131,7 @@ def test_timeout_cancels_known_order_and_blocks_next_submission(native_database,
 
 
 def _deliver_fill(ledger, tracker, trade_id):
-    trade = TradeRecord.create(
-        trade_id=trade_id,
-        order_id=SELL,
-        symbol=SELL,
-        trade_volume=20,
-        trade_price=100,
-        trade_time="2026-09-09T09:01:01",
-    )
-    trade.extra["exchange_id"] = "SHFE"
+    trade = TradeRecord.create(trade_id, SELL, SELL, trade_volume=20, trade_price=100, exchange_id="SHFE")
     assert ledger.record_trade(trade_row(trade), (False, "OPEN"), 10, False, True)[0]
     tracker.on_trade_record(trade)
     return trade
@@ -156,11 +141,11 @@ def test_ctp_cancel_cannot_release_replacement_until_unique_trades_match():
     """逐笔对齐才能补单，拆单共用余额，累计上修后原报价失效。"""
     ledger = AccountLedger()
     key = (SELL, SELL)
-    ledger.sync((1000, 1000), [])
+    ledger.install_assets(((1000, 1000, 0, "CNY", ("", 0), "live", "{}"), []), False, ("run", None), [], None, None)
     ledger.submit(key, 400, None)
     tracker = OrderTracker(Mock(ledger=ledger), clock=ClockStub())
     order = sell_order()
-    order.extra["channel_type"] = TradeChannel("ctp")
+    order.extra["channel_type"] = "ctp"
     ledger.submitted(SELL, None, order_row(order), "")
     tracker.add_order(order)
     terminal = copy_data(order, update={"status": OrderStatus.CANCELED, "filled_volume": 40})

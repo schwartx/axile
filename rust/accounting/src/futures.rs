@@ -190,17 +190,17 @@ pub fn product(symbol: &str) -> Option<String> {
 
 pub type CloseDecision = (Option<String>, String, &'static str, Vec<CloseLeg>);
 pub fn plan_close(
-    account: &Account,
+    ledger: &crate::resident::Resident,
     symbol: &str,
     sell: bool,
     volume: f64,
     split: bool,
+    product: Option<String>,
     policy: (Option<String>, Option<&'static str>, String),
 ) -> Result<CloseDecision, String> {
-    if !volume.is_finite() {
-        return Err(format!("{symbol}: 平仓量必须是有限数值"));
+    if !volume.is_finite() || volume <= 0. {
+        return Err(format!("{symbol}: 平仓量必须是有限正数"));
     }
-    let product = product(symbol);
     let (priority, source) = match policy {
         (Some(p), _, _) => (p, "override"),
         (_, Some(p), _) => (p.to_owned(), "preset"),
@@ -210,9 +210,16 @@ pub fn plan_close(
         return Err("无效的平仓顺序".into());
     }
     if !split {
+        let (_, _, _, long, short) = ledger
+            .position_quantities(symbol)
+            .map_err(|_| format!("{symbol}: 账户持仓与成交尚未核清"))?;
+        if volume > if sell { long } else { short } {
+            return Err(format!("{symbol}: 平仓量超过可用持仓"));
+        }
         return Ok((product, priority, "exchange", vec![(volume, "close")]));
     }
-    let legs = account
+    let legs = ledger
+        .account
         .futures(symbol, Some(sell))
         .and_then(|p| p.split_close(sell, volume, priority == "today_first"))
         .map_err(|e| format!("{symbol}: {e}"))?;

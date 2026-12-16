@@ -41,7 +41,7 @@ from axile.executor.connection_presentation import connection_problem
 from axile.executor.connection_state import connection_error_scope, connection_monitor, preserve_connection_failure
 from axile.executor.constants.order_status import OrderStatus
 from axile.executor.ctp import replay as replay_capture
-from axile.executor.ctp.accounting import fill_side, match_trades, turnover
+from axile.executor.ctp.accounting import fill_side, trade_rows, turnover
 from axile.executor.ctp.combination import split_combination_position
 from axile.executor.ctp.connection import report_ctp_failure, report_ctp_stage
 from axile.executor.ctp.connection_details import step_details
@@ -332,7 +332,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         self._settlement = _Stage(threading.Event())
         self._md_login = _Stage(threading.Event())
         super().__init__(channel_type, account_config)
-        self._valuation = EquityBasis(self.ledger)
+        self._valuation = EquityBasis(self.account_orders)
 
     def _idle_position_version(self, *, reconciling: bool = False) -> tuple[int, int] | None:
         """登记账户无挂单时的回报水位，报撤请求从发送时起即使旧快照失效。"""
@@ -478,11 +478,9 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             self._link_control_request(guard, rid, name, req)
             if name == "ReqOrderInsert":
                 order_id = self._submitted_order_id(req)
-                if replacement and not self.ledger.owns_order((symbol, replacement[0])):
-                    raise CtpRequestError("补单原委托不属于本轮执行")
                 validate_order_submission()
                 if not self.ledger.submit((symbol, order_id), req.VolumeTotalOriginal, replacement):
-                    raise CtpRequestError("原委托未核清、补单额度不足或报单编号重复，禁止下单")
+                    raise CtpRequestError("原委托不属于本轮或未核清、补单额度不足或报单编号重复，禁止下单")
             if name in {"ReqExecOrderInsert", "ReqOptionSelfCloseInsert"}:
                 self.ledger.invalidate()
             yield
@@ -1945,15 +1943,9 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         )
         assets = self._convert_assets(accounts[-1], positions)
         totals = turnover(assets)
-        traded = totals.volume if totals is not None else None
         confirmed = None
-        if totals is not None and traded is not None and self.ledger.needs_fills(traded):
-            confirmed = match_trades(totals, self._query_recent_trades_impl())
-            if confirmed is None:
-                with self._lock:
-                    if revision == self.ledger.revision:
-                        self.ledger.defer(traded)
-                raise CtpRequestError("柜台持仓与逐笔成交的开平量额尚未对齐")
+        if totals is not None and self.ledger.needs_fills(totals):
+            confirmed = trade_rows(self._query_recent_trades_impl())
         with self._lock:
             if execution is not None:
                 if version != self._idle_position_version(reconciling=True):
@@ -1966,11 +1958,17 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
                 ):
                     raise CtpRequestError("初始持仓不完整或有组合仓位，无法建立本轮持仓账本")
             self._require_session_ready()
-            if self.account_orders.execution is not None or revision != self.ledger.revision:
-                raise CtpRequestError("查询期间执行状态、委托或成交发生变化，请重新读取账户")
-            if not self._valuation.observe_snapshot(assets, self._trading_day, traded=traded, confirmed=confirmed):
-                raise CtpRequestError("柜台持仓与本地逐笔成交不符，已阻断本次下单")
-            return self.account_orders.remember_assets(assets, execution)
+            try:
+                return self._valuation.observe_snapshot(
+                    assets,
+                    self._trading_day,
+                    totals=totals,
+                    confirmed=confirmed,
+                    execution=execution,
+                    revision=revision,
+                )
+            except AccountRevisionChanged as exc:
+                raise CtpRequestError("柜台持仓与委托或逐笔成交尚未对齐，已阻断本次下单") from exc
 
     def _require_execution_ledger(self, execution: str | None) -> None:
         self._require_session_ready()

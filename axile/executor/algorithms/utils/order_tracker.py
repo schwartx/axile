@@ -1,11 +1,13 @@
 """算法等待、追价和撤单调度。订单作用域引用账户已接受的委托与成交。"""
 
+from __future__ import annotations
+
 import threading
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field, is_dataclass
 from decimal import Decimal
 from math import isfinite
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from axile.common.logging import LogComponent, bind_log_context
 from axile.domain.execution import ExecutionEventStatus, ExecutionEventType, ExecutionReasonFamily
@@ -18,10 +20,9 @@ from axile.executor.algorithms.exceptions import (
 )
 from axile.executor.algorithms.utils.clock import Clock, get_default_clock
 from axile.executor.algorithms.utils.final_position import save_order_changes
-from axile.executor.ledger_codec import decode_order, decode_trade, order_row, trade_row
-from axile.server._native._simulation import AccountLedger, OrderScope
 from axile.executor.algorithms.utils.trading import terminal_order_reconciler
 from axile.executor.constants.order_status import OrderStatus
+from axile.executor.ledger_codec import decode_order, decode_trade, order_row, trade_row
 from axile.executor.market_data_validation import (
     DEFAULT_QUOTE_MAX_AGE_SECONDS,
     MarketDataUnavailableError,
@@ -40,6 +41,9 @@ from axile.executor.order_cancellation import (
 )
 from axile.executor.order_volume_limits import split_order_volumes
 from axile.executor.termination import TERMINATION_TRIGGER_TIMEOUT, ExecutionTerminated
+
+if TYPE_CHECKING:
+    from axile.server._native._simulation import OrderScope
 
 MARKET_FALLBACK_MAX_SLIPPAGE = 0.005
 
@@ -111,7 +115,7 @@ class _Orders(Mapping[str, UnifiedOrder]):
     def __getitem__(self, key: str) -> UnifiedOrder:
         if key not in self:
             raise KeyError(key)
-        order = decode_order(self.scope.get(key, False))
+        order = decode_order(self.scope.get(key))
         order.extra.update(self.annotations.get(key, {}))
         return order
 
@@ -190,6 +194,13 @@ class ChaseConfig:
         )
 
 
+def _observer_scope() -> OrderScope:
+    # 只接收回调的跟踪器没有算法起点。
+    from axile.server._native._simulation import OrderScope
+
+    return OrderScope()
+
+
 @dataclass
 class OrderTracker:
     """
@@ -203,6 +214,8 @@ class OrderTracker:
     ----------
     executor : ExecutorProtocol
         执行器实例。
+    scope : OrderScope
+        下单算法传入 open_order_scope 创建的作用域。仅观察回调时可省略。
     chase_config : ChaseConfig | None
         追单配置；为空时只做状态跟踪，不做自动换单。
     clock : Clock
@@ -225,6 +238,7 @@ class OrderTracker:
     """
 
     executor: ExecutorProtocol
+    scope: OrderScope = field(default_factory=_observer_scope, kw_only=True, repr=False)
     chase_config: ChaseConfig | None = None
     clock: Clock = field(default_factory=get_default_clock)
     order_refresh_interval: float = 30.0
@@ -233,7 +247,6 @@ class OrderTracker:
     # price_stale_after 秒，则刷新行情快照，并按 rest_price_refresh_interval 限频。
     price_stale_after: float = DEFAULT_QUOTE_MAX_AGE_SECONDS
     rest_price_refresh_interval: float = 1.0
-    start_volume: float | None = None
     _checkpoint_failed: bool = field(default=False, init=False)
     _checkpoint_started: bool = field(default=False, init=False)
     _checkpoint_lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
@@ -247,7 +260,6 @@ class OrderTracker:
         default_factory=dict, init=False
     )
 
-    _scope: OrderScope = field(default_factory=OrderScope, init=False, repr=False)
     _annotations: dict[str, dict] = field(default_factory=dict, init=False, repr=False)
     pending_orders: _Orders = field(init=False, repr=False)
     completed_orders: _Orders = field(init=False, repr=False)
@@ -265,12 +277,12 @@ class OrderTracker:
     def __post_init__(self) -> None:
         """绑定订单组件，同时保留执行会话已有的账户与品种上下文."""
         self._logger = bind_log_context(self.executor.logger, component=LogComponent.ORDER)
-        self.pending_orders = _Orders(self._scope, False, self._annotations)
-        self.completed_orders = _Orders(self._scope, True, self._annotations)
+        self.pending_orders = _Orders(self.scope, False, self._annotations)
+        self.completed_orders = _Orders(self.scope, True, self._annotations)
 
     def _simulate_order(self, order_id: str, order: UnifiedOrder) -> UnifiedOrder:
         _, fields, extension = order_row(order)
-        return decode_order(self._scope.simulate_order(((order.symbol, order_id), fields, extension)))
+        return decode_order(self.scope.simulate_order(((order.symbol, order_id), fields, extension)))
 
     @property
     def explicit_error(self) -> str | None:
@@ -332,7 +344,6 @@ class OrderTracker:
                 error = self._pending_reason()
                 reason = (None, None)
             return {
-                "order_scope": self._scope,
                 "explicit_error": error,
                 "error_reason_code": reason[0],
                 "error_reason_family": reason[1],
@@ -405,11 +416,11 @@ class OrderTracker:
         """登记受理、吸收早到回报，并在下一次渠道调用前保存本批证据。"""
         with self.lock:
             ledger = self.executor.ledger
-            if isinstance(ledger, AccountLedger):
-                terminal = self._scope.link(ledger, (order.symbol, order.order_id))
+            if ledger is not None:
+                terminal = self.scope.link(ledger, (order.symbol, order.order_id))
             else:
                 order = self._simulate_order(order.order_id, order)
-                terminal = self._scope.absorb(order.order_id, self._extract_order_candidate_ids(order)) is not None
+                terminal = self.scope.absorb(order.order_id, self._extract_order_candidate_ids(order)) is not None
             if chase_info is not None:
                 self._chase_info[order.order_id] = chase_info
             self.all_done_event.clear()
@@ -427,17 +438,17 @@ class OrderTracker:
         """收敛订单状态回调并驱动完成/兜底逻辑。"""
         if not self._matches_tracker_symbol(order.symbol):
             return
-        if isinstance(self.executor.ledger, AccountLedger):
+        if self.executor.ledger is not None:
             self._consume_terminal(order.symbol, order.order_id)
             return
         with self.lock:
             ids = self._extract_order_candidate_ids(order)
-            tracked = self._scope.resolve(ids)
+            tracked = self.scope.resolve(ids)
             if tracked is None:
                 if order.order_id in self.completed_orders:
                     self._simulate_order(order.order_id, order)
                 else:
-                    self._scope.buffer_order(ids, order_row(order))
+                    self.scope.buffer_order(ids, order_row(order))
                 return
             order = self._simulate_order(tracked, order)
         self._consume_terminal(order.symbol, tracked)
@@ -446,9 +457,7 @@ class OrderTracker:
         fallback_submission: tuple[UnifiedOrder, dict[str, Any]] | None = None
         with self.lock:
             ledger = self.executor.ledger
-            terminal = self._scope.consume_terminal(
-                ledger if isinstance(ledger, AccountLedger) else None, (symbol, tracked_order_id)
-            )
+            terminal = self.scope.consume_terminal(ledger, (symbol, tracked_order_id))
             if terminal is None:
                 return
             row, remaining_volume = terminal
@@ -491,8 +500,8 @@ class OrderTracker:
         with self.lock:
             if not self._matches_tracker_symbol(trade.symbol):
                 return
-            if not isinstance(self.executor.ledger, AccountLedger):
-                if not self._scope.simulate_trade(trade_row(trade)):
+            if self.executor.ledger is None:
+                if not self.scope.simulate_trade(trade_row(trade)):
                     return
         self._consume_terminal(trade.symbol, trade.order_id)
 
@@ -741,7 +750,7 @@ class OrderTracker:
         return False
 
     def _save_checkpoint(self, *, new_terminals_only: bool = False, refresh_pending: bool = False) -> bool:
-        start = self.start_volume
+        start = self.scope.start
         if start is None or not isfinite(start):
             return True
         # 同一跟踪器串行写入，避免旧回报覆盖新状态。
@@ -752,7 +761,7 @@ class OrderTracker:
             ):
                 return True
             with self.lock:
-                updates = self._scope.checkpoint(new_terminals_only, refresh_pending)
+                updates = self.scope.checkpoint(new_terminals_only, refresh_pending)
             if not updates:
                 return True
             evidence = [row for _, row in updates]
@@ -762,7 +771,7 @@ class OrderTracker:
                 return False
             self._checkpoint_started = True
             with self.lock:
-                self._scope.acknowledge([(row[1], version) for version, row in updates])
+                self.scope.acknowledge([(row[1], version) for version, row in updates])
             return True
 
     def require_saved_orders(self) -> None:
@@ -889,8 +898,8 @@ class OrderTracker:
                     ledger = self.executor.ledger
                     row = (
                         ledger.terminal_order((symbol, order_id))
-                        if isinstance(ledger, AccountLedger)
-                        else self._scope.early_terminal(symbol, order_id)
+                        if ledger is not None
+                        else self.scope.early_terminal(symbol, order_id)
                     )
                     if row is not None:
                         item.terminal_order = decode_order(row)
@@ -1087,9 +1096,9 @@ class OrderTracker:
 
         ledger = self.executor.ledger
         try:
-            if isinstance(ledger, AccountLedger):
+            if ledger is not None:
                 self.executor.refresh_pending_orders()
-                open_ids = self._scope.open_ids(ledger)
+                open_ids = self.scope.open_ids(ledger)
             else:
                 pending_orders = self.executor.get_pending_orders()
                 for order in pending_orders:
@@ -1139,7 +1148,7 @@ class OrderTracker:
 
         for order_id in missing:
             symbol = self.executor.symbol
-            if isinstance(self.executor.ledger, AccountLedger):
+            if self.executor.ledger is not None:
                 self._consume_terminal(symbol, order_id)
                 if order_id not in self.pending_orders:
                     continue
@@ -1296,7 +1305,7 @@ class OrderTracker:
         order = self._latest_known_order(order_id)
         if final and order.status != OrderStatus.CANCELED:
             return
-        remaining_volume = self._scope.remaining(order_id)
+        remaining_volume = self.scope.remaining(order_id)
         if remaining_volume > 0 and not self._submission_expired(chase_info):
             # 撤单确认可能耗时并接收新行情；换单必须重新定价并携带实际报价证据。
             latest_price = clone_price_data(self._usable_price(symbol))
@@ -1502,12 +1511,11 @@ class OrderTracker:
                 continue
             symbol = order.symbol
             direction = OrderDirection(order.direction)
-            remaining_volume = self._scope.remaining(order_id)
+            remaining_volume = self.scope.remaining(order_id)
 
             if remaining_volume <= 0:
                 with self.lock:
-                    if order_id in self._chase_info:
-                        del self._chase_info[order_id]
+                    self._chase_info.pop(order_id, None)
                 continue
 
             self._logger.warning(
@@ -1572,7 +1580,7 @@ class OrderTracker:
         try:
             symbol = completed_order.symbol
             direction = OrderDirection(completed_order.direction)
-            remaining = self._scope.remaining(order_id)
+            remaining = self.scope.remaining(order_id)
             submitted = 0.0
             if remaining <= 0 or self._submission_expired(chase_info):
                 return
@@ -1755,7 +1763,7 @@ class OrderTracker:
             filled, remaining = budget
             kwargs["ctp_replacement"] = (order.order_id, filled)
             return remaining
-        return self._scope.remaining(order.order_id)
+        return self.scope.remaining(order.order_id)
 
     def _await_cancel_confirmed(self, order_id: str, *, deadline: float | None = None) -> bool:
         """只在算法线程等待回调，撤单请求受理并不代表原单已终结。"""
@@ -1778,7 +1786,7 @@ class OrderTracker:
 
     def _latest_known_order(self, order_id: str) -> UnifiedOrder:
         with self.lock:
-            return decode_order(self._scope.get(order_id, False))
+            return decode_order(self.scope.get(order_id))
 
     def _matches_tracker_symbol(self, symbol: str | None) -> bool:
         """只缓存当前 tracker 所属 symbol 的早到事件."""
@@ -1832,10 +1840,17 @@ class OrderTracker:
     def get_status_summary(self) -> dict[str, int | float]:
         """获取订单状态摘要."""
         with self.lock:
-            counts, filled = self._scope.summary()
+            counts, filled = self.scope.summary()
         keys = (
-            "total_orders", "pending_orders", "completed_orders", "active_orders", "filled_orders",
-            "canceled_orders", "rejected_orders", "expired_orders", "partially_filled_orders",
+            "total_orders",
+            "pending_orders",
+            "completed_orders",
+            "active_orders",
+            "filled_orders",
+            "canceled_orders",
+            "rejected_orders",
+            "expired_orders",
+            "partially_filled_orders",
         )
         return {**dict(zip(keys, counts, strict=True)), "filled_volume": filled}
 
@@ -1853,34 +1868,43 @@ class OrderTracker:
         )
 
     def plan_slice(self, buy: bool, target: float, limit: float, directional: bool):
+        """结合持仓与未完成委托计算本片可下单量。"""
         from axile.executor.algorithms.utils.trading import require_position
 
         intent = (buy, target, limit, directional)
-        if isinstance(self.executor.ledger, AccountLedger):
+        if self.executor.ledger is not None:
             with self.executor.execution_book() as (book, run):
-                return self._scope.plan_slice(book, self.executor.symbol, run, self.start_volume, intent)
-        return self._scope.plan_simulated_slice(require_position(self.executor), self.start_volume, intent)
+                return self.scope.plan_slice(book, self.executor.symbol, run, intent)
+        return self.scope.plan_simulated_slice(require_position(self.executor), intent)
 
     def prepare_order(self, current: float, request: tuple, skip: set[str] | None):
+        """按当前持仓和本腿已发送委托复核请求。"""
         # 同一开平腿拆出的后续子单沿用该腿起点，避免已成交子单重复扣减。
-        if not skip and isinstance(self.executor.ledger, AccountLedger):
+        if self.executor.ledger is not None:
             with self.executor.execution_book() as (book, run):
-                return self._scope.prepare_live_order(book, self.executor.symbol, run, self.start_volume, request)
-        return self._scope.prepare_order(self.start_volume, current, request, skip or set())
+                return self.scope.prepare_live_order(book, self.executor.symbol, run, request, skip or set())
+        return self.scope.prepare_order(current, request, skip or set())
 
-    def live_outcome(self, start: float, target: float) -> tuple[float, tuple]:
-        with self.executor.execution_book() as (book, run):
-            return self._scope.live_outcome(book, self.executor.symbol, run, start, target)
-
-    def position_checkpoint(self, start: float) -> tuple[float | None, list[tuple]]:
+    def outcome(self, final: float, target: float) -> tuple:
+        """使用仿真持仓或未知终仓核对跟踪范围内的成交。"""
         with self.lock:
-            return self._scope.snapshot(start)
+            return self.scope.outcome(final, target)
 
-    def get_all_orders(self, *, for_position: bool = False) -> list[UnifiedOrder]:
-        """读取订单回报；仓位核对时同时计入已归属本单的成交明细。"""
+    def live_outcome(self, target: float) -> tuple[float, tuple]:
+        """在同一执行内读取净仓和本算法成交核对结果。"""
+        with self.executor.execution_book() as (book, run):
+            return self.scope.live_outcome(book, self.executor.symbol, run, target)
+
+    def position_checkpoint(self) -> tuple[float | None, float | None, list[tuple]]:
+        """生成持久化核对所需的预计仓位和委托证据。"""
+        with self.lock:
+            return self.scope.snapshot()
+
+    def get_all_orders(self) -> list[UnifiedOrder]:
+        """返回柜台原始累计量，逐笔成交由账本独立核对。"""
         with self.lock:
             orders = []
-            for row in self._scope.orders(for_position):
+            for row in self.scope.orders():
                 order = decode_order(row)
                 order.extra.update(self._annotations.get(order.order_id, {}))
                 orders.append(order)
@@ -1889,11 +1913,11 @@ class OrderTracker:
     def get_order_trades(self, order_id: str) -> list[TradeRecord]:
         """获取指定订单已跟踪的成交明细."""
         with self.lock:
-            return [decode_trade(row) for row in self._scope.trades(order_id)]
+            return [decode_trade(row) for row in self.scope.trades(order_id)]
 
     def _terminal_orders_missing_trades(self) -> list[str]:
         with self.lock:
-            return self._scope.missing()
+            return self.scope.missing()
 
     def reconcile_terminal_trades(self, *, deadline: float) -> None:
         """收尾时按订单补查缺少的逐笔成交，复用回调去重。"""
@@ -1925,7 +1949,7 @@ class OrderTracker:
                     return
                 self.executor.handle_termination_checkpoint()
                 try:
-                    if isinstance(self.executor.ledger, AccountLedger):
+                    if self.executor.ledger is not None:
                         self.executor.refresh_trades(order_id)
                         self._consume_terminal(self.executor.symbol, order_id)
                         continue
@@ -1942,4 +1966,4 @@ class OrderTracker:
     def get_all_trades(self) -> list[TradeRecord]:
         """获取当前跟踪器内所有已收集的成交明细."""
         with self.lock:
-            return [decode_trade(row) for row in self._scope.trades(None)]
+            return [decode_trade(row) for row in self.scope.trades(None)]

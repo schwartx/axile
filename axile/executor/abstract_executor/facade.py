@@ -576,7 +576,9 @@ class AbstractExecutorFacadeMixin:
         if not isinstance(notification_snapshot, dict):
             notification_snapshot = None
         account_assets = executor.initial_account_assets()
-        curr_target, last_target = executor.ledger.clear_targets(executor.order_param_model in (OrderParamModel.OFFSET, OrderParamModel.POSITION_SIDE))
+        curr_target, last_target = executor.ledger.clear_targets(
+            executor.order_param_model in (OrderParamModel.OFFSET, OrderParamModel.POSITION_SIDE)
+        )
         extra = _coerce_object_dict(kwargs.get("extra", {}))
         if not executor.account_config and not (
             curr_target

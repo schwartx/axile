@@ -23,7 +23,7 @@ impl Default for Market {
 
 #[derive(Default)]
 pub(crate) struct Cached {
-    mark: Option<Mark>,
+    pub(crate) mark: Option<Mark>,
     changed: bool,
 }
 
@@ -231,7 +231,11 @@ impl LiveLedger {
             let changed = complete || row.changed || row.mark.is_none();
             let mark = *row.mark.get_or_insert_with(|| {
                 let m = market(&leg.symbol, &self.markets);
-                leg.mark(leg.data.quote(m.price, m.unit, m.closed, m.valid))
+                let mut quote = leg.data.quote(m.price, m.unit, m.closed, m.valid);
+                if let Some(asset) = &leg.data.wallet_asset {
+                    quote.wallet_rate = Some(self.wallet.rates.contribution(asset));
+                }
+                leg.mark(quote)
             });
             expired |= !mark.valid;
             projected |= leg.data.frozen_change != 0.;

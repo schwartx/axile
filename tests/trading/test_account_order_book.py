@@ -8,16 +8,7 @@ from axile.executor.models.unified_order import UnifiedOrder
 
 def test_missing_order_stays_unknown_until_terminal_callback_despite_stale_query():
     book = LedgerAdapter()
-    partial = UnifiedOrder(
-        order_id="one",
-        symbol="rb2610",
-        direction="BUY",
-        order_type="LIMIT",
-        volume=3,
-        price=3500,
-        filled_volume=1,
-        status="部分成交",
-    )
+    partial = UnifiedOrder.create("one", "rb2610", "BUY", "LIMIT", 3, 3500, filled_volume=1, status="部分成交")
     book.replace([partial], 0)
     book.replace([], book.begin_sync())
     assert not book.snapshot()["complete"]

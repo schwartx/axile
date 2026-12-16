@@ -251,4 +251,5 @@ class AbstractExecutorExecutionRuntimeHostMixin:
         """清空当前 active execution runtime。"""
         executor = _executor(self)
         executor._ensure_runtime_host()
+        executor.account_orders.end_execution()
         executor._active_execution_runtime = None

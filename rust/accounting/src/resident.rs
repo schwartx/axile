@@ -4,8 +4,7 @@ use crate::assets::{Basis, BasisRow, Detail, Header};
 use crate::futures::TargetPlan;
 use crate::session::{self, Session};
 use crate::{
-    Account, AccountLedger, ConfirmedFill, Holding, Leg, Mark, Market, Offset, Snapshot, WalletKey,
-    WalletRow,
+    Account, AccountLedger, Holding, Leg, Mark, Market, Offset, Snapshot, WalletKey, WalletRow,
 };
 #[derive(Debug)]
 pub enum Error {
@@ -48,17 +47,18 @@ pub type ActivityView = (
 pub type PositionQuantities = (f64, f64, f64, f64, f64);
 
 pub type SnapshotRow = (
+    Option<f64>,
+    Option<f64>,
+    Option<f64>,
+    Option<f64>,
+    Option<f64>,
+    bool,
+);
+pub type CtpSnapshot<'a> = (
+    Option<&'a crate::channels::Turnover>,
     String,
-    bool,
+    std::collections::HashMap<String, crate::channels::Price>,
     f64,
-    Option<f64>,
-    Option<f64>,
-    Option<f64>,
-    Option<f64>,
-    Option<f64>,
-    Option<f64>,
-    f64,
-    bool,
 );
 pub type PositionRow<'a> = (
     &'a str,
@@ -92,27 +92,24 @@ pub(crate) fn sign(long: bool) -> i8 {
     }
 }
 
-fn snapshot(balance: f64, rows: Vec<SnapshotRow>) -> LedgerResult<AccountLedger> {
-    let mut book = AccountLedger::new(balance, Vec::with_capacity(rows.len()));
-    for row in rows {
-        let (
-            symbol,
-            long,
-            qty,
-            today,
-            cost,
-            previous_settlement,
-            price,
-            profit,
-            unit,
-            frozen,
-            expired,
-        ): SnapshotRow = row;
+fn snapshot(basis: &BasisRow, rows: Vec<SnapshotRow>) -> LedgerResult<AccountLedger> {
+    if rows.len() != basis.1.len() {
+        return Err(invalid("柜台持仓与持仓明细数量不一致"));
+    }
+    let mut book = AccountLedger::new(basis.0 .0, Vec::with_capacity(rows.len()));
+    for (detail, (today, cost, previous_settlement, profit, unit, expired)) in
+        basis.1.iter().zip(rows)
+    {
+        let (ref symbol, long, qty, available, _, _, _, price) = *detail;
+        if qty == 0. {
+            continue;
+        }
+        let frozen = qty - available;
         if !(qty > 0. && qty.is_finite() && today.is_none_or(|n| n >= 0. && n <= qty)) {
             return Err(invalid("合约持仓数量或今仓无效"));
         }
         book.restore(
-            symbol,
+            symbol.clone(),
             sign(long),
             Snapshot {
                 qty,
@@ -197,65 +194,71 @@ impl Resident {
     }
 
     /// 整份 REST 快照带资金；用户流只替换变化行，不给可用资金补猜测值。
-    /// 版本检查和写入在一次借用内完成，返回安装版本供后续缓存柜台明细时核对。
-
     pub(crate) fn sync_wallet(
         &mut self,
         balance: f64,
         rows: Vec<WalletRow>,
-        cash: Option<(f64, f64)>,
+        snapshot: Option<((f64, f64), std::collections::HashMap<WalletKey, i64>)>,
         update: Option<(i64, bool)>,
-        times: Option<std::collections::HashMap<WalletKey, i64>>,
-        expected_revision: Option<u64>,
-    ) -> LedgerResult<Option<u64>> {
-        if expected_revision.is_some_and(|revision| revision != self.account.revision) {
-            return Ok(None);
-        }
+    ) -> LedgerResult<()> {
         if !balance.is_finite()
-            || cash.is_some_and(|(total, available)| !total.is_finite() || !available.is_finite())
-            || rows.iter().any(|(_, side, amount, price, rate)| {
+            || snapshot
+                .as_ref()
+                .is_some_and(|((total, available), _)| !total.is_finite() || !available.is_finite())
+            || rows.iter().any(|(_, side, amount, price, _)| {
                 !amount.is_finite()
                     || (*amount != 0. && side.is_some_and(|long| long != (*amount > 0.)))
-                    || !rate.is_finite()
-                    || *rate < 0.
                     || (*amount != 0. && price.is_some_and(|v| !v.is_finite() || v <= 0.))
             })
         {
             return Err(invalid("钱包观测无效"));
         }
-        if let Some(cash) = cash {
-            if !self
-                .account
-                .sync_wallet(cash, &rows, times.unwrap_or_default())
-            {
+        if let Some((cash, times)) = snapshot {
+            if !self.account.sync_wallet(cash, &rows, times) {
                 return Err(invalid("钱包快照早于已确认的成交"));
             }
-        } else if !self.valid() {
-            return Err(invalid("钱包尚未同步"));
         }
         let live = self.account.live.as_mut().unwrap();
         live.update_wallet(balance, rows, update);
         self.account.revision += 1;
-        Ok(Some(self.account.revision))
+        Ok(())
+    }
+
+    // 无法计量的原始回报仅供审计，不占用成交编号。后续完整逐笔仍须记账。
+    fn check_trade(&mut self, row: &mut TradeRow) -> LedgerResult<Option<bool>> {
+        row.0 .3 = row.0 .3.trim().to_owned();
+        if row.0 .0.is_empty() || row.1 .0.is_empty() || row.0 .3.is_empty() {
+            self.account.invalidate();
+            return Ok(Some(false));
+        }
+        if !crate::activity::valid_fill(&row.1) {
+            self.account.invalidate();
+            if self.account.trades.contains_key(&row.0) {
+                return Ok(Some(false));
+            }
+            let version = self.session.activity.version;
+            self.observe_trade(row.clone(), false)?;
+            return Ok(Some(self.session.activity.version != version));
+        }
+        Ok(None)
     }
 
     pub fn wallet_trade(
         &mut self,
-        row: TradeRow,
+        mut row: TradeRow,
         buy: bool,
         side: Option<bool>,
         time: i64,
-        rate: f64,
         asset: String,
     ) -> LedgerResult<bool> {
+        if let Some(deliver) = self.check_trade(&mut row)? {
+            return Ok(deliver);
+        }
         let key = (row.0 .0.clone(), row.1 .0.clone());
-        let id = (row.0 .2.clone(), row.0 .3.trim().to_owned());
-        let fill = (if buy { row.1 .2 } else { -row.1 .2 }, row.1 .3);
-
         let revision = self.account.revision;
         let delivered = self
             .account
-            .wallet_trade(key.clone(), id, fill, side, time, rate, asset);
+            .wallet_trade(key.clone(), &row, buy, side, time, asset);
         if delivered && self.account.revision != revision {
             self.session.execution.external(key);
         }
@@ -263,10 +266,6 @@ impl Resident {
             self.observe_trade(row, false)?;
         }
         Ok(delivered)
-    }
-
-    pub fn defer(&mut self, total: f64) {
-        self.account.defer(total);
     }
 
     pub fn missing_orders(&self) -> Vec<(&str, &str)> {
@@ -277,32 +276,12 @@ impl Resident {
             .collect()
     }
 
-    pub fn needs_fills(&self, traded: f64) -> bool {
-        self.account.needs_fills(traded)
-    }
-
-    pub fn sync(
-        &mut self,
-        cash: (f64, f64),
-        rows: Vec<SnapshotRow>,
-        traded: Option<f64>,
-        confirmed: Option<Vec<ConfirmedFill>>,
-    ) -> LedgerResult<bool> {
-        let book = snapshot(cash.0, rows)?;
-        let accepted = self.account.sync(book, cash.1, traded, confirmed);
-        if accepted {
-            let live = self.account.live.as_ref().unwrap();
-            self.channels
-                .stock_ticks
-                .retain(|s, _| !live.indices(s).is_empty());
-            self.channels
-                .prices
-                .retain(|s, _| !live.indices(s).is_empty());
-        }
-        Ok(accepted)
+    pub fn needs_fills(&self, totals: &crate::channels::Turnover) -> bool {
+        self.account.needs_fills(totals.volume)
     }
 
     pub fn disconnect(&mut self, message: Option<String>, started: Option<String>) {
+        self.freeze_recovery();
         self.account.disconnect();
         self.channels = Default::default();
         let version = self.session.version + 1;
@@ -340,10 +319,6 @@ impl Resident {
             let phase = run.symbols.get(&key.0).map_or(0, |task| task.phase);
             run.owned.entry(key).or_insert(phase);
         }
-    }
-
-    pub fn owns_order(&self, key: Key) -> bool {
-        self.session.execution.owned.contains_key(&key)
     }
 
     pub fn begin_send(&mut self, symbol: String) -> LedgerResult<Option<String>> {
@@ -411,18 +386,15 @@ impl Resident {
         if self.recovery.unknown.contains(symbol) {
             return Err(runtime("上次发送结果未确认"));
         }
-        if let Some(order) = self
-            .session
-            .execution
-            .symbols
-            .get(symbol)
-            .and_then(|task| task.reservation)
-        {
-            self.validate_reservation(symbol, order)?;
-        }
         self.require_run(None)?;
-        if (self.execution().is_some() || self.session.basis.is_some())
-            && !self.readable(Some(symbol))
+        if self.channels.blocked()
+            || self
+                .session
+                .basis
+                .as_ref()
+                .is_some_and(|basis| basis.degraded)
+            || ((self.execution().is_some() || self.session.basis.is_some())
+                && !self.readable(Some(symbol)))
         {
             return Err(runtime("账户持仓与成交尚未核清，已阻断本次下单"));
         }
@@ -433,29 +405,62 @@ impl Resident {
         &mut self,
         basis: BasisRow,
         degraded: bool,
-        execution: Option<String>,
-        revision: Option<u64>,
-        rows: Option<Vec<SnapshotRow>>,
-        confirmed: Option<Vec<crate::channels::FillInput>>,
+        (execution, revision): (Option<String>, Option<u64>),
+        rows: Vec<SnapshotRow>,
+        fills: Option<Vec<crate::channels::FillInput>>,
+        ctp: Option<CtpSnapshot<'_>>,
     ) -> LedgerResult<bool> {
         if self.execution().is_some() {
             return Ok(false);
         }
         if revision.is_some_and(|r| r != self.account.revision) {
-            return Err(runtime("账户快照已被新回报更新，请重新读取账户"));
+            return Ok(false);
         }
-        if let Some(rows) = rows {
-            let confirmed = confirmed
-                .map(|rows| {
-                    rows.into_iter()
-                        .map(crate::channels::confirmed)
-                        .collect::<LedgerResult<Vec<_>>>()
-                })
-                .transpose()?;
-            if !self.sync((basis.0 .0, basis.0 .1), rows, None, confirmed)? {
-                return Err(runtime("账户查询与委托或成交回报未对齐，请重新读取账户"));
-            }
+        let book = snapshot(&basis, rows)?;
+        let totals = ctp.as_ref().and_then(|(totals, ..)| *totals);
+        let confirmed = match (totals, fills) {
+            (Some(t), Some(rows)) => match t.match_trades(rows) {
+                Some(fills) => Some(fills),
+                None => {
+                    self.account.defer(t.volume);
+                    return Ok(false);
+                }
+            },
+            (None, Some(rows)) => Some(
+                rows.into_iter()
+                    .map(crate::channels::confirmed)
+                    .collect::<LedgerResult<Vec<_>>>()?,
+            ),
+            (_, None) => None,
+        };
+        if !self.account.sync(
+            book,
+            basis.0 .1,
+            totals.map(|t| t.volume),
+            confirmed,
+            &mut self.session.activity,
+        ) {
+            return Ok(false);
         }
+        let live = self.account.live.as_ref().unwrap();
+        self.channels
+            .stock_ticks
+            .retain(|s, _| !live.indices(s).is_empty());
+        self.channels
+            .prices
+            .retain(|s, _| !live.indices(s).is_empty());
+        if let Some((_, day, prices, limit)) = ctp {
+            self.ctp_basis(day, prices, limit);
+        }
+        self.install_basis(basis, degraded, execution)
+    }
+
+    pub(crate) fn install_basis(
+        &mut self,
+        basis: BasisRow,
+        degraded: bool,
+        execution: Option<String>,
+    ) -> LedgerResult<bool> {
         if !self.readable(None) {
             return Err(runtime("账户账本尚未核清，无法使用本次快照"));
         }
@@ -546,15 +551,25 @@ impl Resident {
         self.session.known_symbols()
     }
 
-    pub fn terminal_order(&self, key: Key) -> Option<OrderRow> {
-        self.session
+    pub fn terminal_order(&self, key: Key) -> LedgerResult<Option<OrderRow>> {
+        let Some(mut row) = self
+            .session
             .get(&key)
             .filter(|o| o.terminal())
             .map(|o| o.row(&key))
+        else {
+            return Ok(None);
+        };
+        self.session
+            .activity
+            .enrich(std::slice::from_mut(&mut row), &self.account)?;
+        Ok(Some(row))
     }
 
     pub fn orders_fresh(&self, now: f64) -> bool {
-        self.session.fresh_at.is_some_and(|t| (0.0..1.0).contains(&(now - t)))
+        self.session
+            .fresh_at
+            .is_some_and(|t| (0.0..1.0).contains(&(now - t)))
     }
 
     pub fn pending(&self, symbol: Option<&str>) -> Vec<OrderRow> {
@@ -569,7 +584,7 @@ impl Resident {
                 .all(|r| matches!(r.1 .4.as_str(), "待成交" | "已报" | "部分成交"));
         let count = active.len();
         active.extend(self.session.resolved());
-        self.session.activity.enrich(&mut active)?;
+        self.session.activity.enrich(&mut active, &self.account)?;
         let resolved = active.split_off(count);
         Ok((
             active,
@@ -614,7 +629,8 @@ impl Resident {
         }
         let mut accepted = Vec::with_capacity(incoming.len());
         for (index, row) in incoming.into_iter().rev() {
-            let (applied, interrupt) = self.accept_report(row, None, true, false, Some(watermark), sampled.clone())?;
+            let (applied, interrupt) =
+                self.accept_report(row, None, true, false, Some(watermark), sampled.clone())?;
             interrupted |= interrupt;
             if applied {
                 accepted.push(index);
@@ -665,7 +681,7 @@ impl Resident {
     pub fn observe_order(&mut self, row: OrderRow) -> LedgerResult<()> {
         let (key, fields, extra) = row;
         // 历史查询不允许覆盖柜台实时回报。
-        if let Some(entity) = self.account.orders.get(&key).filter(|o| o.read().reported).cloned() {
+        if let Some(entity) = self.session.reference(&key) {
             self.session.activity.observe(key, entity);
             return Ok(());
         }
@@ -677,7 +693,7 @@ impl Resident {
             {
                 return Ok(());
             }
-            let next = Order::merge((old.revision > 0).then_some(&*old), fields, extra)?;
+            let next = Order::merge(Some(&old), fields, extra)?;
             old.update(next);
         }
         activity.observe(key, entity);
@@ -686,34 +702,15 @@ impl Resident {
 
     pub fn observe_trade(&mut self, mut row: TradeRow, historical: bool) -> LedgerResult<()> {
         row.0 .3 = row.0 .3.trim().to_owned();
-        let key = &row.0;
-        let id = key.3.clone();
-        let booked = self
-            .account
-            .trades
-            .get(&(key.0.clone(), key.2.clone(), id))
-            .filter(|t| {
-                let trade = t.read();
-                trade.fields.0 == row.1 .0 && trade.fields.2 == row.1 .2
-                    && (!historical || trade.version == 0)
-            })
-            .cloned();
-        if let Some(t) = &booked {
-            let order_id = t.read().fields.0.clone();
-            if let Some(o) = self.account.orders.get(&(key.0.clone(), order_id)) {
-                let mut order = o.write();
-                if let Some((k, _)) = order.fills.iter_mut().find(|(_, v)| v.same(t)) {
-                    if k.1.is_empty() {
-                        *k = key.clone();
-                    }
-                }
-            }
-        }
+        let booked = self.account.trades.get(&row.0).cloned();
         self.session.activity.trade(row, historical, booked)
     }
 
     pub fn order_trades(&self, key: Key) -> Vec<TradeRow> {
-        self.account.orders.get(&key).map_or_else(Vec::new, |order| order.read().trades())
+        self.account
+            .orders
+            .get(&key)
+            .map_or_else(Vec::new, |order| order.read().trades())
     }
 
     pub fn record_failure(&mut self, failure: Failure) {
@@ -725,13 +722,6 @@ impl Resident {
 
     pub fn mark_query(&mut self, symbol: String, query: Query) {
         self.session.activity.queries.insert(symbol, query);
-    }
-
-    pub fn enrich_order(&self, mut row: OrderRow) -> LedgerResult<OrderRow> {
-        self.session
-            .activity
-            .enrich(std::slice::from_mut(&mut row))?;
-        Ok(row)
     }
 
     pub fn activity_snapshot(&self, symbol: Option<&str>) -> LedgerResult<ActivityView> {
@@ -748,7 +738,7 @@ impl Resident {
             .filter(|(_, f)| symbol.is_none_or(|s| s == f.3))
             .map(|(_, f)| f.clone())
             .collect();
-        a.enrich(&mut orders)?;
+        a.enrich(&mut orders, &self.account)?;
         Ok((
             orders,
             a.records(symbol),
@@ -807,7 +797,14 @@ impl Resident {
     }
 
     pub fn submit(&mut self, key: Key, volume: f64, parent: Option<(String, f64)>) -> bool {
-        if !self.account.submit(key.clone(), volume, parent) {
+        let foreign = parent.as_ref().is_some_and(|(id, _)| {
+            !self
+                .session
+                .execution
+                .owned
+                .contains_key(&(key.0.clone(), id.clone()))
+        });
+        if foreign || !self.account.submit(key.clone(), volume, parent) {
             if let Some(order) = self
                 .session
                 .execution
@@ -828,7 +825,6 @@ impl Resident {
         self.account.not_sent(key, parent);
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn record_trade(
         &mut self,
         mut row: TradeRow,
@@ -837,60 +833,35 @@ impl Resident {
         freeze_open: bool,
         require_close_split: bool,
     ) -> LedgerResult<(bool, bool)> {
-        let key = (row.0 .0.clone(), row.1 .0.clone());
-        row.0 .3 = row.0 .3.trim().to_owned();
-        let identity = (row.0 .2.clone(), row.0 .3.clone());
-        self.channels.release(&row.0);
-        let fill = (row.1 .2, row.1 .3);
-        let side = side.and_then(|s| crate::channels::side(&identity.0, fill.0, s));
-
-        if key.1.is_empty() || identity.1.is_empty() {
-            self.account.invalidate();
-            return Ok((false, false));
+        if let Some(deliver) = self.check_trade(&mut row)? {
+            return Ok((deliver, false));
         }
+        let key = (row.0 .0.clone(), row.1 .0.clone());
+        self.channels.release(&row.0);
+        let side = side
+            .and_then(|s| crate::channels::side(&row.0 .2, row.1 .2, s))
+            .map(|(long, opening, today)| {
+                let offset = if opening {
+                    Offset::Open { today: true }
+                } else if let Some(today) = today {
+                    Offset::Close { today }
+                } else {
+                    Offset::AutoClose {
+                        strict: require_close_split,
+                    }
+                };
+                (sign(long), offset)
+            });
         let revision = self.account.revision;
-        let delivered = self.trade(
-            key.clone(),
-            identity,
-            fill,
-            side,
-            unit,
-            freeze_open,
-            require_close_split,
-        );
+        let delivered = self
+            .account
+            .trade(key.clone(), &row, side, unit, freeze_open);
         let interrupt =
             delivered && revision != self.account.revision && self.session.execution.external(key);
         if delivered {
             self.observe_trade(row, false)?;
         }
         Ok((delivered, interrupt))
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn trade(
-        &mut self,
-        key: Key,
-        identity: (String, String),
-        fill: (f64, f64),
-        side: Option<(bool, bool, Option<f64>)>,
-        unit: Option<f64>,
-        freeze_open: bool,
-        require_close_split: bool,
-    ) -> bool {
-        let side = side.map(|(long, opening, today)| {
-            let offset = if opening {
-                Offset::Open { today: true }
-            } else if let Some(today) = today {
-                Offset::Close { today }
-            } else {
-                Offset::AutoClose {
-                    strict: require_close_split,
-                }
-            };
-            (sign(long), offset)
-        });
-        self.account
-            .trade(key, identity, fill, side, unit, freeze_open)
     }
 
     pub fn symbols(&self) -> Vec<&str> {
@@ -928,8 +899,6 @@ impl Resident {
         }
         Ok((long - short, long, short, free_long, free_short))
     }
-
-    /// 品种线程只核对并返回本品种，阶段收尾读取整个账户。
 
     pub fn held_symbols(&self) -> LedgerResult<std::collections::HashSet<String>> {
         Ok(self
@@ -984,16 +953,15 @@ impl Resident {
                 },
             );
         }
-        let (equity, expired, projected) =
-            live.mark_with(
-                true,
-                |s, markets| markets.get(s).copied().unwrap_or_default(),
-                |index, leg, mark| {
-                    if leg.position.qty > 0. {
-                        rows.push((index, marked(leg, mark)));
-                    }
-                },
-            );
+        let (equity, expired, projected) = live.mark_with(
+            true,
+            |s, markets| markets.get(s).copied().unwrap_or_default(),
+            |index, leg, mark| {
+                if leg.position.qty > 0. {
+                    rows.push((index, marked(leg, mark)));
+                }
+            },
+        );
         Ok((equity, rows, expired, projected))
     }
 }

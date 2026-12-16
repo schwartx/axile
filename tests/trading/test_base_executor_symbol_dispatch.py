@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from axile.common.serialization import copy_data
 from axile.common.trade_channel import TradeChannel
 from axile.executor.abstract_executor.capability import AbstractExecutorCapabilityMixin
 from axile.executor.abstract_executor.execution import AbstractExecutorExecutionMixin
@@ -13,7 +12,7 @@ from axile.executor.models.unified_account_assets import (
     PositionDirection,
     UnifiedAccountAssets,
 )
-from axile.executor.models.unified_input import CTPAccountConfig
+from axile.executor.models.unified_input import BaseAccountConfig
 from axile.executor.models.unified_price import UnifiedPriceData
 
 
@@ -22,19 +21,16 @@ class _TestExecutor(AbstractExecutorExecutionMixin, AbstractExecutorCapabilityMi
         super().__init__(TradeChannel("ctp"))
         self._snapshots = iter(account_assets_snapshots or [])
         self._assets = _assets()
-        self.account_config = CTPAccountConfig(
-            broker_id="b",
-            investor_id="i",
-            password="p",
-            td_front="tcp://td:1",
-            md_front="tcp://md:2",
-            app_id="app",
-            auth_code="auth",
-        )
+        self.account_config = BaseAccountConfig(channel_type=self.channel_type)
 
     def get_account_assets(self, *, positions="broker") -> UnifiedAccountAssets:
         self._assets = next(self._snapshots, self._assets)
-        return copy_data(self._assets, deep=True)
+        if positions == "local":
+            return self.account_orders.refresh_cash(
+                self.ledger.revision, self._assets.total_asset, self._assets.available_cash
+            )
+        rows = [(100, (0, None, None, None, 1, False)) for _ in self._assets.positions]
+        return self.account_orders.remember_assets(self._assets, "offline", rows=rows)
 
     def get_market_data(self, symbols: list[str]) -> dict[str, UnifiedPriceData]:
         return {symbol: _price(symbol) for symbol in symbols}

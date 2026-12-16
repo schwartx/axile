@@ -8,8 +8,8 @@ pub struct Holding {
     pub frozen_change: f64,
     pub profit: Option<f64>,
     pub expired: bool,
-    /// 钱包按原币算浮盈，再换算成账户币种。零表示仅展示，不计入该钱包。
-    pub wallet_rate: Option<f64>,
+    /// 只保留计价币，折算率由当前钱包基准统一选择。
+    pub wallet_asset: Option<String>,
 }
 
 impl Holding {
@@ -21,7 +21,7 @@ impl Holding {
             closed: closed && valid,
             valid,
             profit: self.profit.filter(|_| closed && valid),
-            wallet_rate: self.wallet_rate,
+            wallet_rate: None,
         }
     }
 
@@ -36,7 +36,7 @@ pub struct Quote {
     closed: bool,
     valid: bool,
     profit: Option<f64>,
-    wallet_rate: Option<f64>,
+    pub(crate) wallet_rate: Option<f64>,
 }
 
 impl Quote {

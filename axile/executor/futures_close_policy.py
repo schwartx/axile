@@ -9,7 +9,6 @@ from typing import Annotated, Literal
 from msgspec import Meta
 
 from axile.common.serialization import provided_fields
-from axile.server._native import _simulation
 
 type ClosePriority = Literal["yesterday_first", "today_first"]
 type CloseMode = Literal["rules"]
@@ -63,11 +62,18 @@ class FuturesCloseCapability:
     """供公共前端渲染模式与预设，不要求前端判断渠道名称。"""
 
     modes: list[CloseMode]
-    preset_version: str = _simulation.PRESET_VERSION
-    notice: str = _simulation.PRESET_NOTICE
+    preset_version: str
+    notice: str
     avoid_close_today_products: list[str] = field(default_factory=list)
 
 
 def close_capability() -> FuturesCloseCapability:
     """CTP 与天勤共用平仓规则，预设表由独立接口提供。"""
-    return FuturesCloseCapability(modes=["rules"], avoid_close_today_products=["IF", "IH", "IC", "IM"])
+    from axile.server._native import _simulation
+
+    return FuturesCloseCapability(
+        modes=["rules"],
+        preset_version=_simulation.PRESET_VERSION,
+        notice=_simulation.PRESET_NOTICE,
+        avoid_close_today_products=["IF", "IH", "IC", "IM"],
+    )

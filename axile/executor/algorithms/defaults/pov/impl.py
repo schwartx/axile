@@ -53,6 +53,7 @@ from axile.executor.algorithms.exceptions import (
 )
 from axile.executor.algorithms.utils import (
     get_default_clock,
+    open_order_scope,
     setup_order_tracker,
     teardown_order_tracker,
 )
@@ -301,7 +302,7 @@ def pov(
     symbol = algorithm_input.symbol
     target_volume = algorithm_input.target_volume
 
-    initial = executor.read_position()
+    initial, scope = open_order_scope(executor)
     if initial is None:
         return create_unconfirmed_start_result(
             executor.get_account_assets(), ALGORITHM_NAME, symbol=symbol, target_volume=target_volume
@@ -322,8 +323,7 @@ def pov(
     executor.logger.info(f"{symbol} 开始执行: 目标={target_volume}, 当前={start_volume}, 增量={delta}, {params}")
 
     accumulator = _VolumeAccumulator()
-    tracker = setup_order_tracker(executor, executor.get_market_data(), None)
-    tracker.start_volume = start_volume
+    tracker = setup_order_tracker(executor, scope, executor.get_market_data(), None)
     executor.register_price_callback(accumulator.on_price, bind_order_context=False)
     slice_details: list[dict[str, Any]] = []
 
@@ -353,7 +353,7 @@ def pov(
         teardown_order_tracker(executor, tracker, None)
 
     account_assets, final_volume, explicit_error, settlement = read_final_position(
-        executor, start=start_volume, target=target_volume, tracker=tracker
+        executor, target=target_volume, tracker=tracker
     )
     orders = tracker.get_all_orders()
     trades = tracker.get_all_trades()

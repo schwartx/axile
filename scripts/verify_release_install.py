@@ -32,7 +32,8 @@ def main() -> None:
     assert not package.is_relative_to(repository), f"必须从隔离环境导入 wheel: {package}"
     assert version("axile") == expected
     ledger = _simulation.AccountLedger()
-    assert ledger.sync((1000, 900), [])
+    header = (1000, 900, None, "USD", ("", 0), "live", "{}")
+    assert ledger.install_assets((header, []), False, (None, None), [], None, (None, "day", {}, 0))
     key = ("A", "1")
     assert ledger.submit(key, 2, None)
     extra = ("{}", None)
@@ -43,7 +44,9 @@ def main() -> None:
     quote = (10, (102, 1, None), False, True, True)
     assert ledger.estimate_ctp(ledger.revision, "day", 1, {"A": quote})[0][0] == 1020
     wallet = _simulation.AccountLedger()
-    wallet.wallet_snapshot({}, [], [("A", False, -2, 100, 1.25)], (1000, 900), {}, wallet.revision)
+    basis = (header, [("A", False, 2, 2, None, 100, "{}", None)])
+    assert wallet.wallet_snapshot(({}, True, {"USDC": 1.25}), basis, [(False, 100, "USDC", 0, None)], wallet.revision, "run")
+    assert wallet.execution_position("A", "run")[0] == -2
     wallet.wallet_mark("A", 96, 1, 1, 1)
     assert wallet.estimate_wallet(1, 1)[0][0] == 1010
     assert callable(_simulation.settle_follow) and callable(_simulation.mark_contracts)

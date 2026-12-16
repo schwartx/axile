@@ -31,7 +31,7 @@ fn futures_close_priority(product: &str) -> Option<&'static str> {
 pub(crate) use axile_accounting::futures::CloseDecision;
 
 pub(crate) fn plan_close(
-    account: &axile_accounting::Account,
+    ledger: &axile_accounting::resident::Resident,
     symbol: &str,
     sell: bool,
     volume: f64,
@@ -52,11 +52,12 @@ pub(crate) fn plan_close(
         .split(',')
         .any(|name| name == exchange);
     axile_accounting::futures::plan_close(
-        account,
+        ledger,
         symbol,
         sell,
         volume,
         split,
+        product,
         (custom, preset, fallback),
     )
     .map_err(PyValueError::new_err)

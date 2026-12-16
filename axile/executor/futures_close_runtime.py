@@ -7,13 +7,13 @@ from typing import TYPE_CHECKING, Callable, cast
 
 from axile.common.serialization import copy_data
 from axile.domain.execution import ExecutionEventStatus, ExecutionEventType, ExecutionReasonFamily
-from axile.executor.algorithms.utils.clock import clock_now_iso
 from axile.executor.algorithms.exceptions import execution_error_message
-from axile.executor.termination import ExecutionTerminated
+from axile.executor.algorithms.utils.clock import clock_now_iso
 from axile.executor.algorithms.utils.outcome import TARGET_NOT_REACHED, summarize_outcome
 from axile.executor.futures_close_policy import FuturesClosePolicy
 from axile.executor.models.execution_result import AlgorithmResult, ExecutionStatus
 from axile.executor.models.unified_order import OrderDirection
+from axile.executor.termination import ExecutionTerminated
 from axile.server._native import _simulation
 
 if TYPE_CHECKING:
@@ -40,9 +40,10 @@ class FuturesCloseRuntimeMixin:
         if not (clear or protect):
             return None
         executor = cast("ExecutorProtocol", session)
-        start = self.ledger.start_futures(symbol, target, clear, protect)
+        with session.execution_book() as (book, _):
+            start = book.start_futures(symbol, target, clear, protect)
+            leg = book.futures_step(symbol, False)
         results: list[AlgorithmResult] = []
-        leg = self.ledger.futures_step(symbol, False)
         query_error = None
         while leg is not None:
             session.handle_termination_checkpoint()
@@ -52,7 +53,8 @@ class FuturesCloseRuntimeMixin:
             if not result.success and result.reason_code != TARGET_NOT_REACHED:
                 break
             try:
-                leg = self.ledger.futures_step(symbol, True)
+                with session.execution_book() as (book, _):
+                    leg = book.futures_step(symbol, True)
             except (ExecutionTerminated, MemoryError):
                 raise
             except Exception as exc:
@@ -63,7 +65,8 @@ class FuturesCloseRuntimeMixin:
         if not results:
             results.append(algorithm(executor, algorithm_input))
         last = results[-1]
-        final_net, _, settlement = self.ledger.execution_outcome(symbol)
+        with session.execution_book() as (book, _):
+            final_net, _, settlement = book.execution_outcome(symbol)
         reached = settlement[5]
         orders = [order for result in results for order in result.orders]
         trades = [trade for result in results for trade in result.trades]
@@ -82,7 +85,6 @@ class FuturesCloseRuntimeMixin:
             settlement=settlement,
             explicit_error=None if blocked else error,
             explicit_blocked_error=last.error if blocked else None,
-            target_reached=reached,
             error_reason_code=reason_code,
             error_reason_family=last.reason_family,
             blocked_reason_code=last.reason_code,

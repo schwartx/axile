@@ -5,23 +5,13 @@ from unittest.mock import Mock
 import pytest
 
 from axile.common.trade_channel import TradeChannel
-from axile.executor.algorithms.utils.outcome import (
-    summarize_outcome,
-)
 from axile.executor.constants.order_status import OrderStatus
 from axile.executor.execution_engine import ExecutionEngine
 from axile.executor.models.execution_result import AlgorithmResult, ExecutionStatus
 from axile.executor.models.unified_account_assets import PositionDirection
 from axile.executor.models.unified_input import UnifiedStandardInput
-from axile.executor.models.unified_order import (
-    OrderDirection,
-    OrderType,
-    UnifiedOrder,
-)
-from tests.trading.test_base_executor_symbol_dispatch import (
-    _assets,
-    _TestExecutor,
-)
+from axile.executor.models.unified_order import TradeRecord, UnifiedOrder
+from tests.trading.test_base_executor_symbol_dispatch import _assets, _TestExecutor
 
 SELL = "rb2610"
 BUY = "ag2612"
@@ -31,26 +21,16 @@ def assets(sell=500):
     return _assets(total_asset=280000, positions=[(SELL, sell, PositionDirection.LONG)])
 
 
-def sell_order(filled=0, status=OrderStatus.PENDING):
-    return UnifiedOrder(
-        order_id=SELL,
-        symbol=SELL,
-        direction=OrderDirection.SELL,
-        order_type=OrderType.LIMIT,
-        price=100,
-        volume=400,
-        filled_volume=filled,
-        status=status,
-    )
+def sell_order(filled=0, status=OrderStatus.PENDING, volume=400, order_id=SELL):
+    return UnifiedOrder.create(order_id, SELL, "SELL", "LIMIT", volume, 100, status=status, filled_volume=filled)
 
 
 def engine(snapshots):
-    # 验证通用编排契约；各渠道均使用同一个离线替身，不连接柜台。
     owner = _TestExecutor(account_assets_snapshots=snapshots)
     owner.channel_type = TradeChannel("gm")
     owner._normalize_symbol = lambda symbol: symbol
     owner.reconcile_terminal_order = lambda *_: pytest.fail("不应新增订单补查")
-    runtime = Mock(memory={})
+    runtime = Mock(memory={}, audit_context={"execution_id": "offline"})
     runtime.elapsed_seconds.return_value = 1
     runtime.deadline_remaining_seconds.return_value = None
     return ExecutionEngine(owner, runtime)
@@ -63,28 +43,35 @@ def inputs(e, buy=True):
     return UnifiedStandardInput(channel_type="ctp", account_config=e._owner.account_config, curr_target=targets)
 
 
+def execute_fill(e, order, target, fault=None):
+    book = e._owner.account_orders
+    book.ledger.begin_phase(SELL, target)
+    book.submitted(SELL, None, order)
+    side = (False, "OPEN" if target < 0 else "CLOSE")
+    if fault != "stale":
+        trade = TradeRecord.create(order.order_id, SELL, order.order_id, trade_volume=order.volume, trade_price=100)
+        assert book.trade(trade, side, 1, freeze_open=False, require_close_split=False)
+    status = ExecutionStatus.FAILED if fault == "rejected" else ExecutionStatus.SUCCEEDED
+    return [AlgorithmResult(symbol=SELL, algorithm="TEST", orders=[order], target_volume=target, status=status)]
+
+
+def fail_refresh(*args, **kwargs):
+    raise RuntimeError("query failed")
+
+
 @pytest.mark.parametrize("fault", ["rejected", "stale", "checkpoint", "query"])
 def test_unsettled_reduction_blocks_opening(monkeypatch, fault):
-    before = assets(sell=900)
-    after = before if fault == "stale" else assets()
-    e = engine([before, before, after])
+    e = engine([assets(sell=900), assets()])
+    if fault == "query":
+        monkeypatch.setattr(e._owner.account_orders, "refresh_cash", fail_refresh)
     e._runtime.deadline_remaining_seconds.return_value = 0.25
     e._runtime.emit_audit_artifact.return_value = fault != "checkpoint"
-    if fault == "query":
-        e._owner.get_account_assets = Mock(side_effect=[before, before, RuntimeError("query failed")])
     order = sell_order(400, OrderStatus.FILLED)
-    error = "撤单失败" if fault == "rejected" else None
-    reduction = AlgorithmResult(
-        **summarize_outcome(900, 900, 500, [order], [], explicit_error=error),
-        symbol=SELL,
-        algorithm="TEST",
-        target_volume=500,
-        orders=[order],
-    )
-    dispatch = []
-    monkeypatch.setattr(e, "_run_prepared_symbol_algorithms", lambda tasks: dispatch.append(tasks) or [reduction])
+    dispatch = Mock(side_effect=lambda _: execute_fill(e, order, 500, fault))
+    monkeypatch.setattr(e, "_run_prepared_symbol_algorithms", dispatch)
     output = e.run(inputs(e))
-    assert len(dispatch) == 1
+    dispatch.assert_called_once()
+    e._runtime.emit_audit_artifact.assert_called_once()
     assert output.symbol_results[SELL].orders[0].filled_volume == 400
     assert output.symbol_results[BUY].status == ExecutionStatus.BLOCKED
 
@@ -93,10 +80,11 @@ def test_reverse_closes_before_replanning_with_new_equity(monkeypatch):
     held = _assets(positions=[(SELL, 5, PositionDirection.LONG)])
     flat = _assets(total_asset=2000)
     short = _assets(total_asset=2000, positions=[(SELL, 6, PositionDirection.SHORT)])
-    e = engine([held, held, flat, short])
-    close = AlgorithmResult(symbol=SELL, algorithm="TEST", orders=[], account_assets=flat, target_volume=0)
-    reopen = AlgorithmResult(symbol=SELL, algorithm="TEST", orders=[], account_assets=short, target_volume=-6)
-    dispatch = Mock(side_effect=[[close], [reopen]])
+    e = engine([held, flat, short])
+    close = sell_order(5, OrderStatus.FILLED, volume=5)
+    reopen = sell_order(6, OrderStatus.FILLED, volume=6, order_id="open")
+    orders = iter([close, reopen])
+    dispatch = Mock(side_effect=lambda tasks: execute_fill(e, next(orders), tasks[0].algorithm_input.target_volume))
     monkeypatch.setattr(e, "_run_prepared_symbol_algorithms", dispatch)
     request = UnifiedStandardInput(channel_type="ctp", account_config=e._owner.account_config, curr_target={SELL: -0.3})
     output = e.run(request)

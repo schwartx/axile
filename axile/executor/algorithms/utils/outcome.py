@@ -1,12 +1,13 @@
 """分别判定本次交易完成情况与渠道持仓核对结果。"""
 
+from __future__ import annotations
+
 from math import isfinite
 from typing import TypedDict
 
 from axile.domain.execution import ExecutionReasonFamily
 from axile.executor.models.execution_result import ExecutionOutcome, ExecutionStatus, outcome_from_status
 from axile.executor.models.unified_order import TradeRecord, UnifiedOrder
-from axile.server._native._simulation import AccountLedger, OrderScope
 
 TARGET_NOT_REACHED = "COMMON.TARGET.NOT_REACHED"
 
@@ -27,6 +28,7 @@ class OutcomeSummary(TypedDict):
 
 
 def order_evidence(o: UnifiedOrder) -> tuple:
+    """提取历史恢复所需的最小委托字段。"""
     return o.symbol, o.order_id, o.direction, o.volume, o.filled_volume, o.status
 
 
@@ -39,8 +41,7 @@ def summarize_outcome(
     explicit_error: str | None = None,
     explicit_blocked_error: str | None = None,
     *,
-    order_scope: OrderScope | None = None,
-    settlement: tuple | None = None,
+    settlement: tuple,
     target_reached: bool = True,
     error_reason_code: str | None = None,
     error_reason_family: ExecutionReasonFamily | None = None,
@@ -49,15 +50,7 @@ def summarize_outcome(
     position_error: str | None = None,
 ) -> OutcomeSummary:
     """以订单、成交、持仓和明确错误聚合结果，绝不扫描调试数据。"""
-    expected, position_confirmed, terminal, progress, rejected, reached = (
-        settlement
-        if settlement is not None
-        else order_scope.outcome(start, final, target)
-        if order_scope is not None
-        else AccountLedger.outcome(
-            start, final, target, [order_evidence(o) for o in orders], [(t.order_id, t.trade_volume) for t in trades]
-        )
-    )
+    expected, position_confirmed, terminal, progress, rejected, reached = settlement
     execution_final = expected if expected is not None else final
     completed = target_reached and reached
     error = explicit_error or (position_error if expected is None else None)

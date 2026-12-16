@@ -32,7 +32,7 @@ def native_trade():
 
 
 def test_early_native_trade_callback_replays_after_canonical_order_is_added(monkeypatch, native_trade):
-    tracker = OrderTracker(executor=SimpleNamespace(symbol="600000.SH", logger=MagicMock()))
+    tracker = OrderTracker(executor=SimpleNamespace(symbol="600000.SH", logger=MagicMock(), ledger=None))
     dispatcher = GMCallbackDispatcher()
     dispatcher.register_trade_callback(tracker.on_trade_record)
     context = SimpleNamespace(dispatcher=dispatcher, stats={"execution_report_received": 0, "errors": 0})

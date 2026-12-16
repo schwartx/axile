@@ -3,8 +3,10 @@
 提供算法中通用的订单操作工具函数，减少代码重复。
 """
 
+from __future__ import annotations
+
 from collections.abc import Callable
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from axile.common.order_param_model import OrderParamModel
 from axile.common.serialization import copy_data
@@ -22,10 +24,14 @@ from axile.executor.algorithms.utils.trading import (
     determine_order_price,
 )
 from axile.executor.market_data_validation import MarketDataPurpose
+from axile.executor.models.unified_account_assets import PositionQuantities
 from axile.executor.models.unified_order import OrderDirection, OrderType, UnifiedOrder
 from axile.executor.models.unified_price import UnifiedPriceData, clone_price_data
 from axile.executor.order_volume_limits import split_order_volumes
 from axile.executor.termination import ExecutionTerminated
+
+if TYPE_CHECKING:
+    from axile.server._native._simulation import OrderScope
 
 
 def _reference_price(executor: ExecutorProtocol, price: float) -> float:
@@ -57,8 +63,21 @@ def _reference_price(executor: ExecutorProtocol, price: float) -> float:
     return 0.0
 
 
+def open_order_scope(executor: ExecutorProtocol) -> tuple[PositionQuantities | None, OrderScope]:
+    """同一次读仓确定本腿起点，后续复核和进度留存都从作用域读取。"""
+    if executor.ledger is not None:
+        with executor.execution_book() as (book, run):
+            row, scope = book.order_scope(executor.symbol, run)
+            return PositionQuantities(*row) if row is not None else None, scope
+    from axile.server._native._simulation import OrderScope
+
+    position = executor.read_position()
+    return position, OrderScope(position.net if position is not None else None)
+
+
 def setup_order_tracker(
     executor: ExecutorProtocol,
+    scope: OrderScope,
     market_data: UnifiedPriceData | None,
     chase_config: ChaseConfig | None,
 ) -> OrderTracker:
@@ -69,6 +88,8 @@ def setup_order_tracker(
     ----------
     executor : ExecutorProtocol
         当前算法绑定的执行器会话。
+    scope : OrderScope
+        本次读仓创建的算法委托作用域。
     market_data : UnifiedPriceData | None
         当前品种的行情快照；启用追单时会作为初始盘口。
     chase_config : ChaseConfig | None
@@ -86,6 +107,7 @@ def setup_order_tracker(
     """
     tracker = OrderTracker(
         executor=executor,
+        scope=scope,
         chase_config=chase_config,
         order_refresh_interval=30.0,
     )
