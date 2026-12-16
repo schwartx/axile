@@ -965,10 +965,6 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
         return config.account_id or config.tq_username
 
     @override
-    def _get_default_trade_rules_for_empty(self, _symbols: list[str]) -> dict[str, dict[str, object]]:
-        return {}
-
-    @override
     def _cleanup(self) -> None:
         """单次执行结束不关闭常驻 TqSdk 会话."""
 

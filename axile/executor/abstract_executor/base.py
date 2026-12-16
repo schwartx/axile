@@ -30,8 +30,6 @@ if TYPE_CHECKING:
 type ObjectDict = dict[str, object]
 type AuditContext = ObjectDict
 type OrderAuditMetadata = ObjectDict
-type TradeRule = ObjectDict
-type TradeRules = dict[str, TradeRule]
 type TargetVolumeValue = int | float
 type TargetVolumes = dict[str, TargetVolumeValue]
 
@@ -150,22 +148,6 @@ class AbstractExecutor(
         -------
         str
             用于通知和日志展示的账户标识字符串。
-        """
-
-    @abstractmethod
-    def _get_default_trade_rules_for_empty(self, symbols: list[str]) -> TradeRules:
-        """
-        获取清仓场景下的默认交易规则.
-
-        Parameters
-        ----------
-        symbols : list[str]
-            需要清仓的品种代码列表。
-
-        Returns
-        -------
-        TradeRules
-            默认的交易规则字典。
         """
 
     @abstractmethod

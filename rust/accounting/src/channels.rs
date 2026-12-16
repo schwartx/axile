@@ -274,6 +274,9 @@ pub struct Delivery {
 }
 
 impl Delivery {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.pending.is_empty() && self.written.is_none()
+    }
     pub fn claim(&mut self, filled: f64) -> bool {
         if self.written.is_some_and(|q| q >= filled) || self.pending.iter().any(|q| *q >= filled) {
             return false;

@@ -307,6 +307,14 @@ class LedgerAdapter:
         row = self.ledger.terminal_order((symbol, order_id))
         return decode_order(row) if row is not None else None
 
+    def claim_terminal(self, key: tuple[str, str], filled: float) -> tuple[str | None, dict] | None:
+        """一次读取终态审计的执行归属和委托元数据。"""
+        claim = self.ledger.claim_terminal(key, filled)
+        if claim is None:
+            return None
+        execution, metadata = claim
+        return execution, msgspec.json.decode(metadata) if metadata else {}
+
     def remember_metadata(self, order_id: str, metadata: dict[str, Any]) -> None:
         """登记渠道撤单或审计需要的原生标识。"""
         self.ledger.remember_metadata((str(metadata.get("symbol") or ""), order_id), encode_fields(metadata))

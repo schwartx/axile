@@ -1192,7 +1192,3 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
         mode = "quantity" if rule.get("sizing_mode") == "quantity" else "weight"
         lot = rule.get("一手数量", 100)
         return Pricing("gm", mode, price, step=float(lot) if isinstance(lot, int | float) else 100.0)
-
-    def _get_default_trade_rules_for_empty(self, _symbols: list[str]) -> dict[str, Any]:
-        """获取清仓时的默认交易规则."""
-        return {}

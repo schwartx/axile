@@ -586,8 +586,12 @@ impl PyLedger {
             })
             .collect()
     }
-    fn claim_terminal(&mut self, key: Key, filled: f64) -> bool {
-        self.0.session.execution.claim_terminal(key, filled)
+    fn claim_terminal(
+        &mut self,
+        key: Key,
+        filled: f64,
+    ) -> Option<(Option<String>, Option<String>)> {
+        self.0.session.claim_terminal(key, filled)
     }
     fn finish_terminal(&mut self, key: Key, execution: Option<String>, filled: f64, written: bool) {
         self.0

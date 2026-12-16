@@ -43,9 +43,6 @@ pub struct Execution {
 }
 
 impl Execution {
-    pub fn claim_terminal(&mut self, key: Key, filled: f64) -> bool {
-        self.terminal_audits.entry(key).or_default().claim(filled)
-    }
     pub fn finish_terminal(
         &mut self,
         key: Key,
@@ -56,6 +53,9 @@ impl Execution {
         if self.id == execution {
             if let Some(delivery) = self.terminal_audits.get_mut(&key) {
                 delivery.finish(filled, written);
+                if delivery.is_empty() {
+                    self.terminal_audits.remove(&key);
+                }
             }
         }
     }
@@ -98,6 +98,27 @@ pub struct Session {
 }
 
 impl Session {
+    pub fn claim_terminal(
+        &mut self,
+        key: Key,
+        filled: f64,
+    ) -> Option<(Option<String>, Option<String>)> {
+        let run = &mut self.execution;
+        let metadata = self.metadata.get(&key);
+        // 用户流可早于发送回执。先入账，待委托与执行意图关联后再领取这次终态审计。
+        if run.driver.is_some()
+            && metadata.is_none()
+            && (run.sending.contains_key(&key.0) || run.owned.contains_key(&key))
+        {
+            return None;
+        }
+        run.terminal_audits
+            .entry(key)
+            .or_default()
+            .claim(filled)
+            .then(|| (run.id.clone(), metadata.cloned()))
+    }
+
     pub fn new(version: u64, error: Option<String>) -> Self {
         Self {
             version,

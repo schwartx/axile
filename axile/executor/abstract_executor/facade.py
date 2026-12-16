@@ -468,25 +468,24 @@ class AbstractExecutorFacadeMixin:
         try:
             canceled = executor._cancel_order_impl(normalized_symbol, order_id)
         except Exception as exc:
+            rejected = getattr(exc, "cancel_rejected", False)
+            outcome = "blocked" if isinstance(exc, CancelNotAllowedError) else "unknown"
             executor.account_orders.activity.record_failure(
                 "cancel_order",
                 normalized_symbol,
                 order_id,
                 getattr(exc, "execution_error", None) or "撤单未确认成功，请核对订单状态",
-                outcome="blocked" if isinstance(exc, CancelNotAllowedError) else "unknown",
+                outcome="rejected" if rejected else outcome,
             )
+            if rejected:
+                return False
             raise
-        if not canceled:
-            detail = getattr(executor, "get_cancel_failure_detail", lambda *_: {})(normalized_symbol, order_id)
-            executor.account_orders.activity.record_failure(
-                "cancel_order",
-                normalized_symbol,
-                order_id,
-                detail.get("message") or "撤单未提交成功或结果待确认",
-                outcome=detail.get("outcome", "unknown"),
-            )
         if canceled:
             executor.ledger.expire_orders()
+        else:
+            executor.account_orders.activity.record_failure(
+                "cancel_order", normalized_symbol, order_id, "撤单未提交成功或结果待确认", outcome="unknown"
+            )
         return canceled
 
     @controlled_operation("query_order", symbol_arg="symbol", success_outcome="fetched")
@@ -623,8 +622,6 @@ class AbstractExecutorFacadeMixin:
             传给统一执行引擎的清仓标准输入。
         """
         executor = _executor(self)
-        default_rules = executor._get_default_trade_rules_for_empty(list(curr_target))
-        user_rules = _coerce_trade_rules(kwargs.get("trade_rules", {}))
         forbidden_symbols_raw = kwargs.get("forbidden_symbols", [])
         forbidden_symbols = (
             [symbol for symbol in forbidden_symbols_raw if isinstance(symbol, str)]
@@ -637,7 +634,7 @@ class AbstractExecutorFacadeMixin:
         result = UnifiedStandardInput(
             curr_target=curr_target,
             last_target=last_target,
-            trade_rules={**default_rules, **user_rules},
+            trade_rules=_coerce_trade_rules(kwargs.get("trade_rules", {})),
             futures_close_policy=parse_input(
                 FuturesClosePolicy, _coerce_object_dict(kwargs.get("futures_close_policy", {}))
             ),
