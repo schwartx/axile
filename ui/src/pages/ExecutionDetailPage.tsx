@@ -99,9 +99,40 @@ function expPct(v: number | null): string {
   return v == null ? '—' : `${Math.round(v)}%`
 }
 
+function minuteClock(seconds: number) {
+  return [Math.floor(seconds / 60), seconds % 60].map(n => String(n).padStart(2, '0')).join(':')
+}
+
+function ExecutionTimer({ startMs, limit }: { startMs: number; limit: number }) {
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [])
+
+  const elapsed = Math.max(0, Math.floor((now - startMs) / 1000))
+  const remaining = limit - elapsed
+  return (
+    <span className="inline-flex max-w-full items-center gap-2 whitespace-nowrap tabular-nums">
+      <span><span className="sr-only">已用 </span>{minuteClock(elapsed)}</span>
+      <span role="progressbar" aria-label="执行用时" aria-valuemin={0} aria-valuemax={limit}
+        aria-valuenow={Math.min(elapsed, limit)} aria-valuetext={`已用 ${formatDuration(elapsed)}，时限 ${formatDuration(limit)}`}
+        className="h-[5px] w-56 overflow-hidden rounded-full bg-border-strong">
+        <span className="block h-full origin-left bg-accent motion-safe:transition-transform motion-safe:duration-1000 ease-linear"
+          style={{ transform: `scaleX(${Math.min(elapsed / limit, 1)})` }} />
+      </span>
+      <span><span className="sr-only">时限 </span>{minuteClock(limit)}</span>
+      <span className="text-accent">
+        {remaining < 0 ? '已超时' : '剩余'} {minuteClock(Math.abs(remaining))}
+      </span>
+    </span>
+  )
+}
+
 /** 头条：整条链坍缩成的结论 + 诚实来源条。 */
 function Header({
   m,
+  running,
   currency,
   assetLabel,
   positionValueLabel,
@@ -109,6 +140,7 @@ function Header({
   identity,
 }: {
   m: ExecutionDetailModel
+  running: boolean
   currency: string
   assetLabel: string
   positionValueLabel: string
@@ -119,6 +151,7 @@ function Header({
   const v = executionHeadline(m)
   const h = m.header
   const b = m.bookends
+  const startMs = Date.parse(m.task?.started_at ?? '')
   const meta = [TRIGGER_LABEL[h.trigger] ?? h.trigger, KIND_LABEL[h.kind] ?? h.kind].filter(Boolean).join(' ')
   return (
     <div className="mt-3">
@@ -126,8 +159,12 @@ function Header({
         <div className="num flex flex-wrap items-baseline gap-x-2 text-[13px] text-ink-2">
           <span className={`text-[16px] font-semibold ${v.level === 'warn' ? 'text-warn' : 'text-ink-1'}`}>{v.text}</span>
           {meta && <span>· {meta}</span>}
-          {h.durationSec != null && <span>· 耗时 {formatDuration(h.durationSec, 1)}</span>}
-          {b.timeoutSec != null && <span>{h.durationSec != null ? '/' : '·'} 时限 {formatDuration(b.timeoutSec)}</span>}
+          {running && Number.isFinite(startMs) && b.timeoutSec != null && b.timeoutSec > 0
+            ? <ExecutionTimer startMs={startMs} limit={b.timeoutSec} />
+            : <>
+              {h.durationSec != null && <span>· 耗时 {formatDuration(h.durationSec, 1)}</span>}
+              {b.timeoutSec != null && <span>{h.durationSec != null ? '/' : '·'} 时限 {formatDuration(b.timeoutSec)}</span>}
+            </>}
         </div>
         {identity}
       </div>
@@ -671,7 +708,7 @@ export function ExecutionDetailPage() {
       <div>
         <ErrorNotice intent="uncertain" title="状态待确认：执行状态查询失败" error={status.error} contextKey={executionId} onRetry={status.refresh} />
       </div>
-      {model ? <Header m={model} currency={currency} assetLabel={assetTerms.shortLabel} positionValueLabel={positionValueLabel} identity={identity} errorDetails={errorDetails} />
+      {model ? <Header m={model} running={progressStatus === 'RUNNING' && !terminalEvent} currency={currency} assetLabel={assetTerms.shortLabel} positionValueLabel={positionValueLabel} identity={identity} errorDetails={errorDetails} />
         : <><div className="mt-3 flex justify-end">{identity}</div>{errorDetails}</>}
 
       {active && liveOrders.length > 0 && (!orderStreamConnected || !orderSnapshot?.complete) &&
