@@ -74,9 +74,14 @@ class Quote:
         return self._data.last_price
 
     @property
-    def volume(self) -> float:
-        """行情源提供的本帧成交量。"""
-        return self._data.volume
+    def volume(self) -> float | None:
+        """本帧原始成交量。无可用观测时为 None。"""
+        return self._data.known_volume
+
+    @property
+    def volume_is_cumulative(self) -> bool:
+        """为真时，本帧成交量是行情源的累计计数。"""
+        return self._data.volume_is_cumulative
 
     @property
     def timestamp(self) -> int:

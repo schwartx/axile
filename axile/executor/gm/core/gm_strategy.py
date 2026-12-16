@@ -253,7 +253,7 @@ def _convert_tick_to_unified(tick: TickLikeDict2) -> UnifiedPriceData:
             "ask_price": ask_prices,
             "bid_volume": bid_volumes,
             "ask_volume": ask_volumes,
-            "volume": float(getattr(tick, "last_volume", 0)),
+            "volume": getattr(tick, "last_volume", None),
             "timestamp": timestamp_ms,
             "dt": dt_str,
         },

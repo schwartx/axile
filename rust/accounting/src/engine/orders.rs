@@ -167,10 +167,16 @@ impl Resident {
         self.driver(run)?.job(leg)?.view(self)
     }
 
-    pub fn strategy_volume(&mut self, run: &str, leg: u64, delta: f64) -> LedgerResult<f64> {
+    pub fn strategy_volume(
+        &mut self,
+        run: &str,
+        leg: u64,
+        volume: Option<f64>,
+        cumulative_at: Option<i64>,
+    ) -> LedgerResult<Option<f64>> {
         self.with_driver(run, |d, _| {
             let leg = &mut d.job_mut(leg)?.leg;
-            leg.add_volume(delta);
+            leg.add_volume(volume, cumulative_at);
             Ok(leg.market_volume)
         })
     }
@@ -282,7 +288,7 @@ impl Resident {
         }
     }
 
-    pub fn market_event(&mut self, run: &str, leg: u64, volume: f64, trade: bool) -> bool {
+    pub fn market_event(&mut self, run: &str, leg: u64, trade: bool, volume: Option<f64>) -> bool {
         if self.execution() != Some(run) {
             return false;
         }
@@ -292,7 +298,7 @@ impl Resident {
         let Ok(job) = d.job_mut(leg) else {
             return false;
         };
-        job.leg.add_volume(volume);
+        job.leg.add_volume(volume, None);
         let mut wake = false;
         for w in &mut job.leg.waits {
             let ready = match (&mut w.condition, trade) {
@@ -363,10 +369,26 @@ impl Resident {
 }
 
 impl Leg {
-    fn add_volume(&mut self, volume: f64) {
-        if volume.is_finite() && volume > 0. {
-            self.market_volume += volume;
-        }
+    fn add_volume(&mut self, volume: Option<f64>, cumulative_at: Option<i64>) {
+        let Some(n) = volume.filter(|n| n.is_finite() && *n >= 0.) else {
+            self.market_volume = None;
+            return;
+        };
+        // 累计流只在策略取数时采样。首值是起点，迟到帧不能倒退起点，新帧回退说明区间无法核清。
+        let delta = if let Some(at) = cumulative_at {
+            let previous = self.market_counter;
+            if previous.is_some_and(|(last, amount)| at < last || (at == last && n <= amount)) {
+                return;
+            }
+            self.market_counter = Some((at, n));
+            previous.map_or(0., |(_, amount)| n - amount)
+        } else {
+            n
+        };
+        self.market_volume = self
+            .market_volume
+            .filter(|_| delta >= 0.)
+            .map(|v| v + delta);
     }
 }
 

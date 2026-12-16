@@ -115,8 +115,16 @@ impl PyLedger {
     fn strategy_position(&self, run: &str, leg: u64) -> PyResult<engine::PositionView> {
         self.0.strategy_position(run, leg).map_err(error)
     }
-    fn strategy_volume(&mut self, run: &str, leg: u64, delta: f64) -> PyResult<f64> {
-        self.0.strategy_volume(run, leg, delta).map_err(error)
+    fn strategy_volume(
+        &mut self,
+        run: &str,
+        leg: u64,
+        volume: Option<f64>,
+        cumulative_at: Option<i64>,
+    ) -> PyResult<Option<f64>> {
+        self.0
+            .strategy_volume(run, leg, volume, cumulative_at)
+            .map_err(error)
     }
     fn strategy_orders(&self, run: &str, leg: u64) -> PyResult<Vec<u64>> {
         self.0.strategy_orders(run, leg).map_err(error)
@@ -143,8 +151,8 @@ impl PyLedger {
     fn withdraw(&mut self, run: &str, leg: u64, ticket: u64) {
         self.0.withdraw(run, leg, ticket)
     }
-    fn market_event(&mut self, run: &str, leg: u64, volume: f64, trade: bool) -> bool {
-        self.0.market_event(run, leg, volume, trade)
+    fn market_event(&mut self, run: &str, leg: u64, trade: bool, volume: Option<f64>) -> bool {
+        self.0.market_event(run, leg, trade, volume)
     }
     fn request(
         &mut self,

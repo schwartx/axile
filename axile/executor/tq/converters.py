@@ -20,7 +20,7 @@ from axile.executor.models.unified_account_assets import (
 )
 from axile.executor.models.unified_order import OrderDirection, OrderType, TradeRecord, UnifiedOrder
 from axile.executor.models.unified_price import UnifiedPriceData
-from axile.executor.position_attributes import native_position_attributes
+from axile.executor.position_attributes import native_number, native_position_attributes
 from axile.executor.tq.symbols import TQSymbolResolver
 
 
@@ -71,6 +71,7 @@ def quote_to_unified(row: object, resolver: TQSymbolResolver) -> UnifiedPriceDat
     timestamp_nano = _value(row, "datetime", 0)
     update_time, timestamp = _quote_time(timestamp_nano)
     last = _float(row, "last_price")
+    volume = native_number(_value(row, "volume", None))
     return UnifiedPriceData(
         symbol=resolver.to_axile(full_symbol),
         last_price=last,
@@ -84,11 +85,13 @@ def quote_to_unified(row: object, resolver: TQSymbolResolver) -> UnifiedPriceDat
             for level in range(1, 6)
             if (price := _float(row, f"ask_price{level}")) > 0
         ],
-        volume=_float(row, "volume"),
+        volume=volume if volume is not None else 0.0,
         turnover=_float(row, "amount"),
         timestamp=timestamp,
         update_time=update_time,
         extra={
+            "volume_semantics": "cumulative",
+            "volume_known": volume is not None,
             "tq_symbol": full_symbol,
             "exchange_id": str(_value(row, "exchange_id", "") or ""),
             "price_tick": _float(row, "price_tick"),

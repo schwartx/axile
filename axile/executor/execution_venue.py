@@ -81,10 +81,18 @@ class ExecutionVenue:
         """为账本选中的候选品种提供目标换算和交易规则。"""
         raise NotImplementedError
 
-    def volume_delta(self, feed: Feed) -> float:
-        """实盘成交量随已订阅的行情推送到账本。"""
+    def volume_sample(self, feed: Feed) -> tuple[float | None, int | None]:
+        """累计流直接采样当前盘口；增量流按需订阅，由账本随事件累加。"""
+        quote = feed.data
+        if quote is None:
+            raise MarketDataUnavailableError(feed.symbol, "无市场量观测起点")
+        if quote.volume_is_cumulative:
+            return quote.known_volume, quote.timestamp
+        require = getattr(self.owner, "require_market_trades", None)
+        if require is not None:
+            require(feed.symbol)
         feed.observe_volume()
-        return 0.0
+        return 0.0, None
 
     def record_sizing(self, plans: list[tuple], projections: list[tuple]) -> None:
         """有审计输出的渠道在这里接收换算结果。"""

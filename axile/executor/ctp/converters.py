@@ -188,6 +188,7 @@ def quote_to_unified(row: object) -> UnifiedPriceData:
         millisec = -1
     update_time = _time(day, clock, millisec)
     timestamp = int(datetime.fromisoformat(update_time).timestamp() * 1000) if update_time else 0
+    volume = native_number(_value(row, "Volume", None))
     return UnifiedPriceData(
         symbol=str(_value(row, "InstrumentID", "") or ""),
         last_price=_price(row, "LastPrice"),
@@ -201,11 +202,13 @@ def quote_to_unified(row: object) -> UnifiedPriceData:
             for level in range(1, 6)
             if (price := _price(row, f"AskPrice{level}")) > 0
         ],
-        volume=_float(row, "Volume"),
+        volume=volume if volume is not None else 0.0,
         turnover=_float(row, "Turnover"),
         timestamp=timestamp,
         update_time=update_time,
         extra={
+            "volume_semantics": "cumulative",
+            "volume_known": volume is not None,
             "lower_limit_price": _price(row, "LowerLimitPrice"),
             "upper_limit_price": _price(row, "UpperLimitPrice"),
             "exchange_id": str(_value(row, "ExchangeID", "") or ""),

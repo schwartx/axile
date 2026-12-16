@@ -572,6 +572,7 @@ impl Job {
         };
         self.leg = Leg {
             id,
+            market_volume: Some(0.),
             start,
             started: now,
             buy: target > start,

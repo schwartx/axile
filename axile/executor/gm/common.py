@@ -28,6 +28,7 @@ from axile.executor.models.unified_order import (
     UnifiedOrder,
 )
 from axile.executor.models.unified_price import UnifiedPriceData
+from axile.executor.position_attributes import native_number
 
 
 def from_gm_price(
@@ -42,6 +43,8 @@ def from_gm_price(
     ask_volumes: list[Any] = tick["ask_volume"] if tick["ask_volume"] else []
     gm_symbol = str(tick["symbol"])
     extra: dict[str, object] = {"channel_type": channel_type, "gm_symbol": gm_symbol}
+    volume = native_number(tick.get("volume"))
+    extra["volume_known"] = volume is not None
     last_price = float(tick["price"])
     if tick["timestamp"] > 0 and gm_phase(datetime.fromtimestamp(tick["timestamp"] / 1000, SHANGHAI)) in AUCTION_PHASES:
         bid = float(bid_prices[0]) if bid_prices else 0.0
@@ -57,7 +60,7 @@ def from_gm_price(
         last_price=last_price,
         bids=[(float(price), float(quantity)) for price, quantity in zip(bid_prices, bid_volumes) if float(price) > 0],
         asks=[(float(price), float(quantity)) for price, quantity in zip(ask_prices, ask_volumes) if float(price) > 0],
-        volume=float(tick["volume"]),
+        volume=volume if volume is not None else 0.0,
         turnover=0.0,
         timestamp=tick["timestamp"],
         update_time=tick["dt"],
@@ -74,7 +77,7 @@ def from_gm_current(tick: dict[str, Any]) -> UnifiedPriceData:
         "dt": created.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3],
         "timestamp": int(created.timestamp() * 1000),
         "price": tick["price"],
-        "volume": tick["last_volume"],
+        "volume": tick.get("last_volume"),
     }
     for side in ("bid", "ask"):
         levels = [(quote[f"{side}_p"], quote.get(f"{side}_v", 0)) for quote in quotes if quote.get(f"{side}_p", 0) > 0]

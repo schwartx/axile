@@ -158,6 +158,8 @@ async def main(ctx):
 ### 行情和时间
 
 - `ctx.quote` 读取最新盘口，含 `bid`、`ask`、`bids`、`asks`、`last`、`volume` 和毫秒 `timestamp`。最小价位见 `ctx.tick_size`。
+- `ctx.quote.volume` 是原始成交量，缺失时为 `None`。`volume_is_cumulative` 表示它是累计读数。
+- `ctx.market_volume` 返回从本腿首次读取开始的市场量。增量按收到的行情帧计入。累计量以首次读取为起点，重复或迟到的读数不重复计量。缺失观测或新时间点的累计量回退时报告行情不可用。
 - `await ctx.next_quote()` 合并尚未消费的更新。需要每一帧时用 `async for quote in ctx.quotes()`，从开始迭代时订阅。处理速度须跟上输入，未读帧占用内存。
 - `await ctx.next_trade()` 消费自己的成交，`await ctx.next_market_trade()` 消费渠道支持的市场成交流。超时返回 `None`，不支持市场逐笔的渠道会明确报错。
 - `ctx.now`、`ctx.start`、`ctx.elapsed`、`ctx.time_left`、`await ctx.sleep(seconds)` 和 `await ctx.until(timestamp)` 共用单调秒时钟。不要向 `until` 传交易所毫秒时间戳。

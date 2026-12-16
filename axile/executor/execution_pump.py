@@ -83,7 +83,7 @@ class Feed:
                 notify |= not queue
                 queue.append(raw)
             if notify and self.pump.book.market_event(
-                self.pump.run, self.leg, raw.volume if self._volume else 0, False
+                self.pump.run, self.leg, False, raw.known_volume if self._volume else 0.0
             ):
                 self.pump.signal()
 
@@ -91,7 +91,7 @@ class Feed:
         with self._lock:
             if self._market is not None:
                 self._market.append(trade)
-                if len(self._market) == 1 and self.pump.book.market_event(self.pump.run, self.leg, 0, True):
+                if len(self._market) == 1 and self.pump.book.market_event(self.pump.run, self.leg, True, 0.0):
                     self.pump.signal()
 
     def observe_quotes(self) -> None:
@@ -108,8 +108,11 @@ class Feed:
     def volume(self) -> float:
         """只在本次执行腿存活期间消费行情增量。"""
         self._require_active()
-        delta = self.pump.venue.volume_delta(self)
-        return self.pump.book.strategy_volume(self.pump.run, self.leg, delta)
+        value, at = self.pump.venue.volume_sample(self)
+        total = self.pump.book.strategy_volume(self.pump.run, self.leg, value, at)
+        if total is None:
+            raise MarketDataUnavailableError(self.symbol, "市场成交量缺失或累计量已重置")
+        return total
 
     def observe_volume(self) -> None:
         """从当前订阅点开始统计增量成交量。"""
@@ -155,7 +158,11 @@ class Feed:
             if subscribe is None:
                 raise NotImplementedError("该渠道不提供逐笔市场成交")
             self._market = deque()
-            subscribe(self._trade, self.symbol)
+            try:
+                subscribe(self._trade, self.symbol)
+            except Exception:
+                self._market = None
+                raise
         return self._market
 
     def close(self) -> None:

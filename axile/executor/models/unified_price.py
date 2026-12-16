@@ -58,6 +58,16 @@ class UnifiedPriceData:
     update_time: Annotated[str, Meta(description="更新时间（ISO格式）")]
 
     @property
+    def volume_is_cumulative(self) -> bool:
+        """当前行情提供的是累计成交计数。"""
+        return self.extra.get("volume_semantics") == "cumulative"
+
+    @property
+    def known_volume(self) -> float | None:
+        """区分未观测到成交量与实际零成交。"""
+        return self.volume if self.extra.get("volume_known", True) else None
+
+    @property
     def book_valid(self) -> bool:
         """盘口结构事实，不含时钟、新鲜度或连接状态。"""
         from axile.executor.quote_quality import valid_book
