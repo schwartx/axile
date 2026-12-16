@@ -220,12 +220,9 @@ impl Resident {
         }
         Ok(changed)
     }
-    fn execution_orders(&self, only: Option<(&str, u64)>) -> HashMap<String, Vec<Evidence>> {
+    fn execution_orders(&self) -> HashMap<String, Vec<Evidence>> {
         let mut orders = HashMap::<String, Vec<Evidence>>::new();
-        for (key, phase) in &self.session.execution.owned {
-            if only.is_some_and(|(s, n)| key.0 != s || phase.phase != n) {
-                continue;
-            }
+        for key in self.session.execution.owned.keys() {
             if let Some(entity) = self.account.orders.get(key) {
                 orders
                     .entry(key.0.clone())
@@ -243,9 +240,8 @@ impl Resident {
         &self,
         symbol: &str,
         rows: &[Evidence],
-        phase_only: bool,
         degraded: bool,
-    ) -> (f64, Option<u8>, crate::execution::Outcome) {
+    ) -> (f64, crate::execution::Outcome) {
         let task = self.session.execution.symbols.get(symbol);
         let position = if degraded
             || self.interruption().is_some()
@@ -257,34 +253,13 @@ impl Resident {
             self.position_quantities(symbol).ok()
         };
         let net = position.map_or(f64::NAN, |p| p.0);
-        let sides = position.map(|p| u8::from(p.1 > 0.) + u8::from(p.2 > 0.));
-        let start = task.map_or(f64::NAN, |t| {
-            if phase_only {
-                t.phase_start
-            } else {
-                t.baseline
-            }
-        });
+        let start = task.map_or(f64::NAN, |t| t.baseline);
         let target = task.and_then(|t| t.goal());
         let mut outcome = crate::execution::outcome(start, net, target, rows);
         if let Some(t) = task.filter(|t| t.clear_sides || t.futures.is_some()) {
             outcome.5 &= position.is_some_and(|p| t.sides_reached(p));
         }
-        (net, sides, outcome)
-    }
-
-    pub fn execution_outcome(&self, symbol: &str) -> (f64, Option<u8>, crate::execution::Outcome) {
-        let phase = self
-            .session
-            .execution
-            .symbols
-            .get(symbol)
-            .map_or(0, |t| t.phase);
-        let rows = self
-            .execution_orders(Some((symbol, phase)))
-            .remove(symbol)
-            .unwrap_or_default();
-        self.settlement(symbol, &rows, true, false)
+        (net, outcome)
     }
 
     // 仅替换本轮有委托的品种。未终态由委托恢复负责，不能用旧的数量代替新证据。
@@ -318,7 +293,7 @@ impl Resident {
 
     pub fn checkpoint_positions(&mut self) -> Positions {
         let mut positions = Positions::new();
-        for (symbol, rows) in self.execution_orders(None) {
+        for (symbol, rows) in self.execution_orders() {
             let Some(task) = self.session.execution.symbols.get(&symbol) else {
                 continue;
             };
@@ -331,33 +306,11 @@ impl Resident {
         positions
     }
 
-    pub fn finish_phase(
-        &mut self,
-        symbols: Vec<String>,
-        degraded: bool,
-    ) -> Vec<(f64, crate::execution::Outcome)> {
-        let mut orders = self.execution_orders(None);
-        // 一张缺明细的委托会阻止整户投影，但不影响其他品种的逐笔核对。
+    pub(crate) fn finish_phase(&mut self, degraded: bool) {
         let degraded = degraded && self.account.settled(None);
-        symbols
-            .into_iter()
-            .map(|symbol| {
-                let rows = orders.remove(&symbol).unwrap_or_default();
-                let (net, _, mut outcome) = self.settlement(&symbol, &rows, false, degraded);
-                if !rows.is_empty() {
-                    self.checkpoint(&symbol, &rows, outcome.1 == Some(false));
-                } else if let Some(qty) = self
-                    .recovery
-                    .resolved
-                    .get(&symbol)
-                    .copied()
-                    .filter(|q| crate::execution::same(net, *q))
-                {
-                    outcome.0 = Some(qty);
-                    outcome.1 = Some(true);
-                }
-                (net, outcome)
-            })
-            .collect()
+        for (symbol, rows) in self.execution_orders() {
+            let (_, outcome) = self.settlement(&symbol, &rows, degraded);
+            self.checkpoint(&symbol, &rows, outcome.1 == Some(false));
+        }
     }
 }

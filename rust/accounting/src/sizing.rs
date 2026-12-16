@@ -2,9 +2,12 @@
 use crate::resident::{invalid, LedgerResult, Resident};
 use rust_decimal::{prelude::ToPrimitive, Decimal};
 
-pub type Target = (String, String, String, f64);
-pub type Market = (Option<f64>, f64, f64, f64);
-pub type Rules = (
+// 渠道只提供换算所需的行情、乘数、交易单位、精度和原币门槛。
+pub type Specification = (
+    String,
+    String,
+    f64,
+    f64,
     Option<f64>,
     Option<i32>,
     Option<f64>,
@@ -66,13 +69,28 @@ fn rounded(raw: f64, precision: i32) -> f64 {
 impl Resident {
     pub fn size_target(
         &self,
-        (kind, symbol, mode, weight): Target,
-        (equity, price, multiple, native_price): Market,
-        (mut step, precision, minimum, notional, external): Rules,
+        symbol: &str,
+        weight: f64,
+        spec: &Specification,
     ) -> LedgerResult<Size> {
-        let equity = equity
-            .or_else(|| self.cash().map(|cash| cash.0))
-            .ok_or_else(|| invalid("缺少账户权益"))?;
+        let (ref kind, ref mode, price, multiple, mut step, precision, minimum, notional, native) =
+            *spec;
+        let native_price = native.unwrap_or(price);
+        let equity = self.cash().ok_or_else(|| invalid("缺少账户权益"))?.0;
+        let current = self.net(symbol)?;
+        if weight == 0. {
+            return Ok((
+                equity,
+                Some(0.),
+                Some(0.),
+                Some(current),
+                step,
+                None,
+                None,
+                None,
+                "COMMON.SIZING.ZERO_TARGET",
+            ));
+        }
         let fixed = mode != "weight";
         let futures = matches!(kind.as_str(), "ctp" | "tq");
         if futures && mode == "quantity" && weight.fract() != 0. {
@@ -97,7 +115,9 @@ impl Resident {
             }
         }
         let unit = (price > 0. && multiple > 0.).then_some(price * multiple);
-        let raw = if fixed {
+        let raw = if mode == "delta" {
+            current + weight
+        } else if fixed {
             weight
         } else {
             equity * weight / unit.ok_or_else(|| invalid("价格或乘数无效"))?
@@ -106,7 +126,7 @@ impl Resident {
             return Err(invalid("目标数量无效"));
         }
         let mut target = match kind.as_str() {
-            "linear" => quantize(raw, step.ok_or_else(|| invalid("缺少数量步长"))?)?,
+            "linear" | "units" => quantize(raw, step.ok_or_else(|| invalid("缺少数量步长"))?)?,
             "gm" => {
                 let lot = step
                     .filter(|s| *s > 0.)
@@ -137,13 +157,8 @@ impl Resident {
             EXACT
         };
         let mut unavailable = false;
-        let mut current = None;
         if kind == "linear" {
-            let net = match external {
-                Some(q) => q,
-                None => self.net(&symbol)?,
-            };
-            current = Some(net);
+            let net = current;
             let delta = target - net;
             unavailable = fixed && reason == SMALL;
             if delta != 0. && notional.is_some_and(|m| delta.abs() * native_price < m) {
@@ -174,7 +189,7 @@ impl Resident {
             equity,
             Some(raw),
             (!unavailable).then_some(target),
-            current,
+            Some(current),
             step,
             unit,
             value,

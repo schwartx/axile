@@ -11,7 +11,7 @@ impl Driver {
     fn load_plans(
         &mut self,
         book: &mut Resident,
-        plans: Vec<Plan>,
+        plans: Vec<(Plan, f64)>,
         mut rejected: Vec<Rejection>,
         opening: bool,
     ) -> LedgerResult<()> {
@@ -20,12 +20,15 @@ impl Driver {
             self.rejections = std::mem::take(&mut rejected);
             book.session.execution.symbols.clear();
         }
-        for Plan {
-            symbol,
+        for (
+            Plan {
+                symbol,
+                rules,
+                option,
+                ..
+            },
             target,
-            rules,
-            option,
-        } in plans
+        ) in plans
         {
             if !target.is_finite() {
                 return Err(invalid("执行目标无效"));
@@ -50,7 +53,7 @@ impl Driver {
                 if same(current, target) && !job.managed() {
                     job.queue = Queue::Finished;
                     job.opening = None;
-                    book.begin_phase(symbol, target)?;
+                    book.begin_phase(&symbol, target);
                 }
                 continue;
             }
@@ -69,7 +72,12 @@ impl Driver {
                 opening: None,
                 persist_failed: false,
             };
-            match book.dispatch(symbol.clone(), target, job.managed(), job.rules.clear) {
+            match book.dispatch(
+                symbol.clone(),
+                target,
+                job.managed(),
+                job.rules.clear && (job.rules.dual || job.rules.offset),
+            ) {
                 Ok((reduction, open, noop)) => {
                     if option {
                         job.opening = Some(target);
@@ -132,23 +140,23 @@ impl Driver {
 
     fn sweep(&mut self, book: &mut Resident, batch: &mut Batch) -> LedgerResult<()> {
         if self.prechecked && !self.previous {
-            self.issue(Action::CheckOrders, batch);
+            self.issue(book, Action::CheckOrders, batch);
             return Ok(());
         }
         let Some(sweep) = self.sweep.as_mut() else {
-            self.issue(Action::QueryOrders, batch);
+            self.issue(book, Action::QueryOrders, batch);
             return Ok(());
         };
         while let Some(key) = sweep.keys.front().cloned() {
             if !book.session.is_terminal(&key) {
                 if !sweep.cancel_sent {
                     sweep.cancel_sent = true;
-                    self.issue(Action::Cancel(key), batch);
+                    self.issue(book, Action::Cancel(key), batch);
                     return Ok(());
                 }
                 if !sweep.checked {
                     sweep.checked = true;
-                    self.issue(Action::Reconcile(key), batch);
+                    self.issue(book, Action::Reconcile(key), batch);
                     return Ok(());
                 }
                 let reason = sweep.issue.take().unwrap_or_else(|| {
@@ -176,24 +184,78 @@ impl Driver {
         book: &mut Resident,
         action: &Action,
         reply: Reply,
-        _now: f64,
-    ) -> LedgerResult<()> {
+    ) -> LedgerResult<Projection> {
+        let mut projection = vec![];
         match action {
             Action::Plan(candidates) => {
                 let opening = self.stage == Stage::Reprice;
                 let plans = reply.plans.ok_or_else(|| invalid("缺少目标换算结果"))?;
-                let names: HashSet<_> = plans
-                    .iter()
-                    .map(|p| &p.symbol)
-                    .chain(reply.rejections.iter().map(|p| &p.0))
-                    .collect();
-                if names.len() != plans.len() + reply.rejections.len()
-                    || names.len() != candidates.len()
-                    || candidates.iter().any(|c| !names.contains(&c.0))
-                {
-                    return Err(invalid("换算品种与本阶段目标不一致"));
+                let mut inputs: std::collections::HashMap<_, _> =
+                    candidates.iter().map(|c| (&c.0, c)).collect();
+                let mut rejected = reply.rejections;
+                for (s, ..) in &rejected {
+                    inputs
+                        .remove(s)
+                        .ok_or_else(|| invalid("拒绝品种不属于本阶段"))?;
                 }
-                self.load_plans(book, plans, reply.rejections, opening)?;
+                let mut sized = Vec::with_capacity(plans.len());
+                for mut plan in plans {
+                    let (_, weight, risk, closed, _) = inputs
+                        .remove(&plan.symbol)
+                        .ok_or_else(|| invalid("换算品种不属于本阶段"))?;
+                    if *closed {
+                        return Err(invalid("组合关闭的品种不能参与下单"));
+                    }
+                    let evidence = book.size_target(&plan.symbol, *weight, &plan.pricing)?;
+                    let quantity = evidence.2;
+                    let step = evidence.4;
+                    let reason = evidence.8;
+                    projection.push((*weight, evidence));
+                    if let Some((code, message)) = plan.session.take() {
+                        rejected.push((plan.symbol, quantity, code, message, true));
+                        continue;
+                    }
+                    let Some(target) = quantity else {
+                        rejected.push((
+                            plan.symbol,
+                            None,
+                            reason.to_string(),
+                            "目标数量不符合交易条件".to_owned(),
+                            plan.pricing.1 == "quantity",
+                        ));
+                        continue;
+                    };
+                    let rules = &mut plan.rules;
+                    rules.clear = self.clearing || *risk;
+                    rules.stock = plan.pricing.0 == "gm"
+                        && [".SH", ".SZ", ".BJ"]
+                            .iter()
+                            .any(|s| plan.symbol.ends_with(s));
+                    if rules.stock && (target < 0. || book.net(&plan.symbol)? < 0.) {
+                        rejected.push((
+                            plan.symbol,
+                            Some(target),
+                            "COMMON.POSITION.UNCONFIRMED".into(),
+                            "股票多头账户不能持有或建立空仓".into(),
+                            true,
+                        ));
+                        continue;
+                    }
+                    rules.protect &= rules.offset && !rules.clear;
+                    rules.step = if rules.offset || rules.stock {
+                        Some(1.)
+                    } else {
+                        step
+                    };
+                    rules.min_quantity = if rules.offset { None } else { plan.pricing.6 };
+                    // 审计证据会折算计价币，发送校验必须与委托价格使用同一原币。
+                    rules.min_notional = plan.pricing.7.unwrap_or(0.);
+                    sized.push((plan, target));
+                }
+                if !inputs.is_empty() {
+                    return Err(invalid("换算结果缺少本阶段品种"));
+                }
+                self.load_plans(book, sized, rejected, opening)?;
                 if opening {
                     self.stage = Stage::Open;
                 } else if self.replan {
@@ -258,12 +320,11 @@ impl Driver {
             Action::Stop(..) => self.stage = Stage::Finish,
             _ => return Err(invalid("未知账户操作")),
         }
-        Ok(())
+        Ok(projection)
     }
 
     fn settle(&mut self, book: &mut Resident) {
-        let names = self.jobs.iter().map(|j| j.symbol.clone()).collect();
-        book.finish_phase(names, self.refresh_error.is_some());
+        book.finish_phase(self.refresh_error.is_some());
         if !self.jobs.iter().any(|j| j.queue == Queue::Open) {
             self.stage = Stage::Finish;
             return;
@@ -305,7 +366,7 @@ impl Driver {
             if symbols.is_empty() {
                 return Ok(false);
             }
-            self.issue(Action::Subscribe(symbols), batch);
+            self.issue(book, Action::Subscribe(symbols), batch);
             return Ok(true);
         }
         let active = self
@@ -337,16 +398,14 @@ impl Driver {
                     continue;
                 }
                 capacity -= 1;
-                self.serial += 1;
-                job.launch(book, self.serial, now, batch)?;
+                job.launch(book, now, batch)?;
                 continue;
             }
-            if job.progress(book, now, self.persist, &mut self.serial, batch)? {
+            if job.progress(book, now, self.persist, batch)? {
                 if job.managed() && job.error.is_none() && !job.resting {
                     match book.futures_step(&job.symbol, true) {
                         Ok(Some(_)) => {
-                            self.serial += 1;
-                            job.launch(book, self.serial, now, batch)?;
+                            job.launch(book, now, batch)?;
                             continue;
                         }
                         Err(e) => {
@@ -365,8 +424,7 @@ impl Driver {
                         .position_quantities(&job.symbol)
                         .is_ok_and(|p| p.2 == 0. && p.1 > 0.)
                 {
-                    self.serial += 1;
-                    job.launch(book, self.serial, now, batch)?;
+                    job.launch(book, now, batch)?;
                     continue;
                 }
                 capacity += 1;
@@ -399,7 +457,7 @@ impl Driver {
                 Stage::Sweep => self.sweep(book, &mut batch)?,
                 Stage::Review => {
                     if self.previous {
-                        self.issue(Action::Review, &mut batch);
+                        self.issue(book, Action::Review, &mut batch);
                     } else if book.settle_cancel()? {
                         self.replan = true;
                         self.stage = Stage::Replan;
@@ -424,14 +482,14 @@ impl Driver {
                 Stage::Checkpoint => {
                     let evidence = book.checkpoint_positions();
                     if self.persist && !evidence.is_empty() {
-                        self.issue(Action::Checkpoint(evidence), &mut batch);
+                        self.issue(book, Action::Checkpoint(evidence), &mut batch);
                     } else {
                         self.stage = Stage::Refresh;
                     }
                 }
                 Stage::Refresh => {
                     if book.settled() {
-                        self.issue(Action::RefreshCash, &mut batch);
+                        self.issue(book, Action::RefreshCash, &mut batch);
                     } else {
                         self.refresh_error = Some(Failure::blocked(
                             "COMMON.POSITION.UNCONFIRMED",
@@ -452,7 +510,7 @@ impl Driver {
                     } else {
                         Action::Stop(false, vec![])
                     };
-                    self.issue(command, &mut batch);
+                    self.issue(book, command, &mut batch);
                 }
                 Stage::Finish => {
                     batch.finished = true;
@@ -478,17 +536,17 @@ impl Job {
             if book.futures_step(symbol, false)?.is_none() {
                 self.queue = Queue::Finished;
             }
-        } else if matches!(self.queue, Queue::Reduce(_)) && !self.rules.clear {
+        } else if matches!(self.queue, Queue::Reduce(_)) && !(self.rules.dual && self.rules.clear) {
             match book.reduction(symbol, target)? {
-                (_, Some(executable), _) => book.begin_phase(symbol.clone(), executable)?,
-                (_, None, "done") => {
+                "send" => {}
+                "done" => {
                     self.queue = if self.queue == Queue::Reduce(true) {
                         Queue::Open
                     } else {
                         Queue::Finished
                     }
                 }
-                (_, None, "frozen") => self.fail(Failure::blocked(
+                "frozen" => self.fail(Failure::blocked(
                     "COMMON.NO_AVAILABLE_POSITION",
                     "当前可平数量为 0，跳过平仓",
                 )),
@@ -498,18 +556,13 @@ impl Job {
                 )),
             }
         } else {
-            book.begin_phase(symbol.clone(), target)?;
+            book.begin_phase(symbol, target);
         }
         Ok(())
     }
 
-    fn launch(
-        &mut self,
-        book: &Resident,
-        id: u64,
-        now: f64,
-        batch: &mut Batch,
-    ) -> LedgerResult<()> {
+    fn launch(&mut self, book: &mut Resident, now: f64, batch: &mut Batch) -> LedgerResult<()> {
+        let id = book.ticket();
         let (start, long, short, ..) = book.position_quantities(&self.symbol)?;
         let target = if self.rules.dual && self.rules.clear && short > 0. {
             long

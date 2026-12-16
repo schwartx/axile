@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Callable
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import partial
 from math import inf
@@ -179,10 +180,10 @@ class AlgorithmContext:
         self.rules = feed.rules
         self.memory = memory
         self.tick_size = feed.tick
-        self.clearing = pump.clearing
         self._deadline = pump.book.engine_deadline(pump.run)
-        self.initial, self.target, self.start, self.buy, self.closing = self._view()[1]
-        self._evidence: UnifiedPriceData | None = None
+        self.initial, self.target, self.start, self.buy, self.closing, self.clearing = self._view()[1]
+        # 并发任务各自沿用作出决策时的原始行情，不能用别的协程的新帧刷新旧报价。
+        self._evidence: ContextVar[UnifiedPriceData | None] = ContextVar("quote", default=None)
 
     def _view(self) -> tuple:
         return self._pump.book.strategy_position(self._pump.run, self._leg)
@@ -256,7 +257,7 @@ class AlgorithmContext:
     def quote(self) -> Quote:
         """读取最新行情，缺失或无效时拒绝用其报价。"""
         data = self._feed.latest()
-        self._evidence = data
+        self._evidence.set(data)
         return Quote(data)
 
     @property
@@ -266,7 +267,7 @@ class AlgorithmContext:
         return self._view()[3]
 
     async def _watch(self, kind: str, index: int, timeout: float | None) -> tuple:
-        deadline = None if timeout is None else self.now + max(0.0, timeout)
+        deadline = None if timeout is None else self.now + timeout
         ident = self._feed.watch(kind, index, deadline)
         return await self._pump.suspend(ident, self._leg)
 
@@ -296,13 +297,14 @@ class AlgorithmContext:
             while True:
                 if not queue:
                     await self._pump.suspend(self._feed.watch("quote", 0, None, queue), self._leg)
-                self._evidence = queue.popleft()
-                yield Quote(self._evidence)
+                data = queue.popleft()
+                self._evidence.set(data)
+                yield Quote(data)
 
     async def next_market_trade(self, timeout: float | None = None) -> MarketTrade | None:
         """逐条读取订阅后收到的市场成交，仅限提供成交流的渠道。"""
         queue = self._feed.market_trades()
-        deadline = None if timeout is None else self.now + max(0.0, timeout)
+        deadline = None if timeout is None else self.now + timeout
         while not queue:
             ticket = self._feed.watch("market", 0, deadline, queue)
             result, _, _ = await self._pump.suspend(ticket, self._leg)
@@ -322,10 +324,10 @@ class AlgorithmContext:
     ) -> int:
         quote = None
         if kind != "cancel":
-            if self._evidence is None:
-                self._evidence = self._feed.latest()
-            quote = self._evidence
-            self._evidence = None
+            quote = self._evidence.get()
+            if quote is None:
+                quote = self._feed.latest()
+            self._evidence.set(None)
             if market:
                 price = quote.last_price
         ident = self._pump.book.request(

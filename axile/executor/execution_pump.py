@@ -18,6 +18,7 @@ from axile.executor.market_data_validation import MarketDataUnavailableError
 from axile.executor.models.unified_price import UnifiedPriceData
 from axile.executor.order_cancellation import CancelNotAllowedError
 from axile.executor.termination import ExecutionTerminated
+from axile.server._native import _simulation
 
 if TYPE_CHECKING:
     from axile.executor.execution_venue import ExecutionVenue
@@ -29,6 +30,8 @@ def failure(exc: Exception) -> Failure:
     """区分本地阻断、柜台明确拒绝及未知结果。"""
     if isinstance(exc, ExecutionError):
         return exc.code, str(exc), exc.blocked
+    if isinstance(exc, _simulation.LedgerCommandError):
+        return "COMMON.POSITION.UNCONFIRMED", str(exc), True
     if isinstance(exc, CancelNotAllowedError):
         return "COMMON.CANCEL.RESTRICTED", exc.execution_error, True
     if isinstance(exc, MarketDataUnavailableError):
@@ -94,8 +97,13 @@ class Feed:
     def observe_quotes(self) -> None:
         """按品种订阅盘口，接入期间只注册一次。"""
         if not self._observing:
+            self._require_active()
             self.pump.venue.owner.register_price_callback_for_symbol(self._quote, self.symbol)
             self._observing = True
+
+    def _require_active(self) -> None:
+        if self.pump.venue.feeds.get(self.leg) is not self:
+            raise RuntimeError("策略已退出")
 
     def observe_volume(self) -> None:
         """从当前订阅点开始统计增量成交量。"""
@@ -110,6 +118,7 @@ class Feed:
 
     def latest(self) -> UnifiedPriceData:
         """读取最新帧，下一次有新数据才重新通知账本。"""
+        self._require_active()
         if self.pump.venue.virtual and not self._observing:
             self.data = self.pump.venue.owner.get_market_data([self.symbol]).get(self.symbol)
         with self._lock:
@@ -135,6 +144,7 @@ class Feed:
     def market_trades(self) -> deque[MarketTrade]:
         """按需订阅市场逐笔，未提供该能力的渠道会报错。"""
         if self._market is None:
+            self._require_active()
             subscribe = getattr(self.pump.venue.owner, "register_market_trade_callback_for_symbol", None)
             if subscribe is None:
                 raise NotImplementedError("该渠道不提供逐笔市场成交")
@@ -154,10 +164,9 @@ class Feed:
 class ExecutionPump:
     """单账户单循环。注册 Future 和领取完成批次均发生在宿主循环内。"""
 
-    def __init__(self, venue: ExecutionVenue, run: str, clearing: bool):
+    def __init__(self, venue: ExecutionVenue, run: str):
         self.venue = venue
         self.run = run
-        self.clearing = clearing
         self.book = venue.owner.ledger
         self.now = venue.clock.monotonic
         self._waiting: dict[int, tuple[int, asyncio.Future[tuple]]] = {}
@@ -254,7 +263,9 @@ class ExecutionPump:
             self.venue.owner.logger.exception("执行操作 {} {} 失败", cmd.symbol, cmd.kind)
         if self.book.execution != self.run:
             self.venue.owner.handle_termination_checkpoint(cmd.symbol)
-        self.book.respond(self.run, cmd, reply, self.now())
+        projections = self.book.respond(self.run, cmd, reply, self.now())
+        if projections:
+            self.venue.record_sizing(reply[2], projections)
 
     def _finished(self, task: asyncio.Task) -> None:
         self._tasks.discard(task)

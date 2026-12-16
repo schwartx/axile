@@ -39,6 +39,7 @@ from axile.executor.models.unified_price import UnifiedPriceData
 from axile.executor.order_submission_context import get_order_submission_context, get_order_submission_validator
 from axile.executor.order_terminal_audit import OrderTerminalAudit
 from axile.executor.order_volume_limits import user_max_single_order_size
+from axile.executor.pricing import Pricing
 from axile.executor.session_closed import COMMON_SESSION_CLOSED, SESSION_CLOSED_MESSAGE
 from axile.executor.termination_cleanup import cleanup_timeout
 from axile.executor.tq import replay
@@ -814,80 +815,27 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
         return tick if tick > 0 else None
 
     @override
-    def _calculate_quantity_without_market_data(
-        self, target: float, assets: UnifiedAccountAssets, trade_rule: dict[str, object], *, symbol: str
-    ) -> TargetSizingDecision | None:
-        if not float(target).is_integer():
-            return None
-        return self._build_lot_sizing(target, 0.0, 0.0, assets, symbol=symbol, mode="quantity")
-
-    @override
-    def _price_quantity_from_reference(
-        self, target: float, quote: UnifiedPriceData, assets: UnifiedAccountAssets, trade_rule: dict[str, object]
-    ) -> TargetSizingDecision:
-        return self._build_lot_sizing(
-            target,
-            quote.last_price,
-            quote.extra.get("volume_multiple", 0),
-            assets,
-            symbol=quote.symbol,
-            mode="quantity",
-        )
-
-    def _build_lot_sizing(
-        self, raw: float, price: float, multiplier: float, assets: UnifiedAccountAssets, *, symbol: str, mode: str
-    ) -> TargetSizingDecision:
-        return self._size_target("tq", symbol, raw, mode, assets, price, multiple=multiplier, step=1.0)
-
-    @override
-    def _calculate_generic_sizing(
-        self,
-        weight: float,
-        price: float,
-        account_assets: UnifiedAccountAssets,
-        trade_rule: dict[str, object],
-        *,
-        symbol: str | None = None,
-    ) -> TargetSizingDecision:
-        """按天勤合约规格生成整数手目标及换算证据."""
-        sizing_mode = str(trade_rule.get("sizing_mode", "weight"))
-        if sizing_mode in {"lots", "quantity"}:
-            quote = self._quote_snapshot(symbol) if symbol and sizing_mode == "quantity" else {}
-            return self._build_lot_sizing(
-                weight,
-                price,
-                cast(float, quote.get("volume_multiple", 0)),
-                account_assets,
-                symbol=symbol or "",
-                mode=sizing_mode,
-            )
-        if not symbol or price <= 0:
-            return TargetSizingDecision(
-                symbol=symbol or "",
-                status=TargetSizingStatus.UNAVAILABLE,
-                reason_code="COMMON.SIZING.INVALID_PRICE",
-                account_weight=weight,
-                equity=account_assets.total_asset,
-                reference_price=price,
-            )
-        native = self._quote_snapshot(symbol).get("volume_multiple", 0)
-        fallback = trade_rule.get("contract_multiplier", 0)
+    def sizing_inputs(
+        self, symbol: str, weight: float, price: float, assets: UnifiedAccountAssets, rule: dict[str, object]
+    ) -> Pricing | TargetSizingDecision:
+        """天勤只提供乘数，手数取整和权益由常驻账本处理。"""
+        mode = str(rule.get("sizing_mode", "weight"))
+        native = self._quote_snapshot(symbol).get("volume_multiple", 0) if price and mode != "lots" else 0
+        configured = rule.get("contract_multiplier", 0) if mode == "weight" else 0
         try:
-            multiplier = float(native or fallback or 0)
+            multiplier = float(native or configured or 0)
         except (TypeError, ValueError):
             multiplier = 0
-        if multiplier <= 0:
+        if weight and mode == "weight" and (price <= 0 or multiplier <= 0):
             return TargetSizingDecision(
                 symbol=symbol,
                 status=TargetSizingStatus.UNAVAILABLE,
-                reason_code="COMMON.SIZING.MISSING_UNIT_MULTIPLIER",
+                reason_code="COMMON.SIZING.INVALID_PRICE" if price <= 0 else "COMMON.SIZING.MISSING_UNIT_MULTIPLIER",
                 account_weight=weight,
-                equity=account_assets.total_asset,
+                equity=assets.total_asset,
                 reference_price=price,
             )
-        return self._size_target(
-            "tq", symbol, weight, sizing_mode, account_assets, price, multiple=multiplier, step=1.0
-        )
+        return Pricing("tq", mode, price, multiplier, step=1.0)
 
     @override
     def initialize_websocket(self, symbols: list[str] | None = None) -> None:

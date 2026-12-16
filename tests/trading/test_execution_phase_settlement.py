@@ -1,10 +1,12 @@
 """复用已有账户查询统一阶段与收尾结果，保持各渠道正常调度路径。"""
 
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import Mock
 
 import pytest
 
 from axile.common.trade_channel import TradeChannel
+from axile.executor.account_orders import LedgerAdapter
 from axile.executor.constants.order_status import OrderStatus
 from axile.executor.execution_engine import ExecutionEngine
 from axile.executor.models.execution_result import ExecutionStatus
@@ -12,6 +14,7 @@ from axile.executor.models.unified_account_assets import PositionDirection
 from axile.executor.models.unified_input import UnifiedStandardInput
 from axile.executor.models.unified_order import TradeRecord, UnifiedOrder
 from axile.executor.order_submission_context import validate_order_submission
+from axile.server._native._simulation import LedgerCommandError
 from tests.support.algorithm_fakes import ClockStub
 from tests.trading.test_base_executor_symbol_dispatch import _assets, _TestExecutor
 
@@ -25,6 +28,22 @@ def assets(sell=500):
 
 def sell_order(filled=0, status=OrderStatus.PENDING, volume=400, order_id=SELL):
     return UnifiedOrder.create(order_id, SELL, "SELL", "LIMIT", volume, 100, status=status, filled_volume=filled)
+
+
+def reject_expired_commands(book):
+    for _ in range(2_000):
+        pytest.raises(LedgerCommandError, book.check_command, "expired", 1, 1, 0)
+
+
+def test_command_rejection_cannot_starve_broker_reports():
+    """错误转换在账本借用期释放 GIL 时，并发到达的成交回报会因借用冲突而丢失。"""
+    book = LedgerAdapter()
+    order = sell_order(status=OrderStatus.FILLED, filled=400)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        rejection = pool.submit(reject_expired_commands, book.ledger)
+        assert all(map(book.apply, [order] * 500))
+        rejection.result()
+    assert book.terminal_order(SELL, SELL).filled_volume == 400
 
 
 def engine(snapshots):

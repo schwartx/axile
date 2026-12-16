@@ -7,7 +7,7 @@ use crate::session::Ownership;
 
 pub type PositionView = (
     Option<PositionQuantities>,
-    (f64, f64, f64, bool, bool),
+    (f64, f64, f64, bool, bool, bool),
     (f64, f64, f64, f64, bool),
     f64,
 );
@@ -238,7 +238,7 @@ impl Resident {
             if let Condition::Order(h, _) = condition {
                 book.order_view(leg, h, false)?;
             }
-            let ticket = d.ticket();
+            let ticket = book.ticket();
             let job = d.job_mut(leg)?;
             if job.leg.returned || deadline.is_some_and(|v| !v.is_finite()) {
                 return Err(invalid("等待请求无效"));
@@ -309,9 +309,12 @@ impl Resident {
         deadline: Option<f64>,
     ) -> LedgerResult<u64> {
         self.with_driver(run, |d, book| {
-            let ticket = d.ticket();
+            let ticket = book.ticket();
             if d.stop.is_some() {
                 return Err(runtime("执行正在终止"));
+            }
+            if deadline.is_some_and(|t| !t.is_finite()) {
+                return Err(invalid("操作截止时间无效"));
             }
             let deadline = deadline
                 .unwrap_or(f64::INFINITY)
@@ -323,6 +326,9 @@ impl Resident {
             }
             if let Intent::Cancel(h) | Intent::Replace(h, _) = intent {
                 book.order_view(leg, h, false)?;
+                if job.leg.leave.get(&h) == Some(&LeaveOrder::CancelUnconfirmed) {
+                    return Err(runtime("撤单尚未核清，禁止重复撤单和替换"));
+                }
             }
             if !matches!(intent, Intent::Cancel(_)) {
                 if let Some(e) = job.error.as_ref() {
@@ -368,6 +374,29 @@ impl Job {
             p.0 > 0.
         }
     }
+    fn orderable(&self, quantity: f64, position: PositionQuantities) -> LedgerResult<f64> {
+        let mut qty = match self.rules.step {
+            Some(step) => crate::sizing::quantize(quantity, step)?,
+            None => quantity,
+        };
+        if self.rules.stock {
+            if let Some(max) = self.rules.limit.1 {
+                qty = qty.min(max as f64);
+            }
+            // 零股只允许卖清可用的全部多仓。科创板够起点后按一股递增。
+            if !self.leg.buy && qty == position.1 && qty == position.3 {
+                return Ok(qty);
+            }
+            if self.symbol.ends_with(".SH")
+                && (self.symbol.starts_with("688") || self.symbol.starts_with("689"))
+            {
+                return Ok(if qty >= 200. { qty } else { 0. });
+            }
+            qty -= qty % 100.;
+        }
+        Ok(qty)
+    }
+
     fn view(&self, book: &Resident) -> LedgerResult<PositionView> {
         let leg = &self.leg;
         let target = self.target(book);
@@ -389,7 +418,9 @@ impl Job {
             }
         }
         if let Some(order) = book.session.execution.symbols[&self.symbol].reservation {
-            pending += order.qty;
+            if order.state != crate::execution::SendState::Registered {
+                pending += order.qty;
+            }
             terminal = false;
         }
         let remaining = ((target - leg.start).abs() - filled).max(0.);
@@ -402,6 +433,7 @@ impl Job {
                     leg.started,
                     leg.buy,
                     (target - leg.start) * leg.start < 0.,
+                    self.rules.clear,
                 ),
                 (filled, pending, remaining, 0., false),
                 leg.market_volume,
@@ -413,13 +445,18 @@ impl Job {
         if closing {
             available = available.min(if leg.buy { p.4 } else { p.3 });
         }
-        if let Some(step) = self.rules.step {
-            available = crate::sizing::quantize(available, step)?;
-        }
+        available = self.orderable(available, p)?;
         let finished = terminal && same(target, p.0) && same(remaining, 0.);
         Ok((
             Some(p),
-            (leg.start, target, leg.started, leg.buy, closing),
+            (
+                leg.start,
+                target,
+                leg.started,
+                leg.buy,
+                closing,
+                self.rules.clear,
+            ),
             (filled, pending, remaining, available, finished),
             leg.market_volume,
         ))
@@ -519,11 +556,14 @@ impl Job {
             }
             price = aligned;
         }
-        let (_, (_, _, _, buy, closing), (_, _, _, available, _), _) = self.view(book)?;
-        let mut left = requested.unwrap_or(available).min(available);
-        if let Some(step) = self.rules.step {
-            left = crate::sizing::quantize(left, step)?;
-        }
+        let (position, (_, _, _, buy, closing, _), (_, _, _, available, _), _) = self.view(book)?;
+        let left = match requested {
+            Some(qty) if qty < available => self.orderable(
+                qty,
+                position.ok_or_else(|| Failure::failed("无法确认委托持仓"))?,
+            )?,
+            _ => available,
+        };
         if left <= 0. && available > 0. {
             return Err(Failure::blocked(
                 "COMMON.SIZING.BELOW_MIN_QUANTITY",
@@ -555,30 +595,37 @@ impl Job {
             .rules
             .dual
             .then_some(if buy == closing { "SHORT" } else { "LONG" });
-        for (parent, amount) in limits {
-            let mut qty = amount.min(left);
-            if let Some(step) = self.rules.step {
-                qty = crate::sizing::quantize(qty, step)?;
-            }
-            if qty <= 0. {
-                continue;
-            }
-            let mut decision = None;
-            let legs = if closing && self.rules.offset {
-                let p = self
-                    .rules
-                    .close
-                    .as_ref()
-                    .ok_or_else(|| Failure::failed("缺少交易所平仓规则"))?;
-                let close = crate::futures::plan_close(book, &self.symbol, !buy, qty, p)
-                    .map_err(Failure::failed)?;
-                let parts = close.3.clone();
-                decision = Some(close);
-                parts
-            } else {
-                vec![(qty, if closing { "close" } else { "open" })]
-            };
-            for (volume, offset) in legs {
+        let total = left.min(limits.iter().map(|(_, q)| q).sum());
+        if total <= 0. {
+            return Ok(pieces);
+        }
+        // 所有原单共享同一批今昨仓，先按总可补量规划一次，再按原单额度切分。
+        let mut decision = if closing && self.rules.offset {
+            let p = self
+                .rules
+                .close
+                .as_ref()
+                .ok_or_else(|| Failure::failed("缺少交易所平仓规则"))?;
+            Some(
+                crate::futures::plan_close(book, &self.symbol, !buy, total, p)
+                    .map_err(Failure::failed)?,
+            )
+        } else {
+            None
+        };
+        let mut legs = match &decision {
+            Some(close) => close.3.clone(),
+            None => vec![(total, if closing { "close" } else { "open" })],
+        };
+        for (parent, mut amount) in limits {
+            for (capacity, offset) in &mut legs {
+                let mut volume = amount.min(*capacity);
+                if let Some(step) = self.rules.step {
+                    volume = crate::sizing::quantize(volume, step)?;
+                }
+                if volume <= 0. {
+                    continue;
+                }
                 for quantity in chunks(volume, bounds)? {
                     if self
                         .rules
@@ -603,34 +650,39 @@ impl Job {
                         price: if market { 0. } else { price },
                         offset,
                         side,
-                        reduce_only: closing && self.rules.reduce_only,
+                        reduce_only: closing && self.rules.dual,
                         parent: parent.clone(),
                         decision: decision.take(),
                         intent: op.ticket,
                         handle,
                     });
-                    left -= quantity;
+                    amount -= quantity;
+                    *capacity -= quantity;
                 }
             }
         }
         Ok(pieces)
     }
 
-    fn send(&mut self, action: Action, serial: &mut u64, batch: &mut Batch) {
-        *serial += 1;
-        self.pending = Some(*serial);
+    fn send(&mut self, action: Action, book: &mut Resident, batch: &mut Batch) -> LedgerResult<()> {
+        let ticket = book.ticket();
+        if let Action::Submit(piece) = &action {
+            book.reserve(&self.symbol, piece, ticket)?;
+        }
+        self.pending = Some(ticket);
         batch.commands.push(Command {
-            ticket: *serial,
+            ticket,
             leg: self.leg.id,
             symbol: self.symbol.clone(),
             action,
         });
+        Ok(())
     }
 
     // 同一品种发送串行。旧单的柜台累计成交与逐笔成交相符之前，不产生替换请求。
     fn step(
         &mut self,
-        book: &Resident,
+        book: &mut Resident,
         op: &mut Operation,
         now: f64,
         batch: &mut Batch,
@@ -638,6 +690,14 @@ impl Job {
         if op.pieces.as_ref().is_some_and(VecDeque::is_empty) {
             op.result = Some(Ok("sent"));
             return Ok(None);
+        }
+        // 意图可在前一笔撤单或审计失败前入队，出队时仍须服从失败状态。
+        if let Some(error) = &self.error {
+            if !op.cancel()
+                || self.leg.leave.get(&op.handle()) == Some(&LeaveOrder::CancelUnconfirmed)
+            {
+                return Err(error.clone());
+            }
         }
         if now >= op.deadline {
             return Err(if !op.cancels.is_empty() {
@@ -710,7 +770,9 @@ impl Job {
                 ));
             }
             if request.3 {
-                self.leg.keep.insert(op.handle());
+                self.leg.leave.insert(op.handle(), LeaveOrder::Retain);
+            } else {
+                self.leg.leave.remove(&op.handle());
             }
             op.pieces = Some(pieces);
         }
@@ -718,7 +780,6 @@ impl Job {
         if !book.readable(Some(&self.symbol)) && self.repair_action(book).is_some() {
             return Ok(self.repair(book, now, batch));
         }
-        book.check_submission(&self.symbol)?;
         let piece = pieces.pop_front().unwrap();
         op.replacing = piece.parent.clone();
         Ok(Some(Action::Submit(piece)))
@@ -735,7 +796,6 @@ impl Job {
             Action::SaveOrders(_, updates) => {
                 if let Some(f) = reply.failure {
                     self.persist_failed = true;
-                    self.leg.keep.clear();
                     self.error.get_or_insert(f);
                 } else {
                     for (revision, row) in updates {
@@ -766,10 +826,14 @@ impl Job {
             .front_mut()
             .ok_or_else(|| runtime("意图已结束"))?;
         if let Some(mut f) = reply.failure {
+            // 行情或限频可在进入渠道发送窗口之前阻断，已分配的排队占用也必须释放。
+            if matches!(action, Action::Submit(_)) {
+                if let Some(r) = book.session.execution.symbols[&self.symbol].reservation {
+                    book.fail_send(&self.symbol, r.token, false)?;
+                }
+            }
             if matches!(action, Action::Cancel(_)) {
                 if f.code == "COMMON.CANCEL.RESTRICTED" {
-                    self.leg.keep.insert(op.handle());
-                    self.error.get_or_insert(f.clone());
                     op.result = Some(Err(f));
                 } else {
                     op.next_check = now;
@@ -897,20 +961,18 @@ impl Job {
 
     pub(super) fn progress(
         &mut self,
-        book: &Resident,
+        book: &mut Resident,
         now: f64,
         persist: bool,
-        serial: &mut u64,
         batch: &mut Batch,
     ) -> LedgerResult<bool> {
         if persist && !self.persist_failed {
             if let Some(action) = self.checkpoint(book) {
-                self.send(action, serial, batch);
+                self.send(action, book, batch)?;
                 return Ok(false);
             }
         }
         if book.account.invalid && self.error.is_none() {
-            self.leg.keep.clear();
             self.error = Some(Failure::blocked(
                 "COMMON.POSITION.UNCONFIRMED",
                 "委托或成交需要重新核对，已阻断新单并收回本腿挂单",
@@ -921,11 +983,13 @@ impl Job {
             if let Some(mut op) = self.leg.operations.pop_front() {
                 if op.result.is_none() {
                     match self.step(book, &mut op, now, batch) {
-                        Ok(Some(action)) => {
-                            self.leg.operations.push_front(op);
-                            self.send(action, serial, batch);
-                            return Ok(false);
-                        }
+                        Ok(Some(action)) => match self.send(action, book, batch) {
+                            Ok(()) => {
+                                self.leg.operations.push_front(op);
+                                return Ok(false);
+                            }
+                            Err(error) => op.result = Some(Err(error.into())),
+                        },
                         Err(f) => op.result = Some(Err(f)),
                         _ => {}
                     }
@@ -937,7 +1001,7 @@ impl Job {
                 match result {
                     Ok("withdrawn") => {
                         let handle = op.handle();
-                        self.leg.keep.remove(&handle);
+                        self.leg.leave.remove(&handle);
                         if op.pieces.is_some() || !op.cancels.is_empty() {
                             let mut cancel = Operation::new(0, Intent::Cancel(handle), now + 10.);
                             cancel.cancels = op.cancels;
@@ -946,8 +1010,10 @@ impl Job {
                     }
                     Ok(status) => batch.resolve(op.ticket, status, op.handle()),
                     Err(f) => {
-                        if op.cancel() || !op.cancels.is_empty() {
-                            self.leg.keep.insert(op.handle());
+                        if op.pieces.is_none() && (op.ticket == 0 || !op.cancels.is_empty()) {
+                            self.leg
+                                .leave
+                                .insert(op.handle(), LeaveOrder::CancelUnconfirmed);
                             self.error.get_or_insert(f.clone());
                         }
                         batch.reject(op.ticket, f);
@@ -957,7 +1023,7 @@ impl Job {
             }
             if !self.leg.returned && !book.account.invalid {
                 if let Some(action) = self.repair(book, now, batch) {
-                    self.send(action, serial, batch);
+                    self.send(action, book, batch)?;
                 }
                 return Ok(false);
             }
@@ -967,11 +1033,13 @@ impl Job {
                 if order.terminal() && order.aligned() {
                     continue;
                 }
-                if self.leg.keep.contains(&owner.handle) {
-                    self.resting = true;
-                } else {
-                    cancel = Some(owner.handle);
-                    break;
+                match self.leg.leave.get(&owner.handle) {
+                    Some(LeaveOrder::CancelUnconfirmed) => continue,
+                    Some(LeaveOrder::Retain) if self.error.is_none() => self.resting = true,
+                    _ => {
+                        cancel = Some(owner.handle);
+                        break;
+                    }
                 }
             }
             if let Some(handle) = cancel {

@@ -11,9 +11,21 @@ struct Side {
     qty: f64,
     today: f64,
     frozen: f64,
+    frozen_today: f64,
+    frozen_yesterday: f64,
 }
 
 impl Side {
+    fn available_split(&self) -> Result<(f64, f64), &'static str> {
+        let today = self.today - self.frozen_today;
+        let yesterday = self.qty - self.today - self.frozen_yesterday;
+        if self.frozen != self.frozen_today + self.frozen_yesterday || today < 0. || yesterday < 0.
+        {
+            return Err("冻结量无法与今昨平仓委托核对");
+        }
+        Ok((today, yesterday))
+    }
+
     fn check_close_volume(&self, volume: f64) -> Result<(), &'static str> {
         if volume > self.qty - self.frozen {
             return Err("平仓量超过可用持仓");
@@ -63,6 +75,27 @@ impl Account {
             side.qty += p.qty;
             side.today += today;
             side.frozen += frozen;
+        }
+        if result.long.frozen > 0. || result.short.frozen > 0. {
+            for ((s, _), entity) in &self.orders {
+                if s != symbol {
+                    continue;
+                }
+                let order = entity.read();
+                let (Some(sign), Some(today)) = (order.close, order.close_today) else {
+                    continue;
+                };
+                let side = if sign > 0 {
+                    &mut result.long
+                } else {
+                    &mut result.short
+                };
+                if today {
+                    side.frozen_today += order.frozen();
+                } else {
+                    side.frozen_yesterday += order.frozen();
+                }
+            }
         }
         Ok(result)
     }
@@ -138,11 +171,8 @@ impl FuturesPosition {
 
     pub fn validate_split(&self, sell: bool, volume: f64, today: bool) -> Result<(), &'static str> {
         let side = self.closing(sell);
-        let available = if today {
-            side.today
-        } else {
-            side.qty - side.today
-        };
+        let (td, yd) = side.available_split()?;
+        let available = if today { td } else { yd };
         if volume > available {
             return Err("今昨仓已变化，需重新规划平仓");
         }
@@ -156,14 +186,9 @@ impl FuturesPosition {
         today_first: bool,
     ) -> Result<Vec<CloseLeg>, &'static str> {
         let side = self.closing(sell);
-        if side.frozen > 0. {
-            return Err("持仓存在冻结量，无法安全分配今昨平仓");
-        }
         side.check_close_volume(volume)?;
-        let mut candidates = [
-            (side.qty - side.today, "close_yesterday"),
-            (side.today, "close_today"),
-        ];
+        let (td, yd) = side.available_split()?;
+        let mut candidates = [(yd, "close_yesterday"), (td, "close_today")];
         if today_first {
             candidates.reverse();
         }

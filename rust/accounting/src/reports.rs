@@ -239,6 +239,7 @@ impl Account {
         key: &OrderKey,
         order: Order,
         submitted: bool,
+        close: Option<i8>,
     ) -> bool {
         let native = self.orders.contains_key(key);
         let entity = self.entity(key);
@@ -250,6 +251,10 @@ impl Account {
         }
         o.reported = submitted && !native && order.fields.4 == "已报";
         o.update(order);
+        o.close = close;
+        if let (Some(live), Some(sign)) = (&mut self.live, close) {
+            live.freeze(&key.0, sign, o.frozen());
+        }
         true
     }
 

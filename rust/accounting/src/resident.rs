@@ -315,15 +315,17 @@ impl Resident {
         let run = &mut self.session.execution;
         if run.id.is_some() {
             run.unclaimed.remove(&key);
-            let phase = run.symbols.get(&key.0).map_or(0, |task| task.phase);
-            let seq = run.owned.len();
+            let seq = run
+                .symbols
+                .get(&key.0)
+                .and_then(|s| s.reservation)
+                .map_or(run.owned.len() as u64, |r| r.token);
             let (leg, handle, parent) = run
                 .driver
                 .as_ref()
                 .and_then(|d| d.submission(&key.0))
                 .unwrap_or_default();
             run.owned.entry(key).or_insert(session::Ownership {
-                phase,
                 seq,
                 leg,
                 handle,
@@ -333,13 +335,21 @@ impl Resident {
         }
     }
 
-    pub fn begin_send(&mut self, symbol: String, managed: bool) -> LedgerResult<Option<String>> {
+    pub fn begin_send(
+        &mut self,
+        symbol: String,
+        reservation: Option<u64>,
+    ) -> LedgerResult<Option<String>> {
         let Some(id) = self.session.execution.id.clone() else {
             return Ok(None);
         };
         self.require_run(Some(&id))?;
         if let Some(d) = self.session.execution.driver.as_ref() {
-            if !managed || d.submission(&symbol).is_none() {
+            if d.submission(&symbol).is_none()
+                || !self.session.execution.symbols[&symbol]
+                    .reservation
+                    .is_some_and(|r| Some(r.token) == reservation)
+            {
                 return Err(runtime("账户执行期间只允许当前执行命令下单"));
             }
         }
@@ -650,17 +660,6 @@ impl Resident {
         Ok((interrupted, accepted))
     }
 
-    pub fn report(
-        &mut self,
-        row: OrderRow,
-        closing: Option<bool>,
-        queried: bool,
-        submitted: bool,
-        sampled: String,
-    ) -> LedgerResult<(bool, bool)> {
-        self.accept_report(row, closing, queried, submitted, None, sampled)
-    }
-
     pub fn remember_metadata(&mut self, key: Key, data: String) {
         if self.session.metadata.get(&key) != Some(&data) {
             self.session.version += 1;
@@ -811,9 +810,18 @@ impl Resident {
                 .get_mut(&key.0)
                 .and_then(|s| s.reservation.as_mut())
             {
-                order.sending = false;
+                order.state = crate::execution::SendState::Reserved;
             }
             return false;
+        }
+        if let Some(r) = self
+            .session
+            .execution
+            .symbols
+            .get_mut(&key.0)
+            .and_then(|t| t.reservation.as_mut())
+        {
+            r.state = crate::execution::SendState::Registered;
         }
         self.register_submission(key);
         true

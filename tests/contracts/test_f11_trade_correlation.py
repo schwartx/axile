@@ -98,7 +98,7 @@ def test_bad_quote_blocks_sizing_and_submission(broker, ages, day, last):
     quote.timestamp -= exchange_age * 1000
     quote.extra.update(received_at=now - receive_age, trading_day=day)
     quote.last_price = last
-    assert executor._calculate_generic_sizing(0.5, 100, _assets(), {}, symbol="ag2612").status == "UNAVAILABLE"
+    assert executor.pricing("ag2612", 0.5, _assets(), quote, {}).status == "UNAVAILABLE"
     with pytest.raises(CtpRequestError, match="行情不可用于新单"):
         executor._validate_order_quote("ag2612", 100, td.THOST_FTDC_OPT_LimitPrice)
 

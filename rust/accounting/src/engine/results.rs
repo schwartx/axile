@@ -174,10 +174,9 @@ impl Resident {
             let task = self.session.execution.symbols.get(&job.symbol);
             let start = task.map(|t| t.baseline);
             let target = job.opening.or_else(|| task.and_then(|t| t.goal()));
-            let (net, _, outcome) = self.settlement(
+            let (net, outcome) = self.settlement(
                 &job.symbol,
                 &evidence,
-                false,
                 d.refresh_error.is_some() && self.account.settled(None),
             );
             let (expected, confirmed, terminal, progress, rejected, reached) = outcome;
@@ -204,11 +203,12 @@ impl Resident {
                 } else if !reached || job.opening.is_some() {
                     Some(Failure::blocked(
                         "COMMON.TARGET.NOT_REACHED",
-                        format!(
-                            "目标未完成，持仓 {:?}，目标 {:?}",
-                            expected.or(actual),
-                            target
-                        ),
+                        match (actual, target) {
+                            (Some(net), Some(goal)) => {
+                                format!("目标未完成，持仓 {net}，目标 {goal}")
+                            }
+                            _ => "目标未完成".to_owned(),
+                        },
                     ))
                 } else {
                     None

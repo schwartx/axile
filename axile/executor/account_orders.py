@@ -147,9 +147,9 @@ class LedgerAdapter:
         self.ledger.require_execution(execution)
 
     @contextmanager
-    def sending(self, symbol: str, managed: bool) -> Iterator[None]:
+    def sending(self, symbol: str, reservation: int | None) -> Iterator[None]:
         """标记渠道发送窗口，退出时处理尚未归属的回报。"""
-        execution = self.ledger.begin_send(symbol, managed)
+        execution = self.ledger.begin_send(symbol, reservation)
         try:
             yield
         finally:

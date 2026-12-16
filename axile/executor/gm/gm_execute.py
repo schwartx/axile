@@ -73,6 +73,7 @@ from axile.executor.order_cancellation import CancelNotAllowedError
 from axile.executor.order_submission_context import get_order_submission_context, get_order_submission_validator
 from axile.executor.order_terminal_audit import OrderTerminalAudit
 from axile.executor.position_attributes import native_position_attributes
+from axile.executor.pricing import Pricing
 from axile.executor.termination_cleanup import cleanup_timeout
 
 __all__ = [
@@ -1183,27 +1184,14 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
 
     # ==================== 重写父类方法 ====================
 
-    def _calculate_generic_sizing(
-        self,
-        weight: float,
-        price: float,
-        account_assets: UnifiedAccountAssets,
-        trade_rule: dict[str, Any],
-        *,
-        symbol: str | None = None,
-    ) -> TargetSizingDecision:
-        """按股票整手规则生成目标股数及换算证据."""
-        mode = "quantity" if trade_rule.get("sizing_mode") == "quantity" else "weight"
-        lot = trade_rule.get("一手数量", 100)
-        return self._size_target(
-            "gm",
-            symbol or "",
-            weight,
-            mode,
-            account_assets,
-            price,
-            step=float(lot) if isinstance(lot, int | float) else 100.0,
-        )
+    @override
+    def sizing_inputs(
+        self, symbol: str, weight: float, price: float, assets: UnifiedAccountAssets, rule: dict[str, object]
+    ) -> Pricing | TargetSizingDecision:
+        """从股票交易规则读取交易单位。"""
+        mode = "quantity" if rule.get("sizing_mode") == "quantity" else "weight"
+        lot = rule.get("一手数量", 100)
+        return Pricing("gm", mode, price, step=float(lot) if isinstance(lot, int | float) else 100.0)
 
     def _get_default_trade_rules_for_empty(self, _symbols: list[str]) -> dict[str, Any]:
         """获取清仓时的默认交易规则."""

@@ -76,6 +76,8 @@ class AbstractExecutorFacadeMixin:
         order_type: OrderType,
         volume: float,
         price: float = 0,
+        *,
+        _reservation: int | None = None,
         **kwargs: object,
     ) -> UnifiedOrder:
         """
@@ -103,22 +105,13 @@ class AbstractExecutorFacadeMixin:
         """
         executor = _executor(self)
         normalized_symbol = executor._normalize_symbol(symbol)
-        reservation = None
         validator = get_order_submission_validator()
-        with executor.account_orders.sending(normalized_symbol, validator is not None):
+        reservation = _reservation if validator is not None else None
+        with executor.account_orders.sending(normalized_symbol, reservation):
             try:
                 direction, order_type = normalize_order_enums(direction, order_type)
                 if validator is not None:
                     validator()
-                    side = kwargs.get("position_side")
-                    reservation = executor.ledger.reserve_submission(
-                        normalized_symbol,
-                        direction == OrderDirection.BUY,
-                        volume,
-                        str(kwargs.get("offset_flag", kwargs.get("offset", "open"))),
-                        getattr(side, "value", side),
-                        kwargs.get("reduce_only") is True,
-                    )
 
                     def at_send() -> None:
                         validator()
@@ -150,6 +143,7 @@ class AbstractExecutorFacadeMixin:
                         order = executor._place_order_impl(
                             normalized_symbol, direction, order_type, volume, price, **kwargs
                         )
+                executor.account_orders.submitted(normalized_symbol, reservation, order)
             except Exception as exc:
                 unknown = not isinstance(exc, MarketDataUnavailableError)
                 if reservation is not None:
@@ -166,7 +160,6 @@ class AbstractExecutorFacadeMixin:
                     outcome="unknown" if unknown else "blocked",
                 )
                 raise
-            executor.account_orders.submitted(normalized_symbol, reservation, order)
         return order
 
     @controlled_operation(

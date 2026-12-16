@@ -136,6 +136,7 @@ from axile.executor.order_volume_limits import (
     effective_max_order_volume,
     ensure_order_volume_allowed,
 )
+from axile.executor.pricing import Pricing
 from axile.executor.quote_diagnostics import QuoteDiagnostics
 from axile.executor.replay import capture_command_receipt, capture_receipt
 from axile.executor.session_closed import COMMON_SESSION_CLOSED, SESSION_CLOSED_MESSAGE
@@ -2755,78 +2756,35 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         )
 
     @override
-    def _calculate_quantity_without_market_data(
-        self, target: float, assets: UnifiedAccountAssets, trade_rule: dict[str, object], *, symbol: str
-    ) -> TargetSizingDecision | None:
-        if not float(target).is_integer():
-            return None
-        return self._calculate_generic_sizing(target, 0.0, assets, trade_rule, symbol=symbol)
-
-    @override
-    def _calculate_generic_sizing(
-        self,
-        weight: float,
-        price: float,
-        account_assets: UnifiedAccountAssets,
-        trade_rule: dict[str, object],
-        *,
-        symbol: str | None = None,
-    ) -> TargetSizingDecision:
-        """按 CTP 合约规格生成目标手数及换算证据."""
-        sizing_mode = str(trade_rule.get("sizing_mode", "weight"))
-        precision = trade_rule.get("quantity_precision")
-        precision = precision if type(precision) is int else None
-        minimum = trade_rule.get("最小交易单位", 1)
+    def sizing_inputs(
+        self, symbol: str, weight: float, price: float, assets: UnifiedAccountAssets, rule: dict[str, object]
+    ) -> Pricing | TargetSizingDecision:
+        """采集交易所合约乘数和数量规则，按手数输入时允许不取报价。"""
+        mode = str(rule.get("sizing_mode", "weight"))
+        precision = rule.get("quantity_precision")
+        minimum = rule.get("最小交易单位", 1)
         step = float(minimum) if isinstance(minimum, (float, int)) and not isinstance(minimum, bool) else 1.0
-        if sizing_mode in {"lots", "quantity"}:
-            multiple = self._resolve_volume_multiple(symbol, trade_rule) if symbol else 0
-            return self._size_target(
-                "ctp",
-                symbol or "",
-                weight,
-                sizing_mode,
-                account_assets,
-                price,
-                multiple=multiple,
-                step=step,
-                precision=precision,
-            )
-        # 通用规划只传入价格标量，无法证明原快照的新鲜度；在此显式选取
-        # 最新快照，校验和定量始终使用同一个对象，避免回调更新造成价格竞态。
-        quote = self._quotes.get(symbol) if symbol else None
-        invalid_quote = bool(symbol) and self._snapshot_quote_error(symbol, quote) is not None
-        if quote is not None:
-            price = quote.last_price
-        if invalid_quote or not 0 < price < 1.7976931348623157e308:
-            return TargetSizingDecision(
-                symbol=symbol or "",
-                status=TargetSizingStatus.UNAVAILABLE,
-                reason_code="COMMON.SIZING.INVALID_PRICE",
-                account_weight=weight,
-                equity=account_assets.total_asset,
-                reference_price=price,
-            )
-        multiplier = self._resolve_volume_multiple(symbol, trade_rule)
-        if multiplier <= 0:
-            return TargetSizingDecision(
-                symbol=symbol or "",
-                status=TargetSizingStatus.UNAVAILABLE,
-                reason_code="COMMON.SIZING.MISSING_UNIT_MULTIPLIER",
-                account_weight=weight,
-                equity=account_assets.total_asset,
-                reference_price=price,
-            )
-        return self._size_target(
-            "ctp",
-            symbol or "",
-            weight,
-            sizing_mode,
-            account_assets,
-            price,
-            multiple=multiplier,
-            step=step,
-            precision=precision,
-        )
+        multiplier = self._resolve_volume_multiple(symbol, rule)
+        if weight and mode == "weight":
+            if not isfinite(price) or price <= 0:
+                return TargetSizingDecision(
+                    symbol=symbol,
+                    status=TargetSizingStatus.UNAVAILABLE,
+                    reason_code="COMMON.SIZING.INVALID_PRICE",
+                    account_weight=weight,
+                    equity=assets.total_asset,
+                    reference_price=price,
+                )
+            if multiplier <= 0:
+                return TargetSizingDecision(
+                    symbol=symbol,
+                    status=TargetSizingStatus.UNAVAILABLE,
+                    reason_code="COMMON.SIZING.MISSING_UNIT_MULTIPLIER",
+                    account_weight=weight,
+                    equity=assets.total_asset,
+                    reference_price=price,
+                )
+        return Pricing("ctp", mode, price, multiplier, step, precision if type(precision) is int else None)
 
     def _resolve_volume_multiple(self, symbol: str | None, trade_rule: dict[str, object]) -> int:
         instrument = self._instruments.get(symbol) if symbol else None

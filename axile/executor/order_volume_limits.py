@@ -1,11 +1,11 @@
-"""CTP 单笔数量限制：合约上限与用户上限的解析、校验与拆单。
+"""CTP 单笔数量限制：解析渠道规格并在 SDK 边界校验。
 
 本模块不依赖 openctp SDK，便于离线单测。
 """
 
 from __future__ import annotations
 
-from typing import Any, Iterable
+from typing import Any
 
 from axile.executor.models.unified_order import OrderType
 
@@ -104,50 +104,9 @@ def ensure_order_volume_allowed(
     return lots
 
 
-def split_order_volumes(total: float, max_size: int | None, *, min_size: int | None = None) -> list[int]:
-    """用最少订单覆盖最大合法总量；为尾单预留最小量，绝不向上凑量。
-
-    Parameters
-    ----------
-    total:
-        目标总手数。
-    max_size:
-        单笔上限；``None`` 表示不拆，整笔返回（仍受 min_size 约束）。
-    min_size:
-        合约最小量；无法完整覆盖时返回不超过目标的最大合法总量。
-    """
-    if not isinstance(total, (int, float)) or isinstance(total, bool) or not float(total).is_integer() or total <= 0:
-        raise ValueError("拆单数量必须为正整数")
-    remaining = int(total)
-    floor = 1 if min_size is None else min_size
-    if isinstance(floor, bool) or not isinstance(floor, int) or floor <= 0:
-        raise ValueError("单笔最小量必须是正整数")
-    if max_size is None:
-        return [remaining] if remaining >= floor else []
-    if isinstance(max_size, bool) or not isinstance(max_size, int) or max_size < floor:
-        raise ValueError("单笔上下限冲突或非法")
-    count = (remaining + max_size - 1) // max_size
-    if remaining < count * floor:
-        count = remaining // max_size
-        remaining = count * max_size
-    slices: list[int] = []
-    for index in range(count):
-        chunk = min(max_size, remaining - (count - index - 1) * floor)
-        slices.append(chunk)
-        remaining -= chunk
-    return slices
-
-
-def sum_volumes(volumes: Iterable[int]) -> int:
-    """汇总已拆分的整数手数。"""
-    return sum(int(v) for v in volumes)
-
-
 __all__ = [
     "contract_volume_bounds",
     "effective_max_order_volume",
     "ensure_order_volume_allowed",
-    "split_order_volumes",
-    "sum_volumes",
     "user_max_single_order_size",
 ]

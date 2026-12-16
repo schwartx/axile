@@ -29,7 +29,6 @@ from axile.executor.models.execution_result import (
     TargetSizingStatus,
 )
 from axile.executor.models.unified_account_assets import (
-    PositionDirection,
     PositionQuantities,
     UnifiedAccountAssets,
 )
@@ -37,6 +36,7 @@ from axile.executor.models.unified_input import UnifiedStandardInput
 from axile.executor.models.unified_output import UnifiedStandardOutput
 from axile.executor.models.unified_price import UnifiedPriceData
 from axile.executor.models.value_conversion import PriceValueConversion
+from axile.executor.pricing import Pricing
 from axile.executor.session_closed import COMMON_SESSION_CLOSED, SESSION_CLOSED_MESSAGE
 
 if TYPE_CHECKING:
@@ -85,24 +85,6 @@ class AbstractExecutorCapabilityMixin:
     ) -> dict[str, UnifiedPriceData]:
         """获取必需报价；渠道可以回调交付采样时刻和已有参考价，无需等待参考价。"""
         return dict(_executor(self).get_market_data(symbols)) if symbols else {}
-
-    def execution_quantity_rule(self, symbol: str, decision: TargetSizingDecision) -> tuple[float | None, float | None]:
-        """给引擎提供该合约下单步长和最小数量。"""
-        return decision.quantity_step, decision.min_quantity
-
-    def _calculate_quantity_without_market_data(
-        self, target: float, assets: UnifiedAccountAssets, trade_rule: dict[str, object], *, symbol: str
-    ) -> TargetSizingDecision | None:
-        """仅在渠道可完全依靠已有资料换算目标数量时返回定量结果。"""
-        return None
-
-    def _price_quantity_from_reference(
-        self, target: float, quote: UnifiedPriceData, assets: UnifiedAccountAssets, trade_rule: dict[str, object]
-    ) -> TargetSizingDecision:
-        """用冻结参考价补齐定手数的金额证据。"""
-        return _executor(self)._calculate_generic_sizing(
-            target, quote.last_price, assets, trade_rule, symbol=quote.symbol
-        )
 
     @contextmanager
     def _execution_book(self, execution: str | None) -> Iterator[LedgerAdapter]:
@@ -280,210 +262,52 @@ class AbstractExecutorCapabilityMixin:
 
         executor.logger.info(f"输入参数验证通过 - 目标持仓: {standard_input.curr_target}")
 
-    def _calculate_target_sizing_base(
+    def sizing_inputs(
+        self, symbol: str, weight: float, price: float, assets: UnifiedAccountAssets, rule: dict[str, object]
+    ) -> Pricing | TargetSizingDecision:
+        """读取渠道提供的外部定量条件。"""
+        volume = rule.get("最小交易单位", 1)
+        step = float(volume) if isinstance(volume, int | float) and not isinstance(volume, bool) else 1.0
+        precision = rule.get("quantity_precision")
+        mode = "quantity" if rule.get("sizing_mode") == "quantity" else "weight"
+        return Pricing(
+            "spot",
+            mode,
+            price,
+            step=step,
+            precision=precision if type(precision) is int else None,
+            notional=_executor(self).get_min_notional(symbol) if weight else None,
+        )
+
+    def pricing(
         self,
-        curr_target: dict[str, float],
-        account_assets: UnifiedAccountAssets,
-        market_data: dict[str, UnifiedPriceData],
-        trade_rules: dict[str, dict[str, object]],
-    ) -> dict[str, TargetSizingDecision]:
-        """按统一目标集合生成逐品种数量及其换算证据."""
-        executor = _executor(self)
-        decisions: dict[str, TargetSizingDecision] = {}
-
-        for symbol, weight in curr_target.items():
-            if weight == 0:
-                decisions[symbol] = TargetSizingDecision(
-                    symbol=symbol,
-                    sizing_mode="quantity"
-                    if trade_rules.get(symbol, {}).get("sizing_mode") == "quantity"
-                    else "weight",
-                    reason_code="COMMON.SIZING.ZERO_TARGET",
-                    account_weight=weight,
-                    equity=account_assets.total_asset,
-                    raw_quantity=0.0,
-                    target_quantity=0.0,
-                )
-                continue
-
-            if symbol not in market_data:
-                executor.logger.warning(f"品种 {symbol} 没有价格数据，跳过")
-                decisions[symbol] = TargetSizingDecision(
-                    symbol=symbol,
-                    status=TargetSizingStatus.UNAVAILABLE,
-                    reason_code="COMMON.SIZING.MISSING_MARKET_DATA",
-                    account_weight=weight,
-                    equity=account_assets.total_asset,
-                )
-                continue
-
-            price = market_data[symbol].last_price
-            quote_error = (
-                "行情品种不匹配"
-                if market_data[symbol].symbol != symbol
-                else executor.market_data_error(market_data[symbol], purpose="sizing")
-            )
-            if quote_error:
-                executor.logger.warning(f"品种 {symbol} 行情不可用: {quote_error}")
-                decisions[symbol] = TargetSizingDecision(
-                    symbol=symbol,
-                    status=TargetSizingStatus.UNAVAILABLE,
-                    reason_code=(
-                        "COMMON.SIZING.INVALID_PRICE"
-                        if not math.isfinite(price) or price <= 0
-                        else "COMMON.MARKET_DATA.UNAVAILABLE"
-                    ),
-                    account_weight=weight,
-                    equity=account_assets.total_asset,
-                )
-                continue
-
-            trade_rule = trade_rules.get(symbol, {})
-            decisions[symbol] = executor._calculate_generic_sizing(
-                weight,
-                price,
-                account_assets,
-                trade_rule,
-                symbol=symbol,
-            )
-        return decisions
-
-    def _size_target(
-        self,
-        kind: str,
         symbol: str,
         weight: float,
-        mode: str,
         assets: UnifiedAccountAssets,
-        price: float,
-        *,
-        multiple: float = 1.0,
-        step: float | None = None,
-        precision: int | None = None,
-        minimum: float | None = None,
-        notional: float | None = None,
-        native_price: float | None = None,
-    ) -> TargetSizingDecision:
-        """传入报价和渠道规格，执行中由常驻账本提供权益和仓位。"""
+        quote: UnifiedPriceData | None,
+        rule: dict[str, object],
+    ) -> Pricing | TargetSizingDecision:
+        """换算和校验共用同一帧，零目标不要求等到新报价。"""
         owner = _executor(self)
-        ledger = owner.ledger
-        live = ledger.execution is not None
-        external = owner.get_current_volume(symbol, assets) if not live and kind == "linear" else None
-        equity, raw, target, current, step, unit, value, minimum_value, reason = ledger.size_target(
-            (kind, symbol, mode, weight),
-            (None if live else assets.total_asset, price, multiple, price if native_price is None else native_price),
-            (step, precision, minimum, notional, external),
-        )
-        if raw is None:
-            return TargetSizingDecision(
-                symbol=symbol,
-                status=TargetSizingStatus.UNAVAILABLE,
-                reason_code=reason,
-                account_weight=weight,
-                equity=equity,
-                reference_price=price,
+        if not weight:
+            return self.sizing_inputs(symbol, weight, 0.0, assets, rule)
+        if quote is None:
+            code = "COMMON.SIZING.MISSING_MARKET_DATA"
+        elif quote.symbol != symbol or owner.market_data_error(quote, purpose="sizing"):
+            code = (
+                "COMMON.SIZING.INVALID_PRICE"
+                if not math.isfinite(quote.last_price) or quote.last_price <= 0
+                else "COMMON.MARKET_DATA.UNAVAILABLE"
             )
+        else:
+            return self.sizing_inputs(symbol, weight, quote.last_price, assets, rule)
         return TargetSizingDecision(
             symbol=symbol,
-            sizing_mode=mode,
-            account_weight=0.0 if mode == "quantity" else weight,
-            equity=equity,
-            reference_price=price if unit is not None else None,
-            unit_multiplier=multiple if multiple > 0 and not (kind == "tq" and mode != "weight") else None,
-            unit_notional=unit,
-            target_notional=value,
-            raw_quantity=raw,
-            target_quantity=target,
-            current_quantity=current,
-            quantity_step=step,
-            min_quantity=minimum if kind == "linear" else step,
-            min_notional=minimum_value,
-            reason_code=reason,
-            status=TargetSizingStatus.SIZED if target is not None else TargetSizingStatus.UNAVAILABLE,
+            status=TargetSizingStatus.UNAVAILABLE,
+            reason_code=code,
+            account_weight=weight,
+            equity=assets.total_asset,
         )
-
-    def _calculate_generic_sizing(
-        self,
-        weight: float,
-        price: float,
-        account_assets: UnifiedAccountAssets,
-        trade_rule: dict[str, object],
-        *,
-        symbol: str | None = None,
-    ) -> TargetSizingDecision:
-        """生成通用现货数量及其取整证据."""
-        executor = _executor(self)
-        min_volume_raw = trade_rule.get("最小交易单位", 1)
-        min_volume = (
-            float(min_volume_raw)
-            if isinstance(min_volume_raw, int | float) and not isinstance(min_volume_raw, bool)
-            else 1.0
-        )
-        precision_raw = trade_rule.get("quantity_precision")
-        precision = precision_raw if isinstance(precision_raw, int) and not isinstance(precision_raw, bool) else None
-        mode = "quantity" if trade_rule.get("sizing_mode") == "quantity" else "weight"
-        min_notional: float | None = None
-        if symbol:
-            try:
-                min_notional = executor.get_min_notional(symbol)
-            except Exception:
-                min_notional = None
-        return self._size_target(
-            "spot",
-            symbol or "",
-            weight,
-            mode,
-            account_assets,
-            price,
-            step=min_volume,
-            precision=precision,
-            notional=min_notional,
-        )
-
-    def get_current_volume(self, symbol: str, account_assets: UnifiedAccountAssets) -> float:
-        """
-        获取指定品种的当前净持仓数量.
-
-        Parameters
-        ----------
-        symbol : str
-            品种代码。
-        account_assets : UnifiedAccountAssets
-            当前账户资产快照。
-
-        Returns
-        -------
-        float
-            将多头与空头方向合并后的净持仓数量。
-        """
-        net_volume = 0.0
-        for position in account_assets.positions:
-            if position.symbol == symbol:
-                if position.direction == PositionDirection.LONG:
-                    net_volume += position.volume
-                elif position.direction == PositionDirection.SHORT:
-                    net_volume -= position.volume
-        return net_volume
-
-    def calculate_target_sizing(
-        self,
-        curr_target: dict[str, float],
-        account_assets: UnifiedAccountAssets,
-        market_data: dict[str, UnifiedPriceData],
-        trade_rules: dict[str, dict[str, object]],
-    ) -> dict[str, TargetSizingDecision]:
-        """返回目标数量与换算证据；供执行规划与审计共用."""
-        executor = _executor(self)
-        decisions = executor._calculate_target_sizing_base(
-            curr_target,
-            account_assets,
-            market_data,
-            trade_rules,
-        )
-        for symbol, decision in decisions.items():
-            if decision.status == TargetSizingStatus.SIZED:
-                decision.value_conversion = executor._get_execution_value_conversion(symbol, account_assets)
-        return decisions
 
     def _get_execution_value_conversion(
         self, symbol: str, account_assets: UnifiedAccountAssets

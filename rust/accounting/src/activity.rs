@@ -147,6 +147,7 @@ pub fn terminal(status: &str) -> bool {
 #[derive(Default)]
 pub struct Order {
     pub(crate) close: Option<i8>,
+    pub(crate) close_today: Option<bool>,
     pub(crate) submitted: bool,
     pub(crate) replaced: f64,
     pub(crate) reported: bool,

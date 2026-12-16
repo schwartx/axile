@@ -68,11 +68,14 @@ class ExecutionVenue:
             raise RuntimeError("当前执行未绑定账户")
         self.run_id = run
         self.owner.ledger.start_engine(run, deadline, (previous, clearing, prechecked, persist), self.parallel, targets)
-        return await ExecutionPump(self, run, clearing).drive()
+        return await ExecutionPump(self, run).drive()
 
     def plan(self, candidates: list[tuple]) -> tuple:
         """为账本选中的候选品种提供目标换算和交易规则。"""
         raise NotImplementedError
+
+    def record_sizing(self, plans: list[tuple], projections: list[tuple]) -> None:
+        """有审计输出的渠道在这里接收换算结果。"""
 
     def wake_calls(self) -> None:
         """虚拟渠道没有阻塞中的外部调用。"""
@@ -155,13 +158,12 @@ class ExecutionVenue:
 
         context = self.audit.get(symbol, {})
         with order_submission_context(context, validate=validate):
-            order = self.owner.place_order(symbol, direction, kind, quantity, price, **kwargs)
-        self._submitted(cmd, order, context)
+            order = self.owner.place_order(symbol, direction, kind, quantity, price, _reservation=cmd.ticket, **kwargs)
+        self._submitted(cmd, order, context, side, parent)
         return order.order_id
 
-    def _submitted(self, cmd: Any, order: Any, context: dict) -> None:
+    def _submitted(self, cmd: Any, order: Any, context: dict, side: str | None, parent: tuple | None) -> None:
         symbol = cmd.symbol
-        parent = cmd.submission[-1]
         intent = f"{self.run_id}:{cmd.intent}"
         self.owner.register_order_audit_metadata(
             order.order_id,
@@ -169,7 +171,7 @@ class ExecutionVenue:
                 audit_context=context,
                 symbol=symbol,
                 intent_id=intent,
-                position_side=cmd.submission[5],
+                position_side=side,
                 parent_order_id=parent[0] if parent else None,
             ),
         )

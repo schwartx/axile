@@ -12,6 +12,7 @@ pub use orders::{Condition, Intent, OrderView, PositionView, Submission};
 pub use results::{EvidenceView, ResultRow, Summary};
 use std::collections::{HashSet, VecDeque};
 pub use targets::{futures_scope, Candidate, Input, Targets};
+pub type Projection = Vec<(f64, crate::sizing::Size)>;
 pub type Rejection = (String, Option<f64>, String, String, bool);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -42,8 +43,8 @@ enum Queue {
 pub struct Rules {
     pub offset: bool,
     pub dual: bool,
+    pub stock: bool,
     pub protect: bool,
-    pub reduce_only: bool,
     pub clear: bool,
     pub step: Option<f64>,
     pub min_notional: f64,
@@ -56,7 +57,8 @@ pub struct Rules {
 
 pub struct Plan {
     pub symbol: String,
-    pub target: f64,
+    pub pricing: crate::sizing::Specification,
+    pub session: Option<(String, String)>,
     pub rules: Rules,
     pub option: bool,
 }
@@ -175,6 +177,12 @@ impl Batch {
     }
 }
 
+#[derive(PartialEq, Eq)]
+enum LeaveOrder {
+    Retain,
+    CancelUnconfirmed,
+}
+
 #[derive(Default)]
 struct Leg {
     id: u64,
@@ -183,7 +191,7 @@ struct Leg {
     buy: bool,
     side_goal: Option<f64>,
     returned: bool,
-    keep: HashSet<u64>,
+    leave: std::collections::HashMap<u64, LeaveOrder>,
     waits: Vec<orders::Wait>,
     operations: VecDeque<orders::Operation>,
     market_volume: f64,
@@ -231,7 +239,6 @@ impl Job {
 pub struct Driver {
     stage: Stage,
     jobs: Vec<Job>,
-    serial: u64,
     pending: Option<u64>,
     deadline: Option<f64>,
     parallel: usize,
@@ -263,12 +270,8 @@ impl Driver {
             .find(|j| j.leg.id == leg && leg != 0)
             .ok_or_else(|| runtime("算法执行已结束或已切换"))
     }
-    fn ticket(&mut self) -> u64 {
-        self.serial += 1;
-        self.serial
-    }
-    fn issue(&mut self, action: Action, batch: &mut Batch) {
-        let ticket = self.ticket();
+    fn issue(&mut self, book: &mut Resident, action: Action, batch: &mut Batch) {
+        let ticket = book.ticket();
         self.pending = Some(ticket);
         batch.commands.push(Command {
             ticket,
@@ -299,7 +302,6 @@ impl Resident {
         *slot = Some(Driver {
             stage: Stage::Plan,
             jobs: vec![],
-            serial: 0,
             pending: None,
             deadline,
             parallel,
@@ -353,7 +355,7 @@ impl Resident {
         cmd: &Command,
         reply: Reply,
         now: f64,
-    ) -> LedgerResult<()> {
+    ) -> LedgerResult<Projection> {
         self.with_driver(run, |d, book| {
             if cmd.leg == 0 {
                 if d.pending != Some(cmd.ticket) {
@@ -363,16 +365,17 @@ impl Resident {
                 if d.stop.is_some()
                     && !matches!(&cmd.action, Action::Cleanup(..) | Action::Stop(..))
                 {
-                    return Ok(());
+                    return Ok(vec![]);
                 }
-                return d.complete(book, &cmd.action, reply, now);
+                return d.complete(book, &cmd.action, reply);
             }
             let job = d.job_mut(cmd.leg)?;
             if job.pending != Some(cmd.ticket) {
                 return Err(runtime("失效的品种操作回执"));
             }
             job.pending = None;
-            job.complete(book, &cmd.action, reply, now)
+            job.complete(book, &cmd.action, reply, now)?;
+            Ok(vec![])
         })
     }
     pub fn strategy_finished(
@@ -386,7 +389,6 @@ impl Resident {
             job.leg.returned = true;
             job.leg.waits.clear();
             if let Some(f) = failure {
-                job.leg.keep.clear();
                 job.error.get_or_insert(f);
             }
             Ok(())

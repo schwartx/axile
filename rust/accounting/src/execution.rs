@@ -35,9 +35,6 @@ pub struct SymbolExecution {
     // 双向账户清仓约束两侧的实际持仓，不能按净仓抵消。
     pub(crate) clear_sides: bool,
     pub baseline: f64,
-    pub(crate) phase: u64,
-    // 整轮基准用于合并结算，阶段起点只核对该阶段的委托。
-    pub(crate) phase_start: f64,
     phase_target: Option<f64>,
     // 冻结导致本次只能部分减仓时，发送上限与开仓前必须达到的目标不同。
     reduction_goal: Option<f64>,
@@ -187,36 +184,26 @@ impl Resident {
         Ok(decision)
     }
 
-    pub fn reduction(
-        &mut self,
-        symbol: &str,
-        target: f64,
-    ) -> LedgerResult<(f64, Option<f64>, &'static str)> {
+    pub(crate) fn reduction(&mut self, symbol: &str, target: f64) -> LedgerResult<&'static str> {
         let (current, _, _, long, short) = self.position_quantities(symbol)?;
         if same(current, target) {
-            return Ok((current, None, "done"));
+            return Ok("done");
         }
         let delta = target - current;
         if current * delta >= 0. {
-            return Ok((current, None, "changed"));
+            return Ok("changed");
         }
         let available = if current > 0. { long } else { short };
         if available <= 0. {
-            return Ok((current, None, "frozen"));
+            return Ok("frozen");
         }
         let qty = delta.abs().min(current.abs()).min(available);
-        if let Some(task) = self.session.execution.symbols.get_mut(symbol) {
-            task.reduction_goal = (qty < delta.abs()).then_some(target);
+        let task = self.session.execution.symbols.get_mut(symbol).unwrap();
+        if qty < delta.abs() {
+            task.reduction_goal = Some(target);
+            task.phase_target = Some(current + delta.signum() * qty);
         }
-        Ok((
-            current,
-            Some(if qty == delta.abs() {
-                target
-            } else {
-                current + delta.signum() * qty
-            }),
-            "send",
-        ))
+        Ok("send")
     }
 
     fn check_budget(&self, symbol: &str, order: Reservation, target: f64) -> LedgerResult<()> {
@@ -255,79 +242,53 @@ impl Resident {
         }
         Ok(())
     }
-    fn next_phase(&mut self, symbol: String, start: f64) -> &mut SymbolExecution {
-        let task = self
-            .session
-            .execution
-            .symbols
-            .entry(symbol)
-            .or_insert_with(|| SymbolExecution {
-                baseline: start,
-                ..Default::default()
-            });
-        if task.phase > 0 {
-            task.reduction_goal = None;
-        }
-        task.phase += 1;
-        task.phase_start = start;
-        task
-    }
-
-    pub fn begin_phase(&mut self, symbol: String, target: f64) -> LedgerResult<()> {
-        let start = self.net(&symbol)?;
-        let task = self.next_phase(symbol, start);
+    pub(crate) fn begin_phase(&mut self, symbol: &str, target: f64) {
+        let task = self.session.execution.symbols.get_mut(symbol).unwrap();
+        task.reduction_goal = None;
         task.futures = None;
         task.phase_target = Some(target);
-        Ok(())
     }
 
-    pub fn reserve(
+    // 执行编号可在恢复时复用，命令、等待和订单句柄在同一常驻账本内不可复用。
+    pub(crate) fn ticket(&mut self) -> u64 {
+        self.recovery.serial += 1;
+        self.recovery.serial
+    }
+
+    pub(crate) fn reserve(
         &mut self,
         symbol: &str,
-        buy: bool,
-        qty: f64,
-        offset: &str,
-        side: Option<&str>,
-        reduce_only: bool,
-    ) -> LedgerResult<Option<u64>> {
+        order: &crate::engine::Submission,
+        token: u64,
+    ) -> LedgerResult<()> {
         self.check_submission(symbol)?;
-        let Some(task) = self.session.execution.symbols.get(symbol) else {
-            return Ok(None);
-        };
-        if task.target().is_none() {
-            return Ok(None);
-        }
+        let task = &self.session.execution.symbols[symbol];
         if task.reservation.is_some() {
             return Err(runtime("同品种正在发送委托"));
         }
-        let close_side = side == Some(if buy { "SHORT" } else { "LONG" });
-        if task.clear_sides && !close_side {
+        if task.clear_sides && order.side != Some(if order.buy { "SHORT" } else { "LONG" }) {
             return Err(runtime("双向清仓委托方向与持仓不一致"));
         }
-        let opening = !close_side && !reduce_only && matches!(offset, "0" | "open");
-        let token = self.recovery.serial + 1;
-        let split = match offset {
-            "close_today" | "3" => Some(true),
-            "close_yesterday" | "4" => Some(false),
-            _ => None,
-        };
         let reservation = Reservation {
             token,
-            buy,
-            qty,
-            opening,
-            split,
-            sending: false,
+            buy: order.buy,
+            qty: order.quantity,
+            opening: order.offset == "open",
+            split: match order.offset {
+                "close_today" => Some(true),
+                "close_yesterday" => Some(false),
+                _ => None,
+            },
+            state: SendState::Reserved,
         };
         self.validate_reservation(symbol, reservation)?;
-        self.recovery.serial = token;
         self.session
             .execution
             .symbols
             .get_mut(symbol)
             .unwrap()
             .reservation = Some(reservation);
-        Ok(Some(token))
+        Ok(())
     }
 
     pub(crate) fn validate_reservation(
@@ -375,7 +336,7 @@ impl Resident {
             .filter(|o| o.token == token)
             .ok_or_else(|| runtime("委托占用已失效"))?;
         self.validate_reservation(symbol, order)?;
-        if order.sending {
+        if order.state != SendState::Reserved {
             return Err(runtime("委托已经开始发送"));
         }
         if let Some((id, expected)) = self.replacement_basis(symbol) {
@@ -397,7 +358,7 @@ impl Resident {
             .get_mut(symbol)
             .unwrap()
             .reservation = Some(Reservation {
-            sending: true,
+            state: SendState::Sending,
             ..order
         });
         Ok(())
@@ -409,13 +370,7 @@ impl Resident {
                 .replaced -= qty;
         }
     }
-    pub fn finish_send(
-        &mut self,
-        symbol: &str,
-        token: u64,
-        id: Option<String>,
-        unknown: bool,
-    ) -> LedgerResult<bool> {
+    pub fn fail_send(&mut self, symbol: &str, token: u64, rejected: bool) -> LedgerResult<bool> {
         let task = self
             .session
             .execution
@@ -427,13 +382,11 @@ impl Resident {
             .filter(|r| r.token == token)
             .ok_or_else(|| runtime("委托占用已失效"))?;
         task.reservation = None;
-        if let Some(id) = id {
-            self.register_submission((symbol.into(), id));
-        } else if unknown && order.sending {
+        if !rejected && order.state != SendState::Reserved {
             self.recovery.unknown.insert(symbol.into());
             self.invalidate_orders("发送结果未知，等待柜台核对".into());
             return Ok(true);
-        } else if order.sending {
+        } else if order.state != SendState::Reserved {
             self.release_replacement(symbol, order.qty);
         }
         Ok(false)
@@ -458,7 +411,7 @@ impl Resident {
         protect: bool,
     ) -> LedgerResult<f64> {
         let (start, goal, legs) = self.plan_target(&symbol, target, clear)?;
-        let task = self.next_phase(symbol, start);
+        let task = self.session.execution.symbols.get_mut(&symbol).unwrap();
         task.phase_target = None;
         task.futures = Some(FuturesRun {
             protect,
@@ -540,20 +493,33 @@ impl Resident {
                 .all(|task| task.reservation.is_none())
     }
 
-    pub fn unchanged(&self, symbol: &str, target: f64) -> bool {
-        self.position_quantities(symbol)
-            .is_ok_and(|(net, long, short, _, _)| net == target && (long == 0. || short == 0.))
+    pub fn unchanged(
+        &self,
+        symbol: &str,
+        weight: f64,
+        spec: &crate::sizing::Specification,
+    ) -> LedgerResult<bool> {
+        let target = self.size_target(symbol, weight, spec)?.2;
+        let (net, long, short, _, _) = self.position_quantities(symbol)?;
+        Ok(target == Some(net) && (long == 0. || short == 0.))
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SendState {
+    Reserved,
+    Sending,
+    Registered,
 }
 
 #[derive(Clone, Copy)]
 pub struct Reservation {
-    token: u64,
+    pub(crate) token: u64,
     buy: bool,
     pub(crate) qty: f64,
     opening: bool,
     split: Option<bool>,
-    pub(crate) sending: bool,
+    pub(crate) state: SendState,
 }
 
 impl Resident {
@@ -607,13 +573,61 @@ impl Resident {
         row: crate::activity::OrderRow,
         sampled: String,
     ) -> LedgerResult<()> {
-        if let Some(token) = token {
-            self.finish_send(symbol, token, Some(row.0 .1.clone()), false)?;
+        let reservation = self
+            .session
+            .execution
+            .symbols
+            .get(symbol)
+            .and_then(|t| t.reservation);
+        let (key, fields, _) = &row;
+        if key.0 != symbol || key.1.trim().is_empty() {
+            return Err(runtime("下单回执缺少正确的品种或委托号"));
         }
-        let key = row.0.clone();
-        self.report(row, None, false, true, sampled)?;
-        if let Some(o) = self.account.orders.get(&key) {
-            o.write().submitted = true;
+        if let Some(token) = token {
+            let r = reservation
+                .filter(|r| r.token == token)
+                .ok_or_else(|| runtime("委托占用已失效"))?;
+            let native = r.state == SendState::Registered;
+            // 原生登记可以先于回执，其他渠道也可先收到推送，但旧单号不能再次认领。
+            let owner = self.session.execution.owned.get(key);
+            if r.state == SendState::Reserved
+                || fields.0 != if r.buy { "BUY" } else { "SELL" }
+                || !same_fill(fields.2, r.qty)
+                || !fields.5.is_finite()
+                || fields.5 < 0.
+                || fields.5 > r.qty && !same_fill(fields.5, r.qty)
+                || owner.map(|o| o.seq) != native.then_some(token)
+                || self.account.orders.get(key).is_some_and(|o| {
+                    let old = o.read();
+                    old.submitted != native
+                        || old.reported
+                            && (old.fields.0 != fields.0 || !same_fill(old.fields.2, r.qty))
+                })
+            {
+                return Err(runtime("下单回执与当前发送占用不符"));
+            }
+        }
+        let key = key.clone();
+        let closing = reservation.filter(|r| !r.opening).map(|r| !r.buy);
+        self.accept_report(row, closing, false, true, None, sampled)?;
+        {
+            let o = self
+                .account
+                .orders
+                .get(&key)
+                .ok_or_else(|| runtime("委托回执未成功登记"))?;
+            let mut order = o.write();
+            order.submitted = true;
+            order.close_today = reservation.and_then(|r| r.split);
+        }
+        self.register_submission(key);
+        if token.is_some() {
+            self.session
+                .execution
+                .symbols
+                .get_mut(symbol)
+                .unwrap()
+                .reservation = None;
         }
         Ok(())
     }

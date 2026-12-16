@@ -7,26 +7,27 @@ use pyo3::{exceptions::PyValueError, prelude::*};
 use std::collections::HashMap;
 
 type BrokerSubmission = (
-        bool,
-        bool,
-        f64,
-        f64,
-        &'static str,
-        Option<&'static str>,
-        bool,
-        Option<(String, f64)>,
-    );
+    bool,
+    bool,
+    f64,
+    f64,
+    &'static str,
+    Option<&'static str>,
+    bool,
+    Option<(String, f64)>,
+);
 pub(super) type ErrorRow = (String, String, bool);
 pub(super) type Bounds = (Option<u64>, Option<u64>);
 type PolicyRow = (String, HashMap<String, String>, String);
 pub(super) type PlanRow = (
     String,
-    f64,
-    (bool, bool, bool, bool, bool, bool),
-    (Option<f64>, f64, Option<f64>, Option<f64>),
+    axile_accounting::sizing::Specification,
+    (bool, bool, bool, bool),
+    Option<f64>,
     Bounds,
     Bounds,
     Option<PolicyRow>,
+    Option<(String, String)>,
 );
 pub(super) type Answer = (
     Option<ErrorRow>,
@@ -44,36 +45,25 @@ pub(super) type Notification = (
 );
 
 fn plan(
-    (
-        symbol,
-        target,
-        (offset, dual, protect, clear, reduce_only, option),
-        (step, min_notional, min_quantity, tick),
-        limit,
-        market,
-        policy,
-    ): PlanRow,
+    (symbol, pricing, (offset, dual, protect, option), tick, limit, market, policy, session): PlanRow,
 ) -> Plan {
     let close = policy.map(|(exchange, overrides, fallback)| {
         crate::futures_close::policy(&symbol, &exchange, &overrides, fallback)
     });
     Plan {
         symbol,
-        target,
+        pricing,
+        session,
         option,
         rules: Rules {
             offset,
             dual,
             protect,
-            clear,
-            reduce_only,
-            step,
-            min_notional,
-            min_quantity,
             tick,
             limit,
             market,
             close,
+            ..Rules::default()
         },
     }
 }

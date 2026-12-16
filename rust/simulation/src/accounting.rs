@@ -4,6 +4,10 @@ mod ledger;
 use pyo3::prelude::*;
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add(
+        "LedgerCommandError",
+        m.py().get_type::<ledger::LedgerCommandError>(),
+    )?;
     m.add_class::<ledger::PyTurnover>()?;
     m.add_class::<ledger::PyReview>()?;
     m.add_class::<ledger::PyAudit>()?;

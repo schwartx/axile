@@ -101,7 +101,7 @@ impl Targets {
 }
 
 impl Driver {
-    pub(super) fn plan(&mut self, book: &Resident, batch: &mut Batch) -> LedgerResult<()> {
+    pub(super) fn plan(&mut self, book: &mut Resident, batch: &mut Batch) -> LedgerResult<()> {
         let opening = (self.stage == Stage::Reprice).then_some(self.jobs.as_slice());
         let rows = self.targets.candidates(book, opening)?;
         if book.session.basis.as_ref().is_none_or(|b| b.degraded) {
@@ -113,7 +113,7 @@ impl Driver {
             self.refresh_error = Some(issue);
             self.stage = Stage::Finish;
         } else {
-            self.issue(Action::Plan(rows), batch);
+            self.issue(book, Action::Plan(rows), batch);
         }
         Ok(())
     }

@@ -21,8 +21,7 @@ struct Report {
 }
 
 pub struct Ownership {
-    pub phase: u64,
-    pub seq: usize,
+    pub seq: u64,
     pub leg: u64,
     pub handle: u64,
     pub saved: Option<u64>,
@@ -34,7 +33,7 @@ pub struct Execution {
     pub id: Option<String>,
     pub(crate) driver: Option<crate::engine::Driver>,
     pub interruption: Option<String>,
-    // 所属执行内的阶段序号。迟到回报沿用最初归属。
+    // 迟到回报沿用原执行腿及逻辑委托身份。
     pub owned: HashMap<Key, Ownership>,
     pub symbols: HashMap<String, crate::execution::SymbolExecution>,
     pub cancelling: HashMap<Key, f64>,
@@ -354,9 +353,6 @@ impl Resident {
         watermark: Option<u64>,
         sampled: String,
     ) -> LedgerResult<(bool, bool)> {
-        if submitted {
-            self.register_submission(key.clone());
-        }
         let reject = Ok((false, false));
         if watermark.is_some_and(|w| w < self.session.baseline.max(self.session.invalidated))
             || !self.accepts(&key, fields.5, watermark)
@@ -411,7 +407,12 @@ impl Resident {
                 }
                 return reject;
             }
-            if !self.account.observe_submission(&key, order, submitted) {
+            if !self.account.observe_submission(
+                &key,
+                order,
+                submitted,
+                closing.map(crate::resident::sign),
+            ) {
                 return reject;
             }
         } else if !self.account.apply_report(

@@ -29,6 +29,13 @@ fn error(e: Error) -> PyErr {
     }
 }
 
+// PyErr 延迟到归还账本借用后再构造 Python 异常。不能在这里触发可能释放 GIL 的异常归一化。
+pyo3::create_exception!(_simulation, LedgerCommandError, PyRuntimeError);
+
+fn command_error(e: Error) -> PyErr {
+    LedgerCommandError::new_err(engine::Failure::from(e).message)
+}
+
 #[pyclass(name = "AccountLedger", module = "axile.server._native._simulation")]
 pub(super) struct PyLedger(Resident);
 
@@ -56,11 +63,7 @@ impl PyLedger {
             .start_engine(run, deadline, flags, parallel, targets.into())
             .map_err(error)
     }
-    fn advance(
-        &mut self,
-        run: &str,
-        now: f64,
-    ) -> PyResult<Advance> {
+    fn advance(&mut self, run: &str, now: f64) -> PyResult<Advance> {
         let batch = self.0.advance(run, now).map_err(error)?;
         let commands = batch.commands.into_iter().map(PyCommand).collect();
         let notices = batch
@@ -78,7 +81,13 @@ impl PyLedger {
             .collect();
         Ok((commands, notices, batch.wake, batch.finished))
     }
-    fn respond(&mut self, run: &str, cmd: &PyCommand, reply: Answer, now: f64) -> PyResult<()> {
+    fn respond(
+        &mut self,
+        run: &str,
+        cmd: &PyCommand,
+        reply: Answer,
+        now: f64,
+    ) -> PyResult<engine::Projection> {
         self.0
             .respond(run, &cmd.0, answer(reply), now)
             .map_err(error)
@@ -92,7 +101,9 @@ impl PyLedger {
         self.0.stop_engine(run, cancel).map_err(error)
     }
     fn check_command(&self, run: &str, leg: u64, ticket: u64, now: f64) -> PyResult<()> {
-        self.0.check_command(run, leg, ticket, now).map_err(error)
+        self.0
+            .check_command(run, leg, ticket, now)
+            .map_err(command_error)
     }
     fn engine_deadline(&self, run: &str) -> PyResult<Option<f64>> {
         self.0.engine_deadline(run).map_err(error)
@@ -161,14 +172,6 @@ impl PyLedger {
             )
             .map_err(error)
     }
-    fn size_target(
-        &self,
-        target: axile_accounting::sizing::Target,
-        market: axile_accounting::sizing::Market,
-        rules: axile_accounting::sizing::Rules,
-    ) -> PyResult<axile_accounting::sizing::Size> {
-        self.0.size_target(target, market, rules).map_err(error)
-    }
     #[staticmethod]
     fn quantize(volume: f64, step: f64) -> PyResult<f64> {
         axile_accounting::sizing::quantize(volume, step).map_err(error)
@@ -210,8 +213,8 @@ impl PyLedger {
     fn interruption(&self) -> Option<&str> {
         self.0.interruption()
     }
-    fn begin_send(&mut self, symbol: String, managed: bool) -> PyResult<Option<String>> {
-        self.0.begin_send(symbol, managed).map_err(error)
+    fn begin_send(&mut self, symbol: String, reservation: Option<u64>) -> PyResult<Option<String>> {
+        self.0.begin_send(symbol, reservation).map_err(error)
     }
     fn end_send(&mut self, symbol: &str, execution: Option<&str>) -> bool {
         self.0.end_send(symbol, execution)
@@ -473,8 +476,13 @@ impl PyLedger {
     fn has_pending_positions(&self) -> bool {
         self.0.recovery.has_pending()
     }
-    fn unchanged(&self, symbol: &str, target: f64) -> bool {
-        self.0.unchanged(symbol, target)
+    fn unchanged(
+        &self,
+        symbol: &str,
+        weight: f64,
+        spec: axile_accounting::sizing::Specification,
+    ) -> PyResult<bool> {
+        self.0.unchanged(symbol, weight, &spec).map_err(error)
     }
     fn begin_cancel(&mut self) -> Vec<Key> {
         self.0.begin_cancel()
@@ -482,21 +490,8 @@ impl PyLedger {
     fn cancel_deltas(&mut self) -> HashMap<Key, f64> {
         self.0.cancel_deltas()
     }
-    fn reserve_submission(
-        &mut self,
-        symbol: &str,
-        buy: bool,
-        qty: f64,
-        offset: &str,
-        side: Option<&str>,
-        reduce_only: bool,
-    ) -> PyResult<Option<u64>> {
-        self.0
-            .reserve(symbol, buy, qty, offset, side, reduce_only)
-            .map_err(error)
-    }
     fn sending(&mut self, symbol: &str, token: u64) -> PyResult<()> {
-        self.0.sending(symbol, token).map_err(error)
+        self.0.sending(symbol, token).map_err(command_error)
     }
     fn gm_order_id(
         &mut self,
@@ -510,9 +505,7 @@ impl PyLedger {
         self.0.check_sell(symbol, qty, broker).map_err(error)
     }
     fn fail_send(&mut self, symbol: &str, token: u64, rejected: bool) -> PyResult<bool> {
-        self.0
-            .finish_send(symbol, token, None, !rejected)
-            .map_err(error)
+        self.0.fail_send(symbol, token, rejected).map_err(error)
     }
     fn submitted(
         &mut self,
@@ -521,7 +514,9 @@ impl PyLedger {
         row: OrderRow,
         sampled: String,
     ) -> PyResult<()> {
-        self.0.submitted(symbol, token, row, sampled).map_err(error)
+        self.0
+            .submitted(symbol, token, row, sampled)
+            .map_err(command_error)
     }
     fn ctp_order_fields(&self, key: Key) -> PyResult<Option<HashMap<String, String>>> {
         self.0.ctp_order_fields(&key).map_err(error)
