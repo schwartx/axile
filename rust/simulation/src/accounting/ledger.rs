@@ -380,7 +380,7 @@ impl PyLedger {
         self.0.readable(symbol)
     }
 
-    /// 品种线程只等本品种的回报，阶段收尾要求整个账户对齐。
+    /// 品种线程只核对并返回本品种，阶段收尾读取整个账户。
     #[pyo3(signature = (symbol=None))]
     fn positions(&self, symbol: Option<&str>) -> Option<Vec<PositionRow<'_>>> {
         Some(
@@ -388,7 +388,7 @@ impl PyLedger {
                 .readable_book(symbol)?
                 .legs
                 .iter()
-                .filter(|leg| leg.position.qty > 0.)
+                .filter(|leg| leg.position.qty > 0. && symbol.is_none_or(|s| leg.symbol == s))
                 .map(|leg| {
                     let p = &leg.position;
                     (

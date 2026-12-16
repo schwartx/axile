@@ -306,7 +306,7 @@ class ExecutionSession:
         )
 
     def get_account_assets(self) -> UnifiedAccountAssets:
-        """品种线程只等待本品种的逐笔回报。"""
+        """从执行账本读取整户资金和本品种的全部持仓方向。"""
         self.handle_termination_checkpoint()
         if self.ledger is None:
             return self._owner.get_account_assets()
