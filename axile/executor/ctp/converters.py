@@ -16,7 +16,13 @@ from axile.executor.algorithms.utils.clock import clock_now
 from axile.executor.constants.order_status import OrderStatus
 from axile.executor.ctp.combination import split_combination_position
 from axile.executor.ctp.position_attributes import ctp_position_fields, ctp_position_totals
-from axile.executor.models.unified_account_assets import Position, PositionDirection, UnifiedAccountAssets
+from axile.executor.models.unified_account_assets import (
+    Position,
+    PositionDirection,
+    UnifiedAccountAssets,
+    closeable_volume,
+    position_day_fields,
+)
 from axile.executor.models.unified_order import OrderDirection, OrderType, TradeRecord, UnifiedOrder
 from axile.executor.models.unified_price import UnifiedPriceData
 from axile.executor.position_attributes import native_number, native_position_attributes
@@ -267,16 +273,14 @@ def account_to_unified(
             continue
         group = groups.setdefault(
             key,
-            {"volume": 0.0, "today": 0.0, "yesterday": 0.0, "frozen": 0.0, "origin": None, "native": []},
+            {"volume": 0.0, "today": 0.0, "frozen": 0.0, "origin": None, "native": []},
         )
         group["native"].append(ctp_position_fields(row))
         today = _position_quantity(row, "TodayPosition")
         if today > volume:
             raise ValueError(f"{symbol}: 今仓与总持仓不一致")
         # YdPosition 是昨结持仓，平昨后不会代表当前剩余昨仓。
-        # 每条记录按当前 Position 拆分，避免跨今昨记录重复累计昨结数量。
         group["today"] += today
-        group["yesterday"] += volume - today
         group["volume"] += volume
         # CTP 的冻结字段按平仓报单方向命名：卖出平多，买入平空。
         frozen_field = "ShortFrozen" if direction is PositionDirection.LONG else "LongFrozen"
@@ -287,12 +291,10 @@ def account_to_unified(
     positions: list[Position] = []
     for (symbol, direction), group in groups.items():
         volume = group["volume"]
-        side = "long" if direction is PositionDirection.LONG else "short"
         extra = {
+            **position_day_fields("long" if direction is PositionDirection.LONG else "short", volume, group["today"]),
             "position_attributes": ctp_position_totals(group["native"]),
             "native_positions": group["native"],
-            f"{side}_td": group["today"],
-            f"{side}_yd": group["yesterday"],
             "frozen": group["frozen"],
         }
         if group["origin"]:
@@ -301,7 +303,7 @@ def account_to_unified(
             Position(
                 symbol=symbol,
                 volume=volume,
-                available_volume=max(0.0, volume - group["frozen"]),
+                available_volume=closeable_volume(volume, group["frozen"]),
                 market_value=None,
                 direction=direction,
                 extra=extra,

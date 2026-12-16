@@ -50,6 +50,16 @@ def _get_now_iso() -> str:
 ExtraData = dict[str, Any]
 
 
+def position_day_fields(side: str, volume: float, today: float | None) -> ExtraData:
+    """昨仓只计当前剩余量，今仓未知时保留未知。"""
+    return {f"{side}_td": today, f"{side}_yd": None if today is None else volume - today}
+
+
+def closeable_volume(volume: float, frozen: float) -> float:
+    """扣除已冻结的平仓量。"""
+    return max(0.0, volume - frozen)
+
+
 class PositionDirection(str, Enum):
     """持仓方向枚举."""
 

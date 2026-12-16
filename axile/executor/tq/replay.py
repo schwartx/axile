@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 
 from axile.executor import replay as recording
 from axile.executor.instrument_catalog_records import EXCHANGES, normalize_catalog_symbol
+from axile.executor.models.unified_account_assets import closeable_volume
 from axile.executor.quote_quality import quote_observation
 
 MISSING = object()
@@ -283,7 +284,9 @@ def account(owner: object, assets: dict[str, object], positions: dict[str, dict[
                 today_quantity=today,
                 yesterday_quantity=yesterday,
                 frozen_quantity=frozen,
-                available_quantity=max(0.0, total - frozen) if total is not None and frozen is not None else None,
+                available_quantity=(
+                    closeable_volume(total, frozen) if total is not None and frozen is not None else None
+                ),
                 position_basis={"status": "unverified", "proof": None},
             )
             rows.append(position)
