@@ -22,10 +22,10 @@ impl Wallet {
 
 impl LiveLedger {
     fn wallet_leg(&self, key: &WalletKey) -> Option<usize> {
-        self.book
-            .legs
-            .iter()
-            .position(|leg| leg.symbol == key.0 && key.1.is_none_or(|long| long == (leg.sign > 0)))
+        self.indices(&key.0).iter().copied().find(|&i| {
+            key.1
+                .is_none_or(|long| long == (self.book.legs[i].sign > 0))
+        })
     }
 
     fn wallet_amount(&self, index: Option<usize>) -> f64 {
@@ -45,7 +45,7 @@ impl LiveLedger {
     ) {
         if amount == 0. {
             if let Some(i) = index {
-                self.book.legs.swap_remove(i);
+                self.remove_leg(i);
             }
             return;
         }
@@ -75,6 +75,7 @@ impl LiveLedger {
             self.book.legs[i] = leg;
         } else {
             self.book.legs.push(leg);
+            self.index_last();
         }
     }
 

@@ -25,13 +25,13 @@ impl Account {
         symbol: &str,
         only_long: Option<bool>,
     ) -> Result<FuturesPosition, &'static str> {
-        let book = self
-            .readable_book(Some(symbol))
+        let legs = self
+            .readable_legs(Some(symbol))
             .ok_or("账户持仓与成交尚未核清")?;
         let mut result = FuturesPosition::default();
-        for leg in &book.legs {
+        for leg in legs {
             let long = leg.sign > 0;
-            if leg.symbol != symbol || only_long.is_some_and(|side| side != long) {
+            if only_long.is_some_and(|side| side != long) {
                 continue;
             }
             let p = &leg.position;

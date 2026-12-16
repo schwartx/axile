@@ -1,5 +1,5 @@
 //! 同一交易会话内，委托只提供累计量和冻结变化，唯一逐笔才改变持仓。
-use crate::{AccountLedger, LiveLedger, Offset};
+use crate::{AccountLedger, Holding, Leg, LiveLedger, Offset};
 use std::collections::{hash_map::Entry, HashMap};
 
 type TradeKey = (String, String, String);
@@ -100,13 +100,25 @@ impl Account {
         self.valid_live().filter(|_| !self.reconciling())
     }
 
-    pub fn readable_book(&self, symbol: Option<&str>) -> Option<&AccountLedger> {
-        let live = self.ready_live()?;
-        self.settled(symbol).then(|| live.book())
+    fn readable_live(&self, symbol: Option<&str>) -> Option<&LiveLedger> {
+        self.ready_live().filter(|_| self.settled(symbol))
+    }
+
+    pub fn readable_legs(
+        &self,
+        symbol: Option<&str>,
+    ) -> Option<impl Iterator<Item = &Leg<Holding>>> {
+        let live = self.readable_live(symbol)?;
+        let legs = &live.book().legs;
+        let (all, selected): (&[_], &[_]) = match symbol {
+            Some(s) => (&[], live.indices(s)),
+            None => (legs, &[]),
+        };
+        Some(all.iter().chain(selected.iter().map(move |&i| &legs[i])))
     }
 
     pub fn readable(&self, symbol: Option<&str>) -> bool {
-        self.readable_book(symbol).is_some()
+        self.readable_live(symbol).is_some()
     }
 
     pub fn settled(&self, symbol: Option<&str>) -> bool {
@@ -439,9 +451,9 @@ impl Account {
             return true;
         };
         let unit = unit.or_else(|| {
-            live.book().legs.iter().find_map(|leg| {
-                if leg.symbol == key.0 { leg.data.unit } else { None }
-            })
+            live.indices(&key.0)
+                .iter()
+                .find_map(|&i| live.book().legs[i].data.unit)
         });
         if unit.is_none_or(|v| !v.is_finite() || v <= 0.)
             || !live.apply(&key.0, sign, qty, price, offset, unit)

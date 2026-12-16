@@ -385,10 +385,8 @@ impl PyLedger {
     fn positions(&self, symbol: Option<&str>) -> Option<Vec<PositionRow<'_>>> {
         Some(
             self.0
-                .readable_book(symbol)?
-                .legs
-                .iter()
-                .filter(|leg| leg.position.qty > 0. && symbol.is_none_or(|s| leg.symbol == s))
+                .readable_legs(symbol)?
+                .filter(|leg| leg.position.qty > 0.)
                 .map(|leg| {
                     let p = &leg.position;
                     (
