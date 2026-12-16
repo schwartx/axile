@@ -5,15 +5,8 @@ import asyncio
 from axile.channels import get_channel
 from axile.channels.market_data import MarketDataConfiguration
 from axile.channels.rebalance_signal import SignalAccountConfig, SignalQuoteSource, signal_market_descriptor
-from axile.executor.instrument_catalog import CatalogError
+from axile.server import product_rules
 from axile.server.db.models.account import AccountSnapshot
-from axile.server.execution.registry import (
-    clear_account_asset_refresh,
-    get_queued_execution_id,
-    try_register_account_asset_refresh,
-)
-from axile.server.execution.resident_connection import AccountConnectionUnavailable
-from axile.server.execution.worker_backend.manager import WorkerBackendExecutionError, get_worker_backend_manager
 from axile.server.portfolio_runner import ContractReader
 from axile.server.repositories import get_account_snapshot
 
@@ -29,12 +22,12 @@ async def _parameter_account(config: SignalAccountConfig, market: str) -> Accoun
     if not config.follow_target:
         return None
     descriptor = signal_market_descriptor(market)
-    if descriptor.market == "ashare":
+    if descriptor.market in ("ashare", "ctp"):
         return None
     if config.follow_account_id is None:
         raise ValueError("请选择合约参数账户")
-    channel = "ctp" if descriptor.market == "ctp" else descriptor.channel
-    if channel != "ctp" and get_channel(channel).signal_parameters is None:
+    channel = descriptor.channel
+    if get_channel(channel).signal_parameters is None:
         raise ValueError("该市场不支持从账户读取合约参数")
     return await _source(config.follow_account_id, channel)
 
@@ -69,39 +62,7 @@ async def signal_market_config(
         raise ValueError("当前服务未安装所选渠道的行情依赖") from exc
 
 
-async def _ctp_parameters(account: AccountSnapshot, symbol: str, *, prepare: bool) -> dict:
-    manager = get_worker_backend_manager()
-    account_id = account.id
-    assert account_id is not None
-    if get_queued_execution_id(account_id) or not try_register_account_asset_refresh(account_id):
-        raise ValueError("CTP 来源账户正在执行或查询，请稍后重试")
-    try:
-        if prepare:
-            # 首次用到合约时复用或准备会话，保留主动断开和冷却限制。
-            await manager.prepare_account(account)
-        spec = manager.instrument_catalog.cached_signal_specs(symbol)
-        if spec is not None and spec.has_specs:
-            row = spec.wire()
-        else:
-            records = await manager.query_instruments(account, [symbol], require_specs=True)
-            row = records[symbol]
-        if row["kind"] != "FUTURE":
-            raise ValueError(f"{symbol} 不是期货合约")
-        rates = await manager.query_ctp_account(account, "query_signal_rates", str(row["symbol"]))
-        return {**rates, "volume_multiple": row["multiplier"], "tick": row["tick"]}
-    except (AccountConnectionUnavailable, WorkerBackendExecutionError, CatalogError) as exc:
-        raise ValueError(f"{symbol} 读取合约资料失败，{exc}") from None
-    finally:
-        clear_account_asset_refresh(account_id)
-
-
 async def _parameters(account: AccountSnapshot, symbols: list[str]) -> dict[str, dict]:
-    if account.trade_channel == "ctp":
-        # 每次只占用一份合约的查询槽。取消等待时，已发出的查询结束后才释放槽位。
-        result = {}
-        for index, symbol in enumerate(symbols):
-            result[symbol] = await asyncio.shield(_ctp_parameters(account, symbol, prepare=index == 0))
-        return result
     provider = get_channel(account.trade_channel).signal_parameters
     assert provider is not None
     return await asyncio.to_thread(provider, account.account_config, symbols)
@@ -109,6 +70,8 @@ async def _parameters(account: AccountSnapshot, symbols: list[str]) -> dict[str,
 
 async def signal_contract_reader(config: SignalAccountConfig, market: str) -> ContractReader | None:
     """把所选账户绑定到本轮只读回调。子进程只能提交合约代码。"""
+    if config.follow_target and signal_market_descriptor(market).market == "ctp":
+        return await asyncio.to_thread(product_rules.reader)
     account = await _parameter_account(config, market)
     if account is None:
         return None
@@ -120,6 +83,6 @@ async def signal_contract_reader(config: SignalAccountConfig, market: str) -> Co
             return task.result(timeout=remaining)
         except TimeoutError:
             task.cancel()
-            raise ValueError("读取合约参数超时，已查到的柜台费率将在本次连接内复用") from None
+            raise ValueError("读取合约参数超时") from None
 
     return read

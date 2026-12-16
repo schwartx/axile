@@ -96,7 +96,7 @@ export function SignalSetupPage() {
     setData({
       ...initialSignalDraft, currency: next.currency, quoteChannel: channel,
       quoteKind: signalQuoteOptions(next.market, catalog ?? [])[0]!.value,
-      quoteAccountId: channel === 'ctp' ? source : null, followAccountId: source,
+      quoteAccountId: channel === 'ctp' ? source : null, followAccountId: channel === 'ctp' ? null : source,
     })
     setTimerDraft(null)
     setShowQuoteErrors(false)
@@ -114,9 +114,6 @@ export function SignalSetupPage() {
   const updateDraft = (next: SignalDraft) => {
     if (next.quoteKind !== data.quoteKind) setShowQuoteErrors(false)
     if (next.mode !== data.mode) setShowAccountErrors(false)
-    if (next.quoteAccountId !== data.quoteAccountId && next.quoteAccountId !== null && data.followAccountId === data.quoteAccountId) {
-      next = { ...next, followAccountId: next.quoteAccountId }
-    }
     setData(next)
     setError(null)
   }
@@ -145,7 +142,7 @@ export function SignalSetupPage() {
         brokerage: SIGNAL_CHANNEL,
         portfolio_id: portfolioId,
         account_config: signalConfig(data, market),
-        ...(data.mode === 'manual' && data.followTarget && data.followAccountId && market === '期货'
+        ...(data.mode === 'manual' && data.followTarget && market === '期货'
           ? { execution_timeout: Number(data.executionTimeout) } : {}),
         account_control_preset: 'default',
         is_started: timer.autoOn,
@@ -253,8 +250,8 @@ export function SignalSetupPage() {
               <dd>{!data.followTarget ? '已关闭' : market === 'A股' ? `已开启 · 手续费率 ${data.followFeeBps} bp` : data.followHedge ? '已开启 · 双向持仓' : '已开启 · 单向持仓'}</dd>
             </>}
             {data.mode === 'manual' && data.followTarget && market !== 'A股' && <>
-              <dt>参数账户</dt>
-              <dd>{parameterName}</dd>
+              <dt>{market === '期货' ? '品种参数' : '参数账户'}</dt>
+              <dd>{market === '期货' ? '读取本地规则' : parameterName}</dd>
               {market === '期货' ? <>
                 <dt>平仓顺序</dt>
                 <dd>{data.followTodayFirst ? '先平今' : '先平昨'}</dd>

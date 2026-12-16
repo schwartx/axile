@@ -10,10 +10,11 @@ from __future__ import annotations
 import queue
 import threading
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, TypeAlias
 
 from axile.executor.connection_state import ConnectionMonitor
+from axile.executor.gm.equity import GMEquity
 
 if TYPE_CHECKING:
     from axile.executor.gm.core.strategy_bridge import GMBridgeEventSink, GMBridgeRequest
@@ -60,6 +61,7 @@ class GMStrategyRuntimeContext:
     startup_state: dict[str, GMStartupStateValue]
     runtime_stop_requested: threading.Event
     runtime_stop_lock: threading.Lock
+    equity: GMEquity = field(default_factory=GMEquity)
     timer_id: int = 0
     account_id: str = ""
     connection_monitor: ConnectionMonitor | None = None

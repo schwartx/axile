@@ -74,7 +74,7 @@ export function HoldingsPreviewTable({
   const headers = ['品种', quantityMode ? volumeLabel : '仓位', quantityMode ? (strategyQuantity ? '策略目标' : '目标') : volumeLabel]
   if (positionValueLabel) headers.push(positionValueLabel)
   if (showWeight) headers.push('仓位 %')
-  if (estimateEnabled) headers.push(!estimate ? '持仓盈亏' : estimate.price_basis === 'mark' ? '浮动盈亏' : '当日持仓盈亏')
+  if (estimateEnabled) headers.push(!estimate ? '持仓盈亏' : estimate.price_basis ? '浮动盈亏' : '当日持仓盈亏')
   const positions = new Map(estimate?.positions.map(pos => [pos.symbol + ':' + (pos.direction === '多头' ? 'long' : 'short'), pos]))
   const widths = canResize && numericWidths?.length === headers.length - 1 ? numericWidths : null
   const numberTextClass = widths ? 'block truncate' : undefined

@@ -77,7 +77,7 @@ function SignalDataEditor({ onExitEditor, id, account, section, market, initial,
     setError(null)
     try {
       const account_config = quotes ? { quote_source: signalQuoteConfig(draft) } : signalAccountConfig(draft, account.market)
-      const changeTimeout = !quotes && draft.mode === 'manual' && draft.followTarget && draft.followAccountId != null
+      const changeTimeout = !quotes && draft.mode === 'manual' && draft.followTarget
         && market.market === 'ctp' && draft.executionTimeout !== baseline.executionTimeout
       const updated = await updateAccount(id, { account_config, ...(changeTimeout ? { execution_timeout: Number(draft.executionTimeout) } : {}) })
       const field = quotes ? 'quoteCode' : 'accountCode'

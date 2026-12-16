@@ -10,9 +10,15 @@ from axile.common.serialization import provided_fields
 from axile.executor.instrument_catalog import CatalogError
 from axile.executor.instrument_catalog_records import EXCHANGES, Instrument
 from axile.executor.tq.market_data import TQMarketDataConfig
+from axile.server import product_rules
 from axile.server.api.inputs import json_body
 from axile.server.api.routes.account_support import ensure_account_current
 from axile.server.db.models import AccountSnapshot
+from axile.server.execution.registry import (
+    clear_account_asset_refresh,
+    get_queued_execution_id,
+    try_register_account_asset_refresh,
+)
 from axile.server.execution.resident_connection import AccountConnectionUnavailable
 from axile.server.execution.worker_backend.manager import (
     WorkerBackendExecutionError,
@@ -210,3 +216,59 @@ def refresh_status(task_id: str) -> dict[str, Any]:
     if task is None:
         raise HTTPException(status_code=404, detail="合约目录刷新任务不存在")
     return task
+
+
+@router.get("/product-rules", response_model=None)
+def list_product_rules():
+    """列出本地模拟参数。"""
+    return product_rules.saved()
+
+
+def _product(code: str):
+    if code not in PRODUCTS:
+        raise HTTPException(422, detail="请选择有效品种")
+    return PRODUCTS[code]
+
+
+@router.put("/product-rules/{code}", response_model=None)
+def edit_product_rule(code: str, values: dict[str, float]):
+    """手动设置一个品种的完整参数。"""
+    _product(code)
+    try:
+        return product_rules.save(code, values, "手动修改", None)
+    except ValueError as error:
+        raise HTTPException(422, detail=str(error)) from error
+
+
+@router.post("/product-rules/{code}/download", response_model=None)
+async def download_product_rule(code: str, account_id: int):
+    """用来源账户更新一个品种的模拟参数。"""
+    exchange, product, _ = _product(code)
+    account = await get_account_snapshot(account_id)
+    if not account or account.archived_at or account.trade_channel != "ctp":
+        raise HTTPException(422, detail="请选择有效的 CTP 账户")
+    if get_queued_execution_id(account_id) or not try_register_account_asset_refresh(account_id):
+        raise HTTPException(409, detail="来源账户正在执行或查询")
+    try:
+        manager = get_worker_backend_manager()
+        rows = await _read_ctp_products(manager, account, [f"{exchange}.{product}"])
+        eligible = [
+            r
+            for r in rows
+            if r.exchange == exchange
+            and r.kind == "FUTURE"
+            and r.expiry
+            and str(r.extra.get("ProductID")).lower() == code
+            and not r.expired()
+        ]
+        if not eligible:
+            raise HTTPException(404, detail="没有在市期货合约")
+        latest = max(eligible, key=lambda r: (r.expiry, r.symbol))
+        rates = await manager.query_ctp_account(account, "query_signal_rates", latest.symbol)
+        fields = {k: v for k, v in rates.items() if k in product_rules.FIELDS}
+        fields.update(volume_multiple=latest.multiplier, tick=latest.tick)
+        return product_rules.save(code, fields, f"{account.name} (#{account_id})", latest.symbol)
+    except (ValueError, TimeoutError, WorkerBackendExecutionError, AccountConnectionUnavailable) as error:
+        raise HTTPException(422, detail=str(error)) from error
+    finally:
+        clear_account_asset_refresh(account_id)

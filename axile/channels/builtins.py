@@ -569,6 +569,11 @@ def _gm_plugin() -> ChannelPlugin:
                 description="股票和 ETF 需带交易所；仅校验格式，不核验交易所归属，填错会不匹配。",
             ),
             replay=_gm_replay_capability(),
+            realtime_equity=True,
+            equity_help=(
+                "以掘金账户净资产为基准，按最新价更新持仓市值和浮动盈亏。"
+                "未收到行情时沿用掘金持仓快照。仅供展示，执行期间暂停。"
+            ),
             label="掘金",
             description="通过本机终端或 RPC 服务连接掘金量化",
             icon="landmark",

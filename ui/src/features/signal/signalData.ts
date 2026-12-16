@@ -316,12 +316,10 @@ export function signalAccountErrors(draft: SignalDraft, market?: string): Signal
   const followLedger = market === 'A股' && draft.followTarget
   if (!followLedger && !Number.isFinite(amount(draft.equity))) errors.equity = '请填写有效的账户权益'
   if (draft.followTarget && !followLedger) {
-    if (draft.followAccountId == null) {
+    if (market !== '期货' && draft.followAccountId == null) {
       errors.contractSettings = '请选择合约参数账户，或关闭跟随目标'
     }
-    if (market === '期货' && draft.followAccountId != null && executionTimeoutError(draft.executionTimeout)) {
-      errors.contractSettings = '取数与计算超时须为正整数秒'
-    }
+    if (market === '期货' && executionTimeoutError(draft.executionTimeout)) errors.contractSettings = '取数与计算超时须为正整数秒'
     if (draft.followLeverage !== null && (!Number.isSafeInteger(Number(draft.followLeverage)) || Number(draft.followLeverage) < 1)) {
       errors.contractSettings = '合约杠杆须为正整数'
     }
@@ -369,7 +367,7 @@ export function signalAccountConfig(draft: SignalDraft, market?: string): Omit<S
     follow_target: draft.followTarget,
     ...(contracts ? {
       follow_hedge: draft.followHedge,
-      follow_account_id: draft.followAccountId,
+      follow_account_id: market === '期货' ? null : draft.followAccountId,
       follow_margin_mode: draft.followMarginMode,
       follow_leverage: draft.followLeverage == null ? null : Number(draft.followLeverage),
       follow_today_first: draft.followTodayFirst,

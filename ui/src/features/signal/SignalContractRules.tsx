@@ -1,6 +1,7 @@
 import { CircleHelp } from 'lucide-react'
 import { useState } from 'react'
 import { DurationInput } from '@/components/ui/DurationInput'
+import { ProductRules } from './ProductRules'
 import { Segmented } from '@/components/ui/Segmented'
 import { StepperNumberInput } from '@/components/ui/StepperNumberInput'
 import { Tooltip } from '@/components/ui/Tooltip'
@@ -41,10 +42,10 @@ function MarginSettings({ value, onChange }: Pick<Props, 'value' | 'onChange'>) 
 
 function FuturesSettings({ value, onChange }: Pick<Props, 'value' | 'onChange'>) {
   return <>
-    {value.followAccountId != null && <Row label="取数与计算超时" hint="首次查询受柜台限频">
+    <Row label="取数与计算超时">
       <DurationInput ariaLabel="取数与计算超时" value={value.executionTimeout} min={1} step={30} size="sm"
         onChange={executionTimeout => onChange({ executionTimeout })} />
-    </Row>}
+    </Row>
     <Row label="平仓顺序">
       <Segmented radio size="sm" ariaLabel="平仓顺序"
         value={value.followTodayFirst ? 'today' : 'previous'}
@@ -62,7 +63,7 @@ function FuturesSettings({ value, onChange }: Pick<Props, 'value' | 'onChange'>)
 
 export function SignalContractRules({ value, onChange, error, domestic }: Props) {
   const help = domestic
-    ? '计算时复用 CTP 账户，按持仓和目标自动查询保证金与手续费。已有合约资料直接复用，缺失时自动补查。主动断开的账户需手动重连。'
+    ? '同品种各月份合约共用本地参数。下载时选取到期最晚的在市合约。'
     : '按合约沿用参数账户的设置。合约杠杆决定模拟保证金，组合杠杆决定目标仓位。设置只影响模拟，持仓期间请保持保证金模式不变。'
   return <section aria-label="合约模拟" className="min-w-0 border-t border-line pt-4">
     <div className="flex items-center gap-1.5">
@@ -74,11 +75,11 @@ export function SignalContractRules({ value, onChange, error, domestic }: Props)
         </button>
       </Tooltip>
     </div>
-    <Row label="参数账户" hint="只读查询" top>
-      <SignalAccountPicker label="合约参数账户" channel={domestic ? 'ctp' : value.quoteChannel}
+    {domestic ? <Row label="品种参数" hint="模拟时读取本地规则"><ProductRules /></Row> : <Row label="参数账户" hint="只读查询" top>
+      <SignalAccountPicker label="合约参数账户" channel={value.quoteChannel}
         accountId={value.followAccountId} showConnection={domestic}
         onChange={followAccountId => onChange({ followAccountId })} />
-    </Row>
+    </Row>}
     <Row label="持仓模式">
       <Segmented radio size="sm" ariaLabel="持仓模式" value={value.followHedge ? 'hedge' : 'net'}
         options={[{ value: 'net', label: '单向' }, { value: 'hedge', label: '双向' }]}
