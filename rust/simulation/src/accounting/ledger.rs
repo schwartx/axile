@@ -7,6 +7,7 @@ use axile_accounting::channels::{
 };
 use axile_accounting::engine::{self, Intent};
 use axile_accounting::execution::{Evidence, Positions};
+use axile_accounting::sizing::{Size, Specification};
 use axile_accounting::valuation;
 use axile_accounting::{
     activity::{Failure, OrderRow, Query, TradeRow},
@@ -487,12 +488,14 @@ impl PyLedger {
     fn has_pending_positions(&self) -> bool {
         self.0.recovery.has_pending()
     }
-    fn unchanged(
-        &self,
-        symbol: &str,
-        weight: f64,
-        spec: axile_accounting::sizing::Specification,
-    ) -> PyResult<bool> {
+    // A portfolio preview is one read of the resident ledger. It cannot start or alter a plan.
+    fn preview_weights(&self, inputs: Vec<(String, f64, Specification)>) -> PyResult<Vec<Size>> {
+        inputs
+            .into_iter()
+            .map(|(symbol, weight, spec)| self.0.size_target(&symbol, weight, &spec).map_err(error))
+            .collect()
+    }
+    fn unchanged(&self, symbol: &str, weight: f64, spec: Specification) -> PyResult<bool> {
         self.0.unchanged(symbol, weight, &spec).map_err(error)
     }
     fn begin_cancel(&mut self) -> Vec<Key> {

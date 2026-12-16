@@ -13,6 +13,8 @@ def calculate_portfolio(context):
 
 旧字典返回原始目标权重，之后应用账户杠杆和权重精度；显式数量模式直接给出目标数量，两种模式均保留执行控制。调用时机见[组合函数指南](/guide/functions#什么时候会调用函数)。
 
+需要自行分配目标数量时，可调用 `context.size_weights(weights)`。它按本次调用的行情和读取时的账本状态返回换算证据，不冻结资金或持仓。零权重无需行情。缺少行情或交易规则会中止换算，返回结果时仍应检查每项的 `status` 和 `target_quantity`。提交数量目标后，执行引擎按最新账户状态重新检查。仅提供独立行情或示例快照的试跑环境没有交易账本。
+
 ## 查询方法
 
 | 字段或方法 | 返回类型 | 含义 |
@@ -22,6 +24,7 @@ def calculate_portfolio(context):
 | `positions` | `list[Position]` | `account.positions` 的便捷入口 |
 | `get_positions(symbol=None, direction=None)` | `list[Position]` | 按标的和方向筛选持仓 |
 | `get_quote(symbol, *, allow_stale=False)` | `UnifiedPriceData` | 获取并缓存统一行情。CTP 手动重算直接使用参考价，试跑时可传 `allow_stale=True` 读取参考价。 |
+| `size_weights(weights)` | `dict[str, TargetSizingDecision]` | 在已连接账户上按传入的带符号权重批量换算数量，沿用执行引擎的持仓、交易单位和最低金额规则。输入已含杠杆，不再按账户精度舍入权重。 |
 | `get_price(symbol)` | `float` | 统一行情的最新成交价 |
 | `get_pending_orders(symbol=None)` | `list[UnifiedOrder]` | 查询未完成订单 |
 | `query_trades(symbol, order_id)` | `list[TradeRecord]` | 查询指定订单的成交明细 |

@@ -6,9 +6,12 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol
 
+from axile.executor.models.execution_result import TargetSizingDecision
+from axile.executor.models.portfolio_target import PortfolioTarget
 from axile.executor.models.unified_account_assets import Position, PositionDirection, UnifiedAccountAssets
 from axile.executor.models.unified_order import TradeRecord, UnifiedOrder
 from axile.executor.models.unified_price import UnifiedPriceData
+from axile.executor.pricing import Pricing
 
 
 class PortfolioExecutor(Protocol):
@@ -136,6 +139,31 @@ class Context:
         self._quotes[symbol, use_reference] = quote
         self._quotes[quote.symbol, use_reference] = quote
         return quote
+
+    def size_weights(self, weights: dict[str, float]) -> dict[str, TargetSizingDecision]:
+        """在一次只读账本访问中换算账户权重，不应用杠杆或权重精度，不更改执行计划。"""
+        from axile.executor.abstract_executor.base import AbstractExecutor
+
+        owner = self.executor
+        if not isinstance(owner, AbstractExecutor):
+            raise ValueError("按账户权重换算数量需要已连接的交易账户")
+        weights = PortfolioTarget.validate_targets(weights)
+        assets = self.account
+        missing = [s for s, w in weights.items() if w and (s, False) not in self._quotes]
+        if missing and not self._use_reference_quotes:
+            for symbol, quote in owner.get_market_data(missing).items():
+                self._quotes[symbol, False] = quote
+        inputs: list[tuple[str, float, Pricing]] = []
+        for symbol, weight in weights.items():
+            quote = (
+                self.get_quote(symbol) if weight and self._use_reference_quotes else self._quotes.get((symbol, False))
+            )
+            spec = owner.pricing(symbol, weight, assets, quote, {})
+            if isinstance(spec, TargetSizingDecision):
+                raise ValueError(f"{symbol} 无法换算账户权重，{spec.reason_code}")
+            inputs.append((symbol, weight, spec))
+        rows = owner.ledger.preview_weights(inputs)
+        return {s: spec.evidence(s, w, row) for (s, w, spec), row in zip(inputs, rows, strict=True)}
 
     @property
     def reference_quotes(self) -> dict[str, dict[str, str]]:
