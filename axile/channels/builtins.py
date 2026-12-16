@@ -424,7 +424,7 @@ def _ctp_plugin() -> ChannelPlugin:
                 "当日持仓盈亏按昨仓昨结价和今仓开仓价计算，仅计未平仓部分，不扣手续费。"
                 "收益贡献为基准以来的盈亏变化除以基准权益。"
                 "可用资金和资金使用率沿用上次查询值。"
-                "执行时暂停，估值不参与交易。"
+                "执行期间继续更新，估值仅供展示。"
             ),
             cash_flow_sync=True,
             algorithm_scope=ChannelAlgorithmScope(

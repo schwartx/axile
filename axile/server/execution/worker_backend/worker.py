@@ -747,17 +747,21 @@ def _handle_worker_request(
 
 
 def _sample_equity(state: _WorkerBackendState, subscribed: bool) -> dict[str, object] | None:
-    """只在常驻连接空闲时采样，执行不等待估值。"""
+    """CTP 页面订阅可在执行期间从监控线程采样。"""
     executor = state.executor
 
-    def idle() -> bool:
-        return not state.request_active and state.active_execution_id is None and not state.disconnected
+    def can_sample() -> bool:
+        if state.disconnected or state.executor is not executor:
+            return False
+        if subscribed and getattr(executor, "channel_type", None) == "ctp":
+            return True
+        return not state.request_active and state.active_execution_id is None
 
     estimate = getattr(executor, "estimate_equity", None)
-    if not estimate or not idle():
+    if not estimate or not can_sample():
         return None
     sample = estimate(subscribed=subscribed)
-    return sample if idle() and state.executor is executor else None
+    return sample if can_sample() else None
 
 
 def _run_termination_control_loop(connection: Connection, state: _WorkerBackendState) -> None:
