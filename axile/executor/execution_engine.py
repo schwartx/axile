@@ -25,7 +25,6 @@ from axile.executor.algorithms.exceptions import execution_error_message
 from axile.executor.algorithms.utils.outcome import TARGET_NOT_REACHED, confirmed_position, summarize_outcome
 from axile.executor.execution_runtime import ExecutionRuntime
 from axile.executor.execution_session import ExecutionSession
-from axile.executor.futures_close_policy import futures_product
 from axile.executor.futures_close_runtime import FuturesCloseRuntimeMixin
 from axile.executor.market_data_validation import MarketDataUnavailableError
 from axile.executor.models.execution_result import (
@@ -49,6 +48,7 @@ from axile.executor.order_terminal_audit import order_terminal_details
 from axile.executor.replay import observe, replay_enabled
 from axile.executor.session_closed import COMMON_SESSION_CLOSED, SESSION_CLOSED_MESSAGE, normal_session_skip
 from axile.executor.termination import ExecutionTerminated
+from axile.server._native import _simulation
 
 if TYPE_CHECKING:
     from axile.executor.abstract_executor.base import AbstractExecutor
@@ -998,7 +998,7 @@ class ExecutionEngine:
         risk_symbol = standard_input.matches_symbol_control(symbol, standard_input.risk_symbols)
         avoid_close_today = (
             futures_supported
-            and futures_product(symbol) in standard_input.futures_close_policy.avoid_close_today
+            and _simulation.futures_product(symbol) in standard_input.futures_close_policy.avoid_close_today
             and not risk_symbol
         )
         close_all_positions = futures_supported and (

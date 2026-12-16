@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-import json
 import math
 import re
 from dataclasses import dataclass, field
-from importlib.resources import files
 from math import isfinite
 from typing import Annotated, Literal
 
@@ -14,18 +12,10 @@ from msgspec import Meta
 
 from axile.common.serialization import provided_fields
 from axile.common.trade_channel import TradeChannel
+from axile.server._native import _simulation
 
 type ClosePriority = Literal["yesterday_first", "today_first"]
 type CloseMode = Literal["rules", "fee"]
-_PRESET_DATA = json.loads(files("axile.executor").joinpath("futures_close_presets.json").read_text(encoding="utf-8"))
-PRESET_VERSION = _PRESET_DATA["version"]
-
-
-def futures_product(symbol: str) -> str | None:
-    """只解析普通期货合约，移除年月数字；期权和组合不猜测。"""
-    local = symbol.rsplit(".", 1)[-1]
-    match = re.fullmatch(r"([A-Za-z]+)\d{3,4}", local)
-    return match[1].upper() if match else None
 
 
 @dataclass(kw_only=True, frozen=True)
@@ -76,66 +66,22 @@ class FuturesClosePolicy:
             object.__setattr__(self, "overrides", self.normalize_products(self.overrides))
 
 
-@dataclass(kw_only=True, frozen=True)
-class FuturesClosePreset:
-    """预设手续费为展示说明，空值不代表免手续费。"""
-
-    product: str
-    exchange: str
-    priority: ClosePriority = "yesterday_first"
-    yesterday_fee: str | None = None
-    today_fee: str | None = None
-    can_choose: bool
-
-    __forbid_unknown__ = True
-
-
-_PRIORITIES: dict[str, ClosePriority] = {"Y": "yesterday_first", "T": "today_first"}
-_PRESETS = [
-    FuturesClosePreset(
-        product=product,
-        exchange=exchange,
-        priority=_PRIORITIES[priority],
-        yesterday_fee=yesterday,
-        today_fee=today,
-        can_choose=rules["can_choose"],
-    )
-    for exchange, rules in _PRESET_DATA["exchanges"].items()
-    for product, (priority, yesterday, today) in rules["products"].items()
-]
-
-
 @dataclass(kw_only=True)
 class FuturesCloseCapability:
     """供公共前端渲染模式与预设，不要求前端判断渠道名称。"""
 
     modes: list[CloseMode]
-    preset_version: str = PRESET_VERSION
-    notice: str = _PRESET_DATA["notice"]
-    presets: list[FuturesClosePreset]
+    preset_version: str = _simulation.PRESET_VERSION
+    notice: str = _simulation.PRESET_NOTICE
     avoid_close_today_products: list[str] = field(default_factory=list)
 
 
 def close_capability(*, automatic: bool) -> FuturesCloseCapability:
-    """生成渠道独立的预设展示副本。"""
+    """声明渠道支持的平仓模式，规则表由独立接口提供。"""
     return FuturesCloseCapability(
         modes=["rules", "fee"] if automatic else ["rules"],
-        presets=_PRESETS.copy(),
         avoid_close_today_products=["IF", "IH", "IC", "IM"],
     )
-
-
-def rule_priority(policy: FuturesClosePolicy, product: str | None) -> tuple[ClosePriority, str]:
-    """人工覆盖优先于程序预设，未知品种使用账户兜底。"""
-    if product in policy.overrides:
-        return policy.overrides[product], "override"
-    if product:
-        from axile.server._native import _simulation
-
-        priority = _simulation.futures_close_priority(product)
-        if priority is not None:
-            return priority, "preset"
-    return policy.fallback, "default"
 
 
 @dataclass(kw_only=True)
@@ -147,18 +93,6 @@ class CommissionRates:
     today_money: Annotated[float, Meta(ge=0)]
     today_volume: Annotated[float, Meta(ge=0)]
     queried_at: str
-
-    def compare_priority(self) -> ClosePriority | Literal["equal"] | None:
-        """分别比较同单位费率；两项高低相反时不猜测成交额。"""
-        yesterday = (self.yesterday_money, self.yesterday_volume)
-        today = (self.today_money, self.today_volume)
-        if yesterday == today:
-            return "equal"
-        if all(y <= t for y, t in zip(yesterday, today, strict=True)):
-            return "yesterday_first"
-        if all(t <= y for y, t in zip(yesterday, today, strict=True)):
-            return "today_first"
-        return None
 
     def costs(self, price: float, multiplier: float) -> tuple[float, float]:
         """按同一参考价换算每手费用；纯按手计费不依赖行情。"""

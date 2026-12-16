@@ -20,7 +20,11 @@ fn build_presets() {
     let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
     let mut data: serde_json::Value = serde_json::from_slice(&fs::read(SOURCE).unwrap()).unwrap();
     let mut index = [0u8; 26 + 26 * 26];
-    for exchange in data["exchanges"].as_object().unwrap().values() {
+    let mut choices = Vec::new();
+    for (name, exchange) in data["exchanges"].as_object().unwrap() {
+        if exchange["can_choose"].as_bool().unwrap() {
+            choices.push(name.as_str());
+        }
         for (product, row) in exchange["products"].as_object().unwrap() {
             let slot = product_index::product_index(product).expect("invalid futures product");
             assert_eq!(index[slot], 0, "duplicate product {product}");
@@ -32,6 +36,9 @@ fn build_presets() {
         }
     }
     fs::write(out.join("priorities.bin"), index).unwrap();
+    fs::write(out.join("exchanges.txt"), choices.join(",")).unwrap();
+    fs::write(out.join("version.txt"), data["version"].as_str().unwrap()).unwrap();
+    fs::write(out.join("notice.txt"), data["notice"].as_str().unwrap()).unwrap();
     // 渠道描述已包含说明，来源路径仅用于维护预设。
     let object = data.as_object_mut().unwrap();
     object.remove("notice");

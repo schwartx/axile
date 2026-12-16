@@ -17,8 +17,8 @@ type PresetTable = {
   version: string
   exchanges: Record<string, { can_choose: boolean; products: Record<string, PresetRow> }>
 }
-type CompactChannel = Omit<ChannelCapability, 'futures_close'> & {
-  futures_close?: Omit<FuturesCloseCapability, 'presets'> & { presets?: FuturesCloseCapability['presets'] } | null
+type ChannelMetadata = Omit<ChannelCapability, 'futures_close'> & {
+  futures_close?: Omit<FuturesCloseCapability, 'presets'> | null
 }
 
 function expandPresets(table: PresetTable): FuturesCloseCapability['presets'] {
@@ -30,29 +30,21 @@ function expandPresets(table: PresetTable): FuturesCloseCapability['presets'] {
   )
 }
 
-/** 仅在渠道声明使用共享预设时下载一次，插件自带的预设原样保留。 */
+/** 渠道只携带策略配置，所有期货渠道共用一份规则表。 */
 export async function getChannelCapabilities(signal?: AbortSignal): Promise<ChannelCapability[]> {
-  const channels = await apiGet<CompactChannel[]>('/capabilities/channels?compact=true', signal)
-  let shared: FuturesCloseCapability['presets'] | undefined
-  const result: ChannelCapability[] = []
-  for (const { futures_close, units, ...channel } of channels) {
-    let policy: FuturesCloseCapability | null = null
-    if (futures_close) {
-      let presets = futures_close.presets ?? shared
-      if (!presets) {
-        const table = await apiGet<PresetTable>('/capabilities/futures-close-presets', signal)
-        if (table.version !== futures_close.preset_version) throw new Error('期货平仓预设版本不一致')
-        presets = expandPresets(table)
-        shared = presets
-      }
-      policy = { ...futures_close, presets }
-    }
-    result.push({
-      ...channel, futures_close: policy,
+  const [channels, table] = await Promise.all([
+    apiGet<ChannelMetadata[]>('/capabilities/channels', signal),
+    apiGet<PresetTable>('/capabilities/futures-close-presets', signal),
+  ])
+  const presets = expandPresets(table)
+  return channels.map(({ futures_close, units, ...channel }) => {
+    if (futures_close && futures_close.preset_version !== table.version) throw new Error('期货平仓预设版本不一致')
+    return {
+      ...channel,
+      futures_close: futures_close && { ...futures_close, presets },
       units: units.quantity_kind === 'base_asset' ? { ...units, quantity_label: '' } : units,
-    })
-  }
-  return result
+    }
+  })
 }
 
 /** 使用账户保存时的渠道规则校验品种，返回规范代码。 */

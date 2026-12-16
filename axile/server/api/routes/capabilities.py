@@ -37,16 +37,14 @@ def futures_close_presets(request: Request) -> Response:
     from axile.server._native import _simulation
 
     headers = {"Vary": "Accept-Encoding"}
-    if preferred_encoding(request.headers.get("accept-encoding", "")) == b"zstd":
+    compressed = preferred_encoding(request.headers.get("accept-encoding", "")) == b"zstd"
+    if compressed:
         headers["Content-Encoding"] = "zstd"
-        body = _simulation.FUTURES_PRESETS_ZSTD
-    else:
-        body = _simulation.FUTURES_PRESETS
-    return Response(body, media_type="application/json", headers=headers)
+    return Response(_simulation.futures_close_presets(compressed), media_type="application/json", headers=headers)
 
 
 @router.get("/channels", response_model=None)
-def list_channel_capabilities(compact: bool = False) -> list[dict[str, Any]]:
+def list_channel_capabilities() -> list[dict[str, Any]]:
     """
     返回各交易渠道的依赖可用性.
 
@@ -66,7 +64,6 @@ def list_channel_capabilities(compact: bool = False) -> list[dict[str, Any]]:
         public = to_payload(
             descriptor,
             mode="json",
-            exclude={"futures_close": {"presets"}} if compact and descriptor.channel in ("ctp", "tq") else None,
             include={
                 "realtime_equity",
                 "equity_help",

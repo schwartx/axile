@@ -4,6 +4,8 @@ mod account;
 mod accounting;
 mod exchange;
 #[cfg(feature = "python")]
+mod futures_close;
+#[cfg(feature = "python")]
 mod input;
 mod market;
 #[cfg(feature = "python")]
@@ -87,34 +89,10 @@ mod python {
             .map_err(PyValueError::new_err)
     }
 
-    #[pyfunction]
-    fn futures_close_priority(product: &str) -> Option<&'static str> {
-        let priorities = include_bytes!(concat!(env!("OUT_DIR"), "/priorities.bin"));
-        match priorities[crate::product_index::product_index(product)?] {
-            b'Y' => Some("yesterday_first"),
-            b'T' => Some("today_first"),
-            _ => None,
-        }
-    }
-
     #[pymodule]
     fn _simulation(m: &Bound<'_, PyModule>) -> PyResult<()> {
         crate::accounting::register(m)?;
-        m.add_function(wrap_pyfunction!(futures_close_priority, m)?)?;
-        m.add(
-            "FUTURES_PRESETS",
-            pyo3::types::PyBytes::new(
-                m.py(),
-                include_bytes!(concat!(env!("OUT_DIR"), "/presets.json")),
-            ),
-        )?;
-        m.add(
-            "FUTURES_PRESETS_ZSTD",
-            pyo3::types::PyBytes::new(
-                m.py(),
-                include_bytes!(concat!(env!("OUT_DIR"), "/presets.json.zst")),
-            ),
-        )?;
+        crate::futures_close::register(m)?;
         m.add_function(wrap_pyfunction!(settle_follow, m)?)?;
         m.add_function(wrap_pyfunction!(mark_contracts, m)?)
     }

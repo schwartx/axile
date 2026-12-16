@@ -11,16 +11,17 @@ from axile.domain.execution import ExecutionEventStatus, ExecutionEventType, Exe
 from axile.executor.algorithms.utils.clock import clock_now_iso
 from axile.executor.algorithms.utils.final_position import read_final_position
 from axile.executor.algorithms.utils.outcome import TARGET_NOT_REACHED, summarize_outcome
-from axile.executor.futures_close_policy import PRESET_VERSION, FuturesClosePolicy, futures_product, rule_priority
+from axile.executor.futures_close_policy import FuturesClosePolicy
 from axile.executor.futures_order_intent import (
     FuturesPosition,
+    close_position_rows,
     futures_position,
-    plan_futures_close_orders,
     validate_futures_order,
 )
 from axile.executor.models.execution_result import AlgorithmResult, ExecutionStatus
 from axile.executor.models.unified_account_assets import UnifiedAccountAssets
 from axile.executor.models.unified_order import OrderDirection
+from axile.server._native import _simulation
 
 if TYPE_CHECKING:
     from axile.executor.algorithms.core.base import AlgorithmInput, ExecutorProtocol
@@ -170,24 +171,6 @@ class FuturesCloseRuntimeMixin:
             self._futures_fee_lock = threading.RLock()
             self._futures_fee_cache: dict = {}
 
-    def _close_decision(self, symbol: str, exchange: str, *, trading_day: str | None = None) -> dict[str, object]:
-        policy = getattr(self, "_futures_close_policy", FuturesClosePolicy())
-        product = futures_product(symbol)
-        priority, source = rule_priority(policy, product)
-        decision: dict[str, object] = {
-            "mode": policy.mode,
-            "product": product,
-            "priority": priority,
-            "source": source,
-            "preset_version": PRESET_VERSION,
-        }
-        if exchange not in {"SHFE", "INE"} or product is None:
-            decision["source"] = "exchange"
-            decision["reason"] = "交易所决定平仓顺序" if product else "非普通期货合约"
-        elif policy.mode == "fee":
-            self._apply_fee_decision(symbol, decision, trading_day=trading_day)
-        return decision
-
     def _apply_fee_decision(self, symbol: str, decision: dict[str, object], *, trading_day: str | None = None) -> None:
         if not hasattr(self, "_futures_fee_lock"):
             self._prepare_futures_close_policy(getattr(self, "_futures_close_policy", FuturesClosePolicy()))
@@ -213,7 +196,9 @@ class FuturesCloseRuntimeMixin:
                 # 纯按手费用可直接展示金额；按金额费率不伪装为每手费用。
                 if not rates.yesterday_money and not rates.today_money:
                     decision.update(yesterday_cost=rates.yesterday_volume, today_cost=rates.today_volume)
-                priority = rates.compare_priority()
+                priority = _simulation.compare_commission(
+                    rates.yesterday_money, rates.yesterday_volume, rates.today_money, rates.today_volume
+                )
                 if priority == "equal":
                     decision["fallback_reason"] = "平昨、平今预计费用相同"
                 elif priority is None:
@@ -239,14 +224,30 @@ class FuturesCloseRuntimeMixin:
         account_assets: UnifiedAccountAssets,
         exchange: str,
     ) -> list[tuple[float, dict[str, object]]]:
-        # 先确认库存；费率兜底绝不能绕过明细/冻结校验。
-        plan_futures_close_orders(symbol, direction, volume, account_assets, exchange)
-        decision = self._close_decision(
-            symbol, exchange, trading_day=str(account_assets.extra.get("trading_day") or "")
+        policy = getattr(self, "_futures_close_policy", None) or FuturesClosePolicy()
+        rows = (
+            close_position_rows(symbol, direction, account_assets) if exchange in _simulation.CLOSE_EXCHANGES else None
         )
-        plan = plan_futures_close_orders(
-            symbol, direction, volume, account_assets, exchange, priority=str(decision["priority"])
+        # 查询费率前校验库存，拆单复用同一份已核对的数量。
+        product, priority, source, inventory = _simulation.prepare_close(
+            symbol, volume, rows, policy.overrides, policy.fallback
         )
+        decision: dict[str, object] = {
+            "mode": policy.mode,
+            "product": product,
+            "priority": priority,
+            "source": source,
+            "preset_version": _simulation.PRESET_VERSION,
+        }
+        if inventory is None or product is None:
+            decision["source"] = "exchange"
+            decision["reason"] = "交易所决定平仓顺序" if product else "非普通期货合约"
+        elif policy.mode == "fee":
+            self._apply_fee_decision(symbol, decision, trading_day=str(account_assets.extra.get("trading_day") or ""))
+        plan: list[tuple[float, dict[str, object]]] = [
+            (qty, {"offset_flag": offset})
+            for qty, offset in _simulation.split_close(volume, decision["priority"], inventory)
+        ]
         decision.update(
             symbol=symbol,
             exchange=exchange,

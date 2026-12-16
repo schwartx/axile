@@ -106,7 +106,7 @@ def test_slow_snapshot_cannot_submit_after_deadline(monkeypatch):
 
 @pytest.mark.parametrize("direction,side,sign", [(OrderDirection.SELL, "LONG", 1), (OrderDirection.BUY, "SHORT", -1)])
 def test_mixed_today_yesterday_close_before_crossing_zero(direction, side, sign):
-    from axile.executor.futures_order_intent import plan_futures_close_orders
+    from axile.executor.futures_close_runtime import FuturesCloseRuntimeMixin
 
     executor = _make_executor(OrderParamModel.OFFSET)
     pos_dir = PositionDirection[side]
@@ -116,7 +116,10 @@ def test_mixed_today_yesterday_close_before_crossing_zero(direction, side, sign)
     executor.get_current_volume.side_effect = [sign * 5, 0, -sign * 2]
     executor.get_positions.side_effect = [[(5, pos_dir)], []]
     executor.get_order_volume_bounds.return_value = (1, 2)
-    executor.plan_close_orders = lambda d, v, a: plan_futures_close_orders("rb2610", d, v, a, "SHFE")
+    executor._futures_close_policy = None
+    executor.plan_close_orders = lambda d, v, a: FuturesCloseRuntimeMixin._plan_futures_close(
+        executor, executor.symbol, d, v, a, "SHFE"
+    )
 
     orders = _submit(executor, direction, target=-sign * 2, current=sign * 5)
 
