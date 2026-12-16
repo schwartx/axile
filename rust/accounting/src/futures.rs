@@ -166,3 +166,47 @@ impl FuturesPosition {
         Ok(plan)
     }
 }
+
+pub fn product(symbol: &str) -> Option<String> {
+    let local = symbol.rsplit('.').next()?;
+    let split = local.bytes().position(|b| !b.is_ascii_alphabetic())?;
+    let (code, month) = local.split_at(split);
+    (!code.is_empty() && matches!(month.len(), 3 | 4) && month.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| code.to_ascii_uppercase())
+}
+
+pub type CloseDecision = (Option<String>, String, &'static str, Vec<CloseLeg>);
+pub fn plan_close(
+    account: &Account,
+    symbol: &str,
+    sell: bool,
+    volume: f64,
+    split: bool,
+    policy: (Option<String>, Option<&'static str>, String),
+) -> Result<CloseDecision, String> {
+    if !volume.is_finite() {
+        return Err(format!("{symbol}: 平仓量必须是有限数值"));
+    }
+    let product = product(symbol);
+    let (priority, source) = match policy {
+        (Some(p), _, _) => (p, "override"),
+        (_, Some(p), _) => (p.to_owned(), "preset"),
+        (_, _, p) => (p, "default"),
+    };
+    if !matches!(priority.as_str(), "today_first" | "yesterday_first") {
+        return Err("无效的平仓顺序".into());
+    }
+    if !split {
+        return Ok((product, priority, "exchange", vec![(volume, "close")]));
+    }
+    let legs = account
+        .futures(symbol, Some(sell))
+        .and_then(|p| p.split_close(sell, volume, priority == "today_first"))
+        .map_err(|e| format!("{symbol}: {e}"))?;
+    let source = if product.is_some() {
+        source
+    } else {
+        "exchange"
+    };
+    Ok((product, priority, source, legs))
+}

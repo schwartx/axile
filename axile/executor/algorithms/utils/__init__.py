@@ -16,9 +16,7 @@ from axile.executor.algorithms.utils.clock import (
     set_default_clock,
 )
 from axile.executor.algorithms.utils.order_helper import (
-    CloseIntent,
     OrderDecision,
-    determine_close_intent,
     resolve_reduce_intent,
     setup_order_tracker,
     submit_and_track_order,
@@ -47,9 +45,7 @@ __all__ = [
     "ChaseConfig",
     "OrderTracker",
     # 订单辅助
-    "CloseIntent",
     "OrderDecision",
-    "determine_close_intent",
     "resolve_reduce_intent",
     "setup_order_tracker",
     "submit_and_track_order",

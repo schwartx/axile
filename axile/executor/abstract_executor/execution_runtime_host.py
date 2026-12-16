@@ -56,7 +56,6 @@ class AbstractExecutorExecutionRuntimeHostMixin:
                 runtime.wake_event.set()
 
         executor.account_orders = LedgerAdapter(wake_execution)
-        executor.pending_positions = {}
         executor._runtime_bindings = ExecutionRuntimeBindings()
         executor._active_execution_runtime = None
         executor._trading_calendar = None

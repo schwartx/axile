@@ -38,9 +38,7 @@ def reconcile_account_connection(executor: object, terminal_order: Callable | No
     if book is not None and terminal_order is not None:
         for order in book.snapshot()["data"]:
             if not order.is_active():
-                terminal = terminal_order(executor, order.symbol, order.order_id)
-                if terminal is not None:
-                    book.apply(terminal)
+                terminal_order(executor, order.symbol, order.order_id)
 
     order_details = None
     if book is not None:

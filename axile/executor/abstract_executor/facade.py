@@ -12,6 +12,7 @@ from axile.common.order_param_model import OrderParamModel
 from axile.common.serialization import parse_input
 from axile.executor.abstract_executor.support import _coerce_object_dict, _coerce_trade_rules
 from axile.executor.account_control.decorators import controlled_operation
+from axile.executor.algorithms.exceptions import SubMinQuantityError
 from axile.executor.futures_close_policy import FuturesClosePolicy
 from axile.executor.market_data_validation import MarketDataUnavailableError
 from axile.executor.models.execution_result import ExecutionOutcome, ExecutionStatus
@@ -104,6 +105,7 @@ class AbstractExecutorFacadeMixin:
         """
         executor = _executor(self)
         normalized_symbol = executor._normalize_symbol(symbol)
+        reservation = None
         with executor.account_orders.sending(normalized_symbol):
             try:
                 direction, order_type = normalize_order_enums(direction, order_type)
@@ -111,7 +113,15 @@ class AbstractExecutorFacadeMixin:
                     getattr(executor, "supports_quote_at_send", False) is True and callable(kwargs.get("quote_price"))
                 ):
                     validate_order_submission()
-                    order = executor._place_order_impl(normalized_symbol, direction, order_type, volume, price, **kwargs)
+                    reservation = executor.ledger.reserve_submission(
+                        normalized_symbol,
+                        direction == OrderDirection.BUY,
+                        volume,
+                        kwargs.get("offset_flag") in ("open", "0"),
+                    )
+                    order = executor._place_order_impl(
+                        normalized_symbol, direction, order_type, volume, price, **kwargs
+                    )
                 else:
                     query_symbol, quote_symbol = executor._market_data_order_symbols(normalized_symbol)
                     quote = clone_price_data(executor.get_market_data([query_symbol]).get(quote_symbol))
@@ -134,6 +144,12 @@ class AbstractExecutorFacadeMixin:
                             normalized_symbol, direction, order_type, volume, price, **kwargs
                         )
             except Exception as exc:
+                if reservation is not None:
+                    rejected = (
+                        isinstance(exc, (MarketDataUnavailableError, SubMinQuantityError))
+                        or getattr(exc, "return_code", None) is not None
+                    )
+                    executor.ledger.finish_send(normalized_symbol, reservation, None, not rejected)
                 executor.account_orders.activity.record_failure(
                     "place_order",
                     normalized_symbol,
@@ -142,6 +158,8 @@ class AbstractExecutorFacadeMixin:
                     outcome="blocked" if isinstance(exc, MarketDataUnavailableError) else "unknown",
                 )
                 raise
+            if reservation is not None:
+                executor.ledger.finish_send(normalized_symbol, reservation, order.order_id, False)
             executor.account_orders.apply(order, submitted=True)
         return order
 
@@ -213,8 +231,6 @@ class AbstractExecutorFacadeMixin:
             cancel=executor.cancel_order,
             reconcile=executor.reconcile_terminal_order,
         )
-        for order in result.terminal_orders:
-            executor.account_orders.apply(order)
         for order in executor.account_orders.snapshot()["resolved"]:
             if order.is_completed():
                 item = result.orders.get((order.symbol, order.order_id))
@@ -569,7 +585,7 @@ class AbstractExecutorFacadeMixin:
             curr_target
             or extra.get("pending_order_terminals")
             or extra.get("pending_positions")
-            or executor.pending_positions
+            or executor.ledger.has_pending_positions()
         ):
             return self._create_empty_positions_noop_output(account_assets)
 

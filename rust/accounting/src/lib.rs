@@ -27,3 +27,11 @@ pub fn equity(balance: f64, change: f64) -> Option<f64> {
     let total = balance + change;
     total.is_finite().then_some(total)
 }
+
+pub mod activity;
+pub mod assets;
+pub mod channels;
+pub mod execution;
+pub mod resident;
+pub mod session;
+pub mod tracking;

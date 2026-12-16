@@ -230,8 +230,7 @@ class AbstractExecutorExecutionLifecycleMixin(AbstractExecutorExecutionRuntimeFa
         trades = runtime.query_trades_for_execution(symbol, order_id)
         runtime.handle_termination_checkpoint(symbol)
         for trade in trades:
-            if executor.record_trade(trade):
-                activity.observe_trade(trade)
+            executor.record_trade(trade)
         return activity.reconcile_trades(trades, symbol, order_id, since)
 
     def _run_execution_shared_fetch[R](

@@ -144,9 +144,10 @@ impl Account {
     pub fn submit(&mut self, key: OrderKey, volume: f64, parent: Option<(String, f64)>) -> bool {
         if self.invalid
             || self.reconciling()
-            || self.orders.iter().any(|((symbol, _), o)| {
-                symbol == &key.0 && o.terminal() && !o.aligned()
-            })
+            || self
+                .orders
+                .iter()
+                .any(|((symbol, _), o)| symbol == &key.0 && o.terminal() && !o.aligned())
             || self.orders.contains_key(&key)
             || !volume.is_finite()
             || volume <= 0.
@@ -546,5 +547,15 @@ impl Account {
         self.invalid = false;
         self.revision += 1;
         true
+    }
+}
+
+impl Account {
+    pub(crate) fn outstanding(&self, key: &OrderKey, submitted: f64) -> f64 {
+        match self.orders.get(key) {
+            Some(o) if o.terminal() => 0.,
+            Some(o) => (o.volume - o.filled.max(o.traded)).max(0.),
+            None => submitted,
+        }
     }
 }

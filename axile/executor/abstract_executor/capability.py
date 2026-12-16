@@ -184,7 +184,7 @@ class AbstractExecutorCapabilityMixin:
             reason_code, error = "COMMON.ORDER.TERMINAL_UNCONFIRMED", "非交易时段，仍有未决委托"
         elif retained:
             error = "非交易时段，仍有未决委托"
-        elif extra.get("pending_positions") or executor.pending_positions:
+        elif extra.get("pending_positions") or executor.ledger.has_pending_positions():
             reason_code, error = "COMMON.POSITION.UNCONFIRMED", "非交易时段，仍有成交后的持仓待核对"
 
         symbol_results = {
@@ -459,6 +459,9 @@ class AbstractExecutorCapabilityMixin:
         float
             将多头与空头方向合并后的净持仓数量。
         """
+        owner = _executor(self)
+        if owner.ledger.execution is not None:
+            return owner.ledger.net(symbol)
         net_volume = 0.0
         for position in account_assets.positions:
             if position.symbol == symbol:

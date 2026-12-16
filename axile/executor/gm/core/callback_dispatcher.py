@@ -29,7 +29,6 @@ class GMCallbackDispatcher:
         self._trade_callbacks: list[TradeRecordCallback] = []
         self._price_callbacks: list[PriceDataCallback] = []
         self._order_observers: list[OrderUpdateCallback] = []
-        self._trade_observers: list[TradeRecordCallback] = []
         self._callbacks_lock = threading.Lock()
 
         # 统计信息
@@ -63,12 +62,6 @@ class GMCallbackDispatcher:
         with self._callbacks_lock:
             if callback not in self._order_observers:
                 self._order_observers.append(callback)
-
-    def register_trade_observer(self, callback: TradeRecordCallback) -> None:
-        """注册内部成交观察者，不计入对外回调数量."""
-        with self._callbacks_lock:
-            if callback not in self._trade_observers:
-                self._trade_observers.append(callback)
 
     def register_trade_callback(self, callback: TradeRecordCallback) -> None:
         """
@@ -201,15 +194,7 @@ class GMCallbackDispatcher:
         self._stats["trade_records_received"] += 1
 
         with self._callbacks_lock:
-            observers = self._trade_observers.copy()
             callbacks = self._trade_callbacks.copy()
-
-        for observer in observers:
-            try:
-                observer(trade)
-            except Exception as e:
-                callback_name = getattr(observer, "__name__", "unknown")
-                logger.error(f"内部成交观察者 {callback_name} 出错: {e}", exc_info=True)
 
         if not callbacks:
             return

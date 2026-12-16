@@ -21,45 +21,13 @@ from axile.executor.algorithms.utils.order_tracker import ChaseConfig, OrderTrac
 from axile.executor.algorithms.utils.trading import (
     cancel_pending_orders_via_query,
     determine_order_price,
-    require_position,
 )
 from axile.executor.market_data_validation import MarketDataPurpose
-from axile.executor.models.unified_account_assets import PositionQuantities
+from axile.server._native._simulation import AccountLedger
 from axile.executor.models.unified_order import OrderDirection, OrderType, UnifiedOrder
 from axile.executor.models.unified_price import UnifiedPriceData, clone_price_data
 from axile.executor.order_volume_limits import split_order_volumes
 from axile.executor.termination import ExecutionTerminated
-
-
-@dataclass(frozen=True)
-class CloseIntent:
-    """
-    单向持仓下单的平仓意图裁决.
-
-    Attributes
-    ----------
-    kwargs : dict[str, str]
-        下单附加参数；涉及平已有仓位时包含 ``position_side``。
-    opposite_volume : float
-        当前可用于本单平仓的反向持仓总量；为 ``0`` 表示纯开仓。
-    """
-
-    kwargs: dict[str, str]
-    opposite_volume: float
-
-
-def determine_close_intent(
-    executor: ExecutorProtocol, direction: OrderDirection, quantities: PositionQuantities
-) -> CloseIntent:
-    """锁仓时保留开仓意图，其余双向订单优先平反向持仓。"""
-    planned = getattr(executor, "futures_order", None)
-    if isinstance(planned, tuple) and planned[:2] == (direction, "open"):
-        return CloseIntent({"offset_flag": "open"}, 0.0)
-    if direction == OrderDirection.SELL and quantities.long > 0:
-        return CloseIntent({"position_side": "LONG"}, quantities.long)
-    if direction == OrderDirection.BUY and quantities.short > 0:
-        return CloseIntent({"position_side": "SHORT"}, quantities.short)
-    return CloseIntent({}, 0.0)
 
 
 @dataclass(frozen=True)
@@ -167,13 +135,7 @@ def resolve_reduce_intent(
         return OrderDecision(action="SEND")
 
     # 名义价值不足最小值：仅"纯减仓"可借 reduceOnly 突破。
-    is_reduce_direction = current_volume != 0 and (
-        (direction == OrderDirection.SELL and current_volume > 0)
-        or (direction == OrderDirection.BUY and current_volume < 0)
-    )
-    crosses_zero = volume > abs(current_volume)
-
-    if is_reduce_direction and not crosses_zero:
+    if AccountLedger.reduce_only(direction == OrderDirection.BUY, current_volume, volume):
         return OrderDecision(action="SEND", reduce_only=True, reason="pure_reduce_below_min_notional")
 
     _ = target_volume  # 目标仅用于语义完整；清仓（目标为 0）已落入纯减仓分支。
@@ -337,9 +299,7 @@ def submit_and_track_order(
         if slice_target is None:
             break
         allowed = min(
-            volume,
-            _remaining_toward_target(direction, slice_target, position),
-            _remaining_toward_target(direction, target_volume, position),
+            volume, AccountLedger.remaining(direction == OrderDirection.BUY, target_volume, slice_target, position)
         )
         if allowed == volume:
             break
@@ -472,29 +432,6 @@ def _resolve_order_param_model(executor: ExecutorProtocol) -> OrderParamModel:
         return OrderParamModel.UNKNOWN
 
 
-def _remaining_toward_target(direction: OrderDirection, target_volume: float, current_volume: float) -> float:
-    """
-    按下单方向计算距离目标还需推进的数量（恒为非负）.
-
-    Parameters
-    ----------
-    direction : OrderDirection
-        下单方向。
-    target_volume : float
-        目标净持仓。
-    current_volume : float
-        复核后的当前净持仓。
-
-    Returns
-    -------
-    float
-        仍需卖出的量（SELL）或仍需买入的量（BUY）；已越过目标时返回 0。
-    """
-    if direction == OrderDirection.SELL:
-        return max(0.0, current_volume - target_volume)
-    return max(0.0, target_volume - current_volume)
-
-
 def _leg_chunks(
     executor: ExecutorProtocol, order_type: OrderType, volume: float, trade_rule: dict[str, object] | None = None
 ) -> list[float]:
@@ -607,7 +544,7 @@ def _submit_close_open_orders(
     price: float,
     target_volume: float,
     current_volume: float,
-    quantities: PositionQuantities,
+    first_plan: tuple[float, float, float, str | None],
     deadline: float,
     kwargs: dict[str, object],
     pricing: LegPricing | None = None,
@@ -626,21 +563,24 @@ def _submit_close_open_orders(
     """
     symbol = executor.symbol
     orders: list[UnifiedOrder] = []
-    remaining = float(volume)
-    # 分腿只能推进本次调用的额度，不能把 TWAP/POV 的整体目标当作本片目标。
     slice_target = current_volume + (volume if direction == OrderDirection.BUY else -volume)
     clock = get_default_clock()
+    plan = first_plan
     for leg_index in range(_OFFSET_SPLIT_MAX_LEGS):
-        if remaining <= 0 or clock.time() >= deadline:
+        if plan is None or clock.time() >= deadline:
+            break
+        current_volume, remaining, leg_volume, side = plan
+        if leg_volume <= 0:
             break
         tracker.assert_ready_for_submission()
-        if directional:
-            opposite = max(0.0, -current_volume if direction == OrderDirection.BUY else current_volume)
-            intent = CloseIntent({}, opposite)
-        else:
-            intent = determine_close_intent(executor, direction, quantities)
-        closing = intent.opposite_volume > 0
-        leg_volume = min(remaining, intent.opposite_volume) if closing else remaining
+        closing = side in ("LONG", "SHORT")
+        intent = (
+            {"position_side": side}
+            if closing and not directional
+            else {"offset_flag": "open"}
+            if side == "open"
+            else {}
+        )
         leg_target = current_volume + (leg_volume if direction == OrderDirection.BUY else -leg_volume)
         leg_orders = _place_offset_leg(
             executor,
@@ -651,7 +591,7 @@ def _submit_close_open_orders(
             price,
             target_volume,
             current_volume,
-            {**kwargs, **intent.kwargs},
+            {**kwargs, **intent},
             deadline,
             pricing=pricing,
             closing=closing,
@@ -673,15 +613,9 @@ def _submit_close_open_orders(
         )
         if not completed or (pricing is not None and not closing):
             break
-        quantities = require_position(executor)
-        position = tracker.position_for_submission(quantities.net, direction, needs_position_detail=not directional)
-        if position is None or (pricing is not None and position == current_volume):
+        plan = tracker.plan_slice(direction == OrderDirection.BUY, target_volume, slice_target, directional)
+        if plan is None or plan[1] <= 0 or (pricing is not None and plan[0] == current_volume):
             break
-        current_volume = position
-        remaining = min(
-            _remaining_toward_target(direction, target_volume, current_volume),
-            _remaining_toward_target(direction, slice_target, current_volume),
-        )
     else:
         executor.logger.warning(f"{symbol} 拆单达到最大腿数仍未完成,剩余 {remaining}")
     return orders
@@ -763,22 +697,18 @@ def submit_and_track_split_orders(
     tracker.assert_ready_for_submission()
     # 持仓必须在终态确认之后读取：回调也可能先于门控到达，此时 pending 已为空。
     slice_target = current_volume + (volume if direction == OrderDirection.BUY else -volume)
-    quantities = require_position(executor)
-    position = tracker.position_for_submission(
-        quantities.net,
-        direction,
-        needs_position_detail=model != OrderParamModel.DIRECTIONAL,
-    )
-    if position is None:
+    directional = model == OrderParamModel.DIRECTIONAL
+    plan = tracker.plan_slice(direction == OrderDirection.BUY, target_volume, slice_target, directional)
+    if plan is None or plan[1] <= 0 or get_default_clock().time() >= deadline:
         return []
-    current_volume = position
-    volume = min(
-        _remaining_toward_target(direction, target_volume, current_volume),
-        _remaining_toward_target(direction, slice_target, current_volume),
-    )
-    if volume <= 0 or get_default_clock().time() >= deadline:
-        return []
-    if pricing is not None or return_after_submit:
+    current_volume, volume, leg_volume, side = plan
+    closing = side in ("LONG", "SHORT")
+    if (
+        pricing is not None
+        or return_after_submit
+        or model == OrderParamModel.OFFSET
+        or (not directional and leg_volume < volume)
+    ):
         return _submit_close_open_orders(
             executor,
             tracker,
@@ -788,60 +718,31 @@ def submit_and_track_split_orders(
             price,
             target_volume,
             current_volume,
-            quantities,
+            plan,
             deadline,
             kwargs,
             pricing,
-            directional=model == OrderParamModel.DIRECTIONAL,
+            directional=directional,
             return_after_submit=return_after_submit,
         )
-    if model is OrderParamModel.POSITION_SIDE:
-        intent = determine_close_intent(executor, direction, quantities)
-        if 0 < intent.opposite_volume < volume:
-            return _submit_close_open_orders(
-                executor,
-                tracker,
-                direction,
-                order_type,
-                volume,
-                price,
-                target_volume,
-                current_volume,
-                quantities,
-                deadline,
-                kwargs,
-            )
-        kwargs = {**kwargs, **intent.kwargs}
-    if model in (OrderParamModel.POSITION_SIDE, OrderParamModel.DIRECTIONAL):
-        order = submit_and_track_order(
-            executor,
-            tracker,
-            direction,
-            order_type,
-            volume,
-            price,
-            target_volume=target_volume,
-            current_volume=current_volume,
-            deadline=deadline,
-            slice_target=slice_target if model == OrderParamModel.DIRECTIONAL else None,
-            leg_order_ids=None,
-            closing=current_volume < 0 if direction == OrderDirection.BUY else current_volume > 0,
-            **kwargs,
-        )
-        return [order] if order is not None else []
-    return _submit_close_open_orders(
+    if closing and not directional:
+        kwargs["position_side"] = side
+    order = submit_and_track_order(
         executor,
         tracker,
         direction,
         order_type,
         volume,
         price,
-        target_volume,
-        current_volume,
-        quantities,
-        deadline,
-        kwargs,
+        target_volume=target_volume,
+        current_volume=current_volume,
+        deadline=deadline,
+        slice_target=slice_target if directional else None,
+        leg_order_ids=None,
+        closing=closing,
+        **kwargs,
     )
+    return [order] if order is not None else []
 
 
 def execute_order_slice(

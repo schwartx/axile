@@ -536,9 +536,7 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
         for position in assets.positions:
             quote = position.extra["market_value_provenance"]
             rows.append(position.ledger_row(price=quote["price"], unit=quote["multiplier"]))
-        return self.account_orders.remember_assets(
-            assets, execution, revision=revision, rows=rows, confirmed=fills
-        )
+        return self.account_orders.remember_assets(assets, execution, revision=revision, rows=rows, confirmed=fills)
 
     def _quote_snapshot(self, symbol: str) -> dict[str, object]:
         runtime = self._require_runtime()
@@ -999,7 +997,6 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
         elif kind == "trade":
             trade = trade_to_unified(row, runtime.resolver)
             if self.record_trade(trade):
-                self.account_orders.activity.observe_trade(trade)
                 self._dispatch(self._trade_callbacks, trade)
         elif kind == "notification":
             message = str(row.get("content") or "")

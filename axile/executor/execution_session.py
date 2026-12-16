@@ -188,7 +188,7 @@ class ExecutionSession:
             if not self.supports_quote_at_send or order_type != OrderType.LIMIT:
                 raise ValueError("当前执行器或订单类型不支持发送前定价")
             self._check_submission()
-            with order_submission_context(self.audit_context):
+            with order_submission_context(self.audit_context, validate=self._check_submission):
                 return self._owner.place_order(
                     self.symbol, direction, order_type, volume, quote_price=quote_price, **kwargs
                 )
@@ -459,10 +459,6 @@ class ExecutionSession:
                 if timeout is None
                 else owner_reconcile(symbol, order_id, timeout=timeout),
             )
-        if terminal is not None and terminal.is_completed():
-            book = getattr(self._owner, "account_orders", None)
-            if book is not None:
-                book.apply(terminal)
         return terminal
 
     def get_order_channel_health(self) -> OrderChannelHealth:

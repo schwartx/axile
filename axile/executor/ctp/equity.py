@@ -99,7 +99,6 @@ class EquityBasis:
     def __init__(self, ledger: AccountLedger):
         self._ledger = ledger
         self._basis_lock = Lock()
-        self._last: dict[str, _Price] = {}
         self._source: _Source | None = None
         self._revision = -1
         self._result: dict[str, Any] | None = None
@@ -151,30 +150,15 @@ class EquityBasis:
         self, symbol: str, row: _Market, quote: Any, closed: bool, limit: float, fresh: bool, day: str
     ) -> _Price | None:
         """只缓存同交易日的有效最新价。盘中继续严格要求新鲜行情。"""
-        last = self._last.get(symbol)
-        if (
-            not fresh
-            and row.snapshot
-            and row.snapshot.timestamp <= limit
-            and (not last or row.snapshot.timestamp > last.timestamp)
+        base = row.snapshot
+        snapshot = (base.last_price, base.timestamp, base.update_time) if base else None
+        candidate = None
+        if quote is not None and (
+            fresh or (closed and valuation_quote_error(quote) is None and quote.extra.get("trading_day") == day)
         ):
-            self._last[symbol] = last = row.snapshot
-        if fresh or (
-            closed
-            and quote is not None
-            and valuation_quote_error(quote) is None
-            and quote.extra.get("trading_day") == day
-            and 0 < quote.timestamp <= limit
-            and (not last or quote.timestamp >= last.timestamp)
-        ):
-            if (
-                not last
-                or last.timestamp != quote.timestamp
-                or last.last_price != quote.last_price
-                or last.update_time != quote.update_time
-            ):
-                self._last[symbol] = last = _Price(quote.last_price, quote.timestamp, quote.update_time)
-        return last if closed or fresh else None
+            candidate = quote.last_price, quote.timestamp, quote.update_time
+        price = self._ledger.ctp_price(symbol, day, snapshot, candidate, closed, limit, fresh)
+        return _Price(*price) if price else None
 
     def _refresh_symbols(self, source: _Source, revision: int) -> None:
         if revision != self._revision:
@@ -230,7 +214,7 @@ class EquityBasis:
             fresh = ready and quote is not None and quote_error(quote) is None
             price = self._price(symbol, market, quote, closed, limit, fresh, day) if valid_day else None
             inputs = (price.last_price if price else None, market.multiple, closed, valid_day)
-            if price is not market.price or inputs != market.sent:
+            if price != market.price or inputs != market.sent:
                 market.price = price
                 market.sent = updates[symbol] = inputs
         if ledger.revision != revision:

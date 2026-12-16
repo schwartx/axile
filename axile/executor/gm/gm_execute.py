@@ -186,7 +186,6 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
             self._initialize_connection(account_config)
         dispatcher = self._callback_dispatcher
         dispatcher.register_order_observer(self.account_orders.apply)
-        dispatcher.register_trade_observer(self.account_orders.activity.observe_trade)
         dispatcher.register_order_observer(self._audit_terminal_order)
 
     def _normalize_symbol(self, symbol: str) -> str:

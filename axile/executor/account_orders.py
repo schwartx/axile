@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from copy import deepcopy
 from typing import Any
 
-from axile.executor.account_activity import ActivityAdapter, decode_order, order_row
+import msgspec
+
+from axile.executor.account_activity import ActivityAdapter
 from axile.executor.algorithms.utils.clock import clock_now_iso
+from axile.executor.ledger_codec import decode_order, encode_fields, order_row, trade_row
 from axile.executor.models.unified_account_assets import (
     Position,
     PositionDirection,
@@ -65,7 +67,7 @@ def _basis(assets: UnifiedAccountAssets) -> tuple:
         assets.currency,
         assets.update_time,
         assets.source,
-        deepcopy(assets.extra),
+        encode_fields(assets.extra),
     )
     positions = [
         (
@@ -75,7 +77,8 @@ def _basis(assets: UnifiedAccountAssets) -> tuple:
             pos.available_volume,
             pos.market_value,
             pos.avg_price,
-            deepcopy(pos.extra),
+            encode_fields(pos.extra),
+            (pos.extra.get("market_value_provenance") or {}).get("price"),
         )
         for pos in assets.positions
     ]
@@ -92,9 +95,9 @@ def _assets(header: tuple, details: list, live: tuple | list = ()) -> UnifiedAcc
             available_volume=free,
             market_value=market,
             avg_price=average,
-            extra=deepcopy(fields),
+            extra=msgspec.json.decode(fields),
         )
-        for symbol, long, volume, free, market, average, fields in details
+        for symbol, long, volume, free, market, average, fields, _ in details
     ]
     positions.extend(_position(row) for row in live)
     return UnifiedAccountAssets(
@@ -104,7 +107,7 @@ def _assets(header: tuple, details: list, live: tuple | list = ()) -> UnifiedAcc
         currency=currency,
         update_time=updated,
         source=source,
-        extra=deepcopy(extra),
+        extra=msgspec.json.decode(extra),
         positions=positions,
     )
 
@@ -155,9 +158,9 @@ class LedgerAdapter:
         try:
             yield
         finally:
-            self._notify(self.ledger.end_send(symbol, execution))
+            self.notify(self.ledger.end_send(symbol, execution))
 
-    def _notify(self, interrupted: bool) -> None:
+    def notify(self, interrupted: bool) -> None:
         if interrupted and self._wake_execution:
             self._wake_execution()
 
@@ -177,15 +180,13 @@ class LedgerAdapter:
         require_close_split: bool,
     ) -> bool:
         delivered, interrupted = self.ledger.record_trade(
-            (trade.symbol, trade.order_id),
-            (str(trade.extra.get("exchange_id") or ""), trade.trade_id.strip()),
-            (trade.trade_volume, trade.trade_price),
+            trade_row(trade),
             side,
             unit,
             freeze_open,
             require_close_split,
         )
-        self._notify(interrupted)
+        self.notify(interrupted)
         return delivered
 
     def remember_assets(
@@ -242,7 +243,7 @@ class LedgerAdapter:
         accepted, interrupted = self.ledger.report(
             order_row(order), _closing(order, closing), queried, submitted, clock_now_iso()
         )
-        self._notify(interrupted)
+        self.notify(interrupted)
         return accepted
 
     def replace(
@@ -255,7 +256,7 @@ class LedgerAdapter:
         started: float | None = None,
     ) -> None:
         rows = [(order_row(order), _closing(order)) for order in orders]
-        self._notify(self.ledger.reconcile_orders(rows, watermark, drop_missing, symbol, started, clock_now_iso()))
+        self.notify(self.ledger.reconcile_orders(rows, watermark, drop_missing, symbol, started, clock_now_iso()))
 
     def pending(self, symbol: str | None, *, now: float | None = None) -> list[UnifiedOrder] | None:
         rows = self.ledger.pending(symbol, now)
@@ -280,7 +281,7 @@ class LedgerAdapter:
         return decode_order(row) if row is not None else None
 
     def remember_metadata(self, order_id: str, metadata: dict[str, Any]) -> None:
-        self.ledger.remember_metadata((str(metadata.get("symbol") or ""), order_id), deepcopy(metadata))
+        self.ledger.remember_metadata((str(metadata.get("symbol") or ""), order_id), encode_fields(metadata))
 
     def metadata(self, order_id: str, symbol: str | None = None) -> dict[str, Any]:
-        return deepcopy(self.ledger.metadata(order_id, symbol) or {})
+        return msgspec.json.decode(self.ledger.metadata(order_id, symbol) or "{}")

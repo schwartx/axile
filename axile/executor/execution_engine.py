@@ -35,7 +35,6 @@ from axile.executor.models.execution_result import (
     is_success_status,
 )
 from axile.executor.models.unified_account_assets import (
-    PositionDirection,
     UnifiedAccountAssets,
     is_degraded_snapshot_source,
 )
@@ -264,18 +263,16 @@ class ExecutionEngine:
         self._owner = owner
         self._runtime = runtime or owner.require_execution_runtime()
         self._account_snapshot: tuple[UnifiedAccountAssets, str | None] | None = None
-        self._resolved_positions: dict[str, float] = {}
         self._reference_quotes: dict[str, UnifiedPriceData] = {}
         self._quantity_only: tuple[UnifiedAccountAssets, dict[str, TargetSizingDecision]] | None = None
 
     def run(self, standard_input: UnifiedStandardInput) -> UnifiedStandardOutput:
         """执行通用编排流程."""
-        self._resolved_positions = {}
         self._reference_quotes = {}
         self._quantity_only = None
         results = self._run_symbol_algorithms(standard_input)
         by_symbol = {result.symbol: result for result in results}
-        for symbol, expected in self._resolved_positions.items():
+        for symbol, expected in self._owner.ledger.resolved_positions().items():
             if symbol not in by_symbol:
                 results.append(
                     AlgorithmResult(
@@ -335,7 +332,7 @@ class ExecutionEngine:
         """保留已成交但尚待渠道核对的持仓，阻止后续报单。"""
         for result in results:
             if result.expected_volume is not None and result.position_confirmed is False:
-                self._owner.pending_positions[result.symbol] = result.expected_volume
+                self._owner.ledger.expect(result.symbol, result.expected_volume)
 
     def _run_symbol_algorithm(self, task: _PreparedSymbolAlgorithm) -> AlgorithmResult:
         """执行单个品种的算法任务."""
@@ -381,6 +378,7 @@ class ExecutionEngine:
             else None
         )
         if result is None:
+            self._owner.ledger.begin_phase(session.symbol, algorithm_input.target_volume)
             result = algorithm_func(session, algorithm_input)
         merged_memory = dict(session.memory)
         merged_memory.update(result.memory)
@@ -413,7 +411,7 @@ class ExecutionEngine:
             for symbol, value in pending.items()
         ):
             raise ValueError("待核对持仓证据无效")
-        self._owner.pending_positions.update(pending)
+        self._owner.ledger.begin_recovery(pending)
         # 旧单的成交可能已经改变前一阶段的仓位，先收敛这些品种的委托。
         previous_orders = cast("list[ObjectDict]", standard_input.extra.get("pending_order_terminals", []))
         clearing = standard_input.extra.get("close_all_positions") is True
@@ -469,11 +467,7 @@ class ExecutionEngine:
                 for group in previous_orders
                 for order_id in cast("dict[str, object]", group["pending"])
             }
-            for (symbol, order_id), delta in changes.items():
-                if (symbol, order_id) not in recovered:
-                    positions = self._owner.pending_positions
-                    before = positions.get(symbol, self._owner.get_current_volume(symbol, planning.account_assets))
-                    positions[symbol] = before + delta
+            self._owner.ledger.cancel_changes(changes, recovered)
             planning = self._build_symbol_algorithm_plans(standard_input)
             dispatch_phases = self._build_dispatch_phases(planning)
             has_dispatch = bool(dispatch_phases.phase_one_tasks or dispatch_phases.phase_two_plans)
@@ -647,7 +641,7 @@ class ExecutionEngine:
         ):
             return "旧委托核对结果保存失败，已阻断本次下单"
         if expected is not None:
-            self._owner.pending_positions[symbol] = expected
+            self._owner.ledger.expect(symbol, expected)
         return None
 
     def _pending_position_results(
@@ -655,14 +649,8 @@ class ExecutionEngine:
     ) -> list[AlgorithmResult]:
         """上一轮仓位未核对时阻断新单，跨执行保留成交推导证据。"""
         blocked = []
-        for symbol, expected in list(self._owner.pending_positions.items()):
-            if skip and symbol in skip:
-                continue
-            actual = self._owner.get_current_volume(symbol, assets)
-            if not is_degraded_snapshot_source(assets.source) and self._is_same_volume(actual, expected):
-                del self._owner.pending_positions[symbol]
-                self._resolved_positions[symbol] = expected
-                continue
+        unresolved = self._owner.ledger.resolve(skip or set(), is_degraded_snapshot_source(assets.source))
+        for symbol, expected in unresolved.items():
             blocked.append(
                 AlgorithmResult(
                     symbol=symbol,
@@ -1119,9 +1107,7 @@ class ExecutionEngine:
             if sizing is None or sizing.status != TargetSizingStatus.SIZED or sizing.target_quantity is None:
                 continue
             target = sizing.target_quantity
-            direction = PositionDirection.LONG if target > 0 else PositionDirection.SHORT
-            held = [position for position in assets.positions if position.symbol == symbol and position.volume != 0]
-            if all(position.direction == direction for position in held) and sum(p.volume for p in held) == abs(target):
+            if not is_degraded_snapshot_source(assets.source) and self._owner.ledger.unchanged(symbol, target):
                 unchanged[symbol] = sizing
         return unchanged
 
@@ -1141,58 +1127,16 @@ class ExecutionEngine:
             or rules.get(symbol, {}).get("sizing_mode", "weight") not in {"lots", "quantity"}
         ]
 
-    def _futures_dispatch(self, plan: _PlannedSymbolAlgorithm) -> _DispatchDecision | None:
-        """账本按先平后开返回每腿结束时的多空持仓。"""
-        if not isinstance(self._owner, FuturesCloseRuntimeMixin):
-            return None
-        position_plan = self._owner.futures_position_plan(plan.symbol, plan.final_target_volume, plan.trade_rule)
-        if position_plan is None:
-            return None
-        _, _, legs = position_plan
-        phase_one = None
-        for _, offset, (long, short) in legs:
-            if offset == "open":
-                break
-            phase_one = long - short
-        return _DispatchDecision(
-            phase_one_target_volume=phase_one,
-            run_phase_two=bool(legs and legs[-1][1] == "open"),
-            is_noop=not legs,
-        )
-
     def _classify_symbol_dispatch_phases(self, plan: _PlannedSymbolAlgorithm) -> _DispatchDecision:
-        """判断单个品种属于哪个阶段，并返回阶段目标."""
-        current_volume = plan.current_volume
-        final_target_volume = plan.final_target_volume
-        futures_dispatch = self._futures_dispatch(plan)
-        if futures_dispatch is not None:
-            return futures_dispatch
-
-        if self._is_same_volume(current_volume, final_target_volume):
-            return _DispatchDecision(phase_one_target_volume=None, run_phase_two=False, is_noop=True)
-
-        if self._is_zero_volume(current_volume):
-            return _DispatchDecision(
-                phase_one_target_volume=None,
-                run_phase_two=not self._is_zero_volume(final_target_volume),
-                is_noop=False,
+        futures = isinstance(self._owner, FuturesCloseRuntimeMixin)
+        return _DispatchDecision(
+            *self._owner.ledger.dispatch(
+                plan.symbol,
+                plan.final_target_volume,
+                futures and plan.trade_rule.get("avoid_close_today") is True,
+                futures and plan.trade_rule.get("close_all_positions") is True,
             )
-
-        if self._is_zero_volume(final_target_volume):
-            return _DispatchDecision(phase_one_target_volume=0, run_phase_two=False, is_noop=False)
-
-        if self._is_same_direction(current_volume, final_target_volume):
-            if abs(final_target_volume) < abs(current_volume):
-                return _DispatchDecision(
-                    phase_one_target_volume=final_target_volume,
-                    run_phase_two=False,
-                    is_noop=False,
-                )
-            if abs(final_target_volume) > abs(current_volume):
-                return _DispatchDecision(phase_one_target_volume=None, run_phase_two=True, is_noop=False)
-            return _DispatchDecision(phase_one_target_volume=None, run_phase_two=False, is_noop=True)
-
-        return _DispatchDecision(phase_one_target_volume=0, run_phase_two=True, is_noop=False)
+        )
 
     def _build_dispatch_phases(self, planning: _DispatchPlanningResult) -> _DispatchPhases:
         """将按品种计划拆分为第一阶段、第二阶段与直接结果。"""
@@ -1203,7 +1147,7 @@ class ExecutionEngine:
         for plan in planning.plans:
             try:
                 decision = self._classify_symbol_dispatch_phases(plan)
-            except ValueError as exc:
+            except (ValueError, RuntimeError) as exc:
                 direct_results.append(
                     self._build_failed_algorithm_result(
                         symbol=plan.symbol,
@@ -1286,18 +1230,15 @@ class ExecutionEngine:
 
         execution = self._owner.account_execution_id or self._owner.account_orders.execution
         try:
-            position = self._owner.read_execution_position(execution, task.symbol)
+            self._owner.ledger.require_execution(execution)
+            current, executable_target, action = self._owner.ledger.reduction(task.symbol, target)
         except ExecutionTerminated:
             raise
         except (RuntimeError, ValueError) as exc:
             if getattr(exc, "requires_session_recovery", False):
                 raise
             return blocked(execution_error_message(exc, "减仓持仓查询"), "COMMON.POSITION.UNCONFIRMED")
-        if position is None or not isfinite(position.net):
-            return blocked("减仓持仓尚未确认", "COMMON.POSITION.UNCONFIRMED")
-
-        current = position.net
-        if self._is_same_volume(current, target):
+        if action == "done":
             return AlgorithmResult(
                 symbol=task.symbol,
                 algorithm=task.algorithm_name,
@@ -1307,17 +1248,10 @@ class ExecutionEngine:
                 status=ExecutionStatus.NOOP,
             )
 
-        delta = target - current
-        if current * delta >= 0:
+        if action == "changed":
             return blocked("撤单后持仓已变化，原减仓任务不再适用", "COMMON.POSITION.CHANGED", current)
-
-        closeable = position.available_long if current > 0 else position.available_short
-        if closeable <= 0:
+        if executable_target is None:
             return blocked("当前可平数量为 0，跳过平仓", "COMMON.NO_AVAILABLE_POSITION", current)
-
-        quantity = min(abs(delta), abs(current), closeable)
-        executable_delta = -quantity if current > 0 else quantity
-        executable_target = target if quantity == abs(delta) else current + executable_delta
         command = replace(task.algorithm_input, target_volume=executable_target)
         return replace(task, algorithm_input=command, reduction_basis=(target, current))
 
@@ -1368,7 +1302,7 @@ class ExecutionEngine:
         return phase_two_results
 
     def _reduction_positions_ready(self, results: list[AlgorithmResult], assets: UnifiedAccountAssets) -> bool:
-        return all(result.position_confirmed is not False for result in results)
+        return self._owner.ledger.ready_for_opening([(result.symbol, result.position_confirmed) for result in results])
 
     def _confirm_reduction_positions(self, results: list[AlgorithmResult]) -> list[AlgorithmResult]:
         """在查仓前保存减仓成交推导的仓位，以便 worker 被回收后继续核对。"""
@@ -1419,14 +1353,13 @@ class ExecutionEngine:
             return results
         reconciled = []
         for result in results:
-            final = self._owner.get_current_volume(result.symbol, assets)
+            final, confirmed = self._owner.ledger.confirmed_net(result.symbol, result.expected_volume)
             if not isfinite(final) or normal_session_skip(result):
                 reconciled.append(result)
                 continue
             values = {name: getattr(result, name) for name in (item.name for item in fields(AlgorithmResult))}
             values.update(final_volume=final, account_assets=assets)
             if result.expected_volume is not None:
-                confirmed = self._is_same_volume(final, result.expected_volume)
                 values.update(position_confirmed=confirmed, final_volume=final if confirmed else None)
             elif (
                 result.target_volume is not None
@@ -1679,19 +1612,9 @@ class ExecutionEngine:
                     return result.error
         return next((result.error for result in results if result.error), None)
 
-    def _is_zero_volume(self, value: int | float, *, tolerance: float = 1e-9) -> bool:
-        """判断持仓数量是否可视为 0."""
-        return abs(float(value)) <= tolerance
-
     def _is_same_volume(self, left: int | float, right: int | float, *, tolerance: float = 1e-9) -> bool:
         """判断两个持仓数量是否在容忍误差内相等."""
         return abs(float(left) - float(right)) <= tolerance
-
-    def _is_same_direction(self, left: int | float, right: int | float, *, tolerance: float = 1e-9) -> bool:
-        """判断两个持仓数量是否同向且非 0."""
-        if self._is_zero_volume(left, tolerance=tolerance) or self._is_zero_volume(right, tolerance=tolerance):
-            return False
-        return (left > tolerance and right > tolerance) or (left < -tolerance and right < -tolerance)
 
     def _build_target_volume_planning_error(
         self,

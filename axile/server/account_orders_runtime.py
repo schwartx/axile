@@ -308,7 +308,6 @@ def run_order_command(executor: Any, payload: dict[str, Any]) -> dict[str, Any]:
             # 局部终态核实失败不丢弃已经成功读取的账户委托；上层继续保留未知状态。
             order = None
         if order is not None:
-            book.apply(order)
             resolved.append(publish(order))
     current = book.snapshot()
     terminals = {(row["symbol"], row["order_id"]): row for row in resolved}

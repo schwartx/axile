@@ -2,17 +2,17 @@
 use super::{
     activity::{Activity, Order, OrderRow, Recent},
     assets::Basis,
-    Key, PyLedger,
+    resident::{invalid, Key, LedgerResult, Resident},
 };
-use pyo3::{prelude::*, types::PyDict};
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 // 方向、类型、数量、价格、状态、累计成交、均价、创建及更新时间。
-pub(super) type Fields = (String, String, f64, f64, String, f64, f64, String, String);
+pub type Fields = (String, String, f64, f64, String, f64, f64, String, String);
 
-pub(super) type FillKey = (String, String, String, String);
-pub(super) type Fill = (String, String, f64, f64, f64);
+pub type FillKey = (String, String, String, String);
+pub type Fill = (String, String, f64, f64, f64);
 
 struct Report {
     order: Arc<Order>,
@@ -22,10 +22,11 @@ struct Report {
 }
 
 #[derive(Default)]
-pub(super) struct Execution {
+pub struct Execution {
     pub id: Option<String>,
     pub interruption: Option<String>,
     pub owned: HashSet<Key>,
+    pub symbols: HashMap<String, crate::execution::SymbolExecution>,
     pub sending: HashMap<String, usize>,
     pub unclaimed: HashSet<Key>,
 }
@@ -48,7 +49,7 @@ impl Execution {
 }
 
 #[derive(Default)]
-pub(super) struct Session {
+pub struct Session {
     pub execution: Execution,
     reports: HashMap<Key, Report>,
     terminal: BTreeMap<u64, Key>,
@@ -59,7 +60,7 @@ pub(super) struct Session {
     pub error: Option<String>,
     pub fresh_at: Option<f64>,
     pub activity: Activity,
-    pub metadata: Recent<Key, Py<PyDict>>,
+    pub metadata: Recent<Key, String>,
     pub basis: Option<Basis>,
     pub sampled: String,
 }
@@ -75,6 +76,9 @@ impl Session {
         }
     }
 
+    pub fn reference(&self, key: &Key) -> Option<Arc<Order>> {
+        self.reports.get(key).map(|r| r.order.clone())
+    }
     pub fn get(&self, key: &Key) -> Option<&Order> {
         self.reports.get(key).map(|r| r.order.as_ref())
     }
@@ -87,7 +91,7 @@ impl Session {
         self.reports.get(key).is_some_and(|r| r.terminal)
     }
 
-    pub fn known_symbols(&self) -> PyResult<Vec<String>> {
+    pub fn known_symbols(&self) -> LedgerResult<Vec<String>> {
         let symbols: std::collections::BTreeSet<_> = self
             .reports
             .iter()
@@ -95,9 +99,7 @@ impl Session {
             .map(|(key, _)| key.0.clone())
             .collect();
         if self.reports.len() > 8192 || symbols.len() > 4096 {
-            return Err(pyo3::exceptions::PyValueError::new_err(
-                "replay_interest_budget",
-            ));
+            return Err(invalid("replay_interest_budget"));
         }
         Ok(symbols.into_iter().collect())
     }
@@ -106,12 +108,7 @@ impl Session {
         self.complete && self.reports.len() == self.terminal.len()
     }
 
-    pub fn active(
-        &self,
-        py: Python<'_>,
-        symbol: Option<&str>,
-        include_missing: bool,
-    ) -> Vec<OrderRow> {
+    pub fn active(&self, symbol: Option<&str>, include_missing: bool) -> Vec<OrderRow> {
         let mut rows: Vec<_> = self
             .reports
             .iter()
@@ -122,7 +119,7 @@ impl Session {
         rows.sort_unstable_by_key(|(_, r)| r.changed);
         rows.into_iter()
             .map(|(k, r)| {
-                let mut row = r.order.row(py, k);
+                let mut row = r.order.row(k);
                 if r.missing {
                     row.1 .4 = "状态未知".into();
                 }
@@ -131,11 +128,11 @@ impl Session {
             .collect()
     }
 
-    pub fn resolved(&self, py: Python<'_>) -> Vec<OrderRow> {
+    pub fn resolved(&self) -> Vec<OrderRow> {
         self.terminal
             .values()
             .skip(self.terminal.len().saturating_sub(512))
-            .map(|k| self.reports[k].order.row(py, k))
+            .map(|k| self.reports[k].order.row(k))
             .collect()
     }
 
@@ -148,8 +145,8 @@ impl Session {
     }
 }
 
-impl PyLedger {
-    pub(super) fn publish(&mut self, key: Key, order: Order, sampled: String) {
+impl Resident {
+    pub fn publish(&mut self, key: Key, order: Order, sampled: String) {
         let terminal = order.terminal();
         let order = Arc::new(order);
         let session = &mut self.session;
@@ -174,18 +171,21 @@ impl PyLedger {
             if session.terminal.len() > 4096 {
                 let (_, removed) = session.terminal.pop_first().unwrap();
                 session.reports.remove(&removed);
+                if let Some(task) = session.execution.symbols.get_mut(&removed.0) {
+                    task.active.remove(&removed.1);
+                }
                 self.account.forget_order(&removed);
             }
         }
     }
 
-    pub(super) fn accepts(&self, key: &Key, filled: f64, watermark: Option<u64>) -> bool {
+    pub fn accepts(&self, key: &Key, filled: f64, watermark: Option<u64>) -> bool {
         self.session.reports.get(key).is_none_or(|r| {
             filled >= r.order.fields.5 && watermark.is_none_or(|w| !r.terminal && r.changed <= w)
         })
     }
 
-    pub(super) fn finish_sync(
+    pub fn finish_sync(
         &mut self,
         keys: HashSet<Key>,
         watermark: u64,
@@ -223,18 +223,17 @@ impl PyLedger {
     }
 }
 
-impl PyLedger {
+impl Resident {
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn accept_report(
+    pub fn accept_report(
         &mut self,
-        py: Python<'_>,
         (key, fields, extra): OrderRow,
         closing: Option<bool>,
         queried: bool,
         submitted: bool,
         watermark: Option<u64>,
         sampled: String,
-    ) -> PyResult<(bool, bool)> {
+    ) -> LedgerResult<(bool, bool)> {
         if submitted {
             self.register_submission(key.clone());
         }
@@ -244,9 +243,9 @@ impl PyLedger {
         }
         let previous = self.session.get(&key);
         let increased = fields.5 > previous.map_or(0., |r| r.fields.5);
-        let order = Order::merge(py, previous, fields, extra)?;
+        let order = Order::merge(previous, fields, extra)?;
         let changed = match previous {
-            Some(old) => !order.same(py, old)?,
+            Some(old) => !order.same(old),
             None => true,
         };
         let terminal = order.terminal();
