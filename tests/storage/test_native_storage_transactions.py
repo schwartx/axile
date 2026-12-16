@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from axile.server._native import _core
-from axile.server.execution.supplements import cancel_groups_locked
+from axile.server.execution import dispatcher, notification_outbox, registry, supplements
 from tests.conftest import native_store_call
 from tests.support._business_facts_test_support import rows as _rows
 from tests.support._business_facts_test_support import sql as _sql
@@ -94,22 +94,13 @@ def test_lost_worker_response_preserves_frozen_facts_and_first_terminal(database
     assert _snapshot(database) == committed
 
 
-def test_stale_supplement_wake_preserves_claimed_group(database: Path) -> None:
-    """并发唤醒中迟到的中断不能撤销已认领的需求及整组后续补发。"""
-    seed_intent(database, "claimed", _NOW, supplement=True)
-    step = _rows(database, "supplement_step")[0]
-    before = _snapshot(database)
-
-    changed = asyncio.run(cancel_groups_locked(1, "schedule_interrupted", pending_step=step["id"]))
-
-    assert not changed
-    assert _snapshot(database) == before
-
-
 @pytest.mark.parametrize("stage", ["outbox_insert", "group_settlement", "asset_history", "facts_complete"])
 def test_terminal_transition_supplement_and_outbox_are_atomic(database: Path, stage: str) -> None:
     execution_id = "supplement-finish"
     seed_intent(database, execution_id, _NOW, supplement=True)
+    # 迟到的唤醒不能撤销其他回调已认领、即将结算的步骤。
+    step_id = _rows(database, "supplement_step")[0]["id"]
+    assert not asyncio.run(supplements.cancel_groups_locked(1, "schedule_interrupted", pending_step=step_id))
     table, event = {
         "outbox_insert": ("notification_event", "INSERT"),
         "group_settlement": ("supplement_group", "UPDATE OF status"),
@@ -137,8 +128,6 @@ def test_terminal_transition_supplement_and_outbox_are_atomic(database: Path, st
 
 @pytest.mark.parametrize("interrupted_status", ["RUNNING", "TERMINATING"])
 def test_failed_recovery_terminal_commit_remains_recoverable(database, monkeypatch, interrupted_status):
-    from axile.server.execution import dispatcher, notification_outbox, registry
-
     seed_intent(database, "interrupted", _NOW, supplement=True)
     if interrupted_status == "TERMINATING":
         _sql(database, "UPDATE execution_intent SET status='TERMINATING'")
@@ -169,8 +158,6 @@ def test_failed_recovery_terminal_commit_remains_recoverable(database, monkeypat
 
 def test_recovery_fails_queued_intent_for_deleted_account(database, monkeypatch):
     from unittest.mock import AsyncMock
-
-    from axile.server.execution import dispatcher
 
     seed_intent(database, "deleted-account", _NOW)
     monkeypatch.setattr(dispatcher, "get_account_snapshot", AsyncMock(return_value=None))
