@@ -178,7 +178,6 @@ class ExecutionPump:
         self._waiting: dict[int, tuple[int, asyncio.Future[tuple]]] = {}
         self._tasks: set[asyncio.Task] = set()
         self._event = asyncio.Event()
-        self._loop = asyncio.get_running_loop()
         self._thread = threading.get_ident()
         self._error: BaseException | None = None
         self._active = True
@@ -275,7 +274,7 @@ class ExecutionPump:
 
     def _finished(self, task: asyncio.Task) -> None:
         self._tasks.discard(task)
-        if not task.cancelled() and (exc := task.exception()) is not None:
+        if not task.cancelled() and (exc := task.exception()) is not None and self._active:
             self._error = self._error or exc
         self.signal()
 
@@ -308,6 +307,7 @@ class ExecutionPump:
 
     async def drive(self) -> tuple:
         """消费账本命令和完成通知，直至收到最终报告。"""
+        self._loop = asyncio.get_running_loop()
         self.venue.owner.account_orders.on_change = self.signal
         wake_event = self.venue.wake_event
         if wake_event is not None:
@@ -335,6 +335,7 @@ class ExecutionPump:
         finally:
             with self._posting:
                 self._active = False
+            self._error = None
             self.venue.owner.account_orders.on_change = None
             if wake_event is not None:
                 wake_event.notify = None

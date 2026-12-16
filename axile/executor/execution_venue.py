@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import traceback
 from typing import TYPE_CHECKING, Any
 
 from axile.common.order_param_model import OrderParamModel
@@ -21,7 +23,7 @@ from axile.executor.models.unified_account_assets import UnifiedAccountAssets
 from axile.executor.models.unified_order import OrderDirection, OrderType
 from axile.executor.models.unified_price import UnifiedPriceData
 from axile.executor.order_submission_context import order_submission_context
-from axile.executor.termination import ExecutionSignal
+from axile.executor.termination import ExecutionSignal, ExecutionTerminated
 
 if TYPE_CHECKING:
     from axile.executor.abstract_executor.base import AbstractExecutor
@@ -59,7 +61,7 @@ class ExecutionVenue:
         """提供实际渠道 I/O 的执行器。"""
         return self._owner
 
-    async def execute_engine(
+    def execute_engine(
         self, *, targets: tuple, deadline: float | None, previous: bool, clearing: bool, prechecked: bool, persist: bool
     ) -> tuple:
         """绑定本轮身份和目标并交由账户循环推进。"""
@@ -68,7 +70,12 @@ class ExecutionVenue:
             raise RuntimeError("当前执行未绑定账户")
         self.run_id = run
         self.owner.ledger.start_engine(run, deadline, (previous, clearing, prechecked, persist), self.parallel, targets)
-        return await ExecutionPump(self, run).drive()
+        try:
+            return asyncio.run(ExecutionPump(self, run).drive())
+        except ExecutionTerminated as exc:
+            # 终止信号要带回撤单证据，已退出的 Runner 栈帧不再持有策略任务和行情。
+            traceback.clear_frames(exc.__traceback__)
+            raise
 
     def plan(self, candidates: list[tuple]) -> tuple:
         """为账本选中的候选品种提供目标换算和交易规则。"""

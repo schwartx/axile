@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from math import isfinite
 from typing import TYPE_CHECKING, Any, cast
 
@@ -144,15 +143,13 @@ class ExecutionEngine(ExecutionVenue):
             set(standard_input.risk_symbols),
             scopes,
         )
-        rows, status, error, reason, refresh_error = asyncio.run(
-            self.execute_engine(
-                targets=targets,
-                deadline=self._runtime.deadline,
-                previous=bool(self._previous),
-                clearing=clearing,
-                prechecked=self.prechecked,
-                persist=self._runtime.audit_sink is not None and bool(self._runtime.audit_context.get("execution_id")),
-            )
+        rows, status, error, reason, refresh_error = self.execute_engine(
+            targets=targets,
+            deadline=self._runtime.deadline,
+            previous=bool(self._previous),
+            clearing=clearing,
+            prechecked=self.prechecked,
+            persist=self._runtime.audit_sink is not None and bool(self._runtime.audit_context.get("execution_id")),
         )
         self._runtime.report_progress("settling")
         if refresh_error and not self.owner.ledger.settled:
