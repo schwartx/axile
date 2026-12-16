@@ -34,7 +34,8 @@ fn error(e: Error) -> PyErr {
 pyo3::create_exception!(_simulation, LedgerCommandError, PyRuntimeError);
 
 fn command_error(e: Error) -> PyErr {
-    LedgerCommandError::new_err(engine::Failure::from(e).message)
+    let f = engine::Failure::from(e);
+    LedgerCommandError::new_err((f.message, f.code, f.retry_after))
 }
 
 #[pyclass(name = "AccountLedger", module = "axile.server._native._simulation")]
@@ -75,12 +76,25 @@ impl PyLedger {
                     n.ticket,
                     n.status,
                     n.handle,
-                    n.error.map(|f| (f.code, f.message, f.blocked)),
+                    n.error
+                        .map(|f| (f.code, f.message, f.blocked, f.retry_after)),
                     n.trade,
                 )
             })
             .collect();
         Ok((commands, notices, batch.wake, batch.finished))
+    }
+    #[pyo3(signature=(run,cmd,now,wait_ms))]
+    fn park_command(
+        &mut self,
+        run: &str,
+        cmd: &PyCommand,
+        now: f64,
+        wait_ms: Option<u64>,
+    ) -> PyResult<()> {
+        self.0
+            .park_command(run, &cmd.0, now, wait_ms)
+            .map_err(error)
     }
     fn respond(
         &mut self,
@@ -101,10 +115,19 @@ impl PyLedger {
     fn stop_engine(&mut self, run: &str, cancel: bool) -> PyResult<()> {
         self.0.stop_engine(run, cancel).map_err(error)
     }
-    fn check_command(&self, run: &str, leg: u64, ticket: u64, now: f64) -> PyResult<()> {
+    #[pyo3(signature = (run,leg,ticket,now,cancel=None,place_wait=None))]
+    fn check_command(
+        &self,
+        run: &str,
+        leg: u64,
+        ticket: u64,
+        now: f64,
+        cancel: Option<(String, String)>,
+        place_wait: Option<f64>,
+    ) -> PyResult<bool> {
         self.0
-            .check_command(run, leg, ticket, now)
-            .map_err(command_error)
+            .check_command(run, leg, ticket, now, cancel.as_ref(), place_wait)
+            .map_err(|e| LedgerCommandError::new_err((e.message, e.code, e.retry_after)))
     }
     fn engine_deadline(&self, run: &str) -> PyResult<Option<f64>> {
         self.0.engine_deadline(run).map_err(error)

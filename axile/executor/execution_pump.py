@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from axile.executor.account_control.decorator_support import resolve_guard_from_owner
 from axile.executor.account_control.exceptions import AccountControlBlockedError
 from axile.executor.algorithms.core.base import AlgorithmFunc
 from axile.executor.algorithms.core.context import AlgorithmContext, ExecutionError, MarketTrade
@@ -23,24 +24,24 @@ from axile.server._native import _simulation
 if TYPE_CHECKING:
     from axile.executor.execution_venue import ExecutionVenue
 
-type Failure = tuple[str, str, bool]
+type Failure = tuple[str, str, bool, float | None]
 
 
 def failure(exc: Exception) -> Failure:
     """区分本地阻断、柜台明确拒绝及未知结果。"""
     if isinstance(exc, ExecutionError):
-        return exc.code, str(exc), exc.blocked
+        return exc.code, str(exc), exc.blocked, exc.retry_after
     if isinstance(exc, _simulation.LedgerCommandError):
-        return "COMMON.POSITION.UNCONFIRMED", str(exc), True
+        return exc.args[1], exc.args[0], True, exc.args[2]
     if isinstance(exc, CancelNotAllowedError):
-        return "COMMON.CANCEL.RESTRICTED", exc.execution_error, True
+        return "COMMON.CANCEL.RESTRICTED", exc.execution_error, True, None
     if isinstance(exc, MarketDataUnavailableError):
-        return exc.reason_code, str(exc), True
+        return exc.reason_code, str(exc), True, None
     if isinstance(exc, AccountControlBlockedError):
-        return exc.reason_code or "COMMON.ACCOUNT_CONTROL.BLOCKED", exc.execution_error, True
+        return exc.reason_code or "COMMON.ACCOUNT_CONTROL.BLOCKED", exc.execution_error, True, None
     if getattr(exc, "return_code", None) is not None or getattr(exc, "order_rejected", False):
-        return "COMMON.ORDER.REJECTED", execution_error_message(exc, "报单"), False
-    return "COMMON.EXECUTION.ERROR", execution_error_message(exc), False
+        return "COMMON.ORDER.REJECTED", execution_error_message(exc, "报单"), False, None
+    return "COMMON.EXECUTION.ERROR", execution_error_message(exc), False, None
 
 
 @dataclass(slots=True)
@@ -234,7 +235,7 @@ class ExecutionPump:
         except asyncio.CancelledError:
             if not self._active:
                 raise
-            issue = ("COMMON.EXECUTION.CANCELLED", "策略协程已取消", False)
+            issue = ("COMMON.EXECUTION.CANCELLED", "策略协程已取消", False, None)
         except Exception as exc:
             if isinstance(exc, (MemoryError, ExecutionTerminated)) or getattr(exc, "requires_session_recovery", False):
                 raise
@@ -248,6 +249,41 @@ class ExecutionPump:
             feed.close()
         self.book.strategy_finished(self.run, cmd.leg, issue)
 
+    async def _dispatch(self, cmd: Any) -> tuple:
+        if cmd.kind not in {"submit", "cancel"} or (guard := resolve_guard_from_owner(self.venue.owner)) is None:
+            return await asyncio.to_thread(self.venue.perform, cmd)
+        cancel = cmd.key if cmd.kind == "cancel" else None
+        symbol, order_id = cancel or (cmd.symbol, None)
+
+        symbol = self.venue.owner._normalize_symbol(symbol)
+
+        def eligible() -> bool:
+            self.venue.owner.handle_termination_checkpoint(symbol)
+            delay = guard.place_wait(symbol) if cmd.preview_replacement else None
+            return self.book.check_command(self.run, cmd.leg, cmd.ticket, self.now(), cancel, delay)
+
+        def park(event: asyncio.Event, wait_ms: int | None) -> None:
+            self.book.park_command(self.run, cmd, self.now(), wait_ms)
+            future = self._loop.create_future()
+            self._waiting[cmd.ticket] = 0, future
+            future.add_done_callback(lambda _: event.set())
+            self.signal()
+
+        try:
+            reply = await guard.dispatch(
+                "cancel_order" if cancel else "place_order",
+                symbol,
+                order_id,
+                eligible,
+                lambda: self.venue.perform(cmd),
+                park,
+            )
+            if reply is None:
+                return (None, None, None, [], None)
+            return reply
+        finally:
+            self._waiting.pop(cmd.ticket, None)
+
     async def _command(self, cmd: Any) -> None:
         try:
             if cmd.kind == "launch":
@@ -256,7 +292,7 @@ class ExecutionPump:
             if self.venue.virtual:
                 reply = self.venue.perform(cmd)
             else:
-                reply = await asyncio.to_thread(self.venue.perform, cmd)
+                reply = await self._dispatch(cmd)
         except ExecutionTerminated as exc:
             if cmd.kind == "stop" or cmd.kind.startswith("cleanup_") or self.book.execution != self.run:
                 raise
@@ -272,7 +308,10 @@ class ExecutionPump:
             ):
                 raise
             reply = (failure(exc), None, None, [], None)
-            self.venue.owner.logger.exception("执行操作 {} {} 失败", cmd.symbol, cmd.kind)
+            if reply[0][0] in {"COMMON.ACCOUNT_CONTROL.REPLACE_DEFERRED", "COMMON.EXECUTION.CANCELLED"}:
+                self.venue.owner.logger.info("执行操作 {} {} 未发送，{}", cmd.symbol, cmd.kind, reply[0][1])
+            else:
+                self.venue.owner.logger.exception("执行操作 {} {} 失败", cmd.symbol, cmd.kind)
         if self.book.execution != self.run:
             self.venue.owner.handle_termination_checkpoint(cmd.symbol)
         projections = self.book.respond(self.run, cmd, reply, self.now())

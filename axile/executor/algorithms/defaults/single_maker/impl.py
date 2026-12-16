@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 
 from msgspec import Meta
 
-from axile.executor.algorithms.common.limits import best, follow
+from axile.executor.algorithms.common.limits import best, follow, reprice
 from axile.executor.algorithms.common.params import BaseAlgorithmParams, ChaseParamsMixin
 from axile.executor.algorithms.core.base import ALL_ORDER_PARAM_MODELS, register_algorithm
 from axile.executor.algorithms.core.context import AlgorithmContext, ExecutionError, Order
@@ -141,8 +141,9 @@ async def _last_quote(ctx: AlgorithmContext, order: Order, deadline: float) -> N
             initial = Decimal(str(order.snapshot().initial_price))
             cost = ask - initial if ctx.buy else initial - bid
             if ask - bid == Decimal(str(tick)) and cost <= params.max_slippage_ticks * Decimal(str(tick)):
-                await order.replace(price=best(quote, ctx.buy, False), timeout=min(3.0, deadline - ctx.now))
-                return
+                if await reprice(ctx, order, deadline, best(quote, ctx.buy, False)):
+                    return
+                continue
         if await order.wait(deadline - ctx.now, or_quote=True) != "quote":
             return
 

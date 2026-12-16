@@ -116,6 +116,10 @@ class ExecutionVenue:
             case "submit":
                 return answer(order_id=self._submit(cmd))
             case "cancel":
+                if not self.owner.ledger.check_command(
+                    self.run_id, cmd.leg, cmd.ticket, self.clock.monotonic(), cmd.key
+                ):
+                    return answer()
                 if not self.owner.cancel_order(*cmd.key):
                     raise ExecutionError("COMMON.CANCEL.FAILED", "撤单失败，订单终态尚未确认")
             case "reconcile":

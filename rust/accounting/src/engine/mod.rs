@@ -10,7 +10,7 @@ use crate::execution::{same, Positions};
 use crate::resident::{invalid, runtime, Key, LedgerResult, Resident};
 pub use orders::{position_side, Condition, Intent, OrderView, PositionView, Submission};
 pub use results::{EvidenceView, ResultRow, Summary};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 pub use targets::{futures_scope, Candidate, Input, Targets};
 pub type Projection = Vec<(f64, crate::sizing::Size)>;
 pub type Rejection = (String, Option<f64>, String, String, bool);
@@ -67,6 +67,7 @@ pub struct Failure {
     pub code: String,
     pub message: String,
     pub blocked: bool,
+    pub retry_after: Option<f64>,
 }
 impl Failure {
     pub fn blocked(code: &str, message: impl Into<String>) -> Self {
@@ -74,6 +75,7 @@ impl Failure {
             code: code.into(),
             message: message.into(),
             blocked: true,
+            retry_after: None,
         }
     }
     fn failed(message: impl Into<String>) -> Self {
@@ -81,6 +83,7 @@ impl Failure {
             code: "COMMON.EXECUTION.ERROR".into(),
             message: message.into(),
             blocked: false,
+            retry_after: None,
         }
     }
 }
@@ -98,7 +101,7 @@ pub enum Action {
     Plan(Vec<Candidate>),
     CheckOrders,
     QueryOrders,
-    Cancel(Key),
+    Cancel(Key, bool),
     Reconcile(Key),
     Trades(Key),
     Review,
@@ -255,6 +258,7 @@ pub struct Driver {
     stop: Option<bool>,
     shutdown: Option<stop::Shutdown>,
     sweep: Option<progress::Sweep>,
+    quota_waits: HashMap<u64, (Option<Key>, f64)>,
 }
 impl Driver {
     fn job(&self, leg: u64) -> LedgerResult<&Job> {
@@ -318,6 +322,7 @@ impl Resident {
             stop: None,
             shutdown: None,
             sweep: None,
+            quota_waits: HashMap::new(),
         });
         Ok(())
     }
@@ -348,6 +353,37 @@ impl Resident {
     pub fn advance(&mut self, run: &str, now: f64) -> LedgerResult<Batch> {
         self.with_driver(run, |driver, book| driver.advance(book, now))
     }
+    /// 额度仍由账户队列分配。这里用同一命令票据等下一次评估、原单终态或操作截止。
+    pub fn park_command(
+        &mut self,
+        run: &str,
+        cmd: &Command,
+        now: f64,
+        wait_ms: Option<u64>,
+    ) -> LedgerResult<()> {
+        self.with_driver(run, |d, _| {
+            let mut until = d.deadline.unwrap_or(f64::INFINITY);
+            if cmd.leg != 0 {
+                let job = d.job(cmd.leg)?;
+                if let Some(op) = job.leg.operations.front() {
+                    until = if op.result.is_some() {
+                        now
+                    } else {
+                        until.min(op.deadline)
+                    };
+                }
+            }
+            if let Some(delay) = wait_ms {
+                until = until.min(now + delay as f64 / 1000.);
+            }
+            let key = match &cmd.action {
+                Action::Cancel(k, _) => Some(k.clone()),
+                _ => None,
+            };
+            d.quota_waits.insert(cmd.ticket, (key, until));
+            Ok(())
+        })
+    }
     pub fn respond(
         &mut self,
         run: &str,
@@ -356,6 +392,7 @@ impl Resident {
         now: f64,
     ) -> LedgerResult<Projection> {
         self.with_driver(run, |d, book| {
+            d.quota_waits.remove(&cmd.ticket);
             if cmd.leg == 0 {
                 if d.pending != Some(cmd.ticket) {
                     return Err(runtime("失效的账户操作回执"));
@@ -399,22 +436,48 @@ impl Resident {
             Ok(())
         })
     }
-    pub fn check_command(&self, run: &str, leg: u64, ticket: u64, now: f64) -> LedgerResult<()> {
+    /// 报撤进入额度队列、重新获准和实际发送共用同一份意图。已终态的撤单无需再发。
+    pub fn check_command(
+        &self,
+        run: &str,
+        leg: u64,
+        ticket: u64,
+        now: f64,
+        cancel: Option<&Key>,
+        place_wait: Option<f64>,
+    ) -> Result<bool, Failure> {
         let d = self.driver(run)?;
-        let job = d.job(leg)?;
-        if d.stop.is_some()
-            || d.deadline.is_some_and(|t| now >= t)
-            || job.pending != Some(ticket)
-            || job.leg.returned
-            || job
-                .leg
-                .operations
-                .front()
-                .is_none_or(|o| o.result.is_some() || now >= o.deadline)
-        {
-            return Err(runtime("发送意图已失效或已过截止时间"));
+        let limit = d.deadline.unwrap_or(f64::INFINITY);
+        if let Some(key) = cancel {
+            if self.session.is_terminal(key) {
+                return Ok(false);
+            }
+            if leg == 0 && d.pending == Some(ticket) && d.stop.is_none() {
+                return Self::budget(limit, now).map(|_| true);
+            }
         }
-        if let Some(op) = job.leg.operations.front() {
+        let job = d.job(leg)?;
+        let op = job.leg.operations.front().filter(|op| op.result.is_none());
+        let Some(op) = op.filter(|_| job.pending == Some(ticket) && d.stop.is_none()) else {
+            return Err(Failure::blocked(
+                "COMMON.EXECUTION.CANCELLED",
+                "发送意图已失效",
+            ));
+        };
+        if cancel.is_none() && job.leg.returned {
+            return Err(Failure::blocked("COMMON.EXECUTION.CANCELLED", "策略已退出"));
+        }
+        let remaining = Self::budget(op.deadline.min(limit), now)?;
+        // 预判只保护原挂单，不预占未来额度。提交替换单仍走实时风控。
+        if let Some(wait) = place_wait.filter(|w| *w >= remaining) {
+            let mut error = Failure::blocked(
+                "COMMON.ACCOUNT_CONTROL.REPLACE_DEFERRED",
+                "下单额度在改价截止前不可用，未撤原单",
+            );
+            error.retry_after = wait.is_finite().then_some(wait);
+            return Err(error);
+        }
+        if cancel.is_none() {
             if let Some((id, fill)) = op.replacing.as_ref() {
                 let key = (job.symbol.clone(), id.clone());
                 let o = self.account.orders[&key].read();
@@ -422,11 +485,21 @@ impl Resident {
                     || !o.aligned()
                     || !crate::execution::same_fill(o.effective(), *fill)
                 {
-                    return Err(runtime("撤单后成交变化，补单额度已失效"));
+                    return Err(runtime("撤单后成交变化，补单额度已失效").into());
                 }
             }
+            self.check_submission(&job.symbol)?;
         }
-        self.check_submission(&job.symbol)
+        Ok(true)
+    }
+    fn budget(deadline: f64, now: f64) -> Result<f64, Failure> {
+        if now >= deadline {
+            return Err(Failure::blocked(
+                "COMMON.EXECUTION.TIMEOUT",
+                "操作已超过截止时间",
+            ));
+        }
+        Ok(deadline - now)
     }
     pub fn engine_deadline(&self, run: &str) -> LedgerResult<Option<f64>> {
         Ok(self.driver(run)?.deadline)

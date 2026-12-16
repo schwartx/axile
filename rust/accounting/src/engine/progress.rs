@@ -110,6 +110,7 @@ impl Driver {
                 code,
                 message,
                 blocked,
+                retry_after: None,
             });
         }
         Ok(())
@@ -151,7 +152,7 @@ impl Driver {
             if !book.session.is_terminal(&key) {
                 if !sweep.cancel_sent {
                     sweep.cancel_sent = true;
-                    self.issue(book, Action::Cancel(key), batch);
+                    self.issue(book, Action::Cancel(key, false), batch);
                     return Ok(());
                 }
                 if !sweep.checked {
@@ -284,7 +285,7 @@ impl Driver {
                     issue: None,
                 });
             }
-            Action::Cancel(_) | Action::Reconcile(_) => {
+            Action::Cancel(..) | Action::Reconcile(_) => {
                 if let (Some(s), Some(err)) = (self.sweep.as_mut(), reply.failure) {
                     s.issue = Some(err);
                 }
@@ -450,6 +451,18 @@ impl Driver {
         } else if let Some(d) = self.deadline {
             batch.by(d);
         }
+        self.quota_waits.retain(|ticket, (key, until)| {
+            if self.stop.is_some()
+                || now >= *until
+                || key.as_ref().is_some_and(|k| book.session.is_terminal(k))
+                || (key.is_none() && book.account.invalid)
+            {
+                batch.resolve(*ticket, "recheck", 0);
+                return false;
+            }
+            batch.by(*until);
+            true
+        });
         while self.pending.is_none() {
             match self.stage {
                 Stage::Plan | Stage::Replan | Stage::Reprice => self.plan(book, &mut batch)?,

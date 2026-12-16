@@ -337,11 +337,11 @@ impl PyQuota {
     ) -> u64 {
         self.0.enqueue(priority, operation, symbol, when)
     }
-    fn head(&self) -> Option<u64> {
-        self.0.head()
+    fn turn(&mut self, priority: i64, ticket: u64, now: i64) -> bool {
+        self.0.turn(priority, ticket, now)
     }
-    fn leave(&mut self, priority: i64, ticket: u64) -> Option<u64> {
-        self.0.leave(priority, ticket)
+    fn schedule(&mut self, priority: i64, ticket: u64, now: i64, wait: Option<i64>) -> Option<u64> {
+        self.0.schedule(priority, ticket, now, wait)
     }
     fn waiting(&self) -> Vec<Request> {
         self.0.waiting()

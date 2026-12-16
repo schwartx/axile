@@ -150,8 +150,12 @@ async def main(ctx):
 | `await ctx.submit(price=..., quantity=...)` | 取得发送回执后返回句柄。省略数量时使用允许量，市价单用 `market=True`。交易所可以随后拒绝。 |
 | `order.snapshot()` | 读取实际订单编号、价格、成交和占用。状态包括 `sent`、`accepted`、`partial`、`reconciling`、`filled`、`cancelled`、`rejected`。 |
 | `await order.wait(timeout=5)` | 核清后返回终态，或返回 `timeout` 且保留委托。加 `or_quote=True` 时新行情也可返回 `quote`。 |
-| `await order.cancel()` | 等待终态和成交核清，返回最终状态。未确认会抛出异常，保留占用。 |
+| `await order.cancel()` | 等待终态和成交核清，返回最终状态。期限内未核清会抛出 `COMMON.ORDER.TERMINAL_UNCONFIRMED`，保留占用。 |
 | `await order.replace(price=...)` | 先确认撤销，扣除迟到成交，按当前可用量补余单。返回同一逻辑句柄，原单全成时不补。 |
+
+改价的 `timeout` 包括流控排队、撤单核清和发送前复核。如果下单额度在截止前不会恢复，引擎保留原挂单，抛出 `ExecutionError`，错误码为 `COMMON.ACCOUNT_CONTROL.REPLACE_DEFERRED`。有恢复时间时，`exc.retry_after` 给出建议等待秒数。算法可以等待原单成交或额度恢复，随后重读行情。这个提示不预占额度，其他品种可能在此期间使用额度。
+
+如果排队期间原单成交，撤单和改价会在成交核清后返回已成交的句柄状态。若已撤单、补单尚未发送就超过截止时间，操作返回 `COMMON.EXECUTION.TIMEOUT` 异常，原单的实际状态仍可通过句柄读取。
 
 明确拒单和发送结果未知分别报告 `COMMON.ORDER.REJECTED` 和 `COMMON.ORDER.SEND_UNKNOWN`。未知发送或撤单未核清时不得直接重试。策略返回后引擎负责收尾，报表以账本核算为准。需要跨轮挂单时可在提交时传 `retain=True`，仅适用于有持久化审计的非清仓任务。
 

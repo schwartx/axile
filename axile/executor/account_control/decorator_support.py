@@ -70,7 +70,7 @@ def resolve_controlled_call_context(
     if symbol is not None and callable(normalize_symbol):
         symbol = normalize_symbol(symbol)
     return ControlledCallContext(
-        guard=_resolve_guard_from_owner(owner),
+        guard=resolve_guard_from_owner(owner),
         symbol=symbol,
         metadata=normalize_metadata(None if metadata_resolver is None else metadata_resolver(bound_arguments)),
     )
@@ -130,7 +130,8 @@ def _normalize_optional_string(value: object) -> str | None:
     return str(value)
 
 
-def _resolve_guard_from_owner(owner: object | None) -> Any | None:
+def resolve_guard_from_owner(owner: object | None) -> Any | None:
+    """读取调用方当前绑定的账户控制器。"""
     if owner is None:
         return None
     # 优先走显式 getter，给执行器一层机会决定当前 guard 的真实来源。

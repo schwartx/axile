@@ -16,7 +16,7 @@ type BrokerSubmission = (
     bool,
     Option<(String, f64)>,
 );
-pub(super) type ErrorRow = (String, String, bool);
+pub(super) type ErrorRow = (String, String, bool, Option<f64>);
 pub(super) type Bounds = (Option<u64>, Option<u64>);
 type PolicyRow = (String, HashMap<String, String>, String);
 pub(super) type PlanRow = (
@@ -68,11 +68,12 @@ fn plan(
     }
 }
 
-pub(super) fn failure((code, message, blocked): ErrorRow) -> engine::Failure {
+pub(super) fn failure((code, message, blocked, retry_after): ErrorRow) -> engine::Failure {
     engine::Failure {
         code,
         message,
         blocked,
+        retry_after,
     }
 }
 pub(super) fn answer((issue, id, plans, rejections, exercise_status): Answer) -> Reply {
@@ -132,7 +133,7 @@ impl PyCommand {
             Action::Plan(_) => "plan",
             Action::QueryOrders => "query_orders",
             Action::CheckOrders => "check_orders",
-            Action::Cancel(_) => "cancel",
+            Action::Cancel(..) => "cancel",
             Action::Review => "review",
             Action::Reconcile(_) => "reconcile",
             Action::Trades(_) => "trades",
@@ -165,11 +166,15 @@ impl PyCommand {
         }
     }
     #[getter]
+    fn preview_replacement(&self) -> bool {
+        matches!(self.0.action, Action::Cancel(_, true))
+    }
+    #[getter]
     fn key(&self) -> Option<Key> {
         match &self.0.action {
             Action::Cleanup(Cleanup::Query(s), _) => Some((s.clone(), String::new())),
             Action::Cleanup(Cleanup::Cancel(k) | Cleanup::Reconcile(k), _)
-            | Action::Cancel(k)
+            | Action::Cancel(k, _)
             | Action::Reconcile(k)
             | Action::Trades(k) => Some(k.clone()),
             _ => None,

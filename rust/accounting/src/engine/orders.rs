@@ -285,6 +285,10 @@ impl Resident {
         } else {
             // 已进入渠道的调用须保留归属，等回执后再收回可能已发出的订单。
             ops[0].result = Some(Ok("withdrawn"));
+            let pending = job.pending;
+            if let Some((_, until)) = pending.and_then(|t| driver.quota_waits.get_mut(&t)) {
+                *until = f64::NEG_INFINITY;
+            }
         }
     }
 
@@ -740,11 +744,29 @@ impl Job {
             }
         }
         if now >= op.deadline {
-            return Err(if !op.cancels.is_empty() {
-                Failure::failed("撤单后终态或成交未确认，禁止补单")
-            } else {
-                Failure::blocked("COMMON.EXECUTION.TIMEOUT", "操作已超过截止时间")
-            });
+            // 撤单排队或回执传输期间可能已成交。先读终态与逐笔，过期只禁止新发送。
+            if op.pieces.is_none() && matches!(op.intent, Intent::Replace(..) | Intent::Cancel(_)) {
+                let status = book.order_view(self.leg.id, op.handle(), false)?.1;
+                if matches!(status, "filled" | "cancelled" | "rejected") {
+                    if op.cancel() || status == "filled" {
+                        op.result = Some(Ok(if op.cancel() {
+                            "confirmed"
+                        } else {
+                            "unchanged"
+                        }));
+                        return Ok(None);
+                    }
+                } else if !op.cancels.is_empty() || op.ticket == 0 {
+                    return Err(Failure {
+                        code: "COMMON.ORDER.TERMINAL_UNCONFIRMED".into(),
+                        ..Failure::failed("撤单后终态或成交未确认，禁止补单")
+                    });
+                }
+            }
+            return Err(Failure::blocked(
+                "COMMON.EXECUTION.TIMEOUT",
+                "操作已超过截止时间",
+            ));
         }
         batch.by(op.deadline);
         if let Intent::Exercise(ref action, qty, check, _) = op.intent {
@@ -766,7 +788,10 @@ impl Job {
             for (key, _) in book.leg_orders(self.leg.id, Some(handle)) {
                 let order = book.account.orders[key].read();
                 if !order.terminal() && op.cancels.insert(key.1.clone()) {
-                    return Ok(Some(Action::Cancel(key.clone())));
+                    return Ok(Some(Action::Cancel(
+                        key.clone(),
+                        !op.cancel() && op.cancels.len() == 1,
+                    )));
                 }
                 if !order.terminal() || !order.aligned() {
                     unresolved.get_or_insert_with(|| {
@@ -872,8 +897,18 @@ impl Job {
                     book.fail_send(&self.symbol, r.token, false)?;
                 }
             }
-            if matches!(action, Action::Cancel(_)) {
-                if f.code == "COMMON.CANCEL.RESTRICTED" {
+            if f.code == "COMMON.EXECUTION.CANCELLED" && matches!(op.result, Some(Ok("withdrawn")))
+            {
+                if let Action::Cancel(key, _) = action {
+                    op.cancels.remove(&key.1);
+                }
+                return Ok(());
+            }
+            if let Action::Cancel(key, _) = action {
+                if f.code == "COMMON.ACCOUNT_CONTROL.REPLACE_DEFERRED" {
+                    op.cancels.remove(&key.1);
+                    op.result = Some(Err(f));
+                } else if f.code == "COMMON.CANCEL.RESTRICTED" {
                     op.result = Some(Err(f));
                 } else {
                     op.next_check = now;
@@ -905,7 +940,7 @@ impl Job {
                 }
                 self.leg.next_check = None;
             }
-            Action::Cancel(_) => {
+            Action::Cancel(..) => {
                 op.next_check = now + 0.5;
             }
             Action::Exercise(..) | Action::QueryExercise(_) => {
@@ -1072,7 +1107,13 @@ impl Job {
                     }
                     Ok(status) => batch.resolve(op.ticket, status, op.handle()),
                     Err(f) => {
-                        if op.pieces.is_none() && (op.ticket == 0 || !op.cancels.is_empty()) {
+                        if op.pieces.is_none()
+                            && (op.ticket == 0 || !op.cancels.is_empty())
+                            && !matches!(
+                                book.order_view(self.leg.id, op.handle(), false)?.1,
+                                "filled" | "cancelled" | "rejected"
+                            )
+                        {
                             self.leg
                                 .leave
                                 .insert(op.handle(), LeaveOrder::CancelUnconfirmed);

@@ -27,10 +27,11 @@ _models = ThreadPoolExecutor(thread_name_prefix="axile-model")
 class ExecutionError(RuntimeError):
     """一次操作的明确错误。发送结果未知时，账本同时关闭新单入口。"""
 
-    def __init__(self, code: str, message: str, blocked: bool = False):
+    def __init__(self, code: str, message: str, blocked: bool = False, retry_after: float | None = None):
         super().__init__(message)
         self.code = code
         self.blocked = blocked
+        self.retry_after = retry_after
 
 
 class MarketTrade(NamedTuple):
@@ -168,7 +169,7 @@ class Order:
     async def replace(
         self, *, price: float | None = None, market: bool = False, quantity: float | None = None, timeout: float = 10
     ) -> Self:
-        """撤单核清后仅补可替换余量。旧单已成时原样返回。"""
+        """撤单核清后仅补可替换余量。若额度在期限内不可用，保留原单并抛出带等待提示的异常。"""
         await self._ctx._intent("replace", self._handle, quantity, price, market, deadline=self._ctx.now + timeout)
         return self
 

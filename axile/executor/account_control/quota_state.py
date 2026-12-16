@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from _thread import RLock as RLockType
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
-from threading import Event, RLock
+from threading import RLock
 
 from axile.common.trade_channel import TradeChannel
 from axile.server._native import _core
@@ -35,7 +36,7 @@ class AccountControlQuotaState:
     lock: RLockType = field(default_factory=RLock, repr=False)
     identity: tuple[int, TradeChannel] | None = None
     quota: _core.Quota = field(default_factory=_core.Quota)
-    signals: dict[int, Event] = field(default_factory=dict)
+    signals: dict[int, Callable[[], None]] = field(default_factory=dict)
     monitor_waits: dict[int, dict[str, object]] = field(default_factory=dict)
 
     def bind(self, account_id: int, channel: TradeChannel) -> None:

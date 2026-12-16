@@ -9,8 +9,9 @@ Notes
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
-from contextlib import contextmanager
+import asyncio
+from collections.abc import Generator, Iterator, Mapping
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from threading import Event, RLock, local
@@ -398,8 +399,8 @@ class AccountControlGuard:
     def wake(self) -> None:
         """终止时唤醒正在等额度的外部调用，交给各自的执行上下文判定。"""
         with self._locked_state():
-            for event in self._quota_state.signals.values():
-                event.set()
+            for wake in self._quota_state.signals.values():
+                wake()
 
     def begin_operation(
         self,
@@ -430,6 +431,83 @@ class AccountControlGuard:
         AccountControlBlockedError
             当额度规则要求阻断时抛出。
         """
+        grant = getattr(self._thread_state, "grant", None)
+        if grant is not None and grant[:2] == (operation, symbol):
+            del self._thread_state.grant
+            return grant[2]
+        event = Event()
+        with closing(self._admit(operation, symbol, metadata, event.set)) as request:
+            while True:
+                event.clear()
+                try:
+                    wait_ms = next(request)
+                except StopIteration as done:
+                    return done.value
+                self._wait_for_quota(event, wait_ms, symbol, operation)
+
+    def place_wait(self, symbol: str) -> float | None:
+        """只读本时点的报单限额，不改变队列、审计和计数。"""
+        if not self._enabled():
+            return None
+        with self._locked_state():
+            hit = self._resolve_operation_attempt(operation="place_order", symbol=symbol).decision
+        if hit.kind == "block":
+            return float("inf")
+        return None if hit.wait_ms is None else hit.wait_ms / 1000
+
+    async def dispatch[T](
+        self,
+        operation: str,
+        symbol: str,
+        order_id: str | None,
+        eligible: Callable[[], bool],
+        call: Callable[[], T],
+        park: Callable[[asyncio.Event, int | None], None],
+    ) -> T | None:
+        """报撤排队只挂起协程。额度预占、同步装饰器和 SDK 在同一线程内消费同一张票。"""
+        loop = asyncio.get_running_loop()
+        event = asyncio.Event()
+        metadata = {"order_id": order_id} if order_id is not None else None
+        request = self._admit(operation, symbol, metadata, lambda: loop.call_soon_threadsafe(event.set))
+
+        def resume() -> tuple[bool, T | None, int | None]:
+            if not eligible():
+                return True, None, None
+            try:
+                return False, None, next(request)
+            except StopIteration as done:
+                attempt = done.value
+            self._thread_state.grant = (operation, symbol, attempt)
+            try:
+                return True, call(), None
+            finally:
+                if getattr(self._thread_state, "grant", None) is not None:
+                    del self._thread_state.grant
+                    attempt.record_outcome("downstream_error")
+
+        try:
+            while True:
+                event.clear()
+                task = asyncio.create_task(asyncio.to_thread(resume))
+                try:
+                    finished, result, delay = await asyncio.shield(task)
+                except asyncio.CancelledError:
+                    await task
+                    raise
+                if finished:
+                    return result
+                park(event, delay)
+                await event.wait()
+        finally:
+            request.close()
+
+    def _admit(
+        self,
+        operation: str,
+        symbol: str | None,
+        metadata: Mapping[str, object] | None,
+        wake: Callable[[], None],
+    ) -> Generator[int | None, None, AccountControlAttempt]:
         if not self._enabled():
             return AccountControlAttempt(None, None)
         cleanup_guard_allowed(self, operation, symbol)
@@ -440,7 +518,7 @@ class AccountControlGuard:
             state = self._quota_state
             priority = (self.policy.operation(operation) or AccountControlOperationPolicy()).priority
             ticket = state.quota.enqueue(priority, operation, symbol, int(self._wait_clock.time() * 1000))
-            event = state.signals[ticket] = Event()
+            state.signals[ticket] = wake
 
         metadata = _business_metadata(metadata)
         waited_ms = 0
@@ -448,11 +526,10 @@ class AccountControlGuard:
         wait_details: dict[tuple[str, str, str | None, str], AccountControlHit] = {}
         try:
             while True:
-                # 只有 policy 优先级最高且同级最早的请求可以评估并预占额度。
                 with self._locked_state():
-                    event.clear()
+                    now = int(self._wait_clock.time() * 1000)
                     wait_ms: int | None = None
-                    if state.quota.head() != ticket:
+                    if not state.quota.turn(priority, ticket, now):
                         state.monitor_waits[ticket] = {"kind": "queue", "hits": []}
                     else:
                         resolved_attempt = self._resolve_operation_attempt(operation=operation, symbol=symbol)
@@ -507,16 +584,18 @@ class AccountControlGuard:
                             if label not in wait_hits:
                                 wait_hits.append(label)
                         wait_ms = hit.wait_ms
+                        if (other := state.quota.schedule(priority, ticket, now, wait_ms)) is not None:
+                            state.signals[other]()
                 started = self._wait_clock.monotonic()
-                self._wait_for_quota(event, wait_ms, symbol, operation)
+                yield wait_ms
                 waited_ms += round((self._wait_clock.monotonic() - started) * 1000)
         finally:
             with self._locked_state():
                 state.monitor_waits.pop(ticket, None)
                 del state.signals[ticket]
-                next_ticket = state.quota.leave(priority, ticket)
+                next_ticket = state.quota.schedule(priority, ticket, int(self._wait_clock.time() * 1000), None)
                 if next_ticket is not None:
-                    state.signals[next_ticket].set()
+                    state.signals[next_ticket]()
 
     def monitor_snapshot(self) -> dict[str, object]:
         """复制只读监控输入；展示计算不占用交易评估锁。"""
