@@ -113,9 +113,10 @@ impl Resident {
     pub(super) fn trade_rows<'a>(&self, keys: impl Iterator<Item = &'a Key>) -> Vec<TradeRow> {
         let mut rows = Vec::new();
         for k in keys {
-            for (id, entity) in &self.account.orders[k].read().fills {
+            let order = self.account.orders[k].read();
+            for (id, entity) in &order.fills {
                 let t = entity.read();
-                rows.push((t.booked, t.row(id)));
+                rows.push((t.booked, order.fill_row(id, &t)));
             }
         }
         rows.sort_by_key(|row| row.0);

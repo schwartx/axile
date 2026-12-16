@@ -137,7 +137,10 @@ fn merge_extra(
             result.insert(key, value);
         }
     }
-    Ok((Value::Object(result).to_string(), incoming.1))
+    Ok((
+        Value::Object(result).to_string(),
+        old.1.clone().or(incoming.1),
+    ))
 }
 
 pub fn terminal(status: &str) -> bool {
@@ -191,10 +194,17 @@ impl Order {
             self.revision += 1;
         }
     }
+    pub(crate) fn fill_row(&self, key: &FillKey, trade: &Trade) -> TradeRow {
+        let mut row = trade.row(key);
+        if self.extra.1.is_some() {
+            row.2 .1.clone_from(&self.extra.1);
+        }
+        row
+    }
     pub(crate) fn trades(&self) -> Vec<TradeRow> {
         self.fills
             .iter()
-            .map(|(id, trade)| trade.read().row(id))
+            .map(|(id, trade)| self.fill_row(id, &trade.read()))
             .collect()
     }
 

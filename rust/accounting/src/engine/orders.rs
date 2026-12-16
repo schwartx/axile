@@ -139,7 +139,7 @@ impl Resident {
         read.insert(seq);
         let order = self.account.orders[key].read();
         let (id, trade) = &order.fills[index];
-        let row = trade.read().row(id);
+        let row = order.fill_row(id, &trade.read());
         Some(row)
     }
 

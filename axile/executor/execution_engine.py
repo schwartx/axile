@@ -114,7 +114,7 @@ class ExecutionEngine(ExecutionVenue):
         self._owner.handle_termination_checkpoint()
         self._runtime.report_progress("planning")
         self._input = standard_input
-        self._sizing: dict[str, TargetSizingDecision] = {}
+        self._sizing.clear()
         self._planning_quotes: dict[str, UnifiedPriceData] = {}
         self._snapshot = self._owner.initial_account_assets(standard_input)
         self._previous = cast("list[ObjectDict]", standard_input.extra.get("pending_order_terminals", []))

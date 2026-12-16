@@ -567,7 +567,7 @@ impl Resident {
         &mut self,
         symbol: &str,
         token: Option<u64>,
-        row: crate::activity::OrderRow,
+        mut row: crate::activity::OrderRow,
         sampled: String,
     ) -> LedgerResult<()> {
         let reservation = self
@@ -606,6 +606,7 @@ impl Resident {
         }
         let key = key.clone();
         let closing = reservation.filter(|r| !r.opening).map(|r| !r.buy);
+        let conversion = row.2 .1.take();
         self.accept_report(row, closing, false, true, None, sampled)?;
         {
             let o = self
@@ -614,6 +615,10 @@ impl Resident {
                 .get(&key)
                 .ok_or_else(|| runtime("委托回执未成功登记"))?;
             let mut order = o.write();
+            // 终态先于同步回执时也要保留该笔发送时的汇率。
+            if conversion.is_some() {
+                order.extra.1 = conversion;
+            }
             order.submitted = true;
             order.close_today = reservation.and_then(|r| r.split);
         }

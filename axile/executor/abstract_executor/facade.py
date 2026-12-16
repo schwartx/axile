@@ -22,6 +22,7 @@ from axile.executor.models.unified_input_support import as_timeout_int
 from axile.executor.models.unified_order import OrderDirection, OrderType, TradeRecord, UnifiedOrder
 from axile.executor.models.unified_output import UnifiedStandardOutput
 from axile.executor.models.unified_price import clone_price_data
+from axile.executor.models.value_conversion import PriceValueConversion
 from axile.executor.order_cancellation import CancelNotAllowedError, cancel_orders
 from axile.executor.order_input_validation import normalize_order_enums
 from axile.executor.order_submission_context import (
@@ -78,6 +79,7 @@ class AbstractExecutorFacadeMixin:
         price: float = 0,
         *,
         _reservation: int | None = None,
+        _conversion: PriceValueConversion | None = None,
         **kwargs: object,
     ) -> UnifiedOrder:
         """
@@ -143,6 +145,8 @@ class AbstractExecutorFacadeMixin:
                         order = executor._place_order_impl(
                             normalized_symbol, direction, order_type, volume, price, **kwargs
                         )
+                if _conversion is not None:
+                    order.value_conversion = _conversion
                 executor.account_orders.submitted(normalized_symbol, reservation, order)
             except Exception as exc:
                 unknown = not isinstance(exc, MarketDataUnavailableError)

@@ -49,6 +49,7 @@ class ExecutionVenue:
     def __init__(self, owner: AbstractExecutor, clock: Clock | None = None):
         self._owner = owner
         self.clock = clock or get_default_clock()
+        self._sizing: dict[str, TargetSizingDecision] = {}
         self.strategies: dict[str, Strategy] = {}
         self.feeds: dict[int, Feed] = {}
         self.memory: dict[str, dict[str, Any]] = {}
@@ -162,6 +163,9 @@ class ExecutionVenue:
             self.owner.ledger.check_command(self.run_id, cmd.leg, cmd.ticket, self.clock.monotonic())
             self.validate_quote(symbol, quote, "sizing" if market and not parent else "order")
 
+        if (sizing := self._sizing.get(symbol)) is not None:
+            # 同一合约的减仓和反向开仓可以使用不同的规划汇率。
+            kwargs["_conversion"] = sizing.value_conversion
         context = self.audit.get(symbol, {})
         with order_submission_context(context, validate=validate):
             order = self.owner.place_order(symbol, direction, kind, quantity, price, _reservation=cmd.ticket, **kwargs)
