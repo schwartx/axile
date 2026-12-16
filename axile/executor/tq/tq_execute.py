@@ -783,6 +783,8 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
         for row in rows:
             order = order_to_unified(row, runtime.resolver)
             if order.order_id == order_id and order.symbol == symbol and order.is_completed():
+                if not self.account_orders.apply(order, queried=True):
+                    return self.account_orders.terminal_order(symbol, order_id)
                 self._terminal_audit.emit(order)
                 return order
         return None

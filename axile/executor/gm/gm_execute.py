@@ -185,9 +185,8 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
         if connect:
             self._initialize_connection(account_config)
         dispatcher = self._callback_dispatcher
-        self.get_execution_query_runtime_bridge().register_observers(
-            dispatcher.register_order_observer, dispatcher.register_trade_observer
-        )
+        dispatcher.register_order_observer(self.account_orders.apply)
+        dispatcher.register_trade_observer(self.account_orders.activity.observe_trade)
         dispatcher.register_order_observer(self._audit_terminal_order)
 
     def _normalize_symbol(self, symbol: str) -> str:
@@ -1040,6 +1039,8 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
         """按完整订单身份核实实际终态，不以挂单列表缺失代替撤单回报。"""
         for order in self._query_order_records():
             if order.order_id == order_id and order.symbol == symbol and order.is_completed():
+                if not self.account_orders.apply(order, queried=True):
+                    return self.account_orders.terminal_order(symbol, order_id)
                 self._audit_terminal_order(order)
                 return order
         return None

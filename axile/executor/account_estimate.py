@@ -5,7 +5,7 @@ from ctypes import c_float
 from datetime import datetime
 from typing import Any
 
-from axile.executor.account_orders import AccountOrderBook
+from axile.executor.account_orders import LedgerAdapter
 from axile.executor.algorithms.utils.clock import clock_now
 from axile.executor.market_data_validation import DEFAULT_QUOTE_MAX_AGE_SECONDS, quote_time_error
 from axile.executor.models.unified_price import UnifiedPriceData
@@ -13,7 +13,7 @@ from axile.executor.position_attributes import native_number
 
 
 def estimate_last(
-    book: AccountOrderBook,
+    book: LedgerAdapter,
     quotes: Mapping[str, UnifiedPriceData | None],
     *,
     stock: bool = False,

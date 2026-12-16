@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Literal
 from axile.executor.abstract_executor.capability import AbstractExecutorCapabilityMixin
 from axile.executor.abstract_executor.execution import AbstractExecutorExecutionMixin
 from axile.executor.abstract_executor.facade import AbstractExecutorFacadeMixin
-from axile.executor.account_orders import AccountOrderBook
+from axile.executor.account_orders import LedgerAdapter
 from axile.executor.models.cash_flow import ChannelCashFlow, IncomeEntry
 from axile.executor.models.unified_account_assets import UnifiedAccountAssets
 from axile.executor.models.unified_callback import OrderUpdateCallback, PriceDataCallback
@@ -24,7 +24,6 @@ if TYPE_CHECKING:
     from loguru import Logger
 
     from axile.common.trade_channel import TradeChannel
-    from axile.executor.execution_query_runtime import ExecutionQueryRuntimeBridge
     from axile.executor.execution_runtime import ExecutionRuntime, ExecutionRuntimeBindings
     from axile.executor.trading_calendar import TradingCalendar
     from axile.server._native._simulation import AccountLedger
@@ -62,7 +61,7 @@ class AbstractExecutor(
     # 读代码时可以把它理解为：本类定义渠道契约，mixin 提供统一骨架。
     # 这些宿主字段由 `AbstractExecutorExecutionMixin.__init__()` 初始化，保留在主类上仅用于
     # 静态类型表达，避免 mixin 访问它们时退化成“未知属性”。
-    account_orders: AccountOrderBook
+    account_orders: LedgerAdapter
     ledger: AccountLedger
     pending_positions: dict[str, float]
     channel_type: TradeChannel
@@ -70,7 +69,6 @@ class AbstractExecutor(
     account_config: AccountConfig | None
     _runtime_bindings: ExecutionRuntimeBindings
     _active_execution_runtime: ExecutionRuntime | None
-    _execution_query_runtime_bridge: ExecutionQueryRuntimeBridge
     _trading_calendar: TradingCalendar | None
     _channel_calendar_id: str | None
 
