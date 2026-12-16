@@ -7,8 +7,9 @@ from datetime import date, datetime, timedelta
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
+from axile.channels.schedule_clock import CN_FUTURES_NIGHT_PREPARE
 from axile.common.config import settings
-from axile.common.serialization import to_payload
+from axile.common.serialization import from_payload, to_payload
 from axile.executor.algorithms.utils.clock import clock_now_ms
 from axile.executor.order_submissions import OrderSubmissionFact, OrderSubmissionRecorder
 from axile.server.native_store import native_operation_sync
@@ -25,7 +26,27 @@ def create_order_submission_recorder(account_id: int, *, source: str = "script")
     if account_id < 1:
         raise ValueError("account_id 必须为正整数")
     database = submission_database()
-    return OrderSubmissionRecorder(account_id, lambda fact: _save_fact(database, fact), source=source)
+
+    def load_pending(trading_day: str) -> list[OrderSubmissionFact]:
+        # 时间下界只用于索引，周一覆盖周五夜盘，归属以完整订单号中的柜台交易日为准。
+        day = date.fromisoformat(trading_day)
+        previous = day - timedelta(days=3 if day.weekday() == 0 else 1)
+        start = datetime.combine(previous, CN_FUTURES_NIGHT_PREPARE, ZoneInfo("Asia/Shanghai"))
+        rows = native_operation_sync(
+            "execution_read",
+            {
+                "op": "pending_ctp_submissions",
+                "account_id": account_id,
+                "trading_day": trading_day,
+                "session_start_us": int(start.timestamp()) * 1_000_000,
+            },
+            database=database,
+        )
+        return from_payload(list[OrderSubmissionFact], rows)
+
+    return OrderSubmissionRecorder(
+        account_id, lambda fact: _save_fact(database, fact), source=source, load_pending=load_pending
+    )
 
 
 def submission_database() -> str:

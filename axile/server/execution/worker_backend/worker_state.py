@@ -256,7 +256,7 @@ def _resolve_prepared_executor(
     allow_connect: bool = True,
     context_kind: AccountControlContextKind = AccountControlContextKind.EXECUTION,
     source: AccountControlSource = AccountControlSource.ALGORITHM,
-) -> AbstractExecutor:
+) -> object:
     """
     解析并准备本次请求要使用的执行器实例。
 
@@ -273,7 +273,7 @@ def _resolve_prepared_executor(
 
     Returns
     -------
-    AbstractExecutor
+    object
         已完成请求级准备的执行器实例。
     """
 
@@ -308,7 +308,7 @@ def _resolve_prepared_executor(
             with state.resource_lock:
                 executor = reuse_resident_connection(state, account)
                 prepare(executor)
-                return cast(AbstractExecutor, executor)
+                return executor
         executor = ensure_resident_connection(
             state,
             account,
@@ -325,7 +325,7 @@ def _resolve_prepared_executor(
         if state.orders_executor is not executor:
             state.orders_generation += 1
             state.orders_executor = executor
-        return cast(AbstractExecutor, executor)
+        return executor
 
 
 def _configure_executor_resources(state: _WorkerBackendState, account: AccountSnapshot, executor: object) -> None:

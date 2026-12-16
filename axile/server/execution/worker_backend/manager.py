@@ -1456,6 +1456,7 @@ class WorkerBackendManager:
         *,
         account: AccountContext,
         empty_kwargs: dict[str, object],
+        audit_input: dict[str, object],
         execution_id: str,
         notification_snapshot: dict[str, object] | None = None,
     ) -> UnifiedStandardOutput:
@@ -1468,6 +1469,8 @@ class WorkerBackendManager:
             当前执行所属账户。
         empty_kwargs : dict[str, object]
             清仓执行所需的参数字典。
+        audit_input : dict[str, object]
+            预先脱敏后的审计输入。
         execution_id : str
             当前 execution 标识。
 
@@ -1489,6 +1492,7 @@ class WorkerBackendManager:
             execution_id=execution_id,
             payload={
                 "empty_kwargs": empty_kwargs,
+                "audit_input": audit_input,
                 "notification_snapshot": notification_snapshot,
             },
         )

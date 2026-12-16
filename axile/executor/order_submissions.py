@@ -47,13 +47,30 @@ class OrderSubmissionRecorder:
     仅保留最近 4096 次调用的回调关联，持久化事实由 sink 保留。
     """
 
-    def __init__(self, account_id: int, sink: Callable[[OrderSubmissionFact], None], *, source: str = "script") -> None:
+    def __init__(
+        self,
+        account_id: int,
+        sink: Callable[[OrderSubmissionFact], None],
+        *,
+        source: str = "script",
+        load_pending: Callable[[str], list[OrderSubmissionFact]] | None = None,
+    ) -> None:
         self.account_id = account_id
         self.source = source
         self._sink = sink
+        self._load_pending = load_pending
+        self._restored: dict[str, OrderSubmissionFact] = {}
         self._lock = RLock()
         self._requests: OrderedDict[int, OrderSubmissionFact] = OrderedDict()
         self._orders: dict[str, int] = {}
+
+    def restore(self, trading_day: str) -> set[str]:
+        """登录后仅按完整订单身份恢复，因为重启后原生请求编号会重复。"""
+        if self._load_pending is None:
+            return set()
+        with self._lock:
+            self._restored = {fact.order_id: fact for fact in self._load_pending(trading_day)}
+            return set(self._restored)
 
     def submit(
         self,
@@ -111,9 +128,14 @@ class OrderSubmissionRecorder:
     def broker_result(self, order_id: str, *, rejected: bool, error_id: int | None = None) -> None:
         """按完整订单身份关联回报，不把查询到的其他来源委托补算为本地发送。"""
         with self._lock:
+            status = "rejected" if rejected else "acknowledged"
+            restored = self._restored.pop(order_id, None)
+            if restored is not None:
+                self._save_update(restored, broker_status=status, error_id=error_id)
+                return
             request_id = self._orders.get(order_id)
-        if request_id is not None:
-            self._update(request_id, broker_status="rejected" if rejected else "acknowledged", error_id=error_id)
+            if request_id is not None:
+                self._update(request_id, broker_status=status, error_id=error_id)
 
     def _update(self, request_id: int, **changes: object) -> None:
         with self._lock:
@@ -123,9 +145,12 @@ class OrderSubmissionRecorder:
                 return
             if fact.broker_status == "rejected" and changes.get("broker_status") == "acknowledged":
                 return
-            updated = copy_data(fact, update={**changes, "revision": fact.revision + 1})
-            self._requests[request_id] = updated
-            try:
-                self._sink(updated)
-            except Exception:
-                logger.exception("报单事实更新失败，保留待确认记录 submission_uid={}", fact.submission_uid)
+            self._requests[request_id] = self._save_update(fact, **changes)
+
+    def _save_update(self, fact: OrderSubmissionFact, **changes: object) -> OrderSubmissionFact:
+        updated = copy_data(fact, update={**changes, "revision": fact.revision + 1})
+        try:
+            self._sink(updated)
+        except Exception:
+            logger.exception("报单事实更新失败，保留待确认记录 submission_uid={}", fact.submission_uid)
+        return updated

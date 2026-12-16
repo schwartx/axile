@@ -94,7 +94,6 @@ from axile.executor.ctp_input_validation import (
 )
 from axile.executor.ctp_product_sessions import (
     CTP_PRODUCT_SESSIONS,
-    ctp_trading_session,
     decide_ctp_product_session,
     get_ctp_product_sessions,
 )
@@ -133,6 +132,7 @@ from axile.executor.order_insert_rejects import (
     resolve_insert_reject_order_id,
 )
 from axile.executor.order_submission_context import get_order_submission_context, validate_order_submission
+from axile.executor.order_submissions import OrderSubmissionRecorder
 from axile.executor.order_volume_limits import (
     effective_max_order_volume,
     ensure_order_volume_allowed,
@@ -141,7 +141,7 @@ from axile.executor.quote_diagnostics import QuoteDiagnostics
 from axile.executor.replay import capture_command_receipt, capture_receipt
 from axile.executor.session_closed import COMMON_SESSION_CLOSED, SESSION_CLOSED_MESSAGE
 from axile.executor.termination_cleanup import cleanup_query_allowed
-from axile.executor.trading_calendar import CHINA_CALENDAR_ID, ShinnyTradingCalendar, TradingSession
+from axile.executor.trading_calendar import CHINA_CALENDAR_ID, ShinnyTradingCalendar
 from axile.server._native import _core
 
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
@@ -341,6 +341,9 @@ class CtpExecutionEngine(ExecutionEngine):
             return super()._read_execution_account_assets(initial=initial)
         if self._checking_reduction and not initial:
             return owner.get_account_assets(positions="local")
+        # 先核对未回报的报单，再用柜台持仓规划，避免查到明确回报后仍阻断这一轮。
+        if initial and owner._awaiting_order_returns:
+            owner.get_pending_orders()
         with owner._lock:
             owner._local_positions = None
             if initial:
@@ -419,6 +422,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
 
     _catalog_requires_specs = True
     supports_quote_at_send = True
+    order_submission_recorder: OrderSubmissionRecorder | None = None
 
     def __init__(self, channel_type: TradeChannel, account_config: AccountConfig | None = None) -> None:
         self._init_instrument_catalog()
@@ -695,7 +699,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             )
             return result
 
-        recorder = getattr(self, "order_submission_recorder", None)
+        recorder = self.order_submission_recorder
         if recorder is None:
             with send_scope if send_scope is not None else nullcontext():
                 return send()
@@ -707,7 +711,8 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             symbol=str(req.InstrumentID),
             order_id=stable_order_id(self._trading_day, front_id, session_id, str(req.OrderRef)),
             request_id=rid,
-            execution_id=getattr(guard, "execution_id", None) or self.audit_context.get("execution_id"),
+            execution_id=getattr(guard, "execution_id", None)
+            or cast(str | None, self.audit_context.get("execution_id")),
             source=source,
             operation="cancel_order" if name == "ReqOrderAction" else "place_order",
             send_scope=send_scope,
@@ -740,7 +745,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
                 guard.update_event_outcome(index, outcome=outcome, metadata=metadata)
 
     def _control_order_result(self, row, outcome, metadata=None, *, order_id=None) -> None:
-        recorder = getattr(self, "order_submission_recorder", None)
+        recorder = self.order_submission_recorder
         if recorder is not None and order_id is not None:
             recorder.broker_result(
                 order_id,
@@ -1041,6 +1046,10 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
                 market_login = self._start_market(account_config.md_front, self._flow_dir / "market")
             self._wait(self._auth, "认证")
             self._wait(self._login, "登录")
+            recorder = self.order_submission_recorder
+            if recorder is not None:
+                with self._lock:
+                    self._awaiting_order_returns = recorder.restore(self._trading_day)
             connection_monitor(self).step("trader_login", "passed", step_details(self, "trader_login"))
             connection_monitor(self).step("settlement", "running")
             self._ensure_settlement_confirmed()
@@ -1733,6 +1742,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         self.connection_records["query_orders"] = orders
         connection_monitor(self).step("query_orders", "passed", step_details(self, "query_orders"))
         self.account_orders.replace(converted_orders, watermark)
+        self._resolve_queried_submissions(converted_orders)
         trades = self._query_session_rows("query_trades", "ReqQryTrade", build_query_trades(c, ""))
         for row in trades:
             self._convert_trade(row, receipt=receipt)
@@ -1847,6 +1857,14 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         return is_within_possible_china_futures_session(datetime.now(_SHANGHAI))
 
     @override
+    def _reset_execution_state(self, standard_input: UnifiedStandardInput) -> None:
+        super()._reset_execution_state(standard_input)
+        # 上轮成交推算只保护当轮，下一轮从柜台重新取仓。
+        if self.pending_positions:
+            self._last_observation = None
+            self.pending_positions.clear()
+
+    @override
     def _execution_engine(self) -> ExecutionEngine:
         return CtpExecutionEngine(self, self.require_execution_runtime())
 
@@ -1874,12 +1892,6 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             now=now,
             calendar_is_open=lambda day: calendar.is_open(calendar_id, day),
         ).reason_code
-
-    @property
-    @override
-    def trading_session(self) -> TradingSession:
-        """用本次登录返回的交易日限定当日有效报单的恢复范围。"""
-        return ctp_trading_session(date.fromisoformat(self._trading_day), self._is_channel_calendar_open)
 
     def closed_portfolio_symbol(self, symbol: str) -> str | None:
         """用合约目录确认组合标的休市，不订阅行情。"""
@@ -2613,22 +2625,32 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
                 self._valuation.observe_order(self._trade_order_key(row), o)
                 if self._local_positions is not None and o.order_id not in self._local_positions.orders:
                     self._local_positions = None
-                self._awaiting_order_returns.add(o.order_id)
+                if o.status != OrderStatus.UNKNOWN:
+                    self._awaiting_order_returns.add(o.order_id)
             except CtpRequestError as exc:
                 self._invalidate_connection(str(exc))
                 return
         # 订单回调可能同步触发撤单后的补单；先交付成交并解除待关联门禁，
         # 使跟踪器按完整成交量计算剩余量，再允许订单终态驱动下一步。
         self._replay_unassociated_trades()
-        self._control_order_result(
-            row, "broker_rejected" if o.status == OrderStatus.REJECTED else "broker_acknowledged", order_id=o.order_id
-        )
+        if o.status != OrderStatus.UNKNOWN:
+            self._control_order_result(
+                row,
+                "broker_rejected" if o.status == OrderStatus.REJECTED else "broker_acknowledged",
+                order_id=o.order_id,
+            )
         self._apply_order_observation(o)
         self._dispatch(self._order_callbacks, o)
 
-    def _apply_order_observation(self, order: UnifiedOrder) -> None:
+    def _apply_order_observation(self, order: UnifiedOrder, *, queried: bool = False) -> None:
         with self._lock:
             self.account_orders.apply(order)
+            if order.status == OrderStatus.UNKNOWN or order.order_id not in self._awaiting_order_returns:
+                return
+            if queried and self.order_submission_recorder is not None:
+                self.order_submission_recorder.broker_result(
+                    order.order_id, rejected=order.status == OrderStatus.REJECTED
+                )
             self._awaiting_order_returns.discard(order.order_id)
 
     def _on_trade(self, row):
@@ -2807,7 +2829,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             self.logger.info(f"单订单对账未找到 {order_id}，保持未知/待对账，不伪造成撤单")
             return None
         if matched.is_completed():
-            self._apply_order_observation(matched)
+            self._apply_order_observation(matched, queried=True)
             return matched
         return None
 
@@ -2831,14 +2853,17 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         )
         return True
 
-    @override
-    def _get_pending_orders_impl(self, symbol=None, *, timeout: float | None = None):
-        orders = self._query_recent_orders_impl(symbol, timeout=timeout)
+    def _resolve_queried_submissions(self, orders: list[UnifiedOrder]) -> None:
         with self._lock:
             if self._awaiting_order_returns:
                 for order in orders:
                     if order.order_id in self._awaiting_order_returns:
-                        self._apply_order_observation(order)
+                        self._apply_order_observation(order, queried=True)
+
+    @override
+    def _get_pending_orders_impl(self, symbol=None, *, timeout: float | None = None):
+        orders = self._query_recent_orders_impl(symbol, timeout=timeout)
+        self._resolve_queried_submissions(orders)
         self._replay_unassociated_trades()
         return [o for o in orders if not o.is_completed() and (not symbol or o.symbol == symbol)]
 

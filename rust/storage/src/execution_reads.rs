@@ -275,7 +275,6 @@ pub(crate) fn target_sizing_on(
 fn pending_order_terminals(
     connection: &Connection,
     account_id: i64,
-    day: Option<&str>,
 ) -> Result<Value, AnalysisError> {
     // 阶段首批和全量快照都带 start_volume。从最近的起点按订单号折叠后续变化。
     // 已核对的组只有出现核对后的柜台终态才可能通过末尾的 HAVING。
@@ -287,7 +286,6 @@ fn pending_order_terminals(
             SELECT execution_id,symbol,max(id) AS id FROM execution_event
             WHERE account_id=?1 AND event_type='ORDER_TERMINAL'
               AND reason_family='EXCHANGE' AND status='SUCCESS'
-              AND (?2 IS NULL OR ctp_recover_order(order_id,?2))
               AND json_type(details,'$.order.terminal_status')='text'
             GROUP BY execution_id,symbol
         ), settled AS MATERIALIZED (
@@ -309,7 +307,6 @@ fn pending_order_terminals(
             FROM checkpoints s JOIN execution_event e ON e.execution_id=s.execution_id AND e.symbol=s.symbol
             JOIN json_each(e.details,'$.orders') o
             WHERE s.rank=1 AND e.id>=s.id AND e.account_id=?1 AND e.event_type='POSITION_CHECKPOINT'
-              AND (?2 IS NULL OR ctp_recover_order(json_extract(o.value,'$.order_id'),?2))
         ), current_orders AS (
             SELECT *,json_extract(body,'$.status') IN ('已成交','已撤销','已拒绝','已过期') AS terminal
             FROM changes WHERE rank=1
@@ -321,7 +318,6 @@ fn pending_order_terminals(
             FROM executerecord r JOIN execution_symbol_result s ON s.record_id=r.id
             JOIN execution_order o ON o.record_id=r.id AND o.path=s.path || '/orders'
             WHERE r.account_id=?1 AND o.kind='object'
-              AND (?2 IS NULL OR ctp_recover_order(json_extract(o.order_id,'$'),?2))
               AND NOT EXISTS (SELECT 1 FROM settled z WHERE z.execution_id=r.execution_id AND z.symbol=s.map_key)
         ), exchange AS (
             SELECT id,execution_id,symbol,order_id,json_extract(details,'$.order') AS body,
@@ -330,33 +326,9 @@ fn pending_order_terminals(
                        ORDER BY json_extract(details,'$.order.filled_volume') DESC,id) AS rank
             FROM execution_event WHERE account_id=?1 AND event_type='ORDER_TERMINAL'
               AND reason_family='EXCHANGE' AND status='SUCCESS'
-              AND (?2 IS NULL OR ctp_recover_order(order_id,?2))
               AND json_type(details,'$.order.terminal_status')='text'
               AND NOT EXISTS (SELECT 1 FROM settled z
                               WHERE z.execution_id=execution_event.execution_id AND z.symbol=execution_event.symbol)
-        ), submissions AS (
-            SELECT json_extract(data,'$.execution_id') AS execution_id,json_extract(data,'$.symbol') AS symbol,
-                   json_extract(data,'$.order_id') AS order_id
-            FROM order_submission WHERE account_id=?1 AND json_extract(data,'$.execution_id') IS NOT NULL
-              AND (?2 IS NULL OR ctp_recover_order(json_extract(data,'$.order_id'),?2))
-              AND coalesce(json_extract(data,'$.operation'),'place_order')='place_order'
-              AND json_extract(data,'$.send_status') IN ('accepted','pending','unknown')
-              AND coalesce(json_extract(data,'$.broker_status'),'unknown')<>'rejected'
-        ), orphan AS (
-            SELECT DISTINCT s.* FROM submissions s
-            WHERE NOT EXISTS (
-                SELECT 1 FROM executerecord r JOIN execution_symbol_result sr ON sr.record_id=r.id
-                JOIN execution_order o ON o.record_id=r.id AND o.path=sr.path || '/orders'
-                WHERE r.account_id=?1 AND r.execution_id=s.execution_id AND sr.map_key=s.symbol
-                  AND json_extract(o.order_id,'$')=s.order_id AND o.status IN ('已成交','已撤销','已拒绝','已过期')
-            ) AND NOT EXISTS (
-                SELECT 1 FROM execution_event e JOIN json_each(e.details,'$.reviewed_fills') f
-                WHERE e.account_id=?1 AND e.execution_id=s.execution_id AND e.symbol=s.symbol
-                  AND e.event_type='ORDER_POSITION_RECONCILED' AND f.key=s.order_id
-            ) AND NOT EXISTS (
-                SELECT 1 FROM current_orders o WHERE o.execution_id=s.execution_id AND o.symbol=s.symbol
-                  AND o.order_id=s.order_id
-            )
         ), candidates AS (
             SELECT execution_id,symbol,order_id,algorithm FROM current_orders
             UNION
@@ -368,24 +340,20 @@ fn pending_order_terminals(
             UNION
             SELECT p.execution_id,p.symbol,p.order_id,p.algorithm FROM execution_event p
             WHERE p.account_id=?1 AND p.event_type='ORDER_TERMINAL_PENDING'
-              AND (?2 IS NULL OR ctp_recover_order(p.order_id,?2))
               AND NOT EXISTS (SELECT 1 FROM settled z WHERE z.execution_id=p.execution_id AND z.symbol=p.symbol)
               AND NOT EXISTS (
                   SELECT 1 FROM execution_event e JOIN json_each(e.details,'$.orders') o
                   WHERE e.account_id=?1 AND e.execution_id=p.execution_id AND e.symbol=p.symbol
                     AND e.event_type='POSITION_CHECKPOINT' AND json_extract(o.value,'$.order_id')=p.order_id
               )
-            UNION
-            SELECT execution_id,symbol,order_id,'CTP' FROM orphan
         ), evidence AS (
-            SELECT p.*,u.order_id AS orphan_id,COALESCE(t.body,CASE WHEN o.terminal THEN
+            SELECT p.*,COALESCE(t.body,CASE WHEN o.terminal THEN
                        json_set(o.body,'$.terminal_status',json_extract(o.body,'$.status')) END) AS terminal_body,
                    c.id AS checked_id,t.id AS terminal_id,t.filled AS exchange_fill,
                    max(COALESCE(json_extract(o.body,'$.filled_volume'),0),COALESCE(r.filled_volume,0)) AS known_fill,
                    (NOT COALESCE(r.terminal,0) AND (o.order_id IS NULL OR NOT o.terminal
                       OR (o.delta AND json_extract(o.body,'$.filled_volume')<>0))) AS pending
             FROM candidates p
-            LEFT JOIN orphan u USING(execution_id,symbol,order_id)
             LEFT JOIN current_orders o USING(execution_id,symbol,order_id)
             LEFT JOIN recorded r USING(execution_id,symbol,order_id)
             LEFT JOIN exchange t ON t.execution_id=p.execution_id AND t.symbol=p.symbol
@@ -400,12 +368,12 @@ fn pending_order_terminals(
                (SELECT COALESCE(max(id),0) FROM exchange t WHERE t.execution_id=p.execution_id AND t.symbol=p.symbol)
         FROM evidence p WHERE p.pending OR p.exchange_fill>p.known_fill
         GROUP BY p.execution_id,p.symbol
-        HAVING max(p.orphan_id) IS NOT NULL OR p.checked_id IS NULL OR max(CASE WHEN p.exchange_fill>p.known_fill
+        HAVING p.checked_id IS NULL OR max(CASE WHEN p.exchange_fill>p.known_fill
                 THEN p.terminal_id END)>p.checked_id
         ORDER BY p.execution_id,p.symbol"
     ).map_err(sql)?;
     let rows = statement
-        .query_map(params![account_id, day], |row| {
+        .query_map([account_id], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
@@ -420,7 +388,7 @@ fn pending_order_terminals(
         .map_err(sql)?;
     let mut groups: Vec<Value> = Vec::new();
     for (execution, algorithm, symbol, pending, checkpoint, cursor) in rows {
-        let recorded = recorded_order_position(connection, account_id, &execution, &symbol, day)?;
+        let recorded = recorded_order_position(connection, account_id, &execution, &symbol)?;
         let details = match checkpoint {
             Some(raw) => serde_json::from_str(&raw).map_err(|error| invalid(error.to_string()))?,
             None => recorded.clone(),
@@ -447,7 +415,6 @@ fn recorded_order_position(
     account_id: i64,
     execution: &str,
     symbol: &str,
-    day: Option<&str>,
 ) -> Result<Value, AnalysisError> {
     let recorded = connection.query_row(
         "SELECT json_object('start_volume',json_extract(s.audit_evidence,'$.unrecognized_fields.start_volume'),
@@ -457,12 +424,11 @@ fn recorded_order_position(
                       'filled_volume',max(o.filled_volume,COALESCE((SELECT sum(t.trade_volume)
                          FROM business_trade t WHERE t.record_id=r.id AND t.collection_path=s.path || '/trades'
                          AND t.order_id=o.order_id),0))))
-                  FROM execution_order o WHERE o.record_id=r.id AND o.path=s.path || '/orders' AND o.kind='object'
-                    AND (?4 IS NULL OR ctp_recover_order(json_extract(o.order_id,'$'),?4))))
+                  FROM execution_order o WHERE o.record_id=r.id AND o.path=s.path || '/orders' AND o.kind='object'))
          FROM executerecord r JOIN execution_symbol_result s ON s.record_id=r.id
          WHERE r.account_id=?1 AND r.execution_id=?2 AND s.map_key=?3
            AND json_type(s.audit_evidence,'$.unrecognized_fields.start_volume') IN ('integer','real')",
-        params![account_id, execution, symbol, day], |row| row.get::<_, String>(0),
+        params![account_id, execution, symbol], |row| row.get::<_, String>(0),
     ).optional().map_err(sql)?;
     recorded
         .map(|raw| serde_json::from_str(&raw))
@@ -473,72 +439,76 @@ fn recorded_order_position(
 
 fn read_on(connection: &Connection, request: &Value) -> Result<Value, AnalysisError> {
     match text(request, "op")? {
+        "pending_ctp_submissions" => {
+            // 柜台只需恢复本交易日内尚无明确报单回报的请求。先用账户时间索引缩小夜盘范围。
+            let mut statement = connection
+                .prepare(
+                    "SELECT data FROM order_submission
+                 WHERE account_id=?1 AND occurred_at_us>=?2
+                   AND substr(json_extract(data,'$.order_id'),1,9)=?3 || ':'
+                   AND coalesce(json_extract(data,'$.operation'),'place_order')='place_order'
+                   AND json_extract(data,'$.send_status') IN ('pending','accepted','unknown')
+                   AND coalesce(json_extract(data,'$.broker_status'),'unknown')='unknown'",
+                )
+                .map_err(sql)?;
+            let rows = statement
+                .query_map(
+                    params![
+                        integer(request, "account_id")?,
+                        integer(request, "session_start_us")?,
+                        text(request, "trading_day")?
+                    ],
+                    |row| row.get::<_, String>(0),
+                )
+                .map_err(sql)?;
+            let mut facts = Vec::new();
+            for row in rows {
+                facts.push(
+                    serde_json::from_str(&row.map_err(sql)?).map_err(|e| invalid(e.to_string()))?,
+                );
+            }
+            Ok(Value::Array(facts))
+        }
         "pending_positions" => {
-            // 按委托交易日筛选后再取最新结论，避免迟到的历史核对覆盖当日持仓。
+            // 新字段由既有审计证据无损保存；每个品种只采用最近一次持仓核对结论。
             let mut statement = connection.prepare(
                 "WITH evidence AS (
                     SELECT s.map_key AS symbol,
                            json_extract(s.audit_evidence,'$.unrecognized_fields.expected_volume') AS expected,
                            json_extract(s.audit_evidence,'$.unrecognized_fields.position_confirmed') AS confirmed,
-                           r.created_at_us AS observed_at,r.id AS record_id,r.execution_id,
-                           CASE WHEN ?2 IS NOT NULL THEN (
-                               SELECT max(ctp_recover_order(json_extract(o.order_id,'$'),?2))
-                               FROM execution_order o WHERE o.record_id=r.id AND o.path=s.path || '/orders'
-                                 AND o.kind='object'
-                           ) END AS order_relevant
+                           r.created_at_us AS observed_at,r.id AS record_id
                     FROM executerecord r JOIN execution_symbol_result s ON s.record_id=r.id
                     WHERE r.account_id=?1 AND s.node_kind='object'
                       AND json_type(s.audit_evidence,'$.unrecognized_fields.expected_volume') IN ('integer','real')
                     UNION ALL
-                    SELECT p.key,p.value,0,a.created_at_us,0,i.execution_id,NULL
+                    SELECT p.key,p.value,0,a.created_at_us,0
                     FROM execution_intent i JOIN execution_artifact a ON a.execution_id=i.execution_id
                     JOIN json_each(a.content,'$.positions') p
                     WHERE i.account_id=?1 AND a.artifact_type='POSITION_CONFIRMATION'
                       AND p.type IN ('integer','real')
                     UNION ALL
-                    SELECT symbol,json_extract(details,'$.expected_volume'),0,ts_persisted_us,0,execution_id,
-                           CASE WHEN ?2 IS NOT NULL THEN (
-                               SELECT max(ctp_recover_order(CASE WHEN event_type='POSITION_CHECKPOINT'
-                                   THEN json_extract(o.value,'$.order_id') ELSE o.key END,?2))
-                               FROM json_each(details,CASE WHEN event_type='POSITION_CHECKPOINT'
-                                   THEN '$.orders' ELSE '$.reviewed_fills' END) o
-                           ) END
+                    SELECT symbol,json_extract(details,'$.expected_volume'),0,ts_persisted_us,0
                     FROM execution_event WHERE account_id=?1
                       AND event_type IN ('POSITION_CHECKPOINT','ORDER_POSITION_RECONCILED')
                       AND json_type(details,'$.expected_volume') IN ('integer','real')
-                ), days AS (
-                    SELECT json_extract(data,'$.execution_id') AS execution_id,
-                           json_extract(data,'$.symbol') AS symbol,
-                           max(ctp_recover_order(json_extract(data,'$.order_id'),?2)) AS relevant
-                    FROM order_submission WHERE ?2 IS NOT NULL AND account_id=?1
-                      AND coalesce(json_extract(data,'$.operation'),'place_order')='place_order'
-                    GROUP BY 1,2
                 ), latest AS (
                     SELECT *,row_number() OVER (
                         PARTITION BY symbol ORDER BY observed_at DESC,record_id DESC
-                    ) AS rank FROM evidence LEFT JOIN days USING(execution_id,symbol)
-                    WHERE ?2 IS NULL OR coalesce(order_relevant,relevant,?3 IS NULL OR observed_at>=?3)
+                    ) AS rank FROM evidence
                 ) SELECT symbol,expected FROM latest WHERE rank=1 AND confirmed=0"
             ).map_err(sql)?;
             let rows = statement
-                .query_map(
-                    params![
-                        integer(request, "account_id")?,
-                        request["trading_day"].as_str(),
-                        request["session_start_us"].as_i64()
-                    ],
-                    |row| Ok((row.get::<_, String>(0)?, json!(row.get::<_, f64>(1)?))),
-                )
+                .query_map([integer(request, "account_id")?], |row| {
+                    Ok((row.get::<_, String>(0)?, json!(row.get::<_, f64>(1)?)))
+                })
                 .map_err(sql)?
                 .collect::<Result<Map<_, _>, _>>()
                 .map_err(sql)?;
             Ok(Value::Object(rows))
         }
-        "pending_order_terminals" => pending_order_terminals(
-            connection,
-            integer(request, "account_id")?,
-            request["trading_day"].as_str(),
-        ),
+        "pending_order_terminals" => {
+            pending_order_terminals(connection, integer(request, "account_id")?)
+        }
         "detail" => {
             let Some(record) = record_on(
                 connection,
@@ -591,29 +561,6 @@ fn read_on(connection: &Connection, request: &Value) -> Result<Value, AnalysisEr
 
 pub fn execution_read(path: &str, request: &Value) -> Result<Value, AnalysisError> {
     let mut connection = storage_connection::open_reader(Path::new(path))?;
-    // 只有可识别的旧交易日可以退出恢复。保留缺失或异常的标识供原流程核对。
-    if matches!(
-        request["op"].as_str(),
-        Some("pending_positions" | "pending_order_terminals")
-    ) {
-        connection
-            .create_scalar_function(
-                "ctp_recover_order",
-                2,
-                rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC,
-                |ctx| {
-                    let order = ctx.get_raw(0).as_str().unwrap_or_default();
-                    let day = ctx.get_raw(1).as_str().unwrap_or_default();
-                    let mut parts = order.split(':');
-                    let prefix = parts.next().unwrap_or_default();
-                    Ok(prefix >= day
-                        || prefix.len() != 8
-                        || parts.count() != 3
-                        || chrono::NaiveDate::parse_from_str(prefix, "%Y%m%d").is_err())
-                },
-            )
-            .map_err(sql)?;
-    }
     let transaction = connection.transaction().map_err(sql)?;
     read_on(&transaction, request)
 }

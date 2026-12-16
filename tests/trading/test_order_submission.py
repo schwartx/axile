@@ -1,7 +1,9 @@
 """落盘与柜台发送的先后顺序决定是否能重试。"""
 
 import json
+from datetime import datetime
 from unittest.mock import Mock
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -44,22 +46,19 @@ def test_submission_retries_only_before_send_and_recovers_from_broker_ack(native
 
 def test_ctp_restart_recovers_only_unconfirmed_orders_of_current_trading_day(native_database, monkeypatch):
     """跨日不被旧单卡住，同日重启仍须核对尚无回报的报单。"""
-    from datetime import date
-
-    from axile.executor.ctp_product_sessions import ctp_trading_session
-    from axile.server.execution.recovery import pending_recovery
-
     seed_account(native_database)
-    monkeypatch.setattr("axile.server.core.db.database_path", lambda: str(native_database))
-    recorder = OrderSubmissionRecorder(1, lambda fact: submissions._save_fact(str(native_database), fact))
-    old = "20261130:1:-1014012581:21"
-    current = "20261216:1:-1014012581:21"
-    recorder.submit(lambda: 0, symbol="ag2702", order_id=old, request_id=1, execution_id="old")
-    recorder.submit(lambda: 0, symbol="ag2702", order_id=current, request_id=2, execution_id="current")
+    monkeypatch.setattr(submissions, "submission_database", lambda: str(native_database))
+    night = datetime(2026, 12, 11, 21, tzinfo=ZoneInfo("Asia/Shanghai"))
+    monkeypatch.setattr("axile.executor.order_submissions.clock_now_ms", lambda: int(night.timestamp() * 1000))
+    recorder = submissions.create_order_submission_recorder(1)
+    old = "20261211:1:-1014012581:21"
+    current = "20261214:1:-1014012581:21"
+    recorder.submit(lambda: 0, symbol="ag2702", order_id=old, request_id=1)
+    recorder.submit(lambda: 0, symbol="ag2702", order_id=current, request_id=2)
 
-    session = ctp_trading_session(date(2026, 12, 16), lambda _: True)
-    groups = pending_recovery(1, session)["pending_order_terminals"]
+    restarted = submissions.create_order_submission_recorder(1)
+    assert restarted.restore("20261214") == {current}
+    restarted.broker_result(current, rejected=False)
 
-    assert isinstance(groups, list)
-    assert [group["pending"] for group in groups] == [{current: None}]
+    assert not submissions.create_order_submission_recorder(1).restore("20261214")
     assert len(rows(native_database, "order_submission")) == 2

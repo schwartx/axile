@@ -26,14 +26,13 @@ from axile.executor.models.unified_account_assets import UnifiedAccountAssets
 from axile.executor.models.unified_input import UnifiedStandardInput
 from axile.executor.models.unified_output import UnifiedStandardOutput
 from axile.executor.session_closed import session_closed_scope
-from axile.executor.termination import ExecutionTerminated, ExecutionTerminationController
+from axile.executor.termination import ExecutionTerminated
 from axile.server.context import Context, ContextSettings, PortfolioExecutor
 from axile.server.db.models import now_str
 from axile.server.db.models.account import AccountSnapshot
 from axile.server.execution.execution_algorithms import resolve_account_leverages, resolve_execution_algorithm_name
 from axile.server.execution.input_persistence import sanitize_execution_input
 from axile.server.execution.records import stage_execute_result_sync
-from axile.server.execution.recovery import pending_recovery
 from axile.server.execution.resident_connection import disconnect_resident_executor, executor_config_signature
 from axile.server.execution.worker_backend.catalog import RemoteCatalogProvider
 from axile.server.execution.worker_backend.protocol import (
@@ -108,16 +107,16 @@ def _handle_prepare(request: WorkerBackendRequest, state: _WorkerBackendState) -
             termination_controller=termination_controller,
             force_reconnect=bool(request.payload.get("force_reconnect", False)),
         )
-        session = executor.trading_session
-        trading_day = session.day.strftime("%Y%m%d") if session else ""
-        if expected and session is not None and trading_day != expected:
-            raise RuntimeError(f"柜台交易日不匹配: expected={expected}, actual={trading_day}")
+        if expected and str(account.trade_channel) == "ctp":
+            trading_day = str(getattr(executor, "_trading_day", "") or "")
+            if trading_day != expected:
+                raise RuntimeError(f"柜台交易日不匹配: expected={expected}, actual={trading_day or 'unknown'}")
         return WorkerBackendResponse(
             request_id=request.request_id,
             kind="result",
             output_payload={
                 "ready": True,
-                "trading_day": trading_day,
+                "trading_day": str(getattr(executor, "_trading_day", "") or ""),
             },
         )
     except ExecutionTerminated as exc:
@@ -436,26 +435,6 @@ def _execute_trade_with_audit(
     return output
 
 
-def _prepare_execution_input(
-    request: WorkerBackendRequest,
-    state: _WorkerBackendState,
-    account: AccountSnapshot,
-    inputs: dict[str, object],
-    termination_controller: ExecutionTerminationController | None,
-) -> tuple[AbstractExecutor, dict[str, object]]:
-    """用实际派单会话组装执行输入，避免准备连接后重连换日。"""
-    extra = cast(dict[str, object], inputs["extra"])
-    executor = _resolve_prepared_executor(
-        state=state,
-        account=account,
-        execution_id=request.execution_id,
-        audit_context=cast(dict[str, object], extra["audit"]),
-        termination_controller=termination_controller,
-    )
-    recovery = pending_recovery(cast(int, account.id), executor.trading_session)
-    return executor, {**inputs, "extra": {**extra, **recovery}}
-
-
 def _handle_execute_trade(
     request: WorkerBackendRequest,
     state: _WorkerBackendState,
@@ -475,7 +454,11 @@ def _handle_execute_trade(
         对应的成功、终止或失败响应。
     """
     account = from_payload(AccountSnapshot, request.account_payload)
-    inputs = cast(dict[str, object], request.payload["standard_input"])
+    standard_input = UnifiedStandardInput.from_dict(
+        cast(dict[str, object], request.payload["standard_input"]),
+        channel_type=account.trade_channel,
+    )
+    audit_context = cast(dict[str, object], cast(dict[str, object], standard_input.extra).get("audit", {}))
     algorithm_name = resolve_execution_algorithm_name(account, ExecutionKind.REBALANCE)
     trigger_source = cast(str, request.payload["trigger_source"])
     audit_input = cast(dict[str, object], request.payload["audit_input"])
@@ -488,8 +471,14 @@ def _handle_execute_trade(
     from axile.server.execution.worker_backend.replay import begin_worker_replay_execution, end_worker_replay_execution
 
     try:
-        executor, inputs = _prepare_execution_input(request, state, account, inputs, termination_controller)
-        standard_input = UnifiedStandardInput.from_dict(inputs, channel_type=account.trade_channel)
+        # worker 入口只保留命令级主线，具体的状态准备和审计细节都下沉到专用模块。
+        executor = _resolve_prepared_executor(
+            state=state,
+            account=account,
+            execution_id=request.execution_id,
+            audit_context=audit_context,
+            termination_controller=termination_controller,
+        )
         normalize = getattr(executor, "_normalize_standard_input", lambda value: value)
         normalize_connected = getattr(executor, "_normalize_connected_standard_input", lambda value: value)
         standard_input = cast(UnifiedStandardInput, normalize(standard_input))
@@ -581,7 +570,12 @@ def _handle_empty_positions(
     account = from_payload(AccountSnapshot, request.account_payload)
     empty_kwargs = cast(dict[str, object], request.payload["empty_kwargs"])
     resolved_algorithm = cast(dict[str, object], empty_kwargs["algorithm"])
+    audit_context = cast(
+        dict[str, object],
+        cast(dict[str, object], cast(dict[str, object], empty_kwargs["extra"])["audit"]),
+    )
     algorithm_name = str(resolved_algorithm.get("method", "SINGLE-MAKER"))
+    audit_input = cast(dict[str, object], request.payload["audit_input"])
     notification_snapshot = cast("dict[str, object] | None", request.payload.get("notification_snapshot"))
     executor = None
     state.progress.begin(request.execution_id, state.connection_collector.binding)
@@ -590,7 +584,14 @@ def _handle_empty_positions(
     from axile.server.execution.worker_backend.replay import begin_worker_replay_execution, end_worker_replay_execution
 
     try:
-        executor, empty_kwargs = _prepare_execution_input(request, state, account, empty_kwargs, termination_controller)
+        # 清仓和调仓共用同一套外层骨架，差异只保留在请求解析、pre-audit 和真实调用上。
+        executor = _resolve_prepared_executor(
+            state=state,
+            account=account,
+            execution_id=request.execution_id,
+            audit_context=audit_context,
+            termination_controller=termination_controller,
+        )
         state.progress.report(request.execution_id, "snapshot")
         before_account_assets = _capture_before_account_snapshot(executor)
         positions = before_account_assets.get("positions", []) if before_account_assets is not None else []
@@ -602,7 +603,7 @@ def _handle_empty_positions(
             execution_id=request.execution_id,
             algorithm_name=algorithm_name,
             executor=executor,
-            audit_input=sanitize_execution_input(empty_kwargs),
+            audit_input=audit_input,
             before_account_assets=before_account_assets,
         )
         empty_positions = getattr(executor, "empty_positions")

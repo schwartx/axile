@@ -18,11 +18,7 @@ from axile.common.trade_channel import TradeChannel
 from axile.domain.execution import ExecutionKind
 from axile.executor.algorithms.exceptions import execution_error_message
 from axile.executor.algorithms.utils.clock import clock_now
-from axile.executor.ctp_product_sessions import (
-    ctp_trading_session,
-    decide_ctp_product_session,
-    get_ctp_product_sessions,
-)
+from axile.executor.ctp_product_sessions import decide_ctp_product_session, get_ctp_product_sessions
 from axile.executor.models.portfolio_target import PortfolioTarget, TargetMode, normalize_target_weights
 from axile.executor.models.unified_input import UnifiedStandardInput
 from axile.executor.session_closed import COMMON_SESSION_CLOSED
@@ -48,15 +44,10 @@ from axile.server.execution.records import (
 from axile.server.execution.recovery import pending_recovery
 from axile.server.execution.worker_backend.manager import get_worker_backend_manager
 from axile.server.futures_products import PRODUCTS
-from axile.server.native_store import native_call, native_operation
+from axile.server.native_store import native_operation
 from axile.server.portfolio_targets import calculate_portfolio_for_account
 from axile.server.repositories import get_account_snapshot
 from axile.server.target_weight_snapshots import append_target_weight_snapshot, get_execution_target_snapshot
-from axile.server.trading_calendar import (
-    CalendarDecisionStatus,
-    evaluate_channel_calendar_day,
-    evaluate_channel_calendar_moment,
-)
 from axile.server.utils import trade_channel_check
 
 
@@ -430,16 +421,6 @@ async def _record_closed_session(
     held = {p["symbol"] for p in snapshot["assets"]["positions"] if p["volume"]}
     if not all(_outside_ctp_hours(symbol, now) for symbol in held - symbols):
         return None
-    # 免连接路径只决定能否跳过本轮，实际下单仍使用登录交易日。
-    decision = evaluate_channel_calendar_moment("ctp", now, windows=())
-    session = None
-    if decision.status == CalendarDecisionStatus.AVAILABLE_OPEN:
-        session = ctp_trading_session(
-            decision.day, lambda day: evaluate_channel_calendar_day("ctp", day).effective_is_open
-        )
-    pending = await native_call(pending_recovery, cast(int, account.id), session)
-    if any(pending.values()):
-        return None
     skipped = {"status": "NOOP", "reason_code": COMMON_SESSION_CLOSED, "success": True, "outcome": "completed"}
     return await append_success_execute_record(
         account,
@@ -527,6 +508,7 @@ async def trade(
         **standard_input.extra,
         **({"portfolio_closed_symbols": portfolio_closed_symbols} if portfolio_closed_symbols else {}),
         "algorithm_selection": algorithm_selection,
+        **await pending_recovery(account),
     }
     if is_supplement_step or (execution_id and requires_notification_data(account.execution_notification_code)):
         standard_input.execution_notification_code = None

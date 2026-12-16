@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from datetime import date, datetime, time
 from functools import lru_cache
 from typing import Protocol
@@ -12,14 +11,6 @@ from shinny_calendar import CalendarUtility
 CHINA_CALENDAR_ID = "china"
 SHINNY_COVERAGE_START = date(2003, 1, 1)
 SHINNY_COVERAGE_END = date(2026, 12, 31)
-
-
-@dataclass(frozen=True)
-class TradingSession:
-    """柜台交易日及该交易日可用于恢复执行的起始时刻。"""
-
-    day: date
-    start: datetime
 
 
 class TradingCalendar(Protocol):
@@ -50,5 +41,4 @@ __all__ = [
     "SHINNY_COVERAGE_START",
     "ShinnyTradingCalendar",
     "TradingCalendar",
-    "TradingSession",
 ]

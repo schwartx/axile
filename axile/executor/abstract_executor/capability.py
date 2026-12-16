@@ -36,7 +36,6 @@ from axile.executor.session_closed import COMMON_SESSION_CLOSED, SESSION_CLOSED_
 
 if TYPE_CHECKING:
     from axile.executor.abstract_executor.base import AbstractExecutor
-    from axile.executor.trading_calendar import TradingSession
 
 
 def _executor(owner: object) -> AbstractExecutor:
@@ -61,11 +60,6 @@ def _system_max_parallel_symbol_workers() -> int:
 
 class AbstractExecutorCapabilityMixin:
     """承载渠道可复用、可重写的默认能力实现."""
-
-    @property
-    def trading_session(self) -> TradingSession | None:
-        """提供已连接会话的恢复范围。默认跨交易日保留待核对记录。"""
-        return None
 
     def market_data_now(self) -> float:
         """返回行情校验时钟；仿真渠道覆盖为回放时间。"""
