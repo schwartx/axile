@@ -11,7 +11,6 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import datetime
-from typing import Any, cast
 from uuid import uuid4
 
 from loguru import logger
@@ -196,30 +195,6 @@ class ConnectionCollector:
                 "history": self._history(),
                 "progress": self._progress,
             }
-
-
-def consume_connection_snapshot(snapshot: dict[str, object] | None) -> None:
-    """主服务消费 worker 业务响应与空闲监控中的同一份快照。"""
-    if snapshot is not None:
-        try:
-            from axile.server.connection_runtime import observe_session
-
-            binding = ConnectionBinding(**cast("dict[str, Any]", snapshot["binding"]))
-            raw_session = snapshot.get("session")
-            observe_session(
-                binding,
-                int(str(snapshot["sequence"])),
-                ConnectionObservation(**cast("dict[str, Any]", raw_session)) if raw_session else None,
-                progress=cast("dict | None", snapshot.get("progress")),
-            )
-            record_connection_observation(
-                binding,  # type: ignore[arg-type]
-                int(snapshot["sequence"]),  # type: ignore[arg-type]
-                ConnectionObservation(**snapshot["observation"]),  # type: ignore[arg-type]
-                history=cast("dict[str, object] | None", snapshot.get("history")),
-            )
-        except (TypeError, KeyError, ValueError):
-            logger.exception("账户连接观察载荷无效")
 
 
 @contextmanager
