@@ -161,7 +161,7 @@ class ControlRecords:
         (_, priority, operation, symbol, entered), ms, waits, blocked, warning = receipt
         context = self._context_at(ms)
         fields = _business_metadata(metadata)
-        groups = self._get_operation_group_keys(operation)
+        groups = self.port.ledger.control_groups(self.instance_id, operation)
         labels = tuple(f"{hit[1]}.{hit[2][0]}" for _, hit in waits)
         if waits or groups or priority != 100 or ms > entered:
             fields.update(waited_ms=max(0, ms - entered), priority=priority, groups=list(groups), rules=list(labels))
@@ -213,6 +213,7 @@ class ControlRecords:
         ]
 
     def flush_records(self):
+        """返回本次执行待持久化的计数增量和审计事件。"""
         if self.account_id is None or self.execution_id is None or self.port is None:
             return [], []
         with self._state_lock:
@@ -290,32 +291,3 @@ class ControlRecords:
             window_end=window_end,
             retry_after_ms=None if limit == 0 else wait_ms,
         )
-
-    def _get_count(
-        self,
-        *,
-        control_date: str,
-        bucket_type: AccountControlBucketType,
-        bucket_start: str,
-        scope_key: str,
-        symbol: str | None,
-        is_group: bool,
-    ) -> int:
-        ops = self._get_group_operation_keys(scope_key) if is_group else [scope_key]
-        return self._view.count(ops, symbol, control_date, bucket_type.value, bucket_start)
-
-    def _get_last_allowed_at_ms(
-        self,
-        *,
-        scope_key: str,
-        symbol: str | None,
-        is_group: bool,
-    ) -> int | None:
-        ops = self._get_group_operation_keys(scope_key) if is_group else [scope_key]
-        return self._view.last(ops, symbol)
-
-    def _get_group_operation_keys(self, key):
-        return self.port.ledger.control_members(self.instance_id, key)
-
-    def _get_operation_group_keys(self, key):
-        return self.port.ledger.control_groups(self.instance_id, key)

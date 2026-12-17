@@ -29,6 +29,7 @@ def _scope_rows(
     group: bool = False,
 ) -> list[dict[str, Any]]:
     rows = []
+    ops = guard.port.ledger.control_members(guard.instance_id, operation) if group else [operation]
     for key, bucket in (
         ("per_day", AccountControlBucketType.DAY),
         ("per_minute", AccountControlBucketType.MINUTE),
@@ -40,7 +41,7 @@ def _scope_rows(
         limit = None if rule is None else rule.limit
         if bucket is None:
             assert limit is not None
-            last = guard._get_last_allowed_at_ms(scope_key=operation, symbol=symbol, is_group=group)
+            last = guard._view.last(ops, symbol)
             value = None if last is None else max(0, context.occurred_at_ms - last)
             remaining = None
             wait = 0 if value is None else max(0, limit - value)
@@ -50,14 +51,7 @@ def _scope_rows(
                 if bucket == AccountControlBucketType.DAY
                 else context.window.minute_bucket_start
             )
-            value = guard._get_count(
-                control_date=context.window.control_date,
-                bucket_type=bucket,
-                bucket_start=start,
-                scope_key=operation,
-                symbol=symbol,
-                is_group=group,
-            )
+            value = guard._view.count(ops, symbol, context.window.control_date, bucket.value, start)
             remaining = None if limit is None else max(0, limit - value)
             wait = 0
         rows.append(
