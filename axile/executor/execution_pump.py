@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+import traceback
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -16,7 +17,7 @@ from axile.executor.algorithms.utils.clock import get_default_clock
 from axile.executor.commands import perform, validate_quote
 from axile.executor.market_data_validation import MarketDataUnavailableError
 from axile.executor.order_cancellation import CancelNotAllowedError
-from axile.executor.quota import AccountControlBlockedError, control_command
+from axile.executor.quota import AccountControlBlockedError, Quota, account_control_scope, control_command
 from axile.executor.termination import ExecutionTerminated
 from axile.server._native import _trading
 from axile.server._native._trading import PriceData
@@ -61,7 +62,7 @@ class Feed:
         self.leg = leg
         self.rules = strategy.rules
         self.tick = strategy.tick
-        self.state = _trading.MarketFeed(pump.run, leg, symbol, strategy.initial)
+        self.state = _trading.MarketFeed(pump.execution_id, leg, symbol, strategy.initial)
         self._observing = False
 
     def _quote(self, raw: PriceData) -> None:
@@ -102,9 +103,10 @@ class Feed:
             raise MarketDataUnavailableError(self.symbol, "市场成交量缺失或累计量已重置")
         return total
 
-    def watch(self, kind: str, index: int, deadline: float | None, stream: int | None = None) -> int:
+    async def watch(self, kind: str, index: int, deadline: float | None, stream: int | None = None) -> tuple:
         """由行情接收端检查未读状态并登记等待。"""
-        return self.state.watch(self.pump.book, kind, index, deadline, stream)
+        ticket = self.state.watch(self.pump.book, kind, index, deadline, stream)
+        return await self.pump.suspend(ticket, self.leg)
 
     def latest(self) -> PriceData:
         """读取最新帧，下一次有新数据才重新通知账本。"""
@@ -150,16 +152,17 @@ class Feed:
 class ExecutionPump:
     """单账户单循环。注册 Future 和领取完成批次均发生在宿主循环内。"""
 
-    def __init__(self, owner, request, *, clock=None, virtual=False, delta=None):
+    def __init__(self, owner, request, *, snapshot=None, clock=None, virtual=False, delta=None):
         self.delta = delta
         self.owner = owner
         self.request = request
         self.virtual = virtual
         self.clock = clock or get_default_clock()
-        self.now = self.clock.monotonic
         self.book = owner.ledger
-        self.run = self.book.execution
-        self.snapshot = None
+        self.execution_id = self.book.execution
+        if not self.execution_id:
+            raise RuntimeError("当前执行未绑定账户")
+        self.snapshot = snapshot
         self.planning_quotes = {}
         self.reference_quotes = {}
         self.sizing = {}
@@ -170,7 +173,6 @@ class ExecutionPump:
         self._waiting: dict[int, tuple[int, asyncio.Future[tuple]]] = {}
         self._tasks: dict[asyncio.Task, Any] = {}
         self._event = asyncio.Event()
-        self._thread = threading.get_ident()
         self._error: BaseException | None = None
         self._active = True
         self._posting = threading.Lock()
@@ -203,7 +205,7 @@ class ExecutionPump:
         finally:
             self._waiting.pop(ticket, None)
             if f.cancelled():
-                self.book.withdraw(self.run, leg, ticket)
+                self.book.withdraw(self.execution_id, leg, ticket)
                 self.signal()
 
     async def _launch(self, cmd: Any) -> None:
@@ -231,7 +233,7 @@ class ExecutionPump:
                     future.cancel()
             self.feeds.pop(cmd.leg)
             feed.close()
-        self.book.strategy_finished(self.run, cmd.leg, issue)
+        self.book.strategy_finished(self.execution_id, cmd.leg, issue)
 
     def _perform(self, cmd: Any) -> tuple:
         token = control_command.set(cmd)
@@ -239,8 +241,7 @@ class ExecutionPump:
             return perform(self, cmd)
         finally:
             control_command.reset(token)
-            if self.control is not None:
-                self.control.discard(cmd.ticket)
+            self.control.discard(cmd.ticket)
 
     async def _command(self, cmd: Any) -> None:
         try:
@@ -257,9 +258,9 @@ class ExecutionPump:
                     await task
                     raise
         except ExecutionTerminated as exc:
-            if cmd.kind == "stop" or cmd.kind.startswith("cleanup_") or self.book.execution != self.run:
+            if cmd.kind == "stop" or cmd.kind.startswith("cleanup_") or self.book.execution != self.execution_id:
                 raise
-            self.book.stop_engine(self.run, exc.mode == "cancel_pending")
+            self.book.stop_engine(self.execution_id, exc.mode == "cancel_pending")
             if cmd.kind == "launch":
                 return
             reply = (failure(exc), None, None, [], None)
@@ -275,9 +276,9 @@ class ExecutionPump:
                 self.owner.logger.info("执行操作 {} {} 未发送，{}", cmd.symbol, cmd.kind, reply[0][1])
             else:
                 self.owner.logger.exception("执行操作 {} {} 失败", cmd.symbol, cmd.kind)
-        if self.book.execution != self.run:
+        if self.book.execution != self.execution_id:
             self.owner.handle_termination_checkpoint(cmd.symbol)
-        projections = self.book.respond(self.run, cmd, reply, self.now())
+        projections = self.book.respond(self.execution_id, cmd, reply, self.clock.monotonic())
         if projections:
             assert reply[2] is not None
             for (symbol, spec, *_), (weight, values) in zip(reply[2], projections, strict=True):
@@ -315,20 +316,39 @@ class ExecutionPump:
             await self._event.wait()
             return
         try:
-            async with asyncio.timeout(max(0.0, wake - self.now())):
+            async with asyncio.timeout(max(0.0, wake - self.clock.monotonic())):
                 await self._event.wait()
         except TimeoutError:
             pass
 
     def _wake_calls(self):
-        if self.control is not None and not self.delta:
+        if not self.delta:
             self.control.wake()
 
-    async def drive(self) -> tuple:
+    def run(self, *, deadline, persist, parallel=1) -> tuple:
+        """用同一额度会话启动账本并运行策略，独立执行时创建临时会话。"""
+        self.control = self.owner.get_control_session() or Quota.standalone(self.owner, self.execution_id, self.clock)
+        with account_control_scope(self.owner, self.control):
+            self.book.start_engine(
+                self.execution_id,
+                deadline,
+                (getattr(self.owner, "orders_prechecked", False), persist),
+                parallel,
+                self.request,
+                self.control.instance_id,
+            )
+            try:
+                return asyncio.run(self._dispatch())
+            except ExecutionTerminated as exc:
+                # 保留撤单证据，释放已退出的策略任务和行情引用。
+                traceback.clear_frames(exc.__traceback__)
+                raise
+
+    async def _dispatch(self) -> tuple:
         """消费账本命令和完成通知，直至收到最终报告。"""
+        self._thread = threading.get_ident()
         self._loop = asyncio.get_running_loop()
         self.owner.account_orders.on_change = self.signal
-        self.control = self.owner.get_control_session()
         controller = self.owner.controller
         wake_event = controller.cancel_event if controller else None
         if wake_event is not None:
@@ -338,16 +358,16 @@ class ExecutionPump:
                 self._event.clear()
                 if self._error is not None:
                     raise self._error
-                if self.book.execution != self.run:
+                if self.book.execution != self.execution_id:
                     self.owner.handle_termination_checkpoint()
                     raise RuntimeError("执行账本已切换")
                 if (mode := self.owner.get_termination_mode()) is not None:
-                    self.book.stop_engine(self.run, mode == "cancel_pending")
+                    self.book.stop_engine(self.execution_id, mode == "cancel_pending")
                     self._wake_calls()
                 commands, notices, wake, done, ticket = self.book.advance(
-                    self.run, self.now(), int(self.clock.time() * 1000)
+                    self.execution_id, self.clock.monotonic(), int(self.clock.time() * 1000)
                 )
-                if self.control and ticket is not None:
+                if ticket is not None:
                     self.control.notify_external(ticket)
                 self._deliver(notices)
                 for cmd in commands:
@@ -355,7 +375,7 @@ class ExecutionPump:
                     self._tasks[task] = cmd
                     task.add_done_callback(self._finished)
                 if done:
-                    return self.book.engine_results(self.run, self.strategies, self.sizing, self.snapshot)
+                    return self.book.engine_results(self.execution_id, self.strategies, self.sizing, self.snapshot)
                 await self._wait(wake)
         finally:
             with self._posting:
@@ -365,8 +385,8 @@ class ExecutionPump:
             if wake_event is not None:
                 wake_event.notify = None
             if self._tasks:
-                if self.book.execution == self.run:
-                    self.book.stop_engine(self.run, False)
+                if self.book.execution == self.execution_id:
+                    self.book.stop_engine(self.execution_id, False)
                 self._wake_calls()
                 tasks = list(self._tasks)
                 for task in tasks:

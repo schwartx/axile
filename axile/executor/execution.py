@@ -2,42 +2,15 @@
 
 from __future__ import annotations
 
-import asyncio
-import traceback
 from uuid import uuid4
 
 from axile.executor.execution_pump import ExecutionPump
 from axile.executor.feishu_notifications import notify_execution
 from axile.executor.models.execution_result import AlgorithmResult, ExecutionStatus, TargetSizingDecision
 from axile.executor.planning import algorithm_name
-from axile.executor.quota import Quota, account_control_scope
 from axile.executor.session_closed import COMMON_SESSION_CLOSED, SESSION_CLOSED_MESSAGE
 from axile.executor.termination import ExecutionTerminated, ExecutionTerminationController
 from axile.server._native._trading import AccountAssets, PriceData, ReportRow, StandardInput, StandardOutput
-
-
-def drive(pump, *, deadline, persist, parallel=1):
-    """同一账本驱动实盘和虚拟交易所，每轮只绑定一次控制会话。"""
-    owner = pump.owner
-    run = pump.run
-    if not run:
-        raise RuntimeError("当前执行未绑定账户")
-    control = owner.get_control_session() or Quota.standalone(owner, run, pump.clock)
-    with account_control_scope(owner, control):
-        owner.ledger.start_engine(
-            run,
-            deadline,
-            (getattr(owner, "orders_prechecked", False), persist),
-            parallel,
-            pump.request,
-            control.instance_id,
-        )
-        try:
-            return asyncio.run(pump.drive())
-        except ExecutionTerminated as exc:
-            # 终止信号要带回撤单证据，已退出的 Runner 栈帧不再持有策略任务和行情。
-            traceback.clear_frames(exc.__traceback__)
-            raise
 
 
 def execute(
@@ -84,10 +57,8 @@ def execute(
                 snapshot = owner.initial_account_assets(standard_input)
             else:
                 owner.ledger.initial_execution(owner.account_execution_id, standard_input.require_portfolio_positions)
-            pump = ExecutionPump(owner, standard_input, clock=clock, virtual=virtual)
-            pump.snapshot = snapshot
-            report = drive(
-                pump,
+            pump = ExecutionPump(owner, standard_input, snapshot=snapshot, clock=clock, virtual=virtual)
+            report = pump.run(
                 deadline=controller.deadline,
                 parallel=owner._max_parallel_symbol_workers(),
                 persist=bool(context.get("execution_id") and context.get("account_id") is not None),

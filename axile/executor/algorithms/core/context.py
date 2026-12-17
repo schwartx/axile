@@ -102,7 +102,7 @@ class OrderHandle:
     def snapshot(self) -> OrderState:
         """一次取得拆单及改价后的汇总状态。"""
         ctx = self._ctx
-        return ctx._pump.book.strategy_order(ctx._pump.run, ctx._leg, self._handle)
+        return ctx._pump.book.strategy_order(ctx._pump.execution_id, ctx._leg, self._handle)
 
     @property
     def status(self) -> str:
@@ -161,14 +161,14 @@ class AlgorithmContext:
         self.rules = feed.rules
         self.memory = memory
         self.tick_size = feed.tick
-        self._deadline = pump.book.engine_deadline(pump.run)
+        self._deadline = pump.book.engine_deadline(pump.execution_id)
         self.initial, self.target, self.start, self.buy, self.closing, self.clearing = self.progress().setup
         # 并发任务各自沿用作出决策时的原始行情，不能用别的协程的新帧刷新旧报价。
         self._evidence: ContextVar[PriceData | None] = ContextVar("quote", default=None)
 
     def progress(self) -> Progress:
         """一次读取同一时点的执行量和持仓。remaining 含在途量，available 扣除冻结与步长约束。"""
-        return self._pump.book.strategy_position(self._pump.run, self._leg)
+        return self._pump.book.strategy_position(self._pump.execution_id, self._leg)
 
     @property
     def position(self) -> PositionQuantities:
@@ -206,10 +206,12 @@ class AlgorithmContext:
     @property
     def orders(self) -> list[OrderHandle]:
         """按首次报单顺序返回本腿逻辑委托句柄。"""
-        return [OrderHandle(self, handle) for handle in self._pump.book.strategy_orders(self._pump.run, self._leg)]
+        return [
+            OrderHandle(self, handle) for handle in self._pump.book.strategy_orders(self._pump.execution_id, self._leg)
+        ]
 
     def _trades(self, handle: int | None) -> list[Trade]:
-        return self._pump.book.strategy_trades(self._pump.run, self._leg, handle)
+        return self._pump.book.strategy_trades(self._pump.execution_id, self._leg, handle)
 
     @property
     def trades(self) -> list[Trade]:
@@ -219,7 +221,7 @@ class AlgorithmContext:
     @property
     def now(self) -> float:
         """当前单调时间，单位为秒。"""
-        return self._pump.now()
+        return self._pump.clock.monotonic()
 
     @property
     def elapsed(self) -> float:
@@ -245,8 +247,7 @@ class AlgorithmContext:
 
     async def _watch(self, kind: str, index: int, timeout: float | None) -> tuple:
         deadline = None if timeout is None else self.now + timeout
-        ident = self._feed.watch(kind, index, deadline)
-        return await self._pump.suspend(ident, self._leg)
+        return await self._feed.watch(kind, index, deadline)
 
     async def sleep(self, seconds: float) -> None:
         """按执行时钟等待指定秒数。"""
@@ -254,8 +255,7 @@ class AlgorithmContext:
 
     async def until(self, timestamp: float) -> None:
         """等到指定的单调时间点。"""
-        ident = self._feed.watch("time", 0, timestamp)
-        await self._pump.suspend(ident, self._leg)
+        await self._feed.watch("time", 0, timestamp)
 
     async def next_trade(self, timeout: float | None = None) -> Trade | None:
         """按账本成交身份逐笔消费本腿成交，截止时返回 None。"""
@@ -273,7 +273,7 @@ class AlgorithmContext:
         with self._feed.stream() as stream:
             while True:
                 while (data := self._feed.state.pop_quote(stream)) is None:
-                    await self._pump.suspend(self._feed.watch("quote", 0, None, stream), self._leg)
+                    await self._feed.watch("quote", 0, None, stream)
                 self._evidence.set(data)
                 yield Quote(data)
 
@@ -282,8 +282,7 @@ class AlgorithmContext:
         self._feed.market_trades()
         deadline = None if timeout is None else self.now + timeout
         while (trade := self._feed.state.pop_trade()) is None:
-            ticket = self._feed.watch("market", 0, deadline)
-            result, _, _ = await self._pump.suspend(ticket, self._leg)
+            result, _, _ = await self._feed.watch("market", 0, deadline)
             if result == "timeout":
                 return None
         return trade
@@ -335,7 +334,7 @@ class AlgorithmContext:
     async def exercise(self, action: str, *, check_value: bool, interval: float, timeout: float) -> None:
         """提交渠道期权指令并等待柜台终态。"""
         ticket = self._pump.book.request_exercise(
-            self._pump.run, self._leg, (action, int(self.target), check_value, interval), self.now + timeout
+            self._pump.execution_id, self._leg, (action, int(self.target), check_value, interval), self.now + timeout
         )
         await self._pump.suspend(ticket, self._leg)
 

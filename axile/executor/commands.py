@@ -124,7 +124,7 @@ def validate_quote(owner, symbol: str, quote: PriceData | None, purpose: MarketD
 
 def _authorize(pump, cmd: Any, valuable: bool | None = None) -> bool:
     return pump.owner.ledger.check_command(
-        pump.run, cmd, pump.clock.monotonic(), int(pump.clock.time() * 1000), valuable
+        pump.execution_id, cmd, pump.clock.monotonic(), int(pump.clock.time() * 1000), valuable
     )
 
 
@@ -160,7 +160,7 @@ def _submit(pump, cmd: Any) -> str:
 
 def _submitted(pump, cmd: Any, order: Any, context: dict, side: str | None, parent: tuple | None) -> None:
     symbol = cmd.symbol
-    intent = f"{pump.run}:{cmd.intent}"
+    intent = f"{pump.execution_id}:{cmd.intent}"
     pump.owner.register_order_metadata(
         order.order_id,
         dict(
