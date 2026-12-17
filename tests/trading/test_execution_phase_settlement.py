@@ -5,7 +5,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from axile.common.serialization import copy_data
+from axile.common.serialization import copy_data, to_payload
 from axile.common.trade_channel import TradeChannel
 from axile.executor.algorithms.utils.clock import get_default_clock
 from axile.executor.constants.order_status import OrderStatus
@@ -15,8 +15,7 @@ from axile.executor.models.execution_result import ExecutionStatus
 from axile.executor.order_submission_context import validate_order_submission
 from axile.executor.quota import Quota
 from axile.server._native._trading import LedgerCommandError, Order, StandardInput, Trade
-from axile.server.execution.worker_backend.worker import _capture_before_account_snapshot, _finalize_with_orders
-from axile.server.execution.worker_backend.worker_state import _WorkerBackendState
+from axile.server.account_runtime.quota import _finalize_executor
 from tests.conftest import native_store_call
 from tests.support._business_facts_test_support import rows, seed_account
 from tests.support._execution_test_support import seed_intent
@@ -87,15 +86,14 @@ def test_portfolio_handoff_survives_request_cleanup_but_cannot_cross_executions(
     plan = inputs(venue)
     plan = copy_data(plan, update={"require_portfolio_positions": True})
     owner.get_account_assets()
-    state = _WorkerBackendState(executor=owner)
-    _finalize_with_orders(owner, state)
+    _finalize_executor(owner, keep_control=True)
 
     owner.set_execution_context(execution_id="offline", account_id=1, algorithm="TEST")
-    before = _capture_before_account_snapshot(owner, standard_input=plan)
+    before = to_payload(owner.initial_account_assets(plan), mode="json")
     assert before["positions"][0]["volume"] == 500
     owner.ledger.prepare_execution("next")
     with pytest.raises(RuntimeError, match="会话已丢失"):
-        _capture_before_account_snapshot(owner, standard_input=plan)
+        owner.initial_account_assets(plan)
 
 
 def execute_fill(e, order, offset, fault=None):

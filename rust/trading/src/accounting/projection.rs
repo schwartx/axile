@@ -193,7 +193,7 @@ impl PyLedger {
         }
         Ok((self.deltas_for(io, &id, None)?, records))
     }
-    fn event<'py>(
+    pub(super) fn event<'py>(
         &self,
         io: &Bound<'py, PyAny>,
         id: &str,

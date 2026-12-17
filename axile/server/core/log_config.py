@@ -89,7 +89,7 @@ _COMPONENT_PREFIXES: tuple[tuple[str, LogComponent], ...] = (
     ("axile.executor.gm", LogComponent.GM),
     ("axile.executor.tq", LogComponent.TQ),
     ("axile.server.api", LogComponent.API),
-    ("axile.server.execution.worker_backend", LogComponent.WORKER),
+    ("axile.server.account_runtime", LogComponent.WORKER),
     ("axile.server.execution.scheduler", LogComponent.SCHEDULER),
     ("axile.server.error_notifications", LogComponent.NOTIFICATION),
     ("axile.executor.feishu_notifications", LogComponent.NOTIFICATION),

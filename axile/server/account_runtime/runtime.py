@@ -17,8 +17,12 @@ from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now
 from axile.executor.connection_state import connection_observer_scope
 from axile.executor.models.order_channel_health import OrderChannelHealth
 from axile.server.account_orders_runtime import order_control_scope, run_order_command, terminal_order
+from axile.server.account_runtime import providers, replay
 from axile.server.account_runtime.catalog import CatalogProvider
+from axile.server.account_runtime.mirror import QuotaStream
+from axile.server.account_runtime.quota import ResidentQuota, _close_executor, _finalize_executor, _prepare_executor
 from axile.server.account_runtime.state import AccountState
+from axile.server.account_runtime.transport import Busy
 from axile.server.cron import SCHEDULER_TIMEZONE
 from axile.server.db.models import AccountSnapshot
 from axile.server.execution.catalog_control import catalog_control_scope
@@ -32,8 +36,6 @@ from axile.server.execution.resident_connection import (
     reconcile_resident_executor,
     reuse_resident_connection,
 )
-from axile.server.execution.worker_backend import providers, replay
-from axile.server.execution.worker_backend.worker_state import _close_executor, _finalize_executor, _prepare_executor
 from axile.server.native_store import native_call, native_operation
 from axile.server.trading_calendar import CalendarDecisionStatus, evaluate_channel_calendar_moment, schedule_windows
 
@@ -57,10 +59,6 @@ async def bounded(call, *args, seconds, progress=None):
         alarm.cancel()
 
 
-class Busy(RuntimeError):
-    """当前操作不能与已受理的账户任务并发。"""
-
-
 class AccountRuntime(ResidentConnectionState):
     """账户独占执行器和 Ledger。资源锁只保护切换、人工委托和会话收尾。"""
 
@@ -73,6 +71,7 @@ class AccountRuntime(ResidentConnectionState):
         )
         self.account = account
         self.state = AccountState(binding)
+        self.quota = QuotaStream(binding)
         self.connection_observer = self.state.observe_session
         self.catalog = CatalogProvider(account.is_started)
         self.generation = 0
@@ -86,8 +85,8 @@ class AccountRuntime(ResidentConnectionState):
         self.replay_error = self.replay_execution_id = None
         self.replay_execution_symbols = ()
         self.replay_connection_ready = False
-        self.replay_connection_observer = partial(replay.sync_worker_replay_connection, self)
-        replay.configure_worker_replay(self, replay.replay_config(account))
+        self.replay_connection_observer = partial(replay.sync_replay_connection, self)
+        replay.configure_replay(self, replay.replay_config(account))
 
     @property
     def order_instance(self):
@@ -137,10 +136,11 @@ class AccountRuntime(ResidentConnectionState):
     def _create(self):
         executor = create_executor_instance(self.account, initialize=False)
         self.generation += 1
+        executor.resident_quota = ResidentQuota(self, executor)
         try:
             if str(self.account.trade_channel) == "ctp":
                 executor.logger = getattr(executor, "logger", logger).bind(account_id=self.account_id)
-                executor._catalog_control_factory = partial(catalog_control_scope, self.account)
+                executor._catalog_control_factory = partial(catalog_control_scope, executor)
             provider = getattr(executor, "set_instrument_catalog_provider", None)
             if provider:
                 provider(self.catalog)
@@ -158,12 +158,12 @@ class AccountRuntime(ResidentConnectionState):
         self.state.observe(observation)
         if observation.status == "error":
             executor.account_orders.invalidate("账户连接异常，委托状态待确认")
-            replay.sync_worker_replay_connection(self, False)
+            replay.sync_replay_connection(self, False)
 
     def _close(self, executor):
         book = executor.account_orders
         self._pending.update((row.symbol, row.order_id) for row in book.snapshot()["data"])
-        replay.sync_worker_replay_connection(self, False)
+        replay.sync_replay_connection(self, False)
         self.executor = None
         try:
             self.catalog.close()
@@ -191,7 +191,7 @@ class AccountRuntime(ResidentConnectionState):
 
     def _connect(self, force, expected):
         def prepare(executor):
-            replay.bind_worker_replay_resources(self, self.account, executor)
+            replay.bind_replay_resources(self, self.account, executor)
             _prepare_executor(
                 account=self.account,
                 executor=executor,
@@ -238,10 +238,18 @@ class AccountRuntime(ResidentConnectionState):
         if expected and str(self.account.trade_channel) == "ctp" and executor._trading_day != expected:
             raise AccountConnectionUnavailable("柜台交易日与预期不符")
 
-    async def connect(self, force=False, expected=""):
+    async def connect(self, force=False, expected="", connect_account=False):
         """只有显式连接可以解除主动断开，查询从不自动重连。"""
         async with self.slot:
             await self.current()
+            if connect_account:
+                from axile.channels import get_channel
+
+                plugin = get_channel(self.account.trade_channel)
+                if plugin.connect_account is None:
+                    raise NotImplementedError("当前渠道不支持连接交易账户")
+                config = from_payload(plugin.account_config_model, self.account.account_config)
+                await bounded(plugin.connect_account, config, seconds=60)
             self.catalog.updated = clock_monotonic()
             await bounded(self._connect, force, expected, seconds=60, progress=lambda: self.catalog.updated)
             return self.state.connection(self)
@@ -259,9 +267,9 @@ class AccountRuntime(ResidentConnectionState):
             self.state.changed.set()
             return self.state.connection(self)
 
-    def _finish(self):
+    def _finish(self, keep_control=False):
         try:
-            _finalize_executor(self.executor)
+            _finalize_executor(self.executor, keep_control=keep_control)
         except Exception:
             self.retired = True
             logger.exception("账户会话提交失败，暂停新请求并保留原交易结果")
@@ -284,7 +292,9 @@ class AccountRuntime(ResidentConnectionState):
                 yield executor
             finally:
                 with self.resource_lock:
-                    self._finish()
+                    self._finish(
+                        keep_control=bool(execution_id and options.get("trigger_source") == "portfolio_calculation")
+                    )
 
     def _reuse(self, account):
         if not self.ready or self._unhealthy(self.executor):
@@ -307,6 +317,8 @@ class AccountRuntime(ResidentConnectionState):
         def run():
             with self.resource_lock, connection_observer_scope(self.state.observe):
                 executor = self._reuse(account)
+                if "instance_id" in payload and payload["instance_id"] != self.order_instance:
+                    raise ValueError("委托会话已变化，请重新核对")
                 guard = providers.active_control(self.account_id)
                 with order_control_scope(executor, account, guard, command=payload["command"]):
                     result = run_order_command(executor, payload)
@@ -343,6 +355,12 @@ class AccountRuntime(ResidentConnectionState):
         retry_at = 0
         while True:
             await asyncio.sleep(1)
+            if self.executor and not self.slot.locked():
+                try:
+                    await native_call(self.executor.resident_quota.flush_idle)
+                except Exception:
+                    logger.exception("后台额度提交失败，停止受理新请求")
+                    self.retired = True
             if self.retired and not self.slot.locked() and not self.execution:
                 return
             if self.disconnected or not self.connection_attempted or self.retired or self.closing:
@@ -358,6 +376,6 @@ class AccountRuntime(ResidentConnectionState):
     def close(self):
         """只关闭资源，进程正常退出不改变用户的主动断开意愿。"""
         with self.resource_lock:
-            replay.close_worker_replay(self)
+            replay.close_replay(self)
             if self.executor is not None:
                 self._close(self.executor)

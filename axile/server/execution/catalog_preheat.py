@@ -46,8 +46,8 @@ def preheat_window(current: datetime | None = None) -> tuple[str, float] | None:
 
 def arm_catalog_preheat() -> None:
     """来源尚未登录时只登记补偿，不阻塞 API 启动。"""
-    from axile.server.execution.worker_backend.manager import get_worker_backend_manager
+    from axile.server.account_runtime.host import get_host
 
     window = preheat_window()
     if window is not None:
-        get_worker_backend_manager().instrument_catalog.arm_refresh(*window)
+        get_host().views.catalog.arm_refresh(*window)

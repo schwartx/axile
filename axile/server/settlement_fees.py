@@ -1,11 +1,15 @@
 """按结算单核对已有成交，保留手工修正。"""
 
+import json
+
 from loguru import logger
 
+from axile.server.account_runtime import account_pb2 as pb
+from axile.server.account_runtime.host import existing
+from axile.server.account_runtime.transport import rpc
 from axile.server.connection_state import connection_config_key
 from axile.server.db.models.account import AccountContext
 from axile.server.execution.registry import clear_account_asset_refresh, try_register_account_asset_refresh
-from axile.server.execution.worker_backend.manager import get_worker_backend_manager
 from axile.server.native_store import native_operation
 from axile.server.repositories import get_account_snapshot
 
@@ -38,7 +42,7 @@ async def sync_latest_fees(account_id: int) -> None:
     if not try_register_account_asset_refresh(account_id):
         return
     try:
-        result = await get_worker_backend_manager().query_ctp_account(account, "query_settlement_info", "")
+        result = json.loads((await rpc(existing(account).stub.GetSettlementInfo, pb.StatementDate())).statement_json)
         if result["documents"]:
             report = await reconcile_fees(account, result, "")
             logger.info("结算单手续费核对 account_id={} result={}", account_id, report)

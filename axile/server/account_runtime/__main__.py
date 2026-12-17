@@ -14,12 +14,15 @@ async def _run(args):
     from axile.server.core.log_config import setup_logging
     from axile.server.native_store import native_call
 
+    if args.serve:
+        from axile.server.app import _app, lifespan
+
+        async with lifespan(_app):
+            await asyncio.Event().wait()
+        return
     setup_logging()
     await native_call(initialize_database)
     async with AccountHost() as host:
-        if args.serve:
-            await host.serve()
-            return
         handle = await host.supervisor.get(args.account_id)
         identity = await handle.stub.Identify(pb.Empty(), timeout=3)
         result = {

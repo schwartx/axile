@@ -9,16 +9,15 @@ from axile.common.serialization import parse_input, to_payload
 from axile.domain.execution import ExecutionKind
 from axile.executor.algorithms.utils.clock import clock_monotonic
 from axile.executor.instrument_catalog import CatalogError
-from axile.server.account_orders import cancel_account_order
 from axile.server.account_runtime import account_pb2 as pb
+from axile.server.account_runtime import replay
 from axile.server.account_runtime.account_pb2_grpc import AccountServiceServicer
 from axile.server.account_runtime.catalog import wire
 from axile.server.account_runtime.execution import Executions
-from axile.server.account_runtime.runtime import AccountRuntime, Busy
+from axile.server.account_runtime.runtime import AccountRuntime
 from axile.server.account_runtime.state import encode, orders_message
+from axile.server.account_runtime.transport import Busy
 from axile.server.db.models.account_order import OrderCancelRequest
-from axile.server.execution import local_account
-from axile.server.execution.worker_backend import replay
 from axile.server.native_store import native_call, native_operation
 
 
@@ -29,12 +28,14 @@ class AccountService(AccountServiceServicer):
         self.runtime = runtime
         self.executions = Executions(runtime)
         self.shutdown = asyncio.Event()
+        self._cancellations = {}
+        self._cancel_lock = asyncio.Lock()
 
     async def Identify(self, request, context):
         """返回版本、账户、连接实例和配置身份。"""
         binding = self.runtime.state.binding
         return pb.Identity(
-            protocol=1,
+            protocol=2,
             account_id=binding.account_id,
             instance_id=binding.instance_id,
             config_key=binding.config_key,
@@ -43,7 +44,7 @@ class AccountService(AccountServiceServicer):
 
     async def Connect(self, request, context):
         """连接并确认交易事实。"""
-        return await self.runtime.connect(request.force, request.expected_trading_day)
+        return await self.runtime.connect(request.force, request.expected_trading_day, request.connect_account)
 
     async def Disconnect(self, request, context):
         """记录主动断开意愿。"""
@@ -60,11 +61,11 @@ class AccountService(AccountServiceServicer):
 
     async def Execute(self, request, context):
         """受理已有调仓意图。"""
-        return await self.executions.accept(request.execution_id, ExecutionKind.REBALANCE)
+        return await asyncio.shield(self.executions.accept(request.execution_id, ExecutionKind.REBALANCE))
 
     async def ClearPositions(self, request, context):
         """受理已有清仓意图。"""
-        return await self.executions.accept(request.execution_id, ExecutionKind.CLEAR_POSITIONS)
+        return await asyncio.shield(self.executions.accept(request.execution_id, ExecutionKind.CLEAR_POSITIONS))
 
     async def WaitExecution(self, request, context):
         """独立等待并读取 Storage 结果。"""
@@ -126,17 +127,34 @@ class AccountService(AccountServiceServicer):
                 "order_id": request.order.order_id,
             },
         )
-        token = local_account.set(self.runtime)
-        try:
-            result = await cancel_account_order(account, payload)
-        finally:
-            local_account.reset(token)
-        return pb.Cancellation(
-            command_id=result["request_id"],
-            state=result["state"],
-            message=result["message"],
-            order_json=encode(result["order"]) if result.get("order") else None,
-        )
+        if account.trade_channel == "ctp":
+            from axile.executor.ctp_input_validation import validate_cancel_id
+
+            validate_cancel_id(payload.order_id)
+        async with self._cancel_lock:
+            key = request.command_id
+            previous = self._cancellations.get(key)
+            if previous:
+                original, reply = previous
+                if original != request:
+                    raise ValueError("同一撤单标识不能用于不同委托或代际")
+                return reply
+            # 先记录不确定结果。即使 RPC 在 SDK 返回之前取消，也不能再次提交。
+            reply = pb.Cancellation(command_id=key, state="unknown", message="撤单结果待确认")
+            self._cancellations[key] = (request, reply)
+            result = await self.runtime.order_command(
+                account,
+                {
+                    "command": "cancel",
+                    "symbol": payload.symbol,
+                    "order_id": payload.order_id,
+                    "instance_id": request.instance_id,
+                },
+            )
+            reply.state, reply.message = result["state"], result["message"]
+            if result.get("order"):
+                reply.order_json = encode(result["order"])
+            return reply
 
     async def GetActivity(self, request, context):
         """近期订单、成交和失败记录，只在显式要求时查询柜台。"""
@@ -160,17 +178,30 @@ class AccountService(AccountServiceServicer):
 
     async def CalculatePortfolio(self, request, context):
         """计算已保存的组合，进程间只传组合 ID 和试算选项。"""
-        data = await native_operation("portfolio_query_json", {"op": "get", "portfolio_id": request.portfolio_id})
+        from axile.server.portfolio_function import PortfolioFunctionError
+
+        if request.HasField("draft_source"):
+            code = request.draft_source
+        else:
+            data = await native_operation("portfolio_query_json", {"op": "get", "portfolio_id": request.portfolio_id})
+            code = json.loads(data)["custom_calc_py_code"]
         overrides = {key: getattr(request, key) for key in ("long_leverage", "short_leverage") if request.HasField(key)}
         output = {} if request.capture_output else None
         async with self.runtime.slot:
-            target = await self.executions.trading.calculate_portfolio(
-                await self.runtime.current(),
-                json.loads(data)["custom_calc_py_code"],
-                trial=request.trial,
-                leverage_overrides=overrides,
-                output=output,
-            )
+            try:
+                target = await self.executions.trading.calculate_portfolio(
+                    await self.runtime.current(),
+                    code,
+                    trial=request.trial,
+                    leverage_overrides=overrides,
+                    output=output,
+                )
+            except PortfolioFunctionError as exc:
+                from axile.server.error_details import json_error_value
+
+                return pb.Portfolio(
+                    output=output, validation_error_json=encode(json_error_value({"message": str(exc), **vars(exc)}))
+                )
         return pb.Portfolio(
             mode=target.mode,
             targets=target.targets,
@@ -178,6 +209,10 @@ class AccountService(AccountServiceServicer):
             reference_quotes_json=encode(target.reference_quotes),
             output=output,
         )
+
+    async def MirrorQuota(self, request_iterator, context):
+        """同步保管 Rust 额度水位，独立于展示快照。"""
+        await self.runtime.quota.serve(context)
 
     async def ShareCatalog(self, request_iterator, context):
         """主进程提供目录，账户通过同一流共享静态资料。"""
@@ -243,11 +278,11 @@ class AccountService(AccountServiceServicer):
     async def ConfigureReplay(self, request, context):
         """读取持久化录制意愿，按版本应用。"""
         config = replay.replay_config(await self.runtime.current())
-        return pb.ReplayStatus(**await native_call(replay.configure_worker_replay, self.runtime, config))
+        return pb.ReplayStatus(**await native_call(replay.configure_replay, self.runtime, config))
 
     async def GetReplayStatus(self, request, context):
         """只观察当前录制器，不连接渠道。"""
-        return pb.ReplayStatus(**replay.worker_replay_status(self.runtime))
+        return pb.ReplayStatus(**replay.replay_status(self.runtime))
 
     async def Watch(self, request, context):
         """共享分区快照，流量控制由 gRPC 负责。"""

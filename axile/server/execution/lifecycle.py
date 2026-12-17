@@ -386,7 +386,7 @@ async def _run_execution_task(
         sync_account_live(account_id)
 
 
-async def run_queued_execution(intent: IntentSnapshot) -> None:
+async def run_queued_execution(intent: IntentSnapshot, trading) -> None:
     """执行一张已入队的调仓或清仓任务，共用完成、失败与终止收尾。"""
     from axile.server.execution import clear_positions, rebalance
 
@@ -394,11 +394,13 @@ async def run_queued_execution(intent: IntentSnapshot) -> None:
         if intent.kind == ExecutionKind.CLEAR_POSITIONS:
             account = await _require_account(intent.account_id)
             return await clear_positions._run_clear_positions(
+                trading,
                 account,
                 execution_id=execution_id,
                 algorithm=intent.payload or None,
             )
         return await rebalance._run_account_rebalance(
+            trading,
             intent.account_id,
             execution_id=execution_id,
             trigger_source=intent.trigger_source,

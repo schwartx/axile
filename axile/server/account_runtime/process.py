@@ -39,6 +39,7 @@ def _parent_eof(loop, lost, done):
 async def _serve(account_id, handshake, output, lost):
     import grpc
 
+    from axile.executor.algorithms.utils.clock import clock_now_ms
     from axile.server.account_runtime.account_pb2_grpc import add_AccountServiceServicer_to_server
     from axile.server.account_runtime.execution import recover_interrupted
     from axile.server.account_runtime.runtime import AccountRuntime
@@ -47,9 +48,12 @@ async def _serve(account_id, handshake, output, lost):
     from axile.server.connection_state import begin_connection_instance
     from axile.server.core.db import database_path
     from axile.server.core.log_config import setup_logging
-    from axile.server.native_store import native_call
+    from axile.server.execution import notification_outbox
+    from axile.server.native_store import native_call, native_operation
     from axile.server.repositories import get_account_snapshot
 
+    # 子进程只提交 Outbox，主进程观察终态后统一派发。
+    notification_outbox.recovering = True
     database = Path(database_path()).resolve(strict=True)
     if str(database) != handshake["database"]:
         raise RuntimeError("主进程和账户数据库不一致")
@@ -63,6 +67,7 @@ async def _serve(account_id, handshake, output, lost):
         binding = begin_connection_instance(account) if account else None
         if binding is None:
             raise RuntimeError("无法注册账户实例")
+        await native_operation("control_monitor_recover", {"account_id": account_id, "now_ms": clock_now_ms()})
         await recover_interrupted(account_id)
         runtime = AccountRuntime(account, binding)
         service = AccountService(runtime)
@@ -100,8 +105,10 @@ async def _serve(account_id, handshake, output, lost):
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
-            await server.stop(2)
-            await native_call(runtime.close)
+            try:
+                await native_call(runtime.close)
+            finally:
+                await server.stop(0)
 
 
 async def _start(account_id, output):

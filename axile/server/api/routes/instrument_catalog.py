@@ -1,7 +1,8 @@
 """共享目录查询与落盘合约资料管理，沿用顶层 API 鉴权。"""
 
+import json
 from dataclasses import dataclass, field
-from typing import Annotated, Any, Literal, cast
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from msgspec import Meta
@@ -11,6 +12,10 @@ from axile.executor.instrument_catalog import CatalogError
 from axile.executor.instrument_catalog_records import EXCHANGES, Instrument
 from axile.executor.tq.market_data import TQMarketDataConfig
 from axile.server import product_rules
+from axile.server.account_runtime import account_pb2 as pb
+from axile.server.account_runtime.catalog import instrument
+from axile.server.account_runtime.host import existing, get_host
+from axile.server.account_runtime.transport import AccountRPCError, rpc
 from axile.server.api.inputs import json_body
 from axile.server.api.routes.account_support import ensure_account_current
 from axile.server.db.models import AccountSnapshot
@@ -20,13 +25,9 @@ from axile.server.execution.registry import (
     try_register_account_asset_refresh,
 )
 from axile.server.execution.resident_connection import AccountConnectionUnavailable
-from axile.server.execution.worker_backend.manager import (
-    WorkerBackendExecutionError,
-    WorkerBackendManager,
-    get_worker_backend_manager,
-)
 from axile.server.futures_products import PRODUCTS
 from axile.server.instrument_catalog import delete_signal_spec, fetch_tq_specs
+from axile.server.instrument_catalog import query_instruments as lookup_instruments
 from axile.server.native_store import native_call, native_operation
 from axile.server.repositories import get_account_snapshot
 
@@ -84,9 +85,8 @@ async def download_instruments(request: Annotated[InstrumentDownload, Depends(js
     if account is None or account.trade_channel != request.source or account.archived_at:
         channel = "CTP" if request.source == "ctp" else "天勤"
         raise HTTPException(422, detail=f"请选择有效的 {channel} 账户")
-    manager = get_worker_backend_manager()
     if request.source == "ctp":
-        rows = await _read_ctp_products(manager, account, products)
+        rows = await _read_ctp_products(account, products)
     else:
         try:
             config = TQMarketDataConfig.from_account_config(account.account_config)
@@ -99,7 +99,7 @@ async def download_instruments(request: Annotated[InstrumentDownload, Depends(js
     rows = list({row.key: row for row in rows if row.has_specs and not row.expired()}.values())
     if not rows:
         raise HTTPException(404, detail="所选品种没有返回有效的在市期货规格")
-    result = await native_call(manager.instrument_catalog.save_signal_specs, rows, request.source)
+    result = await native_call(get_host().views.catalog.save_signal_specs, rows, request.source)
     if result is None:
         raise HTTPException(503, detail="合约资料保存失败，请稍后重试")
     received = {str(row.extra.get("ProductID") or "").lower() for row in rows}
@@ -111,18 +111,15 @@ async def download_instruments(request: Annotated[InstrumentDownload, Depends(js
     }
 
 
-async def _read_ctp_products(
-    manager: WorkerBackendManager, account: AccountSnapshot, products: list[str]
-) -> list[Instrument]:
+async def _read_ctp_products(account: AccountSnapshot, products: list[str]) -> list[Instrument]:
     ensure_account_current(account)
     try:
-        result = await manager.query_ctp_account(account, "query_product_instruments", products, timeout_seconds=20)
+        result = await rpc(existing(account).stub.GetProductInstruments, pb.Symbols(symbols=products), timeout=20)
     except AccountConnectionUnavailable as error:
         raise HTTPException(409, detail="CTP 账户尚未连接，请先连接账户") from error
-    except (TimeoutError, WorkerBackendExecutionError) as error:
+    except (TimeoutError, AccountRPCError) as error:
         raise HTTPException(503, detail="CTP 柜台查询失败，请检查账户连接后重试") from error
-    rows = cast(list[dict[str, object]], result["rows"])
-    return [Instrument.from_wire(row) for row in rows]
+    return [instrument(row) for row in result.rows]
 
 
 @dataclass(kw_only=True)
@@ -160,7 +157,7 @@ async def query_instruments(query: Annotated[InstrumentQuery, Depends(json_body(
         raise HTTPException(404, detail={"code": "ACCOUNT_NOT_FOUND", "message": "账户不存在"})
     ensure_account_current(account)
     try:
-        rows = await get_worker_backend_manager().query_instruments(
+        rows = await lookup_instruments(
             account,
             query.symbols,
             timeout=query.timeout_seconds,
@@ -184,7 +181,7 @@ def search_saved_futures(
     """联想已保存的期货，缺少有效品种时提供下载信息。"""
     code = prefix.lower()
     product = PRODUCTS.get(code)
-    rows = get_worker_backend_manager().instrument_catalog.search_saved_futures(code)
+    rows = get_host().views.catalog.search_saved_futures(code)
     if product is not None:
         rows = [row for row in rows if row.symbol.rstrip("0123456789").lower() == code]
     matches = sorted(
@@ -200,19 +197,19 @@ def search_saved_futures(
 @router.get("", response_model=None)
 def catalog_status() -> dict[str, Any]:
     """读取目录状态，不查询柜台。"""
-    return get_worker_backend_manager().instrument_catalog.status()
+    return get_host().views.catalog.status()
 
 
 @router.post("/refresh", status_code=202, response_model=None)
 def refresh_catalog() -> dict[str, Any]:
     """异步启动或复用现有全量任务。"""
-    return get_worker_backend_manager().instrument_catalog.refresh()
+    return get_host().views.catalog.refresh()
 
 
 @router.get("/refresh/{task_id}", response_model=None)
 def refresh_status(task_id: str) -> dict[str, Any]:
     """查询刷新进度，任务只保存在本进程内存中。"""
-    task = get_worker_backend_manager().instrument_catalog.task(task_id)
+    task = get_host().views.catalog.task(task_id)
     if task is None:
         raise HTTPException(status_code=404, detail="合约目录刷新任务不存在")
     return task
@@ -250,8 +247,7 @@ async def download_product_rule(code: str, account_id: int):
     if get_queued_execution_id(account_id) or not try_register_account_asset_refresh(account_id):
         raise HTTPException(409, detail="来源账户正在执行或查询")
     try:
-        manager = get_worker_backend_manager()
-        rows = await _read_ctp_products(manager, account, [f"{exchange}.{product}"])
+        rows = await _read_ctp_products(account, [f"{exchange}.{product}"])
         eligible = [
             r
             for r in rows
@@ -264,11 +260,13 @@ async def download_product_rule(code: str, account_id: int):
         if not eligible:
             raise HTTPException(404, detail="没有在市期货合约")
         latest = max(eligible, key=lambda r: (r.expiry, r.symbol))
-        rates = await manager.query_ctp_account(account, "query_signal_rates", latest.symbol)
+        rates = json.loads(
+            (await rpc(existing(account).stub.GetSignalRates, pb.Symbol(symbol=latest.symbol))).rates_json
+        )
         fields = {k: v for k, v in rates.items() if k in product_rules.FIELDS}
         fields.update(volume_multiple=latest.multiplier, tick=latest.tick)
         return product_rules.save(code, fields, f"{account.name} (#{account_id})", latest.symbol)
-    except (ValueError, TimeoutError, WorkerBackendExecutionError, AccountConnectionUnavailable) as error:
+    except (ValueError, TimeoutError, AccountRPCError, AccountConnectionUnavailable) as error:
         raise HTTPException(422, detail=str(error)) from error
     finally:
         clear_account_asset_refresh(account_id)

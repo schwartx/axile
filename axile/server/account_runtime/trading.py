@@ -8,6 +8,7 @@ from axile.domain.execution import ExecutionKind
 from axile.executor.session_closed import session_closed_scope
 from axile.executor.termination import ExecutionTerminated
 from axile.server._native._trading import StandardInput
+from axile.server.account_runtime.replay import begin_replay_execution, end_replay_execution
 from axile.server.account_runtime.runtime import bounded
 from axile.server.context import Context, ContextSettings
 from axile.server.execution import registry
@@ -18,7 +19,6 @@ from axile.server.execution.input_persistence import (
     sanitize_execution_input,
 )
 from axile.server.execution.records import stage_execute_result_sync
-from axile.server.execution.worker_backend.replay import begin_worker_replay_execution, end_worker_replay_execution
 from axile.server.native_store import native_call
 from axile.server.portfolio_function import calculate_portfolio_target
 from axile.server.portfolio_runner import PORTFOLIO_FUNCTION_TIMEOUT_SECONDS, calculate_market_portfolio
@@ -54,7 +54,12 @@ class Trading:
             weight_precision=account.weight_precision,
         )
         if not execution_id and not self.runtime.ready:
+            from axile.channels import get_channel
+            from axile.server.execution.resident_connection import AccountConnectionUnavailable
             from axile.server.market_data import read_market_data
+
+            if not trial or get_channel(str(account.trade_channel)).configure_market_data is None:
+                raise AccountConnectionUnavailable("账户当前未就绪，无法读取组合资产")
 
             return await native_call(
                 calculate_market_portfolio,
@@ -140,7 +145,7 @@ class Trading:
         self.runtime.state.report(execution_id, "snapshot")
         assets = to_payload(executor.initial_account_assets(standard), mode="json")
         symbols = tuple(row["symbol"] for row in assets["positions"]) if clear else tuple(standard.curr_target)
-        begin_worker_replay_execution(self.runtime, execution_id, symbols)
+        begin_replay_execution(self.runtime, execution_id, symbols)
         identity = {"account_id": account.id, "execution_id": execution_id}
         reason = "failed"
         try:
@@ -170,4 +175,4 @@ class Trading:
                 stage_execute_result_sync(**identity, result={**exc.raw_result, "outcome": reason})
             raise
         finally:
-            end_worker_replay_execution(self.runtime, reason)
+            end_replay_execution(self.runtime, reason)

@@ -6,7 +6,9 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Response
 
 from axile.channels import get_channel
-from axile.common.serialization import from_payload
+from axile.server.account_runtime import account_pb2 as pb
+from axile.server.account_runtime.host import get_host
+from axile.server.account_runtime.transport import rpc
 from axile.server.api.routes.account_crud import account_connection
 from axile.server.api.routes.account_support import (
     _get_account_or_404,
@@ -17,7 +19,6 @@ from axile.server.api.routes.account_support import (
 from axile.server.db.models.account import AccountContext
 from axile.server.execution.registry import get_queued_execution_id, get_running_execution_id
 from axile.server.execution.runtime_locks import account_runtime_lock
-from axile.server.execution.worker_backend.manager import get_worker_backend_manager
 
 router = APIRouter()
 _reconnect_tasks: dict[tuple[int, bool], asyncio.Task[Response]] = {}
@@ -28,12 +29,12 @@ def _check_idle(account_id: int) -> None:
         raise HTTPException(409, detail="账户有待执行或正在执行的任务，当前不能操作连接")
 
 
-async def _operate_connection(account: AccountContext, *, reconnect: bool) -> None:
-    manager = get_worker_backend_manager()
+async def _operate_connection(account: AccountContext, *, reconnect: bool, connect_account: bool) -> None:
+    handle = await get_host().supervisor.get(account.id)
     if reconnect:
-        await manager.prepare_account(account, force_reconnect=True)
+        await rpc(handle.stub.Connect, pb.ConnectRequest(force=True, connect_account=connect_account), timeout=None)
     else:
-        await manager.disconnect_account(account)
+        await rpc(handle.stub.Disconnect, pb.Empty(), timeout=15)
 
 
 async def _connection_operation(account_id: int, *, reconnect: bool, connect_account: bool = False) -> Response:
@@ -47,9 +48,7 @@ async def _connection_operation(account_id: int, *, reconnect: bool, connect_acc
                 plugin = get_channel(account.trade_channel)
                 if plugin.connect_account is None:
                     raise HTTPException(400, "当前渠道不支持连接交易账户，请按连接说明处理")
-                config = from_payload(plugin.account_config_model, account.account_config)
-                await asyncio.to_thread(plugin.connect_account, config)
-            await _operate_connection(account, reconnect=reconnect)
+            await _operate_connection(account, reconnect=reconnect, connect_account=connect_account)
         except HTTPException:
             raise
         except Exception as exc:

@@ -11,11 +11,12 @@ from axile.domain.execution import ExecutionTaskStatus as Status
 from axile.domain.execution import ExecutionTerminateMode
 from axile.executor.algorithms.utils.clock import clock_async_sleep
 from axile.server.account_runtime import account_pb2 as pb
-from axile.server.account_runtime.runtime import AccountRuntime, Busy
+from axile.server.account_runtime.runtime import AccountRuntime
 from axile.server.account_runtime.state import encode
 from axile.server.account_runtime.trading import Trading
+from axile.server.account_runtime.transport import Busy
 from axile.server.db.models import now_str
-from axile.server.execution import dispatcher, intents, local_account, registry, supplements
+from axile.server.execution import intents, registry, supplements
 from axile.server.execution.records import append_terminated_execute_record
 from axile.server.execution.resident_connection import AccountConnectionUnavailable
 from axile.server.native_store import native_operation
@@ -35,7 +36,11 @@ async def persisted(account_id, execution_id):
 
 async def recover_interrupted(account_id):
     """调用者已获得独占账户锁。未确认的交易只核对、绝不重发。"""
-    running, _ = await intents.load_active_intents(account_id)
+    from axile.server.execution import dispatcher
+
+    running, queued = await intents.load_active_intents(account_id)
+    if queued and queued.accepted_by:
+        await dispatcher._append_interrupted_record(queued)
     if running and running.status == Status.TERMINATING:
         mode = running.terminate_mode or ExecutionTerminateMode.GRACEFUL
         await append_terminated_execute_record(
@@ -85,6 +90,17 @@ class Executions:
                 await runtime.current()
                 if not runtime.ready:
                     raise AccountConnectionUnavailable("执行前必须完成账户核对")
+                if not await native_operation(
+                    "intent_accept",
+                    {
+                        "execution_id": execution_id,
+                        "instance_id": runtime.state.binding.instance_id,
+                    },
+                ):
+                    current = await self._intent(execution_id)
+                    if current.status == Status.QUEUED:
+                        raise Busy("执行意图已被认领或账户会话已变化")
+                    return pb.Accepted(execution_id=execution_id, status=current.status.value)
                 runtime.state.begin(execution_id)
                 runtime.execution = asyncio.create_task(self._run(intent), name=f"account-{execution_id}")
             elif intent.status == Status.QUEUED and execution_id != runtime.state.progress.execution_id:
@@ -92,13 +108,14 @@ class Executions:
             return pb.Accepted(execution_id=execution_id, status=intent.status.value)
 
     async def _run(self, intent):
+        from axile.server.execution import dispatcher
+
         runtime = self.runtime
         async with runtime.slot:
-            token = local_account.set(self.trading)
             try:
                 while True:
                     try:
-                        await dispatcher._run_claimed_intent(intent)
+                        await dispatcher._run_claimed_intent(intent, self.trading)
                         break
                     except intents.IntentNotRunnable as exc:
                         if not exc.retry:
@@ -112,8 +129,8 @@ class Executions:
                 if self._termination_timer:
                     self._termination_timer.cancel()
                     self._termination_timer = None
-                local_account.reset(token)
                 if runtime.executor is not None:
+                    await asyncio.to_thread(runtime._finish)
                     runtime.executor.ledger.end_execution()
                 runtime.state.finish(intent.execution_id)
                 runtime.execution = None

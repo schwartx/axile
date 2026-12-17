@@ -8,10 +8,7 @@ from typing import Literal
 from loguru import logger
 
 from axile.channels.schedule_clock import CN_FUTURES_DAY_PREPARE, CN_FUTURES_NIGHT_PREPARE
-from axile.common.trade_channel import TradeChannel
 from axile.server.core.scheduler import Scheduler
-from axile.server.db.models.account import AccountContext
-from axile.server.execution.worker_backend.manager import get_worker_backend_manager
 from axile.server.native_store import native_operation
 from axile.server.settlement_fees import sync_latest_fees
 
@@ -65,29 +62,6 @@ async def prepare_china_channel_accounts(
     await _prepare_accounts(await _started_china_channel_accounts(), mode)
 
 
-async def reconcile_china_channel_account(
-    account: AccountContext, *, reset: bool | Literal["when_idle"] = False, last_execution: str = ""
-) -> bool:
-    """对齐 CTP 或天勤账户的常驻 worker；盘前因忙跳过时返回 False。"""
-    if account.id is None:
-        return True
-    manager = get_worker_backend_manager()
-    manager.configure_catalog_account(account, last_execution=last_execution)
-    if reset == "when_idle":
-        if not await manager.drop_idle_account(account.id):
-            return False
-    elif reset:
-        await manager.drop_account(account.id)
-    if account.trade_channel in {TradeChannel("ctp"), TradeChannel("tq")} and account.is_started:
-        await manager.prepare_account(account)
-    return True
-
-
-async def drop_account_worker(account_id: int) -> None:
-    """关闭账户可能持有的常驻 Worker。"""
-    await get_worker_backend_manager().drop_account(account_id)
-
-
 def register_china_channel_jobs(scheduler: Scheduler) -> None:
     """注册国内常驻渠道的夜盘前与日盘前准备任务."""
     common = {
@@ -116,8 +90,6 @@ def register_china_channel_jobs(scheduler: Scheduler) -> None:
 
 
 __all__ = [
-    "drop_account_worker",
     "prepare_china_channel_accounts",
-    "reconcile_china_channel_account",
     "register_china_channel_jobs",
 ]

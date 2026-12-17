@@ -25,12 +25,14 @@ class Identity(_message.Message):
     def __init__(self, protocol: _Optional[int] = ..., account_id: _Optional[int] = ..., instance_id: _Optional[str] = ..., config_key: _Optional[str] = ..., manually_disconnected: bool = ...) -> None: ...
 
 class ConnectRequest(_message.Message):
-    __slots__ = ("force", "expected_trading_day")
+    __slots__ = ("force", "expected_trading_day", "connect_account")
     FORCE_FIELD_NUMBER: _ClassVar[int]
     EXPECTED_TRADING_DAY_FIELD_NUMBER: _ClassVar[int]
+    CONNECT_ACCOUNT_FIELD_NUMBER: _ClassVar[int]
     force: bool
     expected_trading_day: str
-    def __init__(self, force: bool = ..., expected_trading_day: _Optional[str] = ...) -> None: ...
+    connect_account: bool
+    def __init__(self, force: bool = ..., expected_trading_day: _Optional[str] = ..., connect_account: bool = ...) -> None: ...
 
 class Connection(_message.Message):
     __slots__ = ("status", "trading_day", "ready", "manually_disconnected", "needs_reconciliation", "sequence", "snapshot_json", "sampled_at_ms")
@@ -273,21 +275,23 @@ class Trades(_message.Message):
     def __init__(self, trades_json: _Optional[_Iterable[bytes]] = ...) -> None: ...
 
 class PortfolioRequest(_message.Message):
-    __slots__ = ("portfolio_id", "long_leverage", "short_leverage", "trial", "capture_output")
+    __slots__ = ("portfolio_id", "long_leverage", "short_leverage", "trial", "capture_output", "draft_source")
     PORTFOLIO_ID_FIELD_NUMBER: _ClassVar[int]
     LONG_LEVERAGE_FIELD_NUMBER: _ClassVar[int]
     SHORT_LEVERAGE_FIELD_NUMBER: _ClassVar[int]
     TRIAL_FIELD_NUMBER: _ClassVar[int]
     CAPTURE_OUTPUT_FIELD_NUMBER: _ClassVar[int]
+    DRAFT_SOURCE_FIELD_NUMBER: _ClassVar[int]
     portfolio_id: int
     long_leverage: float
     short_leverage: float
     trial: bool
     capture_output: bool
-    def __init__(self, portfolio_id: _Optional[int] = ..., long_leverage: _Optional[float] = ..., short_leverage: _Optional[float] = ..., trial: bool = ..., capture_output: bool = ...) -> None: ...
+    draft_source: str
+    def __init__(self, portfolio_id: _Optional[int] = ..., long_leverage: _Optional[float] = ..., short_leverage: _Optional[float] = ..., trial: bool = ..., capture_output: bool = ..., draft_source: _Optional[str] = ...) -> None: ...
 
 class Portfolio(_message.Message):
-    __slots__ = ("mode", "targets", "closed_symbols", "reference_quotes_json", "output")
+    __slots__ = ("mode", "targets", "closed_symbols", "reference_quotes_json", "output", "validation_error_json")
     class TargetsEntry(_message.Message):
         __slots__ = ("key", "value")
         KEY_FIELD_NUMBER: _ClassVar[int]
@@ -307,12 +311,14 @@ class Portfolio(_message.Message):
     CLOSED_SYMBOLS_FIELD_NUMBER: _ClassVar[int]
     REFERENCE_QUOTES_JSON_FIELD_NUMBER: _ClassVar[int]
     OUTPUT_FIELD_NUMBER: _ClassVar[int]
+    VALIDATION_ERROR_JSON_FIELD_NUMBER: _ClassVar[int]
     mode: str
     targets: _containers.ScalarMap[str, float]
     closed_symbols: _containers.RepeatedScalarFieldContainer[str]
     reference_quotes_json: bytes
     output: _containers.ScalarMap[str, str]
-    def __init__(self, mode: _Optional[str] = ..., targets: _Optional[_Mapping[str, float]] = ..., closed_symbols: _Optional[_Iterable[str]] = ..., reference_quotes_json: _Optional[bytes] = ..., output: _Optional[_Mapping[str, str]] = ...) -> None: ...
+    validation_error_json: bytes
+    def __init__(self, mode: _Optional[str] = ..., targets: _Optional[_Mapping[str, float]] = ..., closed_symbols: _Optional[_Iterable[str]] = ..., reference_quotes_json: _Optional[bytes] = ..., output: _Optional[_Mapping[str, str]] = ..., validation_error_json: _Optional[bytes] = ...) -> None: ...
 
 class Symbol(_message.Message):
     __slots__ = ("symbol",)
@@ -519,3 +525,66 @@ class AccountUpdate(_message.Message):
     equity: Equity
     quota: Quota
     def __init__(self, instance_id: _Optional[str] = ..., revision: _Optional[int] = ..., reset: bool = ..., connection: _Optional[_Union[Connection, _Mapping]] = ..., execution: _Optional[_Union[Progress, _Mapping]] = ..., orders: _Optional[_Union[OrderUpdate, _Mapping]] = ..., equity: _Optional[_Union[Equity, _Mapping]] = ..., quota: _Optional[_Union[Quota, _Mapping]] = ...) -> None: ...
+
+class QuotaAck(_message.Message):
+    __slots__ = ("account_id", "instance_id", "session_id", "epoch", "sequence")
+    ACCOUNT_ID_FIELD_NUMBER: _ClassVar[int]
+    INSTANCE_ID_FIELD_NUMBER: _ClassVar[int]
+    SESSION_ID_FIELD_NUMBER: _ClassVar[int]
+    EPOCH_FIELD_NUMBER: _ClassVar[int]
+    SEQUENCE_FIELD_NUMBER: _ClassVar[int]
+    account_id: int
+    instance_id: str
+    session_id: str
+    epoch: str
+    sequence: int
+    def __init__(self, account_id: _Optional[int] = ..., instance_id: _Optional[str] = ..., session_id: _Optional[str] = ..., epoch: _Optional[str] = ..., sequence: _Optional[int] = ...) -> None: ...
+
+class QuotaDelta(_message.Message):
+    __slots__ = ("account_id", "execution_id", "context_kind", "source", "control_date", "bucket_type", "bucket_start", "scope_type", "symbol", "operation", "delta_count", "last_allowed_ms", "delta_uid")
+    ACCOUNT_ID_FIELD_NUMBER: _ClassVar[int]
+    EXECUTION_ID_FIELD_NUMBER: _ClassVar[int]
+    CONTEXT_KIND_FIELD_NUMBER: _ClassVar[int]
+    SOURCE_FIELD_NUMBER: _ClassVar[int]
+    CONTROL_DATE_FIELD_NUMBER: _ClassVar[int]
+    BUCKET_TYPE_FIELD_NUMBER: _ClassVar[int]
+    BUCKET_START_FIELD_NUMBER: _ClassVar[int]
+    SCOPE_TYPE_FIELD_NUMBER: _ClassVar[int]
+    SYMBOL_FIELD_NUMBER: _ClassVar[int]
+    OPERATION_FIELD_NUMBER: _ClassVar[int]
+    DELTA_COUNT_FIELD_NUMBER: _ClassVar[int]
+    LAST_ALLOWED_MS_FIELD_NUMBER: _ClassVar[int]
+    DELTA_UID_FIELD_NUMBER: _ClassVar[int]
+    account_id: int
+    execution_id: str
+    context_kind: str
+    source: str
+    control_date: str
+    bucket_type: str
+    bucket_start: str
+    scope_type: str
+    symbol: str
+    operation: str
+    delta_count: int
+    last_allowed_ms: int
+    delta_uid: str
+    def __init__(self, account_id: _Optional[int] = ..., execution_id: _Optional[str] = ..., context_kind: _Optional[str] = ..., source: _Optional[str] = ..., control_date: _Optional[str] = ..., bucket_type: _Optional[str] = ..., bucket_start: _Optional[str] = ..., scope_type: _Optional[str] = ..., symbol: _Optional[str] = ..., operation: _Optional[str] = ..., delta_count: _Optional[int] = ..., last_allowed_ms: _Optional[int] = ..., delta_uid: _Optional[str] = ...) -> None: ...
+
+class QuotaMessage(_message.Message):
+    __slots__ = ("identity", "deltas", "committed", "warning_event_json")
+    class CommittedEntry(_message.Message):
+        __slots__ = ("key", "value")
+        KEY_FIELD_NUMBER: _ClassVar[int]
+        VALUE_FIELD_NUMBER: _ClassVar[int]
+        key: str
+        value: int
+        def __init__(self, key: _Optional[str] = ..., value: _Optional[int] = ...) -> None: ...
+    IDENTITY_FIELD_NUMBER: _ClassVar[int]
+    DELTAS_FIELD_NUMBER: _ClassVar[int]
+    COMMITTED_FIELD_NUMBER: _ClassVar[int]
+    WARNING_EVENT_JSON_FIELD_NUMBER: _ClassVar[int]
+    identity: QuotaAck
+    deltas: _containers.RepeatedCompositeFieldContainer[QuotaDelta]
+    committed: _containers.ScalarMap[str, int]
+    warning_event_json: bytes
+    def __init__(self, identity: _Optional[_Union[QuotaAck, _Mapping]] = ..., deltas: _Optional[_Iterable[_Union[QuotaDelta, _Mapping]]] = ..., committed: _Optional[_Mapping[str, int]] = ..., warning_event_json: _Optional[bytes] = ...) -> None: ...

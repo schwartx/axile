@@ -10,11 +10,11 @@ from loguru import logger
 from axile.executor.algorithms.utils.clock import clock_now_ms
 from axile.server.account_orders_runtime import _cancellation_failures, public_order
 from axile.server.account_runtime import account_pb2 as pb
+from axile.server.account_runtime import providers
 from axile.server.connection_state import ConnectionCollector, record_connection_observation
 from axile.server.db.models import now_str
 from axile.server.execution import registry
 from axile.server.execution.live import PHASE_ORDER
-from axile.server.execution.worker_backend import providers
 
 
 def encode(value) -> bytes:
@@ -162,12 +162,6 @@ class AccountState(ConnectionCollector):
         if task:
             frame.status = task.status.value
             frame.kind = task.execution_kind.value
-        queued = registry.get_queued_execution_id(self.binding.account_id)
-        if queued and queued != frame.execution_id:
-            pending = registry.get_execution_task_state(queued)
-            if pending:
-                frame.pending_execution_id = queued
-                frame.pending_kind = pending.execution_kind.value
         return frame
 
     async def watch(self, runtime, equity):

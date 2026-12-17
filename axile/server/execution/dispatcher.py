@@ -5,15 +5,18 @@ from __future__ import annotations
 import asyncio
 from threading import Lock
 
+import grpc
 import loguru
 
-from axile.domain.execution import ExecutionTaskStatus
+from axile.domain.execution import ExecutionKind, ExecutionTaskStatus
 from axile.executor.algorithms.utils.clock import clock_async_sleep
+from axile.server.account_runtime import account_pb2 as pb
+from axile.server.account_runtime.execution import ACTIVE, persisted
 from axile.server.db.models import now_str
 from axile.server.execution.intents import (
-    IntentNotRunnable,
     IntentSnapshot,
     ensure_memory_from_intent,
+    get_intent,
     load_active_intents,
     mark_intent_finished,
     sync_account_live,
@@ -21,8 +24,6 @@ from axile.server.execution.intents import (
 from axile.server.execution.registry import (
     clear_queued_execution,
     clear_running_execution,
-    get_queued_execution_id,
-    get_running_execution_id,
 )
 from axile.server.repositories import get_account_snapshot
 
@@ -49,41 +50,119 @@ def wake_account_dispatcher(account_id: int) -> None:
 
 
 async def _dispatch_account(account_id: int) -> None:
-    """串行消费该账户的 QUEUED intent，直到没有可跑的票."""
+    """从已有意图派发 ID。观察阶段一直占用主服务的资产及目标刷新互斥槽。"""
+    from axile.server.execution.notification_outbox import wake_notifications
+    from axile.server.execution.registry import discard_queued_task, try_register_running_execution
+
     try:
         while True:
             running, queued = await load_active_intents(account_id)
-            if running is not None or queued is None:
+            intent = running or queued
+            if intent is None:
+                from axile.server.execution.supplements import reap_cancelled_queue
+
+                await reap_cancelled_queue(account_id)
+                sync_account_live(account_id)
                 return
-            if get_running_execution_id(account_id) is not None:
-                return
-            memory_queued = get_queued_execution_id(account_id)
-            if memory_queued is not None and memory_queued != queued.execution_id:
-                return
-            try:
-                await _run_claimed_intent(queued)
-            except IntentNotRunnable as exc:
-                if exc.retry:
-                    await clock_async_sleep(0.4)
-                    continue
-                loguru.logger.info(f"dispatcher 跳过不可跑 intent execution_id={queued.execution_id}: {exc}")
+            if not try_register_running_execution(account_id, intent.execution_id):
+                await clock_async_sleep(0.4)
                 continue
+            try:
+                result = await _dispatch(intent)
+                if result.status not in ACTIVE:
+                    discard_queued_task(account_id, intent.execution_id)
+                    wake_notifications(account_id)
+                else:
+                    await clock_async_sleep(0.4)
+            except Exception:
+                loguru.logger.exception("账户派发中断，保留原始意图 account_id={}", account_id)
+                await clock_async_sleep(2)
+            finally:
+                clear_running_execution(account_id, intent.execution_id)
     finally:
         with _dispatch_guard:
-            current = _dispatch_tasks.get(account_id)
-            if current is asyncio.current_task():
-                _dispatch_tasks.pop(account_id, None)
-        running, queued = await load_active_intents(account_id)
-        if running is None and queued is not None and get_running_execution_id(account_id) is None:
-            wake_account_dispatcher(account_id)
+            _dispatch_tasks.pop(account_id, None)
+        if not asyncio.current_task().cancelling():
+            running, queued = await load_active_intents(account_id)
+            if running or queued:
+                wake_account_dispatcher(account_id)
 
 
-async def _run_claimed_intent(intent: IntentSnapshot) -> None:
+async def _dispatch(intent):
+    from axile.server.account_runtime.host import get_host
+    from axile.server.account_runtime.transport import rpc
+    from axile.server.execution.records import append_error_execute_record
+
+    account_id = intent.account_id
+    host = get_host()
+    handle = await host.supervisor.get(account_id)
+    if intent.status != ExecutionTaskStatus.QUEUED or intent.accepted_by:
+        return await _observe(handle, intent.execution_id)
+    account = await get_account_snapshot(account_id)
+    host.views.configure(handle, account.is_started, now_str())
+    try:
+        await rpc(handle.stub.Connect, pb.ConnectRequest(), timeout=None)
+    except Exception as exc:
+        current = await get_intent(intent.execution_id)
+        if current and current.status == ExecutionTaskStatus.QUEUED and not current.accepted_by:
+            await append_error_execute_record(
+                account_id=account_id, msg=str(exc), execution_id=intent.execution_id, error=exc
+            )
+        return await persisted(account_id, intent.execution_id)
+    method = handle.stub.ClearPositions if intent.kind == ExecutionKind.CLEAR_POSITIONS else handle.stub.Execute
+    try:
+        await method(pb.Execution(execution_id=intent.execution_id), timeout=5)
+    except grpc.aio.AioRpcError as exc:
+        # 受理回包丢失只能观察原执行。持久化认领阻止同一任务在不同进程重复开跑。
+        if exc.code() in (grpc.StatusCode.INVALID_ARGUMENT, grpc.StatusCode.FAILED_PRECONDITION):
+            current = await get_intent(intent.execution_id)
+            if current and current.status == ExecutionTaskStatus.QUEUED and not current.accepted_by:
+                await append_error_execute_record(
+                    account_id=account_id, msg=exc.details(), execution_id=intent.execution_id
+                )
+    return await _observe(handle, intent.execution_id)
+
+
+async def _observe(handle, execution_id):
+    from axile.server.account_runtime.host import get_host
+
+    account_id = handle.binding.account_id
+    request = pb.Execution(execution_id=execution_id)
+    while handle.alive():
+        try:
+            return await handle.stub.WaitExecution(request, timeout=5)
+        except grpc.aio.AioRpcError:
+            result = await persisted(account_id, execution_id)
+            if result.status not in ACTIVE:
+                return result
+            await clock_async_sleep(0.2)
+    await asyncio.shield(handle.stopped)
+    result = await persisted(account_id, execution_id)
+    if result.status in ACTIVE:
+        await get_host().supervisor.get(account_id)
+        result = await persisted(account_id, execution_id)
+    return result
+
+
+async def wait_for_execution(account_id, execution_id):
+    """等待者可独立取消或重新订阅。"""
+    from axile.server.account_runtime.host import get_host
+
+    result = await persisted(account_id, execution_id)
+    while result.status in ACTIVE:
+        handle = await get_host().supervisor.get(account_id)
+        result = await _observe(handle, execution_id)
+        if result.status in ACTIVE:
+            await clock_async_sleep(0.2)
+    return result
+
+
+async def _run_claimed_intent(intent: IntentSnapshot, trading) -> None:
     """跑一张已排队的票（子 task，终止 QUEUED 时可单独取消）."""
     from axile.server.execution import lifecycle as execution_lifecycle
 
     task = asyncio.create_task(
-        execution_lifecycle.run_queued_execution(intent), name=f"axile-exec-{intent.execution_id}"
+        execution_lifecycle.run_queued_execution(intent, trading), name=f"axile-exec-{intent.execution_id}"
     )
 
     await asyncio.wait({task})
@@ -144,6 +223,9 @@ async def recover_intents_on_startup() -> None:
     queued = await list_intents_by_status(ExecutionTaskStatus.QUEUED)
     accounts: set[int] = set()
     for intent in queued:
+        if intent.accepted_by:
+            await _append_interrupted_record(intent)
+            continue
         account = await get_account_snapshot(intent.account_id)
         if account is None:
             await mark_intent_finished(
@@ -161,22 +243,21 @@ async def recover_intents_on_startup() -> None:
 
 async def shutdown_dispatchers(*, grace_seconds: float = 2.0) -> None:
     """关停时取消在途 dispatcher/执行 task（best-effort）."""
-    from axile.domain.execution import ExecutionTerminateMode
-    from axile.server.execution.registry import iter_running_account_executions, request_execution_termination
+    from axile.server.account_runtime.host import get_host
 
-    with _dispatch_guard:
-        tasks = list(_dispatch_tasks.values())
-    # 向 RUNNING 发协作式终止；QUEUED 保持以便下次启动续跑。
-    running_ids = iter_running_account_executions()
-    for account_id, execution_id in running_ids:
-        request_execution_termination(
-            execution_id,
-            reason="server_shutdown",
-            mode=ExecutionTerminateMode.GRACEFUL,
-        )
-        _ = account_id
-    if not tasks:
-        return
-    _done, pending = await asyncio.wait(set(tasks), timeout=grace_seconds)
-    for task in pending:
+    tasks = list(_dispatch_tasks.values())
+    for task in tasks:
         task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+    calls = []
+    for key, handle in list(get_host().supervisor.processes.items()):
+        running, queued = await load_active_intents(key)
+        active = running or (queued if queued and queued.accepted_by else None)
+        if handle.alive() and active:
+            calls.append(
+                handle.stub.Terminate(
+                    pb.TerminateRequest(execution_id=active.execution_id, reason="server_shutdown"),
+                    timeout=grace_seconds,
+                )
+            )
+    await asyncio.gather(*calls, return_exceptions=True)

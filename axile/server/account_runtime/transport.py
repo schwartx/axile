@@ -2,16 +2,55 @@
 
 from __future__ import annotations
 
+import json
 import secrets
 
 import grpc
 from loguru import logger
 
 from axile.executor.instrument_catalog import CatalogError
-from axile.server.account_runtime.runtime import Busy
+from axile.server.error_details import exception_details
+from axile.server.execution.resident_connection import AccountConnectionUnavailable
+
+
+class Busy(RuntimeError):
+    """当前操作不能与已受理的账户任务并发。"""
+
+
+class AccountRPCError(RuntimeError):
+    """保留柜台的机器码、原始诊断和重试时间。"""
+
+    def __init__(self, error):
+        self.execution_error = error.details()
+        fields = json.loads(dict(error.trailing_metadata() or ()).get("axile-error-bin", b"{}"))
+        self.reason_code = fields.get("code")
+        self.technical_detail = fields.get("technical_detail")
+        self.formatted_traceback = fields.get("traceback")
+        self.retry_after = fields.get("retry_after", 0)
+        self.error_scope = fields.get("error_scope")
+        self.diagnostics = fields.get("diagnostics")
+        self.retryable = fields.get("retryable", False)
+        self.error_id = fields.get("error_id")
+        self.exception_type = fields.get("exception_type")
+        super().__init__(self.execution_error)
+
+
+async def rpc(method, request, *, timeout=30):
+    """将只读和管理 RPC 的原生状态转换为已有 HTTP 业务异常，不重试。"""
+    try:
+        return await method(request, timeout=timeout)
+    except grpc.aio.AioRpcError as exc:
+        if exc.code() == grpc.StatusCode.DEADLINE_EXCEEDED:
+            raise TimeoutError(exc.details()) from exc
+        error = AccountRPCError(exc)
+        if exc.code() == grpc.StatusCode.FAILED_PRECONDITION and not error.reason_code:
+            raise AccountConnectionUnavailable(exc.details(), cause=error, retry_after=error.retry_after) from exc
+        raise error from exc
+
 
 OPTIONS = (
     ("grpc.enable_retries", 0),
+    ("grpc.max_metadata_size", 1 << 20),
     ("grpc.max_send_message_length", 64 << 20),
     ("grpc.max_receive_message_length", 64 << 20),
 )
@@ -39,22 +78,24 @@ class Authorization(grpc.aio.ServerInterceptor):
         async def invoke(request, context):
             try:
                 return await handler.unary_unary(request, context)
-            except Busy as exc:
-                await context.abort(grpc.StatusCode.ABORTED, str(exc))
-            except TimeoutError:
-                await context.abort(grpc.StatusCode.DEADLINE_EXCEEDED, "渠道操作超时")
-            except (ConnectionError, CatalogError):
-                await context.abort(grpc.StatusCode.FAILED_PRECONDITION, "账户会话或合约来源不可用")
-            except LookupError:
-                await context.abort(grpc.StatusCode.NOT_FOUND, "未找到对应账户记录")
-            except NotImplementedError:
-                await context.abort(grpc.StatusCode.UNIMPLEMENTED, "渠道不支持此操作")
-            except ValueError:
-                await context.abort(grpc.StatusCode.INVALID_ARGUMENT, "请求参数或账户身份无效")
             except Exception as exc:
+                details = exception_details(exc)
+                details["retry_after"] = getattr(exc, "retry_after", 0)
+                context.set_trailing_metadata((("axile-error-bin", json.dumps(details, ensure_ascii=False).encode()),))
                 if getattr(exc, "reason_code", None) == "CTP_NOT_INITIALIZED":
-                    context.set_trailing_metadata((("axile-reason", "CTP_NOT_INITIALIZED"),))
                     await context.abort(grpc.StatusCode.FAILED_PRECONDITION, "柜台尚未初始化")
+                if isinstance(exc, Busy):
+                    await context.abort(grpc.StatusCode.ABORTED, str(exc))
+                if isinstance(exc, TimeoutError):
+                    await context.abort(grpc.StatusCode.DEADLINE_EXCEEDED, "渠道操作超时")
+                if isinstance(exc, (ConnectionError, CatalogError)):
+                    await context.abort(grpc.StatusCode.FAILED_PRECONDITION, "账户会话或合约来源不可用")
+                if isinstance(exc, LookupError):
+                    await context.abort(grpc.StatusCode.NOT_FOUND, "未找到对应账户记录")
+                if isinstance(exc, NotImplementedError):
+                    await context.abort(grpc.StatusCode.UNIMPLEMENTED, "渠道不支持此操作")
+                if isinstance(exc, ValueError):
+                    await context.abort(grpc.StatusCode.INVALID_ARGUMENT, "请求参数或账户身份无效")
                 logger.exception("账户操作失败 method={}", handler_call_details.method)
                 await context.abort(grpc.StatusCode.INTERNAL, "操作未完成，请核对账户状态")
 

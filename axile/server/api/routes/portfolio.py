@@ -163,7 +163,9 @@ async def resolve_target_snapshot_fields(portfolio: Portfolio, account: AccountC
                 detail=exception_details(exc, "调仓信号目标计算失败"),
             ) from exc
     try:
-        result = await calculate_portfolio_for_account(account, portfolio.custom_calc_py_code)
+        result = await calculate_portfolio_for_account(
+            account, portfolio.custom_calc_py_code, portfolio_id=portfolio.id
+        )
     except HTTPException:
         raise
     except PortfolioFunctionError as exc:

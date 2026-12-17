@@ -11,9 +11,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import grpc
+from loguru import logger
 
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime.account_pb2_grpc import AccountServiceStub
+from axile.server.account_runtime.mirror import QuotaMirror
 from axile.server.account_runtime.transport import OPTIONS
 from axile.server.connection_state import ConnectionBinding, connection_config_key, end_connection_instance
 from axile.server.core.db import database_path
@@ -28,8 +30,10 @@ class AccountProcess:
     channel: grpc.aio.Channel
     stub: AccountServiceStub
     binding: ConnectionBinding
+    mirror: QuotaMirror
     streams: list[asyncio.Task] = field(default_factory=list)
     stopped: asyncio.Task = field(init=False)
+    stopping: bool = False
     source: tuple[str, str, str] | None = None
 
     @property
@@ -49,6 +53,10 @@ async def _reap(handle):
     await asyncio.gather(*handle.streams, return_exceptions=True)
     await handle.channel.close()
     handle.process.stdin.close()
+    try:
+        await handle.mirror.recover(handle.process)
+    except Exception:
+        logger.exception("额度恢复未完成，阻止账户重建 account_id={}", handle.binding.account_id)
     error = ChildProcessError(f"账户进程异常退出 ({code})") if code else None
     await asyncio.to_thread(end_connection_instance, handle.binding, str(error or "账户进程已停止"), error)
 
@@ -70,14 +78,14 @@ async def _bootstrap(account_id, config_key, process):
         stub = AccountServiceStub(channel)
         response = await stub.Identify(pb.Empty(), timeout=5, wait_for_ready=True)
         if (response.protocol, response.account_id, response.instance_id, response.config_key) != (
-            1,
+            2,
             account_id,
             instance,
             config_key,
         ):
             raise ChildProcessError("账户启动握手身份不匹配")
         binding = ConnectionBinding(account_id, config_key, instance, response.manually_disconnected)
-        return AccountProcess(process, channel, stub, binding)
+        return AccountProcess(process, channel, stub, binding, QuotaMirror(binding))
     except BaseException:
         await channel.close()
         raise
@@ -85,6 +93,8 @@ async def _bootstrap(account_id, config_key, process):
 
 class AccountSupervisor:
     """同一账户的创建与退出串行。可达性和交易准入分别由 RPC 和账户判定。"""
+
+    process_module = "axile.server.account_runtime.process"
 
     def __init__(self, *streams):
         self.processes: dict[int, AccountProcess] = {}
@@ -115,7 +125,7 @@ class AccountSupervisor:
         process = await asyncio.create_subprocess_exec(
             sys.executable,
             "-m",
-            "axile.server.account_runtime.process",
+            self.process_module,
             "--account-id",
             str(account_id),
             stdin=asyncio.subprocess.PIPE,
@@ -133,6 +143,7 @@ class AccountSupervisor:
             raise
         self.processes[account_id] = handle
         handle.stopped = asyncio.create_task(_reap(handle))
+        handle.streams.append(asyncio.create_task(handle.mirror.watch(handle)))
         handle.streams.extend(asyncio.create_task(stream(handle)) for stream in self._streams)
         return handle
 
@@ -151,8 +162,7 @@ class AccountSupervisor:
             except grpc.aio.AioRpcError:
                 if handle.alive() and not self._closed:
                     raise
-            for stream in handle.streams:
-                stream.cancel()
+            handle.stopping = True
             handle.process.stdin.close()
         try:
             await asyncio.wait_for(asyncio.shield(handle.stopped), 20)
@@ -160,6 +170,7 @@ class AccountSupervisor:
             if handle.alive():
                 handle.process.kill()
             await asyncio.shield(handle.stopped)
+        await handle.mirror.recover(handle.process)
         del self.processes[account_id]
 
     async def restart(self, account_id: int) -> AccountProcess:

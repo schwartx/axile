@@ -353,6 +353,27 @@ fn update_in_connection(
     Ok(Some(row))
 }
 
+/// 受理与实际开跑分开，保留准备阶段的排队取消、合并及补发复核。
+pub fn intent_accept(path: &str, request: &Value) -> Result<Value, AnalysisError> {
+    let execution = text(request, "execution_id")?;
+    let instance = text(request, "instance_id")?;
+    let connection = open_writer(Path::new(path))?;
+    immediate(&connection, || {
+        let changed = connection.execute(
+            "UPDATE execution_intent SET payload=json_set(payload,'$._accepted_by',?2)
+             WHERE execution_id=?1 AND status='QUEUED'
+               AND json_extract(payload,'$._accepted_by') IS NULL
+               AND EXISTS(SELECT 1 FROM account_connection_state s
+                          WHERE s.account_id=execution_intent.account_id AND s.instance_id=?2
+                            AND s.manually_disconnected=0)
+               AND NOT EXISTS(SELECT 1 FROM execution_intent r
+                              WHERE r.account_id=execution_intent.account_id AND r.status IN ('RUNNING','TERMINATING'))",
+            params![execution,instance],
+        ).map_err(database)?;
+        Ok(Value::Bool(changed == 1))
+    })
+}
+
 pub fn intent_cas(path: &str, request: &Value) -> Result<Value, AnalysisError> {
     let execution_id = text(request, "execution_id")?;
     let expected = status(request, "expected")?;

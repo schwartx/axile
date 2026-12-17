@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import UTC
 from typing import Any
 from uuid import uuid4
@@ -16,10 +17,13 @@ from axile.common.trade_channel import TradeChannel
 from axile.executor.algorithms.utils.clock import clock_now_iso
 from axile.executor.ctp_input_validation import validate_cancel_id
 from axile.server.account_assets import reconcile_account_assets
+from axile.server.account_runtime import account_pb2 as pb
+from axile.server.account_runtime.host import existing
+from axile.server.account_runtime.transport import rpc
+from axile.server.account_runtime.views import order_snapshot
 from axile.server.connection_state import connection_config_key
 from axile.server.db.models.account import AccountContext
 from axile.server.db.models.account_order import OrderCancelRequest
-from axile.server.execution import local_account
 from axile.server.execution.registry import get_running_execution_id
 from axile.server.native_store import native_operation
 
@@ -60,17 +64,22 @@ def _state(account: AccountContext) -> _OrdersState:
     return previous[1]
 
 
-async def _command(account: AccountContext, payload: dict[str, Any]) -> dict[str, Any]:
-    from axile.server.execution.worker_backend.manager import get_worker_backend_manager
+async def _orders(account, read, tracked):
+    from axile.server.orders_live import consume_orders_snapshot
 
-    return await (local_account.get() or get_worker_backend_manager()).order_command(account, payload)
+    handle = existing(account)
+    request = pb.OrdersRequest(read=read, tracked=[pb.OrderKey(symbol=s, order_id=o) for s, o in tracked])
+    value = await rpc(handle.stub.GetOrders, request)
+    result = order_snapshot(handle.binding, value)
+    consume_orders_snapshot({"binding": asdict(handle.binding), "generation": value.generation, "snapshot": result})
+    return result
 
 
 async def query_repair_trades(account: AccountContext) -> list[dict]:
     """仅用户主动核对时请求成交，不连带刷新资产。"""
     async with _state(account).lock:
-        result = await _command(account, {"command": "repair_trades"})
-    return result["trades"]
+        result = await rpc(existing(account).stub.GetRepairTrades, pb.Empty())
+    return [json.loads(row) for row in result.trades_json]
 
 
 def _merge_snapshot(state: _OrdersState, result: dict[str, Any]) -> dict[str, Any]:
@@ -122,7 +131,7 @@ async def _query(account: AccountContext, state: _OrdersState, refresh: bool) ->
         tracked = [
             (r["symbol"], r["order_id"]) for r in state.receipts.values() if r["state"] not in {"terminal", "failed"}
         ]
-        result = await _command(account, {"command": "query", "tracked": tracked})
+        result = await _orders(account, pb.OrdersRequest.REFRESH, tracked)
         snapshot = await _snapshot_result(account, state, _latest_result(account, result))
         orders_hub.changed(account.id)
     return snapshot
@@ -248,9 +257,10 @@ async def query_account_activity(
 
     async def records() -> tuple[dict[str, Any], asyncio.Task | None]:
         async with state.lock:
-            result = await _command(
-                account, {"command": "activity", "refresh": refresh, "symbol": symbol, "limit": limit}
+            reply = await rpc(
+                existing(account).stub.GetActivity, pb.ActivityRequest(refresh=refresh, symbol=symbol, limit=limit)
             )
+            result = json.loads(reply.activity_json)
         await _link_executions(account, result["orders"] + result["ended_orders"])
         return result, _background(_reconcile_assets(account, deadline)) if refresh else None
 
@@ -303,13 +313,20 @@ async def _cancel(account: AccountContext, state: _OrdersState, payload: OrderCa
         }
         state.receipts[payload.request_id] = receipt
         try:
-            result = await _command(
-                account, {"command": "cancel", "symbol": payload.symbol, "order_id": payload.order_id}
+            handle = existing(account)
+            identity = snapshot and snapshot["instance_id"]
+            if not identity:
+                identity = (await _orders(account, pb.OrdersRequest.SNAPSHOT, []))["instance_id"]
+            request = pb.CancelRequest(
+                order=pb.OrderKey(symbol=payload.symbol, order_id=payload.order_id),
+                instance_id=identity,
+                command_id=payload.request_id,
             )
+            result = await rpc(handle.stub.CancelOrder, request)
             if receipt["state"] not in {"terminal", "failed"}:
-                receipt["state"], receipt["message"] = result["state"], result["message"]
-                if result.get("order") is not None:
-                    receipt["order"] = result["order"]
+                receipt["state"], receipt["message"] = result.state, result.message
+                if result.HasField("order_json"):
+                    receipt["order"] = json.loads(result.order_json)
         except Exception:
             logger.exception("人工撤单结果未知 account_id={} order_id={}", account.id, payload.order_id)
             # 发送后的通信故障可能已经到达柜台，保留幂等记录，绝不自动重试。
@@ -342,9 +359,7 @@ async def _verify_cancel(account: AccountContext, state: _OrdersState, request_i
         if receipt["state"] in {"terminal", "failed"}:
             return
         try:
-            result = await _command(
-                account, {"command": "verify", "tracked": [(receipt["symbol"], receipt["order_id"])]}
-            )
+            result = await _orders(account, pb.OrdersRequest.VERIFY, [(receipt["symbol"], receipt["order_id"])])
             _merge_snapshot(state, _latest_result(account, result))
         except Exception:
             logger.exception("撤单终态核实未完成 account_id={}", account.id)

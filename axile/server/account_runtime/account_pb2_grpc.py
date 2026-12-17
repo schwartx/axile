@@ -146,6 +146,11 @@ class AccountServiceStub(object):
                 request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.SerializeToString,
                 response_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.ReplayStatus.FromString,
                 )
+        self.MirrorQuota = channel.stream_stream(
+                '/axile.account.v1.AccountService/MirrorQuota',
+                request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.QuotaAck.SerializeToString,
+                response_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.QuotaMessage.FromString,
+                )
         self.Watch = channel.unary_stream(
                 '/axile.account.v1.AccountService/Watch',
                 request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.WatchRequest.SerializeToString,
@@ -315,6 +320,12 @@ class AccountServiceServicer(object):
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def MirrorQuota(self, request_iterator, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
     def Watch(self, request, context):
         """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
@@ -453,6 +464,11 @@ def add_AccountServiceServicer_to_server(servicer, server):
                     servicer.GetReplayStatus,
                     request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.FromString,
                     response_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.ReplayStatus.SerializeToString,
+            ),
+            'MirrorQuota': grpc.stream_stream_rpc_method_handler(
+                    servicer.MirrorQuota,
+                    request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.QuotaAck.FromString,
+                    response_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.QuotaMessage.SerializeToString,
             ),
             'Watch': grpc.unary_stream_rpc_method_handler(
                     servicer.Watch,
@@ -910,6 +926,23 @@ class AccountService(object):
         return grpc.experimental.unary_unary(request, target, '/axile.account.v1.AccountService/GetReplayStatus',
             axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.SerializeToString,
             axile_dot_server_dot_account__runtime_dot_account__pb2.ReplayStatus.FromString,
+            options, channel_credentials,
+            insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
+
+    @staticmethod
+    def MirrorQuota(request_iterator,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.stream_stream(request_iterator, target, '/axile.account.v1.AccountService/MirrorQuota',
+            axile_dot_server_dot_account__runtime_dot_account__pb2.QuotaAck.SerializeToString,
+            axile_dot_server_dot_account__runtime_dot_account__pb2.QuotaMessage.FromString,
             options, channel_credentials,
             insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
 

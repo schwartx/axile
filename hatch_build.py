@@ -29,7 +29,7 @@ if name == '_trading':
         raise RuntimeError('Missing trading functions')
     if not module.futures_close_presets(True) or not module.futures_close_presets(False):
         raise RuntimeError('Missing futures close presets')
-    if not all(callable(getattr(module.AccountLedger, method, None)) for method in ('bind_replay', 'open_control', 'control_snapshot', 'control_records', 'dispatch', 'start_engine', 'advance', 'respond', 'initial_execution', 'strategy_position', 'engine_results')):
+    if not all(callable(getattr(module.AccountLedger, method, None)) for method in ('bind_replay', 'control_baseline', 'open_control', 'control_snapshot', 'control_records', 'dispatch', 'start_engine', 'advance', 'respond', 'initial_execution', 'strategy_position', 'engine_results')):
         raise RuntimeError('Missing resident execution engine')
     if not all(callable(getattr(module.MarketFeed, method, None)) for method in ('quote', 'watch', 'request')):
         raise RuntimeError('Missing execution market feed')
@@ -65,7 +65,7 @@ required = (
     'account_public', 'cash_flow_operation', 'account_archive', 'connection_accounts', 'execution_read', 'supplement_has_execution_steps',
     'account_runtime_sync_json', 'notifications_get_system_json',
     'AccountControlOverride', 'EffectiveAccountControlPolicy',
-    'control_open', 'control_flush', 'control_recover', 'control_update_event_outcomes', 'resolve_control_policy',
+    'intent_accept', 'control_open', 'control_flush', 'control_recover', 'control_update_event_outcomes', 'resolve_control_policy',
     'logging_start', 'logging_emit', 'logging_stats', 'logging_close',
     'logging_console', 'logging_archive', 'logging_span', 'logging_scope',
     'logging_invalid', 'logging_console_failed', 'logging_archive_failed',

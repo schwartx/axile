@@ -386,9 +386,9 @@ def _read_channel_quotes(
                     trading_day=calendar.trading_day(local.replace(tzinfo=None)).strftime("%Y%m%d")
                 )
         if source.kind == "ctp":
-            from axile.server.execution.worker_backend.manager import get_worker_backend_manager
+            from axile.server.account_runtime.host import get_host
 
-            catalog = get_worker_backend_manager().instrument_catalog
+            catalog = get_host().views.catalog
             for key, quote in rows.items():
                 if (
                     (exchange := quote.exchange_id)

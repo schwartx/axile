@@ -47,6 +47,8 @@ pub type Deltas = BTreeMap<(Bucket, String), (i64, i64)>;
 
 #[derive(Default)]
 pub struct Quota {
+    /// 已装入此账本的日期、时区和历史完整性。业务会话关闭不清空账户基线。
+    pub baseline: Option<(String, String, bool)>,
     minute: String,
     counts: BTreeMap<Bucket, i64>,
     last: BTreeMap<Stamp, i64>,
@@ -84,6 +86,13 @@ impl Quota {
 
     pub fn prune(&mut self, w: &Window) {
         if self.minute != w.2 {
+            if self
+                .baseline
+                .as_ref()
+                .is_some_and(|(day, _, _)| day != &w.0)
+            {
+                self.baseline = None;
+            }
             self.minute.clone_from(&w.2);
             self.counts.retain(|(date, _, kind, start, _), _| {
                 date == &w.0 && (kind == "day" || start == &w.2)

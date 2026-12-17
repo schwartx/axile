@@ -9,10 +9,9 @@ from fastapi import APIRouter, HTTPException, Request
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import Response
 
+from axile.server.account_runtime.replay import recording_status, replay_root
 from axile.server.api.routes.account_support import _get_account_or_404
 from axile.server.execution.registry import get_execution_status
-from axile.server.execution.worker_backend.manager import get_worker_backend_manager
-from axile.server.execution.worker_backend.replay import replay_root
 from axile.server.execution_replay import reader
 
 router = APIRouter()
@@ -120,4 +119,4 @@ async def _execution_account(execution_id: str) -> int:
 async def replay_status(account_id: int) -> dict[str, object]:
     """分别返回保存意愿与实际录制状态，不创建 worker。"""
     account = await _get_account_or_404(account_id)
-    return await get_worker_backend_manager().replay_status(account)
+    return await recording_status(account)

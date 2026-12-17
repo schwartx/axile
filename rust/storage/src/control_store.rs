@@ -299,7 +299,11 @@ fn flush_records_on(connection: &Connection, request: &Value) -> Result<Value, A
     let mut delta_statement = connection.prepare_cached(
         "INSERT INTO account_control_counter_delta
          (account_id,execution_id,context_kind,source,control_date,bucket_type,bucket_start,scope_type,symbol,operation,delta_count,delta_uid,last_allowed_us)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13) ON CONFLICT(delta_uid) DO NOTHING",
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13) ON CONFLICT(delta_uid) DO UPDATE SET
+         delta_count=excluded.delta_count,
+         last_allowed_us=MAX(COALESCE(account_control_counter_delta.last_allowed_us,0),excluded.last_allowed_us)
+         WHERE account_control_counter_delta.account_id=excluded.account_id
+           AND excluded.delta_count>account_control_counter_delta.delta_count",
     ).map_err(sql)?;
     for row in array(request, "counter_deltas")? {
         let delta = number(row, "delta_count")?;

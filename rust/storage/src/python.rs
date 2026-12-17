@@ -261,8 +261,9 @@ fn control_open(
     path: &str,
     io: &Bound<'_, PyAny>,
     now: i64,
+    ledger: &Bound<'_, PyAny>,
     active: Option<String>,
-) -> PyResult<Option<String>> {
+) -> PyResult<()> {
     let zone = io
         .getattr("policy")?
         .getattr("timezone")?
@@ -280,21 +281,25 @@ fn control_open(
     ] {
         request[key] = crate::control_policy_python::input(&io.getattr(key)?)?;
     }
-    let (baseline, failure) = py
+    let cached = ledger
+        .call_method1("control_baseline", (&day, &zone))?
+        .extract::<Option<bool>>()?;
+    let baseline = py
         .detach(|| {
-            let baseline = crate::control_store::load_baseline(path, &request)?;
-            let failure = crate::control_store::register_session(path, &request)
-                .err()
-                .map(|e| e.to_string());
-            Ok::<_, AnalysisError>((baseline, failure))
+            let baseline = if cached.is_none() {
+                Some(crate::control_store::load_baseline(path, &request)?)
+            } else {
+                None
+            };
+            crate::control_store::register_session(path, &request)?;
+            Ok::<_, AnalysisError>(baseline)
         })
         .map_err(raise)?;
     io.setattr(
         "monitor_incomplete",
-        baseline.incomplete || failure.is_some(),
+        baseline.as_ref().map(|b| b.incomplete).or(cached),
     )?;
-    io.setattr("baseline", baseline)?;
-    Ok(failure)
+    io.setattr("baseline", baseline)
 }
 
 #[pyfunction]
@@ -305,38 +310,55 @@ fn control_flush(
     now: i64,
     created: &str,
     close: bool,
-) -> PyResult<(bool, Option<String>)> {
+) -> PyResult<(Vec<(String, i64)>, Option<String>)> {
     let records = io.call_method0("flush_records")?;
     let events = crate::control_policy_python::input(&records.get_item(1)?)?;
     if !close && events.as_array().is_some_and(Vec::is_empty) {
-        return Ok((false, None));
+        return Ok((vec![], None));
     }
-    // 借用执行会话时只保存诊断，累计量必须在收尾时一次提交。
-    let mut request = serde_json::json!({"counter_deltas":[],"warning_created_at":created});
-    request["events"] = events;
-    let mut mirrored = false;
+    let mut request =
+        serde_json::json!({"counter_deltas":[],"events":events,"warning_created_at":created});
+    let mut committed = Vec::new();
     if close {
-        let deltas = crate::control_policy_python::input(&records.get_item(0)?)?;
-        mirrored = deltas
-            .as_array()
-            .is_some_and(|rows| rows.iter().any(|row| row["operation"] == "place_order"));
-        request["counter_deltas"] = deltas;
+        let deltas = records.get_item(0)?;
+        for row in deltas.try_iter()? {
+            let row = row?;
+            committed.push((
+                row.get_item("delta_uid")?.extract()?,
+                row.get_item("delta_count")?.extract()?,
+            ));
+        }
+        request["counter_deltas"] = crate::control_policy_python::input(&deltas)?;
         request["close_session"] = serde_json::json!({"instance_id":io.getattr("instance_id")?.extract::<String>()?,"finished_at_ms":now});
     }
     let receipt = py
         .detach(|| crate::control_store::flush_records(path, &request))
         .map_err(raise)?;
     Ok((
-        mirrored,
+        committed,
         receipt["warning_error"].as_str().map(str::to_owned),
     ))
 }
 
 #[pyfunction]
-fn control_recover(py: Python<'_>, path: &str, deltas: &Bound<'_, PyAny>) -> PyResult<()> {
-    let request = serde_json::json!({"counter_deltas":crate::control_policy_python::input(deltas)?,"events":[]});
-    py.detach(|| crate::control_store::flush_records(path, &request))
+fn control_recover(
+    py: Python<'_>,
+    path: &str,
+    deltas: &Bound<'_, PyAny>,
+    events: &Bound<'_, PyAny>,
+    created: &str,
+) -> PyResult<()> {
+    let request = serde_json::json!({
+        "counter_deltas":crate::control_policy_python::input(deltas)?,
+        "events":crate::control_policy_python::input(events)?,
+        "warning_created_at":created,
+    });
+    let receipt = py
+        .detach(|| crate::control_store::flush_records(path, &request))
         .map_err(raise)?;
+    if let Some(error) = receipt["warning_error"].as_str() {
+        return Err(pyo3::exceptions::PyRuntimeError::new_err(error.to_owned()));
+    }
     Ok(())
 }
 
@@ -559,6 +581,7 @@ business_operations! { register_business_operations, business_operation, PyAny;
     intent_recovery => crate::intents::intent_recovery,
     intent_insert => crate::intents::intent_insert,
     intent_coalesce => crate::intents::intent_coalesce,
+    intent_accept => crate::intents::intent_accept,
     intent_cas => crate::intents::intent_cas,
     intent_finish => crate::intents::intent_finish,
     supplement_create_group => crate::supplements::create_group,

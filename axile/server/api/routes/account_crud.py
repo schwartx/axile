@@ -27,6 +27,7 @@ from axile.common.serialization import from_payload, parse_input, provided_field
 from axile.common.trade_channel import TradeChannel
 from axile.executor.algorithms.utils.clock import clock_now
 from axile.server._native import _core
+from axile.server.account_runtime.host import get_host
 from axile.server.api.deps import HistoryPaginationDep, SchedDep
 from axile.server.api.inputs import json_body
 from axile.server.api.routes.account_support import _get_account_or_404
@@ -38,7 +39,6 @@ from axile.server.db.models.account import AccountControlConfigError
 from axile.server.db.models.account_validation import _check_algorithm_channel_compat
 from axile.server.db.models.base import now_str
 from axile.server.execution.account_runtime_sync import reconcile_account_runtime
-from axile.server.execution.ctp_channels import drop_account_worker
 from axile.server.execution.live import live_hub
 from axile.server.execution.registry import (
     clear_account_asset_refresh,
@@ -656,7 +656,7 @@ async def delete_account(sched: SchedDep, account_id: int) -> dict[str, Any]:
     async with account_runtime_lock(account_id):
         await _account_operation("account_delete", {"account_id": account_id})
         delete_job(sched, account_id)
-        await drop_account_worker(account_id)
+        await get_host().supervisor.stop(account_id)
         from axile.server.connection_runtime import forget_session
 
         forget_session(account_id)
@@ -789,9 +789,9 @@ async def update_account(
 
 async def _configure_replay_response(account: dict[str, Any], response: Response) -> None:
     """保存配置后交付录制意愿，未确认时返回待生效而不改交易同步状态。"""
-    from axile.server.execution.worker_backend.manager import get_worker_backend_manager
+    from axile.server.account_runtime.replay import recording_status
 
-    replay_status = await get_worker_backend_manager().configure_replay(from_payload(Account, account))
+    replay_status = await recording_status(from_payload(Account, account), update=True)
     if replay_status["effective_version"] != replay_status["config_version"]:
         response.status_code = status.HTTP_202_ACCEPTED
 

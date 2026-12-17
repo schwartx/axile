@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from threading import Event, Lock
@@ -82,8 +82,11 @@ def quota_wait_budget(*deadlines):
 def dispatch(owner, operation, call, *, symbol=None, ticket=None, metadata=None, session=None):
     """通过执行器的额度会话调度渠道调用。"""
     getter = getattr(owner, "get_control_session", None)
-    guard = session or (getter and getter()) or Quota.standalone(owner, None, get_default_clock())
-    with account_control_scope(owner, guard):
+    guard = session or (getter and getter())
+    resident = getattr(owner, "resident_quota", None)
+    if guard is None and resident is None:
+        guard = Quota.standalone(owner, None, get_default_clock())
+    with nullcontext(guard) if guard else resident.background() as guard, account_control_scope(owner, guard):
         return guard.dispatch(operation, call, symbol=symbol, ticket=ticket, metadata=metadata)
 
 

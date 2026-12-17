@@ -36,6 +36,7 @@ service AccountService {
 
   rpc ConfigureReplay(Empty) returns (ReplayStatus);
   rpc GetReplayStatus(Empty) returns (ReplayStatus);
+  rpc MirrorQuota(stream QuotaAck) returns (stream QuotaMessage);
   rpc Watch(WatchRequest) returns (stream AccountUpdate);
 }
 
@@ -50,6 +51,7 @@ message Identity {
 message ConnectRequest {
   bool force = 1;
   string expected_trading_day = 2;
+  bool connect_account = 3;
 }
 message Connection {
   string status = 1;
@@ -155,6 +157,7 @@ message PortfolioRequest {
   optional double short_leverage = 3;
   bool trial = 4;
   bool capture_output = 5;
+  optional string draft_source = 6;
 }
 message Portfolio {
   string mode = 1;
@@ -162,6 +165,7 @@ message Portfolio {
   repeated string closed_symbols = 3;
   bytes reference_quotes_json = 4;
   map<string, string> output = 5;
+  optional bytes validation_error_json = 6;
 }
 message Symbol { string symbol = 1; }
 message Symbols { repeated string symbols = 1; }
@@ -240,4 +244,35 @@ message AccountUpdate {
   OrderUpdate orders = 6;
   Equity equity = 7;
   Quota quota = 8;
+}
+
+// One outstanding acknowledgement per stream. The sequence is scoped to a stream epoch.
+message QuotaAck {
+  int64 account_id = 1;
+  string instance_id = 2;
+  string session_id = 3;
+  string epoch = 4;
+  uint64 sequence = 5;
+}
+message QuotaDelta {
+  int64 account_id = 1;
+  string execution_id = 2;
+  string context_kind = 3;
+  string source = 4;
+  string control_date = 5;
+  string bucket_type = 6;
+  string bucket_start = 7;
+  string scope_type = 8;
+  optional string symbol = 9;
+  string operation = 10;
+  int64 delta_count = 11;
+  int64 last_allowed_ms = 12;
+  string delta_uid = 13;
+}
+message QuotaMessage {
+  QuotaAck identity = 1;
+  repeated QuotaDelta deltas = 2;
+  // Committed counts cover only the listed session buckets.
+  map<string, int64> committed = 3;
+  optional bytes warning_event_json = 4;
 }

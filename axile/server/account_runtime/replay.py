@@ -2,13 +2,25 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from axile.channels import get_channel
-from axile.common.serialization import copy_data, from_payload, to_payload
-from axile.server.db.models.account import Account, AccountContext
-from axile.server.execution.worker_backend.protocol import WorkerReplayConfig
+from axile.common.serialization import to_payload
+from axile.server.db.models.account import AccountContext
+
+
+@dataclass(slots=True)
+class ReplayConfig:
+    """仅携带录制设置与冻结声明，不包含账户凭据。"""
+
+    enabled: bool
+    config_version: int
+    root: str
+    context: dict[str, object]
+    supported: bool
+
 
 _RESOURCE_CONTEXT_ERROR = "录制渠道声明读取失败，交易继续运行"
 
@@ -20,7 +32,7 @@ def replay_root() -> Path:
     return Path(database_path()).expanduser().resolve().parent / "replay"
 
 
-def replay_config(account: AccountContext) -> WorkerReplayConfig:
+def replay_config(account: AccountContext) -> ReplayConfig:
     """只传渠道声明和录制意愿，不将账户配置交给录制器。"""
     context: dict[str, object] = {"channel": str(account.trade_channel)}
     supported = False
@@ -36,7 +48,7 @@ def replay_config(account: AccountContext) -> WorkerReplayConfig:
     except (KeyError, RuntimeError):
         # 历史读取及开关状态不要求当前安装对应渠道插件。
         pass
-    return WorkerReplayConfig(
+    return ReplayConfig(
         enabled=account.replay_recording_enabled,
         config_version=account.replay_config_version,
         root=str(replay_root()),
@@ -45,30 +57,7 @@ def replay_config(account: AccountContext) -> WorkerReplayConfig:
     )
 
 
-def current_replay_config(account: AccountContext) -> WorkerReplayConfig | None:
-    """独立读取当前录制意愿，保留本次交易快照的渠道解释。"""
-    from axile.server.native_store import native_operation_sync
-
-    try:
-        value = native_operation_sync("account_get", {"account_id": account.id})
-        if value is None:
-            return None
-        current = from_payload(Account, value)
-        if current.id != account.id:
-            return None
-        snapshot = copy_data(
-            account,
-            update={
-                "replay_recording_enabled": current.replay_recording_enabled,
-                "replay_config_version": current.replay_config_version,
-            },
-        )
-        return replay_config(snapshot)
-    except Exception:  # noqa: BLE001 - 读取失败时不把历史开启意愿交给新 worker，也不影响交易
-        return None
-
-
-def worker_replay_status(state: Any) -> dict[str, object]:
+def replay_status(state: Any) -> dict[str, object]:
     """读取录制状态，不访问连接或文件系统。"""
     config = state.replay_config
     if state.replay_recorder is not None and state.replay_error is None:
@@ -92,7 +81,7 @@ def worker_replay_status(state: Any) -> dict[str, object]:
     }
 
 
-def bind_worker_replay_resources(state: Any, account: AccountContext, executor: object) -> None:
+def bind_replay_resources(state: Any, account: AccountContext, executor: object) -> None:
     """冻结实际执行器的声明，不从旧交易快照恢复录制开关。"""
     resources: tuple[object, dict[str, object], bool] = (executor, {}, False)
     error = None
@@ -105,10 +94,10 @@ def bind_worker_replay_resources(state: Any, account: AccountContext, executor: 
         state.replay_resources = resources
         if error is not None or state.replay_error == _RESOURCE_CONTEXT_ERROR:
             state.replay_error = error
-        sync_worker_replay_connection(state)
+        sync_replay_connection(state)
 
 
-def sync_worker_replay_connection(state: Any, ready: bool | None = None) -> None:
+def sync_replay_connection(state: Any, ready: bool | None = None) -> None:
     """只绑定已有连接；控制线程无需等待交易资源锁。"""
     with state.replay_lock:
         if ready is not None:
@@ -131,12 +120,12 @@ def sync_worker_replay_connection(state: Any, ready: bool | None = None) -> None
             state.replay_error = "录制连接观察失败，交易继续运行"
 
 
-def configure_worker_replay(state: Any, config: WorkerReplayConfig) -> dict[str, object]:
+def configure_replay(state: Any, config: ReplayConfig) -> dict[str, object]:
     """按版本请求启停，创建和排空文件均由录制器后台负责。"""
     with state.replay_lock:
         previous = state.replay_config
         if previous is not None and config.config_version <= previous.config_version:
-            return worker_replay_status(state)
+            return replay_status(state)
         state.replay_config = config
         state.replay_error = None
         try:
@@ -148,13 +137,13 @@ def configure_worker_replay(state: Any, config: WorkerReplayConfig) -> dict[str,
                     state.replay_recorder.begin_execution(state.replay_execution_id, state.replay_execution_symbols)
             if state.replay_recorder is not None:
                 state.replay_recorder.configure(config.enabled, config.config_version)
-                sync_worker_replay_connection(state)
+                sync_replay_connection(state)
         except Exception:
             state.replay_error = "录制配置未生效，交易继续运行"
-        return worker_replay_status(state)
+        return replay_status(state)
 
 
-def begin_worker_replay_execution(state: Any, execution_id: str | None, symbols: tuple[str, ...]) -> None:
+def begin_replay_execution(state: Any, execution_id: str | None, symbols: tuple[str, ...]) -> None:
     """登记当前执行，让半途启用从已知执行上下文开始。"""
     with state.replay_lock:
         state.replay_execution_id = execution_id
@@ -166,7 +155,7 @@ def begin_worker_replay_execution(state: Any, execution_id: str | None, symbols:
                 state.replay_error = "执行录制开始观察失败，交易继续运行"
 
 
-def end_worker_replay_execution(state: Any, reason: str) -> None:
+def end_replay_execution(state: Any, reason: str) -> None:
     """执行结束仅封口和启动尾部，不卸载账户回报观察。"""
     with state.replay_lock:
         execution_id = state.replay_execution_id
@@ -178,10 +167,39 @@ def end_worker_replay_execution(state: Any, reason: str) -> None:
                 state.replay_error = "执行录制结束观察失败，交易继续运行"
 
 
-def close_worker_replay(state: Any) -> None:
+def close_replay(state: Any) -> None:
     """退出时完成已接收事件的写入，不覆盖交易或连接结果。"""
     if state.replay_recorder is not None:
         try:
             state.replay_recorder.close(timeout=None)
         except Exception:
             state.replay_error = "录制收尾失败"
+
+
+async def recording_status(account, *, update=False):
+    """未启动的账户只返回录制意愿，读取状态不触发登录。"""
+    import asyncio
+
+    import grpc
+
+    from axile.server.account_runtime import account_pb2 as pb
+    from axile.server.account_runtime.host import get_host
+
+    handle = get_host().supervisor.processes.get(account.id)
+    config = replay_config(account)
+    base = dict(desired=config.enabled, config_version=config.config_version, recording_id=None, error=None)
+    if not handle or not handle.alive():
+        state = "waiting_connection" if config.supported else "unsupported"
+        return base | dict(
+            state=state if config.enabled else "disabled",
+            effective_version=0 if config.enabled else config.config_version,
+        )
+    try:
+        async with asyncio.timeout(0.5):
+            if not update:
+                status = await handle.stub.GetReplayStatus(pb.Empty())
+            if update or status.config_version < config.config_version:
+                status = await handle.stub.ConfigureReplay(pb.Empty())
+        return base | {"effective_version": None} | {f.name: value for f, value in status.ListFields()}
+    except (grpc.aio.AioRpcError, TimeoutError):
+        return base | dict(state="error", effective_version=None, error="录制控制状态待确认；交易连接未改变")

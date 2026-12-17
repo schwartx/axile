@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, Literal, cast
 
@@ -69,6 +67,7 @@ class IntentSnapshot:
     cancel_requested_at: str | None
     cancel_reason: str | None
     terminate_mode: ExecutionTerminateMode | None
+    accepted_by: str | None = None
 
 
 @dataclass(frozen=True)
@@ -80,11 +79,8 @@ class SubmitResult:
     account_id: int
 
 
-# 独立运行入口只向账户进程派发已入库的 ID，内存槽由实际执行方持有。
-intent_dispatch: ContextVar[Callable[[SubmitResult], None] | None] = ContextVar("intent_dispatch", default=None)
-
-
 def _snapshot(row: dict[str, Any]) -> IntentSnapshot:
+    payload = dict(row["payload"])
     return IntentSnapshot(
         execution_id=row["execution_id"],
         account_id=row["account_id"],
@@ -93,7 +89,8 @@ def _snapshot(row: dict[str, Any]) -> IntentSnapshot:
         status=ExecutionTaskStatus(row["status"]),
         channel=None if row["channel"] is None else TradeChannel(row["channel"]),
         algorithm=row["algorithm"],
-        payload=dict(row["payload"]),
+        payload=payload,
+        accepted_by=payload.pop("_accepted_by", None),
         created_at=row["created_at"],
         started_at=row["started_at"],
         finished_at=row["finished_at"],
@@ -248,6 +245,8 @@ def sync_account_live(account_id: int) -> None:
     """按内存槽位刷新 SSE/仪表盘镜像。"""
     running_id = get_running_execution_id(account_id)
     queued_id = get_queued_execution_id(account_id)
+    if queued_id == running_id:
+        queued_id = None
     running_state = None if running_id is None else get_execution_task_state(running_id)
     queued_state = None if queued_id is None else get_execution_task_state(queued_id)
     if running_id is not None and running_state is not None:
@@ -412,13 +411,7 @@ async def submit_intent(
                     raise
     # 上一笔执行可能在本次入队期间退出，新建和合并都需要唤醒。
     if result.outcome in {"created", "coalesced"}:
-        dispatch = intent_dispatch.get()
-        if dispatch is None:
-            _wake(account_id)
-        else:
-            assert result.execution_id is not None
-            discard_queued_task(account_id, result.execution_id)
-            dispatch(result)
+        _wake(account_id)
     return result
 
 
@@ -470,19 +463,11 @@ async def _submit_intent(
         raise ValueError("调仓信号账户不支持交易执行")
     payload = dict(payload or {})
     running, queued = await load_active_intents(account_id)
-    memory_running_id = get_running_execution_id(account_id)
-    memory_queued_id = get_queued_execution_id(account_id)
-
-    has_running = running is not None or memory_running_id is not None
-    has_queued = queued is not None or memory_queued_id is not None
-    running_kind = None if running is None else running.kind
-    if running_kind is None and memory_running_id is not None:
-        memory_state = get_execution_task_state(memory_running_id)
-        running_kind = None if memory_state is None else memory_state.execution_kind
-    queued_kind = None if queued is None else queued.kind
-    if queued_kind is None and memory_queued_id is not None:
-        queued_state = get_execution_task_state(memory_queued_id)
-        queued_kind = None if queued_state is None else queued_state.execution_kind
+    # 主进程运行槽还覆盖 RPC 收尾。排队与合并只采信 Storage 当前事务快照。
+    has_running = running is not None
+    has_queued = queued is not None
+    running_kind = running.kind if running else None
+    queued_kind = queued.kind if queued else None
 
     busy_msg = f"账户 {account_id} 已有调仓任务在执行中"
 
@@ -508,7 +493,8 @@ async def _submit_intent(
         return SubmitResult(outcome="created", execution_id=created.execution_id, account_id=account_id)
 
     if queued_kind in (ExecutionKind.REBALANCE, ExecutionKind.CLEAR_POSITIONS):
-        execution_id = queued.execution_id if queued is not None else cast("str", memory_queued_id)
+        assert queued is not None
+        execution_id = queued.execution_id
         return await _coalesce(execution_id, account, payload)
 
     if has_running and has_queued:

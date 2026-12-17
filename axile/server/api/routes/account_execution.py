@@ -11,10 +11,12 @@ from loguru import logger
 from axile.channels import get_channel
 from axile.channels.rebalance_signal import SIGNAL_CHANNEL
 from axile.common.serialization import from_payload
-from axile.common.trade_channel import TradeChannel
 from axile.domain.execution import ExecutionTaskStatus
 from axile.executor.models.portfolio_target import TargetMode
 from axile.server._native import _core
+from axile.server.account_runtime import account_pb2 as pb
+from axile.server.account_runtime.host import get_host
+from axile.server.account_runtime.transport import rpc
 from axile.server.api.deps import HistoryPaginationDep, SchedDep
 from axile.server.api.inputs import json_body
 from axile.server.api.routes.account_support import (
@@ -27,14 +29,11 @@ from axile.server.api.routes.portfolio import resolve_target_snapshot_fields
 from axile.server.business_facts.assets import latest_asset_snapshot
 from axile.server.db.models import Account, ExecutionTerminateRequest, Portfolio
 from axile.server.error_details import exception_details
-from axile.server.execution.ctp_channels import reconcile_china_channel_account
 from axile.server.execution.lifecycle import enqueue_empty_positions, enqueue_execute_trade
 from axile.server.execution.registry import (
     AccountExecutionAlreadyRunningError,
     clear_target_refresh,
     get_execution_status,
-    get_queued_execution_id,
-    get_running_execution_id,
     terminate_running_account_execution,
     try_register_target_refresh,
 )
@@ -328,20 +327,24 @@ async def _terminate_account_execution(
     """终止账户当前正在运行的执行任务."""
     await _get_account_or_404(account_id)
 
-    running_execution_id = get_running_execution_id(account_id) or get_queued_execution_id(account_id)
-    current_status = None if running_execution_id is None else await get_execution_status(running_execution_id)
-    current_task_status = None if current_status is None else cast("ExecutionTaskStatus", current_status["status"])
+    from axile.server.execution.intents import load_active_intents
+    from axile.server.execution.supplements import _after_cancel, cancel_groups_locked
 
-    from axile.server.execution.supplements import cancel_groups_locked
-
-    cancelled_supplement = await cancel_groups_locked(account_id, payload.reason or "terminated")
-
-    state = await terminate_running_account_execution(
-        account_id,
-        reason=payload.reason,
-        mode=payload.mode,
-    )
-    if state is None:
+    running, queued = await load_active_intents(account_id)
+    active = running or queued
+    current_task_status = active.status if active else None
+    handle = get_host().supervisor.processes.get(account_id)
+    if handle and handle.alive():
+        request = pb.TerminateRequest(
+            mode=pb.TerminateRequest.Mode.Value(payload.mode.value.upper()), reason=payload.reason
+        )
+        state = await rpc(handle.stub.Terminate, request)
+        cancelled_supplement = state.supplements_cancelled
+        await _after_cancel(account_id)
+    else:
+        cancelled_supplement = await cancel_groups_locked(account_id, payload.reason or "terminated")
+        state = await terminate_running_account_execution(account_id, reason=payload.reason, mode=payload.mode)
+    if not state or not state.execution_id:
         if cancelled_supplement:
             response.status_code = status.HTTP_200_OK
             return {"message": "已取消剩余补发", "account_id": account_id, "execution_id": None, "status": None}
@@ -430,8 +433,8 @@ async def empty_all_positions(
     # 先停调度，再入队一次性清仓，避免 CRON 在人工清仓期间再次拉起执行。
     db_account = await stop_account_for_clear_positions(account_id)
     delete_job(sched, account_id)
-    if db_account.trade_channel in {TradeChannel("ctp"), TradeChannel("tq")}:
-        await reconcile_china_channel_account(db_account)
+    if handle := get_host().supervisor.processes.get(account_id):
+        get_host().views.configure(handle, db_account.is_started, "")
 
     try:
         submitted = await enqueue_empty_positions(account_id, algorithm=algorithm)

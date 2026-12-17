@@ -1,4 +1,4 @@
-"""账户真源到 scheduler / worker 的对齐：短事务、外部调用、条件回写。"""
+"""账户真源到 调度器和账户进程 的对齐：短事务、外部调用、条件回写。"""
 
 from __future__ import annotations
 
@@ -6,19 +6,22 @@ import asyncio
 from dataclasses import dataclass
 from typing import Any, Literal
 
+import grpc
 from loguru import logger
 
+from axile.channels.rebalance_signal import SIGNAL_CHANNEL
 from axile.common.serialization import from_payload
 from axile.common.trade_channel import TradeChannel
 from axile.server._native import _core
+from axile.server.account_runtime import account_pb2 as pb
+from axile.server.account_runtime.host import get_host
+from axile.server.account_runtime.transport import AccountRPCError, rpc
 from axile.server.api.routes.account_support import _apply_account_job
 from axile.server.core.scheduler import Scheduler
 from axile.server.db.models.account import AccountSnapshot
 from axile.server.db.models.base import now_str
 from axile.server.error_details import exception_details
-from axile.server.execution.ctp_channels import reconcile_china_channel_account
 from axile.server.execution.runtime_locks import account_runtime_lock
-from axile.server.execution.worker_backend.manager import WorkerBackendExecutionError
 from axile.server.native_store import native_operation
 
 
@@ -100,27 +103,32 @@ async def _prepare_runtime_target(
     mode: Literal["startup", "day", "night"] | None,
 ) -> tuple[Literal["pending", "synchronized", "failed"], str | None]:
     """仅在渠道准备边界识别明确的柜台未初始化；scheduler 错误不能降级。"""
-    reset: bool | Literal["when_idle"] = target.reset_worker
-    if mode in {"day", "night"}:
-        reset = "when_idle" if target.account.trade_channel == TradeChannel("ctp") else True
-    try:
-        if target.account.archived_at is not None:
-            from axile.server.connection_runtime import forget_session
-            from axile.server.execution.worker_backend.manager import get_worker_backend_manager
+    from axile.server.connection_runtime import forget_session
 
-            manager = get_worker_backend_manager()
-            manager.configure_catalog_account(target.account)
-            account_id = target.account.id
-            assert account_id is not None
-            await manager.drop_account(account_id)
-            forget_session(account_id)
-            return "synchronized", None
-        prepared = await reconcile_china_channel_account(
-            target.account, reset=reset, last_execution=target.last_execution
-        )
-        if prepared is False:
-            return "pending", None
-    except WorkerBackendExecutionError as exc:
+    account = target.account
+    host = get_host()
+    key = account.id
+    if account.archived_at is not None or account.trade_channel == SIGNAL_CHANNEL:
+        await host.supervisor.stop(key)
+        forget_session(key)
+        return "synchronized", None
+    if target.reset_worker or mode in {"day", "night"}:
+        try:
+            await host.supervisor.stop(key)
+        except grpc.aio.AioRpcError as exc:
+            if exc.code() == grpc.StatusCode.ABORTED:
+                return "pending", "账户正在执行操作，待空闲后重新对齐"
+            raise
+    if not account.is_started and key not in host.supervisor.processes:
+        return "synchronized", None
+    handle = await host.supervisor.get(key)
+    host.views.configure(handle, account.is_started, target.last_execution)
+    await rpc(handle.stub.ConfigureReplay, pb.Empty(), timeout=5)
+    if not account.is_started or (await rpc(handle.stub.Identify, pb.Empty(), timeout=3)).manually_disconnected:
+        return "synchronized", None
+    try:
+        await rpc(handle.stub.Connect, pb.ConnectRequest(), timeout=None)
+    except AccountRPCError as exc:
         if target.account.trade_channel != TradeChannel("ctp") or exc.reason_code != "CTP_NOT_INITIALIZED":
             raise
         logger.warning(
@@ -138,15 +146,13 @@ async def _reconcile_locked(
     account_id: int,
     sched: Scheduler,
     mode: Literal["startup", "day", "night"] | None = None,
-    *,
-    prepare=None,
 ) -> dict[str, Any]:
     """锁内收敛最新目标；外部调用前关闭事务，回写仅影响对应 revision。"""
     while True:
         target = await _begin_attempt(account_id, scheduled=mode is not None)
         try:
             await _apply_account_job(sched, target.account, target.portfolio_id)
-            status, error = await (prepare or _prepare_runtime_target)(target, mode)
+            status, error = await _prepare_runtime_target(target, mode)
         except Exception as exc:  # noqa: BLE001 - 外部状态失败不能回滚账户真源
             status = "failed"
             error = _runtime_error_text(exc)

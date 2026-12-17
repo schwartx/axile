@@ -13,9 +13,9 @@ from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_iso
 from axile.executor.quota import Quota, account_control_scope, quota_wait_budget
 from axile.server._native import _core
 from axile.server._native._trading import Order
+from axile.server.account_runtime import providers, quota
 from axile.server.core.db import database_path
 from axile.server.db.models.account import AccountContext
-from axile.server.execution.worker_backend import providers, quota
 
 
 def public_order(order: Order) -> dict[str, Any]:
@@ -70,7 +70,7 @@ def order_control_scope(executor: Any, account: AccountContext, active_guard: An
             borrowed_lock, active_guard = None, None
     owned = active_guard is None
     source = "manual_cancel" if command == "cancel" else "order_query"
-    guard = active_guard or quota.open_session(
+    guard = active_guard or executor.resident_quota.open(
         account,
         f"orders-{uuid4().hex}",
         register_monitor=False,
@@ -78,8 +78,6 @@ def order_control_scope(executor: Any, account: AccountContext, active_guard: An
         source=source,
     )
     deadline = clock_monotonic() + 20
-    if owned:
-        providers.observe_outcomes(guard)
 
     try:
         with account_control_scope(executor, guard, source=source), quota_wait_budget(deadline):

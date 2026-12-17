@@ -162,8 +162,8 @@ pub fn control_monitor_recover(path: &str, request: &Value) -> Result<Value, Ana
     let connection = crate::writer_scope::open_writer(Path::new(path))?;
     crate::writer_scope::immediate(&connection, || {
         let updated = connection.execute(
-            "UPDATE account_control_session SET status='incomplete',finished_at_us=?1 WHERE status='active'",
-            [now],
+            "UPDATE account_control_session SET status='incomplete',finished_at_us=?1 WHERE status='active' AND (?2 IS NULL OR account_id=?2)",
+            params![now,request["account_id"].as_i64()],
         ).map_err(database)?;
         Ok(json!({"updated":updated}))
     })

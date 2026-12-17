@@ -9,14 +9,17 @@ from zoneinfo import ZoneInfo
 from fastapi import HTTPException
 
 from axile.channels import get_channel
-from axile.common.serialization import to_payload
+from axile.common.serialization import from_payload, to_payload
 from axile.executor.algorithms.utils.clock import clock_now_iso
+from axile.executor.models.cash_flow import IncomeEntry
 from axile.server._native import _core
+from axile.server.account_runtime import account_pb2 as pb
+from axile.server.account_runtime.host import existing
+from axile.server.account_runtime.transport import rpc
 from axile.server.api.routes.account_support import ensure_account_current
 from axile.server.db.models.account import AccountContext
 from axile.server.execution.registry import clear_account_asset_refresh, try_register_account_asset_refresh
 from axile.server.execution.resident_connection import AccountConnectionUnavailable
-from axile.server.execution.worker_backend.manager import get_worker_backend_manager
 from axile.server.history_repair import read_history, supplement_rates
 from axile.server.native_store import native_operation
 
@@ -34,7 +37,18 @@ async def _download(account: AccountContext, day: str, automatic: bool) -> list[
             entries = await read_history(account, provider, day)
             rows = [to_payload(entry, mode="json") for entry in entries]
         else:
-            rows = await get_worker_backend_manager().get_income_statement(account, day)
+            reply = await rpc(existing(account).stub.GetIncomeStatement, pb.StatementDate(day=day))
+            if len(reply.rows) > 10000:
+                raise ValueError("渠道流水响应无效")
+            rows = [
+                to_payload(
+                    from_payload(
+                        IncomeEntry, {field.name: getattr(row, field.name) for field in row.DESCRIPTOR.fields}
+                    ),
+                    mode="json",
+                )
+                for row in reply.rows
+            ]
         ids = set()
         for row in rows:
             date = datetime.fromisoformat(row["occurred_at"]).astimezone(SHANGHAI).date()

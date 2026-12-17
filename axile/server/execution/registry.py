@@ -419,7 +419,7 @@ def request_execution_termination(
 
 async def get_execution_status(execution_id: str) -> dict[str, object] | None:
     """
-    返回某次 execution 当前的内存态、intent 或持久化结果.
+    只使用已提交的意图或结果，主服务的排队投影可能已落后于账户。
 
     Parameters
     ----------
@@ -431,10 +431,6 @@ async def get_execution_status(execution_id: str) -> dict[str, object] | None:
     dict[str, object] | None
         命中时返回序列化后的状态载荷；否则返回 ``None``。
     """
-    state = get_execution_task_state(execution_id)
-    if state is not None:
-        return _serialize_execution_task_state(state)
-
     return await native_operation("execution_read", {"op": "status", "execution_id": execution_id})
 
 

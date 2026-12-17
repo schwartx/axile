@@ -111,6 +111,8 @@ pub(super) struct PyLedger(
 #[derive(FromPyObject)]
 #[pyo3(from_item_all)]
 struct Baseline {
+    #[pyo3(default)]
+    incomplete: bool,
     control_date: String,
     counters: Vec<Counter>,
     recent_allowed: Vec<Allowed>,
@@ -388,6 +390,14 @@ impl PyLedger {
             .start_engine(run, deadline, flags, parallel, request.start(py)?, control)
             .map_err(error)
     }
+    fn control_baseline(&self, day: &str, zone: &str) -> Option<bool> {
+        self.0
+            .quota
+            .baseline
+            .as_ref()
+            .filter(|(date, tz, _)| date == day && tz == zone)
+            .map(|(_, _, incomplete)| *incomplete)
+    }
     #[pyo3(signature=(id, identity, source, policy, ms, baseline=None))]
     fn open_control(
         slf: &Bound<'_, Self>,
@@ -414,6 +424,14 @@ impl PyLedger {
         }
         ledger.0.quota.prune(&w);
         if let Some(baseline) = baseline {
+            if baseline.control_date != w.0 {
+                return Err(PyValueError::new_err("额度基线已跨日，请重新准备"));
+            }
+            ledger.0.quota.baseline = Some((
+                w.0.clone(),
+                session.timezone.name().into(),
+                baseline.incomplete,
+            ));
             baseline.restore(&mut ledger.0.quota, &w);
         }
         ledger.1.insert(id.clone(), Projection::default());
@@ -538,12 +556,21 @@ impl PyLedger {
         }
         let result = (|| -> PyResult<_> {
             io.call_method1("_started", (index,))?;
-            if op == "place_order" {
-                let mirror = io.getattr("counter_mirror")?;
-                if !mirror.is_none() {
-                    let deltas = slf.try_borrow()?.deltas_for(io, &id, Some(index))?;
-                    mirror.call1((&id, deltas))?;
-                }
+            let mirror = io.getattr("counter_mirror")?;
+            if !mirror.is_none() {
+                // 先取出本次实际变动的累计桶，再释放账本借用。同步等待期间允许回报重入。
+                let (deltas, warning) = {
+                    let book = slf.try_borrow()?;
+                    let session = book.0.control(&id).map_err(error)?;
+                    let row = &session.events[&index];
+                    let warning = if row.0 .4.is_some() {
+                        Some(book.event(io, &id, session, index, row)?)
+                    } else {
+                        None
+                    };
+                    (book.deltas_for(io, &id, Some(index))?, warning)
+                };
+                mirror.call1((&id, deltas, warning))?;
             }
             let result = if matches!(op.as_str(), "place_order" | "cancel_order") {
                 let confirm = Self::send_validator(slf, io, id.clone(), index)?;

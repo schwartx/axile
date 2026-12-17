@@ -5,15 +5,14 @@ from contextlib import contextmanager
 from uuid import uuid4
 
 from axile.executor.quota import Quota
-from axile.server.db.models.account import AccountSnapshot
-from axile.server.execution.worker_backend.quota import close_session, open_session
+from axile.server.account_runtime.quota import close_session
 
 
 @contextmanager
-def catalog_control_scope(account: AccountSnapshot, checkpoint: Callable[[], None]) -> Iterator[Quota]:
+def catalog_control_scope(executor, checkpoint: Callable[[], None]) -> Iterator[Quota]:
     """查询任务单独计数、审计及落库，流控等待检查来源会话是否有效。"""
-    guard = open_session(
-        account,
+    guard = executor.resident_quota.open(
+        executor.resident_quota.runtime.account,
         f"catalog-{uuid4().hex}",
         register_monitor=False,
         context_kind="account_operation",

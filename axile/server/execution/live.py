@@ -279,19 +279,5 @@ class ExecutionLiveHub:
                 queue.put_nowait(self.snapshot_envelope())
 
 
-def consume_worker_progress(frame: dict[str, object] | None) -> None:
-    """监控入口只接收带实际实例身份的小快照，不访问数据库或渠道。"""
-    if not isinstance(frame, dict):
-        return
-    binding, snapshot = frame.get("binding"), frame.get("snapshot")
-    if not isinstance(binding, dict) or not isinstance(snapshot, dict):
-        return
-    try:
-        identity = ConnectionBinding(**binding)
-    except (TypeError, ValueError):
-        return
-    live_hub.consume_progress(identity, snapshot)
-
-
 # 模块级单例。
 live_hub = ExecutionLiveHub()

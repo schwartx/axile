@@ -1,6 +1,7 @@
 """CTP 账户柜台查询与本地结算单管理。"""
 
 import asyncio
+import json
 from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Annotated
@@ -11,6 +12,9 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from axile.common.serialization import to_payload
 from axile.executor.algorithms.utils.clock import clock_now
 from axile.server._native import _core
+from axile.server.account_runtime import account_pb2 as pb
+from axile.server.account_runtime.host import existing
+from axile.server.account_runtime.transport import AccountRPCError, rpc
 from axile.server.api.inputs import json_body
 from axile.server.api.routes.account_support import _get_account_snapshot_or_404, ensure_account_current
 from axile.server.ctp_statements import statement_operation
@@ -18,12 +22,6 @@ from axile.server.db.models.account import AccountContext
 from axile.server.error_details import exception_details
 from axile.server.execution.registry import clear_account_asset_refresh, try_register_account_asset_refresh
 from axile.server.execution.resident_connection import AccountConnectionUnavailable
-from axile.server.execution.worker_backend.manager import (
-    WorkerBackendExecutionError,
-    WorkerBackendTimeoutError,
-    get_worker_backend_manager,
-)
-from axile.server.execution.worker_backend.protocol import CtpAccountQuery
 from axile.server.trading_calendar import CalendarDecisionStatus, evaluate_channel_calendar_day
 
 router = APIRouter()
@@ -34,7 +32,10 @@ FuturesSymbol = Annotated[str, Query(max_length=32, pattern=r"^[A-Za-z]+[0-9]{3,
 async def query_margin_rates(account_id: int, symbol: FuturesSymbol, response: Response) -> dict[str, object]:
     """查询单个期货合约的投机保证金参数。"""
     return await _query_ctp_account(
-        await _ctp_account(account_id, "保证金率"), response, "query_margin_rates", symbol, "保证金率"
+        await _ctp_account(account_id, "保证金率"),
+        response,
+        lambda stub: rpc(stub.GetMarginRates, pb.Symbol(symbol=symbol)),
+        "保证金率",
     )
 
 
@@ -42,7 +43,10 @@ async def query_margin_rates(account_id: int, symbol: FuturesSymbol, response: R
 async def query_commission_rates(account_id: int, symbol: FuturesSymbol, response: Response) -> dict[str, object]:
     """查询单个期货合约的开仓、平仓及平今费率。"""
     return await _query_ctp_account(
-        await _ctp_account(account_id, "手续费率"), response, "query_commission_rates", symbol, "手续费率"
+        await _ctp_account(account_id, "手续费率"),
+        response,
+        lambda stub: rpc(stub.GetCommissionRates, pb.Symbol(symbol=symbol)),
+        "手续费率",
     )
 
 
@@ -167,22 +171,25 @@ async def query_settlement_statement(
         status = evaluate_channel_calendar_day("ctp", trading_day).status
         if status == CalendarDecisionStatus.AVAILABLE_CLOSED and not refresh:
             return {"documents": []}
-    result = await _query_ctp_account(account, response, "query_settlement_info", day, "结算单")
+    result = await _query_ctp_account(
+        account, response, lambda stub: rpc(stub.GetSettlementInfo, pb.StatementDate(day=day)), "结算单"
+    )
     if status == CalendarDecisionStatus.AVAILABLE_OPEN and not result["documents"]:
         await _archive(account, "empty", day=day)
     return result
 
 
-async def _query_ctp_account(
-    account: AccountContext, response: Response, command: CtpAccountQuery, argument: str, label: str
-) -> dict[str, object]:
+async def _query_ctp_account(account: AccountContext, response: Response, query, label: str) -> dict[str, object]:
     account_id = account.id
     assert account_id is not None
-    manager = get_worker_backend_manager()
     if not try_register_account_asset_refresh(account_id):
         raise HTTPException(409, detail="账户正在执行或查询，请稍后重试")
 
-    task = asyncio.create_task(manager.query_ctp_account(account, command, argument))
+    async def read():
+        result = await query(existing(account).stub)
+        return json.loads(result.statement_json if isinstance(result, pb.Settlement) else result.rates_json)
+
+    task = asyncio.create_task(read())
 
     def release(done: asyncio.Task[dict[str, object]]) -> None:
         clear_account_asset_refresh(account_id)
@@ -198,7 +205,7 @@ async def _query_ctp_account(
     except AccountConnectionUnavailable as exc:
         headers = {"Retry-After": str(exc.retry_after)} if exc.retry_after else None
         raise HTTPException(503, detail=exc.execution_error, headers=headers) from exc
-    except (TimeoutError, WorkerBackendTimeoutError) as exc:
+    except TimeoutError as exc:
         raise HTTPException(504, detail=f"{label}查询超时，请稍后重试") from exc
-    except WorkerBackendExecutionError as exc:
+    except AccountRPCError as exc:
         raise HTTPException(502, detail=exception_details(exc, f"{label}查询失败")) from exc

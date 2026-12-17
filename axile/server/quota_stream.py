@@ -12,10 +12,10 @@ from loguru import logger
 
 from axile.executor.algorithms.utils.clock import clock_now_iso, clock_now_ms
 from axile.server._native import _core, _trading
+from axile.server.account_runtime import providers
+from axile.server.account_runtime.host import get_host
 from axile.server.core.db import database_path
 from axile.server.execution.notification_outbox import wake_notifications
-from axile.server.execution.worker_backend import providers
-from axile.server.execution.worker_backend.monitor import remote_ids, sample
 from axile.server.native_store import native_call, native_operation
 
 
@@ -103,7 +103,7 @@ class AccountControlMonitor:
 
     async def _refresh(self, *, requested: bool = False) -> None:
         display = requested or bool(self.subscribers)
-        account_ids = remote_ids() | set(providers.account_ids())
+        account_ids = get_host().views.accounts.keys() | set(providers.account_ids())
         sources = await asyncio.gather(*(self._read_source(key, display) for key in account_ids))
         receipt = await native_call(
             self._monitor.refresh,
@@ -128,13 +128,9 @@ class AccountControlMonitor:
 
     async def _read_source(self, account_id: int, display: bool) -> list[tuple[Any, int, bool]]:
         sources = []
-        remote = (
-            await asyncio.to_thread(sample, account_id, display=display)
-            if display
-            else sample(account_id, display=False)
-        )
-        if remote is not None:
-            sources.append(remote)
+        view = get_host().views.accounts.get(account_id)
+        if view is not None and view.quota is not None:
+            sources.append((*view.quota, not view.process.alive()))
         if account_id in providers.account_ids():
             task = self._local_tasks.get(account_id)
             if task is None:

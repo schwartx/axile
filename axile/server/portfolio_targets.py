@@ -3,30 +3,33 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import cast
 
 from axile.channels.rebalance_signal import SIGNAL_CHANNEL
 from axile.executor.models.portfolio_target import PortfolioTarget
-from axile.server.execution import local_account
+from axile.server.account_runtime import account_pb2 as pb
+from axile.server.account_runtime.host import existing, get_host
+from axile.server.account_runtime.transport import rpc
 from axile.server.portfolio_function import (
     PortfolioFunctionError,
     _error_from_exception,
     calculate_portfolio_target,
 )
+from axile.server.portfolio_runner import PORTFOLIO_FUNCTION_IPC_GRACE_SECONDS, PORTFOLIO_FUNCTION_TIMEOUT_SECONDS
 
 
 async def calculate_portfolio_for_account(
     account: object,
     code: str,
     *,
-    execution_id: str | None = None,
+    portfolio_id: int | None = None,
     leverage_overrides: dict[str, float] | None = None,
     trial: bool = False,
     output: dict[str, str] | None = None,
 ) -> PortfolioTarget:
     """运行自定义组合函数，试跑可在交易未就绪时只取行情。"""
     from axile.server.db.models import Account
-    from axile.server.execution.worker_backend.manager import get_worker_backend_manager
 
     resolved_account = cast("Account", account)
     try:
@@ -40,13 +43,29 @@ async def calculate_portfolio_for_account(
             ).target
             assert target is not None
             return target
-        return await (local_account.get() or get_worker_backend_manager()).calculate_portfolio(
-            resolved_account,
-            code,
-            execution_id=execution_id,
-            leverage_overrides=leverage_overrides,
+        assert resolved_account.id is not None
+        handle = await get_host().supervisor.get(resolved_account.id) if trial else existing(resolved_account)
+        request = pb.PortfolioRequest(
+            portfolio_id=portfolio_id or 0,
+            draft_source=code if portfolio_id is None else None,
             trial=trial,
-            output=output,
+            capture_output=output is not None,
+            **(leverage_overrides or {}),
+        )
+        result = await rpc(
+            handle.stub.CalculatePortfolio,
+            request,
+            timeout=PORTFOLIO_FUNCTION_TIMEOUT_SECONDS + PORTFOLIO_FUNCTION_IPC_GRACE_SECONDS,
+        )
+        if output is not None:
+            output.update(result.output)
+        if result.HasField("validation_error_json"):
+            raise PortfolioFunctionError(**json.loads(result.validation_error_json))
+        return PortfolioTarget(
+            mode=result.mode,
+            targets=dict(result.targets),
+            closed_symbols=list(result.closed_symbols),
+            reference_quotes=json.loads(result.reference_quotes_json),
         )
     except asyncio.CancelledError:
         # 任务取消必须原样上抛：在这里转成失败结果会截断终止协议，
