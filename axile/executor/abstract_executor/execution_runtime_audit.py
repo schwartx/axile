@@ -72,14 +72,7 @@ class AbstractExecutorExecutionAuditFacadeMixin:
         _executor(self)._update_runtime_binding("progress_observer", observer)
 
     def next_audit_seq(self) -> int:
-        """
-        获取本次执行内单调递增的审计序号。
-
-        Returns
-        -------
-        int
-            下一条审计记录应使用的序号。
-        """
+        """获取本次执行内单调递增的审计序号。"""
         return _executor(self).require_execution_runtime().next_audit_seq()
 
     def register_order_audit_metadata(self, order_id: str, metadata: OrderAuditMetadata) -> None:

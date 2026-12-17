@@ -10,7 +10,7 @@ from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Literal
 
 from axile.executor.abstract_executor.capability import AbstractExecutorCapabilityMixin
-from axile.executor.abstract_executor.execution import AbstractExecutorExecutionMixin
+from axile.executor.abstract_executor.execution_lifecycle import AbstractExecutorExecutionLifecycleMixin
 from axile.executor.abstract_executor.facade import AbstractExecutorFacadeMixin
 from axile.executor.account_orders import LedgerAdapter
 from axile.executor.callbacks import OrderUpdateCallback, PriceDataCallback
@@ -34,7 +34,7 @@ type TargetVolumes = dict[str, TargetVolumeValue]
 
 
 class AbstractExecutor(
-    AbstractExecutorExecutionMixin,
+    AbstractExecutorExecutionLifecycleMixin,
     AbstractExecutorCapabilityMixin,
     AbstractExecutorFacadeMixin,
     ABC,
@@ -53,10 +53,7 @@ class AbstractExecutor(
     3. 最后回到本类和各渠道执行器，查看哪些抽象接口由渠道实现覆盖。
     """
 
-    # 这里把“执行生命周期”“默认能力”“对外 facade”组合到一个抽象宿主上。
-    # 读代码时可以把它理解为：本类定义渠道契约，mixin 提供统一骨架。
-    # 这些宿主字段由 `AbstractExecutorExecutionMixin.__init__()` 初始化，保留在主类上仅用于
-    # 静态类型表达，避免 mixin 访问它们时退化成“未知属性”。
+    # 宿主字段由运行时宿主 mixin 初始化，在此声明供静态类型检查。
     account_orders: LedgerAdapter
     channel_type: TradeChannel
     logger: Logger

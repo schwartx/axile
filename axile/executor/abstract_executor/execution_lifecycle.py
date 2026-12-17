@@ -8,10 +8,19 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, cast
 
-from axile.executor.abstract_executor.execution_runtime_facade import (
-    AbstractExecutorExecutionRuntimeFacadeMixin,
+from axile.executor.abstract_executor.execution_runtime_account_control import (
+    AbstractExecutorExecutionAccountControlFacadeMixin,
 )
-from axile.executor.abstract_executor.execution_runtime_host import _executor
+from axile.executor.abstract_executor.execution_runtime_audit import (
+    AbstractExecutorExecutionAuditFacadeMixin,
+)
+from axile.executor.abstract_executor.execution_runtime_host import (
+    AbstractExecutorExecutionRuntimeHostMixin,
+    _executor,
+)
+from axile.executor.abstract_executor.execution_runtime_termination import (
+    AbstractExecutorExecutionTerminationFacadeMixin,
+)
 from axile.executor.feishu_notifications import (
     FeishuNotificationSource,
     build_execution_notification_context,
@@ -25,22 +34,13 @@ if TYPE_CHECKING:
     from axile.server._native._trading import StandardOutput
 
 
-class AbstractExecutorExecutionLifecycleMixin(AbstractExecutorExecutionRuntimeFacadeMixin):
-    """
-    承载 execution 生命周期与内部共享查询实现.
-
-    Notes
-    -----
-    该 mixin 只负责：
-
-    - `execute()` 主流程
-    - `ExecutionEngine` 构造
-    - execution 内部共享查询 fetcher
-
-    阅读时可以把它当成统一执行骨架：
-    连接检查 -> runtime 重置 -> 交易时间判断 -> 输入校验 -> 交给 `ExecutionEngine`
-    -> 异步通知 -> 清理/释放 runtime。
-    """
+class AbstractExecutorExecutionLifecycleMixin(
+    AbstractExecutorExecutionRuntimeHostMixin,
+    AbstractExecutorExecutionAuditFacadeMixin,
+    AbstractExecutorExecutionAccountControlFacadeMixin,
+    AbstractExecutorExecutionTerminationFacadeMixin,
+):
+    """执行交易生命周期，组合运行时、审计、账户控制和终止能力。"""
 
     def execute(
         self,
