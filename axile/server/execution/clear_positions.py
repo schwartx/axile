@@ -11,6 +11,7 @@ from axile.executor.termination import ExecutionTerminated
 from axile.server.core.log_config import execution_log_context
 from axile.server.db.models.account import AccountContext
 from axile.server.error_details import exception_details
+from axile.server.execution import local_account
 from axile.server.execution.execution_algorithms import resolve_empty_positions_algorithm
 from axile.server.execution.input_persistence import sanitize_execution_input
 from axile.server.execution.notification_assets import load_notification_snapshot
@@ -85,7 +86,7 @@ async def _run_clear_positions(
 
             await promote_intent_to_running(execution_id, cast("int", account.id))
         try:
-            output = await get_worker_backend_manager().empty_positions(
+            output = await (local_account.get() or get_worker_backend_manager()).empty_positions(
                 account=account,
                 empty_kwargs=empty_kwargs,
                 execution_input=execution_input,

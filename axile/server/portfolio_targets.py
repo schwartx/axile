@@ -7,6 +7,7 @@ from typing import cast
 
 from axile.channels.rebalance_signal import SIGNAL_CHANNEL
 from axile.executor.models.portfolio_target import PortfolioTarget
+from axile.server.execution import local_account
 from axile.server.portfolio_function import (
     PortfolioFunctionError,
     _error_from_exception,
@@ -39,7 +40,7 @@ async def calculate_portfolio_for_account(
             ).target
             assert target is not None
             return target
-        return await get_worker_backend_manager().calculate_portfolio(
+        return await (local_account.get() or get_worker_backend_manager()).calculate_portfolio(
             resolved_account,
             code,
             execution_id=execution_id,

@@ -1,0 +1,134 @@
+"""账户子进程。标准输入只用于一次启动凭证和父进程 EOF，不承载业务请求。"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import os
+import sys
+import threading
+from contextlib import contextmanager
+from pathlib import Path
+
+
+@contextmanager
+def _exclusive(database, account_id):
+    # 文件名固定，锁随进程退出由内核释放。不可在释放后删除文件，否则会出现两把锁。
+    path = database.with_name(f".{database.name}.account-{account_id}.lock")
+    with path.open("a+b") as handle:
+        if os.name == "nt":
+            import msvcrt
+
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+
+
+def _parent_eof(loop, lost, done):
+    if os.read(0, 1) == b"" and not done.is_set():
+        loop.call_soon_threadsafe(lost.set)
+        if not done.wait(15):
+            os._exit(125)
+
+
+async def _serve(account_id, handshake, output, lost):
+    import grpc
+
+    from axile.server.account_runtime.account_pb2_grpc import add_AccountServiceServicer_to_server
+    from axile.server.account_runtime.execution import recover_interrupted
+    from axile.server.account_runtime.runtime import AccountRuntime
+    from axile.server.account_runtime.service import AccountService
+    from axile.server.account_runtime.transport import OPTIONS, Authorization
+    from axile.server.connection_state import begin_connection_instance
+    from axile.server.core.db import database_path
+    from axile.server.core.log_config import setup_logging
+    from axile.server.native_store import native_call
+    from axile.server.repositories import get_account_snapshot
+
+    database = Path(database_path()).resolve(strict=True)
+    if str(database) != handshake["database"]:
+        raise RuntimeError("主进程和账户数据库不一致")
+    with _exclusive(database, account_id):
+        setup_logging()
+        from axile.server.app import _load_configured_algorithm_directories, _load_configured_algorithm_modules
+
+        _load_configured_algorithm_directories()
+        _load_configured_algorithm_modules()
+        account = await get_account_snapshot(account_id)
+        binding = begin_connection_instance(account) if account else None
+        if binding is None:
+            raise RuntimeError("无法注册账户实例")
+        await recover_interrupted(account_id)
+        runtime = AccountRuntime(account, binding)
+        service = AccountService(runtime)
+        server = grpc.aio.server(interceptors=[Authorization(handshake["token"])], options=OPTIONS)
+        add_AccountServiceServicer_to_server(service, server)
+        port = server.add_secure_port("127.0.0.1:0", grpc.local_server_credentials())
+        tasks = []
+        try:
+            await server.start()
+            output.write(f"{port} {binding.instance_id}\n")
+            output.close()
+            tasks = [
+                asyncio.create_task(runtime.maintain()),
+                asyncio.create_task(runtime.state.publish(runtime)),
+                asyncio.create_task(service.shutdown.wait()),
+                asyncio.create_task(lost.wait()),
+            ]
+            completed, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            for task in completed:
+                task.result()
+            if lost.is_set() and runtime.execution:
+                from axile.server.account_runtime import account_pb2 as pb
+
+                await service.executions.terminate(
+                    pb.TerminateRequest(
+                        execution_id=runtime.state.progress.execution_id,
+                        reason="主进程已退出",
+                        mode=pb.TerminateRequest.CANCEL_PENDING,
+                    )
+                )
+                if runtime.execution:
+                    await runtime.execution
+        finally:
+            runtime.closing = True
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            await server.stop(2)
+            await native_call(runtime.close)
+
+
+async def _start(account_id, output):
+    handshake = json.loads(sys.stdin.buffer.readline(4096))
+    lost = asyncio.Event()
+    done = threading.Event()
+    threading.Thread(
+        target=_parent_eof,
+        args=(asyncio.get_running_loop(), lost, done),
+        name="account-parent",
+        daemon=True,
+    ).start()
+    try:
+        await _serve(account_id, handshake, output, lost)
+    finally:
+        done.set()
+
+
+def main():
+    """隔离启动通道和所有 SDK 标准输出。"""
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--account-id", type=int, required=True)
+    args = parser.parse_args()
+    with os.fdopen(os.dup(1), "w", encoding="ascii") as output:
+        os.dup2(2, 1)
+        asyncio.run(_start(args.account_id, output))
+
+
+if __name__ == "__main__":
+    main()

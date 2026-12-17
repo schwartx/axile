@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, Literal, cast
 
@@ -76,6 +78,10 @@ class SubmitResult:
     outcome: Literal["created", "coalesced", "skipped_busy"]
     execution_id: str | None
     account_id: int
+
+
+# 独立运行入口只向账户进程派发已入库的 ID，内存槽由实际执行方持有。
+intent_dispatch: ContextVar[Callable[[SubmitResult], None] | None] = ContextVar("intent_dispatch", default=None)
 
 
 def _snapshot(row: dict[str, Any]) -> IntentSnapshot:
@@ -406,7 +412,13 @@ async def submit_intent(
                     raise
     # 上一笔执行可能在本次入队期间退出，新建和合并都需要唤醒。
     if result.outcome in {"created", "coalesced"}:
-        _wake(account_id)
+        dispatch = intent_dispatch.get()
+        if dispatch is None:
+            _wake(account_id)
+        else:
+            assert result.execution_id is not None
+            discard_queued_task(account_id, result.execution_id)
+            dispatch(result)
     return result
 
 

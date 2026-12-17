@@ -28,6 +28,7 @@ from axile.server.core.log_config import execution_log_context
 from axile.server.db.models import Portfolio
 from axile.server.db.models.account import AccountContext, AccountSnapshot
 from axile.server.error_details import exception_details
+from axile.server.execution import local_account
 from axile.server.execution.execution_algorithms import (
     resolve_account_leverages,
     resolve_execution_algorithm_name,
@@ -537,7 +538,7 @@ async def trade(
         closed = await _record_closed_session(account, standard_input, execution_input, execution_id)
         if closed is not None:
             return closed
-        output, normalized_symbol_fields = await get_worker_backend_manager().execute_trade(
+        output, normalized_symbol_fields = await (local_account.get() or get_worker_backend_manager()).execute_trade(
             account=account,
             standard_input_dict=standard_input_dict,
             execution_input=execution_input,

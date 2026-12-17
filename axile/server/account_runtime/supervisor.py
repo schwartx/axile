@@ -1,0 +1,181 @@
+"""按账户复用已认证的本机进程。只管理进程身份、通道和资源寿命。"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import secrets
+import sys
+from contextlib import suppress
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import grpc
+
+from axile.server.account_runtime import account_pb2 as pb
+from axile.server.account_runtime.account_pb2_grpc import AccountServiceStub
+from axile.server.account_runtime.transport import OPTIONS
+from axile.server.connection_state import ConnectionBinding, connection_config_key, end_connection_instance
+from axile.server.core.db import database_path
+from axile.server.repositories import get_account_snapshot
+
+
+@dataclass
+class AccountProcess:
+    """一个已完成握手的实例。退出后不再复用原有 channel。"""
+
+    process: asyncio.subprocess.Process
+    channel: grpc.aio.Channel
+    stub: AccountServiceStub
+    binding: ConnectionBinding
+    streams: list[asyncio.Task] = field(default_factory=list)
+    stopped: asyncio.Task = field(init=False)
+    source: tuple[str, str, str] | None = None
+
+    @property
+    def instance_id(self):
+        """用于拒绝旧实例状态。"""
+        return self.binding.instance_id
+
+    def alive(self):
+        """只表示进程存活，不推断交易就绪。"""
+        return self.process.returncode is None
+
+
+async def _reap(handle):
+    code = await handle.process.wait()
+    for stream in handle.streams:
+        stream.cancel()
+    await asyncio.gather(*handle.streams, return_exceptions=True)
+    await handle.channel.close()
+    handle.process.stdin.close()
+    error = ChildProcessError(f"账户进程异常退出 ({code})") if code else None
+    await asyncio.to_thread(end_connection_instance, handle.binding, str(error or "账户进程已停止"), error)
+
+
+async def _bootstrap(account_id, config_key, process):
+    token = secrets.token_urlsafe(32)
+    hello = {"token": token, "database": str(Path(database_path()).resolve(strict=True))}
+    process.stdin.write(json.dumps(hello).encode() + b"\n")
+    await process.stdin.drain()
+    line = await process.stdout.readline()
+    if not line:
+        raise ChildProcessError("账户进程启动失败，请检查数据库、插件或账户占用")
+    port, instance = line.decode("ascii").split()
+    credentials = grpc.composite_channel_credentials(
+        grpc.local_channel_credentials(), grpc.access_token_call_credentials(token)
+    )
+    channel = grpc.aio.secure_channel(f"127.0.0.1:{int(port)}", credentials, options=OPTIONS)
+    try:
+        stub = AccountServiceStub(channel)
+        response = await stub.Identify(pb.Empty(), timeout=5, wait_for_ready=True)
+        if (response.protocol, response.account_id, response.instance_id, response.config_key) != (
+            1,
+            account_id,
+            instance,
+            config_key,
+        ):
+            raise ChildProcessError("账户启动握手身份不匹配")
+        binding = ConnectionBinding(account_id, config_key, instance, response.manually_disconnected)
+        return AccountProcess(process, channel, stub, binding)
+    except BaseException:
+        await channel.close()
+        raise
+
+
+class AccountSupervisor:
+    """同一账户的创建与退出串行。可达性和交易准入分别由 RPC 和账户判定。"""
+
+    def __init__(self, *streams):
+        self.processes: dict[int, AccountProcess] = {}
+        self._locks = {}
+        self._streams = streams
+        self._closed = False
+
+    def _lock(self, account_id):
+        return self._locks.setdefault(account_id, asyncio.Lock())
+
+    async def get(self, account_id: int) -> AccountProcess:
+        """按需创建，配置变更时先确认旧实例退出。"""
+        async with self._lock(account_id):
+            if self._closed:
+                raise RuntimeError("账户主管已关闭")
+            account = await get_account_snapshot(account_id)
+            current = self.processes.get(account_id)
+            if account is None:
+                await self._stop(account_id)
+                raise LookupError("账户不存在")
+            key = connection_config_key(account.trade_channel, account.account_config)
+            if current and current.alive() and key == current.binding.config_key:
+                return current
+            await self._stop(account_id)
+            return await self._start(account_id, key)
+
+    async def _start(self, account_id, key):
+        process = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-m",
+            "axile.server.account_runtime.process",
+            "--account-id",
+            str(account_id),
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+        )
+        try:
+            async with asyncio.timeout(15):
+                handle = await _bootstrap(account_id, key, process)
+        except BaseException:
+            process.stdin.close()
+            if process.returncode is None:
+                with suppress(ProcessLookupError):
+                    process.kill()
+            await process.wait()
+            raise
+        self.processes[account_id] = handle
+        handle.stopped = asyncio.create_task(_reap(handle))
+        handle.streams.extend(asyncio.create_task(stream(handle)) for stream in self._streams)
+        return handle
+
+    async def stop(self, account_id: int):
+        """有在途任务时由账户拒绝主动关闭。"""
+        async with self._lock(account_id):
+            await self._stop(account_id)
+
+    async def _stop(self, account_id):
+        handle = self.processes.get(account_id)
+        if not handle:
+            return
+        if handle.alive():
+            try:
+                await handle.stub.Shutdown(pb.Empty(), timeout=3)
+            except grpc.aio.AioRpcError:
+                if handle.alive() and not self._closed:
+                    raise
+            for stream in handle.streams:
+                stream.cancel()
+            handle.process.stdin.close()
+        try:
+            await asyncio.wait_for(asyncio.shield(handle.stopped), 20)
+        except TimeoutError:
+            if handle.alive():
+                handle.process.kill()
+            await asyncio.shield(handle.stopped)
+        del self.processes[account_id]
+
+    async def restart(self, account_id: int) -> AccountProcess:
+        """确认回收完成后才能取得新的交易实例。"""
+        await self.stop(account_id)
+        return await self.get(account_id)
+
+    async def shutdown(self):
+        """停止受理，等待所有正在创建或退出的账户回收。"""
+        self._closed = True
+        await asyncio.gather(*(self.stop(key) for key in tuple(self._locks)))
+
+    async def __aenter__(self):
+        """绑定当前 asyncio 循环。"""
+        return self
+
+    async def __aexit__(self, *exc):
+        """回收全部账户。"""
+        await self.shutdown()

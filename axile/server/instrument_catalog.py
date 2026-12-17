@@ -22,7 +22,7 @@ from axile.server.native_store import native_operation_sync
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
 
 
-def restore_signal_specs() -> None:
+def restore_signal_specs(catalog=None) -> None:
     """从已迁移的数据库恢复保存的合约规格。"""
     path = database_path()
     today = clock_now(tz=_SHANGHAI).strftime("%Y%m%d")
@@ -42,7 +42,9 @@ def restore_signal_specs() -> None:
                 {"UnderlyingInstrID": underlying, "ProductID": product},
             )
 
-    get_worker_backend_manager().instrument_catalog.configure_signal_specs(specs(), partial(_save, path))
+    if catalog is None:
+        catalog = get_worker_backend_manager().instrument_catalog
+    catalog.configure_signal_specs(specs(), partial(_save, path))
 
 
 def _save(path: str, rows: list[Instrument], source: str) -> dict[str, Any] | None:

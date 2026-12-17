@@ -138,13 +138,15 @@ async def _reconcile_locked(
     account_id: int,
     sched: Scheduler,
     mode: Literal["startup", "day", "night"] | None = None,
+    *,
+    prepare=None,
 ) -> dict[str, Any]:
     """锁内收敛最新目标；外部调用前关闭事务，回写仅影响对应 revision。"""
     while True:
         target = await _begin_attempt(account_id, scheduled=mode is not None)
         try:
             await _apply_account_job(sched, target.account, target.portfolio_id)
-            status, error = await _prepare_runtime_target(target, mode)
+            status, error = await (prepare or _prepare_runtime_target)(target, mode)
         except Exception as exc:  # noqa: BLE001 - 外部状态失败不能回滚账户真源
             status = "failed"
             error = _runtime_error_text(exc)

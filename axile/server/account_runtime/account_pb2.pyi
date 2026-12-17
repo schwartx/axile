@@ -1,0 +1,521 @@
+from google.protobuf.internal import containers as _containers
+from google.protobuf.internal import enum_type_wrapper as _enum_type_wrapper
+from google.protobuf import descriptor as _descriptor
+from google.protobuf import message as _message
+from typing import ClassVar as _ClassVar, Iterable as _Iterable, Mapping as _Mapping, Optional as _Optional, Union as _Union
+
+DESCRIPTOR: _descriptor.FileDescriptor
+
+class Empty(_message.Message):
+    __slots__ = ()
+    def __init__(self) -> None: ...
+
+class Identity(_message.Message):
+    __slots__ = ("protocol", "account_id", "instance_id", "config_key", "manually_disconnected")
+    PROTOCOL_FIELD_NUMBER: _ClassVar[int]
+    ACCOUNT_ID_FIELD_NUMBER: _ClassVar[int]
+    INSTANCE_ID_FIELD_NUMBER: _ClassVar[int]
+    CONFIG_KEY_FIELD_NUMBER: _ClassVar[int]
+    MANUALLY_DISCONNECTED_FIELD_NUMBER: _ClassVar[int]
+    protocol: int
+    account_id: int
+    instance_id: str
+    config_key: str
+    manually_disconnected: bool
+    def __init__(self, protocol: _Optional[int] = ..., account_id: _Optional[int] = ..., instance_id: _Optional[str] = ..., config_key: _Optional[str] = ..., manually_disconnected: bool = ...) -> None: ...
+
+class ConnectRequest(_message.Message):
+    __slots__ = ("force", "expected_trading_day")
+    FORCE_FIELD_NUMBER: _ClassVar[int]
+    EXPECTED_TRADING_DAY_FIELD_NUMBER: _ClassVar[int]
+    force: bool
+    expected_trading_day: str
+    def __init__(self, force: bool = ..., expected_trading_day: _Optional[str] = ...) -> None: ...
+
+class Connection(_message.Message):
+    __slots__ = ("status", "trading_day", "ready", "manually_disconnected", "needs_reconciliation", "sequence", "snapshot_json", "sampled_at_ms")
+    STATUS_FIELD_NUMBER: _ClassVar[int]
+    TRADING_DAY_FIELD_NUMBER: _ClassVar[int]
+    READY_FIELD_NUMBER: _ClassVar[int]
+    MANUALLY_DISCONNECTED_FIELD_NUMBER: _ClassVar[int]
+    NEEDS_RECONCILIATION_FIELD_NUMBER: _ClassVar[int]
+    SEQUENCE_FIELD_NUMBER: _ClassVar[int]
+    SNAPSHOT_JSON_FIELD_NUMBER: _ClassVar[int]
+    SAMPLED_AT_MS_FIELD_NUMBER: _ClassVar[int]
+    status: str
+    trading_day: str
+    ready: bool
+    manually_disconnected: bool
+    needs_reconciliation: bool
+    sequence: int
+    snapshot_json: bytes
+    sampled_at_ms: int
+    def __init__(self, status: _Optional[str] = ..., trading_day: _Optional[str] = ..., ready: bool = ..., manually_disconnected: bool = ..., needs_reconciliation: bool = ..., sequence: _Optional[int] = ..., snapshot_json: _Optional[bytes] = ..., sampled_at_ms: _Optional[int] = ...) -> None: ...
+
+class Execution(_message.Message):
+    __slots__ = ("execution_id",)
+    EXECUTION_ID_FIELD_NUMBER: _ClassVar[int]
+    execution_id: str
+    def __init__(self, execution_id: _Optional[str] = ...) -> None: ...
+
+class Accepted(_message.Message):
+    __slots__ = ("execution_id", "status")
+    EXECUTION_ID_FIELD_NUMBER: _ClassVar[int]
+    STATUS_FIELD_NUMBER: _ClassVar[int]
+    execution_id: str
+    status: str
+    def __init__(self, execution_id: _Optional[str] = ..., status: _Optional[str] = ...) -> None: ...
+
+class ExecutionResult(_message.Message):
+    __slots__ = ("execution_id", "status", "record_id", "status_json")
+    EXECUTION_ID_FIELD_NUMBER: _ClassVar[int]
+    STATUS_FIELD_NUMBER: _ClassVar[int]
+    RECORD_ID_FIELD_NUMBER: _ClassVar[int]
+    STATUS_JSON_FIELD_NUMBER: _ClassVar[int]
+    execution_id: str
+    status: str
+    record_id: int
+    status_json: bytes
+    def __init__(self, execution_id: _Optional[str] = ..., status: _Optional[str] = ..., record_id: _Optional[int] = ..., status_json: _Optional[bytes] = ...) -> None: ...
+
+class TerminateRequest(_message.Message):
+    __slots__ = ("mode", "reason", "execution_id")
+    class Mode(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+        __slots__ = ()
+        GRACEFUL: _ClassVar[TerminateRequest.Mode]
+        CANCEL_PENDING: _ClassVar[TerminateRequest.Mode]
+    GRACEFUL: TerminateRequest.Mode
+    CANCEL_PENDING: TerminateRequest.Mode
+    MODE_FIELD_NUMBER: _ClassVar[int]
+    REASON_FIELD_NUMBER: _ClassVar[int]
+    EXECUTION_ID_FIELD_NUMBER: _ClassVar[int]
+    mode: TerminateRequest.Mode
+    reason: str
+    execution_id: str
+    def __init__(self, mode: _Optional[_Union[TerminateRequest.Mode, str]] = ..., reason: _Optional[str] = ..., execution_id: _Optional[str] = ...) -> None: ...
+
+class Termination(_message.Message):
+    __slots__ = ("execution_id", "status", "supplements_cancelled")
+    EXECUTION_ID_FIELD_NUMBER: _ClassVar[int]
+    STATUS_FIELD_NUMBER: _ClassVar[int]
+    SUPPLEMENTS_CANCELLED_FIELD_NUMBER: _ClassVar[int]
+    execution_id: str
+    status: str
+    supplements_cancelled: bool
+    def __init__(self, execution_id: _Optional[str] = ..., status: _Optional[str] = ..., supplements_cancelled: bool = ...) -> None: ...
+
+class Assets(_message.Message):
+    __slots__ = ("total_asset", "available_cash", "market_value", "currency", "update_time", "source", "assets_json")
+    TOTAL_ASSET_FIELD_NUMBER: _ClassVar[int]
+    AVAILABLE_CASH_FIELD_NUMBER: _ClassVar[int]
+    MARKET_VALUE_FIELD_NUMBER: _ClassVar[int]
+    CURRENCY_FIELD_NUMBER: _ClassVar[int]
+    UPDATE_TIME_FIELD_NUMBER: _ClassVar[int]
+    SOURCE_FIELD_NUMBER: _ClassVar[int]
+    ASSETS_JSON_FIELD_NUMBER: _ClassVar[int]
+    total_asset: float
+    available_cash: float
+    market_value: float
+    currency: str
+    update_time: str
+    source: str
+    assets_json: bytes
+    def __init__(self, total_asset: _Optional[float] = ..., available_cash: _Optional[float] = ..., market_value: _Optional[float] = ..., currency: _Optional[str] = ..., update_time: _Optional[str] = ..., source: _Optional[str] = ..., assets_json: _Optional[bytes] = ...) -> None: ...
+
+class StatementDate(_message.Message):
+    __slots__ = ("day",)
+    DAY_FIELD_NUMBER: _ClassVar[int]
+    day: str
+    def __init__(self, day: _Optional[str] = ...) -> None: ...
+
+class CashFlow(_message.Message):
+    __slots__ = ("external_id", "direction", "amount", "occurred_at", "note", "cancelled")
+    EXTERNAL_ID_FIELD_NUMBER: _ClassVar[int]
+    DIRECTION_FIELD_NUMBER: _ClassVar[int]
+    AMOUNT_FIELD_NUMBER: _ClassVar[int]
+    OCCURRED_AT_FIELD_NUMBER: _ClassVar[int]
+    NOTE_FIELD_NUMBER: _ClassVar[int]
+    CANCELLED_FIELD_NUMBER: _ClassVar[int]
+    external_id: str
+    direction: str
+    amount: float
+    occurred_at: str
+    note: str
+    cancelled: bool
+    def __init__(self, external_id: _Optional[str] = ..., direction: _Optional[str] = ..., amount: _Optional[float] = ..., occurred_at: _Optional[str] = ..., note: _Optional[str] = ..., cancelled: bool = ...) -> None: ...
+
+class CashFlows(_message.Message):
+    __slots__ = ("rows",)
+    ROWS_FIELD_NUMBER: _ClassVar[int]
+    rows: _containers.RepeatedCompositeFieldContainer[CashFlow]
+    def __init__(self, rows: _Optional[_Iterable[_Union[CashFlow, _Mapping]]] = ...) -> None: ...
+
+class Income(_message.Message):
+    __slots__ = ("external_id", "kind", "category", "amount", "currency", "occurred_at", "symbol", "trade_id")
+    EXTERNAL_ID_FIELD_NUMBER: _ClassVar[int]
+    KIND_FIELD_NUMBER: _ClassVar[int]
+    CATEGORY_FIELD_NUMBER: _ClassVar[int]
+    AMOUNT_FIELD_NUMBER: _ClassVar[int]
+    CURRENCY_FIELD_NUMBER: _ClassVar[int]
+    OCCURRED_AT_FIELD_NUMBER: _ClassVar[int]
+    SYMBOL_FIELD_NUMBER: _ClassVar[int]
+    TRADE_ID_FIELD_NUMBER: _ClassVar[int]
+    external_id: str
+    kind: str
+    category: str
+    amount: float
+    currency: str
+    occurred_at: str
+    symbol: str
+    trade_id: str
+    def __init__(self, external_id: _Optional[str] = ..., kind: _Optional[str] = ..., category: _Optional[str] = ..., amount: _Optional[float] = ..., currency: _Optional[str] = ..., occurred_at: _Optional[str] = ..., symbol: _Optional[str] = ..., trade_id: _Optional[str] = ...) -> None: ...
+
+class IncomeStatement(_message.Message):
+    __slots__ = ("rows",)
+    ROWS_FIELD_NUMBER: _ClassVar[int]
+    rows: _containers.RepeatedCompositeFieldContainer[Income]
+    def __init__(self, rows: _Optional[_Iterable[_Union[Income, _Mapping]]] = ...) -> None: ...
+
+class OrderKey(_message.Message):
+    __slots__ = ("symbol", "order_id")
+    SYMBOL_FIELD_NUMBER: _ClassVar[int]
+    ORDER_ID_FIELD_NUMBER: _ClassVar[int]
+    symbol: str
+    order_id: str
+    def __init__(self, symbol: _Optional[str] = ..., order_id: _Optional[str] = ...) -> None: ...
+
+class OrdersRequest(_message.Message):
+    __slots__ = ("read", "tracked")
+    class Read(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+        __slots__ = ()
+        REFRESH: _ClassVar[OrdersRequest.Read]
+        VERIFY: _ClassVar[OrdersRequest.Read]
+        SNAPSHOT: _ClassVar[OrdersRequest.Read]
+    REFRESH: OrdersRequest.Read
+    VERIFY: OrdersRequest.Read
+    SNAPSHOT: OrdersRequest.Read
+    READ_FIELD_NUMBER: _ClassVar[int]
+    TRACKED_FIELD_NUMBER: _ClassVar[int]
+    read: OrdersRequest.Read
+    tracked: _containers.RepeatedCompositeFieldContainer[OrderKey]
+    def __init__(self, read: _Optional[_Union[OrdersRequest.Read, str]] = ..., tracked: _Optional[_Iterable[_Union[OrderKey, _Mapping]]] = ...) -> None: ...
+
+class Orders(_message.Message):
+    __slots__ = ("instance_id", "generation", "version", "complete", "error", "sampled_at", "active_json", "resolved_json", "cancel_failures_json")
+    INSTANCE_ID_FIELD_NUMBER: _ClassVar[int]
+    GENERATION_FIELD_NUMBER: _ClassVar[int]
+    VERSION_FIELD_NUMBER: _ClassVar[int]
+    COMPLETE_FIELD_NUMBER: _ClassVar[int]
+    ERROR_FIELD_NUMBER: _ClassVar[int]
+    SAMPLED_AT_FIELD_NUMBER: _ClassVar[int]
+    ACTIVE_JSON_FIELD_NUMBER: _ClassVar[int]
+    RESOLVED_JSON_FIELD_NUMBER: _ClassVar[int]
+    CANCEL_FAILURES_JSON_FIELD_NUMBER: _ClassVar[int]
+    instance_id: str
+    generation: int
+    version: int
+    complete: bool
+    error: str
+    sampled_at: str
+    active_json: _containers.RepeatedScalarFieldContainer[bytes]
+    resolved_json: _containers.RepeatedScalarFieldContainer[bytes]
+    cancel_failures_json: _containers.RepeatedScalarFieldContainer[bytes]
+    def __init__(self, instance_id: _Optional[str] = ..., generation: _Optional[int] = ..., version: _Optional[int] = ..., complete: bool = ..., error: _Optional[str] = ..., sampled_at: _Optional[str] = ..., active_json: _Optional[_Iterable[bytes]] = ..., resolved_json: _Optional[_Iterable[bytes]] = ..., cancel_failures_json: _Optional[_Iterable[bytes]] = ...) -> None: ...
+
+class CancelRequest(_message.Message):
+    __slots__ = ("order", "instance_id", "command_id")
+    ORDER_FIELD_NUMBER: _ClassVar[int]
+    INSTANCE_ID_FIELD_NUMBER: _ClassVar[int]
+    COMMAND_ID_FIELD_NUMBER: _ClassVar[int]
+    order: OrderKey
+    instance_id: str
+    command_id: str
+    def __init__(self, order: _Optional[_Union[OrderKey, _Mapping]] = ..., instance_id: _Optional[str] = ..., command_id: _Optional[str] = ...) -> None: ...
+
+class Cancellation(_message.Message):
+    __slots__ = ("command_id", "state", "message", "order_json")
+    COMMAND_ID_FIELD_NUMBER: _ClassVar[int]
+    STATE_FIELD_NUMBER: _ClassVar[int]
+    MESSAGE_FIELD_NUMBER: _ClassVar[int]
+    ORDER_JSON_FIELD_NUMBER: _ClassVar[int]
+    command_id: str
+    state: str
+    message: str
+    order_json: bytes
+    def __init__(self, command_id: _Optional[str] = ..., state: _Optional[str] = ..., message: _Optional[str] = ..., order_json: _Optional[bytes] = ...) -> None: ...
+
+class ActivityRequest(_message.Message):
+    __slots__ = ("symbol", "refresh", "limit")
+    SYMBOL_FIELD_NUMBER: _ClassVar[int]
+    REFRESH_FIELD_NUMBER: _ClassVar[int]
+    LIMIT_FIELD_NUMBER: _ClassVar[int]
+    symbol: str
+    refresh: bool
+    limit: int
+    def __init__(self, symbol: _Optional[str] = ..., refresh: bool = ..., limit: _Optional[int] = ...) -> None: ...
+
+class Activity(_message.Message):
+    __slots__ = ("channel", "sampled_at", "truncated", "activity_json")
+    CHANNEL_FIELD_NUMBER: _ClassVar[int]
+    SAMPLED_AT_FIELD_NUMBER: _ClassVar[int]
+    TRUNCATED_FIELD_NUMBER: _ClassVar[int]
+    ACTIVITY_JSON_FIELD_NUMBER: _ClassVar[int]
+    channel: str
+    sampled_at: str
+    truncated: bool
+    activity_json: bytes
+    def __init__(self, channel: _Optional[str] = ..., sampled_at: _Optional[str] = ..., truncated: bool = ..., activity_json: _Optional[bytes] = ...) -> None: ...
+
+class Trades(_message.Message):
+    __slots__ = ("trades_json",)
+    TRADES_JSON_FIELD_NUMBER: _ClassVar[int]
+    trades_json: _containers.RepeatedScalarFieldContainer[bytes]
+    def __init__(self, trades_json: _Optional[_Iterable[bytes]] = ...) -> None: ...
+
+class PortfolioRequest(_message.Message):
+    __slots__ = ("portfolio_id", "long_leverage", "short_leverage", "trial", "capture_output")
+    PORTFOLIO_ID_FIELD_NUMBER: _ClassVar[int]
+    LONG_LEVERAGE_FIELD_NUMBER: _ClassVar[int]
+    SHORT_LEVERAGE_FIELD_NUMBER: _ClassVar[int]
+    TRIAL_FIELD_NUMBER: _ClassVar[int]
+    CAPTURE_OUTPUT_FIELD_NUMBER: _ClassVar[int]
+    portfolio_id: int
+    long_leverage: float
+    short_leverage: float
+    trial: bool
+    capture_output: bool
+    def __init__(self, portfolio_id: _Optional[int] = ..., long_leverage: _Optional[float] = ..., short_leverage: _Optional[float] = ..., trial: bool = ..., capture_output: bool = ...) -> None: ...
+
+class Portfolio(_message.Message):
+    __slots__ = ("mode", "targets", "closed_symbols", "reference_quotes_json", "output")
+    class TargetsEntry(_message.Message):
+        __slots__ = ("key", "value")
+        KEY_FIELD_NUMBER: _ClassVar[int]
+        VALUE_FIELD_NUMBER: _ClassVar[int]
+        key: str
+        value: float
+        def __init__(self, key: _Optional[str] = ..., value: _Optional[float] = ...) -> None: ...
+    class OutputEntry(_message.Message):
+        __slots__ = ("key", "value")
+        KEY_FIELD_NUMBER: _ClassVar[int]
+        VALUE_FIELD_NUMBER: _ClassVar[int]
+        key: str
+        value: str
+        def __init__(self, key: _Optional[str] = ..., value: _Optional[str] = ...) -> None: ...
+    MODE_FIELD_NUMBER: _ClassVar[int]
+    TARGETS_FIELD_NUMBER: _ClassVar[int]
+    CLOSED_SYMBOLS_FIELD_NUMBER: _ClassVar[int]
+    REFERENCE_QUOTES_JSON_FIELD_NUMBER: _ClassVar[int]
+    OUTPUT_FIELD_NUMBER: _ClassVar[int]
+    mode: str
+    targets: _containers.ScalarMap[str, float]
+    closed_symbols: _containers.RepeatedScalarFieldContainer[str]
+    reference_quotes_json: bytes
+    output: _containers.ScalarMap[str, str]
+    def __init__(self, mode: _Optional[str] = ..., targets: _Optional[_Mapping[str, float]] = ..., closed_symbols: _Optional[_Iterable[str]] = ..., reference_quotes_json: _Optional[bytes] = ..., output: _Optional[_Mapping[str, str]] = ...) -> None: ...
+
+class Symbol(_message.Message):
+    __slots__ = ("symbol",)
+    SYMBOL_FIELD_NUMBER: _ClassVar[int]
+    symbol: str
+    def __init__(self, symbol: _Optional[str] = ...) -> None: ...
+
+class Symbols(_message.Message):
+    __slots__ = ("symbols",)
+    SYMBOLS_FIELD_NUMBER: _ClassVar[int]
+    symbols: _containers.RepeatedScalarFieldContainer[str]
+    def __init__(self, symbols: _Optional[_Iterable[str]] = ...) -> None: ...
+
+class Rates(_message.Message):
+    __slots__ = ("rates_json",)
+    RATES_JSON_FIELD_NUMBER: _ClassVar[int]
+    rates_json: bytes
+    def __init__(self, rates_json: _Optional[bytes] = ...) -> None: ...
+
+class Settlement(_message.Message):
+    __slots__ = ("statement_json",)
+    STATEMENT_JSON_FIELD_NUMBER: _ClassVar[int]
+    statement_json: bytes
+    def __init__(self, statement_json: _Optional[bytes] = ...) -> None: ...
+
+class Quotes(_message.Message):
+    __slots__ = ("quotes_json",)
+    class QuotesJsonEntry(_message.Message):
+        __slots__ = ("key", "value")
+        KEY_FIELD_NUMBER: _ClassVar[int]
+        VALUE_FIELD_NUMBER: _ClassVar[int]
+        key: str
+        value: bytes
+        def __init__(self, key: _Optional[str] = ..., value: _Optional[bytes] = ...) -> None: ...
+    QUOTES_JSON_FIELD_NUMBER: _ClassVar[int]
+    quotes_json: _containers.ScalarMap[str, bytes]
+    def __init__(self, quotes_json: _Optional[_Mapping[str, bytes]] = ...) -> None: ...
+
+class Instrument(_message.Message):
+    __slots__ = ("exchange", "symbol", "kind", "multiplier", "tick", "expiry", "extra_json")
+    EXCHANGE_FIELD_NUMBER: _ClassVar[int]
+    SYMBOL_FIELD_NUMBER: _ClassVar[int]
+    KIND_FIELD_NUMBER: _ClassVar[int]
+    MULTIPLIER_FIELD_NUMBER: _ClassVar[int]
+    TICK_FIELD_NUMBER: _ClassVar[int]
+    EXPIRY_FIELD_NUMBER: _ClassVar[int]
+    EXTRA_JSON_FIELD_NUMBER: _ClassVar[int]
+    exchange: str
+    symbol: str
+    kind: str
+    multiplier: float
+    tick: float
+    expiry: str
+    extra_json: bytes
+    def __init__(self, exchange: _Optional[str] = ..., symbol: _Optional[str] = ..., kind: _Optional[str] = ..., multiplier: _Optional[float] = ..., tick: _Optional[float] = ..., expiry: _Optional[str] = ..., extra_json: _Optional[bytes] = ...) -> None: ...
+
+class InstrumentsRequest(_message.Message):
+    __slots__ = ("source_epoch", "symbols", "full")
+    SOURCE_EPOCH_FIELD_NUMBER: _ClassVar[int]
+    SYMBOLS_FIELD_NUMBER: _ClassVar[int]
+    FULL_FIELD_NUMBER: _ClassVar[int]
+    source_epoch: str
+    symbols: _containers.RepeatedScalarFieldContainer[str]
+    full: bool
+    def __init__(self, source_epoch: _Optional[str] = ..., symbols: _Optional[_Iterable[str]] = ..., full: bool = ...) -> None: ...
+
+class Instruments(_message.Message):
+    __slots__ = ("rows",)
+    ROWS_FIELD_NUMBER: _ClassVar[int]
+    rows: _containers.RepeatedCompositeFieldContainer[Instrument]
+    def __init__(self, rows: _Optional[_Iterable[_Union[Instrument, _Mapping]]] = ...) -> None: ...
+
+class CatalogDemand(_message.Message):
+    __slots__ = ("source_epoch", "channel", "enabled", "last_execution", "symbols", "require_specs", "cache_only", "timeout")
+    SOURCE_EPOCH_FIELD_NUMBER: _ClassVar[int]
+    CHANNEL_FIELD_NUMBER: _ClassVar[int]
+    ENABLED_FIELD_NUMBER: _ClassVar[int]
+    LAST_EXECUTION_FIELD_NUMBER: _ClassVar[int]
+    SYMBOLS_FIELD_NUMBER: _ClassVar[int]
+    REQUIRE_SPECS_FIELD_NUMBER: _ClassVar[int]
+    CACHE_ONLY_FIELD_NUMBER: _ClassVar[int]
+    TIMEOUT_FIELD_NUMBER: _ClassVar[int]
+    source_epoch: str
+    channel: str
+    enabled: bool
+    last_execution: str
+    symbols: _containers.RepeatedScalarFieldContainer[str]
+    require_specs: bool
+    cache_only: bool
+    timeout: float
+    def __init__(self, source_epoch: _Optional[str] = ..., channel: _Optional[str] = ..., enabled: bool = ..., last_execution: _Optional[str] = ..., symbols: _Optional[_Iterable[str]] = ..., require_specs: bool = ..., cache_only: bool = ..., timeout: _Optional[float] = ...) -> None: ...
+
+class CatalogReply(_message.Message):
+    __slots__ = ("rows", "waited_for_fill", "error", "reason_code", "causes_json")
+    class RowsEntry(_message.Message):
+        __slots__ = ("key", "value")
+        KEY_FIELD_NUMBER: _ClassVar[int]
+        VALUE_FIELD_NUMBER: _ClassVar[int]
+        key: str
+        value: Instrument
+        def __init__(self, key: _Optional[str] = ..., value: _Optional[_Union[Instrument, _Mapping]] = ...) -> None: ...
+    ROWS_FIELD_NUMBER: _ClassVar[int]
+    WAITED_FOR_FILL_FIELD_NUMBER: _ClassVar[int]
+    ERROR_FIELD_NUMBER: _ClassVar[int]
+    REASON_CODE_FIELD_NUMBER: _ClassVar[int]
+    CAUSES_JSON_FIELD_NUMBER: _ClassVar[int]
+    rows: _containers.MessageMap[str, Instrument]
+    waited_for_fill: bool
+    error: str
+    reason_code: str
+    causes_json: bytes
+    def __init__(self, rows: _Optional[_Mapping[str, Instrument]] = ..., waited_for_fill: bool = ..., error: _Optional[str] = ..., reason_code: _Optional[str] = ..., causes_json: _Optional[bytes] = ...) -> None: ...
+
+class ReplayStatus(_message.Message):
+    __slots__ = ("desired", "state", "config_version", "effective_version", "recording_id", "error", "reason")
+    DESIRED_FIELD_NUMBER: _ClassVar[int]
+    STATE_FIELD_NUMBER: _ClassVar[int]
+    CONFIG_VERSION_FIELD_NUMBER: _ClassVar[int]
+    EFFECTIVE_VERSION_FIELD_NUMBER: _ClassVar[int]
+    RECORDING_ID_FIELD_NUMBER: _ClassVar[int]
+    ERROR_FIELD_NUMBER: _ClassVar[int]
+    REASON_FIELD_NUMBER: _ClassVar[int]
+    desired: bool
+    state: str
+    config_version: int
+    effective_version: int
+    recording_id: str
+    error: str
+    reason: str
+    def __init__(self, desired: bool = ..., state: _Optional[str] = ..., config_version: _Optional[int] = ..., effective_version: _Optional[int] = ..., recording_id: _Optional[str] = ..., error: _Optional[str] = ..., reason: _Optional[str] = ...) -> None: ...
+
+class WatchRequest(_message.Message):
+    __slots__ = ("equity",)
+    EQUITY_FIELD_NUMBER: _ClassVar[int]
+    equity: bool
+    def __init__(self, equity: bool = ...) -> None: ...
+
+class Progress(_message.Message):
+    __slots__ = ("execution_id", "phase", "changed_at", "sampled_at_ms", "status", "kind", "pending_execution_id", "pending_kind")
+    EXECUTION_ID_FIELD_NUMBER: _ClassVar[int]
+    PHASE_FIELD_NUMBER: _ClassVar[int]
+    CHANGED_AT_FIELD_NUMBER: _ClassVar[int]
+    SAMPLED_AT_MS_FIELD_NUMBER: _ClassVar[int]
+    STATUS_FIELD_NUMBER: _ClassVar[int]
+    KIND_FIELD_NUMBER: _ClassVar[int]
+    PENDING_EXECUTION_ID_FIELD_NUMBER: _ClassVar[int]
+    PENDING_KIND_FIELD_NUMBER: _ClassVar[int]
+    execution_id: str
+    phase: str
+    changed_at: str
+    sampled_at_ms: int
+    status: str
+    kind: str
+    pending_execution_id: str
+    pending_kind: str
+    def __init__(self, execution_id: _Optional[str] = ..., phase: _Optional[str] = ..., changed_at: _Optional[str] = ..., sampled_at_ms: _Optional[int] = ..., status: _Optional[str] = ..., kind: _Optional[str] = ..., pending_execution_id: _Optional[str] = ..., pending_kind: _Optional[str] = ...) -> None: ...
+
+class OrderUpdate(_message.Message):
+    __slots__ = ("sampled_at_ms", "generation", "version", "snapshot", "unavailable")
+    SAMPLED_AT_MS_FIELD_NUMBER: _ClassVar[int]
+    GENERATION_FIELD_NUMBER: _ClassVar[int]
+    VERSION_FIELD_NUMBER: _ClassVar[int]
+    SNAPSHOT_FIELD_NUMBER: _ClassVar[int]
+    UNAVAILABLE_FIELD_NUMBER: _ClassVar[int]
+    sampled_at_ms: int
+    generation: int
+    version: int
+    snapshot: Orders
+    unavailable: bool
+    def __init__(self, sampled_at_ms: _Optional[int] = ..., generation: _Optional[int] = ..., version: _Optional[int] = ..., snapshot: _Optional[_Union[Orders, _Mapping]] = ..., unavailable: bool = ...) -> None: ...
+
+class Equity(_message.Message):
+    __slots__ = ("sampled_at_ms", "estimate_json")
+    SAMPLED_AT_MS_FIELD_NUMBER: _ClassVar[int]
+    ESTIMATE_JSON_FIELD_NUMBER: _ClassVar[int]
+    sampled_at_ms: int
+    estimate_json: bytes
+    def __init__(self, sampled_at_ms: _Optional[int] = ..., estimate_json: _Optional[bytes] = ...) -> None: ...
+
+class Quota(_message.Message):
+    __slots__ = ("sampled_at_ms", "control_json")
+    SAMPLED_AT_MS_FIELD_NUMBER: _ClassVar[int]
+    CONTROL_JSON_FIELD_NUMBER: _ClassVar[int]
+    sampled_at_ms: int
+    control_json: bytes
+    def __init__(self, sampled_at_ms: _Optional[int] = ..., control_json: _Optional[bytes] = ...) -> None: ...
+
+class AccountUpdate(_message.Message):
+    __slots__ = ("instance_id", "revision", "reset", "connection", "execution", "orders", "equity", "quota")
+    INSTANCE_ID_FIELD_NUMBER: _ClassVar[int]
+    REVISION_FIELD_NUMBER: _ClassVar[int]
+    RESET_FIELD_NUMBER: _ClassVar[int]
+    CONNECTION_FIELD_NUMBER: _ClassVar[int]
+    EXECUTION_FIELD_NUMBER: _ClassVar[int]
+    ORDERS_FIELD_NUMBER: _ClassVar[int]
+    EQUITY_FIELD_NUMBER: _ClassVar[int]
+    QUOTA_FIELD_NUMBER: _ClassVar[int]
+    instance_id: str
+    revision: int
+    reset: bool
+    connection: Connection
+    execution: Progress
+    orders: OrderUpdate
+    equity: Equity
+    quota: Quota
+    def __init__(self, instance_id: _Optional[str] = ..., revision: _Optional[int] = ..., reset: bool = ..., connection: _Optional[_Union[Connection, _Mapping]] = ..., execution: _Optional[_Union[Progress, _Mapping]] = ..., orders: _Optional[_Union[OrderUpdate, _Mapping]] = ..., equity: _Optional[_Union[Equity, _Mapping]] = ..., quota: _Optional[_Union[Quota, _Mapping]] = ...) -> None: ...

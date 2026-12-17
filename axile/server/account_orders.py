@@ -19,6 +19,7 @@ from axile.server.account_assets import reconcile_account_assets
 from axile.server.connection_state import connection_config_key
 from axile.server.db.models.account import AccountContext
 from axile.server.db.models.account_order import OrderCancelRequest
+from axile.server.execution import local_account
 from axile.server.execution.registry import get_running_execution_id
 from axile.server.native_store import native_operation
 
@@ -62,7 +63,7 @@ def _state(account: AccountContext) -> _OrdersState:
 async def _command(account: AccountContext, payload: dict[str, Any]) -> dict[str, Any]:
     from axile.server.execution.worker_backend.manager import get_worker_backend_manager
 
-    return await get_worker_backend_manager().order_command(account, payload)
+    return await (local_account.get() or get_worker_backend_manager()).order_command(account, payload)
 
 
 async def query_repair_trades(account: AccountContext) -> list[dict]:
