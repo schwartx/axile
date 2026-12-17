@@ -5,6 +5,8 @@ mod progress;
 mod results;
 mod stop;
 mod targets;
+use crate::reports::Gap;
+pub use progress::Sweep;
 pub use stop::{Cancellation, Cleanup};
 
 use crate::execution::{same, Positions};

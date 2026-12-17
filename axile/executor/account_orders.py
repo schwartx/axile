@@ -46,6 +46,8 @@ class LedgerAdapter:
         self.activity = ActivityAdapter(self.ledger)
         self._wake_execution = wake_execution
         self.on_change: Callable[[], None] | None = None
+        self.on_audit: Callable[[list[tuple[Order, Any]]], None] | None = None
+        self.on_reconciled: Callable[[Order], None] | None = None
         self.on_order_snapshot: Callable[[list[Order]], None] | None = None
 
     @property
@@ -92,6 +94,14 @@ class LedgerAdapter:
         if (notify := self.on_change) is not None:
             notify()
 
+    def deliver(self, effects: tuple[bool | None, list[tuple[Order, Any]] | None]) -> None:
+        """只交付账本已领取的审计任务和已发生的状态变化。"""
+        wake, tasks = effects
+        if tasks and self.on_audit is not None:
+            self.on_audit(tasks)
+        if wake is not None:
+            self.notify(wake)
+
     def invalidate(self, message: str) -> None:
         """标记委托快照需要重新同步。"""
         self.ledger.invalidate_orders(message)
@@ -112,15 +122,15 @@ class LedgerAdapter:
         *,
         cash_stock: bool,
         require_close_split: bool,
+        order: Order | None = None,
     ) -> bool:
         """提交单笔成交，仅首次交付时返回真。"""
-        delivered, interrupted = self.ledger.record_trade(
+        delivered, effects = self.ledger.record_trade(
             trade,
-            unit,
-            cash_stock,
-            require_close_split,
+            (unit, cash_stock, require_close_split),
+            (order, clock_now_iso(tz=UTC)) if order is not None else None,
         )
-        self.notify(interrupted)
+        self.deliver(effects)
         return delivered
 
     def remember_assets(
@@ -198,7 +208,7 @@ class LedgerAdapter:
 
     def submitted(self, symbol: str, token: int | None, order: Order) -> None:
         """将发送回执绑定到本轮预留。"""
-        self.ledger.submitted(symbol, token, order, clock_now_iso(tz=UTC))
+        self.deliver(self.ledger.submitted(symbol, token, order, clock_now_iso(tz=UTC)))
 
     def apply(
         self,
@@ -209,9 +219,23 @@ class LedgerAdapter:
         watermark: int | None = None,
     ) -> bool:
         """提交一条回报，返回账本是否采纳。"""
-        accepted, interrupted = self.ledger.report(order, closing, queried, clock_now_iso(tz=UTC), watermark)
-        self.notify(interrupted)
+        accepted, effects = self.ledger.report(order, closing, queried, clock_now_iso(tz=UTC), watermark)
+        self.deliver(effects)
         return accepted
+
+    def confirm(
+        self, key: tuple[str, str], report: Order | None, watermark: int, *, project: bool
+    ) -> tuple[Order | None, bool]:
+        """合并查询事实，调用方仅在对外查询或交付渠道回执时需要订单对象。"""
+        accepted, terminal, repair, effects = self.ledger.confirm_order(
+            key, report, watermark, clock_now_iso(tz=UTC), project or self.on_reconciled is not None
+        )
+        if accepted and report is not None and self.on_order_snapshot is not None:
+            self.on_order_snapshot([report])
+        self.deliver(effects)
+        if terminal is not None and self.on_reconciled is not None:
+            self.on_reconciled(terminal)
+        return terminal, repair
 
     def replace(
         self,
@@ -222,12 +246,10 @@ class LedgerAdapter:
         symbol: str | None = None,
     ) -> list[int]:
         """按查询起始版本合并委托，交付已采纳行的下标。"""
-        interrupted, accepted = self.ledger.reconcile_orders(
-            orders, watermark, drop_missing, symbol, clock_now_iso(tz=UTC)
-        )
-        self.notify(interrupted)
+        accepted, effects = self.ledger.reconcile_orders(orders, watermark, drop_missing, symbol, clock_now_iso(tz=UTC))
         if self.on_order_snapshot is not None:
             self.on_order_snapshot([orders[i] for i in accepted])
+        self.deliver(effects)
         return accepted
 
     def pending(self, symbol: str | None) -> list[Order]:
@@ -259,19 +281,19 @@ class LedgerAdapter:
         """读取已确认终态的委托。"""
         return self.ledger.terminal_order((symbol, order_id))
 
-    def claim_terminal(self, key: tuple[str, str], filled: float) -> tuple[str | None, dict] | None:
-        """一次读取终态审计的执行归属和委托元数据。"""
-        claim = self.ledger.claim_terminal(key, filled)
+    def claim_terminal(self, order: Order) -> tuple[str | None, dict, Order] | None:
+        """领取基于账本最新成交证据的终态审计及其原执行上下文。"""
+        claim = self.ledger.claim_terminal(order)
         if claim is None:
             return None
-        execution, metadata = claim
-        return execution, _metadata(metadata)
+        execution, metadata, terminal = claim
+        return execution, _metadata(metadata), terminal
 
-    def remember_metadata(self, order_id: str, metadata: dict[str, Any]) -> None:
+    def remember_metadata(self, order_id: str, metadata: dict[str, Any]) -> Order | None:
         """按品种和委托号冻结审计归属，动态上下文不经过 JSON。"""
         context = deepcopy(metadata.get("audit_context") or {})
         symbol = str(metadata.get("symbol") or "")
-        self.ledger.remember_metadata(
+        return self.ledger.remember_metadata(
             (symbol, order_id),
             (
                 context.pop("execution_id", None),

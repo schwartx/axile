@@ -151,8 +151,7 @@ class ExecutionVenue:
             case "reconcile":
                 self.owner.reconcile_terminal_order(*cmd.key, _reservation=cmd.ticket)
             case "trades":
-                for trade in self.owner.query_trades(*cmd.key, _reservation=cmd.ticket):
-                    self.owner.record_trade(trade)
+                self.owner.repair_order_trades(*cmd.key, reservation=cmd.ticket)
             case "exercise" | "query_exercise":
                 return self._exercise(cmd)
             case "save_orders":

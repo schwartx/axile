@@ -8,7 +8,7 @@ use super::{
     facts::{PyOrder, PyTrade},
 };
 use axile_accounting::channels::{
-    Audit, BalanceUpdate, Identity, Origin, WalletDetail, WalletFunds, WalletSnapshot,
+    BalanceUpdate, Identity, Output, WalletDetail, WalletFunds, WalletSnapshot,
 };
 use axile_accounting::control::{
     AuditRow, Bucket, ControlSession, Hit, Progress, QueueRow, Quota, Stamp,
@@ -130,6 +130,44 @@ fn command_error(e: Error) -> PyErr {
 
 #[pyclass(name = "AccountLedger", module = "axile.server._native._trading")]
 pub(super) struct PyLedger(Resident);
+
+#[derive(FromPyObject)]
+enum FillTerms {
+    #[pyo3(transparent)]
+    Instrument((Option<f64>, bool, bool)),
+    #[pyo3(transparent)]
+    Wallet(String),
+}
+
+#[derive(FromPyObject, IntoPyObject)]
+enum ClientReport {
+    #[pyo3(transparent)]
+    Order(Py<PyOrder>),
+    #[pyo3(transparent)]
+    Trade(Py<PyTrade>),
+}
+
+type AuditTask = (PyOrder, Py<PyAny>);
+type Effects = (Option<bool>, Option<Vec<AuditTask>>);
+type Confirmation = (bool, Option<PyOrder>, bool, Effects);
+
+fn audit_output(output: &Output) -> &Py<PyAny> {
+    output.downcast_ref::<Py<PyAny>>().unwrap()
+}
+
+impl PyLedger {
+    fn effects(&mut self, py: Python<'_>, before: (u64, u64, bool)) -> Effects {
+        let wake = self.0.changed_since(before);
+        let ready = &mut self.0.audit.ready;
+        let events = (!ready.is_empty()).then(|| {
+            ready
+                .drain(..)
+                .map(|(row, output)| (PyOrder::from(row), audit_output(&output).clone_ref(py)))
+                .collect()
+        });
+        (wake, events)
+    }
+}
 
 #[pymethods]
 impl PyLedger {
@@ -577,9 +615,6 @@ impl PyLedger {
     fn clear_targets(&self, include_frozen: bool) -> PyResult<(Positions, Positions)> {
         self.0.clear_targets(include_frozen).map_err(error)
     }
-    fn wallet_trade(&mut self, trade: &PyTrade, asset: String) -> PyResult<Option<bool>> {
-        self.0.wallet_trade(trade.row.clone(), asset).map_err(error)
-    }
     fn missing_orders(&self) -> Vec<(&str, &str)> {
         self.0.missing_orders()
     }
@@ -760,13 +795,16 @@ impl PyLedger {
     #[allow(clippy::too_many_arguments)]
     fn reconcile_orders(
         &mut self,
+        py: Python<'_>,
         rows: Vec<Py<PyOrder>>,
         watermark: u64,
         drop_missing: bool,
         symbol: Option<&str>,
         sampled: String,
-    ) -> PyResult<(bool, Vec<usize>)> {
-        self.0
+    ) -> PyResult<(Vec<usize>, Effects)> {
+        let before = self.0.change_cursor();
+        let accepted = self
+            .0
             .reconcile_orders(
                 rows.into_iter().map(|o| o.get().row.clone()).collect(),
                 watermark,
@@ -774,25 +812,51 @@ impl PyLedger {
                 symbol,
                 sampled,
             )
-            .map_err(error)
+            .map_err(error)?;
+        Ok((accepted, self.effects(py, before)))
+    }
+    fn confirm_order(
+        &mut self,
+        py: Python<'_>,
+        key: Key,
+        row: Option<&PyOrder>,
+        watermark: u64,
+        sampled: String,
+        project: bool,
+    ) -> PyResult<Confirmation> {
+        let before = self.0.change_cursor();
+        let (accepted, terminal, repair) = self
+            .0
+            .confirm_order(key, row.map(|o| o.row.clone()), watermark, sampled, project)
+            .map_err(error)?;
+        Ok((
+            accepted,
+            terminal.map(PyOrder::from),
+            repair,
+            self.effects(py, before),
+        ))
     }
     #[pyo3(signature = (row, closing, queried, sampled, watermark=None))]
     fn report(
         &mut self,
+        py: Python<'_>,
         row: &PyOrder,
         closing: Option<bool>,
         queried: bool,
         sampled: String,
         watermark: Option<u64>,
-    ) -> PyResult<(bool, bool)> {
-        self.0
+    ) -> PyResult<(bool, Effects)> {
+        let before = self.0.change_cursor();
+        let accepted = self
+            .0
             .accept_report(row.row.clone(), closing, queried, false, watermark, sampled)
-            .map_err(error)
+            .map_err(error)?;
+        Ok((accepted, self.effects(py, before)))
     }
-    fn remember_metadata(&mut self, key: Key, data: AuditMetadata) {
+    fn remember_metadata(&mut self, key: Key, data: AuditMetadata) -> PyResult<Option<PyOrder>> {
         let (execution_id, intent_id, parent_order_id, position_side, context) = data;
         self.0.remember_metadata(
-            key,
+            key.clone(),
             OrderMetadata {
                 execution_id,
                 intent_id,
@@ -800,7 +864,8 @@ impl PyLedger {
                 position_side,
                 context: Box::new(context),
             },
-        )
+        );
+        self.terminal_order(key)
     }
     fn metadata(
         &self,
@@ -872,25 +937,37 @@ impl PyLedger {
     fn reconciling(&self) -> bool {
         self.0.reconciling()
     }
-    fn order_ready(&self, key: Key) -> bool {
-        self.0.order_ready(key)
-    }
     fn submit(&mut self, key: Key, volume: f64) -> bool {
         self.0.submit(key, volume)
     }
     fn not_sent(&mut self, key: Key) {
         self.0.not_sent(key)
     }
+    #[pyo3(signature=(row, terms, report=None))]
     fn record_trade(
         &mut self,
+        py: Python<'_>,
         row: &PyTrade,
-        unit: Option<f64>,
-        cash_stock: bool,
-        require_close_split: bool,
-    ) -> PyResult<(bool, bool)> {
-        self.0
-            .record_trade(row.row.clone(), unit, cash_stock, require_close_split)
-            .map_err(error)
+        terms: FillTerms,
+        report: Option<(Py<PyOrder>, String)>,
+    ) -> PyResult<(bool, Effects)> {
+        let before = self.0.change_cursor();
+        let terms = match terms {
+            FillTerms::Wallet(asset) => TradeTerms::Wallet(asset),
+            FillTerms::Instrument((unit, cash_stock, require_close_split)) => {
+                TradeTerms::Instrument {
+                    unit,
+                    cash_stock,
+                    require_close_split,
+                }
+            }
+        };
+        let report = report.map(|(o, sampled)| (o.get().row.clone(), sampled));
+        let delivered = self
+            .0
+            .record_trade(row.row.clone(), terms, report)
+            .map_err(error)?;
+        Ok((delivered, self.effects(py, before)))
     }
     #[getter]
     fn symbols(&self) -> Vec<&str> {
@@ -954,22 +1031,98 @@ impl PyLedger {
         }
         Ok(unchanged)
     }
-    fn begin_cancel(&mut self) -> Vec<Key> {
-        self.0.begin_cancel()
-    }
-    fn cancel_deltas(&mut self) -> HashMap<Key, f64> {
-        self.0.cancel_deltas()
+    fn begin_cancel(&mut self) -> PyResult<PySweep> {
+        self.0.begin_sweep().map(PySweep).map_err(error)
     }
     fn sending(&mut self, symbol: &str, token: u64) -> PyResult<()> {
         self.0.sending(symbol, token).map_err(command_error)
     }
-    fn gm_order_id(
+    // 客户端委托号是主键，柜台号可先于客户端号到达。仅在别名改变时构造新快照。
+    #[pyo3(signature = (fact, sampled=None))]
+    fn stock_report(
+        &mut self,
+        py: Python<'_>,
+        mut fact: ClientReport,
+        sampled: Option<String>,
+    ) -> PyResult<(Option<ClientReport>, Effects)> {
+        let before = self.0.change_cursor();
+        let (symbol, id, client, exchange) = match &fact {
+            ClientReport::Order(o) => {
+                let (key, _, info, _) = &o.get().row;
+                (
+                    &key.0,
+                    &key.1,
+                    &info.client_order_id,
+                    &info.exchange_order_id,
+                )
+            }
+            ClientReport::Trade(t) => {
+                let (key, fill, info, _) = &t.get().row;
+                (
+                    &key.0,
+                    &fill.0,
+                    &info.client_order_id,
+                    &info.exchange_order_id,
+                )
+            }
+        };
+        let canonical = if client.is_empty() && exchange.is_empty() {
+            id.clone()
+        } else {
+            self.0
+                .client_order_id(symbol.clone(), client.clone(), exchange.clone())
+                .map_err(error)?
+        };
+        let changed = canonical != *id;
+        let mut deliver = true;
+        match &mut fact {
+            ClientReport::Order(order) => {
+                if changed {
+                    let mut row = order.get().row.clone();
+                    row.0 .1 = canonical;
+                    let execution_id = order.get().execution_id.clone();
+                    *order = Py::new(py, PyOrder { row, execution_id })?;
+                }
+                if let Some(time) = sampled {
+                    self.0
+                        .accept_report(order.get().row.clone(), None, false, false, None, time)
+                        .map_err(error)?;
+                }
+            }
+            ClientReport::Trade(trade) => {
+                if changed {
+                    let mut row = trade.get().row.clone();
+                    row.1 .0 = canonical;
+                    *trade = Py::new(py, PyTrade::from(row))?;
+                }
+                if sampled.is_some() {
+                    deliver = self
+                        .0
+                        .record_trade(
+                            trade.get().row.clone(),
+                            TradeTerms::Instrument {
+                                unit: Some(1.),
+                                cash_stock: true,
+                                require_close_split: false,
+                            },
+                            None,
+                        )
+                        .map_err(error)?;
+                }
+            }
+        }
+        Ok((deliver.then_some(fact), self.effects(py, before)))
+    }
+
+    fn client_order_id(
         &mut self,
         symbol: String,
         client: String,
         exchange: String,
     ) -> PyResult<String> {
-        self.0.gm_order_id(symbol, client, exchange).map_err(error)
+        self.0
+            .client_order_id(symbol, client, exchange)
+            .map_err(error)
     }
     fn check_sell(&self, symbol: &str, qty: f64, broker: Option<f64>) -> PyResult<()> {
         self.0.check_sell(symbol, qty, broker).map_err(error)
@@ -979,14 +1132,17 @@ impl PyLedger {
     }
     fn submitted(
         &mut self,
+        py: Python<'_>,
         symbol: &str,
         token: Option<u64>,
         row: &PyOrder,
         sampled: String,
-    ) -> PyResult<()> {
+    ) -> PyResult<Effects> {
+        let before = self.0.change_cursor();
         self.0
             .submitted(symbol, token, row.row.clone(), sampled)
-            .map_err(command_error)
+            .map_err(command_error)?;
+        Ok(self.effects(py, before))
     }
     fn ctp_order_fields(&self, key: Key) -> Option<(axile_accounting::activity::CtpKey, String)> {
         self.0.ctp_order_fields(&key)
@@ -997,8 +1153,20 @@ impl PyLedger {
     fn clear_stock_ticks(&mut self) {
         self.0.channels.stock_ticks.clear()
     }
-    fn ctp_associate(&mut self, key: Identity, id: String) -> bool {
-        self.0.channels.associate(key, id)
+    fn index_order_identities(&mut self, rows: Vec<Py<PyOrder>>) -> PyResult<()> {
+        for order in rows {
+            let row = &order.get().row;
+            self.0
+                .channels
+                .associate_order(&row.2, &row.0 .1)
+                .map_err(error)?;
+        }
+        Ok(())
+    }
+    fn missing_order_identities(&self, identities: Vec<Identity>) -> bool {
+        identities
+            .iter()
+            .any(|k| self.0.channels.resolve(k).0.is_none())
     }
     fn ctp_resolve(&self, key: Identity) -> (Option<String>, bool) {
         self.0.channels.resolve(&key)
@@ -1048,13 +1216,18 @@ impl PyLedger {
     fn claim_terminal(
         &mut self,
         py: Python<'_>,
-        key: Key,
-        filled: f64,
-    ) -> Option<(Option<String>, Option<AuditMetadata>)> {
+        order: &PyOrder,
+    ) -> Option<(Option<String>, Option<AuditMetadata>, PyOrder)> {
         self.0
             .session
-            .claim_terminal(key, filled)
-            .map(|(run, row)| (run, row.map(|m| audit_metadata(py, m))))
+            .claim_terminal(&order.row)
+            .map(|(run, row, terminal)| {
+                (
+                    run,
+                    row.map(|m| audit_metadata(py, m)),
+                    PyOrder::from(terminal),
+                )
+            })
     }
     fn finish_terminal(&mut self, key: Key, execution: Option<String>, filled: f64, written: bool) {
         self.0
@@ -1121,34 +1294,44 @@ impl PyLedger {
             .wallet_update(updates, positions, time, order)
             .map_err(error)
     }
+    fn register_audit(&mut self, py: Python<'_>, key: Key, output: Py<PyAny>) -> Effects {
+        let before = self.0.change_cursor();
+        self.0.register_audit(key, std::sync::Arc::new(output));
+        self.effects(py, before)
+    }
+    fn close_audit(&mut self) {
+        self.0.audit = Default::default();
+    }
+    fn audit_idle(&self) -> bool {
+        self.0.audit.idle()
+    }
+    fn finish_audit(&mut self, order: &PyOrder, origin: &Bound<'_, PyAny>, written: bool) {
+        self.0.audit.finish(&order.row, written, |output| {
+            origin.is(audit_output(output))
+        });
+    }
 }
 
-#[pyclass(name = "TerminalAudit", module = "axile.server._native._trading")]
-pub(super) struct PyAudit(Audit);
+#[pyclass(name = "OrderSweep", module = "axile.server._native._trading")]
+struct PySweep(engine::Sweep);
 
 #[pymethods]
-impl PyAudit {
-    #[new]
-    fn new() -> Self {
-        Self(Audit::default())
+impl PySweep {
+    fn advance(&mut self, book: &PyLedger, issue: Option<ErrorRow>) -> Option<PyCommand> {
+        self.0.respond(issue.map(failure));
+        self.0.next(&book.0, false).map(|action| {
+            PyCommand(engine::Command {
+                ticket: 0,
+                symbol: String::new(),
+                leg: 0,
+                action,
+            })
+        })
     }
-    fn register(&mut self, id: String, origin: Origin) {
-        self.0.register(id, origin)
-    }
-    fn discard(&mut self, id: &str) {
-        self.0.discard(id)
-    }
-    fn enqueue(&mut self, id: String, symbol: &str, filled: f64) -> bool {
-        self.0.enqueue(id, symbol, filled)
-    }
-    fn origin(&self, id: &str) -> Option<Origin> {
-        self.0.origins.get(id).cloned()
-    }
-    fn idle(&self) -> bool {
-        self.0.idle()
-    }
-    fn finish(&mut self, id: String, filled: f64, volume: f64, written: bool) -> bool {
-        self.0.finish(id, filled, volume, written)
+
+    fn finish(&self, book: &mut PyLedger) -> (HashMap<Key, f64>, Option<(bool, String)>) {
+        let pending = self.0.pending(&book.0);
+        (book.0.cancel_deltas(), pending)
     }
 }
 

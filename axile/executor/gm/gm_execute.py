@@ -20,7 +20,7 @@ Examples
 
 import math
 import threading
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal, cast, override
 
@@ -40,7 +40,7 @@ from axile.common.gm_symbols import GM_SYMBOL_RESOLVER, normalize_gm_standard_in
 from axile.common.trade_channel import TradeChannel
 from axile.executor import replay as recording
 from axile.executor.abstract_executor.base import AbstractExecutor
-from axile.executor.algorithms.utils.clock import clock_now
+from axile.executor.algorithms.utils.clock import clock_now, clock_now_iso
 from axile.executor.callbacks import CallbackClient, OrderUpdateCallback, PriceDataCallback, TradeCallback
 from axile.executor.connection_state import connection_monitor, preserve_connection_failure
 from axile.executor.constants.order_status import OrderStatus
@@ -170,7 +170,7 @@ class GMExecutor(AbstractExecutor, CallbackClient):
         self._subscribe_symbols: list[str] = []
 
         super().__init__(TradeChannel("gm"))
-        self._terminal_audit = OrderTerminalAudit(self.logger, TradeChannel("gm"))
+        self._terminal_audit = OrderTerminalAudit(self.logger, TradeChannel("gm"), self.account_orders)
         self.account_config = account_config
         self._gm_config = account_config
         self.account_id = account_config.account_id
@@ -726,16 +726,15 @@ class GMExecutor(AbstractExecutor, CallbackClient):
         return assets
 
     def _identify[T: (Order, Trade)](self, row: T) -> T:
-        client = row.client_order_id
-        exchange = row.exchange_order_id
-        order_id = self.ledger.gm_order_id(row.symbol, client, exchange) if exchange else client or row.order_id
-        return row if order_id == row.order_id else row.with_order_id(order_id)
+        fact, effects = self.ledger.stock_report(row)
+        self.account_orders.deliver(effects)
+        return fact
 
     def _accept_order(self, order: Order) -> Order:
-        if order.account_id == self.account_id:
-            order = self._identify(order)
-            if self.account_orders.apply(order):
-                self._audit_terminal_order(order)
+        if order.account_id != self.account_id:
+            return order
+        order, effects = self.ledger.stock_report(order, clock_now_iso(tz=UTC))
+        self.account_orders.deliver(effects)
         return order
 
     def record_trade(self, trade: Trade) -> bool:
@@ -746,10 +745,9 @@ class GMExecutor(AbstractExecutor, CallbackClient):
         """将同一份规范化成交交给账本及外部回调。"""
         if trade.account_id != self.account_id:
             return None
-        trade = self._identify(trade)
-        if self.account_orders.trade(trade, 1.0, cash_stock=True, require_close_split=False):
-            return trade
-        return None
+        trade, effects = self.ledger.stock_report(trade, clock_now_iso(tz=UTC))
+        self.account_orders.deliver(effects)
+        return trade
 
     def market_data_error(self, quote, *, purpose="order", now=None):
         """竞价行情必须来自本交易日、本阶段，再检查公共时效和所需价格。"""
@@ -906,13 +904,8 @@ class GMExecutor(AbstractExecutor, CallbackClient):
         """获取指定订单的成交明细."""
         symbol = self._normalize_symbol(symbol)
         rows = self._query_trade_records()
-        canonical = self.ledger.gm_order_id(symbol, "", order_id)
+        canonical = self.ledger.client_order_id(symbol, "", order_id)
         return [trade for trade in rows if trade.symbol == symbol and trade.order_id == canonical]
-
-    def _audit_terminal_order(self, order: Order) -> None:
-        """仅接受当前 GM 账户已登记委托的真实终态。"""
-        if self.account_id and order.account_id == self.account_id:
-            self._terminal_audit.emit(order)
 
     @property
     def connection_recovery_in_progress(self) -> bool:
@@ -984,11 +977,7 @@ class GMExecutor(AbstractExecutor, CallbackClient):
             price=order_price,
         )
         order_id = provisional_order.order_id
-        if self._terminal_audit.register(order_id, execution_runtime, audit_context, symbol=symbol):
-            # GM 返回委托 ID 前可能已推送终态，先登记再读取回报留在账本中的快照。
-            early_terminal = self.account_orders.terminal_order(symbol, order_id)
-            if early_terminal is not None:
-                self._audit_terminal_order(early_terminal)
+        self._terminal_audit.register(order_id, execution_runtime, audit_context, symbol=symbol)
         logger.info(
             f"委托已提交，返回临时订单视图: "
             f"order_id={provisional_order.order_id}, symbol={symbol}, status={provisional_order.status}"
@@ -1027,15 +1016,7 @@ class GMExecutor(AbstractExecutor, CallbackClient):
 
     def _reconcile_terminal_order_impl(self, symbol: str, order_id: str) -> Order | None:
         """按完整订单身份核实实际终态，不以挂单列表缺失代替撤单回报。"""
-        watermark = self.account_orders.begin_sync()
-        for order in self._query_order_records():
-            if order.order_id == order_id and order.symbol == symbol and order.is_completed():
-                self.account_orders.apply(order, queried=True, watermark=watermark)
-                terminal = self.account_orders.terminal_order(symbol, order_id)
-                if terminal is not None:
-                    self._audit_terminal_order(terminal)
-                return terminal
-        return None
+        return next((o for o in self._query_order_records() if o.order_id == order_id and o.symbol == symbol), None)
 
     def _get_pending_orders_impl(self, symbol: str | None = None) -> list[Order]:
         """获取未完成订单."""

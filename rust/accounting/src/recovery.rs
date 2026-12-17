@@ -161,13 +161,9 @@ impl Review {
                 "上一轮委托 {id} 终态尚未确认，已阻断本次下单"
             )));
         };
-        let mut row = order.row(&key);
         let filled = self.accept(order.evidence(&key))?;
+        let mut row = order.terminal_row(&key, filled);
         drop(order);
-        if filled > row.1 .5 {
-            row.1 .5 = filled;
-            row.1 .6 = 0.;
-        }
         book.session
             .activity
             .enrich(std::slice::from_mut(&mut row), &book.account)?;

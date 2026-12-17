@@ -201,7 +201,7 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
     def _initialize_connection(self, account_config: AccountConfig) -> None:
         if not isinstance(account_config, TQAccountConfig):
             raise TypeError("TQExecutor requires TQAccountConfig")
-        self._terminal_audit = OrderTerminalAudit(self.logger, TradeChannel("tq"))
+        self._terminal_audit = OrderTerminalAudit(self.logger, TradeChannel("tq"), self.account_orders)
         connection_monitor(self).step("api_connection", "running")
         runtime = TQRuntime(lambda: self._build_api(account_config), connection=connection_monitor(self))
         runtime.add_listener(self._on_runtime_event)
@@ -624,7 +624,7 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
                 def send():
                     if validate is not None:
                         validate()
-                    self._terminal_audit.register(order_id, execution_runtime, audit_context)
+                    self._terminal_audit.register(order_id, execution_runtime, audit_context, symbol=symbol)
                     return insert_order(**arguments)
 
                 native_order = replay.command(self, receipt, command_id, "place_order", arguments, send)
@@ -643,7 +643,6 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
 
         result = runtime.call(submit)
         if isinstance(result, TQTradingTimeCheck):
-            self._terminal_audit.discard(order_id)
             raise AccountControlBlockedError(
                 result.message or "非交易时段",
                 reason_code=result.error,
@@ -653,9 +652,7 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
                 operation="place_order",
                 symbol=symbol,
             )
-        order = to_order({**result, "offset": offset}, runtime.resolver)
-        self._terminal_audit.emit(order)
-        return order
+        return to_order({**result, "offset": offset}, runtime.resolver)
 
     @staticmethod
     def _require_order_transport(symbol: str, runtime: TQRuntime) -> None:
@@ -734,13 +731,10 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
         symbol = normalize_catalog_symbol(symbol) if symbol is not None else None
         rows = self._query_order_rows(timeout=cleanup_timeout() if timeout is None else timeout)
         orders = [to_order(row, runtime.resolver) for row in rows]
-        for order in orders:
-            self._terminal_audit.emit(order)
         return [
             order
             for order in orders
-            if not order.is_completed()
-            and (symbol is None or order.symbol == symbol or normalize_catalog_symbol(order.native_symbol) == symbol)
+            if symbol is None or order.symbol == symbol or normalize_catalog_symbol(order.native_symbol) == symbol
         ]
 
     def _reconcile_terminal_order_impl(
@@ -748,16 +742,11 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
     ) -> Order | None:
         """读取 SDK 订单真实终态；缺失订单保持未知。"""
         runtime = self._require_runtime()
-        watermark = self.account_orders.begin_sync()
         rows = self._query_order_rows(timeout=cleanup_timeout() if timeout is None else timeout)
         for row in rows:
             order = to_order(row, runtime.resolver)
-            if order.order_id == order_id and order.symbol == symbol and order.is_completed():
-                self.account_orders.apply(order, queried=True, watermark=watermark)
-                terminal = self.account_orders.terminal_order(symbol, order_id)
-                if terminal is not None:
-                    self._terminal_audit.emit(terminal)
-                return terminal
+            if order.order_id == order_id and order.symbol == symbol:
+                return order
         return None
 
     @override
@@ -865,7 +854,6 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
         elif kind == "order":
             order = to_order(row, runtime.resolver)
             if self.account_orders.apply(order):
-                self._terminal_audit.emit(order)
                 self._dispatch(self._order_callbacks, order)
         elif kind == "connection" and row.get("ready") is not True:
             self.trading_disconnected("天勤交易连接已断开，委托状态待确认")
@@ -881,12 +869,6 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
                 self.account_orders.invalidate("天勤委托截面不完整，等待重新同步")
                 raise
             changed = set(cast(list[int], row["changed"]))
-            # 重连可重试未交付的终态，但旧截面不能覆盖已接纳的回报。
-            for order in orders:
-                if order.is_completed():
-                    terminal = self.account_orders.terminal_order(order.symbol, order.order_id)
-                    if terminal is not None:
-                        self._terminal_audit.emit(terminal)
             for index in accepted:
                 if index in changed:
                     self._dispatch(self._order_callbacks, orders[index])

@@ -15,13 +15,9 @@ type OrderOwnership = (u64, u64, Option<(String, f64)>);
 pub type QuoteRequest = (Option<f64>, f64, bool, bool);
 
 fn repair_fill(key: &Key, order: &Order) -> Option<Action> {
-    let fill = order.fill_state();
-    if fill.aligned {
-        None
-    } else if fill.traded < order.fields.5 {
-        Some(Action::Trades(key.clone()))
-    } else {
-        Some(Action::Reconcile(key.clone()))
+    match order.gap()? {
+        Gap::Trades => Some(Action::Trades(key.clone())),
+        Gap::Report => Some(Action::Reconcile(key.clone())),
     }
 }
 
@@ -882,7 +878,10 @@ impl Job {
                 return Ok(());
             }
             Action::Reconcile(_) | Action::Trades(_) => {
-                self.leg.next_check = Some(now + 2.);
+                // 单笔查询刚揭示逐笔缺口时立即补查。同类请求失败或无进展时仍按原周期重试。
+                let missing = matches!(action, Action::Reconcile(key)
+                    if reply.failure.is_none() && book.session.get(key).is_some_and(|o| o.gap() == Some(Gap::Trades)));
+                self.leg.next_check = Some(if missing { now } else { now + 2. });
                 if let Some(op) = self.leg.operations.front_mut() {
                     op.next_check = self.leg.next_check.unwrap();
                 }

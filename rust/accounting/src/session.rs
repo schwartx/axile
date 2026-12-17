@@ -109,9 +109,17 @@ pub struct Session {
 impl Session {
     pub fn claim_terminal(
         &mut self,
-        key: Key,
-        filled: f64,
-    ) -> Option<(Option<String>, Option<&OrderMetadata>)> {
+        report: &OrderRow,
+    ) -> Option<(Option<String>, Option<&OrderMetadata>, OrderRow)> {
+        if !crate::activity::terminal(&report.1 .4) {
+            return None;
+        }
+        let key = report.0.clone();
+        let terminal = match self.get(&key) {
+            Some(o) if o.terminal() => o.terminal_row(&key, o.effective()),
+            Some(_) => return None,
+            None => report.clone(),
+        };
         let run = &mut self.execution;
         let metadata = self.metadata.get(&key);
         // 用户流可早于发送回执。先入账，待委托与执行意图关联后再领取这次终态审计。
@@ -124,8 +132,8 @@ impl Session {
         run.terminal_audits
             .entry(key)
             .or_default()
-            .claim(filled)
-            .then(|| (run.id.clone(), metadata))
+            .claim(terminal.1 .5)
+            .then(|| (run.id.clone(), metadata, terminal))
     }
 
     pub fn new(version: u64, error: Option<String>) -> Self {
@@ -227,7 +235,7 @@ impl Session {
 }
 
 impl Resident {
-    pub fn gm_order_id(
+    pub fn client_order_id(
         &mut self,
         symbol: String,
         client: String,
@@ -259,6 +267,7 @@ impl Resident {
             if let Some(report) = self.session.reports.remove(&old) {
                 self.session.terminal.remove(&report.changed);
                 self.publish(key.clone(), self.session.sampled.clone());
+                self.audit_terminal(&key);
             }
             let run = &mut self.session.execution;
             if let Some(phase) = run.owned.remove(&old) {
@@ -373,6 +382,37 @@ impl Resident {
 }
 
 impl Resident {
+    // 执行引擎自行下发成交查询命令，单独核对时随查询结果交付一次补查指令。
+    pub fn confirm_order(
+        &mut self,
+        key: Key,
+        row: Option<OrderRow>,
+        watermark: u64,
+        sampled: String,
+        project: bool,
+    ) -> LedgerResult<(bool, Option<OrderRow>, bool)> {
+        let accepted = if let Some(row) = row {
+            if row.0 != key {
+                return Err(invalid("柜台回报与查询委托身份不一致"));
+            }
+            self.accept_report(row, None, true, false, Some(watermark), sampled)?
+        } else {
+            self.audit_terminal(&key);
+            false
+        };
+        let query_trades = self.session.execution.driver.is_none()
+            && !self.session.execution.cancelling.contains_key(&key)
+            && self.session.get(&key).is_some_and(|order| {
+                order.terminal() && order.gap() == Some(crate::reports::Gap::Trades)
+            });
+        let terminal = if project {
+            self.terminal_order(key)?
+        } else {
+            None
+        };
+        Ok((accepted, terminal, query_trades))
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn accept_report(
         &mut self,
@@ -382,12 +422,13 @@ impl Resident {
         submitted: bool,
         watermark: Option<u64>,
         sampled: String,
-    ) -> LedgerResult<(bool, bool)> {
-        let reject = Ok((false, false));
-        if watermark.is_some_and(|w| w < self.session.baseline.max(self.session.invalidated))
-            || !self.accepts(&key, fields.5, watermark)
-        {
-            return reject;
+    ) -> LedgerResult<bool> {
+        if watermark.is_some_and(|w| w < self.session.baseline.max(self.session.invalidated)) {
+            return Ok(false);
+        }
+        if !self.accepts(&key, fields.5, watermark) {
+            self.audit_terminal(&key);
+            return Ok(false);
         }
         let previous = self.session.get(&key);
         let increased = fields.5 > previous.as_ref().map_or(0., |r| r.fields.5);
@@ -407,6 +448,7 @@ impl Resident {
         drop(previous);
         let terminal = order.terminal();
         let revision = self.account.revision;
+        let associate = order.info.ctp_key.is_some();
         if (submitted && order.fields.4 == crate::activity::SUBMITTED)
             || order.fields.4 == crate::activity::UNKNOWN
         {
@@ -414,7 +456,7 @@ impl Resident {
                 if !submitted && increased && !self.session.is_terminal(&key) {
                     self.account.invalidate();
                 }
-                return reject;
+                return Ok(false);
             }
             if !self.account.observe_submission(
                 &key,
@@ -422,7 +464,7 @@ impl Resident {
                 submitted,
                 closing.map(crate::resident::sign),
             ) {
-                return reject;
+                return Ok(false);
             }
         } else if !self.account.apply_report(
             &key,
@@ -430,15 +472,24 @@ impl Resident {
             closing.map(crate::resident::sign),
             queried,
         ) {
-            return reject;
+            return Ok(false);
         }
-        let interrupt = !submitted
+        if !submitted
             && revision != self.account.revision
             && (!terminal || (increased && !(queried && self.account.order_ready(&key))))
-            && self.session.execution.external(key.clone());
-        if changed || self.session.missing(&key) {
-            self.publish(key, sampled);
+        {
+            self.session.execution.external(key.clone());
         }
-        Ok((true, interrupt))
+        if changed || self.session.missing(&key) {
+            self.publish(key.clone(), sampled);
+        }
+        if associate {
+            let order = self.account.orders[&key].read();
+            self.channels.associate_order(&order.info, &key.1)?;
+        }
+        if terminal {
+            self.audit_terminal(&key);
+        }
+        Ok(true)
     }
 }

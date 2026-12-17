@@ -38,6 +38,8 @@ pub const LIMIT: usize = 2000;
 pub type CtpKey = (i32, i32, String, String, String);
 #[derive(Clone, Default, PartialEq)]
 pub struct OrderInfo {
+    pub account_id: Option<String>,
+    pub exchange_time: Option<String>,
     pub conversion: Option<crate::assets::Conversion>,
     pub trading_day: String,
     pub exchange_id: String,
@@ -53,6 +55,7 @@ pub struct OrderInfo {
 
 #[derive(Clone, Default, PartialEq)]
 pub struct TradeInfo {
+    pub account_id: Option<String>,
     pub conversion: Option<crate::assets::Conversion>,
     pub direction: String,
     pub offset: String,
@@ -197,6 +200,15 @@ impl Order {
                     value.clone_from(prior);
                 }
             }
+            if info.account_id.is_none() {
+                info.account_id.clone_from(&old.account_id);
+            }
+            if info.exchange_time.is_none()
+                && previous.fields.4 == fields.4
+                && previous.fields.5 == fields.5
+            {
+                info.exchange_time.clone_from(&old.exchange_time);
+            }
             match (&mut info.ctp_key, &old.ctp_key) {
                 (slot @ None, Some(_)) => slot.clone_from(&old.ctp_key),
                 (Some(next), Some(old)) => {
@@ -304,6 +316,16 @@ impl Order {
     }
     pub fn terminal(&self) -> bool {
         terminal(&self.fields.4)
+    }
+
+    pub(crate) fn terminal_row(&self, key: &Key, filled: f64) -> OrderRow {
+        let mut row = self.row(key);
+        if filled > row.1 .5 {
+            row.1 .5 = filled;
+            row.1 .6 = average(self.priced_fills(), filled).unwrap_or_default();
+            row.2.avg_from_trades = row.1 .6 > 0.;
+        }
+        row
     }
 
     pub fn row(&self, key: &Key) -> OrderRow {

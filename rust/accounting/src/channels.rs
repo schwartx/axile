@@ -1,6 +1,6 @@
 //! 渠道只传入协议字段。交易日身份、余额增量与审计推进由账户管理。
 use crate::{
-    resident::{invalid, LedgerResult, Resident},
+    resident::{invalid, Key, LedgerResult, Resident},
     WalletRow,
 };
 use std::collections::{HashMap, HashSet};
@@ -50,13 +50,29 @@ impl Channels {
             self.restored.remove(id);
         }
     }
-    pub fn associate(&mut self, key: Identity, id: String) -> bool {
-        if self.exchange.get(&key).is_some_and(|old| old != &id) {
-            self.ambiguous.insert(key);
-            return false;
+    pub fn associate_order(
+        &mut self,
+        info: &crate::activity::OrderInfo,
+        id: &str,
+    ) -> LedgerResult<()> {
+        let Some((_, _, _, exchange_order, _)) = &info.ctp_key else {
+            return Ok(());
+        };
+        if exchange_order.is_empty() || info.trading_day.is_empty() || info.exchange_id.is_empty() {
+            return Ok(());
         }
-        self.exchange.insert(key, id);
-        true
+        let key = (
+            info.trading_day.clone(),
+            info.exchange_id.clone(),
+            exchange_order.clone(),
+        );
+        if self.ambiguous.contains(&key) || self.exchange.get(&key).is_some_and(|old| old != id) {
+            let message = format!("订单关联有歧义: {key:?}");
+            self.ambiguous.insert(key);
+            return Err(crate::resident::runtime(message));
+        }
+        self.exchange.entry(key).or_insert_with(|| id.to_owned());
+        Ok(())
     }
     pub fn resolve(&self, key: &Identity) -> (Option<String>, bool) {
         (
@@ -316,8 +332,6 @@ impl Resident {
     }
 }
 
-// 审计线程可在断开后排空，保留本连接的归属。Python 仅持有对应 sink 和序号生成器。
-pub type Origin = (String, i64, String, Option<String>);
 #[derive(Default)]
 pub struct Delivery {
     pending: Vec<f64>,
@@ -343,43 +357,64 @@ impl Delivery {
     }
 }
 
+// 归属冻结到原执行的输出端。回报先于登记、写入失败、成交迟到均重用同一个交付判定。
+pub type Output = std::sync::Arc<dyn std::any::Any + Send + Sync>;
 #[derive(Default)]
 pub struct Audit {
-    pub origins: HashMap<String, Origin>,
-    deliveries: HashMap<String, Delivery>,
+    origins: HashMap<Key, (Output, Delivery)>,
+    pub ready: Vec<(crate::activity::OrderRow, Output)>,
 }
+
 impl Audit {
-    pub fn register(&mut self, id: String, origin: Origin) {
-        self.deliveries.remove(&id);
-        self.origins.insert(id, origin);
+    pub fn discard(&mut self, key: &Key) {
+        self.origins.remove(key);
     }
-    pub fn discard(&mut self, id: &str) {
-        self.deliveries.remove(id);
-        self.origins.remove(id);
-    }
+
     pub fn idle(&self) -> bool {
-        self.deliveries
-            .values()
-            .all(|delivery| delivery.pending.is_empty())
+        self.origins.values().all(|(_, d)| d.pending.is_empty())
     }
-    pub fn enqueue(&mut self, id: String, symbol: &str, filled: f64) -> bool {
-        let Some(origin) = self.origins.get(&id) else {
-            return false;
+
+    pub fn finish(
+        &mut self,
+        row: &crate::activity::OrderRow,
+        written: bool,
+        matches: impl FnOnce(&Output) -> bool,
+    ) {
+        let (key, fields, ..) = row;
+        let Some((output, delivery)) = self.origins.get_mut(key) else {
+            return;
         };
-        if origin.3.as_deref().is_some_and(|s| s != symbol) {
-            return false;
+        if !matches(output) {
+            return;
         }
-        self.deliveries.entry(id).or_default().claim(filled)
+        delivery.finish(fields.5, written);
+        if written && fields.5 >= fields.2 {
+            self.origins.remove(key);
+        }
     }
-    pub fn finish(&mut self, id: String, filled: f64, volume: f64, written: bool) -> bool {
-        if let Some(delivery) = self.deliveries.get_mut(&id) {
-            delivery.finish(filled, written);
+}
+
+impl Resident {
+    pub fn register_audit(&mut self, key: Key, output: Output) {
+        self.audit
+            .origins
+            .insert(key.clone(), (output, Delivery::default()));
+        self.audit_terminal(&key);
+    }
+
+    pub(crate) fn audit_terminal(&mut self, key: &Key) {
+        let Some((output, delivery)) = self.audit.origins.get_mut(key) else {
+            return;
+        };
+        let Some(order) = self.session.get(key).filter(|o| o.terminal()) else {
+            return;
+        };
+        let filled = order.effective();
+        if delivery.claim(filled) {
+            self.audit
+                .ready
+                .push((order.terminal_row(key, filled), output.clone()));
         }
-        if written && filled >= volume {
-            self.discard(&id);
-            return true;
-        }
-        false
     }
 }
 

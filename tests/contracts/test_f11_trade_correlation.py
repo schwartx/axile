@@ -32,7 +32,7 @@ def broker():
     )
     trade = SimpleNamespace(**identity, TradeID="T1", Volume=1, Price=9000)
     try:
-        executor._associate_order(executor._convert_order(order))
+        executor._index_order_identities([executor._convert_order(order)])
         yield SimpleNamespace(executor=executor, order=order, trade=trade)
     finally:
         executor.close()
@@ -76,7 +76,7 @@ def test_trade_before_order_is_retained_blocks_new_orders_and_replayed_once(brok
 def test_ambiguous_mapping_cannot_overwrite_previous_identity(broker):
     executor = broker.executor
     with pytest.raises(CtpRequestError, match="歧义"):
-        executor._associate_order(executor._convert_order(changed(broker.order, SessionID=9)))
+        executor._index_order_identities([executor._convert_order(changed(broker.order, SessionID=9))])
     with pytest.raises(CtpRequestError, match="唯一"):
         executor._convert_trade(broker.trade)
     assert executor.ledger.ctp_blocked()

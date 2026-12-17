@@ -19,6 +19,12 @@ pub enum Status {
     Closed,
 }
 
+#[derive(PartialEq, Eq)]
+pub(crate) enum Gap {
+    Trades,
+    Report,
+}
+
 impl Order {
     fn status(&self) -> Status {
         if !self.reported {
@@ -53,6 +59,17 @@ impl Order {
 
     pub(crate) fn aligned(&self) -> bool {
         self.fill_state().aligned
+    }
+
+    pub(crate) fn gap(&self) -> Option<Gap> {
+        let fill = self.fill_state();
+        if fill.aligned {
+            None
+        } else if fill.traded < self.fields.5 {
+            Some(Gap::Trades)
+        } else {
+            Some(Gap::Report)
+        }
     }
 
     fn replacement(&self) -> Option<(f64, f64)> {
@@ -616,11 +633,7 @@ impl Account {
     pub fn missing_orders(&self) -> Vec<&OrderKey> {
         self.orders
             .iter()
-            .filter(|(_, o)| {
-                let o = o.read();
-                let fill = o.fill_state();
-                o.fields.5 > fill.traded && !fill.aligned
-            })
+            .filter(|(_, o)| o.read().gap() == Some(Gap::Trades))
             .map(|(key, _)| key)
             .collect()
     }

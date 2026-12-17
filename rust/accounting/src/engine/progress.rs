@@ -1,10 +1,89 @@
 use super::*;
 
-pub(super) struct Sweep {
+#[derive(Default)]
+pub struct Sweep {
     keys: VecDeque<Key>,
     cancel_sent: bool,
     checked: bool,
+    repaired: bool,
     issue: Option<Failure>,
+    unresolved: Vec<(Key, Failure)>,
+}
+
+impl Resident {
+    pub fn begin_sweep(&mut self) -> LedgerResult<Sweep> {
+        let run = &self.session.execution;
+        if run.driver.is_some() || !run.cancelling.is_empty() {
+            return Err(runtime("账户已有执行或撤单核对进行中"));
+        }
+        Ok(Sweep::new(self))
+    }
+}
+
+impl Sweep {
+    fn new(book: &mut Resident) -> Self {
+        Self {
+            keys: book.begin_cancel().into(),
+            ..Self::default()
+        }
+    }
+
+    pub fn respond(&mut self, failure: Option<Failure>) {
+        if let Some(error) = failure {
+            self.issue = Some(error);
+        }
+    }
+
+    // 每次外部操作后重新读当前回报。撤单请求的成功或失败都不能代替真实终态。
+    pub fn next(&mut self, book: &Resident, stop_on_error: bool) -> Option<Action> {
+        while let Some(key) = self.keys.front().cloned() {
+            let order = book.session.get(&key);
+            let terminal = order.as_ref().is_some_and(|o| o.terminal());
+            if !terminal && !self.cancel_sent {
+                self.cancel_sent = true;
+                return Some(Action::Cancel(key, false));
+            }
+            let gap = order.as_ref().and_then(|o| o.gap());
+            if !self.checked && (!terminal || gap == Some(Gap::Report)) {
+                self.checked = true;
+                return Some(Action::Reconcile(key));
+            }
+            if terminal && !self.repaired && gap == Some(Gap::Trades) {
+                self.repaired = true;
+                return Some(Action::Trades(key));
+            }
+            if !terminal {
+                let issue = self.issue.take().unwrap_or_else(|| {
+                    Failure::blocked(
+                        "COMMON.ORDER.TERMINAL_UNCONFIRMED",
+                        format!("旧委托 {} 终态尚未确认", key.1),
+                    )
+                });
+                self.unresolved.push((key, issue));
+                if stop_on_error {
+                    return None;
+                }
+            }
+            self.keys.pop_front();
+            self.cancel_sent = false;
+            self.checked = false;
+            self.repaired = false;
+            self.issue = None;
+        }
+        None
+    }
+
+    pub fn pending(&self, book: &Resident) -> Option<(bool, String)> {
+        let mut restricted = true;
+        let mut details = Vec::new();
+        for (key, failure) in &self.unresolved {
+            if !book.session.is_terminal(key) {
+                restricted &= failure.code == "COMMON.CANCEL.RESTRICTED";
+                details.push(format!("{}:{} {}", key.0, key.1, failure.message));
+            }
+        }
+        (!details.is_empty()).then(|| (restricted, details.join("; ")))
+    }
 }
 
 impl Driver {
@@ -155,35 +234,13 @@ impl Driver {
             self.issue(book, Action::QueryOrders, batch);
             return Ok(());
         };
-        while let Some(key) = sweep.keys.front().cloned() {
-            if !book.session.is_terminal(&key) {
-                if !sweep.cancel_sent {
-                    sweep.cancel_sent = true;
-                    self.issue(book, Action::Cancel(key, false), batch);
-                    return Ok(());
-                }
-                if !sweep.checked {
-                    sweep.checked = true;
-                    self.issue(book, Action::Reconcile(key), batch);
-                    return Ok(());
-                }
-                let reason = sweep.issue.take().unwrap_or_else(|| {
-                    Failure::blocked(
-                        "COMMON.ORDER.TERMINAL_UNCONFIRMED",
-                        format!("旧委托 {} 终态尚未确认", key.1),
-                    )
-                });
-                self.block(reason.clone());
-                self.refresh_error = Some(reason);
-                self.stage = Stage::Finish;
-                return Ok(());
-            }
-            sweep.keys.pop_front();
-            sweep.cancel_sent = false;
-            sweep.checked = false;
-            sweep.issue = None;
+        if let Some(action) = sweep.next(book, true) {
+            self.issue(book, action, batch);
+        } else if let Some((_, error)) = sweep.unresolved.pop() {
+            self.block_review(error);
+        } else {
+            self.stage = Stage::Review;
         }
-        self.stage = Stage::Review;
         Ok(())
     }
 
@@ -293,22 +350,15 @@ impl Driver {
                     self.stage = Stage::Finish;
                     return Ok(vec![]);
                 }
-                self.sweep = Some(Sweep {
-                    keys: book.begin_cancel().into(),
-                    cancel_sent: false,
-                    checked: false,
-                    issue: None,
-                });
+                self.sweep = Some(Sweep::new(book));
             }
             Action::Reconcile(_) if self.stage == Stage::Review => {
                 if let Some(error) = reply.failure {
                     self.block_review(error);
                 }
             }
-            Action::Cancel(..) | Action::Reconcile(_) => {
-                if let (Some(s), Some(err)) = (self.sweep.as_mut(), reply.failure) {
-                    s.issue = Some(err);
-                }
+            Action::Cancel(..) | Action::Reconcile(_) | Action::Trades(_) => {
+                self.sweep.as_mut().unwrap().respond(reply.failure);
             }
             Action::SaveTerminal(..) | Action::SaveReview(..) => {
                 if let Some(error) = reply.failure {

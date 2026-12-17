@@ -89,10 +89,6 @@ fn evidence(py: Python<'_>, value: &Option<Conversion>) -> PyResult<Option<Py<Py
 pub(super) struct PyOrder {
     pub row: OrderRow,
     #[pyo3(get)]
-    account_id: Option<String>,
-    #[pyo3(get)]
-    exchange_time: Option<String>,
-    #[pyo3(get)]
     pub execution_id: Option<String>,
 }
 
@@ -100,8 +96,6 @@ impl From<OrderRow> for PyOrder {
     fn from(row: OrderRow) -> Self {
         Self {
             row,
-            account_id: None,
-            exchange_time: None,
             execution_id: None,
         }
     }
@@ -111,8 +105,6 @@ impl PyOrder {
     fn snapshot(&self) -> Self {
         Self {
             row: self.row.clone(),
-            account_id: self.account_id.clone(),
-            exchange_time: self.exchange_time.clone(),
             execution_id: self.execution_id.clone(),
         }
     }
@@ -120,6 +112,7 @@ impl PyOrder {
 
 snapshot! { PyOrder {
     symbol: str = (0,0),
+    account_id: Option<String> = (2,account_id),
     order_id: str = (0,1),
     volume: f64 = (1,2),
     price: f64 = (1,3),
@@ -135,10 +128,11 @@ snapshot! { PyOrder {
     offset: str = (2,offset),
     ctp_key: Option<CtpKey> = (2,ctp_key),
     avg_from_trades: bool = (2,avg_from_trades),
+    exchange_time: Option<String> = (2,exchange_time),
     client_order_id: str = (2,client_order_id),
     position_side: str = (2,position_side),
     last_msg: str = (2,last_msg),
-} [direction, order_type, account_id, exchange_time, execution_id, value_conversion, raw]
+} [direction, order_type, execution_id, value_conversion, raw]
     #[classattr]
     const BUY: &'static str = activity::BUY;
     #[classattr]
@@ -203,6 +197,8 @@ snapshot! { PyOrder {
             observed(py, update_time)?,
         );
         let info = activity::OrderInfo {
+            account_id,
+            exchange_time,
             conversion: conversion(py, value_conversion)?,
             native_symbol: native_symbol.into(),
             exchange_order_id: exchange_order_id.into(),
@@ -217,8 +213,6 @@ snapshot! { PyOrder {
         };
         Ok(Self {
             row: ((symbol, order_id), fields, info, raw.into()),
-            account_id,
-            exchange_time,
             execution_id,
         })
     }
@@ -234,12 +228,7 @@ snapshot! { PyOrder {
     }
     // 仅比较入账事实。
     fn __eq__(&self, other: &Self) -> bool {
-        self.row.0 == other.row.0 && self.row.1 == other.row.1 && self.row.2 == other.row.2 && self.account_id == other.account_id
-    }
-    fn with_order_id(&self, order_id: String) -> Self {
-        let mut next = self.snapshot();
-        next.row.0 .1 = order_id;
-        next
+        self.row.0 == other.row.0 && self.row.1 == other.row.1 && self.row.2 == other.row.2
     }
     fn with_conversion(&self, py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<Self> {
         let mut next = self.snapshot();
@@ -300,21 +289,17 @@ snapshot! { PyOrder {
 #[pyclass(frozen, name = "Trade", module = "axile.server._native._trading")]
 pub(super) struct PyTrade {
     pub row: TradeRow,
-    #[pyo3(get)]
-    account_id: Option<String>,
 }
 
 impl From<TradeRow> for PyTrade {
     fn from(row: TradeRow) -> Self {
-        Self {
-            row,
-            account_id: None,
-        }
+        Self { row }
     }
 }
 
 snapshot! { PyTrade {
     symbol: str = (0,0),
+    account_id: Option<String> = (2,account_id),
     trading_day: str = (0,1),
     exchange_id: str = (0,2),
     trade_id: str = (0,3),
@@ -335,7 +320,7 @@ snapshot! { PyTrade {
     hedge_flag: str = (2,hedge_flag),
     order_sys_id: str = (2,order_sys_id),
     offset_flag: str = (2,offset_flag),
-} [account_id, value_conversion, raw]
+} [value_conversion, raw]
     #[new]
     #[allow(clippy::too_many_arguments)]
     #[pyo3(signature = (trade_id, symbol="", order_id="", trade_time=None, trade_volume=0., trade_price=0.,
@@ -383,6 +368,7 @@ snapshot! { PyTrade {
             trade_value.unwrap_or(trade_volume * trade_price),
         );
         let info = activity::TradeInfo {
+            account_id,
             conversion: conversion(py, value_conversion)?,
             native_symbol: native_symbol.into(),
             exchange_order_id: exchange_order_id.into(),
@@ -399,7 +385,6 @@ snapshot! { PyTrade {
         };
         Ok(Self {
             row: (key, fill, info, raw.into()),
-            account_id,
         })
     }
 
@@ -414,15 +399,7 @@ snapshot! { PyTrade {
     }
     // 仅比较入账事实。
     fn __eq__(&self, other: &Self) -> bool {
-        self.row.0 == other.row.0 && self.row.1 == other.row.1 && self.row.2 == other.row.2 && self.account_id == other.account_id
-    }
-    fn with_order_id(&self, order_id: String) -> Self {
-        let mut row = self.row.clone();
-        row.1 .0 = order_id;
-        Self {
-            row,
-            account_id: self.account_id.clone(),
-        }
+        self.row.0 == other.row.0 && self.row.1 == other.row.1 && self.row.2 == other.row.2
     }
     #[getter]
     fn raw(&self) -> &str {

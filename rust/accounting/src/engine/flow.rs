@@ -153,7 +153,17 @@ impl Resident {
                 if let Some(deadline) = self.command_deadline(run, cmd)? {
                     Self::budget(deadline, now)?;
                 }
-                Ok(!matches!(&cmd.action,Action::Trades(key) if self.account.order_ready(key)))
+                Ok(match &cmd.action {
+                    Action::Trades(key) => self
+                        .session
+                        .get(key)
+                        .is_some_and(|o| o.gap() == Some(Gap::Trades)),
+                    Action::Reconcile(key) => self
+                        .session
+                        .get(key)
+                        .is_none_or(|o| !o.terminal() || o.gap() == Some(Gap::Report)),
+                    _ => true,
+                })
             }
             Action::Cancel(key, replace) => {
                 let wait = if *replace {

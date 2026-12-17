@@ -19,7 +19,7 @@ from axile.executor.futures_close_policy import FuturesClosePolicy
 from axile.executor.market_data_validation import MarketDataUnavailableError
 from axile.executor.models.execution_result import ExecutionOutcome, ExecutionStatus
 from axile.executor.models.value_conversion import PriceValueConversion
-from axile.executor.order_cancellation import CancelNotAllowedError, cancel_orders
+from axile.executor.order_cancellation import CancelNotAllowedError
 from axile.executor.order_input_validation import normalize_order_enums
 from axile.executor.order_submission_context import (
     get_order_submission_context,
@@ -28,6 +28,7 @@ from axile.executor.order_submission_context import (
 )
 from axile.executor.replay_actions import replay_operation
 from axile.executor.request import DEFAULT_EXECUTION_TIMEOUT_SECONDS, as_timeout_int
+from axile.executor.termination import ExecutionTerminated
 from axile.server._native._trading import AccountAssets, Order, StandardInput, StandardOutput, Trade
 
 if TYPE_CHECKING:
@@ -229,28 +230,37 @@ class AbstractExecutorFacadeMixin:
             当存在订单撤销失败时抛出。
         """
         executor = _executor(self)
-        executor._cancel_active_orders()
-        return executor.ledger.cancel_deltas()
+        from axile.executor.execution_pump import failure
 
-    def _cancel_active_orders(self) -> None:
-        executor = _executor(self)
         executor.refresh_pending_orders(None)
-        active = executor.ledger.begin_cancel()
-        result = cancel_orders(
-            active,
-            cancel=executor.cancel_order,
-            reconcile=executor.reconcile_terminal_order,
-        )
-        for (symbol, order_id), item in result.orders.items():
-            if item.terminal_order is None:
-                item.terminal_order = executor.account_orders.terminal_order(symbol, order_id)
-        if result.unconfirmed:
-            message = "旧委托尚未确认结束，停止新增委托: " + "; ".join(
-                f"{key} {reason}" for key, reason in result.details.items()
-            )
-            error = CancelNotAllowedError(message) if result.only_restricted else RuntimeError(message)
+        sweep = executor.ledger.begin_cancel()
+        issue = None
+        try:
+            while (cmd := sweep.advance(executor.ledger, issue)) is not None:
+                issue = None
+                try:
+                    if cmd.kind == "cancel":
+                        if not executor.cancel_order(*cmd.key):
+                            issue = ("COMMON.CANCEL.FAILED", "撤单失败，订单终态尚未确认", True, None)
+                    elif cmd.kind == "reconcile":
+                        executor.reconcile_terminal_order(*cmd.key)
+                    else:
+                        executor.repair_order_trades(*cmd.key)
+                except (MemoryError, ExecutionTerminated):
+                    raise
+                except Exception as exc:
+                    if getattr(exc, "requires_session_recovery", False):
+                        raise
+                    issue = failure(exc)
+        finally:
+            deltas, pending = sweep.finish(executor.ledger)
+        if pending is not None:
+            restricted, details = pending
+            message = f"旧委托尚未确认结束，停止新增委托: {details}"
+            error = CancelNotAllowedError(message) if restricted else RuntimeError(message)
             setattr(error, "execution_error", message)
             raise error
+        return deltas
 
     @controlled_operation(
         "query_order",
@@ -262,13 +272,42 @@ class AbstractExecutorFacadeMixin:
         self, symbol: str, order_id: str, *, _reservation: int | None = None, **kwargs: Any
     ) -> Order | None:
         """执行核对、管理查询及清理共用一次单笔查询授权。"""
-        return self._reconcile_terminal_order_impl(symbol, order_id, **kwargs)
+        executor = _executor(self)
+        symbol = executor._normalize_symbol(symbol)
+        watermark = executor.account_orders.begin_sync()
+        report = self._reconcile_terminal_order_impl(symbol, order_id, **kwargs)
+        return self._accept_order_query((symbol, order_id), report, watermark, project=_reservation is None)
 
     def _reconcile_terminal_order_impl(self, symbol: str, order_id: str) -> Order | None:
-        """默认使用已收到的真实终态回报；不以挂单查询缺失推断撤单成功。"""
+        """返回柜台单笔事实。渠道无查询接口时账本沿用已确认的回报。"""
+        return None
+
+    def _accept_order_query(
+        self, key: tuple[str, str], report: Order | None, watermark: int, *, project: bool
+    ) -> Order | None:
         executor = _executor(self)
-        normalized = executor._normalize_symbol(symbol)
-        return executor.account_orders.terminal_order(normalized, order_id)
+        terminal, repair = executor.account_orders.confirm(key, report, watermark, project=project)
+        if repair:
+            try:
+                self.repair_order_trades(*key)
+            except (MemoryError, ExecutionTerminated):
+                raise
+            except Exception as exc:
+                executor.logger.warning(f"订单 {key} 已确认终态，但成交明细补查失败: {exc}")
+        return terminal
+
+    def repair_order_trades(self, symbol: str, order_id: str, *, reservation: int | None = None) -> None:
+        """执行账本下发的成交补查，按实时成交入口逐笔交付。"""
+        executor = _executor(self)
+        rows = (
+            executor.query_trades(symbol, order_id)
+            if reservation is None
+            else executor.query_trades(symbol, order_id, _reservation=reservation)
+        )
+        for trade in rows:
+            if (trade.symbol, trade.order_id) != (symbol, order_id):
+                raise ValueError("补查成交与查询委托身份不一致")
+            executor.record_trade(trade)
 
     def handle_termination_checkpoint(self, symbol: str | None = None) -> None:
         """
