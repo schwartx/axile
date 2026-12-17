@@ -10,25 +10,18 @@ from __future__ import annotations
 
 import inspect
 from collections.abc import Callable, Mapping
-from functools import wraps
 from contextlib import nullcontext
-from typing import Any, ParamSpec, TypeVar, cast
+from functools import wraps
+from typing import Any, ParamSpec, TypeVar
 
-from axile.executor.account_control.decorator_registry import (
-    build_registered_operation,
-    register_operation_bootstrap,
-    register_or_validate_operation,
-)
 from axile.executor.account_control.decorator_support import (
     normalize_metadata,
     record_controlled_failure,
     record_controlled_success,
     resolve_controlled_call_context,
 )
+from axile.executor.account_control.registry import get_default_account_control_registry
 from axile.executor.account_control.scope import account_control_scope
-from axile.executor.account_control.registry import (
-    register_default_registry_bootstrap,
-)
 
 P = ParamSpec("P")
 R = TypeVar("R")
@@ -152,12 +145,7 @@ def controlled_operation(
     装饰器在定义阶段会尝试向默认注册表登记 operation，并在调用阶段自动
     从宿主对象解析 guard。
     """
-    registered_operation = build_registered_operation(
-        operation,
-        groups=groups,
-    )
-    register_or_validate_operation(registered_operation)
-    register_default_registry_bootstrap(lambda: register_operation_bootstrap(registered_operation))
+    registered_operation = get_default_account_control_registry().declare_operation(operation, groups)
 
     def decorator(function: Callable[P, R]) -> Callable[P, R]:
         signature = inspect.signature(function)

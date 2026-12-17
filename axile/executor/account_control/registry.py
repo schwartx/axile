@@ -1,20 +1,11 @@
-"""
-提供账户控制操作与共享节流组的注册表.
-
-Notes
------
-默认注册表会在启动期累计各模块声明的 operation 与 group，
-并在执行前冻结，避免运行时继续修改定义。
-"""
+"""账户控制操作与共享节流组的注册表。"""
 
 from __future__ import annotations
 
 import sys
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from threading import RLock
-
-type RegistryBootstrap = Callable[[], None]
 
 
 def _normalize_registry_key(value: str, *, label: str) -> str:
@@ -111,6 +102,22 @@ class AccountControlRegistry:
         with self._lock:
             self._frozen = True
 
+    def declare_operation(self, key: str, groups: Iterable[str] = ()) -> RegisteredAccountControlOperation:
+        """校验渠道声明的分组；冻结后只核对已有定义，不写入注册表。"""
+        with self._lock:
+            operation = self._operation(key, groups)
+            for group in operation.groups:
+                if group not in self._groups:
+                    raise ValueError(f"未注册的 group key: {group}")
+            return self._register(operation)
+
+    @staticmethod
+    def _operation(key: str, groups: Iterable[str]) -> RegisteredAccountControlOperation:
+        return RegisteredAccountControlOperation(
+            key=_normalize_registry_key(key, label="operation key"),
+            groups=frozenset(_normalize_registry_key(group, label="group key") for group in groups),
+        )
+
     def register_operation(
         self,
         key: str,
@@ -141,19 +148,18 @@ class AccountControlRegistry:
         """
         with self._lock:
             self._assert_mutable()
-            normalized_key = _normalize_registry_key(key, label="operation key")
-            operation = RegisteredAccountControlOperation(
-                key=normalized_key,
-                groups=frozenset(_normalize_registry_key(group, label="group key") for group in groups),
-            )
-            existing = self._operations.get(normalized_key)
-            if existing is None:
-                self._operations[normalized_key] = operation
-                self._sync_native()
-                return operation
+            return self._register(self._operation(key, groups))
+
+    def _register(self, operation: RegisteredAccountControlOperation) -> RegisteredAccountControlOperation:
+        existing = self._operations.get(operation.key)
+        if existing is not None:
             if existing != operation:
-                raise ValueError(f"operation key `{normalized_key}` definition conflict")
+                raise ValueError(f"operation key `{operation.key}` definition conflict")
             return existing
+        if not self._frozen:
+            self._operations[operation.key] = operation
+            self._sync_native()
+        return operation
 
     def register_group(
         self,
@@ -236,72 +242,8 @@ class AccountControlRegistry:
 
 
 _DEFAULT_REGISTRY = AccountControlRegistry()
-_DEFAULT_BOOTSTRAP_CALLBACKS: list[RegistryBootstrap] = []
-_DEFAULT_BOOTSTRAPPED = False
-_DEFAULT_BOOTSTRAP_LOCK = RLock()
 
 
 def get_default_account_control_registry() -> AccountControlRegistry:
-    """
-    返回默认账户控制注册表.
-
-    Returns
-    -------
-    AccountControlRegistry
-        进程级共享的默认注册表实例。
-    """
-    return _DEFAULT_REGISTRY
-
-
-def register_default_registry_bootstrap(callback: RegistryBootstrap) -> None:
-    """
-    注册默认注册表的延迟引导回调.
-
-    Parameters
-    ----------
-    callback : RegistryBootstrap
-        在默认注册表首次引导时执行的回调函数。
-    """
-    with _DEFAULT_BOOTSTRAP_LOCK:
-        _DEFAULT_BOOTSTRAP_CALLBACKS.append(callback)
-
-
-def ensure_default_account_control_registry_bootstrapped() -> AccountControlRegistry:
-    """
-    确保默认注册表完成引导并返回其实例.
-
-    Returns
-    -------
-    AccountControlRegistry
-        已执行全部 bootstrap 回调后的默认注册表实例。
-    """
-    global _DEFAULT_BOOTSTRAPPED
-    if _DEFAULT_BOOTSTRAPPED:
-        return _DEFAULT_REGISTRY
-
-    with _DEFAULT_BOOTSTRAP_LOCK:
-        if _DEFAULT_BOOTSTRAPPED:
-            return _DEFAULT_REGISTRY
-        for callback in list(_DEFAULT_BOOTSTRAP_CALLBACKS):
-            callback()
-        _DEFAULT_BOOTSTRAPPED = True
-    return _DEFAULT_REGISTRY
-
-
-def reset_default_account_control_registry_for_tests() -> AccountControlRegistry:
-    """
-    重置默认注册表，供测试场景重新引导.
-
-    Returns
-    -------
-    AccountControlRegistry
-        重置后的默认注册表实例。
-    """
-    global _DEFAULT_REGISTRY
-    global _DEFAULT_BOOTSTRAPPED
-
-    with _DEFAULT_BOOTSTRAP_LOCK:
-        _DEFAULT_REGISTRY = AccountControlRegistry()
-        _DEFAULT_REGISTRY._sync_native()
-        _DEFAULT_BOOTSTRAPPED = False
+    """返回各模块在声明时写入的进程级注册表。"""
     return _DEFAULT_REGISTRY

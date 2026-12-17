@@ -70,10 +70,10 @@ def __getattr__(name: str) -> Any:
     """使用配置时才加载原生模块，CLI 帮助和装饰器声明无需二进制。"""
     if name not in _NATIVE_MODELS:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    from axile.executor.account_control.registry import ensure_default_account_control_registry_bootstrapped
+    from axile.executor.account_control.registry import get_default_account_control_registry
     from axile.server._native import _core
 
-    ensure_default_account_control_registry_bootstrapped()._sync_native()
+    get_default_account_control_registry()._sync_native()
     return getattr(_core, name)
 
 

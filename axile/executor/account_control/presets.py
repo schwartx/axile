@@ -23,7 +23,6 @@ from axile.executor.account_control.models import (
     AccountControlPresetDefinition,
     EffectiveAccountControlPolicy,
 )
-from axile.executor.account_control.registry import ensure_default_account_control_registry_bootstrapped
 from axile.server._native import _core
 
 
@@ -85,7 +84,6 @@ def _import_builtin_account_control_declarers() -> None:
     这些模块在导入时会通过装饰器或显式调用向默认注册表登记 operation 与 group。
     """
     importlib.import_module("axile.executor.abstract_executor.base")
-    importlib.import_module("axile.executor.account_control.ctp_operations")
 
 
 _import_builtin_account_control_declarers()
@@ -300,5 +298,4 @@ def resolve_account_control_policy(
     每次调用创建独立快照，不与 preset 或 override 共享可变规则；执行期间仅读取。
     """
     preset = get_account_control_preset(preset_key)
-    ensure_default_account_control_registry_bootstrapped()
     return _core.resolve_control_policy(preset_key, preset.policy, override, preset.operation_groups)

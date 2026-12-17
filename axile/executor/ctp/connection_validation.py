@@ -8,7 +8,6 @@ from openctp_ctp import thosttraderapi as td
 from axile.channels.contracts import ConnectionProgress
 from axile.common.trade_channel import TradeChannel
 from axile.executor.account_control.presets import resolve_account_control_policy
-from axile.executor.account_control.snapshot import AccountControlCounterSnapshot
 from axile.executor.account_control.transport import ControlIO
 from axile.executor.connection_reconciliation import reconcile_account_connection
 from axile.executor.connection_validation import validation_progress
@@ -56,7 +55,6 @@ def validate_connection(config: BaseAccountConfig, report: ConnectionProgress) -
                 execution_id=f"connection-validation-{validation_identity.hex}",
                 channel=TradeChannel("ctp"),
                 policy=resolve_account_control_policy("ctp"),
-                baseline=AccountControlCounterSnapshot(),
             )
         )
         with validation_progress("ctp", report):

@@ -5,8 +5,6 @@ from typing import cast
 
 from loguru import logger
 
-from axile.executor.account_control.records import resolve_control_window
-from axile.executor.account_control.transport import ControlIO
 from axile.executor.account_control.models import (
     AccountControlContextKind,
     AccountControlCounterDeltaWrite,
@@ -14,10 +12,8 @@ from axile.executor.account_control.models import (
     AccountControlSource,
 )
 from axile.executor.account_control.presets import resolve_account_control_policy
-from axile.executor.account_control.snapshot import (
-    AccountControlCounterSnapshot,
-    AccountControlRecentAllowedSnapshot,
-)
+from axile.executor.account_control.records import resolve_control_window
+from axile.executor.account_control.transport import ControlIO
 from axile.executor.algorithms.utils.clock import clock_now_ms
 from axile.server.account_control import providers
 from axile.server.account_control.store import AccountControlStore
@@ -62,14 +58,12 @@ async def build_control_session(
             source=source,
             channel=account.trade_channel,
             policy=policy,
-            baseline=AccountControlCounterSnapshot(),
-            recent_allowed_snapshot=AccountControlRecentAllowedSnapshot(),
         )
 
     control_window = resolve_control_window(policy.timezone)
     store = AccountControlStore()
     active_guard = providers.active_control(account.id)
-    baseline, recent_allowed_snapshot, incomplete = await store.load_baseline(
+    baseline, incomplete = await store.load_baseline(
         account.id,
         control_window.control_date,
         policy.timezone,
@@ -83,8 +77,6 @@ async def build_control_session(
         channel=account.trade_channel,
         policy=policy,
         baseline=baseline,
-        recent_allowed_snapshot=recent_allowed_snapshot,
-        baseline_date=control_window.control_date,
     )
 
     if incomplete:

@@ -9,7 +9,6 @@ from axile.common.trade_channel import TradeChannel
 from axile.executor.account_control.exceptions import AccountControlBlockedError
 from axile.executor.account_control.models import AccountControlOverride
 from axile.executor.account_control.presets import resolve_account_control_policy
-from axile.executor.account_control.snapshot import AccountControlCounterSnapshot
 from axile.executor.account_control.transport import ControlIO
 from axile.executor.account_orders import LedgerAdapter
 from axile.executor.algorithms.utils import clock as clock_module
@@ -28,7 +27,6 @@ def order_guard(limits, clock):
         execution_id="guard",
         channel=TradeChannel("ctp"),
         policy=resolve_account_control_policy("default", override),
-        baseline=AccountControlCounterSnapshot(),
         wait_clock=clock,
     )
 

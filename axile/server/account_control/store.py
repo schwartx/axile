@@ -13,29 +13,28 @@ from axile.executor.account_control.models import (
     AccountControlCounterDeltaWrite,
     AccountControlEventWrite,
 )
-from axile.executor.account_control.snapshot import (
-    AccountControlCounterSnapshot,
-    AccountControlRecentAllowedSnapshot,
-)
+from axile.executor.account_control.transport import QuotaBaseline
 from axile.executor.algorithms.utils.clock import clock_now_iso
 from axile.server.native_store import native_operation
 
 
-def snapshots_from_baseline(raw: dict) -> tuple[AccountControlCounterSnapshot, AccountControlRecentAllowedSnapshot]:
-    """将原生聚合结果装入 guard 使用的内存快照。"""
-    baseline = AccountControlCounterSnapshot()
-    for row in raw["counters"]:
-        baseline.add(
-            bucket_type=AccountControlBucketType(row["bucket_type"]),
-            bucket_start=row["bucket_start"],
-            operation=row["operation"],
-            symbol=row["symbol"],
-            delta_count=row["delta_count"],
+def quota_baseline(raw: dict, control_date: str) -> QuotaBaseline:
+    """将存储端已聚合的基线按原查询日期映射到 Rust 账本的 Bucket 和 Stamp。"""
+    counts = [
+        (
+            (
+                control_date,
+                row["symbol"],
+                AccountControlBucketType(row["bucket_type"]).value,
+                row["bucket_start"],
+                row["operation"],
+            ),
+            row["delta_count"],
         )
-    recent = AccountControlRecentAllowedSnapshot()
-    for row in raw["recent_allowed"]:
-        recent.add(**row)
-    return baseline, recent
+        for row in raw["counters"]
+    ]
+    recent = [((row["symbol"], row["operation"]), row["occurred_at_ms"]) for row in raw["recent_allowed"]]
+    return counts, recent
 
 
 class AccountControlStore:
@@ -43,7 +42,7 @@ class AccountControlStore:
 
     async def load_baseline(
         self, account_id: int, control_date: str, timezone: str, *, active_instance_id: str | None = None
-    ) -> tuple[AccountControlCounterSnapshot, AccountControlRecentAllowedSnapshot, bool]:
+    ) -> tuple[QuotaBaseline, bool]:
         """一次加载已聚合计数、最近放行时间和窗口内未收尾风险会话。"""
         start = datetime.fromisoformat(control_date).replace(tzinfo=ZoneInfo(timezone))
         raw = await native_operation(
@@ -56,8 +55,7 @@ class AccountControlStore:
                 "active_instance_id": active_instance_id,
             },
         )
-        baseline, recent = snapshots_from_baseline(raw)
-        return baseline, recent, raw["incomplete"]
+        return quota_baseline(raw, control_date), raw["incomplete"]
 
     async def register_session(self, **session: object) -> None:
         """在首次调用 SDK 前登记控制会话。"""

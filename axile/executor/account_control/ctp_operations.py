@@ -1,14 +1,6 @@
 """CTP 渠道使用的公共账户控制操作声明。"""
 
-from axile.executor.account_control.decorator_registry import (
-    build_registered_operation,
-    register_operation_bootstrap,
-    register_or_validate_operation,
-)
-from axile.executor.account_control.registry import (
-    get_default_account_control_registry,
-    register_default_registry_bootstrap,
-)
+from axile.executor.account_control.registry import get_default_account_control_registry
 
 CTP_TRADER_API_THROTTLE_GROUP = "ctp_td_global"
 CTP_TRADER_API_OPERATIONS = frozenset(
@@ -37,20 +29,13 @@ CTP_TRADER_API_OPERATIONS = frozenset(
 )
 
 
-def _register_group() -> None:
-    registry = get_default_account_control_registry()
-    if not registry.is_frozen and registry.get_group(CTP_TRADER_API_THROTTLE_GROUP) is None:
-        registry.register_group(CTP_TRADER_API_THROTTLE_GROUP)
-
-
 def register_ctp_account_control_operations() -> None:
     """登记 CTP 操作与共享柜台节流组。"""
-    _register_group()
-    register_default_registry_bootstrap(_register_group)
+    registry = get_default_account_control_registry()
+    if not registry.is_frozen:
+        registry.register_group(CTP_TRADER_API_THROTTLE_GROUP)
     for key in CTP_TRADER_API_OPERATIONS:
-        operation = build_registered_operation(key, groups=())
-        register_or_validate_operation(operation)
-        register_default_registry_bootstrap(lambda value=operation: register_operation_bootstrap(value))
+        registry.declare_operation(key)
 
 
 register_ctp_account_control_operations()

@@ -12,7 +12,7 @@ from axile.executor.account_control.presets import (
     ensure_account_control_preset_compatible,
     resolve_account_control_policy,
 )
-from axile.executor.account_control.registry import ensure_default_account_control_registry_bootstrapped
+from axile.executor.account_control.registry import get_default_account_control_registry
 from axile.server.api.routes.account_support import _get_account_or_404
 
 router = APIRouter()
@@ -89,7 +89,7 @@ async def get_account_control_policy(
     override = None if raw_override is None else from_payload(AccountControlOverride, raw_override)
     effective_policy = resolve_account_control_policy(selected_key, override)
 
-    registry = ensure_default_account_control_registry_bootstrapped()
+    registry = get_default_account_control_registry()
     operations: list[dict] = []
     for index, operation in enumerate(registry.operations.values(), start=1):
         name, description, category = _OPERATION_META.get(

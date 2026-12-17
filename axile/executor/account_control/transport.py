@@ -23,9 +23,13 @@ from axile.executor.account_control.models import (
     AccountControlSource,
 )
 from axile.executor.account_control.records import ControlRecords, _business_metadata
-from axile.executor.account_control.registry import ensure_default_account_control_registry_bootstrapped
-from axile.executor.account_control.snapshot import AccountControlCounterSnapshot, AccountControlRecentAllowedSnapshot
+from axile.executor.account_control.registry import get_default_account_control_registry
 from axile.executor.algorithms.utils.clock import Clock, get_default_clock
+
+type QuotaBaseline = tuple[
+    list[tuple[tuple[str, str | None, str, str, str], int]],
+    list[tuple[tuple[str | None, str], int]],
+]
 
 
 class AccountControlAttempt:
@@ -65,9 +69,7 @@ class ControlIO(ControlRecords):
         execution_id: str | None,
         channel: TradeChannel,
         policy: AccountControlPolicy,
-        baseline: AccountControlCounterSnapshot,
-        baseline_date: str | None = None,
-        recent_allowed_snapshot: AccountControlRecentAllowedSnapshot | None = None,
+        baseline: QuotaBaseline | None = None,
         clock: Callable[[], datetime] | None = None,
         wait_clock: Clock | None = None,
         termination_checkpoint: Callable[[str | None], None] | None = None,
@@ -93,7 +95,7 @@ class ControlIO(ControlRecords):
 
         self._active: ContextVar[tuple[int, ...]] = ContextVar("control_call", default=())
         self._metadata: dict[int, dict[str, object]] = {}
-        self._baseline = baseline, recent_allowed_snapshot or AccountControlRecentAllowedSnapshot(), baseline_date
+        self._baseline = baseline
 
     @classmethod
     def standalone(cls, owner, run, clock):
@@ -103,7 +105,6 @@ class ControlIO(ControlRecords):
             execution_id=run,
             channel=owner.channel_type,
             policy=AccountControlPolicy(timezone="UTC"),
-            baseline=AccountControlCounterSnapshot(),
             wait_clock=clock,
             termination_checkpoint=owner.handle_termination_checkpoint,
         )
@@ -115,29 +116,16 @@ class ControlIO(ControlRecords):
                 return
             if self.port is not None:
                 raise RuntimeError("流控会话不能切换账本")
-            baseline, snapshot, date = self._baseline
-            date = date or self._current_context().window.control_date
-            registry = ensure_default_account_control_registry_bootstrapped()
+            counts, recent = self._baseline if self._baseline is not None else ([], [])
+            registry = get_default_account_control_registry()
             port.ledger.open_control(
                 self.instance_id,
                 (str(self.account_id) if self.account_id is not None else None, str(self.channel)),
                 self.source.value,
                 self.policy,
                 {key: list(operation.groups) for key, operation in registry.operations.items()},
-                [
-                    *(
-                        ((date, None, kind.value, start, op), n)
-                        for (kind, start, op), n in baseline.account_counts.items()
-                    ),
-                    *(
-                        ((date, symbol, kind.value, start, op), n)
-                        for (symbol, kind, start, op), n in baseline.symbol_counts.items()
-                    ),
-                ],
-                [
-                    *(((None, op), when) for (op,), when in snapshot.account_timestamps.items()),
-                    *snapshot.symbol_timestamps.items(),
-                ],
+                counts,
+                recent,
                 self._now_ms(),
             )
             finalize(self, port.ledger.close_control, self.instance_id)
@@ -242,6 +230,7 @@ class ControlIO(ControlRecords):
 
     def monitor_snapshot(self):
         from copy import copy
+
         from axile.executor.account_control.monitor import render_control_snapshot
 
         with self._state_lock:
