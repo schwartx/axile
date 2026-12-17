@@ -100,12 +100,15 @@ class AbstractExecutorCapabilityMixin:
     def initial_account_assets(self, standard_input: StandardInput | None = None) -> AccountAssets:
         """资金链、清仓和规划复用同一轮起始观测，禁止从新连接续跑旧资金链。"""
         owner = _executor(self)
-        execution = owner.account_execution_id or owner.account_orders.execution
-        if owner.account_orders.execution is not None:
+        execution = owner.ledger.initial_execution(
+            owner.account_execution_id, bool(standard_input and standard_input.require_portfolio_positions)
+        )
+        if execution is not None:
             return owner.read_execution_assets(execution)
-        if standard_input and standard_input.require_portfolio_positions:
-            raise RuntimeError("资金链账户会话已丢失，请重新运行资金链")
-        return owner.get_account_assets()
+        return self._load_initial_assets(standard_input)
+
+    def _load_initial_assets(self, standard_input: StandardInput | None) -> AccountAssets:
+        return _executor(self).get_account_assets()
 
     def market_data_error(
         self, quote: PriceData | None, *, purpose: MarketDataPurpose = "order", now: float | None = None
@@ -138,24 +141,16 @@ class AbstractExecutorCapabilityMixin:
         executor = _executor(self)
         runtime = executor.require_execution_runtime()
         empty_assets = AccountAssets.unavailable()
-        retained = executor.account_orders.snapshot()["data"]
-        reason_code, error = COMMON_SESSION_CLOSED, None
-        if standard_input.pending_order_terminals:
-            reason_code, error = "COMMON.ORDER.TERMINAL_UNCONFIRMED", "非交易时段，仍有未决委托"
-        elif retained:
-            error = "非交易时段，仍有未决委托"
-        elif standard_input.pending_positions or executor.ledger.has_pending_positions():
-            reason_code, error = "COMMON.POSITION.UNCONFIRMED", "非交易时段，仍有成交后的持仓待核对"
-
+        reason_code, error, retained = executor.ledger.closed_session(standard_input)
         symbol_results = {
             symbol: AlgorithmResult(
                 symbol=symbol,
                 status=ExecutionStatus.BLOCKED,
                 error="非交易时段，仍有未决委托",
                 reason_code=COMMON_SESSION_CLOSED,
-                orders=[order for order in retained if order.symbol == symbol],
+                orders=orders,
             )
-            for symbol in {order.symbol for order in retained}
+            for symbol, orders in retained.items()
         }
 
         return StandardOutput(

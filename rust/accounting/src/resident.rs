@@ -39,7 +39,9 @@ pub enum TradeTerms {
     Wallet(String),
 }
 pub type AssetView<'a> = (Header, Vec<Detail>, Vec<PositionRow<'a>>);
-pub type OrderView<A = (OrderRow, Option<String>), R = OrderRow> =
+pub type ActiveOrder = (OrderRow, Option<String>);
+pub type ClosedSession<O = ActiveOrder> = (&'static str, Option<&'static str>, Vec<O>);
+pub type OrderView<A = ActiveOrder, R = OrderRow> =
     (Vec<A>, Vec<R>, bool, Option<String>, u64, String);
 pub type ActivityView<O = OrderRow, T = TradeRow> = (
     Vec<O>,
@@ -368,6 +370,10 @@ impl Resident {
         symbol: String,
         reservation: Option<u64>,
     ) -> LedgerResult<Option<String>> {
+        if self.session.execution.driver.is_none() && self.recovery.pending.contains_key(&symbol) {
+            self.check_submission(&symbol)?;
+            self.resolve(false);
+        }
         let Some(id) = self.session.execution.id.clone() else {
             return Ok(None);
         };
@@ -426,8 +432,50 @@ impl Resident {
         self.session.invalidate(message);
     }
 
-    pub fn idle_version(&self) -> Option<u64> {
-        self.session.idle().then_some(self.session.version)
+    pub fn idle_version(&self, reconciling: bool) -> Option<(u64, u64)> {
+        (!self.channels.blocked() && self.session.idle() && (reconciling || self.settled()))
+            .then_some((self.revision(), self.session.version))
+    }
+
+    pub fn initial_execution(
+        &self,
+        expected: Option<&str>,
+        portfolio: bool,
+    ) -> LedgerResult<Option<&str>> {
+        if portfolio && (self.execution().is_none() || expected != self.execution()) {
+            return Err(runtime("资金链账户会话已丢失，请重新运行资金链"));
+        }
+        if self.execution().is_some() {
+            self.require_run(expected)?;
+        }
+        Ok(self.execution())
+    }
+
+    pub fn execution_revision(&mut self, execution: Option<&str>) -> LedgerResult<u64> {
+        if execution.is_none() || self.execution() != execution || !self.valid() {
+            return Err(runtime("本轮持仓账本不可用，请重新执行"));
+        }
+        self.require_run(execution)?;
+        if self.channels.blocked() {
+            self.invalidate();
+            return Err(runtime(
+                "本轮委托或成交身份未核清，已停止执行并要求重新核对",
+            ));
+        }
+        Ok(self.revision())
+    }
+
+    pub fn require_order_session(&self, expected: Option<&str>, bound: bool) -> LedgerResult<()> {
+        if bound || self.execution().is_some() {
+            self.require_run(expected)?;
+            if !self.valid() {
+                return Err(runtime("本轮持仓账本失效，禁止新单"));
+            }
+        }
+        if self.channels.blocked() {
+            return Err(invalid("存在未归属成交或歧义订单关联，禁止新单"));
+        }
+        Ok(())
     }
 
     pub fn require_execution(&self, execution: Option<&str>) -> LedgerResult<()> {
@@ -442,14 +490,20 @@ impl Resident {
             return Err(runtime("上次发送结果未确认"));
         }
         self.require_run(None)?;
-        if self.channels.blocked()
+        let aligned = if self.execution().is_some() || self.session.basis.is_some() {
+            self.readable(Some(symbol))
+        } else {
+            self.account.settled(Some(symbol))
+        };
+        if !self.session.execution.cancelling.is_empty()
+            || !self.pending_matches(symbol)
+            || !aligned
+            || self.channels.blocked()
             || self
                 .session
                 .basis
                 .as_ref()
                 .is_some_and(|basis| basis.degraded)
-            || ((self.execution().is_some() || self.session.basis.is_some())
-                && !self.readable(Some(symbol)))
         {
             return Err(runtime("账户持仓与成交尚未核清，已阻断本次下单"));
         }
@@ -637,6 +691,48 @@ impl Resident {
         self.session.version + self.session.activity.version
     }
 
+    fn with_execution(&self, rows: Vec<OrderRow>) -> Vec<ActiveOrder> {
+        rows.into_iter()
+            .map(|row| {
+                let execution = self
+                    .order_metadata(&row.0)
+                    .and_then(|m| m.execution_id.clone());
+                (row, execution)
+            })
+            .collect()
+    }
+
+    pub fn needs_recovery(&self) -> bool {
+        self.recovery.has_pending()
+            || !self.recovery.unknown.is_empty()
+            || self.channels.blocked()
+            || !self.settled()
+            || self.session.has_outstanding()
+    }
+
+    pub fn closed_session(&self, orders: bool, positions: bool) -> LedgerResult<ClosedSession> {
+        let mut active = self.session.active(None, true);
+        self.session.activity.enrich(&mut active, &self.account)?;
+        let closed = "COMMON.SESSION.CLOSED";
+        let (code, issue) =
+            if orders || !self.recovery.unknown.is_empty() || self.channels.blocked() {
+                (
+                    "COMMON.ORDER.TERMINAL_UNCONFIRMED",
+                    Some("非交易时段，仍有未决委托"),
+                )
+            } else if !active.is_empty() {
+                (closed, Some("非交易时段，仍有未决委托"))
+            } else if positions || self.recovery.has_pending() || !self.settled() {
+                (
+                    "COMMON.POSITION.UNCONFIRMED",
+                    Some("非交易时段，仍有成交后的持仓待核对"),
+                )
+            } else {
+                (closed, None)
+            };
+        Ok((code, issue, self.with_execution(active)))
+    }
+
     pub fn order_snapshot(&self) -> LedgerResult<OrderView> {
         let mut active = self.session.active(None, true);
         let complete =
@@ -645,15 +741,7 @@ impl Resident {
         active.extend(self.session.resolved());
         self.session.activity.enrich(&mut active, &self.account)?;
         let resolved = active.split_off(count);
-        let active = active
-            .into_iter()
-            .map(|row| {
-                let execution = self
-                    .order_metadata(&row.0)
-                    .and_then(|m| m.execution_id.clone());
-                (row, execution)
-            })
-            .collect();
+        let active = self.with_execution(active);
         Ok((
             active,
             resolved,

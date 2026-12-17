@@ -270,24 +270,23 @@ class AlgorithmContext:
 
     async def quotes(self) -> AsyncIterator[Quote]:
         """逐条消费从迭代开始收到的盘口，按需保留尚未读取的原始帧。"""
-        with self._feed.stream() as queue:
+        with self._feed.stream() as stream:
             while True:
-                if not queue:
-                    await self._pump.suspend(self._feed.watch("quote", 0, None, queue), self._leg)
-                data = queue.popleft()
+                while (data := self._feed.state.pop_quote(stream)) is None:
+                    await self._pump.suspend(self._feed.watch("quote", 0, None, stream), self._leg)
                 self._evidence.set(data)
                 yield Quote(data)
 
     async def next_market_trade(self, timeout: float | None = None) -> MarketTrade | None:
         """逐条读取订阅后收到的市场成交，仅限提供成交流的渠道。"""
-        queue = self._feed.market_trades()
+        self._feed.market_trades()
         deadline = None if timeout is None else self.now + timeout
-        while not queue:
-            ticket = self._feed.watch("market", 0, deadline, queue)
+        while (trade := self._feed.state.pop_trade()) is None:
+            ticket = self._feed.watch("market", 0, deadline)
             result, _, _ = await self._pump.suspend(ticket, self._leg)
             if result == "timeout":
                 return None
-        return queue.popleft()
+        return trade
 
     async def _intent(
         self,
@@ -307,21 +306,19 @@ class AlgorithmContext:
             self._evidence.set(None)
             if market:
                 price = quote.last_price
-        ident = self._pump.book.request(
-            self._pump.run,
-            self._leg,
+        ident = self._feed.state.request(
+            self._pump.book,
             kind,
             handle,
             (quantity, 0.0 if price is None else price, market, retain),
             deadline,
+            quote,
         )
-        if quote is not None:
-            self._feed.decisions[ident] = quote
         try:
             _, handle, _ = await self._pump.suspend(ident, self._leg)
             return handle
         finally:
-            self._feed.decisions.pop(ident, None)
+            self._feed.state.forget(ident)
 
     async def submit(
         self,

@@ -121,6 +121,8 @@ class AbstractExecutorFacadeMixin:
                         confirm()
                         if reservation is not None:
                             executor.ledger.sending(normalized_symbol, reservation)
+                        else:
+                            executor.ledger.check_submission(normalized_symbol)
 
                     with order_submission_context(get_order_submission_context() or {}, validate=at_send):
                         order = executor._place_order_impl(
@@ -641,7 +643,7 @@ class AbstractExecutorFacadeMixin:
             curr_target
             or kwargs.get("pending_order_terminals")
             or kwargs.get("pending_positions")
-            or executor.ledger.has_pending_positions()
+            or executor.ledger.needs_recovery()
         ):
             return self._create_empty_positions_noop_output(account_assets)
 

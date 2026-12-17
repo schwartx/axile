@@ -333,14 +333,9 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
     def _idle_position_version(self, *, reconciling: bool = False) -> tuple[int, int] | None:
         """登记账户无挂单时的回报水位，报撤请求从发送时起即使旧快照失效。"""
         with self._lock:
-            if not self._verify_connection() or self._logout_in_progress or self.ledger.ctp_blocked():
+            if not self._verify_connection() or self._logout_in_progress:
                 return None
-            version = self.account_orders.idle_version()
-            return (
-                (self.ledger.revision, version)
-                if version is not None and (reconciling or self.ledger.settled)
-                else None
-            )
+            return self.ledger.idle_version(reconciling)
 
     def _config(self):
         if not isinstance(self.account_config, CTPAccountConfig):
@@ -1313,15 +1308,13 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
         if runtime is not None:
             runtime.handle_termination_checkpoint(symbol)
         context = get_order_submission_context() or {}
-        execution_id = (
-            context.get("execution_id") or self.audit_context.get("execution_id") or self.account_orders.execution
-        )
-        if (self.account_orders.execution is not None or context.get("execution_id")) and (
-            not self.ledger.valid or self.account_orders.execution != execution_id
-        ):
-            raise CtpSessionRecoveryRequired("本轮持仓账本失效，禁止新单")
-        if self.ledger.ctp_blocked():
-            raise CtpRequestError("CTP 存在未归属成交或歧义订单关联，禁止新单")
+        bound = context.get("execution_id")
+        try:
+            self.ledger.require_order_session(bound or self.audit_context.get("execution_id"), bool(bound))
+        except ValueError as exc:
+            raise CtpRequestError(f"CTP {exc}") from exc
+        except RuntimeError as exc:
+            raise CtpSessionRecoveryRequired("本轮持仓账本失效，禁止新单") from exc
         if symbol:
             self._require_session_ready(symbol)
 
@@ -1884,19 +1877,20 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
     @override
     def initial_account_assets(self, standard_input: StandardInput | None = None) -> AccountAssets:
         """资金链、独立清仓和规划共用本轮唯一一次柜台持仓查询。"""
-        if (
-            standard_input
-            and standard_input.require_portfolio_positions
-            and self.account_orders.execution != self.account_execution_id
-        ):
-            raise CtpRequestError("资金链会话已丢失，请重新运行资金链")
         self._require_session_ready()
-        execution = self.account_execution_id or self.account_orders.execution or uuid4().hex
-        if self.account_orders.execution is not None:
-            return self.read_execution_assets(execution)
-        if self._idle_position_version(reconciling=True) is None:
-            self.cancel_all_orders()
+        try:
+            return super().initial_account_assets(standard_input)
+        except RuntimeError as exc:
+            if standard_input and standard_input.require_portfolio_positions and not isinstance(exc, CtpRequestError):
+                raise CtpRequestError(str(exc)) from exc
+            raise
+
+    def _load_initial_assets(self, standard_input: StandardInput | None) -> AccountAssets:
+        execution = self.account_execution_id or uuid4().hex
         version = self._idle_position_version(reconciling=True)
+        if version is None:
+            self.cancel_all_orders()
+            version = self._idle_position_version(reconciling=True)
         if version is None:
             raise CtpRequestError("上轮委托或成交尚未核清，已阻断本次下单")
         return self._sync_account(execution=execution, version=version)
@@ -1953,20 +1947,18 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
             except AccountRevisionChanged as exc:
                 raise CtpRequestError("柜台持仓与委托或逐笔成交尚未对齐，已阻断本次下单") from exc
 
-    def _require_execution_ledger(self, execution: str | None) -> None:
+    def _require_execution_ledger(self, execution: str | None) -> int:
         self._require_session_ready()
-        if not execution or self.account_orders.execution != execution or not self.ledger.valid:
-            raise CtpSessionRecoveryRequired("本轮持仓账本不可用，请重新执行")
+        try:
+            return self.ledger.execution_revision(execution)
+        except RuntimeError as exc:
+            raise CtpSessionRecoveryRequired(str(exc)) from exc
 
     @contextmanager
     def _execution_book(self, execution: str | None):
         book = self.account_orders
         with self._lock:
             self._require_execution_ledger(execution)
-            if self.ledger.ctp_blocked():
-                self.ledger.invalidate()
-                raise CtpSessionRecoveryRequired("本轮委托或成交身份未核清，已停止执行并要求重新核对")
-            book.require_execution(execution)
             try:
                 yield book
             except AccountRevisionChanged as exc:
@@ -1980,10 +1972,10 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
         self, execution: str | None, symbol: str | None = None, *, refresh_cash: bool = False
     ) -> AccountAssets:
         """柜台身份和交易日由 CTP 核对，持仓与资金由公共账本读取。"""
+        account = None
         if refresh_cash:
-            self._require_execution_ledger(execution)
-        revision = self.ledger.revision
-        account = cast(Any, self._query_cash()[-1]) if refresh_cash else None
+            revision = self._require_execution_ledger(execution)
+            account = cast(Any, self._query_cash()[-1])
         with self._execution_book(execution) as book:
             if account is None:
                 assets = book.read_assets(symbol, execution=execution)

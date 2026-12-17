@@ -445,15 +445,10 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
         return self.account_orders.refresh_cash(revision, cash.total_asset, cash.available_cash)
 
     @override
-    def initial_account_assets(self, standard_input: StandardInput | None = None) -> AccountAssets:
-        if (
-            standard_input
-            and standard_input.target_mode == "quantity"
-            and not standard_input.require_portfolio_positions
-            and not self.account_orders.execution
-        ):
+    def _load_initial_assets(self, standard_input: StandardInput | None) -> AccountAssets:
+        if standard_input and standard_input.target_mode == "quantity":
             return self._get_account_assets(valuation_cache_only=True)
-        return super().initial_account_assets(standard_input)
+        return self.get_account_assets()
 
     def _get_account_assets(self, *, valuation_cache_only: bool) -> AccountAssets:
         execution = self.account_execution_id

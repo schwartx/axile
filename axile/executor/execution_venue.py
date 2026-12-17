@@ -98,18 +98,18 @@ class ExecutionVenue:
         """为账本选中的候选品种提供目标换算和交易规则。"""
         raise NotImplementedError
 
-    def volume_sample(self, feed: Feed) -> tuple[float | None, int | None]:
-        """累计流直接采样当前盘口；增量流按需订阅，由账本随事件累加。"""
-        quote = feed.data
-        if quote is None:
-            raise MarketDataUnavailableError(feed.symbol, "无市场量观测起点")
-        if quote.volume_is_cumulative:
-            return quote.known_volume, quote.timestamp
-        require = getattr(self.owner, "require_market_trades", None)
-        if require is not None:
-            require(feed.symbol)
-        feed.observe_volume()
-        return 0.0, None
+    def market_volume(self, feed: Feed) -> float | None:
+        """按账本所需的成交量来源订阅外部行情。"""
+        try:
+            total, incremental = feed.state.volume(feed.pump.book)
+        except ValueError as exc:
+            raise MarketDataUnavailableError(feed.symbol, str(exc)) from exc
+        if incremental:
+            require = getattr(self.owner, "require_market_trades", None)
+            if require is not None:
+                require(feed.symbol)
+            feed.observe_quotes()
+        return total
 
     def record_sizing(self, plans: list[tuple], projections: list[tuple]) -> None:
         """有审计输出的渠道在这里接收换算结果。"""
@@ -184,7 +184,7 @@ class ExecutionVenue:
         direction = OrderDirection.BUY if buy else OrderDirection.SELL
         kind = OrderType.MARKET if market else OrderType.LIMIT
         feed = self.feeds.get(cmd.leg)
-        quote = feed.decisions.get(cmd.intent) if feed else None
+        quote = feed.state.decision(cmd.intent) if feed else None
         if feed is None or quote is None:
             raise ExecutionError("COMMON.EXECUTION.CANCELLED", "发送请求已撤回", True)
         kwargs: dict[str, Any] = {}

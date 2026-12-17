@@ -936,8 +936,11 @@ class GMExecutor(AbstractExecutor, CallbackClient):
         gm_order_type = OrderType_Limit if order_type == OrderType.LIMIT else OrderType_Market
         order_price = price if order_type == OrderType.LIMIT and price > 0 else 0
         gm_volume = int(volume)
-        if side == OrderSide_Sell and self.ledger.execution is None:
-            self._ensure_gm_sell_close_supported(symbol=symbol, requested_volume=gm_volume)
+        check_sell = side == OrderSide_Sell and _is_gm_ashare_symbol(symbol)
+        broker = None
+        if check_sell and self.ledger.sell_requires_query():
+            broker = self._get_available_long_volume(symbol)
+            self.ledger.check_sell(symbol, gm_volume, broker)
 
         logger.info(
             f"准备下单: symbol={symbol}, volume={volume}, "
@@ -949,8 +952,7 @@ class GMExecutor(AbstractExecutor, CallbackClient):
         validator = get_order_submission_validator()
 
         def validate_sell() -> None:
-            if self.ledger.execution is not None and _is_gm_ashare_symbol(symbol):
-                self.ledger.check_sell(symbol, gm_volume, None)
+            self.ledger.check_sell(symbol, gm_volume, broker)
             if validator is not None:
                 validator()
 
@@ -964,7 +966,7 @@ class GMExecutor(AbstractExecutor, CallbackClient):
             price=order_price,
             account=self.account_id,
             session=context,
-            submission_validator=validate_sell if side == OrderSide_Sell else validator,
+            submission_validator=validate_sell if check_sell else validator,
             timeout=10.0,
         )
 
@@ -983,14 +985,6 @@ class GMExecutor(AbstractExecutor, CallbackClient):
             f"order_id={provisional_order.order_id}, symbol={symbol}, status={provisional_order.status}"
         )
         return provisional_order
-
-    def _ensure_gm_sell_close_supported(self, symbol: str, requested_volume: int) -> None:
-        """校验 GM A 股卖平单不会越过当前可平多头数量."""
-        if not self.account_id or requested_volume <= 0 or not _is_gm_ashare_symbol(symbol):
-            return
-
-        broker = self._get_available_long_volume(symbol)
-        self.ledger.check_sell(symbol, requested_volume, broker)
 
     def _get_available_long_volume(self, symbol: str) -> float:
         """获取指定标的当前可平的多头数量."""

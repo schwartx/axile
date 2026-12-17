@@ -173,6 +173,15 @@ pub(super) struct PyInput {
     gm_session: Option<Py<PyDict>>,
 }
 
+impl PyInput {
+    pub(super) fn recovery_flags(&self) -> (bool, bool) {
+        (
+            !self.pending_order_terminals.is_empty(),
+            !self.pending_positions.is_empty(),
+        )
+    }
+}
+
 #[derive(FromPyObject)]
 pub(super) enum StartRequest {
     #[pyo3(transparent)]

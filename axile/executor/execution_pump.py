@@ -1,10 +1,9 @@
-"""账户级 asyncio 宿主。Rust 出命令并决定唤醒，宿主只管理 I/O、协程和原始行情帧。"""
+"""账户级 asyncio 宿主。Rust 出命令并决定唤醒，宿主只管理 I/O 和协程。"""
 
 from __future__ import annotations
 
 import asyncio
 import threading
-from collections import deque
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -65,36 +64,16 @@ class Feed:
         self.leg = leg
         self.rules = strategy.rules
         self.tick = strategy.tick
-        self.data = strategy.initial
-        self.decisions: dict[int, PriceData] = {}
+        self.state = _trading.MarketFeed(pump.run, leg, symbol, strategy.initial)
         self._observing = False
-        self._unread = False
-        self._volume = False
-        self._streams: list[deque[PriceData]] = []
-        self._market: deque[MarketTrade] | None = None
-        self._lock = threading.Lock()
 
     def _quote(self, raw: PriceData) -> None:
-        if raw.symbol != self.symbol:
-            return
-        with self._lock:
-            self.data = raw
-            notify = not self._unread or self._volume
-            self._unread = True
-            for queue in self._streams:
-                notify |= not queue
-                queue.append(raw)
-            if notify and self.pump.book.market_event(
-                self.pump.run, self.leg, False, raw.known_volume if self._volume else 0.0
-            ):
-                self.pump.signal()
+        if self.state.quote(self.pump.book, raw):
+            self.pump.signal()
 
     def _trade(self, trade: MarketTrade) -> None:
-        with self._lock:
-            if self._market is not None:
-                self._market.append(trade)
-                if len(self._market) == 1 and self.pump.book.market_event(self.pump.run, self.leg, True, 0.0):
-                    self.pump.signal()
+        if self.state.trade(self.pump.book, trade):
+            self.pump.signal()
 
     def observe_quotes(self) -> None:
         """按品种订阅盘口，接入期间只注册一次。"""
@@ -110,70 +89,54 @@ class Feed:
     def volume(self) -> float:
         """只在本次执行腿存活期间消费行情增量。"""
         self._require_active()
-        value, at = self.pump.venue.volume_sample(self)
-        total = self.pump.book.strategy_volume(self.pump.run, self.leg, value, at)
+        total = self.pump.venue.market_volume(self)
         if total is None:
             raise MarketDataUnavailableError(self.symbol, "市场成交量缺失或累计量已重置")
         return total
 
-    def observe_volume(self) -> None:
-        """从当前订阅点开始统计增量成交量。"""
-        self._volume = True
-        self.observe_quotes()
-
-    def watch(self, kind: str, index: int, deadline: float | None, queue: deque | None = None) -> int:
-        """在接收锁内检查未读帧和登记等待，避免检查后、登记前的到达丢失。"""
-        with self._lock:
-            ready = self._unread if queue is None else bool(queue)
-            return self.pump.book.watch(self.pump.run, self.leg, kind, index, deadline, ready)
+    def watch(self, kind: str, index: int, deadline: float | None, stream: int | None = None) -> int:
+        """由行情接收端检查未读状态并登记等待。"""
+        return self.state.watch(self.pump.book, kind, index, deadline, stream)
 
     def latest(self) -> PriceData:
         """读取最新帧，下一次有新数据才重新通知账本。"""
         self._require_active()
         if self.pump.venue.virtual and not self._observing:
-            self.data = self.pump.venue.owner.get_market_data([self.symbol]).get(self.symbol)
-        with self._lock:
-            self._unread = False
-            data = self.data
+            self.state.refresh(self.pump.venue.owner.get_market_data([self.symbol]).get(self.symbol))
+        data = self.state.latest()
         self.pump.venue.validate_quote(self.symbol, data, "sizing")
         assert data is not None
         return data
 
     @contextmanager
-    def stream(self) -> Iterator[deque[PriceData]]:
-        """保留迭代期间还未被消费的原始帧。"""
-        queue: deque[PriceData] = deque()
-        with self._lock:
-            self._streams.append(queue)
+    def stream(self) -> Iterator[int]:
+        """只在迭代期间保留逐帧队列。"""
+        stream = self.state.open_stream()
         try:
             self.observe_quotes()
-            yield queue
+            yield stream
         finally:
-            with self._lock:
-                self._streams = [item for item in self._streams if item is not queue]
+            self.state.close_stream(stream)
 
-    def market_trades(self) -> deque[MarketTrade]:
-        """按需订阅市场逐笔，未提供该能力的渠道会报错。"""
-        if self._market is None:
-            self._require_active()
-            subscribe = getattr(self.pump.venue.owner, "register_market_trade_callback_for_symbol", None)
-            if subscribe is None:
-                raise NotImplementedError("该渠道不提供逐笔市场成交")
-            self._market = deque()
+    def market_trades(self) -> None:
+        """按需订阅市场逐笔。"""
+        self._require_active()
+        subscribe = getattr(self.pump.venue.owner, "register_market_trade_callback_for_symbol", None)
+        if subscribe is None:
+            raise NotImplementedError("该渠道不提供逐笔市场成交")
+        if self.state.open_market():
             try:
                 subscribe(self._trade, self.symbol)
             except Exception:
-                self._market = None
+                self.state.close_market()
                 raise
-        return self._market
 
     def close(self) -> None:
         """解除该执行腿的全部行情订阅。"""
         if self._observing:
             self.pump.venue.owner.unregister_price_callback_for_symbol(self._quote, self.symbol)
-        if self._market is not None:
+        if self.state.close_market():
             self.pump.venue.owner.unregister_market_trade_callback_for_symbol(self._trade, self.symbol)
-            self._market = None
 
 
 class ExecutionPump:

@@ -1,7 +1,7 @@
 //! Python 仅负责参数提取与错误类型映射。
 use super::engine::{
-    answer, condition, failure, intent, Answer, ErrorRow, Notification, PyCommand, PyOrderState,
-    PyProgress, PyQuantities, Request,
+    answer, failure, Answer, ErrorRow, Notification, PyCommand, PyOrderState, PyProgress,
+    PyQuantities,
 };
 use super::{
     assets::{PyAssets, PyPosition},
@@ -113,7 +113,7 @@ fn views<T, V: From<T>>(rows: Vec<T>) -> Vec<V> {
     rows.into_iter().map(V::from).collect()
 }
 
-fn error(e: Error) -> PyErr {
+pub(super) fn error(e: Error) -> PyErr {
     match e {
         Error::Invalid(s) => PyValueError::new_err(s),
         Error::Runtime(s) => PyRuntimeError::new_err(s),
@@ -129,7 +129,7 @@ fn command_error(e: Error) -> PyErr {
 }
 
 #[pyclass(name = "AccountLedger", module = "axile.server._native._trading")]
-pub(super) struct PyLedger(Resident);
+pub(super) struct PyLedger(pub(super) Resident);
 
 #[derive(FromPyObject)]
 enum FillTerms {
@@ -551,37 +551,8 @@ impl PyLedger {
             .map(|row| PyOrderState { row })
             .map_err(error)
     }
-    fn watch(
-        &mut self,
-        run: &str,
-        leg: u64,
-        kind: &str,
-        index: u64,
-        deadline: Option<f64>,
-        ready: bool,
-    ) -> PyResult<u64> {
-        self.0
-            .watch(run, leg, condition(kind, index, ready)?, deadline)
-            .map_err(error)
-    }
     fn withdraw(&mut self, run: &str, leg: u64, ticket: u64) {
         self.0.withdraw(run, leg, ticket)
-    }
-    fn market_event(&mut self, run: &str, leg: u64, trade: bool, volume: Option<f64>) -> bool {
-        self.0.market_event(run, leg, trade, volume)
-    }
-    fn request(
-        &mut self,
-        run: &str,
-        leg: u64,
-        kind: &str,
-        handle: u64,
-        q: Request,
-        deadline: Option<f64>,
-    ) -> PyResult<u64> {
-        self.0
-            .request(run, leg, intent(kind, handle, q)?, deadline)
-            .map_err(error)
     }
     fn request_exercise(
         &mut self,
@@ -664,8 +635,17 @@ impl PyLedger {
     fn invalidate_orders(&mut self, message: String) {
         self.0.invalidate_orders(message)
     }
-    fn idle_version(&self) -> Option<u64> {
-        self.0.idle_version()
+    fn idle_version(&self, reconciling: bool) -> Option<(u64, u64)> {
+        self.0.idle_version(reconciling)
+    }
+    fn initial_execution(&self, expected: Option<&str>, portfolio: bool) -> PyResult<Option<&str>> {
+        self.0.initial_execution(expected, portfolio).map_err(error)
+    }
+    fn execution_revision(&mut self, execution: Option<&str>) -> PyResult<u64> {
+        self.0.execution_revision(execution).map_err(error)
+    }
+    fn require_order_session(&self, expected: Option<&str>, bound: bool) -> PyResult<()> {
+        self.0.require_order_session(expected, bound).map_err(error)
     }
     fn require_execution(&self, execution: Option<&str>) -> PyResult<()> {
         self.0.require_execution(execution).map_err(error)
@@ -1007,8 +987,27 @@ impl PyLedger {
         axile_accounting::futures::single_offset(&self.0, symbol, sell, volume, &rules)
             .map_err(PyValueError::new_err)
     }
-    fn has_pending_positions(&self) -> bool {
-        self.0.recovery.has_pending()
+    fn needs_recovery(&self) -> bool {
+        self.0.needs_recovery()
+    }
+    fn closed_session(
+        &self,
+        input: &super::request::PyInput,
+    ) -> PyResult<(
+        &'static str,
+        Option<&'static str>,
+        HashMap<String, Vec<PyOrder>>,
+    )> {
+        let (orders, positions) = input.recovery_flags();
+        let (code, issue, rows) = self.0.closed_session(orders, positions).map_err(error)?;
+        let mut groups = HashMap::<String, Vec<PyOrder>>::new();
+        for (row, execution) in rows {
+            let orders = groups.entry(row.0 .0.clone()).or_default();
+            let mut order = PyOrder::from(row);
+            order.execution_id = execution;
+            orders.push(order);
+        }
+        Ok((code, issue, groups))
     }
     // A portfolio preview is one read of the resident ledger. It cannot start or alter a plan.
     fn preview_weights(&self, inputs: Vec<(String, f64, Specification)>) -> PyResult<Vec<Size>> {
@@ -1123,6 +1122,9 @@ impl PyLedger {
         self.0
             .client_order_id(symbol, client, exchange)
             .map_err(error)
+    }
+    fn sell_requires_query(&self) -> bool {
+        self.0.sell_requires_query()
     }
     fn check_sell(&self, symbol: &str, qty: f64, broker: Option<f64>) -> PyResult<()> {
         self.0.check_sell(symbol, qty, broker).map_err(error)

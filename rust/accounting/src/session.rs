@@ -177,7 +177,11 @@ impl Session {
     }
 
     pub fn idle(&self) -> bool {
-        self.complete && self.reports.len() == self.terminal.len()
+        self.complete && !self.has_outstanding()
+    }
+
+    pub(crate) fn has_outstanding(&self) -> bool {
+        self.reports.len() != self.terminal.len()
     }
 
     pub fn has_active(&self, symbol: &str) -> bool {

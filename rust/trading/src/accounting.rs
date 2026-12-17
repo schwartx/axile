@@ -11,6 +11,7 @@ use pyo3::types::PyDict;
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<price::PyPrice>()?;
+    m.add_class::<price::PyFeed>()?;
     m.add_class::<request::PyInput>()?;
     m.add_class::<output::PyOutput>()?;
     m.add_class::<facts::PyOrder>()?;

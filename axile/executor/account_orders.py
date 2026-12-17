@@ -198,10 +198,6 @@ class LedgerAdapter:
             raise AccountRevisionChanged("资金查询期间委托或成交发生变化，请重新读取账户")
         return row
 
-    def idle_version(self) -> int | None:
-        """无未决委托时返回可用于同步的版本。"""
-        return self.ledger.idle_version()
-
     def begin_sync(self) -> int:
         """记录查询开始时的委托版本以辨识迟到结果。"""
         return self.ledger.order_version

@@ -36,6 +36,13 @@ impl Resident {
         self.recovery.resolved.clear();
     }
 
+    pub(crate) fn pending_matches(&self, symbol: &str) -> bool {
+        self.recovery.pending.get(symbol).is_none_or(|pending| {
+            self.net(symbol)
+                .is_ok_and(|actual| crate::execution::same(actual, pending.quantity(&self.account)))
+        })
+    }
+
     pub(crate) fn resolve(&mut self, degraded: bool) -> Positions {
         let mut remaining = Positions::new();
         let mut matched = Vec::new();
