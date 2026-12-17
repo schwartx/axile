@@ -44,9 +44,10 @@ def main() -> None:
     quote = (10, (102, 1, None), False, True, True)
     assert ledger.estimate_ctp(ledger.revision, "day", 1, {"A": quote})[0][0] == 1020
     wallet = _simulation.AccountLedger()
-    basis = (header, [("A", False, 2, 2, None, 100, "{}", None)])
+    funds = (1000, 900, ("", 0), "{}")
+    detail = (("A", False, -2, 100, "USDC"), 0, None, -200, "{}")
     assert wallet.wallet_snapshot(
-        ({}, True, {"USDC": 1.25}), basis, [(False, "USDC", 0, None)], wallet.revision, ("run", False)
+        ({}, True, {"USDT": 1, "USDC": 1.25}, 1), funds, [detail], wallet.revision, ("run", False)
     )
     assert wallet.execution_position("A", "run")[0] == -2
     wallet.wallet_mark("A", 96, 1, 1, 1)

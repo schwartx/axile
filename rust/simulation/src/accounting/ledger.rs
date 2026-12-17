@@ -3,7 +3,7 @@ use super::engine::{
     answer, condition, failure, intent, Answer, ErrorRow, Notification, PyCommand, Request,
 };
 use axile_accounting::channels::{
-    Audit, BalanceUpdate, Identity, Origin, WalletDetail, WalletSnapshot,
+    Audit, BalanceUpdate, Identity, Origin, WalletDetail, WalletFunds, WalletSnapshot,
 };
 use axile_accounting::engine::{self, Intent};
 use axile_accounting::execution::{Evidence, Positions};
@@ -661,13 +661,13 @@ impl PyLedger {
     fn wallet_snapshot(
         &mut self,
         wallet: WalletSnapshot,
-        basis: BasisRow,
+        funds: WalletFunds,
         details: Vec<WalletDetail>,
         revision: u64,
         scope: (Option<String>, bool),
-    ) -> PyResult<Option<axile_accounting::channels::WalletProjection>> {
+    ) -> PyResult<Option<AssetView<'_>>> {
         self.0
-            .wallet_snapshot(wallet, basis, details, revision, scope)
+            .wallet_snapshot(wallet, funds, details, revision, scope)
             .map_err(error)
     }
     fn wallet_update(

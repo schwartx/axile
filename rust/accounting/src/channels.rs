@@ -8,11 +8,16 @@ use std::collections::{HashMap, HashSet};
 pub type Payload = Box<dyn std::any::Any + Send + Sync>;
 pub type Identity = (String, String, String);
 pub type Price = (f64, f64, Option<String>);
-pub type WalletSnapshot = (HashMap<String, (f64, i64)>, bool, HashMap<String, f64>);
+pub type WalletSnapshot = (
+    HashMap<String, (f64, i64)>,
+    bool,
+    HashMap<String, f64>,
+    Option<f64>,
+);
+pub type WalletFunds = (f64, f64, (String, f64), String);
 pub type BalanceUpdate = (String, f64);
-// 与快照持仓逐行对应，方向模式、计价币、原币浮盈、柜台时刻。成本价来自同一行持仓。
-pub type WalletDetail = (Option<bool>, String, f64, Option<i64>);
-pub type WalletProjection = Vec<(f64, Option<f64>)>;
+// 原生持仓、浮盈、持仓更新时间、名义金额、展示字段。
+pub type WalletDetail = (WalletRow, f64, Option<i64>, f64, String);
 
 #[derive(Default)]
 pub struct Channels {
@@ -149,12 +154,12 @@ impl Resident {
     }
     pub fn wallet_snapshot(
         &mut self,
-        (mut wallet, multi, display): WalletSnapshot,
-        mut basis: crate::assets::BasisRow,
+        (mut wallet, multi, indices, ask): WalletSnapshot,
+        (equity, available, observed, evidence): WalletFunds,
         details: Vec<WalletDetail>,
         revision: u64,
         (execution, refresh): (Option<String>, bool),
-    ) -> LedgerResult<Option<WalletProjection>> {
+    ) -> LedgerResult<Option<crate::resident::AssetView<'_>>> {
         if revision != self.account.revision || (!refresh && self.execution().is_some()) {
             return Ok(None);
         }
@@ -164,40 +169,45 @@ impl Resident {
                 return Err(invalid("账户持仓与成交尚未核清，禁止刷新钱包"));
             }
         }
-        if basis.1.len() != details.len() {
-            return Err(invalid("钱包持仓与估值明细数量不一致"));
-        }
-        if display.values().any(|v| !v.is_finite() || *v <= 0.) {
-            return Err(invalid("钱包估值折算价格无效"));
-        }
+        let (rates, cash) = crate::wallet::Rates::from_snapshot(multi, indices, ask, equity, available)?;
         if let Some(live) = &self.account.live {
             live.wallet.check_balances(&mut wallet)?;
         }
-        let rates = crate::wallet::Rates { multi, display };
-        let cash = (basis.0 .0, basis.0 .1);
         let mut balance = cash.0;
+        let mut market = 0.;
         let mut rows = Vec::with_capacity(details.len());
+        let mut metadata = Vec::with_capacity(details.len());
         let mut times = HashMap::new();
         let mut seen = HashSet::new();
-        for (position, (side, asset, pnl, time)) in basis.1.iter().zip(details) {
-            let (symbol, long, qty, _, _, entry, ..) = position;
-            if !seen.insert((symbol.as_str(), *long)) || side.is_some_and(|s| s != *long) {
+        let hedge = details.first().map(|v| v.0 .1.is_some());
+        for (row, pnl, time, notional, fields) in details {
+            let (symbol, side, qty, entry, asset) = &row;
+            let long = *qty > 0.;
+            if !qty.is_finite() || *qty == 0. || entry.is_some_and(|p| !p.is_finite() || p <= 0.) {
+                return Err(invalid("钱包持仓数量或成本无效"));
+            }
+            if !seen.insert((symbol.clone(), long))
+                || side.is_some_and(|s| s != long)
+                || hedge != Some(side.is_some())
+            {
                 return Err(invalid("钱包持仓方向重复或不一致"));
             }
-            if !rates.display.contains_key(&asset) {
-                return Err(invalid("持仓缺少折算价格"));
-            }
-            balance -= pnl * rates.contribution(&asset);
+            let rate = rates
+                .display
+                .get(asset)
+                .ok_or_else(|| invalid("持仓缺少折算价格"))?;
+            let value = notional.abs() * rate;
+            market += value;
+            balance -= pnl * rates.contribution(asset);
             if let Some(time) = time {
-                times.insert((symbol.clone(), side), time);
+                times.insert((symbol.clone(), *side), time);
             }
-            rows.push((
-                symbol.clone(),
-                side,
-                if *long { *qty } else { -*qty },
-                *entry,
-                asset,
-            ));
+            let attrs = crate::activity::attributes(&fields)?;
+            metadata.push(((symbol.clone(), Some(long)), value, attrs));
+            rows.push(row);
+        }
+        if !market.is_finite() {
+            return Err(invalid("钱包估值无效"));
         }
         if refresh {
             // 执行中的资金刷新不重建持仓、冻结与委托归属。整户数量必须先与实时账本对齐。
@@ -210,7 +220,42 @@ impl Resident {
         let live = self.account.live.as_mut().unwrap();
         live.wallet.rates = rates;
         live.wallet.balances = wallet;
-        let projected = live.wallet_projection(&mut basis.1)?;
+        let mut positions = Vec::with_capacity(metadata.len());
+        for (key, value, mut attrs) in metadata {
+            let index = live
+                .wallet_leg(&key)
+                .ok_or_else(|| invalid("钱包缺少对应持仓"))?;
+            let leg = &live.book.legs[index];
+            let average = leg.position.average(leg.data.unit);
+            // 快照中的展示字段与执行均价只取一次成本。
+            if let Some(price) = average {
+                attrs.insert("open_price".into(), price.into());
+            }
+            let extra = serde_json::json!({
+                "quote_asset": leg.data.wallet_asset,
+                "position_attributes": attrs,
+            });
+            positions.push((
+                key.0,
+                leg.sign > 0,
+                leg.position.qty,
+                crate::resident::quantities(leg).4,
+                Some(value),
+                average,
+                extra.to_string(),
+                None,
+            ));
+        }
+        let header = (
+            cash.0,
+            cash.1,
+            Some(market),
+            "USDT".into(),
+            observed,
+            "real".into(),
+            evidence,
+        );
+        let basis = (header, positions);
         if refresh {
             self.session.basis = Some(crate::assets::Basis::new(
                 self.account.revision,
@@ -220,7 +265,7 @@ impl Resident {
         } else {
             self.install_basis(basis, false, execution)?;
         }
-        Ok(Some(projected))
+        self.read_assets(None, None).map(Some)
     }
 
     pub fn wallet_update(

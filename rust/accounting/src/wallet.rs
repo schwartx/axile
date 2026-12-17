@@ -13,6 +13,43 @@ pub(crate) struct Rates {
 }
 
 impl Rates {
+    pub(crate) fn from_snapshot(
+        multi: bool,
+        indices: HashMap<String, f64>,
+        ask: Option<f64>,
+        equity: f64,
+        available: f64,
+    ) -> LedgerResult<(Self, (f64, f64))> {
+        let usdt = indices.get("USDT").copied();
+        if indices.values().any(|v| !v.is_finite() || *v <= 0.)
+            || ask.is_some_and(|v| !v.is_finite() || v <= 0.)
+        {
+            return Err(invalid("钱包估值折算价格无效"));
+        }
+        if usdt.is_none() && (multi || !indices.is_empty()) {
+            return Err(invalid("USDTUSD: missing reference valuation"));
+        }
+        let index = usdt.unwrap_or(1.);
+        let mut display = HashMap::from([("USDT".to_owned(), 1.)]);
+        for (asset, value) in indices {
+            let rate = value / index;
+            if !rate.is_finite() || rate <= 0. {
+                return Err(invalid("钱包估值折算价格无效"));
+            }
+            display.insert(asset, rate);
+        }
+        let cash = if multi {
+            // 无有效买入汇率时可用资金不可知，按零可用输出，原始值保留在观测中。
+            (equity / index, ask.map_or(0., |v| available / v))
+        } else {
+            (equity, available)
+        };
+        if !cash.0.is_finite() || !cash.1.is_finite() || !available.is_finite() {
+            return Err(invalid("钱包资金无效"));
+        }
+        Ok((Self { multi, display }, cash))
+    }
+
     // 非联合钱包仍展示其他计价币的市值与浮盈。
     pub fn includes(&self, asset: &str) -> bool {
         self.multi || asset == "USDT"
@@ -113,6 +150,20 @@ impl Wallet {
     }
 }
 
+fn wallet_position(qty: f64, sign: i8, entry: Option<f64>) -> Position {
+    Position::from_snapshot(
+        Snapshot {
+            qty,
+            today: 0.,
+            cost: entry.map(|v| qty * v),
+            previous_settlement: None,
+            price: entry,
+            profit: None,
+        },
+        sign,
+    )
+}
+
 impl LiveLedger {
     pub(crate) fn confirm_wallet(
         &mut self,
@@ -124,19 +175,36 @@ impl LiveLedger {
         if !balance.is_finite() || !cash.1.is_finite() {
             return Err(invalid("钱包观测无效"));
         }
-        if self.book.legs.len() != rows.len()
-            || rows.iter().any(|(s, side, amount, _, asset)| {
-                let key = (s.clone(), *side);
-                let index = self.wallet_leg(&key);
-                !crate::execution::same_fill(self.wallet_amount(index), *amount)
-                    || index
-                        .is_none_or(|i| self.book.legs[i].data.wallet_asset.as_ref() != Some(asset))
-            })
-        {
-            return Err(invalid("资金观测中的持仓与实时账本不一致"));
+        let mismatch = || invalid("资金观测中的持仓与实时账本不一致");
+        if self.book.legs.len() != rows.len() {
+            return Err(mismatch());
+        }
+        let mut costs = Vec::new();
+        for (symbol, side, amount, entry, asset) in rows {
+            let key = (symbol.clone(), *side);
+            let index = self.wallet_leg(&key).ok_or_else(mismatch)?;
+            let leg = &self.book.legs[index];
+            if !crate::execution::same_fill(self.wallet_amount(Some(index)), *amount)
+                || leg.data.wallet_asset.as_ref() != Some(asset)
+            {
+                return Err(mismatch());
+            }
+            if let Some(price) = entry {
+                costs.push((index, *price));
+            } else if times.get(&key).is_none_or(|t| self.wallet.latest.get(&key) != Some(t))
+                || self.wallet.projected_at.contains_key(&key)
+                || leg.position.average(leg.data.unit).is_none()
+            {
+                return Err(invalid("无法确认钱包持仓成本与资金观测属于同一时点"));
+            }
         }
         if !self.wallet_baseline(rows, &times) {
             return Err(invalid("钱包快照早于已确认的成交"));
+        }
+        // 全部持仓和时间核对后只校准成本，保留委托冻结和执行归属。
+        for (index, entry) in costs {
+            let leg = &mut self.book.legs[index];
+            leg.position = wallet_position(leg.position.qty, leg.sign, Some(entry));
         }
         self.wallet.latest.extend(times);
         self.book.balance = balance;
@@ -146,27 +214,7 @@ impl LiveLedger {
         Ok(())
     }
 
-    pub(crate) fn wallet_projection(
-        &self,
-        details: &mut [crate::assets::Detail],
-    ) -> LedgerResult<crate::channels::WalletProjection> {
-        details
-            .iter_mut()
-            .map(|row| {
-                let leg = self
-                    .indices(&row.0)
-                    .iter()
-                    .map(|&i| &self.book.legs[i])
-                    .find(|leg| (leg.sign > 0) == row.1)
-                    .ok_or_else(|| invalid("钱包缺少对应持仓"))?;
-                row.3 = crate::resident::quantities(leg).4;
-                row.5 = leg.position.average(leg.data.unit);
-                Ok((row.3, row.5))
-            })
-            .collect()
-    }
-
-    fn wallet_leg(&self, key: &WalletKey) -> Option<usize> {
+    pub(crate) fn wallet_leg(&self, key: &WalletKey) -> Option<usize> {
         self.indices(&key.0).iter().copied().find(|&i| {
             key.1
                 .is_none_or(|long| long == (self.book.legs[i].sign > 0))
@@ -208,17 +256,7 @@ impl LiveLedger {
             symbol: symbol.clone(),
             sign,
             // 风险明细缺失只影响成本、盈亏，不抹掉交易所确认的数量。
-            position: Position::from_snapshot(
-                Snapshot {
-                    qty: amount.abs(),
-                    today: 0.,
-                    cost: entry.map(|v| amount.abs() * v),
-                    previous_settlement: None,
-                    price: entry,
-                    profit: None,
-                },
-                sign,
-            ),
+            position: wallet_position(amount.abs(), sign, entry),
             data: Holding {
                 unit: Some(1.),
                 wallet_asset: Some(asset),

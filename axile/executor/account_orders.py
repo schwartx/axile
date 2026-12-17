@@ -80,7 +80,7 @@ def asset_basis(assets: UnifiedAccountAssets, rows: list[tuple] | None = None) -
     return header, positions
 
 
-def _assets(header: tuple, details: list, live: tuple | list = ()) -> UnifiedAccountAssets:
+def decode_assets(header: tuple, details: list, live: tuple | list = ()) -> UnifiedAccountAssets:
     total, available, value, currency, (updated, _), source, extra = header
     positions = [
         Position(
@@ -231,14 +231,14 @@ class LedgerAdapter:
 
     def read_assets(self, symbol: str | None = None, *, execution: str | None = None) -> UnifiedAccountAssets:
         """为资产查询接口投影账本当前状态。"""
-        return _assets(*self.ledger.read_assets(symbol, execution))
+        return decode_assets(*self.ledger.read_assets(symbol, execution))
 
     def refresh_cash(self, revision: int, total: float, available: float) -> UnifiedAccountAssets:
         """更新资金观测，拒绝覆盖查询期间发生的交易变化。"""
         row = self.ledger.refresh_cash(revision, (total, available))
         if row is None:
             raise AccountRevisionChanged("资金查询期间委托或成交发生变化，请重新读取账户")
-        assets = _assets(*row)
+        assets = decode_assets(*row)
         assets.update_time = clock_now_iso(tz=UTC)
         return assets
 

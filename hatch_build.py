@@ -35,7 +35,7 @@ if name == '_simulation':
     if not module.AccountLedger().install_assets(basis, False, (None, None), [], None, None):
         raise RuntimeError('Incompatible account synchronization')
     wallet = module.AccountLedger()
-    wallet.wallet_snapshot(({}, False, {"USDT": 1}), basis, [], wallet.revision, (None, False))
+    wallet.wallet_snapshot(({}, False, {}, None), (1, 1, ("", 0), "{}"), [], wallet.revision, (None, False))
     if wallet.estimate_wallet(0, 1)[0][0] != 1:
         raise RuntimeError('Incompatible account ledger')
     valuation, session = module.mark_contracts({"wallet": 1, "legs": {}}, {}, False)
