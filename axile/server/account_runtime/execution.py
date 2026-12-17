@@ -13,7 +13,6 @@ from axile.common.serialization import from_payload, to_payload
 from axile.domain.execution import ExecutionKind, ExecutionTerminateMode
 from axile.domain.execution import ExecutionTaskStatus as Status
 from axile.executor.algorithms.exceptions import execution_error_message
-from axile.executor.connection_state import connection_observer_scope
 from axile.executor.execution import execute
 from axile.executor.feishu_notifications import notify_execution
 from axile.executor.session_closed import session_closed_scope
@@ -362,7 +361,7 @@ async def _run(runtime, request):
                 execution_id=key,
             )
             termination = None
-            with logger.contextualize(**log_context), connection_observer_scope(runtime.state.observe):
+            with logger.contextualize(**log_context):
                 try:
                     logger.info("{}开始", action)
                     if missing_packages(account.trade_channel):

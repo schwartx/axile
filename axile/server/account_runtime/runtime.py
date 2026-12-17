@@ -13,7 +13,6 @@ from axile.channels.gm_sessions import GMSessionSettings
 from axile.common.serialization import from_payload
 from axile.executor.abstract_executor.base import AbstractExecutor
 from axile.executor.algorithms.utils.clock import clock_async_sleep, clock_monotonic, clock_now
-from axile.executor.connection_state import connection_observer_scope
 from axile.executor.termination import ExecutionTerminationController
 from axile.server.account_runtime import connection, replay
 from axile.server.account_runtime.catalog import CatalogProvider
@@ -158,11 +157,10 @@ class AccountRuntime:
 
     def read_sync(self, account, query):
         """已占用账户槽的查询和组合试算共用只读路径。"""
-        with connection_observer_scope(self.state.observe):
-            with self.resource_lock:
-                executor = connection.require_ready(self, account)
-            with executor.resident_quota.operation(account, "account_assets"):
-                return query(executor)
+        with self.resource_lock:
+            executor = connection.require_ready(self, account)
+        with executor.resident_quota.operation(account, "account_assets"):
+            return query(executor)
 
     async def read(self, query):
         """普通查询与执行互斥，gRPC 取消后仍等同步操作收尾。"""
@@ -173,7 +171,7 @@ class AccountRuntime:
         """人工操作可与交易并行，借用期间禁止切换执行器或结束额度会话。"""
 
         def run():
-            with self.resource_lock, connection_observer_scope(self.state.observe):
+            with self.resource_lock:
                 executor = connection.require_ready(self, account)
                 if cancel_instance is not None and cancel_instance != self.order_instance:
                     raise ValueError("委托会话已变化，请重新核对")

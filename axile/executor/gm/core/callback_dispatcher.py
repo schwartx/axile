@@ -23,8 +23,9 @@ class GMCallbackDispatcher:
     线程安全的回调分发器，用于管理和分发订单、成交和价格更新事件。
     """
 
-    def __init__(self) -> None:
-        """初始化回调分发器."""
+    def __init__(self, *, replay_owner: object | None = None) -> None:
+        """请求与回报在同一个执行器上采集录制事实。"""
+        self._replay_owner = replay_owner
         self._order_callbacks: list[OrderUpdateCallback] = []
         self._trade_callbacks: list[TradeCallback] = []
         self._price_callbacks: list[PriceDataCallback] = []

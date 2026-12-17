@@ -139,11 +139,6 @@ ConnectionObserver = Callable[[ConnectionObservation], None]
 _observer: ContextVar[ConnectionObserver | None] = ContextVar("account_connection_observer", default=None)
 
 
-def current_connection_observer() -> ConnectionObserver | None:
-    """返回构造当前执行器时绑定的宿主观察者。"""
-    return _observer.get()
-
-
 @contextmanager
 def connection_observer_scope(observer: ConnectionObserver) -> Iterator[None]:
     """把宿主观察者显式传给构造中的执行器；后台线程使用捕获后的引用。"""
@@ -155,23 +150,20 @@ def connection_observer_scope(observer: ConnectionObserver) -> Iterator[None]:
 
 
 class ConnectionMonitor:
-    """只保存最新观察，序列化回调并隔离宿主记录失败。"""
+    """串行投递 SDK 回报，连接历史由账户运行时保存。"""
 
     def __init__(self) -> None:
         self._lock = threading.RLock()
-        self._observer = current_connection_observer()
+        self._observer = _observer.get()
         self.progress = current_connection_progress()
-        self._latest: ConnectionObservation | None = None
         self._active = True
         self._failure_revision = 0
 
     def bind(self, observer: ConnectionObserver) -> None:
-        """绑定观察者并回放最新结果，不伪造新的确认时间。"""
+        """构造期观察已经投递，切换到检查执行器身份的常驻回调。"""
         with self._lock:
             self._observer = observer
             self.progress = current_connection_progress() or self.progress
-            if self._active and self._latest is not None:
-                self._notify(self._latest)
 
     def step(self, step: str, status: ConnectionStepUpdate, details: dict | None = None) -> None:
         """渠道共用的阶段上报入口；记录器在连接前由宿主注入。"""
@@ -205,9 +197,10 @@ class ConnectionMonitor:
             self._publish(ConnectionObservation("recovering", clock_now_iso(), "正在恢复账户通道"))
 
     def close(self) -> None:
-        """主动释放后忽略迟到回调，保留最后观察。"""
+        """主动释放后忽略迟到回调。"""
         with self._lock:
             self._active = False
+            self._observer = None
 
     @contextmanager
     def connecting(self, *, label: str | None = None, presentation: PresentationInput = None) -> Iterator[None]:
@@ -260,18 +253,15 @@ class ConnectionMonitor:
 
     def _publish(self, observation: ConnectionObservation) -> None:
         with self._lock:
-            if self._active:
-                if observation.status == "error":
-                    self._failure_revision += 1
-                self._latest = observation
-                self._notify(observation)
-
-    def _notify(self, observation: ConnectionObservation) -> None:
-        if self._observer is not None:
-            try:
-                self._observer(observation)
-            except Exception:
-                logger.exception("账户连接状态记录失败，保留原始业务结果")
+            if not self._active:
+                return
+            if observation.status == "error":
+                self._failure_revision += 1
+            if self._observer is not None:
+                try:
+                    self._observer(observation)
+                except Exception:
+                    logger.exception("账户连接状态记录失败，保留原始业务结果")
 
 
 def connection_monitor(owner: object) -> ConnectionMonitor:

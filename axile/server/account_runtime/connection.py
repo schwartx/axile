@@ -38,7 +38,7 @@ if TYPE_CHECKING:
 _RECONNECT_COOLDOWN_SECONDS = 30.0
 
 
-def _create(runtime: AccountRuntime):
+def _create(runtime: AccountRuntime) -> None:
     account = runtime.account
     try:
         plugin = get_channel(account.trade_channel)
@@ -47,7 +47,9 @@ def _create(runtime: AccountRuntime):
     if plugin.create_executor is None:
         raise ValueError("该渠道不支持交易执行")
     config = parse_input(plugin.account_config_model, {**account.account_config, "channel_type": account.trade_channel})
-    executor = plugin.create_executor(config)
+    # 部分渠道在工厂返回之前已登录并上报 SDK 观察。
+    with connection_observer_scope(runtime.state.observe):
+        executor = plugin.create_executor(config)
     executor.resident_quota = ResidentQuota(runtime, executor)
 
     def observe(observation):
@@ -73,10 +75,11 @@ def _create(runtime: AccountRuntime):
         provider = getattr(executor, "set_instrument_catalog_provider", None)
         if provider:
             provider(runtime.catalog)
+        runtime.executor = executor
         connection_monitor(executor).bind(observe)
         runtime.generation += 1
-        return executor
     except BaseException:
+        runtime.executor = None
         try:
             _release(executor)
         except Exception:
@@ -211,7 +214,7 @@ def require_ready(runtime: AccountRuntime, account):
 
 def connect(runtime: AccountRuntime, force: bool, expected: str):
     """账户槽已串行化连接尝试；资源锁隔离同步 SDK 和人工委托操作。"""
-    with runtime.resource_lock, connection_observer_scope(runtime.state.observe):
+    with runtime.resource_lock:
         if runtime.disconnected and not force:
             raise AccountConnectionUnavailable("账户已主动断开，请显式连接")
         if runtime.ready and not unhealthy(runtime.executor):
@@ -275,7 +278,7 @@ def _establish(runtime: AccountRuntime, connected: bool):
         close(runtime)
         runtime.disconnected = False
         runtime.reconciled_revision = None
-        runtime.executor = _create(runtime)
+        _create(runtime)
 
     executor = runtime.executor
     assert executor is not None

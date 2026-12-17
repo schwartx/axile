@@ -190,6 +190,8 @@ class GMStrategyBridge:
         strategy_id: str | None = None,
         serv_addr: str | None = None,
         subscribe_symbols: list[str] | None = None,
+        *,
+        connection: ConnectionMonitor | None = None,
     ) -> None:
         """
         初始化策略桥接器.
@@ -208,6 +210,8 @@ class GMStrategyBridge:
             掘金服务地址。
         subscribe_symbols : list[str] | None, optional
             启动后需要订阅的标的列表。
+        connection : ConnectionMonitor, optional
+            执行器共享的连接观察器。
         """
         self._token = token
         self._account_id = account_id
@@ -215,7 +219,7 @@ class GMStrategyBridge:
         self._strategy_id = strategy_id or f"axile_callback_{int(time.time())}"
         self._serv_addr = serv_addr
         self._subscribe_symbols = subscribe_symbols or []
-        self.connection_monitor = ConnectionMonitor()
+        self.connection_monitor = connection or ConnectionMonitor()
 
         # 线程控制
         self._running = False
@@ -504,7 +508,7 @@ class GMStrategyBridge:
             raise RuntimeError(f"GM bridge 未运行，无法执行操作: {operation}")
 
         context = _replay_call.get()
-        owner = context[0] if context is not None else getattr(self, "_replay_owner", None)
+        owner = context[0] if context is not None else getattr(self._callback_dispatcher, "_replay_owner", None)
         receipt = context[1] if context is not None else recording.capture_command_receipt(owner)
         command_id = context[2] if context is not None else recording.current_command_id()
         bridge_request = GMBridgeRequest(

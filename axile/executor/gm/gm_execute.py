@@ -156,8 +156,7 @@ class GMExecutor(AbstractExecutor, CallbackClient):
         self.just_started = False
 
         # 回调组件
-        self._callback_dispatcher = GMCallbackDispatcher()
-        self._callback_dispatcher._replay_owner = self
+        self._callback_dispatcher = GMCallbackDispatcher(replay_owner=self)
         self._strategy_bridge: GMStrategyBridge | None = None
         self._callback_monitoring = False
         self._connection_lock = threading.RLock()
@@ -378,9 +377,8 @@ class GMExecutor(AbstractExecutor, CallbackClient):
             callback_dispatcher=self._callback_dispatcher,
             serv_addr=self._gm_config.serv_addr,
             subscribe_symbols=gm_symbols,
+            connection=connection_monitor(self),
         )
-        bridge.connection_monitor = connection_monitor(self)
-        bridge._replay_owner = self
         self._strategy_bridge = bridge
         if not bridge.start(timeout=timeout):
             error = RuntimeError("GM bridge 启动失败")
