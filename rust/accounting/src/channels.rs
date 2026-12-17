@@ -10,9 +10,11 @@ pub type Identity = (String, String, String);
 pub type Price = (f64, f64, Option<String>);
 pub type WalletSnapshot = (
     HashMap<String, (f64, i64)>,
-    bool,
+    String,
     HashMap<String, crate::assets::Index>,
-    Option<f64>,
+    HashMap<String, f64>,
+    Option<HashSet<String>>,
+    HashSet<String>,
 );
 pub type WalletFunds<R = crate::RawPayload> = (f64, f64, (String, f64), R, Option<u64>);
 pub type BalanceUpdate = (String, f64);
@@ -143,7 +145,7 @@ impl Resident {
     }
     pub fn wallet_snapshot(
         &mut self,
-        (mut wallet, multi, indices, ask): WalletSnapshot,
+        (mut wallet, currency, indices, display, contributing, incremental): WalletSnapshot,
         (equity, available, observed, evidence, generation): WalletFunds,
         details: Vec<WalletDetail>,
         revision: u64,
@@ -158,16 +160,16 @@ impl Resident {
                 return Err(invalid("账户持仓与成交尚未核清，禁止刷新钱包"));
             }
         }
-        let (rates, cash) = crate::wallet::Rates::from_snapshot(
-            multi,
-            indices
-                .iter()
-                .map(|(asset, row)| (asset.clone(), row.1))
-                .collect(),
-            ask,
-            equity,
-            available,
-        )?;
+        let rates = crate::wallet::Rates {
+            display,
+            contributing,
+            incremental,
+        };
+        rates.validate(&currency)?;
+        if !equity.is_finite() || !available.is_finite() {
+            return Err(invalid("钱包资金无效"));
+        }
+        let cash = (equity, available);
         if let Some(live) = &self.account.live {
             live.wallet.check_balances(&mut wallet)?;
         }
@@ -240,7 +242,7 @@ impl Resident {
             cash.0,
             cash.1,
             Some(market),
-            "USDT".into(),
+            currency,
             observed,
             "real".into(),
             (
@@ -293,7 +295,7 @@ impl Resident {
                 continue;
             }
             if value != old {
-                if !matches!(asset.as_str(), "USDT" | "USDC") {
+                if !live.wallet.rates.incremental.contains(&asset) {
                     return Err(invalid("抵押资产变动待核对"));
                 }
                 balance += (value - old)

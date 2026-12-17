@@ -85,7 +85,7 @@ pub(crate) const TICK_FACTS: &[&str] = &[
     "price_basis",
     "last_trade_price",
     "mark_price",
-    "usdc_usdt",
+    "quote_to_base_rate",
     "follow_events",
     "sim_time_us",
     "sim_seq",

@@ -92,7 +92,7 @@ pub(super) struct PyPrice {
     #[pyo3(get)]
     mark_price: Option<f64>,
     #[pyo3(get)]
-    usdc_usdt: Option<f64>,
+    quote_to_base_rate: Option<f64>,
     #[pyo3(get)]
     follow_events: Option<Vec<MarkEvent>>,
     #[pyo3(get)]
@@ -119,7 +119,7 @@ snapshot! { PyPrice {
     lower_limit_price, upper_limit_price, pre_settlement_price, volume_multiple, price_tick,
     valuation_reference, valuation_source, event_date, event_clock, event_millisec,
     event_time_source, event_time_status, event_time_reason, raw_trading_day, normalized_date,
-    price_basis, last_trade_price, mark_price, usdc_usdt, follow_events,
+    price_basis, last_trade_price, mark_price, quote_to_base_rate, follow_events,
     sim_time_us, sim_seq, valid_until_us, field_quality, error]
     #[new]
     #[allow(clippy::too_many_arguments)]
@@ -130,7 +130,7 @@ snapshot! { PyPrice {
         price_tick=None, valuation_reference=false, valuation_source=None, event_date="",
         event_clock="", event_millisec=0, event_time_source="", event_time_status="",
         event_time_reason="", raw_trading_day="", normalized_date="", price_basis="",
-        last_trade_price=None, mark_price=None, usdc_usdt=None, follow_events=None,
+        last_trade_price=None, mark_price=None, quote_to_base_rate=None, follow_events=None,
         sim_time_us=None, sim_seq=None, valid_until_us=None, field_quality=None,
         error=None))]
     fn new(
@@ -168,7 +168,7 @@ snapshot! { PyPrice {
         price_basis: &str,
         last_trade_price: Option<f64>,
         mark_price: Option<f64>,
-        usdc_usdt: Option<f64>,
+        quote_to_base_rate: Option<f64>,
         follow_events: Option<Vec<MarkEvent>>,
         sim_time_us: Option<i64>,
         sim_seq: Option<i64>,
@@ -206,7 +206,7 @@ snapshot! { PyPrice {
             price_basis: price_basis.into(),
             last_trade_price,
             mark_price,
-            usdc_usdt,
+            quote_to_base_rate,
             follow_events,
             sim_time_us,
             sim_seq,

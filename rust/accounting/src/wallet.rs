@@ -1,58 +1,38 @@
 //! 钱包推送只替换变化的方向。用相邻观测、方向和数量核对先到的绝对持仓。
 use crate::resident::{invalid, LedgerResult};
 use crate::{Holding, Leg, LiveLedger, Position, Snapshot};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub type WalletRow = (String, Option<bool>, f64, Option<f64>, String);
 pub type WalletKey = (String, Option<bool>);
 
 #[derive(Default)]
 pub(crate) struct Rates {
-    pub multi: bool,
     pub display: HashMap<String, f64>,
+    // None 表示所有资产都影响权益，包括未取得折算价的新抵押资产。
+    pub contributing: Option<HashSet<String>>,
+    pub incremental: HashSet<String>,
 }
 
 impl Rates {
-    pub(crate) fn from_snapshot(
-        multi: bool,
-        indices: HashMap<String, f64>,
-        ask: Option<f64>,
-        equity: f64,
-        available: f64,
-    ) -> LedgerResult<(Self, (f64, f64))> {
-        let usdt = indices.get("USDT").copied();
-        if indices.values().any(|v| !v.is_finite() || *v <= 0.)
-            || ask.is_some_and(|v| !v.is_finite() || v <= 0.)
+    pub(crate) fn validate(&self, currency: &str) -> LedgerResult<()> {
+        if currency.trim().is_empty()
+            || self.display.get(currency) != Some(&1.)
+            || self.display.values().any(|v| !v.is_finite() || *v <= 0.)
+            || self
+                .incremental
+                .iter()
+                .any(|a| !self.display.contains_key(a))
         {
             return Err(invalid("钱包估值折算价格无效"));
         }
-        if usdt.is_none() && (multi || !indices.is_empty()) {
-            return Err(invalid("USDTUSD: missing reference valuation"));
-        }
-        let index = usdt.unwrap_or(1.);
-        let mut display = HashMap::from([("USDT".to_owned(), 1.)]);
-        for (asset, value) in indices {
-            let rate = value / index;
-            if !rate.is_finite() || rate <= 0. {
-                return Err(invalid("钱包估值折算价格无效"));
-            }
-            display.insert(asset, rate);
-        }
-        let cash = if multi {
-            // 无有效买入汇率时可用资金不可知，按零可用输出，原始值保留在观测中。
-            (equity / index, ask.map_or(0., |v| available / v))
-        } else {
-            (equity, available)
-        };
-        if !cash.0.is_finite() || !cash.1.is_finite() || !available.is_finite() {
-            return Err(invalid("钱包资金无效"));
-        }
-        Ok((Self { multi, display }, cash))
+        Ok(())
     }
 
-    // 非联合钱包仍展示其他计价币的市值与浮盈。
     pub fn includes(&self, asset: &str) -> bool {
-        self.multi || asset == "USDT"
+        self.contributing
+            .as_ref()
+            .is_none_or(|assets| assets.contains(asset))
     }
     pub fn contribution(&self, asset: &str) -> f64 {
         if self.includes(asset) {
@@ -191,7 +171,9 @@ impl LiveLedger {
             }
             if let Some(price) = entry {
                 costs.push((index, *price));
-            } else if times.get(&key).is_none_or(|t| self.wallet.latest.get(&key) != Some(t))
+            } else if times
+                .get(&key)
+                .is_none_or(|t| self.wallet.latest.get(&key) != Some(t))
                 || self.wallet.projected_at.contains_key(&key)
                 || leg.position.average(leg.data.unit).is_none()
             {

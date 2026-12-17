@@ -44,11 +44,15 @@ def conversion(value: PriceValueConversion | None) -> tuple | None:
     if value is None:
         return None
     ref = value.reference
-    indices = (
-        (index_row(cast("dict", ref["quote_index"])), index_row(cast("dict", ref["usdt_index"])), ref["generation"])
-        if ref
-        else None
-    )
+    indices = None
+    if ref:
+        # 历史记录按计价币命名基准指数；新记录统一使用 base_index。
+        base_key = "base_index" if "base_index" in ref else f"{value.value_currency.lower()}_index"
+        indices = (
+            index_row(cast("dict", ref["quote_index"])),
+            index_row(cast("dict", ref[base_key])),
+            ref["generation"],
+        )
     return value.price_currency, value.value_currency, value.rate, indices
 
 
@@ -60,5 +64,5 @@ def decode_conversion(value: tuple | None) -> PriceValueConversion | None:
     reference = {}
     if indices:
         quote, base, generation = indices
-        reference = {"quote_index": decode_index(quote), "usdt_index": decode_index(base), "generation": generation}
+        reference = {"quote_index": decode_index(quote), "base_index": decode_index(base), "generation": generation}
     return PriceValueConversion(price_currency=price, value_currency=currency, rate=rate, reference=reference)
