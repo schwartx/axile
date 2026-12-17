@@ -8,7 +8,6 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable
 from datetime import date, datetime
 from typing import TYPE_CHECKING, Any, Literal, cast
-from uuid import uuid4
 
 from loguru import logger
 
@@ -23,11 +22,6 @@ from axile.executor.algorithms.utils.clock import get_default_clock
 from axile.executor.callbacks import OrderUpdateCallback, PriceDataCallback, TradeCallback
 from axile.executor.connection_state import connection_monitor
 from axile.executor.constants.trading import OrderDirection, OrderType
-from axile.executor.feishu_notifications import (
-    FeishuNotificationSource,
-    build_execution_notification_context,
-    enqueue_execute_results_to_feishu,
-)
 from axile.executor.futures_close_policy import FuturesClosePolicy
 from axile.executor.market_data_validation import (
     DEFAULT_QUOTE_MAX_AGE_SECONDS,
@@ -39,7 +33,6 @@ from axile.executor.market_data_validation import (
 from axile.executor.models.account_config import AccountConfig
 from axile.executor.models.cash_flow import ChannelCashFlow, IncomeEntry
 from axile.executor.models.execution_result import (
-    AlgorithmResult,
     ExecutionStatus,
     TargetSizingDecision,
     TargetSizingStatus,
@@ -56,7 +49,6 @@ from axile.executor.pricing import Pricing
 from axile.executor.quota import Quota, dispatch, scoped_session
 from axile.executor.replay_actions import replay_operation
 from axile.executor.request import DEFAULT_EXECUTION_TIMEOUT_SECONDS, as_timeout_int
-from axile.executor.session_closed import COMMON_SESSION_CLOSED, SESSION_CLOSED_MESSAGE
 from axile.executor.termination import ExecutionTerminated, ExecutionTerminationController
 from axile.server._native._trading import AccountAssets, Order, PriceData, StandardInput, StandardOutput, Trade
 
@@ -208,37 +200,6 @@ class Executor:
             self.logger.warning("未绑定本地交易日历，{} {} 继续放行", calendar_id, current)
         return True
 
-    def _start_execution(self, standard_input: StandardInput) -> ExecutionTerminationController:
-        self.start_time = clock_now()
-        if self._termination is None:
-            self._termination = ExecutionTerminationController()
-        self._termination.start(self._resolve_execution_deadline_seconds(standard_input))
-        if not self._execution_context:
-            self._local_execution_id = self.ledger.execution or uuid4().hex
-
-        return self._termination
-
-    def _resolve_execution_deadline_seconds(self, standard_input: StandardInput) -> int:
-        """
-        解析本次执行的总超时秒数。
-
-        Parameters
-        ----------
-        standard_input : StandardInput
-            本次执行的统一输入。
-
-        Returns
-        -------
-        int
-            总超时秒数；``<= 0`` 表示本次执行不启用 deadline。
-
-        Notes
-        -----
-        单独抽成钩子是为了让不按真实墙钟走的执行器（如仿真执行器，其时钟会在等待时
-        直接推进仿真时间）能整体关闭 deadline，而不必要求每个调用方都记得传 ``0``。
-        """
-        return standard_input.execution_timeout
-
     def _ensure_connection(self) -> None:
         """确保连接有效，连接断开时抛出异常。"""
         if not self._verify_connection():
@@ -313,120 +274,6 @@ class Executor:
         """为订单注册关联元数据。"""
         self.account_orders.remember_metadata(order_id, metadata)
 
-    def execute(
-        self,
-        standard_input: StandardInput,
-        cleanup: bool = True,
-        retain_runtime: bool = False,
-        notification_snapshot: dict[str, object] | None = None,
-        *,
-        freeze: Callable[[StandardInput, AccountAssets], None] | None = None,
-    ) -> StandardOutput:
-        """
-        执行统一交易流程入口.
-
-        Parameters
-        ----------
-        standard_input : StandardInput
-            本次执行使用的统一输入对象。
-        cleanup : bool, default=True
-            执行结束后是否调用资源清理逻辑。
-        retain_runtime : bool, default=False
-            执行结束后是否由账户负责账本收尾。
-        freeze : Callable | None
-            在交易规划之前冻结规范化输入与起始资产。
-
-        Returns
-        -------
-        StandardOutput
-            本次执行返回的统一输出对象。
-
-        Raises
-        ------
-        TypeError
-            当输入对象类型不匹配时抛出。
-        ExecutionTerminated
-            当执行在检查点被协作式终止时抛出。
-        Exception
-            当执行过程出现未处理异常时继续向上抛出。
-        """
-        try:
-            # 入口层只做 execution 级前置检查，不直接处理 symbol 级策略细节。
-            if not isinstance(standard_input, StandardInput):
-                raise TypeError("standard_input 必须是 StandardInput")
-
-            standard_input = self._normalize_standard_input(standard_input)
-
-            self.logger.debug("开始执行交易")
-            self._ensure_connection()
-            # 总超时的计时零点：连接已就绪、planning 尚未开始，因此执行器构造与登录耗时
-            # 不计入额度（要覆盖登录挂死需要另一个 pre-flight 超时）。
-            self._start_execution(standard_input)
-            self._prepare_instrument_catalog(standard_input)
-            standard_input = self._normalize_connected_standard_input(standard_input)
-
-            snapshot = None
-            if freeze is not None:
-                snapshot = self.initial_account_assets(standard_input)
-                freeze(standard_input, snapshot)
-
-            # 非交易时间直接在入口层返回休市结果，避免继续进入规划和下单阶段。
-            if not self._check_trading_time():
-                self.logger.info("非交易时段")
-                output = self._create_non_trading_output(standard_input)
-            else:
-                self._validate_input(standard_input)
-                # 真正的 symbol 级 planning / dispatch 全部下沉给通用编排层。
-                from axile.executor.execution import execute_plan
-
-                output = execute_plan(self, standard_input, snapshot=snapshot)
-
-            # 通知是尾部副作用，不影响主执行结果的返回；投递到有界后台队列，
-            # 统一经有界后台队列发送，隔离飞书网络延迟且避免线程随执行次数增长。
-            notification_snapshot = {
-                **(notification_snapshot or {}),
-                "execution": {
-                    "execution_id": (self._execution_context or {}).get("execution_id"),
-                    "trigger_source": self.execution_context.get("trigger_source"),
-                    "execution_kind": "clear_positions" if standard_input.close_all_positions else "rebalance",
-                },
-            }
-            if standard_input.server_notification:
-                try:
-                    notification_context = build_execution_notification_context(
-                        cast("FeishuNotificationSource", self), output, notification_snapshot
-                    )
-                except Exception as exc:
-                    notification_context = {}
-                    self.logger.error(f"保存服务端通知快照失败: {exc}")
-                output = output.with_context(server_notification_context=notification_context)
-            elif standard_input.execution_notification_code:
-                self.logger.info("异步处理执行通知")
-                enqueue_execute_results_to_feishu(
-                    cast("FeishuNotificationSource", self),
-                    output,
-                    standard_input.feishu_key,
-                    standard_input.execution_notification_code,
-                    notification_snapshot,
-                )
-
-            self.logger.debug(f"交易执行完成 - 成功: {output.success}")
-            return output
-
-        except ExecutionTerminated:
-            self.logger.info("执行在检查点终止")
-            raise
-        except Exception as exc:
-            self.logger.error(f"执行失败: {exc}")
-            raise
-        finally:
-            if not retain_runtime:
-                self.ledger.end_execution()
-                self.set_termination_controller(None)
-            self._release_instrument_catalog()
-            if cleanup:
-                self._cleanup()
-
     orders_prechecked = False
 
     def _check_orders(self) -> None:
@@ -486,35 +333,6 @@ class Executor:
             future_tolerance=QUOTE_FUTURE_TOLERANCE_SECONDS if live_account else 0.0,
         )
 
-    def _create_non_trading_output(self, standard_input: StandardInput) -> StandardOutput:
-        """创建休市跳过输出；有待核对的委托或仓位时返回受阻。"""
-        assert self._termination is not None
-        empty_assets = AccountAssets.unavailable()
-        reason_code, error, retained, status = self.ledger.closed_session(standard_input)
-        symbol_results = {
-            symbol: AlgorithmResult(
-                symbol=symbol,
-                status=ExecutionStatus.BLOCKED,
-                error="非交易时段，仍有未决委托",
-                reason_code=COMMON_SESSION_CLOSED,
-                orders=orders,
-            )
-            for symbol, orders in retained.items()
-        }
-
-        return StandardOutput(
-            account_assets=empty_assets,
-            memory={"message": SESSION_CLOSED_MESSAGE},
-            symbol_results=symbol_results,
-            outcome_reason=error or SESSION_CLOSED_MESSAGE,
-            status=ExecutionStatus(status),
-            error=error,
-            reason_code=reason_code,
-            execution_time=self._termination.elapsed_seconds(),
-            channel_type=self.channel_type,
-            inputs=standard_input,
-        )
-
     def _max_parallel_symbol_workers(self) -> int:
         """返回系统保护与渠道能力共同允许的最大品种并发数."""
         try:
@@ -555,28 +373,8 @@ class Executor:
     def _prepare_instrument_catalog(self, standard_input: StandardInput) -> None:
         """渠道可在 planning 前准备本次所需合约资料。"""
 
-    def _release_instrument_catalog(self) -> None:
-        """渠道可在执行结束时解除固定资料副本。"""
-
-    def _validate_input(self, standard_input: StandardInput) -> None:
-        """
-        执行通用输入验证.
-
-        Parameters
-        ----------
-        standard_input : StandardInput
-            待校验的统一输入对象。
-
-        Raises
-        ------
-        ValueError
-            当账户配置缺失时抛出。
-        """
-        # 空字典是合法空仓目标，已有持仓由 planning 补为零权重。
-        if not standard_input.account_config:
-            raise ValueError("账户配置不能为空")
-
-        self.logger.info(f"输入参数验证通过 - 目标持仓: {standard_input.curr_target}")
+    def _release_execution(self) -> None:
+        """释放本轮固定的渠道资料或阶段权限。"""
 
     def sizing_inputs(
         self, symbol: str, weight: float, price: float, assets: AccountAssets, rule: dict[str, object]
@@ -1087,7 +885,6 @@ class Executor:
     def empty_positions(
         self,
         cleanup: bool = True,
-        retain_runtime: bool = False,
         **kwargs: object,
     ) -> StandardOutput:
         """
@@ -1097,8 +894,6 @@ class Executor:
         ----------
         cleanup : bool, default=True
             执行完成后是否清理资源。
-        retain_runtime : bool, default=False
-            执行完成后是否由账户负责账本收尾。
         **kwargs : object
             透传给清仓流程的扩展配置，例如算法、交易规则和通知配置。
 
@@ -1113,15 +908,12 @@ class Executor:
             当账户配置缺失时抛出。
         """
         try:
-            return self._empty_positions(cleanup, retain_runtime, kwargs)
+            return self._empty_positions(cleanup, kwargs)
         finally:
-            if not retain_runtime and self.ledger.execution is not None:
+            if self._termination is None and self.ledger.execution is not None:
                 self.ledger.end_execution()
 
-    def _empty_positions(self, cleanup: bool, retain_runtime: bool, kwargs: dict[str, object]) -> StandardOutput:
-        notification_snapshot = kwargs.pop("notification_snapshot", None)
-        if not isinstance(notification_snapshot, dict):
-            notification_snapshot = None
+    def _empty_positions(self, cleanup: bool, kwargs: dict[str, object]) -> StandardOutput:
         account_assets = self.initial_account_assets()
         freeze = cast(Callable[[StandardInput, AccountAssets], None] | None, kwargs.pop("freeze", None))
         curr_target, last_target = self.ledger.clear_targets(
@@ -1146,11 +938,12 @@ class Executor:
             kwargs=kwargs,
         )
 
-        return self.execute(
+        from axile.executor.execution import execute
+
+        return execute(
+            self,
             standard_input,
             cleanup=cleanup,
-            retain_runtime=retain_runtime,
-            notification_snapshot=notification_snapshot,
             freeze=freeze,
         )
 

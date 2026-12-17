@@ -156,6 +156,30 @@ def build_execution_notification_context(
     )
 
 
+def notify_execution(source, output, snapshot=None):
+    """独立运行沿用后台队列。托管交易只保存脱敏快照，由终态事务入队。"""
+    inputs = output.inputs
+    if inputs is None or not (inputs.server_notification or inputs.execution_notification_code):
+        return output
+    snapshot = {
+        **(snapshot or {}),
+        "execution": {
+            "execution_id": source.execution_context.get("execution_id"),
+            "trigger_source": source.execution_context.get("trigger_source"),
+            "execution_kind": "clear_positions" if inputs.close_all_positions else "rebalance",
+        },
+    }
+    if inputs.server_notification:
+        try:
+            context = build_execution_notification_context(source, output, snapshot)
+        except Exception as exc:
+            context = {}
+            source.logger.error(f"保存服务端通知快照失败: {exc}")
+        return output.with_context(server_notification_context=context)
+    enqueue_execute_results_to_feishu(source, output, inputs.feishu_key, inputs.execution_notification_code, snapshot)
+    return output
+
+
 def _notification_id(snapshot: dict[str, object] | None) -> str | None:
     origin = (snapshot or {}).get("execution")
     return origin.get("execution_id") if isinstance(origin, dict) else None

@@ -73,7 +73,6 @@ from axile.server._native._trading import (
     Position,
     PriceData,
     StandardInput,
-    StandardOutput,
     Trade,
 )
 
@@ -182,20 +181,8 @@ class GMExecutor(AbstractExecutor, CallbackClient):
         """将 GM 或 Tushare A 股代码统一为 Tushare 格式."""
         return GM_SYMBOL_RESOLVER.to_axile(GM_SYMBOL_RESOLVER.to_gm(symbol))
 
-    def execute(
-        self,
-        standard_input: StandardInput,
-        cleanup: bool = True,
-        retain_runtime: bool = False,
-        notification_snapshot: dict[str, object] | None = None,
-        *,
-        freeze=None,
-    ) -> StandardOutput:
-        """执行交易，并在所有退出路径清除本次阶段权限。"""
-        try:
-            return super().execute(standard_input, cleanup, retain_runtime, notification_snapshot, freeze=freeze)
-        finally:
-            self._gm_session = None
+    def _release_execution(self) -> None:
+        self._gm_session = None
 
     def _normalize_standard_input(self, standard_input: StandardInput) -> StandardInput:
         """在 planning 前统一标准输入中的 A 股代码."""

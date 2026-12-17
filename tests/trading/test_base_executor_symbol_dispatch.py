@@ -18,6 +18,15 @@ class _TestExecutor(Executor):
         self.price_callbacks = []
         self.account_config = BaseAccountConfig(channel_type=self.channel_type)
 
+    def _verify_connection(self):
+        return True
+
+    def _check_trading_time(self):
+        return True
+
+    def _cleanup(self):
+        pass
+
     def get_account_assets(self, *, positions="broker") -> AccountAssets:
         self._assets = next(self._snapshots, self._assets)
         if positions == "local":

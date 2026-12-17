@@ -133,7 +133,7 @@ class CatalogExecutionMixin:
         finally:
             self._catalog_prepare_deadline = None
 
-    def _release_instrument_catalog(self) -> None:
+    def _release_execution(self) -> None:
         """执行结束后解除固定资料，不清空主服务缓存。"""
         self._catalog_frozen = False
         self._catalog_prepare_deadline = None

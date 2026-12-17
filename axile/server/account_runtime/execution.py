@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-from typing import Any
 from uuid import uuid4
 
 from loguru import logger
@@ -15,6 +14,8 @@ from axile.common.serialization import from_payload, to_payload
 from axile.domain.execution import ExecutionKind, ExecutionTerminateMode
 from axile.domain.execution import ExecutionTaskStatus as Status
 from axile.executor.algorithms.exceptions import execution_error_message
+from axile.executor.execution import execute
+from axile.executor.feishu_notifications import notify_execution
 from axile.executor.session_closed import session_closed_scope
 from axile.executor.termination import (
     TERMINATION_TRIGGER_TIMEOUT,
@@ -307,16 +308,12 @@ def _trade_sync(runtime, request, account, algorithm, trade, evidence, notificat
 
         reason = "failed"
         try:
-            options: dict[str, Any] = {
-                "cleanup": False,
-                "retain_runtime": True,
-                "freeze": freeze,
-                "notification_snapshot": notification,
-            }
             if clear:
-                output = executor.empty_positions(**options, **trade)
+                output = executor.empty_positions(freeze=freeze, **trade)
             else:
-                output = executor.execute(trade, **options)
+                output = execute(executor, trade, freeze=freeze)
+            if output.inputs is not None and output.inputs.server_notification:
+                output = notify_execution(executor, output, notification)
             result = to_payload(output, mode="json", exclude={"inputs"})
             reason = str(output.status)
             if session_closed_scope(result) != "all":

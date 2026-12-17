@@ -8,20 +8,9 @@ from axile.common.default_account_notification import DEFAULT_ACCOUNT_NOTIFICATI
 from axile.common.notification_function import (
     NotificationFunctionResult,
     run_notification_function,
-    validate_notification_function,
 )
 from axile.server._native import _core
 from axile.server.native_store import native_operation_sync
-
-
-def requires_notification_data(code: str | None) -> bool:
-    """保持未声明附加数据的执行器通知路径。"""
-    if not code or "NOTIFICATION_REQUIRES" not in code:
-        return False
-    try:
-        return bool(validate_notification_function(code))
-    except ValueError:
-        return False
 
 
 def run_account_notification(

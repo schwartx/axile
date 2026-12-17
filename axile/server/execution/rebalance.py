@@ -15,7 +15,6 @@ from axile.channels.gm_sessions import (
     gm_phase,
     gm_session_context,
 )
-from axile.common.gm_symbols import normalize_gm_standard_input
 from axile.common.serialization import from_payload, to_payload
 from axile.common.trade_channel import TradeChannel
 from axile.domain.execution import ExecutionKind
@@ -33,7 +32,6 @@ from axile.server.execution.execution_algorithms import (
     resolve_execution_algorithm_name,
     select_rebalance_algorithm,
 )
-from axile.server.execution.notification_data import requires_notification_data
 from axile.server.execution.recovery import pending_recovery
 from axile.server.futures_products import PRODUCTS
 from axile.server.native_store import native_operation
@@ -156,13 +154,12 @@ def _build_rebalance_standard_input(
     StandardInput
         传递给执行器的统一标准输入。
     """
-    feishu_key = account.feishu_key if account.feishu_key and len(account.feishu_key) else None
     if account.trade_channel == TradeChannel("gm") and gm_session is None and trigger_source == "scheduler":
         from axile.channels.gm_sessions import GMSessionSettings
 
         sessions = GMSessionSettings.from_channel_options(account.channel_options) or GMSessionSettings()
         gm_session = gm_session_context(to_payload(sessions), clock_now(tz=SHANGHAI))
-    standard_input = StandardInput.from_dict(
+    return StandardInput.from_dict(
         {
             "curr_target": curr_target,
             "target_mode": target_mode,
@@ -173,8 +170,6 @@ def _build_rebalance_standard_input(
             "futures_close_policy": to_payload(account.futures_close_policy),
             "forbidden_symbols": account.forbidden_symbols,
             "risk_symbols": account.risk_symbols,
-            "feishu_key": feishu_key,
-            "execution_notification_code": None if server_notification else account.execution_notification_code,
             "feishu_account": {
                 "id": account.id,
                 "name": account.name,
@@ -196,9 +191,6 @@ def _build_rebalance_standard_input(
             "gm_session": gm_session,
         }
     )
-    if account.trade_channel == TradeChannel("gm"):
-        return normalize_gm_standard_input(standard_input)
-    return standard_input
 
 
 def _outside_ctp_hours(symbol: str, now: datetime) -> bool:
@@ -280,7 +272,7 @@ async def prepare_rebalance(
         recovery=await pending_recovery(account),
         portfolio_closed_symbols=closed_symbols,
         require_portfolio_positions=portfolio_id is not None,
-        server_notification=is_supplement_step or requires_notification_data(account.execution_notification_code),
+        server_notification=is_supplement_step or bool(account.execution_notification_code),
     )
     long_leverage, short_leverage = resolve_account_leverages(account)
     # 历史目标供记录和通知对比，旧合约不参与渠道解析。
