@@ -29,6 +29,7 @@ from axile.server.native_store import native_operation
 from axile.server.portfolio_function import PortfolioFunctionError, _error_from_exception
 from axile.server.portfolio_runner import calculate_sample_portfolio
 from axile.server.portfolio_targets import calculate_portfolio_for_account
+from axile.server.target_sizing import read_account_target
 from axile.server.target_weight_snapshots import append_target_weight_snapshot, target_snapshot_public
 
 router = APIRouter(prefix="/portfolio", tags=["portfolio"])
@@ -148,7 +149,7 @@ async def update_portfolio(
     return Response(value, media_type="application/json", status_code=200)
 
 
-async def resolve_target_snapshot_fields(portfolio: Portfolio, account: AccountContext | None) -> dict[str, Any]:
+async def _target_fields(portfolio: Portfolio, account: AccountContext | None) -> dict[str, Any]:
     """生成目标快照字段，并保存同一轮计算得到的信号数量。"""
     if account is None:
         raise HTTPException(status_code=422, detail="保存或刷新生效目标需要真实账户，请先绑定或选择账户")
@@ -196,21 +197,43 @@ async def portfolio_target_snapshot(portfolio_id: int) -> Response:
 @router.post("/{portfolio_id:int}/target_snapshot/refresh", response_model=None)
 async def refresh_portfolio_target_snapshot(portfolio_id: int) -> dict[str, Any]:
     """执行一次组合函数并持久化当前目标。"""
-    context = await _portfolio_native("portfolio_operation", {"op": "context", "portfolio_id": portfolio_id})
-    portfolio = from_payload(Portfolio, context["portfolio"])
-    account_id = context["account_id"]
-    account = from_payload(AccountSnapshot, context["account"]) if context["account"] is not None else None
+    return await refresh_target_snapshot(portfolio_id, by_account=False)
+
+
+async def refresh_target_snapshot(key: int, *, by_account: bool) -> dict[str, Any]:
+    """按账户或组合定位同一对绑定，等候刷新期间变更绑定时禁止混用两份上下文。"""
+    if by_account:
+        request = {"op": "bound_context", "account_id": key}
+        first = await _portfolio_native("portfolio_operation", request)
+        if first["account"] is None:
+            raise HTTPException(404, "账户不存在")
+        if first["portfolio_id"] is None:
+            raise HTTPException(409, "账户未绑定组合")
+        if first["portfolio"] is None:
+            raise HTTPException(409, "账户绑定的组合不存在")
+        portfolio_id, account_id = first["portfolio_id"], key
+        conflict = "账户正在执行或刷新，请稍后再试"
+    else:
+        request = {"op": "context", "portfolio_id": key}
+        first = await _portfolio_native("portfolio_operation", request)
+        portfolio_id, account_id = key, first["account_id"]
+        conflict = "组合或上下文账户正在执行或刷新，请稍后再试"
+
     if not await try_register_target_refresh(portfolio_id, account_id):
-        raise HTTPException(status_code=409, detail="组合或上下文账户正在执行或刷新，请稍后再试")
+        raise HTTPException(409, conflict)
     try:
-        # 取得刷新槽后重读，避免等待期间组合已经归档。
-        context = await _portfolio_native("portfolio_operation", {"op": "context", "portfolio_id": portfolio_id})
+        context = await _portfolio_native("portfolio_operation", request)
+        binding = "portfolio_id" if by_account else "account_id"
+        if context[binding] != first[binding]:
+            raise HTTPException(409, "账户与组合的绑定已变化，请重新刷新")
         portfolio = from_payload(Portfolio, context["portfolio"])
         account = from_payload(AccountSnapshot, context["account"]) if context["account"] is not None else None
-        fields = await resolve_target_snapshot_fields(portfolio, account)
+        fields = await _target_fields(portfolio, account)
         snapshot = await append_target_weight_snapshot(
             portfolio_id=portfolio_id, account_id=account_id, source="manual", **fields
         )
+        if by_account:
+            return await read_account_target(account, snapshot)
         return target_snapshot_public(snapshot, weight_kind="raw")
     finally:
         clear_target_refresh(portfolio_id, account_id)

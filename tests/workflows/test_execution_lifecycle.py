@@ -6,6 +6,7 @@ from typing import cast
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from fastapi import HTTPException
 
 from axile.common.config import settings
 from axile.executor.abstract_executor.base import AbstractExecutor
@@ -15,15 +16,17 @@ from axile.server import account_orders, orders_live
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime import execution, watch
 from axile.server.account_runtime.runtime import AccountRuntime
+from axile.server.api.routes.portfolio import refresh_portfolio_target_snapshot
 from axile.server.connection_runtime import Latest, accounts
 from axile.server.connection_state import begin_connection_instance
+from axile.server.core import db
 from axile.server.db.models import now_str
 from axile.server.db.models.account_order import OrderCancelRequest
-from axile.server.execution import notification_outbox, receipts, records
+from axile.server.execution import notification_outbox, receipts, records, runtime_locks
 from axile.server.native_store import native_operation
 from axile.server.repositories import get_account_snapshot
-from tests.support._business_facts_test_support import rows
-from tests.support._execution_test_support import create_account
+from tests.support._business_facts_test_support import rows, sql
+from tests.support._execution_test_support import create_account, scheduled_account
 from tests.trading.test_base_executor_symbol_dispatch import _TestExecutor
 
 
@@ -45,6 +48,29 @@ async def runtime(native_database, monkeypatch):
 
 def _command(key):
     return pb.ExecuteRequest(execution_id=key, trigger_source="manual")
+
+
+async def _bind_second_account_during_busy_check(account_id):
+    assert account_id == 1
+    sql(db.database_path(), "INSERT INTO portfolioaccount(account_id,portfolio_id,created_at_us) VALUES(2,1,1)")
+    return False
+
+
+@pytest.mark.anyio
+async def test_target_refresh_rejects_changed_account_binding(native_database, monkeypatch):
+    """等待刷新期间组合换绑，不能将第二个账户算出的持仓目标记在第一个账户名下。"""
+    monkeypatch.setattr(db, "database_path", lambda: str(native_database))
+    scheduled_account(native_database)
+    account = await native_operation("account_get", {"account_id": 1})
+    account.update(id=2, name="second", portfolio_id=None)
+    await native_operation("account_create", {"account": account, "now": now_str()})
+    monkeypatch.setattr(runtime_locks, "busy", _bind_second_account_during_busy_check)
+
+    with pytest.raises(HTTPException) as conflict:
+        await refresh_portfolio_target_snapshot(1)
+
+    assert conflict.value.status_code == 409
+    assert not rows(native_database, "target_weight_snapshot")
 
 
 @pytest.mark.anyio

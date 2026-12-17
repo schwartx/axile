@@ -10,10 +10,8 @@ from loguru import logger
 
 from axile.channels import get_channel
 from axile.channels.rebalance_signal import SIGNAL_CHANNEL
-from axile.common.serialization import from_payload
 from axile.domain.execution import ExecutionTaskStatus
 from axile.executor.models.portfolio_target import TargetMode
-from axile.server._native import _core
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime.catalog import configure_source
 from axile.server.account_runtime.execution import cancel_receipt
@@ -27,16 +25,12 @@ from axile.server.api.routes.account_support import (
     ensure_account_current,
     ensure_trading_account,
 )
-from axile.server.api.routes.portfolio import resolve_target_snapshot_fields
+from axile.server.api.routes.portfolio import refresh_target_snapshot
 from axile.server.business_facts.assets import latest_asset_snapshot
-from axile.server.db.models import Account, ExecutionTerminateRequest, Portfolio
+from axile.server.db.models import Account, ExecutionTerminateRequest
 from axile.server.db.models.base import new_execution_id
 from axile.server.error_details import exception_details
 from axile.server.execution.receipts import get_execution_status
-from axile.server.execution.runtime_locks import (
-    clear_target_refresh,
-    try_register_target_refresh,
-)
 from axile.server.execution.scheduler import delete_job
 from axile.server.execution.supplements import account_lock
 from axile.server.execution_trace import query as query_trace
@@ -45,7 +39,6 @@ from axile.server.native_store import native_operation
 from axile.server.repositories import get_latest_portfolio_id_by_account_id, stop_account_for_clear_positions
 from axile.server.target_sizing import read_account_target as _account_target_public
 from axile.server.target_weight_snapshots import (
-    append_target_weight_snapshot,
     get_latest_account_target_snapshot,
     get_previous_account_target_snapshots,
     target_snapshot_public,
@@ -249,31 +242,7 @@ async def account_target_snapshot(account_id: int) -> dict[str, Any]:
 @router.post("/{account_id}/target_snapshot/refresh", response_model=None)
 async def refresh_account_target_snapshot(account_id: int) -> dict[str, Any]:
     """按用户请求使用真实账户上下文重新计算并保存目标权重."""
-    account = await _get_account_or_404(account_id)
-    ensure_account_current(account)
-    try:
-        context = await native_operation("portfolio_operation", {"op": "bound_context", "account_id": account_id})
-    except _core.NativeError as exc:
-        if exc.args[0] in {"ARCHIVED", "ACCOUNT_CONFLICT"}:
-            raise HTTPException(409, detail=exc.args[1]) from exc
-        raise
-    portfolio_id = context["portfolio_id"]
-    if portfolio_id is None:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="账户未绑定组合")
-    portfolio = context["portfolio"]
-    if portfolio is None:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="账户绑定的组合不存在")
-    if not await try_register_target_refresh(portfolio_id, account_id):
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="账户正在执行或刷新，请稍后再试")
-
-    try:
-        fields = await resolve_target_snapshot_fields(from_payload(Portfolio, portfolio), account)
-        snapshot = await append_target_weight_snapshot(
-            portfolio_id=portfolio_id, account_id=account_id, source="manual", **fields
-        )
-        return await _account_target_public(account, snapshot)
-    finally:
-        clear_target_refresh(portfolio_id, account_id)
+    return await refresh_target_snapshot(account_id, by_account=True)
 
 
 @router.get("/executions/{execution_id}", response_model=None)
