@@ -476,6 +476,16 @@ fn pending_positions(connection: &Connection, account_id: i64) -> Result<Value, 
     Ok(Value::Object(rows))
 }
 
+pub(crate) fn pending_recovery(
+    connection: &Connection,
+    account: i64,
+) -> Result<Value, AnalysisError> {
+    Ok(json!({
+        "pending_order_terminals":pending_order_terminals(connection,account)?,
+        "pending_positions":pending_positions(connection,account)?
+    }))
+}
+
 fn read_on(connection: &Connection, request: &Value) -> Result<Value, AnalysisError> {
     match text(request, "op")? {
         "pending_ctp_submissions" => {
@@ -511,10 +521,7 @@ fn read_on(connection: &Connection, request: &Value) -> Result<Value, AnalysisEr
         }
         "pending_recovery" => {
             let account = integer(request, "account_id")?;
-            Ok(json!({
-                "pending_order_terminals":pending_order_terminals(connection,account)?,
-                "pending_positions":pending_positions(connection,account)?
-            }))
+            pending_recovery(connection, account)
         }
         "detail" => {
             let Some(record) = record_on(

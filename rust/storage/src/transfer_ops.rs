@@ -410,6 +410,16 @@ fn prune_history(path: &str, request: &Value) -> Result<Value, AnalysisError> {
         .map_err(err)?;
     let c = &tx;
     idle(c)?;
+    // 清理不得改变恢复义务，包括删除新证据后重新暴露的旧检查点。
+    let accounts=c.prepare("SELECT DISTINCT account_id FROM executerecord WHERE execution_id IN (SELECT value FROM json_each(?1))").map_err(err)?
+        .query_map([request["executions"].to_string()],|r|r.get::<_,i64>(0)).map_err(err)?.collect::<Result<Vec<_>,_>>().map_err(err)?;
+    let recovery = || {
+        accounts
+            .iter()
+            .map(|&id| crate::execution_reads::pending_recovery(c, id))
+            .collect::<Result<Vec<_>, _>>()
+    };
+    let before = recovery()?;
     let mut removed = 0;
     for id in ids {
         let id = id.as_str().ok_or_else(|| err("无效执行 ID"))?;
@@ -440,6 +450,10 @@ fn prune_history(path: &str, request: &Value) -> Result<Value, AnalysisError> {
             }
         }
         removed += count;
+    }
+    if removed > 0 && before != recovery()? {
+        tx.rollback().map_err(err)?;
+        return Ok(json!({"removed_executions":0}));
     }
     tx.commit().map_err(err)?;
     Ok(json!({"removed_executions":removed}))
