@@ -1123,9 +1123,7 @@ class Executor:
         if not isinstance(notification_snapshot, dict):
             notification_snapshot = None
         account_assets = self.initial_account_assets()
-        freeze = kwargs.pop("freeze", None)
-        if callable(freeze):
-            freeze(None, account_assets)
+        freeze = cast(Callable[[StandardInput, AccountAssets], None] | None, kwargs.pop("freeze", None))
         curr_target, last_target = self.ledger.clear_targets(
             self.order_param_model in (OrderParamModel.OFFSET, OrderParamModel.POSITION_SIDE)
         )
@@ -1149,7 +1147,11 @@ class Executor:
         )
 
         return self.execute(
-            standard_input, cleanup=cleanup, retain_runtime=retain_runtime, notification_snapshot=notification_snapshot
+            standard_input,
+            cleanup=cleanup,
+            retain_runtime=retain_runtime,
+            notification_snapshot=notification_snapshot,
+            freeze=freeze,
         )
 
     def _build_empty_positions_standard_input(

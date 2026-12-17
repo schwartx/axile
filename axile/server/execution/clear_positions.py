@@ -1,18 +1,18 @@
 """清仓执行场景."""
 
+from typing import Any
+
 from axile.common.serialization import to_payload
-from axile.server.account_runtime.execution import PreparedTrade
 from axile.server.db.models.account import AccountContext
 from axile.server.execution.execution_algorithms import resolve_empty_positions_algorithm
-from axile.server.execution.input_persistence import sanitize_execution_input
-from axile.server.execution.notification_assets import load_notification_snapshot
 from axile.server.execution.notification_data import requires_notification_data
 from axile.server.execution.recovery import pending_recovery
 
 
-async def prepare_clear_positions(account: AccountContext, algorithm: dict[str, object] | None = None) -> PreparedTrade:
+async def prepare_clear_positions(
+    account: AccountContext, algorithm: dict[str, object] | None = None
+) -> dict[str, Any]:
     """解析清仓算法、通知和恢复参数。"""
-    notification_snapshot = await load_notification_snapshot(account)
     resolved_algorithm = resolve_empty_positions_algorithm(account, algorithm)
     empty_kwargs = {
         "trade_rules": account.trade_rules,
@@ -37,12 +37,4 @@ async def prepare_clear_positions(account: AccountContext, algorithm: dict[str, 
     if requires_notification_data(account.execution_notification_code):
         empty_kwargs["execution_notification_code"] = None
         empty_kwargs["server_notification"] = True
-    execution_input = sanitize_execution_input(empty_kwargs)
-
-    return PreparedTrade(
-        account,
-        execution_input,
-        notification_snapshot,
-        str(resolved_algorithm.get("method", "SINGLE-MAKER")),
-        clear_options=empty_kwargs,
-    )
+    return empty_kwargs

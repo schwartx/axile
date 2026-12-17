@@ -24,7 +24,6 @@ from axile.executor.ctp_product_sessions import decide_ctp_product_session, get_
 from axile.executor.models.portfolio_target import PortfolioTarget, TargetMode, normalize_target_weights
 from axile.executor.session_closed import COMMON_SESSION_CLOSED
 from axile.server._native._trading import StandardInput
-from axile.server.account_runtime.execution import PreparedTrade
 from axile.server.account_runtime.state import encode
 from axile.server.business_facts.assets import latest_asset_snapshot
 from axile.server.db.models import Portfolio
@@ -34,8 +33,6 @@ from axile.server.execution.execution_algorithms import (
     resolve_execution_algorithm_name,
     select_rebalance_algorithm,
 )
-from axile.server.execution.input_persistence import sanitize_execution_input
-from axile.server.execution.notification_assets import load_notification_snapshot
 from axile.server.execution.notification_data import requires_notification_data
 from axile.server.execution.recovery import pending_recovery
 from axile.server.futures_products import PRODUCTS
@@ -239,7 +236,9 @@ async def closed_session_result(account: AccountContext, standard: StandardInput
     }, snapshot["id"]
 
 
-async def prepare_rebalance(runtime, account: AccountContext, request) -> PreparedTrade:
+async def prepare_rebalance(
+    runtime, account: AccountContext, request
+) -> tuple[StandardInput, dict[str, Any], dict[str, Any] | None]:
     """优先复用冻结目标，计算结束后再选择实际执行算法。"""
     execution_id = request.execution_id
     account_id = account.id
@@ -264,9 +263,6 @@ async def prepare_rebalance(runtime, account: AccountContext, request) -> Prepar
         normalized_target = _normalize_rebalance_target(account, curr_target, target_mode=target_mode)
         closed_symbols = target.closed_symbols or None
     last_target = await _load_last_target_snapshot(account) or {}
-    notification_snapshot = await load_notification_snapshot(account)
-    if last_target:
-        notification_snapshot = {**(notification_snapshot or {}), "last_target": last_target}
     gm_session = (
         json.loads(request.session_json) if str(account.trade_channel) == "gm" and request.session_json else None
     )
@@ -288,14 +284,15 @@ async def prepare_rebalance(runtime, account: AccountContext, request) -> Prepar
     )
     long_leverage, short_leverage = resolve_account_leverages(account)
     # 历史目标供记录和通知对比，旧合约不参与渠道解析。
-    record_input = {**standard_input.to_dict(), "last_target": last_target}
-    execution_input = sanitize_execution_input(record_input)
-    execution_input["algorithm_selection"] = algorithm_selection
-    execution_input["strategy_target"] = dict(curr_target)
-    execution_input["sizing_context"] = {
-        "long_leverage": long_leverage,
-        "short_leverage": short_leverage,
-        "weight_precision": account.weight_precision,
+    evidence = {
+        "last_target": last_target,
+        "algorithm_selection": algorithm_selection,
+        "strategy_target": curr_target,
+        "sizing_context": {
+            "long_leverage": long_leverage,
+            "short_leverage": short_leverage,
+            "weight_precision": account.weight_precision,
+        },
     }
     snapshot_data = None
     if portfolio_id is not None:
@@ -309,12 +306,4 @@ async def prepare_rebalance(runtime, account: AccountContext, request) -> Prepar
             execution_id=execution_id,
             portfolio_closed_symbols=closed_symbols,
         )
-    return PreparedTrade(
-        account,
-        execution_input,
-        notification_snapshot,
-        resolve_execution_algorithm_name(account, ExecutionKind.REBALANCE),
-        standard=standard_input,
-        record_input=record_input,
-        target_snapshot=snapshot_data,
-    )
+    return standard_input, evidence, snapshot_data

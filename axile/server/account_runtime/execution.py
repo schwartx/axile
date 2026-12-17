@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-from dataclasses import dataclass, field
 from typing import Any
 from uuid import uuid4
 
@@ -23,7 +22,7 @@ from axile.executor.termination import (
     ExecutionTerminationController,
 )
 from axile.server._native import _core
-from axile.server._native._trading import StandardInput, record_conclusion
+from axile.server._native._trading import record_conclusion
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime.replay import begin_replay_execution, end_replay_execution
 from axile.server.account_runtime.runtime import AccountRuntime, bounded
@@ -32,18 +31,17 @@ from axile.server.channel_capabilities import missing_packages
 from axile.server.connection_state import AccountConnectionUnavailable
 from axile.server.core.log_config import execution_log_context
 from axile.server.db.models import now_str
-from axile.server.db.models.account import AccountContext
 from axile.server.error_details import exception_details
 from axile.server.execution import receipts, supplements
 from axile.server.execution.execution_algorithms import resolve_execution_algorithm_name
 from axile.server.execution.input_persistence import (
+    execution_input_facts,
     persist_post_execute_assets_sync,
     persist_pre_execute_input_sync,
-    sanitize_execution_input,
 )
+from axile.server.execution.notification_assets import load_notification_snapshot
 from axile.server.execution.records import (
     append_error_execute_record,
-    append_execute_record_from_output,
     append_success_execute_record,
     append_terminated_execute_record,
     stage_execute_result_sync,
@@ -286,50 +284,25 @@ async def begin(runtime, execution_id, *, algorithm=None):
         runtime.state.changed.set()
 
 
-@dataclass(slots=True)
-class PreparedTrade:
-    """仅在账户进程内传递。原始输入用于记录，冻结输入用于回放。"""
-
-    account: AccountContext
-    frozen: dict[str, object]
-    notification: dict[str, Any] | None
-    algorithm: str
-    standard: StandardInput | None = None
-    clear_options: dict[str, Any] = field(default_factory=dict)
-    record_input: dict[str, Any] = field(default_factory=dict)
-    target_snapshot: dict[str, Any] | None = None
-
-
-def _trade_sync(runtime, request, prepared: PreparedTrade):
+def _trade_sync(runtime, request, account, algorithm, trade, evidence, notification):
     execution_id = request.execution_id
-    clear = prepared.standard is None
-    trigger_source = "empty_positions" if clear else request.trigger_source
+    clear = isinstance(request, pb.ClearPositionsRequest)
     with runtime.prepared(
-        prepared.account,
+        account,
         execution_id,
-        algorithm=prepared.algorithm,
-        trigger_source=trigger_source,
+        algorithm=algorithm,
+        trigger_source="empty_positions" if clear else request.trigger_source,
         termination_controller=runtime.controller,
     ) as executor:
         runtime.state.report(execution_id, "snapshot")
-        identity = {"account_id": prepared.account.id, "execution_id": execution_id}
-        fields = {}
+        identity = {"account_id": account.id, "execution_id": execution_id}
 
         def freeze(standard, initial):
             assets = to_payload(initial, mode="json")
-            normalized = {}
-            if standard is None:
-                symbols = tuple(row["symbol"] for row in assets["positions"])
-            else:
-                normalized = sanitize_execution_input(standard.to_dict())
-                if not standard.last_target:
-                    normalized.pop("last_target", None)
-                symbols = tuple(standard.curr_target)
-                for name in ("curr_target", "symbol_algorithms", "trade_rules", "forbidden_symbols", "risk_symbols"):
-                    fields[name] = getattr(standard, name)
+            symbols = tuple(row["symbol"] for row in assets["positions"]) if clear else tuple(standard.curr_target)
             begin_replay_execution(runtime, execution_id, symbols)
             persist_pre_execute_input_sync(
-                **identity, payload={**prepared.frozen, **normalized}, before_account_assets=assets
+                **identity, payload=execution_input_facts(standard, evidence), before_account_assets=assets
             )
 
         reason = "failed"
@@ -338,19 +311,19 @@ def _trade_sync(runtime, request, prepared: PreparedTrade):
                 "cleanup": False,
                 "retain_runtime": True,
                 "freeze": freeze,
-                "notification_snapshot": prepared.notification,
+                "notification_snapshot": notification,
             }
             if clear:
-                output = executor.empty_positions(**options, **prepared.clear_options)
+                output = executor.empty_positions(**options, **trade)
             else:
-                output = executor.execute(prepared.standard, **options)
+                output = executor.execute(trade, **options)
             result = to_payload(output, mode="json", exclude={"inputs"})
             reason = str(output.status)
             if session_closed_scope(result) != "all":
                 runtime.state.report(execution_id, "settling")
             persist_post_execute_assets_sync(**identity, payload=result)
             stage_execute_result_sync(**identity, result=result)
-            return output, fields
+            return result, None if output.success else output.get_error_message() or "执行未成功完成"
         except ExecutionTerminated as exc:
             reason = "terminated"
             if exc.raw_result is not None:
@@ -360,7 +333,7 @@ def _trade_sync(runtime, request, prepared: PreparedTrade):
             end_replay_execution(runtime, reason)
 
 
-async def _record_failure(runtime, key, prepared, action, exc):
+async def _record_failure(runtime, key, trade, evidence, action, exc):
     from axile.server.execution.rebalance import PortfolioCalculationError
 
     try:
@@ -371,11 +344,11 @@ async def _record_failure(runtime, key, prepared, action, exc):
                 if isinstance(exc, PortfolioCalculationError) and isinstance(exc.__cause__, Exception)
                 else exc
             )
-            msg = execution_error_message(exc, action + "执行") if prepared else str(exc)
+            msg = execution_error_message(exc, action + "执行") if trade is not None else str(exc)
             logger.opt(exception=exc).error("账户 {} 执行 {} 失败 {}", runtime.account_id, key, msg)
             await append_error_execute_record(
                 account_id=runtime.account_id,
-                raw_input=prepared.record_input if prepared else None,
+                raw_input=execution_input_facts(trade, evidence) if trade is not None else None,
                 msg=msg,
                 execution_id=key,
                 raw_result=exception_details(original),
@@ -390,7 +363,9 @@ async def _run(runtime, request):
     from axile.server.execution import clear_positions, rebalance
 
     key = request.execution_id
-    prepared = None
+    trade = None
+    evidence = {}
+    snapshot = None
     clear = isinstance(request, pb.ClearPositionsRequest)
     action = "清仓" if clear else "调仓"
     try:
@@ -419,42 +394,52 @@ async def _run(runtime, request):
                     if missing_packages(account.trade_channel):
                         raise ValueError(f"请先安装 {str(account.trade_channel).upper()} 对应的依赖")
                     if clear:
-                        prepared = await clear_positions.prepare_clear_positions(
+                        trade = await clear_positions.prepare_clear_positions(
                             account, json.loads(request.algorithm_json) if request.algorithm_json else None
                         )
+                        algorithm = resolve_execution_algorithm_name(account, row.kind, trade["algorithm"])
+                        timeout = None
                     else:
-                        prepared = await rebalance.prepare_rebalance(runtime, account, request)
-                    await begin(runtime, key, algorithm=prepared.algorithm)
-                    if prepared.target_snapshot:
-                        await append_target_weight_snapshot(**prepared.target_snapshot)
-                    if prepared.standard is not None:
-                        closed = await rebalance.closed_session_result(prepared.account, prepared.standard)
+                        trade, evidence, snapshot = await rebalance.prepare_rebalance(runtime, account, request)
+                        timeout = trade.execution_timeout
+                        algorithm = resolve_execution_algorithm_name(
+                            account, row.kind, None if account.product_algorithms else trade.algorithm
+                        )
+                    notification = await load_notification_snapshot(account, evidence.get("last_target"))
+                    await begin(runtime, key, algorithm=algorithm)
+                    if not clear:
+                        if snapshot:
+                            await append_target_weight_snapshot(**snapshot)
+                        closed = await rebalance.closed_session_result(account, trade)
                         if closed is not None:
                             result, asset_id = closed
                             await append_success_execute_record(
-                                prepared.account,
-                                prepared.frozen,
+                                account,
+                                execution_input_facts(trade, evidence),
                                 result,
                                 key,
                                 execution_kind=row.kind,
                                 asset_snapshot_id=asset_id,
                             )
                             return
-                    timeout = prepared.record_input.get("execution_timeout")
-                    output, fields = await bounded(
+                    result, error = await bounded(
                         _trade_sync,
                         runtime,
                         request,
-                        prepared,
+                        account,
+                        algorithm,
+                        trade,
+                        evidence,
+                        notification,
                         seconds=timeout + 60 if timeout and timeout > 0 else 600,
                     )
-                    record = await append_execute_record_from_output(
-                        account=prepared.account,
-                        raw_input={**prepared.record_input, **fields},
-                        output=output,
-                        execution_id=key,
-                        execution_kind=row.kind,
-                    )
+                    result["execution_kind"] = row.kind.value
+                    if error is None:
+                        record = await append_success_execute_record(account, None, result, key)
+                    else:
+                        record = await append_error_execute_record(
+                            account_id=account.id, raw_result=result, msg=error, execution_id=key
+                        )
                     logger.info("{}完成 record_id={} success={}", action, record["record_id"], record["is_success"])
             except CancelledBeforeStart:
                 return
@@ -466,7 +451,7 @@ async def _run(runtime, request):
                         await asyncio.to_thread(runtime._finish)
                     runtime.executor.ledger.end_execution()
     except Exception as exc:
-        await _record_failure(runtime, key, prepared, action, exc)
+        await _record_failure(runtime, key, trade, evidence, action, exc)
     finally:
         await _release(runtime, key)
 

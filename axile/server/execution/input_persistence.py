@@ -6,13 +6,15 @@ import uuid
 from collections.abc import Mapping
 from typing import Any
 
+from axile.server._native._trading import StandardInput
 from axile.server.db.models.base import now_str
 from axile.server.native_store import native_operation_sync
 
 
-def sanitize_execution_input(payload: Mapping[str, object]) -> dict[str, object]:
-    """移除账户凭据与通知源码，并遮蔽通知地址。"""
-    sanitized = dict(payload)
+def execution_input_facts(trade: StandardInput | dict[str, Any], evidence: Mapping[str, object]) -> dict[str, object]:
+    """仅在写入时展开输入。历史目标用于审计，不参与渠道合约解析。"""
+    sanitized = trade.copy() if isinstance(trade, dict) else trade.to_dict()
+    sanitized.update(evidence)
     sanitized.pop("account_config", None)
     sanitized.pop("execution_notification_code", None)
     if sanitized.get("feishu_key"):

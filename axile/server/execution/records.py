@@ -11,16 +11,14 @@ from typing import Any, cast
 
 import loguru
 
-from axile.common.serialization import to_payload
 from axile.domain.execution import ExecutionKind, ExecutionTerminateMode
 from axile.executor.algorithms.utils.clock import clock_async_sleep
 from axile.executor.termination import TERMINATION_TRIGGER_OPERATOR
 from axile.server._native import _core
-from axile.server._native._trading import StandardOutput, record_conclusion
+from axile.server._native._trading import record_conclusion
 from axile.server.business_facts.summary_refs import raise_business_fact_error
 from axile.server.db.models.account import AccountContext
 from axile.server.db.models.base import now_str
-from axile.server.execution.input_persistence import sanitize_execution_input
 from axile.server.native_store import native_operation, native_operation_sync
 
 
@@ -158,63 +156,9 @@ def _recorded_error(error: BaseException | None, account_id: int | None, executi
     return None
 
 
-async def append_execute_record_from_output(
-    *,
-    account: AccountContext,
-    raw_input: dict[str, object],
-    output: StandardOutput,
-    execution_id: str | None,
-    execution_kind: ExecutionKind,
-) -> dict[str, Any]:
-    """
-    根据统一输出结果持久化执行记录.
-
-    Parameters
-    ----------
-    account : Account
-        当前执行所属账户。
-    raw_input : dict[str, object]
-        原始输入的字典快照。
-    output : StandardOutput
-        执行器返回的统一输出对象。
-    execution_id : str | None
-        当前 execution 标识。
-    execution_kind : ExecutionKind
-        本次执行类型（``rebalance`` / ``clear_positions``），写入成功记录供上层区分。
-
-    Returns
-    -------
-    dict[str, Any]
-        持久化后的执行记录。
-    """
-    result = to_payload(output, mode="json")
-    result["execution_kind"] = execution_kind.value
-    if isinstance(result.get("inputs"), dict):
-        result["inputs"] = sanitize_execution_input(result["inputs"])
-    elif output.inputs is None and execution_kind == ExecutionKind.REBALANCE:
-        # 调仓 worker 省略结果输入，预览可复用已保存的执行输入。
-        result.pop("inputs", None)
-    if output.success:
-        return await append_success_execute_record(
-            account,
-            raw_input,
-            result,
-            execution_id,
-            execution_kind=execution_kind,
-        )
-
-    return await append_error_execute_record(
-        account_id=account.id,
-        raw_input=raw_input,
-        raw_result=result,
-        msg=output.get_error_message() or "执行未成功完成",
-        execution_id=execution_id,
-    )
-
-
 async def append_success_execute_record(
     account: AccountContext,
-    raw_input: dict[str, object],
+    raw_input: dict[str, object] | None,
     result: dict[str, object],
     execution_id: str | None = None,
     execution_kind: ExecutionKind | None = None,
