@@ -26,6 +26,7 @@ from axile.server.connection_state import (
     end_connection_instance,
 )
 from axile.server.core.db import database_path
+from axile.server.execution_trace import TraceCollector, trace_environment
 from axile.server.repositories import get_account_snapshot
 
 
@@ -40,6 +41,7 @@ class AccountProcess:
     mirror: QuotaMirror
     streams: list[asyncio.Task] = field(default_factory=list)
     stopped: asyncio.Task = field(init=False)
+    trace: TraceCollector = field(init=False)
     stopping: bool = False
     source: tuple[str, str, str] | None = None
 
@@ -58,6 +60,7 @@ async def _reap(handle):
     for stream in handle.streams:
         stream.cancel()
     await asyncio.gather(*handle.streams, return_exceptions=True)
+    await handle.trace.close()
     await handle.channel.close()
     handle.process.stdin.close()
     try:
@@ -142,6 +145,7 @@ class AccountSupervisor:
             str(account_id),
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
+            env=trace_environment(),
         )
         try:
             async with asyncio.timeout(15):
@@ -153,6 +157,7 @@ class AccountSupervisor:
                     process.kill()
             await process.wait()
             raise
+        handle.trace = TraceCollector(process.pid)
         self.processes[account_id] = handle
         handle.stopped = asyncio.create_task(_reap(handle))
         handle.streams.append(asyncio.create_task(handle.mirror.watch(handle)))

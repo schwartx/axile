@@ -65,6 +65,7 @@ class AccountView:
 
         previous = self.execution
         self.execution = progress
+        self.process.trace.observe(progress.execution_id, progress.changed_at)
         account_id = self.process.binding.account_id
         if (progress.execution_id, progress.status) != (previous.execution_id, previous.status):
             await sync_account_live(account_id)

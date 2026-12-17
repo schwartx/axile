@@ -88,6 +88,7 @@ class AccountState(ConnectionCollector):
         """清空已结束的进度，拒绝其迟到回调。"""
         if self.progress.execution_id == execution_id:
             self.progress.Clear()
+            self.progress.changed_at = now_str()
             self.changed.set()
 
     def connection(self, runtime):

@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import os
 import sqlite3
-import time
 from collections.abc import Iterator
 from contextlib import closing
 from pathlib import Path
+from threading import Lock
 
 from loguru import logger
 
@@ -27,15 +28,23 @@ CREATE INDEX IF NOT EXISTS lookup ON link(record,symbol,order_id);
 Event = tuple[str, str | None]
 
 
+def trace_root() -> Path:
+    """每个业务数据库使用独立的 Trace 目录。"""
+    from axile.server.core.db import database_path
+
+    if directory := os.environ.get("AXILE_TRACE_DIR"):
+        return Path(directory)
+    database = Path(database_path()).resolve()
+    return database.with_name(database.name + ".trace")
+
+
 def _root() -> Path:
-    root = Path(os.environ["AXILE_TRACE_DIR"])
-    if (
-        not root.is_absolute()
-        or root.is_symlink()
-        or not root.is_dir()
-        or (os.name == "posix" and root.stat().st_mode & 0o077)
-    ):
-        raise ValueError("AXILE_TRACE_DIR 必须是私有绝对目录")
+    root = trace_root()
+    if not root.is_absolute():
+        raise ValueError("Trace 目录必须是绝对路径")
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if root.is_symlink() or not root.is_dir() or (os.name == "posix" and root.stat().st_mode & 0o077):
+        raise ValueError("Trace 目录必须是私有绝对目录")
     return root
 
 
@@ -94,17 +103,75 @@ def _collect(db: sqlite3.Connection, folder: Path) -> None:
             db.executemany("INSERT INTO link VALUES(?,?,?)", ((record, s, o) for s, o in set(_links(row))))
 
 
-def collect() -> None:
-    """从每条流的已提交位置继续；进程退出后仍能读最后一批。"""
+_collect_lock = Lock()
+
+
+def trace_environment() -> dict[str, str]:
+    """仅给账户子进程传递 Rust Trace 的内部目录。"""
+    env = os.environ.copy()
+    try:
+        env["AXILE_TRACE_DIR"] = str(_root())
+    except (OSError, ValueError):
+        logger.exception("无法初始化 Trace 目录")
+        env.pop("AXILE_TRACE_DIR", None)
+    return env
+
+
+def collect(pid: int | None = None) -> None:
+    """从已提交位置增量采集，指定 PID 时仅采集该账户实例的流。"""
     root = _root()
-    with closing(sqlite3.connect(root / "trace.sqlite3")) as db:
+    pattern = f"{pid}-*/events.ring" if pid is not None else "*/events.ring"
+    with _collect_lock, closing(sqlite3.connect(root / "trace.sqlite3")) as db:
         db.execute("PRAGMA journal_mode=WAL")
         db.executescript(_SCHEMA)
-        for path in root.glob("*/events.ring"):
+        for path in root.glob(pattern):
             try:
                 _collect(db, path.parent)
             except OSError:
                 logger.exception("Trace 流不可读: {}", path.parent.name)
+
+
+class TraceCollector:
+    """活跃执行每秒采集，状态变化和进程结束时立即补采。"""
+
+    def __init__(self, pid: int):
+        self.pid = pid
+        self.execution_id = ""
+        self.finished_at = ""
+        self.changed = asyncio.Event()
+        self.closed = False
+        self.task = asyncio.create_task(self._run())
+
+    def observe(self, execution_id: str, changed_at: str) -> None:
+        """执行标识变化时唤醒采集器，空闲心跳保持静默。"""
+        # 空闲帧保留结束时间，即使整个执行发生在两次 Watch 之间也能补采。
+        finished_at = changed_at if not execution_id else self.finished_at
+        if (execution_id, finished_at) != (self.execution_id, self.finished_at):
+            self.execution_id, self.finished_at = execution_id, finished_at
+            self.changed.set()
+
+    async def _run(self) -> None:
+        while True:
+            if not self.execution_id:
+                await self.changed.wait()
+            else:
+                try:
+                    await asyncio.wait_for(self.changed.wait(), timeout=1)
+                except TimeoutError:
+                    pass
+            self.changed.clear()
+            try:
+                await asyncio.to_thread(collect, self.pid)
+            except Exception:
+                logger.exception("Trace 采集失败 pid={}", self.pid)
+            if self.closed and not self.changed.is_set():
+                return
+
+    async def close(self) -> None:
+        """确认生产进程退出后排空剩余已发布记录。"""
+        self.closed = True
+        self.changed.set()
+        await self.task
 
 
 def _meaning(row: list[Event]) -> dict[str, object]:
@@ -137,9 +204,7 @@ def query(
     execution_id: str, *, symbol: str | None = None, order_id: str | None = None, skip: int = 0, limit: int = 100
 ) -> dict[str, object]:
     """只读查询；缺口不能归属到某次执行，按流标记。"""
-    if not os.environ.get("AXILE_TRACE_DIR"):
-        return {"available": False, "items": []}
-    path = _root() / "trace.sqlite3"
+    path = trace_root() / "trace.sqlite3"
     if not path.exists():
         return {"available": False, "items": []}
     sql = """SELECT stream,pos,context,ts,state,evidence,
@@ -170,9 +235,5 @@ def query(
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--once", action="store_true")
-    args = parser.parse_args()
-    while True:
-        collect()
-        if args.once:
-            break
-        time.sleep(0.25)
+    parser.parse_args()
+    collect()
