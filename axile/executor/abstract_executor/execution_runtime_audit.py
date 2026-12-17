@@ -96,22 +96,6 @@ class AbstractExecutorExecutionAuditFacadeMixin:
         executor = _executor(self)
         executor.account_orders.remember_metadata(order_id, metadata)
 
-    def get_order_audit_metadata(self, order_id: str) -> OrderAuditMetadata:
-        """
-        获取订单的审计关联元数据。
-
-        Parameters
-        ----------
-        order_id : str
-            订单标识。
-
-        Returns
-        -------
-        OrderAuditMetadata
-            与订单关联的审计元数据字典。
-        """
-        return _executor(self).account_orders.metadata(order_id)
-
     def emit_audit_event(
         self,
         *,

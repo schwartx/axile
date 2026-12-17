@@ -8,8 +8,7 @@ from __future__ import annotations
 
 import math
 import os
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable
 from typing import TYPE_CHECKING, cast
 
 from axile.channels import get_channel
@@ -29,11 +28,10 @@ from axile.executor.models.execution_result import (
 )
 from axile.executor.pricing import Pricing
 from axile.executor.session_closed import COMMON_SESSION_CLOSED, SESSION_CLOSED_MESSAGE
-from axile.server._native._trading import AccountAssets, PositionQuantities, PriceData, StandardInput, StandardOutput
+from axile.server._native._trading import AccountAssets, PriceData, StandardInput, StandardOutput
 
 if TYPE_CHECKING:
     from axile.executor.abstract_executor.base import AbstractExecutor
-    from axile.executor.account_orders import LedgerAdapter
     from axile.server._native._trading import AccountLedger
 
 
@@ -77,18 +75,6 @@ class AbstractExecutorCapabilityMixin:
     ) -> dict[str, PriceData]:
         """获取必需报价；渠道可以回调交付采样时刻和已有参考价，无需等待参考价。"""
         return dict(_executor(self).get_market_data(symbols)) if symbols else {}
-
-    @contextmanager
-    def _execution_book(self, execution: str | None) -> Iterator[LedgerAdapter]:
-        """渠道可在读取同一份账本期间保护会话身份。"""
-        book = _executor(self).account_orders
-        book.require_execution(execution)
-        yield book
-
-    def read_execution_position(self, execution: str | None, symbol: str) -> PositionQuantities | None:
-        """读取执行期间单合约数量，不构造账户资产快照。"""
-        with self._execution_book(execution) as book:
-            return book.read_position(symbol, execution)
 
     def read_execution_assets(self, execution: str | None, symbol: str | None = None) -> AccountAssets:
         """按执行会话读取本品种已核清的持仓。"""

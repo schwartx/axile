@@ -11,7 +11,7 @@ from typing import Any
 
 from axile.executor.account_activity import ActivityAdapter
 from axile.executor.algorithms.utils.clock import clock_now_iso
-from axile.server._native._trading import AccountAssets, Order, PositionQuantities, Trade
+from axile.server._native._trading import AccountAssets, Order, Trade
 
 
 class AccountRevisionChanged(RuntimeError):
@@ -73,10 +73,6 @@ class LedgerAdapter:
     def end_execution(self) -> None:
         """结束本轮归属，保留待恢复证据。"""
         self.ledger.end_execution()
-
-    def require_execution(self, execution: str | None) -> None:
-        """检查调用者是否仍持有本次执行。"""
-        self.ledger.require_execution(execution)
 
     @contextmanager
     def sending(self, symbol: str, reservation: int | None) -> Iterator[None]:
@@ -162,10 +158,6 @@ class LedgerAdapter:
     def basis_current(self) -> bool:
         """最近观测是否仍对应当前账本版本。"""
         return self.ledger.basis_current
-
-    def read_position(self, symbol: str, execution: str | None) -> PositionQuantities | None:
-        """读取本次执行中指定品种的持仓和可用量。"""
-        return self.ledger.execution_position(symbol, execution)
 
     def read_assets(self, symbol: str | None = None, *, execution: str | None = None) -> AccountAssets:
         """为资产查询接口投影账本当前状态。"""
@@ -299,7 +291,3 @@ class LedgerAdapter:
                 (symbol, context),
             ),
         )
-
-    def metadata(self, order_id: str, symbol: str | None = None) -> dict[str, Any]:
-        """按品种与订单编号查询渠道标识。"""
-        return _metadata(self.ledger.metadata(order_id, symbol))
