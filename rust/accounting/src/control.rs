@@ -43,7 +43,7 @@ pub type Rule = Option<(i64, bool)>;
 pub type Rules = [Rule; 3];
 pub type Hit = (&'static str, String, (&'static str, i64, i64, bool, i64));
 pub type Window = (String, String, String, i64, i64);
-pub type Deltas = BTreeMap<(Bucket, String), i64>;
+pub type Deltas = BTreeMap<(Bucket, String), (i64, i64)>;
 
 #[derive(Default)]
 pub struct Quota {
@@ -289,7 +289,9 @@ impl Quota {
                     op.to_owned(),
                 );
                 *self.counts.entry(key.clone()).or_default() += 1;
-                *history.entry((key, source.to_owned())).or_default() += 1;
+                let delta = history.entry((key, source.to_owned())).or_default();
+                delta.0 += 1;
+                delta.1 = delta.1.max(*now);
             }
         }
     }

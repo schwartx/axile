@@ -72,7 +72,7 @@ pub(crate) struct Baseline {
     control_date: String,
     counters: Vec<Counter>,
     recent_allowed: Vec<Allowed>,
-    incomplete: bool,
+    pub(crate) incomplete: bool,
 }
 
 #[derive(serde::Serialize)]
@@ -158,10 +158,14 @@ pub(crate) fn load_baseline_on(
                      ORDER BY e.occurred_at_us DESC LIMIT 1
                  ) AS last_us
                  FROM keys k WHERE k.operation IS NOT NULL
+                 UNION ALL
+                 SELECT operation,symbol,MAX(last_allowed_us)
+                 FROM account_control_counter_delta WHERE account_id=?1 AND last_allowed_us IS NOT NULL
+                 GROUP BY operation,symbol
              )
              SELECT operation,NULL,MAX(last_us) FROM latest WHERE last_us IS NOT NULL GROUP BY operation
              UNION ALL
-             SELECT operation,symbol,last_us FROM latest WHERE symbol IS NOT NULL AND last_us IS NOT NULL
+             SELECT operation,symbol,MAX(last_us) FROM latest WHERE symbol IS NOT NULL AND last_us IS NOT NULL GROUP BY operation,symbol
              ORDER BY 2,1",
         )
         .map_err(sql)?;
@@ -294,8 +298,8 @@ pub fn flush_records(path: &str, request: &Value) -> Result<Value, AnalysisError
 fn flush_records_on(connection: &Connection, request: &Value) -> Result<Value, AnalysisError> {
     let mut delta_statement = connection.prepare_cached(
         "INSERT INTO account_control_counter_delta
-         (account_id,execution_id,context_kind,source,control_date,bucket_type,bucket_start,scope_type,symbol,operation,delta_count,delta_uid)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12) ON CONFLICT(delta_uid) DO NOTHING",
+         (account_id,execution_id,context_kind,source,control_date,bucket_type,bucket_start,scope_type,symbol,operation,delta_count,delta_uid,last_allowed_us)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13) ON CONFLICT(delta_uid) DO NOTHING",
     ).map_err(sql)?;
     for row in array(request, "counter_deltas")? {
         let delta = number(row, "delta_count")?;
@@ -321,15 +325,33 @@ fn flush_records_on(connection: &Connection, request: &Value) -> Result<Value, A
                 text(row, "operation")?,
                 delta,
                 text(row, "delta_uid")?,
+                micros(row, "last_allowed_ms")?,
             ])
             .map_err(sql)?;
     }
+    insert_events(connection, array(request, "events")?)?;
+    if let Some(session) = request
+        .get("close_session")
+        .filter(|value| !value.is_null())
+    {
+        connection
+            .prepare_cached(
+                "UPDATE account_control_session SET status='closed',finished_at_us=?1 WHERE instance_id=?2",
+            )
+            .map_err(sql)?
+            .execute(params![micros(session, "finished_at_ms")?, text(session, "instance_id")?])
+            .map_err(sql)?;
+    }
+    Ok(Value::Null)
+}
+
+fn insert_events(connection: &Connection, events: &[Value]) -> Result<(), AnalysisError> {
     let mut event_statement = connection.prepare_cached(
         "INSERT INTO account_control_event
          (account_id,execution_id,context_kind,source,control_date,seq,channel,operation,symbol,metadata,decision,counted,outcome,event_uid,created_at_us,occurred_at_us)
          VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16) ON CONFLICT(event_uid) DO NOTHING",
     ).map_err(sql)?;
-    for row in array(request, "events")? {
+    for row in events {
         let counted = row
             .get("counted")
             .and_then(Value::as_bool)
@@ -367,22 +389,9 @@ fn flush_records_on(connection: &Connection, request: &Value) -> Result<Value, A
             ])
             .map_err(sql)?;
     }
-    if let Some(session) = request
-        .get("close_session")
-        .filter(|value| !value.is_null())
-    {
-        connection
-            .prepare_cached(
-                "UPDATE account_control_session SET status='closed',finished_at_us=?1 WHERE instance_id=?2",
-            )
-            .map_err(sql)?
-            .execute(params![micros(session, "finished_at_ms")?, text(session, "instance_id")?])
-            .map_err(sql)?;
-    }
-    Ok(Value::Null)
+    Ok(())
 }
 
-/// 人工撤单回填只更新既有事件，不创建新的控制事实。
 pub fn update_event_outcomes(path: &str, request: &Value) -> Result<Value, AnalysisError> {
     let connection = writer_scope::open_writer(Path::new(path))?;
     writer_scope::immediate(&connection, || {
@@ -413,9 +422,17 @@ pub(crate) fn update_event_outcomes_on(
                 account_id,
             ])
             .map_err(sql)?;
-        if updated > 0 {
-            updated_uids.push(uid);
+        if updated == 0
+            && matches!(
+                text(row, "outcome")?,
+                "broker_rejected" | "broker_sync_rejected" | "downstream_error" | "policy_blocked"
+            )
+        {
+            insert_events(connection, std::slice::from_ref(row))?;
+        } else if updated == 0 {
+            continue;
         }
+        updated_uids.push(uid);
     }
     Ok(json!({"updated": updated_uids.len(), "updated_uids": updated_uids}))
 }

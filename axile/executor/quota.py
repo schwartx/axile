@@ -1,0 +1,237 @@
+"""渠道调用上下文与账户账本的等待信号。"""
+
+from __future__ import annotations
+
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
+from threading import Event, Lock
+from typing import Any
+from uuid import uuid4
+from weakref import finalize
+
+from loguru import logger
+
+from axile.executor.algorithms.utils.clock import get_default_clock
+
+_scope: ContextVar[tuple | None] = ContextVar("quota_scope", default=None)
+quota_deadlines: ContextVar[tuple[float, ...]] = ContextVar("quota_deadlines", default=())
+control_command: ContextVar[object | None] = ContextVar("control_command", default=None)
+
+
+class AccountControlBlockedError(RuntimeError):
+    """本地额度规则或交易时段阻断。"""
+
+    def __init__(
+        self,
+        message,
+        *,
+        account_id,
+        execution_id,
+        channel,
+        operation,
+        symbol=None,
+        details=None,
+        reason_code=None,
+        execution_error=None,
+    ):
+        super().__init__(message)
+        self.account_id = account_id
+        self.execution_id = execution_id
+        self.channel = channel
+        self.operation = operation
+        self.symbol = symbol
+        self.details = details
+        self.reason_code = reason_code
+        self.execution_error = execution_error or message
+
+
+def scoped_session(owner):
+    """读取当前执行器的局部额度会话。"""
+    scope = _scope.get()
+    return scope[1] if scope and scope[0] is owner else None
+
+
+def controlled_source(guard, fallback):
+    """仅在同一会话中继承操作来源。"""
+    scope = _scope.get()
+    return scope[2] if scope and scope[1] is guard else fallback
+
+
+@contextmanager
+def account_control_scope(owner, guard, *, source=None):
+    """在本次调用期间绑定额度会话和操作来源。"""
+    guard.bind(owner.account_orders)
+    token = _scope.set((owner, guard, source or controlled_source(guard, guard.source)))
+    try:
+        yield
+    finally:
+        _scope.reset(token)
+
+
+@contextmanager
+def quota_wait_budget(*deadlines):
+    """为嵌套操作追加额度等待期限。"""
+    token = quota_deadlines.set((*quota_deadlines.get(), *(t for t in deadlines if t is not None)))
+    try:
+        yield
+    finally:
+        quota_deadlines.reset(token)
+
+
+def dispatch(owner, operation, call, *, symbol=None, ticket=None, metadata=None, session=None):
+    """通过执行器的额度会话调度渠道调用。"""
+    getter = getattr(owner, "get_control_session", None)
+    guard = session or (getter and getter()) or Quota.standalone(owner, None, get_default_clock())
+    with account_control_scope(owner, guard):
+        return guard.dispatch(operation, call, symbol=symbol, ticket=ticket, metadata=metadata)
+
+
+@dataclass(eq=False, kw_only=True)
+class Quota:
+    """会话持有渠道回调，额度状态由账户账本独占。"""
+
+    account_id: int | None
+    execution_id: str | None
+    channel: str
+    policy: Any
+    baseline: dict | None = None
+    wait_clock: Any = field(default_factory=get_default_clock)
+    termination_checkpoint: Any = None
+    context_kind: str = "execution"
+    source: str = "algorithm"
+    instance_id: str = field(default_factory=lambda: uuid4().hex, init=False)
+    monitor_incomplete: bool = False
+    monitor_outcome_sink: Any = None
+    counter_mirror: Any = None
+    port: Any = field(default=None, init=False)
+    _lock: Any = field(default_factory=Lock, init=False)
+    _active: Any = field(default_factory=lambda: ContextVar("control_call", default=()), init=False)
+
+    @classmethod
+    def standalone(cls, owner, run, clock):
+        """创建不持久化的独立额度会话。"""
+        from axile.server._native import _core
+
+        return cls(
+            account_id=None,
+            execution_id=run,
+            channel=owner.channel_type,
+            policy=_core.AccountControlPolicy(timezone="UTC"),
+            wait_clock=clock,
+            termination_checkpoint=owner.handle_termination_checkpoint,
+        )
+
+    def bind(self, port):
+        """将会话绑定至唯一的账户账本。"""
+        with self._lock:
+            if self.port is port:
+                return
+            if self.port is not None:
+                raise RuntimeError("流控会话不能切换账本")
+            identity = (str(self.account_id) if self.account_id is not None else None, self.channel)
+            port.ledger.open_control(
+                self.instance_id, identity, self.source, self.policy, self._now_ms(), self.baseline
+            )
+            finalize(self, port.ledger.close_control, self.instance_id)
+            self.port = port
+            self.baseline = None
+
+    def set_termination_checkpoint(self, callback):
+        """设置等待额度期间的终止检查回调。"""
+        self.termination_checkpoint = callback
+
+    def _now_ms(self):
+        return int(self.wait_clock.time() * 1000)
+
+    def dispatch(self, operation, call, *, symbol=None, metadata=None, ticket=None):
+        """向账本提交渠道操作及其调用上下文。"""
+        fields = dict(metadata or {})
+        return self.port.ledger.dispatch(
+            self,
+            (ticket, operation, symbol, fields.get("order_id")),
+            controlled_source(self, self.source),
+            quota_deadlines.get(),
+            control_command.get(),
+            call,
+            fields,
+        )
+
+    def _blocked(self, detail, message):
+        return AccountControlBlockedError(
+            message,
+            details=detail,
+            account_id=self.account_id,
+            execution_id=self.execution_id,
+            channel=self.channel,
+            operation=detail["operation"],
+            symbol=detail.get("symbol"),
+        )
+
+    def _started(self, index):
+        self._active.set((*self._active.get(), index))
+
+    def _finished(self, index):
+        self._active.set(tuple(i for i in self._active.get() if i != index))
+
+    def active_attempt_indices(self):
+        """返回当前调用栈中用于关联柜台回报的操作序号。"""
+        return self._active.get()
+
+    def current_wait(self):
+        """读取当前操作的等待时长和命中规则。"""
+        indices = self._active.get()
+        return self.port.ledger.control_wait(self.instance_id, indices[-1]) if indices else (0, ())
+
+    def update_event_outcome(self, index, *, outcome, metadata=None):
+        """将异步回报交给账本并通知监控端。"""
+        event = self.port.ledger.control_update(self, index, outcome, metadata or {})
+        if event and self.monitor_outcome_sink:
+            try:
+                self.monitor_outcome_sink(event)
+            except Exception:
+                logger.exception("流控结果监控回填失败")
+
+    def monitor_snapshot(self, display=True):
+        """读取账本生成的监控快照。"""
+        return self.port.ledger.control_snapshot(self, display)
+
+    def flush_records(self):
+        """导出待持久化的计数增量和诊断记录。"""
+        if self.port is None or self.account_id is None or self.execution_id is None:
+            return [], []
+        return self.port.ledger.control_records(self)
+
+    def discard(self, ticket):
+        """释放未发送的请求并唤醒后继请求。"""
+        self._signal(self.port.ledger.discard_operation(ticket, self._now_ms()))
+
+    def wake(self):
+        """唤醒账户账本的所有等待者。"""
+        if self.port is not None:
+            with self.port.control_lock:
+                for event in self.port.control_signals.values():
+                    event.set()
+
+    def _listen(self, ticket):
+        event = Event()
+        with self.port.control_lock:
+            self.port.control_signals[ticket] = event
+        return event
+
+    def _unlisten(self, ticket, next_ticket):
+        with self.port.control_lock:
+            self.port.control_signals.pop(ticket, None)
+        self._signal(next_ticket)
+
+    def notify_external(self, ticket):
+        """唤醒指定请求并返回是否存在等待者。"""
+        with self.port.control_lock:
+            event = self.port.control_signals.get(ticket)
+        if event is not None:
+            event.set()
+        return event is not None
+
+    def _signal(self, ticket):
+        if ticket is not None and not self.notify_external(ticket) and self.port.on_change is not None:
+            self.port.on_change()

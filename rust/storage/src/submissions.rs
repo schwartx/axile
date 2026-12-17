@@ -306,7 +306,7 @@ struct Warning {
     source: String,
 }
 
-fn effective_window(now: i64, timezone: &str) -> Result<(String, i64, i64), String> {
+pub(crate) fn effective_window(now: i64, timezone: &str) -> Result<(String, i64, i64), String> {
     let tz: Tz = timezone
         .parse()
         .map_err(|_| "INVALID_DATA: invalid monitor timezone".to_owned())?;

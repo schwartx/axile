@@ -34,7 +34,10 @@ pub struct ControlSession {
     pub deltas: Deltas,
     warned: BTreeSet<(String, String)>,
     pub source: String,
-    pub events: Vec<AuditRow>,
+    pub events: BTreeMap<usize, AuditRow>,
+    pub sequence: usize,
+    pins: BTreeMap<usize, usize>,
+    pub expired: Vec<usize>,
     issued: BTreeMap<usize, Option<f64>>,
 }
 
@@ -66,7 +69,10 @@ impl ControlSession {
             deltas: Default::default(),
             warned: Default::default(),
             source,
-            events: Vec::new(),
+            events: BTreeMap::new(),
+            sequence: 0,
+            pins: Default::default(),
+            expired: Vec::new(),
             issued: Default::default(),
         })
     }
@@ -77,7 +83,8 @@ impl ControlSession {
         order: Option<String>,
         deadline: Option<f64>,
     ) -> usize {
-        let index = self.events.len();
+        let index = self.sequence;
+        self.sequence += 1;
         let outcome = if receipt.3.is_some() {
             "policy_blocked"
         } else {
@@ -87,7 +94,10 @@ impl ControlSession {
             self.issued.insert(index, deadline);
         }
         self.events
-            .push((receipt, source.into(), outcome.into(), order));
+            .insert(index, (receipt, source.into(), outcome.into(), order));
+        if index >= 100 {
+            self.expire(index - 100);
+        }
         index
     }
     pub fn interrupt(&mut self) {
@@ -95,9 +105,44 @@ impl ControlSession {
     }
     pub fn outcome(&mut self, index: usize, value: String) {
         self.issued.remove(&index);
-        let row = &mut self.events[index];
+        let Some(row) = self.events.get_mut(&index) else {
+            return;
+        };
         if !matches!(row.2.as_str(), "broker_rejected" | "broker_sync_rejected") {
             row.2 = value;
+        }
+        self.expire(index);
+    }
+    pub fn diagnostic((receipt, _, outcome, _): &AuditRow) -> bool {
+        !receipt.2.is_empty()
+            || receipt.3.is_some()
+            || receipt.4.is_some()
+            || matches!(
+                outcome.as_str(),
+                "broker_rejected" | "broker_sync_rejected" | "downstream_error"
+            )
+    }
+    fn expire(&mut self, index: usize) {
+        if index < self.sequence.saturating_sub(100)
+            && !self.pins.contains_key(&index)
+            && self
+                .events
+                .get(&index)
+                .is_some_and(|row| row.2 != "pending" && !Self::diagnostic(row))
+        {
+            self.events.remove(&index);
+            self.expired.push(index);
+        }
+    }
+    pub fn pin(&mut self, index: usize, active: bool) {
+        if active {
+            *self.pins.entry(index).or_default() += 1;
+        } else if let Some(n) = self.pins.get_mut(&index) {
+            *n -= 1;
+            if *n == 0 {
+                self.pins.remove(&index);
+                self.expire(index);
+            }
         }
     }
 
@@ -106,6 +151,20 @@ impl ControlSession {
             .get(op)
             .map(|v| v.4.clone())
             .unwrap_or_default()
+    }
+    pub fn control_timestamp(&self, ms: i64) -> LedgerResult<(String, String)> {
+        let dt = DateTime::<Utc>::from_timestamp_millis(ms)
+            .ok_or_else(|| invalid("额度时间无效"))?
+            .with_timezone(&self.timezone);
+        let format = if dt.timestamp_subsec_millis() == 0 {
+            chrono::SecondsFormat::Secs
+        } else {
+            chrono::SecondsFormat::Micros
+        };
+        Ok((
+            dt.date_naive().to_string(),
+            dt.to_rfc3339_opts(format, false),
+        ))
     }
     pub fn window(&self, ms: i64) -> LedgerResult<Window> {
         Self::window_at(self.timezone, ms)
@@ -265,7 +324,7 @@ impl Quota {
         if deadline.is_some_and(|t| now >= t) {
             return Err(invalid("发送授权已超过截止时间"));
         }
-        let (receipt, _, _, _) = &session.events[index];
+        let (receipt, _, _, _) = &session.events[&index];
         let (_, _, op, symbol, _) = &receipt.0;
         if self.cooldown(session, op, ms) > 0 {
             return Err(invalid("柜台限流已生效，禁止发送"));

@@ -256,18 +256,100 @@ fn instrument_specs_save(
 }
 
 #[pyfunction]
-fn control_load_baseline(
+fn control_open(
     py: Python<'_>,
     path: &str,
-    request_json: &str,
-) -> PyResult<crate::control_store::Baseline> {
-    business_result(
-        py,
-        path,
-        "control_load_baseline",
-        request_json,
-        crate::control_store::load_baseline,
-    )
+    io: &Bound<'_, PyAny>,
+    now: i64,
+    active: Option<String>,
+) -> PyResult<Option<String>> {
+    let zone = io
+        .getattr("policy")?
+        .getattr("timezone")?
+        .extract::<String>()?;
+    let (day, start, end) =
+        crate::submissions::effective_window(now, &zone).map_err(PyTypeError::new_err)?;
+    let mut request = serde_json::json!({"timezone":zone,"started_at_ms":now,"control_date":day,
+        "start_ms":start,"end_ms":end,"active_instance_id":active});
+    for key in [
+        "instance_id",
+        "account_id",
+        "execution_id",
+        "context_kind",
+        "source",
+    ] {
+        request[key] = crate::control_policy_python::input(&io.getattr(key)?)?;
+    }
+    let (baseline, failure) = py
+        .detach(|| {
+            let baseline = crate::control_store::load_baseline(path, &request)?;
+            let failure = crate::control_store::register_session(path, &request)
+                .err()
+                .map(|e| e.to_string());
+            Ok::<_, AnalysisError>((baseline, failure))
+        })
+        .map_err(raise)?;
+    io.setattr(
+        "monitor_incomplete",
+        baseline.incomplete || failure.is_some(),
+    )?;
+    io.setattr("baseline", baseline)?;
+    Ok(failure)
+}
+
+#[pyfunction]
+fn control_flush(
+    py: Python<'_>,
+    path: &str,
+    io: &Bound<'_, PyAny>,
+    now: i64,
+    created: &str,
+    close: bool,
+) -> PyResult<(bool, Option<String>)> {
+    let records = io.call_method0("flush_records")?;
+    let events = crate::control_policy_python::input(&records.get_item(1)?)?;
+    if !close && events.as_array().is_some_and(Vec::is_empty) {
+        return Ok((false, None));
+    }
+    // 借用执行会话时只保存诊断，累计量必须在收尾时一次提交。
+    let mut request = serde_json::json!({"counter_deltas":[],"warning_created_at":created});
+    request["events"] = events;
+    let mut mirrored = false;
+    if close {
+        let deltas = crate::control_policy_python::input(&records.get_item(0)?)?;
+        mirrored = deltas
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|row| row["operation"] == "place_order"));
+        request["counter_deltas"] = deltas;
+        request["close_session"] = serde_json::json!({"instance_id":io.getattr("instance_id")?.extract::<String>()?,"finished_at_ms":now});
+    }
+    let receipt = py
+        .detach(|| crate::control_store::flush_records(path, &request))
+        .map_err(raise)?;
+    Ok((
+        mirrored,
+        receipt["warning_error"].as_str().map(str::to_owned),
+    ))
+}
+
+#[pyfunction]
+fn control_recover(py: Python<'_>, path: &str, deltas: &Bound<'_, PyAny>) -> PyResult<()> {
+    let request = serde_json::json!({"counter_deltas":crate::control_policy_python::input(deltas)?,"events":[]});
+    py.detach(|| crate::control_store::flush_records(path, &request))
+        .map_err(raise)?;
+    Ok(())
+}
+
+#[pyfunction]
+fn control_update_event_outcomes(
+    py: Python<'_>,
+    path: &str,
+    events: &Bound<'_, PyAny>,
+) -> PyResult<()> {
+    let request = serde_json::json!({"events":crate::control_policy_python::input(events)?});
+    py.detach(|| crate::control_store::update_event_outcomes(path, &request))
+        .map_err(raise)?;
+    Ok(())
 }
 
 fn business_operation(
@@ -510,12 +592,7 @@ business_operations! { register_business_operations, business_operation, PyAny;
     analysis_query => crate::analysis::query,
     analysis_update => crate::analysis::update,
     execution_read => crate::execution_reads::execution_read,
-    control_monitor_inputs => crate::control_monitor::control_monitor_inputs,
-    control_monitor_refresh => crate::control_monitor::control_monitor_refresh,
     control_monitor_recover => crate::control_monitor::control_monitor_recover,
-    control_register_session => crate::control_store::register_session,
-    control_flush_records => crate::control_store::flush_records,
-    control_update_event_outcomes => crate::control_store::update_event_outcomes,
     save_order_submission => crate::submissions::save_order_submission,
     save_submission_monitor => crate::submissions::save_submission_monitor,
     order_execution_links => crate::submissions::order_execution_links,
@@ -772,7 +849,10 @@ fn settlement_trading_day(content: &str, day: &str) -> PyResult<String> {
 
 #[pymodule]
 fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_function(wrap_pyfunction!(control_load_baseline, m)?)?;
+    m.add_function(wrap_pyfunction!(control_open, m)?)?;
+    m.add_function(wrap_pyfunction!(control_flush, m)?)?;
+    m.add_function(wrap_pyfunction!(control_recover, m)?)?;
+    m.add_function(wrap_pyfunction!(control_update_event_outcomes, m)?)?;
     m.add_function(wrap_pyfunction!(instrument_specs_load, m)?)?;
     m.add_function(wrap_pyfunction!(instrument_specs_save, m)?)?;
     m.add_function(wrap_pyfunction!(settlement_trading_day, m)?)?;
@@ -788,6 +868,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
         PyTuple::new(m.py(), EVIDENCE_INPUT_STAGES)?,
     )?;
     m.add_class::<Store>()?;
+    m.add_class::<crate::control_monitor::QuotaMonitor>()?;
     m.add("TRANSFER_PACKAGE_VERSION", 1)?;
     m.add_class::<EvidenceCancellation>()?;
     crate::control_policy_python::register(m)?;

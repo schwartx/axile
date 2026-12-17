@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any
 from loguru import logger
 
 from axile.executor.algorithms.utils.clock import clock_now_ms
-from axile.server.account_control import providers
+from axile.server.execution.worker_backend import providers
 
 if TYPE_CHECKING:
     from axile.server.connection_state import ConnectionBinding
@@ -31,8 +31,9 @@ def serve(
     """通过独立管道采样 worker 的内存状态。"""
     try:
         while (request := connection.recv()) is not None:
+            equity_requested, display = request
             try:
-                frame = providers.snapshot(account_id)
+                frame = providers.snapshot(account_id, display=display)
             except Exception:
                 logger.exception("worker 流控快照读取失败")
                 frame = {"monitor_error": True}
@@ -49,8 +50,8 @@ def serve(
                     logger.exception("worker 执行进度采样失败")
             if estimate is not None:
                 try:
-                    equity = estimate(request == "equity")
-                    if request == "equity":
+                    equity = estimate(equity_requested)
+                    if equity_requested:
                         result = {**(result or {}), "equity": equity}
                 except Exception:
                     logger.exception("worker 账户估值采样失败")
@@ -71,6 +72,9 @@ class RemoteMonitor:
         self.account_id = account_id
         self.process_alive = process_alive
         self.stop = Event()
+        self.wake = Event()
+        self.display = False
+        self.display_ready = Event()
         self.frame: dict[str, Any] | None = None
         self.sampled_at_ms = 0
         self.equity: dict[str, object] | None = None
@@ -84,7 +88,9 @@ class RemoteMonitor:
     def _run(self) -> None:
         try:
             while not self.stop.is_set():
-                self.connection.send("equity" if self.account_id in _equity_accounts else True)
+                self.wake.clear()
+                display = self.display
+                self.connection.send((self.account_id in _equity_accounts, display))
                 while not self.connection.poll(0.2):
                     if self.stop.is_set():
                         return
@@ -107,7 +113,9 @@ class RemoteMonitor:
                 if frame is None or not frame.get("monitor_error"):
                     self.frame = frame
                     self.sampled_at_ms = clock_now_ms()
-                self.stop.wait(1)
+                    if display:
+                        self.display_ready.set()
+                self.wake.wait(1)
         except (EOFError, OSError):
             self.failed = True
             from axile.server.connection_state import end_connection_instance
@@ -121,16 +129,30 @@ class RemoteMonitor:
         """停止监控线程，独立于业务管道释放。"""
         self.failed = True
         self.stop.set()
+        self.wake.set()
         self.thread.join(timeout=0.3)
 
 
-def sample(account_id: int) -> tuple[dict[str, Any] | None, int, bool] | None:
-    """读取最近采样缓存，不进行 IPC 等待。"""
+def remote_ids() -> set[int]:
+    """已注册的 worker 监控来源。"""
+    with _lock:
+        return set(_remotes)
+
+
+def sample(account_id: int, *, display: bool) -> tuple[dict[str, Any] | None, int, bool] | None:
+    """切换为展示模式时唤醒采样线程，后续直接复用缓存。"""
     with _lock:
         remote = _remotes.get(account_id)
     if remote is None:
         return None
+    if remote.display != display:
+        remote.display_ready.clear()
+        remote.display = display
+        if display:
+            remote.wake.set()
     dead = remote.failed if remote.process_alive is None else not remote.process_alive()
+    if display and not dead and not remote.display_ready.wait(0.2):
+        return None
     return remote.frame, remote.sampled_at_ms, dead
 
 

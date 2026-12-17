@@ -25,8 +25,6 @@ from axile.common.default_account_notification import DEFAULT_ACCOUNT_NOTIFICATI
 from axile.common.notification_function import validate_notification_function
 from axile.common.serialization import from_payload, parse_input, provided_fields, to_payload
 from axile.common.trade_channel import TradeChannel
-from axile.executor.account_control.exceptions import AccountControlConfigError
-from axile.executor.account_control.presets import ensure_account_control_preset_compatible
 from axile.executor.algorithms.utils.clock import clock_now
 from axile.server._native import _core
 from axile.server.api.deps import HistoryPaginationDep, SchedDep
@@ -36,6 +34,7 @@ from axile.server.connection_runtime import public_session_views
 from axile.server.core.db import analysis_store
 from axile.server.cron import SCHEDULER_TIMEZONE
 from axile.server.db.models import Account, AccountCreate, AccountUpdate
+from axile.server.db.models.account import AccountControlConfigError
 from axile.server.db.models.account_validation import _check_algorithm_channel_compat
 from axile.server.db.models.base import now_str
 from axile.server.execution.account_runtime_sync import reconcile_account_runtime
@@ -296,7 +295,7 @@ async def create_account(
                 if sync["status"] != "synchronized":
                     response.status_code = status.HTTP_202_ACCEPTED
                 return await _account_response(existing, sync)
-        ensure_account_control_preset_compatible(account.account_control_preset, account.trade_channel)
+        _core.ensure_account_control_preset_compatible(account.account_control_preset, account.trade_channel)
         _validate_gm_schedule(account.trade_channel, account.market, account.channel_options)
         config: dict[str, object] = account.account_config
         if account.trade_channel == SIGNAL_CHANNEL and "follow_target" not in config:
@@ -384,7 +383,7 @@ async def copy_account(
                 to_payload(source, include={item.name for item in fields(AccountCreate)})
                 | {"name": request.name.strip(), "is_started": False, "replay_recording_enabled": False},
             )
-            ensure_account_control_preset_compatible(payload.account_control_preset, payload.trade_channel)
+            _core.ensure_account_control_preset_compatible(payload.account_control_preset, payload.trade_channel)
             config = await _validate_channel_account_config(
                 payload.trade_channel, payload.account_config, payload.market
             )
@@ -810,7 +809,7 @@ async def _update_account(
     try:
         # 账户控制 binding 要按“更新后的目标状态”校验，不能只看当前库里的旧值。
         next_trade_channel, next_preset = _resolve_next_account_control_binding(db_account, account)
-        ensure_account_control_preset_compatible(next_preset, next_trade_channel)
+        _core.ensure_account_control_preset_compatible(next_preset, next_trade_channel)
         # 同渠道 PATCH 保留未提交的凭证；切换渠道则以新配置替换，避免旧渠道
         # 专属字段混入新模型校验。
         next_account_config = (

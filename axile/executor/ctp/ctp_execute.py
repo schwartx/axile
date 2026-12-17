@@ -26,9 +26,6 @@ from axile.channels.market_data import MarketDataStatus
 from axile.common.serialization import copy_data
 from axile.common.trade_channel import TradeChannel
 from axile.executor.abstract_executor.base import AbstractExecutor
-from axile.executor.account_control.context import quota_wait_budget
-from axile.executor.account_control.exceptions import AccountControlBlockedError
-from axile.executor.account_control.transport import dispatch
 from axile.executor.account_orders import AccountRevisionChanged
 from axile.executor.algorithms.utils import clock_now
 from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_iso, clock_now_ms, get_default_clock
@@ -130,6 +127,7 @@ from axile.executor.order_volume_limits import (
     ensure_order_volume_allowed,
 )
 from axile.executor.pricing import Pricing
+from axile.executor.quota import AccountControlBlockedError, controlled_source, dispatch, quota_wait_budget
 from axile.executor.quote_diagnostics import QuoteDiagnostics
 from axile.executor.replay import capture_command_receipt, capture_receipt
 from axile.executor.session_closed import COMMON_SESSION_CLOSED, SESSION_CLOSED_MESSAGE
@@ -478,8 +476,6 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
 
     def _invoke_trader_request(self, name, req, rid, guard, *, send_scope=None) -> int:
         """在实际报撤时录制原生请求及同步结果。"""
-        from axile.executor.account_control.context import controlled_source
-
         if name not in {"ReqOrderInsert", "ReqOrderAction"}:
             return int(getattr(self._trader_api, name)(req, rid))
         receipt = capture_command_receipt(self)
@@ -508,7 +504,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
         if recorder is None:
             with send_scope if send_scope is not None else nullcontext():
                 return send()
-        source = None if guard is None else controlled_source(guard, guard.source).value
+        source = None if guard is None else controlled_source(guard, guard.source)
         front_id = self._front_id if name == "ReqOrderInsert" else int(req.FrontID)
         session_id = self._session_id if name == "ReqOrderInsert" else int(req.SessionID)
         return recorder.submit(
@@ -537,9 +533,14 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
             links = self._control_request_links = OrderedDict()
         ref = str(getattr(req, "OrderRef", ""))
         identity = stable_order_id(self._trading_day, self._front_id, self._session_id, ref)
+        guard.port.ledger.control_pin(guard.instance_id, indices, True)
+        previous = links.pop(rid, None)
         links[rid] = (guard, indices, name, ref, identity)
-        while len(links) > 512:
-            links.popitem(last=False)
+        if len(links) > 512:
+            _, previous = links.popitem(last=False)
+        if previous is not None:
+            old, attempts, *_ = previous
+            old.port.ledger.control_pin(old.instance_id, attempts, False)
 
     def _control_request_result(self, rid, outcome, metadata=None) -> None:
         """只更新真实关联到的旧 guard，不消费或退回额度。"""

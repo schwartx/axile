@@ -5,14 +5,9 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException, Query, status
 
 from axile.common.serialization import from_payload, to_payload
-from axile.executor.account_control.exceptions import AccountControlConfigError
-from axile.executor.account_control.models import AccountControlOverride
-from axile.executor.account_control.presets import (
-    ACCOUNT_CONTROL_PRESETS,
-    ensure_account_control_preset_compatible,
-    resolve_account_control_policy,
-)
+from axile.server._native import _core
 from axile.server.api.routes.account_support import _get_account_or_404
+from axile.server.db.models.account import AccountControlConfigError
 
 router = APIRouter()
 
@@ -57,9 +52,9 @@ _GROUP_META = {
 
 def _compatible_presets(trade_channel: object) -> list[dict]:
     result: list[dict] = []
-    for key in ACCOUNT_CONTROL_PRESETS:
+    for key in _PRESET_META:
         try:
-            ensure_account_control_preset_compatible(key, trade_channel)  # type: ignore[arg-type]
+            _core.ensure_account_control_preset_compatible(key, trade_channel)  # type: ignore[arg-type]
         except AccountControlConfigError:
             continue
         name, description = _PRESET_META.get(key, ("扩展方案", "渠道提供的流控预设方案"))
@@ -76,8 +71,8 @@ async def get_account_control_policy(
     account = await _get_account_or_404(account_id)
     selected_key = preset_key or account.account_control_preset
     try:
-        ensure_account_control_preset_compatible(selected_key, account.trade_channel)
-        preset_policy = resolve_account_control_policy(selected_key)
+        _core.ensure_account_control_preset_compatible(selected_key, account.trade_channel)
+        preset_policy = _core.resolve_control_policy(selected_key)
     except AccountControlConfigError as exc:
         code = (
             status.HTTP_422_UNPROCESSABLE_CONTENT if preset_key is not None else status.HTTP_500_INTERNAL_SERVER_ERROR
@@ -85,8 +80,8 @@ async def get_account_control_policy(
         raise HTTPException(status_code=code, detail=exc.details) from exc
 
     raw_override = account.account_control_override
-    override = None if raw_override is None else from_payload(AccountControlOverride, raw_override)
-    effective_policy = resolve_account_control_policy(selected_key, override)
+    override = None if raw_override is None else from_payload(_core.AccountControlOverride, raw_override)
+    effective_policy = _core.resolve_control_policy(selected_key, override)
 
     operations: list[dict] = []
     for index, operation in enumerate(effective_policy.operations, start=1):

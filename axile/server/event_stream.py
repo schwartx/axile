@@ -15,11 +15,11 @@ from fastapi import Request
 from fastapi.responses import StreamingResponse
 from loguru import logger
 
-from axile.server.account_control.ipc import equity_samples, set_equity_accounts
-from axile.server.account_control.monitor import monitor
 from axile.server.connection_events import connection_frames, connection_hub
 from axile.server.execution.live import live_hub
+from axile.server.execution.worker_backend.monitor import equity_samples, set_equity_accounts
 from axile.server.orders_live import orders_frames, orders_hub
+from axile.server.quota_stream import monitor
 
 Topic = Literal["execution", "control", "connection", "orders", "time_check", "equity"]
 _QUEUE_SIZE = 32

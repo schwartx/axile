@@ -71,37 +71,9 @@ impl PublicRequests {
         Ok(self.0.restricted_until(now))
     }
 }
-#[pyclass(frozen)]
-struct QuotaView(Quota, Vec<QueueRow>);
-#[pymethods]
-impl QuotaView {
-    fn waiting(&self) -> Vec<QueueRow> {
-        self.1.clone()
-    }
-    fn names(&self) -> (HashSet<String>, HashSet<String>) {
-        let (ops, symbols) = self.0.names();
-        (
-            ops.into_iter().map(str::to_owned).collect(),
-            symbols.into_iter().map(str::to_owned).collect(),
-        )
-    }
-    #[pyo3(signature=(ops,symbol,date,kind,start))]
-    fn count(
-        &self,
-        ops: Vec<String>,
-        symbol: Option<&str>,
-        date: &str,
-        kind: &str,
-        start: &str,
-    ) -> i64 {
-        self.0.count(&ops, symbol, date, kind, start)
-    }
-    #[pyo3(signature=(ops,symbol))]
-    fn last(&self, ops: Vec<String>, symbol: Option<&str>) -> Option<i64> {
-        self.0.last(&ops, symbol)
-    }
-}
-
+#[path = "projection.rs"]
+mod projection;
+use projection::*;
 type Advance = (
     Vec<PyCommand>,
     Vec<Notification>,
@@ -130,7 +102,7 @@ fn command_error(e: Error) -> PyErr {
 }
 
 #[pyclass(name = "AccountLedger", module = "axile.server._native._trading")]
-pub(super) struct PyLedger(pub(super) Resident);
+pub(super) struct PyLedger(pub(super) Resident, HashMap<String, Projection>);
 
 #[derive(FromPyObject)]
 #[pyo3(from_item_all)]
@@ -252,7 +224,7 @@ impl PyLedger {
             .0
             .request_budget(cmd.map(|c| &c.0), id, &op, symbol.as_deref(), deadlines)
             .map_err(error)?;
-        let clock = io.getattr("_wait_clock")?;
+        let clock = io.getattr("wait_clock")?;
         let wall = || io.call_method0("_now_ms")?.extract::<i64>();
         let now = || clock.call_method0("monotonic")?.extract::<f64>();
         let start = wall()?;
@@ -345,16 +317,17 @@ impl PyLedger {
             slf.py(),
             None,
             None,
-            move |args, _| -> PyResult<()> {
+            move |args, _| -> PyResult<Py<PyAny>> {
                 let io = clock.bind(args.py());
                 let ms = io.call_method0("_now_ms")?.extract()?;
                 let now = io
-                    .getattr("_wait_clock")?
+                    .getattr("wait_clock")?
                     .call_method0("monotonic")?
                     .extract()?;
                 book.bind(args.py())
                     .try_borrow_mut()?
-                    .confirm_operation(&id, index, ms, now)
+                    .confirm_operation(&id, index, ms, now)?;
+                Ok(args.py().None())
             },
         )
     }
@@ -384,7 +357,7 @@ impl PyLedger {
     #[new]
     #[pyo3(signature = (started=None))]
     fn new(started: Option<String>) -> Self {
-        Self(Resident::new(started))
+        Self(Resident::new(started), HashMap::new())
     }
 
     #[staticmethod]
@@ -405,14 +378,6 @@ impl PyLedger {
         self.0
             .start_engine(run, deadline, flags, parallel, request.start(py)?, control)
             .map_err(error)
-    }
-    #[staticmethod]
-    fn control_window(zone: &str, ms: i64) -> PyResult<(String, String, String)> {
-        let tz = zone
-            .parse()
-            .map_err(|_| PyValueError::new_err("流控时区无效"))?;
-        let w = ControlSession::window_at(tz, ms).map_err(error)?;
-        Ok((w.0, w.1, w.2))
     }
     #[pyo3(signature=(id, identity, source, policy, ms, baseline=None))]
     fn open_control(
@@ -442,87 +407,70 @@ impl PyLedger {
         if let Some(baseline) = baseline {
             baseline.restore(&mut ledger.0.quota, &w);
         }
+        ledger.1.insert(id.clone(), Projection::default());
         ledger.0.controls.insert(id, session);
         Ok(())
     }
     fn close_control(&mut self, id: &str) {
+        self.1.remove(id);
         self.0.controls.remove(id);
     }
-    fn control_view(&self, id: &str, ms: i64) -> PyResult<QuotaView> {
-        let w = self
-            .0
-            .control(id)
-            .map_err(error)?
-            .window(ms)
-            .map_err(error)?;
-        Ok(QuotaView(self.0.quota.snapshot(&w), self.0.quota.waiting()))
-    }
-    fn control_groups(&self, id: &str, op: &str) -> PyResult<Vec<String>> {
-        Ok(self.0.control(id).map_err(error)?.groups_for(op))
-    }
-    fn control_members(&self, id: &str, group: &str) -> PyResult<Vec<String>> {
-        Ok(self
-            .0
-            .control(id)
-            .map_err(error)?
-            .groups
-            .get(group)
-            .map(|v| v.1.clone())
-            .unwrap_or_default())
-    }
-    #[pyo3(signature=(id,index=None))]
-    fn control_deltas(
-        &self,
-        id: &str,
-        index: Option<usize>,
-    ) -> PyResult<Vec<((Bucket, String), i64)>> {
-        let session = self.0.control(id).map_err(error)?;
-        if let Some(i) = index {
-            let (receipt, source, _, _) = &session.events[i];
-            let (_, _, op, symbol, _) = &receipt.0;
-            let w = session.window(receipt.1).map_err(error)?;
-            let mut rows = Vec::new();
-            for local in [None, symbol.clone()]
-                .into_iter()
-                .take(1 + usize::from(symbol.is_some()))
-            {
-                for (kind, start) in [("day", &w.1), ("minute", &w.2)] {
-                    let key = (
-                        (
-                            w.0.clone(),
-                            local.clone(),
-                            kind.to_string(),
-                            start.clone(),
-                            op.clone(),
-                        ),
-                        source.clone(),
-                    );
-                    if let Some(count) = session.deltas.get(&key) {
-                        rows.push((key, *count));
-                    }
-                }
-            }
-            return Ok(rows);
+    #[pyo3(signature=(io,display=true))]
+    fn control_snapshot<'py>(
+        slf: &Bound<'py, Self>,
+        io: &Bound<'py, PyAny>,
+        display: bool,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let ms = io.call_method0("_now_ms")?.extract()?;
+        let frame = slf.try_borrow_mut()?.snapshot_for(io, ms, display)?;
+        if display {
+            frame.set_item(
+                "actual_policy",
+                io.getattr("policy")?.call_method0("model_dump")?,
+            )?;
         }
-        Ok(session
-            .deltas
-            .iter()
-            .map(|(key, n)| (key.clone(), *n))
-            .collect())
+        Ok(frame)
     }
-    #[pyo3(signature=(id,limit=None))]
-    fn control_events(&self, id: &str, limit: Option<usize>) -> PyResult<Vec<(usize, AuditRow)>> {
-        let events = &self.0.control(id).map_err(error)?.events;
-        let start = events.len().saturating_sub(limit.unwrap_or(events.len()));
-        Ok(events
-            .iter()
-            .enumerate()
-            .filter(|(i, e)| *i >= start || e.0 .4.is_some())
-            .map(|(i, e)| (i, e.clone()))
-            .collect())
+    #[staticmethod]
+    fn control_history<'py>(
+        policy: &Bound<'py, PyAny>,
+        baseline: Baseline,
+        ms: i64,
+    ) -> PyResult<Vec<Bound<'py, PyDict>>> {
+        history(policy, baseline, ms)
     }
-    fn control_event(&self, id: &str, index: usize) -> PyResult<AuditRow> {
-        Ok(self.0.control(id).map_err(error)?.events[index].clone())
+    fn control_records<'py>(&self, io: &Bound<'py, PyAny>) -> PyResult<Records<'py>> {
+        self.records_for(io)
+    }
+    fn control_wait(&self, id: &str, index: usize) -> PyResult<(i64, Vec<String>)> {
+        let row = self
+            .0
+            .control(id)
+            .map_err(error)?
+            .events
+            .get(&index)
+            .ok_or_else(|| PyValueError::new_err("流控记录已过期"))?;
+        Ok(wait_info(&row.0))
+    }
+    fn control_pin(&mut self, id: &str, indices: Vec<usize>, active: bool) -> PyResult<()> {
+        let session = self
+            .0
+            .controls
+            .get_mut(id)
+            .ok_or_else(|| PyRuntimeError::new_err("流控会话已结束"))?;
+        for index in indices {
+            session.pin(index, active);
+        }
+        Ok(())
+    }
+    fn control_update<'py>(
+        &mut self,
+        io: &Bound<'py, PyAny>,
+        index: usize,
+        outcome: String,
+        metadata: &Bound<'py, PyDict>,
+    ) -> PyResult<Option<Bound<'py, PyDict>>> {
+        self.update_for(io, index, outcome, metadata)
     }
     fn control_outcome(&mut self, id: &str, index: usize, outcome: String) -> PyResult<()> {
         self.0
@@ -542,7 +490,7 @@ impl PyLedger {
         deadlines: Vec<f64>,
         cmd: Option<&PyCommand>,
         call: &Bound<'_, PyAny>,
-        metadata: &Bound<'_, PyAny>,
+        metadata: &Bound<'_, PyDict>,
     ) -> PyResult<Py<PyAny>> {
         let id = io.getattr("instance_id")?.extract::<String>()?;
         let mut request = request;
@@ -560,7 +508,7 @@ impl PyLedger {
         if !axile_accounting::control::operations().any(|key| key == op) {
             return Err(PyValueError::new_err(format!("未知账户指令: {op}")));
         }
-        let checkpoint = io.getattr("_termination_checkpoint")?;
+        let checkpoint = io.getattr("termination_checkpoint")?;
         let (index, blocked) = Self::authorize(
             slf,
             io,
@@ -571,13 +519,23 @@ impl PyLedger {
             cmd,
             (!checkpoint.is_none()).then_some(&checkpoint),
         )?;
+        slf.try_borrow_mut()?
+            .remember_fields(&id, index, metadata)?;
         if let Some(hit) = blocked {
+            let (detail, message) = slf.try_borrow()?.blocked_for(io, &id, index, &hit)?;
             return Err(PyErr::from_value(
-                io.call_method1("_blocked", (index, hit, metadata))?,
+                io.call_method1("_blocked", (detail, message))?,
             ));
         }
         let result = (|| -> PyResult<_> {
-            io.call_method1("_started", (index, op == "place_order", metadata))?;
+            io.call_method1("_started", (index,))?;
+            if op == "place_order" {
+                let mirror = io.getattr("counter_mirror")?;
+                if !mirror.is_none() {
+                    let deltas = slf.try_borrow()?.deltas_for(io, &id, Some(index))?;
+                    mirror.call1((&id, deltas))?;
+                }
+            }
             let result = if matches!(op.as_str(), "place_order" | "cancel_order") {
                 let confirm = Self::send_validator(slf, io, id.clone(), index)?;
                 call.call1((confirm,))?
@@ -592,7 +550,11 @@ impl PyLedger {
                     .controls
                     .get_mut(&id)
                     .ok_or_else(|| PyRuntimeError::new_err("流控会话已结束"))?;
-                session.events[index].3 = Some(order);
+                session
+                    .events
+                    .get_mut(&index)
+                    .ok_or_else(|| PyRuntimeError::new_err("流控记录已过期"))?
+                    .3 = Some(order);
             }
             Ok(result.unbind())
         })();

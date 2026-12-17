@@ -23,24 +23,24 @@ PyO3 入口在持有 GIL 时取得请求和路径，等待数据库、查询、�
 ## 账户控制配置
 
 `control_policy.rs` 是 override、完整策略、默认值、严格校验和 preset 合并规则的唯一实现。
-Python 渠道声明 operation、group 和 preset，默认注册表在注册时将合法键发布给 Rust；私有插件仍通过原有注册入口扩展。
+Rust 账本和存储共享操作与分组定义。默认和 CTP 预设由存储层解析，渠道只负责提交操作。
 HTTP 外层账户模型只承接 JSON 对象，配置校验由 Rust 执行。服务不再提供 OpenAPI、Swagger UI 或 ReDoc；接口行为通过 HTTP 测试验证。
 
 - 保存：Python 校验账户其他字段，Rust 在写入前校验 override，数据库保留原始稀疏 JSON。
 - 读取：Rust 用配置类型补齐公开字段，并直接生成账户详情、列表的最终 JSON 字节；Python 直接返回响应。
-- 执行：Python 将 preset 和 override 交给 Rust 一次解析，取得独立、只读的有效策略快照；guard 继续负责 Clock、排队、计数、等待与阻断。
-- 监控：每轮刷新为每个账户解析一次快照，持久化请求、历史展示和当前展示复用该快照。
+- 执行时，Rust 账本负责排队、计数和阻断。Python 通过 `executor/quota.py` 接入时钟、线程唤醒与渠道调用。
+- Rust 计算额度、排队和历史快照。服务侧负责跨进程通信和 SSE 分发。
+- 从 0047 起，计数增量携带最近放行时间。恢复时同时读取旧审计数据，按操作和品种取最新时间。正常放行不再逐笔落库，历史事件只用于诊断，不能用事件条数推算用量。
 
 创建、更新、复制、详情、列表及 policy 的 override 使用相同的公开形状。
 `null` 仍表示清除，PATCH 省略字段仍表示保留；规则中的 `unlimited`、优先级 0、操作覆盖存在时关闭缺省预警，以及 `symbol: null` 与 `symbol: {}` 的区别保持不变。
 持久化配置损坏时读取返回 `ACCOUNT_DATA` / 500，不以默认策略掩盖；非法写入返回 `ACCOUNT_INPUT` / 422。
 
-Python SDK 的配置类仍从 `axile.executor.account_control.models` 导入，实际类型为 PyO3 快照，
-不再继承 Pydantic。构造、`model_validate()`、`model_dump()` 和 `model_copy()` 保留；
+配置类型由原生扩展提供。构造、`model_validate()`、`model_dump()` 和 `model_copy()` 保留。
 配置校验抛出 `AccountControlConfigError`，提供 `code`、`path` 和 `message`；HTTP 写入错误返回 422，持久化配置损坏返回 500，并保留同一结构。导出结果使用 JSON 兼容的字符串和列表。
 账户快照的 `account_control_override` 为普通字典。修改策略时应修改导出的字典后重新解析，
 或使用会重新校验的 `model_copy(update=...)`；嵌套属性不可赋值，修改 getter 返回的字典也不会改变快照。
-Python 与原生扩展必须一起更新，wheel 构建会检查新增原生能力。此调整不迁移数据库。
+Python 与原生扩展必须一起更新，wheel 构建会检查新增原生能力。已有最近放行时间的数据库禁止降级到 0046，以免丢失额度恢复所需的数据。
 
 ## 其他存储约定
 

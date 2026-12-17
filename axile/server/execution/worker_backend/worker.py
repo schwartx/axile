@@ -18,7 +18,6 @@ from axile.common.python_output import capture_python_output
 from axile.common.serialization import from_payload, to_payload
 from axile.domain.execution import ExecutionKind
 from axile.executor.abstract_executor.base import AbstractExecutor
-from axile.executor.account_control.models import AccountControlContextKind, AccountControlSource
 from axile.executor.algorithms.utils.clock import clock_monotonic, get_default_clock
 from axile.executor.instrument_catalog import CatalogError
 from axile.executor.models.portfolio_target import PortfolioTarget
@@ -100,10 +99,8 @@ def _handle_prepare(request: WorkerBackendRequest, state: _WorkerBackendState) -
             account=account,
             execution_id=request.execution_id or request.request_id,
             audit_context={"request_id": request.request_id, "trigger_source": "prepare"},
-            context_kind=AccountControlContextKind.EXECUTION
-            if request.execution_id
-            else AccountControlContextKind.ACCOUNT_OPERATION,
-            source=AccountControlSource.ALGORITHM if request.execution_id else AccountControlSource.CONNECTION_PREPARE,
+            context_kind="execution" if request.execution_id else "account_operation",
+            source="algorithm" if request.execution_id else "connection_prepare",
             termination_controller=termination_controller,
             force_reconnect=bool(request.payload.get("force_reconnect", False)),
         )
@@ -162,10 +159,8 @@ def _handle_account_read(
             account=account,
             execution_id=request.execution_id or request.request_id,
             audit_context={"request_id": request.request_id, "trigger_source": "account_assets"},
-            context_kind=AccountControlContextKind.EXECUTION
-            if request.execution_id
-            else AccountControlContextKind.ACCOUNT_OPERATION,
-            source=AccountControlSource.ALGORITHM if request.execution_id else AccountControlSource.ACCOUNT_ASSETS,
+            context_kind="execution" if request.execution_id else "account_operation",
+            source="algorithm" if request.execution_id else "account_assets",
             allow_recovery=False,
             allow_connect=False,
         )
@@ -257,10 +252,8 @@ def _handle_calculate_portfolio(
                 "channel": str(account.trade_channel),
                 "trigger_source": "portfolio_calculation",
             },
-            context_kind=AccountControlContextKind.ACCOUNT_OPERATION
-            if is_account_operation
-            else AccountControlContextKind.EXECUTION,
-            source=AccountControlSource.ACCOUNT_ASSETS if is_account_operation else AccountControlSource.ALGORITHM,
+            context_kind="account_operation" if is_account_operation else "execution",
+            source="account_assets" if is_account_operation else "algorithm",
             allow_connect=not is_account_operation,
         )
         code = str(request.payload.get("code", ""))
@@ -759,7 +752,7 @@ def _start_worker_state(
             target=serve_orders, args=(orders_connection, state), daemon=True, name=f"axile-worker-orders-{account_id}"
         ).start()
     if monitor_connection is not None:
-        from axile.server.account_control.ipc import serve
+        from axile.server.execution.worker_backend.monitor import serve
         from axile.server.execution.worker_backend.order_monitor import sample_orders
 
         threading.Thread(

@@ -12,8 +12,6 @@ from axile.domain.execution import (
     ExecutionEventType,
     ExecutionReasonFamily,
 )
-from axile.executor.account_control.scope import account_control_scope
-from axile.executor.account_control.transport import ControlIO
 from axile.executor.algorithms.core.context import ExecutionError
 from axile.executor.algorithms.utils.clock import Clock, clock_now_iso, get_default_clock
 from axile.executor.constants.trading import OrderDirection, OrderType
@@ -21,6 +19,7 @@ from axile.executor.execution_pump import ExecutionPump, Feed, Strategy
 from axile.executor.market_data_validation import MarketDataPurpose, MarketDataUnavailableError
 from axile.executor.models.execution_result import AlgorithmResult, ExecutionStatus, TargetSizingDecision
 from axile.executor.order_submission_context import order_submission_context
+from axile.executor.quota import Quota, account_control_scope
 from axile.executor.termination import ExecutionSignal, ExecutionTerminated
 from axile.server._native._trading import AccountAssets, PriceData, StandardInput
 
@@ -75,7 +74,7 @@ class ExecutionVenue:
         if not run:
             raise RuntimeError("当前执行未绑定账户")
         self.run_id = run
-        control = self.owner.get_control_session() or ControlIO.standalone(self.owner, run, self.clock)
+        control = self.owner.get_control_session() or Quota.standalone(self.owner, run, self.clock)
         with account_control_scope(self.owner, control):
             self.owner.ledger.start_engine(
                 run,

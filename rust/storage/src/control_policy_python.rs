@@ -16,7 +16,7 @@ impl From<ConfigError> for PyErr {
     fn from(error: ConfigError) -> Self {
         Python::attach(|py| {
             let result = py
-                .import("axile.executor.account_control.exceptions")?
+                .import("axile.server.db.models.account")?
                 .getattr("AccountControlConfigError")?
                 .call1((error.code, error.path, error.message))?;
             Ok::<_, PyErr>(PyErr::from_value(result))
@@ -25,7 +25,7 @@ impl From<ConfigError> for PyErr {
     }
 }
 
-fn input(value: &Bound<'_, PyAny>) -> PyResult<Value> {
+pub(crate) fn input(value: &Bound<'_, PyAny>) -> PyResult<Value> {
     input_at(value, &mut Vec::new())
 }
 
@@ -300,12 +300,18 @@ fn override_input(value: &Bound<'_, PyAny>) -> PyResult<Option<AccountControlOve
 }
 
 #[pyfunction]
+fn ensure_account_control_preset_compatible(key: &str, channel: &str) -> PyResult<()> {
+    ensure_compatible(key, channel).map_err(PyErr::from)
+}
+
+#[pyfunction]
+#[pyo3(signature = (preset_key, override_=None))]
 fn resolve_control_policy(
     preset_key: String,
-    preset: PyRef<'_, AccountControlOverride>,
-    override_: &Bound<'_, PyAny>,
+    override_: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<EffectiveAccountControlPolicy> {
-    resolve(preset_key, &preset, override_input(override_)?.as_ref()).map_err(PyErr::from)
+    let config = override_.map(override_input).transpose()?.flatten();
+    resolve(preset_key, config.as_ref()).map_err(PyErr::from)
 }
 
 pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -319,6 +325,10 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<AccountControlOverride>()?;
     module.add_class::<AccountControlPolicy>()?;
     module.add_class::<EffectiveAccountControlPolicy>()?;
+    module.add_function(wrap_pyfunction!(
+        ensure_account_control_preset_compatible,
+        module
+    )?)?;
     module.add_function(wrap_pyfunction!(resolve_control_policy, module)?)?;
     Ok(())
 }

@@ -9,13 +9,13 @@ from uuid import uuid4
 
 from axile.common.serialization import from_payload
 from axile.executor.connection_state import connection_observer_scope
-from axile.server.account_control import providers
 from axile.server.account_orders_runtime import order_control_scope, run_order_command
 from axile.server.db.models.account import AccountSnapshot
 from axile.server.execution.resident_connection import (
     AccountConnectionUnavailable,
     reuse_resident_connection,
 )
+from axile.server.execution.worker_backend import providers
 
 
 class OrdersChannel:

@@ -30,6 +30,21 @@ from axile.server.db.models.performance import FeeRate, WeightType
 AccountControlOverrideData = Any
 
 
+class AccountControlConfigError(Exception):
+    """保留原生校验返回的错误码、字段路径与消息。"""
+
+    def __init__(self, code: str, path: list[str], message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.path = path
+        self.message = message
+
+    @property
+    def details(self) -> dict[str, object]:
+        """返回 HTTP 配置错误载荷。"""
+        return {"code": self.code, "path": self.path, "message": self.message}
+
+
 @dataclass(kw_only=True)
 class AccountBase:
     """账户模型共用字段."""

@@ -7,14 +7,14 @@ from openctp_ctp import thosttraderapi as td
 
 from axile.channels.contracts import ConnectionProgress
 from axile.common.trade_channel import TradeChannel
-from axile.executor.account_control.presets import resolve_account_control_policy
-from axile.executor.account_control.transport import ControlIO
 from axile.executor.connection_reconciliation import reconcile_account_connection
 from axile.executor.connection_validation import validation_progress
 from axile.executor.ctp.ctp_execute import CTPExecutor, CtpRequestError
 from axile.executor.instrument_catalog_records import InstrumentRecord
 from axile.executor.models.account_config import BaseAccountConfig, CTPAccountConfig
+from axile.executor.quota import Quota
 from axile.executor.trading_calendar import ShinnyTradingCalendar
+from axile.server._native import _core
 
 
 def _load_sample(executor: CTPExecutor) -> dict[str, InstrumentRecord]:
@@ -50,11 +50,11 @@ def validate_connection(config: BaseAccountConfig, report: ConnectionProgress) -
         # 每次会话使用独立的内存身份；不查询数据库，也不持久化其控制记录。
         validation_identity = uuid4()
         executor.set_control_session(
-            ControlIO(
+            Quota(
                 account_id=validation_identity.int,
                 execution_id=f"connection-validation-{validation_identity.hex}",
                 channel=TradeChannel("ctp"),
-                policy=resolve_account_control_policy("ctp"),
+                policy=_core.resolve_control_policy("ctp"),
             )
         )
         with validation_progress("ctp", report):

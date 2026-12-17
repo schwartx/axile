@@ -18,7 +18,6 @@ from fastapi.staticfiles import StaticFiles
 from loguru import logger
 
 from axile.common.config import API_V1_STR, PROJECT_NAME, is_configured, settings
-from axile.executor.account_control.exceptions import AccountControlConfigError
 from axile.executor.algorithms.core.base import list_algorithms_metadata
 from axile.executor.algorithms.core.loader import load_algorithm_modules
 from axile.server.algorithm_discovery import discover_directory
@@ -27,6 +26,7 @@ from axile.server.compression import CompressionMiddleware
 from axile.server.core.log_config import setup_logging
 from axile.server.core.scheduler import scheduler
 from axile.server.core.single_worker import ensure_single_worker
+from axile.server.db.models.account import AccountControlConfigError
 from axile.server.error_details import json_error_value
 from axile.server.execution.ctp_channels import register_china_channel_jobs
 from axile.server.execution.dispatcher import recover_intents_on_startup, shutdown_dispatchers
@@ -266,8 +266,8 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 
     await asyncio.to_thread(restore_signal_specs)
     analysis = AnalysisManager()
-    from axile.server.account_control.monitor import monitor, recover_sessions
     from axile.server.connection_state import recover_connection_sessions
+    from axile.server.quota_stream import monitor, recover_sessions
 
     await recover_connection_sessions()
     await recover_sessions()

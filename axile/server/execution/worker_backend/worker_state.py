@@ -7,7 +7,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import threading
 from dataclasses import dataclass, field
 from functools import partial
@@ -17,16 +16,11 @@ from loguru import logger
 
 from axile.common.trade_channel import TradeChannel
 from axile.executor.abstract_executor.base import AbstractExecutor
-from axile.executor.account_control.models import AccountControlContextKind, AccountControlSource
 from axile.executor.connection_state import connection_observer_scope
 from axile.executor.termination import ExecutionSignal, ExecutionTerminationController
 from axile.server.connection_state import ConnectionBinding, ConnectionCollector
 from axile.server.db.models.account import AccountSnapshot
 from axile.server.execution.audit_sink import build_server_execution_audit_sink
-from axile.server.execution.execution_account_control import (
-    build_control_session,
-    flush_account_control_records,
-)
 from axile.server.execution.factory import create_executor_instance, initialize_executor_instance
 from axile.server.execution.resident_connection import (
     ResidentConnectionState,
@@ -37,7 +31,7 @@ from axile.server.execution.resident_connection import (
 from axile.server.execution.worker_backend.catalog import RemoteCatalogProvider
 from axile.server.execution.worker_backend.progress import WorkerExecutionProgress
 from axile.server.execution.worker_backend.protocol import WorkerReplayConfig, WorkerTerminationSignal
-from axile.server.execution.worker_backend.quota import QuotaClient
+from axile.server.execution.worker_backend.quota import QuotaClient, close_session, open_session
 
 
 @dataclass
@@ -196,8 +190,8 @@ def _prepare_executor(
     execution_id: str | None,
     audit_context: dict[str, object],
     termination_controller: ExecutionTerminationController | None = None,
-    context_kind: AccountControlContextKind = AccountControlContextKind.EXECUTION,
-    source: AccountControlSource = AccountControlSource.ALGORITHM,
+    context_kind: str = "execution",
+    source: str = "algorithm",
     quota_client: QuotaClient | None = None,
 ) -> None:
     """
@@ -219,7 +213,7 @@ def _prepare_executor(
     即使执行器实例被缓存复用，请求级 audit sink、账户控制 guard
     和 runtime 准备步骤也必须逐次重绑。
     """
-    if execution_id and context_kind == AccountControlContextKind.EXECUTION and isinstance(executor, AbstractExecutor):
+    if execution_id and context_kind == "execution" and isinstance(executor, AbstractExecutor):
         executor.ledger.prepare_execution(execution_id)
     # 这里每次请求都重新绑定 audit / guard，即使执行器实例被复用，请求级上下文也不能复用。
     set_audit_context = getattr(executor, "set_audit_context", None)
@@ -230,7 +224,7 @@ def _prepare_executor(
     if callable(set_audit_sink):
         set_audit_sink(build_server_execution_audit_sink())
 
-    guard = asyncio.run(build_control_session(account, execution_id, context_kind=context_kind, source=source))
+    guard = open_session(account, execution_id, context_kind=context_kind, source=source)
     if guard is not None and quota_client is not None:
         guard.counter_mirror = quota_client
     set_control_session = getattr(executor, "set_control_session", None)
@@ -256,8 +250,8 @@ def _resolve_prepared_executor(
     allow_recovery: bool = True,
     force_reconnect: bool = False,
     allow_connect: bool = True,
-    context_kind: AccountControlContextKind = AccountControlContextKind.EXECUTION,
-    source: AccountControlSource = AccountControlSource.ALGORITHM,
+    context_kind: str = "execution",
+    source: str = "algorithm",
 ) -> object:
     """
     解析并准备本次请求要使用的执行器实例。
@@ -402,7 +396,9 @@ def _finalize_executor(executor: object | None) -> None:
     # 先刷盘，再逐项解除绑定；刷盘或单个 setter 失败也必须清理其他请求状态。
     error: Exception | None = None
     try:
-        asyncio.run(flush_account_control_records(executor))
+        getter = getattr(executor, "get_control_session", None)
+        if getter is not None:
+            close_session(getter())
     except Exception as exc:
         error = exc
     request_bindings = (

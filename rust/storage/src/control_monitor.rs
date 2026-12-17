@@ -3,6 +3,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+#[cfg(feature = "python")]
+mod frames;
+#[cfg(feature = "python")]
+pub(crate) use frames::QuotaMonitor;
+
 use chrono::{DateTime, Datelike, NaiveDate, SecondsFormat, Utc};
 use chrono_tz::Tz;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -57,7 +62,7 @@ fn sessions_on(connection: &Connection, request: &Value) -> Result<Vec<Value>, A
         .expect("midnight")
         .and_utc()
         .timestamp_micros();
-    // 会话使用自己的时区；先覆盖所有合法 UTC 偏移，再由 Python 精筛缺口。
+    // 先覆盖所有合法 UTC 偏移，再按会话时区精筛缺口。
     let lower = day - 86_400_000_000;
     let upper = day + 172_800_000_000;
     let mut selected = latest_sessions(connection, account_id)?;
@@ -310,11 +315,6 @@ fn closed_outcomes(
     account_id: i64,
     request: &Value,
 ) -> Result<Vec<Value>, AnalysisError> {
-    let mut event = connection
-        .prepare(
-            "SELECT execution_id FROM account_control_event WHERE event_uid=?1 AND account_id=?2",
-        )
-        .map_err(database)?;
     let mut owner = connection.prepare(
         "SELECT status FROM account_control_session WHERE instance_id=?1 AND account_id=?2 AND execution_id=?3"
     ).map_err(database)?;
@@ -324,11 +324,7 @@ fn closed_outcomes(
         .ok_or_else(|| invalid("outcomes 必须是数组"))?
     {
         let uid = text(update, "event_uid")?;
-        let execution: Option<String> = event
-            .query_row(params![uid, account_id], |row| row.get(0))
-            .optional()
-            .map_err(database)?;
-        let Some(execution) = execution else { continue };
+        let execution = text(update, "execution_id")?;
         let Some((instance, _)) = uid
             .strip_prefix(&format!("{execution}:"))
             .and_then(|suffix| suffix.split_once(':'))

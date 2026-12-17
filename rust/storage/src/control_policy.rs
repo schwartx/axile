@@ -535,11 +535,127 @@ fn resolve_operation(
     }
 }
 
+fn limits(minute: i64, day: Option<i64>, interval: Option<i64>) -> AccountControlScopeOverride {
+    let rule = |limit, behavior| AccountControlRuleOverride {
+        limit: Some(limit),
+        on_trigger: Some(behavior),
+        unlimited: false,
+    };
+    use AccountControlTriggerBehavior::{BLOCK, WAIT};
+    AccountControlScopeOverride {
+        per_minute: Some(rule(minute, WAIT)),
+        per_day: day.map(|limit| rule(limit, BLOCK)),
+        min_interval_ms: interval.map(|limit| rule(limit, WAIT)),
+    }
+}
+
+fn order(
+    priority: i64,
+    minute: i64,
+    day: i64,
+    interval: i64,
+    symbol_interval: i64,
+) -> AccountControlOperationOverride {
+    AccountControlOperationOverride {
+        priority: Some(priority),
+        account: Some(limits(minute, Some(day), Some(interval))),
+        symbol: Some(limits(10, None, Some(symbol_interval))),
+        ..Default::default()
+    }
+}
+
+fn preset(key: &str) -> Result<&'static AccountControlOverride, ConfigError> {
+    use std::sync::LazyLock;
+    static DEFAULT: LazyLock<AccountControlOverride> = LazyLock::new(|| AccountControlOverride {
+        operations: BTreeMap::from([
+            ("place_order".into(), order(100, 20, 5000, 300, 300)),
+            ("cancel_order".into(), order(100, 30, 800, 200, 200)),
+            ("query_order".into(), order(100, 120, 5000, 100, 300)),
+        ]),
+        ..Default::default()
+    });
+    static CTP: LazyLock<AccountControlOverride> = LazyLock::new(|| {
+        let priority = |value| AccountControlOperationOverride {
+            priority: Some(value),
+            ..Default::default()
+        };
+        let query = |value, minute, day| AccountControlOperationOverride {
+            account: Some(limits(minute, Some(day), None)),
+            ..priority(value)
+        };
+        let option = |day, minute| AccountControlOperationOverride {
+            account: Some(limits(10, Some(day), Some(1000))),
+            symbol: Some(limits(minute, None, Some(500))),
+            ..priority(10)
+        };
+        AccountControlOverride {
+            operations: BTreeMap::from([
+                ("authenticate".into(), priority(20)),
+                ("trader_login".into(), priority(20)),
+                ("query_settlement_status".into(), query(20, 20, 200)),
+                ("confirm_settlement".into(), priority(20)),
+                ("place_order".into(), order(10, 30, 5000, 500, 300)),
+                ("cancel_order".into(), order(0, 60, 400, 200, 200)),
+                ("query_order".into(), order(100, 60, 2000, 1500, 300)),
+                ("query_margin_rates".into(), query(100, 30, 2000)),
+                ("query_commission_rates".into(), query(100, 30, 2000)),
+                ("query_instruments".into(), query(100, 60, 2000)),
+                ("query_account".into(), query(100, 60, 2000)),
+                ("query_positions".into(), query(100, 60, 2000)),
+                ("query_depth_market_data".into(), query(100, 60, 20_000)),
+                ("query_orders".into(), query(100, 60, 2000)),
+                ("ctp_query_trades".into(), query(100, 60, 2000)),
+                ("query_settlement_info".into(), query(100, 20, 200)),
+                ("option_exercise".into(), option(200, 5)),
+                ("option_abandon".into(), option(200, 5)),
+                ("option_self_close".into(), option(100, 3)),
+                ("cancel_order_ctp".into(), priority(0)),
+                ("cancel_option_exercise".into(), priority(0)),
+                ("cancel_option_abandon".into(), priority(0)),
+                ("cancel_option_self_close".into(), priority(0)),
+            ]),
+            groups: BTreeMap::from([(
+                CTP_GROUP.into(),
+                AccountControlScopeOverride {
+                    min_interval_ms: Some(AccountControlRuleOverride {
+                        limit: Some(1500),
+                        on_trigger: Some(AccountControlTriggerBehavior::WAIT),
+                        unlimited: false,
+                    }),
+                    ..Default::default()
+                },
+            )]),
+            ..Default::default()
+        }
+    });
+    match key {
+        "default" => Ok(&DEFAULT),
+        "ctp" => Ok(&CTP),
+        _ => Err(ConfigError::new(
+            "CONTROL_CONFIG_UNKNOWN_PRESET",
+            format!("未知的账户控制 preset: {key}"),
+        )
+        .at("account_control_preset")),
+    }
+}
+
+pub fn ensure_compatible(key: &str, channel: &str) -> Result<(), ConfigError> {
+    preset(key)?;
+    if key == "ctp" && channel != "ctp" {
+        return Err(ConfigError::new(
+            "CONTROL_CONFIG_INCOMPATIBLE_PRESET",
+            format!("账户控制 preset `{key}` 与 trade_channel `{channel}` 不兼容"),
+        )
+        .at("account_control_preset"));
+    }
+    Ok(())
+}
+
 pub fn resolve(
     preset_key: String,
-    preset: &AccountControlOverride,
     override_: Option<&AccountControlOverride>,
 ) -> Result<EffectiveAccountControlPolicy, ConfigError> {
+    let preset = preset(&preset_key)?;
     let mut operation_groups = BTreeMap::new();
     if preset_key == "ctp" {
         for op in CTP_REQUESTS.iter().copied().chain(["place_order"]) {

@@ -18,10 +18,6 @@ from axile.domain.execution import (
     ExecutionReasonFamily,
     ExecutionTerminateMode,
 )
-from axile.executor.account_control.models import (
-    AccountControlCounterDeltaWrite,
-    AccountControlEventWrite,
-)
 from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now
 from axile.executor.audit import ExecutionAuditSink, audit_account_id
 from axile.executor.termination import (
@@ -37,7 +33,7 @@ from axile.executor.termination import (
 
 if TYPE_CHECKING:
     from axile.executor.abstract_executor.base import AbstractExecutor, AuditContext
-    from axile.executor.account_control.transport import ControlIO
+    from axile.executor.quota import Quota
 
 
 @dataclass(slots=True)
@@ -47,7 +43,7 @@ class ExecutionRuntimeBindings:
     audit_context: dict[str, object] = field(default_factory=dict)
     audit_sink: ExecutionAuditSink | None = None
     progress_observer: Callable[[str], None] | None = None
-    control_session: ControlIO | None = None
+    control_session: Quota | None = None
     termination_controller: ExecutionTerminationController | None = None
 
 
@@ -132,7 +128,7 @@ class ExecutionRuntime:
         return clock_monotonic() - self._started
 
     @property
-    def control_session(self) -> ControlIO | None:
+    def control_session(self) -> Quota | None:
         """当前 runtime 绑定的账户控制 guard."""
         return self.bindings.control_session
 
@@ -145,15 +141,6 @@ class ExecutionRuntime:
     def audit_sink(self) -> ExecutionAuditSink | None:
         """当前 runtime 绑定的 execution 审计输出 sink."""
         return self.bindings.audit_sink
-
-    def export_account_control_records(
-        self,
-    ) -> tuple[list[AccountControlCounterDeltaWrite], list[AccountControlEventWrite]]:
-        """导出当前 runtime 累积的账户控制记录."""
-        guard = self.control_session
-        if guard is None:
-            return [], []
-        return guard.flush_records()
 
     @property
     def deadline(self) -> float | None:

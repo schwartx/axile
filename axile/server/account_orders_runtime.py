@@ -2,25 +2,20 @@
 
 from __future__ import annotations
 
-import asyncio
 from collections import OrderedDict
 from contextlib import contextmanager
 from datetime import UTC
 from math import isfinite
-from types import SimpleNamespace
 from typing import Any, cast
 from uuid import uuid4
 
-from axile.executor.account_control.context import quota_wait_budget
-from axile.executor.account_control.models import AccountControlContextKind, AccountControlSource
-from axile.executor.account_control.scope import account_control_scope
-from axile.executor.account_control.transport import ControlIO
 from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_iso
+from axile.executor.quota import Quota, account_control_scope, quota_wait_budget
+from axile.server._native import _core
 from axile.server._native._trading import Order
-from axile.server.account_control import providers
-from axile.server.account_control.store import AccountControlStore
+from axile.server.core.db import database_path
 from axile.server.db.models.account import AccountContext
-from axile.server.execution.execution_account_control import build_control_session, flush_account_control_records
+from axile.server.execution.worker_backend import providers, quota
 
 
 def public_order(order: Order) -> dict[str, Any]:
@@ -63,12 +58,6 @@ def public_order(order: Order) -> dict[str, Any]:
     }
 
 
-async def _flush_borrowed_guard(guard: Any) -> None:
-    _, events = guard.flush_records()
-    # delta_uid 对应整个 guard 的累计量，提前插入会丢掉执行收尾前的后续计数。
-    await AccountControlStore().flush_execution_records(counter_deltas=[], events=events)
-
-
 @contextmanager
 def order_control_scope(executor: Any, account: AccountContext, active_guard: Any = None, *, command: str = "query"):
     """运行中共用额度；空闲时建立独立审计上下文，始终保持交易 runtime 绑定。"""
@@ -80,15 +69,13 @@ def order_control_scope(executor: Any, account: AccountContext, active_guard: An
             borrowed_lock.release()
             borrowed_lock, active_guard = None, None
     owned = active_guard is None
-    source = AccountControlSource.MANUAL_CANCEL if command == "cancel" else AccountControlSource.ORDER_QUERY
-    guard = active_guard or asyncio.run(
-        build_control_session(
-            account,
-            f"orders-{uuid4().hex}",
-            register_monitor=False,
-            context_kind=AccountControlContextKind.ACCOUNT_OPERATION,
-            source=source,
-        )
+    source = "manual_cancel" if command == "cancel" else "order_query"
+    guard = active_guard or quota.open_session(
+        account,
+        f"orders-{uuid4().hex}",
+        register_monitor=False,
+        context_kind="account_operation",
+        source=source,
     )
     deadline = clock_monotonic() + 20
     if owned:
@@ -99,13 +86,10 @@ def order_control_scope(executor: Any, account: AccountContext, active_guard: An
             yield
     finally:
         if owned:
-            adapter = SimpleNamespace(
-                export_account_control_records=guard.flush_records, get_control_session=lambda: guard
-            )
-            asyncio.run(flush_account_control_records(adapter))
+            quota.close_session(guard)
         else:
             try:
-                asyncio.run(_flush_borrowed_guard(guard))
+                quota.flush(guard, close=False)
             finally:
                 assert borrowed_lock is not None
                 borrowed_lock.release()
@@ -126,7 +110,7 @@ def terminal_order(executor: Any, symbol: str, order_id: str) -> Order | None:
 
 def _observe_cancellation(executor: Any, symbol: str, order_id: str) -> None:
     getter = getattr(executor, "get_control_session", None)
-    guard = cast(ControlIO | None, getter() if callable(getter) else None)
+    guard = cast(Quota | None, getter() if callable(getter) else None)
     if guard is None:
         return
     records = cast(list[dict[str, Any]], guard.monitor_snapshot()["records"])
@@ -149,10 +133,6 @@ def _observe_cancellation(executor: Any, symbol: str, order_id: str) -> None:
     observations.move_to_end((symbol, order_id))
     while len(observations) > 512:
         observations.popitem(last=False)
-
-
-async def _persist_cancel_outcomes(events: list[dict[str, Any]]) -> None:
-    await AccountControlStore().update_event_outcomes(events)
 
 
 def _cancellation_failures(executor: Any, tracked: list, *, persist: bool = True) -> list[dict[str, Any]]:
@@ -180,7 +160,7 @@ def _cancellation_failures(executor: Any, tracked: list, *, persist: bool = True
             }
         )
     if events and persist:
-        asyncio.run(_persist_cancel_outcomes(events))
+        _core.control_update_event_outcomes(database_path(), events)
     return failures
 
 
