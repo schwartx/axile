@@ -187,9 +187,7 @@ class ExecutionEngine(ExecutionVenue):
             for rule in rules.values():
                 rule["sizing_mode"] = "quantity"
         sessions = {s: self._symbol_session_block(s) for s, _, _, closed, _ in candidates if not closed}
-        unchanged = {
-            s for s, w, _, closed, _ in candidates if not closed and w and self._unchanged_lots(s, w, rules[s])
-        }
+        unchanged = self._unchanged_lots(candidates, rules)
         symbols = [
             s
             for s, w, _, closed, held in candidates
@@ -228,15 +226,17 @@ class ExecutionEngine(ExecutionVenue):
                 commands.append(self._strategy(symbol, rule, quote, spec, session))
         return answer(plans=commands, errors=errors)
 
-    def _unchanged_lots(self, symbol: str, weight: float, rule: TradeRule) -> bool:
-        if (
-            self._input.target_mode != "quantity"
-            or self.owner.order_param_model != OrderParamModel.OFFSET
-            or not float(weight).is_integer()
-        ):
-            return False
-        spec = self.owner.sizing_inputs(symbol, weight, 0.0, self._snapshot, rule)
-        return isinstance(spec, Pricing) and self.owner.ledger.unchanged(symbol, weight, spec)
+    def _unchanged_lots(self, candidates: list[tuple], rules: dict[str, TradeRule]) -> set[str]:
+        if self._input.target_mode != "quantity" or self.owner.order_param_model != OrderParamModel.OFFSET:
+            return set()
+        inputs = []
+        for symbol, weight, _, closed, _ in candidates:
+            if closed or not weight or not float(weight).is_integer():
+                continue
+            spec = self.owner.sizing_inputs(symbol, weight, 0.0, self._snapshot, rules[symbol])
+            if isinstance(spec, Pricing):
+                inputs.append((symbol, weight, spec))
+        return self.owner.ledger.unchanged_lots(inputs) if inputs else set()
 
     def record_sizing(self, plans: list[tuple], projections: list[tuple]) -> None:
         """冻结本次定量证据。目标仓位已经由账本接管。"""

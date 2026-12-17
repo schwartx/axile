@@ -144,16 +144,19 @@ impl Resident {
         self.position_quantities(symbol).map(|r| r.0)
     }
 
-    pub fn dispatch(
+    pub(crate) fn dispatch(
         &mut self,
         symbol: String,
         target: f64,
-        plan_futures: bool,
+        position: crate::sizing::PlanPosition,
         clear: bool,
     ) -> LedgerResult<Dispatch> {
-        let (current, long, short, ..) = self.position_quantities(&symbol)?;
-        let decision = if plan_futures {
-            let (_, _, legs) = self.plan_target(&symbol, target, clear)?;
+        let current = position.net();
+        let plan_futures = position.futures.is_some();
+        let decision = if let Some(futures) = position.futures {
+            let (_, _, legs) = futures
+                .and_then(|p| p.plan(target, clear))
+                .map_err(|e| crate::resident::invalid(format!("{symbol}: {e}")))?;
             let reduction = legs
                 .iter()
                 .take_while(|leg| leg.1 != "open")
@@ -168,10 +171,10 @@ impl Resident {
             if target != 0. {
                 return Err(runtime("双向清仓目标必须为零"));
             }
-            let flat = long == 0. && short == 0.;
+            let flat = position.long == 0. && position.short == 0.;
             ((!flat).then_some(0.), false, flat)
         } else {
-            classify(current, long, short, target)
+            classify(current, position.long, position.short, target)
         };
         let task = self.session.execution.symbols.entry(symbol).or_default();
         task.baseline = current;
@@ -493,17 +496,6 @@ impl Resident {
                 .symbols
                 .values()
                 .all(|task| task.reservation.is_none())
-    }
-
-    pub fn unchanged(
-        &self,
-        symbol: &str,
-        weight: f64,
-        spec: &crate::sizing::Specification,
-    ) -> LedgerResult<bool> {
-        let target = self.size_target(symbol, weight, spec)?.2;
-        let (net, long, short, _, _) = self.position_quantities(symbol)?;
-        Ok(target == Some(net) && (long == 0. || short == 0.))
     }
 }
 

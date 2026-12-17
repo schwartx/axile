@@ -1,5 +1,5 @@
 //! 在同一次账本借用内规划期货开平腿，不预占持仓。
-use crate::Account;
+use crate::{Account, Holding, Leg};
 
 pub type Quantities = (f64, f64);
 pub type TargetLeg = (bool, &'static str, Quantities);
@@ -55,26 +55,7 @@ impl Account {
             if only_long.is_some_and(|side| side != long) {
                 continue;
             }
-            let p = &leg.position;
-            if p.qty == 0. {
-                continue;
-            }
-            let today = p.today.ok_or("缺少今昨持仓拆分")?;
-            let frozen = leg.data.frozen_volume();
-            if p.qty.fract() != 0. || today.fract() != 0. || !(0.0..=p.qty).contains(&today) {
-                return Err("今昨仓明细缺失或不一致，拒绝猜测平仓标志");
-            }
-            if frozen.fract() != 0. || !(0.0..=p.qty).contains(&frozen) {
-                return Err("可用持仓数量无效");
-            }
-            let side = if long {
-                &mut result.long
-            } else {
-                &mut result.short
-            };
-            side.qty += p.qty;
-            side.today += today;
-            side.frozen += frozen;
+            result.add_leg(leg)?;
         }
         if result.long.frozen > 0. || result.short.frozen > 0. {
             for ((s, _), entity) in &self.orders {
@@ -102,6 +83,30 @@ impl Account {
 }
 
 impl FuturesPosition {
+    pub(crate) fn add_leg(&mut self, leg: &Leg<Holding>) -> Result<(), &'static str> {
+        let p = &leg.position;
+        if p.qty == 0. {
+            return Ok(());
+        }
+        let today = p.today.ok_or("缺少今昨持仓拆分")?;
+        let frozen = leg.data.frozen_volume();
+        if p.qty.fract() != 0. || today.fract() != 0. || !(0.0..=p.qty).contains(&today) {
+            return Err("今昨仓明细缺失或不一致，拒绝猜测平仓标志");
+        }
+        if frozen.fract() != 0. || !(0.0..=p.qty).contains(&frozen) {
+            return Err("可用持仓数量无效");
+        }
+        let side = if leg.sign > 0 {
+            &mut self.long
+        } else {
+            &mut self.short
+        };
+        side.qty += p.qty;
+        side.today += today;
+        side.frozen += frozen;
+        Ok(())
+    }
+
     pub fn quantities(&self, allow_frozen: bool) -> Result<Quantities, &'static str> {
         if !allow_frozen && (self.long.frozen > 0. || self.short.frozen > 0.) {
             return Err("持仓存在冻结量，拒绝规划锁仓或解锁");

@@ -821,13 +821,24 @@ impl PyLedger {
     }
     // A portfolio preview is one read of the resident ledger. It cannot start or alter a plan.
     fn preview_weights(&self, inputs: Vec<(String, f64, Specification)>) -> PyResult<Vec<Size>> {
+        let planning = self.0.planning(inputs.iter().map(|row| row.0.as_str()));
         inputs
-            .into_iter()
-            .map(|(symbol, weight, spec)| self.0.size_target(&symbol, weight, &spec).map_err(error))
+            .iter()
+            .map(|(symbol, weight, spec)| planning.preview(symbol, *weight, spec).map_err(error))
             .collect()
     }
-    fn unchanged(&self, symbol: &str, weight: f64, spec: Specification) -> PyResult<bool> {
-        self.0.unchanged(symbol, weight, &spec).map_err(error)
+    fn unchanged_lots(
+        &self,
+        inputs: Vec<(String, f64, Specification)>,
+    ) -> PyResult<HashSet<String>> {
+        let planning = self.0.planning(inputs.iter().map(|row| row.0.as_str()));
+        let mut unchanged = HashSet::new();
+        for (symbol, weight, spec) in &inputs {
+            if planning.unchanged(symbol, *weight, spec).map_err(error)? {
+                unchanged.insert(symbol.clone());
+            }
+        }
+        Ok(unchanged)
     }
     fn begin_cancel(&mut self) -> Vec<Key> {
         self.0.begin_cancel()

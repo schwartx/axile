@@ -11,7 +11,7 @@ impl Driver {
     fn load_plans(
         &mut self,
         book: &mut Resident,
-        plans: Vec<(Plan, f64)>,
+        plans: Vec<(Plan, f64, crate::sizing::PlanPosition)>,
         mut rejected: Vec<Rejection>,
         opening: bool,
     ) -> LedgerResult<()> {
@@ -28,6 +28,7 @@ impl Driver {
                 ..
             },
             target,
+            position,
         ) in plans
         {
             if !target.is_finite() {
@@ -40,8 +41,8 @@ impl Driver {
                     .find(|j| j.symbol == symbol && j.queue == Queue::Open)
                     .ok_or_else(|| invalid("重算结果不属于待开仓任务"))?;
                 // 权益变化只更新本轮尚未执行的开仓目标，整轮成交基准不重置。
-                let current = book.net(&symbol)?;
-                if !job.managed() && current * (target - current) < 0. {
+                let current = position.net();
+                if !job.rules.managed() && current * (target - current) < 0. {
                     job.fail(Failure::blocked(
                         "COMMON.POSITION.CHANGED",
                         "重算后不再是增仓方向",
@@ -50,7 +51,7 @@ impl Driver {
                 }
                 job.opening = Some(target);
                 job.rules = rules;
-                if same(current, target) && !job.managed() {
+                if same(current, target) && !job.rules.managed() {
                     job.queue = Queue::Finished;
                     job.opening = None;
                     book.begin_phase(&symbol, target);
@@ -75,7 +76,7 @@ impl Driver {
             match book.dispatch(
                 symbol.clone(),
                 target,
-                job.managed(),
+                position,
                 job.rules.clear && (job.rules.dual || job.rules.offset),
             ) {
                 Ok((reduction, open, noop)) => {
@@ -199,6 +200,7 @@ impl Driver {
                         .remove(s)
                         .ok_or_else(|| invalid("拒绝品种不属于本阶段"))?;
                 }
+                let planning = book.planning(inputs.keys().map(|&symbol| symbol.as_str()));
                 let mut sized = Vec::with_capacity(plans.len());
                 for mut plan in plans {
                     let (_, weight, risk, closed, _) = inputs
@@ -207,7 +209,10 @@ impl Driver {
                     if *closed {
                         return Err(invalid("组合关闭的品种不能参与下单"));
                     }
-                    let evidence = book.size_target(&plan.symbol, *weight, &plan.pricing)?;
+                    let rules = &mut plan.rules;
+                    rules.clear = self.clearing || *risk;
+                    let position = planning.position(&plan.symbol, !opening && rules.managed())?;
+                    let evidence = position.size_target(&plan.symbol, *weight, &plan.pricing)?;
                     let quantity = evidence.2;
                     let step = evidence.4;
                     let reason = evidence.8;
@@ -226,13 +231,11 @@ impl Driver {
                         ));
                         continue;
                     };
-                    let rules = &mut plan.rules;
-                    rules.clear = self.clearing || *risk;
                     rules.stock = plan.pricing.0 == "gm"
                         && [".SH", ".SZ", ".BJ"]
                             .iter()
                             .any(|s| plan.symbol.ends_with(s));
-                    if rules.stock && (target < 0. || book.net(&plan.symbol)? < 0.) {
+                    if rules.stock && (target < 0. || position.net() < 0.) {
                         rejected.push((
                             plan.symbol,
                             Some(target),
@@ -251,7 +254,7 @@ impl Driver {
                     rules.min_quantity = if rules.offset { None } else { plan.pricing.6 };
                     // 审计证据会折算计价币，发送校验必须与委托价格使用同一原币。
                     rules.min_notional = plan.pricing.7.unwrap_or(0.);
-                    sized.push((plan, target));
+                    sized.push((plan, target, position));
                 }
                 if !inputs.is_empty() {
                     return Err(invalid("换算结果缺少本阶段品种"));
@@ -408,7 +411,7 @@ impl Driver {
                 continue;
             }
             if job.progress(book, now, self.persist, batch)? {
-                if job.managed() && job.error.is_none() && !job.resting {
+                if job.rules.managed() && job.error.is_none() && !job.resting {
                     match book.futures_step(&job.symbol, true) {
                         Ok(Some(_)) => {
                             job.launch(book, now, batch);
@@ -530,7 +533,7 @@ impl Job {
             book.session.execution.symbols[symbol].target()
         }
         .ok_or_else(|| runtime("缺少阶段目标"))?;
-        if self.managed() {
+        if self.rules.managed() {
             book.start_futures(symbol.clone(), target, self.rules.clear, self.rules.protect)?;
             if book.futures_step(symbol, false)?.is_none() {
                 self.queue = Queue::Finished;

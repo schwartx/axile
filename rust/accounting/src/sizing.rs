@@ -1,6 +1,9 @@
 //! 规划基准、数量格点和最小可成交金额。
-use crate::resident::{invalid, LedgerResult, Resident};
+use crate::futures::FuturesPosition;
+use crate::resident::{invalid, runtime, LedgerResult, Resident};
+use crate::LiveLedger;
 use rust_decimal::{prelude::ToPrimitive, Decimal};
+use std::collections::HashSet;
 
 // 渠道只提供换算所需的行情、乘数、交易单位、精度和原币门槛。
 pub type Specification = (
@@ -79,8 +82,86 @@ fn rounded(raw: f64, precision: i32) -> f64 {
     }
 }
 
+/// 只在同一次账本借用内复用核对结果，行情请求返回后重新建立。
+pub struct Planning<'a> {
+    live: Option<&'a LiveLedger>,
+    settled: HashSet<&'a str>,
+}
+
+pub(crate) struct PlanPosition {
+    equity: f64,
+    pub long: f64,
+    pub short: f64,
+    pub futures: Option<Result<FuturesPosition, &'static str>>,
+}
+
+impl PlanPosition {
+    pub fn net(&self) -> f64 {
+        self.long - self.short
+    }
+}
+
 impl Resident {
-    pub fn size_target(
+    pub fn planning<'a>(&'a self, symbols: impl Iterator<Item = &'a str>) -> Planning<'a> {
+        let mut settled: HashSet<_> = symbols.collect();
+        for ((symbol, _), order) in &self.account.orders {
+            if settled.is_empty() {
+                break;
+            }
+            if settled.contains(symbol.as_str()) && !order.read().aligned() {
+                settled.remove(symbol.as_str());
+            }
+        }
+        Planning {
+            live: self.account.ready_live(),
+            settled,
+        }
+    }
+}
+
+impl Planning<'_> {
+    pub(crate) fn position(&self, symbol: &str, managed: bool) -> LedgerResult<PlanPosition> {
+        let live = self
+            .live
+            .filter(|_| self.settled.contains(symbol))
+            .ok_or_else(|| runtime(format!("{symbol}: 账户持仓与成交尚未核清")))?;
+        let mut position = PlanPosition {
+            equity: live.cash.0,
+            long: 0.,
+            short: 0.,
+            futures: managed.then(|| Ok(FuturesPosition::default())),
+        };
+        for &index in live.indices(symbol) {
+            let leg = &live.book().legs[index];
+            if leg.sign > 0 {
+                position.long += leg.position.qty;
+            } else {
+                position.short += leg.position.qty;
+            }
+            // 今昨仓异常沿用原来的品种级分派错误，不影响其他合约定量。
+            if let Some(Ok(futures)) = &mut position.futures {
+                if let Err(error) = futures.add_leg(leg) {
+                    position.futures = Some(Err(error));
+                }
+            }
+        }
+        Ok(position)
+    }
+
+    pub fn preview(&self, symbol: &str, weight: f64, spec: &Specification) -> LedgerResult<Size> {
+        self.position(symbol, false)?
+            .size_target(symbol, weight, spec)
+    }
+
+    pub fn unchanged(&self, symbol: &str, weight: f64, spec: &Specification) -> LedgerResult<bool> {
+        let position = self.position(symbol, false)?;
+        let target = position.size_target(symbol, weight, spec)?.2;
+        Ok(target == Some(position.net()) && (position.long == 0. || position.short == 0.))
+    }
+}
+
+impl PlanPosition {
+    pub(crate) fn size_target(
         &self,
         symbol: &str,
         weight: f64,
@@ -89,8 +170,8 @@ impl Resident {
         let (ref kind, ref mode, price, multiple, mut step, precision, minimum, notional, native) =
             *spec;
         let native_price = native.unwrap_or(price);
-        let equity = self.cash().ok_or_else(|| invalid("缺少账户权益"))?.0;
-        let (current, long, short, ..) = self.position_quantities(symbol)?;
+        let equity = self.equity;
+        let current = self.net();
         if weight == 0. {
             return Ok((
                 equity,
@@ -175,7 +256,7 @@ impl Resident {
             let changed = !crate::execution::same(target, current);
             unavailable = fixed && reason == SMALL;
             if changed && below_notional(quantity, native_price, notional.unwrap_or_default())? {
-                if (-short..=long).contains(&target) {
+                if (-self.short..=self.long).contains(&target) {
                     reason = "PURE_REDUCE_BELOW_MIN_NOTIONAL";
                 } else {
                     target = current;

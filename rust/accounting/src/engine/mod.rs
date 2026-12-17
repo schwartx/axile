@@ -216,10 +216,13 @@ struct Job {
     persist_failed: bool,
 }
 
-impl Job {
+impl Rules {
     fn managed(&self) -> bool {
-        self.rules.offset && (self.rules.clear || self.rules.protect)
+        self.offset && (self.clear || self.protect)
     }
+}
+
+impl Job {
     fn target(&self, book: &Resident) -> f64 {
         self.leg.side_goal.unwrap_or_else(|| {
             book.session.execution.symbols[&self.symbol]

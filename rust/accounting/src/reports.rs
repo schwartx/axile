@@ -101,7 +101,7 @@ impl Account {
         self.valid_live().is_some()
     }
 
-    fn ready_live(&self) -> Option<&LiveLedger> {
+    pub(crate) fn ready_live(&self) -> Option<&LiveLedger> {
         self.valid_live().filter(|_| !self.reconciling())
     }
 
