@@ -36,6 +36,7 @@ class ResidentQuota:
             policy=_core.resolve_control_policy(account.account_control_preset, account.account_control_override),
             context_kind="execution" if operation is None else "account_operation",
             source=operation or "algorithm",
+            termination_checkpoint=self.executor.handle_termination_checkpoint if primary else None,
             counter_mirror=self.runtime.quota,
         )
         with self._lock:
@@ -62,7 +63,7 @@ class ResidentQuota:
                 self.runtime.retired = True
                 raise
             if primary:
-                self.executor.set_control_session(guard)
+                self.executor.primary_quota = guard
             providers.register(guard, primary=primary)
         return guard
 
@@ -85,7 +86,7 @@ class ResidentQuota:
             self.runtime.retired = True
             logger.exception("账户会话提交失败，暂停新请求并保留原交易结果")
         finally:
-            self.executor.set_control_session(None)
+            self.executor.primary_quota = None
             state = self.runtime.state
             state.loop.call_soon_threadsafe(state.changed.set)
 

@@ -54,11 +54,12 @@ def scoped_session(owner):
 
 @contextmanager
 def account_control_scope(owner, guard, *, source=None):
-    """在本次调用期间绑定额度会话和操作来源。"""
+    """只切换当前调用的会话和来源，账本在会话创建时绑定。"""
     if source is None and scoped_session(owner) is guard:
         yield
         return
-    guard.bind(owner.account_orders)
+    if guard.port is not owner.account_orders:
+        raise RuntimeError("流控会话不属于当前账户账本")
     token = _scope.set((owner, guard, source or guard.operation_source))
     try:
         yield
@@ -116,7 +117,7 @@ class Quota:
         """创建不持久化的独立额度会话。"""
         from axile.server._native import _core
 
-        return cls(
+        guard = cls(
             account_id=None,
             execution_id=run,
             channel=owner.channel_type,
@@ -124,6 +125,8 @@ class Quota:
             wait_clock=clock,
             termination_checkpoint=owner.handle_termination_checkpoint,
         )
+        guard.bind(owner.account_orders)
+        return guard
 
     def bind(self, port):
         """将会话绑定至唯一的账户账本。"""

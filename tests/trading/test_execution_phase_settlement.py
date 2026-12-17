@@ -44,7 +44,6 @@ def test_command_rejection_cannot_starve_broker_reports():
     venue.initial_account_assets(request)
     book = venue.account_orders
     guard = Quota.standalone(venue, book.ledger.execution, ClockStub())
-    guard.bind(book)
     book.ledger.start_engine("offline", None, (False, False), 1, request, guard.instance_id)
     command = book.ledger.advance("offline", 0, 0)[0][0]
     order = sell_order(status=OrderStatus.FILLED, filled=400)
