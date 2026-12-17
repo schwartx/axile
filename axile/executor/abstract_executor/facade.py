@@ -6,10 +6,11 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 from axile.common.order_param_model import OrderParamModel
 from axile.common.serialization import parse_input
+from axile.executor.abstract_executor.execution_runtime_host import _executor
 from axile.executor.abstract_executor.support import _coerce_object_dict, _coerce_trade_rules
 from axile.executor.account_control.decorator_support import resolve_control_session
 from axile.executor.account_control.decorators import controlled_operation
@@ -32,7 +33,6 @@ from axile.executor.termination import ExecutionTerminated
 from axile.server._native._trading import AccountAssets, Order, StandardInput, StandardOutput, Trade
 
 if TYPE_CHECKING:
-    from axile.executor.abstract_executor.base import AbstractExecutor
     from axile.executor.models.account_config import AccountConfig
 
 DEFAULT_CLEAR_TIMEOUT = 10 * DEFAULT_EXECUTION_TIMEOUT_SECONDS
@@ -49,10 +49,6 @@ Notes
 额度会让稍多品种的清仓稳定半途而废。这里仍保留一个上限，只是把它放在「明显异常」而非
 「业务节奏」的量级上。
 """
-
-
-def _executor(owner: object) -> AbstractExecutor:
-    return cast("AbstractExecutor", owner)
 
 
 class AbstractExecutorFacadeMixin:

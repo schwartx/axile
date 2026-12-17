@@ -9,10 +9,11 @@ from __future__ import annotations
 import math
 import os
 from collections.abc import Callable
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 
 from axile.channels import get_channel
 from axile.common.order_param_model import OrderParamModel
+from axile.executor.abstract_executor.execution_runtime_host import _executor
 from axile.executor.algorithms.utils.clock import get_default_clock
 from axile.executor.market_data_validation import (
     DEFAULT_QUOTE_MAX_AGE_SECONDS,
@@ -31,12 +32,7 @@ from axile.executor.session_closed import COMMON_SESSION_CLOSED, SESSION_CLOSED_
 from axile.server._native._trading import AccountAssets, PriceData, StandardInput, StandardOutput
 
 if TYPE_CHECKING:
-    from axile.executor.abstract_executor.base import AbstractExecutor
     from axile.server._native._trading import AccountLedger
-
-
-def _executor(owner: object) -> AbstractExecutor:
-    return cast("AbstractExecutor", owner)
 
 
 def _available_cpu_count() -> int:
