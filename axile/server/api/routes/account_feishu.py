@@ -125,12 +125,6 @@ def _test_input(
                 "long_leverage": account.long_leverage,
                 "short_leverage": account.short_leverage,
             },
-            "audit": {
-                "execution_id": None,
-                "execution_kind": "test",
-                "trigger_source": "feishu_test",
-                "is_test": True,
-            },
         }
     )
 

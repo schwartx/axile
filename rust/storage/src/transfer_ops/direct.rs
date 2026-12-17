@@ -46,6 +46,7 @@ pub(super) fn execution_digest(connection: &Connection, schema: &str, id: &str) 
         .chain(
             [
                 "executerecord",
+                "order_recovery",
                 "execution_event",
                 "execution_artifact",
                 "execution_intent",
@@ -250,7 +251,7 @@ fn payload(
         let filter = match table.as_str() {
             "account" | "account_settings" | "portfolio" | "portfolioaccount" => "1",
             "executerecord" => "id IN (SELECT id FROM selected)",
-            "execution_intent" | "execution_event" | "execution_artifact" | "target_weight_snapshot" =>
+            "execution_intent" | "order_recovery" | "execution_event" | "execution_artifact" | "target_weight_snapshot" =>
                 "execution_id IN (SELECT execution_id FROM selected)",
             "execution_input" => "id IN (SELECT id FROM inputs)",
             "execution_input_plan" | "execution_input_symbol" | "execution_input_target" =>

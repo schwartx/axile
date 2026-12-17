@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import re
 import traceback
-from collections.abc import Callable
 from typing import cast
 
 from loguru import logger
@@ -93,7 +92,7 @@ def _build_terminated_response(
         结构化 terminated 响应。
     """
     # terminated 不是普通 error；主进程需要拿到 mode / acked_at / trigger 等字段
-    # 继续驱动上层状态机与审计——worker 进程内触发的总超时也要能被主进程识别出来。
+    # 继续驱动上层状态机——worker 进程内触发的总超时也要能被主进程识别出来。
     return WorkerBackendResponse(
         request_id=request_id,
         kind="terminated",
@@ -122,9 +121,9 @@ def _dump_output_payload(output: StandardOutput) -> dict[str, object]:
     Returns
     -------
     dict[str, object]
-        适合跨进程传输和审计落盘的 JSON 兼容字典。
+        适合跨进程传输的 JSON 兼容字典。
     """
-    # 主进程已持有 inputs；worker 只回传结果，审计使用独立的脱敏 audit_input。
+    # 主进程已持有 inputs；worker 只回传结果。
     return cast("dict[str, object]", to_payload(output, mode="json", exclude={"inputs"}))
 
 
@@ -162,16 +161,12 @@ def _handle_worker_command_failure(
     *,
     request: WorkerBackendRequest,
     account: AccountContext,
-    algorithm_name: str,
-    executor: object | None,
-    trigger_source: str,
     exc: Exception,
     log_message: str,
-    append_failed_audit: Callable[..., None],
     normalized_symbol_fields: dict[str, object] | None = None,
 ) -> WorkerBackendResponse:
     """
-    补写失败审计并返回统一错误响应。
+    返回统一错误响应。
 
     Parameters
     ----------
@@ -179,40 +174,17 @@ def _handle_worker_command_failure(
         当前 worker 请求。
     account : Account
         当前请求绑定的账户对象。
-    algorithm_name : str
-        本次请求解析出的算法名。
-    executor : object | None
-        当前请求使用的执行器；失败前可能尚未创建。
-    trigger_source : str
-        当前请求的触发来源。
     exc : Exception
         当前捕获的异常对象。
     log_message : str
         需要输出的日志消息前缀。
-    append_failed_audit : Callable[..., None]
-        当前请求应使用的失败审计写入函数。
 
     Returns
     -------
     WorkerBackendResponse
         统一错误响应。
     """
-    # 先补失败审计再回错误响应，这样即使主进程马上抛错，审计流里也已经有失败事件。
     error_payload = _build_error_payload(exc)
-    try:
-        append_failed_audit(
-            account=account,
-            execution_id=request.execution_id,
-            algorithm_name=algorithm_name,
-            executor=executor,
-            error=error_payload,
-            trigger_source=trigger_source,
-        )
-    except Exception as audit_exc:  # noqa: BLE001 - 审计失败不得覆盖原始业务异常
-        logger.opt(exception=audit_exc).error(
-            "worker backend 失败审计写入异常，保留原始错误响应: request_id={}",
-            request.request_id,
-        )
     logger.exception("{}: {}", log_message, exc)
     return WorkerBackendResponse(
         request_id=request.request_id,

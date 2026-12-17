@@ -17,10 +17,6 @@ from axile.server.db.models.account_runtime_sync import AccountRuntimeSyncState
 from axile.server.db.models.base import new_execution_id, now_ms, now_str
 from axile.server.db.models.execution import (
     ExecuteRecordBase,
-    ExecutionArtifact,
-    ExecutionArtifactBase,
-    ExecutionEvent,
-    ExecutionEventBase,
     ExecutionTerminateRequest,
 )
 from axile.server.db.models.portfolio import (
@@ -50,10 +46,6 @@ __all__ = [
     "AccountRuntimeSyncState",
     "PortfolioAccountBase",
     "ExecuteRecordBase",
-    "ExecutionEventBase",
-    "ExecutionEvent",
-    "ExecutionArtifactBase",
-    "ExecutionArtifact",
     "AccountControlSession",
     "ExecutionTerminateRequest",
 ]

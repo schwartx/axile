@@ -63,7 +63,6 @@ from axile.executor.models.account_config import AccountConfig, GMAccountConfig
 from axile.executor.models.execution_result import TargetSizingDecision
 from axile.executor.order_cancellation import CancelNotAllowedError
 from axile.executor.order_submission_context import get_order_submission_context, get_order_submission_validator
-from axile.executor.order_terminal_audit import OrderTerminalAudit
 from axile.executor.position_attributes import native_number, native_position_attributes
 from axile.executor.pricing import Pricing
 from axile.executor.quota import dispatch
@@ -171,7 +170,6 @@ class GMExecutor(AbstractExecutor, CallbackClient):
         self._subscribe_symbols: list[str] = []
 
         super().__init__(TradeChannel("gm"))
-        self._terminal_audit = OrderTerminalAudit(self.logger, TradeChannel("gm"), self.account_orders)
         self.account_config = account_config
         self._gm_config = account_config
         self.account_id = account_config.account_id
@@ -580,10 +578,7 @@ class GMExecutor(AbstractExecutor, CallbackClient):
     def stop(self) -> None:
         """停止回调客户端并清理资源."""
         connection_monitor(self).close()
-        try:
-            self.stop_callback_monitoring()
-        finally:
-            self._terminal_audit.close()
+        self.stop_callback_monitoring()
         self._callback_dispatcher.clear_all_callbacks()
         logger.info("执行器已停止")
 
@@ -956,8 +951,7 @@ class GMExecutor(AbstractExecutor, CallbackClient):
             f"side={'买开' if side == OrderSide_Buy else '卖平'}, order_type={order_type}, 价格={order_price}"
         )
 
-        execution_runtime = self.get_active_execution_runtime()
-        audit_context = get_order_submission_context()
+        execution_context = get_order_submission_context() or self.execution_context
         validator = get_order_submission_validator()
 
         def validate_sell() -> None:
@@ -988,7 +982,7 @@ class GMExecutor(AbstractExecutor, CallbackClient):
             price=order_price,
         )
         order_id = provisional_order.order_id
-        self._terminal_audit.register(order_id, execution_runtime, audit_context, symbol=symbol)
+        self.account_orders.register_terminal(symbol, order_id, execution_context)
         logger.info(
             f"委托已提交，返回临时订单视图: "
             f"order_id={provisional_order.order_id}, symbol={symbol}, status={provisional_order.status}"

@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import os
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from datetime import date, datetime
 from typing import TYPE_CHECKING, Any, Literal, cast
 
@@ -19,7 +19,6 @@ from axile.executor.abstract_executor.support import _coerce_object_dict, _coerc
 from axile.executor.account_orders import LedgerAdapter
 from axile.executor.algorithms.utils import clock_now
 from axile.executor.algorithms.utils.clock import get_default_clock
-from axile.executor.audit import ExecutionAuditSink, audit_account_id
 from axile.executor.callbacks import OrderUpdateCallback, PriceDataCallback, TradeCallback
 from axile.executor.connection_state import connection_monitor
 from axile.executor.constants.trading import OrderDirection, OrderType
@@ -69,8 +68,7 @@ if TYPE_CHECKING:
     from axile.server._native._trading import AccountLedger
 
 type ObjectDict = dict[str, object]
-type AuditContext = ObjectDict
-type OrderAuditMetadata = ObjectDict
+type ExecutionContext = ObjectDict
 type TargetVolumeValue = int | float
 type TargetVolumes = dict[str, TargetVolumeValue]
 
@@ -180,7 +178,7 @@ class Executor:
     @property
     def account_execution_id(self) -> str | None:
         """资金链、预执行和规划共用的执行编号。"""
-        value = self.audit_context.get("execution_id")
+        value = self.execution_context.get("execution_id")
         return str(value) if value else None
 
     def set_trading_calendar(self, calendar: TradingCalendar | None) -> None:
@@ -329,82 +327,37 @@ class Executor:
         return controller.mode()
 
     @property
-    def audit_context(self) -> AuditContext:
-        """返回当前 self 持有的审计上下文。"""
+    def execution_context(self) -> ExecutionContext:
+        """返回当前 self 持有的执行归属。"""
         runtime = self.get_active_execution_runtime()
         if runtime is not None:
-            return runtime.audit_context
-        return self._runtime_bindings.audit_context
+            return runtime.execution_context
+        return self._runtime_bindings.execution_context
 
-    @audit_context.setter
-    def audit_context(self, value: Mapping[str, object]) -> None:
-        self.set_audit_context({str(key): item for key, item in value.items()})
-
-    def set_audit_context(self, context: AuditContext) -> None:
-        """设置本次执行的审计上下文。"""
+    def set_execution_context(
+        self,
+        *,
+        execution_id: str | None,
+        account_id: int | None,
+        algorithm: str | None,
+        trigger_source: str | None = None,
+    ) -> None:
+        """绑定订单归属，防止常驻连接跨请求复用上一轮身份。"""
         self._ensure_runtime_host()
-        self._runtime_bindings.audit_context = dict(context)
-
-    def set_audit_sink(self, sink: ExecutionAuditSink | None) -> None:
-        """设置本次执行使用的审计输出 sink。"""
-        self._ensure_runtime_host()
-        self._runtime_bindings.audit_sink = sink
+        self._runtime_bindings.execution_context = (
+            dict(execution_id=execution_id, account_id=account_id, algorithm=algorithm, trigger_source=trigger_source)
+            if execution_id
+            else {}
+        )
 
     def set_progress_observer(self, observer: Callable[[str], None] | None) -> None:
         """绑定本次执行的内存进度观察者，传入 None 解除绑定。"""
         self._ensure_runtime_host()
         self._runtime_bindings.progress_observer = observer
 
-    def next_audit_seq(self) -> int:
-        """获取本次执行内单调递增的审计序号。"""
-        return self.require_execution_runtime().next_audit_seq()
-
-    def register_order_audit_metadata(self, order_id: str, metadata: OrderAuditMetadata) -> None:
-        """为订单注册审计关联元数据。"""
+    def register_order_metadata(self, order_id: str, metadata: ObjectDict) -> None:
+        """为订单注册关联元数据。"""
         self.account_orders.remember_metadata(order_id, metadata)
-
-    def emit_audit_event(
-        self,
-        *,
-        event_type: object,
-        status: object,
-        reason_family: object,
-        reason_code: str,
-        symbol: str | None = None,
-        intent_id: str | None = None,
-        order_id: str | None = None,
-        client_order_id: str | None = None,
-        ts_exchange: str | None = None,
-        seq: int | None = None,
-        details: dict[str, object] | None = None,
-        audit_context: AuditContext | None = None,
-    ) -> bool:
-        """写入执行审计事件。"""
-        runtime = self.get_active_execution_runtime()
-        if runtime is None:
-            audit_context = audit_context or self.audit_context
-            if (
-                not audit_context.get("execution_id")
-                or audit_account_id(audit_context.get("account_id")) is None
-                or not audit_context.get("algorithm")
-                or self._runtime_bindings.audit_sink is None
-            ):
-                return False
-            runtime = self.require_execution_runtime()
-        return runtime.emit_audit_event(
-            event_type=event_type,
-            status=status,
-            reason_family=reason_family,
-            reason_code=reason_code,
-            symbol=symbol,
-            intent_id=intent_id,
-            order_id=order_id,
-            client_order_id=client_order_id,
-            ts_exchange=ts_exchange,
-            seq=seq,
-            details=details,
-            audit_context=audit_context,
-        )
 
     def execute(
         self,
@@ -466,6 +419,14 @@ class Executor:
 
             # 通知是尾部副作用，不影响主执行结果的返回；投递到有界后台队列，
             # 统一经有界后台队列发送，隔离飞书网络延迟且避免线程随执行次数增长。
+            notification_snapshot = {
+                **(notification_snapshot or {}),
+                "execution": {
+                    "execution_id": self._runtime_bindings.execution_context.get("execution_id"),
+                    "trigger_source": self.execution_context.get("trigger_source"),
+                    "execution_kind": "clear_positions" if standard_input.close_all_positions else "rebalance",
+                },
+            }
             if standard_input.server_notification:
                 try:
                     notification_context = build_execution_notification_context(
@@ -1263,7 +1224,6 @@ class Executor:
             close_all_positions=True,
             pending_positions=kwargs.get("pending_positions"),
             pending_order_terminals=kwargs.get("pending_order_terminals"),
-            audit=kwargs.get("audit"),
             server_notification=kwargs.get("server_notification", False),
             execution_timeout=as_timeout_int(timeout_raw, DEFAULT_CLEAR_TIMEOUT),
             channel_type=self.channel_type,

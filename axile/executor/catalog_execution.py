@@ -6,7 +6,6 @@ from collections.abc import Mapping
 
 from axile.channels.algorithm_scopes import is_futures_product_scope
 from axile.common.serialization import copy_data
-from axile.domain.execution import ExecutionEventStatus, ExecutionEventType, ExecutionReasonFamily
 from axile.executor.algorithms.utils.clock import clock_monotonic
 from axile.executor.futures_close_policy import FuturesClosePolicy
 from axile.executor.futures_combination import parse_combination_legs
@@ -101,31 +100,6 @@ class CatalogExecutionMixin:
             raise CatalogError(f"合约已下市: {symbol}", "CATALOG.EXPIRED")
         return matches[0] if matches else None
 
-    def _catalog_event(
-        self, event_type: ExecutionEventType, symbols: list[str], started: float, error: Exception | None = None
-    ) -> None:
-        runtime = getattr(self, "get_active_execution_runtime")()
-        if runtime is None:
-            return
-        fallback = "CATALOG.TIMEOUT" if isinstance(error, TimeoutError) else "CATALOG.UNAVAILABLE"
-        if error is None:
-            fallback = "CATALOG.WAITING" if event_type is ExecutionEventType.INSTRUMENTS_WAITING else "CATALOG.READY"
-        runtime.emit_audit_event(
-            event_type=event_type,
-            status=ExecutionEventStatus.ERROR if error else ExecutionEventStatus.INFO,
-            reason_family=ExecutionReasonFamily.SYSTEM,
-            reason_code=getattr(error, "reason_code", None) or fallback,
-            details={
-                "symbols": symbols,
-                "elapsed_seconds": clock_monotonic() - started,
-                "message": str(error)
-                if error
-                else "等待合约资料"
-                if event_type is ExecutionEventType.INSTRUMENTS_WAITING
-                else "合约资料就绪",
-            },
-        )
-
     def _prepare_instrument_catalog(self, standard_input: StandardInput) -> None:
         """所有必要资料齐全后才允许 planning；取消及失败不发送订单。"""
         self._futures_close_policy = copy_data(standard_input.futures_close_policy, deep=True)
@@ -146,7 +120,6 @@ class CatalogExecutionMixin:
         )
         started = clock_monotonic()
         self._catalog_prepare_deadline = None if self._catalog_requires_specs else started + 15.0
-        self._catalog_event(ExecutionEventType.INSTRUMENTS_WAITING, symbols, started)
         try:
             symbols.extend(self._catalog_related_symbols())
             remaining = (
@@ -157,12 +130,8 @@ class CatalogExecutionMixin:
             self._ensure_instrument_symbols(symbols, remaining)
             self._catalog_checkpoint()
             self._catalog_frozen = True
-        except Exception as exc:
-            self._catalog_event(ExecutionEventType.INSTRUMENTS_FAILED, symbols, started, exc)
-            raise
         finally:
             self._catalog_prepare_deadline = None
-        self._catalog_event(ExecutionEventType.INSTRUMENTS_READY, symbols, started)
 
     def _release_instrument_catalog(self) -> None:
         """执行结束后解除固定资料，不清空主服务缓存。"""

@@ -99,24 +99,13 @@ def events(database):
 
 
 def append_late_events(source):
-    for ident, uid in ((1, "late-event"), (2, "sentinel")):
-        event = {
-            "execution_id": f"exec-{ident}",
-            "account_id": 1,
-            "channel": "vendor",
-            "algorithm": "test",
-            "schema_version": 1,
-            "event_uid": uid,
-            "event_type": "order_terminal",
-            "status": "SUCCESS",
-            "reason_family": "EXCHANGE",
-            "reason_code": "filled",
-            "ts_local_created": "2026-11-22T00:00:00Z",
-            "ts_persisted": "2026-11-22T00:00:00Z",
-            "seq": 1,
-            "details": {},
-        }
-        assert _core.append_execution_event(str(source), json.dumps(event))
+    with closing(sqlite3.connect(source)) as db, db:
+        db.executemany(
+            "INSERT INTO execution_event(execution_id,account_id,channel,algorithm,schema_version,event_uid,"
+            "event_type,status,reason_family,reason_code,ts_local_created_us,ts_persisted_us,seq,details) "
+            "VALUES(?,1,'vendor','test',1,?,'order_terminal','SUCCESS','EXCHANGE','filled',1,1,1,'{}')",
+            [("exec-1", "late-event"), ("exec-2", "sentinel")],
+        )
 
 
 def test_direct_old_receipt_keeps_late_event_until_fresh_receipt(peers, monkeypatch):

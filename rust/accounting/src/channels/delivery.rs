@@ -26,28 +26,24 @@ impl Delivery {
     }
 }
 
-// 归属冻结到原执行的输出端。回报先于登记、写入失败、成交迟到均重用同一个交付判定。
-pub type Output = std::sync::Arc<dyn std::any::Any + Send + Sync>;
+// 归属冻结到原执行上下文。回报先于登记、写入失败、成交迟到均重用同一个交付判定。
+pub type TerminalContext = std::sync::Arc<dyn std::any::Any + Send + Sync>;
 #[derive(Default)]
-pub struct Audit {
-    origins: HashMap<Key, (Output, Delivery)>,
-    pub ready: Vec<(crate::activity::OrderRow, Output)>,
+pub struct TerminalDelivery {
+    origins: HashMap<Key, (TerminalContext, Delivery)>,
+    pub ready: Vec<(crate::activity::OrderRow, TerminalContext)>,
 }
 
-impl Audit {
+impl TerminalDelivery {
     pub fn discard(&mut self, key: &Key) {
         self.origins.remove(key);
-    }
-
-    pub fn idle(&self) -> bool {
-        self.origins.values().all(|(_, d)| d.pending.is_empty())
     }
 
     pub fn finish(
         &mut self,
         row: &crate::activity::OrderRow,
         written: bool,
-        matches: impl FnOnce(&Output) -> bool,
+        matches: impl FnOnce(&TerminalContext) -> bool,
     ) {
         let (key, fields, ..) = row;
         let Some((output, delivery)) = self.origins.get_mut(key) else {
@@ -64,15 +60,15 @@ impl Audit {
 }
 
 impl Resident {
-    pub fn register_audit(&mut self, key: Key, output: Output) {
-        self.audit
+    pub fn register_terminal(&mut self, key: Key, output: TerminalContext) {
+        self.delivery
             .origins
             .insert(key.clone(), (output, Delivery::default()));
-        self.audit_terminal(&key);
+        self.queue_terminal(&key);
     }
 
-    pub(crate) fn audit_terminal(&mut self, key: &Key) {
-        let Some((output, delivery)) = self.audit.origins.get_mut(key) else {
+    pub(crate) fn queue_terminal(&mut self, key: &Key) {
+        let Some((output, delivery)) = self.delivery.origins.get_mut(key) else {
             return;
         };
         let Some(order) = self.session.get(key).filter(|o| o.terminal()) else {
@@ -80,7 +76,7 @@ impl Resident {
         };
         let filled = order.effective();
         if delivery.claim(filled) {
-            self.audit
+            self.delivery
                 .ready
                 .push((order.terminal_row(key, filled), output.clone()));
         }

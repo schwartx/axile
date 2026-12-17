@@ -1,21 +1,15 @@
-"""执行记录与执行审计数据库模型."""
+"""执行记录数据库模型."""
 
 from dataclasses import dataclass, field
-from typing import Annotated, Any, Dict, Optional
+from typing import Annotated, Any, Optional
 
 from msgspec import Meta
 
-from axile.common.trade_channel import TradeChannel
 from axile.domain.execution import (
-    ExecutionArtifactType,
-    ExecutionEventStatus,
-    ExecutionEventType,
-    ExecutionReasonFamily,
     ExecutionTerminateMode,
 )
 from axile.server.db.models.base import (
     new_execution_id,
-    now_str,
 )
 
 
@@ -23,7 +17,7 @@ from axile.server.db.models.base import (
 class ExecuteRecordBase:
     """持久化执行记录的共用字段."""
 
-    execution_id: Annotated[Optional[str], Meta(description="执行链路唯一标识, 用于关联执行事件与执行附件")] = field(
+    execution_id: Annotated[Optional[str], Meta(description="执行链路唯一标识")] = field(
         default_factory=new_execution_id
     )
     is_success: int
@@ -63,56 +57,6 @@ class ExecuteRecordBase:
     symbol: str | None = field(default=None, metadata={"exclude": True})
     technical_detail: str | None = field(default=None, metadata={"exclude": True})
     termination_cancel_count: int | None = field(default=None, metadata={"exclude": True})
-
-
-@dataclass(kw_only=True)
-class ExecutionEventBase:
-    """持久化执行审计事件的共用字段."""
-
-    execution_id: Annotated[str, Meta(description="执行链路唯一标识")]
-    account_id: Annotated[int, Meta(description="账户 ID")]
-    channel: Annotated[TradeChannel, Meta(description="交易渠道")]
-    algorithm: Annotated[str, Meta(description="执行算法名称")]
-    schema_version: Annotated[int, Meta(description="事件协议版本")] = field(default=1)
-    event_uid: Annotated[str, Meta(description="事件唯一键，用于幂等写入")]
-    event_type: Annotated[ExecutionEventType, Meta(description="事件类型")]
-    status: Annotated[ExecutionEventStatus, Meta(description="事件状态")]
-    reason_family: Annotated[ExecutionReasonFamily, Meta(description="原因大类")]
-    reason_code: Annotated[str, Meta(description="原因码，可带渠道命名空间")]
-    symbol: Annotated[Optional[str], Meta(description="交易标的")] = field(default=None)
-    intent_id: Annotated[Optional[str], Meta(description="执行意图 ID")] = field(default=None)
-    order_id: Annotated[Optional[str], Meta(description="渠道订单号")] = field(default=None)
-    client_order_id: Annotated[Optional[str], Meta(description="客户端订单号")] = field(default=None)
-    ts_local_created: Annotated[str, Meta(description="本地生成事件时间")] = field(default_factory=now_str)
-    ts_exchange: Annotated[Optional[str], Meta(description="交易所或柜台时间")] = field(default=None)
-    ts_persisted: Annotated[str, Meta(description="事件持久化时间")] = field(default_factory=now_str)
-    seq: Annotated[int, Meta(description="同一次执行中的单调递增序号")] = field(default=0)
-    details: Annotated[Dict[str, Any], Meta(description="结构化上下文详情")] = field(default_factory=lambda: {})
-
-
-@dataclass(kw_only=True)
-class ExecutionEvent(ExecutionEventBase):
-    """执行审计事件."""
-
-    id: Optional[int] = field(default=None)
-
-
-@dataclass(kw_only=True)
-class ExecutionArtifactBase:
-    """持久化执行审计附件的共用字段."""
-
-    execution_id: Annotated[str, Meta(description="执行链路唯一标识")]
-    artifact_type: Annotated[ExecutionArtifactType, Meta(description="附件类型")]
-    schema_version: Annotated[int, Meta(description="附件协议版本")] = field(default=1)
-    content: Annotated[Dict[str, Any], Meta(description="附件内容")] = field(default_factory=lambda: {})
-    created_at: Annotated[str, Meta(description="创建时间")] = field(default_factory=now_str)
-
-
-@dataclass(kw_only=True)
-class ExecutionArtifact(ExecutionArtifactBase):
-    """执行审计附件."""
-
-    id: Optional[int] = field(default=None)
 
 
 @dataclass(kw_only=True)

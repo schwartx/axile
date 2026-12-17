@@ -79,7 +79,7 @@ def resolve_execution_algorithm_name(
     algorithm_override: dict[str, object] | None = None,
 ) -> str:
     """
-    解析当前 execution 应写入审计和状态表的算法名.
+    解析当前 execution 应写入状态表的算法名.
 
     Parameters
     ----------

@@ -89,8 +89,32 @@ mod python {
             .map_err(PyValueError::new_err)
     }
 
+    type TraceEvents = Vec<(String, Option<String>)>;
+    #[pyfunction]
+    fn trace_drain(
+        py: Python<'_>,
+        dir: std::path::PathBuf,
+        pos: u64,
+    ) -> PyResult<(u64, Vec<u8>, TraceEvents)> {
+        py.detach(move || {
+            let mut reader = axile_trace::Reader::open(dir.join("events.ring"))?;
+            reader.resume(pos)?;
+            let mut data = axile_trace::MAGIC.to_vec();
+            let mut events = vec![];
+            if reader.drain(&mut data)? != 0 {
+                let map = std::fs::read_to_string(dir.join("map.tsv"))?;
+                axile_trace::visit(&data, &map, |site, text| {
+                    events.push((site.to_owned(), text.map(str::to_owned)));
+                    Ok(())
+                })?;
+            }
+            Ok((reader.position(), data, events))
+        })
+    }
+
     #[pymodule]
     fn _trading(m: &Bound<'_, PyModule>) -> PyResult<()> {
+        m.add_function(wrap_pyfunction!(trace_drain, m)?)?;
         crate::accounting::register(m)?;
         crate::futures_close::register(m)?;
         m.add_function(wrap_pyfunction!(settle_follow, m)?)?;

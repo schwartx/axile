@@ -134,7 +134,6 @@ include = [
     "axile/server/api",
     "axile/server/app.py",
     "axile/server/core",
-    "axile/server/execution_audit.py",
 ]
 exclude = [
     ".venv",

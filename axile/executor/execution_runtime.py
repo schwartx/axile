@@ -1,4 +1,4 @@
-"""执行的外部绑定、审计序号和终止信号。
+"""执行的外部绑定和终止信号。
 
 超时从连接完成后的 reset_for_execute 单调时刻起算。Rust 停止派发新意图，
 既有 SDK 调用仍需回收回执。人工终止可指定撤挂单，硬超时保留恢复证据。
@@ -9,18 +9,13 @@ from __future__ import annotations
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from itertools import count
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from axile.domain.execution import (
-    ExecutionEventStatus,
-    ExecutionEventType,
-    ExecutionReasonFamily,
     ExecutionTerminateMode,
 )
 from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now
-from axile.executor.audit import ExecutionAuditSink, audit_account_id
 from axile.executor.termination import (
     TERMINATION_TRIGGER_DISCONNECT,
     TERMINATION_TRIGGER_EXTERNAL_ORDER,
@@ -33,7 +28,7 @@ from axile.executor.termination import (
 )
 
 if TYPE_CHECKING:
-    from axile.executor.abstract_executor.base import AuditContext, Executor
+    from axile.executor.abstract_executor.base import ExecutionContext, Executor
     from axile.executor.quota import Quota
 
 
@@ -41,8 +36,7 @@ if TYPE_CHECKING:
 class ExecutionRuntimeBindings:
     """宿主与当前执行共享的外部绑定。"""
 
-    audit_context: dict[str, object] = field(default_factory=dict)
-    audit_sink: ExecutionAuditSink | None = None
+    execution_context: dict[str, object] = field(default_factory=dict)
     progress_observer: Callable[[str], None] | None = None
     control_session: Quota | None = None
     termination_controller: ExecutionTerminationController | None = None
@@ -90,23 +84,22 @@ class ExecutionRuntime:
         self.execution_timeout = 0
         self.memory: dict[str, object] = {}
         self._local_execution_id: str | None = None
-        self.audit_sequence = count(1)
         self._connection_failure: str | None = None
         self._wake = ExecutionSignal()
         self._deadline_acked_at: str | None = None
         self._deadline_ack_lock = threading.Lock()
 
     @property
-    def audit_context(self) -> AuditContext:
+    def execution_context(self) -> ExecutionContext:
         """临时执行编号只属于本轮，不写回跨请求复用的宿主。"""
-        context = self.bindings.audit_context
+        context = self.bindings.execution_context
         if self._local_execution_id and not context.get("execution_id"):
             return {**context, "execution_id": self._local_execution_id}
         return context
 
     def reset_for_execute(self, *, execution_timeout: int) -> None:
         """
-        在真正执行前重置本次运行时的易失状态，但保留既有审计序列.
+        在真正执行前重置本次运行时的易失状态.
 
         Parameters
         ----------
@@ -123,7 +116,7 @@ class ExecutionRuntime:
         self._started = clock_monotonic()
         self.execution_timeout = int(execution_timeout)
         self._local_execution_id = (
-            None if self.bindings.audit_context.get("execution_id") else self.owner.ledger.execution or uuid4().hex
+            None if self.bindings.execution_context.get("execution_id") else self.owner.ledger.execution or uuid4().hex
         )
         self.memory = {}
         with self._deadline_ack_lock:
@@ -142,11 +135,6 @@ class ExecutionRuntime:
     def termination_controller(self) -> ExecutionTerminationController | None:
         """当前 runtime 绑定的协作式终止控制器."""
         return self.bindings.termination_controller
-
-    @property
-    def audit_sink(self) -> ExecutionAuditSink | None:
-        """当前 runtime 绑定的 execution 审计输出 sink."""
-        return self.bindings.audit_sink
 
     @property
     def deadline(self) -> float | None:
@@ -211,7 +199,7 @@ class ExecutionRuntime:
         # 总超时是硬中断，不是「有序收尾」：它要防的就是渠道挂死，若还要等撤单往返回话，
         # 兜底本身就被架在了它要兜的东西上——渠道真卡住时 deadline 也跟着卡住。
         # 因此报 graceful，让执行引擎跳过撤单直接抛出；残留挂单交由下一次执行
-        # 开工前的 cancel_all_orders 清理，或按审计里的订单号人工处理。
+        # 开工前的 cancel_all_orders 清理，或按账本里的订单号人工处理。
         return _ActiveTermination(
             trigger=TERMINATION_TRIGGER_TIMEOUT,
             mode=ExecutionTerminateMode.GRACEFUL.value,
@@ -236,53 +224,6 @@ class ExecutionRuntime:
             except Exception as exc:
                 self.logger.warning(f"执行进度更新失败: {exc}")
 
-    def next_audit_seq(self) -> int:
-        """获取本次 execution 内单调递增的审计序号."""
-        return next(self.audit_sequence)
-
-    def emit_audit_event(
-        self,
-        *,
-        event_type: object,
-        status: object,
-        reason_family: object,
-        reason_code: str,
-        symbol: str | None = None,
-        intent_id: str | None = None,
-        order_id: str | None = None,
-        client_order_id: str | None = None,
-        ts_exchange: str | None = None,
-        seq: int | None = None,
-        details: dict[str, object] | None = None,
-        audit_context: AuditContext | None = None,
-    ) -> bool:
-        """写入执行审计事件；未配置审计上下文时静默跳过."""
-        context = audit_context or self.audit_context
-        execution_id = context.get("execution_id")
-        account_id = audit_account_id(context.get("account_id"))
-        algorithm = context.get("algorithm")
-        audit_sink = self.audit_sink
-        if not execution_id or account_id is None or not algorithm or audit_sink is None:
-            return False
-
-        return audit_sink.append_event(
-            execution_id=str(execution_id),
-            account_id=int(account_id),
-            channel=self.channel_type,
-            algorithm=str(algorithm),
-            event_type=event_type,
-            status=status,
-            reason_family=reason_family,
-            reason_code=reason_code,
-            symbol=symbol,
-            intent_id=intent_id,
-            order_id=order_id,
-            client_order_id=client_order_id,
-            ts_exchange=ts_exchange,
-            seq=seq if seq is not None else self.next_audit_seq(),
-            details=details or {},
-        )
-
     def handle_termination_checkpoint(self, symbol: str | None = None) -> None:
         """
         在 execution 检查点响应 terminate 请求或总超时.
@@ -290,7 +231,7 @@ class ExecutionRuntime:
         Parameters
         ----------
         symbol : str | None, optional
-            当前检查点所属品种，用于审计事件标注。
+            当前检查点所属品种。
 
         Raises
         ------
@@ -300,7 +241,7 @@ class ExecutionRuntime:
         Notes
         -----
         终止的判定与优先级全部收敛在 :meth:`_current_termination`；这里只负责
-        「首次观测写一条 ACK 审计、然后抛出」。区分人工与超时一律读 ``trigger``。
+        「首次确认后抛出」。区分人工与超时一律读 ``trigger``。
         """
         active = self._current_termination()
         if active is None:
@@ -309,94 +250,19 @@ class ExecutionRuntime:
         raise ExecutionTerminated(
             reason=active.reason,
             mode=active.mode,
-            acked_at=self._acknowledge(active, symbol),
+            acked_at=self._acknowledge(active),
             trigger=active.trigger,
         )
 
-    def _acknowledge(self, active: _ActiveTermination, symbol: str | None) -> str | None:
-        """
-        记录终止的首次 ACK，并在首次观测时写一条审计事件.
-
-        Parameters
-        ----------
-        active : _ActiveTermination
-            当前生效的终止。
-        symbol : str | None
-            当前检查点所属品种，用于审计事件标注。
-
-        Returns
-        -------
-        str | None
-            本次 execution 该终止来源的 ACK 时间；后续观测复用首次的取值。
-
-        Notes
-        -----
-        两个来源的 ACK 闩形状相同、语义不同，故各自留一份：controller 那份在首次确认时
-        还会回调服务端把状态推进到 ``TERMINATING``，总超时这份没有对应的对外副作用。
-
-        去重是必需的：检查点在订单等待循环里每轮被调用多次，再乘以按品种并行的线程数，
-        不去重会让一次超时喷出几十条同样的审计事件、且各线程各报一个时间。总超时这份
-        用「``acked_at`` 是否已落地」本身充当幂等标记，而不是另立一个布尔位——后者可由
-        前者推导，两份状态迟早会不同步。
-        """
+    def _acknowledge(self, active: _ActiveTermination) -> str | None:
+        """并发检查点复用首次确认时间，人工终止仍由控制器推进状态。"""
         if active.trigger != TERMINATION_TRIGGER_OPERATOR:
             with self._deadline_ack_lock:
-                if self._deadline_acked_at is not None:
-                    return self._deadline_acked_at
-                acked_at = termination_ack_now()
-                self._deadline_acked_at = acked_at
-
-            self._emit_termination_acked_event(
-                active,
-                symbol=symbol,
-                acked_at=acked_at,
-                extra_details={
-                    "elapsed_seconds": round(self.elapsed_seconds(), 3),
-                    "execution_timeout": self.execution_timeout,
-                },
-            )
-            return acked_at
-
+                if self._deadline_acked_at is None:
+                    self._deadline_acked_at = termination_ack_now()
+                return self._deadline_acked_at
         controller = self.termination_controller
         if controller is None:
             return None
-
-        if controller.acknowledge_if_requested():
-            self._emit_termination_acked_event(active, symbol=symbol, acked_at=controller.acked_at)
+        controller.acknowledge_if_requested()
         return controller.acked_at
-
-    def _emit_termination_acked_event(
-        self,
-        active: _ActiveTermination,
-        *,
-        symbol: str | None,
-        acked_at: str | None,
-        extra_details: dict[str, object] | None = None,
-    ) -> None:
-        """
-        写入 terminate 确认审计事件.
-
-        Notes
-        -----
-        人工终止与总超时**共用** ``execution_termination_acked`` 事件类型，区分放在
-        ``details.termination.trigger``：前端按事件类型做穷举渲染，新增事件类型会掉进
-        兜底分支显示英文原串。
-        """
-        termination_details: dict[str, object] = {
-            "trigger": active.trigger,
-            "mode": active.mode,
-            "reason": active.reason,
-            "symbol": symbol,
-            "acked_at": acked_at,
-        }
-        if extra_details is not None:
-            termination_details.update(extra_details)
-
-        self.emit_audit_event(
-            event_type=ExecutionEventType.EXECUTION_TERMINATION_ACKED,
-            status=ExecutionEventStatus.WARNING,
-            reason_family=ExecutionReasonFamily.SYSTEM,
-            reason_code="COMMON.EXECUTION_TERMINATION_ACKED",
-            symbol=symbol,
-            details={"termination": termination_details},
-        )

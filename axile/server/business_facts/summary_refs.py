@@ -1,10 +1,8 @@
-"""业务事实的异常映射与审计引用身份校验。"""
+"""业务事实的异常映射。"""
 
 from __future__ import annotations
 
 from typing import NoReturn
-
-REFERENCE_KEY = "business_facts_ref"
 
 
 class BusinessFactReferenceError(ValueError):

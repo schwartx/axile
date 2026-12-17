@@ -1,8 +1,7 @@
 """Measure actual persisted business writes against one frozen synthetic fixture.
 
 Run each checkout in its own process, using the same fixture and SQLite settings.
-The default lifecycle scope includes target snapshots, pre-order audit, post-order
-audit and the terminal writer. No executor or channel connection is created.
+The default lifecycle includes targets, frozen inputs, assets and the terminal writer.
 Schema migration, fixture construction and semantic verification are unmeasured.
 WAL occupancy is reported as occupancy, never as cumulative write amplification.
 
@@ -28,7 +27,6 @@ except ModuleNotFoundError:
 import argparse
 import asyncio
 import hashlib
-import inspect
 import json
 import math
 import os
@@ -47,7 +45,6 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 
 
@@ -474,63 +471,23 @@ def prepare_database(path: Path, checkout: Path) -> None:
         engine.dispose()
 
 
-class SyntheticExecutor:
-    """Supply audit sequence numbers without loading any channel executor."""
+def write_input(item: dict) -> None:
+    """Freeze the same inputs and initial assets as the execution worker."""
+    from axile.server.execution.input_persistence import persist_pre_execute_input_sync
 
-    def __init__(self):
-        self.seq = 0
+    persist_pre_execute_input_sync(
+        account_id=1,
+        execution_id=item["execution_id"],
+        payload=item["raw_input"],
+        before_account_assets=item["before_account_assets"],
+    )
 
-    def next_audit_seq(self) -> int:
-        """Allocate the next event occurrence for one synthetic execution."""
-        self.seq += 1
-        return self.seq
 
+def write_assets(item: dict) -> None:
+    """Persist final account observations without creating audit artifacts."""
+    from axile.server.execution.input_persistence import persist_post_execute_assets_sync
 
-def write_lifecycle_audit(item: dict, *, before: bool) -> None:
-    """Run real worker audit writers with frozen, connection-free observations."""
-    from axile.common.trade_channel import TradeChannel
-    from axile.executor.models.execution_result import ExecutionStatus
-    from axile.server.execution.worker_backend import worker_audit
-
-    account = SimpleNamespace(id=1, trade_channel=TradeChannel("ctp"))
-    executor = SyntheticExecutor()
-    raw_input = item["raw_input"]
-    standard_input = SimpleNamespace(**raw_input)
-    standard_input.futures_close_policy = raw_input["futures_close_policy"]
-    environment = {
-        "captured_at": item["created_at"],
-        "channel": "ctp",
-        "algorithm": "synthetic",
-        "executor_class": "SyntheticExecutor",
-        "packages": {"synthetic": "1"},
-    }
-    with patch.object(worker_audit, "execution_environment", return_value=environment):
-        if before:
-            worker_audit._append_trade_pre_execute_audit(
-                account=account,
-                execution_id=item["execution_id"],
-                algorithm_name="synthetic",
-                trigger_source="synthetic",
-                audit_input=raw_input,
-                standard_input=standard_input,
-                executor=executor,
-                before_account_assets=item["before_account_assets"],
-            )
-        else:
-            executor.seq = 3
-            parameters = {
-                "account": account,
-                "execution_id": item["execution_id"],
-                "algorithm_name": "synthetic",
-                "output": SimpleNamespace(status=ExecutionStatus.SUCCEEDED, success=True),
-                "result": item["raw_result"],
-                "executor": executor,
-                "include_trade_rule_snapshots": True,
-                "audit_input": raw_input,
-                "before_account_assets": item["before_account_assets"],
-            }
-            supported = inspect.signature(worker_audit._append_success_audit).parameters
-            worker_audit._append_success_audit(**{key: value for key, value in parameters.items() if key in supported})
+    persist_post_execute_assets_sync(account_id=1, execution_id=item["execution_id"], payload=item["raw_result"])
 
 
 async def _write_target(item: dict, sessions) -> None:
@@ -608,84 +565,6 @@ async def _verify_records(sessions, items: list[dict], layout: str) -> str:
                 raise AssertionError(f"cold-path evidence differs for record {record.id}")
             digest.update(semantic_hash(evidence).encode())
     return digest.hexdigest()
-
-
-def artifact_business_evidence(artifact: object, content: dict) -> dict:
-    """Compare hydrated business evidence independently of reference protocol v3."""
-    body = {key: value for key, value in content.items() if key != "business_facts_ref"}
-    # The legacy audit writer injects this empty parameter object although the
-    # frozen input contains no sizing context. It contributes no business fact.
-    kind = getattr(artifact, "artifact_type")
-    if str(getattr(kind, "value", kind)).lower() == "target_snapshot" and body.get("sizing_context") == {}:
-        body.pop("sizing_context")
-    return {
-        "execution_id": getattr(artifact, "execution_id"),
-        "type": getattr(artifact, "artifact_type"),
-        "content": body,
-        "created_at": getattr(artifact, "created_at"),
-    }
-
-
-def event_business_evidence(event: object, details: object) -> dict:
-    """Keep exact hydrated event fields while dropping the reference marker."""
-    evidence = to_payload(event, mode="json")
-    if isinstance(details, dict) and isinstance(details.get("decision"), dict):
-        details = {
-            **details,
-            "decision": {key: value for key, value in details["decision"].items() if key != "business_facts_ref"},
-        }
-    return {**evidence, "details": details}
-
-
-async def _lifecycle_hashes(sessions, layout: str) -> dict:
-    """Compare hydrated audit evidence independently from physical references."""
-    if sessions is None:
-        from axile.server.core.db import database_path
-        from axile.server.native_store import native_operation
-
-        with sqlite3.connect(database_path()) as connection:
-            executions = [row[0] for row in connection.execute("SELECT execution_id FROM executerecord ORDER BY id")]
-        artifact_digest, event_digest = hashlib.sha256(), hashlib.sha256()
-        for execution_id in executions:
-            for operation, digest in (
-                ("list_execution_artifacts_json", artifact_digest),
-                ("list_execution_events_json", event_digest),
-            ):
-                page = json.loads(await native_operation(operation, {"execution_id": execution_id, "limit": 500}))
-                if page["count"] != len(page["data"]):
-                    raise AssertionError("Lifecycle oracle requires all audit rows, not a partial page")
-                for row in page["data"]:
-                    if operation == "list_execution_artifacts_json":
-                        evidence = artifact_business_evidence(SimpleNamespace(**row), row["content"])
-                    else:
-                        evidence = event_business_evidence(row, row["details"])
-                    digest.update(semantic_hash(evidence).encode())
-        return {"artifacts": artifact_digest.hexdigest(), "events": event_digest.hexdigest()}
-
-    import sqlalchemy as sa
-
-    from axile.server.db.models import ExecutionArtifact, ExecutionEvent
-
-    artifact_digest = hashlib.sha256()
-    event_digest = hashlib.sha256()
-    async with sessions() as session:
-        artifacts = (await session.scalars(sa.select(ExecutionArtifact).order_by(ExecutionArtifact.id))).all()
-        for artifact in artifacts:
-            content = artifact.content
-            if layout == "typed":
-                from axile.server.business_facts.artifacts import resolve_artifact_content
-
-                content = await resolve_artifact_content(session, artifact, account_id=1)
-            artifact_digest.update(semantic_hash(artifact_business_evidence(artifact, content)).encode())
-        events = (await session.scalars(sa.select(ExecutionEvent).order_by(ExecutionEvent.id))).all()
-        for event in events:
-            details = event.details
-            if layout == "typed":
-                from axile.server.business_facts.artifacts import resolve_event_details
-
-                details = await resolve_event_details(session, event, account_id=1)
-            event_digest.update(semantic_hash(event_business_evidence(event, details)).encode())
-    return {"artifacts": artifact_digest.hexdigest(), "events": event_digest.hexdigest()}
 
 
 def source_manifest(checkout: Path) -> dict[str, str]:
@@ -891,7 +770,7 @@ def _run_writes(items: list[dict], sessions, path: Path, scope: str) -> tuple[di
     """Measure the unchanged lifecycle transaction sequence for every fixture row."""
     from axile.executor.algorithms.utils.clock import get_default_clock
 
-    phases = {name: [] for name in ("target", "pre_order_audit", "post_order_audit", "terminal", "complete")}
+    phases = {name: [] for name in ("target", "input", "assets", "terminal", "complete")}
     wal_peak = 0
     for item in items:
         fixed_us = _timestamp_us(item["created_at"])
@@ -912,8 +791,8 @@ def _write_fixture_row(item: dict, sessions, scope: str, phases: dict) -> None:
     if scope == "lifecycle":
         for phase, action in (
             ("target", lambda: asyncio.run(_write_target(item, sessions))),
-            ("pre_order_audit", lambda: write_lifecycle_audit(item, before=True)),
-            ("post_order_audit", lambda: write_lifecycle_audit(item, before=False)),
+            ("input", lambda: write_input(item)),
+            ("assets", lambda: write_assets(item)),
         ):
             phase_start = time.perf_counter()
             action()
@@ -935,7 +814,7 @@ def _write_fixture_row(item: dict, sessions, scope: str, phases: dict) -> None:
 
 
 def _verify_lifecycle_counts(connection: sqlite3.Connection, records: int) -> None:
-    for table, count in (("execution_artifact", 7), ("execution_event", 4), ("target_weight_snapshot", 1)):
+    for table, count in (("execution_artifact", 0), ("execution_event", 0), ("target_weight_snapshot", 1)):
         actual = connection.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
         if actual != records * count:
             raise AssertionError(f"lifecycle persistence incomplete: {table}")
@@ -954,10 +833,8 @@ def writer_connections(items: list[dict], path: Path, layout: str):
     import sqlalchemy as sa
     from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-    from axile.server import execution_audit
-
     # Only historical SQLAlchemy checkouts reach this branch.
-    from axile.server.db.models import ExecuteRecord, ExecutionArtifact, ExecutionEvent, TargetWeightSnapshot
+    from axile.server.db.models import ExecuteRecord, TargetWeightSnapshot
 
     engine = create_async_engine(f"sqlite+aiosqlite:///{path}")
     db.register_sqlite_concurrency_pragmas(engine)
@@ -972,14 +849,13 @@ def writer_connections(items: list[dict], path: Path, layout: str):
     def committed(_connection):
         commits["all"] += 1
 
-    timestamp_models = (ExecuteRecord, ExecutionArtifact, ExecutionEvent, TargetWeightSnapshot)
+    timestamp_models = (ExecuteRecord, TargetWeightSnapshot)
     for model in timestamp_models:
         sa.event.listen(model, "before_insert", fixed_created)
     sa.event.listen(
         engine.sync_engine, "connect", lambda connection, _record: settings.append(sqlite_settings(connection))
     )
     sa.event.listen(engine.sync_engine, "commit", committed)
-    execution_audit.SessionLocal = sessions
     if layout == "typed":
         from axile.server.execution import input_persistence
 
@@ -1055,9 +931,6 @@ def run_measurement(args) -> dict:
             if args.scope == "lifecycle":
                 _verify_lifecycle_counts(monitor, len(items))
             evidence_hash = asyncio.run(_verify_records(sessions, items, args.layout))
-            lifecycle_hashes = (
-                asyncio.run(_lifecycle_hashes(sessions, args.layout)) if args.scope == "lifecycle" else None
-            )
     if source_hash(checkout) != frozen_source_hash:
         raise RuntimeError("writer sources changed during measurement; results were not accepted")
     if source_identity(checkout, args.expected_commit, allow_dirty_smoke=args.allow_dirty_smoke) != identity:
@@ -1106,7 +979,6 @@ def run_measurement(args) -> dict:
         / len(items),
         "cold_evidence_sha256": evidence_hash,
         "analysis_fact_hashes": analysis_hashes,
-        "lifecycle_semantic_hashes": lifecycle_hashes,
         "artifact_storage_schema_versions": artifact_versions,
         "boundaries": [
             "synthetic success-only records; channel-specific and failed/malformed history tested separately",

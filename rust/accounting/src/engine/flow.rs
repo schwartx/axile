@@ -2,6 +2,7 @@
 use super::*;
 use crate::control::{Admission, ControlSession};
 
+#[axile_trace::trace_impl(MAP_5)]
 impl Resident {
     pub fn operation_key(
         &self,
@@ -39,6 +40,7 @@ impl Resident {
             }
         }
     }
+    #[record(crate::engine::trace)]
     pub fn authorize_command(
         &self,
         run: &str,
@@ -203,6 +205,7 @@ impl Resident {
             _ => unreachable!(),
         }
     }
+    #[record(crate::engine::trace)]
     pub fn advance(&mut self, run: &str, now: f64, wall: i64) -> LedgerResult<Batch> {
         let mut batch = self.with_driver(run, |driver, book| driver.advance(book, now))?;
         let id = self.driver(run)?.control.clone();

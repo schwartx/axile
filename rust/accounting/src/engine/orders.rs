@@ -21,6 +21,7 @@ fn repair_fill(key: &Key, order: &Order) -> Option<Action> {
     }
 }
 
+#[derive(axile_trace::TraceVariant)]
 pub enum Intent {
     Submit(QuoteRequest),
     Cancel(u64),
@@ -37,7 +38,6 @@ pub struct Submission {
     pub side: Option<&'static str>,
     pub reduce_only: bool,
     pub parent: Option<(String, f64)>,
-    pub decision: Option<crate::futures::CloseDecision>,
     pub handle: u64,
     pub intent: u64,
 }
@@ -106,6 +106,7 @@ impl Driver {
     }
 }
 
+#[axile_trace::trace_impl(MAP_2, ticket)]
 impl Resident {
     pub(crate) fn replacement_basis(&self, symbol: &str) -> Option<(String, f64)> {
         self.session
@@ -320,6 +321,7 @@ impl Resident {
         wake
     }
 
+    #[record(crate::engine::trace)]
     pub fn request(
         &mut self,
         run: &str,
@@ -587,6 +589,7 @@ fn chunks(qty: f64, (minimum, maximum): (Option<u64>, Option<u64>)) -> Result<Ve
     Ok(out)
 }
 
+#[axile_trace::trace_impl(MAP_3, aligned, left, total, handle, ticket, missing)]
 impl Job {
     fn split(
         &self,
@@ -647,7 +650,7 @@ impl Job {
             return Ok(pieces);
         }
         // 所有原单共享同一批今昨仓，先按总可补量规划一次，再按原单额度切分。
-        let mut decision = if closing && self.rules.offset {
+        let decision = if closing && self.rules.offset {
             let p = self
                 .rules
                 .close
@@ -660,8 +663,8 @@ impl Job {
         } else {
             None
         };
-        let mut legs = match &decision {
-            Some(close) => close.3.clone(),
+        let mut legs = match decision {
+            Some(close) => close.3,
             None => vec![(total, if closing { "close" } else { "open" })],
         };
         for (parent, mut amount) in limits {
@@ -701,7 +704,6 @@ impl Job {
                         side,
                         reduce_only: closing && self.rules.dual,
                         parent: parent.clone(),
-                        decision: decision.take(),
                         intent: op.ticket,
                         handle,
                     });

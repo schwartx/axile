@@ -1,7 +1,7 @@
 //! One writer per ring, one synchronous execution per record.
 mod ring;
 mod wire;
-pub use axile_trace_macros::trace_module;
+pub use axile_trace_macros::{trace_impl, trace_module, TraceVariant};
 pub use ring::Reader;
 use ring::{Ring, MAX};
 use std::{
@@ -11,7 +11,7 @@ use std::{
     rc::Rc,
     sync::atomic::{AtomicU64, Ordering::Relaxed},
 };
-pub use wire::{decode, MAGIC};
+pub use wire::{decode, visit, MAGIC};
 
 /// Reject duplicate module numbers in the build's manifest.
 #[macro_export]
@@ -221,4 +221,8 @@ pub fn value(id: u32, v: &(impl wire::Scalar + ?Sized)) {
             }
         }
     });
+}
+
+pub fn full() -> bool {
+    active(|row| row.truncated).unwrap_or(true)
 }

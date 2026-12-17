@@ -73,10 +73,6 @@ pub struct Decision {
     pub family: Option<&'static str>,
     pub error: Option<String>,
     pub confirmation: bool,
-    pub event: &'static str,
-    pub severity: &'static str,
-    pub audit_family: &'static str,
-    pub audit_code: String,
 }
 
 pub fn decision<O, T>(
@@ -96,31 +92,15 @@ pub fn decision<O, T>(
         _ => None,
     };
     let skipped = row.1 == "NOOP";
-    let (severity, default_family) = match row.1 {
-        "SUCCEEDED" | "NOOP" => ("SUCCESS", "EXECUTION_STRATEGY"),
-        "BLOCKED" => ("WARNING", "ACCOUNT_STATE"),
-        "PARTIAL" => ("WARNING", "SYSTEM"),
-        _ => ("ERROR", "SYSTEM"),
+    let default_family = match row.1 {
+        "SUCCEEDED" | "NOOP" => "EXECUTION_STRATEGY",
+        "BLOCKED" => "ACCOUNT_STATE",
+        _ => "SYSTEM",
     };
     let confirmation = skipped && sizing.is_none() && row.2 .4 == Some(true);
-    let audit_code = code.map(str::to_owned).unwrap_or_else(|| {
-        if skipped {
-            sizing.unwrap_or_else(|| "COMMON.SYMBOL_SKIPPED".into())
-        } else {
-            "COMMON.SYMBOL_DECISION_MADE".into()
-        }
-    });
     Decision {
         family: family.or_else(|| code.map(|_| default_family)),
         confirmation,
-        audit_code,
-        severity,
-        audit_family: family.unwrap_or(default_family),
-        event: if skipped {
-            "symbol_skipped"
-        } else {
-            "symbol_decision_made"
-        },
         error: row
             .3
             .as_ref()

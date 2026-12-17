@@ -281,12 +281,11 @@ fn pending_order_terminals(
     // 已核对的组只有出现核对后的柜台终态才可能通过末尾的 HAVING。
     let mut statement = connection.prepare(
         "WITH checked AS (
-            SELECT execution_id,symbol,max(id) AS id FROM execution_event
-            WHERE account_id=?1 AND event_type='ORDER_POSITION_RECONCILED' GROUP BY execution_id,symbol
+            SELECT execution_id,symbol,max(id) AS id FROM order_recovery_history
+            WHERE account_id=?1 AND kind='reconciled' GROUP BY execution_id,symbol
         ), last_exchange AS (
-            SELECT execution_id,symbol,max(id) AS id FROM execution_event
-            WHERE account_id=?1 AND event_type='ORDER_TERMINAL'
-              AND reason_family='EXCHANGE' AND status='SUCCESS'
+            SELECT execution_id,symbol,max(id) AS id FROM order_recovery_history
+            WHERE account_id=?1 AND kind='terminal'
               AND json_type(details,'$.order.terminal_status')='text'
             GROUP BY execution_id,symbol
         ), settled AS MATERIALIZED (
@@ -294,8 +293,8 @@ fn pending_order_terminals(
             LEFT JOIN last_exchange t USING(execution_id,symbol)
             WHERE t.id IS NULL OR t.id<=c.id
         ), events AS MATERIALIZED (
-            SELECT id,execution_id,algorithm,symbol,details FROM execution_event
-            WHERE account_id=?1 AND event_type='POSITION_CHECKPOINT'
+            SELECT id,execution_id,algorithm,symbol,details FROM order_recovery_history
+            WHERE account_id=?1 AND kind='checkpoint'
         ), checkpoints AS (
             SELECT id,execution_id,symbol,json_extract(details,'$.start_volume') AS start_volume,
                    row_number() OVER (PARTITION BY execution_id,symbol ORDER BY id DESC) AS rank
@@ -327,11 +326,10 @@ fn pending_order_terminals(
                    json_extract(details,'$.order.filled_volume') AS filled,
                    row_number() OVER (PARTITION BY execution_id,symbol,order_id
                        ORDER BY json_extract(details,'$.order.filled_volume') DESC,id) AS rank
-            FROM execution_event WHERE account_id=?1 AND event_type='ORDER_TERMINAL'
-              AND reason_family='EXCHANGE' AND status='SUCCESS'
+            FROM order_recovery_history WHERE account_id=?1 AND kind='terminal'
               AND json_type(details,'$.order.terminal_status')='text'
               AND NOT EXISTS (SELECT 1 FROM settled z
-                              WHERE z.execution_id=execution_event.execution_id AND z.symbol=execution_event.symbol)
+                              WHERE z.execution_id=order_recovery_history.execution_id AND z.symbol=order_recovery_history.symbol)
         ), candidates AS (
             SELECT execution_id,symbol,order_id,algorithm FROM current_orders
             UNION
@@ -341,8 +339,8 @@ fn pending_order_terminals(
                   AND t.symbol=r.symbol AND t.order_id=r.order_id AND t.filled>r.filled_volume
             )
             UNION
-            SELECT p.execution_id,p.symbol,p.order_id,p.algorithm FROM execution_event p
-            WHERE p.account_id=?1 AND p.event_type='ORDER_TERMINAL_PENDING'
+            SELECT p.execution_id,p.symbol,p.order_id,p.algorithm FROM order_recovery_history p
+            WHERE p.account_id=?1 AND p.kind='pending'
               AND NOT EXISTS (SELECT 1 FROM settled z WHERE z.execution_id=p.execution_id AND z.symbol=p.symbol)
               AND NOT EXISTS (
                   SELECT 1 FROM events e JOIN json_each(e.details,'$.orders') o
@@ -458,9 +456,9 @@ fn pending_positions(connection: &Connection, account_id: i64) -> Result<Value, 
                     WHERE i.account_id=?1 AND a.artifact_type='POSITION_CONFIRMATION'
                       AND p.type IN ('integer','real')
                     UNION ALL
-                    SELECT symbol,json_extract(details,'$.expected_volume'),0,ts_persisted_us,0,id
-                    FROM execution_event WHERE account_id=?1
-                      AND event_type IN ('POSITION_CHECKPOINT','ORDER_POSITION_RECONCILED')
+                    SELECT symbol,json_extract(details,'$.expected_volume'),0,occurred_at_us,0,id
+                    FROM order_recovery_history WHERE account_id=?1
+                      AND kind IN ('checkpoint','reconciled')
                       AND json_type(details,'$.expected_volume') IN ('integer','real')
                 ), latest AS (
                     SELECT *,row_number() OVER (

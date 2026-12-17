@@ -4,15 +4,10 @@
 Notes
 -----
 主服务中的镜像与 registry 同处一个 ASGI 进程。账户 worker 的真实阶段经既有
-监控 IPC 采样后合入此镜像；审计事件继续保留原有持久化与广播入口。任务终态
+监控 IPC 采样后合入此镜像。任务终态
 由主服务生命周期结算，worker 的进度采样不能释放运行槽位。
 
 多 ASGI 进程部署仍不受支持，镜像与 registry 均为主服务进程内状态。
-
-线程安全：事件可能经 ``append_execution_event_sync`` 在**独立线程 + 独立事件
-循环**上产生（见 :func:`axile.server.execution_audit._run_coroutine_sync`），故
-:meth:`publish` 只做「加锁更新进度镜像 + ``call_soon_threadsafe`` 回投主循环」，
-真正向订阅者队列投递发生在主循环线程内。
 """
 
 from __future__ import annotations
@@ -24,7 +19,6 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from uuid import uuid4
 
-from axile.domain.execution import ExecutionEventType
 from axile.executor.algorithms.utils.clock import clock_monotonic
 from axile.server.connection_state import ConnectionBinding
 from axile.server.db.models import now_str
@@ -39,30 +33,6 @@ STATUS_RUNNING = "running"
 STATUS_QUEUED = "queued"
 STATUS_TERMINATING = "terminating"
 _LIVE_STATUS: frozenset[str] = frozenset({STATUS_QUEUED, STATUS_RUNNING, STATUS_TERMINATING})
-_TERMINAL_STATUS: frozenset[str] = frozenset({"done", "failed", "terminated"})
-
-# 事件类型 → 阶段标签；未列出者（如终止请求/确认）不推进阶段，仅作为事件转发。
-_PHASE_BY_EVENT: dict[ExecutionEventType, str] = {
-    ExecutionEventType.EXECUTION_STARTED: "triggered",
-    ExecutionEventType.INPUT_SNAPSHOTTED: "snapshot",
-    ExecutionEventType.TARGET_COMPUTED: "planning",
-    ExecutionEventType.SYMBOL_DECISION_MADE: "executing",
-    ExecutionEventType.SYMBOL_SKIPPED: "executing",
-    ExecutionEventType.ORDER_SUBMITTED: "executing",
-    ExecutionEventType.ORDER_ACKNOWLEDGED: "executing",
-    ExecutionEventType.ORDER_TERMINAL: "executing",
-    ExecutionEventType.EXECUTION_COMPLETED: "settling",
-}
-
-# 终态事件 → 终态状态。
-_TERMINAL_STATUS_BY_EVENT: dict[ExecutionEventType, str] = {
-    ExecutionEventType.EXECUTION_COMPLETED: "done",
-    ExecutionEventType.EXECUTION_FAILED: "failed",
-    ExecutionEventType.EXECUTION_TERMINATED: "terminated",
-}
-
-# 终态项在进度镜像中保留多久（秒）再逐出，给「刚连上」的订阅者留一小段可见窗口。
-_EVICT_DELAY_SEC = 5.0
 # 每订阅者队列容量；满了改发权威全量快照（见 _deliver）。
 _QUEUE_MAXSIZE = 256
 
@@ -113,79 +83,6 @@ class ExecutionLiveHub:
     def bind_loop(self, loop: asyncio.AbstractEventLoop) -> None:
         """绑定主事件循环（应在服务启动 lifespan 内调用）。"""
         self._loop = loop
-
-    def publish(
-        self,
-        *,
-        execution_id: str,
-        account_id: int,
-        event_type: ExecutionEventType | str,
-        kind: str | None = None,
-        symbol: str | None = None,
-        seq: int = 0,
-    ) -> None:
-        """
-        依据一条执行事件推进账户阶段并向订阅者广播.
-
-        线程安全：可从任意线程/事件循环调用（见模块 docstring）。
-
-        Parameters
-        ----------
-        execution_id : str
-            执行链路标识。
-        account_id : int
-            账户 ID。
-        event_type : ExecutionEventType | str
-            触发本次推进的事件类型。
-        kind : str | None
-            执行种类（rebalance/clear 等），用于前端文案。
-        symbol : str | None
-            事件关联品种（可空）。
-        seq : int
-            事件序号。
-        """
-        et = event_type if isinstance(event_type, ExecutionEventType) else ExecutionEventType(event_type)
-        phase = _PHASE_BY_EVENT.get(et)
-        terminal_status = _TERMINAL_STATUS_BY_EVENT.get(et)
-
-        with self._lock:
-            cur = self._progress.get(account_id)
-            if cur is None or cur.execution_id != execution_id:
-                # 新账户或换了一条执行：以本事件为起点重置。
-                eff_phase = phase or "triggered"
-                eff_status = terminal_status or STATUS_RUNNING
-            else:
-                eff_phase = _later_phase(cur.phase, phase)
-                eff_status = terminal_status or cur.status
-            prog = _Progress(
-                execution_id=execution_id,
-                account_id=account_id,
-                kind=kind if kind is not None else (cur.kind if cur else None),
-                phase=eff_phase,
-                status=eff_status,
-                updated_at=now_str(),
-                pending_execution_id=None if cur is None else cur.pending_execution_id,
-                pending_kind=None if cur is None else cur.pending_kind,
-            )
-            # 上一张票的迟到终态仍可广播，但不能覆盖下一张票的权威镜像。
-            if terminal_status is None or cur is None or cur.execution_id == execution_id:
-                self._progress[account_id] = prog
-            self._broadcast_locked(
-                {
-                    "type": "event",
-                    "account_id": account_id,
-                    "execution_id": execution_id,
-                    "kind": prog.kind,
-                    "phase": prog.phase,
-                    "status": prog.status,
-                    "event_type": et.value,
-                    "symbol": symbol,
-                    "seq": seq,
-                    "ts": prog.updated_at,
-                }
-            )
-        if terminal_status is not None:
-            self._schedule_evict(account_id, execution_id)
 
     def publish_slots(
         self,
@@ -380,18 +277,6 @@ class ExecutionLiveHub:
                 while not queue.empty():
                     queue.get_nowait()
                 queue.put_nowait(self.snapshot_envelope())
-
-    def _schedule_evict(self, account_id: int, execution_id: str) -> None:
-        loop = self._loop
-        if loop is None:
-            return
-        loop.call_soon_threadsafe(lambda: loop.call_later(_EVICT_DELAY_SEC, self._evict, account_id, execution_id))
-
-    def _evict(self, account_id: int, execution_id: str) -> None:
-        with self._lock:
-            cur = self._progress.get(account_id)
-            if cur is not None and cur.execution_id == execution_id:
-                del self._progress[account_id]
 
 
 def consume_worker_progress(frame: dict[str, object] | None) -> None:

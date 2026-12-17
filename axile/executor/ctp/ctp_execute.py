@@ -121,7 +121,6 @@ from axile.executor.order_insert_rejects import (
 )
 from axile.executor.order_submission_context import get_order_submission_context, validate_order_submission
 from axile.executor.order_submissions import OrderSubmissionRecorder
-from axile.executor.order_terminal_audit import OrderTerminalAudit
 from axile.executor.order_volume_limits import (
     effective_max_order_volume,
     ensure_order_volume_allowed,
@@ -323,7 +322,6 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
         self._md_login = _Stage(threading.Event())
         super().__init__(channel_type)
         self._valuation = EquityBasis(self.account_orders)
-        self._terminal_audit = OrderTerminalAudit(self.logger, channel_type, self.account_orders)
         self.account_config = account_config
         if account_config is not None:
             self._initialize_connection(account_config)
@@ -467,8 +465,8 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
                 validate_order_submission()
                 if not self.ledger.submit((symbol, order_id), req.VolumeTotalOriginal):
                     raise CtpRequestError("原委托不属于本轮或未核清、补单额度不足或报单编号重复，禁止下单")
-                self._terminal_audit.register(
-                    order_id, self.get_active_execution_runtime(), get_order_submission_context(), symbol=symbol
+                self.account_orders.register_terminal(
+                    symbol, order_id, get_order_submission_context() or self.execution_context
                 )
             if name in {"ReqExecOrderInsert", "ReqOptionSelfCloseInsert"}:
                 self.ledger.invalidate()
@@ -513,7 +511,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
             order_id=stable_order_id(self._trading_day, front_id, session_id, str(req.OrderRef)),
             request_id=rid,
             execution_id=getattr(guard, "execution_id", None)
-            or cast(str | None, self.audit_context.get("execution_id")),
+            or cast(str | None, self.execution_context.get("execution_id")),
             source=source,
             operation="cancel_order" if name == "ReqOrderAction" else "place_order",
             send_scope=send_scope,
@@ -1306,7 +1304,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
         context = get_order_submission_context() or {}
         bound = context.get("execution_id")
         try:
-            self.ledger.require_order_session(bound or self.audit_context.get("execution_id"), bool(bound))
+            self.ledger.require_order_session(bound or self.execution_context.get("execution_id"), bool(bound))
         except ValueError as exc:
             raise CtpRequestError(f"CTP {exc}") from exc
         except RuntimeError as exc:
@@ -1845,7 +1843,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
         """读取虚拟交易所当前资金和持仓观测。"""
         if positions == "local":
             return self.read_execution_assets(self.account_execution_id or self.ledger.execution, refresh_cash=True)
-        if self.audit_context.get("execution_id") and self.audit_context.get("trigger_source") in {
+        if self.execution_context.get("execution_id") and self.execution_context.get("trigger_source") in {
             "portfolio_calculation",
             "empty_positions",
         }:
@@ -3079,7 +3077,6 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
             )
         connection_monitor(self).close()
         self._instrument_provider.close()
-        self._terminal_audit.close()
         self._monitoring = False
         self._fail_waiters(ConnectionError("CTPExecutor 已关闭"))
         for name in ("_market_api", "_trader_api"):

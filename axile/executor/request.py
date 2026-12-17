@@ -318,7 +318,6 @@ def parse_request(input_dict: dict[str, object], channel_type: TradeChannel | No
         portfolio_closed_symbols=data.get("portfolio_closed_symbols"),
         pending_order_terminals=data.get("pending_order_terminals"),
         pending_positions=data.get("pending_positions"),
-        audit=data.get("audit"),
         gm_session=data.get("gm_session"),
         server_notification=data.get("server_notification", False),
     )
@@ -392,7 +391,6 @@ def request_dict(self: StandardInput) -> dict[str, object]:
         "pending_order_terminals",
         "pending_positions",
         "server_notification",
-        "audit",
         "gm_session",
     ):
         if value := getattr(self, name):

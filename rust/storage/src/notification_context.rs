@@ -24,13 +24,13 @@ pub(crate) fn build(request: &Value) -> Result<Value, AnalysisError> {
                 "invalid execution notification result",
             )
         })?;
-    let audit = &inputs["audit"];
+    let origin = request.get("execution").unwrap_or(&inputs["audit"]);
     for (key, source) in [
         ("id", "execution_id"),
         ("kind", "execution_kind"),
         ("trigger_source", "trigger_source"),
     ] {
-        context["execution"][key] = audit[source]
+        context["execution"][key] = origin[source]
             .as_str()
             .map_or(Value::Null, |value| json!(value));
     }

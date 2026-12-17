@@ -50,11 +50,27 @@ pub fn order_execution_links(path: &str, request: &Value) -> Result<Value, Analy
     let connection = storage_connection::open_reader(Path::new(path))?;
     let mut statement = connection
         .prepare(
-            "SELECT symbol,order_id,execution_id FROM execution_event WHERE id IN (
-             SELECT max(id) FROM execution_event WHERE account_id=?1 AND (symbol,order_id) IN (
-                 SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]') FROM json_each(?2)
-             ) GROUP BY symbol,order_id
-         ) ORDER BY id DESC",
+            "WITH wanted(symbol,order_id) AS (
+                SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]') FROM json_each(?2)
+             ), links(symbol,order_id,execution_id,observed,id) AS (
+                SELECT symbol,order_id,execution_id,ts_persisted_us,id FROM execution_event
+                WHERE account_id=?1 AND (symbol,order_id) IN wanted
+                UNION ALL
+                SELECT symbol,order_id,execution_id,occurred_at_us,id FROM order_recovery
+                WHERE account_id=?1 AND (symbol,order_id) IN wanted
+                UNION ALL
+                SELECT r.symbol,json_extract(o.value,'$.order_id'),r.execution_id,r.occurred_at_us,r.id
+                FROM order_recovery r JOIN json_each(r.details,'$.orders') o
+                WHERE r.account_id=?1 AND r.kind='checkpoint' AND r.order_id IS NULL
+                  AND (r.symbol,json_extract(o.value,'$.order_id')) IN wanted
+                UNION ALL
+                SELECT json_extract(data,'$.symbol'),json_extract(data,'$.order_id'),
+                       json_extract(data,'$.execution_id'),occurred_at_us,rowid FROM order_submission
+                WHERE account_id=?1 AND json_type(data,'$.execution_id')='text'
+                  AND (json_extract(data,'$.symbol'),json_extract(data,'$.order_id')) IN wanted
+             ), ranked AS (
+                SELECT *,row_number() OVER (PARTITION BY symbol,order_id ORDER BY observed DESC,id DESC) AS rank FROM links
+             ) SELECT symbol,order_id,execution_id FROM ranked WHERE rank=1 ORDER BY id DESC",
         )
         .map_err(database)?;
     let rows = statement

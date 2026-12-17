@@ -13,6 +13,7 @@ from axile.server.db.models import now_str
 from axile.server.execution.intents import (
     IntentNotRunnable,
     IntentSnapshot,
+    ensure_memory_from_intent,
     load_active_intents,
     mark_intent_finished,
     sync_account_live,
@@ -151,9 +152,7 @@ async def recover_intents_on_startup() -> None:
                 error="账户不存在",
             )
             continue
-        from axile.server.execution.intents import _ensure_memory_queued
-
-        _ensure_memory_queued(account, intent)
+        ensure_memory_from_intent(intent, status=ExecutionTaskStatus.QUEUED)
         accounts.add(intent.account_id)
         sync_account_live(intent.account_id)
     for account_id in accounts:

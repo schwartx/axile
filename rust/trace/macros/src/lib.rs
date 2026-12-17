@@ -20,6 +20,7 @@ pub fn trace_module(args: TokenStream, input: TokenStream) -> TokenStream {
         }
     };
     let mut gen = Gen {
+        locals: vec![],
         sites: vec![],
         module_id,
         name: String::new(),
@@ -45,6 +46,7 @@ pub fn trace_module(args: TokenStream, input: TokenStream) -> TokenStream {
     quote!(#module).into()
 }
 struct Gen {
+    locals: Vec<syn::Ident>,
     module_id: u16,
     sites: Vec<proc_macro2::TokenStream>,
     name: String,
@@ -53,6 +55,7 @@ impl Gen {
     fn site(&mut self, span: Span, kind: &str) -> u32 {
         let id = (u32::from(self.module_id) << 16) | (self.sites.len() as u32 + 5);
         let name = &self.name;
+        let kind = kind.replace(['\t', '\n', '\r'], " ");
         self.sites.push(quote_spanned!(span=>concat!(#id,"\t",file!(),":",line!(),":",column!(),"\t",module_path!(),"::",#name,"\t",#kind,"\n")));
         id
     }
@@ -102,9 +105,53 @@ impl Gen {
         let guard = syn::Ident::new("__trace_guard", Span::mixed_site());
         b.stmts
             .insert(0, parse_quote!(let #guard=::axile_trace::enter(#id);));
+        if let Some(i) = attrs.iter().position(|a| a.path().is_ident("record")) {
+            let attr = attrs.remove(i);
+            let path = match attr.parse_args::<syn::Path>() {
+                Ok(p) => p,
+                Err(e) => {
+                    let e = e.into_compile_error();
+                    b.stmts.insert(0, parse_quote!(#e;));
+                    return;
+                }
+            };
+            let mut inputs = vec![];
+            for arg in &sig.inputs {
+                if let syn::FnArg::Typed(t) = arg {
+                    if let syn::Pat::Ident(p) = &*t.pat {
+                        let a = &p.ident;
+                        inputs.push(quote!(#path::Capture::capture(&#a,stringify!(#a));));
+                    }
+                }
+            }
+            let out = &sig.output;
+            *b = parse_quote!({#path::record(|| {#(#inputs)* let result=(|| #out #b)(); #path::Capture::capture(&result,"result"); result})});
+        }
     }
 }
 impl VisitMut for Gen {
+    fn visit_block_mut(&mut self, block: &mut Block) {
+        visit_mut::visit_block_mut(self, block);
+        if self.locals.is_empty() {
+            return;
+        }
+        for i in (0..block.stmts.len()).rev() {
+            let syn::Stmt::Local(local) = &block.stmts[i] else {
+                continue;
+            };
+            let syn::Pat::Ident(binding) = &local.pat else {
+                continue;
+            };
+            let name = &binding.ident;
+            if local.init.is_some() && local.attrs.is_empty() && self.locals.contains(name) {
+                let site = self.site(name.span(), &format!("local {name}"));
+                block
+                    .stmts
+                    .insert(i + 1, parse_quote!(::axile_trace::value(#site, &#name);));
+            }
+        }
+    }
+
     fn visit_item_fn_mut(&mut self, f: &mut syn::ItemFn) {
         self.function(&f.sig, &mut f.block, &mut f.attrs)
     }
@@ -125,7 +172,14 @@ impl VisitMut for Gen {
             .insert(0, parse_quote!(::axile_trace::event(#yes);));
         let no = self.site(f.if_token.span, "else");
         if let Some((_, other)) = &mut f.else_branch {
-            **other = parse_quote!({::axile_trace::event(#no);#other});
+            if let syn::Expr::Block(block) = &mut **other {
+                block
+                    .block
+                    .stmts
+                    .insert(0, parse_quote!(::axile_trace::event(#no);));
+            } else {
+                **other = parse_quote!({::axile_trace::event(#no);#other});
+            }
         } else {
             f.else_branch = Some((
                 Default::default(),
@@ -136,9 +190,69 @@ impl VisitMut for Gen {
     fn visit_expr_match_mut(&mut self, f: &mut syn::ExprMatch) {
         visit_mut::visit_expr_match_mut(self, f);
         for arm in &mut f.arms {
-            let id = self.site(arm.fat_arrow_token.spans[0], "match");
+            let pat = &arm.pat;
+            let id = self.site(
+                arm.fat_arrow_token.spans[0],
+                &format!("match {}", quote!(#pat)),
+            );
             let body = &arm.body;
             arm.body = parse_quote!({::axile_trace::event(#id);#body});
         }
     }
+}
+
+/// Instrument an existing impl without moving its methods into another module.
+#[proc_macro_attribute]
+pub fn trace_impl(args: TokenStream, input: TokenStream) -> TokenStream {
+    let args = syn::parse_macro_input!(args with syn::punctuated::Punctuated::<syn::Ident,syn::Token![,]>::parse_terminated);
+    let mut item = syn::parse_macro_input!(input as syn::ItemImpl);
+    let mut args = args.into_iter();
+    let Some(map) = args.next() else {
+        return syn::Error::new_spanned(item, "expected MAP_<id>")
+            .into_compile_error()
+            .into();
+    };
+    let Some(module_id) = map
+        .to_string()
+        .rsplit('_')
+        .next()
+        .and_then(|s| s.parse::<u16>().ok())
+    else {
+        return syn::Error::new_spanned(map, "expected MAP_<id>")
+            .into_compile_error()
+            .into();
+    };
+    let mut gen = Gen {
+        module_id,
+        sites: vec![],
+        name: String::new(),
+        locals: args.collect(),
+    };
+    gen.visit_item_impl_mut(&mut item);
+    let sites = gen.sites;
+    if sites.len() > 65531 {
+        return syn::Error::new_spanned(map, "too many sites")
+            .into_compile_error()
+            .into();
+    }
+    quote!(#item pub(super) const #map:&str=concat!(#(#sites),*);).into()
+}
+
+#[proc_macro_derive(TraceVariant)]
+pub fn variant(input: TokenStream) -> TokenStream {
+    let item = syn::parse_macro_input!(input as syn::ItemEnum);
+    let name = item.ident;
+    let arms = item.variants.iter().map(|v| {
+        let id = &v.ident;
+        let docs: Vec<_> = v
+            .attrs
+            .iter()
+            .filter_map(|a| match &a.meta {
+                syn::Meta::NameValue(m) if m.path.is_ident("doc") => Some(&m.value),
+                _ => None,
+            })
+            .collect();
+        quote!(Self::#id{..}=>(stringify!(#id),concat!(#(#docs),*)))
+    });
+    quote!(impl #name { pub(crate) fn trace_variant(&self)->(&'static str,&'static str) {match self {#(#arms),*}} }).into()
 }

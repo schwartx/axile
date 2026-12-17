@@ -11,6 +11,7 @@ crate-type = ["rlib", "cdylib"]
 python = ["dep:pyo3", "dep:serde_json", "dep:zstd"]
 
 [dependencies]
+axile-trace = { path = "../trace" }
 axile-accounting = { path = "../accounting" }
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }

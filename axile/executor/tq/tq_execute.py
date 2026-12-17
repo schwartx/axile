@@ -33,7 +33,6 @@ from axile.executor.models.execution_result import (
     TargetSizingStatus,
 )
 from axile.executor.order_submission_context import get_order_submission_context, get_order_submission_validator
-from axile.executor.order_terminal_audit import OrderTerminalAudit
 from axile.executor.order_volume_limits import user_max_single_order_size
 from axile.executor.pricing import Pricing
 from axile.executor.quota import AccountControlBlockedError, dispatch
@@ -201,7 +200,6 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
     def _initialize_connection(self, account_config: AccountConfig) -> None:
         if not isinstance(account_config, TQAccountConfig):
             raise TypeError("TQExecutor requires TQAccountConfig")
-        self._terminal_audit = OrderTerminalAudit(self.logger, TradeChannel("tq"), self.account_orders)
         connection_monitor(self).step("api_connection", "running")
         runtime = TQRuntime(lambda: self._build_api(account_config), connection=connection_monitor(self))
         runtime.add_listener(self._on_runtime_event)
@@ -598,8 +596,7 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
             raise ValueError(f"TqSdk 不支持开平标志: {offset_flag}")
 
         order_id = uuid4().hex
-        execution_runtime = self.get_active_execution_runtime()
-        audit_context = get_order_submission_context()
+        execution_context = get_order_submission_context() or self.execution_context
         validate = get_order_submission_validator()
 
         def submit(api: object) -> TQTradingTimeCheck | dict[str, object]:
@@ -622,7 +619,7 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
                 def send():
                     if validate is not None:
                         validate()
-                    self._terminal_audit.register(order_id, execution_runtime, audit_context, symbol=symbol)
+                    self.account_orders.register_terminal(symbol, order_id, execution_context)
                     return insert_order(**arguments)
 
                 native_order = replay.command(self, receipt, command_id, "place_order", arguments, send)
@@ -939,7 +936,6 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
         if self._closed:
             return
         self._closed = True
-        self._terminal_audit.close()
         self._instrument_provider.close()
         if self._runtime is not None:
             self._runtime.close()

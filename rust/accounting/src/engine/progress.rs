@@ -86,6 +86,7 @@ impl Sweep {
     }
 }
 
+#[axile_trace::trace_impl(MAP_4)]
 impl Driver {
     fn load_plans(
         &mut self,

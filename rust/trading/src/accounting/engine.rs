@@ -132,27 +132,6 @@ impl ReportRow {
         fields.set_item("memory", memory)?;
         model.getattr("AlgorithmResult")?.call((), Some(&fields))
     }
-
-    fn audit<'py>(
-        &self,
-        py: Python<'py>,
-        algorithm: &str,
-    ) -> PyResult<(&str, &str, &str, &str, Bound<'py, PyDict>)> {
-        let (symbol, state, (_, target, ..), _, orders, _) = &self.row;
-        let facts = PyDict::new(py);
-        facts.set_item("symbol", symbol)?;
-        facts.set_item("algorithm", algorithm)?;
-        facts.set_item("status", *state)?;
-        facts.set_item("target_volume", target)?;
-        facts.set_item("orders_count", orders.len())?;
-        let details = PyDict::new(py);
-        details.set_item("decision", facts)?;
-        let d = &self.decision;
-        if let Some(error) = d.error.as_ref().filter(|e| !e.is_empty()) {
-            details.set_item("error", error)?;
-        }
-        Ok((d.event, d.severity, d.audit_family, &d.audit_code, details))
-    }
 }
 pub(super) type Report = (
     Vec<ReportRow>,
@@ -367,14 +346,6 @@ impl PyCommand {
     fn intent(&self) -> Option<u64> {
         if let Action::Submit(s) = &self.0.action {
             Some(s.intent)
-        } else {
-            None
-        }
-    }
-    #[getter]
-    fn close_decision(&self) -> Option<axile_accounting::futures::CloseDecision> {
-        if let Action::Submit(s) = &self.0.action {
-            s.decision.clone()
         } else {
             None
         }

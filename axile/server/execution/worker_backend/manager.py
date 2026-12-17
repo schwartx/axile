@@ -1396,7 +1396,7 @@ class WorkerBackendManager:
         *,
         account: AccountContext,
         standard_input_dict: dict[str, object],
-        audit_input: dict[str, object],
+        execution_input: dict[str, object],
         execution_id: str | None,
         trigger_source: str,
         notification_snapshot: dict[str, object] | None = None,
@@ -1410,8 +1410,8 @@ class WorkerBackendManager:
             当前执行所属账户。
         standard_input_dict : dict[str, object]
             发送给 worker 的标准输入字典快照。
-        audit_input : dict[str, object]
-            预先脱敏后的审计输入。
+        execution_input : dict[str, object]
+            预先脱敏后的执行输入。
         execution_id : str | None
             当前 execution 标识。
         trigger_source : str
@@ -1435,7 +1435,7 @@ class WorkerBackendManager:
             execution_id=execution_id,
             payload={
                 "standard_input": standard_input_dict,
-                "audit_input": audit_input,
+                "execution_input": execution_input,
                 "trigger_source": trigger_source,
                 "notification_snapshot": notification_snapshot,
             },
@@ -1457,7 +1457,7 @@ class WorkerBackendManager:
         *,
         account: AccountContext,
         empty_kwargs: dict[str, object],
-        audit_input: dict[str, object],
+        execution_input: dict[str, object],
         execution_id: str,
         notification_snapshot: dict[str, object] | None = None,
     ) -> StandardOutput:
@@ -1470,8 +1470,8 @@ class WorkerBackendManager:
             当前执行所属账户。
         empty_kwargs : dict[str, object]
             清仓执行所需的参数字典。
-        audit_input : dict[str, object]
-            预先脱敏后的审计输入。
+        execution_input : dict[str, object]
+            预先脱敏后的执行输入。
         execution_id : str
             当前 execution 标识。
 
@@ -1493,7 +1493,7 @@ class WorkerBackendManager:
             execution_id=execution_id,
             payload={
                 "empty_kwargs": empty_kwargs,
-                "audit_input": audit_input,
+                "execution_input": execution_input,
                 "notification_snapshot": notification_snapshot,
             },
         )

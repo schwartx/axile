@@ -56,6 +56,17 @@ fn number(data: &mut &[u8]) -> io::Result<u64> {
 }
 /// Decode complete trace-reader output using the original build's TSV map.
 pub fn decode(data: &[u8], map: &str, mut out: impl Write) -> io::Result<()> {
+    visit(data, map, |site, text| match text {
+        Some(v) => writeln!(out, "{site}\t{v:?}"),
+        None => writeln!(out, "{site}"),
+    })
+}
+
+pub fn visit(
+    data: &[u8],
+    map: &str,
+    mut emit: impl FnMut(&str, Option<&str>) -> io::Result<()>,
+) -> io::Result<()> {
     let mut sites = HashMap::new();
     for line in map.lines() {
         let (key, label) = line.split_once('\t').ok_or_else(invalid)?;
@@ -71,15 +82,15 @@ pub fn decode(data: &[u8], map: &str, mut out: impl Write) -> io::Result<()> {
     for record in data.split_inclusive(|b| *b == 0) {
         let mut row = &record[..record.len() - 1];
         if row.is_empty() {
-            writeln!(out, "GAP")?;
+            emit("GAP", None)?;
             continue;
         }
-        writeln!(out, "context={}", number(&mut row)?)?;
+        emit(&format!("context={}", number(&mut row)?), None)?;
         let mut status = "END";
         while !row.is_empty() {
             let token = u32::try_from(number(&mut row)?).map_err(|_| invalid())?;
             match token {
-                TRUNCATED => writeln!(out, "TRUNCATED")?,
+                TRUNCATED => emit("TRUNCATED", None)?,
                 PANIC => status = "PANIC",
                 _ => {
                     let id = if token == UNWIND || token == FIELD {
@@ -95,21 +106,20 @@ pub fn decode(data: &[u8], map: &str, mut out: impl Write) -> io::Result<()> {
                         let (text, rest) = row.split_at_checked(len).ok_or_else(invalid)?;
                         let bytes: Vec<_> =
                             text.iter().map(|&x| if x == 255 { 0 } else { x }).collect();
-                        writeln!(
-                            out,
-                            "{site}\t{:?}",
-                            std::str::from_utf8(&bytes).map_err(|_| invalid())?
+                        emit(
+                            site,
+                            Some(std::str::from_utf8(&bytes).map_err(|_| invalid())?),
                         )?;
                         row = rest;
                     } else if token == UNWIND {
-                        writeln!(out, "UNWIND\t{site}")?
+                        emit(&format!("UNWIND\t{site}"), None)?
                     } else {
-                        writeln!(out, "{site}")?
+                        emit(site, None)?
                     }
                 }
             }
         }
-        writeln!(out, "{status}")?;
+        emit(status, None)?;
     }
     Ok(())
 }

@@ -5,12 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from axile.common.order_param_model import OrderParamModel
-from axile.common.serialization import to_payload
-from axile.domain.execution import (
-    ExecutionEventStatus,
-    ExecutionEventType,
-    ExecutionReasonFamily,
-)
+from axile.executor import order_recovery
 from axile.executor.algorithms.core.base import resolve_algorithm
 from axile.executor.algorithms.core.context import ExecutionError
 from axile.executor.algorithms.exceptions import execution_error_message
@@ -19,32 +14,22 @@ from axile.executor.execution_pump import Strategy
 from axile.executor.execution_runtime import ExecutionRuntime
 from axile.executor.execution_venue import ExecutionVenue, answer
 from axile.executor.models.execution_result import (
-    AlgorithmResult,
     ExecutionStatus,
     TargetSizingDecision,
 )
-from axile.executor.order_terminal_audit import order_terminal_details
 from axile.executor.order_volume_limits import user_max_single_order_size
 from axile.executor.pricing import Pricing
 from axile.executor.termination import ExecutionTerminated
 from axile.executor.termination_cleanup import termination_cleanup_scope
 from axile.server._native import _trading
-from axile.server._native._trading import AccountAssets, PriceData, ReportRow, StandardInput, StandardOutput
+from axile.server._native._trading import AccountAssets, PriceData, StandardInput, StandardOutput
 
 if TYPE_CHECKING:
     from axile.executor.abstract_executor.base import Executor
 
 
 type ObjectDict = dict[str, object]
-type AuditContext = ObjectDict
 type TradeRule = ObjectDict
-
-
-def _coerce_object_dict(value: object) -> ObjectDict:
-    """将任意字典值收敛为 `dict[str, object]`."""
-    if not isinstance(value, dict):
-        return {}
-    return {str(key): item for key, item in value.items()}
 
 
 class ExecutionEngine(ExecutionVenue):
@@ -76,7 +61,10 @@ class ExecutionEngine(ExecutionVenue):
             request=standard_input,
             deadline=self._runtime.deadline,
             prechecked=self.prechecked,
-            persist=self._runtime.audit_sink is not None and bool(self._runtime.audit_context.get("execution_id")),
+            persist=bool(
+                self._runtime.bindings.execution_context.get("execution_id")
+                and self._runtime.execution_context.get("account_id") is not None
+            ),
         )
         self._runtime.report_progress("settling")
         if unavailable:
@@ -91,8 +79,6 @@ class ExecutionEngine(ExecutionVenue):
                 row, algorithm, self.sizing.get(symbol), self.snapshot, planning_quote=self._planning_quotes.get(symbol)
             )
             results[symbol] = result
-            if symbol and self._runtime.audit_sink is not None:
-                self._emit_symbol_decision(standard_input, result, row)
         memory = self._runtime.memory
         if message:
             memory = {**memory, "message": message}
@@ -173,14 +159,13 @@ class ExecutionEngine(ExecutionVenue):
         policy = None
         if session is None:
             context = {
-                **self._runtime.audit_context,
-                **(self._build_symbol_audit_context(self._input, symbol, name) or {}),
+                **self._runtime.execution_context,
                 "symbol": symbol,
                 "algorithm": name,
             }
             if (session_context := self._input.gm_session) is not None:
                 rule["gm_session"] = session_context
-            self.audit[symbol] = context
+            self.origins[symbol] = context
             tick = self.owner.get_tick_size(symbol)
             params = self._input.get_resolved_symbol_algorithm(symbol).get("params")
             self.strategies[symbol] = Strategy(
@@ -259,33 +244,25 @@ class ExecutionEngine(ExecutionVenue):
     def _save_recovery(self, cmd: Any) -> None:
         """按原执行归属写入账本选定的终态和核对结果。"""
         execution_id, algorithm, symbol, cursor = cmd.review_origin
-        context = self._runtime.audit_context
-        origin = {
-            "symbol": symbol,
-            "intent_id": context.get("execution_id"),
-            "audit_context": {**context, "execution_id": execution_id, "algorithm": algorithm},
-        }
         if cmd.kind == "save_terminal":
             order = cmd.review_order
-            written = self._runtime.emit_audit_event(
-                event_type=ExecutionEventType.ORDER_TERMINAL,
-                status=ExecutionEventStatus.SUCCESS,
-                reason_family=ExecutionReasonFamily.EXCHANGE,
-                reason_code="COMMON.ORDER_TERMINAL",
-                order_id=order.order_id,
-                details=order_terminal_details(order),
-                **origin,
-            )
+            kind, order_id, details = "terminal", order.order_id, order_recovery.order_terminal_details(order)
         else:
             expected, fills = cmd.reviewed_fills
-            written = self._runtime.emit_audit_event(
-                event_type=ExecutionEventType.ORDER_POSITION_RECONCILED,
-                status=ExecutionEventStatus.INFO,
-                reason_family=ExecutionReasonFamily.ACCOUNT_STATE,
-                reason_code="COMMON.POSITION.UNCONFIRMED",
-                details={"expected_volume": expected, "terminal_cursor": cursor, "reviewed_fills": fills},
-                **origin,
+            kind, order_id, details = (
+                "reconciled",
+                None,
+                {"expected_volume": expected, "terminal_cursor": cursor, "reviewed_fills": fills},
             )
+        written = order_recovery.save_recovery(
+            account_id=self._runtime.execution_context.get("account_id"),
+            execution_id=execution_id,
+            algorithm=algorithm,
+            symbol=symbol,
+            kind=kind,
+            order_id=order_id,
+            details=details,
+        )
         if not written:
             raise ExecutionError("COMMON.ORDER.TERMINAL_UNCONFIRMED", "旧委托核对记录保存失败，已阻断本次下单", True)
 
@@ -320,39 +297,6 @@ class ExecutionEngine(ExecutionVenue):
 
     def _capture_reference_quotes(self, _captured_at: float, quotes: dict[str, PriceData]) -> None:
         self._reference_quotes = quotes
-
-    def _build_symbol_audit_context(
-        self,
-        standard_input: StandardInput,
-        symbol: str,
-        algorithm_name: str,
-    ) -> AuditContext | None:
-        """构造单品种执行会话的审计上下文."""
-        audit = standard_input.audit
-        if audit is None:
-            return None
-
-        symbol_audit = _coerce_object_dict(audit)
-        symbol_audit["symbol"] = symbol
-        symbol_audit["algorithm"] = algorithm_name
-        return symbol_audit
-
-    def _emit_symbol_decision(
-        self, standard_input: StandardInput, result: AlgorithmResult, decision: ReportRow
-    ) -> None:
-        """将账本选定的事件与外部审计上下文一起送交审计出口。"""
-        event, severity, family, code, details = decision.audit(result.algorithm)
-        if result.sizing is not None:
-            details["sizing"] = to_payload(result.sizing, mode="json")
-        self._runtime.emit_audit_event(
-            event_type=ExecutionEventType(event),
-            status=ExecutionEventStatus(severity),
-            reason_family=ExecutionReasonFamily(family),
-            reason_code=code,
-            symbol=result.symbol,
-            details=details,
-            audit_context=self._build_symbol_audit_context(standard_input, result.symbol, result.algorithm),
-        )
 
     def _read_result_assets(self) -> tuple[AccountAssets, str | None]:
         """收尾查询失败也保留已生成的品种与订单证据。"""

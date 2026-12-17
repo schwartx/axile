@@ -39,6 +39,7 @@ from axile.server.execution.registry import (
     try_register_target_refresh,
 )
 from axile.server.execution.scheduler import delete_job
+from axile.server.execution_trace import query as query_trace
 from axile.server.integrity import plan_executable_target
 from axile.server.native_store import native_operation
 from axile.server.repositories import get_latest_portfolio_id_by_account_id, stop_account_for_clear_positions
@@ -368,6 +369,14 @@ async def execution_detail(execution_id: str, account_id: int) -> dict[str, obje
     if record is None:
         return None
     return record["view"]
+
+
+@router.get("/executions/{execution_id}/trace", response_model=None)
+def execution_trace(
+    execution_id: str, pagination: HistoryPaginationDep, symbol: str | None = None, order_id: str | None = None
+) -> dict[str, object]:
+    """按执行、品种、订单读取决策语义及原始路径。"""
+    return query_trace(execution_id, symbol=symbol, order_id=order_id, skip=pagination.skip, limit=pagination.limit)
 
 
 @router.get("/executions/{execution_id}/events", response_model=None)

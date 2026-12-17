@@ -9,6 +9,9 @@ from datetime import UTC, datetime
 from threading import Event, RLock
 from typing import Any
 
+from loguru import logger
+
+from axile.executor import order_recovery
 from axile.executor.account_activity import ActivityAdapter
 from axile.executor.algorithms.utils.clock import clock_now_iso
 from axile.server._native._trading import AccountAssets, Order, Trade
@@ -18,20 +21,25 @@ class AccountRevisionChanged(RuntimeError):
     """查询期间账户已经更新，本次资金不能配给新持仓。"""
 
 
-def _metadata(row: tuple | None) -> dict[str, Any]:
-    if row is None:
-        return {}
-    execution, intent, parent, side, (symbol, context) = row
-    audit = deepcopy(context)
-    if execution is not None:
-        audit["execution_id"] = execution
-    return {
-        "symbol": symbol,
-        "intent_id": intent,
-        "parent_order_id": parent,
-        "position_side": side,
-        "audit_context": audit,
-    }
+def _save_terminal(order: Order, context: dict[str, Any], position_side: str | None = None) -> bool:
+    execution_id = context.get("execution_id")
+    account_id = context.get("account_id")
+    algorithm = context.get("algorithm")
+    if not execution_id or not algorithm or isinstance(account_id, bool) or not isinstance(account_id, (int, str)):
+        return False
+    try:
+        return order_recovery.save_recovery(
+            account_id=int(account_id),
+            execution_id=str(execution_id),
+            algorithm=str(algorithm),
+            symbol=order.symbol,
+            order_id=order.order_id,
+            kind="terminal",
+            details=order_recovery.order_terminal_details(order, position_side=position_side),
+        )
+    except Exception:
+        logger.exception("订单终态恢复记录写入失败 order_id={}", order.order_id)
+        return False
 
 
 class LedgerAdapter:
@@ -46,7 +54,6 @@ class LedgerAdapter:
         self.activity = ActivityAdapter(self.ledger)
         self._wake_execution = wake_execution
         self.on_change: Callable[[], None] | None = None
-        self.on_audit: Callable[[list[tuple[Order, Any]]], None] | None = None
         self.on_reconciled: Callable[[Order], None] | None = None
         self.on_order_snapshot: Callable[[list[Order]], None] | None = None
 
@@ -66,11 +73,17 @@ class LedgerAdapter:
         if (notify := self.on_change) is not None:
             notify()
 
+    def register_terminal(self, symbol: str, order_id: str, context: dict[str, object]) -> None:
+        """提交时冻结执行归属，补领早于登记到达的终态。"""
+        if context.get("execution_id") and context.get("account_id") is not None and context.get("algorithm"):
+            self.deliver(self.ledger.register_terminal((symbol, order_id), dict(context)))
+
     def deliver(self, effects: tuple[bool | None, list[tuple[Order, Any]] | None]) -> None:
-        """只交付账本已领取的审计任务和已发生的状态变化。"""
+        """只交付账本已领取的终态和已发生的状态变化。"""
         wake, tasks = effects
-        if tasks and self.on_audit is not None:
-            self.on_audit(tasks)
+        for order, context in tasks or ():
+            written = _save_terminal(order, context)
+            self.ledger.finish_delivery(order, context, written)
         if wake is not None:
             self.notify(wake)
 
@@ -211,17 +224,25 @@ class LedgerAdapter:
             "sampled_at": sampled,
         }
 
-    def claim_terminal(self, order: Order) -> tuple[str | None, dict, Order] | None:
-        """领取基于账本最新成交证据的终态审计及其原执行上下文。"""
+    def recover_terminal(self, order: Order) -> None:
+        """REST 与用户流共享领取，失败可用最新成交证据重试。"""
         claim = self.ledger.claim_terminal(order)
         if claim is None:
-            return None
+            return
         execution, metadata, terminal = claim
-        return execution, _metadata(metadata), terminal
+        committed = False
+        try:
+            if metadata is not None:
+                execution_id, _, _, side, (_, context) = metadata
+                committed = _save_terminal(terminal, {**context, "execution_id": execution_id}, side)
+        finally:
+            self.ledger.finish_terminal(
+                (terminal.symbol, terminal.order_id), execution, terminal.filled_volume, committed
+            )
 
     def remember_metadata(self, order_id: str, metadata: dict[str, Any]) -> Order | None:
-        """按品种和委托号冻结审计归属，动态上下文不经过 JSON。"""
-        context = deepcopy(metadata.get("audit_context") or {})
+        """按品种和委托号冻结执行归属，动态上下文不经过 JSON。"""
+        context = deepcopy(metadata.get("execution_context") or {})
         symbol = str(metadata.get("symbol") or "")
         return self.ledger.remember_metadata(
             (symbol, order_id),

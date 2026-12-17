@@ -8,10 +8,7 @@ from typing import Any
 import loguru
 
 from axile.domain.execution import (
-    ExecutionEventStatus,
-    ExecutionEventType,
     ExecutionKind,
-    ExecutionReasonFamily,
     ExecutionTaskStatus,
     ExecutionTerminateMode,
 )
@@ -44,7 +41,6 @@ from axile.server.execution.registry import (
     get_execution_task_state,
     update_execution_task_state,
 )
-from axile.server.execution_audit import append_execution_event
 from axile.server.repositories import get_account_snapshot
 
 type ExecutionRunner = Callable[[str], Awaitable[dict[str, Any]]]
@@ -228,7 +224,6 @@ async def _record_terminated_execution(
     account_id: int,
     execution_id: str,
     execution_kind: ExecutionKind,
-    current_state: ExecutionTaskState | None,
     requested_at: str,
     finished_at: str,
     termination: _TerminationSnapshot,
@@ -244,8 +239,6 @@ async def _record_terminated_execution(
         当前 execution 标识。
     execution_kind : ExecutionKind
         当前执行类型。
-    current_state : ExecutionTaskState | None
-        当前 execution 的内存状态快照。
     requested_at : str
         terminate 请求生效时间。
     finished_at : str
@@ -284,30 +277,6 @@ async def _record_terminated_execution(
     _mark_execution_finished(execution_id, record=record, finished_at=finished_at)
     if record["status"] != ExecutionTaskStatus.TERMINATED:
         return record
-    if current_state is not None and current_state.channel is not None and current_state.algorithm:
-        await append_execution_event(
-            execution_id=execution_id,
-            account_id=account_id,
-            channel=current_state.channel,
-            algorithm=current_state.algorithm,
-            event_type=ExecutionEventType.EXECUTION_TERMINATED,
-            status=ExecutionEventStatus.WARNING,
-            reason_family=ExecutionReasonFamily.SYSTEM,
-            reason_code="COMMON.EXECUTION_TERMINATED",
-            details={
-                "termination": {
-                    "reason": termination.reason,
-                    "mode": termination.mode,
-                    "trigger": termination.trigger,
-                    "execution_kind": execution_kind.value,
-                    "cancel_failed_order_ids": termination.cancel_failed_order_ids,
-                    "forced": termination.forced,
-                    "cancel_unconfirmed": termination.cancel_unconfirmed,
-                    "cancel_details": termination.cancel_details,
-                    "cancel_outcomes": termination.cancel_outcomes,
-                }
-            },
-        )
     # 同一条外网探测链路还会占住账户的运行位：调用方要等这里返回才走到 finally 里的
     # clear_running_execution，探测全超时的话下一次定时调仓会被判为「已在运行」而直接失败。
     # 六个服务各 5s 串行 = 最坏 30s，故在这里单独封顶；超时由内部 except 吞掉，不影响收尾。
@@ -397,7 +366,6 @@ async def _run_execution_task(
                 account_id=account_id,
                 execution_id=execution_id,
                 execution_kind=execution_kind,
-                current_state=current_state,
                 requested_at=(None if current_state is None else current_state.cancel_requested_at) or finished_at,
                 finished_at=finished_at,
                 termination=termination,

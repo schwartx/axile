@@ -25,7 +25,7 @@ pub struct Resident {
     pub session: Session,
     pub recovery: crate::execution::Recovery,
     pub channels: crate::channels::Channels,
-    pub audit: crate::channels::Audit,
+    pub delivery: crate::channels::TerminalDelivery,
 }
 
 pub type Key = (String, String);
@@ -171,7 +171,7 @@ impl Resident {
             session,
             recovery: Default::default(),
             channels: Default::default(),
-            audit: Default::default(),
+            delivery: Default::default(),
         }
     }
 
@@ -964,7 +964,7 @@ impl Resident {
     }
 
     pub fn not_sent(&mut self, key: Key) {
-        self.audit.discard(&key);
+        self.delivery.discard(&key);
         self.session.execution.owned.remove(&key);
         self.account.not_sent(key);
     }
@@ -1004,7 +1004,7 @@ impl Resident {
         if let Some((order, sampled)) = report {
             self.accept_report(order, None, false, false, None, sampled)?;
         } else {
-            self.audit_terminal(&key);
+            self.queue_terminal(&key);
         }
         Ok(delivered)
     }

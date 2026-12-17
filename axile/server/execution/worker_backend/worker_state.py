@@ -1,6 +1,6 @@
 """管理 worker 内执行器缓存与请求级运行时准备.
 
-该模块把“可跨请求复用的执行器实例”和“只能按请求重建的审计/
+该模块把“可跨请求复用的执行器实例”和“只能按请求重建的执行/
 账户控制上下文”明确拆开，避免复用连接时把上一条命令的运行时
 状态意外带入下一条命令。
 """
@@ -20,7 +20,6 @@ from axile.executor.connection_state import connection_observer_scope
 from axile.executor.termination import ExecutionSignal, ExecutionTerminationController
 from axile.server.connection_state import ConnectionBinding, ConnectionCollector
 from axile.server.db.models.account import AccountSnapshot
-from axile.server.execution.audit_sink import build_server_execution_audit_sink
 from axile.server.execution.factory import create_executor_instance, initialize_executor_instance
 from axile.server.execution.resident_connection import (
     ResidentConnectionState,
@@ -40,7 +39,7 @@ class _WorkerBackendState(ResidentConnectionState):
 
     Notes
     -----
-    这里缓存的是执行器实例及其复用判定键，不缓存请求级审计上下文
+    这里缓存的是执行器实例及其复用判定键，不缓存请求级执行上下文
     或账户控制 guard。
     """
 
@@ -152,7 +151,7 @@ def _close_executor(executor: object | None) -> None:
             close()
     except Exception:
         if finalize_error is not None:
-            logger.opt(exception=finalize_error).warning("审计收尾失败，连接释放也失败")
+            logger.opt(exception=finalize_error).warning("运行时收尾失败，连接释放也失败")
         raise
     if finalize_error is not None:
         raise finalize_error
@@ -188,14 +187,15 @@ def _prepare_executor(
     executor: object,
     account: AccountSnapshot,
     execution_id: str | None,
-    audit_context: dict[str, object],
+    algorithm: str | None = None,
+    trigger_source: str | None = None,
     termination_controller: ExecutionTerminationController | None = None,
     context_kind: str = "execution",
     source: str = "algorithm",
     quota_client: QuotaClient | None = None,
 ) -> None:
     """
-    为当前请求准备执行器的审计与账户控制运行时。
+    为当前请求准备执行器的执行上下文与账户控制运行时。
 
     Parameters
     ----------
@@ -205,24 +205,17 @@ def _prepare_executor(
         关联账户对象。
     execution_id : str | None
         当前执行标识。
-    audit_context : dict[str, object]
-        需要绑定到执行器的审计上下文。
-
-    Notes
-    -----
-    即使执行器实例被缓存复用，请求级 audit sink、账户控制 guard
-    和 runtime 准备步骤也必须逐次重绑。
     """
     if execution_id and context_kind == "execution" and isinstance(executor, AbstractExecutor):
         executor.ledger.prepare_execution(execution_id)
-    # 这里每次请求都重新绑定 audit / guard，即使执行器实例被复用，请求级上下文也不能复用。
-    set_audit_context = getattr(executor, "set_audit_context", None)
-    if callable(set_audit_context):
-        set_audit_context(audit_context)
-
-    set_audit_sink = getattr(executor, "set_audit_sink", None)
-    if callable(set_audit_sink):
-        set_audit_sink(build_server_execution_audit_sink())
+    set_context = getattr(executor, "set_execution_context", None)
+    if callable(set_context):
+        set_context(
+            execution_id=execution_id if context_kind == "execution" else None,
+            account_id=account.id,
+            algorithm=algorithm,
+            trigger_source=trigger_source,
+        )
 
     guard = open_session(account, execution_id, context_kind=context_kind, source=source)
     if guard is not None and quota_client is not None:
@@ -245,7 +238,8 @@ def _resolve_prepared_executor(
     state: _WorkerBackendState,
     account: AccountSnapshot,
     execution_id: str | None,
-    audit_context: dict[str, object],
+    algorithm: str | None = None,
+    trigger_source: str | None = None,
     termination_controller: ExecutionTerminationController | None = None,
     allow_recovery: bool = True,
     force_reconnect: bool = False,
@@ -264,8 +258,6 @@ def _resolve_prepared_executor(
         本次请求绑定的账户对象。
     execution_id : str | None
         当前执行标识。
-    audit_context : dict[str, object]
-        需要绑定到执行器的审计上下文。
 
     Returns
     -------
@@ -282,7 +274,8 @@ def _resolve_prepared_executor(
             executor=executor,
             account=account,
             execution_id=execution_id,
-            audit_context=audit_context,
+            algorithm=algorithm,
+            trigger_source=trigger_source,
             termination_controller=termination_controller,
             context_kind=context_kind,
             source=source,
@@ -401,20 +394,19 @@ def _finalize_executor(executor: object | None) -> None:
             close_session(getter())
     except Exception as exc:
         error = exc
-    request_bindings = (
-        ("set_control_session", None),
-        ("set_termination_controller", None),
-        ("set_audit_sink", None),
-        ("set_progress_observer", None),
-        ("set_audit_context", {}),
-    )
-    for setter_name, value in request_bindings:
+    for setter_name in ("set_control_session", "set_termination_controller", "set_progress_observer"):
         try:
             setter = getattr(executor, setter_name, None)
             if callable(setter):
-                setter(value)
+                setter(None)
         except Exception as exc:
             error = error or exc
+    try:
+        set_context = getattr(executor, "set_execution_context", None)
+        if callable(set_context):
+            set_context(execution_id=None, account_id=None, algorithm=None, trigger_source=None)
+    except Exception as exc:
+        error = error or exc
     try:
         clear_execution_runtime = getattr(executor, "clear_execution_runtime", None)
         if callable(clear_execution_runtime):

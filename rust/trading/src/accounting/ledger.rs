@@ -8,7 +8,7 @@ use super::{
     facts::{PyOrder, PyTrade},
 };
 use axile_accounting::channels::{
-    BalanceUpdate, Identity, Output, WalletDetail, WalletFunds, WalletSnapshot,
+    BalanceUpdate, Identity, TerminalContext, WalletDetail, WalletFunds, WalletSnapshot,
 };
 use axile_accounting::control::{
     AuditRow, Bucket, ControlSession, Hit, Progress, QueueRow, Quota, Window,
@@ -31,7 +31,7 @@ use pyo3::{
 };
 use std::collections::{HashMap, HashSet};
 
-type AuditMetadata = (
+type PyOrderMetadata = (
     Option<String>,
     Option<String>,
     Option<String>,
@@ -39,7 +39,7 @@ type AuditMetadata = (
     Py<PyAny>,
 );
 
-fn audit_metadata(py: Python<'_>, row: &OrderMetadata) -> AuditMetadata {
+fn order_metadata(py: Python<'_>, row: &OrderMetadata) -> PyOrderMetadata {
     (
         row.execution_id.clone(),
         row.intent_id.clone(),
@@ -172,11 +172,11 @@ enum ClientReport {
     Trade(Py<PyTrade>),
 }
 
-type AuditTask = (PyOrder, Py<PyAny>);
-type Effects = (Option<bool>, Option<Vec<AuditTask>>);
+type TerminalTask = (PyOrder, Py<PyAny>);
+type Effects = (Option<bool>, Option<Vec<TerminalTask>>);
 type Confirmation = (bool, Option<PyOrder>, bool, Effects);
 
-fn audit_output(output: &Output) -> &Py<PyAny> {
+fn terminal_context(output: &TerminalContext) -> &Py<PyAny> {
     output.downcast_ref::<Py<PyAny>>().unwrap()
 }
 
@@ -341,11 +341,11 @@ impl PyLedger {
     }
     fn effects(&mut self, py: Python<'_>, before: (u64, u64, bool)) -> Effects {
         let wake = self.0.changed_since(before);
-        let ready = &mut self.0.audit.ready;
+        let ready = &mut self.0.delivery.ready;
         let events = (!ready.is_empty()).then(|| {
             ready
                 .drain(..)
-                .map(|(row, output)| (PyOrder::from(row), audit_output(&output).clone_ref(py)))
+                .map(|(row, output)| (PyOrder::from(row), terminal_context(&output).clone_ref(py)))
                 .collect()
         });
         (wake, events)
@@ -1004,7 +1004,7 @@ impl PyLedger {
             .map_err(error)?;
         Ok((accepted, self.effects(py, before)))
     }
-    fn remember_metadata(&mut self, key: Key, data: AuditMetadata) -> PyResult<Option<PyOrder>> {
+    fn remember_metadata(&mut self, key: Key, data: PyOrderMetadata) -> PyResult<Option<PyOrder>> {
         let (execution_id, intent_id, parent_order_id, position_side, context) = data;
         self.0.remember_metadata(
             key.clone(),
@@ -1023,10 +1023,10 @@ impl PyLedger {
         py: Python<'_>,
         id: String,
         symbol: Option<String>,
-    ) -> Option<AuditMetadata> {
+    ) -> Option<PyOrderMetadata> {
         self.0
             .metadata(id, symbol)
-            .map(|row| audit_metadata(py, row))
+            .map(|row| order_metadata(py, row))
     }
     fn activity_symbols(&self) -> Vec<String> {
         self.0.activity_symbols()
@@ -1383,14 +1383,14 @@ impl PyLedger {
         &mut self,
         py: Python<'_>,
         order: &PyOrder,
-    ) -> Option<(Option<String>, Option<AuditMetadata>, PyOrder)> {
+    ) -> Option<(Option<String>, Option<PyOrderMetadata>, PyOrder)> {
         self.0
             .session
             .claim_terminal(&order.row)
             .map(|(run, row, terminal)| {
                 (
                     run,
-                    row.map(|m| audit_metadata(py, m)),
+                    row.map(|m| order_metadata(py, m)),
                     PyOrder::from(terminal),
                 )
             })
@@ -1460,20 +1460,14 @@ impl PyLedger {
             .wallet_update(updates, positions, time, order)
             .map_err(error)
     }
-    fn register_audit(&mut self, py: Python<'_>, key: Key, output: Py<PyAny>) -> Effects {
+    fn register_terminal(&mut self, py: Python<'_>, key: Key, output: Py<PyAny>) -> Effects {
         let before = self.0.change_cursor();
-        self.0.register_audit(key, std::sync::Arc::new(output));
+        self.0.register_terminal(key, std::sync::Arc::new(output));
         self.effects(py, before)
     }
-    fn close_audit(&mut self) {
-        self.0.audit = Default::default();
-    }
-    fn audit_idle(&self) -> bool {
-        self.0.audit.idle()
-    }
-    fn finish_audit(&mut self, order: &PyOrder, origin: &Bound<'_, PyAny>, written: bool) {
-        self.0.audit.finish(&order.row, written, |output| {
-            origin.is(audit_output(output))
+    fn finish_delivery(&mut self, order: &PyOrder, origin: &Bound<'_, PyAny>, written: bool) {
+        self.0.delivery.finish(&order.row, written, |output| {
+            origin.is(terminal_context(output))
         });
     }
 }

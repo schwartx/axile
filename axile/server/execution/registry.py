@@ -5,12 +5,8 @@ from dataclasses import dataclass, field
 from threading import Event, Lock
 from typing import TYPE_CHECKING
 
-from axile.common.trade_channel import TradeChannel
 from axile.domain.execution import (
-    ExecutionEventStatus,
-    ExecutionEventType,
     ExecutionKind,
-    ExecutionReasonFamily,
     ExecutionTaskStatus,
     ExecutionTerminateMode,
 )
@@ -19,7 +15,6 @@ from axile.server.db.models import (
     now_str,
 )
 from axile.server.execution.records import append_terminated_execute_record
-from axile.server.execution_audit import append_execution_event
 from axile.server.native_store import native_operation
 
 if TYPE_CHECKING:
@@ -35,8 +30,6 @@ class ExecutionTaskState:
     execution_kind: ExecutionKind
     status: ExecutionTaskStatus
     created_at: str
-    channel: TradeChannel | None = None
-    algorithm: str | None = None
     started_at: str | None = None
     finished_at: str | None = None
     error: str | None = None
@@ -368,9 +361,7 @@ def request_execution_termination(
     登记 terminate 请求并更新任务状态.
 
     对已处于 ``TERMINATING``/``TERMINATED`` 或终态的任务重复调用是幂等 no-op，
-    只补空的 reason/mode，不再二次触发取消。是否发生真实迁移由第二个返回值报告，
-    调用方据此决定要不要写审计事件——该判断必须落在这把锁内，锁外比状态挡不住
-    「两个并发 terminate 都读到 RUNNING 后各自 append」的竞态。
+    只补空的 reason/mode，不再二次触发取消。是否发生真实迁移由第二个返回值报告。
 
     Parameters
     ----------
@@ -484,42 +475,13 @@ def create_termination_controller(execution_id: str, cancel_event: Event) -> Exe
     )
 
 
-async def _append_termination_requested_event(
-    state: ExecutionTaskState,
-    *,
-    reason: str | None,
-    mode: ExecutionTerminateMode,
-) -> None:
-    """为 terminate 请求追加受理事件。"""
-    if state.channel is None or not state.algorithm:
-        return
-
-    await append_execution_event(
-        execution_id=state.execution_id,
-        account_id=state.account_id,
-        channel=state.channel,
-        algorithm=state.algorithm,
-        event_type=ExecutionEventType.EXECUTION_TERMINATION_REQUESTED,
-        status=ExecutionEventStatus.WARNING,
-        reason_family=ExecutionReasonFamily.SYSTEM,
-        reason_code="COMMON.EXECUTION_TERMINATION_REQUESTED",
-        details={
-            "termination": {
-                "reason": reason,
-                "mode": mode.value,
-                "execution_kind": state.execution_kind.value,
-            }
-        },
-    )
-
-
 async def _finalize_terminated_queued_execution(
     state: ExecutionTaskState,
     *,
     reason: str | None,
     mode: ExecutionTerminateMode,
 ) -> None:
-    """为尚未启动就被终止的任务补写记录与事件。"""
+    """为尚未启动就被终止的任务补写记录。"""
     if state.task is not None:
         state.task.cancel()
 
@@ -541,26 +503,6 @@ async def _finalize_terminated_queued_execution(
         is_success=record["is_success"],
     )
     finalize_execution_task_state(state.execution_id)
-    if state.channel is None or not state.algorithm:
-        return
-
-    await append_execution_event(
-        execution_id=state.execution_id,
-        account_id=state.account_id,
-        channel=state.channel,
-        algorithm=state.algorithm,
-        event_type=ExecutionEventType.EXECUTION_TERMINATED,
-        status=ExecutionEventStatus.WARNING,
-        reason_family=ExecutionReasonFamily.SYSTEM,
-        reason_code="COMMON.EXECUTION_TERMINATED",
-        details={
-            "termination": {
-                "reason": reason,
-                "mode": mode.value,
-                "execution_kind": state.execution_kind.value,
-            }
-        },
-    )
 
 
 async def terminate_running_account_execution(
@@ -623,29 +565,24 @@ async def _terminate_one_execution(
 
     if not queued:
         clear_queued_execution(intent.account_id, execution_id)
-        transition_execution_task_to_running(execution_id, intent.started_at, intent.algorithm)
+        transition_execution_task_to_running(execution_id, intent.started_at)
     ensure_memory_from_intent(intent, status=ExecutionTaskStatus.RUNNING if repeated else intent.status)
     state, transitioned = request_execution_termination(execution_id, reason=reason, mode=mode)
     if state is None or not transitioned:
         return state
     if queued:
         clear_queued_execution(intent.account_id, execution_id)
-    if not repeated:
-        await _append_termination_requested_event(state, reason=reason, mode=mode)
-    if queued:
         await _finalize_terminated_queued_execution(state, reason=reason, mode=mode)
     return state
 
 
-def transition_execution_task_to_running(execution_id: str, started_at: str | None, algorithm: str | None) -> None:
-    """一次发布准入事务确认的状态、时间和算法，不覆盖并发终止。"""
+def transition_execution_task_to_running(execution_id: str, started_at: str | None) -> None:
+    """一次发布准入事务确认的状态和时间，不覆盖并发终止。"""
     with _execution_tasks_lock:
         state = _execution_tasks.get(execution_id)
         if state is not None and state.status == ExecutionTaskStatus.QUEUED:
             state.status = ExecutionTaskStatus.RUNNING
             state.started_at = started_at
-            if algorithm is not None:
-                state.algorithm = algorithm
 
 
 def get_running_execution_id(account_id: int) -> str | None:

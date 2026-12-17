@@ -7,19 +7,18 @@ import pytest
 
 from axile.common.serialization import copy_data
 from axile.common.trade_channel import TradeChannel
-from axile.executor.account_orders import LedgerAdapter
 from axile.executor.algorithms.utils.clock import get_default_clock
 from axile.executor.constants.order_status import OrderStatus
 from axile.executor.constants.trading import PositionDirection
 from axile.executor.execution_engine import ExecutionEngine
 from axile.executor.models.execution_result import ExecutionStatus
 from axile.executor.order_submission_context import validate_order_submission
+from axile.executor.quota import Quota
 from axile.server._native._trading import LedgerCommandError, Order, StandardInput, Trade
-from axile.server.execution.audit_sink import ServerExecutionAuditSink
 from axile.server.execution.worker_backend.worker import _capture_before_account_snapshot, _finalize_with_orders
 from axile.server.execution.worker_backend.worker_state import _WorkerBackendState
 from tests.conftest import native_store_call
-from tests.support._business_facts_test_support import seed_account
+from tests.support._business_facts_test_support import rows, seed_account
 from tests.support._execution_test_support import seed_intent
 from tests.support.algorithm_fakes import ClockStub
 from tests.trading.test_base_executor_symbol_dispatch import _assets, _TestExecutor
@@ -36,43 +35,42 @@ def sell_order(filled=0, status=OrderStatus.PENDING, volume=400, order_id=SELL):
     return Order.create(order_id, SELL, "SELL", "LIMIT", volume, 100, status=status, filled_volume=filled)
 
 
-def reject_expired_commands(book):
+def reject_expired_commands(book, command):
     for _ in range(2_000):
-        pytest.raises(LedgerCommandError, book.check_command, "expired", 1, 1, 0, 0)
+        pytest.raises(LedgerCommandError, book.check_command, "expired", command, 1, 0, None)
 
 
 def test_command_rejection_cannot_starve_broker_reports():
     """错误转换在账本借用期释放 GIL 时，并发到达的成交回报会因借用冲突而丢失。"""
-    book = LedgerAdapter()
+    venue = engine([assets()])
+    request = inputs(venue)
+    venue.owner.initial_account_assets(request)
+    book = venue.owner.account_orders
+    guard = Quota.standalone(venue.owner, book.ledger.execution, venue.clock)
+    guard.bind(book)
+    book.ledger.start_engine("offline", None, (False, False), 1, request, guard.instance_id)
+    command = book.ledger.advance("offline", 0, 0)[0][0]
     order = sell_order(status=OrderStatus.FILLED, filled=400)
     with ThreadPoolExecutor(max_workers=1) as pool:
-        rejection = pool.submit(reject_expired_commands, book.ledger)
+        rejection = pool.submit(reject_expired_commands, book.ledger, command)
         assert all(map(book.apply, [order] * 500))
         rejection.result()
     assert book.ledger.terminal_order((SELL, SELL)).filled_volume == 400
 
 
-def engine(snapshots):
+def engine(snapshots, execution_id=None):
     owner = _TestExecutor(account_assets_snapshots=snapshots)
     owner.channel_type = TradeChannel("gm")
     owner._normalize_symbol = lambda symbol: symbol
     owner._reconcile_terminal_order_impl = lambda *_: None
     owner._query_trades_impl = lambda *_: []
-    runtime = owner.prepare_execution_runtime()
-    runtime.audit_context = {"execution_id": "offline", "algorithm": "TEST", "account_id": 1}
-    runtime.bindings.audit_sink = Mock()
-    venue = ExecutionEngine(owner, runtime)
-    venue.clock = ClockStub()
-    venue.virtual = True
+    owner.set_execution_context(
+        execution_id=execution_id or "offline", account_id=1 if execution_id else None, algorithm="TEST"
+    )
+    venue = ExecutionEngine(owner, owner.prepare_execution_runtime())
+    venue.virtual = execution_id is None
+    venue.clock = ClockStub() if venue.virtual else get_default_clock()
     return venue
-
-
-def attach_audit(venue, execution_id):
-    venue.virtual = False
-    venue.clock = get_default_clock()
-    runtime = venue._runtime
-    runtime.audit_context = {"execution_id": execution_id, "account_id": 1, "algorithm": "TEST"}
-    runtime.bindings.audit_sink = ServerExecutionAuditSink()
 
 
 def inputs(e, buy=True):
@@ -92,7 +90,7 @@ def test_portfolio_handoff_survives_request_cleanup_but_cannot_cross_executions(
     state = _WorkerBackendState(executor=owner)
     _finalize_with_orders(owner, state)
 
-    owner.set_audit_context({"execution_id": "offline"})
+    owner.set_execution_context(execution_id="offline", account_id=1, algorithm="TEST")
     before = _capture_before_account_snapshot(owner, standard_input=plan)
     assert before["positions"][0]["volume"] == 500
     owner.ledger.prepare_execution("next")
@@ -129,11 +127,14 @@ def fail_refresh(*args, **kwargs):
 
 @pytest.mark.parametrize("fault", ["stale", "checkpoint", "query", "reject"])
 def test_unsettled_reduction_blocks_opening(monkeypatch, fault):
-    e = engine([assets(sell=900), assets()])
+    e = engine([assets(sell=900), assets()], "reduction")
+    e.virtual = True
+    e.clock = ClockStub()
     if fault == "query":
         monkeypatch.setattr(e._owner.account_orders, "refresh_cash", fail_refresh)
-    e._runtime.audit_sink.append_event.side_effect = lambda **event: (
-        not (fault == "checkpoint" and event["event_type"] == "position_checkpoint")
+    monkeypatch.setattr(
+        "axile.executor.order_recovery.save_recovery",
+        lambda **row: not (fault == "checkpoint" and row["kind"] == "checkpoint"),
     )
     order = sell_order(400, OrderStatus.FILLED)
     place = Mock(side_effect=lambda *_: execute_fill(e, order, "CLOSE", fault))
@@ -163,8 +164,7 @@ def test_reverse_closes_before_replanning_with_new_equity(native_database, monke
     held = _assets(positions=[(SELL, 5, PositionDirection.LONG)])
     flat = _assets(total_asset=2000)
     short = _assets(total_asset=2000, positions=[(SELL, 6, PositionDirection.SHORT)])
-    e = engine([held, flat, short])
-    attach_audit(e, "reverse")
+    e = engine([held, flat, short], "reverse")
     close = sell_order(5, OrderStatus.FILLED, volume=5)
     reopen = sell_order(6, OrderStatus.FILLED, volume=6, order_id="open")
     orders = iter([(close, "CLOSE"), (reopen, "OPEN")])
@@ -176,3 +176,5 @@ def test_reverse_closes_before_replanning_with_new_equity(native_database, monke
     assert output.symbol_results[SELL].success
     pending = native_store_call(native_database, "execution_read", {"op": "pending_recovery", "account_id": 1})
     assert pending["pending_positions"] == {SELL: -6}
+    assert not rows(native_database, "execution_event")
+    assert not rows(native_database, "execution_artifact")

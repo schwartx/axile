@@ -33,7 +33,11 @@ impl Ring {
             .write(true)
             .create_new(true)
             .open(path)?;
-        file.set_len((HEADER + n) as u64)?;
+        // Reserve backing storage before publishing the mapping (ENOSPC on first touch can SIGBUS).
+        io::copy(
+            &mut io::Read::take(io::repeat(0), (HEADER + n) as u64),
+            &mut &file,
+        )?;
         let ring = Self::map(file)?;
         ring.word(0).store(MAGIC, Release);
         Ok(ring)
@@ -105,6 +109,16 @@ impl Reader {
             bytes: vec![],
             retry: false,
         })
+    }
+    pub fn position(&self) -> u64 {
+        self.pos
+    }
+    pub fn resume(&mut self, pos: u64) -> io::Result<()> {
+        if pos > self.ring.head().load(Acquire) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        self.pos = pos;
+        Ok(())
     }
     pub fn location(&self) -> u64 {
         self.ring.location().load(Relaxed)

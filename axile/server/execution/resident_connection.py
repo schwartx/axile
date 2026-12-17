@@ -34,7 +34,7 @@ class AccountConnectionUnavailable(ConnectionError):
 
 @dataclass
 class ResidentConnectionState:
-    """跨请求保留连接；请求级 guard、算法和审计由 worker 单独管理。"""
+    """跨请求保留连接；请求级 guard、算法和执行上下文由 worker 单独管理。"""
 
     executor: object | None = None
     account_id: int | None = None

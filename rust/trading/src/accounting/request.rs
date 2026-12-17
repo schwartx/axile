@@ -169,7 +169,6 @@ pub(super) struct PyInput {
     pending_positions: Targets,
     #[pyo3(get)]
     pending_order_terminals: Vec<RecoveryGroup>,
-    audit: Option<Py<PyDict>>,
     gm_session: Option<Py<PyDict>>,
 }
 
@@ -296,14 +295,14 @@ impl StartRequest {
 
 snapshot! { PyInput {} [channel_type,account_config,curr_target,target_mode,last_target,algorithm,symbol_algorithms,product_algorithms,trade_rules,futures_close_policy,forbidden_symbols,risk_symbols,feishu_key,execution_notification_code,feishu_account,execution_timeout,
     close_all_positions, require_portfolio_positions, portfolio_closed_symbols,
-    server_notification, pending_positions, pending_order_terminals, audit, gm_session]
+    server_notification, pending_positions, pending_order_terminals, gm_session]
     #[classattr]
     const DEFAULT_EXECUTION_TIMEOUT_SECONDS: i64 = DEFAULT_TIMEOUT;
     #[new]
     #[allow(clippy::too_many_arguments)]
     #[pyo3(signature=(*,channel_type,account_config,curr_target,target_mode="weight",last_target=None,algorithm=None,symbol_algorithms=None,product_algorithms=None,trade_rules=None,futures_close_policy=None,forbidden_symbols=None,risk_symbols=None,feishu_key=None,execution_notification_code=None,feishu_account=None,execution_timeout=DEFAULT_TIMEOUT,
         close_all_positions=false, require_portfolio_positions=false, portfolio_closed_symbols=None,
-        server_notification=false, pending_positions=None, pending_order_terminals=None, audit=None, gm_session=None))]
+        server_notification=false, pending_positions=None, pending_order_terminals=None, gm_session=None))]
     fn new(
         py: Python<'_>,
         channel_type: String,
@@ -328,7 +327,6 @@ snapshot! { PyInput {} [channel_type,account_config,curr_target,target_mode,last
         server_notification: bool,
         pending_positions: Option<&Bound<'_, PyDict>>,
         pending_order_terminals: Option<Vec<RecoveryGroup>>,
-        audit: Option<&Bound<'_, PyDict>>,
         gm_session: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
         if !matches!(target_mode, "weight" | "quantity") {
@@ -410,7 +408,6 @@ snapshot! { PyInput {} [channel_type,account_config,curr_target,target_mode,last
             server_notification,
             pending_positions: pending,
             pending_order_terminals: pending_order_terminals.unwrap_or_default(),
-            audit: optional_fields(py, audit)?,
             gm_session: optional_fields(py, gm_session)?,
         })
     }
@@ -476,10 +473,6 @@ snapshot! { PyInput {} [channel_type,account_config,curr_target,target_mode,last
     #[getter]
     fn pending_positions<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         mapping(py, &self.pending_positions)
-    }
-    #[getter]
-    fn audit(&self, py: Python<'_>) -> PyResult<Option<Py<PyDict>>> {
-        optional_fields(py, self.audit.as_ref().map(|v| v.bind(py)))
     }
     #[getter]
     fn gm_session(&self, py: Python<'_>) -> PyResult<Option<Py<PyDict>>> {

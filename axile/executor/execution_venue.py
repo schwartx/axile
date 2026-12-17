@@ -7,13 +7,9 @@ import traceback
 from typing import TYPE_CHECKING, Any
 
 from axile.common.order_param_model import OrderParamModel
-from axile.domain.execution import (
-    ExecutionEventStatus,
-    ExecutionEventType,
-    ExecutionReasonFamily,
-)
+from axile.executor import order_recovery
 from axile.executor.algorithms.core.context import ExecutionError
-from axile.executor.algorithms.utils.clock import Clock, clock_now_iso, get_default_clock
+from axile.executor.algorithms.utils.clock import Clock, get_default_clock
 from axile.executor.constants.trading import OrderDirection, OrderType
 from axile.executor.execution_pump import ExecutionPump, Feed, Strategy
 from axile.executor.market_data_validation import MarketDataPurpose, MarketDataUnavailableError
@@ -53,7 +49,7 @@ class ExecutionVenue:
         self.strategies: dict[str, Strategy] = {}
         self.feeds: dict[int, Feed] = {}
         self.memory: dict[str, dict[str, Any]] = {}
-        self.audit: dict[str, dict[str, Any]] = {}
+        self.origins: dict[str, dict[str, Any]] = {}
         self.run_id = ""
 
     @property
@@ -109,7 +105,7 @@ class ExecutionVenue:
         return total
 
     def record_sizing(self, plans: list[tuple], projections: list[tuple]) -> None:
-        """有审计输出的渠道在这里接收换算结果。"""
+        """需要换算数据的渠道在这里接收换算结果。"""
 
     def wake_calls(self) -> None:
         """虚拟渠道没有阻塞中的外部调用。"""
@@ -187,8 +183,6 @@ class ExecutionVenue:
         kwargs: dict[str, Any] = {}
         if self.owner.order_param_model == OrderParamModel.OFFSET:
             kwargs.update(offset_flag=offset, trade_rule=feed.rules)
-            if decision := cmd.close_decision:
-                self._close_audit(symbol, decision)
         if side:
             kwargs.update(position_side=side, reduce_only=reduce_only)
 
@@ -200,7 +194,7 @@ class ExecutionVenue:
         if (sizing := self.sizing.get(symbol)) is not None:
             # 同一合约的减仓和反向开仓可以使用不同的规划汇率。
             kwargs["_conversion"] = sizing.value_conversion
-        context = self.audit.get(symbol, {})
+        context = self.origins.get(symbol, {})
         with order_submission_context(context, validate=validate):
             order = self.owner.place_order(symbol, direction, kind, quantity, price, _reservation=cmd.ticket, **kwargs)
         self._submitted(cmd, order, context, side, parent)
@@ -209,62 +203,15 @@ class ExecutionVenue:
     def _submitted(self, cmd: Any, order: Any, context: dict, side: str | None, parent: tuple | None) -> None:
         symbol = cmd.symbol
         intent = f"{self.run_id}:{cmd.intent}"
-        self.owner.register_order_audit_metadata(
+        self.owner.register_order_metadata(
             order.order_id,
             dict(
-                audit_context=context,
+                execution_context=context,
                 symbol=symbol,
                 intent_id=intent,
                 position_side=side,
                 parent_order_id=parent[0] if parent else None,
             ),
-        )
-        self.owner.emit_audit_event(
-            event_type=ExecutionEventType.ORDER_SUBMITTED,
-            status=ExecutionEventStatus.INFO,
-            reason_family=ExecutionReasonFamily.EXECUTION_STRATEGY,
-            reason_code="COMMON.ORDER_SUBMITTED",
-            symbol=symbol,
-            order_id=order.order_id,
-            client_order_id=order.client_order_id or None,
-            intent_id=intent,
-            audit_context=context,
-            details={
-                "order": {
-                    "direction": order.direction.value,
-                    "order_type": order.order_type.value,
-                    "volume": float(order.volume),
-                    "price": float(order.price),
-                },
-                "parent_order_id": parent[0] if parent else None,
-            },
-        )
-
-    def _close_audit(self, symbol: str, close_decision: tuple) -> None:
-        from axile.server._native import _trading
-
-        product, priority, source, legs = close_decision
-        decision = dict(
-            product=product,
-            priority=priority,
-            source=source,
-            mode=self.owner._futures_close_policy.mode,
-            preset_version=_trading.PRESET_VERSION,
-            symbol=symbol,
-            exchange=self.owner.futures_exchange(symbol),
-            observed_at=clock_now_iso(self.clock),
-            legs=[{"volume": qty, "offset_flag": offset} for qty, offset in legs],
-        )
-        if source == "exchange":
-            decision["reason"] = "交易所决定平仓顺序" if product else "非普通期货合约"
-        self.owner.emit_audit_event(
-            event_type=ExecutionEventType.FUTURES_CLOSE_PLANNED,
-            status=ExecutionEventStatus.INFO,
-            reason_family=ExecutionReasonFamily.EXECUTION_STRATEGY,
-            reason_code="FUTURES.CLOSE_POLICY",
-            symbol=symbol,
-            audit_context=self.audit.get(symbol),
-            details={"futures_close_decision": decision},
         )
 
     def _save(self, cmd: Any) -> None:
@@ -275,14 +222,13 @@ class ExecutionVenue:
             details["start_volume"] = start
         if expected is not None:
             details["expected_volume"] = expected
-        if not self.owner.emit_audit_event(
-            event_type=ExecutionEventType.POSITION_CHECKPOINT,
-            status=ExecutionEventStatus.INFO,
-            reason_family=ExecutionReasonFamily.ACCOUNT_STATE,
-            reason_code="COMMON.POSITION.UNCONFIRMED",
+        context = self.origins[cmd.symbol]
+        if not order_recovery.save_recovery(
+            account_id=context["account_id"],
+            execution_id=context["execution_id"],
+            algorithm=context["algorithm"],
+            kind="checkpoint",
             symbol=cmd.symbol,
-            order_id=rows[0][1] if len(rows) == 1 else None,
-            audit_context=self.audit.get(cmd.symbol),
             details=details,
         ):
             raise ExecutionError("COMMON.POSITION.UNCONFIRMED", "待核对委托保存失败")

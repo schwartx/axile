@@ -1,4 +1,4 @@
-//! 执行审计的持久化与读取;逐行隔离只适用于审计批次。
+//! 历史执行审计的只读查询。
 
 use std::path::Path;
 
@@ -6,7 +6,7 @@ use rusqlite::{params, types::ValueRef, Connection, Row};
 use serde_json::{json, Map, Value};
 
 use crate::business_facts_ops::summary_refs;
-use crate::{error::AnalysisError, storage_connection, writer_scope};
+use crate::error::AnalysisError;
 
 fn invalid(message: impl ToString) -> AnalysisError {
     AnalysisError::new("EXECUTION_AUDIT", message.to_string())
@@ -26,183 +26,6 @@ fn integer(row: &Value, key: &str) -> Result<i64, AnalysisError> {
     row.get(key)
         .and_then(Value::as_i64)
         .ok_or_else(|| invalid(format!("审计字段 {key} 必须是整数")))
-}
-
-fn optional_text<'a>(row: &'a Value, key: &str) -> Result<Option<&'a str>, AnalysisError> {
-    match row.get(key).unwrap_or(&Value::Null) {
-        Value::Null => Ok(None),
-        Value::String(value) => Ok(Some(value)),
-        _ => Err(invalid(format!("审计字段 {key} 必须是字符串或 null"))),
-    }
-}
-
-fn object_json(row: &Value, key: &str) -> Result<String, AnalysisError> {
-    let value = row
-        .get(key)
-        .ok_or_else(|| invalid(format!("审计字段 {key} 缺失")))?;
-    if !value.is_object() {
-        return Err(invalid(format!("审计字段 {key} 必须是对象")));
-    }
-    serde_json::to_string(value).map_err(invalid)
-}
-
-fn inserted(result: rusqlite::Result<usize>, tokens: &[&str]) -> Result<bool, AnalysisError> {
-    match result {
-        Ok(_) => Ok(true),
-        Err(error) => {
-            let message = error.to_string().to_lowercase();
-            if message.contains("unique") && tokens.iter().any(|token| message.contains(token)) {
-                Ok(false)
-            } else {
-                Err(sql(error))
-            }
-        }
-    }
-}
-
-fn insert_event(connection: &Connection, row: &Value) -> Result<bool, AnalysisError> {
-    let event_type = text(row, "event_type")?.to_ascii_uppercase();
-    if event_type == "ORDER_POSITION_RECONCILED" {
-        if let Some(cursor) = row["details"]["terminal_cursor"].as_i64() {
-            let changed: bool = connection.query_row(
-                "SELECT EXISTS(SELECT 1 FROM execution_event e WHERE e.execution_id=?1 AND e.symbol=?2
-                  AND e.id>?3 AND e.event_type='ORDER_TERMINAL' AND e.reason_family='EXCHANGE' AND e.status='SUCCESS'
-                  AND json_extract(e.details,'$.order.filled_volume') > COALESCE(
-                      (SELECT value FROM json_each(?4) WHERE key=e.order_id),-1))",
-                params![text(row,"execution_id")?,optional_text(row,"symbol")?,cursor,row["details"]["reviewed_fills"].to_string()],
-                |r| r.get(0),
-            ).map_err(sql)?;
-            if changed {
-                return Ok(false);
-            }
-        }
-    }
-    inserted(
-        connection.prepare_cached(
-            "INSERT INTO execution_event(execution_id,account_id,channel,algorithm,schema_version,
-             event_uid,event_type,status,reason_family,reason_code,symbol,intent_id,order_id,
-             client_order_id,ts_local_created_us,ts_exchange_us,ts_persisted_us,seq,details)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)",
-        )
-        .map_err(sql)?
-        .execute(params![
-            text(row, "execution_id")?,
-            integer(row, "account_id")?,
-            text(row, "channel")?,
-            text(row, "algorithm")?,
-            integer(row, "schema_version")?,
-            text(row, "event_uid")?,
-            event_type,
-            text(row, "status")?,
-            text(row, "reason_family")?,
-            text(row, "reason_code")?,
-            optional_text(row, "symbol")?,
-            optional_text(row, "intent_id")?,
-            optional_text(row, "order_id")?,
-            optional_text(row, "client_order_id")?,
-            crate::time_us::parse(text(row, "ts_local_created")?).map_err(invalid)?,
-            optional_text(row, "ts_exchange")?
-                .map(crate::time_us::parse)
-                .transpose()
-                .map_err(invalid)?,
-            crate::time_us::parse(text(row, "ts_persisted")?).map_err(invalid)?,
-            integer(row, "seq")?,
-            object_json(row, "details")?,
-        ]),
-        &["execution_event.event_uid", "uq_execution_event_event_uid"],
-    )
-}
-
-fn insert_artifact(connection: &Connection, row: &Value) -> Result<bool, AnalysisError> {
-    if text(row, "artifact_type")?.eq_ignore_ascii_case("execution_summary") {
-        return Err(invalid("EXECUTION_SUMMARY is derived from facts"));
-    }
-    inserted(
-        connection.prepare_cached(
-            "INSERT INTO execution_artifact(execution_id,artifact_type,schema_version,content,created_at_us)
-             VALUES(?1,?2,?3,?4,?5)",
-        )
-        .map_err(sql)?
-        .execute(params![
-            text(row, "execution_id")?,
-            text(row, "artifact_type")?.to_ascii_uppercase(),
-            integer(row, "schema_version")?,
-            object_json(row, "content")?,
-            crate::time_us::parse(text(row, "created_at")?).map_err(invalid)?,
-        ]),
-        &["execution_artifact.execution_id", "execution_artifact.artifact_type",
-            "uq_execution_artifact_execution_type"],
-    )
-}
-
-pub fn append_execution_event(path: &str, request: &Value) -> Result<Value, AnalysisError> {
-    let connection = storage_connection::open_writer(Path::new(path), false)?;
-    writer_scope::immediate(&connection, || {
-        insert_event(&connection, request).map(Value::Bool)
-    })
-}
-
-fn notification(row: &Value) -> Value {
-    json!({"execution_id":row["execution_id"],"account_id":row["account_id"],
-        "event_type":row["event_type"],"symbol":row.get("symbol"),"seq":row["seq"]})
-}
-
-fn persist_batch(connection: &Connection, entries: &[Value]) -> Result<Value, AnalysisError> {
-    writer_scope::immediate(connection, || {
-        let mut count = 0;
-        let mut notifications = Vec::new();
-        let mut failures = Vec::new();
-        for (index, entry) in entries.iter().enumerate() {
-            connection
-                .execute_batch("SAVEPOINT audit_row")
-                .map_err(sql)?;
-            let row = entry.get("row").unwrap_or(&Value::Null);
-            let kind = entry.get("kind").and_then(Value::as_str);
-            let result = match kind {
-                Some("event") => insert_event(connection, row),
-                Some("artifact") => insert_artifact(connection, row),
-                _ => Err(invalid(
-                    entry
-                        .get("error")
-                        .and_then(Value::as_str)
-                        .unwrap_or("审计行类型无效"),
-                )),
-            };
-            match result {
-                Ok(inserted) => {
-                    connection.execute_batch("RELEASE audit_row").map_err(sql)?;
-                    if inserted {
-                        count += 1;
-                        if kind == Some("event") {
-                            notifications.push(notification(row));
-                        }
-                    }
-                }
-                Err(error) => {
-                    connection
-                        .execute_batch("ROLLBACK TO audit_row; RELEASE audit_row")
-                        .map_err(sql)?;
-                    failures.push(json!({"index":index,"error":error.error}));
-                }
-            }
-        }
-        Ok(json!({"count":count,"notifications":notifications,"failures":failures}))
-    })
-}
-
-pub fn append_execution_audit_batch(path: &str, request: &Value) -> Result<Value, AnalysisError> {
-    let entries = request
-        .get("entries")
-        .and_then(Value::as_array)
-        .ok_or_else(|| invalid("审计批次必须包含 entries"))?;
-    if entries.len() > 8 {
-        return Err(invalid("审计批次超过固定上限 8"));
-    }
-    if entries.is_empty() {
-        return Ok(json!({"count":0,"notifications":[],"failures":[]}));
-    }
-    let connection = storage_connection::open_writer(Path::new(path), false)?;
-    persist_batch(&connection, entries)
 }
 
 pub(crate) fn decode_row(row: &Row<'_>, table: &str) -> Result<Value, AnalysisError> {

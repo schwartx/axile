@@ -200,7 +200,6 @@ def ensure_memory_from_intent(
     intent: IntentSnapshot,
     *,
     status: ExecutionTaskStatus | None = None,
-    channel: TradeChannel | None = None,
 ) -> ExecutionTaskState:
     """内存没有这张票时按 intent 补一份；已有则原样返回.
 
@@ -212,8 +211,6 @@ def ensure_memory_from_intent(
         写入内存的状态；默认用 intent 当前状态。终止补内存时应传入
         ``QUEUED`` / ``RUNNING``，以便随后的 ``request_execution_termination``
         能迁移并点亮 ``cancel_event``。
-    channel : TradeChannel, optional
-        覆盖渠道（账户行兜底）。
     """
     from axile.executor.termination import ExecutionSignal
 
@@ -228,8 +225,6 @@ def ensure_memory_from_intent(
         status=resolved,
         created_at=intent.created_at,
         started_at=intent.started_at,
-        channel=intent.channel if channel is None else channel,
-        algorithm=intent.algorithm,
         cancel_event=ExecutionSignal(),
         cancel_requested_at=intent.cancel_requested_at,
         cancel_reason=intent.cancel_reason,
@@ -241,14 +236,6 @@ def ensure_memory_from_intent(
     elif resolved in _RUNNING_STATUSES:
         try_register_running_execution(intent.account_id, intent.execution_id)
     return state
-
-
-def _ensure_memory_queued(account: AccountContext, intent: IntentSnapshot) -> None:
-    ensure_memory_from_intent(
-        intent,
-        status=ExecutionTaskStatus.QUEUED,
-        channel=intent.channel or account.trade_channel,
-    )
 
 
 def sync_account_live(account_id: int) -> None:
@@ -338,7 +325,7 @@ async def _insert_intent(
         },
     )
     snap = _snapshot(row)
-    _ensure_memory_queued(account, snap)
+    ensure_memory_from_intent(snap, status=ExecutionTaskStatus.QUEUED)
     return snap
 
 
@@ -594,7 +581,7 @@ async def _promote_intent_to_running(execution_id: str, account_id: int, *, algo
         raise IntentNotRunnable(f"intent {execution_id} 未能从 QUEUED 推进到 RUNNING")
 
     clear_queued_execution(account_id, execution_id)
-    transition_execution_task_to_running(execution_id, started_at, algorithm)
+    transition_execution_task_to_running(execution_id, started_at)
     sync_account_live(account_id)
 
 

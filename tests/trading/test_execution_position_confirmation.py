@@ -16,7 +16,6 @@ from tests.support._native_read_views import persist_terminal
 from tests.trading.test_execution_phase_settlement import (
     SELL,
     assets,
-    attach_audit,
     engine,
     inputs,
     sell_order,
@@ -24,11 +23,11 @@ from tests.trading.test_execution_phase_settlement import (
 
 
 @pytest.fixture(autouse=True)
-def audit_environment(monkeypatch, native_database):
-    """本次执行的审计证据必须早于次日写入的确认记录。"""
+def recovery_environment(monkeypatch, native_database):
+    """本次执行的恢复记录必须早于次日写入的确认记录。"""
     seed_account(native_database)
     monkeypatch.setattr("axile.server.core.db.database_path", lambda: str(native_database))
-    monkeypatch.setattr("axile.server.execution_audit.now_str", lambda: "2026-11-20T01:32:04.000000Z")
+    monkeypatch.setattr("axile.executor.order_recovery.clock_now_ms", lambda: 1_795_138_324_000)
 
 
 def send(order):
@@ -41,8 +40,7 @@ async def retain(ctx):
 
 
 def retained_execution(monkeypatch, execution_id, order, start=900):
-    e = engine([assets(sell=start)])
-    attach_audit(e, execution_id)
+    e = engine([assets(sell=start)], execution_id)
     monkeypatch.setattr("axile.executor.execution_engine.resolve_algorithm", lambda *_: retain)
     e._owner._place_order_impl = Mock(side_effect=lambda *_: send(order))
     return e
@@ -65,8 +63,7 @@ def test_recovered_late_fill_blocks_until_account_position_catches_up(native_dat
     request = copy_data(request, update={"pending_order_terminals": pending(native_database)})
     assert replacement.run(request).status == "BLOCKED"
     terminal = copy_data(late, update={"filled_volume": 0, "status": OrderStatus.CANCELED})
-    replacement = engine([assets(sell=900)] * 2)
-    attach_audit(replacement, "recovery")
+    replacement = engine([assets(sell=900)] * 2, "recovery")
     replacement._owner.account_orders.apply(terminal, queried=True)
     replacement._owner._reconcile_terminal_order_impl = lambda *_: terminal
     assert replacement.run(request).status == "BLOCKED"
@@ -115,10 +112,6 @@ def test_trade_fill_survives_zero_fill_order_snapshot(native_database, trade_fir
     assert pending(native_database, "pending_positions") == {SELL: 860}
 
 
-async def fail_write(*args, **kwargs):
-    raise TimeoutError("writer busy")
-
-
 async def replace_soon(ctx):
     order = await ctx.submit(price=ctx.quote.ask)
     await order.replace(price=ctx.quote.bid, timeout=0.2)
@@ -131,7 +124,7 @@ def test_timeout_cancels_known_order_and_blocks_next_submission(native_database,
 
     monkeypatch.setattr("axile.executor.execution_engine.resolve_algorithm", lambda *_: replace_soon)
     if write_fails:
-        monkeypatch.setattr("axile.server.execution_audit.native_operation", fail_write)
+        monkeypatch.setattr("axile.executor.order_recovery.save_recovery", lambda **_: False)
     result = e.run(inputs(e, buy=False)).symbol_results[SELL]
     e._owner.cancel_order.assert_called_once_with(SELL, SELL, _reservation=ANY)
     e._owner._place_order_impl.assert_called_once()

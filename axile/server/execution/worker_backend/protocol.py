@@ -46,7 +46,7 @@ class WorkerBackendErrorPayload:
     type : str
         错误类型标识，使用 snake_case。
     message : str
-        面向主进程和审计的错误摘要。
+        面向主进程的错误摘要。
     retryable : bool
         是否建议上层视为可重试错误，不代表预期的柜台等待状态。
     reason_code : str | None
@@ -171,7 +171,7 @@ class WorkerBackendResponse:
 
     Notes
     -----
-    响应字段需要同时服务于主进程状态机恢复和执行审计回放，因此
+    响应字段服务于主进程状态机恢复，因此
     即使失败或终止，也会显式携带 `channel_type`、`reason` 等
     上层继续编排所需的最小上下文。
 

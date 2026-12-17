@@ -4,7 +4,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 
-_order_context: ContextVar[dict[str, object] | None] = ContextVar("order_submission_audit_context", default=None)
+_order_context: ContextVar[dict[str, object] | None] = ContextVar("order_submission_context", default=None)
 _order_validation: ContextVar[Callable[[], None] | None] = ContextVar("order_submission_validation", default=None)
 
 

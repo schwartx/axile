@@ -41,9 +41,10 @@ def cleanup(database: Path) -> None:
                 [("0045",)],
                 [("0046",)],
                 [("0047",)],
+                [("0048",)],
             ):
                 raise ValueError(
-                    f"仅支持 0034/0035/0036/0037/0038/0039/0040/0041/0042/0043/0044/0045/0046/0047 数据库，当前版本：{versions!r}"
+                    f"仅支持 0034/0035/0036/0037/0038/0039/0040/0041/0042/0043/0044/0045/0046/0047/0048 数据库，当前版本：{versions!r}"
                 )
             for table in BACKUP_TABLES:
                 connection.execute(f'DROP TABLE IF EXISTS "{table}"')

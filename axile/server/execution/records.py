@@ -192,7 +192,7 @@ async def append_execute_record_from_output(
     if isinstance(result.get("inputs"), dict):
         result["inputs"] = sanitize_execution_input(result["inputs"])
     elif output.inputs is None and execution_kind == ExecutionKind.REBALANCE:
-        # 调仓 worker 省略结果输入，预览可复用独立的审计输入。
+        # 调仓 worker 省略结果输入，预览可复用已保存的执行输入。
         result.pop("inputs", None)
     if output.success:
         return await append_success_execute_record(

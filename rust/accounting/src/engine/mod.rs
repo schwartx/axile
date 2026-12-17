@@ -5,6 +5,7 @@ mod progress;
 mod results;
 mod stop;
 mod targets;
+mod trace;
 use crate::reports::Gap;
 pub use progress::Sweep;
 pub use stop::{Cancellation, Cleanup};
@@ -104,23 +105,41 @@ impl From<crate::resident::Error> for Failure {
     }
 }
 
+#[derive(axile_trace::TraceVariant)]
 pub enum Action {
+    /// 生成执行计划
     Plan(Vec<Candidate>),
+    /// 检查未完成委托
     CheckOrders,
+    /// 查询委托
     QueryOrders,
+    /// 撤销委托
     Cancel(Key, bool),
+    /// 核对委托
     Reconcile(Key),
+    /// 查询逐笔成交
     Trades(Key),
+    /// 保存终态
     SaveTerminal(Origin, Box<crate::activity::OrderRow>),
+    /// 保存核对结果
     SaveReview(Origin, Option<f64>, Positions),
+    /// 订阅行情
     Subscribe(Vec<String>),
+    /// 启动策略
     Launch,
+    /// 提交委托
     Submit(Submission),
+    /// 保存订单快照
     SaveOrders(Option<f64>, Option<f64>, Vec<(u64, EvidenceView)>),
+    /// 刷新可用资金
     RefreshCash,
+    /// 行权
     Exercise(String, u64, bool),
+    /// 查询行权状态
     QueryExercise(String),
+    /// 清理执行
     Cleanup(Cleanup, f64),
+    /// 停止执行
     Stop(bool, Vec<Cancellation>),
 }
 
@@ -312,7 +331,9 @@ impl Driver {
     }
 }
 
+#[axile_trace::trace_impl(MAP_1)]
 impl Resident {
+    #[record(crate::engine::trace)]
     pub fn start_engine(
         &mut self,
         execution: &str,
@@ -387,6 +408,7 @@ impl Resident {
         self.session.execution.driver = Some(driver);
         result
     }
+    #[record(crate::engine::trace)]
     pub fn respond(
         &mut self,
         run: &str,
@@ -419,6 +441,7 @@ impl Resident {
             Ok(vec![])
         })
     }
+    #[record(crate::engine::trace)]
     pub fn strategy_finished(
         &mut self,
         run: &str,
@@ -435,6 +458,7 @@ impl Resident {
             Ok(())
         })
     }
+    #[record(crate::engine::trace)]
     pub fn stop_engine(&mut self, run: &str, cancel: bool) -> LedgerResult<()> {
         self.with_driver(run, |d, _| {
             d.stop.get_or_insert(cancel);

@@ -109,7 +109,6 @@ def build_execution_notification_context(
                 "account_config",
                 "feishu_key",
                 "execution_notification_code",
-                "audit",
                 "gm_session",
                 "pending_positions",
                 "pending_order_terminals",
@@ -135,12 +134,6 @@ def build_execution_notification_context(
     if output.inputs is not None:
         if notification_snapshot and "last_target" in notification_snapshot:
             result["inputs"]["last_target"] = notification_snapshot["last_target"]
-        audit = output.inputs.audit or {}
-        result["inputs"]["audit"] = {
-            key: value
-            for key in ("execution_id", "execution_kind", "trigger_source")
-            if isinstance(value := audit.get(key), str)
-        }
     lookup = {(order.symbol, order.order_id): order for order in output.orders}
     operations = [
         source._get_operation_display(order)
@@ -152,6 +145,7 @@ def build_execution_notification_context(
         json.dumps(
             {
                 "result": result,
+                "execution": (notification_snapshot or {}).get("execution"),
                 "now": clock_now().isoformat(),
                 "account_mark": source._get_account_mark(),
                 "trade_operations": operations,
@@ -162,15 +156,19 @@ def build_execution_notification_context(
     )
 
 
+def _notification_id(snapshot: dict[str, object] | None) -> str | None:
+    origin = (snapshot or {}).get("execution")
+    return origin.get("execution_id") if isinstance(origin, dict) else None
+
+
 def _record_notification_result(
-    source: FeishuNotificationSource, output: StandardOutput, ok: bool, error: str | None
+    source: FeishuNotificationSource, notification_snapshot: dict[str, object] | None, ok: bool, error: str | None
 ) -> None:
     """记录后台通知结果，存储失败不影响执行器。"""
     callback = getattr(source, "_notification_result_callback", None)
     if not callable(callback):
         return
-    audit = output.inputs.audit if output.inputs else None
-    execution_id = audit.get("execution_id") if isinstance(audit, dict) else None
+    execution_id = _notification_id(notification_snapshot)
     try:
         callback(execution_id, clock_now().isoformat(), ok, error)
     except Exception:  # noqa: BLE001 - 状态落库不影响通知结果
@@ -187,8 +185,7 @@ def dispatch_execution_notification(
     """执行账户唯一的通知函数。"""
     if not code:
         return
-    audit = output.inputs.audit if output.inputs else None
-    execution_id = audit.get("execution_id") if isinstance(audit, dict) else None
+    execution_id = _notification_id(notification_snapshot)
     context = build_execution_notification_context(source, output, notification_snapshot)
     result = (
         NotificationFunctionResult(False, "未配置飞书 Webhook，无法发送通知")
@@ -198,7 +195,7 @@ def dispatch_execution_notification(
     if not result.ok:
         source.logger.error(f"执行通知失败: {result.error}")
     loguru.logger.info("执行通知完成 execution_id={} ok={} error={}", execution_id, result.ok, result.error)
-    _record_notification_result(source, output, result.ok, result.error)
+    _record_notification_result(source, notification_snapshot, result.ok, result.error)
     if result.ok:
         callback = getattr(source, "_notification_success_callback", None)
         if callable(callback):
@@ -234,7 +231,7 @@ def _feishu_notify_worker_loop() -> None:
             dispatch_execution_notification(source, output, feishu_key, code, notification_snapshot)
         except Exception as exc:  # noqa: BLE001 - 通知任务异常不得拖垮 worker
             loguru.logger.error(f"执行通知任务异常: {exc}")
-            _record_notification_result(source, output, False, f"执行通知任务异常: {exc}")
+            _record_notification_result(source, notification_snapshot, False, f"执行通知任务异常: {exc}")
         finally:
             _notify_queue.task_done()
 
@@ -292,5 +289,5 @@ def enqueue_execute_results_to_feishu(
     try:
         _notify_queue.put_nowait((source, output, feishu_key, code, notification_snapshot))
     except queue.Full:
-        _record_notification_result(source, output, False, "通知队列已满，本次通知未发送")
+        _record_notification_result(source, notification_snapshot, False, "通知队列已满，本次通知未发送")
         loguru.logger.warning(f"执行通知队列已满（maxsize={_FEISHU_NOTIFY_QUEUE_MAXSIZE}），丢弃本次通知以避免无界堆积")

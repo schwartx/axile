@@ -149,7 +149,7 @@ fn export_snapshot(path: &str, request: &Value) -> Result<Value, AnalysisError> 
         [],
     )
     .map_err(err)?;
-    for table in ["execution_event", "execution_artifact"] {
+    for table in ["order_recovery", "execution_event", "execution_artifact"] {
         c.execute(&format!("DELETE FROM {} WHERE execution_id NOT IN (SELECT execution_id FROM executerecord WHERE execution_id IS NOT NULL)",quote(table)),[]).map_err(err)?;
     }
     c.execute_batch("COMMIT; PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode=DELETE")
@@ -423,7 +423,12 @@ fn prune_history(path: &str, request: &Value) -> Result<Value, AnalysisError> {
         }
         let count=c.execute("DELETE FROM executerecord WHERE execution_id=?1 AND id<(SELECT MAX(id) FROM executerecord) AND created_at_us<?2 AND NOT EXISTS(SELECT 1 FROM execution_intent WHERE execution_id=?1 AND finished_at_us IS NULL)",params![id,cutoff]).map_err(err)?;
         if count > 0 {
-            for table in ["execution_event", "execution_artifact", "execution_intent"] {
+            for table in [
+                "order_recovery",
+                "execution_event",
+                "execution_artifact",
+                "execution_intent",
+            ] {
                 c.execute(
                     &format!(
                         "DELETE FROM {0} WHERE execution_id=?1 AND id<(SELECT MAX(id) FROM {0})",

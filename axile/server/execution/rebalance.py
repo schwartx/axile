@@ -76,7 +76,7 @@ async def _load_bound_portfolio(
     account_id : int
         账户 ID。
     execution_id : str | None
-        当前 execution 标识；用于关联错误审计。
+        当前 execution 标识；用于关联错误记录。
 
     Returns
     -------
@@ -128,7 +128,7 @@ async def _execute_portfolio_function(
     portfolio : Portfolio
         账户当前绑定的组合。
     execution_id : str | None
-        当前 execution 标识；用于关联错误审计。
+        当前 execution 标识；用于关联错误记录。
     logger : loguru.Logger
         当前执行使用的日志对象。
 
@@ -218,7 +218,7 @@ def _normalize_rebalance_target(
 
     Notes
     -----
-    这里必须先按多空杠杆缩放，再按账户精度离散化；否则审计看到的目标、
+    这里必须先按多空杠杆缩放，再按账户精度离散化；否则记录中的目标、
     执行器实际收到的目标以及账户界面展示值会产生漂移。
     """
     if target_mode == "quantity":
@@ -242,7 +242,6 @@ def _build_rebalance_standard_input(
     *,
     account: AccountContext,
     curr_target: dict[str, float],
-    execution_id: str | None,
     trigger_source: str,
     recovery: dict[str, object],
     portfolio_closed_symbols: list[str] | None,
@@ -260,8 +259,6 @@ def _build_rebalance_standard_input(
         当前待执行的账户对象。
     curr_target : dict[str, float]
         已规范化的目标权重。
-    execution_id : str | None
-        当前 execution 标识。
     trigger_source : str
         触发来源。
 
@@ -308,14 +305,6 @@ def _build_rebalance_standard_input(
             "portfolio_closed_symbols": portfolio_closed_symbols,
             "server_notification": server_notification,
             "gm_session": gm_session,
-            "audit": {
-                "execution_id": execution_id,
-                "account_id": account.id,
-                "channel": str(account.trade_channel),
-                "algorithm": resolve_execution_algorithm_name(account, ExecutionKind.REBALANCE),
-                "trigger_source": trigger_source,
-                "execution_kind": "rebalance",
-            },
         }
     )
     if account.trade_channel == TradeChannel("gm"):
@@ -411,7 +400,7 @@ def _outside_ctp_hours(symbol: str, now: datetime) -> bool:
 
 
 async def _record_closed_session(
-    account: AccountContext, standard: StandardInput, audit_input: dict[str, object], execution_id: str | None
+    account: AccountContext, standard: StandardInput, execution_input: dict[str, object], execution_id: str | None
 ) -> dict[str, Any] | None:
     """全休市时复用历史资产 ID，保留逐合约休市证据，不派发交易。"""
     if str(account.trade_channel) != "ctp" or standard.require_portfolio_positions:
@@ -429,7 +418,7 @@ async def _record_closed_session(
     skipped = {"status": "NOOP", "reason_code": COMMON_SESSION_CLOSED, "success": True, "outcome": "completed"}
     return await append_success_execute_record(
         account,
-        audit_input,
+        execution_input,
         {
             **skipped,
             "channel_type": "ctp",
@@ -497,14 +486,13 @@ async def trade(
         and account.supplement
         and await native_operation("supplement_has_execution_steps", {"execution_id": execution_id})
     )
-    # 审计输入、执行器输入与回传给调用方的 curr_target 必须共享同一份
+    # 持久化输入、执行器输入与回传给调用方的 curr_target 必须共享同一份
     # 规范化结果，避免回放执行时出现“显示目标”和“实际下单目标”不一致。
-    # 目标和通知准备可能跨时段，直到即将开跑才选择；worker 与审计共用这份账户快照。
+    # 目标和通知准备可能跨时段，直到即将开跑才选择；worker 与执行记录共用这份账户快照。
     account, algorithm_selection = select_rebalance_algorithm(account)
     standard_input = _build_rebalance_standard_input(
         account=account,
         curr_target=normalized_target,
-        execution_id=execution_id,
         trigger_source=trigger_source,
         gm_session=gm_session,
         target_mode=target_mode,
@@ -516,12 +504,12 @@ async def trade(
     )
     long_leverage, short_leverage = resolve_account_leverages(account)
     standard_input_dict = standard_input.to_dict()
-    # 历史目标供审计和通知对比，旧合约不参与渠道解析。
+    # 历史目标供记录和通知对比，旧合约不参与渠道解析。
     record_input = {**standard_input_dict, "last_target": last_target}
-    audit_input = sanitize_execution_input(record_input)
-    audit_input["algorithm_selection"] = algorithm_selection
-    audit_input["strategy_target"] = dict(curr_target)
-    audit_input["sizing_context"] = {
+    execution_input = sanitize_execution_input(record_input)
+    execution_input["algorithm_selection"] = algorithm_selection
+    execution_input["strategy_target"] = dict(curr_target)
+    execution_input["sizing_context"] = {
         "long_leverage": long_leverage,
         "short_leverage": short_leverage,
         "weight_precision": account.weight_precision,
@@ -546,13 +534,13 @@ async def trade(
                 execution_id=execution_id,
                 portfolio_closed_symbols=portfolio_closed_symbols,
             )
-        closed = await _record_closed_session(account, standard_input, audit_input, execution_id)
+        closed = await _record_closed_session(account, standard_input, execution_input, execution_id)
         if closed is not None:
             return closed
         output, normalized_symbol_fields = await get_worker_backend_manager().execute_trade(
             account=account,
             standard_input_dict=standard_input_dict,
-            audit_input=audit_input,
+            execution_input=execution_input,
             execution_id=execution_id,
             trigger_source=trigger_source,
             **({"notification_snapshot": notification_snapshot} if notification_snapshot else {}),

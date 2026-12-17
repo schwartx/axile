@@ -112,7 +112,7 @@ def _recover(state: Any) -> None:
                 return
         try:
             state.connected_once = False
-            _resolve_prepared_executor(state=state, account=account, execution_id=None, audit_context={})
+            _resolve_prepared_executor(state=state, account=account, execution_id=None)
         except Exception:
             logger.exception("账户委托恢复未完成 account_id={}", state.account_id)
         finally:

@@ -1,6 +1,6 @@
 """运行多进程执行 worker 的命令分派入口.
 
-该文件只保留 worker 命令级骨架：解析请求、准备执行器、写审计、
+该文件只保留 worker 命令级骨架：解析请求、准备执行器、持久化执行事实、
 回传响应和清理运行时。状态复用与响应规范化逻辑下沉到相邻辅助模块。
 """
 
@@ -25,10 +25,13 @@ from axile.executor.session_closed import session_closed_scope
 from axile.executor.termination import ExecutionTerminated
 from axile.server._native._trading import StandardInput, StandardOutput
 from axile.server.context import Context, ContextSettings, PortfolioExecutor
-from axile.server.db.models import now_str
 from axile.server.db.models.account import AccountSnapshot
 from axile.server.execution.execution_algorithms import resolve_account_leverages, resolve_execution_algorithm_name
-from axile.server.execution.input_persistence import sanitize_execution_input
+from axile.server.execution.input_persistence import (
+    persist_post_execute_assets_sync,
+    persist_pre_execute_input_sync,
+    sanitize_execution_input,
+)
 from axile.server.execution.records import stage_execute_result_sync
 from axile.server.execution.resident_connection import disconnect_resident_executor, executor_config_signature
 from axile.server.execution.worker_backend.catalog import RemoteCatalogProvider
@@ -39,12 +42,6 @@ from axile.server.execution.worker_backend.protocol import (
     WorkerReplayControl,
     WorkerReplayStatus,
     WorkerTerminationSignal,
-)
-from axile.server.execution.worker_backend.worker_audit import (
-    _append_empty_positions_pre_execute_audit,
-    _append_failed_audit,
-    _append_success_audit,
-    _append_trade_pre_execute_audit,
 )
 from axile.server.execution.worker_backend.worker_responses import (
     _build_error_payload,
@@ -98,7 +95,7 @@ def _handle_prepare(request: WorkerBackendRequest, state: _WorkerBackendState) -
             state=state,
             account=account,
             execution_id=request.execution_id or request.request_id,
-            audit_context={"request_id": request.request_id, "trigger_source": "prepare"},
+            trigger_source="prepare",
             context_kind="execution" if request.execution_id else "account_operation",
             source="algorithm" if request.execution_id else "connection_prepare",
             termination_controller=termination_controller,
@@ -141,7 +138,7 @@ def _handle_prepare(request: WorkerBackendRequest, state: _WorkerBackendState) -
 def _capture_before_account_snapshot(
     executor: object, *, standard_input: StandardInput | None = None
 ) -> dict[str, object]:
-    """执行前审计复用初始观测，读取失败直接停止本轮。"""
+    """执行前快照复用初始观测，读取失败直接停止本轮。"""
     assets = cast(AbstractExecutor, executor).initial_account_assets(standard_input)
     return to_payload(assets, mode="json")
 
@@ -158,7 +155,7 @@ def _handle_account_read(
             state=state,
             account=account,
             execution_id=request.execution_id or request.request_id,
-            audit_context={"request_id": request.request_id, "trigger_source": "account_assets"},
+            trigger_source="account_assets",
             context_kind="execution" if request.execution_id else "account_operation",
             source="algorithm" if request.execution_id else "account_assets",
             allow_recovery=False,
@@ -246,12 +243,7 @@ def _handle_calculate_portfolio(
             state=state,
             account=account,
             execution_id=request.request_id if is_account_operation else request.execution_id,
-            audit_context={
-                "execution_id": request.execution_id,
-                "account_id": account.id,
-                "channel": str(account.trade_channel),
-                "trigger_source": "portfolio_calculation",
-            },
+            trigger_source="portfolio_calculation",
             context_kind="account_operation" if is_account_operation else "execution",
             source="account_assets" if is_account_operation else "algorithm",
             allow_connect=not is_account_operation,
@@ -329,38 +321,12 @@ def _terminate_stuck_portfolio_calculation(finished: threading.Event, timeout: f
         os._exit(124)
 
 
-def _execute_trade_with_audit(
-    *,
-    account: AccountSnapshot,
-    execution_id: str | None,
-    algorithm_name: str,
-    trigger_source: str,
-    audit_input: dict[str, object],
-    standard_input: StandardInput,
-    executor: object,
-    notification_snapshot: dict[str, object] | None,
-) -> StandardOutput:
-    """执行前审计与规划读取同一份初始持仓。"""
-    started = None
-    if execution_id and account.trade_channel == "ctp" and isinstance(executor, AbstractExecutor):
-        started = executor.next_audit_seq(), now_str()
-    before = _capture_before_account_snapshot(executor, standard_input=standard_input)
-    saved = _append_trade_pre_execute_audit(
-        account=account,
-        execution_id=execution_id,
-        algorithm_name=algorithm_name,
-        trigger_source=trigger_source,
-        audit_input=audit_input,
-        standard_input=standard_input,
-        executor=executor,
-        before_account_assets=before,
-        started=started,
-    )
-    if started and not saved:
-        raise RuntimeError("调仓执行前审计未完整写入")
-    options = {"notification_snapshot": notification_snapshot} if notification_snapshot else {}
-    execute = getattr(executor, "execute")
-    return cast(StandardOutput, execute(standard_input, cleanup=False, retain_runtime=True, **options))
+def _persist_result(account: AccountSnapshot, execution_id: str | None, result: dict[str, object]) -> None:
+    """回传前提交资产和结果事实，终态由主进程结算。"""
+    if execution_id:
+        account_id = cast(int, account.id)
+        persist_post_execute_assets_sync(account_id=account_id, execution_id=execution_id, payload=result)
+        stage_execute_result_sync(account_id=account_id, execution_id=execution_id, result=result)
 
 
 def _handle_execute_trade(
@@ -386,10 +352,9 @@ def _handle_execute_trade(
         cast(dict[str, object], request.payload["standard_input"]),
         channel_type=account.trade_channel,
     )
-    audit_context = standard_input.audit or {}
     algorithm_name = resolve_execution_algorithm_name(account, ExecutionKind.REBALANCE)
     trigger_source = cast(str, request.payload["trigger_source"])
-    audit_input = cast(dict[str, object], request.payload["audit_input"])
+    execution_input = cast(dict[str, object], request.payload["execution_input"])
     notification_snapshot = cast("dict[str, object] | None", request.payload.get("notification_snapshot"))
     executor = None
     state.progress.begin(request.execution_id, state.connection_collector.binding)
@@ -399,12 +364,12 @@ def _handle_execute_trade(
     from axile.server.execution.worker_backend.replay import begin_worker_replay_execution, end_worker_replay_execution
 
     try:
-        # worker 入口只保留命令级主线，具体的状态准备和审计细节都下沉到专用模块。
         executor = _resolve_prepared_executor(
             state=state,
             account=account,
             execution_id=request.execution_id,
-            audit_context=audit_context,
+            algorithm=algorithm_name,
+            trigger_source=trigger_source,
             termination_controller=termination_controller,
         )
         normalize = getattr(executor, "_normalize_standard_input", lambda value: value)
@@ -413,33 +378,27 @@ def _handle_execute_trade(
         standard_input = cast(StandardInput, normalize_connected(standard_input))
         begin_worker_replay_execution(state, request.execution_id, tuple(standard_input.curr_target))
         normalized_symbol_fields = {field: getattr(standard_input, field) for field in _SYMBOL_FIELDS}
-        normalized_audit = sanitize_execution_input(standard_input.to_dict())
+        normalized_input = sanitize_execution_input(standard_input.to_dict())
         if not standard_input.last_target:
-            normalized_audit.pop("last_target", None)
-        audit_input = {**audit_input, **normalized_audit}
+            normalized_input.pop("last_target", None)
+        execution_input = {**execution_input, **normalized_input}
         state.progress.report(request.execution_id, "snapshot")
-        output = _execute_trade_with_audit(
-            account=account,
-            execution_id=request.execution_id,
-            algorithm_name=algorithm_name,
-            trigger_source=trigger_source,
-            audit_input=audit_input,
-            standard_input=standard_input,
-            executor=executor,
-            notification_snapshot=notification_snapshot,
-        )
+        before_account_assets = _capture_before_account_snapshot(executor, standard_input=standard_input)
+        if request.execution_id:
+            persist_pre_execute_input_sync(
+                account_id=cast(int, account.id),
+                execution_id=request.execution_id,
+                payload=execution_input,
+                before_account_assets=before_account_assets,
+            )
+        options = {"notification_snapshot": notification_snapshot} if notification_snapshot else {}
+        execute = getattr(executor, "execute")
+        output = cast(StandardOutput, execute(standard_input, cleanup=False, retain_runtime=True, **options))
         replay_end_reason = str(output.status)
         result = _dump_output_payload(output)
         if session_closed_scope(result) != "all":
             state.progress.report(request.execution_id, "settling")
-        _append_success_audit(
-            account=account,
-            execution_id=request.execution_id,
-            algorithm_name=algorithm_name,
-            output=output,
-            result=result,
-            executor=executor,
-        )
+        _persist_result(account, request.execution_id, result)
         return _build_result_response(
             request_id=request.request_id,
             result=result,
@@ -463,12 +422,8 @@ def _handle_execute_trade(
         return _handle_worker_command_failure(
             request=request,
             account=account,
-            algorithm_name=algorithm_name,
-            executor=executor,
-            trigger_source=trigger_source,
             exc=exc,
             log_message="worker backend execute_trade 失败",
-            append_failed_audit=_append_failed_audit,
             normalized_symbol_fields=normalized_symbol_fields,
         )
     finally:
@@ -498,9 +453,8 @@ def _handle_empty_positions(
     account = from_payload(AccountSnapshot, request.account_payload)
     empty_kwargs = cast(dict[str, object], request.payload["empty_kwargs"])
     resolved_algorithm = cast(dict[str, object], empty_kwargs["algorithm"])
-    audit_context = cast(dict[str, object], empty_kwargs["audit"])
     algorithm_name = str(resolved_algorithm.get("method", "SINGLE-MAKER"))
-    audit_input = cast(dict[str, object], request.payload["audit_input"])
+    execution_input = cast(dict[str, object], request.payload["execution_input"])
     notification_snapshot = cast("dict[str, object] | None", request.payload.get("notification_snapshot"))
     executor = None
     state.progress.begin(request.execution_id, state.connection_collector.binding)
@@ -509,12 +463,12 @@ def _handle_empty_positions(
     from axile.server.execution.worker_backend.replay import begin_worker_replay_execution, end_worker_replay_execution
 
     try:
-        # 清仓和调仓共用同一套外层骨架，差异只保留在请求解析、pre-audit 和真实调用上。
         executor = _resolve_prepared_executor(
             state=state,
             account=account,
             execution_id=request.execution_id,
-            audit_context=audit_context,
+            algorithm=algorithm_name,
+            trigger_source="empty_positions",
             termination_controller=termination_controller,
         )
         state.progress.report(request.execution_id, "snapshot")
@@ -523,14 +477,13 @@ def _handle_empty_positions(
         positions = positions if isinstance(positions, list) else []
         symbols = tuple(str(row["symbol"]) for row in positions if isinstance(row, dict) and row.get("symbol"))
         begin_worker_replay_execution(state, request.execution_id, symbols)
-        _append_empty_positions_pre_execute_audit(
-            account=account,
-            execution_id=request.execution_id,
-            algorithm_name=algorithm_name,
-            executor=executor,
-            audit_input=audit_input,
-            before_account_assets=before_account_assets,
-        )
+        if request.execution_id:
+            persist_pre_execute_input_sync(
+                account_id=cast(int, account.id),
+                execution_id=request.execution_id,
+                payload=execution_input,
+                before_account_assets=before_account_assets,
+            )
         empty_positions = getattr(executor, "empty_positions")
         output = cast(
             StandardOutput,
@@ -545,14 +498,7 @@ def _handle_empty_positions(
         result = _dump_output_payload(output)
         if session_closed_scope(result) != "all":
             state.progress.report(request.execution_id, "settling")
-        _append_success_audit(
-            account=account,
-            execution_id=request.execution_id,
-            algorithm_name=algorithm_name,
-            output=output,
-            result=result,
-            executor=executor,
-        )
+        _persist_result(account, request.execution_id, result)
         return _build_result_response(request_id=request.request_id, result=result)
     except ExecutionTerminated as exc:
         replay_end_reason = "terminated"
@@ -566,12 +512,8 @@ def _handle_empty_positions(
         return _handle_worker_command_failure(
             request=request,
             account=account,
-            algorithm_name=algorithm_name,
-            executor=executor,
-            trigger_source="empty_positions",
             exc=exc,
             log_message="worker backend empty_positions 失败",
-            append_failed_audit=_append_failed_audit,
         )
     finally:
         end_worker_replay_execution(state, replay_end_reason)

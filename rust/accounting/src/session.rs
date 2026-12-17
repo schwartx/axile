@@ -39,7 +39,7 @@ pub struct Execution {
     pub cancelling: HashMap<Key, f64>,
     pub sending: HashMap<String, usize>,
     pub unclaimed: HashSet<Key>,
-    pub(crate) terminal_audits: HashMap<Key, crate::channels::Delivery>,
+    pub(crate) terminal_deliveries: HashMap<Key, crate::channels::Delivery>,
 }
 
 impl Execution {
@@ -51,10 +51,10 @@ impl Execution {
         written: bool,
     ) {
         if self.id == execution {
-            if let Some(delivery) = self.terminal_audits.get_mut(&key) {
+            if let Some(delivery) = self.terminal_deliveries.get_mut(&key) {
                 delivery.finish(filled, written);
                 if delivery.is_empty() {
-                    self.terminal_audits.remove(&key);
+                    self.terminal_deliveries.remove(&key);
                 }
             }
         }
@@ -122,14 +122,14 @@ impl Session {
         };
         let run = &mut self.execution;
         let metadata = self.metadata.get(&key);
-        // 用户流可早于发送回执。先入账，待委托与执行意图关联后再领取这次终态审计。
+        // 用户流可早于发送回执。先入账，待委托与执行意图关联后再领取这次终态。
         if run.driver.is_some()
             && metadata.is_none()
             && (run.sending.contains_key(&key.0) || run.owned.contains_key(&key))
         {
             return None;
         }
-        run.terminal_audits
+        run.terminal_deliveries
             .entry(key)
             .or_default()
             .claim(terminal.1 .5)
@@ -271,7 +271,7 @@ impl Resident {
             if let Some(report) = self.session.reports.remove(&old) {
                 self.session.terminal.remove(&report.changed);
                 self.publish(key.clone(), self.session.sampled.clone());
-                self.audit_terminal(&key);
+                self.queue_terminal(&key);
             }
             let run = &mut self.session.execution;
             if let Some(phase) = run.owned.remove(&old) {
@@ -401,7 +401,7 @@ impl Resident {
             }
             self.accept_report(row, None, true, false, Some(watermark), sampled)?
         } else {
-            self.audit_terminal(&key);
+            self.queue_terminal(&key);
             false
         };
         let query_trades = self.session.execution.driver.is_none()
@@ -431,7 +431,7 @@ impl Resident {
             return Ok(false);
         }
         if !self.accepts(&key, fields.5, watermark) {
-            self.audit_terminal(&key);
+            self.queue_terminal(&key);
             return Ok(false);
         }
         let previous = self.session.get(&key);
@@ -492,7 +492,7 @@ impl Resident {
             self.channels.associate_order(&order.info, &key.1)?;
         }
         if terminal {
-            self.audit_terminal(&key);
+            self.queue_terminal(&key);
         }
         Ok(true)
     }
