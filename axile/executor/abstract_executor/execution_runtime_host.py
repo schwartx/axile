@@ -11,7 +11,7 @@ from axile.common.trade_channel import TradeChannel
 from axile.executor.algorithms.utils import clock_now
 from axile.executor.connection_state import connection_monitor
 from axile.executor.execution_runtime import ExecutionRuntime, ExecutionRuntimeBindings
-from axile.executor.models.unified_input import AccountConfig, UnifiedStandardInput
+from axile.executor.models.unified_input import AccountConfig, StandardInput
 
 if TYPE_CHECKING:
     from axile.executor.abstract_executor.base import AbstractExecutor
@@ -106,13 +106,13 @@ class AbstractExecutorExecutionRuntimeHostMixin:
             executor.logger.warning("未绑定本地交易日历，{} {} 继续放行", calendar_id, current)
         return True
 
-    def _reset_execution_state(self, standard_input: UnifiedStandardInput) -> None:
+    def _reset_execution_state(self, standard_input: StandardInput) -> None:
         """
         在每次新的执行开始前重置 active runtime。
 
         Parameters
         ----------
-        standard_input : UnifiedStandardInput
+        standard_input : StandardInput
             本次执行的统一输入；总超时额度从中解析。
         """
         executor = _executor(self)
@@ -123,13 +123,13 @@ class AbstractExecutorExecutionRuntimeHostMixin:
 
             runtime.audit_context["execution_id"] = executor.account_orders.execution or uuid4().hex
 
-    def _resolve_execution_deadline_seconds(self, standard_input: UnifiedStandardInput) -> int:
+    def _resolve_execution_deadline_seconds(self, standard_input: StandardInput) -> int:
         """
         解析本次执行的总超时秒数。
 
         Parameters
         ----------
-        standard_input : UnifiedStandardInput
+        standard_input : StandardInput
             本次执行的统一输入。
 
         Returns

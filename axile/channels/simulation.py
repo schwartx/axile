@@ -7,7 +7,7 @@ from math import isfinite
 from typing import TYPE_CHECKING
 
 from axile.executor.models.unified_account_assets import Position, PositionDirection, AccountAssets
-from axile.executor.models.unified_price import UnifiedPriceData
+from axile.executor.models.unified_price import PriceData
 
 if TYPE_CHECKING:
     from axile.channels.contracts import ChannelDescriptor
@@ -44,7 +44,7 @@ class SimulationAccount:
     """用户可编辑的统一账户、行情及多空杠杆快照。"""
 
     account: AccountAssets
-    quotes: list[UnifiedPriceData]
+    quotes: list[PriceData]
     long_leverage: float
     short_leverage: float
 
@@ -123,7 +123,7 @@ def simulation_account_preset(
             source="simulation",
         ),
         quotes=[
-            UnifiedPriceData(
+            PriceData(
                 symbol=symbol,
                 last_price=price,
                 bids=[(price - tick, 100)],

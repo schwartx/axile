@@ -12,7 +12,7 @@ from axile.executor.constants.order_status import OrderStatus
 from axile.executor.execution_engine import ExecutionEngine
 from axile.executor.models.execution_result import ExecutionStatus
 from axile.executor.models.unified_account_assets import PositionDirection
-from axile.executor.models.unified_input import UnifiedStandardInput
+from axile.executor.models.unified_input import StandardInput
 from axile.executor.models.unified_order import Trade, Order
 from axile.executor.order_submission_context import validate_order_submission
 from axile.server._native._trading import LedgerCommandError
@@ -80,7 +80,7 @@ def inputs(e, buy=True):
     targets = {SELL: 500 / 2800}
     if buy:
         targets[BUY] = 0.5
-    return UnifiedStandardInput(channel_type="ctp", account_config=e._owner.account_config, curr_target=targets)
+    return StandardInput(channel_type="ctp", account_config=e._owner.account_config, curr_target=targets)
 
 
 def test_portfolio_handoff_survives_request_cleanup_but_cannot_cross_executions():
@@ -88,7 +88,7 @@ def test_portfolio_handoff_survives_request_cleanup_but_cannot_cross_executions(
     venue = engine([assets(500), assets(0)])
     owner = venue.owner
     plan = inputs(venue)
-    plan.extra["require_portfolio_positions"] = True
+    plan = plan.with_extra(require_portfolio_positions=True)
     owner.get_account_assets()
     state = _WorkerBackendState(executor=owner)
     _finalize_with_orders(owner, state)
@@ -171,7 +171,7 @@ def test_reverse_closes_before_replanning_with_new_equity(native_database, monke
     orders = iter([(close, "CLOSE"), (reopen, "OPEN")])
     place = Mock(side_effect=lambda *_: execute_fill(e, *next(orders)))
     e._owner._place_order_impl = place
-    request = UnifiedStandardInput(channel_type="ctp", account_config=e._owner.account_config, curr_target={SELL: -0.3})
+    request = StandardInput(channel_type="ctp", account_config=e._owner.account_config, curr_target={SELL: -0.3})
     output = e.run(request)
     assert [call.args[3] for call in place.call_args_list] == [5, 6]
     assert output.symbol_results[SELL].success

@@ -15,7 +15,7 @@ from axile.common.serialization import to_payload
 from axile.domain.execution import ExecutionKind, ExecutionTaskStatus, ExecutionTerminateMode
 from axile.executor.algorithms.utils.clock import clock_async_sleep
 from axile.executor.models.execution_result import ExecutionStatus, outcome_from_status
-from axile.executor.models.unified_output import UnifiedStandardOutput
+from axile.executor.models.unified_output import StandardOutput
 from axile.executor.session_closed import session_closed_scope
 from axile.executor.termination import TERMINATION_TRIGGER_OPERATOR
 from axile.server._native import _core
@@ -177,7 +177,7 @@ async def append_execute_record_from_output(
     *,
     account: AccountContext,
     raw_input: dict[str, object],
-    output: UnifiedStandardOutput,
+    output: StandardOutput,
     execution_id: str | None,
     execution_kind: ExecutionKind,
 ) -> dict[str, Any]:
@@ -190,7 +190,7 @@ async def append_execute_record_from_output(
         当前执行所属账户。
     raw_input : dict[str, object]
         原始输入的字典快照。
-    output : UnifiedStandardOutput
+    output : StandardOutput
         执行器返回的统一输出对象。
     execution_id : str | None
         当前 execution 标识。

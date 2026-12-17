@@ -25,9 +25,9 @@ from axile.executor.feishu_notifications import (
 )
 from axile.executor.models.execution_result import AlgorithmResult, ExecutionStatus
 from axile.executor.models.unified_account_assets import AccountAssets
-from axile.executor.models.unified_input import UnifiedStandardInput
+from axile.executor.models.unified_input import StandardInput
 from axile.executor.models.unified_order import OrderDirection, OrderType, Trade, Order
-from axile.executor.models.unified_output import UnifiedStandardOutput
+from axile.executor.models.unified_output import StandardOutput
 from axile.server._native import _core
 from axile.server.account_assets import query_account_assets
 from axile.server.api.inputs import json_body
@@ -103,9 +103,9 @@ def _test_input(
     account: AccountContext,
     curr_target: dict[str, float],
     last_target: dict[str, float],
-) -> UnifiedStandardInput:
+) -> StandardInput:
     """用账户公开配置与样例目标构造测试输入；成交事实由样例输出承载。"""
-    return UnifiedStandardInput.from_dict(
+    return StandardInput.from_dict(
         {
             "channel_type": str(account.trade_channel),
             "account_config": account.account_config,
@@ -240,13 +240,13 @@ async def _load_sample_target_weights(account: AccountContext) -> dict[str, floa
 async def _build_sample_output(
     account: AccountContext,
     assets: AccountAssets,
-) -> UnifiedStandardOutput:
+) -> StandardOutput:
     """用真实资产叠加样例成交，构造接近真实执行版面的输出。"""
     legs = _sample_legs(assets)
     target_weights = await _load_sample_target_weights(account)
     curr_target = target_weights or _leg_target_weights(legs, assets)
     algorithm = str(account.algorithm.get("method", "Unknown")) if isinstance(account.algorithm, dict) else "Unknown"
-    return UnifiedStandardOutput(
+    return StandardOutput(
         account_assets=assets,
         inputs=_test_input(account, curr_target=curr_target, last_target=_holding_weights(assets)),
         symbol_results=_sample_symbol_results(legs, algorithm),

@@ -13,14 +13,14 @@ import loguru
 
 from axile.channels.gm_sessions import SHANGHAI, gm_session_context
 from axile.common.gm_symbols import normalize_gm_standard_input
-from axile.common.serialization import from_payload, to_payload
+from axile.common.serialization import copy_data, from_payload, to_payload
 from axile.common.trade_channel import TradeChannel
 from axile.domain.execution import ExecutionKind
 from axile.executor.algorithms.exceptions import execution_error_message
 from axile.executor.algorithms.utils.clock import clock_now
 from axile.executor.ctp_product_sessions import decide_ctp_product_session, get_ctp_product_sessions
 from axile.executor.models.portfolio_target import PortfolioTarget, TargetMode, normalize_target_weights
-from axile.executor.models.unified_input import UnifiedStandardInput
+from axile.executor.models.unified_input import StandardInput
 from axile.executor.session_closed import COMMON_SESSION_CLOSED
 from axile.executor.termination import ExecutionTerminated
 from axile.server.business_facts.assets import latest_asset_snapshot
@@ -246,7 +246,7 @@ def _build_rebalance_standard_input(
     trigger_source: str,
     gm_session: dict[str, Any] | None = None,
     target_mode: TargetMode = "weight",
-) -> UnifiedStandardInput:
+) -> StandardInput:
     """
     构造调仓执行器所需的标准输入模型.
 
@@ -263,11 +263,11 @@ def _build_rebalance_standard_input(
 
     Returns
     -------
-    UnifiedStandardInput
+    StandardInput
         传递给执行器的统一标准输入。
     """
     feishu_key = account.feishu_key if account.feishu_key and len(account.feishu_key) else None
-    standard_input = UnifiedStandardInput.from_dict(
+    standard_input = StandardInput.from_dict(
         {
             "curr_target": curr_target,
             "target_mode": target_mode,
@@ -311,9 +311,8 @@ def _build_rebalance_standard_input(
             from axile.channels.gm_sessions import GMSessionSettings
 
             sessions = GMSessionSettings.from_channel_options(account.channel_options) or GMSessionSettings()
-            cast("dict[str, Any]", standard_input.extra["audit"])["gm_session"] = gm_session or gm_session_context(
-                to_payload(sessions), clock_now(tz=SHANGHAI)
-            )
+            session = gm_session or gm_session_context(to_payload(sessions), clock_now(tz=SHANGHAI))
+            standard_input = standard_input.with_extra(audit={**standard_input.extra["audit"], "gm_session": session})
         return normalize_gm_standard_input(standard_input)
     return standard_input
 
@@ -406,7 +405,7 @@ def _outside_ctp_hours(symbol: str, now: datetime) -> bool:
 
 
 async def _record_closed_session(
-    account: AccountContext, standard: UnifiedStandardInput, audit_input: dict[str, object], execution_id: str | None
+    account: AccountContext, standard: StandardInput, audit_input: dict[str, object], execution_id: str | None
 ) -> dict[str, Any] | None:
     """全休市时复用历史资产 ID，保留逐合约休市证据，不派发交易。"""
     if str(account.trade_channel) != "ctp" or standard.extra.get("require_portfolio_positions"):
@@ -504,7 +503,7 @@ async def trade(
         gm_session=gm_session,
         target_mode=target_mode,
     )
-    standard_input.extra = {
+    extra = {
         **standard_input.extra,
         **({"portfolio_closed_symbols": portfolio_closed_symbols} if portfolio_closed_symbols else {}),
         "algorithm_selection": algorithm_selection,
@@ -512,8 +511,10 @@ async def trade(
         **await pending_recovery(account),
     }
     if is_supplement_step or (execution_id and requires_notification_data(account.execution_notification_code)):
-        standard_input.execution_notification_code = None
-        standard_input.extra = {**standard_input.extra, "server_notification": True}
+        extra["server_notification"] = True
+        standard_input = copy_data(standard_input, update={"extra": extra, "execution_notification_code": None})
+    else:
+        standard_input = copy_data(standard_input, update={"extra": extra})
     long_leverage, short_leverage = resolve_account_leverages(account)
     standard_input_dict = standard_input.to_dict()
     # 历史目标供审计和通知对比，旧合约不参与渠道解析。

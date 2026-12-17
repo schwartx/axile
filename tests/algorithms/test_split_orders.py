@@ -8,7 +8,7 @@ from axile.common.trade_channel import TradeChannel
 from axile.executor.constants.order_status import OrderStatus
 from axile.executor.futures_close_policy import FuturesClosePolicy
 from axile.executor.models.unified_account_assets import PositionDirection
-from axile.executor.models.unified_input import UnifiedStandardInput
+from axile.executor.models.unified_input import StandardInput
 from axile.executor.models.unified_order import Trade, Order
 from axile.executor.order_submission_context import validate_order_submission
 from tests.trading.test_base_executor_symbol_dispatch import _assets
@@ -51,9 +51,7 @@ def test_mixed_today_yesterday_close_before_crossing_zero(direction, sign):
     counter = iter(range(1, 10))
     place = Mock(side_effect=lambda *args, offset_flag, **_: fill(book, next(counter), args, offset_flag))
     owner._place_order_impl = place
-    request = UnifiedStandardInput(
-        channel_type="ctp", account_config=owner.account_config, curr_target={SELL: -sign * 0.2}
-    )
+    request = StandardInput(channel_type="ctp", account_config=owner.account_config, curr_target={SELL: -sign * 0.2})
     output = e.run(request)
     assert [c.args[3] for c in place.call_args_list] == [2, 2, 1, 2]
     assert [c.kwargs["offset_flag"] for c in place.call_args_list] == [

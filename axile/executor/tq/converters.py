@@ -19,7 +19,7 @@ from axile.executor.models.unified_account_assets import (
     closeable_volume,
 )
 from axile.executor.models.unified_order import OrderDirection, OrderType, Trade, Order
-from axile.executor.models.unified_price import UnifiedPriceData
+from axile.executor.models.unified_price import PriceData
 from axile.executor.position_attributes import native_number, native_position_attributes
 from axile.executor.tq.symbols import TQSymbolResolver
 
@@ -63,7 +63,7 @@ def _quote_time(value: object) -> tuple[str, int]:
         return "", 0
 
 
-def quote_to_unified(row: object, resolver: TQSymbolResolver) -> UnifiedPriceData:
+def quote_to_unified(row: object, resolver: TQSymbolResolver) -> PriceData:
     """转换天勤行情快照."""
     local = str(_value(row, "instrument_id", "") or _value(row, "symbol", ""))
     exchange = str(_value(row, "exchange_id", "") or "")
@@ -72,7 +72,7 @@ def quote_to_unified(row: object, resolver: TQSymbolResolver) -> UnifiedPriceDat
     update_time, timestamp = _quote_time(timestamp_nano)
     last = _float(row, "last_price")
     volume = native_number(_value(row, "volume", None))
-    return UnifiedPriceData(
+    return PriceData(
         symbol=resolver.to_axile(full_symbol),
         last_price=last,
         bids=[

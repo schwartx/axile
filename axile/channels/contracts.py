@@ -20,7 +20,7 @@ if TYPE_CHECKING:
     from axile.channels.market_data import MarketDataConfiguration
     from axile.executor.abstract_executor.base import AbstractExecutor
     from axile.executor.models.cash_flow import IncomeEntry
-    from axile.executor.models.unified_price import UnifiedPriceData
+    from axile.executor.models.unified_price import PriceData
 
 type ChannelId = str
 # 每批报告已核对的合约分钟数或委托数，包含查询后无法补齐的项。
@@ -525,7 +525,7 @@ class ChannelPlugin:
     quantize_target_quantity: QuantizeTargetQuantity | None = None
     signal_contract: Callable[[str, dict, dict], dict] | None = None
     signal_quotes: (
-        Callable[[list[str], MarketDataConfiguration | None, dict[str, int]], dict[str, UnifiedPriceData]] | None
+        Callable[[list[str], MarketDataConfiguration | None, dict[str, int]], dict[str, PriceData]] | None
     ) = None
     signal_parameters: Callable[[dict, list[str]], dict[str, dict]] | None = None
     requires_pre_connect_guard: bool = False

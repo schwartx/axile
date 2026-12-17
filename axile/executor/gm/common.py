@@ -27,7 +27,7 @@ from axile.executor.models.unified_order import (
     Trade,
     Order,
 )
-from axile.executor.models.unified_price import UnifiedPriceData
+from axile.executor.models.unified_price import PriceData
 from axile.executor.position_attributes import native_number
 
 
@@ -35,7 +35,7 @@ def from_gm_price(
     tick: dict[str, Any],
     channel_type: TradeChannel = TradeChannel("gm"),
     include_raw_data: bool = True,  # noqa: FBT001, FBT002
-) -> UnifiedPriceData:
+) -> PriceData:
     """转换 GM tick；竞价参考价使用买卖一一致的虚拟匹配价，原成交价保留在 extra。"""
     bid_prices: list[Any] = tick["bid_price"] if tick["bid_price"] else []
     ask_prices: list[Any] = tick["ask_price"] if tick["ask_price"] else []
@@ -55,7 +55,7 @@ def from_gm_price(
     if include_raw_data:
         extra["raw_data"] = tick
 
-    return UnifiedPriceData(
+    return PriceData(
         symbol=GM_SYMBOL_RESOLVER.to_axile(gm_symbol),
         last_price=last_price,
         bids=[(float(price), float(quantity)) for price, quantity in zip(bid_prices, bid_volumes) if float(price) > 0],
@@ -68,7 +68,7 @@ def from_gm_price(
     )
 
 
-def from_gm_current(tick: dict[str, Any]) -> UnifiedPriceData:
+def from_gm_current(tick: dict[str, Any]) -> PriceData:
     """将 current 快照转换为与订阅一致的价量和交易时段语义。"""
     created = tick["created_at"]
     quotes = tick.get("quotes", [])
@@ -84,7 +84,7 @@ def from_gm_current(tick: dict[str, Any]) -> UnifiedPriceData:
         data[f"{side}_price"] = [price for price, _ in levels]
         data[f"{side}_volume"] = [volume for _, volume in levels]
     result = from_gm_price(data)
-    result.extra.update(source="gm.current", time_basis="exchange")
+    result = result.updated(source="gm.current", time_basis="exchange")
     return result
 
 

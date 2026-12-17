@@ -17,12 +17,12 @@ from axile.executor.feishu_notifications import (
     build_execution_notification_context,
     enqueue_execute_results_to_feishu,
 )
-from axile.executor.models.unified_input import UnifiedStandardInput
+from axile.executor.models.unified_input import StandardInput
 from axile.executor.termination import ExecutionTerminated
 
 if TYPE_CHECKING:
     from axile.executor.execution_engine import ExecutionEngine
-    from axile.executor.models.unified_output import UnifiedStandardOutput
+    from axile.executor.models.unified_output import StandardOutput
 
 
 class AbstractExecutorExecutionLifecycleMixin(AbstractExecutorExecutionRuntimeFacadeMixin):
@@ -44,17 +44,17 @@ class AbstractExecutorExecutionLifecycleMixin(AbstractExecutorExecutionRuntimeFa
 
     def execute(
         self,
-        standard_input: UnifiedStandardInput,
+        standard_input: StandardInput,
         cleanup: bool = True,
         retain_runtime: bool = False,
         notification_snapshot: dict[str, object] | None = None,
-    ) -> UnifiedStandardOutput:
+    ) -> StandardOutput:
         """
         执行统一交易流程入口.
 
         Parameters
         ----------
-        standard_input : UnifiedStandardInput
+        standard_input : StandardInput
             本次执行使用的统一输入对象。
         cleanup : bool, default=True
             执行结束后是否调用资源清理逻辑。
@@ -63,7 +63,7 @@ class AbstractExecutorExecutionLifecycleMixin(AbstractExecutorExecutionRuntimeFa
 
         Returns
         -------
-        UnifiedStandardOutput
+        StandardOutput
             本次执行返回的统一输出对象。
 
         Raises
@@ -78,8 +78,8 @@ class AbstractExecutorExecutionLifecycleMixin(AbstractExecutorExecutionRuntimeFa
         executor = _executor(self)
         try:
             # 入口层只做 execution 级前置检查，不直接处理 symbol 级策略细节。
-            if not isinstance(standard_input, UnifiedStandardInput):
-                raise TypeError("standard_input 必须是 UnifiedStandardInput")
+            if not isinstance(standard_input, StandardInput):
+                raise TypeError("standard_input 必须是 StandardInput")
 
             standard_input = executor._normalize_standard_input(standard_input)
 
@@ -105,12 +105,13 @@ class AbstractExecutorExecutionLifecycleMixin(AbstractExecutorExecutionRuntimeFa
             # 统一经有界后台队列发送，隔离飞书网络延迟且避免线程随执行次数增长。
             if standard_input.extra.get("server_notification"):
                 try:
-                    output.extra["server_notification_context"] = build_execution_notification_context(
+                    notification_context = build_execution_notification_context(
                         cast("FeishuNotificationSource", executor), output, notification_snapshot
                     )
                 except Exception as exc:
-                    output.extra["server_notification_context"] = {}
+                    notification_context = {}
                     executor.logger.error(f"保存服务端通知快照失败: {exc}")
+                output = output.with_extra(server_notification_context=notification_context)
             elif standard_input.execution_notification_code:
                 executor.logger.info("异步处理执行通知")
                 enqueue_execute_results_to_feishu(

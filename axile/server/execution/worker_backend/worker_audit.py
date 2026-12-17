@@ -16,8 +16,8 @@ from axile.domain.execution import (
     ExecutionReasonFamily,
 )
 from axile.executor.models.execution_result import ExecutionStatus
-from axile.executor.models.unified_input import UnifiedStandardInput
-from axile.executor.models.unified_output import UnifiedStandardOutput
+from axile.executor.models.unified_input import StandardInput
+from axile.executor.models.unified_output import StandardOutput
 from axile.executor.session_closed import session_closed_scope
 from axile.server.business_facts.artifacts import make_artifact_reference
 from axile.server.business_facts.assets import input_asset_fact_id
@@ -139,7 +139,7 @@ def _append_trade_pre_execute_audit(
     algorithm_name: str,
     trigger_source: str,
     audit_input: dict[str, object],
-    standard_input: UnifiedStandardInput,
+    standard_input: StandardInput,
     executor: object,
     before_account_assets: dict[str, object] | None = None,
     started: tuple[int, str] | None = None,
@@ -294,7 +294,7 @@ def _append_success_audit(
     account: AccountContext,
     execution_id: str | None,
     algorithm_name: str,
-    output: UnifiedStandardOutput,
+    output: StandardOutput,
     result: dict[str, object],
     executor: object,
 ) -> None:

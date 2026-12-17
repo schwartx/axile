@@ -13,7 +13,7 @@ from axile.executor.models.unified_account_assets import (
     AccountAssets,
 )
 from axile.executor.models.unified_input import BaseAccountConfig
-from axile.executor.models.unified_price import UnifiedPriceData
+from axile.executor.models.unified_price import PriceData
 
 
 class _TestExecutor(AbstractExecutorExecutionMixin, AbstractExecutorCapabilityMixin, AbstractExecutorFacadeMixin):
@@ -32,7 +32,7 @@ class _TestExecutor(AbstractExecutorExecutionMixin, AbstractExecutorCapabilityMi
             )
         return self.account_orders.remember_assets(self._assets, self.account_execution_id or "offline")
 
-    def get_market_data(self, symbols: list[str]) -> dict[str, UnifiedPriceData]:
+    def get_market_data(self, symbols: list[str]) -> dict[str, PriceData]:
         return {symbol: _price(symbol) for symbol in symbols}
 
     def initialize_websocket(self, symbols):
@@ -48,8 +48,8 @@ class _TestExecutor(AbstractExecutorExecutionMixin, AbstractExecutorCapabilityMi
         return []
 
 
-def _price(symbol: str) -> UnifiedPriceData:
-    return UnifiedPriceData(
+def _price(symbol: str) -> PriceData:
+    return PriceData(
         symbol=symbol,
         last_price=100.0,
         asks=[(101.0, 1.0)],

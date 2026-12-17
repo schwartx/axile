@@ -22,15 +22,22 @@ from axile.executor.algorithms.core.base import (
     register_algorithm,
     resolve_algorithm,
 )
-from axile.executor.algorithms.core.context import AlgorithmContext, ExecutionError, MarketTrade, OrderHandle, Progress, Quote
+from axile.executor.algorithms.core.context import (
+    AlgorithmContext,
+    ExecutionError,
+    MarketTrade,
+    OrderHandle,
+    Progress,
+    Quote,
+)
 from axile.executor.algorithms.core.loader import load_algorithm_modules, load_entrypoint_algorithms
 from axile.executor.models.execution_result import AlgorithmResult
 
 # 统一模型
 from axile.executor.models.unified_account_assets import Position, PositionDirection, AccountAssets
-from axile.executor.models.unified_input import UnifiedStandardInput
+from axile.executor.models.unified_input import StandardInput
 from axile.executor.models.unified_order import Order, OrderDirection, OrderType, Trade
-from axile.executor.models.unified_price import UnifiedPriceData
+from axile.executor.models.unified_price import PriceData
 
 # 友好别名
 load_algorithms = load_algorithm_modules
@@ -39,11 +46,11 @@ __all__ = [
     # 交易渠道
     "TradeChannel",
     # 统一模型
-    "UnifiedStandardInput",
+    "StandardInput",
     "AccountAssets",
     "Order",
     "Trade",
-    "UnifiedPriceData",
+    "PriceData",
     "Position",
     "PositionDirection",
     "OrderDirection",

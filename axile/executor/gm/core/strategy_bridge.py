@@ -50,7 +50,7 @@ from axile.executor.gm.core.bridge_context import (
     install_gm_strategy_runtime_context,
 )
 from axile.executor.models.unified_order import Trade, Order
-from axile.executor.models.unified_price import UnifiedPriceData
+from axile.executor.models.unified_price import PriceData
 
 GMBridgeScalar: TypeAlias = str | int | float | bool | None
 GMBridgeResultMapping: TypeAlias = dict[str, GMBridgeScalar]
@@ -113,7 +113,7 @@ class GMBridgeEventSink(Protocol):
     def dispatch_trade_record(self, trade: Trade) -> None:
         """分发成交记录事件."""
 
-    def dispatch_price_data(self, price_data: UnifiedPriceData) -> None:
+    def dispatch_price_data(self, price_data: PriceData) -> None:
         """分发行情数据事件."""
 
 

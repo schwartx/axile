@@ -17,7 +17,7 @@ from axile.executor.algorithms.core.base import AlgorithmFunc
 from axile.executor.algorithms.core.context import AlgorithmContext, ExecutionError, MarketTrade
 from axile.executor.algorithms.exceptions import execution_error_message
 from axile.executor.market_data_validation import MarketDataUnavailableError
-from axile.executor.models.unified_price import UnifiedPriceData
+from axile.executor.models.unified_price import PriceData
 from axile.executor.order_cancellation import CancelNotAllowedError
 from axile.executor.termination import ExecutionTerminated
 from axile.server._native import _trading
@@ -53,7 +53,7 @@ class Strategy:
     params: Any
     rules: dict[str, Any]
     tick: float | None
-    initial: UnifiedPriceData | None
+    initial: PriceData | None
 
 
 class Feed:
@@ -66,15 +66,15 @@ class Feed:
         self.rules = strategy.rules
         self.tick = strategy.tick
         self.data = strategy.initial
-        self.decisions: dict[int, UnifiedPriceData] = {}
+        self.decisions: dict[int, PriceData] = {}
         self._observing = False
         self._unread = False
         self._volume = False
-        self._streams: list[deque[UnifiedPriceData]] = []
+        self._streams: list[deque[PriceData]] = []
         self._market: deque[MarketTrade] | None = None
         self._lock = threading.Lock()
 
-    def _quote(self, raw: UnifiedPriceData) -> None:
+    def _quote(self, raw: PriceData) -> None:
         if raw.symbol != self.symbol:
             return
         with self._lock:
@@ -127,7 +127,7 @@ class Feed:
             ready = self._unread if queue is None else bool(queue)
             return self.pump.book.watch(self.pump.run, self.leg, kind, index, deadline, ready)
 
-    def latest(self) -> UnifiedPriceData:
+    def latest(self) -> PriceData:
         """读取最新帧，下一次有新数据才重新通知账本。"""
         self._require_active()
         if self.pump.venue.virtual and not self._observing:
@@ -140,9 +140,9 @@ class Feed:
         return data
 
     @contextmanager
-    def stream(self) -> Iterator[deque[UnifiedPriceData]]:
+    def stream(self) -> Iterator[deque[PriceData]]:
         """保留迭代期间还未被消费的原始帧。"""
-        queue: deque[UnifiedPriceData] = deque()
+        queue: deque[PriceData] = deque()
         with self._lock:
             self._streams.append(queue)
         try:

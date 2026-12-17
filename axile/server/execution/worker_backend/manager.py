@@ -22,7 +22,7 @@ from axile.executor.instrument_catalog import InstrumentCatalog
 from axile.executor.models.execution_result import ExecutionOutcome, ExecutionStatus
 from axile.executor.models.portfolio_target import PortfolioTarget
 from axile.executor.models.unified_account_assets import AccountAssets
-from axile.executor.models.unified_output import UnifiedStandardOutput
+from axile.executor.models.unified_output import StandardOutput
 from axile.executor.termination import ExecutionTerminated, ExecutionTerminationController
 from axile.server.account_control.ipc import RemoteMonitor
 from axile.server.connection_state import ConnectionBinding
@@ -962,16 +962,16 @@ class WorkerBackendManager:
         )
 
     @staticmethod
-    def _build_output(response: WorkerBackendResponse) -> UnifiedStandardOutput:
+    def _build_output(response: WorkerBackendResponse) -> StandardOutput:
         if response.output_payload is None:
             raise WorkerBackendExecutionError("worker backend 未返回执行结果")
-        return from_payload(UnifiedStandardOutput, response.output_payload)
+        return from_payload(StandardOutput, response.output_payload)
 
     @staticmethod
     def _build_failed_output(
         error: WorkerBackendErrorPayload | None,
         channel_type: TradeChannel | None = None,
-    ) -> UnifiedStandardOutput:
+    ) -> StandardOutput:
         message = "worker backend 执行失败"
         extra: dict[str, object] = {}
         if error is not None:
@@ -991,7 +991,7 @@ class WorkerBackendManager:
 
             extra["worker_error"] = {key: value for key, value in worker_error.items() if value is not None}
 
-        return UnifiedStandardOutput(
+        return StandardOutput(
             account_assets=AccountAssets.unavailable(),
             memory={"message": message},
             inputs=None,
@@ -1007,7 +1007,7 @@ class WorkerBackendManager:
         )
 
     @staticmethod
-    def _handle_response(response: WorkerBackendResponse) -> UnifiedStandardOutput:
+    def _handle_response(response: WorkerBackendResponse) -> StandardOutput:
         if response.kind == "result":
             return WorkerBackendManager._build_output(response)
         if response.kind == "terminated":
@@ -1401,7 +1401,7 @@ class WorkerBackendManager:
         execution_id: str | None,
         trigger_source: str,
         notification_snapshot: dict[str, object] | None = None,
-    ) -> tuple[UnifiedStandardOutput, dict[str, object] | None]:
+    ) -> tuple[StandardOutput, dict[str, object] | None]:
         """
         通过多进程 worker 执行调仓请求.
 
@@ -1420,7 +1420,7 @@ class WorkerBackendManager:
 
         Returns
         -------
-        tuple[UnifiedStandardOutput, dict[str, object] | None]
+        tuple[StandardOutput, dict[str, object] | None]
             多进程 worker 返回的执行结果及归一化 symbol 字段。
         """
         termination_controller = self._termination_controller(execution_id)
@@ -1461,7 +1461,7 @@ class WorkerBackendManager:
         audit_input: dict[str, object],
         execution_id: str,
         notification_snapshot: dict[str, object] | None = None,
-    ) -> UnifiedStandardOutput:
+    ) -> StandardOutput:
         """
         通过多进程 worker 执行清仓请求.
 
@@ -1478,7 +1478,7 @@ class WorkerBackendManager:
 
         Returns
         -------
-        UnifiedStandardOutput
+        StandardOutput
             多进程 worker 返回并经统一封装后的清仓结果。
         """
         termination_controller = self._termination_controller(execution_id)

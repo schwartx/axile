@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, Self
 
 from axile.executor.models.unified_account_assets import PositionQuantities
 from axile.executor.models.unified_order import Trade
-from axile.executor.models.unified_price import UnifiedPriceData
+from axile.executor.models.unified_price import PriceData
 from axile.server._native._trading import OrderState, Progress
 
 if TYPE_CHECKING:
@@ -47,7 +47,7 @@ class MarketTrade(NamedTuple):
 class Quote:
     """只读盘口。单档访问不构造整份深度。"""
 
-    _data: UnifiedPriceData
+    _data: PriceData
 
     @property
     def bid(self) -> float:
@@ -167,7 +167,7 @@ class AlgorithmContext:
         self._deadline = pump.book.engine_deadline(pump.run)
         self.initial, self.target, self.start, self.buy, self.closing, self.clearing = self.progress().setup
         # 并发任务各自沿用作出决策时的原始行情，不能用别的协程的新帧刷新旧报价。
-        self._evidence: ContextVar[UnifiedPriceData | None] = ContextVar("quote", default=None)
+        self._evidence: ContextVar[PriceData | None] = ContextVar("quote", default=None)
 
     def progress(self) -> Progress:
         """一次读取同一时点的执行量和持仓。remaining 含在途量，available 扣除冻结与步长约束。"""

@@ -17,7 +17,7 @@ from axile.common.gm_symbols import GM_SYMBOL_RESOLVER
 from axile.executor.algorithms.utils.clock import clock_monotonic
 from axile.executor.gm_terminal import gm_rpc_port, launch_gm_terminal, wait_for_gm_port
 from axile.executor.models.unified_input_accounts import GMAccountConfig
-from axile.executor.models.unified_price import UnifiedPriceData
+from axile.executor.models.unified_price import PriceData
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,7 +68,7 @@ def _gm_quotes_worker(pipe: Connection, config: GMMarketDataConfig) -> None:
             except Exception:
                 pipe.send(None)
                 continue
-            quotes: dict[str, UnifiedPriceData] = {}
+            quotes: dict[str, PriceData] = {}
             for row in rows or ():
                 try:
                     quote = from_gm_current(dict(row))
@@ -105,9 +105,7 @@ class GMMarketData:
                 pass
         return self._status
 
-    def snapshot(
-        self, symbols: Sequence[str], *, timeout: float, allow_partial: bool = False
-    ) -> dict[str, UnifiedPriceData]:
+    def snapshot(self, symbols: Sequence[str], *, timeout: float, allow_partial: bool = False) -> dict[str, PriceData]:
         """读取掘金 current，诊断查询可保留已返回的部分标的。"""
         native = {symbol: GM_SYMBOL_RESOLVER.to_gm(symbol) for symbol in symbols}
         deadline = clock_monotonic() + timeout
@@ -121,7 +119,7 @@ class GMMarketData:
         finally:
             self._io.release()
 
-    def _read(self, native: dict[str, str], deadline: float) -> dict[str, UnifiedPriceData]:
+    def _read(self, native: dict[str, str], deadline: float) -> dict[str, PriceData]:
         if self._status == "disconnected":
             raise MarketDataUnavailable("掘金行情源已关闭")
         if self._process is None or not self._process.is_alive():

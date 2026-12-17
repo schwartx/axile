@@ -39,7 +39,7 @@ from axile.executor.gm.core.bridge_context import GMStrategyRuntimeContext, get_
 from axile.executor.gm.core.callback_dispatcher import GMRuntimeLogLevel
 from axile.executor.market_data_validation import MarketDataUnavailableError
 from axile.executor.models.unified_order import Trade, Order
-from axile.executor.models.unified_price import UnifiedPriceData
+from axile.executor.models.unified_price import PriceData
 
 _StartupDetailValue: TypeAlias = str | int | float | bool | None
 
@@ -226,7 +226,7 @@ def _convert_execrpt_to_trade(execrpt: DictLikeExecRpt) -> Trade | None:
     )
 
 
-def _convert_tick_to_unified(tick: TickLikeDict2) -> UnifiedPriceData:
+def _convert_tick_to_unified(tick: TickLikeDict2) -> PriceData:
     """将GM tick数据转换为统一价格数据."""
     quotes = getattr(tick, "quotes", []) or []
     bid_prices: list[float] = [q.bid_p for q in quotes if hasattr(q, "bid_p") and q.bid_p > 0]
@@ -405,7 +405,7 @@ def on_tick(_context: Context, tick: TickLikeDict2) -> None:
 
         if dispatcher:
             unified_price = _convert_tick_to_unified(tick)
-            unified_price.extra.update(source="gm.subscription", time_basis="exchange")
+            unified_price = unified_price.updated(source="gm.subscription", time_basis="exchange")
             dispatcher.dispatch_price_data(unified_price)
             if context is not None and context.equity.monitoring:
                 context.equity.tick(unified_price)

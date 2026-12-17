@@ -10,7 +10,7 @@ import httpx
 
 from axile.channels.market_data import MarketDataUnavailable
 from axile.executor.algorithms.utils.clock import clock_monotonic
-from axile.executor.models.unified_price import UnifiedPriceData
+from axile.executor.models.unified_price import PriceData
 
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
 _QUOTE_FIELDS = "ts_code,close,vol,amount,trade_time"
@@ -19,7 +19,7 @@ _STOCK_BOOK_FIELDS = ",bid_price1,bid_volume1,ask_price1,ask_volume1"
 
 def read_tushare_quotes(
     url: str, token: str, symbols: list[str], timeout: float, *, allow_partial: bool = False
-) -> dict[str, UnifiedPriceData]:
+) -> dict[str, PriceData]:
     """按股票、沪市 ETF 和深市 ETF 分批查询，保留请求标识。"""
     batches: dict[tuple[str, str | None], list[str]] = {}
     for symbol in symbols:
@@ -35,7 +35,7 @@ def read_tushare_quotes(
         batches.setdefault(endpoint, []).append(code)
 
     deadline = clock_monotonic() + timeout
-    quotes: dict[str, UnifiedPriceData] = {}
+    quotes: dict[str, PriceData] = {}
     with httpx.Client() as client:
         for (api_name, topic), codes in batches.items():
             remaining = deadline - clock_monotonic()
@@ -104,7 +104,7 @@ def _level(price: object, size: object) -> list[tuple[float, float]]:
     return []
 
 
-def _snapshot(symbol: str, row: dict[str, Any]) -> UnifiedPriceData:
+def _snapshot(symbol: str, row: dict[str, Any]) -> PriceData:
     try:
         price, volume, turnover = (float(row[field]) for field in ("close", "vol", "amount"))
         at = datetime.fromisoformat(row["trade_time"])
@@ -114,7 +114,7 @@ def _snapshot(symbol: str, row: dict[str, Any]) -> UnifiedPriceData:
         raise MarketDataUnavailable(f"Tushare 行情价格或成交数据无效：{symbol}")
     if at.tzinfo is None:
         at = at.replace(tzinfo=_SHANGHAI)
-    return UnifiedPriceData(
+    return PriceData(
         symbol=symbol,
         last_price=price,
         bids=_level(row.get("bid_price1"), row.get("bid_volume1")),

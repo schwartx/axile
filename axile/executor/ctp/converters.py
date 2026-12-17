@@ -25,7 +25,7 @@ from axile.executor.models.unified_account_assets import (
     closeable_volume,
 )
 from axile.executor.models.unified_order import OrderDirection, OrderType, Trade, Order
-from axile.executor.models.unified_price import UnifiedPriceData
+from axile.executor.models.unified_price import PriceData
 from axile.executor.position_attributes import native_number, native_position_attributes
 
 
@@ -176,7 +176,7 @@ def trade_to_unified(row: object, *, trading_day: str, resolved_order_id: str = 
     )
 
 
-def quote_to_unified(row: object) -> UnifiedPriceData:
+def quote_to_unified(row: object) -> PriceData:
     """转换原生深度行情帧。"""
     day = str(_value(row, "ActionDay", "") or "")
     clock = str(_value(row, "UpdateTime", "") or "")
@@ -187,7 +187,7 @@ def quote_to_unified(row: object) -> UnifiedPriceData:
     update_time = _time(day, clock, millisec)
     timestamp = int(datetime.fromisoformat(update_time).timestamp() * 1000) if update_time else 0
     volume = native_number(_value(row, "Volume", None))
-    return UnifiedPriceData(
+    return PriceData(
         symbol=str(_value(row, "InstrumentID", "") or ""),
         last_price=_price(row, "LastPrice"),
         bids=[
@@ -241,7 +241,7 @@ def account_to_unified(
     position_rows: list[object],
     instruments: Mapping[str, object],
     *,
-    quotes: Mapping[str, UnifiedPriceData] | None = None,
+    quotes: Mapping[str, PriceData] | None = None,
     quote_errors: Mapping[str, str] | None = None,
     progress: Callable[[], None] | None = None,
 ) -> AccountAssets:
@@ -339,7 +339,7 @@ def account_fields(account: object) -> dict[str, Any]:
 def value_positions(
     assets: AccountAssets,
     instruments: Mapping[str, object],
-    quotes: Mapping[str, UnifiedPriceData] | None,
+    quotes: Mapping[str, PriceData] | None,
     quote_errors: Mapping[str, str] | None,
     *,
     local: tuple[str, str | None] | None = None,

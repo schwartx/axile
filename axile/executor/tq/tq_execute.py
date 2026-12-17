@@ -32,9 +32,9 @@ from axile.executor.models.execution_result import (
 )
 from axile.executor.models.unified_account_assets import AccountAssets
 from axile.executor.models.unified_callback import OrderUpdateCallback, PriceDataCallback, TradeRecordCallback
-from axile.executor.models.unified_input import AccountConfig, TQAccountConfig, UnifiedStandardInput
+from axile.executor.models.unified_input import AccountConfig, TQAccountConfig, StandardInput
 from axile.executor.models.unified_order import OrderDirection, OrderType, Trade, Order
-from axile.executor.models.unified_price import UnifiedPriceData
+from axile.executor.models.unified_price import PriceData
 from axile.executor.order_submission_context import get_order_submission_context, get_order_submission_validator
 from axile.executor.order_terminal_audit import OrderTerminalAudit
 from axile.executor.order_volume_limits import user_max_single_order_size
@@ -171,7 +171,7 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
     def __init__(self, account_config: TQAccountConfig) -> None:
         self._init_instrument_catalog()
         self._runtime: TQRuntime | None = None
-        self._quotes: dict[str, UnifiedPriceData] = {}
+        self._quotes: dict[str, PriceData] = {}
         self._order_callbacks: list[OrderUpdateCallback] = []
         self._trade_callbacks: list[TradeRecordCallback] = []
         self._price_callbacks: list[PriceDataCallback] = []
@@ -414,7 +414,7 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
         return self._check_symbol_trading_times([symbol], local_now.astimezone(_SHANGHAI))[symbol]
 
     @override
-    def _normalize_connected_standard_input(self, standard_input: UnifiedStandardInput) -> UnifiedStandardInput:
+    def _normalize_connected_standard_input(self, standard_input: StandardInput) -> StandardInput:
         """使用 TqSdk 合约目录将输入代码统一为 Axile 合约代码."""
         return self._require_runtime().resolver.normalize_input(standard_input)
 
@@ -446,7 +446,7 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
         return self.account_orders.refresh_cash(revision, cash.total_asset, cash.available_cash)
 
     @override
-    def initial_account_assets(self, standard_input: UnifiedStandardInput | None = None) -> AccountAssets:
+    def initial_account_assets(self, standard_input: StandardInput | None = None) -> AccountAssets:
         if (
             standard_input
             and standard_input.target_mode == "quantity"
@@ -523,7 +523,7 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
         return native_symbol, resolver.to_axile(native_symbol)
 
     @override
-    def _market_data_matches_order_symbol(self, symbol: str, quote: UnifiedPriceData) -> bool:
+    def _market_data_matches_order_symbol(self, symbol: str, quote: PriceData) -> bool:
         native_symbol, quote_symbol = self._market_data_order_symbols(symbol)
         return quote.symbol == quote_symbol and quote.extra.get("tq_symbol") == native_symbol
 
@@ -532,8 +532,8 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
         self,
         symbols: list[str],
         reference_symbols: tuple[str, ...],
-        capture_references: Callable[[float, dict[str, UnifiedPriceData]], None],
-    ) -> dict[str, UnifiedPriceData]:
+        capture_references: Callable[[float, dict[str, PriceData]], None],
+    ) -> dict[str, PriceData]:
         market_data = super()._get_planning_market_data(symbols, reference_symbols, capture_references)
         if reference_symbols and self._require_runtime().market_synchronized:
             references = {
@@ -545,17 +545,17 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
         return market_data
 
     @override
-    def get_market_data(self, symbols: list[str]) -> dict[str, UnifiedPriceData]:
+    def get_market_data(self, symbols: list[str]) -> dict[str, PriceData]:
         """按需读取当前虚拟盘口。"""
         runtime = self._require_runtime()
         tq_symbols = [
             normalize_catalog_symbol(symbol) if "." in symbol else runtime.resolver.to_tq(symbol) for symbol in symbols
         ]
         rows = runtime.quote_snapshots(tq_symbols)
-        result: dict[str, UnifiedPriceData] = {}
+        result: dict[str, PriceData] = {}
         for row in rows.values():
             quote = quote_to_unified(row, runtime.resolver)
-            quote.extra.update(source="tq.subscription", time_basis="exchange")
+            quote = quote.updated(source="tq.subscription", time_basis="exchange")
             self._quotes[quote.symbol] = quote
             result[quote.symbol] = quote
         return result
@@ -730,9 +730,7 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
         return self._require_runtime().call(query)
 
     @override
-    def _get_pending_orders_impl(
-        self, symbol: str | None = None, *, timeout: float | None = None
-    ) -> list[Order]:
+    def _get_pending_orders_impl(self, symbol: str | None = None, *, timeout: float | None = None) -> list[Order]:
         runtime = self._require_runtime()
         symbol = normalize_catalog_symbol(symbol) if symbol is not None else None
         rows = self._query_order_rows(timeout=cleanup_timeout() if timeout is None else timeout)

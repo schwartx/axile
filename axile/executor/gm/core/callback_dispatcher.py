@@ -13,7 +13,7 @@ from loguru import logger
 
 from axile.executor.models.unified_callback import OrderUpdateCallback, PriceDataCallback, TradeRecordCallback
 from axile.executor.models.unified_order import Trade, Order
-from axile.executor.models.unified_price import UnifiedPriceData
+from axile.executor.models.unified_price import PriceData
 
 GMRuntimeLogLevel: TypeAlias = Literal["info", "warning", "error"]
 
@@ -209,13 +209,13 @@ class GMCallbackDispatcher:
                 callback_name = getattr(callback, "__name__", "unknown")
                 logger.error(f"成交回调 {callback_name} 出错: {e}", exc_info=True)
 
-    def dispatch_price_data(self, price_data: UnifiedPriceData) -> None:
+    def dispatch_price_data(self, price_data: PriceData) -> None:
         """
         分发价格数据到所有注册的回调函数.
 
         Parameters
         ----------
-        price_data : UnifiedPriceData
+        price_data : PriceData
             统一格式的价格数据。
         """
         self._stats["price_updates_received"] += 1

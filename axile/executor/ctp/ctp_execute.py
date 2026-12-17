@@ -119,9 +119,9 @@ from axile.executor.models.unified_account_assets import (
 from axile.executor.models.unified_callback import (
     UnifiedCallbackClient,
 )
-from axile.executor.models.unified_input import AccountConfig, CTPAccountConfig, UnifiedStandardInput
+from axile.executor.models.unified_input import AccountConfig, CTPAccountConfig, StandardInput
 from axile.executor.models.unified_order import OrderDirection, OrderType, Trade, Order
-from axile.executor.models.unified_price import UnifiedPriceData
+from axile.executor.models.unified_price import PriceData
 from axile.executor.order_input_validation import normalize_order_enums
 from axile.executor.order_insert_rejects import (
     insert_error_detail,
@@ -1681,7 +1681,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         return normalized if self._get_ctp_session_block_reason(normalized) == "CTP.SESSION.CLOSED" else None
 
     @override
-    def _normalize_connected_standard_input(self, standard_input: UnifiedStandardInput) -> UnifiedStandardInput:
+    def _normalize_connected_standard_input(self, standard_input: StandardInput) -> StandardInput:
         """使用 CTP 合约目录规范化郑商所四位年份期货/期权代码。"""
         return copy_data(
             standard_input,
@@ -1878,7 +1878,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         return self._sync_account()
 
     @override
-    def initial_account_assets(self, standard_input: UnifiedStandardInput | None = None) -> AccountAssets:
+    def initial_account_assets(self, standard_input: StandardInput | None = None) -> AccountAssets:
         """资金链、独立清仓和规划共用本轮唯一一次柜台持仓查询。"""
         if (
             standard_input
@@ -1906,9 +1906,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             raise CtpSessionRecoveryRequired("资金交易日与当前 CTP 会话不一致")
         return accounts
 
-    def _sync_account(
-        self, *, execution: str | None = None, version: tuple[int, int] | None = None
-    ) -> AccountAssets:
+    def _sync_account(self, *, execution: str | None = None, version: tuple[int, int] | None = None) -> AccountAssets:
         """只有完整且未跨越交易回报的柜台快照可以重置权益基准。"""
         if not self.account_orders.complete:
             self.get_pending_orders()
@@ -2089,14 +2087,12 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
                 errors[symbol] = error
                 continue
             assert quote is not None
-            selected = copy_data(quote, deep=True)
-            selected.extra["valuation_reference"] = (
-                symbol not in open_symbols or self._fresh_valuation_quote_error(selected) is not None
+            quotes[symbol] = quote.updated(
+                valuation_reference=symbol not in open_symbols or self._fresh_valuation_quote_error(quote) is not None
             )
-            quotes[symbol] = selected
         return quotes, errors
 
-    def get_valuation_quote(self, symbol: str) -> UnifiedPriceData:
+    def get_valuation_quote(self, symbol: str) -> PriceData:
         """读取最近有效的参考价格，缓存缺价时限时查询柜台快照。"""
         prefix, dot, code = symbol.partition(".")
         exchange = prefix.upper() if dot and prefix.upper() in EXCHANGES else ""
@@ -2115,14 +2111,10 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             if error := market_data_error(quote, now=self.market_data_now(), max_age=float("inf"), purpose="sizing"):
                 raise ValueError(f"无法获取 CTP 参考行情: {symbol}，{error}")
         assert quote is not None
-        selected = copy_data(quote, deep=True)
-        quote_exchange = selected.extra.get("exchange_id") or getattr(self._instruments.get(symbol), "ExchangeID", "")
+        quote_exchange = quote.extra.get("exchange_id") or getattr(self._instruments.get(symbol), "ExchangeID", "")
         if exchange and quote_exchange != exchange:
             raise ValueError(f"无法确认 {symbol} 的行情归属 {exchange}")
-        if quote_exchange:
-            selected.extra["exchange_id"] = quote_exchange
-        selected.extra["valuation_reference"] = True
-        return selected
+        return quote.updated(valuation_reference=True, **({"exchange_id": quote_exchange} if quote_exchange else {}))
 
     def _query_valuation_snapshot(self, symbol):
         """从交易柜台查询单合约快照；失败时保留已有估值行情。"""
@@ -2140,9 +2132,9 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
                 quote = quote_to_unified(row)
                 if quote.symbol != symbol or valuation_quote_error(quote) is not None:
                     continue
-                self._normalize_quote_time(quote)
-                quote.extra["received_at"] = time.time()
-                quote.extra["valuation_source"] = "ctp_snapshot_last_price"
+                quote = self._normalize_quote_time(quote).updated(
+                    received_at=clock_now().timestamp(), valuation_source="ctp_snapshot_last_price"
+                )
                 with self._lock:
                     previous = self._valuation_quotes.get(symbol)
                     if previous is None or quote.timestamp >= previous.timestamp:
@@ -2185,12 +2177,12 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         self,
         symbols: list[str],
         reference_symbols: tuple[str, ...],
-        capture_references: Callable[[float, dict[str, UnifiedPriceData]], None],
-    ) -> dict[str, UnifiedPriceData]:
+        capture_references: Callable[[float, dict[str, PriceData]], None],
+    ) -> dict[str, PriceData]:
         if not reference_symbols:
             return super()._get_planning_market_data(symbols, reference_symbols, capture_references)
 
-        def capture(market_data: dict[str, UnifiedPriceData]) -> None:
+        def capture(market_data: dict[str, PriceData]) -> None:
             now = self.market_data_now()
             cached = {
                 symbol: quote
@@ -2203,8 +2195,8 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
 
     @override
     def get_market_data(
-        self, symbols: list[str], *, _on_ready: Callable[[dict[str, UnifiedPriceData]], None] | None = None
-    ) -> dict[str, UnifiedPriceData]:
+        self, symbols: list[str], *, _on_ready: Callable[[dict[str, PriceData]], None] | None = None
+    ) -> dict[str, PriceData]:
         """等待必需行情，并在同一次持锁期间读取已有的参考报价。"""
         if not symbols:
             if _on_ready is not None and self._lock.acquire(blocking=False):
@@ -2796,7 +2788,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             q = quote_to_unified(row)
             if q.symbol not in self._subscriptions:
                 return
-            self._normalize_quote_time(q)
+            q = self._normalize_quote_time(q)
             quote_day = q.extra["trading_day"]
             if quote_day != self._trading_day:
                 try:
@@ -2829,7 +2821,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
                     ),
                 )
                 return
-            q.extra["received_at"] = received_at
+            q = q.updated(received_at=received_at)
             error = self._snapshot_quote_error(q.symbol, q, now=received_at)
             previous = self._quotes.get(q.symbol)
             latest_allowed_time = received_at + QUOTE_FUTURE_TOLERANCE_SECONDS
@@ -2880,14 +2872,16 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             quote.update_time, native_day, sessions, lambda day: calendar.is_open(calendar_id, day)
         )
         if trading_day != native_day:
-            quote.extra.update(raw_trading_day=native_day, trading_day=trading_day)
+            quote = quote.updated(raw_trading_day=native_day, trading_day=trading_day)
         value, status, reason = resolve_quote_time(
             quote.update_time, trading_day, sessions, lambda day: calendar.is_open(calendar_id, day)
         )
-        quote.update_time = value
-        quote.timestamp = int(datetime.fromisoformat(value).timestamp() * 1000) if value else 0
-        quote.extra.update(
-            event_time_status=status, normalized_date=value[:10] if value else "", event_time_reason=reason
+        quote = quote.updated(
+            update_time=value,
+            timestamp=int(datetime.fromisoformat(value).timestamp() * 1000) if value else 0,
+            event_time_status=status,
+            normalized_date=value[:10] if value else "",
+            event_time_reason=reason,
         )
         key = (quote.symbol, status)
         if status != "native" and key not in self._quote_time_logged:
@@ -2896,6 +2890,8 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
                 f"CTP 行情时间: symbol={quote.symbol} status={status} reason={reason} "
                 f"original={quote.extra.get('event_date')} normalized={value}"
             )
+
+        return quote
 
     def _market_subscribed(self, row, info):
         """保留订阅失败，禁止以缓存行情掩盖异步拒绝。"""

@@ -27,10 +27,10 @@ from axile.executor.models.unified_account_assets import (
     AccountAssets,
     is_degraded_snapshot_source,
 )
-from axile.executor.models.unified_input import UnifiedStandardInput
+from axile.executor.models.unified_input import StandardInput
 from axile.executor.models.unified_order import OrderType, Order
-from axile.executor.models.unified_output import UnifiedStandardOutput
-from axile.executor.models.unified_price import UnifiedPriceData, clone_price_data
+from axile.executor.models.unified_output import StandardOutput
+from axile.executor.models.unified_price import PriceData
 from axile.executor.order_terminal_audit import order_terminal_details
 from axile.executor.order_volume_limits import user_max_single_order_size
 from axile.executor.pricing import Pricing
@@ -81,18 +81,17 @@ class ExecutionEngine(ExecutionVenue):
     def __init__(self, owner: AbstractExecutor, runtime: ExecutionRuntime | None = None) -> None:
         super().__init__(owner)
         self._runtime = runtime or owner.require_execution_runtime()
-        self._reference_quotes: dict[str, UnifiedPriceData] = {}
+        self._reference_quotes: dict[str, PriceData] = {}
 
-    def run(self, standard_input: UnifiedStandardInput) -> UnifiedStandardOutput:
+    def run(self, standard_input: StandardInput) -> StandardOutput:
         """执行通用编排流程."""
         self._reference_quotes = {}
         output = self._execute(standard_input)
-        self._attach_replay_references(output)
-        return output
+        return self._attach_replay_references(output)
 
-    def _attach_replay_references(self, output: UnifiedStandardOutput) -> None:
+    def _attach_replay_references(self, output: StandardOutput) -> StandardOutput:
         if not self._reference_quotes:
-            return
+            return output
         first_ticks = output.first_ticks
         references = {}
         for symbol, quote in self._reference_quotes.items():
@@ -102,18 +101,17 @@ class ExecutionEngine(ExecutionVenue):
             if quote.timestamp <= 0 or not isfinite(quote.last_price) or quote.last_price <= 0:
                 continue
             references[symbol] = {"price": quote.last_price, "timestamp": quote.timestamp}
-        if references:
-            output.extra["replay_reference_quotes"] = references
+        return output.with_extra(replay_reference_quotes=references) if references else output
 
     prechecked = False
 
-    def _execute(self, standard_input: UnifiedStandardInput) -> UnifiedStandardOutput:
+    def _execute(self, standard_input: StandardInput) -> StandardOutput:
         """采集输入与投影结果，交易推进和结算由常驻账本负责。"""
         self._owner.handle_termination_checkpoint()
         self._runtime.report_progress("planning")
         self._input = standard_input
         self._sizing.clear()
-        self._planning_quotes: dict[str, UnifiedPriceData] = {}
+        self._planning_quotes: dict[str, PriceData] = {}
         self._snapshot = self._owner.initial_account_assets(standard_input)
         self._previous = cast("list[ObjectDict]", standard_input.extra.get("pending_order_terminals", []))
         clearing = standard_input.extra.get("close_all_positions") is True
@@ -162,13 +160,13 @@ class ExecutionEngine(ExecutionVenue):
             )
             result = self.project(row, algorithm, self._sizing.get(symbol), self._snapshot)
             if symbol not in self.strategies:
-                result.first_tick = clone_price_data(self._planning_quotes.get(symbol))
+                result.first_tick = self._planning_quotes.get(symbol)
             results[symbol] = result
         self._emit_symbol_decision_events(standard_input, list(results.values()))
         memory = self._runtime.memory
         if clearing and not results and not refresh_error and not self._snapshot.positions:
             memory = {**memory, "message": "当前账户无持仓，无需清仓"}
-        return UnifiedStandardOutput(
+        return StandardOutput(
             account_assets=self._snapshot,
             memory=memory,
             symbol_results=results,
@@ -244,7 +242,7 @@ class ExecutionEngine(ExecutionVenue):
             self._sizing[symbol] = spec.evidence(symbol, weight, values)
 
     def _reject_input(
-        self, symbol: str, quote: UnifiedPriceData | None, item: TargetSizingDecision, session: tuple[str, str] | None
+        self, symbol: str, quote: PriceData | None, item: TargetSizingDecision, session: tuple[str, str] | None
     ) -> tuple:
         if session is not None:
             return (symbol, None, *session, True)
@@ -256,7 +254,7 @@ class ExecutionEngine(ExecutionVenue):
         self,
         symbol: str,
         rule: TradeRule,
-        quote: UnifiedPriceData | None,
+        quote: PriceData | None,
         spec: Pricing,
         session: tuple[str, str] | None,
     ) -> tuple:
@@ -283,7 +281,7 @@ class ExecutionEngine(ExecutionVenue):
             tick = self.owner.get_tick_size(symbol)
             params = self._input.get_resolved_symbol_algorithm(symbol).get("params")
             self.strategies[symbol] = Strategy(
-                resolve_algorithm(name, self.owner.channel_type, model), params, rule, tick, clone_price_data(quote)
+                resolve_algorithm(name, self.owner.channel_type, model), params, rule, tick, quote
             )
             if offset:
                 policy = (self.owner.futures_exchange(symbol), settings.overrides, settings.fallback)
@@ -300,7 +298,7 @@ class ExecutionEngine(ExecutionVenue):
         quotes = self._owner.get_market_data(symbols)
         for symbol in symbols:
             strategy = self.strategies[symbol]
-            strategy.initial = clone_price_data(quotes.get(symbol))
+            strategy.initial = quotes.get(symbol)
 
     def _check_orders(self) -> None:
         raise RuntimeError("该渠道未提供预核对结果")
@@ -442,14 +440,14 @@ class ExecutionEngine(ExecutionVenue):
         _ = symbol
         return None
 
-    def _get_symbol_algorithm_name(self, standard_input: UnifiedStandardInput, symbol: str) -> str:
+    def _get_symbol_algorithm_name(self, standard_input: StandardInput, symbol: str) -> str:
         """解析单个 symbol 最终使用的算法名称。"""
         resolved_algorithm = standard_input.get_resolved_symbol_algorithm(symbol)
         return str(resolved_algorithm.get("method", standard_input.algorithm.get("method", "SINGLE-MAKER")))
 
     def _planning_market_data(
         self, symbols: list[str], reference_symbols: tuple[str, ...], sessions: dict[str, tuple[str, str] | None]
-    ) -> dict[str, UnifiedPriceData]:
+    ) -> dict[str, PriceData]:
         """可下单品种走阻塞行情；时段阻断品种只 peek 缓存，避免 CTP 等全列表合法盘口."""
         blocking = [s for s in symbols if sessions[s] is None]
         blocked = [s for s in symbols if sessions[s] is not None]
@@ -463,12 +461,12 @@ class ExecutionEngine(ExecutionVenue):
                 market_data[symbol] = quote
         return market_data
 
-    def _capture_reference_quotes(self, _captured_at: float, quotes: dict[str, UnifiedPriceData]) -> None:
+    def _capture_reference_quotes(self, _captured_at: float, quotes: dict[str, PriceData]) -> None:
         self._reference_quotes = quotes
 
     def _build_symbol_audit_context(
         self,
-        standard_input: UnifiedStandardInput,
+        standard_input: StandardInput,
         symbol: str,
         algorithm_name: str,
     ) -> AuditContext | None:
@@ -484,7 +482,7 @@ class ExecutionEngine(ExecutionVenue):
 
     def _emit_symbol_decision_events(
         self,
-        standard_input: UnifiedStandardInput,
+        standard_input: StandardInput,
         results: list[AlgorithmResult],
     ) -> None:
         """
@@ -492,7 +490,7 @@ class ExecutionEngine(ExecutionVenue):
 
         Parameters
         ----------
-        standard_input : UnifiedStandardInput
+        standard_input : StandardInput
             本次执行的统一输入，用于构造每个品种的审计上下文。
         results : list[AlgorithmResult]
             合并后的按品种执行结果。

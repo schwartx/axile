@@ -15,7 +15,7 @@ from axile.common.serialization import from_payload, to_payload
 from axile.executor.algorithms.utils import clock_now
 from axile.executor.models.unified_account_assets import AccountAssets, is_degraded_snapshot_source
 from axile.executor.models.unified_order import Order
-from axile.executor.models.unified_output import UnifiedStandardOutput
+from axile.executor.models.unified_output import StandardOutput
 
 type ObjectDict = dict[str, object]
 
@@ -42,7 +42,7 @@ class FeishuNotificationSource(Protocol):
 
 def _select_notification_assets(
     source: FeishuNotificationSource,
-    output: UnifiedStandardOutput,
+    output: StandardOutput,
     notification_snapshot: dict[str, object] | None,
 ) -> AccountAssets | None:
     """优先使用本次可信资产，否则使用与账户页面同源的备用快照。"""
@@ -70,7 +70,7 @@ def _select_notification_assets(
 
 def build_execute_results_feishu_card(
     source: FeishuNotificationSource,
-    output: UnifiedStandardOutput,
+    output: StandardOutput,
     *,
     template_id: str = "AAqRUQhyOM90g",
     notification_snapshot: dict[str, object] | None = None,
@@ -88,7 +88,7 @@ def build_execute_results_feishu_card(
 
 def build_execution_notification_context(
     source: FeishuNotificationSource,
-    output: UnifiedStandardOutput,
+    output: StandardOutput,
     notification_snapshot: dict[str, object] | None = None,
     *,
     is_test: bool = False,
@@ -154,7 +154,7 @@ def build_execution_notification_context(
 
 
 def _record_notification_result(
-    source: FeishuNotificationSource, output: UnifiedStandardOutput, ok: bool, error: str | None
+    source: FeishuNotificationSource, output: StandardOutput, ok: bool, error: str | None
 ) -> None:
     """记录后台通知结果，存储失败不影响执行器。"""
     callback = getattr(source, "_notification_result_callback", None)
@@ -170,7 +170,7 @@ def _record_notification_result(
 
 def dispatch_execution_notification(
     source: FeishuNotificationSource,
-    output: UnifiedStandardOutput,
+    output: StandardOutput,
     feishu_key: str | None,
     code: str | None,
     notification_snapshot: dict[str, object] | None,
@@ -210,9 +210,7 @@ _FEISHU_NOTIFY_WORKER_COUNT = 2
 _FEISHU_NOTIFY_QUEUE_MAXSIZE = 64
 """待发通知队列容量；超出后丢弃最新通知，避免无界堆积。"""
 
-_FeishuNotifyTask = tuple[
-    "FeishuNotificationSource", UnifiedStandardOutput, str | None, str | None, dict[str, object] | None
-]
+_FeishuNotifyTask = tuple["FeishuNotificationSource", StandardOutput, str | None, str | None, dict[str, object] | None]
 
 _notify_queue: queue.Queue[_FeishuNotifyTask] = queue.Queue(maxsize=_FEISHU_NOTIFY_QUEUE_MAXSIZE)
 _notify_workers_started = False
@@ -251,7 +249,7 @@ def _ensure_feishu_notify_workers_started() -> None:
 
 def enqueue_execute_results_to_feishu(
     source: FeishuNotificationSource,
-    output: UnifiedStandardOutput,
+    output: StandardOutput,
     feishu_key: str | None = None,
     code: str | None = None,
     notification_snapshot: dict[str, object] | None = None,
@@ -263,7 +261,7 @@ def enqueue_execute_results_to_feishu(
     ----------
     source : FeishuNotificationSource
         提供日志与账户视图的执行器。
-    output : UnifiedStandardOutput
+    output : StandardOutput
         本次执行的统一输出对象。
     feishu_key : str | None, default=None
         飞书群机器人 key；为空时直接跳过。

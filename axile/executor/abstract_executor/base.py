@@ -18,7 +18,7 @@ from axile.executor.models.unified_account_assets import AccountAssets
 from axile.executor.models.unified_callback import OrderUpdateCallback, PriceDataCallback
 from axile.executor.models.unified_input import AccountConfig
 from axile.executor.models.unified_order import OrderDirection, OrderType, Trade, Order
-from axile.executor.models.unified_price import UnifiedPriceData
+from axile.executor.models.unified_price import PriceData
 
 if TYPE_CHECKING:
     from loguru import Logger
@@ -120,7 +120,7 @@ class AbstractExecutor(
         raise NotImplementedError("该渠道暂不支持损益流水查询")
 
     @abstractmethod
-    def get_market_data(self, symbols: list[str]) -> dict[str, UnifiedPriceData]:
+    def get_market_data(self, symbols: list[str]) -> dict[str, PriceData]:
         """
         获取指定品种的市场数据.
 
@@ -131,7 +131,7 @@ class AbstractExecutor(
 
         Returns
         -------
-        dict[str, UnifiedPriceData]
+        dict[str, PriceData]
             品种代码到市场数据的映射字典。
         """
 

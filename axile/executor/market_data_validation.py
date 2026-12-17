@@ -3,7 +3,7 @@
 import math
 from typing import Literal
 
-from axile.executor.models.unified_price import UnifiedPriceData
+from axile.executor.models.unified_price import PriceData
 
 MarketDataPurpose = Literal["sizing", "order"]
 DEFAULT_QUOTE_MAX_AGE_SECONDS = 30.0
@@ -41,7 +41,7 @@ def quote_time_error(
 
 
 def market_data_error(
-    quote: UnifiedPriceData | None,
+    quote: PriceData | None,
     *,
     now: float,
     max_age: float,

@@ -10,7 +10,7 @@ from axile.executor.models.execution_result import TargetSizingDecision
 from axile.executor.models.portfolio_target import PortfolioTarget
 from axile.executor.models.unified_account_assets import Position, PositionDirection, AccountAssets
 from axile.executor.models.unified_order import Trade, Order
-from axile.executor.models.unified_price import UnifiedPriceData
+from axile.executor.models.unified_price import PriceData
 from axile.executor.pricing import Pricing
 
 
@@ -21,7 +21,7 @@ class PortfolioExecutor(Protocol):
         """获取统一账户资产."""
         ...
 
-    def get_market_data(self, symbols: list[str]) -> dict[str, UnifiedPriceData]:
+    def get_market_data(self, symbols: list[str]) -> dict[str, PriceData]:
         """获取统一行情."""
         ...
 
@@ -57,7 +57,7 @@ class Context:
         executor: PortfolioExecutor | None = None,
         *,
         settings: ContextSettings | None = None,
-        reference_quote_reader: Callable[[str], UnifiedPriceData] | None = None,
+        reference_quote_reader: Callable[[str], PriceData] | None = None,
         use_reference_quotes: bool = False,
         session_closed_symbol: Callable[[str], str | None] | None = None,
     ) -> None:
@@ -69,7 +69,7 @@ class Context:
         self._use_reference_quotes = use_reference_quotes
         self._session_closed_symbol = session_closed_symbol
         self.closed_symbols: set[str] = set()
-        self._quotes: dict[tuple[str, bool], UnifiedPriceData] = {}
+        self._quotes: dict[tuple[str, bool], PriceData] = {}
 
     @property
     def executor(self) -> PortfolioExecutor:
@@ -119,7 +119,7 @@ class Context:
         self.closed_symbols.add(closed)
         return True
 
-    def get_quote(self, symbol: str, *, allow_stale: bool = False) -> UnifiedPriceData:
+    def get_quote(self, symbol: str, *, allow_stale: bool = False) -> PriceData:
         """获取并缓存统一行情；CTP 手动重算统一使用参考价。"""
         read_reference = self._reference_quote_reader if self._use_reference_quotes or allow_stale else None
         use_reference = read_reference is not None

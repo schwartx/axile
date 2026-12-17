@@ -25,7 +25,7 @@ from axile.executor.algorithms.utils.clock import clock_now_iso
 from axile.executor.models.portfolio_target import PortfolioTarget, normalize_target_weights
 from axile.executor.models.unified_account_assets import Position, PositionDirection, AccountAssets
 from axile.executor.models.unified_order import Trade, Order
-from axile.executor.models.unified_price import UnifiedPriceData
+from axile.executor.models.unified_price import PriceData
 from axile.server.context import Context, ContextSettings
 from axile.server.contract_follow import ContractSimulation, target_symbol
 from axile.server.market_data import read_configured_market_data
@@ -83,19 +83,19 @@ def source_function(code: str, name: str) -> Callable[[object], object]:
 
 def _custom_quotes(
     fetch: Callable[[list[str]], object], symbols: list[str], *, allow_partial: bool = False
-) -> dict[str, UnifiedPriceData]:
+) -> dict[str, PriceData]:
     values = fetch(symbols)
     if not isinstance(values, dict):
         raise ValueError("行情函数必须返回按标的索引的字典")
-    quotes: dict[str, UnifiedPriceData] = {}
+    quotes: dict[str, PriceData] = {}
     for symbol in symbols:
         quote = values.get(symbol)
         if quote is None:
             if allow_partial:
                 continue
             raise ValueError(f"缺少行情：{symbol}")
-        if not isinstance(quote, UnifiedPriceData):
-            raise ValueError(f"行情函数必须返回 UnifiedPriceData：{symbol}")
+        if not isinstance(quote, PriceData):
+            raise ValueError(f"行情函数必须返回 PriceData：{symbol}")
         quote.validate()
         quotes[symbol] = quote
     return quotes
@@ -137,12 +137,12 @@ class _SignalQueries:
         self._fetch: Callable[[list[str]], object] | None = None
         self.history: Callable | None = None
         self.simulation: ContractSimulation | None = None
-        self.quotes: dict[str, UnifiedPriceData] = {}
+        self.quotes: dict[str, PriceData] = {}
 
     def get_account_assets(self) -> AccountAssets:
         return self.assets
 
-    def get_market_data(self, symbols: list[str]) -> dict[str, UnifiedPriceData]:
+    def get_market_data(self, symbols: list[str]) -> dict[str, PriceData]:
         requested = symbols
         if self.reuse_quotes:
             symbols = [symbol for symbol in symbols if symbol not in self.quotes]
@@ -362,7 +362,7 @@ def _read_channel_quotes(
     *,
     market_config: MarketDataConfiguration | None = None,
     starts: dict[str, int] | None = None,
-) -> dict[str, UnifiedPriceData]:
+) -> dict[str, PriceData]:
     if source.kind == "channel":
         fetch = get_channel(source.channel).signal_quotes
         assert fetch is not None
@@ -381,25 +381,27 @@ def _read_channel_quotes(
             from axile.server.cron import SCHEDULER_TIMEZONE
 
             calendar = CalendarUtility()
-            for quote in rows.values():
+            for key, quote in rows.items():
                 local = datetime.fromtimestamp(quote.timestamp / 1000, SCHEDULER_TIMEZONE)
-                quote.extra["trading_day"] = calendar.trading_day(local.replace(tzinfo=None)).strftime("%Y%m%d")
+                rows[key] = quote.updated(
+                    trading_day=calendar.trading_day(local.replace(tzinfo=None)).strftime("%Y%m%d")
+                )
         if source.kind == "ctp":
             from axile.server.execution.worker_backend.manager import get_worker_backend_manager
 
             catalog = get_worker_backend_manager().instrument_catalog
-            for quote in rows.values():
+            for key, quote in rows.items():
                 if (
                     (exchange := quote.extra.get("exchange_id"))
                     and (instrument := catalog.cached_signal_specs(f"{exchange}.{quote.symbol}"))
                     and instrument.has_specs
                 ):
-                    quote.extra.update(volume_multiple=instrument.multiplier, price_tick=instrument.tick)
+                    rows[key] = quote.updated(volume_multiple=instrument.multiplier, price_tick=instrument.tick)
         return rows
     return read_tushare_quotes(source.url, source.token, symbols, timeout)
 
 
-def _read_quote_test(code: str, symbols: list[str]) -> dict[str, UnifiedPriceData]:
+def _read_quote_test(code: str, symbols: list[str]) -> dict[str, PriceData]:
     return _custom_quotes(source_function(code, "fetch_quotes"), symbols, allow_partial=True)
 
 
@@ -412,10 +414,10 @@ def _run_test_child(pipe: Connection, read: Callable[[], object]) -> None:
         pipe.close()
 
 
-def run_signal_quote_test(code: str, symbols: list[str], timeout: float) -> dict[str, UnifiedPriceData]:
+def run_signal_quote_test(code: str, symbols: list[str], timeout: float) -> dict[str, PriceData]:
     """单独执行行情草稿，沿用信号计算的进程隔离和超时回收。"""
     read = partial(_read_quote_test, code, symbols)
-    return cast(dict[str, UnifiedPriceData], _run_isolated_signal(_run_test_child, (read,), timeout))
+    return cast(dict[str, PriceData], _run_isolated_signal(_run_test_child, (read,), timeout))
 
 
 def run_signal_account_test(code: str, context: SignalAccountContext, timeout: float) -> SignalAssets:

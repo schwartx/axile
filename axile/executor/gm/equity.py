@@ -7,7 +7,7 @@ from axile.common.gm_symbols import GM_SYMBOL_RESOLVER
 from axile.executor.account_estimate import estimate_last
 from axile.executor.account_orders import LedgerAdapter
 from axile.executor.algorithms.utils.clock import clock_now
-from axile.executor.models.unified_price import UnifiedPriceData
+from axile.executor.models.unified_price import PriceData
 from axile.executor.position_attributes import native_number
 from axile.executor.trading_calendar import CHINA_CALENDAR_ID, ShinnyTradingCalendar
 
@@ -32,7 +32,7 @@ class GMEquity:
             return {"status": "refresh"}
         return frame if subscribed else None
 
-    def tick(self, quote: UnifiedPriceData) -> None:
+    def tick(self, quote: PriceData) -> None:
         """丢弃非持仓、乱序和无效报价。"""
         if self.monitoring and self.book is not None and (price := native_number(quote.last_price)) is not None:
             self.book.ledger.stock_tick(quote.symbol, price, quote.timestamp, quote.update_time)

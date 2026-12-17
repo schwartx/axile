@@ -3,11 +3,11 @@
 import math
 
 from axile.executor.market_data_validation import quote_time_error
-from axile.executor.models.unified_price import UnifiedPriceData
+from axile.executor.models.unified_price import PriceData
 
 
 def quote_error(
-    quote: UnifiedPriceData | None,
+    quote: PriceData | None,
     *,
     now: float,
     trading_day: str,
@@ -50,7 +50,7 @@ def quote_error(
     return None
 
 
-def valuation_quote_error(quote: UnifiedPriceData | None) -> str | None:
+def valuation_quote_error(quote: PriceData | None) -> str | None:
     """估值只要求有效最新价；休市后的最近成交价仍可作为参考价。"""
     if quote is None:
         return "missing_quote"
@@ -60,7 +60,7 @@ def valuation_quote_error(quote: UnifiedPriceData | None) -> str | None:
 
 
 def fresh_valuation_quote_error(
-    quote: UnifiedPriceData | None,
+    quote: PriceData | None,
     *,
     now: float,
     trading_day: str,

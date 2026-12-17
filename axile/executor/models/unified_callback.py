@@ -9,7 +9,7 @@ from abc import ABC, abstractmethod
 from typing import Protocol
 
 from axile.executor.models.unified_order import Trade, Order
-from axile.executor.models.unified_price import UnifiedPriceData
+from axile.executor.models.unified_price import PriceData
 
 # ===== 回调协议定义 =====
 
@@ -65,13 +65,13 @@ class PriceDataCallback(Protocol):
     该协议用于约束行情回调函数的签名，便于静态类型检查与实现统一。
     """
 
-    def __call__(self, price_data: UnifiedPriceData) -> None:
+    def __call__(self, price_data: PriceData) -> None:
         """
         处理价格数据更新事件.
 
         Parameters
         ----------
-        price_data : UnifiedPriceData
+        price_data : PriceData
             包含最新盘口与成交量的统一行情快照。
         """
         ...

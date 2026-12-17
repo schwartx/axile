@@ -32,9 +32,9 @@ from axile.executor.models.unified_account_assets import (
     PositionQuantities,
     AccountAssets,
 )
-from axile.executor.models.unified_input import UnifiedStandardInput
-from axile.executor.models.unified_output import UnifiedStandardOutput
-from axile.executor.models.unified_price import UnifiedPriceData
+from axile.executor.models.unified_input import StandardInput
+from axile.executor.models.unified_output import StandardOutput
+from axile.executor.models.unified_price import PriceData
 from axile.executor.pricing import Pricing
 from axile.executor.session_closed import COMMON_SESSION_CLOSED, SESSION_CLOSED_MESSAGE
 
@@ -80,8 +80,8 @@ class AbstractExecutorCapabilityMixin:
         self,
         symbols: list[str],
         reference_symbols: tuple[str, ...],
-        capture_references: Callable[[float, dict[str, UnifiedPriceData]], None],
-    ) -> dict[str, UnifiedPriceData]:
+        capture_references: Callable[[float, dict[str, PriceData]], None],
+    ) -> dict[str, PriceData]:
         """获取必需报价；渠道可以回调交付采样时刻和已有参考价，无需等待参考价。"""
         return dict(_executor(self).get_market_data(symbols)) if symbols else {}
 
@@ -103,7 +103,7 @@ class AbstractExecutorCapabilityMixin:
             raise RuntimeError("当前执行未绑定账户")
         return _executor(self).account_orders.read_assets(symbol, execution=execution)
 
-    def initial_account_assets(self, standard_input: UnifiedStandardInput | None = None) -> AccountAssets:
+    def initial_account_assets(self, standard_input: StandardInput | None = None) -> AccountAssets:
         """资金链、清仓和规划复用同一轮起始观测，禁止从新连接续跑旧资金链。"""
         owner = _executor(self)
         execution = owner.account_execution_id or owner.account_orders.execution
@@ -114,7 +114,7 @@ class AbstractExecutorCapabilityMixin:
         return owner.get_account_assets()
 
     def market_data_error(
-        self, quote: UnifiedPriceData | None, *, purpose: MarketDataPurpose = "order", now: float | None = None
+        self, quote: PriceData | None, *, purpose: MarketDataPurpose = "order", now: float | None = None
     ) -> str | None:
         """复用追价的默认时效；具体渠道可补充交易日和盘口约束。"""
         # 无账户连接的回放执行器按回放时间校验，防止使用未来行情。
@@ -127,18 +127,18 @@ class AbstractExecutorCapabilityMixin:
             future_tolerance=QUOTE_FUTURE_TOLERANCE_SECONDS if live_account else 0.0,
         )
 
-    def _create_non_trading_output(self, standard_input: UnifiedStandardInput) -> UnifiedStandardOutput:
+    def _create_non_trading_output(self, standard_input: StandardInput) -> StandardOutput:
         """
         创建休市跳过输出；有待核对的委托或仓位时返回受阻。
 
         Parameters
         ----------
-        standard_input : UnifiedStandardInput
+        standard_input : StandardInput
             当前执行使用的统一输入对象。
 
         Returns
         -------
-        UnifiedStandardOutput
+        StandardOutput
             无待核对的委托和仓位时为 ``NOOP``，否则为 ``BLOCKED``。
         """
         executor = _executor(self)
@@ -165,7 +165,7 @@ class AbstractExecutorCapabilityMixin:
             for symbol in {order.symbol for order in retained}
         }
 
-        return UnifiedStandardOutput(
+        return StandardOutput(
             account_assets=empty_assets,
             memory={"message": SESSION_CLOSED_MESSAGE},
             symbol_results=symbol_results,
@@ -221,31 +221,31 @@ class AbstractExecutorCapabilityMixin:
         """返回公开下单行情的查询代码和统一代码。"""
         return symbol, symbol
 
-    def _market_data_matches_order_symbol(self, symbol: str, quote: UnifiedPriceData) -> bool:
+    def _market_data_matches_order_symbol(self, symbol: str, quote: PriceData) -> bool:
         """检查报价是否属于公开下单品种。"""
         return quote.symbol == self._market_data_order_symbols(symbol)[1]
 
-    def _normalize_standard_input(self, standard_input: UnifiedStandardInput) -> UnifiedStandardInput:
+    def _normalize_standard_input(self, standard_input: StandardInput) -> StandardInput:
         """返回当前渠道在 planning 前使用的标准输入."""
         return standard_input
 
-    def _normalize_connected_standard_input(self, standard_input: UnifiedStandardInput) -> UnifiedStandardInput:
+    def _normalize_connected_standard_input(self, standard_input: StandardInput) -> StandardInput:
         """在渠道连接及其运行时目录就绪后规范化标准输入."""
         return standard_input
 
-    def _prepare_instrument_catalog(self, standard_input: UnifiedStandardInput) -> None:
+    def _prepare_instrument_catalog(self, standard_input: StandardInput) -> None:
         """渠道可在 planning 前准备本次所需合约资料。"""
 
     def _release_instrument_catalog(self) -> None:
         """渠道可在执行结束时解除固定资料副本。"""
 
-    def _validate_input(self, standard_input: UnifiedStandardInput) -> None:
+    def _validate_input(self, standard_input: StandardInput) -> None:
         """
         执行通用输入验证.
 
         Parameters
         ----------
-        standard_input : UnifiedStandardInput
+        standard_input : StandardInput
             待校验的统一输入对象。
 
         Raises
@@ -283,7 +283,7 @@ class AbstractExecutorCapabilityMixin:
         symbol: str,
         weight: float,
         assets: AccountAssets,
-        quote: UnifiedPriceData | None,
+        quote: PriceData | None,
         rule: dict[str, object],
     ) -> Pricing | TargetSizingDecision:
         """换算和校验共用同一帧，零目标不要求等到新报价。"""

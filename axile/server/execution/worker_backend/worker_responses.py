@@ -15,7 +15,7 @@ from loguru import logger
 
 from axile.common.serialization import to_payload
 from axile.executor.connection_state import connection_error_scope
-from axile.executor.models.unified_output import UnifiedStandardOutput
+from axile.executor.models.unified_output import StandardOutput
 from axile.executor.termination import ExecutionTerminated
 from axile.server.db.models.account import AccountContext
 from axile.server.error_details import json_error_value
@@ -111,12 +111,12 @@ def _build_terminated_response(
     )
 
 
-def _dump_output_payload(output: UnifiedStandardOutput) -> dict[str, object]:
+def _dump_output_payload(output: StandardOutput) -> dict[str, object]:
     """序列化 worker 标准输出载荷.
 
     Parameters
     ----------
-    output : UnifiedStandardOutput
+    output : StandardOutput
         执行器返回的统一输出对象。
 
     Returns

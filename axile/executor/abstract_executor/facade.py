@@ -18,11 +18,10 @@ from axile.executor.market_data_validation import MarketDataUnavailableError
 from axile.executor.models.execution_result import ExecutionOutcome, ExecutionStatus
 from axile.executor.models.unified_account_assets import AccountAssets
 from axile.executor.models.unified_callback import OrderUpdateCallback, PriceDataCallback, TradeRecordCallback
-from axile.executor.models.unified_input import DEFAULT_EXECUTION_TIMEOUT_SECONDS, UnifiedStandardInput
+from axile.executor.models.unified_input import DEFAULT_EXECUTION_TIMEOUT_SECONDS, StandardInput
 from axile.executor.models.unified_input_support import as_timeout_int
 from axile.executor.models.unified_order import OrderDirection, OrderType, Trade, Order
-from axile.executor.models.unified_output import UnifiedStandardOutput
-from axile.executor.models.unified_price import clone_price_data
+from axile.executor.models.unified_output import StandardOutput
 from axile.executor.models.value_conversion import PriceValueConversion
 from axile.executor.order_cancellation import CancelNotAllowedError, cancel_orders
 from axile.executor.order_input_validation import normalize_order_enums
@@ -130,7 +129,7 @@ class AbstractExecutorFacadeMixin:
                         )
                 else:
                     query_symbol, quote_symbol = executor._market_data_order_symbols(normalized_symbol)
-                    quote = clone_price_data(executor.get_market_data([query_symbol]).get(quote_symbol))
+                    quote = executor.get_market_data([query_symbol]).get(quote_symbol)
                     purpose = "sizing" if order_type == OrderType.MARKET else "order"
 
                     def validate() -> None:
@@ -562,7 +561,7 @@ class AbstractExecutorFacadeMixin:
         cleanup: bool = True,
         retain_runtime: bool = False,
         **kwargs: object,
-    ) -> UnifiedStandardOutput:
+    ) -> StandardOutput:
         """
         执行统一清仓流程.
 
@@ -577,7 +576,7 @@ class AbstractExecutorFacadeMixin:
 
         Returns
         -------
-        UnifiedStandardOutput
+        StandardOutput
             清仓流程返回的统一输出对象。
 
         Raises
@@ -592,7 +591,7 @@ class AbstractExecutorFacadeMixin:
             if not retain_runtime and executor.account_orders.execution is not None:
                 executor.account_orders.end_execution()
 
-    def _empty_positions(self, cleanup: bool, retain_runtime: bool, kwargs: dict[str, object]) -> UnifiedStandardOutput:
+    def _empty_positions(self, cleanup: bool, retain_runtime: bool, kwargs: dict[str, object]) -> StandardOutput:
         executor = _executor(self)
         notification_snapshot = kwargs.pop("notification_snapshot", None)
         if not isinstance(notification_snapshot, dict):
@@ -637,7 +636,7 @@ class AbstractExecutorFacadeMixin:
         last_target: dict[str, float],
         curr_target: dict[str, float],
         kwargs: dict[str, object],
-    ) -> UnifiedStandardInput:
+    ) -> StandardInput:
         """
         解析清仓配置并直接构造标准输入.
 
@@ -654,7 +653,7 @@ class AbstractExecutorFacadeMixin:
 
         Returns
         -------
-        UnifiedStandardInput
+        StandardInput
             传给统一执行引擎的清仓标准输入。
         """
         executor = _executor(self)
@@ -667,7 +666,7 @@ class AbstractExecutorFacadeMixin:
         feishu_key_raw = kwargs.get("feishu_key")
         notification_code_raw = kwargs.get("execution_notification_code")
         timeout_raw = kwargs.get("execution_timeout")
-        result = UnifiedStandardInput(
+        result = StandardInput(
             curr_target=curr_target,
             last_target=last_target,
             trade_rules=_coerce_trade_rules(kwargs.get("trade_rules", {})),
@@ -685,10 +684,9 @@ class AbstractExecutorFacadeMixin:
             account_config=account_config,
             risk_symbols=[],
         )
-        result.validate_consistency()
         return result
 
-    def _create_empty_positions_noop_output(self, account_assets: AccountAssets) -> UnifiedStandardOutput:
+    def _create_empty_positions_noop_output(self, account_assets: AccountAssets) -> StandardOutput:
         """
         在当前无持仓时返回 noop 输出.
 
@@ -699,13 +697,13 @@ class AbstractExecutorFacadeMixin:
 
         Returns
         -------
-        UnifiedStandardOutput
+        StandardOutput
             表示无需清仓的统一输出对象。
         """
         executor = _executor(self)
         account_config = executor.account_config
         empty_input = (
-            UnifiedStandardInput(
+            StandardInput(
                 channel_type=executor.channel_type,
                 account_config=account_config,
                 curr_target={},
@@ -715,7 +713,7 @@ class AbstractExecutorFacadeMixin:
             if account_config
             else None
         )
-        return UnifiedStandardOutput(
+        return StandardOutput(
             account_assets=account_assets,
             memory={"message": "当前账户无持仓，无需清仓"},
             symbol_results={},

@@ -57,12 +57,12 @@ def test_recovered_late_fill_blocks_until_account_position_catches_up(native_dat
     late = sell_order(300, OrderStatus.PARTIALLY_FILLED)
     prior = retained_execution(monkeypatch, "late-fill", late, start=800)
     request = inputs(prior, buy=False)
-    request.curr_target[SELL] = 400 / 2800
+    request = copy_data(request, update={"curr_target": {**request.curr_target, SELL: 400 / 2800}})
     prior.run(request)
     assert pending(native_database, account_id=2) == []
     replacement = engine([assets(sell=900)] * 2)
     request = inputs(replacement, buy=False)
-    request.extra["pending_order_terminals"] = pending(native_database)
+    request = request.with_extra(pending_order_terminals=pending(native_database))
     assert replacement.run(request).status == "BLOCKED"
     terminal = copy_data(late, update={"filled_volume": 0, "status": OrderStatus.CANCELED})
     replacement = engine([assets(sell=900)] * 2)
@@ -76,7 +76,7 @@ def test_recovered_late_fill_blocks_until_account_position_catches_up(native_dat
     caught_up = engine([assets(), assets()])
     request = inputs(caught_up, buy=False)
     # 前次逐笔加减比柜台观测多一个浮点尾差，不能把它写回本轮起点。
-    request.extra["pending_positions"] = {SELL: positions[SELL] + 1e-13}
+    request = request.with_extra(pending_positions={SELL: positions[SELL] + 1e-13})
     confirmed = caught_up.run(request)
     assert confirmed.status == "NOOP"
     assert confirmed.symbol_results[SELL].final_volume == 500

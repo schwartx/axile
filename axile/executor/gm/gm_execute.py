@@ -65,10 +65,10 @@ from axile.executor.models.unified_callback import (
     TradeRecordCallback,
     UnifiedCallbackClient,
 )
-from axile.executor.models.unified_input import AccountConfig, GMAccountConfig, UnifiedStandardInput
+from axile.executor.models.unified_input import AccountConfig, GMAccountConfig, StandardInput
 from axile.executor.models.unified_order import OrderDirection, OrderType, Trade, Order
-from axile.executor.models.unified_output import UnifiedStandardOutput
-from axile.executor.models.unified_price import UnifiedPriceData
+from axile.executor.models.unified_output import StandardOutput
+from axile.executor.models.unified_price import PriceData
 from axile.executor.order_cancellation import CancelNotAllowedError
 from axile.executor.order_submission_context import get_order_submission_context, get_order_submission_validator
 from axile.executor.order_terminal_audit import OrderTerminalAudit
@@ -184,18 +184,18 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
 
     def execute(
         self,
-        standard_input: UnifiedStandardInput,
+        standard_input: StandardInput,
         cleanup: bool = True,
         retain_runtime: bool = False,
         notification_snapshot: dict[str, object] | None = None,
-    ) -> UnifiedStandardOutput:
+    ) -> StandardOutput:
         """执行交易，并在所有退出路径清除本次阶段权限。"""
         try:
             return super().execute(standard_input, cleanup, retain_runtime, notification_snapshot)
         finally:
             self._gm_session = None
 
-    def _normalize_standard_input(self, standard_input: UnifiedStandardInput) -> UnifiedStandardInput:
+    def _normalize_standard_input(self, standard_input: StandardInput) -> StandardInput:
         """在 planning 前统一标准输入中的 A 股代码."""
         self._gm_session = standard_input.extra.get("audit", {}).get("gm_session")
         return normalize_gm_standard_input(standard_input)
@@ -767,13 +767,13 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
                 return "行情不属于当前竞价阶段"
         return None
 
-    def get_market_data(self, symbols: list[str]) -> dict[str, UnifiedPriceData]:
+    def get_market_data(self, symbols: list[str]) -> dict[str, PriceData]:
         """获取市场数据."""
         normalized_symbols = [self._normalize_symbol(symbol) for symbol in symbols]
         gm_symbols = [GM_SYMBOL_RESOLVER.to_gm(symbol) for symbol in normalized_symbols]
         logger.info(f"开始获取以下标的的实时行情快照: {normalized_symbols}")
 
-        market_data: dict[str, UnifiedPriceData] = {}
+        market_data: dict[str, PriceData] = {}
         try:
             logger.info(f"准备调用 current 获取行情快照, symbol_count={len(gm_symbols)}")
             current_ticks = self._call_bridge("current", symbols=gm_symbols, timeout=10.0)

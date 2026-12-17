@@ -6,13 +6,13 @@ from typing import Any
 from axile.executor.account_orders import LedgerAdapter
 from axile.executor.algorithms.utils.clock import clock_now
 from axile.executor.market_data_validation import DEFAULT_QUOTE_MAX_AGE_SECONDS, QUOTE_FUTURE_TOLERANCE_SECONDS
-from axile.executor.models.unified_price import UnifiedPriceData
+from axile.executor.models.unified_price import PriceData
 from axile.executor.position_attributes import native_number
 
 
 def estimate_last(
     book: LedgerAdapter,
-    quotes: Mapping[str, UnifiedPriceData | None],
+    quotes: Mapping[str, PriceData | None],
     *,
     stock: bool = False,
     closed: bool = False,

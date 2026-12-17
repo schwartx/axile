@@ -1,7 +1,6 @@
 """独立行情快照及 CTP 参考行情入口。"""
 
 import asyncio
-from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Annotated
 
@@ -12,7 +11,7 @@ from starlette.concurrency import run_in_threadpool
 from axile.channels.market_data import MarketDataUnavailable
 from axile.common.serialization import from_payload, to_payload
 from axile.executor.instrument_catalog import CatalogError
-from axile.executor.models.unified_price import UnifiedPriceData
+from axile.executor.models.unified_price import PriceData
 from axile.server.api.inputs import json_body
 from axile.server.api.routes.account_support import _get_account_snapshot_or_404, ensure_account_current
 from axile.server.db.models.account import AccountContext
@@ -46,20 +45,18 @@ class MarketDataRequest:
             raise ValueError("合约代码须非空、不重复，并且不能带首尾空白")
 
 
-async def _fill_ctp_contract_specs(
-    account: AccountContext, quotes: Iterable[UnifiedPriceData], *, timeout: float
-) -> None:
+async def _fill_ctp_contract_specs(account: AccountContext, quotes: dict[str, PriceData], *, timeout: float) -> None:
     """优先用缓存，缺项时通过所选账户的交易会话精确查询。"""
     manager = get_worker_backend_manager()
-    missing: dict[str, list[UnifiedPriceData]] = {}
-    for quote in quotes:
+    missing: dict[str, list[str]] = {}
+    for key, quote in quotes.items():
         if exchange := quote.extra.get("exchange_id"):
             symbol = f"{exchange}.{quote.symbol}"
             instrument = manager.instrument_catalog.cached(symbol)
             if instrument is not None and instrument.has_specs:
-                quote.extra.update(volume_multiple=instrument.multiplier, price_tick=instrument.tick)
+                quotes[key] = quote.updated(volume_multiple=instrument.multiplier, price_tick=instrument.tick)
             else:
-                missing.setdefault(symbol, []).append(quote)
+                missing.setdefault(symbol, []).append(key)
     if not missing:
         return
     try:
@@ -67,13 +64,15 @@ async def _fill_ctp_contract_specs(
     except (CatalogError, AccountConnectionUnavailable):
         return
     for symbol, pending_quotes in missing.items():
-        for quote in pending_quotes:
-            quote.extra.update(volume_multiple=specs[symbol]["multiplier"], price_tick=specs[symbol]["tick"])
+        for key in pending_quotes:
+            quotes[key] = quotes[key].updated(
+                volume_multiple=specs[symbol]["multiplier"], price_tick=specs[symbol]["tick"]
+            )
 
 
 async def _read_ctp_reference_quotes(
     account_id: int, account: AccountContext, query: MarketDataRequest
-) -> dict[str, UnifiedPriceData]:
+) -> dict[str, PriceData]:
     """复用已登录的柜台，账户忙或断开时交给独立行情。"""
     manager = get_worker_backend_manager()
     if not try_register_account_asset_refresh(account_id):
@@ -94,7 +93,7 @@ async def _read_ctp_reference_quotes(
         rows = await asyncio.shield(task)
     except AccountConnectionUnavailable:
         return {}
-    return {symbol: from_payload(UnifiedPriceData, row) for symbol, row in rows.items()}
+    return {symbol: from_payload(PriceData, row) for symbol, row in rows.items()}
 
 
 @router.post("/accounts/{account_id}/quotes", response_model=None)
@@ -130,7 +129,7 @@ async def market_quotes(
     except WorkerBackendExecutionError as exc:
         raise HTTPException(502, detail=exc.execution_error or str(exc)) from exc
     if account.trade_channel == "ctp":
-        await _fill_ctp_contract_specs(account, rows.values(), timeout=query.timeout_seconds)
+        await _fill_ctp_contract_specs(account, rows, timeout=query.timeout_seconds)
     return {"data": to_payload(rows, mode="json")}
 
 

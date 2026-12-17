@@ -22,8 +22,8 @@ from axile.executor.account_control.models import AccountControlContextKind, Acc
 from axile.executor.algorithms.utils.clock import clock_monotonic, get_default_clock
 from axile.executor.instrument_catalog import CatalogError
 from axile.executor.models.portfolio_target import PortfolioTarget
-from axile.executor.models.unified_input import UnifiedStandardInput
-from axile.executor.models.unified_output import UnifiedStandardOutput
+from axile.executor.models.unified_input import StandardInput
+from axile.executor.models.unified_output import StandardOutput
 from axile.executor.session_closed import session_closed_scope
 from axile.executor.termination import ExecutionTerminated
 from axile.server.context import Context, ContextSettings, PortfolioExecutor
@@ -143,7 +143,7 @@ def _handle_prepare(request: WorkerBackendRequest, state: _WorkerBackendState) -
 
 
 def _capture_before_account_snapshot(
-    executor: object, *, standard_input: UnifiedStandardInput | None = None
+    executor: object, *, standard_input: StandardInput | None = None
 ) -> dict[str, object]:
     """执行前审计复用初始观测，读取失败直接停止本轮。"""
     assets = cast(AbstractExecutor, executor).initial_account_assets(standard_input)
@@ -344,10 +344,10 @@ def _execute_trade_with_audit(
     algorithm_name: str,
     trigger_source: str,
     audit_input: dict[str, object],
-    standard_input: UnifiedStandardInput,
+    standard_input: StandardInput,
     executor: object,
     notification_snapshot: dict[str, object] | None,
-) -> UnifiedStandardOutput:
+) -> StandardOutput:
     """执行前审计与规划读取同一份初始持仓。"""
     started = None
     if execution_id and account.trade_channel == "ctp" and isinstance(executor, AbstractExecutor):
@@ -368,7 +368,7 @@ def _execute_trade_with_audit(
         raise RuntimeError("调仓执行前审计未完整写入")
     options = {"notification_snapshot": notification_snapshot} if notification_snapshot else {}
     execute = getattr(executor, "execute")
-    return cast(UnifiedStandardOutput, execute(standard_input, cleanup=False, retain_runtime=True, **options))
+    return cast(StandardOutput, execute(standard_input, cleanup=False, retain_runtime=True, **options))
 
 
 def _handle_execute_trade(
@@ -390,7 +390,7 @@ def _handle_execute_trade(
         对应的成功、终止或失败响应。
     """
     account = from_payload(AccountSnapshot, request.account_payload)
-    standard_input = UnifiedStandardInput.from_dict(
+    standard_input = StandardInput.from_dict(
         cast(dict[str, object], request.payload["standard_input"]),
         channel_type=account.trade_channel,
     )
@@ -417,8 +417,8 @@ def _handle_execute_trade(
         )
         normalize = getattr(executor, "_normalize_standard_input", lambda value: value)
         normalize_connected = getattr(executor, "_normalize_connected_standard_input", lambda value: value)
-        standard_input = cast(UnifiedStandardInput, normalize(standard_input))
-        standard_input = cast(UnifiedStandardInput, normalize_connected(standard_input))
+        standard_input = cast(StandardInput, normalize(standard_input))
+        standard_input = cast(StandardInput, normalize_connected(standard_input))
         begin_worker_replay_execution(state, request.execution_id, tuple(standard_input.curr_target))
         normalized_symbol_fields = {field: getattr(standard_input, field) for field in _SYMBOL_FIELDS}
         normalized_audit = sanitize_execution_input(standard_input.to_dict())
@@ -544,7 +544,7 @@ def _handle_empty_positions(
         )
         empty_positions = getattr(executor, "empty_positions")
         output = cast(
-            UnifiedStandardOutput,
+            StandardOutput,
             empty_positions(
                 cleanup=False,
                 retain_runtime=True,

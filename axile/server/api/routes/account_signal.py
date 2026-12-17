@@ -22,7 +22,7 @@ from axile.common.gm_symbols import GM_SYMBOL_RESOLVER
 from axile.common.notification_function import run_notification_function
 from axile.common.serialization import parse_input, to_payload
 from axile.executor.algorithms.utils.clock import clock_now, clock_now_iso
-from axile.executor.models.unified_price import UnifiedPriceData
+from axile.executor.models.unified_price import PriceData
 from axile.server._native import _core
 from axile.server.api.inputs import json_body
 from axile.server.api.routes.account_support import _get_account_or_404, ensure_account_current
@@ -77,9 +77,7 @@ class SignalAccountTestRequest:
             raise ValueError("请填写账户函数")
 
 
-def _read_gm_test_quotes(
-    source: SignalQuoteSource, symbols: list[str], errors: dict[str, str]
-) -> dict[str, UnifiedPriceData]:
+def _read_gm_test_quotes(source: SignalQuoteSource, symbols: list[str], errors: dict[str, str]) -> dict[str, PriceData]:
     for symbol in symbols:
         try:
             GM_SYMBOL_RESOLVER.to_gm(symbol)

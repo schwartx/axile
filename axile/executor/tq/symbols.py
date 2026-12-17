@@ -10,7 +10,7 @@ from axile.channels.algorithm_scopes import is_futures_product_scope
 from axile.channels.cn_futures import canonicalize_cn_futures_symbol, czce_is_option_instrument
 from axile.common.serialization import copy_data
 from axile.executor.algorithms.utils.clock import clock_now
-from axile.executor.models.unified_input import UnifiedStandardInput
+from axile.executor.models.unified_input import StandardInput
 
 _TRADE_CLASSES = frozenset({"FUTURE", "OPTION", "COMBINE"})
 _TRADE_EXCHANGES = frozenset({"CFFEX", "SHFE", "DCE", "CZCE", "INE", "GFEX"})
@@ -126,7 +126,7 @@ class TQSymbolResolver:
         except ValueError:
             return None
 
-    def normalize_input(self, standard_input: UnifiedStandardInput) -> UnifiedStandardInput:
+    def normalize_input(self, standard_input: StandardInput) -> StandardInput:
         """复制并规范化标准输入中的全部 symbol 字段."""
         return copy_data(
             standard_input,

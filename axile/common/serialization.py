@@ -38,10 +38,35 @@ def _snapshot_reduce(snapshot: Any) -> tuple:
 def _snapshot_from_payload(cls: type, value: Any) -> Any:
     """恢复原生快照的嵌套对象，忽略输出时附加的派生属性。"""
     from axile.executor.models.value_conversion import PriceValueConversion
-    from axile.server._native._trading import Position, PositionFee
+    from axile.server._native._trading import (
+        AccountAssets,
+        Position,
+        PositionFee,
+        PriceData,
+        StandardInput,
+        StandardOutput,
+    )
 
     raw = value if isinstance(value, Mapping) else vars(value)
     data = {name: raw[name] for name in getattr(cls, "__snapshot_fields__") if name in raw}
+    if cls is PriceData:
+        for side in ("bids", "asks"):
+            data[side] = [tuple(level) for level in data[side]]
+    elif cls is StandardInput:
+        from axile.channels import get_channel
+        from axile.executor.futures_close_policy import FuturesClosePolicy
+
+        if isinstance(data["account_config"], Mapping):
+            config = get_channel(data["channel_type"]).account_config_model
+            data["account_config"] = from_payload(config, data["account_config"])
+        if "futures_close_policy" in data:
+            data["futures_close_policy"] = from_payload(FuturesClosePolicy, data["futures_close_policy"])
+    elif cls is StandardOutput:
+        from axile.executor.models.execution_result import AlgorithmResult
+
+        data["account_assets"] = from_payload(AccountAssets, data["account_assets"])
+        data["inputs"] = from_payload(StandardInput, data.get("inputs"))
+        data["symbol_results"] = from_payload(dict[str, AlgorithmResult], data.get("symbol_results", {}))
     for name, target in (
         ("positions", list[Position]),
         ("closed_position_fees", list[PositionFee]),
@@ -227,6 +252,10 @@ def validate_input(value: Any) -> Any:
         validator = getattr(value, "validate", None)
         if validator is not None:
             validator()
+    elif hasattr(type(value), "__snapshot_fields__"):
+        validator = getattr(value, "validate", None)
+        if validator is not None:
+            validator()
     elif isinstance(value, dict):
         for item in value.values():
             validate_input(item)
@@ -242,6 +271,10 @@ def parse_input(cls: type, value: Any, *, strict: bool = True) -> Any:
 
     def decode(target: type, item: Any) -> Any:
         if hasattr(target, "__snapshot_fields__"):
+            from axile.server._native._trading import StandardInput
+
+            if target is StandardInput:
+                return target.from_dict(item)
             return _snapshot_from_payload(target, item)
         return target(item)
 

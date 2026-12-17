@@ -22,7 +22,7 @@ from axile.executor.market_data_validation import MarketDataPurpose, MarketDataU
 from axile.executor.models.execution_result import AlgorithmResult, ExecutionStatus, TargetSizingDecision
 from axile.executor.models.unified_account_assets import AccountAssets
 from axile.executor.models.unified_order import OrderDirection, OrderType
-from axile.executor.models.unified_price import UnifiedPriceData
+from axile.executor.models.unified_price import PriceData
 from axile.executor.order_submission_context import order_submission_context
 from axile.executor.termination import ExecutionSignal, ExecutionTerminated
 
@@ -163,7 +163,7 @@ class ExecutionVenue:
         """为当前阶段的品种准备行情。"""
         self.owner.initialize_websocket(symbols)
 
-    def validate_quote(self, symbol: str, quote: UnifiedPriceData | None, purpose: MarketDataPurpose) -> None:
+    def validate_quote(self, symbol: str, quote: PriceData | None, purpose: MarketDataPurpose) -> None:
         """在行情消费和实际发送边界校验品种与有效期。"""
         error = (
             "行情品种不匹配"

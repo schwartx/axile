@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from typing import TypeVar
 
 from axile.common.serialization import copy_data
-from axile.executor.models.unified_input import UnifiedStandardInput
+from axile.executor.models.unified_input import StandardInput
 
 _AXILE_TO_GM_EXCHANGE = {"SH": "SHSE", "SZ": "SZSE", "BJ": "BJSE"}
 _GM_TO_AXILE_EXCHANGE = {value: key for key, value in _AXILE_TO_GM_EXCHANGE.items()}
@@ -46,7 +46,7 @@ class GMSymbolResolver:
         exchange = _GM_TO_AXILE_EXCHANGE[gm_match.group("exchange")]
         return f"{gm_match.group('code')}.{exchange}"
 
-    def normalize_input(self, standard_input: UnifiedStandardInput) -> UnifiedStandardInput:
+    def normalize_input(self, standard_input: StandardInput) -> StandardInput:
         """复制并规范化标准输入中的全部 symbol 字段."""
         return copy_data(
             standard_input,
@@ -80,7 +80,7 @@ class GMSymbolResolver:
 GM_SYMBOL_RESOLVER = GMSymbolResolver()
 
 
-def normalize_gm_standard_input(standard_input: UnifiedStandardInput) -> UnifiedStandardInput:
+def normalize_gm_standard_input(standard_input: StandardInput) -> StandardInput:
     """返回使用 Axile A 股代码的 GM 标准输入副本."""
     return GM_SYMBOL_RESOLVER.normalize_input(standard_input)
 

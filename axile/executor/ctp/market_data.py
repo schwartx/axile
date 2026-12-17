@@ -19,7 +19,7 @@ from axile.executor.ctp_input_validation import validate_instrument
 from axile.executor.ctp_market_data import CtpMarketDataConfig as CtpMarketDataConfig
 from axile.executor.ctp_product_sessions import CTP_PRODUCT_SESSIONS, get_ctp_product_sessions
 from axile.executor.instrument_catalog_records import EXCHANGES, normalize_catalog_symbol
-from axile.executor.models.unified_price import UnifiedPriceData
+from axile.executor.models.unified_price import PriceData
 from axile.executor.trading_calendar import CHINA_CALENDAR_ID, ShinnyTradingCalendar
 
 
@@ -41,7 +41,7 @@ class CtpMarketData(md.CThostFtdcMdSpi):
         self._subscriptions: set[str] = set()
         self._confirmed: set[str] = set()
         self._errors: dict[str, int] = {}
-        self._quotes: dict[str, UnifiedPriceData] = {}
+        self._quotes: dict[str, PriceData] = {}
         self._calendar = ShinnyTradingCalendar()
 
     def status(self) -> MarketDataStatus:
@@ -49,7 +49,7 @@ class CtpMarketData(md.CThostFtdcMdSpi):
         with self._state:
             return self._status
 
-    def snapshot(self, symbols: Sequence[str], *, timeout: float) -> dict[str, UnifiedPriceData]:
+    def snapshot(self, symbols: Sequence[str], *, timeout: float) -> dict[str, PriceData]:
         """在共享登录和订阅会话中读取指定合约。"""
         requests = {}
         for raw in symbols:
@@ -84,7 +84,7 @@ class CtpMarketData(md.CThostFtdcMdSpi):
         finally:
             self._io.release()
 
-    def _read(self, symbols: set[str], deadline: float) -> dict[str, UnifiedPriceData]:
+    def _read(self, symbols: set[str], deadline: float) -> dict[str, PriceData]:
         if self._closed:
             raise MarketDataUnavailable("CTP 行情源已关闭")
         if self._api is None:
@@ -254,8 +254,8 @@ class CtpMarketData(md.CThostFtdcMdSpi):
             return
         previous = getattr(row, "PreSettlementPrice", 0)
         if previous and 0 < previous < 1.7976931348623157e308:
-            quote.extra["pre_settlement_price"] = previous
-        self._normalize_quote(quote)
+            quote = quote.updated(pre_settlement_price=previous)
+        quote = self._normalize_quote(quote)
         with self._state:
             if generation != self._generation or quote.symbol not in self._subscriptions:
                 return
@@ -264,13 +264,13 @@ class CtpMarketData(md.CThostFtdcMdSpi):
                 self._quotes[quote.symbol] = quote
                 self._state.notify_all()
 
-    def _normalize_quote(self, quote: UnifiedPriceData) -> None:
+    def _normalize_quote(self, quote: PriceData) -> PriceData:
         exchange = quote.extra["exchange_id"]
         product = quote.symbol.rstrip("0123456789").lower()
         if not exchange:
             matches = {venue for venue, code in CTP_PRODUCT_SESSIONS if code.lower() == product}
             if len(matches) == 1:
-                exchange = quote.extra["exchange_id"] = matches.pop()
+                exchange = matches.pop()
         sessions = get_ctp_product_sessions(exchange, product) or get_ctp_product_sessions(exchange, product.upper())
         calendar = self._calendar
 
@@ -280,9 +280,10 @@ class CtpMarketData(md.CThostFtdcMdSpi):
         native_day = quote.extra["trading_day"]
         trading_day = resolve_quote_trading_day(quote.update_time, native_day, sessions, is_open)
         normalized, status, reason = resolve_quote_time(quote.update_time, trading_day, sessions, is_open)
-        quote.update_time = normalized
-        quote.timestamp = int(datetime.fromisoformat(normalized).timestamp() * 1000) if normalized else 0
-        quote.extra.update(
+        return quote.updated(
+            update_time=normalized,
+            timestamp=int(datetime.fromisoformat(normalized).timestamp() * 1000) if normalized else 0,
+            exchange_id=exchange,
             raw_trading_day=native_day,
             trading_day=trading_day,
             event_time_status=status,

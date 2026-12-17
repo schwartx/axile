@@ -3,7 +3,7 @@
 from collections.abc import Callable, Mapping, Sequence
 from typing import Literal, Protocol
 
-from axile.executor.models.unified_price import UnifiedPriceData
+from axile.executor.models.unified_price import PriceData
 
 type MarketDataStatus = Literal["uninitialized", "connecting", "ready", "unavailable", "disconnected"]
 
@@ -15,7 +15,7 @@ class MarketDataUnavailable(RuntimeError):
 class MarketDataSource(Protocol):
     """公开行情读取及其独立连接状态。"""
 
-    def snapshot(self, symbols: Sequence[str], *, timeout: float) -> dict[str, UnifiedPriceData]:
+    def snapshot(self, symbols: Sequence[str], *, timeout: float) -> dict[str, PriceData]:
         """查询指定标的的行情快照。"""
         ...
 

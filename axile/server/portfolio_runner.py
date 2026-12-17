@@ -16,7 +16,7 @@ from axile.executor.algorithms.utils.clock import clock_monotonic
 from axile.executor.models.portfolio_target import PortfolioTarget
 from axile.executor.models.unified_account_assets import AccountAssets
 from axile.executor.models.unified_order import Trade, Order
-from axile.executor.models.unified_price import UnifiedPriceData
+from axile.executor.models.unified_price import PriceData
 from axile.server.context import Context, ContextSettings, PortfolioExecutor
 from axile.server.portfolio_function import (
     PortfolioFunctionError,
@@ -32,7 +32,7 @@ PORTFOLIO_FUNCTION_IPC_GRACE_SECONDS = 5.0
 """子进程返回结果和退出的通信余量."""
 
 
-type QuoteReader = Callable[[list[str], float], dict[str, UnifiedPriceData]]
+type QuoteReader = Callable[[list[str], float], dict[str, PriceData]]
 type ContractReader = Callable[[list[str], float], dict[str, dict]]
 QUERY_BATCH_SIZE = 50
 
@@ -49,7 +49,7 @@ class _MarketPortfolioExecutor:
     def __init__(self, pipe: Connection) -> None:
         self._pipe = pipe
 
-    def get_market_data(self, symbols: list[str]) -> dict[str, UnifiedPriceData]:
+    def get_market_data(self, symbols: list[str]) -> dict[str, PriceData]:
         return self._request(_QuoteRequest(symbols))
 
     def contract_parameters(self, symbols: list[str]) -> dict[str, dict]:
@@ -83,7 +83,7 @@ class SimulationPortfolioExecutor:
     def get_account_assets(self) -> AccountAssets:
         return self._snapshot.account
 
-    def get_market_data(self, symbols: list[str]) -> dict[str, UnifiedPriceData]:
+    def get_market_data(self, symbols: list[str]) -> dict[str, PriceData]:
         missing = [symbol for symbol in symbols if symbol not in self._quotes]
         if missing:
             raise ValueError(f"缺少模拟行情: {', '.join(missing)}")

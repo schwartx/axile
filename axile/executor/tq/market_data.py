@@ -10,7 +10,7 @@ from axile.channels.market_data import MarketDataStatus, MarketDataUnavailable
 from axile.executor.algorithms.utils.clock import clock_monotonic
 from axile.executor.instrument_catalog_records import normalize_catalog_symbol
 from axile.executor.models.unified_input_accounts import TQAccountConfig
-from axile.executor.models.unified_price import UnifiedPriceData
+from axile.executor.models.unified_price import PriceData
 from axile.executor.tq.converters import quote_to_unified
 from axile.executor.tq.runtime import TQRuntime
 from axile.executor.tq.symbols import TQInstrument, TQSymbolResolver
@@ -65,7 +65,7 @@ class TQMarketData:
             return "ready" if runtime.market_synchronized else "disconnected"
         return self._state
 
-    def snapshot(self, symbols: Sequence[str], *, timeout: float) -> dict[str, UnifiedPriceData]:
+    def snapshot(self, symbols: Sequence[str], *, timeout: float) -> dict[str, PriceData]:
         """等待指定合约的行情快照。"""
         deadline = clock_monotonic() + timeout
         if not self._io.acquire(timeout=max(0.0, timeout)):
@@ -87,7 +87,7 @@ class TQMarketData:
             raise MarketDataUnavailable("快期行情登录失败") from None
         return self._runtime
 
-    def _read(self, runtime: TQRuntime, symbols: Sequence[str], deadline: float) -> dict[str, UnifiedPriceData]:
+    def _read(self, runtime: TQRuntime, symbols: Sequence[str], deadline: float) -> dict[str, PriceData]:
         bare = [symbol for symbol in symbols if not symbol.partition(".")[0].isalpha() or "." not in symbol]
         try:
             records = runtime.query_catalog(bare, self._remaining(deadline)) if bare else []
@@ -105,6 +105,7 @@ class TQMarketData:
         result = {symbol: quote_to_unified(rows[code], resolver) for symbol, code in native.items()}
         for symbol, quote in result.items():
             row = rows[native[symbol]]
+            fields = {}
             for source, field_name in (
                 ("pre_settlement", "pre_settlement_price"),
                 ("upper_limit", "upper_limit_price"),
@@ -112,10 +113,10 @@ class TQMarketData:
             ):
                 value = row.get(source)
                 if isinstance(value, int | float) and 0 < value < float("inf"):
-                    quote.extra[field_name] = value
+                    fields[field_name] = value
             if quote.last_price <= 0 or quote.timestamp <= 0:
                 raise MarketDataUnavailable(f"天勤暂无 {quote.symbol} 的有效报价")
-            quote.extra.update(source="tq.subscription", time_basis="exchange")
+            result[symbol] = quote.updated(source="tq.subscription", time_basis="exchange", **fields)
         return result
 
     @staticmethod
