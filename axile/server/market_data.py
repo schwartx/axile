@@ -12,7 +12,7 @@ from axile.channels.market_data import (
     MarketDataStatus,
     MarketDataUnavailable,
 )
-from axile.executor.models.unified_price import PriceData
+from axile.server._native._trading import PriceData
 
 _sources: dict[tuple[str, MarketDataConfiguration], MarketDataSource] = {}
 _lock = Lock()

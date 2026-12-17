@@ -18,23 +18,21 @@ from axile.executor.abstract_executor.base import AbstractExecutor
 from axile.executor.account_control.exceptions import AccountControlBlockedError
 from axile.executor.account_estimate import estimate_last
 from axile.executor.algorithms.utils.clock import clock_now
+from axile.executor.callbacks import OrderUpdateCallback, PriceDataCallback, TradeCallback
 from axile.executor.catalog_execution import CatalogExecutionMixin
 from axile.executor.china_futures_session import is_within_possible_china_futures_session
 from axile.executor.connection_state import connection_monitor
+from axile.executor.constants.trading import OrderDirection, OrderType
 from axile.executor.execution_engine import ExecutionEngine
 from axile.executor.futures_order_intent import is_close_intent
 from axile.executor.instrument_catalog import InstrumentCatalogProvider
 from axile.executor.instrument_catalog_records import normalize_catalog_symbol
 from axile.executor.market_data_validation import MarketDataUnavailableError
+from axile.executor.models.account_config import AccountConfig, TQAccountConfig
 from axile.executor.models.execution_result import (
     TargetSizingDecision,
     TargetSizingStatus,
 )
-from axile.executor.models.unified_account_assets import AccountAssets
-from axile.executor.models.unified_callback import OrderUpdateCallback, PriceDataCallback, TradeRecordCallback
-from axile.executor.models.unified_input import AccountConfig, TQAccountConfig, StandardInput
-from axile.executor.models.unified_order import OrderDirection, OrderType, Trade, Order
-from axile.executor.models.unified_price import PriceData
 from axile.executor.order_submission_context import get_order_submission_context, get_order_submission_validator
 from axile.executor.order_terminal_audit import OrderTerminalAudit
 from axile.executor.order_volume_limits import user_max_single_order_size
@@ -42,9 +40,10 @@ from axile.executor.pricing import Pricing
 from axile.executor.session_closed import COMMON_SESSION_CLOSED, SESSION_CLOSED_MESSAGE
 from axile.executor.termination_cleanup import cleanup_timeout
 from axile.executor.tq import replay
-from axile.executor.tq.converters import account_to_unified, order_to_unified, quote_to_unified, trade_to_unified
+from axile.executor.tq.converters import to_account_assets, to_order, to_price_data, to_trade
 from axile.executor.tq.runtime import TQRuntime, snapshot_entity
 from axile.executor.tq.symbols import TQInstrument
+from axile.server._native._trading import AccountAssets, Order, PriceData, StandardInput, Trade
 
 # TqSdk 数值标志 + CTP 风格语义标志（算法层统一按 CTP 语义传递）。
 _OFFSET_MAP = {
@@ -173,7 +172,7 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
         self._runtime: TQRuntime | None = None
         self._quotes: dict[str, PriceData] = {}
         self._order_callbacks: list[OrderUpdateCallback] = []
-        self._trade_callbacks: list[TradeRecordCallback] = []
+        self._trade_callbacks: list[TradeCallback] = []
         self._price_callbacks: list[PriceDataCallback] = []
         self._lock = threading.RLock()
         self._monitoring = False
@@ -442,7 +441,7 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
             with connection_monitor(self).accessing():
                 return snapshot_entity(getattr(api, "get_account")())
 
-        cash = account_to_unified(runtime.call(query), {}, runtime.resolver)
+        cash = to_account_assets(runtime.call(query), {}, runtime.resolver)
         return self.account_orders.refresh_cash(revision, cash.total_asset, cash.available_cash)
 
     @override
@@ -470,14 +469,14 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
                 if not self.account_orders.complete:
                     watermark = self.account_orders.begin_sync()
                     orders = [
-                        order_to_unified(row, runtime.resolver)
+                        to_order(row, runtime.resolver)
                         for key, row in getattr(api, "get_order")().items()
                         if not str(key).startswith("_")
                     ]
                     self.account_orders.replace(orders, watermark, drop_missing=True)
                 # 同一次 wait_update 中的原生持仓和逐笔共享一个观测时点。
                 fills = [
-                    trade_to_unified(row, runtime.resolver)
+                    to_trade(row, runtime.resolver)
                     for key, row in getattr(api, "get_trade")().items()
                     if not str(key).startswith("_")
                 ]
@@ -508,7 +507,7 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
             quotes = runtime.cached_quote_snapshots(symbols)
         else:
             quotes = runtime.quote_snapshots(symbols) if symbols else {}
-        assets = account_to_unified(account, positions, runtime.resolver, quotes)
+        assets = to_account_assets(account, positions, runtime.resolver, quotes)
         return self.account_orders.remember_assets(assets, execution, revision=revision, confirmed=fills)
 
     def _quote_snapshot(self, symbol: str) -> dict[str, object]:
@@ -554,7 +553,7 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
         rows = runtime.quote_snapshots(tq_symbols)
         result: dict[str, PriceData] = {}
         for row in rows.values():
-            quote = quote_to_unified(row, runtime.resolver)
+            quote = to_price_data(row, runtime.resolver)
             quote = quote.updated(source="tq.subscription", time_basis="exchange")
             self._quotes[quote.symbol] = quote
             result[quote.symbol] = quote
@@ -654,7 +653,7 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
                 operation="place_order",
                 symbol=symbol,
             )
-        order = order_to_unified({**result, "offset": offset}, runtime.resolver)
+        order = to_order({**result, "offset": offset}, runtime.resolver)
         self._terminal_audit.emit(order)
         return order
 
@@ -734,7 +733,7 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
         runtime = self._require_runtime()
         symbol = normalize_catalog_symbol(symbol) if symbol is not None else None
         rows = self._query_order_rows(timeout=cleanup_timeout() if timeout is None else timeout)
-        orders = [order_to_unified(row, runtime.resolver) for row in rows]
+        orders = [to_order(row, runtime.resolver) for row in rows]
         for order in orders:
             self._terminal_audit.emit(order)
         return [
@@ -752,7 +751,7 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
         watermark = self.account_orders.begin_sync()
         rows = self._query_order_rows(timeout=cleanup_timeout() if timeout is None else timeout)
         for row in rows:
-            order = order_to_unified(row, runtime.resolver)
+            order = to_order(row, runtime.resolver)
             if order.order_id == order_id and order.symbol == symbol and order.is_completed():
                 self.account_orders.apply(order, queried=True, watermark=watermark)
                 terminal = self.account_orders.terminal_order(symbol, order_id)
@@ -766,21 +765,21 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
         runtime = self._require_runtime()
         runtime.resolver.to_tq(symbol)
         rows = self._query_trade_rows()
-        trades = [trade_to_unified(row, runtime.resolver) for row in rows]
+        trades = [to_trade(row, runtime.resolver) for row in rows]
         return [trade for trade in trades if trade.order_id == order_id and trade.symbol == symbol]
 
     def _query_recent_orders_impl(self, symbol: str | None = None) -> list[Order]:
         """读取天勤当前同步的账户委托集合。"""
         runtime = self._require_runtime()
         rows = self._query_order_rows()
-        orders = [order_to_unified(row, runtime.resolver) for row in rows]
+        orders = [to_order(row, runtime.resolver) for row in rows]
         return [order for order in orders if symbol is None or order.symbol == symbol]
 
     def _query_recent_trades_impl(self, symbol: str | None = None) -> list[Trade]:
         """读取天勤当前交易日的账户成交集合。"""
         runtime = self._require_runtime()
         rows = self._query_trade_rows()
-        trades = [trade_to_unified(row, runtime.resolver) for row in rows]
+        trades = [to_trade(row, runtime.resolver) for row in rows]
         return [trade for trade in trades if symbol is None or trade.symbol == symbol]
 
     def get_order_volume_bounds(
@@ -860,11 +859,11 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
     def _on_runtime_event(self, kind: str, row: dict[str, object]) -> None:
         runtime = self._require_runtime()
         if kind == "quote":
-            value = quote_to_unified(row, runtime.resolver)
+            value = to_price_data(row, runtime.resolver)
             self._quotes[value.symbol] = value
             self._dispatch(self._price_callbacks, value)
         elif kind == "order":
-            order = order_to_unified(row, runtime.resolver)
+            order = to_order(row, runtime.resolver)
             if self.account_orders.apply(order):
                 self._terminal_audit.emit(order)
                 self._dispatch(self._order_callbacks, order)
@@ -876,7 +875,7 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
             watermark = self.account_orders.begin_sync()
             rows = cast(list[dict[str, object]], row["rows"])
             try:
-                orders = [order_to_unified(value, runtime.resolver) for value in rows]
+                orders = [to_order(value, runtime.resolver) for value in rows]
                 accepted = self.account_orders.replace(orders, watermark, drop_missing=True)
             except (ValueError, TypeError, KeyError, RuntimeError):
                 self.account_orders.invalidate("天勤委托截面不完整，等待重新同步")
@@ -892,7 +891,7 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
                 if index in changed:
                     self._dispatch(self._order_callbacks, orders[index])
         elif kind == "trade":
-            trade = trade_to_unified(row, runtime.resolver)
+            trade = to_trade(row, runtime.resolver)
             if self.record_trade(trade):
                 self._dispatch(self._trade_callbacks, trade)
         elif kind == "notification":
@@ -925,7 +924,7 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
     def register_order_callback(self, callback: OrderUpdateCallback) -> None:
         self._register(self._order_callbacks, callback)
 
-    def register_trade_callback(self, callback: TradeRecordCallback) -> None:
+    def register_trade_callback(self, callback: TradeCallback) -> None:
         """注册成交回调."""
         self._register(self._trade_callbacks, callback)
 
@@ -937,7 +936,7 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
     def unregister_order_callback(self, callback: OrderUpdateCallback) -> None:
         self._unregister(self._order_callbacks, callback)
 
-    def unregister_trade_callback(self, callback: TradeRecordCallback) -> None:
+    def unregister_trade_callback(self, callback: TradeCallback) -> None:
         """注销成交回调."""
         self._unregister(self._trade_callbacks, callback)
 

@@ -8,8 +8,7 @@
 from abc import ABC, abstractmethod
 from typing import Protocol
 
-from axile.executor.models.unified_order import Trade, Order
-from axile.executor.models.unified_price import PriceData
+from axile.server._native._trading import Order, PriceData, Trade
 
 # ===== 回调协议定义 =====
 
@@ -35,7 +34,7 @@ class OrderUpdateCallback(Protocol):
         ...
 
 
-class TradeRecordCallback(Protocol):
+class TradeCallback(Protocol):
     """
     成交记录回调协议.
 
@@ -80,7 +79,7 @@ class PriceDataCallback(Protocol):
 # ===== 回调客户端抽象基类 =====
 
 
-class UnifiedCallbackClient(ABC):
+class CallbackClient(ABC):
     """
     统一回调客户端抽象基类.
 
@@ -112,13 +111,13 @@ class UnifiedCallbackClient(ABC):
         ...
 
     @abstractmethod
-    def register_trade_callback(self, callback: TradeRecordCallback) -> None:
+    def register_trade_callback(self, callback: TradeCallback) -> None:
         """
         注册成交记录回调函数.
 
         Parameters
         ----------
-        callback : TradeRecordCallback
+        callback : TradeCallback
             符合成交记录回调协议的可调用对象。
 
         Notes
@@ -170,13 +169,13 @@ class UnifiedCallbackClient(ABC):
         该接口为可选实现，默认行为为空操作。
         """
 
-    def unregister_trade_callback(self, callback: TradeRecordCallback) -> None:
+    def unregister_trade_callback(self, callback: TradeCallback) -> None:
         """
         注销成交记录回调函数.
 
         Parameters
         ----------
-        callback : TradeRecordCallback
+        callback : TradeCallback
             待注销的回调函数。
 
         Notes

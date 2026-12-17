@@ -4,8 +4,8 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from enum import StrEnum
 
-from axile.executor.models.unified_order import Order
 from axile.executor.termination import ExecutionTerminated
+from axile.server._native._trading import Order
 
 
 class CancelNotAllowedError(RuntimeError):

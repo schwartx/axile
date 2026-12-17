@@ -10,9 +10,8 @@ from axile.channels import get_channel
 from axile.channels.rebalance_signal import SIGNAL_CHANNEL
 from axile.channels.simulation import SimulationAccount, validate_leverage
 from axile.common.serialization import copy_data, from_payload, to_payload
-from axile.executor.models.portfolio_target import PortfolioTarget
-from axile.executor.models.unified_account_assets import apply_symbol_controls
-from axile.executor.models.unified_input import matches_symbol_control
+from axile.executor.models.portfolio_target import PortfolioTarget, apply_symbol_controls
+from axile.executor.request import matches_symbol_control
 from axile.server._native import _core
 from axile.server.api.inputs import json_body
 from axile.server.db.models import Portfolio, PortfolioCreate, PortfolioUpdate, ValidateCustomCalcRequest

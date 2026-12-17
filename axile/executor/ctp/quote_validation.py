@@ -3,7 +3,7 @@
 import math
 
 from axile.executor.market_data_validation import quote_time_error
-from axile.executor.models.unified_price import PriceData
+from axile.server._native._trading import PriceData
 
 
 def quote_error(

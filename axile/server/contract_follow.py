@@ -8,8 +8,9 @@ from typing import TYPE_CHECKING, Any
 from axile.channels import get_channel
 from axile.channels.rebalance_signal import SignalAccountConfig, signal_market_descriptor
 from axile.common.serialization import copy_data
+from axile.executor.constants.trading import PositionDirection
 from axile.executor.ledger_codec import encode_fields
-from axile.executor.models.unified_account_assets import Position, PositionDirection, AccountAssets
+from axile.server._native._trading import AccountAssets, Position
 from axile.server.portfolio_runner import QUERY_BATCH_SIZE
 
 if TYPE_CHECKING:

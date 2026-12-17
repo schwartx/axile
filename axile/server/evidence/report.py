@@ -10,8 +10,8 @@ import re
 from collections import Counter
 from typing import Any
 
+from axile.executor.asset_observations import is_degraded_snapshot_source
 from axile.executor.constants.order_status import OrderStatus
-from axile.executor.models.unified_account_assets import is_degraded_snapshot_source
 from axile.server.evidence.models import EvidenceError, EvidenceSnapshot, ExecutionEvidence
 from axile.server.evidence.records import normalize_result_records
 from axile.server.evidence.timing import context_time_known, counter_time_evidence, selection_time_evidence

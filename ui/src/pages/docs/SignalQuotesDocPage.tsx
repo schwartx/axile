@@ -5,8 +5,8 @@ const TITLE = '自定义行情函数'
 const INTRO = '为调仓信号账户编写 `fetch_quotes(symbols)`，把你的行情源转换成 Axile 的统一行情快照。'
 const SECTIONS = [['contract', '函数契约'], ['fields', '行情字段'], ['example', '可复制示例'], ['test', '测试行情']] as const
 const CONTRACT = [
-  '定义同步函数 `fetch_quotes(symbols: list[str]) -> dict[str, UnifiedPriceData]`。`symbols` 是本次要查询的标的列表。',
-  '用请求中的标的代码作为字典键，大小写保持一致。每个值是 `axile.executor.models.unified_price.UnifiedPriceData` 的实例，`symbol` 填同一个标的代码。',
+  '定义同步函数 `fetch_quotes(symbols: list[str]) -> dict[str, PriceData]`。`symbols` 是本次要查询的标的列表。',
+  '用请求中的标的代码作为字典键，大小写保持一致。每个值是 `axile.PriceData` 的实例，`symbol` 填同一个标的代码。',
   '组合调用 `context.get_price(symbol)` 或 `context.get_quote(symbol)` 时按需取价，分别读取最新成交价和整份快照。正式计算缺少所请求的行情时会报错。',
 ]
 const FIELDS = [

@@ -9,7 +9,6 @@ use axile_accounting::{
 use pyo3::{exceptions::PyValueError, prelude::*, types::PyDict};
 use std::collections::HashMap;
 
-const MODEL: &str = "axile.executor.models.unified_account_assets";
 const CODEC: &str = "axile.executor.ledger_codec";
 
 #[pyclass(frozen, name = "PositionFee", module = "axile.server._native._trading")]
@@ -301,7 +300,7 @@ snapshot! { PyPosition {
         } else {
             Self::SHORT
         };
-        py.import(MODEL)?
+        py.import("axile.executor.constants.trading")?
             .getattr("PositionDirection")?
             .call1((value,))
     }
@@ -663,7 +662,7 @@ snapshot! { PyAssets {
             .map(|p| p.get().row.0.as_str())
             .filter(|s| !s.is_empty())
             .collect();
-        py.import(MODEL)?.call_method1(
+        py.import("axile.executor.models.portfolio_target")?.call_method1(
             "position_targets",
             (
                 curr_target.cloned().unwrap_or_else(|| PyDict::new(py)),

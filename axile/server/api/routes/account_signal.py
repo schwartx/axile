@@ -22,8 +22,8 @@ from axile.common.gm_symbols import GM_SYMBOL_RESOLVER
 from axile.common.notification_function import run_notification_function
 from axile.common.serialization import parse_input, to_payload
 from axile.executor.algorithms.utils.clock import clock_now, clock_now_iso
-from axile.executor.models.unified_price import PriceData
 from axile.server._native import _core
+from axile.server._native._trading import PriceData
 from axile.server.api.inputs import json_body
 from axile.server.api.routes.account_support import _get_account_or_404, ensure_account_current
 from axile.server.error_details import exception_details

@@ -32,11 +32,14 @@ from axile.executor.account_control.exceptions import AccountControlBlockedError
 from axile.executor.account_orders import AccountRevisionChanged
 from axile.executor.algorithms.utils import clock_now
 from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_iso, clock_now_ms, get_default_clock
+from axile.executor.asset_observations import is_degraded_snapshot_source
+from axile.executor.callbacks import CallbackClient
 from axile.executor.catalog_execution import CatalogExecutionMixin
 from axile.executor.china_futures_session import is_within_possible_china_futures_session
 from axile.executor.connection_presentation import connection_problem
 from axile.executor.connection_state import connection_error_scope, connection_monitor, preserve_connection_failure
 from axile.executor.constants.order_status import OrderStatus
+from axile.executor.constants.trading import OrderDirection, OrderType
 from axile.executor.ctp import replay as replay_capture
 from axile.executor.ctp.accounting import OFFSETS, turnover
 from axile.executor.ctp.combination import split_combination_position
@@ -44,11 +47,11 @@ from axile.executor.ctp.connection import report_ctp_failure, report_ctp_stage
 from axile.executor.ctp.connection_details import step_details
 from axile.executor.ctp.converters import (
     account_fields,
-    account_to_unified,
-    order_to_unified,
-    quote_to_unified,
     stable_order_id,
-    trade_to_unified,
+    to_account_assets,
+    to_order,
+    to_price_data,
+    to_trade,
     value_positions,
 )
 from axile.executor.ctp.equity import EquityBasis
@@ -108,20 +111,11 @@ from axile.executor.market_data_validation import (
     QUOTE_FUTURE_TOLERANCE_SECONDS,
     market_data_error,
 )
+from axile.executor.models.account_config import AccountConfig, CTPAccountConfig
 from axile.executor.models.execution_result import (
     TargetSizingDecision,
     TargetSizingStatus,
 )
-from axile.executor.models.unified_account_assets import (
-    AccountAssets,
-    is_degraded_snapshot_source,
-)
-from axile.executor.models.unified_callback import (
-    UnifiedCallbackClient,
-)
-from axile.executor.models.unified_input import AccountConfig, CTPAccountConfig, StandardInput
-from axile.executor.models.unified_order import OrderDirection, OrderType, Trade, Order
-from axile.executor.models.unified_price import PriceData
 from axile.executor.order_input_validation import normalize_order_enums
 from axile.executor.order_insert_rejects import (
     insert_error_detail,
@@ -141,6 +135,7 @@ from axile.executor.session_closed import COMMON_SESSION_CLOSED, SESSION_CLOSED_
 from axile.executor.termination_cleanup import cleanup_query_allowed, cleanup_timeout
 from axile.executor.trading_calendar import CHINA_CALENDAR_ID, ShinnyTradingCalendar
 from axile.server._native import _core
+from axile.server._native._trading import AccountAssets, Order, PriceData, StandardInput, Trade
 
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
 _ValueT = TypeVar("_ValueT")
@@ -268,7 +263,7 @@ class CtpExecutionEngine(ExecutionEngine):
         return reason_code, _session_block_message(reason_code)
 
 
-class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient):
+class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
     """直接持有 OpenCTP API 的统一执行器。"""
 
     _catalog_requires_specs = True
@@ -1562,7 +1557,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         )
         connection_monitor(self).step("query_account", "passed", step_details(self, "query_account"))
         quotes, quote_errors = self._position_valuation_quotes(positions)
-        self._recovery_assets = account_to_unified(
+        self._recovery_assets = to_account_assets(
             accounts[-1],
             positions,
             self._instruments,
@@ -1587,9 +1582,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         day = str(getattr(row, "TradingDay", "") or "")
         if day and day != self._trading_day:
             raise CtpRequestError("订单交易日与当前 CTP 会话不一致")
-        return order_to_unified(
-            row, trading_day=self._trading_day, front_id=self._front_id, session_id=self._session_id
-        )
+        return to_order(row, trading_day=self._trading_day, front_id=self._front_id, session_id=self._session_id)
 
     def _associate_order(self, order):
         with self._lock:
@@ -1625,7 +1618,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         return self._mapped_trade(row, receipt, order_id)
 
     def _mapped_trade(self, row, receipt, order_id):
-        trade = trade_to_unified(
+        trade = to_trade(
             row,
             trading_day=self._trading_day,
             resolved_order_id=order_id,
@@ -1998,7 +1991,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         if not self._validation_catalog:
             self._ensure_instrument_symbols(self._position_catalog_symbols(positions))
         quotes, quote_errors = self._position_valuation_quotes(positions)
-        return account_to_unified(account, positions, self._instruments, quotes=quotes, quote_errors=quote_errors)
+        return to_account_assets(account, positions, self._instruments, quotes=quotes, quote_errors=quote_errors)
 
     def estimate_equity(self, *, subscribed: bool = True) -> dict[str, object] | None:
         """只在监控线程采样，估值不取交易锁。"""
@@ -2129,7 +2122,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
                 timeout=min(self._timeout, 3.0),
             )
             for row in reversed(rows):
-                quote = quote_to_unified(row)
+                quote = to_price_data(row)
                 if quote.symbol != symbol or valuation_quote_error(quote) is not None:
                     continue
                 quote = self._normalize_quote_time(quote).updated(
@@ -2666,7 +2659,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
     def query_repair_trades(self) -> list[dict]:
         """只取柜台成交事实，外部终端的订单可能不在本会话。"""
         rows = self._query("ReqQryTrade", build_query_trades(self._config(), ""))
-        records = [trade_to_unified(row, trading_day=self._trading_day) for row in rows]
+        records = [to_trade(row, trading_day=self._trading_day) for row in rows]
         symbols = {trade.symbol for trade in records}
         self._ensure_instrument_symbols(sorted(symbols.difference(self._instruments)))
         trades = {}
@@ -2785,7 +2778,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             if self._closed or self._invalid_reason or self._market_status != "ready":
                 return
             received_at = clock_now().timestamp()
-            q = quote_to_unified(row)
+            q = to_price_data(row)
             if q.symbol not in self._subscriptions:
                 return
             q = self._normalize_quote_time(q)

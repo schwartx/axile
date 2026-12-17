@@ -1,6 +1,6 @@
 """交易限制必须在清仓目标生成时生效。"""
 
-from axile.executor.models.unified_account_assets import PositionDirection
+from axile.executor.constants.trading import PositionDirection
 from tests.trading.test_base_executor_symbol_dispatch import _assets
 
 

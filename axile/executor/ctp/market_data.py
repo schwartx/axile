@@ -13,14 +13,14 @@ from openctp_ctp import thostmduserapi as md
 from axile.channels.market_data import MarketDataStatus, MarketDataUnavailable
 from axile.common.serialization import copy_data
 from axile.executor.algorithms.utils.clock import clock_monotonic, get_default_clock
-from axile.executor.ctp.converters import quote_to_unified
+from axile.executor.ctp.converters import to_price_data
 from axile.executor.ctp.quote_time import resolve_quote_time, resolve_quote_trading_day
 from axile.executor.ctp_input_validation import validate_instrument
 from axile.executor.ctp_market_data import CtpMarketDataConfig as CtpMarketDataConfig
 from axile.executor.ctp_product_sessions import CTP_PRODUCT_SESSIONS, get_ctp_product_sessions
 from axile.executor.instrument_catalog_records import EXCHANGES, normalize_catalog_symbol
-from axile.executor.models.unified_price import PriceData
 from axile.executor.trading_calendar import CHINA_CALENDAR_ID, ShinnyTradingCalendar
+from axile.server._native._trading import PriceData
 
 
 class CtpMarketData(md.CThostFtdcMdSpi):
@@ -249,7 +249,7 @@ class CtpMarketData(md.CThostFtdcMdSpi):
             if self._status != "ready" or self._closed:
                 return
             generation = self._generation
-        quote = quote_to_unified(row)
+        quote = to_price_data(row)
         if not quote.symbol or not isfinite(quote.last_price) or quote.last_price <= 0:
             return
         previous = getattr(row, "PreSettlementPrice", 0)

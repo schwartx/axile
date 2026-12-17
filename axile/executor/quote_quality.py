@@ -1,7 +1,7 @@
 """盘口结构与本地接收有效期；不比较不同机器的时钟。"""
 
 from axile.executor.algorithms.utils.clock import clock_now_us
-from axile.executor.models.unified_price import PriceData
+from axile.server._native._trading import PriceData
 
 valid_book = PriceData.valid_book
 

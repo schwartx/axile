@@ -58,7 +58,7 @@ pub(super) fn observed(py: Python<'_>, time: Option<String>) -> PyResult<String>
 }
 
 fn enumeration<'py>(py: Python<'py>, name: &str, value: &str) -> PyResult<Bound<'py, PyAny>> {
-    py.import("axile.executor.models.unified_order")?
+    py.import("axile.executor.constants.trading")?
         .getattr(name)?
         .call1((value,))
 }

@@ -151,7 +151,7 @@ def fetch_account(_context: SignalAccountContext) -> dict[str, object]:
   quoteKind: 'gm', gmToken: '', gmMode: 'service', gmTerminalPath: '', gmAddress: '', tushareToken: '', tushareUrl: TUSHARE_API_URL,
   md_front: '', tq_username: '', tq_password: '',
   quoteCode: `from axile.executor.algorithms.utils.clock import clock_now
-from axile.executor.models.unified_price import PriceData
+from axile import PriceData
 
 def fetch_quotes(symbols: list[str]) -> dict[str, PriceData]:
     # 测试用的演示行情。接入实际行情时，替换下方的价格和盘口数据。

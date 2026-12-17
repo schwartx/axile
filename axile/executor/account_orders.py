@@ -11,8 +11,7 @@ from typing import Any
 
 from axile.executor.account_activity import ActivityAdapter
 from axile.executor.algorithms.utils.clock import clock_now_iso
-from axile.executor.models.unified_account_assets import PositionQuantities, AccountAssets
-from axile.executor.models.unified_order import Trade, Order
+from axile.server._native._trading import AccountAssets, Order, PositionQuantities, Trade
 
 
 class AccountRevisionChanged(RuntimeError):

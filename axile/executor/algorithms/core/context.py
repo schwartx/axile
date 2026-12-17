@@ -11,10 +11,7 @@ from functools import partial
 from math import inf
 from typing import TYPE_CHECKING, Any, NamedTuple, Self
 
-from axile.executor.models.unified_account_assets import PositionQuantities
-from axile.executor.models.unified_order import Trade
-from axile.executor.models.unified_price import PriceData
-from axile.server._native._trading import OrderState, Progress
+from axile.server._native._trading import OrderState, PositionQuantities, PriceData, Progress, Trade
 
 if TYPE_CHECKING:
     from axile.executor.execution_pump import ExecutionPump, Feed

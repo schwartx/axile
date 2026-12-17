@@ -3,7 +3,7 @@
 import math
 from typing import Literal
 
-from axile.executor.models.unified_price import PriceData
+from axile.server._native._trading import PriceData
 
 MarketDataPurpose = Literal["sizing", "order"]
 DEFAULT_QUOTE_MAX_AGE_SECONDS = 30.0

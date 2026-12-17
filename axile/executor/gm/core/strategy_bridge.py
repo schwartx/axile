@@ -49,8 +49,7 @@ from axile.executor.gm.core.bridge_context import (
     clear_gm_strategy_runtime_context,
     install_gm_strategy_runtime_context,
 )
-from axile.executor.models.unified_order import Trade, Order
-from axile.executor.models.unified_price import PriceData
+from axile.server._native._trading import Order, PriceData, Trade
 
 GMBridgeScalar: TypeAlias = str | int | float | bool | None
 GMBridgeResultMapping: TypeAlias = dict[str, GMBridgeScalar]

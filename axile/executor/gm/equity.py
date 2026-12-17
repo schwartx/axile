@@ -7,9 +7,9 @@ from axile.common.gm_symbols import GM_SYMBOL_RESOLVER
 from axile.executor.account_estimate import estimate_last
 from axile.executor.account_orders import LedgerAdapter
 from axile.executor.algorithms.utils.clock import clock_now
-from axile.executor.models.unified_price import PriceData
 from axile.executor.position_attributes import native_number
 from axile.executor.trading_calendar import CHINA_CALENDAR_ID, ShinnyTradingCalendar
+from axile.server._native._trading import PriceData
 
 
 class GMEquity:

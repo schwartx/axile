@@ -11,10 +11,8 @@ from typing import Annotated, cast
 from msgspec import UNSET, Meta
 
 from axile.domain.execution import ExecutionReasonFamily
-from axile.executor.models.unified_account_assets import AccountAssets
-from axile.executor.models.unified_order import Trade, Order
-from axile.executor.models.unified_price import PriceData
 from axile.executor.models.value_conversion import PriceValueConversion
+from axile.server._native._trading import AccountAssets, Order, PriceData, Trade
 
 
 class ExecutionStatus(StrEnum):

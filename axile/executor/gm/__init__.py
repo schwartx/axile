@@ -4,14 +4,14 @@ GM (掘金) 交易执行器模块.
 提供 GM 交易渠道的执行器实现，支持回调模式。
 
 主要组件：
-- GMExecutor: GM 交易执行器，继承 AbstractExecutor 并实现 UnifiedCallbackClient 接口
+- GMExecutor: GM 交易执行器，继承 AbstractExecutor 并实现 CallbackClient 接口
 - GMCallbackDispatcher: 回调分发器
 
 使用示例：
     ```python
     from axile.executor.gm import GMExecutor
-    from axile.executor.models.unified_input import GMAccountConfig
-    from axile.executor.models.unified_order import Order
+    from axile.executor.models.account_config import GMAccountConfig
+    from axile.server._native._trading import Order
 
     # 创建账户配置
     config = GMAccountConfig(

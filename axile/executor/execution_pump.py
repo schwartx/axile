@@ -17,10 +17,10 @@ from axile.executor.algorithms.core.base import AlgorithmFunc
 from axile.executor.algorithms.core.context import AlgorithmContext, ExecutionError, MarketTrade
 from axile.executor.algorithms.exceptions import execution_error_message
 from axile.executor.market_data_validation import MarketDataUnavailableError
-from axile.executor.models.unified_price import PriceData
 from axile.executor.order_cancellation import CancelNotAllowedError
 from axile.executor.termination import ExecutionTerminated
 from axile.server._native import _trading
+from axile.server._native._trading import PriceData
 
 if TYPE_CHECKING:
     from axile.executor.execution_venue import ExecutionVenue

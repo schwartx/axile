@@ -16,8 +16,8 @@ from axile.channels.market_data import MarketDataStatus, MarketDataUnavailable
 from axile.common.gm_symbols import GM_SYMBOL_RESOLVER
 from axile.executor.algorithms.utils.clock import clock_monotonic
 from axile.executor.gm_terminal import gm_rpc_port, launch_gm_terminal, wait_for_gm_port
-from axile.executor.models.unified_input_accounts import GMAccountConfig
-from axile.executor.models.unified_price import PriceData
+from axile.executor.models.account_config import GMAccountConfig
+from axile.server._native._trading import PriceData
 
 
 @dataclass(frozen=True, slots=True)

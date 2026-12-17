@@ -22,10 +22,9 @@ from axile.executor.account_control.models import AccountControlContextKind, Acc
 from axile.executor.algorithms.utils.clock import clock_monotonic, get_default_clock
 from axile.executor.instrument_catalog import CatalogError
 from axile.executor.models.portfolio_target import PortfolioTarget
-from axile.executor.models.unified_input import StandardInput
-from axile.executor.models.unified_output import StandardOutput
 from axile.executor.session_closed import session_closed_scope
 from axile.executor.termination import ExecutionTerminated
+from axile.server._native._trading import StandardInput, StandardOutput
 from axile.server.context import Context, ContextSettings, PortfolioExecutor
 from axile.server.db.models import now_str
 from axile.server.db.models.account import AccountSnapshot

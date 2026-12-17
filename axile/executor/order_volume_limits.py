@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from axile.executor.models.unified_order import OrderType
+from axile.executor.constants.trading import OrderType
 
 
 def _as_positive_int(value: object, *, field: str) -> int | None:

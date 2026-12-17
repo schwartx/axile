@@ -17,12 +17,12 @@ from axile.executor.feishu_notifications import (
     build_execution_notification_context,
     enqueue_execute_results_to_feishu,
 )
-from axile.executor.models.unified_input import StandardInput
 from axile.executor.termination import ExecutionTerminated
+from axile.server._native._trading import StandardInput
 
 if TYPE_CHECKING:
     from axile.executor.execution_engine import ExecutionEngine
-    from axile.executor.models.unified_output import StandardOutput
+    from axile.server._native._trading import StandardOutput
 
 
 class AbstractExecutorExecutionLifecycleMixin(AbstractExecutorExecutionRuntimeFacadeMixin):

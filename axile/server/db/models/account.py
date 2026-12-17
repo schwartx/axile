@@ -11,7 +11,7 @@ from axile.common.serialization import provided_fields
 from axile.common.trade_channel import TradeChannel
 from axile.executor.futures_close_policy import FuturesClosePolicy
 from axile.executor.models.cash_flow import CashFlowInput
-from axile.executor.models.unified_input import DEFAULT_EXECUTION_TIMEOUT_SECONDS
+from axile.executor.request import DEFAULT_EXECUTION_TIMEOUT_SECONDS
 from axile.server.db.models.account_connection import AccountConnectionState
 from axile.server.db.models.account_notification import AccountNotificationState
 from axile.server.db.models.account_runtime_sync import AccountRuntimeSyncState

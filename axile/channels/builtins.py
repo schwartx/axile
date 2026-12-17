@@ -57,12 +57,7 @@ from axile.channels.simulation import simulation_account_preset
 from axile.common.order_param_model import OrderParamModel
 from axile.common.trade_channel import TradeChannel
 from axile.executor.futures_close_policy import close_capability
-from axile.executor.models.unified_input_accounts import (
-    BaseAccountConfig,
-    CTPAccountConfig,
-    GMAccountConfig,
-    TQAccountConfig,
-)
+from axile.executor.models.account_config import BaseAccountConfig, CTPAccountConfig, GMAccountConfig, TQAccountConfig
 
 
 def _ctp_replay_capability() -> ChannelReplayCapability:

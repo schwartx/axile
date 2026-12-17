@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from typing import TypeVar
 
 from axile.common.serialization import copy_data
-from axile.executor.models.unified_input import StandardInput
+from axile.server._native._trading import StandardInput
 
 _AXILE_TO_GM_EXCHANGE = {"SH": "SHSE", "SZ": "SZSE", "BJ": "BJSE"}
 _GM_TO_AXILE_EXCHANGE = {value: key for key, value in _AXILE_TO_GM_EXCHANGE.items()}

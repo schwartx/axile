@@ -7,8 +7,8 @@ import pytest
 
 from axile.common.serialization import copy_data, to_payload
 from axile.executor.constants.order_status import OrderStatus
-from axile.executor.models.unified_order import Trade
 from axile.executor.order_submission_context import validate_order_submission
+from axile.server._native._trading import Trade
 from tests.conftest import native_store_call
 from tests.support._business_facts_test_support import seed_account
 from tests.support._execution_test_support import seed_intent

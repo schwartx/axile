@@ -9,11 +9,11 @@ from threading import Lock
 from axile.channels.market_data import MarketDataStatus, MarketDataUnavailable
 from axile.executor.algorithms.utils.clock import clock_monotonic
 from axile.executor.instrument_catalog_records import normalize_catalog_symbol
-from axile.executor.models.unified_input_accounts import TQAccountConfig
-from axile.executor.models.unified_price import PriceData
-from axile.executor.tq.converters import quote_to_unified
+from axile.executor.models.account_config import TQAccountConfig
+from axile.executor.tq.converters import to_price_data
 from axile.executor.tq.runtime import TQRuntime
 from axile.executor.tq.symbols import TQInstrument, TQSymbolResolver
+from axile.server._native._trading import PriceData
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,7 +102,7 @@ class TQMarketData:
         if any(code not in rows for code in native.values()):
             self._remaining(deadline)
             raise MarketDataUnavailable("天勤未收到所需行情")
-        result = {symbol: quote_to_unified(rows[code], resolver) for symbol, code in native.items()}
+        result = {symbol: to_price_data(rows[code], resolver) for symbol, code in native.items()}
         for symbol, quote in result.items():
             row = rows[native[symbol]]
             fields = {}

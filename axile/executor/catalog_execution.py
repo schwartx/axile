@@ -12,7 +12,7 @@ from axile.executor.futures_close_policy import FuturesClosePolicy
 from axile.executor.futures_combination import parse_combination_legs
 from axile.executor.instrument_catalog import CatalogError, InstrumentCatalogProvider, LocalInstrumentCatalogProvider
 from axile.executor.instrument_catalog_records import Instrument, normalize_catalog_symbol
-from axile.executor.models.unified_input import StandardInput
+from axile.server._native._trading import StandardInput
 
 
 class CatalogExecutionMixin:

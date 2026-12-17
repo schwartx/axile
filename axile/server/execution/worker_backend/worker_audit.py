@@ -16,9 +16,8 @@ from axile.domain.execution import (
     ExecutionReasonFamily,
 )
 from axile.executor.models.execution_result import ExecutionStatus
-from axile.executor.models.unified_input import StandardInput
-from axile.executor.models.unified_output import StandardOutput
 from axile.executor.session_closed import session_closed_scope
+from axile.server._native._trading import StandardInput, StandardOutput
 from axile.server.business_facts.artifacts import make_artifact_reference
 from axile.server.business_facts.assets import input_asset_fact_id
 from axile.server.db.models.account import AccountContext

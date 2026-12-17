@@ -6,7 +6,7 @@ GM（掘金）交易执行器，全面使用回调模式.
 Examples
 --------
 >>> from axile.executor.gm import GMExecutor
->>> from axile.executor.models.unified_input import GMAccountConfig
+>>> from axile.executor.models.account_config import GMAccountConfig
 >>> config = GMAccountConfig(
 ...     connection_mode="terminal",
 ...     account_id="your_account_id",
@@ -41,13 +41,15 @@ from axile.common.trade_channel import TradeChannel
 from axile.executor import replay as recording
 from axile.executor.abstract_executor.base import AbstractExecutor
 from axile.executor.algorithms.utils.clock import clock_now
+from axile.executor.callbacks import CallbackClient, OrderUpdateCallback, PriceDataCallback, TradeCallback
 from axile.executor.connection_state import connection_monitor, preserve_connection_failure
 from axile.executor.constants.order_status import OrderStatus
+from axile.executor.constants.trading import OrderDirection, OrderType, PositionDirection
 from axile.executor.gm import replay
 from axile.executor.gm.common import (
-    convert_gm_order_to_unified,
     convert_gm_trade_to_trade_record,
     from_gm_current,
+    from_gm_order,
     from_gm_price,
 )
 from axile.executor.gm.connection import report_gm_failure
@@ -57,28 +59,27 @@ from axile.executor.gm.core.callback_dispatcher import GMCallbackDispatcher
 from axile.executor.gm.core.strategy_bridge import GMStrategyBridge, replay_bridge_call
 from axile.executor.gm_terminal import gm_rpc_port, launch_gm_terminal, wait_for_gm_port
 from axile.executor.ledger_codec import encode_fields
+from axile.executor.models.account_config import AccountConfig, GMAccountConfig
 from axile.executor.models.execution_result import TargetSizingDecision
-from axile.executor.models.unified_account_assets import Position, PositionDirection, AccountAssets
-from axile.executor.models.unified_callback import (
-    OrderUpdateCallback,
-    PriceDataCallback,
-    TradeRecordCallback,
-    UnifiedCallbackClient,
-)
-from axile.executor.models.unified_input import AccountConfig, GMAccountConfig, StandardInput
-from axile.executor.models.unified_order import OrderDirection, OrderType, Trade, Order
-from axile.executor.models.unified_output import StandardOutput
-from axile.executor.models.unified_price import PriceData
 from axile.executor.order_cancellation import CancelNotAllowedError
 from axile.executor.order_submission_context import get_order_submission_context, get_order_submission_validator
 from axile.executor.order_terminal_audit import OrderTerminalAudit
 from axile.executor.position_attributes import native_number, native_position_attributes
 from axile.executor.pricing import Pricing
 from axile.executor.termination_cleanup import cleanup_timeout
+from axile.server._native._trading import (
+    AccountAssets,
+    Order,
+    Position,
+    PriceData,
+    StandardInput,
+    StandardOutput,
+    Trade,
+)
 
 __all__ = [
     "GMExecutor",
-    "convert_gm_order_to_unified",
+    "from_gm_order",
     "convert_gm_trade_to_trade_record",
     "from_gm_price",
 ]
@@ -137,11 +138,11 @@ def _gm_cash_snapshot(raw_cash: Any) -> tuple[float, float, dict[str, Any]]:
 # ==================== GM 执行器 ====================
 
 
-class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
+class GMExecutor(AbstractExecutor, CallbackClient):
     """
     GM（掘金）交易执行器，全面使用回调模式.
 
-    继承自 ``AbstractExecutor`` 并实现 ``UnifiedCallbackClient``，通过单账户 bridge
+    继承自 ``AbstractExecutor`` 并实现 ``CallbackClient``，通过单账户 bridge
     接收订单状态、成交回报和可用的行情回调。
 
     Notes
@@ -537,13 +538,13 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
                 return cash
         return bridge.call(operation, timeout=timeout, **kwargs)
 
-    # ==================== 实现 UnifiedCallbackClient 接口 ====================
+    # ==================== 实现 CallbackClient 接口 ====================
 
     def register_order_callback(self, callback: OrderUpdateCallback) -> None:
         """注册订单更新回调函数."""
         self._callback_dispatcher.register_order_callback(callback)
 
-    def register_trade_callback(self, callback: TradeRecordCallback) -> None:
+    def register_trade_callback(self, callback: TradeCallback) -> None:
         """注册成交记录回调函数."""
         self._callback_dispatcher.register_trade_callback(callback)
 
@@ -555,7 +556,7 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
         """注销订单更新回调函数."""
         self._callback_dispatcher.unregister_order_callback(callback)
 
-    def unregister_trade_callback(self, callback: TradeRecordCallback) -> None:
+    def unregister_trade_callback(self, callback: TradeCallback) -> None:
         """注销成交记录回调函数."""
         self._callback_dispatcher.unregister_trade_callback(callback)
 
@@ -645,7 +646,7 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
         logger.info(f"资金查询完成: account_id={self.account_id}, has_cash={bool(raw_cash)}")
         total_asset, available_cash, cash_diagnostics = _gm_cash_snapshot(raw_cash)
 
-        unified_positions: list[Position] = []
+        account_positions: list[Position] = []
         for pos in raw_positions:  # pyright: ignore[reportUnknownVariableType]
             pos_dict = cast("dict[str, Any]", pos)
             direction = PositionDirection.LONG if pos_dict.get("side", 1) == 1 else PositionDirection.SHORT
@@ -694,20 +695,20 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
                 native_symbol=str(pos_dict.get("symbol", "")),
                 extra={"raw": encode_fields({"position_attributes": attrs})},
             )
-            unified_positions.append(position)
+            account_positions.append(position)
 
-        market_value = sum(cast(float, p.market_value) for p in unified_positions)
+        market_value = sum(cast(float, p.market_value) for p in account_positions)
 
         logger.info(
             f"账户资产构建完成: account_id={self.account_id}, "
-            f"available_cash={available_cash}, positions={len(unified_positions)}, market_value={market_value}"
+            f"available_cash={available_cash}, positions={len(account_positions)}, market_value={market_value}"
         )
 
         assets = AccountAssets(
             available_cash=available_cash,
             total_asset=total_asset,
             market_value=market_value,
-            positions=unified_positions,
+            positions=account_positions,
             currency="CNY",
             channel_type="gm",
             cash_balance=(cash_diagnostics["order_frozen"], cash_diagnostics["market_value"]),
@@ -788,9 +789,9 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
             for tick in current_ticks:
                 tick_dict: dict[str, Any] = dict(tick)  # pyright: ignore
                 try:
-                    unified_price = from_gm_current(tick_dict)
-                    market_data[unified_price.symbol] = unified_price
-                    logger.success(f"{unified_price.symbol} 的快照数据获取成功")
+                    price_data = from_gm_current(tick_dict)
+                    market_data[price_data.symbol] = price_data
+                    logger.success(f"{price_data.symbol} 的快照数据获取成功")
 
                 except Exception as e_inner:
                     logger.exception(f"处理 {tick_dict.get('symbol', 'UNKNOWN')} 的快照数据时发生异常: {e_inner}")
@@ -806,7 +807,7 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
         if not query_account_id:
             return []
         return [
-            self._identify(convert_gm_order_to_unified(order))
+            self._identify(from_gm_order(order))
             for order in cast(
                 "list[dict[str, Any]]",
                 self._call_bridge(
@@ -837,7 +838,7 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
         if not query_account_id:
             return []
         return [
-            self._identify(convert_gm_order_to_unified(order))
+            self._identify(from_gm_order(order))
             for order in cast(
                 "list[dict[str, Any]]",
                 self._call_bridge("get_orders", account_id=self.account_id, timeout=timeout),

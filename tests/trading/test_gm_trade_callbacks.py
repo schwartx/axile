@@ -12,7 +12,7 @@ from axile.executor.account_orders import LedgerAdapter
 from axile.executor.gm.common import convert_gm_trade_to_trade_record
 from axile.executor.gm.core import gm_strategy
 from axile.executor.gm.core.callback_dispatcher import GMCallbackDispatcher
-from axile.executor.models.unified_order import Order
+from axile.server._native._trading import Order
 
 
 @pytest.fixture

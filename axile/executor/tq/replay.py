@@ -8,8 +8,8 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from axile.executor import replay as recording
+from axile.executor.asset_observations import closeable_volume
 from axile.executor.instrument_catalog_records import EXCHANGES, normalize_catalog_symbol
-from axile.executor.models.unified_account_assets import closeable_volume
 from axile.executor.quote_quality import quote_observation
 
 MISSING = object()

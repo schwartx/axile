@@ -6,8 +6,8 @@ from dataclasses import dataclass, fields, is_dataclass
 from math import isfinite
 from typing import TYPE_CHECKING
 
-from axile.executor.models.unified_account_assets import Position, PositionDirection, AccountAssets
-from axile.executor.models.unified_price import PriceData
+from axile.executor.constants.trading import PositionDirection
+from axile.server._native._trading import AccountAssets, Position, PriceData
 
 if TYPE_CHECKING:
     from axile.channels.contracts import ChannelDescriptor

@@ -3,7 +3,7 @@
 from axile.common.serialization import copy_data
 from axile.executor.account_orders import LedgerAdapter
 from axile.executor.constants.order_status import OrderStatus
-from axile.executor.models.unified_order import Order
+from axile.server._native._trading import Order
 
 
 def test_missing_order_stays_unknown_until_terminal_callback_despite_stale_query():

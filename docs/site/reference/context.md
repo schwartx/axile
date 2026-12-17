@@ -49,7 +49,7 @@ def calculate_portfolio(context):
 持仓方向使用 `PositionDirection`，其值包括 `多头`、`空头`、`净`。查询示例：
 
 ```python
-from axile.executor.models.unified_account_assets import PositionDirection
+from axile import PositionDirection
 
 long_positions = context.get_positions("rb2701", PositionDirection.LONG)
 quote = context.get_quote("rb2701")

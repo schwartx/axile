@@ -11,9 +11,8 @@ from typing import Literal, TypeAlias
 
 from loguru import logger
 
-from axile.executor.models.unified_callback import OrderUpdateCallback, PriceDataCallback, TradeRecordCallback
-from axile.executor.models.unified_order import Trade, Order
-from axile.executor.models.unified_price import PriceData
+from axile.executor.callbacks import OrderUpdateCallback, PriceDataCallback, TradeCallback
+from axile.server._native._trading import Order, PriceData, Trade
 
 GMRuntimeLogLevel: TypeAlias = Literal["info", "warning", "error"]
 
@@ -27,7 +26,7 @@ class GMCallbackDispatcher:
     def __init__(self) -> None:
         """初始化回调分发器."""
         self._order_callbacks: list[OrderUpdateCallback] = []
-        self._trade_callbacks: list[TradeRecordCallback] = []
+        self._trade_callbacks: list[TradeCallback] = []
         self._price_callbacks: list[PriceDataCallback] = []
         self._order_observers: list[Callable[[Order], Order]] = []
         self._callbacks_lock = threading.Lock()
@@ -64,14 +63,14 @@ class GMCallbackDispatcher:
             if callback not in self._order_observers:
                 self._order_observers.append(callback)
 
-    def register_trade_callback(self, callback: TradeRecordCallback) -> None:
+    def register_trade_callback(self, callback: TradeCallback) -> None:
         """
         注册成交记录回调函数.
 
         Parameters
         ----------
-        callback : TradeRecordCallback
-            符合 ``TradeRecordCallback`` 协议的回调函数。
+        callback : TradeCallback
+            符合 ``TradeCallback`` 协议的回调函数。
         """
         with self._callbacks_lock:
             if callback not in self._trade_callbacks:
@@ -115,13 +114,13 @@ class GMCallbackDispatcher:
             else:
                 logger.warning(f"订单回调未注册: {callback}")
 
-    def unregister_trade_callback(self, callback: TradeRecordCallback) -> None:
+    def unregister_trade_callback(self, callback: TradeCallback) -> None:
         """
         注销成交记录回调函数.
 
         Parameters
         ----------
-        callback : TradeRecordCallback
+        callback : TradeCallback
             要注销的回调函数。
         """
         with self._callbacks_lock:

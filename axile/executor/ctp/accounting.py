@@ -2,8 +2,7 @@
 
 from openctp_ctp import thosttraderapi as td
 
-from axile.executor.models.unified_account_assets import AccountAssets
-from axile.server._native._trading import Turnover
+from axile.server._native._trading import AccountAssets, Turnover
 
 OPEN = td.THOST_FTDC_OF_Open
 CLOSE = td.THOST_FTDC_OF_Close

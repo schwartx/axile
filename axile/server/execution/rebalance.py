@@ -20,9 +20,9 @@ from axile.executor.algorithms.exceptions import execution_error_message
 from axile.executor.algorithms.utils.clock import clock_now
 from axile.executor.ctp_product_sessions import decide_ctp_product_session, get_ctp_product_sessions
 from axile.executor.models.portfolio_target import PortfolioTarget, TargetMode, normalize_target_weights
-from axile.executor.models.unified_input import StandardInput
 from axile.executor.session_closed import COMMON_SESSION_CLOSED
 from axile.executor.termination import ExecutionTerminated
+from axile.server._native._trading import StandardInput
 from axile.server.business_facts.assets import latest_asset_snapshot
 from axile.server.core.log_config import execution_log_context
 from axile.server.db.models import Portfolio

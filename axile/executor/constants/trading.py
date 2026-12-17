@@ -1,10 +1,8 @@
-"""订单、逐笔成交使用原生账本快照，方向和委托类型是渠道公开枚举。"""
+"""渠道使用的委托与持仓枚举。"""
 
 from enum import Enum
 
-from axile.server._native._trading import Order, Trade
-
-__all__ = ["Order", "OrderDirection", "OrderType", "Trade"]
+from axile.server._native._trading import Order, Position
 
 
 class OrderDirection(str, Enum):
@@ -19,3 +17,11 @@ class OrderType(str, Enum):
 
     MARKET = Order.MARKET  # 市价单
     LIMIT = Order.LIMIT  # 限价单
+
+
+class PositionDirection(str, Enum):
+    """持仓方向枚举."""
+
+    LONG = Position.LONG
+    SHORT = Position.SHORT
+    NET = Position.NET

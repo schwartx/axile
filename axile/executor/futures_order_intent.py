@@ -1,6 +1,6 @@
 """期货渠道共享的开平意图翻译。"""
 
-from axile.executor.models.unified_order import OrderDirection
+from axile.executor.constants.trading import OrderDirection
 
 
 def is_close_intent(direction: OrderDirection, position_side: object) -> bool:

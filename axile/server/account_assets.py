@@ -10,7 +10,7 @@ from loguru import logger
 from axile.channels.rebalance_signal import SIGNAL_CHANNEL
 from axile.common.serialization import to_payload
 from axile.executor.algorithms.utils.clock import clock_async_sleep
-from axile.executor.models.unified_account_assets import AccountAssets
+from axile.server._native._trading import AccountAssets
 from axile.server.asset_observations import is_asset_observation
 from axile.server.business_facts.assets import save_manual_asset_snapshot
 from axile.server.connection_state import connection_config_key

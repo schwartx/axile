@@ -5,9 +5,9 @@ from __future__ import annotations
 from openctp_ctp import thostmduserapi as md
 from openctp_ctp import thosttraderapi as td
 
+from axile.executor.constants.trading import OrderDirection, OrderType
 from axile.executor.ctp_input_validation import validate_config, validate_instrument
-from axile.executor.models.unified_input import CTPAccountConfig
-from axile.executor.models.unified_order import OrderDirection, OrderType
+from axile.executor.models.account_config import CTPAccountConfig
 from axile.executor.order_input_validation import normalize_order_enums
 
 _OFFSETS = {

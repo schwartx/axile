@@ -14,9 +14,7 @@ from axile.common.python_output import capture_python_output
 from axile.common.serialization import copy_data
 from axile.executor.algorithms.utils.clock import clock_monotonic
 from axile.executor.models.portfolio_target import PortfolioTarget
-from axile.executor.models.unified_account_assets import AccountAssets
-from axile.executor.models.unified_order import Trade, Order
-from axile.executor.models.unified_price import PriceData
+from axile.server._native._trading import AccountAssets, Order, PriceData, Trade
 from axile.server.context import Context, ContextSettings, PortfolioExecutor
 from axile.server.portfolio_function import (
     PortfolioFunctionError,

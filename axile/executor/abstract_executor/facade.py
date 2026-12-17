@@ -13,15 +13,11 @@ from axile.common.serialization import parse_input
 from axile.executor.abstract_executor.support import _coerce_object_dict, _coerce_trade_rules
 from axile.executor.account_control.decorator_support import resolve_control_session
 from axile.executor.account_control.decorators import controlled_operation
+from axile.executor.callbacks import OrderUpdateCallback, PriceDataCallback, TradeCallback
+from axile.executor.constants.trading import OrderDirection, OrderType
 from axile.executor.futures_close_policy import FuturesClosePolicy
 from axile.executor.market_data_validation import MarketDataUnavailableError
 from axile.executor.models.execution_result import ExecutionOutcome, ExecutionStatus
-from axile.executor.models.unified_account_assets import AccountAssets
-from axile.executor.models.unified_callback import OrderUpdateCallback, PriceDataCallback, TradeRecordCallback
-from axile.executor.models.unified_input import DEFAULT_EXECUTION_TIMEOUT_SECONDS, StandardInput
-from axile.executor.models.unified_input_support import as_timeout_int
-from axile.executor.models.unified_order import OrderDirection, OrderType, Trade, Order
-from axile.executor.models.unified_output import StandardOutput
 from axile.executor.models.value_conversion import PriceValueConversion
 from axile.executor.order_cancellation import CancelNotAllowedError, cancel_orders
 from axile.executor.order_input_validation import normalize_order_enums
@@ -31,10 +27,12 @@ from axile.executor.order_submission_context import (
     order_submission_context,
 )
 from axile.executor.replay_actions import replay_operation
+from axile.executor.request import DEFAULT_EXECUTION_TIMEOUT_SECONDS, as_timeout_int
+from axile.server._native._trading import AccountAssets, Order, StandardInput, StandardOutput, Trade
 
 if TYPE_CHECKING:
     from axile.executor.abstract_executor.base import AbstractExecutor
-    from axile.executor.models.unified_input import AccountConfig
+    from axile.executor.models.account_config import AccountConfig
 
 DEFAULT_CLEAR_TIMEOUT = 10 * DEFAULT_EXECUTION_TIMEOUT_SECONDS
 """清仓路径的默认总超时秒数（调用方未显式指定时使用）。.
@@ -379,7 +377,7 @@ class AbstractExecutorFacadeMixin:
 
     def register_trade_callback_for_symbol(
         self,
-        callback: TradeRecordCallback,
+        callback: TradeCallback,
         symbol: str,
     ) -> None:
         """
@@ -387,7 +385,7 @@ class AbstractExecutorFacadeMixin:
 
         Parameters
         ----------
-        callback : TradeRecordCallback
+        callback : TradeCallback
             成交回调函数。
         symbol : str
             目标品种代码。
@@ -403,7 +401,7 @@ class AbstractExecutorFacadeMixin:
 
     def unregister_trade_callback_for_symbol(
         self,
-        callback: TradeRecordCallback,
+        callback: TradeCallback,
         symbol: str,
     ) -> None:
         """
@@ -411,7 +409,7 @@ class AbstractExecutorFacadeMixin:
 
         Parameters
         ----------
-        callback : TradeRecordCallback
+        callback : TradeCallback
             成交回调函数。
         symbol : str
             目标品种代码。

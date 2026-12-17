@@ -3,7 +3,7 @@ use super::{copy_fields, facts::snapshot};
 use pyo3::{exceptions::PyValueError, prelude::*, types::PyDict};
 
 const DEFAULT_TIMEOUT: i64 = 180;
-const PLUGINS: &str = "axile.executor.models.unified_input";
+const PLUGINS: &str = "axile.executor.request";
 type Targets = Vec<(String, f64)>;
 
 fn targets(fields: &Bound<'_, PyDict>) -> PyResult<Targets> {
@@ -102,7 +102,7 @@ snapshot! { PyInput {} [channel_type,account_config,curr_target,target_mode,last
         let algorithm: Py<PyDict> = match algorithm {
             Some(d) => copy_fields(py, Some(d))?,
             None => py
-                .import("axile.executor.models.unified_input_support")?
+                .import(PLUGINS)?
                 .call_method0("_get_default_algorithm")?
                 .extract()?,
         };

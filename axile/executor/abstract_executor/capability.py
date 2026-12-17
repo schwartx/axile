@@ -28,15 +28,9 @@ from axile.executor.models.execution_result import (
     TargetSizingDecision,
     TargetSizingStatus,
 )
-from axile.executor.models.unified_account_assets import (
-    PositionQuantities,
-    AccountAssets,
-)
-from axile.executor.models.unified_input import StandardInput
-from axile.executor.models.unified_output import StandardOutput
-from axile.executor.models.unified_price import PriceData
 from axile.executor.pricing import Pricing
 from axile.executor.session_closed import COMMON_SESSION_CLOSED, SESSION_CLOSED_MESSAGE
+from axile.server._native._trading import AccountAssets, PositionQuantities, PriceData, StandardInput, StandardOutput
 
 if TYPE_CHECKING:
     from axile.executor.abstract_executor.base import AbstractExecutor

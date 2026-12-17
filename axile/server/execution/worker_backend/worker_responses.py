@@ -15,8 +15,8 @@ from loguru import logger
 
 from axile.common.serialization import to_payload
 from axile.executor.connection_state import connection_error_scope
-from axile.executor.models.unified_output import StandardOutput
 from axile.executor.termination import ExecutionTerminated
+from axile.server._native._trading import StandardOutput
 from axile.server.db.models.account import AccountContext
 from axile.server.error_details import json_error_value
 from axile.server.execution.worker_backend.protocol import (

@@ -7,7 +7,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_iso
-from axile.executor.models.unified_order import Trade
+from axile.server._native._trading import Trade
 from axile.server.account_orders_runtime import public_order
 
 

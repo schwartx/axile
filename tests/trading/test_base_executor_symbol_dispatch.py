@@ -7,13 +7,9 @@ from axile.executor.abstract_executor.capability import AbstractExecutorCapabili
 from axile.executor.abstract_executor.execution import AbstractExecutorExecutionMixin
 from axile.executor.abstract_executor.facade import AbstractExecutorFacadeMixin
 from axile.executor.algorithms.utils.clock import clock_now_ms
-from axile.executor.models.unified_account_assets import (
-    Position,
-    PositionDirection,
-    AccountAssets,
-)
-from axile.executor.models.unified_input import BaseAccountConfig
-from axile.executor.models.unified_price import PriceData
+from axile.executor.constants.trading import PositionDirection
+from axile.executor.models.account_config import BaseAccountConfig
+from axile.server._native._trading import AccountAssets, Position, PriceData
 
 
 class _TestExecutor(AbstractExecutorExecutionMixin, AbstractExecutorCapabilityMixin, AbstractExecutorFacadeMixin):

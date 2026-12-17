@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 
 from axile.channels.market_data import MarketDataUnavailable
 from axile.executor.ctp_input_validation import validate_credential
-from axile.executor.models.unified_input_accounts import validate_connection_endpoint
+from axile.executor.models.account_config import validate_connection_endpoint
 
 if TYPE_CHECKING:
     from axile.executor.ctp.market_data import CtpMarketData

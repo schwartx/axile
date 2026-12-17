@@ -14,13 +14,13 @@ from axile.channels.simulation import SimulationAccount
 from axile.common.order_param_model import OrderParamModel
 from axile.executor.connection_progress import ConnectionStepDefinition as ConnectionStepDefinition
 from axile.executor.futures_close_policy import FuturesCloseCapability
-from axile.executor.models.unified_input_accounts import BaseAccountConfig
+from axile.executor.models.account_config import BaseAccountConfig
 
 if TYPE_CHECKING:
     from axile.channels.market_data import MarketDataConfiguration
     from axile.executor.abstract_executor.base import AbstractExecutor
     from axile.executor.models.cash_flow import IncomeEntry
-    from axile.executor.models.unified_price import PriceData
+    from axile.server._native._trading import PriceData
 
 type ChannelId = str
 # 每批报告已核对的合约分钟数或委托数，包含查询后无法补齐的项。

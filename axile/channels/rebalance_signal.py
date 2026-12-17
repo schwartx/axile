@@ -16,8 +16,8 @@ from axile.channels.market_data import MarketDataConfiguration
 from axile.channels.registry import list_channels
 from axile.common.trade_channel import TradeChannel
 from axile.executor.gm_market_data import GMMarketDataConfig
-from axile.executor.models.unified_account_assets import Position
-from axile.executor.models.unified_input_accounts import BaseAccountConfig, validate_connection_endpoint
+from axile.executor.models.account_config import BaseAccountConfig, validate_connection_endpoint
+from axile.server._native._trading import Position
 
 SIGNAL_CHANNEL = "rebalance_signal"
 SIGNAL_EVENT = "signal.calculated"

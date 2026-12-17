@@ -6,11 +6,10 @@ import pytest
 
 from axile.common.trade_channel import TradeChannel
 from axile.executor.constants.order_status import OrderStatus
+from axile.executor.constants.trading import PositionDirection
 from axile.executor.futures_close_policy import FuturesClosePolicy
-from axile.executor.models.unified_account_assets import PositionDirection
-from axile.executor.models.unified_input import StandardInput
-from axile.executor.models.unified_order import Trade, Order
 from axile.executor.order_submission_context import validate_order_submission
+from axile.server._native._trading import Order, StandardInput, Trade
 from tests.trading.test_base_executor_symbol_dispatch import _assets
 from tests.trading.test_execution_phase_settlement import SELL, assets, engine, inputs
 

@@ -1,6 +1,6 @@
 """报单前的方向与订单类型校验。"""
 
-from axile.executor.models.unified_order import OrderDirection, OrderType
+from axile.executor.constants.trading import OrderDirection, OrderType
 
 
 class OrderInputValidationError(ValueError):

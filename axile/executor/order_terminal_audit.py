@@ -17,7 +17,7 @@ if TYPE_CHECKING:
     from axile.common.trade_channel import TradeChannel
     from axile.executor.audit import ExecutionAuditSink
     from axile.executor.execution_runtime import ExecutionRuntime
-    from axile.executor.models.unified_order import Order
+    from axile.server._native._trading import Order
 
 
 def order_terminal_details(order: Order) -> dict[str, object]:

@@ -21,14 +21,9 @@ from axile.channels.gm_sessions import AUCTION_PHASES, SHANGHAI, gm_phase
 from axile.common.gm_symbols import GM_SYMBOL_RESOLVER
 from axile.common.trade_channel import TradeChannel
 from axile.executor.constants.order_status import OrderStatus
-from axile.executor.models.unified_order import (
-    OrderDirection,
-    OrderType,
-    Trade,
-    Order,
-)
-from axile.executor.models.unified_price import PriceData
+from axile.executor.constants.trading import OrderDirection, OrderType
 from axile.executor.position_attributes import native_number
+from axile.server._native._trading import Order, PriceData, Trade
 
 
 def from_gm_price(
@@ -219,7 +214,7 @@ def _get_gm_actionable_order_id(order: dict[str, Any]) -> str:
     return str(order.get("cl_ord_id") or order.get("order_id") or "")
 
 
-def convert_gm_order_to_unified(order: dict[str, Any]) -> Order:
+def from_gm_order(order: dict[str, Any]) -> Order:
     """将 GM 订单数据转换为统一订单模型."""
     create_time = order.get("created_at")
     if isinstance(create_time, datetime):
@@ -283,7 +278,7 @@ class AccountStatusError(Exception):
 __all__ = [
     "AccConnectionState",
     "AccountStatusError",
-    "convert_gm_order_to_unified",
+    "from_gm_order",
     "convert_gm_order_type_to_type",
     "convert_gm_side_to_direction",
     "convert_gm_status_to_string",

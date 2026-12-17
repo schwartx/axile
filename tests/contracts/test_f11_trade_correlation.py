@@ -8,9 +8,10 @@ from openctp_ctp import thosttraderapi as td
 from axile.common.serialization import copy_data
 from axile.common.trade_channel import TradeChannel
 from axile.executor.account_orders import AccountRevisionChanged
+from axile.executor.constants.trading import PositionDirection
 from axile.executor.ctp.accounting import turnover
 from axile.executor.ctp.ctp_execute import CTPExecutor, CtpRequestError
-from axile.executor.models.unified_account_assets import PositionDirection, PositionFee
+from axile.server._native._trading import PositionFee
 from tests.trading.test_base_executor_symbol_dispatch import _assets, _price
 
 

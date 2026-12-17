@@ -38,8 +38,7 @@ from axile.executor.gm.core.api_bridge import GM_MARKET_OPERATIONS, GMApiBridge,
 from axile.executor.gm.core.bridge_context import GMStrategyRuntimeContext, get_gm_strategy_runtime_context
 from axile.executor.gm.core.callback_dispatcher import GMRuntimeLogLevel
 from axile.executor.market_data_validation import MarketDataUnavailableError
-from axile.executor.models.unified_order import Trade, Order
-from axile.executor.models.unified_price import PriceData
+from axile.server._native._trading import Order, PriceData, Trade
 
 _StartupDetailValue: TypeAlias = str | int | float | bool | None
 
@@ -157,9 +156,9 @@ def _emit_runtime_log(level: GMRuntimeLogLevel, message: str) -> None:
         print(message, flush=True)
 
 
-def _convert_order_to_unified(order: DictLikeOrder) -> Order:
+def _convert_order(order: DictLikeOrder) -> Order:
     """将GM订单对象转换为统一订单模型."""
-    from axile.executor.gm.common import convert_gm_order_to_unified
+    from axile.executor.gm.common import from_gm_order
 
     fields = (
         "cl_ord_id",
@@ -198,7 +197,7 @@ def _convert_order_to_unified(order: DictLikeOrder) -> Order:
         if hasattr(order, "__iter__")
         else {key: getattr(order, key) for key in fields if hasattr(order, key)}
     )
-    return convert_gm_order_to_unified(raw)
+    return from_gm_order(raw)
 
 
 def _convert_execrpt_to_trade(execrpt: DictLikeExecRpt) -> Trade | None:
@@ -226,7 +225,7 @@ def _convert_execrpt_to_trade(execrpt: DictLikeExecRpt) -> Trade | None:
     )
 
 
-def _convert_tick_to_unified(tick: TickLikeDict2) -> PriceData:
+def _convert_tick(tick: TickLikeDict2) -> PriceData:
     """将GM tick数据转换为统一价格数据."""
     quotes = getattr(tick, "quotes", []) or []
     bid_prices: list[float] = [q.bid_p for q in quotes if hasattr(q, "bid_p") and q.bid_p > 0]
@@ -404,11 +403,11 @@ def on_tick(_context: Context, tick: TickLikeDict2) -> None:
             stats["tick_received"] += 1
 
         if dispatcher:
-            unified_price = _convert_tick_to_unified(tick)
-            unified_price = unified_price.updated(source="gm.subscription", time_basis="exchange")
-            dispatcher.dispatch_price_data(unified_price)
+            price_data = _convert_tick(tick)
+            price_data = price_data.updated(source="gm.subscription", time_basis="exchange")
+            dispatcher.dispatch_price_data(price_data)
             if context is not None and context.equity.monitoring:
-                context.equity.tick(unified_price)
+                context.equity.tick(price_data)
 
     except Exception as e:
         _emit_runtime_log("error", f"处理 tick 回调出错: {e}")
@@ -438,9 +437,9 @@ def on_order_status(_context: Context, order: DictLikeOrder) -> None:
             stats["order_status_received"] += 1
 
         if dispatcher:
-            unified_order = _convert_order_to_unified(order)
-            if owner is None or unified_order.account_id == owner.account_id:
-                dispatcher.dispatch_order_update(unified_order)
+            order_snapshot = _convert_order(order)
+            if owner is None or order_snapshot.account_id == owner.account_id:
+                dispatcher.dispatch_order_update(order_snapshot)
 
     except Exception as e:
         _emit_runtime_log("error", f"处理订单状态回调出错: {e}")

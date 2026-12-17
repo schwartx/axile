@@ -2,7 +2,7 @@
 
 import sys
 
-from axile.executor.models.unified_account_assets import is_degraded_snapshot_source
+from axile.executor.asset_observations import is_degraded_snapshot_source
 
 
 def is_asset_observation(assets: object) -> bool:

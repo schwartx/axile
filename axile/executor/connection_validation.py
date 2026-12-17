@@ -12,7 +12,7 @@ from axile.executor.connection_progress import (
 )
 from axile.executor.connection_reconciliation import reconcile_account_connection
 from axile.executor.connection_state import connection_monitor
-from axile.executor.models.unified_input_accounts import BaseAccountConfig
+from axile.executor.models.account_config import BaseAccountConfig
 
 
 @contextmanager

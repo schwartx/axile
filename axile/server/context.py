@@ -6,12 +6,11 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol
 
+from axile.executor.constants.trading import PositionDirection
 from axile.executor.models.execution_result import TargetSizingDecision
 from axile.executor.models.portfolio_target import PortfolioTarget
-from axile.executor.models.unified_account_assets import Position, PositionDirection, AccountAssets
-from axile.executor.models.unified_order import Trade, Order
-from axile.executor.models.unified_price import PriceData
 from axile.executor.pricing import Pricing
+from axile.server._native._trading import AccountAssets, Order, Position, PriceData, Trade
 
 
 class PortfolioExecutor(Protocol):

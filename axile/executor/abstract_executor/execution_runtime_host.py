@@ -11,7 +11,8 @@ from axile.common.trade_channel import TradeChannel
 from axile.executor.algorithms.utils import clock_now
 from axile.executor.connection_state import connection_monitor
 from axile.executor.execution_runtime import ExecutionRuntime, ExecutionRuntimeBindings
-from axile.executor.models.unified_input import AccountConfig, StandardInput
+from axile.executor.models.account_config import AccountConfig
+from axile.server._native._trading import StandardInput
 
 if TYPE_CHECKING:
     from axile.executor.abstract_executor.base import AbstractExecutor

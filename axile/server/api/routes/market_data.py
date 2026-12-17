@@ -11,7 +11,7 @@ from starlette.concurrency import run_in_threadpool
 from axile.channels.market_data import MarketDataUnavailable
 from axile.common.serialization import from_payload, to_payload
 from axile.executor.instrument_catalog import CatalogError
-from axile.executor.models.unified_price import PriceData
+from axile.server._native._trading import PriceData
 from axile.server.api.inputs import json_body
 from axile.server.api.routes.account_support import _get_account_snapshot_or_404, ensure_account_current
 from axile.server.db.models.account import AccountContext
