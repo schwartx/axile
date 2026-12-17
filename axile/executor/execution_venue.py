@@ -186,8 +186,8 @@ class ExecutionVenue:
         kwargs: dict[str, Any] = {}
         if self.owner.order_param_model == OrderParamModel.OFFSET:
             kwargs.update(offset_flag=offset, trade_rule=feed.rules)
-            if cmd.close_decision:
-                self._close_audit(cmd)
+            if decision := cmd.close_decision:
+                self._close_audit(symbol, decision)
         if side:
             kwargs.update(position_side=side, reduce_only=reduce_only)
 
@@ -241,18 +241,18 @@ class ExecutionVenue:
             },
         )
 
-    def _close_audit(self, cmd: Any) -> None:
+    def _close_audit(self, symbol: str, close_decision: tuple) -> None:
         from axile.server._native import _simulation
 
-        product, priority, source, legs = cmd.close_decision
+        product, priority, source, legs = close_decision
         decision = dict(
             product=product,
             priority=priority,
             source=source,
             mode=self.owner._futures_close_policy.mode,
             preset_version=_simulation.PRESET_VERSION,
-            symbol=cmd.symbol,
-            exchange=self.owner.futures_exchange(cmd.symbol),
+            symbol=symbol,
+            exchange=self.owner.futures_exchange(symbol),
             observed_at=clock_now_iso(self.clock),
             legs=[{"volume": qty, "offset_flag": offset} for qty, offset in legs],
         )
@@ -263,8 +263,8 @@ class ExecutionVenue:
             status=ExecutionEventStatus.INFO,
             reason_family=ExecutionReasonFamily.EXECUTION_STRATEGY,
             reason_code="FUTURES.CLOSE_POLICY",
-            symbol=cmd.symbol,
-            audit_context=self.audit.get(cmd.symbol),
+            symbol=symbol,
+            audit_context=self.audit.get(symbol),
             details={"futures_close_decision": decision},
         )
 

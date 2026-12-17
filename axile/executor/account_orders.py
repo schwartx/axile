@@ -306,11 +306,16 @@ class LedgerAdapter:
         """投影指定范围内尚在挂单的委托。"""
         return [decode_order(row) for row in self.ledger.pending(symbol)]
 
+    @property
+    def snapshot_version(self) -> int:
+        """委托和成交都会更新监控视图，柜台查询水位只跟踪委托。"""
+        return self.ledger.order_snapshot_version
+
     def snapshot(self) -> dict[str, Any]:
         """返回挂单、最近终态和同步进度。"""
         active, resolved, complete, error, version, sampled = self.ledger.order_snapshot()
         return {
-            "data": [decode_order(row) for row in active],
+            "data": [decode_order(row, execution_id) for row, execution_id in active],
             "resolved": [decode_order(row) for row in resolved],
             "complete": complete,
             "error": error,
@@ -337,7 +342,11 @@ class LedgerAdapter:
 
     def remember_metadata(self, order_id: str, metadata: dict[str, Any]) -> None:
         """登记渠道撤单或审计需要的原生标识。"""
-        self.ledger.remember_metadata((str(metadata.get("symbol") or ""), order_id), encode_fields(metadata))
+        context = metadata.get("audit_context")
+        execution_id = context.get("execution_id") if isinstance(context, dict) else None
+        self.ledger.remember_metadata(
+            (str(metadata.get("symbol") or ""), order_id), encode_fields(metadata), execution_id
+        )
 
     def metadata(self, order_id: str, symbol: str | None = None) -> dict[str, Any]:
         """按品种与订单编号查询渠道标识。"""

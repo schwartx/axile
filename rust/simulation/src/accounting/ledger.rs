@@ -657,6 +657,10 @@ impl PyLedger {
     fn pending(&self, symbol: Option<&str>) -> Vec<OrderRow> {
         self.0.pending(symbol)
     }
+    #[getter]
+    fn order_snapshot_version(&self) -> u64 {
+        self.0.order_snapshot_version()
+    }
     fn order_snapshot(&self) -> PyResult<OrderView> {
         self.0.order_snapshot().map_err(error)
     }
@@ -693,8 +697,8 @@ impl PyLedger {
             .accept_report(row, closing, queried, false, watermark, sampled)
             .map_err(error)
     }
-    fn remember_metadata(&mut self, key: Key, data: String) {
-        self.0.remember_metadata(key, data)
+    fn remember_metadata(&mut self, key: Key, data: String, execution_id: Option<String>) {
+        self.0.remember_metadata(key, data, execution_id)
     }
     fn metadata(&self, id: String, symbol: Option<String>) -> Option<String> {
         self.0.metadata(id, symbol)

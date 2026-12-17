@@ -42,11 +42,13 @@ def order_row(order: UnifiedOrder) -> tuple:
     return (order.symbol, order.order_id), fields, _extra(order)
 
 
-def decode_order(row: tuple) -> UnifiedOrder:
+def decode_order(row: tuple, execution_id: str | None = None) -> UnifiedOrder:
     """将账本委托投影为渠道模型。"""
     (symbol, order_id), fields, extension = row
     direction, kind, volume, price, status, filled, avg, created, updated = fields
     extra, conversion = _decode_extra(extension)
+    if execution_id:
+        extra["execution_id"] = execution_id
     return UnifiedOrder(
         symbol=symbol,
         order_id=order_id,

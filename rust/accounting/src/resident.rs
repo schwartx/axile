@@ -2,7 +2,7 @@
 use crate::activity::{Failure, Order, OrderRow, Query, TradeRow, LIMIT};
 use crate::assets::{Basis, BasisRow, Detail, Header};
 use crate::futures::TargetPlan;
-use crate::session::{self, Session};
+use crate::session::{self, OrderMetadata, Session};
 use crate::{
     Account, AccountLedger, Holding, Leg, Mark, Market, Offset, Snapshot, WalletKey, WalletRow,
 };
@@ -30,7 +30,7 @@ pub struct Resident {
 pub type Key = (String, String);
 pub type AssetView<'a> = (Header, Vec<Detail>, Vec<PositionRow<'a>>);
 pub type OrderView = (
-    Vec<OrderRow>,
+    Vec<(OrderRow, Option<String>)>,
     Vec<OrderRow>,
     bool,
     Option<String>,
@@ -625,6 +625,10 @@ impl Resident {
         self.session.active(symbol, false)
     }
 
+    pub fn order_snapshot_version(&self) -> u64 {
+        self.session.version + self.session.activity.version
+    }
+
     pub fn order_snapshot(&self) -> LedgerResult<OrderView> {
         let mut active = self.session.active(None, true);
         let complete = self.session.complete
@@ -635,12 +639,21 @@ impl Resident {
         active.extend(self.session.resolved());
         self.session.activity.enrich(&mut active, &self.account)?;
         let resolved = active.split_off(count);
+        let active = active
+            .into_iter()
+            .map(|row| {
+                let execution = self
+                    .order_metadata(&row.0)
+                    .and_then(|m| m.execution_id.clone());
+                (row, execution)
+            })
+            .collect();
         Ok((
             active,
             resolved,
             complete,
             self.session.error.clone(),
-            self.session.version + self.session.activity.version,
+            self.order_snapshot_version(),
             self.session.sampled.clone(),
         ))
     }
@@ -688,26 +701,35 @@ impl Resident {
         Ok((interrupted, accepted))
     }
 
-    pub fn remember_metadata(&mut self, key: Key, data: String) {
-        if self.session.metadata.get(&key) != Some(&data) {
+    pub fn remember_metadata(&mut self, key: Key, data: String, execution_id: Option<String>) {
+        let metadata = OrderMetadata { data, execution_id };
+        if self.session.metadata.get(&key) != Some(&metadata) {
             self.session.version += 1;
         }
-        self.session.metadata.put(key, data, 4096);
+        self.session.metadata.put(key, metadata, 4096);
+    }
+
+    fn unique_metadata(&self, id: &str) -> Option<(&Key, &OrderMetadata)> {
+        let mut found = self.session.metadata.iter().filter(|(key, _)| key.1 == id);
+        let entry = found.next()?;
+        found.next().is_none().then_some(entry)
+    }
+
+    fn order_metadata(&self, key: &Key) -> Option<&OrderMetadata> {
+        let rows = &self.session.metadata;
+        rows.get(key).or_else(|| {
+            // 未登记合约的旧记录只有在委托编号唯一时才能归属。
+            rows.get(&(String::new(), key.1.clone()))?;
+            self.unique_metadata(&key.1).map(|(_, data)| data)
+        })
     }
 
     pub fn metadata(&self, id: String, symbol: Option<String>) -> Option<String> {
-        let rows = &self.session.metadata;
-        if let Some(s) = &symbol {
-            if let Some(value) = rows.get(&(s.clone(), id.clone())) {
-                return Some(value.clone());
-            }
-        }
-        let mut found = rows.iter().filter(|(key, _)| key.1 == id);
-        let (key, data) = found.next()?;
-        if found.next().is_some() || (symbol.is_some() && !key.0.is_empty()) {
-            return None;
-        }
-        Some(data.clone())
+        let entry = match symbol {
+            Some(symbol) => self.order_metadata(&(symbol, id)),
+            None => self.unique_metadata(&id).map(|(_, data)| data),
+        };
+        entry.map(|m| m.data.clone())
     }
 
     pub fn activity_symbols(&self) -> Vec<String> {

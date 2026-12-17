@@ -35,7 +35,6 @@ from axile.executor.models.unified_account_assets import (
 from axile.executor.models.unified_input import UnifiedStandardInput
 from axile.executor.models.unified_output import UnifiedStandardOutput
 from axile.executor.models.unified_price import UnifiedPriceData
-from axile.executor.models.value_conversion import PriceValueConversion
 from axile.executor.pricing import Pricing
 from axile.executor.session_closed import COMMON_SESSION_CLOSED, SESSION_CLOSED_MESSAGE
 
@@ -308,9 +307,3 @@ class AbstractExecutorCapabilityMixin:
             account_weight=weight,
             equity=assets.total_asset,
         )
-
-    def _get_execution_value_conversion(
-        self, symbol: str, account_assets: UnifiedAccountAssets
-    ) -> PriceValueConversion | None:
-        """返回规划快照的金额换算依据；默认渠道保持原有原生金额口径。"""
-        return None

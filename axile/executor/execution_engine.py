@@ -22,7 +22,6 @@ from axile.executor.models.execution_result import (
     AlgorithmResult,
     ExecutionStatus,
     TargetSizingDecision,
-    TargetSizingStatus,
 )
 from axile.executor.models.unified_account_assets import (
     UnifiedAccountAssets,
@@ -242,10 +241,7 @@ class ExecutionEngine(ExecutionVenue):
     def record_sizing(self, plans: list[tuple], projections: list[tuple]) -> None:
         """冻结本次定量证据。目标仓位已经由账本接管。"""
         for (symbol, spec, *_), (weight, values) in zip(plans, projections, strict=True):
-            item = spec.evidence(symbol, weight, values)
-            if item.status == TargetSizingStatus.SIZED:
-                item.value_conversion = self.owner._get_execution_value_conversion(symbol, self._snapshot)
-            self._sizing[symbol] = item
+            self._sizing[symbol] = spec.evidence(symbol, weight, values)
 
     def _reject_input(
         self, symbol: str, quote: UnifiedPriceData | None, item: TargetSizingDecision, session: tuple[str, str] | None

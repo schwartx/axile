@@ -44,21 +44,14 @@ def _sample_orders(state: Any, *, force: bool) -> dict[str, Any] | None:
     tracked = list(getattr(executor, "_manual_cancel_observations", {}))
     failures = _cancellation_failures(executor, tracked, persist=False)
     instance = f"{binding.instance_id}:{state.orders_generation}"
-    if not force and state.orders_last_sample == (instance, book.begin_sync(), failures):
+    if not force and state.orders_last_sample == (instance, book.snapshot_version, failures):
         return {"binding": asdict(binding), "heartbeat": True, "generation": state.orders_generation}
     snapshot = book.snapshot()
     snapshot["generation"] = state.orders_generation
     snapshot["worker_instance_id"] = binding.instance_id
     snapshot["instance_id"] = instance
-    rows = []
-    for order in snapshot["data"]:
-        metadata = book.metadata(order.order_id, order.symbol)
-        context = metadata.get("audit_context", {})
-        if isinstance(context, dict) and context.get("execution_id"):
-            order.extra = {**order.extra, "execution_id": context["execution_id"]}
-        rows.append(public_order(order))
     snapshot.update(
-        data=rows,
+        data=[public_order(order) for order in snapshot["data"]],
         resolved=[public_order(order) for order in snapshot["resolved"]],
         cancel_failures=failures,
     )

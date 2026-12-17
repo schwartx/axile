@@ -80,6 +80,12 @@ impl Execution {
     }
 }
 
+#[derive(PartialEq)]
+pub struct OrderMetadata {
+    pub data: String,
+    pub execution_id: Option<String>,
+}
+
 #[derive(Default)]
 pub struct Session {
     pub execution: Execution,
@@ -92,7 +98,7 @@ pub struct Session {
     pub complete: bool,
     pub error: Option<String>,
     pub activity: Activity,
-    pub metadata: Recent<Key, String>,
+    pub metadata: Recent<Key, OrderMetadata>,
     pub basis: Option<Basis>,
     pub sampled: String,
 }
@@ -116,7 +122,7 @@ impl Session {
             .entry(key)
             .or_default()
             .claim(filled)
-            .then(|| (run.id.clone(), metadata.cloned()))
+            .then(|| (run.id.clone(), metadata.map(|m| m.data.clone())))
     }
 
     pub fn new(version: u64, error: Option<String>) -> Self {
