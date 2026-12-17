@@ -34,7 +34,7 @@ class AccountService(AccountServiceServicer):
         """返回版本、账户、连接实例和配置身份。"""
         binding = self.runtime.state.binding
         return pb.Identity(
-            protocol=4,
+            protocol=5,
             account_id=binding.account_id,
             instance_id=binding.instance_id,
             config_key=binding.config_key,

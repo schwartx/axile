@@ -270,17 +270,10 @@ fn control_open(
         .extract::<String>()?;
     let (day, start, end) =
         crate::submissions::effective_window(now, &zone).map_err(PyTypeError::new_err)?;
-    let mut request = serde_json::json!({"timezone":zone,"started_at_ms":now,"control_date":day,
-        "start_ms":start,"end_ms":end,"active_instance_id":active});
-    for key in [
-        "instance_id",
-        "account_id",
-        "execution_id",
-        "context_kind",
-        "source",
-    ] {
-        request[key] = crate::control_policy_python::input(&io.getattr(key)?)?;
-    }
+    let request = serde_json::json!({
+        "account_id": crate::control_policy_python::input(&io.getattr("account_id")?)?,
+        "control_date": day, "start_ms": start, "end_ms": end, "active_instance_id": active
+    });
     let cached = ledger
         .call_method1("control_baseline", (&day, &zone))?
         .extract::<Option<bool>>()?;
@@ -291,9 +284,6 @@ fn control_open(
             } else {
                 None
             };
-            if !crate::control_store::defer_registration(&request) {
-                crate::control_store::register_session(path, &request)?;
-            }
             Ok::<_, AnalysisError>(baseline)
         })
         .map_err(raise)?;
@@ -363,8 +353,10 @@ fn control_recover(
     deltas: &Bound<'_, PyAny>,
     events: &Bound<'_, PyAny>,
     created: &str,
+    sessions: &Bound<'_, PyAny>,
 ) -> PyResult<()> {
     let request = serde_json::json!({
+        "recover_sessions":crate::control_policy_python::input(sessions)?,
         "counter_deltas":crate::control_policy_python::input(deltas)?,
         "events":crate::control_policy_python::input(events)?,
         "warning_created_at":created,

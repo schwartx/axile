@@ -54,6 +54,39 @@ fn session(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
     }))
 }
 
+/// 内存会话只补充尚未落库的身份，提交回执尚在途时以 SQLite 为准。
+fn merge_live_sessions(
+    connection: &Connection,
+    mut rows: Vec<Value>,
+    live: &Value,
+) -> Result<Vec<Value>, AnalysisError> {
+    let mut persisted = connection
+        .prepare_cached("SELECT EXISTS(SELECT 1 FROM account_control_session WHERE instance_id=?1)")
+        .map_err(database)?;
+    for row in live.as_array().into_iter().flatten() {
+        if persisted
+            .query_row([text(row, "instance_id")?], |r| r.get::<_, bool>(0))
+            .map_err(database)?
+        {
+            continue;
+        }
+        let mut row = row.clone();
+        row["effective_context_kind"] = json!(crate::control_audit::context_kind(
+            text(&row, "context_kind")?,
+            text(&row, "execution_id")?
+        ));
+        rows.push(row);
+    }
+    rows.sort_by_key(|row| {
+        (
+            row["started_at_ms"].as_i64(),
+            row["id"].is_null(),
+            row["id"].as_i64(),
+        )
+    });
+    Ok(rows)
+}
+
 fn sessions_on(connection: &Connection, request: &Value) -> Result<Vec<Value>, AnalysisError> {
     let account_id = integer(request, "account_id")?;
     let day = NaiveDate::parse_from_str(text(request, "control_date")?, "%Y-%m-%d")
@@ -87,7 +120,11 @@ fn sessions_on(connection: &Connection, request: &Value) -> Result<Vec<Value>, A
             session(row).map_err(database)?,
         );
     }
-    Ok(selected.into_values().collect())
+    merge_live_sessions(
+        connection,
+        selected.into_values().collect(),
+        &request["live_sessions"],
+    )
 }
 
 // 最新会话用于发现新提交，最新执行用于关联采样。其它已关闭会话的计数由基线查询提供。
@@ -123,7 +160,7 @@ fn latest_sessions(
     Ok(selected)
 }
 
-pub fn control_monitor_inputs(path: &str, _request: &Value) -> Result<Value, AnalysisError> {
+pub fn control_monitor_inputs(path: &str, request: &Value) -> Result<Value, AnalysisError> {
     let connection = crate::storage_connection::open_reader(Path::new(path))?;
     connection
         .execute_batch("BEGIN DEFERRED")
@@ -146,9 +183,14 @@ pub fn control_monitor_inputs(path: &str, _request: &Value) -> Result<Value, Ana
             .map_err(|error| AnalysisError::new("INVALID_DATA", error.to_string()))?
             .unwrap_or(Value::Null);
         let id = row.get::<_, i64>(0).map_err(database)?;
-        let latest: Vec<_> = latest_sessions(&connection, id)?.into_values().collect();
+        let live = &request[id.to_string()];
+        let latest = merge_live_sessions(
+            &connection,
+            latest_sessions(&connection, id)?.into_values().collect(),
+            live,
+        )?;
         accounts.push(json!({
-            "id":id,"sessions":latest,
+            "id":id,"sessions":latest,"live_sessions":live,
             "trade_channel":row.get::<_,String>(1).map_err(database)?,
             "account_control_preset":row.get::<_,String>(2).map_err(database)?,
             "account_control_override":override_value
@@ -159,6 +201,14 @@ pub fn control_monitor_inputs(path: &str, _request: &Value) -> Result<Value, Ana
 
 pub fn control_monitor_recover(path: &str, request: &Value) -> Result<Value, AnalysisError> {
     let now = crate::time_us::from_millis(integer(request, "now_ms")?).map_err(invalid)?;
+    let account_id = request["account_id"].as_i64();
+    let active: bool = crate::storage_connection::open_reader(Path::new(path))?.query_row(
+        "SELECT EXISTS(SELECT 1 FROM account_control_session WHERE status='active' AND (?1 IS NULL OR account_id=?1))",
+        [account_id], |row| row.get(0),
+    ).map_err(database)?;
+    if !active {
+        return Ok(json!({"updated":0}));
+    }
     let connection = crate::writer_scope::open_writer(Path::new(path))?;
     crate::writer_scope::immediate(&connection, || {
         let updated = connection.execute(
@@ -414,7 +464,13 @@ fn refresh_on(connection: &Connection, requests: &[Value]) -> Result<Value, Anal
                 "SELECT EXISTS(SELECT 1 FROM account_control_session WHERE instance_id=?1 AND account_id=?2)",
                 params![instance, account_id], |row| row.get(0),
             ).map_err(database)?;
-            if !known {
+            if !known
+                && !request["live_sessions"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|row| row["instance_id"] == instance)
+            {
                 continue;
             }
             accepted_warning_sources.push(json!([account_id, instance]));

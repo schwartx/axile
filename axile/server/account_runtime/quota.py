@@ -13,6 +13,7 @@ from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_iso
 from axile.executor.quota import Quota
 from axile.executor.termination import ExecutionTerminationController
 from axile.server._native import _core
+from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime import providers
 from axile.server.core.db import database_path
 from axile.server.db.models.account import AccountSnapshot
@@ -46,6 +47,21 @@ class ResidentQuota:
                 database_path(), guard, clock_now_ms(), self.port.ledger, active.instance_id if active else None
             )
             guard.bind(self.port)
+            try:
+                guard.counter_mirror(
+                    guard.instance_id,
+                    opened=pb.QuotaSession(
+                        execution_id=guard.execution_id,
+                        context_kind=guard.context_kind,
+                        source=guard.source,
+                        timezone=guard.policy.timezone,
+                        started_at_ms=guard.started_at_ms,
+                    ),
+                )
+            except RuntimeError:
+                # 未确认的会话可能已由主进程保管，先回收实例才能继续交易。
+                self.runtime.retired = True
+                raise
             if register_monitor:
                 providers.register(guard)
             else:
@@ -86,7 +102,7 @@ def flush(guard: Quota, *, close: bool):
     watermarks, error = _core.control_flush(database_path(), guard, clock_now_ms(), clock_now_iso(), close)
     if error:
         logger.error("额度已保存，预警等待重试: {}", error)
-        return []
+        return None
     return watermarks
 
 
@@ -101,9 +117,9 @@ def close_session(guard: Quota | None):
             providers.finish(guard, committed=False)
             raise
         providers.finish(guard, committed=True)
-        if committed:
+        if committed is not None:
             try:
-                guard.counter_mirror(guard.instance_id, committed=committed)
+                guard.counter_mirror(guard.instance_id, committed=committed, closed=True)
             except RuntimeError:
                 logger.exception("提交回执未获确认，账户退出后核对原始增量")
 

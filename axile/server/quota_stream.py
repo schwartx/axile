@@ -105,6 +105,12 @@ class AccountControlMonitor:
         display = requested or bool(self.subscribers)
         account_ids = get_views().accounts.keys() | set(providers.account_ids())
         sources = await asyncio.gather(*(self._read_source(key, display) for key in account_ids))
+        from axile.server.account_runtime.supervisor import get_supervisor
+
+        sessions = {
+            str(account_id): process.mirror.active_sessions()
+            for account_id, process in get_supervisor().processes.items()
+        }
         receipt = await native_call(
             self._monitor.refresh,
             database_path(),
@@ -113,6 +119,7 @@ class AccountControlMonitor:
             clock_now_iso(),
             _trading.AccountLedger.control_history,
             display,
+            sessions,
         )
         if receipt["warning_error"]:
             logger.error("运行中额度预警入队失败，等待下次采样: {}", receipt["warning_error"])

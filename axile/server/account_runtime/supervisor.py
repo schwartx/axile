@@ -93,7 +93,7 @@ async def _bootstrap(account_id, config_key, process):
         stub = AccountServiceStub(channel)
         response = await stub.Identify(pb.Empty(), timeout=5, wait_for_ready=True)
         if (response.protocol, response.account_id, response.instance_id, response.config_key) != (
-            4,
+            5,
             account_id,
             instance,
             config_key,

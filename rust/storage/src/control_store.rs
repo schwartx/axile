@@ -229,38 +229,29 @@ pub(crate) fn incomplete_history_on(
     Ok(false)
 }
 
-/// 目录查询没有独立的实时监控来源，正常结束时与计数一起登记。
-pub(crate) fn defer_registration(request: &Value) -> bool {
-    request["context_kind"] == "account_operation" && request["source"] == "instrument_catalog"
-}
-
-/// 登记实时监控所需 guard。
-pub fn register_session(path: &str, request: &Value) -> Result<Value, AnalysisError> {
-    let connection = writer_scope::open_writer(Path::new(path))?;
-    writer_scope::immediate(&connection, || {
-        register_session_on(&connection, request)?;
-        Ok(Value::Null)
-    })
-}
-
-fn register_session_on(connection: &Connection, request: &Value) -> Result<(), AnalysisError> {
-    connection
-        .prepare_cached(
-            "INSERT INTO account_control_session
-         (instance_id,account_id,execution_id,context_kind,source,timezone,started_at_us,status)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,'active') ON CONFLICT(instance_id) DO NOTHING",
-        )
-        .map_err(sql)?
-        .execute(params![
-            text(request, "instance_id")?,
-            number(request, "account_id")?,
-            text(request, "execution_id")?,
-            text(request, "context_kind")?,
-            text(request, "source")?,
-            text(request, "timezone")?,
-            micros(request, "started_at_ms")?,
-        ])
-        .map_err(sql)?;
+/// 已提交的会话不能被迟到的异常补交改成 incomplete。
+fn save_session_on(
+    connection: &Connection,
+    request: &Value,
+    status: &str,
+) -> Result<(), AnalysisError> {
+    connection.prepare_cached(
+        "INSERT INTO account_control_session
+         (instance_id,account_id,execution_id,context_kind,source,timezone,started_at_us,finished_at_us,status)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)
+         ON CONFLICT(instance_id) DO UPDATE SET status=excluded.status,finished_at_us=excluded.finished_at_us
+         WHERE account_control_session.status='active'",
+    ).map_err(sql)?.execute(params![
+        text(request, "instance_id")?,
+        number(request, "account_id")?,
+        text(request, "execution_id")?,
+        text(request, "context_kind")?,
+        text(request, "source")?,
+        text(request, "timezone")?,
+        micros(request, "started_at_ms")?,
+        micros(request, "finished_at_ms")?,
+        status,
+    ]).map_err(sql)?;
     Ok(())
 }
 
@@ -347,16 +338,10 @@ fn flush_records_on(connection: &Connection, request: &Value) -> Result<Value, A
         .get("close_session")
         .filter(|value| !value.is_null())
     {
-        if defer_registration(session) {
-            register_session_on(connection, session)?;
-        }
-        connection
-            .prepare_cached(
-                "UPDATE account_control_session SET status='closed',finished_at_us=?1 WHERE instance_id=?2",
-            )
-            .map_err(sql)?
-            .execute(params![micros(session, "finished_at_ms")?, text(session, "instance_id")?])
-            .map_err(sql)?;
+        save_session_on(connection, session, "closed")?;
+    }
+    for session in request["recover_sessions"].as_array().into_iter().flatten() {
+        save_session_on(connection, session, "incomplete")?;
     }
     Ok(Value::Null)
 }

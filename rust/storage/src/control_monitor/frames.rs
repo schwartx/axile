@@ -82,7 +82,11 @@ impl Cache {
         let frame = source.map(|s| &s[0]).unwrap_or(&Value::Null);
         let failed = source.map_or_else(|| sources.iter().any(|s| s[2] == true), |s| s[2] == true);
         let mark = session
-            .filter(|s| s["status"] == "active" && (failed || frame["status"] == "incomplete"))
+            .filter(|s| {
+                s["id"].is_i64()
+                    && s["status"] == "active"
+                    && (failed || frame["status"] == "incomplete")
+            })
             .map(|s| &s["instance_id"]);
         let mut updates = BTreeMap::new();
         let mut warnings = Vec::new();
@@ -111,6 +115,7 @@ impl Cache {
             "account_id":id,"trade_channel":account["trade_channel"],"control_date":day,
             "timezone":policy.timezone,"start_ms":start,"end_ms":end,"now_ms":now,
             "active_instance_id":frame["instance_id"],"mark_incomplete":mark,
+            "live_sessions":account["live_sessions"],
             "outcomes":outcomes,"warning_sources":warnings,
             "read_history":self.window!=window,"history_sessions":self.signature,
             "window":window,"saved_policy":saved,
@@ -339,7 +344,9 @@ impl QuotaMonitor {
         created_at: String,
         history: &Bound<'_, PyAny>,
         display: bool,
+        sessions: &Bound<'_, PyAny>,
     ) -> PyResult<Py<PyAny>> {
+        let sessions = crate::control_policy_python::input(sessions)?;
         let sources: BTreeMap<i64, Value> = sources
             .into_iter()
             .map(|(id, rows)| Ok((id, crate::control_policy_python::input(rows.bind(py))?)))
@@ -352,7 +359,7 @@ impl QuotaMonitor {
                 .unwrap_or_default()
         };
         let inputs = py
-            .detach(|| control_monitor_inputs(&path, &Value::Null))
+            .detach(|| control_monitor_inputs(&path, &sessions))
             .map_err(raise)?;
         let mut requests = Vec::new();
         let mut policies = BTreeMap::new();

@@ -598,8 +598,22 @@ class QuotaDelta(_message.Message):
     delta_uid: str
     def __init__(self, account_id: _Optional[int] = ..., execution_id: _Optional[str] = ..., context_kind: _Optional[str] = ..., source: _Optional[str] = ..., control_date: _Optional[str] = ..., bucket_type: _Optional[str] = ..., bucket_start: _Optional[str] = ..., scope_type: _Optional[str] = ..., symbol: _Optional[str] = ..., operation: _Optional[str] = ..., delta_count: _Optional[int] = ..., last_allowed_ms: _Optional[int] = ..., delta_uid: _Optional[str] = ...) -> None: ...
 
+class QuotaSession(_message.Message):
+    __slots__ = ("execution_id", "context_kind", "source", "timezone", "started_at_ms")
+    EXECUTION_ID_FIELD_NUMBER: _ClassVar[int]
+    CONTEXT_KIND_FIELD_NUMBER: _ClassVar[int]
+    SOURCE_FIELD_NUMBER: _ClassVar[int]
+    TIMEZONE_FIELD_NUMBER: _ClassVar[int]
+    STARTED_AT_MS_FIELD_NUMBER: _ClassVar[int]
+    execution_id: str
+    context_kind: str
+    source: str
+    timezone: str
+    started_at_ms: int
+    def __init__(self, execution_id: _Optional[str] = ..., context_kind: _Optional[str] = ..., source: _Optional[str] = ..., timezone: _Optional[str] = ..., started_at_ms: _Optional[int] = ...) -> None: ...
+
 class QuotaMessage(_message.Message):
-    __slots__ = ("identity", "deltas", "committed", "warning_event_json")
+    __slots__ = ("identity", "deltas", "committed", "warning_event_json", "opened", "closed")
     class CommittedEntry(_message.Message):
         __slots__ = ("key", "value")
         KEY_FIELD_NUMBER: _ClassVar[int]
@@ -611,8 +625,12 @@ class QuotaMessage(_message.Message):
     DELTAS_FIELD_NUMBER: _ClassVar[int]
     COMMITTED_FIELD_NUMBER: _ClassVar[int]
     WARNING_EVENT_JSON_FIELD_NUMBER: _ClassVar[int]
+    OPENED_FIELD_NUMBER: _ClassVar[int]
+    CLOSED_FIELD_NUMBER: _ClassVar[int]
     identity: QuotaAck
     deltas: _containers.RepeatedCompositeFieldContainer[QuotaDelta]
     committed: _containers.ScalarMap[str, int]
     warning_event_json: bytes
-    def __init__(self, identity: _Optional[_Union[QuotaAck, _Mapping]] = ..., deltas: _Optional[_Iterable[_Union[QuotaDelta, _Mapping]]] = ..., committed: _Optional[_Mapping[str, int]] = ..., warning_event_json: _Optional[bytes] = ...) -> None: ...
+    opened: QuotaSession
+    closed: bool
+    def __init__(self, identity: _Optional[_Union[QuotaAck, _Mapping]] = ..., deltas: _Optional[_Iterable[_Union[QuotaDelta, _Mapping]]] = ..., committed: _Optional[_Mapping[str, int]] = ..., warning_event_json: _Optional[bytes] = ..., opened: _Optional[_Union[QuotaSession, _Mapping]] = ..., closed: bool = ...) -> None: ...

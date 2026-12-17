@@ -281,10 +281,19 @@ message QuotaDelta {
   int64 last_allowed_ms = 12;
   string delta_uid = 13;
 }
+message QuotaSession {
+  string execution_id = 1;
+  string context_kind = 2;
+  string source = 3;
+  string timezone = 4;
+  int64 started_at_ms = 5;
+}
 message QuotaMessage {
   QuotaAck identity = 1;
   repeated QuotaDelta deltas = 2;
   // Committed counts cover only the listed session buckets.
   map<string, int64> committed = 3;
   optional bytes warning_event_json = 4;
+  QuotaSession opened = 5;
+  bool closed = 6;
 }
