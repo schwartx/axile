@@ -13,7 +13,7 @@ from math import isfinite
 from pathlib import Path
 from sys import float_info
 from types import SimpleNamespace
-from typing import Any, Literal, TypeVar, cast, override
+from typing import Any, Literal, cast, override
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -22,7 +22,6 @@ from openctp_ctp import thosttraderapi as td
 
 from axile.channels.cn_futures import canonicalize_cn_futures_symbol, czce_is_option_instrument
 from axile.channels.market_data import MarketDataStatus
-from axile.common.serialization import copy_data
 from axile.common.trade_channel import TradeChannel
 from axile.executor.abstract_executor.base import AbstractExecutor
 from axile.executor.account_orders import AccountRevisionChanged
@@ -35,7 +34,7 @@ from axile.executor.algorithms.utils.clock import (
 )
 from axile.executor.asset_observations import is_degraded_snapshot_source
 from axile.executor.callbacks import CallbackClient
-from axile.executor.catalog_execution import CatalogExecutionMixin
+from axile.executor.catalog_execution import CatalogExecutionMixin, normalize_catalog_input
 from axile.executor.china_futures_session import is_within_possible_china_futures_session
 from axile.executor.connection_presentation import connection_problem
 from axile.executor.connection_state import connection_error_scope, connection_monitor, preserve_connection_failure
@@ -139,7 +138,6 @@ from axile.server._native import _core
 from axile.server._native._trading import AccountAssets, Order, PriceData, StandardInput, Trade
 
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
-_ValueT = TypeVar("_ValueT")
 _RATE_QUERY_PRODUCTS = {product.upper(): product for _, product in CTP_PRODUCT_SESSIONS}
 
 
@@ -1626,35 +1624,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
     @override
     def _normalize_connected_standard_input(self, standard_input: StandardInput) -> StandardInput:
         """使用 CTP 合约目录规范化郑商所四位年份期货/期权代码。"""
-        return copy_data(
-            standard_input,
-            update={
-                "curr_target": self._normalize_symbol_mapping("curr_target", standard_input.curr_target),
-                "last_target": self._normalize_symbol_mapping("last_target", standard_input.last_target),
-                "symbol_algorithms": self._normalize_symbol_mapping(
-                    "symbol_algorithms", standard_input.symbol_algorithms
-                ),
-                "trade_rules": self._normalize_symbol_mapping("trade_rules", standard_input.trade_rules),
-                "forbidden_symbols": self._normalize_symbol_list(standard_input.forbidden_symbols),
-                "risk_symbols": self._normalize_symbol_list(standard_input.risk_symbols),
-            },
-        )
-
-    def _normalize_symbol_mapping(self, field: str, values: Mapping[str, _ValueT]) -> dict[str, _ValueT]:
-        normalized: dict[str, _ValueT] = {}
-        sources: dict[str, str] = {}
-        for raw_symbol, value in values.items():
-            symbol = self._normalize_ctp_symbol(raw_symbol)
-            if symbol in normalized and normalized[symbol] != value:
-                raise ValueError(
-                    f"CTP 输入字段 {field} 中的代码 {sources[symbol]} 与 {raw_symbol} 都对应 {symbol}，但配置不一致"
-                )
-            normalized[symbol] = value
-            sources.setdefault(symbol, raw_symbol)
-        return normalized
-
-    def _normalize_symbol_list(self, values: list[str]) -> list[str]:
-        return list(dict.fromkeys(self._normalize_ctp_symbol(symbol) for symbol in values))
+        return normalize_catalog_input(standard_input, "CTP", self._normalize_ctp_symbol)
 
     def _normalize_ctp_symbol(self, symbol: str, *, rate_query: bool = False) -> str:
         """还原 CTP 合约代码，费率查询无需预先加载合约资料。"""

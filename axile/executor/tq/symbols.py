@@ -2,20 +2,16 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TypeVar
 
-from axile.channels.algorithm_scopes import is_futures_product_scope
 from axile.channels.cn_futures import canonicalize_cn_futures_symbol, czce_is_option_instrument
-from axile.common.serialization import copy_data
 from axile.executor.algorithms.utils.clock import clock_now
+from axile.executor.catalog_execution import normalize_catalog_input
 from axile.server._native._trading import StandardInput
 
 _TRADE_CLASSES = frozenset({"FUTURE", "OPTION", "COMBINE"})
 _TRADE_EXCHANGES = frozenset({"CFFEX", "SHFE", "DCE", "CZCE", "INE", "GFEX"})
-
-_ValueT = TypeVar("_ValueT")
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,39 +123,8 @@ class TQSymbolResolver:
             return None
 
     def normalize_input(self, standard_input: StandardInput) -> StandardInput:
-        """复制并规范化标准输入中的全部 symbol 字段."""
-        return copy_data(
-            standard_input,
-            update={
-                "curr_target": self._normalize_mapping("curr_target", standard_input.curr_target),
-                "last_target": self._normalize_mapping("last_target", standard_input.last_target),
-                "symbol_algorithms": self._normalize_mapping("symbol_algorithms", standard_input.symbol_algorithms),
-                "trade_rules": self._normalize_mapping("trade_rules", standard_input.trade_rules),
-                "forbidden_symbols": self._normalize_list(standard_input.forbidden_symbols),
-                "risk_symbols": self._normalize_list(standard_input.risk_symbols),
-            },
-        )
-
-    def _normalize_mapping(self, field: str, values: Mapping[str, _ValueT]) -> dict[str, _ValueT]:
-        normalized: dict[str, _ValueT] = {}
-        sources: dict[str, str] = {}
-        for raw_symbol, value in values.items():
-            symbol = self.to_axile(self.to_tq(raw_symbol))
-            if symbol in normalized and normalized[symbol] != value:
-                raise ValueError(
-                    f"TQ 输入字段 {field} 中的代码 {sources[symbol]} 与 {raw_symbol} 都对应 {symbol}，但配置不一致"
-                )
-            normalized[symbol] = value
-            if symbol not in sources:
-                sources[symbol] = raw_symbol
-        return normalized
-
-    def _normalize_list(self, values: list[str]) -> list[str]:
-        return list(
-            dict.fromkeys(
-                symbol if is_futures_product_scope(symbol) else self.to_axile(self.to_tq(symbol)) for symbol in values
-            )
-        )
+        """通过当前天勤目录规范化执行输入。"""
+        return normalize_catalog_input(standard_input, "TQ", lambda code: self.to_axile(self.to_tq(code)))
 
 
 __all__ = ["TQInstrument", "TQSymbolResolver"]

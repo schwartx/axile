@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 
 from axile.channels.algorithm_scopes import is_futures_product_scope
 from axile.common.serialization import copy_data
@@ -12,6 +12,31 @@ from axile.executor.futures_combination import parse_combination_legs
 from axile.executor.instrument_catalog import CatalogError, InstrumentCatalogProvider, LocalInstrumentCatalogProvider
 from axile.executor.instrument_catalog_records import Instrument, normalize_catalog_symbol
 from axile.server._native._trading import StandardInput
+
+
+def normalize_catalog_input(standard: StandardInput, channel: str, resolve: Callable[[str], str]) -> StandardInput:
+    """解析合约别名，同一合约的配置冲突必须阻断执行。品种范围保留交易所前缀。"""
+    updates: dict[str, object] = {}
+    for field in ("curr_target", "last_target", "symbol_algorithms", "trade_rules"):
+        values = getattr(standard, field)
+        normalized = {}
+        sources = {}
+        for raw, value in values.items():
+            symbol = resolve(raw)
+            if symbol in normalized and normalized[symbol] != value:
+                raise ValueError(
+                    f"{channel} 输入字段 {field} 中的代码 {sources[symbol]} 与 {raw} 都对应 {symbol}，但配置不一致"
+                )
+            normalized[symbol] = value
+            sources.setdefault(symbol, raw)
+        if normalized != values:
+            updates[field] = normalized
+    for field in ("forbidden_symbols", "risk_symbols"):
+        codes = getattr(standard, field)
+        symbols = list(dict.fromkeys(code if is_futures_product_scope(code) else resolve(code) for code in codes))
+        if symbols != codes:
+            updates[field] = symbols
+    return copy_data(standard, update=updates) if updates else standard
 
 
 class CatalogExecutionMixin:
