@@ -26,7 +26,7 @@ async def _prepare_accounts(
     accounts: list[int],
     mode: Literal["startup", "day", "night"],
 ) -> None:
-    """并发准备账户；天勤在日夜盘窗口先强制重建 worker."""
+    """并发准备国内渠道账户，日夜盘前按账户对齐规则重建空闲进程。"""
     # 上层对齐依赖本模块的渠道操作；延迟导入仅用于定时编排入口。
     from axile.server.core.scheduler import scheduler
     from axile.server.execution.account_runtime_sync import reconcile_scheduled_account

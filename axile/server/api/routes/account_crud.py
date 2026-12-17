@@ -631,7 +631,7 @@ async def restore_account(sched: SchedDep, account_id: int, response: Response) 
 @router.delete("/{account_id}", response_model=None)
 async def delete_account(sched: SchedDep, account_id: int) -> dict[str, Any]:
     """删除账户."""
-    # 与对齐互斥，先等锁再读库，避免删除期间旧对齐把 worker 重新建立。
+    # 先等锁再读库，避免删除期间旧的对齐任务重新启动账户进程。
     async with account_runtime_lock(account_id):
         await _account_operation("account_delete", {"account_id": account_id})
         delete_job(sched, account_id)
@@ -919,7 +919,7 @@ async def retry_account_runtime_sync(
     account_id: int,
     response: Response,
 ) -> dict[str, Any]:
-    """显式重试账户 scheduler 和渠道 worker 的运行态对齐。"""
+    """手动重试账户调度和账户进程的运行状态同步。"""
     sync = await _reconcile_committed_runtime(sched, account_id)
     if sync["status"] != "synchronized":
         response.status_code = status.HTTP_202_ACCEPTED

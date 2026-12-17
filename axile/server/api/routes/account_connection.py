@@ -16,7 +16,6 @@ from axile.server.api.routes.account_support import (
     ensure_account_current,
     ensure_trading_account,
 )
-from axile.server.db.models.account import AccountContext
 from axile.server.execution.receipts import busy
 from axile.server.execution.runtime_locks import account_runtime_lock
 
@@ -24,35 +23,26 @@ router = APIRouter()
 _reconnect_tasks: dict[tuple[int, bool], asyncio.Task[Response]] = {}
 
 
-async def _check_idle(account_id: int) -> None:
-    if await busy(account_id):
-        raise HTTPException(409, detail="账户有待执行或正在执行的任务，当前不能操作连接")
-
-
-async def _operate_connection(account: AccountContext, *, reconnect: bool, connect_account: bool) -> None:
-    handle = await get_supervisor().get(account.id)
-    if reconnect:
-        await rpc(handle.stub.Connect, pb.ConnectRequest(force=True, connect_account=connect_account), timeout=None)
-    else:
-        await rpc(handle.stub.Disconnect, pb.Empty(), timeout=15)
-
-
 async def _connection_operation(account_id: int, *, reconnect: bool, connect_account: bool = False) -> Response:
     async with account_runtime_lock(account_id):
-        await _check_idle(account_id)
         account = await _get_account_snapshot_or_404(account_id)
+        if await busy(account_id):
+            raise HTTPException(409, detail="账户有待执行或正在执行的任务，当前不能操作连接")
         ensure_account_current(account)
         ensure_trading_account(account)
         try:
-            if connect_account:
-                plugin = get_channel(account.trade_channel)
-                if plugin.connect_account is None:
-                    raise HTTPException(400, "当前渠道不支持连接交易账户，请按连接说明处理")
-            await _operate_connection(account, reconnect=reconnect, connect_account=connect_account)
+            if connect_account and get_channel(account.trade_channel).connect_account is None:
+                raise HTTPException(400, "当前渠道不支持连接交易账户，请按连接说明处理")
+            handle = await get_supervisor().get(account_id)
+            if reconnect:
+                request = pb.ConnectRequest(force=True, connect_account=connect_account)
+                await rpc(handle.stub.Connect, request, timeout=None)
+            else:
+                await rpc(handle.stub.Disconnect, pb.Empty(), timeout=15)
         except HTTPException:
             raise
         except Exception as exc:
-            # 原始连接证据仍由渠道/宿主保存；HTTP 摘要不推断凭证失效。
+            # 账户进程保存原始连接证据，HTTP 摘要不推断凭证失效。
             message = str(getattr(exc, "execution_error", None) or "账户连接操作失败，请查看连接详情")
             raise HTTPException(502, detail=message) from exc
         return await account_connection(account_id)
@@ -72,7 +62,6 @@ async def connect_trading_account(account_id: int) -> Response:
 
 async def _start_connection(account_id: int, *, connect_account: bool = False) -> Response:
     """合并同一入口的在途操作；不同入口仍由账户运行锁串行化。"""
-    await _get_account_or_404(account_id)
     key = (account_id, connect_account)
     task = _reconnect_tasks.get(key)
     if task is None or task.done():

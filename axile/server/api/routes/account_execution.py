@@ -316,36 +316,24 @@ async def terminate_account_execution(
     payload: Annotated[ExecutionTerminateRequest, Depends(json_body(ExecutionTerminateRequest))],
     response: Response,
 ) -> dict[str, Any]:
-    """终止账户当前正在运行的执行任务."""
-    async with account_lock(account_id):
-        return await _terminate_account_execution(account_id, payload, response)
-
-
-async def _terminate_account_execution(
-    account_id: int,
-    payload: ExecutionTerminateRequest,
-    response: Response,
-) -> dict[str, Any]:
-    """终止账户当前正在运行的执行任务."""
-    await _get_account_or_404(account_id)
-
+    """终止账户当前执行、排队任务和剩余补发。"""
     from axile.server.execution.receipts import active_slots
     from axile.server.execution.supplements import _after_cancel, cancel_groups_locked
 
-    running, queued = await active_slots(account_id)
-    active = running or queued
-    current_task_status = active.status if active else None
-    handle = get_supervisor().processes.get(account_id)
-    if handle and handle.alive():
-        request = pb.TerminateRequest(mode=payload.mode.value.upper(), reason=payload.reason)
-        state = await rpc(handle.stub.Terminate, request)
-        cancelled_supplement = state.supplements_cancelled
-        await _after_cancel(account_id)
-    else:
-        cancelled_supplement = await cancel_groups_locked(account_id, payload.reason or "terminated")
-        state = await cancel_receipt(active, payload.reason, payload.mode) if active else None
-        if running and queued:
-            await cancel_receipt(queued, payload.reason, payload.mode)
+    async with account_lock(account_id):
+        await _get_account_or_404(account_id)
+        running, queued = await active_slots(account_id)
+        active = running or queued
+        handle = get_supervisor().processes.get(account_id)
+        if handle and handle.alive():
+            request = pb.TerminateRequest(mode=payload.mode.value.upper(), reason=payload.reason)
+            state = await rpc(handle.stub.Terminate, request)
+            cancelled_supplement = state.supplements_cancelled
+        else:
+            cancelled_supplement = await cancel_groups_locked(account_id, payload.reason or "terminated")
+            state = await cancel_receipt(active, payload.reason, payload.mode) if active else None
+            if running and queued:
+                await cancel_receipt(queued, payload.reason, payload.mode)
         await _after_cancel(account_id)
     if not state or not state.execution_id:
         if cancelled_supplement:
@@ -353,10 +341,8 @@ async def _terminate_account_execution(
             return {"message": "已取消剩余补发", "account_id": account_id, "execution_id": None, "status": None}
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="账户当前没有活跃执行")
 
-    response_status = status.HTTP_200_OK
-    if current_task_status in {ExecutionTaskStatus.QUEUED, ExecutionTaskStatus.RUNNING}:
-        response_status = status.HTTP_202_ACCEPTED
-    response.status_code = response_status
+    pending = active and active.status in {ExecutionTaskStatus.QUEUED, ExecutionTaskStatus.RUNNING}
+    response.status_code = status.HTTP_202_ACCEPTED if pending else status.HTTP_200_OK
 
     return {
         "message": "已受理终止请求",

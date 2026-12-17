@@ -138,7 +138,7 @@ async def _query(account: AccountContext, state: _OrdersState, refresh: bool) ->
 
 
 def _latest_result(account: AccountContext, result: dict[str, Any]) -> dict[str, Any]:
-    """命令返回前若已收到同一 worker 的更新或重建基线，优先使用新证据。"""
+    """命令返回前若已收到同一账户进程的更新或重建基线，优先使用新证据。"""
     from axile.server.orders_live import read_orders_snapshot
 
     mirrored = read_orders_snapshot(account)

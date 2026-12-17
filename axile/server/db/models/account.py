@@ -195,7 +195,7 @@ class AccountSnapshot(AccountBase):
 
     @classmethod
     def _replay_configuration_version(cls, value: Any) -> Any:
-        """从同步状态提取录制配置版本，供 worker 拒绝旧更新。"""
+        """从同步状态提取录制配置版本，供账户进程拒绝旧更新。"""
         if isinstance(value, dict) and "replay_config_version" not in value:
             sync = value.get("runtime_sync")
             revision = sync.get("revision", 0) if isinstance(sync, dict) else getattr(sync, "revision", 0)

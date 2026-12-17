@@ -117,6 +117,6 @@ async def _execution_account(execution_id: str) -> int:
 
 @router.get("/{account_id}/replay/status", response_model=None)
 async def replay_status(account_id: int) -> dict[str, object]:
-    """分别返回保存意愿与实际录制状态，不创建 worker。"""
+    """分别返回保存意愿与实际录制状态，查询不会启动账户进程。"""
     account = await _get_account_or_404(account_id)
     return await recording_status(account)
