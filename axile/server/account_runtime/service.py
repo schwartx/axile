@@ -15,7 +15,7 @@ from axile.server.account_runtime.catalog import wire
 from axile.server.account_runtime.execution import accept, terminate
 from axile.server.account_runtime.runtime import AccountRuntime
 from axile.server.account_runtime.state import encode, orders_message
-from axile.server.account_runtime.transport import Busy
+from axile.server.account_runtime.transport import PROTOCOL_VERSION, Busy
 from axile.server.db.models.account_order import OrderCancelRequest
 from axile.server.native_store import native_call, native_operation
 from axile.server.portfolio_runner import calculate_portfolio
@@ -34,7 +34,7 @@ class AccountService(AccountServiceServicer):
         """返回版本、账户、连接实例和配置身份。"""
         binding = self.runtime.state.binding
         return pb.Identity(
-            protocol=5,
+            protocol=PROTOCOL_VERSION,
             account_id=binding.account_id,
             instance_id=binding.instance_id,
             config_key=binding.config_key,

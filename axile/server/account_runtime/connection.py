@@ -20,7 +20,6 @@ from axile.executor.connection_state import ConnectionObservation, ConnectionSta
 from axile.server.account_runtime import replay
 from axile.server.account_runtime.quota import _prepare_executor
 from axile.server.connection_state import AccountConnectionUnavailable, connection_config_key
-from axile.server.execution.factory import initialize_executor_instance
 
 if TYPE_CHECKING:
     from axile.executor.abstract_executor.base import AbstractExecutor
@@ -187,7 +186,10 @@ def _establish(runtime: AccountRuntime, connected: bool):
         source="connection_prepare",
     )
     if not connected and not _connected(executor):
-        initialize_executor_instance(executor)
+        if executor.account_config is None:
+            raise RuntimeError("执行器缺少账户配置")
+        executor._initialize_connection(executor.account_config)
+        setattr(executor, "_requires_connection_initialization", False)
     if not _connected(executor):
         raise ConnectionError("账户连接初始化结束，但交易通道尚未就绪")
     revision = getattr(executor, "connection_revision", None)

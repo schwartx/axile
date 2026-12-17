@@ -35,24 +35,44 @@ class ConnectRequest(_message.Message):
     def __init__(self, force: bool = ..., expected_trading_day: _Optional[str] = ..., connect_account: bool = ...) -> None: ...
 
 class Connection(_message.Message):
-    __slots__ = ("status", "trading_day", "ready", "manually_disconnected", "needs_reconciliation", "sequence", "snapshot_json", "sampled_at_ms")
+    __slots__ = ("status", "trading_day", "ready", "manually_disconnected", "needs_reconciliation", "sequence", "sampled_at_ms", "session", "progress_json")
     STATUS_FIELD_NUMBER: _ClassVar[int]
     TRADING_DAY_FIELD_NUMBER: _ClassVar[int]
     READY_FIELD_NUMBER: _ClassVar[int]
     MANUALLY_DISCONNECTED_FIELD_NUMBER: _ClassVar[int]
     NEEDS_RECONCILIATION_FIELD_NUMBER: _ClassVar[int]
     SEQUENCE_FIELD_NUMBER: _ClassVar[int]
-    SNAPSHOT_JSON_FIELD_NUMBER: _ClassVar[int]
     SAMPLED_AT_MS_FIELD_NUMBER: _ClassVar[int]
+    SESSION_FIELD_NUMBER: _ClassVar[int]
+    PROGRESS_JSON_FIELD_NUMBER: _ClassVar[int]
     status: str
     trading_day: str
     ready: bool
     manually_disconnected: bool
     needs_reconciliation: bool
     sequence: int
-    snapshot_json: bytes
     sampled_at_ms: int
-    def __init__(self, status: _Optional[str] = ..., trading_day: _Optional[str] = ..., ready: bool = ..., manually_disconnected: bool = ..., needs_reconciliation: bool = ..., sequence: _Optional[int] = ..., snapshot_json: _Optional[bytes] = ..., sampled_at_ms: _Optional[int] = ...) -> None: ...
+    session: ConnectionSession
+    progress_json: bytes
+    def __init__(self, status: _Optional[str] = ..., trading_day: _Optional[str] = ..., ready: bool = ..., manually_disconnected: bool = ..., needs_reconciliation: bool = ..., sequence: _Optional[int] = ..., sampled_at_ms: _Optional[int] = ..., session: _Optional[_Union[ConnectionSession, _Mapping]] = ..., progress_json: _Optional[bytes] = ...) -> None: ...
+
+class ConnectionSession(_message.Message):
+    __slots__ = ("status", "observed_at", "message", "label", "kind", "error_json", "presentation_json")
+    STATUS_FIELD_NUMBER: _ClassVar[int]
+    OBSERVED_AT_FIELD_NUMBER: _ClassVar[int]
+    MESSAGE_FIELD_NUMBER: _ClassVar[int]
+    LABEL_FIELD_NUMBER: _ClassVar[int]
+    KIND_FIELD_NUMBER: _ClassVar[int]
+    ERROR_JSON_FIELD_NUMBER: _ClassVar[int]
+    PRESENTATION_JSON_FIELD_NUMBER: _ClassVar[int]
+    status: str
+    observed_at: str
+    message: str
+    label: str
+    kind: str
+    error_json: bytes
+    presentation_json: bytes
+    def __init__(self, status: _Optional[str] = ..., observed_at: _Optional[str] = ..., message: _Optional[str] = ..., label: _Optional[str] = ..., kind: _Optional[str] = ..., error_json: _Optional[bytes] = ..., presentation_json: _Optional[bytes] = ...) -> None: ...
 
 class ExecuteRequest(_message.Message):
     __slots__ = ("execution_id", "trigger_source", "supplement_step_id", "session_json")

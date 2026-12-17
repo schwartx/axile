@@ -18,7 +18,7 @@ from axile.channels.rebalance_signal import SIGNAL_CHANNEL
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime.account_pb2_grpc import AccountServiceStub
 from axile.server.account_runtime.mirror import QuotaMirror
-from axile.server.account_runtime.transport import OPTIONS
+from axile.server.account_runtime.transport import OPTIONS, PROTOCOL_VERSION
 from axile.server.account_runtime.views import get_views
 from axile.server.connection_runtime import Latest, register_session
 from axile.server.connection_state import (
@@ -97,7 +97,7 @@ async def _bootstrap(account_id, config_key, process):
         stub = AccountServiceStub(channel)
         response = await stub.Identify(pb.Empty(), timeout=5, wait_for_ready=True)
         if (response.protocol, response.account_id, response.instance_id, response.config_key) != (
-            5,
+            PROTOCOL_VERSION,
             account_id,
             instance,
             config_key,

@@ -11,13 +11,15 @@ from uuid import uuid4
 
 from loguru import logger
 
+from axile.channels import get_channel
 from axile.channels.gm_sessions import GMSessionSettings
-from axile.common.serialization import from_payload
+from axile.common.serialization import from_payload, parse_input
 from axile.executor.abstract_executor.base import AbstractExecutor
 from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now
 from axile.executor.connection_state import connection_observer_scope
 from axile.executor.models.order_channel_health import OrderChannelHealth
 from axile.executor.termination import ExecutionTerminationController
+from axile.executor.trading_calendar import ShinnyTradingCalendar
 from axile.server.account_orders_runtime import order_control_scope, run_order_command, terminal_order
 from axile.server.account_runtime import connection, providers, replay
 from axile.server.account_runtime.catalog import CatalogProvider
@@ -29,8 +31,10 @@ from axile.server.connection_state import AccountConnectionUnavailable, connecti
 from axile.server.cron import SCHEDULER_TIMEZONE
 from axile.server.db.models import AccountSnapshot
 from axile.server.execution.catalog_control import catalog_control_scope
-from axile.server.execution.factory import create_executor_instance
+from axile.server.execution.notification_state import record_notification_result
+from axile.server.execution.resources import close_executor
 from axile.server.native_store import native_call, native_operation
+from axile.server.order_submissions import create_order_submission_recorder
 from axile.server.trading_calendar import CalendarDecisionStatus, evaluate_channel_calendar_moment, schedule_windows
 
 
@@ -138,7 +142,37 @@ class AccountRuntime:
         return account
 
     def _create(self):
-        executor = create_executor_instance(self.account, initialize=False)
+        account = self.account
+        try:
+            plugin = get_channel(account.trade_channel)
+        except KeyError as exc:
+            raise ValueError(f"未注册交易渠道: {account.trade_channel}") from exc
+        factory = plugin.create_executor
+        if factory is None:
+            raise ValueError("该渠道不支持交易执行")
+        config_data = dict(account.account_config)
+        config_data["channel_type"] = account.trade_channel
+        config = parse_input(plugin.account_config_model, config_data)
+        executor = factory(config)
+        try:
+            if str(account.trade_channel) == "ctp":
+                setattr(
+                    executor,
+                    "order_submission_recorder",
+                    create_order_submission_recorder(self.account_id, source="main_program"),
+                )
+            setattr(executor, "_notification_result_callback", partial(record_notification_result, self.account_id))
+            setattr(executor, "_requires_connection_initialization", plugin.requires_pre_connect_guard)
+            set_trading_calendar = getattr(executor, "set_trading_calendar", None)
+            if callable(set_trading_calendar):
+                set_trading_calendar(ShinnyTradingCalendar())
+            declaration = plugin.descriptor.calendar
+            set_channel_calendar = getattr(executor, "set_channel_calendar", None)
+            if callable(set_channel_calendar):
+                set_channel_calendar(declaration.calendar_id if declaration is not None else None)
+        except BaseException:
+            close_executor(executor)
+            raise
         self.generation += 1
         executor.resident_quota = ResidentQuota(self, executor)
         try:
@@ -208,8 +242,6 @@ class AccountRuntime:
             if self.next_connect_at > cooldown and clock_monotonic() < self.next_connect_at:
                 raise connection.unavailable(self) from self.connection_error
             if connect_account:
-                from axile.channels import get_channel
-
                 plugin = get_channel(self.account.trade_channel)
                 if plugin.connect_account is None:
                     raise NotImplementedError("当前渠道不支持连接交易账户")

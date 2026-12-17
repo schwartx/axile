@@ -64,13 +64,23 @@ async def receive(latest, frame):
     latest.revision = frame.revision
     if frame.HasField("connection") and clock_now_ms() - frame.connection.sampled_at_ms <= 5000:
         latest.connection = frame.connection
-        raw = json.loads(latest.connection.snapshot_json) if latest.connection.snapshot_json else {}
-        session = raw.get("session")
+        connection = frame.connection
+        session = connection.session
         observe_session(
             binding,
-            latest.connection.sequence,
-            ConnectionObservation(**session) if session else None,
-            progress=raw.get("progress"),
+            connection.sequence,
+            ConnectionObservation(
+                status=session.status,
+                observed_at=session.observed_at,
+                kind=session.kind,
+                message=session.message if session.HasField("message") else None,
+                label=session.label if session.HasField("label") else None,
+                error=json.loads(session.error_json) if session.HasField("error_json") else None,
+                presentation=json.loads(session.presentation_json) if session.HasField("presentation_json") else None,
+            )
+            if connection.HasField("session")
+            else None,
+            progress=json.loads(connection.progress_json) if connection.HasField("progress_json") else None,
         )
     if frame.HasField("orders"):
         _orders(binding, frame.orders)

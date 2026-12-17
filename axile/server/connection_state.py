@@ -1,14 +1,11 @@
-"""主服务保存最新连接观察；worker 仅通过 IPC 提供观察。"""
+"""账户连接实例身份、历史记录与会话收尾。"""
 
 from __future__ import annotations
 
 import hashlib
 import json
 import math
-import threading
 import traceback
-from collections.abc import Iterator
-from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from uuid import uuid4
@@ -18,8 +15,6 @@ from loguru import logger
 from axile.executor.connection_state import (
     CONNECTION_ERROR_SCOPE,
     ConnectionObservation,
-    connection_observer_scope,
-    current_connection_observer,
 )
 from axile.server.native_store import native_operation, native_operation_sync
 
@@ -123,89 +118,6 @@ def record_connection_observation(
             connection_hub.changed(binding.account_id)
     except Exception:
         logger.exception("账户连接状态保存失败，不覆盖原始操作错误")
-
-
-class ConnectionCollector:
-    """运行时线程与监控线程共享的最新观察，不在 worker 中访问数据库。"""
-
-    def __init__(self, binding: ConnectionBinding | None = None, *, persist: bool = False) -> None:
-        self.binding = binding
-        self._persist = persist
-        self._lock = threading.RLock()
-        self._sequence = 0
-        self._latest: ConnectionObservation | None = None
-        self._progress: dict[str, object] | None = None
-        self._session: ConnectionObservation | None = None
-        self._last_success_at: str | None = None
-        self._last_failure: dict[str, object] | None = None
-
-    def observe(self, observation: ConnectionObservation) -> None:
-        """序列化观察来源；同一观察回放不刷新确认时间。"""
-        with self._lock:
-            if observation.kind == "progress":
-                self._sequence += 1
-                self._progress = observation.progress
-                return
-            if observation == self._latest:
-                return
-            self._sequence += 1
-            self._latest = observation
-            if observation.kind == "session":
-                self._session = observation
-            elif (
-                observation.status in {"error", "recovering"}
-                and self._session is not None
-                and self._session.status in {"ok", "recovering"}
-            ):
-                self._session = observation
-            if observation.kind == "access" and observation.status == "ok":
-                self._last_success_at = observation.observed_at
-            if observation.status in {"error", "cooldown"}:
-                self._last_failure = {
-                    key: value for key, value in asdict(observation).items() if key not in {"status", "kind"}
-                }
-            if self._persist:
-                record_connection_observation(self.binding, self._sequence, observation, history=self._history())
-
-    def observe_session(self, observation: ConnectionObservation) -> None:
-        """宿主在准备与核对完成后上报会话状态，独立于 SDK 的单次访问结果。"""
-        from dataclasses import replace
-
-        self.observe(replace(observation, kind="session"))
-
-    @property
-    def needs_reconciliation(self) -> bool:
-        """原生连接故障恢复后仍需一次真实核对，成功回调不能直接恢复会话就绪。"""
-        with self._lock:
-            return self._session is not None and self._session.status in {"error", "recovering"}
-
-    def _history(self) -> dict[str, object]:
-        return {"last_success_at": self._last_success_at, "last_failure": self._last_failure}
-
-    def snapshot(self) -> dict[str, object] | None:
-        """只复制已发生的结果，采样不产生新的连接证据。"""
-        with self._lock:
-            if self.binding is None or self._latest is None:
-                return None
-            return {
-                "binding": asdict(self.binding),
-                "sequence": self._sequence,
-                "observation": asdict(self._latest),
-                "session": asdict(self._session) if self._session else None,
-                "history": self._history(),
-                "progress": self._progress,
-            }
-
-
-@contextmanager
-def report_connection_for_account(account: object) -> Iterator[None]:
-    """主服务直接构造执行器时绑定观察者；worker 使用请求已注入的观察者。"""
-    if current_connection_observer() is not None:
-        yield
-        return
-    collector = ConnectionCollector(begin_connection_instance(account), persist=True)
-    with connection_observer_scope(collector.observe):
-        yield
 
 
 async def recover_connection_sessions() -> None:

@@ -4,14 +4,17 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
+from dataclasses import asdict, replace
 
 from loguru import logger
 
 from axile.executor.algorithms.utils.clock import clock_now_ms
+from axile.executor.connection_state import ConnectionObservation
 from axile.server.account_orders_runtime import _cancellation_failures, public_order
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime import providers
-from axile.server.connection_state import ConnectionBinding, ConnectionCollector, record_connection_observation
+from axile.server.connection_state import ConnectionBinding, record_connection_observation
 from axile.server.db.models import now_str
 from axile.server.execution.live import PHASE_ORDER
 
@@ -36,13 +39,18 @@ def orders_message(snapshot, instance_id, generation):
     )
 
 
-class AccountState(ConnectionCollector):
+class AccountState:
     """连接和阶段变化唤醒同一组读者。慢流只记最后交付的版本。"""
 
-    binding: ConnectionBinding
-
     def __init__(self, binding: ConnectionBinding):
-        super().__init__(binding)
+        self.binding = binding
+        self._lock = threading.RLock()
+        self._sequence = 0
+        self._latest: ConnectionObservation | None = None
+        self._progress: dict[str, object] | None = None
+        self._session: ConnectionObservation | None = None
+        self._last_success_at: str | None = None
+        self._last_failure: dict[str, object] | None = None
         self.loop = asyncio.get_running_loop()
         self.changed = asyncio.Event()
         self.progress = pb.Progress()
@@ -54,12 +62,47 @@ class AccountState(ConnectionCollector):
         self.equity_readers = 0
         self._published = asyncio.Event()
 
-    def observe(self, observation):
-        """SDK 线程只记录观察并唤醒发布者。"""
-        super().observe(observation)
+    def observe(self, observation: ConnectionObservation) -> None:
+        """序列化观察来源；同一观察回放不刷新确认时间。"""
+        with self._lock:
+            if observation.kind == "progress":
+                self._sequence += 1
+                self._progress = observation.progress
+                self.loop.call_soon_threadsafe(self.changed.set)
+                return
+            if observation == self._latest:
+                return
+            self._sequence += 1
+            self._latest = observation
+            if observation.kind == "session":
+                self._session = observation
+            elif (
+                observation.status in {"error", "recovering"}
+                and self._session is not None
+                and self._session.status in {"ok", "recovering"}
+            ):
+                self._session = observation
+            if observation.kind == "access" and observation.status == "ok":
+                self._last_success_at = observation.observed_at
+            if observation.status in {"error", "cooldown"}:
+                self._last_failure = {
+                    key: value for key, value in asdict(observation).items() if key not in {"status", "kind"}
+                }
+            sequence = self._sequence
+            history = {"last_success_at": self._last_success_at, "last_failure": self._last_failure}
         if observation.kind == "session":
-            record_connection_observation(self.binding, self._sequence, observation, history=self._history())
+            record_connection_observation(self.binding, sequence, observation, history=history)
         self.loop.call_soon_threadsafe(self.changed.set)
+
+    def observe_session(self, observation: ConnectionObservation) -> None:
+        """宿主在准备与核对完成后上报会话状态，独立于 SDK 的单次访问结果。"""
+        self.observe(replace(observation, kind="session"))
+
+    @property
+    def needs_reconciliation(self) -> bool:
+        """原生连接故障恢复后仍需一次真实核对，成功回调不能直接恢复会话就绪。"""
+        with self._lock:
+            return self._session is not None and self._session.status in {"error", "recovering"}
 
     def begin(self, execution_id, kind):
         """新的执行拥有独立的阶段身份。"""
@@ -93,17 +136,30 @@ class AccountState(ConnectionCollector):
 
     def connection(self, runtime):
         """单次访问成功不改变会话的核对结论。"""
-        data = self.snapshot()
-        session = (data or {}).get("session") or {}
-        status = "disconnected" if runtime.disconnected else session.get("status", "unknown")
+        with self._lock:
+            session = self._session
+            sequence = self._sequence
+            progress = self._progress
+        status = "disconnected" if runtime.disconnected else session.status if session else "unknown"
         return pb.Connection(
             status=status,
             ready=runtime.ready,
             manually_disconnected=runtime.disconnected,
             needs_reconciliation=self.needs_reconciliation or runtime.unresolved,
             trading_day=str(getattr(runtime.executor, "_trading_day", "") or ""),
-            sequence=data["sequence"] if data else 0,
-            snapshot_json=encode(data) if data else b"",
+            sequence=sequence,
+            session=pb.ConnectionSession(
+                status=session.status,
+                observed_at=session.observed_at,
+                message=session.message,
+                label=session.label,
+                kind=session.kind,
+                error_json=encode(session.error) if session.error is not None else None,
+                presentation_json=encode(session.presentation) if session.presentation is not None else None,
+            )
+            if session
+            else None,
+            progress_json=encode(progress) if progress is not None else None,
             sampled_at_ms=clock_now_ms(),
         )
 

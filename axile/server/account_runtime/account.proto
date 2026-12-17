@@ -59,9 +59,19 @@ message Connection {
   bool manually_disconnected = 4;
   bool needs_reconciliation = 5;
   uint64 sequence = 6;
-  // Existing connection observation, progress and failure history.
-  bytes snapshot_json = 7;
+  reserved 7;
   int64 sampled_at_ms = 8;
+  ConnectionSession session = 9;
+  optional bytes progress_json = 10;
+}
+message ConnectionSession {
+  string status = 1;
+  string observed_at = 2;
+  optional string message = 3;
+  optional string label = 4;
+  string kind = 5;
+  optional bytes error_json = 6;
+  optional bytes presentation_json = 7;
 }
 message ExecuteRequest {
   string execution_id = 1;

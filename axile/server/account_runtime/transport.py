@@ -14,6 +14,8 @@ from axile.server.account_runtime import account_pb2 as pb
 from axile.server.connection_state import AccountConnectionUnavailable
 from axile.server.error_details import exception_details
 
+PROTOCOL_VERSION = 6
+
 
 class Busy(RuntimeError):
     """当前操作不能与已受理的账户任务并发。"""
