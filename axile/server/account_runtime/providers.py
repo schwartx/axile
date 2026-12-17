@@ -16,8 +16,8 @@ _final: dict[int, dict[str, Any]] = {}
 _updates: dict[int, deque[dict[str, Any]]] = {}
 
 
-def observe_outcomes(guard: Quota) -> None:
-    """只接收迟到的操作结果，不接管当前交易 guard 或计数来源。"""
+def register(guard: Quota, *, primary: bool = True) -> None:
+    """所有会话接收迟到回报，只有主会话提供当前计数快照。"""
     if guard.account_id is None:
         return
 
@@ -31,22 +31,17 @@ def observe_outcomes(guard: Quota) -> None:
                 final["records"] = [data if row["event_uid"] == data["event_uid"] else row for row in final["records"]]
 
     guard.monitor_outcome_sink = outcome
-
-
-def register(guard: Quota) -> None:
-    """绑定新实例，旧实例的收尾不能撤销此绑定。"""
-    if guard.account_id is None:
-        return
-    observe_outcomes(guard)
-    with _lock:
-        _guards[guard.account_id] = guard
-        _final.pop(guard.account_id, None)
+    if primary:
+        with _lock:
+            _guards[account_id] = guard
+            _final.pop(account_id, None)
 
 
 def finish(guard: Quota, *, committed: bool) -> None:
     """保留最后已知值，落库确认随最终快照一并发布。"""
-    if guard.account_id is None:
-        return
+    with _lock:
+        if guard.account_id is None or _guards.get(guard.account_id) is not guard:
+            return
     try:
         frame = guard.monitor_snapshot() if guard.port is not None else None
     except Exception:
@@ -82,9 +77,3 @@ def account_ids() -> list[int]:
     """列出本进程已有监控来源，不创建运行时。"""
     with _lock:
         return list(_guards.keys() | _final.keys())
-
-
-def active_control(account_id: int) -> Quota | None:
-    """开立辅助会话时识别正在使用的额度基线。"""
-    with _lock:
-        return _guards.get(account_id)

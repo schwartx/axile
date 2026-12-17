@@ -86,7 +86,7 @@ class Executor:
     logger: Logger
     account_config: AccountConfig | None
     _termination: ExecutionTerminationController | None = None
-    _control_session: Quota | None = None
+    primary_quota: Quota | None = None
     _progress_observer: Callable[[str], None] | None = None
     _execution_context: ExecutionContext | None = None
     _local_execution_id: str | None = None
@@ -201,17 +201,14 @@ class Executor:
 
     def get_control_session(self) -> Quota | None:
         """局部调用上下文优先于当前执行会话。"""
-        local = scoped_session(self)
-        if local is not None:
-            return local
-        return self._control_session
+        return scoped_session(self) or self.primary_quota
 
     def set_control_session(self, guard: Quota | None) -> None:
         """绑定本次执行的额度会话。"""
         if guard is not None:
             guard.bind(self.account_orders)
-            guard.set_termination_checkpoint(self.handle_termination_checkpoint)
-        self._control_session = guard
+            guard.termination_checkpoint = self.handle_termination_checkpoint
+        self.primary_quota = guard
 
     def set_termination_controller(self, controller: ExecutionTerminationController | None) -> None:
         """设置本次执行的协作式终止控制器。"""

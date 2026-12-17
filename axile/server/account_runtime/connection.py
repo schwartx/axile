@@ -91,7 +91,7 @@ def _release(executor):
     connection_monitor(executor).close()
     try:
         try:
-            close_session(executor.get_control_session())
+            close_session(executor.primary_quota)
         finally:
             executor.resident_quota.flush_idle(force=True)
     finally:

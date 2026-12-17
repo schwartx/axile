@@ -27,19 +27,21 @@ class ResidentQuota:
         self._users = 0
         self._due = 0
 
-    def open(self, account, execution_id, *, context_kind="execution", source="algorithm", register_monitor=True):
+    def open(self, account, execution_id, *, operation=None, primary=True):
         """仅在首次装入或额度窗口切换时从存储恢复历史。"""
         guard = Quota(
             account_id=account.id,
             execution_id=execution_id,
             channel=account.trade_channel,
             policy=_core.resolve_control_policy(account.account_control_preset, account.account_control_override),
-            context_kind=context_kind,
-            source=source,
+            context_kind="execution" if operation is None else "account_operation",
+            source=operation or "algorithm",
             counter_mirror=self.runtime.quota,
         )
         with self._lock:
-            active = providers.active_control(account.id)
+            active = self.executor.primary_quota
+            if primary and active is not None:
+                raise RuntimeError("上一额度会话尚未提交")
             _core.control_open(
                 database_path(), guard, clock_now_ms(), self.executor.ledger, active.instance_id if active else None
             )
@@ -59,20 +61,16 @@ class ResidentQuota:
                 # 未确认的会话可能已由主进程保管，先回收实例才能继续交易。
                 self.runtime.retired = True
                 raise
-            if register_monitor:
-                providers.register(guard)
-            else:
-                providers.observe_outcomes(guard)
+            if primary:
+                self.executor.set_control_session(guard)
+            providers.register(guard, primary=primary)
         return guard
 
     @contextmanager
     def operation(self, account, source):
         """连接和查询仅借用额度，不参与交易生命周期。"""
         with self.runtime.resource_lock:
-            if self.executor.get_control_session() is not None:
-                raise RuntimeError("上一额度会话尚未提交")
-            guard = self.open(account, uuid4().hex, context_kind="account_operation", source=source)
-            self.executor.set_control_session(guard)
+            self.open(account, uuid4().hex, operation=source)
         try:
             yield
         finally:
@@ -82,7 +80,7 @@ class ResidentQuota:
     def finish(self):
         """调用方持有资源锁。提交失败时保留交易结果，禁止继续复用本实例。"""
         try:
-            close_session(self.executor.get_control_session())
+            close_session(self.executor.primary_quota)
         except Exception:
             self.runtime.retired = True
             logger.exception("账户会话提交失败，暂停新请求并保留原交易结果")
@@ -95,10 +93,8 @@ class ResidentQuota:
     def orders(self, account, *, cancel: bool):
         """调用者持有账户资源锁，与交易收尾互斥。借用会话只刷诊断，不结束交易。"""
         source = "manual_cancel" if cancel else "order_query"
-        active = self.executor.get_control_session()
-        guard = active or self.open(
-            account, f"orders-{uuid4().hex}", register_monitor=False, context_kind="account_operation", source=source
-        )
+        active = self.executor.primary_quota
+        guard = active or self.open(account, f"orders-{uuid4().hex}", operation=source, primary=False)
         try:
             with account_control_scope(self.executor, guard, source=source), quota_wait_budget(clock_monotonic() + 20):
                 yield
@@ -114,13 +110,13 @@ class ResidentQuota:
         guard = self.open(
             self.runtime.account,
             f"catalog-{uuid4().hex}",
-            register_monitor=False,
-            context_kind="account_operation",
-            source="instrument_catalog",
+            operation="instrument_catalog",
+            primary=False,
         )
-        guard.set_termination_checkpoint(lambda _symbol: checkpoint())
+        guard.termination_checkpoint = lambda _symbol: checkpoint()
         try:
-            yield guard
+            with account_control_scope(self.executor, guard):
+                yield
         finally:
             close_session(guard)
 
@@ -132,9 +128,8 @@ class ResidentQuota:
                 self._idle = self.open(
                     self.runtime.account,
                     uuid4().hex,
-                    context_kind="account_operation",
-                    source="resident",
-                    register_monitor=False,
+                    operation="resident",
+                    primary=False,
                 )
                 self._due = clock_monotonic() + 30
             self._users += 1

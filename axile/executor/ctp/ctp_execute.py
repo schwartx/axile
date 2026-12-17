@@ -129,7 +129,7 @@ from axile.executor.order_volume_limits import (
     ensure_order_volume_allowed,
 )
 from axile.executor.pricing import Pricing
-from axile.executor.quota import AccountControlBlockedError, controlled_source, dispatch, quota_wait_budget
+from axile.executor.quota import AccountControlBlockedError, dispatch, quota_wait_budget
 from axile.executor.quote_diagnostics import QuoteDiagnostics
 from axile.executor.replay import capture_command_receipt, capture_receipt, capture_transport
 from axile.executor.session_closed import COMMON_SESSION_CLOSED, SESSION_CLOSED_MESSAGE
@@ -358,7 +358,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
                 req.InstrumentID,
                 allow_all=name in {"ReqQryInstrument", "ReqQryOrder", "ReqQryTrade", "ReqQryInvestorPosition"},
             )
-        guard = getattr(self._catalog_query_state, "guard", None) or self.get_control_session()
+        guard = self.get_control_session()
         rid = self._next_id()
         scope = self._trader_send_scope(name, req, rid, guard, before_send)
         if name == "ReqOrderInsert":
@@ -485,7 +485,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
         if recorder is None:
             with send_scope if send_scope is not None else nullcontext():
                 return send()
-        source = None if guard is None else controlled_source(guard, guard.source)
+        source = None if guard is None else guard.operation_source
         front_id = self._front_id if name == "ReqOrderInsert" else int(req.FrontID)
         session_id = self._session_id if name == "ReqOrderInsert" else int(req.SessionID)
         return recorder.submit(
@@ -588,7 +588,6 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
             self,
             name,
             lambda: self._call_trader_request(name, req, before_send=before_send),
-            session=getattr(self._catalog_query_state, "guard", None),
             symbol=symbol,
             metadata={"option_action": action.value} if action is not None else None,
         )
@@ -713,22 +712,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
             return records
         finally:
             state.active = False
-            state.deadline = state.guard = None
-
-    @contextmanager
-    def _catalog_query_control(self):
-        """取得查询权后才读取控制基线，记录刷盘完成后释放查询权。"""
-        state = getattr(self, "_catalog_query_state", None)
-        resident = getattr(self, "resident_quota", None)
-        if state is None or not getattr(state, "active", False) or resident is None:
-            yield
-            return
-        with resident.catalog(self._catalog_checkpoint) as guard:
-            state.guard = guard
-            try:
-                yield
-            finally:
-                state.guard = None
+            state.deadline = None
 
     def _catalog_progress(self, phase: str, *, throttled: bool = False) -> None:
         if self._ready:
@@ -1376,8 +1360,12 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
             wait_seconds = min(wait_seconds, self._timeout)
             order_deadline = clock_monotonic() + wait_seconds
         state = self._catalog_query_state
-        slot_timeout = None if getattr(state, "active", False) and state.deadline is None else wait_seconds
-        with self._query_slot(slot_timeout), self._catalog_query_control():
+        catalog = getattr(state, "active", False)
+        slot_timeout = None if catalog and state.deadline is None else wait_seconds
+        resident = getattr(self, "resident_quota", None)
+        # 先取得柜台查询权，再开目录会话，提交完成才释放查询权。
+        control = resident.catalog(self._catalog_checkpoint) if catalog and resident else nullcontext()
+        with self._query_slot(slot_timeout), control:
             pending = _PendingQuery([], threading.Event())
             pending.timeout = wait_seconds
             if name == "ReqQryInstrument":

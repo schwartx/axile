@@ -5,6 +5,7 @@ from enum import Enum
 from functools import wraps
 from inspect import signature
 from math import isfinite
+from typing import Any
 
 from axile.executor.order_submission_context import get_order_submission_context
 from axile.executor.replay import capture_receipt, observe_receipt, replay_command
@@ -20,18 +21,16 @@ def _intent_value(value: object) -> object:
     return None
 
 
-def _action_context(owner: object) -> dict[str, object]:
+def _action_context(owner: Any) -> dict[str, object]:
     try:
+        guard = owner.get_control_session()
+        if guard is not None and guard.operation_source == "manual_cancel":
+            return {"origin": "manual"}
         context = get_order_submission_context()
         if context and isinstance(context.get("execution_id"), str):
             return {"execution_id": context["execution_id"], "origin": "execution"}
-        getter = getattr(owner, "get_control_session", None)
-        guard = getter() if callable(getter) else getattr(owner, "_control_session", None)
-        if getattr(guard, "source", None) == "manual_cancel":
-            return {"origin": "manual"}
-        execution_id = getattr(guard, "execution_id", None)
-        if getattr(guard, "context_kind", None) == "execution" and isinstance(execution_id, str):
-            return {"execution_id": execution_id, "origin": "execution"}
+        if guard is not None and guard.context_kind == "execution" and isinstance(guard.execution_id, str):
+            return {"execution_id": guard.execution_id, "origin": "execution"}
     except Exception:  # noqa: BLE001 - 读取旁路上下文不能改变报撤结果
         pass
     return {"origin": "unknown"}

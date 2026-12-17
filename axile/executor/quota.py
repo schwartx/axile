@@ -52,17 +52,14 @@ def scoped_session(owner):
     return scope[1] if scope and scope[0] is owner else None
 
 
-def controlled_source(guard, fallback):
-    """仅在同一会话中继承操作来源。"""
-    scope = _scope.get()
-    return scope[2] if scope and scope[1] is guard else fallback
-
-
 @contextmanager
 def account_control_scope(owner, guard, *, source=None):
     """在本次调用期间绑定额度会话和操作来源。"""
+    if source is None and scoped_session(owner) is guard:
+        yield
+        return
     guard.bind(owner.account_orders)
-    token = _scope.set((owner, guard, source or controlled_source(guard, guard.source)))
+    token = _scope.set((owner, guard, source or guard.operation_source))
     try:
         yield
     finally:
@@ -79,14 +76,16 @@ def quota_wait_budget(*deadlines):
         quota_deadlines.reset(token)
 
 
-def dispatch(owner, operation, call, *, symbol=None, ticket=None, metadata=None, session=None):
+def dispatch(owner, operation, call, *, symbol=None, ticket=None, metadata=None):
     """通过执行器的额度会话调度渠道调用。"""
     getter = getattr(owner, "get_control_session", None)
-    guard = session or (getter and getter())
+    guard = getter() if getter else None
     resident = getattr(owner, "resident_quota", None)
-    if guard is None and resident is None:
-        guard = Quota.standalone(owner, None, get_default_clock())
-    with nullcontext(guard) if guard else resident.background() as guard, account_control_scope(owner, guard):
+    if guard is None and resident is not None:
+        session = resident.background()
+    else:
+        session = nullcontext(guard or Quota.standalone(owner, None, get_default_clock()))
+    with session as guard, account_control_scope(owner, guard):
         return guard.dispatch(operation, call, symbol=symbol, ticket=ticket, metadata=metadata)
 
 
@@ -141,9 +140,11 @@ class Quota:
             self.port = port
             self.baseline = None
 
-    def set_termination_checkpoint(self, callback):
-        """设置等待额度期间的终止检查回调。"""
-        self.termination_checkpoint = callback
+    @property
+    def operation_source(self) -> str:
+        """人工撤单可借用交易额度，来源只在当前调用中生效。"""
+        scope = _scope.get()
+        return scope[2] if scope and scope[1] is self else self.source
 
     def _now_ms(self):
         return int(self.wait_clock.time() * 1000)
@@ -154,7 +155,7 @@ class Quota:
         return self.port.ledger.dispatch(
             self,
             (ticket, operation, symbol, fields.get("order_id")),
-            controlled_source(self, self.source),
+            self.operation_source,
             quota_deadlines.get(),
             control_command.get(),
             call,

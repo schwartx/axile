@@ -238,7 +238,7 @@ def trading_executor(runtime, account, execution_id, *, trigger_source, algorith
     """首次访问柜台时绑定本轮交易。组合计算后复核连接，只补齐实际下单信息。"""
     with runtime.resource_lock:
         executor = require_ready(runtime, account)
-        guard = executor.get_control_session()
+        guard = executor.primary_quota
         if guard is not None:
             if guard.execution_id != execution_id or executor.account_execution_id != execution_id:
                 raise RuntimeError("上一额度会话尚未提交")
@@ -251,7 +251,7 @@ def trading_executor(runtime, account, execution_id, *, trigger_source, algorith
         )
         executor.set_termination_controller(runtime.controller)
         executor.set_progress_observer(partial(runtime.state.report, execution_id))
-        executor.set_control_session(executor.resident_quota.open(account, execution_id))
+        executor.resident_quota.open(account, execution_id)
         return executor
 
 
