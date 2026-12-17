@@ -17,9 +17,10 @@ from loguru import logger
 from axile.channels.rebalance_signal import SIGNAL_CHANNEL
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime.account_pb2_grpc import AccountServiceStub
+from axile.server.account_runtime.catalog import configure_source, share_catalog
 from axile.server.account_runtime.mirror import QuotaMirror
 from axile.server.account_runtime.transport import OPTIONS, PROTOCOL_VERSION
-from axile.server.account_runtime.views import get_views
+from axile.server.account_runtime.watch import watch
 from axile.server.connection_runtime import Latest, register_session
 from axile.server.connection_state import (
     AccountConnectionUnavailable,
@@ -147,7 +148,7 @@ class AccountSupervisor:
                 await self._stop(account_id)
                 current = await self._start(account_id, key)
             if for_execution:
-                get_views().configure(current, account.is_started, now_str())
+                configure_source(current, account.is_started, now_str())
             return current
 
     async def _start(self, account_id, key):
@@ -165,6 +166,7 @@ class AccountSupervisor:
             async with asyncio.timeout(15):
                 handle = await _bootstrap(account_id, key, process, self.unix_socket)
         except BaseException:
+            assert process.stdin is not None
             process.stdin.close()
             if process.returncode is None:
                 with suppress(ProcessLookupError):
@@ -196,6 +198,7 @@ class AccountSupervisor:
                 if handle.alive() and not self._closed:
                     raise
             handle.stopping = True
+            assert handle.process.stdin is not None
             handle.process.stdin.close()
         try:
             await asyncio.wait_for(asyncio.shield(handle.stopped), 20)
@@ -228,8 +231,7 @@ class AccountSupervisor:
 @cache
 def get_supervisor() -> AccountSupervisor:
     """HTTP 与调度器共用同一个进程主管。"""
-    views = get_views()
-    return AccountSupervisor(views.watch, views.share)
+    return AccountSupervisor(watch, share_catalog)
 
 
 def existing(account) -> AccountProcess:

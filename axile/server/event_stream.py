@@ -15,8 +15,9 @@ from fastapi import Request
 from fastapi.responses import StreamingResponse
 from loguru import logger
 
-from axile.server.account_runtime.views import equity_samples, set_equity_accounts
+from axile.server.account_runtime.watch import equity_subscriptions, sync_equity_accounts
 from axile.server.connection_events import connection_frames, connection_hub
+from axile.server.connection_runtime import accounts
 from axile.server.execution.live import execution_frame, execution_hub
 from axile.server.orders_live import orders_frames, orders_hub
 from axile.server.quota_stream import monitor
@@ -113,35 +114,29 @@ async def time_check_events() -> AsyncGenerator[StreamEvent, None]:
             first = False
 
 
-_equity_subscriptions: dict[str, tuple[int, set[int]]] = {}
-
-
-def _sync_equity_accounts() -> None:
-    set_equity_accounts({key for _, ids in _equity_subscriptions.values() for key in ids})
-
-
 def subscribe_equity(stream_id: str, version: int, account_ids: set[int]) -> None:
     """只接受当前连接较新的选择，防止开关快速切换时旧请求覆盖新请求。"""
-    current = _equity_subscriptions.get(stream_id)
+    current = equity_subscriptions.get(stream_id)
     if current is not None and version > current[0]:
-        _equity_subscriptions[stream_id] = version, account_ids
-        _sync_equity_accounts()
+        equity_subscriptions[stream_id] = version, account_ids
+        sync_equity_accounts(current[1] ^ account_ids)
 
 
 async def equity_events() -> AsyncGenerator[StreamEvent, None]:
     """按页面选择推送估值，切换账户无需重连执行与委托流。"""
     stream_id = uuid4().hex
-    _equity_subscriptions[stream_id] = 0, set()
+    equity_subscriptions[stream_id] = 0, set()
     try:
         yield StreamEvent("equity.ready", stream_id)
         while True:
             await asyncio.sleep(1)
-            version, ids = _equity_subscriptions[stream_id]
+            version, ids = equity_subscriptions[stream_id]
             if ids:
-                yield StreamEvent("equity.update", {"version": version, "data": equity_samples(ids)})
+                data = {key: accounts[key].estimate() if key in accounts else None for key in ids}
+                yield StreamEvent("equity.update", {"version": version, "data": data})
     finally:
-        del _equity_subscriptions[stream_id]
-        _sync_equity_accounts()
+        _, removed = equity_subscriptions.pop(stream_id)
+        sync_equity_accounts(removed)
 
 
 async def _forward(

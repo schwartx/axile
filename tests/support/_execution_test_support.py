@@ -19,9 +19,11 @@ def create_account(path, **overrides):
         brokerage="ctp",
         **overrides,
     )
-    return native_store_call(
+    result = native_store_call(
         path, "account_create", {"account": to_payload(account, mode="json"), "now": "2026-10-23T10:00:00+08:00"}
-    )["account"]
+    )
+    assert isinstance(result, dict)
+    return result["account"]
 
 
 def scheduled_account(path):
@@ -39,6 +41,7 @@ async def seed_group(path, base):
     from axile.server.execution import supplements
 
     account = await supplements.get_account_snapshot(1)
+    assert account is not None and account.supplement is not None
     group = {
         "id": "group",
         "fingerprint": supplements.fingerprint(account),
@@ -49,6 +52,7 @@ async def seed_group(path, base):
     }
     step = {"id": "first", "group_id": group["id"], "index": 0, "scheduled_at": base.isoformat()}
     result = native_store_call(path, "supplement_create_group", {"account_id": 1, "group": group, "steps": [step]})
+    assert isinstance(result, dict)
     return result["steps"][0]["id"]
 
 
@@ -59,33 +63,19 @@ def seed_execution(path, execution_id, now, *, supplement=False):
     binding = begin_connection_instance(asyncio.run(get_account_snapshot(1)))
     assert binding is not None
     step_id = asyncio.run(seed_group(path, datetime.fromisoformat(now))) if supplement else None
-    native_store_call(
-        path,
-        "execution_accepted",
-        {
-            "execution_id": execution_id,
-            "account_id": 1,
-            "kind": "rebalance",
-            "trigger_source": "supplement" if step_id else "manual",
-            "channel": "ctp",
-            "algorithm": "SINGLE-MAKER",
-            "supplement_step_id": step_id,
-            "instance_id": binding.instance_id,
-            "created_at": now,
-            "now": now,
-            "calendar_status_by_channel": {"ctp": "available_open"},
-        },
-    )
+    request = {
+        "account_id": 1,
+        "execution_id": execution_id,
+        "instance_id": binding.instance_id,
+        "kind": "rebalance",
+        "trigger_source": "supplement" if step_id else "manual",
+        "channel": "ctp",
+        "algorithm": "SINGLE-MAKER",
+        "supplement_step_id": step_id,
+        "created_at": now,
+        "now": now,
+        "calendar_status_by_channel": {"ctp": "available_open"},
+    }
+    native_store_call(path, "execution_accepted", request)
     if supplement:
-        assert native_store_call(
-            path,
-            "execution_started",
-            {
-                "execution_id": execution_id,
-                "account_id": 1,
-                "instance_id": binding.instance_id,
-                "started_at": now,
-                "now": now,
-                "calendar_status_by_channel": {"ctp": "available_open"},
-            },
-        )
+        assert native_store_call(path, "execution_started", {**request, "started_at": now})

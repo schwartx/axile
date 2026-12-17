@@ -96,7 +96,7 @@ class Instrument:
             raise ValueError(f"合约已下市: {self.key}")
 
     def wire(self) -> dict[str, object]:
-        """生成仅用于受信任 worker IPC 的普通数据。"""
+        """返回合约查询结果，隔离可变的渠道扩展字段。"""
         return {
             "exchange": self.exchange,
             "symbol": self.symbol,
@@ -106,13 +106,6 @@ class Instrument:
             "expiry": self.expiry,
             "extra": dict(self.extra),
         }
-
-    @classmethod
-    def from_wire(cls, row: Mapping) -> Instrument:
-        """还原记录并冻结扩展字段。"""
-        values = dict(row)
-        values["extra"] = MappingProxyType(dict(values.get("extra", {})))
-        return cls(**values)
 
     def ctp(self) -> InstrumentRecord:
         """适配现有 CTP 转换器的字段读取契约。"""

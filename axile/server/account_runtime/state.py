@@ -233,7 +233,8 @@ class AccountState:
         """首帧及跳过更新后的帧均携带最新状态，心跳只确认实际重采样的分区。"""
         if equity:
             self.equity_readers += 1
-        revision, orders, sampled = 0, None, 0
+        revision = 0
+        orders = quota = estimate = None
         try:
             while True:
                 if revision == self.revision:
@@ -252,11 +253,12 @@ class AccountState:
                     frame.orders.generation = self.orders.generation
                     frame.orders.version = self.orders.version
                     frame.orders.unavailable = self.orders.unavailable
-                if sampled != self.quota.sampled_at_ms or frame.reset:
-                    frame.quota.CopyFrom(self.quota)
-                    if equity:
-                        frame.equity.CopyFrom(self.equity)
-                    sampled = self.quota.sampled_at_ms
+                if quota is not self.quota:
+                    quota = self.quota
+                    frame.quota.CopyFrom(quota)
+                if equity and estimate is not self.equity:
+                    estimate = self.equity
+                    frame.equity.CopyFrom(estimate)
                 yield frame
         finally:
             if equity:

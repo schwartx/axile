@@ -14,9 +14,9 @@ from axile.common.serialization import from_payload, to_payload
 from axile.executor.instrument_catalog import CatalogError
 from axile.server._native._trading import PriceData
 from axile.server.account_runtime import account_pb2 as pb
+from axile.server.account_runtime.catalog import get_catalog
 from axile.server.account_runtime.supervisor import existing
 from axile.server.account_runtime.transport import AccountRPCError, rpc
-from axile.server.account_runtime.views import get_views
 from axile.server.api.inputs import json_body
 from axile.server.api.routes.account_support import _get_account_snapshot_or_404, ensure_account_current
 from axile.server.connection_state import AccountConnectionUnavailable
@@ -52,7 +52,7 @@ async def _fill_ctp_contract_specs(account: AccountContext, quotes: dict[str, Pr
     for key, quote in quotes.items():
         if exchange := quote.exchange_id:
             symbol = f"{exchange}.{quote.symbol}"
-            instrument = get_views().catalog.cached(symbol)
+            instrument = get_catalog().cached(symbol)
             if instrument is not None and instrument.has_specs:
                 quotes[key] = quote.updated(volume_multiple=instrument.multiplier, price_tick=instrument.tick)
             else:

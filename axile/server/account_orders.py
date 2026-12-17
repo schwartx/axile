@@ -20,7 +20,7 @@ from axile.server.account_assets import reconcile_account_assets
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime.supervisor import existing
 from axile.server.account_runtime.transport import rpc
-from axile.server.account_runtime.views import order_snapshot
+from axile.server.account_runtime.watch import order_snapshot
 from axile.server.connection_state import connection_config_key
 from axile.server.db.models.account import AccountContext
 from axile.server.db.models.account_order import OrderCancelRequest
@@ -278,11 +278,11 @@ async def _cancel(account: AccountContext, state: _OrdersState, payload: OrderCa
     from axile.server.orders_live import orders_hub, read_orders_snapshot
 
     async with state.lock:
-        existing = state.receipts.get(payload.request_id)
-        if existing is not None:
-            if (existing["order_id"], existing["symbol"]) != (payload.order_id, payload.symbol):
+        previous = state.receipts.get(payload.request_id)
+        if previous is not None:
+            if (previous["order_id"], previous["symbol"]) != (payload.order_id, payload.symbol):
                 raise ValueError("同一请求标识不能用于不同订单")
-            return deepcopy(existing)
+            return deepcopy(previous)
         pending = next(
             (
                 r
@@ -314,7 +314,7 @@ async def _cancel(account: AccountContext, state: _OrdersState, payload: OrderCa
         state.receipts[payload.request_id] = receipt
         try:
             handle = existing(account)
-            identity = snapshot and snapshot["instance_id"]
+            identity = snapshot["instance_id"] if snapshot else None
             if not identity:
                 identity = (await _orders(account, pb.OrdersRequest.SNAPSHOT, []))["instance_id"]
             request = pb.CancelRequest(

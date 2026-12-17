@@ -16,8 +16,8 @@ from axile.executor.instrument_catalog_records import Instrument, normalize_cata
 from axile.executor.tq.market_data import TQMarketDataConfig
 from axile.executor.tq.runtime import TQRuntime
 from axile.server._native import _core
+from axile.server.account_runtime.catalog import get_catalog
 from axile.server.account_runtime.supervisor import existing
-from axile.server.account_runtime.views import get_views
 from axile.server.connection_state import AccountConnectionUnavailable
 from axile.server.core.db import database_path
 from axile.server.native_store import native_operation_sync
@@ -25,7 +25,7 @@ from axile.server.native_store import native_operation_sync
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
 
 
-def restore_signal_specs(catalog=None) -> None:
+def restore_signal_specs() -> None:
     """从已迁移的数据库恢复保存的合约规格。"""
     path = database_path()
     today = clock_now(tz=_SHANGHAI).strftime("%Y%m%d")
@@ -45,9 +45,7 @@ def restore_signal_specs(catalog=None) -> None:
                 {"UnderlyingInstrID": underlying, "ProductID": product},
             )
 
-    if catalog is None:
-        catalog = get_views().catalog
-    catalog.configure_signal_specs(specs(), partial(_save, path))
+    get_catalog().configure_signal_specs(specs(), partial(_save, path))
 
 
 def _save(path: str, rows: list[Instrument], source: str) -> dict[str, Any] | None:
@@ -61,7 +59,7 @@ def _save(path: str, rows: list[Instrument], source: str) -> dict[str, Any] | No
 
 def delete_signal_spec(exchange: str, symbol: str) -> bool:
     """删除 SQLite 记录和信号专用缓存中的同一条规格。"""
-    catalog = get_views().catalog
+    catalog = get_catalog()
     return catalog.delete_signal_spec(
         f"{exchange}.{symbol}",
         lambda: native_operation_sync("instrument_catalog_delete", {"exchange": exchange, "symbol": symbol}),
@@ -99,7 +97,7 @@ def fetch_tq_specs(config: TQMarketDataConfig, products: list[str]) -> list[Inst
 
 async def query_instruments(account, symbols, *, timeout=5.0, require_specs=False, use_cache=True):
     """优先读共享目录，缺失时只使用账户当前注册的资料来源。"""
-    catalog = get_views().catalog
+    catalog = get_catalog()
     if use_cache and account.trade_channel in {"ctp", "tq"}:
         cached = {
             symbol: row.wire()

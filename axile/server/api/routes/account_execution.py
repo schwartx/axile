@@ -15,11 +15,11 @@ from axile.domain.execution import ExecutionTaskStatus
 from axile.executor.models.portfolio_target import TargetMode
 from axile.server._native import _core
 from axile.server.account_runtime import account_pb2 as pb
+from axile.server.account_runtime.catalog import configure_source
 from axile.server.account_runtime.execution import cancel_receipt
 from axile.server.account_runtime.state import encode
 from axile.server.account_runtime.supervisor import get_supervisor
 from axile.server.account_runtime.transport import confirm_execution, rpc
-from axile.server.account_runtime.views import get_views
 from axile.server.api.deps import HistoryPaginationDep, SchedDep
 from axile.server.api.inputs import json_body
 from axile.server.api.routes.account_support import (
@@ -338,9 +338,7 @@ async def _terminate_account_execution(
     current_task_status = active.status if active else None
     handle = get_supervisor().processes.get(account_id)
     if handle and handle.alive():
-        request = pb.TerminateRequest(
-            mode=pb.TerminateRequest.Mode.Value(payload.mode.value.upper()), reason=payload.reason
-        )
+        request = pb.TerminateRequest(mode=payload.mode.value.upper(), reason=payload.reason)
         state = await rpc(handle.stub.Terminate, request)
         cancelled_supplement = state.supplements_cancelled
         await _after_cancel(account_id)
@@ -440,7 +438,7 @@ async def empty_all_positions(
     db_account = await stop_account_for_clear_positions(account_id)
     delete_job(sched, account_id)
     if handle := get_supervisor().processes.get(account_id):
-        get_views().configure(handle, db_account.is_started, "")
+        configure_source(handle, db_account.is_started, "")
 
     request = pb.ClearPositionsRequest(
         execution_id=new_execution_id(), algorithm_json=encode(algorithm) if algorithm else b""

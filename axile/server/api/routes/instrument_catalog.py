@@ -13,10 +13,9 @@ from axile.executor.instrument_catalog_records import EXCHANGES, Instrument
 from axile.executor.tq.market_data import TQMarketDataConfig
 from axile.server import product_rules
 from axile.server.account_runtime import account_pb2 as pb
-from axile.server.account_runtime.catalog import instrument
+from axile.server.account_runtime.catalog import get_catalog, instrument
 from axile.server.account_runtime.supervisor import existing
 from axile.server.account_runtime.transport import AccountRPCError, rpc
-from axile.server.account_runtime.views import get_views
 from axile.server.api.inputs import json_body
 from axile.server.api.routes.account_support import ensure_account_current
 from axile.server.connection_state import AccountConnectionUnavailable
@@ -99,7 +98,7 @@ async def download_instruments(request: Annotated[InstrumentDownload, Depends(js
     rows = list({row.key: row for row in rows if row.has_specs and not row.expired()}.values())
     if not rows:
         raise HTTPException(404, detail="所选品种没有返回有效的在市期货规格")
-    result = await native_call(get_views().catalog.save_signal_specs, rows, request.source)
+    result = await native_call(get_catalog().save_signal_specs, rows, request.source)
     if result is None:
         raise HTTPException(503, detail="合约资料保存失败，请稍后重试")
     received = {str(row.extra.get("ProductID") or "").lower() for row in rows}
@@ -181,7 +180,7 @@ def search_saved_futures(
     """联想已保存的期货，缺少有效品种时提供下载信息。"""
     code = prefix.lower()
     product = PRODUCTS.get(code)
-    rows = get_views().catalog.search_saved_futures(code)
+    rows = get_catalog().search_saved_futures(code)
     if product is not None:
         rows = [row for row in rows if row.symbol.rstrip("0123456789").lower() == code]
     matches = sorted(
@@ -197,19 +196,19 @@ def search_saved_futures(
 @router.get("", response_model=None)
 def catalog_status() -> dict[str, Any]:
     """读取目录状态，不查询柜台。"""
-    return get_views().catalog.status()
+    return get_catalog().status()
 
 
 @router.post("/refresh", status_code=202, response_model=None)
 def refresh_catalog() -> dict[str, Any]:
     """异步启动或复用现有全量任务。"""
-    return get_views().catalog.refresh()
+    return get_catalog().refresh()
 
 
 @router.get("/refresh/{task_id}", response_model=None)
 def refresh_status(task_id: str) -> dict[str, Any]:
     """查询刷新进度，任务只保存在本进程内存中。"""
-    task = get_views().catalog.task(task_id)
+    task = get_catalog().task(task_id)
     if task is None:
         raise HTTPException(status_code=404, detail="合约目录刷新任务不存在")
     return task

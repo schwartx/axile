@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import json
+from functools import cache
 from uuid import uuid4
 
 import grpc
@@ -24,9 +25,15 @@ from axile.server.account_runtime import account_pb2 as pb
 
 def wire(row: Instrument) -> pb.Instrument:
     """保留可选规格和渠道静态扩展。"""
-    data = row.wire()
-    extra = data.pop("extra")
-    return pb.Instrument(**data, extra_json=json.dumps(extra, allow_nan=False).encode())
+    return pb.Instrument(
+        exchange=row.exchange,
+        symbol=row.symbol,
+        kind=row.kind,
+        multiplier=row.multiplier,
+        tick=row.tick,
+        expiry=row.expiry,
+        extra_json=json.dumps(dict(row.extra), allow_nan=False).encode(),
+    )
 
 
 def instrument(row: pb.Instrument) -> Instrument:
@@ -74,9 +81,9 @@ class CatalogProvider:
     async def _exchange(self, demand):
         async with self._serial:
             await asyncio.wait_for(self._connected.wait(), 5)
-            context, ended = self._stream
-            if ended.is_set():
+            if self._stream is None or self._stream[1].is_set():
                 raise CatalogError("合约目录连接已结束")
+            context, ended = self._stream
             demand.source_epoch = self.epoch
             demand.channel = self.channel
             demand.enabled = self.enabled
@@ -84,7 +91,7 @@ class CatalogProvider:
             try:
                 await context.write(demand)
                 reply = await context.read()
-                if reply is grpc.aio.EOF:
+                if not isinstance(reply, pb.CatalogReply):
                     raise CatalogError("合约目录连接已结束")
             except BaseException:
                 ended.set()
@@ -151,15 +158,60 @@ class CatalogProvider:
         return pb.Instruments(rows=[wire(row) for row in rows])
 
 
-async def share_catalog(catalog: InstrumentCatalog, process, priorities) -> None:
-    """主进程保留来源选择、跨账户补齐去重和刷新；流结束立即注销。"""
-    loop = asyncio.get_running_loop()
+_priorities: dict[int, tuple[bool, str]] = {}
+
+
+@cache
+def get_catalog() -> InstrumentCatalog:
+    """主进程所有账户、预热和信号查询共享同一目录。"""
+    return InstrumentCatalog()
+
+
+async def close_catalog():
+    """所有账户进程退出后释放共享目录。"""
+    await asyncio.to_thread(get_catalog().close)
+    get_catalog.cache_clear()
+    _priorities.clear()
+
+
+def configure_source(process, enabled, last_execution):
+    """账户优先级跨重连保留，柜台查询只绑定当前进程和来源代际。"""
+    key = process.binding.account_id
+    recent = max(_priorities.get(key, (False, ""))[1], last_execution.replace(" ", "T"))
+    _priorities[key] = enabled, recent
+    _register(process, enabled, recent)
+
+
+def _register(process, enabled, recent):
+    if process.source:
+        source, channel, epoch = process.source
+        get_catalog().register(
+            source,
+            source_query(process, epoch, asyncio.get_running_loop()),
+            channel=channel,
+            enabled=enabled,
+            last_execution=recent,
+        )
+
+
+async def share_catalog(process):
+    """流失联只重建目录来源，不重发交易 RPC。"""
+    while process.alive():
+        try:
+            await _share(process)
+        except grpc.aio.AioRpcError:
+            pass
+        await asyncio.sleep(0.5)
+
+
+async def _share(process):
+    catalog = get_catalog()
     stream = process.stub.ShareCatalog()
     source = None
     registered = None
     try:
         async for demand in stream:
-            enabled, recent = priorities.get(process.binding.account_id, (demand.enabled, demand.last_execution))
+            enabled, recent = _priorities.get(process.binding.account_id, (demand.enabled, demand.last_execution))
             current = demand.source_epoch, enabled, recent
             if current != registered:
                 if source:
@@ -167,14 +219,7 @@ async def share_catalog(catalog: InstrumentCatalog, process, priorities) -> None
                 registered = current
                 source = f"{process.instance_id}:{demand.source_epoch}" if demand.source_epoch else None
                 process.source = (source, demand.channel, demand.source_epoch) if source else None
-                if source:
-                    catalog.register(
-                        source,
-                        source_query(process, demand.source_epoch, loop),
-                        channel=demand.channel,
-                        enabled=enabled,
-                        last_execution=recent,
-                    )
+                _register(process, enabled, recent)
             reply = pb.CatalogReply()
             if demand.symbols:
                 try:

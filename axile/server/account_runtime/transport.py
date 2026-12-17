@@ -62,7 +62,7 @@ async def confirm_execution(account_id: int, key: str, call: Awaitable[pb.Execut
     return accepted
 
 
-async def rpc(method, request, *, timeout=30):
+async def rpc(method, request, *, timeout: float | None = 30):
     """将只读和管理 RPC 的原生状态转换为已有 HTTP 业务异常，不重试。"""
     try:
         return await method(request, timeout=timeout)
@@ -71,7 +71,9 @@ async def rpc(method, request, *, timeout=30):
             raise TimeoutError(exc.details()) from exc
         error = AccountRPCError(exc)
         if exc.code() == grpc.StatusCode.FAILED_PRECONDITION and not error.reason_code:
-            raise AccountConnectionUnavailable(exc.details(), cause=error, retry_after=error.retry_after) from exc
+            raise AccountConnectionUnavailable(
+                error.execution_error, cause=error, retry_after=error.retry_after
+            ) from exc
         raise error from exc
 
 
@@ -92,19 +94,19 @@ class Authorization(grpc.aio.ServerInterceptor):
     async def intercept_service(self, continuation, handler_call_details):
         """把可处理的准入错误映射到原生状态，SDK 异常原文留在进程内。"""
         supplied = dict(handler_call_details.invocation_metadata).get("authorization", "")
-        if not secrets.compare_digest(self.authorization, supplied):
+        if not isinstance(supplied, str) or not secrets.compare_digest(self.authorization, supplied):
 
             async def reject(request, context):
                 await context.abort(grpc.StatusCode.UNAUTHENTICATED, "账户凭证无效")
 
             return grpc.stream_stream_rpc_method_handler(reject)
         handler = await continuation(handler_call_details)
-        if handler is None or handler.request_streaming or handler.response_streaming:
+        if handler is None or (method := handler.unary_unary) is None:
             return handler
 
         async def invoke(request, context):
             try:
-                return await handler.unary_unary(request, context)
+                return await method(request, context)
             except Exception as exc:
                 details = exception_details(exc)
                 details["retry_after"] = getattr(exc, "retry_after", 0)
@@ -126,4 +128,4 @@ class Authorization(grpc.aio.ServerInterceptor):
                 logger.exception("账户操作失败 method={}", handler_call_details.method)
                 await context.abort(grpc.StatusCode.INTERNAL, "操作未完成，请核对账户状态")
 
-        return handler._replace(unary_unary=invoke)
+        return grpc.unary_unary_rpc_method_handler(invoke, handler.request_deserializer, handler.response_serializer)

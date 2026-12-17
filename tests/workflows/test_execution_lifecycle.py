@@ -2,17 +2,22 @@
 
 import asyncio
 from types import SimpleNamespace
+from typing import cast
 from unittest.mock import AsyncMock
 
 import pytest
 
+from axile.executor.abstract_executor.base import AbstractExecutor
+from axile.server import account_orders
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime import execution
-from axile.server.account_runtime.state import AccountState
+from axile.server.account_runtime.runtime import AccountRuntime
 from axile.server.connection_state import begin_connection_instance
+from axile.server.db.models.account_order import OrderCancelRequest
 from axile.server.execution import receipts
 from axile.server.repositories import get_account_snapshot
 from tests.support._execution_test_support import create_account
+from tests.trading.test_base_executor_symbol_dispatch import _TestExecutor
 
 
 @pytest.fixture
@@ -23,23 +28,38 @@ async def runtime(native_database, monkeypatch):
     monkeypatch.setattr(execution, "_run", AsyncMock())
     binding = begin_connection_instance(account)
     assert binding is not None
-    return SimpleNamespace(
-        account=account,
-        account_id=1,
-        state=AccountState(binding),
-        ready=True,
-        current=AsyncMock(),
-        closing=False,
-        retired=False,
-        admission=asyncio.Lock(),
-        command=None,
-        pending=None,
-        execution=None,
-    )
+    runtime = AccountRuntime(account, binding)
+    executor = _TestExecutor()
+    executor.ledger.error = None
+    runtime.executor = cast(AbstractExecutor, executor)
+    runtime.reconciled = True
+    return runtime
 
 
 def _command(key):
     return pb.ExecuteRequest(execution_id=key, trigger_source="manual")
+
+
+@pytest.mark.anyio
+async def test_manual_cancel_reaches_current_account_once(runtime, monkeypatch):
+    stub = AsyncMock()
+    stub.GetOrders.return_value = pb.Orders(instance_id="one:1")
+    stub.CancelOrder.return_value = pb.Cancellation(state="terminal", command_id="cancel")
+    process = SimpleNamespace(stub=stub, binding=runtime.state.binding)
+    monkeypatch.setattr(account_orders, "existing", lambda _: process)
+    monkeypatch.setattr(account_orders, "_states", {})
+    request = OrderCancelRequest(request_id="cancel", order_id="20261217:1:2:3", symbol="rb2610")
+
+    first, retry = await asyncio.gather(
+        account_orders.cancel_account_order(runtime.account, request),
+        account_orders.cancel_account_order(runtime.account, request),
+    )
+
+    assert first == retry
+    assert first["state"] == "terminal"
+    stub.CancelOrder.assert_awaited_once()
+    sent = stub.CancelOrder.await_args_list[0].args[0]
+    assert (sent.instance_id, sent.command_id) == ("one:1", "cancel")
 
 
 @pytest.mark.anyio

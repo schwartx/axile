@@ -14,9 +14,9 @@ from axile.common.serialization import from_payload
 from axile.common.trade_channel import TradeChannel
 from axile.server._native import _core
 from axile.server.account_runtime import account_pb2 as pb
+from axile.server.account_runtime.catalog import configure_source
 from axile.server.account_runtime.supervisor import get_supervisor
 from axile.server.account_runtime.transport import AccountRPCError, rpc
-from axile.server.account_runtime.views import get_views
 from axile.server.api.routes.account_support import _apply_account_job
 from axile.server.core.scheduler import Scheduler
 from axile.server.db.models.account import AccountSnapshot
@@ -109,6 +109,7 @@ async def _prepare_runtime_target(
     account = target.account
     supervisor = get_supervisor()
     key = account.id
+    assert key is not None
     if account.archived_at is not None or account.trade_channel == SIGNAL_CHANNEL:
         await supervisor.stop(key)
         forget_session(key)
@@ -123,7 +124,7 @@ async def _prepare_runtime_target(
     if not account.is_started and key not in supervisor.processes:
         return "synchronized", None
     handle = await supervisor.get(key)
-    get_views().configure(handle, account.is_started, target.last_execution)
+    configure_source(handle, account.is_started, target.last_execution)
     await rpc(handle.stub.ConfigureReplay, pb.Empty(), timeout=5)
     if not account.is_started or (await rpc(handle.stub.Identify, pb.Empty(), timeout=3)).manually_disconnected:
         return "synchronized", None
