@@ -14,7 +14,6 @@ from axile.executor.models.execution_result import ExecutionStatus
 from axile.executor.order_submission_context import validate_order_submission
 from axile.executor.quota import Quota
 from axile.server._native._trading import LedgerCommandError, Order, StandardInput, Trade
-from axile.server.account_runtime.quota import _finalize_executor
 from tests.conftest import native_store_call
 from tests.support._business_facts_test_support import rows
 from tests.support._execution_test_support import create_account, seed_execution
@@ -80,15 +79,13 @@ def inputs(e, buy=True):
     return StandardInput(channel_type="ctp", account_config=e.account_config, curr_target=targets)
 
 
-def test_portfolio_handoff_survives_request_cleanup_but_cannot_cross_executions():
-    """清掉组合请求时若同时释放账本，正式执行将丢失起始持仓或重新查询柜台。"""
+def test_portfolio_assets_are_reused_only_within_one_execution():
+    """下单复用组合计算时的起始持仓，切换执行后禁止借用上一轮持仓。"""
     owner = channel([assets(500), assets(0)])
     plan = inputs(owner)
     plan = copy_data(plan, update={"require_portfolio_positions": True})
     owner.get_account_assets()
-    _finalize_executor(owner, keep_control=True)
 
-    owner.set_execution_context(execution_id="offline", account_id=1, algorithm="TEST")
     before = to_payload(owner.initial_account_assets(plan), mode="json")
     assert before["positions"][0]["volume"] == 500
     owner.ledger.prepare_execution("next")

@@ -5,9 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 import threading
-from contextlib import contextmanager
 from functools import partial
-from uuid import uuid4
 
 from loguru import logger
 
@@ -24,7 +22,7 @@ from axile.server.account_orders_runtime import order_control_scope, run_order_c
 from axile.server.account_runtime import connection, providers, replay
 from axile.server.account_runtime.catalog import CatalogProvider
 from axile.server.account_runtime.mirror import QuotaStream
-from axile.server.account_runtime.quota import ResidentQuota, _close_executor, _finalize_executor, _prepare_executor
+from axile.server.account_runtime.quota import ResidentQuota, _close_executor
 from axile.server.account_runtime.state import AccountState
 from axile.server.account_runtime.transport import Busy
 from axile.server.connection_state import AccountConnectionUnavailable, connection_config_key
@@ -260,44 +258,18 @@ class AccountRuntime:
             self.state.changed.set()
             return self.state.connection(self)
 
-    def _finish(self, keep_control=False):
-        try:
-            _finalize_executor(self.executor, keep_control=keep_control)
-        except Exception:
-            self.retired = True
-            logger.exception("账户会话提交失败，暂停新请求并保留原交易结果")
-        self.state.loop.call_soon_threadsafe(self.state.changed.set)
-
-    @contextmanager
-    def prepared(self, account, execution_id=None, **options):
-        """借用已恢复的同代执行器，按现有规则打开和提交本地额度会话。"""
+    def read_sync(self, account, query):
+        """已占用账户槽的查询和组合试算共用只读路径。"""
         with connection_observer_scope(self.state.observe):
-            try:
-                with self.resource_lock:
-                    executor = connection.require_ready(self, account)
-                    if execution_id is None:
-                        options.update(context_kind="account_operation", source="account_assets")
-                    _prepare_executor(
-                        account=account, executor=executor, execution_id=execution_id or uuid4().hex, **options
-                    )
-                    if execution_id:
-                        executor.set_progress_observer(partial(self.state.report, execution_id))
-                yield executor
-            finally:
-                with self.resource_lock:
-                    self._finish(
-                        keep_control=bool(execution_id and options.get("trigger_source") == "portfolio_calculation")
-                    )
+            with self.resource_lock:
+                executor = connection.require_ready(self, account)
+            with executor.resident_quota.operation(account, "account_assets"):
+                return query(executor)
 
     async def read(self, query):
         """普通查询与执行互斥，gRPC 取消后仍等同步操作收尾。"""
-
-        def run(account):
-            with self.prepared(account, trigger_source="account_assets") as executor:
-                return query(executor)
-
         async with self.slot:
-            return await bounded(run, await self.current(), seconds=30)
+            return await bounded(self.read_sync, await self.current(), query, seconds=30)
 
     async def order_command(self, account, payload):
         """人工操作可在交易中借用当前 guard，不改变执行上下文。"""

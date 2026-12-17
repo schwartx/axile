@@ -11,12 +11,10 @@ from loguru import logger
 from axile.executor.abstract_executor.base import AbstractExecutor
 from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_iso, clock_now_ms
 from axile.executor.quota import Quota
-from axile.executor.termination import ExecutionTerminationController
 from axile.server._native import _core
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime import providers
 from axile.server.core.db import database_path
-from axile.server.db.models.account import AccountSnapshot
 
 
 class ResidentQuota:
@@ -24,7 +22,7 @@ class ResidentQuota:
 
     def __init__(self, runtime, executor):
         self.runtime = runtime
-        self.port = executor.account_orders
+        self.executor = executor
         self._lock = threading.RLock()
         self._idle = None
         self._users = 0
@@ -44,9 +42,9 @@ class ResidentQuota:
         with self._lock:
             active = providers.active_control(account.id)
             _core.control_open(
-                database_path(), guard, clock_now_ms(), self.port.ledger, active.instance_id if active else None
+                database_path(), guard, clock_now_ms(), self.executor.ledger, active.instance_id if active else None
             )
-            guard.bind(self.port)
+            guard.bind(self.executor.account_orders)
             try:
                 guard.counter_mirror(
                     guard.instance_id,
@@ -67,6 +65,32 @@ class ResidentQuota:
             else:
                 providers.observe_outcomes(guard)
         return guard
+
+    @contextmanager
+    def operation(self, account, source):
+        """连接和查询仅借用额度，不参与交易生命周期。"""
+        with self.runtime.resource_lock:
+            if self.executor.get_control_session() is not None:
+                raise RuntimeError("上一额度会话尚未提交")
+            guard = self.open(account, uuid4().hex, context_kind="account_operation", source=source)
+            self.executor.set_control_session(guard)
+        try:
+            yield
+        finally:
+            with self.runtime.resource_lock:
+                self.finish()
+
+    def finish(self):
+        """调用方持有资源锁。提交失败时保留交易结果，禁止继续复用本实例。"""
+        try:
+            close_session(self.executor.get_control_session())
+        except Exception:
+            self.runtime.retired = True
+            logger.exception("账户会话提交失败，暂停新请求并保留原交易结果")
+        finally:
+            self.executor.set_control_session(None)
+            state = self.runtime.state
+            state.loop.call_soon_threadsafe(state.changed.set)
 
     @contextmanager
     def background(self):
@@ -133,7 +157,7 @@ def _close_executor(executor: AbstractExecutor | None) -> None:
         monitor.close()
     finalize_error = None
     try:
-        _finalize_executor(executor)
+        close_session(executor.get_control_session())
         executor.resident_quota.flush_idle(force=True)
     except Exception as exc:
         finalize_error = exc
@@ -150,72 +174,3 @@ def _close_executor(executor: AbstractExecutor | None) -> None:
         raise
     if finalize_error is not None:
         raise finalize_error
-
-
-def _prepare_executor(
-    *,
-    executor: AbstractExecutor,
-    account: AccountSnapshot,
-    execution_id: str | None,
-    algorithm: str | None = None,
-    trigger_source: str | None = None,
-    termination_controller: ExecutionTerminationController | None = None,
-    context_kind: str = "execution",
-    source: str = "algorithm",
-) -> None:
-    """
-    为当前请求准备执行器的执行上下文与账户控制运行时。
-
-    Parameters
-    ----------
-    executor : object
-        当前请求要执行的执行器实例。
-    account : Account
-        关联账户对象。
-    execution_id : str | None
-        当前执行标识。
-    """
-    if execution_id and context_kind == "execution":
-        executor.ledger.prepare_execution(execution_id)
-    executor.set_execution_context(
-        execution_id=execution_id if context_kind == "execution" else None,
-        account_id=account.id,
-        algorithm=algorithm,
-        trigger_source=trigger_source,
-    )
-
-    guard = executor.get_control_session()
-    if guard is None:
-        guard = executor.resident_quota.open(account, execution_id, context_kind=context_kind, source=source)
-    elif guard.execution_id != execution_id:
-        raise RuntimeError("上一额度会话尚未提交")
-    executor.set_control_session(guard)
-    executor.set_termination_controller(termination_controller or ExecutionTerminationController())
-
-
-def _finalize_executor(executor: AbstractExecutor | None, *, keep_control=False) -> None:
-    """
-    清理执行器上的运行时与账户控制残留状态。
-
-    Parameters
-    ----------
-    executor : object | None
-        当前需要清理的执行器实例；为空时忽略。
-
-    Notes
-    -----
-    账户控制记录必须先落库，再解除本轮绑定，否则这次请求
-    期间累积的 guard 状态会在清理后丢失。
-    """
-    if executor is None:
-        return
-
-    try:
-        if not keep_control:
-            close_session(executor.get_control_session())
-    finally:
-        if not keep_control:
-            executor.set_control_session(None)
-        executor.set_termination_controller(None)
-        executor.set_progress_observer(None)
-        executor.set_execution_context(execution_id=None, account_id=None, algorithm=None, trigger_source=None)

@@ -305,24 +305,31 @@ async def calculate_portfolio(
             output=output,
         )
 
+    def calculate(executor):
+        ctp = cast("CTPExecutor", executor) if str(account.trade_channel) == "ctp" else None
+        reference = ctp.get_valuation_quote if ctp is not None and not execution_id else None
+        context = Context(
+            cast(PortfolioExecutor, executor),
+            settings=settings,
+            reference_quote_reader=reference,
+            use_reference_quotes=reference is not None and not trial,
+            session_closed_symbol=ctp.closed_portfolio_symbol if ctp is not None and execution_id else None,
+        )
+        if execution_id:
+            _ = context.account
+        with capture_python_output(output):
+            target = calculate_portfolio_target(code, context)
+        target.closed_symbols = sorted(context.closed_symbols)
+        target.reference_quotes = context.reference_quotes
+        return target
+
+    if not execution_id:
+        return await bounded(runtime.read_sync, account, calculate, seconds=PORTFOLIO_FUNCTION_TIMEOUT_SECONDS)
+
     def run():
-        with runtime.prepared(account, execution_id, trigger_source="portfolio_calculation") as executor:
-            ctp = cast("CTPExecutor", executor) if str(account.trade_channel) == "ctp" else None
-            reference = ctp.get_valuation_quote if ctp is not None and not execution_id else None
-            context = Context(
-                cast(PortfolioExecutor, executor),
-                settings=settings,
-                reference_quote_reader=reference,
-                use_reference_quotes=reference is not None and not trial,
-                session_closed_symbol=ctp.closed_portfolio_symbol if ctp is not None and execution_id else None,
-            )
-            if execution_id:
-                _ = context.account
-            with capture_python_output(output):
-                target = calculate_portfolio_target(code, context)
-            target.closed_symbols = sorted(context.closed_symbols)
-            target.reference_quotes = context.reference_quotes
-            return target
+        from axile.server.account_runtime.execution import trading_executor
+
+        return calculate(trading_executor(runtime, account, execution_id, trigger_source="portfolio_calculation"))
 
     return await bounded(run, seconds=PORTFOLIO_FUNCTION_TIMEOUT_SECONDS)
 

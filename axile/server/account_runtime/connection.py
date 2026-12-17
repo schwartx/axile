@@ -6,7 +6,6 @@ import math
 import traceback
 from contextlib import contextmanager
 from typing import TYPE_CHECKING
-from uuid import uuid4
 
 from loguru import logger
 
@@ -18,7 +17,6 @@ from axile.executor.connection_progress import (
 )
 from axile.executor.connection_state import ConnectionObservation, ConnectionStatus, connection_observer_scope
 from axile.server.account_runtime import replay
-from axile.server.account_runtime.quota import _prepare_executor
 from axile.server.connection_state import AccountConnectionUnavailable, connection_config_key
 
 if TYPE_CHECKING:
@@ -129,8 +127,6 @@ def connect(runtime: AccountRuntime, force: bool, expected: str):
         except Exception as exc:
             _failed(runtime, exc)
             raise
-        finally:
-            runtime._finish()
         _check_day(runtime, runtime.executor, expected)
 
 
@@ -177,32 +173,25 @@ def _establish(runtime: AccountRuntime, connected: bool):
     assert executor is not None
     runtime.connection_attempted = True
     replay.bind_replay_resources(runtime, runtime.account, executor)
-    _prepare_executor(
-        account=runtime.account,
-        executor=executor,
-        execution_id=uuid4().hex,
-        trigger_source="prepare",
-        context_kind="account_operation",
-        source="connection_prepare",
-    )
-    if not connected and not _connected(executor):
-        if executor.account_config is None:
-            raise RuntimeError("执行器缺少账户配置")
-        executor._initialize_connection(executor.account_config)
-        setattr(executor, "_requires_connection_initialization", False)
-    if not _connected(executor):
-        raise ConnectionError("账户连接初始化结束，但交易通道尚未就绪")
-    revision = getattr(executor, "connection_revision", None)
-    runtime._reconcile(executor)
-    if revision != getattr(executor, "connection_revision", None):
-        raise AccountConnectionUnavailable("核对期间连接已变化，请重新核对")
-    if executor is previous and revision != runtime.reconciled_revision:
-        runtime.generation += 1
-    runtime.reconciled_revision = revision
-    runtime.reconciled = True
-    runtime.disconnected = False
-    runtime.connection_error, runtime.next_connect_at = None, 0
-    _observe(runtime, "ok")
+    with executor.resident_quota.operation(runtime.account, "connection_prepare"):
+        if not connected and not _connected(executor):
+            if executor.account_config is None:
+                raise RuntimeError("执行器缺少账户配置")
+            executor._initialize_connection(executor.account_config)
+            setattr(executor, "_requires_connection_initialization", False)
+        if not _connected(executor):
+            raise ConnectionError("账户连接初始化结束，但交易通道尚未就绪")
+        revision = getattr(executor, "connection_revision", None)
+        runtime._reconcile(executor)
+        if revision != getattr(executor, "connection_revision", None):
+            raise AccountConnectionUnavailable("核对期间连接已变化，请重新核对")
+        if executor is previous and revision != runtime.reconciled_revision:
+            runtime.generation += 1
+        runtime.reconciled_revision = revision
+        runtime.reconciled = True
+        runtime.disconnected = False
+        runtime.connection_error, runtime.next_connect_at = None, 0
+        _observe(runtime, "ok")
 
 
 def disconnect(runtime: AccountRuntime):
