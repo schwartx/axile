@@ -17,7 +17,7 @@ use crate::{asset_ops, audit_ops, business_detail, error::AnalysisError, storage
 
 const PAGE_SIZE: usize = 500;
 const SOURCES: &[(&str, &str)] = &[
-    ("execution_intent", "intent"),
+    ("execution_receipt", "intent"),
     ("executerecord", "record"),
     ("execution_event", "events"),
     ("execution_artifact", "artifacts"),
@@ -535,9 +535,9 @@ fn discover(
     budget: &mut Budget,
 ) -> Result<(), AnalysisError> {
     let account = SqlValue::Integer(integer(&snapshot.account, "id")?);
-    let intents = pages(
+    let receipts = pages(
         connection,
-        "execution_intent",
+        "execution_receipt",
         "account_id=? AND created_at_us<? AND (finished_at_us IS NULL OR finished_at_us>=?)",
         &[
             account.clone(),
@@ -546,7 +546,7 @@ fn discover(
         ],
         budget,
     )?;
-    for row in intents {
+    for row in receipts {
         snapshot.select(
             text(&row, "execution_id")?,
             row["execution_id"].clone(),
@@ -687,7 +687,15 @@ fn load_sources(
                 let item = snapshot
                     .item_mut(text(&row, "execution_id")?)
                     .ok_or_else(|| invalid("context"))?;
-                if *field == "intent" || *field == "record" {
+                if *field == "intent" {
+                    let mut receipt = crate::receipts::project(row);
+                    receipt["payload"] = receipt["legacy_payload"].take();
+                    receipt
+                        .as_object_mut()
+                        .expect("receipt")
+                        .remove("legacy_payload");
+                    item[*field] = receipt;
+                } else if *field == "record" {
                     item[*field] = row;
                 } else {
                     item[*field].as_array_mut().expect("source list").push(row);
@@ -1078,7 +1086,7 @@ mod tests {
         connection
             .execute_batch(
                 "INSERT INTO execution_artifact VALUES(7,'artifact-only');
-             INSERT INTO execution_intent VALUES(7,'execution');
+             INSERT INTO execution_receipt VALUES(7,'execution');
              INSERT INTO account_control_session VALUES(8,'execution');",
             )
             .unwrap();

@@ -24,7 +24,7 @@ from axile.server.account_runtime.views import order_snapshot
 from axile.server.connection_state import connection_config_key
 from axile.server.db.models.account import AccountContext
 from axile.server.db.models.account_order import OrderCancelRequest
-from axile.server.execution.intents import busy
+from axile.server.execution.receipts import busy
 from axile.server.native_store import native_operation
 
 

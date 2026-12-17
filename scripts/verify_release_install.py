@@ -76,7 +76,7 @@ def main() -> None:
     assert callable(_core.ExecutionReplayWriter.append_bytes)
     assert callable(_core.transfer_data)
     assert _core.TRANSFER_PACKAGE_VERSION == 1
-    assert _core.PUBLIC_HEAD == "0048"
+    assert _core.PUBLIC_HEAD == "0049"
     assert _core.ANALYSIS_FACT_SCHEMA == 42
     assert _core.EXECUTION_REPLAY_SCHEMA == 2
     assert callable(_core.instrument_specs_load)
@@ -96,10 +96,10 @@ def main() -> None:
         config.write_text(runtime_config(runtime), encoding="utf-8")
         os.environ["AXILE_CONFIG_TOML"] = str(config)
         _core.migration_upgrade(database, "{}")
-        assert _core.migration_current(database, "{}")["public"] == "0048"
+        assert _core.migration_current(database, "{}")["public"] == "0049"
         _core.migration_downgrade(database, '{"public":"0033"}')
         _core.migration_upgrade(database, "{}")
-        assert _core.migration_current(database, "{}")["public"] == "0048"
+        assert _core.migration_current(database, "{}")["public"] == "0049"
 
         from fastapi.testclient import TestClient
 

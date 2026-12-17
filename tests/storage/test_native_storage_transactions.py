@@ -7,11 +7,11 @@ import pytest
 
 from axile.server._native import _core
 from axile.server.account_runtime import execution
-from axile.server.execution import intents, notification_outbox, supplements
+from axile.server.execution import notification_outbox, receipts, supplements
 from tests.conftest import native_store_call
 from tests.support._business_facts_test_support import rows as _rows
 from tests.support._business_facts_test_support import sql as _sql
-from tests.support._execution_test_support import scheduled_account, seed_intent
+from tests.support._execution_test_support import scheduled_account, seed_execution
 from tests.support._native_read_views import persist_terminal
 from tests.support.sqlite_oracle import online, snapshot
 
@@ -98,7 +98,7 @@ def test_lost_worker_response_preserves_frozen_facts_and_first_terminal(database
 @pytest.mark.parametrize("stage", ["outbox_insert", "group_settlement", "asset_history", "facts_complete"])
 def test_terminal_transition_supplement_and_outbox_are_atomic(database: Path, stage: str) -> None:
     execution_id = "supplement-finish"
-    seed_intent(database, execution_id, _NOW, supplement=True)
+    seed_execution(database, execution_id, _NOW, supplement=True)
     # 迟到的唤醒不能撤销其他回调已认领、即将结算的步骤。
     step_id = _rows(database, "supplement_step")[0]["id"]
     assert not asyncio.run(supplements.cancel_groups_locked(1, "schedule_interrupted", pending_step=step_id))
@@ -117,24 +117,22 @@ def test_terminal_transition_supplement_and_outbox_are_atomic(database: Path, st
     _sql(database, "DROP TRIGGER fail_finish")
     _terminal(database, execution_id)
     assert _rows(database, "business_trade")[0]["trade_volume"] == 2
-    assert _rows(database, "execution_intent")[0]["status"] == "SUCCEEDED"
+    assert _rows(database, "execution_receipt")[0]["outcome"] == "SUCCEEDED"
     assert _rows(database, "supplement_group")[0]["status"] == "completed"
     assert native_store_call(database, "notifications_pending", {}) == [1]
     (event,) = _rows(database, "notification_event")
     assert event["id"] == f"execution:{execution_id}"
     committed = _snapshot(database)
-    later = {"execution_id": execution_id, "status": "FAILED", "finished_at": _LATER, "now": _LATER}
-    native_store_call(database, "intent_finish", later)
+    _terminal(database, execution_id)
     assert _snapshot(database) == committed
 
 
 @pytest.mark.parametrize("interrupted_status", ["RUNNING", "TERMINATING"])
 def test_failed_recovery_terminal_commit_remains_recoverable(database, monkeypatch, interrupted_status):
-    seed_intent(database, "interrupted", _NOW, supplement=True)
+    seed_execution(database, "interrupted", _NOW, supplement=True)
     if interrupted_status == "TERMINATING":
-        _sql(database, "UPDATE execution_intent SET status='TERMINATING'")
-    seed_intent(database, "waiting", _NOW)
-    monkeypatch.setattr(intents, "_wake", lambda _: None)
+        _sql(database, "UPDATE execution_receipt SET cancel_requested_at_us=started_at_us,terminate_mode='graceful'")
+    seed_execution(database, "waiting", _NOW)
     monkeypatch.setattr(notification_outbox, "wake_notifications", lambda _: None)
     _sql(
         database,
@@ -143,24 +141,23 @@ def test_failed_recovery_terminal_commit_remains_recoverable(database, monkeypat
     )
     before = _snapshot(database)
     with pytest.raises(_core.NativeError, match="recovery-terminal"):
-        asyncio.run(execution.recover_intents_on_startup())
+        asyncio.run(execution.recover_executions_on_startup())
     assert _snapshot(database) == before
     _sql(database, "DROP TRIGGER fail_recovery")
-    asyncio.run(execution.recover_intents_on_startup())
-    assert asyncio.run(intents.load_active_intents(1))[1].execution_id == "waiting"
-    assert [row["execution_id"] for row in _rows(database, "executerecord")] == ["interrupted"]
+    asyncio.run(execution.recover_executions_on_startup())
+    assert asyncio.run(receipts.active_slots(1)) == (None, None)
+    assert {row["execution_id"] for row in _rows(database, "executerecord")} == {"interrupted", "waiting"}
     committed = _snapshot(database)
-    asyncio.run(execution.recover_intents_on_startup())
+    asyncio.run(execution.recover_executions_on_startup())
     assert _snapshot(database) == committed
 
 
-def test_recovery_fails_queued_intent_for_deleted_account(database, monkeypatch):
-    from unittest.mock import AsyncMock
-
-    seed_intent(database, "deleted-account", _NOW)
-    monkeypatch.setattr(execution, "get_account_snapshot", AsyncMock(return_value=None))
-    monkeypatch.setattr(intents, "_wake", lambda _: pytest.fail("已删除账户不能唤醒进程"))
-    asyncio.run(execution.recover_intents_on_startup())
-    (intent,) = _rows(database, "execution_intent")
-    assert intent["status"] == "FAILED"
-    assert intent["error"] == "账户不存在"
+def test_stale_process_cannot_start_after_replacement(database):
+    seed_execution(database, "old", _NOW)
+    with pytest.raises(_core.NativeError, match="ACCOUNT_CONFLICT"):
+        native_store_call(
+            database,
+            "execution_started",
+            {"account_id": 1, "execution_id": "old", "instance_id": "stale", "started_at": _NOW},
+        )
+    assert _rows(database, "execution_receipt")[0]["started_at_us"] is None

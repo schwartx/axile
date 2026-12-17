@@ -61,7 +61,7 @@ class AccountView:
         register_session(process.binding, process.alive)
 
     async def _execution(self, progress):
-        from axile.server.execution.intents import sync_account_live
+        from axile.server.execution.receipts import sync_account_live
 
         previous = self.execution
         self.execution = progress

@@ -92,7 +92,7 @@ class ExecutionLiveHub:
         pending_execution_id: str | None,
         pending_kind: str | None,
     ) -> None:
-        """由 intent 层推送账户 headline + pending（入队当下即可被 SSE 看见）."""
+        """发布账户 headline + pending（入队当下即可被 SSE 看见）."""
         with self._lock:
             cur = self._progress.get(account_id)
             keep_phase = (

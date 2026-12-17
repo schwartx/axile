@@ -31,7 +31,7 @@ class QuotaStream:
         self._retry = []
 
     async def wait_ready(self):
-        """主服务完成身份核验并建立确认流后才启动意图消费。"""
+        """主服务完成身份核验并建立确认流后才启动交易。"""
         await self._connected.wait()
 
     async def serve(self, context):

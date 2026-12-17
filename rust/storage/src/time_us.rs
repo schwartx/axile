@@ -87,7 +87,7 @@ pub(crate) fn columns(table: &str) -> &'static [Column] {
         "execution_event" => {
             cols!("ts_local_created"=>"ts_local_created_us":Iso,"ts_exchange"=>"ts_exchange_us":Iso,"ts_persisted"=>"ts_persisted_us":Iso)
         }
-        "execution_intent" => {
+        "execution_intent" | "execution_receipt" => {
             cols!("created_at"=>"created_at_us":Iso,"started_at"=>"started_at_us":Iso,"finished_at"=>"finished_at_us":Iso,"cancel_requested_at"=>"cancel_requested_at_us":Iso)
         }
         "notification_event" => {

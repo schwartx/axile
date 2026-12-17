@@ -133,8 +133,8 @@ def schedule_step(step: dict[str, Any]) -> None:
 
 
 async def fire_step(step_id: str) -> None:
-    """日历在事务外判断，关联 intent 时原子校验步骤仍然有效。"""
-    from axile.server.execution.intents import submit_intent
+    """日历在事务外判断，关联执行 时原子校验步骤仍然有效。"""
+    from axile.server.account_runtime.submit import submit
 
     snapshot = await native_operation(
         "supplement_step", {"step_id": step_id, "now": clock_now(tz=SCHEDULER_TIMEZONE).isoformat()}
@@ -156,11 +156,11 @@ async def fire_step(step_id: str) -> None:
         return
 
     try:
-        result = await submit_intent(
+        result = await submit(
             account_id,
             ExecutionKind.REBALANCE,
             "scheduler",
-            payload={"supplement_step_id": step_id},
+            supplement_step_id=step_id,
             on_conflict="skip",
         )
     except SupplementNotRunnable:
@@ -211,8 +211,8 @@ async def cancel_groups_locked(account_id: int, reason: str, *, pending_step: st
 
 async def _after_cancel(account_id: int) -> None:
     """持久化提交成功后才允许消费通知与更新执行投影。"""
-    from axile.server.execution.intents import sync_account_live
     from axile.server.execution.notification_outbox import wake_notifications
+    from axile.server.execution.receipts import sync_account_live
 
     await sync_account_live(account_id)
     wake_notifications(account_id)

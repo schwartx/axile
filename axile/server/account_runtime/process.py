@@ -41,7 +41,7 @@ async def _serve(account_id, handshake, output, lost):
 
     from axile.executor.algorithms.utils.clock import clock_now_ms
     from axile.server.account_runtime.account_pb2_grpc import add_AccountServiceServicer_to_server
-    from axile.server.account_runtime.execution import consume, recover_interrupted, terminate
+    from axile.server.account_runtime.execution import recover_interrupted, terminate
     from axile.server.account_runtime.runtime import AccountRuntime
     from axile.server.account_runtime.service import AccountService
     from axile.server.account_runtime.transport import OPTIONS, Authorization
@@ -81,7 +81,6 @@ async def _serve(account_id, handshake, output, lost):
             output.close()
             tasks = [
                 asyncio.create_task(runtime.maintain()),
-                asyncio.create_task(consume(runtime)),
                 asyncio.create_task(runtime.state.publish(runtime)),
                 asyncio.create_task(service.shutdown.wait()),
                 asyncio.create_task(lost.wait()),

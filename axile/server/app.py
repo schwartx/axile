@@ -21,7 +21,7 @@ from axile.common.config import API_V1_STR, PROJECT_NAME, is_configured, setting
 from axile.executor.algorithms.core.base import list_algorithms_metadata
 from axile.executor.algorithms.core.loader import load_algorithm_modules
 from axile.server.account_runtime import account_services
-from axile.server.account_runtime.execution import recover_intents_on_startup
+from axile.server.account_runtime.execution import recover_executions_on_startup
 from axile.server.algorithm_discovery import discover_directory
 from axile.server.api.main import api_router
 from axile.server.compression import CompressionMiddleware
@@ -287,7 +287,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 
                 await time_check_service.start(first_run=settings.time_check_first_run)
                 await recover_supplements()
-                await recover_intents_on_startup()
+                await recover_executions_on_startup()
             finally:
                 notification_outbox.recovering = False
             await notification_outbox.recover_notifications()

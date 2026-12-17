@@ -168,7 +168,7 @@ def _write_execution(writer: _Writer, item: ExecutionEvidence) -> dict[str, Any]
         item.asset_observations,
         source="business_asset_snapshot; business_asset_position; canonical_business_facts_assembled_view",
     )
-    writer.json(f"{prefix}/intent.json", item.intent, source="execution_intent")
+    writer.json(f"{prefix}/intent.json", item.intent, source="execution_receipt")
     writer.json(
         f"{prefix}/record.json",
         item.record,

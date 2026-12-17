@@ -111,40 +111,39 @@ fn facts_row(
 pub fn persist_execution_state(path: &str, request: &Value) -> Result<Value, AnalysisError> {
     let connection = crate::storage_connection::open_writer(Path::new(path), false)
         .map_err(execution_write_error)?;
-    crate::writer_scope::immediate(&connection, || {
-        let record = persist_execute_record_in(&connection, request)?;
-        if request["stage_only"] == true {
-            return Ok(record);
-        }
-        finalize_staged_result(&connection, &record, request)?;
-        let record = Value::Object(record_row(&connection, record["id"].as_i64().unwrap())?);
-        if let Some(execution_id) = record["execution_id"].as_str() {
-            let status = record["task_status"]
-                .as_str()
-                .unwrap_or(if record["is_success"] == 1 {
-                    "SUCCEEDED"
-                } else {
-                    "FAILED"
-                });
-            let finished = record["termination_finished_at"]
-                .as_str()
-                .or(record["created_at"].as_str());
-            crate::intents::finish_in_connection(
-                &connection,
-                &json!({
-                    "execution_id": execution_id, "account_id": record["account_id"],
-                    "status": status, "error": record["display_error"], "finished_at": finished, "now": finished,
-                    "server_notification": request["raw_result"]["server_notification_context"].is_object()
-                        || request["raw_result"]["extra"]["server_notification_context"].is_object(),
-                }),
-            )?;
-        }
-        crate::execution_reads::record_status(
-            &connection,
-            record.as_object().expect("persisted record"),
-        )
-    })
-    .map_err(execution_write_error)
+    crate::writer_scope::immediate(&connection, || persist_in(&connection, request))
+        .map_err(execution_write_error)
+}
+
+pub(crate) fn persist_in(connection: &Connection, request: &Value) -> Result<Value, AnalysisError> {
+    let record = persist_execute_record_in(connection, request)?;
+    if request["stage_only"] == true {
+        return Ok(record);
+    }
+    finalize_staged_result(connection, &record, request)?;
+    let record = Value::Object(record_row(connection, record["id"].as_i64().unwrap())?);
+    if let Some(execution_id) = record["execution_id"].as_str() {
+        let status = record["task_status"]
+            .as_str()
+            .unwrap_or(if record["is_success"] == 1 {
+                "SUCCEEDED"
+            } else {
+                "FAILED"
+            });
+        let finished = record["termination_finished_at"]
+            .as_str()
+            .or(record["created_at"].as_str());
+        crate::receipts::finish(
+            connection,
+            &json!({
+                "execution_id": execution_id, "account_id": record["account_id"],
+                "status": status, "error": record["display_error"], "finished_at": finished, "now": finished,
+                "server_notification": request["raw_result"]["server_notification_context"].is_object()
+                    || request["raw_result"]["extra"]["server_notification_context"].is_object(),
+            }),
+        )?;
+    }
+    crate::execution_reads::record_status(connection, record.as_object().expect("persisted record"))
 }
 
 fn execution_write_error(mut error: AnalysisError) -> AnalysisError {

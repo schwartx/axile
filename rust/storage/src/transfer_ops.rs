@@ -27,7 +27,7 @@ fn tables(c: &Connection, schema: &str) -> Result<Vec<String>, AnalysisError> {
 }
 fn busy(c: &Connection) -> Result<bool, AnalysisError> {
     c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM execution_intent WHERE finished_at_us IS NULL) OR EXISTS(SELECT 1 FROM supplement_group WHERE status IN ('active','cancelling'))",
+        "SELECT EXISTS(SELECT 1 FROM execution_receipt WHERE outcome IS NULL) OR EXISTS(SELECT 1 FROM supplement_group WHERE status IN ('active','cancelling'))",
         [],
         |row| row.get(0),
     )
@@ -142,8 +142,8 @@ fn export_snapshot(path: &str, request: &Value) -> Result<Value, AnalysisError> 
         .as_i64()
         .ok_or_else(|| err("缺少截止时间"))?;
     // 删除只发生于独立快照，运行中的源数据库不受影响。
-    c.execute("DELETE FROM executerecord WHERE created_at_us<?1 OR created_at_us>=?2 OR execution_id IN (SELECT execution_id FROM execution_intent WHERE finished_at_us IS NULL)",params![start,end]).map_err(err)?;
-    c.execute("DELETE FROM execution_intent WHERE finished_at_us IS NULL OR created_at_us<?1 OR created_at_us>=?2",params![start,end]).map_err(err)?;
+    c.execute("DELETE FROM executerecord WHERE created_at_us<?1 OR created_at_us>=?2 OR execution_id IN (SELECT execution_id FROM execution_receipt WHERE outcome IS NULL)",params![start,end]).map_err(err)?;
+    c.execute("DELETE FROM execution_receipt WHERE outcome IS NULL OR created_at_us<?1 OR created_at_us>=?2",params![start,end]).map_err(err)?;
     c.execute(
         "DELETE FROM supplement_group WHERE status IN ('active','cancelling')",
         [],
@@ -431,13 +431,13 @@ fn prune_history(path: &str, request: &Value) -> Result<Value, AnalysisError> {
                 continue;
             }
         }
-        let count=c.execute("DELETE FROM executerecord WHERE execution_id=?1 AND id<(SELECT MAX(id) FROM executerecord) AND created_at_us<?2 AND NOT EXISTS(SELECT 1 FROM execution_intent WHERE execution_id=?1 AND finished_at_us IS NULL)",params![id,cutoff]).map_err(err)?;
+        let count=c.execute("DELETE FROM executerecord WHERE execution_id=?1 AND id<(SELECT MAX(id) FROM executerecord) AND created_at_us<?2 AND NOT EXISTS(SELECT 1 FROM execution_receipt WHERE execution_id=?1 AND outcome IS NULL)",params![id,cutoff]).map_err(err)?;
         if count > 0 {
             for table in [
                 "order_recovery",
                 "execution_event",
                 "execution_artifact",
-                "execution_intent",
+                "execution_receipt",
             ] {
                 c.execute(
                     &format!(

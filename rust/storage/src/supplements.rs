@@ -1,4 +1,4 @@
-//! 补发需求、intent 关联与通知在业务事务内一起持久化。
+//! 补发需求、receipt 关联与通知在业务事务内一起持久化。
 
 use std::path::Path;
 
@@ -59,21 +59,6 @@ fn load(
             .next()
             .map(Value::Object),
     )
-}
-
-fn intent(connection: &Connection, execution_id: &str) -> Result<Option<Value>, AnalysisError> {
-    let mut value = load(
-        connection,
-        "execution_intent",
-        "execution_id",
-        &json!(execution_id),
-    )?;
-    if let Some(payload) = value.as_mut().and_then(|row| row.get_mut("payload")) {
-        if let Some(encoded) = payload.as_str() {
-            *payload = serde_json::from_str(encoded).map_err(|error| invalid(error.to_string()))?;
-        }
-    }
-    Ok(value)
 }
 
 fn write(
@@ -393,44 +378,15 @@ pub fn has_execution_steps(path: &str, request: &Value) -> Result<Value, Analysi
     })
 }
 
-pub fn execution_requests(path: &str, request: &Value) -> Result<Value, AnalysisError> {
-    read(path, |connection| {
-        let execution_id = text(request, "execution_id")?;
-        let steps = linked_steps(connection, execution_id)?;
-        let row = intent(connection, execution_id)?;
-        let account = row
-            .as_ref()
-            .map(|row| account_schedule(connection, integer(row, "account_id")?))
-            .transpose()?
-            .flatten();
-        Ok(
-            json!({"steps":steps,"channel":account.as_ref().map(|account| &account["trade_channel"]),"channel_options":account.as_ref().map(|account| &account["schedule"]["channel_options"])}),
-        )
-    })
-}
-
 pub(crate) fn attach_step(
     connection: &Connection,
     execution_id: &str,
     step_id: Option<&str>,
     request: &Value,
 ) -> Result<(), AnalysisError> {
-    let row = intent(connection, execution_id)?
-        .ok_or_else(|| invalid("execution intent does not exist"))?;
+    let row = crate::receipts::get(connection, execution_id)?
+        .ok_or_else(|| invalid("execution receipt does not exist"))?;
     let Some(step_id) = step_id else {
-        if row["kind"] == "rebalance" {
-            let mut payload = row["payload"].clone();
-            payload
-                .as_object_mut()
-                .ok_or_else(|| invalid("intent payload must be an object"))?
-                .insert("independent_request".into(), json!(true));
-            connection
-                .execute(
-                    "UPDATE execution_intent SET payload=?2 WHERE execution_id=?1",
-                    params![execution_id, payload.to_string()],
-                )
-                .map_err(database)?;
-        }
         return Ok(());
     };
     let group = match load(connection, "supplement_step", "id", &json!(step_id))? {
@@ -439,7 +395,7 @@ pub(crate) fn attach_step(
     }
     .ok_or_else(|| AnalysisError::new("SUPPLEMENT_NOT_RUNNABLE", "补发需求已取消或过期"))?;
     if group["account_id"] != row["account_id"] {
-        return Err(invalid("supplement and intent accounts differ"));
+        return Err(invalid("supplement and receipt accounts differ"));
     }
     connection
         .execute(
@@ -450,7 +406,7 @@ pub(crate) fn attach_step(
     Ok(())
 }
 
-fn revoke_cancelled_intents(
+fn revoke_cancelled_receipts(
     connection: &Connection,
     account_id: i64,
     reason: &str,
@@ -458,19 +414,19 @@ fn revoke_cancelled_intents(
 ) -> Result<(), AnalysisError> {
     let queued = rows(
         connection,
-        "SELECT * FROM execution_intent WHERE account_id=?1 AND status='QUEUED'",
+        "SELECT * FROM execution_receipt WHERE account_id=?1 AND started_at_us IS NULL AND outcome IS NULL",
         [account_id],
-        "execution_intent",
+        "execution_receipt",
     )?;
     for row in queued {
         let execution_id = text(&row, "execution_id")?;
-        let row = intent(connection, execution_id)?.unwrap();
-        if truthy(&row["payload"]["independent_request"]) {
+        let row = crate::receipts::get(connection, execution_id)?.unwrap();
+        if truthy(&row["independent_request"]) {
             continue;
         }
         let steps = linked_steps(connection, execution_id)?;
         if !steps.is_empty() && steps.iter().all(|step| step["status"] == "cancelled") {
-            connection.execute("UPDATE execution_intent SET status='TERMINATED',finished_at_us=?2,cancel_requested_at_us=?2,cancel_reason=?3 WHERE execution_id=?1 AND status='QUEUED'",params![execution_id,moment(now)?,reason]).map_err(database)?;
+            connection.execute("UPDATE execution_receipt SET outcome='TERMINATED',finished_at_us=?2,cancel_requested_at_us=?2,cancel_reason=?3 WHERE execution_id=?1 AND started_at_us IS NULL AND outcome IS NULL",params![execution_id,moment(now)?,reason]).map_err(database)?;
         }
     }
     Ok(())
@@ -550,9 +506,9 @@ pub(crate) fn cancel_groups_in_connection(
     for group in &groups {
         let id = text(group, "id")?;
         connection.execute("UPDATE supplement_group SET status='cancelling',end_reason=?2,cancel_requested_at_us=?3 WHERE id=?1",params![id,reason,moment(now)?]).map_err(database)?;
-        connection.execute("UPDATE supplement_step SET status='cancelled' WHERE group_id=?1 AND (status='pending' OR (status='queued' AND EXISTS (SELECT 1 FROM execution_intent i WHERE i.execution_id=supplement_step.execution_id AND i.status='QUEUED')))",[id]).map_err(database)?;
+        connection.execute("UPDATE supplement_step SET status='cancelled' WHERE group_id=?1 AND (status='pending' OR (status='queued' AND EXISTS (SELECT 1 FROM execution_receipt i WHERE i.execution_id=supplement_step.execution_id AND i.started_at_us IS NULL AND i.outcome IS NULL)))",[id]).map_err(database)?;
     }
-    revoke_cancelled_intents(connection, account_id, reason, now)?;
+    revoke_cancelled_receipts(connection, account_id, reason, now)?;
     settle_groups(connection, account_id, now)?;
     Ok(!groups.is_empty())
 }
@@ -579,52 +535,50 @@ pub fn cancel_groups(path: &str, request: &Value) -> Result<Value, AnalysisError
     })
 }
 
-pub fn validate_requests(path: &str, request: &Value) -> Result<Value, AnalysisError> {
-    write(path, |connection| {
-        let execution_id = text(request, "execution_id")?;
-        let steps = linked_steps(connection, execution_id)?;
-        if steps.is_empty() {
-            return Ok(json!({"valid":true,"account_id":null}));
+pub(crate) fn validate_on(connection: &Connection, request: &Value) -> Result<bool, AnalysisError> {
+    let execution_id = text(request, "execution_id")?;
+    let steps = linked_steps(connection, execution_id)?;
+    if steps.is_empty() {
+        return Ok(true);
+    }
+    let row = crate::receipts::get(connection, execution_id)?
+        .ok_or_else(|| invalid("execution receipt does not exist"))?;
+    let account_id = integer(&row, "account_id")?;
+    let mut valid = truthy(&row["independent_request"]);
+    let mut invalid_groups = Vec::new();
+    for step in steps {
+        let current = step["status"] != "cancelled"
+            && runnable_group(connection, &step, request, false)?.is_some();
+        valid |= current;
+        connection
+            .execute(
+                "UPDATE supplement_step SET status=?2 WHERE id=?1",
+                params![
+                    text(&step, "id")?,
+                    if current { "queued" } else { "cancelled" }
+                ],
+            )
+            .map_err(database)?;
+        if !current {
+            invalid_groups.push(text(&step, "group_id")?.to_owned())
         }
-        let row = intent(connection, execution_id)?
-            .ok_or_else(|| invalid("execution intent does not exist"))?;
-        let account_id = integer(&row, "account_id")?;
-        let mut valid = truthy(&row["payload"]["independent_request"]);
-        let mut invalid_groups = Vec::new();
-        for step in steps {
-            let current = step["status"] != "cancelled"
-                && runnable_group(connection, &step, request, false)?.is_some();
-            valid |= current;
-            connection
-                .execute(
-                    "UPDATE supplement_step SET status=?2 WHERE id=?1",
-                    params![
-                        text(&step, "id")?,
-                        if current { "queued" } else { "cancelled" }
-                    ],
-                )
-                .map_err(database)?;
-            if !current {
-                invalid_groups.push(text(&step, "group_id")?.to_owned())
-            }
-        }
-        for group_id in invalid_groups {
-            cancel_groups_in_connection(
-                connection,
-                account_id,
-                "schedule_interrupted",
-                Some(&group_id),
-                text(request, "now")?,
-            )?;
-        }
-        Ok(json!({"valid":valid,"account_id":account_id}))
-    })
+    }
+    for group_id in invalid_groups {
+        cancel_groups_in_connection(
+            connection,
+            account_id,
+            "schedule_interrupted",
+            Some(&group_id),
+            text(request, "now")?,
+        )?;
+    }
+    Ok(valid)
 }
 
 fn unstarted(connection: &Connection, step: &Value) -> Result<bool, AnalysisError> {
     let row = step["execution_id"]
         .as_str()
-        .map(|id| intent(connection, id))
+        .map(|id| crate::receipts::get(connection, id))
         .transpose()?
         .flatten();
     Ok(row.as_ref().map_or(true, |row| row["status"] == "QUEUED"))
@@ -687,7 +641,7 @@ fn recover_in_connection(connection: &Connection, request: &Value) -> Result<Val
             accounts.push(account_id)
         }
         let group_id = text(&group, "id")?;
-        // 信号步骤没有交易 intent，重启后已认领的旧计算无法继续。
+        // 信号步骤没有交易 receipt，重启后已认领的旧计算无法继续。
         connection.execute(
             "UPDATE supplement_step SET status='cancelled' WHERE group_id=?1 AND status='running' AND execution_id IS NULL",
             [group_id],
@@ -712,7 +666,7 @@ fn recover_in_connection(connection: &Connection, request: &Value) -> Result<Val
                     .map_err(database)?;
             }
         }
-        revoke_cancelled_intents(connection, account_id, "schedule_interrupted", now)?;
+        revoke_cancelled_receipts(connection, account_id, "schedule_interrupted", now)?;
         if group["status"] == "active"
             && (last_missed || moment(text(&group, "expires_at")?)? <= moment(now)?)
         {
@@ -815,7 +769,7 @@ fn enqueue_execution_finished(
     }
     if let Some(event) = existing {
         if event["account_id"] != row["account_id"] || event["event_type"] != "execution.finished" {
-            return Err(invalid("notification and intent identities differ"));
+            return Err(invalid("notification and receipt identities differ"));
         }
         return Ok((Some(event), session_closed));
     }

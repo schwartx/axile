@@ -1,48 +1,68 @@
-"""执行生命周期重构后的回归测试。"""
+"""账户进程直接受理命令的幂等与互斥。"""
 
-from __future__ import annotations
-
+import asyncio
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
-from axile.domain.execution import (
-    ExecutionKind,
-    ExecutionTaskStatus,
-)
-from axile.server.account_runtime.execution import run_queued_execution
-from axile.server.execution import intents
+from axile.server.account_runtime import account_pb2 as pb
+from axile.server.account_runtime import execution
+from axile.server.account_runtime.state import AccountState
+from axile.server.connection_state import begin_connection_instance
+from axile.server.execution import receipts
+from axile.server.repositories import get_account_snapshot
 from tests.support._execution_test_support import create_account
 
 
-@pytest.fixture(autouse=True)
-def account(native_database, monkeypatch):
+@pytest.fixture
+async def runtime(native_database, monkeypatch):
     monkeypatch.setattr("axile.server.core.db.database_path", lambda: str(native_database))
-    monkeypatch.setattr(intents, "_wake", lambda _: None)
     create_account(native_database, portfolio_id=None)
+    account = await get_account_snapshot(1)
+    monkeypatch.setattr(execution, "_run", AsyncMock())
+    binding = begin_connection_instance(account)
+    assert binding is not None
+    return SimpleNamespace(
+        account=account,
+        account_id=1,
+        state=AccountState(binding),
+        ready=True,
+        current=AsyncMock(),
+        closing=False,
+        retired=False,
+        admission=asyncio.Lock(),
+        command=None,
+        pending=None,
+        execution=None,
+    )
+
+
+def _command(key):
+    return pb.ExecuteRequest(execution_id=key, trigger_source="manual")
 
 
 @pytest.mark.anyio
-async def test_coalesces_rebalances_while_execution_is_running():
-    first = await intents.submit_intent(1, ExecutionKind.REBALANCE, "manual")
-    await intents.promote_intent_to_running(first.execution_id, 1)
-    second = await intents.submit_intent(1, ExecutionKind.REBALANCE, "manual")
-    duplicate = await intents.submit_intent(1, ExecutionKind.REBALANCE, "manual")
-    assert second.outcome == "created" and duplicate.outcome == "coalesced"
-    assert first.execution_id != second.execution_id == duplicate.execution_id
-    assert (await intents.get_intent(first.execution_id)).status == ExecutionTaskStatus.RUNNING
-    assert (await intents.get_intent(second.execution_id)).status == ExecutionTaskStatus.QUEUED
+async def test_coalesces_rebalances_while_execution_is_running(runtime):
+    await execution.accept(runtime, _command("first"))
+    await execution.begin(runtime, "first")
+    second = await execution.accept(runtime, _command("second"))
+    duplicate = await execution.accept(runtime, _command("duplicate"))
+    assert duplicate.outcome == pb.ExecutionAccepted.COALESCED
+    assert runtime.pending.execution_id == duplicate.execution_id == second.execution_id
+    alias = await receipts.receipt("duplicate", 1)
+    assert alias is not None
+    assert alias.execution_id == "second"
 
 
 @pytest.mark.anyio
-async def test_run_execution_task_skips_terminal_intent(monkeypatch):
-    """重启后重复派发旧任务不能再执行一次交易。"""
-    from axile.server.execution import rebalance
-
-    key = (await intents.submit_intent(1, ExecutionKind.REBALANCE, "manual")).execution_id
-    queued = await intents.get_intent(key)
-    assert await intents.cas_intent_status(key, ExecutionTaskStatus.QUEUED, ExecutionTaskStatus.TERMINATED)
-    runner = AsyncMock()
-    monkeypatch.setattr(rebalance, "_run_account_rebalance", runner)
-    await run_queued_execution(queued, AsyncMock())
-    runner.assert_not_awaited()
+async def test_replaced_command_cannot_restart(runtime):
+    await execution.accept(runtime, _command("first"))
+    await execution.accept(runtime, pb.ClearPositionsRequest(execution_id="clear"))
+    with pytest.raises(execution.CancelledBeforeStart):
+        await execution.begin(runtime, "first")
+    await execution.accept(runtime, _command("first"))
+    assert runtime.pending.execution_id == "clear"
+    original = await receipts.receipt("first")
+    assert original is not None
+    assert original.status.value == "TERMINATED"

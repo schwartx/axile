@@ -931,7 +931,7 @@ pub fn account_archive(path: &str, request: &Value) -> Result<Value, AnalysisErr
         }
         if archive {
             let busy: bool = connection.query_row(
-                "SELECT EXISTS(SELECT 1 FROM execution_intent WHERE account_id=?1 AND status IN ('QUEUED','RUNNING','TERMINATING'))
+                "SELECT EXISTS(SELECT 1 FROM execution_receipt WHERE account_id=?1 AND outcome IS NULL)
                  OR EXISTS(SELECT 1 FROM supplement_group WHERE account_id=?1 AND status IN ('active','cancelling'))",
                 [account_id], |row| row.get(0),
             ).map_err(sql)?;

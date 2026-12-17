@@ -112,9 +112,9 @@ async def execute_scheduled_rebalance(account_id: int, scheduled_at: str | None 
         return
 
     from axile.domain.execution import ExecutionKind
-    from axile.server.execution.intents import submit_intent
+    from axile.server.account_runtime.submit import submit
 
-    result = await submit_intent(
+    result = await submit(
         account_id,
         ExecutionKind.REBALANCE,
         "scheduler",

@@ -61,14 +61,14 @@ class AccountState(ConnectionCollector):
             record_connection_observation(self.binding, self._sequence, observation, history=self._history())
         self.loop.call_soon_threadsafe(self.changed.set)
 
-    def begin(self, intent):
+    def begin(self, execution_id, kind):
         """新的执行拥有独立的阶段身份。"""
         self.progress = pb.Progress(
-            execution_id=intent.execution_id,
+            execution_id=execution_id,
             phase="triggered",
             changed_at=now_str(),
-            status=intent.status.value,
-            kind=intent.kind.value,
+            status="QUEUED",
+            kind=kind.value,
         )
         self.changed.set()
 

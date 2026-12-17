@@ -482,10 +482,10 @@ async def trade(
         notification_snapshot = {**(notification_snapshot or {}), "last_target": last_target}
     gm_session = None
     if execution_id and str(account.trade_channel) == "gm":
-        from axile.server.execution.intents import get_intent
+        import json
 
-        intent = await get_intent(execution_id)
-        gm_session = intent.payload.get("gm_session") if intent else None
+        if runtime.command and runtime.command.session_json:
+            gm_session = json.loads(runtime.command.session_json)
     is_supplement_step = bool(
         execution_id
         and account.supplement
@@ -520,11 +520,11 @@ async def trade(
         "weight_precision": account.weight_precision,
     }
     if execution_id is not None:
-        from axile.server.execution.intents import promote_intent_to_running
+        from axile.server.account_runtime.execution import begin
 
-        await promote_intent_to_running(
+        await begin(
+            runtime,
             execution_id,
-            cast("int", account.id),
             algorithm=resolve_execution_algorithm_name(account, ExecutionKind.REBALANCE),
         )
     try:

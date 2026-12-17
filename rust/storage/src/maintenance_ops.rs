@@ -86,7 +86,7 @@ pub fn replay_observe(path: &str, request: &Value) -> Result<Value, AnalysisErro
     let account = account_id(request)?;
     crate::with_read_snapshot(Path::new(path), |connection| {
         let intent: Option<(i64, String)> = connection.query_row(
-            "SELECT id,status FROM execution_intent WHERE account_id=?1 ORDER BY id DESC LIMIT 1",
+            "SELECT id,coalesce(outcome,'RUNNING') FROM execution_receipt WHERE account_id=?1 ORDER BY id DESC LIMIT 1",
             [account], |row| Ok((row.get(0)?,row.get(1)?))).optional().map_err(sql)?;
         let skip: Option<(i64, String)> = connection.query_row(
             "SELECT id,reason_code FROM schedule_skip WHERE account_id=?1 ORDER BY id DESC LIMIT 1",

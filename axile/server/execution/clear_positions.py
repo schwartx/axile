@@ -1,6 +1,6 @@
 """清仓执行场景."""
 
-from typing import Any, cast
+from typing import Any
 
 import loguru
 
@@ -82,9 +82,9 @@ async def _run_clear_positions(
             empty_kwargs["server_notification"] = True
         execution_input = sanitize_execution_input(empty_kwargs)
         if execution_id:
-            from axile.server.execution.intents import promote_intent_to_running
+            from axile.server.account_runtime.execution import begin
 
-            await promote_intent_to_running(execution_id, cast("int", account.id))
+            await begin(runtime, execution_id)
         try:
             output, _ = await execute(
                 runtime,

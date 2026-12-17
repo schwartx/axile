@@ -12,7 +12,7 @@ from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime import replay
 from axile.server.account_runtime.account_pb2_grpc import AccountServiceServicer
 from axile.server.account_runtime.catalog import wire
-from axile.server.account_runtime.execution import terminate
+from axile.server.account_runtime.execution import accept, terminate
 from axile.server.account_runtime.runtime import AccountRuntime
 from axile.server.account_runtime.state import encode, orders_message
 from axile.server.account_runtime.trading import calculate_portfolio
@@ -34,7 +34,7 @@ class AccountService(AccountServiceServicer):
         """返回版本、账户、连接实例和配置身份。"""
         binding = self.runtime.state.binding
         return pb.Identity(
-            protocol=3,
+            protocol=4,
             account_id=binding.account_id,
             instance_id=binding.instance_id,
             config_key=binding.config_key,
@@ -51,16 +51,29 @@ class AccountService(AccountServiceServicer):
 
     async def Shutdown(self, request, context):
         """已受理执行保有槽位，不能直接销毁。"""
-        if self.runtime.execution or self.runtime.slot.locked():
+        if self.runtime.execution or self.runtime.slot.locked() or self.runtime.admission.locked():
             raise Busy("账户正在执行操作")
         self.runtime.closing = True
         context.add_done_callback(lambda _: self.shutdown.set())
         return pb.Empty()
 
-    async def Wake(self, request, context):
-        """唤醒账户自有的消费循环，不传递也不等待执行任务。"""
-        self.runtime.wakeup.set()
-        return pb.Empty()
+    async def Execute(self, request, context):
+        """调仓受理与执行任务分离。"""
+        return await asyncio.shield(accept(self.runtime, request))
+
+    async def ClearPositions(self, request, context):
+        """清仓与调仓共用账户准入。"""
+        return await asyncio.shield(accept(self.runtime, request))
+
+    async def GetExecution(self, request, context):
+        """仅返回当前账户已受理的执行。"""
+        from axile.server.execution.receipts import receipt
+
+        async with self.runtime.admission:
+            row = await receipt(request.execution_id, self.runtime.account_id)
+        if not row or row.account_id != self.runtime.account_id:
+            raise LookupError("未受理该执行")
+        return pb.ExecutionStatus(execution_id=row.execution_id, status=row.status.value, kind=row.kind.value)
 
     async def Terminate(self, request, context):
         """明确终止一笔或账户全部执行。"""

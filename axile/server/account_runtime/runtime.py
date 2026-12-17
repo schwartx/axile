@@ -73,7 +73,9 @@ class AccountRuntime:
         self._pending = set()
         self.slot = asyncio.Lock()
         self.execution: asyncio.Task[None] | None = None
-        self.wakeup = asyncio.Event()
+        self.admission = asyncio.Lock()
+        self.command = None
+        self.pending = None
         self.controller: ExecutionTerminationController | None = None
         self.termination_timer: asyncio.TimerHandle | None = None
         self.closing = False

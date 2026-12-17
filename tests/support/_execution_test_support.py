@@ -1,4 +1,4 @@
-"""在隔离库创建账户、补发组和调仓意图。"""
+"""在隔离库创建账户、补发组和受理记录。"""
 
 import asyncio
 from datetime import datetime, timedelta
@@ -52,11 +52,16 @@ async def seed_group(path, base):
     return result["steps"][0]["id"]
 
 
-def seed_intent(path, execution_id, now, *, supplement=False):
+def seed_execution(path, execution_id, now, *, supplement=False):
+    from axile.server.connection_state import begin_connection_instance
+    from axile.server.repositories import get_account_snapshot
+
+    binding = begin_connection_instance(asyncio.run(get_account_snapshot(1)))
+    assert binding is not None
     step_id = asyncio.run(seed_group(path, datetime.fromisoformat(now))) if supplement else None
     native_store_call(
         path,
-        "intent_insert",
+        "execution_accepted",
         {
             "execution_id": execution_id,
             "account_id": 1,
@@ -64,16 +69,23 @@ def seed_intent(path, execution_id, now, *, supplement=False):
             "trigger_source": "supplement" if step_id else "manual",
             "channel": "ctp",
             "algorithm": "SINGLE-MAKER",
-            "payload": {"supplement_step_id": step_id} if step_id else {},
+            "supplement_step_id": step_id,
+            "instance_id": binding.instance_id,
             "created_at": now,
             "now": now,
             "calendar_status_by_channel": {"ctp": "available_open"},
         },
     )
     if supplement:
-        from axile.domain.execution import ExecutionTaskStatus
-        from axile.server.execution.intents import cas_intent_status
-
-        assert asyncio.run(
-            cas_intent_status(execution_id, ExecutionTaskStatus.QUEUED, ExecutionTaskStatus.RUNNING, started_at=now)
+        assert native_store_call(
+            path,
+            "execution_started",
+            {
+                "execution_id": execution_id,
+                "account_id": 1,
+                "instance_id": binding.instance_id,
+                "started_at": now,
+                "now": now,
+                "calendar_status_by_channel": {"ctp": "available_open"},
+            },
         )

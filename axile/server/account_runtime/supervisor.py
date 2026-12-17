@@ -64,6 +64,11 @@ async def _reap(handle):
         await handle.mirror.recover(handle.process)
     except Exception:
         logger.exception("额度恢复未完成，阻止账户重建 account_id={}", handle.binding.account_id)
+    from axile.server.account_runtime.execution import recover_interrupted
+    from axile.server.execution.receipts import sync_account_live
+
+    await recover_interrupted(handle.binding.account_id)
+    await sync_account_live(handle.binding.account_id)
     error = ChildProcessError(f"账户进程异常退出 ({code})") if code else None
     await asyncio.to_thread(end_connection_instance, handle.binding, str(error or "账户进程已停止"), error)
 
@@ -85,7 +90,7 @@ async def _bootstrap(account_id, config_key, process):
         stub = AccountServiceStub(channel)
         response = await stub.Identify(pb.Empty(), timeout=5, wait_for_ready=True)
         if (response.protocol, response.account_id, response.instance_id, response.config_key) != (
-            3,
+            4,
             account_id,
             instance,
             config_key,
@@ -106,28 +111,8 @@ class AccountSupervisor:
     def __init__(self, *streams):
         self.processes: dict[int, AccountProcess] = {}
         self._locks = {}
-        self._waking = {}
         self._streams = streams
         self._closed = False
-
-    def wake(self, account_id):
-        """提交只负责唤醒。调用失败不更改已提交的意图。"""
-        if not self._closed and account_id not in self._waking:
-            self._waking[account_id] = asyncio.create_task(self._wake(account_id))
-
-    async def _wake(self, account_id):
-        from axile.server.db.models import now_str
-
-        try:
-            handle = await self.get(account_id)
-            account = await get_account_snapshot(account_id)
-            get_views().configure(handle, account.is_started, now_str())
-            await handle.stub.Wake(pb.Empty(), timeout=2)
-        except Exception:
-            logger.exception("账户暂未唤醒，保留已提交意图 account_id={}", account_id)
-
-        finally:
-            self._waking.pop(account_id, None)
 
     def _lock(self, account_id):
         return self._locks.setdefault(account_id, asyncio.Lock())
@@ -208,7 +193,6 @@ class AccountSupervisor:
     async def shutdown(self):
         """停止受理，等待所有正在创建或退出的账户回收。"""
         self._closed = True
-        await asyncio.gather(*self._waking.values(), return_exceptions=True)
         await asyncio.gather(*(self.stop(key) for key in tuple(self._locks)))
 
     async def __aenter__(self):

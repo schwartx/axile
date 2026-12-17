@@ -38,7 +38,7 @@ from axile.server.db.models import Account, AccountCreate, AccountUpdate
 from axile.server.db.models.account import AccountControlConfigError
 from axile.server.db.models.account_validation import _check_algorithm_channel_compat
 from axile.server.db.models.base import now_str
-from axile.server.execution import intents
+from axile.server.execution import receipts
 from axile.server.execution.account_runtime_sync import reconcile_account_runtime
 from axile.server.execution.live import live_hub
 from axile.server.execution.runtime_locks import (
@@ -345,8 +345,8 @@ async def create_account(
             detail=f"服务器错误: {str(exc)}",
         ) from exc
 
-    from axile.server.execution.intents import sync_account_live
     from axile.server.execution.notification_outbox import wake_notifications
+    from axile.server.execution.receipts import sync_account_live
 
     await sync_account_live(db_account["id"])
     wake_notifications(db_account["id"])
@@ -372,7 +372,7 @@ async def copy_account(
             raise HTTPException(status_code=409, detail="请先暂停来源账户的自动调度")
         if sched.get_job(str(account_id)) is not None:  # type: ignore[no-untyped-call]
             raise HTTPException(status_code=409, detail="来源账户的调度任务尚未移除，请稍后重试")
-        if await intents.busy(account_id):
+        if await receipts.busy(account_id):
             raise HTTPException(status_code=409, detail="来源账户仍有执行中或排队中的任务，请等待结束")
 
         try:
@@ -453,9 +453,9 @@ async def account_dashboard(sched: SchedDep, archived: bool = False, include_arc
     执行记录、资产、目标与绩效均批量读取，避免逐账户查询。
     """
     running_by_account, queued_by_account = {}, {}
-    for intent in await intents.active_intents():
-        slots = queued_by_account if intent.status == intents.ExecutionTaskStatus.QUEUED else running_by_account
-        slots[intent.account_id] = intent
+    for receipt in await receipts.open_receipts():
+        slots = queued_by_account if receipt.status == receipts.ExecutionTaskStatus.QUEUED else running_by_account
+        slots[receipt.account_id] = receipt
     context = await _account_operation(
         "account_dashboard_context",
         {"live_sessions": public_session_views(), "archived": archived, "include_archived": include_archived},
@@ -872,8 +872,8 @@ async def _update_account(
             detail=f"服务器错误: {str(exc)}",
         ) from exc
 
-    from axile.server.execution.intents import sync_account_live
     from axile.server.execution.notification_outbox import wake_notifications
+    from axile.server.execution.receipts import sync_account_live
 
     if set(data) == {"replay_recording_enabled"}:
         # 录制配置不进入普通运行态对齐，避免已连接账户被 prepare 或修改调度。

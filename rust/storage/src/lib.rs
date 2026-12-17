@@ -50,7 +50,6 @@ pub(crate) mod fact_ticks;
 pub(crate) mod fact_trades;
 pub(crate) mod fact_transactions;
 pub(crate) mod instrument_catalog;
-pub(crate) mod intents;
 pub mod journal;
 pub(crate) mod json_codec;
 pub mod logging;
@@ -65,6 +64,7 @@ pub mod performance;
 pub(crate) mod portfolio_ops;
 #[cfg(feature = "python")]
 pub mod python;
+pub(crate) mod receipts;
 pub mod replay;
 pub(crate) mod result_reader;
 pub(crate) mod runtime_sync;

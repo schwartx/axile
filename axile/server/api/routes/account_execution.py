@@ -15,6 +15,8 @@ from axile.domain.execution import ExecutionKind, ExecutionTaskStatus
 from axile.executor.models.portfolio_target import TargetMode
 from axile.server._native import _core
 from axile.server.account_runtime import account_pb2 as pb
+from axile.server.account_runtime.execution import cancel_receipt
+from axile.server.account_runtime.submit import AccountExecutionAlreadyRunningError, submit
 from axile.server.account_runtime.supervisor import get_supervisor
 from axile.server.account_runtime.transport import rpc
 from axile.server.account_runtime.views import get_views
@@ -30,12 +32,7 @@ from axile.server.api.routes.portfolio import resolve_target_snapshot_fields
 from axile.server.business_facts.assets import latest_asset_snapshot
 from axile.server.db.models import Account, ExecutionTerminateRequest, Portfolio
 from axile.server.error_details import exception_details
-from axile.server.execution.intents import (
-    AccountExecutionAlreadyRunningError,
-    get_execution_status,
-    submit_intent,
-    terminate,
-)
+from axile.server.execution.receipts import get_execution_status
 from axile.server.execution.runtime_locks import (
     clear_target_refresh,
     try_register_target_refresh,
@@ -204,7 +201,7 @@ async def execute(account_id: int) -> dict[str, Any]:
     ensure_trading_account(account)
 
     try:
-        submitted = await submit_intent(account_id, ExecutionKind.REBALANCE, "manual")
+        submitted = await submit(account_id, ExecutionKind.REBALANCE, "manual")
     except HTTPException:
         raise
     except AccountExecutionAlreadyRunningError as exc:
@@ -330,10 +327,10 @@ async def _terminate_account_execution(
     """终止账户当前正在运行的执行任务."""
     await _get_account_or_404(account_id)
 
-    from axile.server.execution.intents import load_active_intents
+    from axile.server.execution.receipts import active_slots
     from axile.server.execution.supplements import _after_cancel, cancel_groups_locked
 
-    running, queued = await load_active_intents(account_id)
+    running, queued = await active_slots(account_id)
     active = running or queued
     current_task_status = active.status if active else None
     handle = get_supervisor().processes.get(account_id)
@@ -346,9 +343,9 @@ async def _terminate_account_execution(
         await _after_cancel(account_id)
     else:
         cancelled_supplement = await cancel_groups_locked(account_id, payload.reason or "terminated")
-        state = await terminate(active, payload.reason, payload.mode) if active else None
+        state = await cancel_receipt(active, payload.reason, payload.mode) if active else None
         if running and queued:
-            await terminate(queued, payload.reason, payload.mode)
+            await cancel_receipt(queued, payload.reason, payload.mode)
         await _after_cancel(account_id)
     if not state or not state.execution_id:
         if cancelled_supplement:
@@ -443,7 +440,7 @@ async def empty_all_positions(
         get_views().configure(handle, db_account.is_started, "")
 
     try:
-        submitted = await submit_intent(account_id, ExecutionKind.CLEAR_POSITIONS, "empty_positions", payload=algorithm)
+        submitted = await submit(account_id, ExecutionKind.CLEAR_POSITIONS, "empty_positions", payload=algorithm)
     except HTTPException:
         raise
     except AccountExecutionAlreadyRunningError as exc:

@@ -24,7 +24,7 @@ async def account_services():
             await native_call(restore_signal_specs, views.catalog)
             arm_catalog_preheat()
             monitor.start()
-            background = asyncio.create_task(_maintain(supervisor))
+            background = asyncio.create_task(_maintain())
             try:
                 yield supervisor
             finally:
@@ -37,9 +37,9 @@ async def account_services():
         get_views.cache_clear()
 
 
-async def _maintain(supervisor):
-    """补拉缺失的账户进程和未发送通知，不依赖 Watch 或执行回包。"""
-    from axile.server.execution import intents, notification_outbox
+async def _maintain():
+    """补发通知并清理过期展示，不依赖 Watch 或执行回包。"""
+    from axile.server.execution import notification_outbox, receipts
     from axile.server.execution.live import live_hub
 
     while True:
@@ -47,14 +47,8 @@ async def _maintain(supervisor):
         if notification_outbox.recovering:
             continue
         try:
-            active = {row.account_id for row in await intents.active_intents()}
-            for key in active:
-                process = supervisor.processes.get(key)
-                if not process or not process.alive():
-                    supervisor.wake(key)
             await notification_outbox.wake_pending()
             for frame in live_hub.snapshot():
-                if frame["account_id"] not in active:
-                    await intents.sync_account_live(frame["account_id"])
+                await receipts.sync_account_live(frame["account_id"])
         except Exception:
-            logger.exception("账户和通知恢复检查失败，稍后重试")
+            logger.exception("投影和通知检查失败，稍后重试")

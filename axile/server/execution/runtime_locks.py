@@ -3,7 +3,7 @@
 import asyncio
 from weakref import WeakValueDictionary
 
-from axile.server.execution.intents import busy
+from axile.server.execution.receipts import busy
 
 _locks: WeakValueDictionary[int, asyncio.Lock] = WeakValueDictionary()
 

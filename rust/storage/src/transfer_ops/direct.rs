@@ -49,7 +49,7 @@ pub(super) fn execution_digest(connection: &Connection, schema: &str, id: &str) 
                 "order_recovery",
                 "execution_event",
                 "execution_artifact",
-                "execution_intent",
+                "execution_receipt",
             ]
             .map(|table| (table, "execution_id=?1")),
         )
@@ -191,7 +191,7 @@ fn payload(
         "SELECT id,execution_id FROM source.executerecord r
          WHERE execution_id IS NOT NULL AND created_at_us>=?1 AND created_at_us<?2
          AND (NOT ?3 OR id<(SELECT max(id) FROM source.executerecord))
-         AND NOT EXISTS(SELECT 1 FROM source.execution_intent i WHERE i.execution_id=r.execution_id AND i.finished_at_us IS NULL)
+         AND NOT EXISTS(SELECT 1 FROM source.execution_receipt i WHERE i.execution_id=r.execution_id AND i.outcome IS NULL)
          ORDER BY id"
     ).map_err(invalid)?;
     // 追赶积压时优先处理未确认的执行，余量用于核对旧记录的迟到事件。
@@ -251,7 +251,7 @@ fn payload(
         let filter = match table.as_str() {
             "account" | "account_settings" | "portfolio" | "portfolioaccount" => "1",
             "executerecord" => "id IN (SELECT id FROM selected)",
-            "execution_intent" | "order_recovery" | "execution_event" | "execution_artifact" | "target_weight_snapshot" =>
+            "execution_receipt" | "order_recovery" | "execution_event" | "execution_artifact" | "target_weight_snapshot" =>
                 "execution_id IN (SELECT execution_id FROM selected)",
             "execution_input" => "id IN (SELECT id FROM inputs)",
             "execution_input_plan" | "execution_input_symbol" | "execution_input_target" =>

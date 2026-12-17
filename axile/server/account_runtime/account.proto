@@ -10,8 +10,9 @@ service AccountService {
   rpc Disconnect(Empty) returns (Connection);
   rpc Shutdown(Empty) returns (Empty);
 
-  // Wake is advisory. The account always claims work from Storage.
-  rpc Wake(Empty) returns (Empty);
+  rpc Execute(ExecuteRequest) returns (ExecutionAccepted);
+  rpc ClearPositions(ClearPositionsRequest) returns (ExecutionAccepted);
+  rpc GetExecution(ExecutionQuery) returns (ExecutionStatus);
   rpc Terminate(TerminateRequest) returns (Termination);
 
   rpc GetAssets(Empty) returns (Assets);
@@ -61,6 +62,27 @@ message Connection {
   // Existing connection observation, progress and failure history.
   bytes snapshot_json = 7;
   int64 sampled_at_ms = 8;
+}
+message ExecuteRequest {
+  string execution_id = 1;
+  string trigger_source = 2;
+  optional string supplement_step_id = 3;
+  bytes session_json = 4;
+}
+message ClearPositionsRequest {
+  string execution_id = 1;
+  bytes algorithm_json = 2;
+}
+message ExecutionAccepted {
+  enum Outcome { CREATED = 0; COALESCED = 1; BUSY = 2; EXPIRED = 3; }
+  string execution_id = 1;
+  Outcome outcome = 2;
+}
+message ExecutionQuery { string execution_id = 1; }
+message ExecutionStatus {
+  string execution_id = 1;
+  string status = 2;
+  string kind = 3;
 }
 message TerminateRequest {
   enum Mode { GRACEFUL = 0; CANCEL_PENDING = 1; }

@@ -36,10 +36,20 @@ class AccountServiceStub(object):
                 request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.SerializeToString,
                 response_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.FromString,
                 )
-        self.Wake = channel.unary_unary(
-                '/axile.account.v1.AccountService/Wake',
-                request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.SerializeToString,
-                response_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.FromString,
+        self.Execute = channel.unary_unary(
+                '/axile.account.v1.AccountService/Execute',
+                request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.ExecuteRequest.SerializeToString,
+                response_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.ExecutionAccepted.FromString,
+                )
+        self.ClearPositions = channel.unary_unary(
+                '/axile.account.v1.AccountService/ClearPositions',
+                request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.ClearPositionsRequest.SerializeToString,
+                response_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.ExecutionAccepted.FromString,
+                )
+        self.GetExecution = channel.unary_unary(
+                '/axile.account.v1.AccountService/GetExecution',
+                request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.ExecutionQuery.SerializeToString,
+                response_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.ExecutionStatus.FromString,
                 )
         self.Terminate = channel.unary_unary(
                 '/axile.account.v1.AccountService/Terminate',
@@ -177,9 +187,20 @@ class AccountServiceServicer(object):
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
-    def Wake(self, request, context):
-        """Wake is advisory. The account always claims work from Storage.
-        """
+    def Execute(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def ClearPositions(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def GetExecution(self, request, context):
+        """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
@@ -333,10 +354,20 @@ def add_AccountServiceServicer_to_server(servicer, server):
                     request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.FromString,
                     response_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.SerializeToString,
             ),
-            'Wake': grpc.unary_unary_rpc_method_handler(
-                    servicer.Wake,
-                    request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.FromString,
-                    response_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.SerializeToString,
+            'Execute': grpc.unary_unary_rpc_method_handler(
+                    servicer.Execute,
+                    request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.ExecuteRequest.FromString,
+                    response_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.ExecutionAccepted.SerializeToString,
+            ),
+            'ClearPositions': grpc.unary_unary_rpc_method_handler(
+                    servicer.ClearPositions,
+                    request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.ClearPositionsRequest.FromString,
+                    response_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.ExecutionAccepted.SerializeToString,
+            ),
+            'GetExecution': grpc.unary_unary_rpc_method_handler(
+                    servicer.GetExecution,
+                    request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.ExecutionQuery.FromString,
+                    response_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.ExecutionStatus.SerializeToString,
             ),
             'Terminate': grpc.unary_unary_rpc_method_handler(
                     servicer.Terminate,
@@ -524,7 +555,7 @@ class AccountService(object):
             insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
 
     @staticmethod
-    def Wake(request,
+    def Execute(request,
             target,
             options=(),
             channel_credentials=None,
@@ -534,9 +565,43 @@ class AccountService(object):
             wait_for_ready=None,
             timeout=None,
             metadata=None):
-        return grpc.experimental.unary_unary(request, target, '/axile.account.v1.AccountService/Wake',
-            axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.SerializeToString,
-            axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.FromString,
+        return grpc.experimental.unary_unary(request, target, '/axile.account.v1.AccountService/Execute',
+            axile_dot_server_dot_account__runtime_dot_account__pb2.ExecuteRequest.SerializeToString,
+            axile_dot_server_dot_account__runtime_dot_account__pb2.ExecutionAccepted.FromString,
+            options, channel_credentials,
+            insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
+
+    @staticmethod
+    def ClearPositions(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(request, target, '/axile.account.v1.AccountService/ClearPositions',
+            axile_dot_server_dot_account__runtime_dot_account__pb2.ClearPositionsRequest.SerializeToString,
+            axile_dot_server_dot_account__runtime_dot_account__pb2.ExecutionAccepted.FromString,
+            options, channel_credentials,
+            insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
+
+    @staticmethod
+    def GetExecution(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(request, target, '/axile.account.v1.AccountService/GetExecution',
+            axile_dot_server_dot_account__runtime_dot_account__pb2.ExecutionQuery.SerializeToString,
+            axile_dot_server_dot_account__runtime_dot_account__pb2.ExecutionStatus.FromString,
             options, channel_credentials,
             insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
 

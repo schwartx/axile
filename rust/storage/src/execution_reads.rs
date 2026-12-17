@@ -90,8 +90,8 @@ pub(crate) fn record_status(
 
 fn persisted_status(connection: &Connection, request: &Value) -> Result<Value, AnalysisError> {
     let id = text(request, "execution_id")?;
-    let intent = crate::intents::get_in_connection(connection, id)?;
-    let active = intent.as_ref().is_some_and(|value| {
+    let receipt = crate::receipts::get(connection, id)?;
+    let active = receipt.as_ref().is_some_and(|value| {
         matches!(
             value["status"].as_str(),
             Some("QUEUED" | "RUNNING" | "TERMINATING")
@@ -103,7 +103,7 @@ fn persisted_status(connection: &Connection, request: &Value) -> Result<Value, A
         record_on(connection, id, None)?
     };
     let Some(record) = record else {
-        return Ok(intent.map(|value| json!({
+        return Ok(receipt.map(|value| json!({
             "execution_id":value["execution_id"], "account_id":value["account_id"],
             "execution_kind":value["kind"], "status":value["status"],
             "created_at":value["created_at"], "started_at":value["started_at"],
@@ -123,11 +123,11 @@ fn persisted_status(connection: &Connection, request: &Value) -> Result<Value, A
         payload["error"] = Value::Null;
     }
     if payload["status"] == "PARTIAL" {
-        if let Some(intent) = intent.filter(|value| {
+        if let Some(receipt) = receipt.filter(|value| {
             value["status"] == "FAILED" && value["error"].as_str().is_some_and(|s| !s.is_empty())
         }) {
             payload["status"] = json!("FAILED");
-            payload["error"] = intent["error"].clone();
+            payload["error"] = receipt["error"].clone();
             payload["output_status"] = json!("FAILED");
         }
     }
@@ -451,7 +451,7 @@ fn pending_positions(connection: &Connection, account_id: i64) -> Result<Value, 
                       AND json_type(s.audit_evidence,'$.unrecognized_fields.expected_volume') IN ('integer','real')
                     UNION ALL
                     SELECT p.key,p.value,0,a.created_at_us,0,a.id
-                    FROM execution_intent i JOIN execution_artifact a ON a.execution_id=i.execution_id
+                    FROM execution_receipt i JOIN execution_artifact a ON a.execution_id=i.execution_id
                     JOIN json_each(a.content,'$.positions') p
                     WHERE i.account_id=?1 AND a.artifact_type='POSITION_CONFIRMATION'
                       AND p.type IN ('integer','real')

@@ -11,7 +11,7 @@ from axile.executor.order_submission_context import validate_order_submission
 from axile.server._native._trading import Trade
 from tests.conftest import native_store_call
 from tests.support._business_facts_test_support import seed_account
-from tests.support._execution_test_support import seed_intent
+from tests.support._execution_test_support import create_account, seed_execution
 from tests.support._native_read_views import persist_terminal
 from tests.trading.test_execution_phase_settlement import (
     SELL,
@@ -25,7 +25,7 @@ from tests.trading.test_execution_phase_settlement import (
 @pytest.fixture(autouse=True)
 def recovery_environment(monkeypatch, native_database):
     """本次执行的恢复记录必须早于次日写入的确认记录。"""
-    seed_account(native_database)
+    create_account(native_database)
     monkeypatch.setattr("axile.server.core.db.database_path", lambda: str(native_database))
     monkeypatch.setattr("axile.executor.order_recovery.clock_now_ms", lambda: 1_795_138_324_000)
 
@@ -99,7 +99,7 @@ async def conflicting_fills(ctx, book, trade_first):
 
 @pytest.mark.parametrize("trade_first", [False, True])
 def test_trade_fill_survives_zero_fill_order_snapshot(native_database, trade_first, monkeypatch):
-    seed_intent(native_database, "trade", "2026-11-20T01:31:04.000000Z")
+    seed_execution(native_database, "trade", "2026-11-20T01:31:04.000000Z")
     e = retained_execution(monkeypatch, "trade", sell_order())
     strategy = partial(conflicting_fills, book=e.owner.account_orders, trade_first=trade_first)
     monkeypatch.setattr("axile.executor.execution_engine.resolve_algorithm", lambda *_: strategy)

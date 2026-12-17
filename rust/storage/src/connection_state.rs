@@ -455,7 +455,7 @@ fn observe_on(connection: &Connection, request: &Value) -> Result<Value, Analysi
         if request["post_close_trader_disconnect"] == true {
             let executing: bool = connection
                 .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM execution_intent WHERE account_id=?1
+                    "SELECT EXISTS(SELECT 1 FROM execution_receipt WHERE account_id=?1
                      AND started_at_us<=?2 AND (finished_at_us IS NULL OR finished_at_us>=?2))",
                     params![account_id, observed_at_us],
                     |row| row.get(0),

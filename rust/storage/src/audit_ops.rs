@@ -35,7 +35,7 @@ pub(crate) fn decode_row(row: &Row<'_>, table: &str) -> Result<Value, AnalysisEr
             (table, *name),
             ("execution_event", "details")
                 | ("execution_artifact", "content")
-                | ("execution_intent", "payload")
+                | ("execution_receipt", "legacy_payload" | "merged_ids")
                 | ("account_control_event", "metadata")
         );
         let mut value = match row.get_ref(index).map_err(sql)? {

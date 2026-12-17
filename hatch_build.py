@@ -46,8 +46,8 @@ if name == '_trading':
     sys.exit(0)
 if getattr(module, 'ANALYSIS_FACT_SCHEMA', None) != 42:
     raise RuntimeError('Native extension requires analysis fact schema 42')
-if getattr(module, 'PUBLIC_HEAD', None) != '0048':
-    raise RuntimeError('Native extension requires public migration head 0048')
+if getattr(module, 'PUBLIC_HEAD', None) != '0049':
+    raise RuntimeError('Native extension requires public migration head 0049')
 if getattr(module, 'EXECUTION_REPLAY_SCHEMA', None) != 2 or not hasattr(module.ExecutionReplayWriter, 'append_bytes'):
     raise RuntimeError('Native extension requires execution replay schema 2')
 if getattr(module, 'TRANSFER_PACKAGE_VERSION', None) != 1:
@@ -65,7 +65,7 @@ required = (
     'account_public', 'cash_flow_operation', 'account_archive', 'connection_accounts', 'execution_read', 'supplement_has_execution_steps',
     'account_runtime_sync_json', 'notifications_get_system_json',
     'AccountControlOverride', 'EffectiveAccountControlPolicy',
-    'notifications_pending', 'intent_accept', 'control_open', 'control_flush', 'control_recover', 'control_update_event_outcomes', 'resolve_control_policy',
+    'notifications_pending', 'execution_accepted', 'execution_started', 'execution_receipts', 'execution_cancel_requested', 'execution_receipt', 'control_open', 'control_flush', 'control_recover', 'control_update_event_outcomes', 'resolve_control_policy',
     'logging_start', 'logging_emit', 'logging_stats', 'logging_close',
     'logging_console', 'logging_archive', 'logging_span', 'logging_scope',
     'logging_invalid', 'logging_console_failed', 'logging_archive_failed',

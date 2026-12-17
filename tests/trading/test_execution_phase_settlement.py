@@ -17,8 +17,8 @@ from axile.executor.quota import Quota
 from axile.server._native._trading import LedgerCommandError, Order, StandardInput, Trade
 from axile.server.account_runtime.quota import _finalize_executor
 from tests.conftest import native_store_call
-from tests.support._business_facts_test_support import rows, seed_account
-from tests.support._execution_test_support import seed_intent
+from tests.support._business_facts_test_support import rows
+from tests.support._execution_test_support import create_account, seed_execution
 from tests.support.algorithm_fakes import ClockStub
 from tests.trading.test_base_executor_symbol_dispatch import _assets, _TestExecutor
 
@@ -157,8 +157,8 @@ def test_missing_reduction_quote_blocks_opening():
 def test_reverse_closes_before_replanning_with_new_equity(native_database, monkeypatch):
     """同一轮的减仓和开仓都要持久化，崩溃恢复必须读到最后一笔成交后的预期仓位。"""
     monkeypatch.setattr("axile.server.core.db.database_path", lambda: str(native_database))
-    seed_account(native_database)
-    seed_intent(native_database, "reverse", "2026-11-20T01:31:04.000000Z")
+    create_account(native_database)
+    seed_execution(native_database, "reverse", "2026-11-20T01:31:04.000000Z")
     held = _assets(positions=[(SELL, 5, PositionDirection.LONG)])
     flat = _assets(total_asset=2000)
     short = _assets(total_asset=2000, positions=[(SELL, 6, PositionDirection.SHORT)])
