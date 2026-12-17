@@ -11,7 +11,7 @@ from axile.executor.futures_close_policy import FuturesClosePolicy
 from axile.executor.order_submission_context import validate_order_submission
 from axile.server._native._trading import Order, StandardInput, Trade
 from tests.trading.test_base_executor_symbol_dispatch import _assets
-from tests.trading.test_execution_phase_settlement import SELL, assets, engine, inputs
+from tests.trading.test_execution_phase_settlement import SELL, assets, channel, inputs, run_plan
 
 
 def fill(book, number, args, offset):
@@ -39,8 +39,8 @@ def fill(book, number, args, offset):
 @pytest.mark.parametrize("direction,sign", [(PositionDirection.LONG, 1), (PositionDirection.SHORT, -1)])
 def test_mixed_today_yesterday_close_before_crossing_zero(direction, sign):
     held = _assets(positions=[(SELL, 5, direction)], today=3)
-    e = engine([held])
-    owner = e.owner
+    e = channel([held])
+    owner = e
     owner.channel_type = TradeChannel("ctp")
     owner.futures_exchange = lambda *_: "SHFE"
     owner._futures_close_policy = FuturesClosePolicy()
@@ -51,7 +51,7 @@ def test_mixed_today_yesterday_close_before_crossing_zero(direction, sign):
     place = Mock(side_effect=lambda *args, offset_flag, **_: fill(book, next(counter), args, offset_flag))
     owner._place_order_impl = place
     request = StandardInput(channel_type="ctp", account_config=owner.account_config, curr_target={SELL: -sign * 0.2})
-    output = e.run(request)
+    output = run_plan(e, request)
     assert [c.args[3] for c in place.call_args_list] == [2, 2, 1, 2]
     assert [c.kwargs["offset_flag"] for c in place.call_args_list] == [
         "close_yesterday",
@@ -73,10 +73,10 @@ def delayed_send(e, sent):
 
 
 def test_stale_decision_cannot_send_after_admission_delay(monkeypatch):
-    e = engine([assets(900)])
+    e = channel([assets(900)])
     sent = Mock()
-    monkeypatch.setattr("axile.executor.execution_engine.resolve_algorithm", lambda *_: expire)
-    e.owner._place_order_impl = lambda *_: delayed_send(e, sent)
-    output = e.run(inputs(e, buy=False))
+    monkeypatch.setattr("axile.executor.planning.resolve_algorithm", lambda *_: expire)
+    e._place_order_impl = lambda *_: delayed_send(e, sent)
+    output = run_plan(e, inputs(e, buy=False))
     assert not output.symbol_results[SELL].success
     sent.assert_not_called()

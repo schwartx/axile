@@ -80,9 +80,11 @@ async def _reap(handle):
     await asyncio.to_thread(end_connection_instance, handle.binding, str(error or "账户进程已停止"), error)
 
 
-async def _bootstrap(account_id, config_key, process):
+async def _bootstrap(account_id, config_key, process, unix_socket):
     token = secrets.token_urlsafe(32)
     hello = {"token": token, "database": str(Path(database_path()).resolve(strict=True))}
+    if unix_socket:
+        hello["socket"] = "unix:" + str(Path.cwd() / f"account-{process.pid}.sock")
     process.stdin.write(json.dumps(hello).encode() + b"\n")
     await process.stdin.drain()
     line = await process.stdout.readline()
@@ -90,9 +92,12 @@ async def _bootstrap(account_id, config_key, process):
         raise ChildProcessError("账户进程启动失败，请检查数据库、插件或账户占用")
     port, instance = line.decode("ascii").split()
     credentials = grpc.composite_channel_credentials(
-        grpc.local_channel_credentials(), grpc.access_token_call_credentials(token)
+        grpc.local_channel_credentials(
+            grpc.LocalConnectionType.UDS if unix_socket else grpc.LocalConnectionType.LOCAL_TCP
+        ),
+        grpc.access_token_call_credentials(token),
     )
-    channel = grpc.aio.secure_channel(f"127.0.0.1:{int(port)}", credentials, options=OPTIONS)
+    channel = grpc.aio.secure_channel(hello.get("socket") or f"127.0.0.1:{int(port)}", credentials, options=OPTIONS)
     try:
         stub = AccountServiceStub(channel)
         response = await stub.Identify(pb.Empty(), timeout=5, wait_for_ready=True)
@@ -113,6 +118,7 @@ async def _bootstrap(account_id, config_key, process):
 class AccountSupervisor:
     """同一账户的创建与退出串行。可达性和交易准入分别由 RPC 和账户判定。"""
 
+    unix_socket = False
     process_module = "axile.server.account_runtime.process"
 
     def __init__(self, *streams):
@@ -157,7 +163,7 @@ class AccountSupervisor:
         )
         try:
             async with asyncio.timeout(15):
-                handle = await _bootstrap(account_id, key, process)
+                handle = await _bootstrap(account_id, key, process, self.unix_socket)
         except BaseException:
             process.stdin.close()
             if process.returncode is None:

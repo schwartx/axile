@@ -8,6 +8,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable
 from datetime import date, datetime
 from typing import TYPE_CHECKING, Any, Literal, cast
+from uuid import uuid4
 
 from loguru import logger
 
@@ -22,7 +23,6 @@ from axile.executor.algorithms.utils.clock import get_default_clock
 from axile.executor.callbacks import OrderUpdateCallback, PriceDataCallback, TradeCallback
 from axile.executor.connection_state import connection_monitor
 from axile.executor.constants.trading import OrderDirection, OrderType
-from axile.executor.execution_runtime import ExecutionRuntime, ExecutionRuntimeBindings
 from axile.executor.feishu_notifications import (
     FeishuNotificationSource,
     build_execution_notification_context,
@@ -63,9 +63,9 @@ from axile.server._native._trading import AccountAssets, Order, PriceData, Stand
 if TYPE_CHECKING:
     from loguru import Logger
 
-    from axile.executor.execution_engine import ExecutionEngine
     from axile.executor.trading_calendar import TradingCalendar
     from axile.server._native._trading import AccountLedger
+    from axile.server.account_runtime.quota import ResidentQuota
 
 type ObjectDict = dict[str, object]
 type ExecutionContext = ObjectDict
@@ -99,8 +99,12 @@ class Executor:
     channel_type: TradeChannel
     logger: Logger
     account_config: AccountConfig | None
-    _runtime_bindings: ExecutionRuntimeBindings
-    _active_execution_runtime: ExecutionRuntime | None
+    _termination: ExecutionTerminationController | None = None
+    _control_session: Quota | None = None
+    _progress_observer: Callable[[str], None] | None = None
+    _execution_context: ExecutionContext | None = None
+    _local_execution_id: str | None = None
+    start_time: datetime | None = None
     _trading_calendar: TradingCalendar | None
     _channel_calendar_id: str | None
 
@@ -149,19 +153,16 @@ class Executor:
         def _cancel_order_impl(self, symbol: str, order_id: str) -> bool: ...
 
     def __init__(self, channel_type: TradeChannel, account_config: AccountConfig | None = None) -> None:
-        """初始化执行器宿主与 runtime 容器。"""
+        """初始化渠道连接与常驻账本。"""
         self.channel_type = channel_type
         self.logger = logger
         self.account_config = account_config
 
         def wake_execution() -> None:
-            runtime = self.get_active_execution_runtime()
-            if runtime is not None:
-                runtime.wake_event.set()
+            if controller := self._termination:
+                controller.cancel_event.set()
 
         self.account_orders = LedgerAdapter(wake_execution)
-        self._runtime_bindings = ExecutionRuntimeBindings()
-        self._active_execution_runtime = None
         self._trading_calendar = None
         self._channel_calendar_id = None
         connection_monitor(self)
@@ -170,9 +171,8 @@ class Executor:
 
     def trading_disconnected(self, reason: str) -> None:
         """唤醒全部执行线程，并废弃此交易连接上的账本。"""
-        runtime = self.get_active_execution_runtime()
-        if runtime is not None:
-            runtime.disconnect(reason)
+        if controller := self._termination:
+            controller.disconnect(reason)
         self.account_orders.disconnect(reason)
 
     @property
@@ -208,10 +208,15 @@ class Executor:
             self.logger.warning("未绑定本地交易日历，{} {} 继续放行", calendar_id, current)
         return True
 
-    def _reset_execution_state(self, standard_input: StandardInput) -> None:
-        """在每次新的执行开始前重置 active runtime。"""
-        runtime = self.prepare_execution_runtime()
-        runtime.reset_for_execute(execution_timeout=self._resolve_execution_deadline_seconds(standard_input))
+    def _start_execution(self, standard_input: StandardInput) -> ExecutionTerminationController:
+        self.start_time = clock_now()
+        if self._termination is None:
+            self._termination = ExecutionTerminationController()
+        self._termination.start(self._resolve_execution_deadline_seconds(standard_input))
+        if not self._execution_context:
+            self._local_execution_id = self.ledger.execution or uuid4().hex
+
+        return self._termination
 
     def _resolve_execution_deadline_seconds(self, standard_input: StandardInput) -> int:
         """
@@ -234,105 +239,48 @@ class Executor:
         """
         return standard_input.execution_timeout
 
-    def _ensure_runtime_host(self) -> None:
-        """为绕过 `__init__` 的轻量实例补齐 runtime 宿主字段。"""
-        # 测试和某些轻量构造路径会绕过标准初始化，这里只补最小运行时骨架。
-        if "_runtime_bindings" not in self.__dict__:
-            self._runtime_bindings = ExecutionRuntimeBindings()
-        if "_active_execution_runtime" not in self.__dict__:
-            self._active_execution_runtime = None
-
     def _ensure_connection(self) -> None:
         """确保连接有效，连接断开时抛出异常。"""
         if not self._verify_connection():
             raise ConnectionError(f"{str(self.channel_type)} 连接无效，请检查网络和账户配置")
-
-    def get_active_execution_runtime(self) -> ExecutionRuntime | None:
-        """仅读取当前 active execution runtime，不触发创建。"""
-        self._ensure_runtime_host()
-        return self._active_execution_runtime
-
-    def require_execution_runtime(self) -> ExecutionRuntime:
-        """获取当前 execution runtime；不存在时显式创建。"""
-        runtime = self.get_active_execution_runtime()
-        if runtime is None:
-            # binding 先挂在宿主上，真正需要 runtime 时再实例化，避免只读路径平白制造状态。
-            runtime = ExecutionRuntime(owner=self, bindings=self._runtime_bindings)
-            self._active_execution_runtime = runtime
-        return runtime
-
-    @property
-    def start_time(self) -> datetime | None:
-        """返回当前 execution runtime 的开始时间。"""
-        runtime = self.get_active_execution_runtime()
-        if runtime is not None:
-            return runtime.start_time
-        return None
-
-    @start_time.setter
-    def start_time(self, value: datetime | None) -> None:
-        runtime = self.require_execution_runtime()
-        runtime.start_time = value or clock_now()
-
-    def prepare_execution_runtime(self) -> ExecutionRuntime:
-        """创建或复用当前 execution runtime。"""
-        return self.require_execution_runtime()
-
-    def clear_execution_runtime(self) -> None:
-        """释放请求绑定。组合计算、准备和交易请求共用同一轮账本。"""
-        self._ensure_runtime_host()
-        self._active_execution_runtime = None
 
     def get_control_session(self) -> Quota | None:
         """局部调用上下文优先于当前执行会话。"""
         local = scoped_session(self)
         if local is not None:
             return local
-        self._ensure_runtime_host()
-        return self._runtime_bindings.control_session
+        return self._control_session
 
     def set_control_session(self, guard: Quota | None) -> None:
         """绑定本次执行的额度会话。"""
         if guard is not None:
             guard.bind(self.account_orders)
             guard.set_termination_checkpoint(self.handle_termination_checkpoint)
-        self._ensure_runtime_host()
-        self._runtime_bindings.control_session = guard
+        self._control_session = guard
 
     def set_termination_controller(self, controller: ExecutionTerminationController | None) -> None:
         """设置本次执行的协作式终止控制器。"""
-        self._ensure_runtime_host()
-        self._runtime_bindings.termination_controller = controller
+        self._termination = controller
+        if controller is None:
+            self.start_time = None
+            self._local_execution_id = None
 
     def is_termination_requested(self) -> bool:
-        """判断当前 execution 是否已收到 terminate 请求。"""
-        runtime = self.get_active_execution_runtime()
-        if runtime is not None:
-            # 执行态优先读 runtime，保证看到的是当前请求内最新的 terminate 视图。
-            return runtime.is_termination_requested()
-        controller = self._runtime_bindings.termination_controller
-        if controller is None:
-            return False
-        # 还没建 runtime 时，binding 上的 controller 负责支撑预执行阶段的 terminate 判定。
-        return controller.is_requested()
+        """是否存在已生效的终止请求。"""
+        return self._termination is not None and self._termination.active(self.ledger) is not None
 
     def get_termination_mode(self) -> str | None:
-        """读取当前 terminate 模式。"""
-        runtime = self.get_active_execution_runtime()
-        if runtime is not None:
-            return runtime.get_termination_mode()
-        controller = self._runtime_bindings.termination_controller
-        if controller is None:
-            return None
-        return controller.mode()
+        """返回本轮的撤单清理方式。"""
+        if self._termination and (active := self._termination.active(self.ledger)):
+            return active[1]
+        return None
 
     @property
     def execution_context(self) -> ExecutionContext:
-        """返回当前 self 持有的执行归属。"""
-        runtime = self.get_active_execution_runtime()
-        if runtime is not None:
-            return runtime.execution_context
-        return self._runtime_bindings.execution_context
+        """独立调用的临时身份不得写回宿主的持久化上下文。"""
+        return self._execution_context or (
+            {"execution_id": self._local_execution_id} if self._local_execution_id else {}
+        )
 
     def set_execution_context(
         self,
@@ -343,8 +291,7 @@ class Executor:
         trigger_source: str | None = None,
     ) -> None:
         """绑定订单归属，防止常驻连接跨请求复用上一轮身份。"""
-        self._ensure_runtime_host()
-        self._runtime_bindings.execution_context = (
+        self._execution_context = (
             dict(execution_id=execution_id, account_id=account_id, algorithm=algorithm, trigger_source=trigger_source)
             if execution_id
             else {}
@@ -352,8 +299,15 @@ class Executor:
 
     def set_progress_observer(self, observer: Callable[[str], None] | None) -> None:
         """绑定本次执行的内存进度观察者，传入 None 解除绑定。"""
-        self._ensure_runtime_host()
-        self._runtime_bindings.progress_observer = observer
+        self._progress_observer = observer
+
+    def report_progress(self, phase: str) -> None:
+        """进度观察失败不改变交易结果。"""
+        if self._progress_observer:
+            try:
+                self._progress_observer(phase)
+            except Exception as exc:
+                self.logger.warning("执行进度更新失败: {}", exc)
 
     def register_order_metadata(self, order_id: str, metadata: ObjectDict) -> None:
         """为订单注册关联元数据。"""
@@ -365,6 +319,8 @@ class Executor:
         cleanup: bool = True,
         retain_runtime: bool = False,
         notification_snapshot: dict[str, object] | None = None,
+        *,
+        freeze: Callable[[StandardInput, AccountAssets], None] | None = None,
     ) -> StandardOutput:
         """
         执行统一交易流程入口.
@@ -376,7 +332,9 @@ class Executor:
         cleanup : bool, default=True
             执行结束后是否调用资源清理逻辑。
         retain_runtime : bool, default=False
-            执行结束后是否保留当前 execution runtime。
+            执行结束后是否由账户负责账本收尾。
+        freeze : Callable | None
+            在交易规划之前冻结规范化输入与起始资产。
 
         Returns
         -------
@@ -403,9 +361,14 @@ class Executor:
             self._ensure_connection()
             # 总超时的计时零点：连接已就绪、planning 尚未开始，因此执行器构造与登录耗时
             # 不计入额度（要覆盖登录挂死需要另一个 pre-flight 超时）。
-            self._reset_execution_state(standard_input)
+            self._start_execution(standard_input)
             self._prepare_instrument_catalog(standard_input)
             standard_input = self._normalize_connected_standard_input(standard_input)
+
+            snapshot = None
+            if freeze is not None:
+                snapshot = self.initial_account_assets(standard_input)
+                freeze(standard_input, snapshot)
 
             # 非交易时间直接在入口层返回休市结果，避免继续进入规划和下单阶段。
             if not self._check_trading_time():
@@ -414,15 +377,16 @@ class Executor:
             else:
                 self._validate_input(standard_input)
                 # 真正的 symbol 级 planning / dispatch 全部下沉给通用编排层。
-                engine = self._execution_engine()
-                output = engine.run(standard_input)
+                from axile.executor.execution import execute_plan
+
+                output = execute_plan(self, standard_input, snapshot=snapshot)
 
             # 通知是尾部副作用，不影响主执行结果的返回；投递到有界后台队列，
             # 统一经有界后台队列发送，隔离飞书网络延迟且避免线程随执行次数增长。
             notification_snapshot = {
                 **(notification_snapshot or {}),
                 "execution": {
-                    "execution_id": self._runtime_bindings.execution_context.get("execution_id"),
+                    "execution_id": (self._execution_context or {}).get("execution_id"),
                     "trigger_source": self.execution_context.get("trigger_source"),
                     "execution_kind": "clear_positions" if standard_input.close_all_positions else "rebalance",
                 },
@@ -458,16 +422,19 @@ class Executor:
         finally:
             if not retain_runtime:
                 self.ledger.end_execution()
-                self.clear_execution_runtime()
+                self.set_termination_controller(None)
             self._release_instrument_catalog()
             if cleanup:
                 self._cleanup()
 
-    def _execution_engine(self) -> ExecutionEngine:
-        """创建本次执行使用的通用编排器."""
-        from axile.executor.execution_engine import ExecutionEngine
+    orders_prechecked = False
 
-        return ExecutionEngine(self, self.require_execution_runtime())
+    def _check_orders(self) -> None:
+        raise RuntimeError("该渠道未提供预核对结果")
+
+    def _symbol_session_block(self, symbol: str) -> tuple[str, str] | None:
+        """默认渠道不额外限制品种级时段。"""
+        return None
 
     @property
     def ledger(self) -> AccountLedger:
@@ -521,7 +488,7 @@ class Executor:
 
     def _create_non_trading_output(self, standard_input: StandardInput) -> StandardOutput:
         """创建休市跳过输出；有待核对的委托或仓位时返回受阻。"""
-        runtime = self.require_execution_runtime()
+        assert self._termination is not None
         empty_assets = AccountAssets.unavailable()
         reason_code, error, retained, status = self.ledger.closed_session(standard_input)
         symbol_results = {
@@ -543,7 +510,7 @@ class Executor:
             status=ExecutionStatus(status),
             error=error,
             reason_code=reason_code,
-            execution_time=runtime.elapsed_seconds(),
+            execution_time=self._termination.elapsed_seconds(),
             channel_type=self.channel_type,
             inputs=standard_input,
         )
@@ -882,12 +849,8 @@ class Executor:
 
     def handle_termination_checkpoint(self, symbol: str | None = None) -> None:
         """在执行检查点响应 terminate 请求."""
-        runtime = self.get_active_execution_runtime()
-        if runtime is not None:
-            runtime.handle_termination_checkpoint(symbol)
-            return
-
-        self.require_execution_runtime().handle_termination_checkpoint(symbol)
+        if controller := self._termination:
+            controller.checkpoint(self.ledger)
 
     def register_order_callback_for_symbol(
         self,
@@ -1135,7 +1098,7 @@ class Executor:
         cleanup : bool, default=True
             执行完成后是否清理资源。
         retain_runtime : bool, default=False
-            执行完成后是否保留当前 runtime。
+            执行完成后是否由账户负责账本收尾。
         **kwargs : object
             透传给清仓流程的扩展配置，例如算法、交易规则和通知配置。
 
@@ -1160,6 +1123,9 @@ class Executor:
         if not isinstance(notification_snapshot, dict):
             notification_snapshot = None
         account_assets = self.initial_account_assets()
+        freeze = kwargs.pop("freeze", None)
+        if callable(freeze):
+            freeze(None, account_assets)
         curr_target, last_target = self.ledger.clear_targets(
             self.order_param_model in (OrderParamModel.OFFSET, OrderParamModel.POSITION_SIDE)
         )
@@ -1182,14 +1148,9 @@ class Executor:
             kwargs=kwargs,
         )
 
-        if notification_snapshot:
-            return self.execute(
-                standard_input,
-                cleanup=cleanup,
-                retain_runtime=retain_runtime,
-                notification_snapshot=notification_snapshot,
-            )
-        return self.execute(standard_input, cleanup=cleanup, retain_runtime=retain_runtime)
+        return self.execute(
+            standard_input, cleanup=cleanup, retain_runtime=retain_runtime, notification_snapshot=notification_snapshot
+        )
 
     def _build_empty_positions_standard_input(
         self,
@@ -1265,6 +1226,8 @@ class Executor:
 
 class AbstractExecutor(Executor, ABC):
     """实盘渠道必须实现的连接、行情和订单接口。"""
+
+    resident_quota: ResidentQuota
 
     @abstractmethod
     def _initialize_connection(self, account_config: AccountConfig) -> None:

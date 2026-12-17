@@ -5,7 +5,6 @@ from __future__ import annotations
 import shutil
 import tempfile
 import threading
-import time
 from collections.abc import Callable, Mapping
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
@@ -27,8 +26,13 @@ from axile.common.serialization import copy_data
 from axile.common.trade_channel import TradeChannel
 from axile.executor.abstract_executor.base import AbstractExecutor
 from axile.executor.account_orders import AccountRevisionChanged
-from axile.executor.algorithms.utils import clock_now
-from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_iso, clock_now_ms, get_default_clock
+from axile.executor.algorithms.utils.clock import (
+    clock_monotonic,
+    clock_now,
+    clock_now_iso,
+    clock_now_ms,
+    get_default_clock,
+)
 from axile.executor.asset_observations import is_degraded_snapshot_source
 from axile.executor.callbacks import CallbackClient
 from axile.executor.catalog_execution import CatalogExecutionMixin
@@ -99,7 +103,6 @@ from axile.executor.ctp_product_sessions import (
     get_ctp_product_sessions,
 )
 from axile.executor.ctp_query_wait import QueryIdleClock
-from axile.executor.execution_engine import ExecutionEngine
 from axile.executor.futures_order_intent import is_close_intent
 from axile.executor.instrument_catalog import catalog_deadline, catalog_remaining
 from axile.executor.instrument_catalog_records import EXCHANGES, Instrument, InstrumentRecord, from_ctp
@@ -238,26 +241,6 @@ def _session_block_message(reason_code: str) -> str:
         "CTP.SESSION.NO_SESSION_TABLE": "未配置合约交易时段",
         "CTP.SESSION.CALENDAR_UNAVAILABLE": "交易日历不可用，交易时段尚未确认",
     }.get(reason_code, "交易时段尚未确认")
-
-
-class CtpExecutionEngine(ExecutionEngine):
-    """CTP 的品种时段筛选与 scoped cancel 编排器。"""
-
-    prechecked = True
-
-    @override
-    def _check_orders(self) -> None:
-        self._owner.handle_termination_checkpoint()
-        if cast("CTPExecutor", self._owner)._idle_position_version() is None:
-            raise CtpRequestError("规划后出现未决委托或成交，请重新执行")
-
-    def _symbol_session_block(self, symbol: str) -> tuple[str, str] | None:
-        reason_code = cast("CTPExecutor", self._owner)._get_ctp_session_block_reason(symbol)
-        if reason_code is None:
-            return None
-        if reason_code == "CTP.SESSION.CLOSED":
-            return COMMON_SESSION_CLOSED, SESSION_CLOSED_MESSAGE
-        return reason_code, _session_block_message(reason_code)
 
 
 class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
@@ -751,7 +734,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
     def _catalog_progress(self, phase: str, *, throttled: bool = False) -> None:
         if self._ready:
             return
-        now = time.monotonic()
+        now = clock_monotonic()
         if not throttled or now - self._catalog_progress_at >= 1:
             self._instrument_provider.progress(phase)
             self._catalog_progress_at = now
@@ -769,10 +752,9 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
         preparation = getattr(self, "_catalog_prepare_deadline", None)
         if preparation is not None and clock_monotonic() >= preparation:
             raise TimeoutError("等待合约资料超时")
-        runtime = self.get_active_execution_runtime()
-        if runtime is not None:
-            if not cleanup_query_allowed(runtime):
-                runtime.handle_termination_checkpoint()
+        controller = self._termination
+        if controller is not None and not cleanup_query_allowed(controller):
+            controller.checkpoint(self.ledger)
 
     def _initialize_connection(self, account_config):
         validate_config(account_config)
@@ -1301,9 +1283,9 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
     def _require_new_order_ready(self, symbol=None):
         """未归属成交只阻止新增委托，不阻止健康会话撤销已知订单。"""
         self._require_session_ready()
-        runtime = self.get_active_execution_runtime()
-        if runtime is not None:
-            runtime.handle_termination_checkpoint(symbol)
+        controller = self._termination
+        if controller is not None:
+            controller.checkpoint(self.ledger)
         context = get_order_submission_context() or {}
         bound = context.get("execution_id")
         try:
@@ -1602,12 +1584,24 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
 
     @override
     def _check_trading_time(self) -> bool:
-        """市场缝用钟判断；盘中品种时段仍由 CTP 编排器负责。"""
-        return is_within_possible_china_futures_session(datetime.now(_SHANGHAI))
+        """市场缝用钟判断；盘中按合约检查交易时段。"""
+        return is_within_possible_china_futures_session(clock_now(tz=_SHANGHAI))
+
+    orders_prechecked = True
 
     @override
-    def _execution_engine(self) -> ExecutionEngine:
-        return CtpExecutionEngine(self, self.require_execution_runtime())
+    def _check_orders(self) -> None:
+        self.handle_termination_checkpoint()
+        if self._idle_position_version() is None:
+            raise CtpRequestError("规划后出现未决委托或成交，请重新执行")
+
+    def _symbol_session_block(self, symbol: str) -> tuple[str, str] | None:
+        reason_code = self._get_ctp_session_block_reason(symbol)
+        if reason_code is None:
+            return None
+        if reason_code == "CTP.SESSION.CLOSED":
+            return COMMON_SESSION_CLOSED, SESSION_CLOSED_MESSAGE
+        return reason_code, _session_block_message(reason_code)
 
     def _get_ctp_session_block_reason(self, symbol: str) -> str | None:
         """返回 CTP 合约当前不可交易时的稳定原因码。"""
@@ -1689,7 +1683,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
             return symbol
         trading_day = str(getattr(self, "_trading_day", ""))
         reference_year = (
-            int(trading_day[:4]) if len(trading_day) >= 4 and trading_day[:4].isdigit() else datetime.now().year
+            int(trading_day[:4]) if len(trading_day) >= 4 and trading_day[:4].isdigit() else clock_now().year
         )
         native_symbol = canonicalize_cn_futures_symbol(symbol, reference_year=reference_year)
         if rate_query or native_symbol == symbol:
@@ -2007,8 +2001,8 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
                 except (CtpRequestError, TimeoutError, ValueError) as exc:
                     can_subscribe = False
                     self.logger.warning("CTP 持仓行情订阅不可用: {}", exc)
-        deadline = time.monotonic() + min(self._timeout, 3.0)
-        while can_subscribe and time.monotonic() < deadline:
+        deadline = clock_monotonic() + min(self._timeout, 3.0)
+        while can_subscribe and clock_monotonic() < deadline:
             with self._lock:
                 if self._market_status != "ready":
                     break
@@ -2017,7 +2011,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
                     for symbol in open_symbols
                 ):
                     break
-            threading.Event().wait(0.05)
+            get_default_clock().sleep(0.05)
         with self._lock:
             cached = {symbol: self._valuation_quotes.get(symbol) for symbol in symbols}
         quotes = {}
@@ -2939,7 +2933,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
         c = self._config()
         ref = self._new_ref()
         kind = OptionActionType(action)
-        record = OptionActionRecord(ref, symbol, kind, volume, submit_time=datetime.now().isoformat())
+        record = OptionActionRecord(ref, symbol, kind, volume, submit_time=clock_now().isoformat())
         req, name = build_option_insert(
             broker_id=c.broker_id,
             investor_id=c.investor_id,

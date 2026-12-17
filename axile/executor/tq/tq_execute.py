@@ -22,7 +22,6 @@ from axile.executor.catalog_execution import CatalogExecutionMixin
 from axile.executor.china_futures_session import is_within_possible_china_futures_session
 from axile.executor.connection_state import connection_monitor
 from axile.executor.constants.trading import OrderDirection, OrderType
-from axile.executor.execution_engine import ExecutionEngine
 from axile.executor.futures_order_intent import is_close_intent
 from axile.executor.instrument_catalog import InstrumentCatalogProvider
 from axile.executor.instrument_catalog_records import normalize_catalog_symbol
@@ -149,18 +148,6 @@ class TQTradingTimeCheck:
             TQTradingTimeStatus.CALENDAR_UNAVAILABLE: "交易日历不可用",
             TQTradingTimeStatus.QUOTE_TRADING_TIME_UNAVAILABLE: "无法获取品种交易时段",
         }[self.status]
-
-
-class TQExecutionEngine(ExecutionEngine):
-    """TQ 品种时段筛选编排器。"""
-
-    def _symbol_session_block(self, symbol: str) -> tuple[str, str] | None:
-        check = cast("TQExecutor", self._owner)._check_symbol_trading_time(symbol)
-        if check.status is TQTradingTimeStatus.CLOSED:
-            return COMMON_SESSION_CLOSED, SESSION_CLOSED_MESSAGE
-        if check.error is None:
-            return None
-        return check.error, check.message or "无法确认品种交易时段"
 
 
 class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
@@ -418,9 +405,13 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
         """使用 TqSdk 合约目录将输入代码统一为 Axile 合约代码."""
         return self._require_runtime().resolver.normalize_input(standard_input)
 
-    @override
-    def _execution_engine(self) -> ExecutionEngine:
-        return TQExecutionEngine(self, self.require_execution_runtime())
+    def _symbol_session_block(self, symbol: str) -> tuple[str, str] | None:
+        check = self._check_symbol_trading_time(symbol)
+        if check.status is TQTradingTimeStatus.CLOSED:
+            return COMMON_SESSION_CLOSED, SESSION_CLOSED_MESSAGE
+        if check.error is None:
+            return None
+        return check.error, check.message or "无法确认品种交易时段"
 
     def estimate_equity(self, *, subscribed: bool = True) -> dict[str, object] | None:
         """只采样已订阅的行情，不从监控线程调用 SDK。"""

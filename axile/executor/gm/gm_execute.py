@@ -40,7 +40,7 @@ from axile.common.gm_symbols import GM_SYMBOL_RESOLVER, normalize_gm_standard_in
 from axile.common.trade_channel import TradeChannel
 from axile.executor import replay as recording
 from axile.executor.abstract_executor.base import AbstractExecutor
-from axile.executor.algorithms.utils.clock import clock_now, clock_now_iso
+from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now, clock_now_iso
 from axile.executor.callbacks import CallbackClient, OrderUpdateCallback, PriceDataCallback, TradeCallback
 from axile.executor.connection_state import connection_monitor, preserve_connection_failure
 from axile.executor.constants.order_status import OrderStatus
@@ -188,10 +188,12 @@ class GMExecutor(AbstractExecutor, CallbackClient):
         cleanup: bool = True,
         retain_runtime: bool = False,
         notification_snapshot: dict[str, object] | None = None,
+        *,
+        freeze=None,
     ) -> StandardOutput:
         """执行交易，并在所有退出路径清除本次阶段权限。"""
         try:
-            return super().execute(standard_input, cleanup, retain_runtime, notification_snapshot)
+            return super().execute(standard_input, cleanup, retain_runtime, notification_snapshot, freeze=freeze)
         finally:
             self._gm_session = None
 
@@ -560,11 +562,12 @@ class GMExecutor(AbstractExecutor, CallbackClient):
         if not self.account_id:
             raise ValueError("账户ID未初始化")
 
-        runtime = self.get_active_execution_runtime()
+        deadline = self._termination.deadline if self._termination else None
 
         def query_timeout() -> float:
-            if runtime is None or (remaining := runtime.deadline_remaining_seconds()) is None:
+            if deadline is None:
                 return 10.0
+            remaining = deadline - clock_monotonic()
             if remaining <= 0:
                 raise TimeoutError("GM 资产查询已到截止时间")
             return min(10.0, remaining)

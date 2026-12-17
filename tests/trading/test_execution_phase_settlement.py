@@ -7,10 +7,9 @@ import pytest
 
 from axile.common.serialization import copy_data, to_payload
 from axile.common.trade_channel import TradeChannel
-from axile.executor.algorithms.utils.clock import get_default_clock
 from axile.executor.constants.order_status import OrderStatus
 from axile.executor.constants.trading import PositionDirection
-from axile.executor.execution_engine import ExecutionEngine
+from axile.executor.execution import execute_plan
 from axile.executor.models.execution_result import ExecutionStatus
 from axile.executor.order_submission_context import validate_order_submission
 from axile.executor.quota import Quota
@@ -41,11 +40,11 @@ def reject_expired_commands(book, command):
 
 def test_command_rejection_cannot_starve_broker_reports():
     """错误转换在账本借用期释放 GIL 时，并发到达的成交回报会因借用冲突而丢失。"""
-    venue = engine([assets()])
+    venue = channel([assets()])
     request = inputs(venue)
-    venue.owner.initial_account_assets(request)
-    book = venue.owner.account_orders
-    guard = Quota.standalone(venue.owner, book.ledger.execution, venue.clock)
+    venue.initial_account_assets(request)
+    book = venue.account_orders
+    guard = Quota.standalone(venue, book.ledger.execution, ClockStub())
     guard.bind(book)
     book.ledger.start_engine("offline", None, (False, False), 1, request, guard.instance_id)
     command = book.ledger.advance("offline", 0, 0)[0][0]
@@ -57,7 +56,7 @@ def test_command_rejection_cannot_starve_broker_reports():
     assert book.ledger.terminal_order((SELL, SELL)).filled_volume == 400
 
 
-def engine(snapshots, execution_id=None):
+def channel(snapshots, execution_id=None):
     owner = _TestExecutor(account_assets_snapshots=snapshots)
     owner.channel_type = TradeChannel("gm")
     owner._normalize_symbol = lambda symbol: symbol
@@ -66,24 +65,25 @@ def engine(snapshots, execution_id=None):
     owner.set_execution_context(
         execution_id=execution_id or "offline", account_id=1 if execution_id else None, algorithm="TEST"
     )
-    venue = ExecutionEngine(owner, owner.prepare_execution_runtime())
-    venue.virtual = execution_id is None
-    venue.clock = ClockStub() if venue.virtual else get_default_clock()
-    return venue
+    owner.clock = ClockStub() if execution_id is None else None
+    return owner
+
+
+def run_plan(owner, request):
+    return execute_plan(owner, request, clock=owner.clock, virtual=owner.clock is not None)
 
 
 def inputs(e, buy=True):
     targets = {SELL: 500 / 2800}
     if buy:
         targets[BUY] = 0.5
-    return StandardInput(channel_type="ctp", account_config=e._owner.account_config, curr_target=targets)
+    return StandardInput(channel_type="ctp", account_config=e.account_config, curr_target=targets)
 
 
 def test_portfolio_handoff_survives_request_cleanup_but_cannot_cross_executions():
     """清掉组合请求时若同时释放账本，正式执行将丢失起始持仓或重新查询柜台。"""
-    venue = engine([assets(500), assets(0)])
-    owner = venue.owner
-    plan = inputs(venue)
+    owner = channel([assets(500), assets(0)])
+    plan = inputs(owner)
     plan = copy_data(plan, update={"require_portfolio_positions": True})
     owner.get_account_assets()
     _finalize_executor(owner, keep_control=True)
@@ -114,7 +114,7 @@ def deliver(e, order, offset, fault):
             direction="SELL",
             offset=offset,
         )
-        book = e._owner.account_orders
+        book = e.account_orders
         assert book.trade(trade, 1, cash_stock=False, require_close_split=False)
     return order
 
@@ -125,19 +125,17 @@ def fail_refresh(*args, **kwargs):
 
 @pytest.mark.parametrize("fault", ["stale", "checkpoint", "query", "reject"])
 def test_unsettled_reduction_blocks_opening(monkeypatch, fault):
-    e = engine([assets(sell=900), assets()], "reduction")
-    e.virtual = True
-    e.clock = ClockStub()
+    e = channel([assets(sell=900), assets()], "reduction")
     if fault == "query":
-        monkeypatch.setattr(e._owner.account_orders, "refresh_cash", fail_refresh)
+        monkeypatch.setattr(e.account_orders, "refresh_cash", fail_refresh)
     monkeypatch.setattr(
         "axile.executor.order_recovery.save_recovery",
         lambda **row: not (fault == "checkpoint" and row["kind"] == "checkpoint"),
     )
     order = sell_order(400, OrderStatus.FILLED)
     place = Mock(side_effect=lambda *_: execute_fill(e, order, "CLOSE", fault))
-    e._owner._place_order_impl = place
-    output = e.run(inputs(e))
+    e._place_order_impl = place
+    output = execute_plan(e, inputs(e), clock=ClockStub(), virtual=True)
     place.assert_called_once()
     assert output.symbol_results[SELL].status != ExecutionStatus.SUCCEEDED
     assert output.symbol_results[BUY].status == ExecutionStatus.BLOCKED
@@ -145,10 +143,10 @@ def test_unsettled_reduction_blocks_opening(monkeypatch, fault):
 
 def test_missing_reduction_quote_blocks_opening():
     """持仓无法定量时不会创建减仓任务，不能把空的减仓队列当作已完成。"""
-    e = engine([assets(sell=900)])
-    quotes = e._owner.get_market_data([BUY])
-    e._owner.get_market_data = Mock(return_value=quotes)
-    output = e.run(inputs(e))
+    e = channel([assets(sell=900)])
+    quotes = e.get_market_data([BUY])
+    e.get_market_data = Mock(return_value=quotes)
+    output = execute_plan(e, inputs(e), clock=ClockStub(), virtual=True)
     assert output.symbol_results[BUY].reason_code == "COMMON.POSITION.UNCONFIRMED"
     assert output.symbol_results[SELL].reason_code == "COMMON.SIZING.MISSING_MARKET_DATA"
     assert output.symbol_results[BUY].status == ExecutionStatus.BLOCKED
@@ -162,14 +160,14 @@ def test_reverse_closes_before_replanning_with_new_equity(native_database, monke
     held = _assets(positions=[(SELL, 5, PositionDirection.LONG)])
     flat = _assets(total_asset=2000)
     short = _assets(total_asset=2000, positions=[(SELL, 6, PositionDirection.SHORT)])
-    e = engine([held, flat, short], "reverse")
+    e = channel([held, flat, short], "reverse")
     close = sell_order(5, OrderStatus.FILLED, volume=5)
     reopen = sell_order(6, OrderStatus.FILLED, volume=6, order_id="open")
     orders = iter([(close, "CLOSE"), (reopen, "OPEN")])
     place = Mock(side_effect=lambda *_: execute_fill(e, *next(orders)))
-    e._owner._place_order_impl = place
-    request = StandardInput(channel_type="ctp", account_config=e._owner.account_config, curr_target={SELL: -0.3})
-    output = e.run(request)
+    e._place_order_impl = place
+    request = StandardInput(channel_type="ctp", account_config=e.account_config, curr_target={SELL: -0.3})
+    output = execute_plan(e, request)
     assert [call.args[3] for call in place.call_args_list] == [5, 6]
     assert output.symbol_results[SELL].success
     pending = native_store_call(native_database, "execution_read", {"op": "pending_recovery", "account_id": 1})

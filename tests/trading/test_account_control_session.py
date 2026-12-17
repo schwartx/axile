@@ -6,8 +6,8 @@ import pytest
 
 from axile.executor.account_orders import LedgerAdapter
 from axile.executor.algorithms.utils import clock as clock_module
+from axile.executor.commands import validate_quote
 from axile.executor.constants.trading import OrderDirection, OrderType
-from axile.executor.execution_venue import ExecutionVenue
 from axile.executor.market_data_validation import MarketDataUnavailableError
 from axile.executor.order_submission_context import order_submission_context, validate_order_submission
 from axile.executor.quota import AccountControlBlockedError, Quota
@@ -60,9 +60,8 @@ def test_submission_revalidates_consumed_quote_after_real_guard_wait(monkeypatch
     owner.set_control_session(guard)
     guard.dispatch("place_order", lambda confirm: confirm(), symbol="other")
 
-    venue = ExecutionVenue(owner, clock)
     with (
-        order_submission_context({}, validate=lambda: venue.validate_quote(symbol, consumed, "order")),
+        order_submission_context({}, validate=lambda: validate_quote(owner, symbol, consumed, "order")),
         pytest.raises(MarketDataUnavailableError, match="已过期"),
     ):
         owner.place_order(symbol, OrderDirection.BUY, OrderType.LIMIT, 1, consumed.bids[0][0])

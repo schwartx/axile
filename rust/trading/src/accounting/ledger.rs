@@ -1141,15 +1141,17 @@ impl PyLedger {
     }
     #[pyo3(signature=(row, terms, report=None))]
     fn record_trade(
-        &mut self,
-        py: Python<'_>,
+        slf: &Bound<'_, Self>,
         row: &PyTrade,
         terms: FillTerms,
         report: Option<(Py<PyOrder>, String)>,
     ) -> PyResult<(bool, Effects)> {
+        // 参数转换可能执行 Python 代码，转换完成后再独占账本。
+        let py = slf.py();
+        let mut book = slf.try_borrow_mut()?;
         let paired = report.as_ref().map(|(o, _)| o.get());
-        self.capture(py, paired, |c| c.trade(row, paired));
-        let before = self.0.change_cursor();
+        book.capture(py, paired, |c| c.trade(row, paired));
+        let before = book.0.change_cursor();
         let terms = match terms {
             FillTerms::Wallet(asset) => TradeTerms::Wallet(asset),
             FillTerms::Instrument((unit, cash_stock, require_close_split)) => {
@@ -1161,11 +1163,11 @@ impl PyLedger {
             }
         };
         let report = report.map(|(o, sampled)| (o.get().row.clone(), sampled));
-        let delivered = self
+        let delivered = book
             .0
             .record_trade(row.row.clone(), terms, report)
             .map_err(error)?;
-        Ok((delivered, self.effects(py, before)))
+        Ok((delivered, book.effects(py, before)))
     }
     #[getter]
     fn symbols(&self) -> Vec<&str> {

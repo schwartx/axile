@@ -7,20 +7,19 @@ import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from axile.executor.algorithms.core.base import AlgorithmFunc
 from axile.executor.algorithms.core.context import AlgorithmContext, ExecutionError, MarketTrade
 from axile.executor.algorithms.exceptions import execution_error_message
+from axile.executor.algorithms.utils.clock import get_default_clock
+from axile.executor.commands import perform, validate_quote
 from axile.executor.market_data_validation import MarketDataUnavailableError
 from axile.executor.order_cancellation import CancelNotAllowedError
 from axile.executor.quota import AccountControlBlockedError, control_command
 from axile.executor.termination import ExecutionTerminated
 from axile.server._native import _trading
 from axile.server._native._trading import PriceData
-
-if TYPE_CHECKING:
-    from axile.executor.execution_venue import ExecutionVenue
 
 type Failure = tuple[str, str, bool, float | None]
 
@@ -77,17 +76,28 @@ class Feed:
         """按品种订阅盘口，接入期间只注册一次。"""
         if not self._observing:
             self._require_active()
-            self.pump.venue.owner.register_price_callback_for_symbol(self._quote, self.symbol)
+            self.pump.owner.register_price_callback_for_symbol(self._quote, self.symbol)
             self._observing = True
 
     def _require_active(self) -> None:
-        if self.pump.venue.feeds.get(self.leg) is not self:
+        if self.pump.feeds.get(self.leg) is not self:
             raise RuntimeError("策略已退出")
 
     def volume(self) -> float:
         """只在本次执行腿存活期间消费行情增量。"""
         self._require_active()
-        total = self.pump.venue.market_volume(self)
+        if self.pump.delta:
+            total = self.pump.owner.market_volume(self)
+        else:
+            try:
+                total, incremental = self.state.volume(self.pump.book)
+            except ValueError as exc:
+                raise MarketDataUnavailableError(self.symbol, str(exc)) from exc
+            if incremental:
+                require = getattr(self.pump.owner, "require_market_trades", None)
+                if require is not None:
+                    require(self.symbol)
+                self.observe_quotes()
         if total is None:
             raise MarketDataUnavailableError(self.symbol, "市场成交量缺失或累计量已重置")
         return total
@@ -99,10 +109,10 @@ class Feed:
     def latest(self) -> PriceData:
         """读取最新帧，下一次有新数据才重新通知账本。"""
         self._require_active()
-        if self.pump.venue.virtual and not self._observing:
-            self.state.refresh(self.pump.venue.owner.get_market_data([self.symbol]).get(self.symbol))
+        if self.pump.virtual and not self._observing:
+            self.state.refresh(self.pump.owner.get_market_data([self.symbol]).get(self.symbol))
         data = self.state.latest()
-        self.pump.venue.validate_quote(self.symbol, data, "sizing")
+        validate_quote(self.pump.owner, self.symbol, data, "sizing")
         assert data is not None
         return data
 
@@ -119,7 +129,7 @@ class Feed:
     def market_trades(self) -> None:
         """按需订阅市场逐笔。"""
         self._require_active()
-        subscribe = getattr(self.pump.venue.owner, "register_market_trade_callback_for_symbol", None)
+        subscribe = getattr(self.pump.owner, "register_market_trade_callback_for_symbol", None)
         if subscribe is None:
             raise NotImplementedError("该渠道不提供逐笔市场成交")
         if self.state.open_market():
@@ -132,20 +142,31 @@ class Feed:
     def close(self) -> None:
         """解除该执行腿的全部行情订阅。"""
         if self._observing:
-            self.pump.venue.owner.unregister_price_callback_for_symbol(self._quote, self.symbol)
+            self.pump.owner.unregister_price_callback_for_symbol(self._quote, self.symbol)
         if self.state.close_market():
-            self.pump.venue.owner.unregister_market_trade_callback_for_symbol(self._trade, self.symbol)
+            self.pump.owner.unregister_market_trade_callback_for_symbol(self._trade, self.symbol)
 
 
 class ExecutionPump:
     """单账户单循环。注册 Future 和领取完成批次均发生在宿主循环内。"""
 
-    def __init__(self, venue: ExecutionVenue, run: str):
-        self.venue = venue
-        self.run = run
-        self.book = venue.owner.ledger
-        self.control = venue.owner.get_control_session()
-        self.now = venue.clock.monotonic
+    def __init__(self, owner, request, *, clock=None, virtual=False, delta=None):
+        self.delta = delta
+        self.owner = owner
+        self.request = request
+        self.virtual = virtual
+        self.clock = clock or get_default_clock()
+        self.now = self.clock.monotonic
+        self.book = owner.ledger
+        self.run = self.book.execution
+        self.snapshot = None
+        self.planning_quotes = {}
+        self.reference_quotes = {}
+        self.sizing = {}
+        self.strategies: dict[str, Strategy] = {}
+        self.feeds: dict[int, Feed] = {}
+        self.memory = {}
+        self.origins = {}
         self._waiting: dict[int, tuple[int, asyncio.Future[tuple]]] = {}
         self._tasks: set[asyncio.Task] = set()
         self._event = asyncio.Event()
@@ -186,14 +207,14 @@ class ExecutionPump:
                 self.signal()
 
     async def _launch(self, cmd: Any) -> None:
-        strategy = self.venue.strategies[cmd.symbol]
+        strategy = self.strategies[cmd.symbol]
         feed = Feed(self, cmd.symbol, cmd.leg, strategy)
-        self.venue.feeds[cmd.leg] = feed
+        self.feeds[cmd.leg] = feed
         issue = None
         try:
-            if not self.venue.virtual:
+            if not self.virtual:
                 feed.observe_quotes()
-            ctx = AlgorithmContext(self, feed, strategy.params, self.venue.memory.setdefault(cmd.symbol, {}))
+            ctx = AlgorithmContext(self, feed, strategy.params, self.memory.setdefault(cmd.symbol, {}))
             await strategy.function(ctx)
         except asyncio.CancelledError:
             if not self._active:
@@ -203,19 +224,19 @@ class ExecutionPump:
             if isinstance(exc, (MemoryError, ExecutionTerminated)) or getattr(exc, "requires_session_recovery", False):
                 raise
             issue = failure(exc)
-            self.venue.owner.logger.exception("策略 {} 执行失败", cmd.symbol)
+            self.owner.logger.exception("策略 {} 执行失败", cmd.symbol)
         finally:
             for leg, future in self._waiting.values():
                 if leg == cmd.leg:
                     future.cancel()
-            self.venue.feeds.pop(cmd.leg)
+            self.feeds.pop(cmd.leg)
             feed.close()
         self.book.strategy_finished(self.run, cmd.leg, issue)
 
     def _perform(self, cmd: Any) -> tuple:
         token = control_command.set(cmd)
         try:
-            return self.venue.perform(cmd)
+            return perform(self, cmd)
         finally:
             control_command.reset(token)
             if self.control is not None:
@@ -226,7 +247,7 @@ class ExecutionPump:
             if cmd.kind == "launch":
                 await self._launch(cmd)
                 return
-            if self.venue.virtual:
+            if self.virtual:
                 reply = self._perform(cmd)
             else:
                 task = asyncio.create_task(asyncio.to_thread(self._perform, cmd))
@@ -251,14 +272,16 @@ class ExecutionPump:
                 raise
             reply = (failure(exc), None, None, [], None)
             if reply[0][0] in {"COMMON.ACCOUNT_CONTROL.REPLACE_DEFERRED", "COMMON.EXECUTION.CANCELLED"}:
-                self.venue.owner.logger.info("执行操作 {} {} 未发送，{}", cmd.symbol, cmd.kind, reply[0][1])
+                self.owner.logger.info("执行操作 {} {} 未发送，{}", cmd.symbol, cmd.kind, reply[0][1])
             else:
-                self.venue.owner.logger.exception("执行操作 {} {} 失败", cmd.symbol, cmd.kind)
+                self.owner.logger.exception("执行操作 {} {} 失败", cmd.symbol, cmd.kind)
         if self.book.execution != self.run:
-            self.venue.owner.handle_termination_checkpoint(cmd.symbol)
+            self.owner.handle_termination_checkpoint(cmd.symbol)
         projections = self.book.respond(self.run, cmd, reply, self.now())
         if projections:
-            self.venue.record_sizing(reply[2], projections)
+            assert reply[2] is not None
+            for (symbol, spec, *_), (weight, values) in zip(reply[2], projections, strict=True):
+                self.sizing[symbol] = spec.evidence(symbol, weight, values)
 
     def _finished(self, task: asyncio.Task) -> None:
         self._tasks.discard(task)
@@ -281,10 +304,11 @@ class ExecutionPump:
         return delivered
 
     async def _wait(self, wake: float | None, runnable: bool) -> None:
-        if self.venue.virtual and not runnable and not self._event.is_set() and wake is not None:
-            self.venue.clock.event_wait(self._event, max(0.0, wake - self.now()))
+        wait = getattr(self.clock, "wait_execution", None)
+        if wait is not None and not runnable and not self._event.is_set() and wake is not None:
+            await wait(self._event, wake)
             return
-        if self.venue.virtual or wake is None:
+        if self.virtual or wake is None:
             await self._event.wait()
             return
         try:
@@ -293,11 +317,17 @@ class ExecutionPump:
         except TimeoutError:
             pass
 
+    def _wake_calls(self):
+        if self.control is not None and not self.delta:
+            self.control.wake()
+
     async def drive(self) -> tuple:
         """消费账本命令和完成通知，直至收到最终报告。"""
         self._loop = asyncio.get_running_loop()
-        self.venue.owner.account_orders.on_change = self.signal
-        wake_event = self.venue.wake_event
+        self.owner.account_orders.on_change = self.signal
+        self.control = self.owner.get_control_session()
+        controller = getattr(self.owner, "_termination", None)
+        wake_event = controller.cancel_event if controller else None
         if wake_event is not None:
             wake_event.notify = self.signal
         try:
@@ -306,13 +336,13 @@ class ExecutionPump:
                 if self._error is not None:
                     raise self._error
                 if self.book.execution != self.run:
-                    self.venue.owner.handle_termination_checkpoint()
+                    self.owner.handle_termination_checkpoint()
                     raise RuntimeError("执行账本已切换")
-                if (mode := self.venue.stop_mode()) is not None:
+                if (mode := self.owner.get_termination_mode()) is not None:
                     self.book.stop_engine(self.run, mode == "cancel_pending")
-                    self.venue.wake_calls()
+                    self._wake_calls()
                 commands, notices, wake, done, ticket = self.book.advance(
-                    self.run, self.now(), int(self.venue.clock.time() * 1000)
+                    self.run, self.now(), int(self.clock.time() * 1000)
                 )
                 if self.control and ticket is not None:
                     self.control.notify_external(ticket)
@@ -322,21 +352,19 @@ class ExecutionPump:
                     self._tasks.add(task)
                     task.add_done_callback(self._finished)
                 if done:
-                    return self.book.engine_results(
-                        self.run, self.venue.strategies, self.venue.sizing, self.venue.snapshot
-                    )
+                    return self.book.engine_results(self.run, self.strategies, self.sizing, self.snapshot)
                 await self._wait(wake, bool(commands) or delivered)
         finally:
             with self._posting:
                 self._active = False
             self._error = None
-            self.venue.owner.account_orders.on_change = None
+            self.owner.account_orders.on_change = None
             if wake_event is not None:
                 wake_event.notify = None
             if self._tasks:
                 if self.book.execution == self.run:
                     self.book.stop_engine(self.run, False)
-                self.venue.wake_calls()
+                self._wake_calls()
                 tasks = list(self._tasks)
                 for task in tasks:
                     task.cancel()

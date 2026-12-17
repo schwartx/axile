@@ -16,8 +16,9 @@ from tests.support._native_read_views import persist_terminal
 from tests.trading.test_execution_phase_settlement import (
     SELL,
     assets,
-    engine,
+    channel,
     inputs,
+    run_plan,
     sell_order,
 )
 
@@ -40,9 +41,9 @@ async def retain(ctx):
 
 
 def retained_execution(monkeypatch, execution_id, order, start=900):
-    e = engine([assets(sell=start)], execution_id)
-    monkeypatch.setattr("axile.executor.execution_engine.resolve_algorithm", lambda *_: retain)
-    e._owner._place_order_impl = Mock(side_effect=lambda *_: send(order))
+    e = channel([assets(sell=start)], execution_id)
+    monkeypatch.setattr("axile.executor.planning.resolve_algorithm", lambda *_: retain)
+    e._place_order_impl = Mock(side_effect=lambda *_: send(order))
     return e
 
 
@@ -56,25 +57,25 @@ def test_recovered_late_fill_blocks_until_account_position_catches_up(native_dat
     prior = retained_execution(monkeypatch, "late-fill", late, start=800)
     request = inputs(prior, buy=False)
     request = copy_data(request, update={"curr_target": {**request.curr_target, SELL: 400 / 2800}})
-    prior.run(request)
+    run_plan(prior, request)
     assert pending(native_database, account_id=2) == []
-    replacement = engine([assets(sell=900)] * 2)
+    replacement = channel([assets(sell=900)] * 2)
     request = inputs(replacement, buy=False)
     request = copy_data(request, update={"pending_order_terminals": pending(native_database)})
-    assert replacement.run(request).status == "BLOCKED"
+    assert run_plan(replacement, request).status == "BLOCKED"
     terminal = copy_data(late, update={"filled_volume": 0, "status": OrderStatus.CANCELED})
-    replacement = engine([assets(sell=900)] * 2, "recovery")
-    replacement._owner.account_orders.apply(terminal, queried=True)
-    replacement._owner._reconcile_terminal_order_impl = lambda *_: terminal
-    assert replacement.run(request).status == "BLOCKED"
+    replacement = channel([assets(sell=900)] * 2, "recovery")
+    replacement.account_orders.apply(terminal, queried=True)
+    replacement._reconcile_terminal_order_impl = lambda *_: terminal
+    assert run_plan(replacement, request).status == "BLOCKED"
 
     positions = pending(native_database, "pending_positions")
     assert positions == {SELL: 500}
-    caught_up = engine([assets(), assets()])
+    caught_up = channel([assets(), assets()])
     request = inputs(caught_up, buy=False)
     # 前次逐笔加减比柜台观测多一个浮点尾差，不能把它写回本轮起点。
     request = copy_data(request, update={"pending_positions": {SELL: positions[SELL] + 1e-13}})
-    confirmed = caught_up.run(request)
+    confirmed = run_plan(caught_up, request)
     assert confirmed.status == "NOOP"
     assert confirmed.symbol_results[SELL].final_volume == 500
     persist_terminal(
@@ -101,9 +102,9 @@ async def conflicting_fills(ctx, book, trade_first):
 def test_trade_fill_survives_zero_fill_order_snapshot(native_database, trade_first, monkeypatch):
     seed_execution(native_database, "trade", "2026-11-20T01:31:04.000000Z")
     e = retained_execution(monkeypatch, "trade", sell_order())
-    strategy = partial(conflicting_fills, book=e.owner.account_orders, trade_first=trade_first)
-    monkeypatch.setattr("axile.executor.execution_engine.resolve_algorithm", lambda *_: strategy)
-    output = e.run(inputs(e, buy=False))
+    strategy = partial(conflicting_fills, book=e.account_orders, trade_first=trade_first)
+    monkeypatch.setattr("axile.executor.planning.resolve_algorithm", lambda *_: strategy)
+    output = run_plan(e, inputs(e, buy=False))
     assert pending(native_database)[0]["orders"][0]["filled_volume"] == 40
     result = output.symbol_results[SELL]
     assert result.orders[0].filled_volume == 0
@@ -120,16 +121,16 @@ async def replace_soon(ctx):
 @pytest.mark.parametrize("write_fails", [True, False])
 def test_timeout_cancels_known_order_and_blocks_next_submission(native_database, monkeypatch, write_fails):
     e = retained_execution(monkeypatch, "timeout", sell_order())
-    e._owner.cancel_order = Mock(return_value=True)
+    e.cancel_order = Mock(return_value=True)
 
-    monkeypatch.setattr("axile.executor.execution_engine.resolve_algorithm", lambda *_: replace_soon)
+    monkeypatch.setattr("axile.executor.planning.resolve_algorithm", lambda *_: replace_soon)
     if write_fails:
         monkeypatch.setattr("axile.executor.order_recovery.save_recovery", lambda **_: False)
-    result = e.run(inputs(e, buy=False)).symbol_results[SELL]
-    e._owner.cancel_order.assert_called_once_with(SELL, SELL, _reservation=ANY)
-    e._owner._place_order_impl.assert_called_once()
+    result = run_plan(e, inputs(e, buy=False)).symbol_results[SELL]
+    e.cancel_order.assert_called_once_with(SELL, SELL, _reservation=ANY)
+    e._place_order_impl.assert_called_once()
     assert not result.success
-    assert e._owner.ledger.pending(SELL)[0].order_id == SELL
+    assert e.ledger.pending(SELL)[0].order_id == SELL
 
 
 def deliver_second(book):
@@ -149,17 +150,17 @@ def test_cancel_cannot_release_replacement_until_unique_trades_match(monkeypatch
     """迟到成交和重复回报不得让替换突破原单剩余额度。"""
     order = sell_order()
     e = retained_execution(monkeypatch, "replace", order)
-    book = e._owner.account_orders
+    book = e.account_orders
     terminal = copy_data(order, update={"status": OrderStatus.CANCELED, "filled_volume": 40})
-    e._owner.cancel_order = lambda *_, _reservation: book.apply(terminal)
+    e.cancel_order = lambda *_, _reservation: book.apply(terminal)
     second = sell_order(volume=360, order_id="replacement")
     orders = iter([order, second])
-    e._owner._place_order_impl.side_effect = lambda *_: send(next(orders))
-    e._owner.query_trades = lambda *_, _reservation: deliver_second(book)
+    e._place_order_impl.side_effect = lambda *_: send(next(orders))
+    e.query_trades = lambda *_, _reservation: deliver_second(book)
 
     strategy = partial(replace_after_fill, book=book, second=second)
-    monkeypatch.setattr("axile.executor.execution_engine.resolve_algorithm", lambda *_: strategy)
-    result = e.run(inputs(e, buy=False)).symbol_results[SELL]
+    monkeypatch.setattr("axile.executor.planning.resolve_algorithm", lambda *_: strategy)
+    result = run_plan(e, inputs(e, buy=False)).symbol_results[SELL]
     assert [order.volume for order in result.orders] == [400, 360]
     assert len(result.trades) == 2
     assert result.expected_volume == 860

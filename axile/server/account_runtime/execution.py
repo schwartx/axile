@@ -19,7 +19,6 @@ from axile.executor.algorithms.exceptions import execution_error_message
 from axile.executor.session_closed import session_closed_scope
 from axile.executor.termination import (
     TERMINATION_TRIGGER_TIMEOUT,
-    ExecutionSignal,
     ExecutionTerminated,
     ExecutionTerminationController,
 )
@@ -312,38 +311,39 @@ def _trade_sync(runtime, request, prepared: PreparedTrade):
         trigger_source=trigger_source,
         termination_controller=runtime.controller,
     ) as executor:
-        standard = prepared.standard
-        normalized = {}
-        if standard is not None:
-            standard = executor._normalize_standard_input(standard)
-            standard = executor._normalize_connected_standard_input(standard)
-            normalized = sanitize_execution_input(standard.to_dict())
-            if not standard.last_target:
-                normalized.pop("last_target", None)
         runtime.state.report(execution_id, "snapshot")
-        assets = to_payload(executor.initial_account_assets(standard), mode="json")
-        symbols = (
-            tuple(row["symbol"] for row in assets["positions"]) if standard is None else tuple(standard.curr_target)
-        )
-        begin_replay_execution(runtime, execution_id, symbols)
         identity = {"account_id": prepared.account.id, "execution_id": execution_id}
-        reason = "failed"
-        try:
+        fields = {}
+
+        def freeze(standard, initial):
+            assets = to_payload(initial, mode="json")
+            normalized = {}
+            if standard is None:
+                symbols = tuple(row["symbol"] for row in assets["positions"])
+            else:
+                normalized = sanitize_execution_input(standard.to_dict())
+                if not standard.last_target:
+                    normalized.pop("last_target", None)
+                symbols = tuple(standard.curr_target)
+                for name in ("curr_target", "symbol_algorithms", "trade_rules", "forbidden_symbols", "risk_symbols"):
+                    fields[name] = getattr(standard, name)
+            begin_replay_execution(runtime, execution_id, symbols)
             persist_pre_execute_input_sync(
                 **identity, payload={**prepared.frozen, **normalized}, before_account_assets=assets
             )
-            options: dict[str, Any] = {"cleanup": False, "retain_runtime": True}
-            if prepared.notification:
-                options["notification_snapshot"] = prepared.notification
-            if standard is None:
+
+        reason = "failed"
+        try:
+            options: dict[str, Any] = {
+                "cleanup": False,
+                "retain_runtime": True,
+                "freeze": freeze,
+                "notification_snapshot": prepared.notification,
+            }
+            if clear:
                 output = executor.empty_positions(**options, **prepared.clear_options)
-                fields = {}
             else:
-                fields = {
-                    name: getattr(standard, name)
-                    for name in ("curr_target", "symbol_algorithms", "trade_rules", "forbidden_symbols", "risk_symbols")
-                }
-                output = executor.execute(standard, **options)
+                output = executor.execute(prepared.standard, **options)
             result = to_payload(output, mode="json", exclude={"inputs"})
             reason = str(output.status)
             if session_closed_scope(result) != "all":
@@ -405,7 +405,7 @@ async def _run(runtime, request):
                 raise RuntimeError("找不到已受理的执行")
             if row.status != Status.QUEUED:
                 return
-            runtime.controller = ExecutionTerminationController(ExecutionSignal())
+            runtime.controller = ExecutionTerminationController()
             try:
                 with logger.contextualize(
                     **execution_log_context(

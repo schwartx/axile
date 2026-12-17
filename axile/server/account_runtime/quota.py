@@ -124,7 +124,7 @@ def close_session(guard: Quota | None):
                 logger.exception("提交回执未获确认，账户退出后核对原始增量")
 
 
-def _close_executor(executor: object | None) -> None:
+def _close_executor(executor: AbstractExecutor | None) -> None:
     """清理请求级状态并释放缓存执行器。"""
     if executor is None:
         return
@@ -154,7 +154,7 @@ def _close_executor(executor: object | None) -> None:
 
 def _prepare_executor(
     *,
-    executor: object,
+    executor: AbstractExecutor,
     account: AccountSnapshot,
     execution_id: str | None,
     algorithm: str | None = None,
@@ -175,36 +175,25 @@ def _prepare_executor(
     execution_id : str | None
         当前执行标识。
     """
-    if execution_id and context_kind == "execution" and isinstance(executor, AbstractExecutor):
+    if execution_id and context_kind == "execution":
         executor.ledger.prepare_execution(execution_id)
-    set_context = getattr(executor, "set_execution_context", None)
-    if callable(set_context):
-        set_context(
-            execution_id=execution_id if context_kind == "execution" else None,
-            account_id=account.id,
-            algorithm=algorithm,
-            trigger_source=trigger_source,
-        )
+    executor.set_execution_context(
+        execution_id=execution_id if context_kind == "execution" else None,
+        account_id=account.id,
+        algorithm=algorithm,
+        trigger_source=trigger_source,
+    )
 
     guard = executor.get_control_session()
     if guard is None:
         guard = executor.resident_quota.open(account, execution_id, context_kind=context_kind, source=source)
     elif guard.execution_id != execution_id:
         raise RuntimeError("上一额度会话尚未提交")
-    set_control_session = getattr(executor, "set_control_session", None)
-    if callable(set_control_session):
-        set_control_session(guard)
-
-    set_termination_controller = getattr(executor, "set_termination_controller", None)
-    if callable(set_termination_controller):
-        set_termination_controller(termination_controller)
-
-    prepare_execution_runtime = getattr(executor, "prepare_execution_runtime", None)
-    if callable(prepare_execution_runtime):
-        prepare_execution_runtime()
+    executor.set_control_session(guard)
+    executor.set_termination_controller(termination_controller or ExecutionTerminationController())
 
 
-def _finalize_executor(executor: object | None, *, keep_control=False) -> None:
+def _finalize_executor(executor: AbstractExecutor | None, *, keep_control=False) -> None:
     """
     清理执行器上的运行时与账户控制残留状态。
 
@@ -215,40 +204,18 @@ def _finalize_executor(executor: object | None, *, keep_control=False) -> None:
 
     Notes
     -----
-    账户控制记录必须先落库，再清理执行器 runtime，否则这次请求
+    账户控制记录必须先落库，再解除本轮绑定，否则这次请求
     期间累积的 guard 状态会在清理后丢失。
     """
     if executor is None:
         return
 
-    # 先刷盘，再逐项解除绑定；刷盘或单个 setter 失败也必须清理其他请求状态。
-    error: Exception | None = None
     try:
-        getter = getattr(executor, "get_control_session", None)
-        if getter is not None and not keep_control:
-            close_session(getter())
-    except Exception as exc:
-        error = exc
-    for setter_name in ("set_control_session", "set_termination_controller", "set_progress_observer"):
-        if setter_name == "set_control_session" and keep_control:
-            continue
-        try:
-            setter = getattr(executor, setter_name, None)
-            if callable(setter):
-                setter(None)
-        except Exception as exc:
-            error = error or exc
-    try:
-        set_context = getattr(executor, "set_execution_context", None)
-        if callable(set_context):
-            set_context(execution_id=None, account_id=None, algorithm=None, trigger_source=None)
-    except Exception as exc:
-        error = error or exc
-    try:
-        clear_execution_runtime = getattr(executor, "clear_execution_runtime", None)
-        if callable(clear_execution_runtime):
-            clear_execution_runtime()
-    except Exception as exc:
-        error = error or exc
-    if error is not None:
-        raise error
+        if not keep_control:
+            close_session(executor.get_control_session())
+    finally:
+        if not keep_control:
+            executor.set_control_session(None)
+        executor.set_termination_controller(None)
+        executor.set_progress_observer(None)
+        executor.set_execution_context(execution_id=None, account_id=None, algorithm=None, trigger_source=None)

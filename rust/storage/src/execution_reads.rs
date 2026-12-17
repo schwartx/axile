@@ -551,6 +551,17 @@ fn read_on(connection: &Connection, request: &Value) -> Result<Value, AnalysisEr
                     Some(integer(request, "account_id")?),
                 )?["account_assets"]
                     .clone();
+            } else if let Some(input) = record["input_id"].as_str() {
+                let observations =
+                    crate::asset_ops::read_input_asset_observations(connection, input)?;
+                if let Some(before) = observations
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|row| row["path"] == "/before_account_assets")
+                {
+                    detail["before_account_assets"] = before["account_assets"].clone();
+                }
             }
             detail["view"] = crate::execution_view::build(
                 &detail["result"],

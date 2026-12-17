@@ -73,7 +73,9 @@ async def _serve(account_id, handshake, output, lost):
         service = AccountService(runtime)
         server = grpc.aio.server(interceptors=[Authorization(handshake["token"])], options=OPTIONS)
         add_AccountServiceServicer_to_server(service, server)
-        port = server.add_secure_port("127.0.0.1:0", grpc.local_server_credentials())
+        socket = handshake.get("socket")
+        transport = grpc.LocalConnectionType.UDS if socket else grpc.LocalConnectionType.LOCAL_TCP
+        port = server.add_secure_port(socket or "127.0.0.1:0", grpc.local_server_credentials(transport))
         tasks = []
         try:
             await server.start()

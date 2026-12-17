@@ -21,6 +21,10 @@ class ClockStub:
     def sleep(self, seconds: float) -> None:
         self.current += seconds
 
+    async def wait_execution(self, event, wake):
+        """推进交易时钟到下一次唤醒。"""
+        self.current = max(self.current, wake)
+
     def event_wait(self, event: threading.Event, timeout: float) -> bool:
         if event.is_set():
             return True
