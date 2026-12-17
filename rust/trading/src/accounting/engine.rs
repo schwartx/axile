@@ -4,6 +4,7 @@ use axile_accounting::engine::{
     self, Action, Cleanup, Command, Condition, Intent, Plan, Reply, Rules,
 };
 use axile_accounting::resident::Key;
+use axile_accounting::sizing::Sizing;
 use pyo3::types::{PyDict, PyList};
 use pyo3::{exceptions::PyValueError, prelude::*};
 use std::collections::HashMap;
@@ -65,9 +66,48 @@ super::facts::view! { PyProgress {
     }
 }
 
+// 在账本借用结束后才实例化公共 Python 模型。
+pub(super) fn sizing_model<'py>(
+    py: Python<'py>,
+    symbol: &str,
+    sizing: &Sizing,
+) -> PyResult<Bound<'py, PyAny>> {
+    let model = py.import("axile.executor.models.execution_result")?;
+    let (equity, raw, target, current, step, unit, value, minimum, reason) = sizing.values;
+    let fields = PyDict::new(py);
+    fields.set_item("symbol", symbol)?;
+    fields.set_item("sizing_mode", &sizing.mode)?;
+    fields.set_item("account_weight", sizing.weight)?;
+    fields.set_item("equity", equity)?;
+    fields.set_item("reference_price", sizing.price)?;
+    fields.set_item("unit_multiplier", sizing.multiplier)?;
+    fields.set_item("unit_notional", unit)?;
+    fields.set_item("target_notional", value)?;
+    fields.set_item("raw_quantity", raw)?;
+    fields.set_item("target_quantity", target)?;
+    fields.set_item("current_quantity", current)?;
+    fields.set_item("quantity_step", step)?;
+    fields.set_item("min_quantity", sizing.minimum)?;
+    fields.set_item("min_notional", minimum)?;
+    fields.set_item("reason_code", reason)?;
+    let status = if target.is_some() {
+        "SIZED"
+    } else {
+        "UNAVAILABLE"
+    };
+    fields.set_item(
+        "status",
+        model.getattr("TargetSizingStatus")?.getattr(status)?,
+    )?;
+    model
+        .getattr("TargetSizingDecision")?
+        .call((), Some(&fields))
+}
+
 #[pyclass(frozen, module = "axile.server._native._trading")]
 pub(super) struct ReportRow {
     pub row: engine::ResultRow<Py<PyOrder>, Py<PyTrade>>,
+    pub sizing: Option<Sizing>,
     pub decision: axile_accounting::conclusion::Decision,
 }
 
@@ -84,12 +124,11 @@ impl ReportRow {
     }
 
     // 账本归还借用后再构造公共模型，避免在读取账本期间进入 Python 回调。
-    #[pyo3(signature=(algorithm, sizing, assets, tick, memory))]
+    #[pyo3(signature=(algorithm, assets, tick, memory))]
     fn project<'py>(
         &self,
         py: Python<'py>,
         algorithm: &str,
-        sizing: &Bound<'py, PyAny>,
         assets: &Bound<'py, PyAny>,
         tick: &Bound<'py, PyAny>,
         memory: &Bound<'py, PyDict>,
@@ -126,7 +165,9 @@ impl ReportRow {
         fields.set_item("symbol", symbol)?;
         fields.set_item("algorithm", algorithm)?;
         fields.set_item("error", &self.decision.error)?;
-        fields.set_item("sizing", sizing)?;
+        if let Some(sizing) = &self.sizing {
+            fields.set_item("sizing", sizing_model(py, symbol, sizing)?)?;
+        }
         fields.set_item("account_assets", assets)?;
         fields.set_item("first_tick", tick)?;
         fields.set_item("memory", memory)?;
@@ -138,7 +179,7 @@ pub(super) type Report = (
     &'static str,
     Option<String>,
     Option<String>,
-    (Option<String>, bool, Option<&'static str>),
+    (Option<String>, bool, bool),
 );
 
 type BrokerSubmission = (

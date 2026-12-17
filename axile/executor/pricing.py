@@ -2,7 +2,8 @@
 
 from typing import NamedTuple
 
-from axile.executor.models.execution_result import TargetSizingDecision, TargetSizingStatus
+from axile.executor.models.execution_result import TargetSizingDecision
+from axile.executor.models.value_conversion import PriceValueConversion
 
 
 class Pricing(NamedTuple):
@@ -18,26 +19,13 @@ class Pricing(NamedTuple):
     notional: float | None = None
     native_price: float | None = None
 
-    def evidence(self, symbol: str, weight: float, values: tuple) -> TargetSizingDecision:
-        """只投影已完成的换算，结果不参与后续下单。"""
-        equity, raw, target, current, step, unit, value, minimum_value, reason = values
-        return TargetSizingDecision(
-            symbol=symbol,
-            sizing_mode=self.mode,
-            account_weight=0.0 if self.mode == "quantity" else weight,
-            equity=equity,
-            reference_price=self.price if unit is not None or raw is None else None,
-            unit_multiplier=self.multiple
-            if self.multiple > 0 and unit is not None and not (self.kind == "tq" and self.mode != "weight")
-            else None,
-            unit_notional=unit,
-            target_notional=value,
-            raw_quantity=raw,
-            target_quantity=target,
-            current_quantity=current,
-            quantity_step=step,
-            min_quantity=self.minimum if self.kind == "linear" else step,
-            min_notional=minimum_value,
-            reason_code=reason,
-            status=TargetSizingStatus.SIZED if target is not None else TargetSizingStatus.UNAVAILABLE,
-        )
+
+class ConvertedPricing(Pricing):
+    """渠道冻结的汇率仅用于订单和报告，不参与第二次定量。"""
+
+    conversion: PriceValueConversion
+
+    def annotate(self, decision: TargetSizingDecision) -> None:
+        """仅为成功换算的目标附加本轮汇率。"""
+        if decision.target_quantity is not None:
+            decision.value_conversion = self.conversion

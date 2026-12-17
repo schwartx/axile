@@ -250,8 +250,7 @@ impl Driver {
         book: &mut Resident,
         action: &Action,
         reply: Reply,
-    ) -> LedgerResult<Projection> {
-        let mut projection = vec![];
+    ) -> LedgerResult<()> {
         match action {
             Action::Plan(candidates) => {
                 let opening = self.stage == Stage::Reprice;
@@ -259,6 +258,9 @@ impl Driver {
                 let mut inputs: std::collections::HashMap<_, _> =
                     candidates.iter().map(|c| (&c.0, c)).collect();
                 let mut rejected = reply.rejections;
+                for (symbol, ..) in &rejected {
+                    self.evidence.entry(symbol.clone()).or_default().sizing = None;
+                }
                 for (symbol, _, _, closed, _) in candidates {
                     if *closed {
                         rejected.push((
@@ -291,7 +293,11 @@ impl Driver {
                     let quantity = evidence.2;
                     let step = evidence.4;
                     let reason = evidence.8;
-                    projection.push((*weight, evidence));
+                    // 重定价替换本轮数量依据，已准备过的策略仍用于解释减仓结果。
+                    let record = self.evidence.entry(plan.symbol.clone()).or_default();
+                    record.strategy |= plan.session.is_none();
+                    record.sizing =
+                        Some(crate::sizing::Sizing::new(*weight, &plan.pricing, evidence));
                     if let Some((code, message)) = plan.session.take() {
                         rejected.push((plan.symbol, quantity, code, message, true));
                         continue;
@@ -360,7 +366,7 @@ impl Driver {
                     self.block(failure.clone());
                     self.refresh_error = Some(failure);
                     self.stage = Stage::Finish;
-                    return Ok(vec![]);
+                    return Ok(());
                 }
                 self.sweep = Some(Sweep::new(book));
             }
@@ -395,7 +401,7 @@ impl Driver {
             Action::Stop(..) => self.stage = Stage::Finish,
             _ => return Err(invalid("未知账户操作")),
         }
-        Ok(projection)
+        Ok(())
     }
 
     fn settle(&mut self, book: &mut Resident) {

@@ -78,7 +78,7 @@ pub struct Decision {
 pub fn decision<O, T>(
     row: &crate::engine::ResultRow<O, T>,
     strategy: bool,
-    sizing: Option<String>,
+    has_sizing: bool,
 ) -> Decision {
     let code = row
         .3
@@ -97,7 +97,7 @@ pub fn decision<O, T>(
         "BLOCKED" => "ACCOUNT_STATE",
         _ => "SYSTEM",
     };
-    let confirmation = skipped && sizing.is_none() && row.2 .4 == Some(true);
+    let confirmation = skipped && !has_sizing && row.2 .4 == Some(true);
     Decision {
         family: family.or_else(|| code.map(|_| default_family)),
         confirmation,

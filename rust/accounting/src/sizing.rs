@@ -28,6 +28,33 @@ pub type Size = (
     Option<f64>,
     &'static str,
 );
+/// 试算和正式规划共享同一份数量依据，保留原币门槛与计价金额的区别。
+#[derive(Clone)]
+pub struct Sizing {
+    pub mode: String,
+    pub weight: f64,
+    pub price: Option<f64>,
+    pub multiplier: Option<f64>,
+    pub minimum: Option<f64>,
+    pub values: Size,
+}
+
+impl Sizing {
+    pub fn new(weight: f64, spec: &Specification, values: Size) -> Self {
+        let (kind, mode, price, multiple, _, _, minimum, ..) = spec;
+        let (_, raw, _, _, step, unit, ..) = values;
+        Self {
+            mode: mode.clone(),
+            weight: if mode == "quantity" { 0. } else { weight },
+            price: (unit.is_some() || raw.is_none()).then_some(*price),
+            multiplier: (*multiple > 0. && unit.is_some() && (kind != "tq" || mode == "weight"))
+                .then_some(*multiple),
+            minimum: if kind == "linear" { *minimum } else { step },
+            values,
+        }
+    }
+}
+
 const EXACT: &str = "COMMON.SIZING.EXACT";
 const SMALL: &str = "COMMON.SIZING.BELOW_MIN_QUANTITY";
 const ROUNDED: &str = "COMMON.SIZING.QUANTIZED";
@@ -148,9 +175,11 @@ impl Planning<'_> {
         Ok(position)
     }
 
-    pub fn preview(&self, symbol: &str, weight: f64, spec: &Specification) -> LedgerResult<Size> {
-        self.position(symbol, false)?
-            .size_target(symbol, weight, spec)
+    pub fn preview(&self, symbol: &str, weight: f64, spec: &Specification) -> LedgerResult<Sizing> {
+        let size = self
+            .position(symbol, false)?
+            .size_target(symbol, weight, spec)?;
+        Ok(Sizing::new(weight, spec, size))
     }
 
     pub fn unchanged(&self, symbol: &str, weight: f64, spec: &Specification) -> LedgerResult<bool> {

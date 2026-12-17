@@ -16,7 +16,7 @@ use axile_accounting::control::{
 use axile_accounting::engine::{self, Intent};
 use axile_accounting::execution::Positions;
 use axile_accounting::session::OrderMetadata;
-use axile_accounting::sizing::{Size, Specification};
+use axile_accounting::sizing::Specification;
 use axile_accounting::valuation;
 use axile_accounting::{
     activity::{Failure, Query},
@@ -647,13 +647,7 @@ impl PyLedger {
             self.0.quota.next(wall),
         ))
     }
-    fn respond(
-        &mut self,
-        run: &str,
-        cmd: &PyCommand,
-        reply: Answer,
-        now: f64,
-    ) -> PyResult<engine::Projection> {
+    fn respond(&mut self, run: &str, cmd: &PyCommand, reply: Answer, now: f64) -> PyResult<()> {
         self.0
             .respond(run, &cmd.0, answer(reply), now)
             .map_err(error)
@@ -681,28 +675,23 @@ impl PyLedger {
     fn engine_deadline(&self, run: &str) -> PyResult<Option<f64>> {
         self.0.engine_deadline(run).map_err(error)
     }
-    fn engine_results(
-        &self,
-        run: &str,
-        strategies: &Bound<'_, PyDict>,
-        sizing: &Bound<'_, PyDict>,
-        snapshot: Option<&PyAssets>,
-    ) -> PyResult<super::engine::Report> {
-        let (rows, status, issue, reason, (refresh, unavailable, empty_clear)) =
-            self.0.engine_results(run).map_err(error)?;
+    fn engine_results(&self, py: Python<'_>, run: &str) -> PyResult<super::engine::Report> {
+        let (rows, status, issue, reason, flags) = self.0.engine_results(run).map_err(error)?;
+        let evidence = self.0.plan_evidence(run).map_err(error)?;
         let mut results = Vec::with_capacity(rows.len());
         for row in rows {
-            let sizing_code = match sizing.get_item(&row.0)? {
-                Some(item) => Some(item.getattr("reason_code")?.extract::<String>()?),
-                None => None,
-            };
+            let plan = evidence.get(&row.0);
             let d = axile_accounting::conclusion::decision(
                 &row,
-                strategies.contains(&row.0)?,
-                sizing_code,
+                plan.is_some_and(|p| p.strategy),
+                plan.is_some(),
             );
+            // Sim 直接给出增量，不向外暴露账户权重换算字段。
+            let sizing = plan
+                .and_then(|p| p.sizing.as_ref())
+                .filter(|s| s.mode != "delta")
+                .cloned();
             let (symbol, state, qty, issue, orders, trades) = row;
-            let py = strategies.py();
             let orders = orders
                 .into_iter()
                 .map(|o| Py::new(py, PyOrder::from(o)))
@@ -714,17 +703,10 @@ impl PyLedger {
             results.push(super::engine::ReportRow {
                 row: (symbol, state, qty, issue, orders, trades),
                 decision: d,
+                sizing,
             });
         }
-        let message = (empty_clear && snapshot.is_some_and(PyAssets::empty))
-            .then_some("当前账户无持仓，无需清仓");
-        Ok((
-            results,
-            status,
-            issue,
-            reason,
-            (refresh, unavailable, message),
-        ))
+        Ok((results, status, issue, reason, flags))
     }
     fn strategy_position(&self, run: &str, leg: u64) -> PyResult<PyProgress> {
         self.0
@@ -1236,12 +1218,31 @@ impl PyLedger {
         ))
     }
     // A portfolio preview is one read of the resident ledger. It cannot start or alter a plan.
-    fn preview_weights(&self, inputs: Vec<(String, f64, Specification)>) -> PyResult<Vec<Size>> {
-        let planning = self.0.planning(inputs.iter().map(|row| row.0.as_str()));
-        inputs
-            .iter()
-            .map(|(symbol, weight, spec)| planning.preview(symbol, *weight, spec).map_err(error))
-            .collect()
+    fn preview_weights<'py>(
+        slf: &Bound<'py, Self>,
+        inputs: Vec<(String, f64, Specification)>,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let rows = {
+            let ledger = slf.borrow();
+            let planning = ledger.0.planning(inputs.iter().map(|row| row.0.as_str()));
+            inputs
+                .iter()
+                .map(|(symbol, weight, spec)| {
+                    planning
+                        .preview(symbol, *weight, spec)
+                        .map(|size| (symbol, size))
+                        .map_err(error)
+                })
+                .collect::<PyResult<Vec<_>>>()?
+        };
+        let out = PyDict::new(slf.py());
+        for (symbol, size) in rows {
+            out.set_item(
+                symbol,
+                super::engine::sizing_model(slf.py(), symbol, &size)?,
+            )?;
+        }
+        Ok(out)
     }
     fn begin_cancel(&mut self) -> PyResult<PySweep> {
         self.0.begin_sweep().map(PySweep).map_err(error)

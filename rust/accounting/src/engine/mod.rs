@@ -20,7 +20,11 @@ pub use targets::{
     futures_scope, pricing_rejection, Candidate, Input, PricingIssue, QuoteFacts, QuoteRequests,
     Targets,
 };
-pub type Projection = Vec<(f64, crate::sizing::Size)>;
+#[derive(Default)]
+pub struct PlanEvidence {
+    pub strategy: bool,
+    pub sizing: Option<crate::sizing::Sizing>,
+}
 pub type Rejection = (String, Option<f64>, String, String, bool);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -297,6 +301,7 @@ pub struct Driver {
     subscribed: bool,
     unresolved: Positions,
     targets: Targets,
+    evidence: HashMap<String, PlanEvidence>,
     rejections: Vec<Rejection>,
     refresh_error: Option<Failure>,
     stop: Option<bool>,
@@ -373,6 +378,7 @@ impl Resident {
             subscribed: false,
             unresolved: Positions::new(),
             targets,
+            evidence: HashMap::new(),
             rejections: vec![],
             refresh_error: None,
             stop: None,
@@ -383,6 +389,10 @@ impl Resident {
             quota_waits: Default::default(),
         });
         Ok(())
+    }
+
+    pub fn plan_evidence(&self, run: &str) -> LedgerResult<&HashMap<String, PlanEvidence>> {
+        Ok(&self.driver(run)?.evidence)
     }
 
     fn driver(&self, run: &str) -> LedgerResult<&Driver> {
@@ -415,7 +425,7 @@ impl Resident {
         cmd: &Command,
         reply: Reply,
         now: f64,
-    ) -> LedgerResult<Projection> {
+    ) -> LedgerResult<()> {
         self.with_driver(run, |d, book| {
             if let Some((key, _, _)) = d.dispatching.remove(&cmd.ticket) {
                 book.quota.release(key, 0);
@@ -428,7 +438,7 @@ impl Resident {
                 if d.stop.is_some()
                     && !matches!(&cmd.action, Action::Cleanup(..) | Action::Stop(..))
                 {
-                    return Ok(vec![]);
+                    return Ok(());
                 }
                 return d.complete(book, &cmd.action, reply);
             }
@@ -438,7 +448,7 @@ impl Resident {
             }
             job.pending = None;
             job.complete(book, &cmd.action, reply, now)?;
-            Ok(vec![])
+            Ok(())
         })
     }
     #[record(crate::engine::trace)]

@@ -9,13 +9,11 @@ from axile.executor.algorithms.core.base import resolve_algorithm
 from axile.executor.commands import answer
 from axile.executor.constants.trading import OrderType
 from axile.executor.execution_pump import Strategy
-from axile.executor.models.execution_result import (
-    TargetSizingDecision,
-)
+from axile.executor.models.execution_result import TargetSizingDecision
 from axile.executor.order_volume_limits import user_max_single_order_size
-from axile.executor.pricing import Pricing
+from axile.executor.pricing import ConvertedPricing, Pricing
 from axile.server._native import _trading
-from axile.server._native._trading import PriceData, StandardInput
+from axile.server._native._trading import PriceData
 
 type ObjectDict = dict[str, object]
 type TradeRule = ObjectDict
@@ -39,7 +37,6 @@ def plan(pump, cmd: Any) -> tuple:
         facts[symbol] = (rule.get("sizing_mode"), session is not None, spec if isinstance(spec, Pricing) else None)
     blocking, cached, references, unchanged = cmd.quote_requests(pump.owner.ledger, facts)
     quotes = _planning_market_data(pump, blocking, cached, tuple(references))
-    pump.planning_quotes.update(quotes)
     commands = []
     errors = []
     for symbol, weight, _ in candidates:
@@ -52,14 +49,21 @@ def plan(pump, cmd: Any) -> tuple:
         else:
             spec = pump.owner.pricing(symbol, weight, pump.snapshot, quote, rule)
         session = sessions[symbol]
+        # 仅保留账本无法推导的渠道拒绝和原币汇率，重定价覆盖上一阶段。
+        if isinstance(spec, (TargetSizingDecision, ConvertedPricing)):
+            pump.channel_evidence[symbol] = spec
+        else:
+            pump.channel_evidence.pop(symbol, None)
         if isinstance(spec, TargetSizingDecision):
-            pump.sizing[symbol] = spec
             error = None
             if session is None:
                 error = pump.owner.market_data_error(quote, purpose="sizing") if quote else "缺少行情数据"
             errors.append((symbol, spec.reason_code, spec.sizing_mode, error, session))
         else:
             commands.append(_strategy(pump, symbol, rule, quote, spec, session))
+    for symbol, quote in quotes.items():
+        if symbol not in pump.strategies:
+            pump.fallback_quotes[symbol] = quote
     return answer(plans=commands, errors=errors)
 
 
@@ -76,24 +80,23 @@ def _strategy(
     dual = model == OrderParamModel.POSITION_SIDE
     settings = pump.request.futures_close_policy
     protect = offset and _trading.futures_product(symbol) in settings.avoid_close_today
-    name = algorithm_name(pump.request, symbol)
+    config = (
+        pump.request.get_resolved_symbol_algorithm(symbol)
+        if session is None
+        else pump.request.get_symbol_algorithm(symbol)
+    )
+    name = str(config.get("method") or pump.request.algorithm.get("method", "SINGLE-MAKER"))
     option = name == "CTP_OPTION_EXERCISE"
     tick = None
     limit = market = (None, None)
     policy = None
     if session is None:
-        context = {
-            **pump.owner.execution_context,
-            "symbol": symbol,
-            "algorithm": name,
-        }
         if (session_context := pump.request.gm_session) is not None:
             rule["gm_session"] = session_context
-        pump.origins[symbol] = context
+        pump.fallback_quotes.pop(symbol, None)
         tick = pump.owner.get_tick_size(symbol)
-        params = pump.request.get_resolved_symbol_algorithm(symbol).get("params")
         pump.strategies[symbol] = Strategy(
-            resolve_algorithm(name, pump.owner.channel_type, model), params, rule, tick, quote
+            name, resolve_algorithm(name, pump.owner.channel_type, model), config.get("params"), rule, tick, quote
         )
         if offset:
             policy = (pump.owner.futures_exchange(symbol), settings.overrides, settings.fallback)
@@ -102,12 +105,6 @@ def _strategy(
         elif spec.kind == "gm":
             limit = market = (None, user_max_single_order_size(rule))
     return (symbol, spec, (offset, dual, protect, option), tick, limit, market, policy, session)
-
-
-def algorithm_name(standard_input: StandardInput, symbol: str) -> str:
-    """解析单个 symbol 最终使用的算法名称。"""
-    resolved_algorithm = standard_input.get_resolved_symbol_algorithm(symbol)
-    return str(resolved_algorithm.get("method", standard_input.algorithm.get("method", "SINGLE-MAKER")))
 
 
 def _planning_market_data(

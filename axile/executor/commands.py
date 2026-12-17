@@ -11,6 +11,7 @@ from axile.executor.algorithms.exceptions import execution_error_message
 from axile.executor.constants.trading import OrderDirection, OrderType
 from axile.executor.market_data_validation import MarketDataPurpose, MarketDataUnavailableError
 from axile.executor.order_submission_context import order_submission_context
+from axile.executor.pricing import ConvertedPricing
 from axile.executor.termination import ExecutionTerminated
 from axile.executor.termination_cleanup import termination_cleanup_scope
 from axile.server._native._trading import AccountAssets, PriceData
@@ -148,10 +149,13 @@ def _submit(pump, cmd: Any) -> str:
         _authorize(pump, cmd)
         validate_quote(pump.owner, symbol, quote, purpose)
 
-    if (sizing := pump.sizing.get(symbol)) is not None:
-        # 同一合约的减仓和反向开仓可以使用不同的规划汇率。
-        kwargs["_conversion"] = sizing.value_conversion
-    context = pump.origins.get(symbol, {})
+    if isinstance(pricing := pump.channel_evidence.get(symbol), ConvertedPricing):
+        kwargs["_conversion"] = pricing.conversion
+    context = (
+        {}
+        if pump.delta
+        else {**pump.owner.execution_context, "symbol": symbol, "algorithm": pump.strategies[symbol].name}
+    )
     with order_submission_context(context, validate=validate):
         order = pump.owner.place_order(symbol, direction, kind, quantity, price, _reservation=cmd.ticket, **kwargs)
     _submitted(pump, cmd, order, context, side, parent)
@@ -184,11 +188,11 @@ def _save(pump, cmd: Any) -> None:
         details["start_volume"] = start
     if expected is not None:
         details["expected_volume"] = expected
-    context = pump.origins[cmd.symbol]
+    context = pump.owner.execution_context
     if not order_recovery.save_recovery(
         account_id=context["account_id"],
         execution_id=context["execution_id"],
-        algorithm=context["algorithm"],
+        algorithm=pump.strategies[cmd.symbol].name,
         kind="checkpoint",
         symbol=cmd.symbol,
         details=details,

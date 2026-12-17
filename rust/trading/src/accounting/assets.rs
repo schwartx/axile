@@ -282,10 +282,6 @@ pub(super) struct PyAssets {
 }
 
 impl PyAssets {
-    pub(super) fn empty(&self) -> bool {
-        self.positions.is_empty()
-    }
-
     fn with_positions(&self, py: Python<'_>, positions: Vec<Py<PyPosition>>) -> Self {
         let mut next = Self {
             row: self.row.clone(),

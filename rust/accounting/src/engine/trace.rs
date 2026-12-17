@@ -158,9 +158,6 @@ impl Capture for String {
 impl Capture for () {
     fn capture(&self, _: &str) {}
 }
-impl Capture for Projection {
-    fn capture(&self, _: &str) {}
-}
 impl Capture for crate::resident::Error {
     fn capture(&self, _: &str) {}
 }

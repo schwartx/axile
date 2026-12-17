@@ -7,10 +7,10 @@ from uuid import uuid4
 from axile.executor.execution_pump import ExecutionPump
 from axile.executor.feishu_notifications import notify_execution
 from axile.executor.models.execution_result import AlgorithmResult, ExecutionStatus, TargetSizingDecision
-from axile.executor.planning import algorithm_name
+from axile.executor.pricing import ConvertedPricing
 from axile.executor.session_closed import COMMON_SESSION_CLOSED, SESSION_CLOSED_MESSAGE
 from axile.executor.termination import ExecutionTerminated, ExecutionTerminationController
-from axile.server._native._trading import AccountAssets, PriceData, ReportRow, StandardInput, StandardOutput
+from axile.server._native._trading import AccountAssets, ReportRow, StandardInput, StandardOutput
 
 
 def execute(
@@ -115,24 +115,12 @@ def _closed_result(owner, standard_input: StandardInput) -> StandardOutput:
 
 
 def _output(pump, report, elapsed):
-    rows, status, error, reason, (_, unavailable, message) = report
+    rows, status, error, reason, (_, unavailable, empty_clear) = report
     standard_input = pump.request
+    memory = {"message": "当前账户无持仓，无需清仓"} if empty_clear and not pump.snapshot.positions else {}
     if unavailable:
         pump.snapshot = AccountAssets.unavailable()
-    results = {}
-    for row in rows:
-        symbol = row.symbol
-        algorithm = "POSITION-CONFIRMATION" if row.confirmation else algorithm_name(standard_input, symbol)
-        result = project(
-            pump,
-            row,
-            algorithm,
-            pump.sizing.get(symbol),
-            pump.snapshot,
-            planning_quote=pump.planning_quotes.get(symbol),
-        )
-        results[symbol] = result
-    memory = {"message": message} if message else {}
+    results = {row.symbol: project(pump, row, pump.snapshot) for row in rows}
     return StandardOutput(
         account_assets=pump.snapshot,
         memory=memory,
@@ -147,16 +135,23 @@ def _output(pump, report, elapsed):
     )
 
 
-def project(
-    pump,
-    row: ReportRow,
-    algorithm: str,
-    sizing: TargetSizingDecision | None,
-    assets: AccountAssets | None,
-    *,
-    planning_quote: PriceData | None = None,
-) -> AlgorithmResult:
-    """为账本报告补入策略持有的 Python 对象。"""
-    strategy = pump.strategies.get(row.symbol)
-    tick = strategy.initial if strategy else planning_quote
-    return row.project(algorithm, sizing, assets, tick, pump.memory.get(row.symbol, {}))
+def project(pump, row: ReportRow, assets: AccountAssets | None, *, algorithm: str | None = None) -> AlgorithmResult:
+    """账本生成通用证据，渠道仅补充外部拒绝或汇率。"""
+    symbol = row.symbol
+    strategy = pump.strategies.get(symbol)
+    if algorithm is None:
+        if row.confirmation:
+            algorithm = "POSITION-CONFIRMATION"
+        elif strategy:
+            algorithm = strategy.name
+        else:
+            config = pump.request.get_symbol_algorithm(symbol)
+            algorithm = str(config.get("method") or pump.request.algorithm.get("method", "SINGLE-MAKER"))
+    tick = strategy.initial if strategy else pump.fallback_quotes.get(symbol)
+    result = row.project(algorithm, assets, tick, pump.memory.get(symbol, {}))
+    extra = pump.channel_evidence.get(symbol)
+    if isinstance(extra, TargetSizingDecision):
+        result.sizing = extra
+    elif isinstance(extra, ConvertedPricing) and result.sizing is not None:
+        extra.annotate(result.sizing)
+    return result

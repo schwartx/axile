@@ -46,6 +46,7 @@ def failure(exc: Exception) -> Failure:
 class Strategy:
     """策略配置与外部行情。目标量和执行状态保存在账本。"""
 
+    name: str
     function: AlgorithmFunc
     params: Any
     rules: dict[str, Any]
@@ -163,13 +164,12 @@ class ExecutionPump:
         if not self.execution_id:
             raise RuntimeError("当前执行未绑定账户")
         self.snapshot = snapshot
-        self.planning_quotes = {}
+        self.fallback_quotes = {}
         self.reference_quotes = {}
-        self.sizing = {}
+        self.channel_evidence = {}
         self.strategies: dict[str, Strategy] = {}
         self.feeds: dict[int, Feed] = {}
         self.memory = {}
-        self.origins = {}
         self._waiting: dict[int, tuple[int, asyncio.Future[tuple]]] = {}
         self._tasks: dict[asyncio.Task, Any] = {}
         self._event = asyncio.Event()
@@ -278,11 +278,7 @@ class ExecutionPump:
                 self.owner.logger.exception("执行操作 {} {} 失败", cmd.symbol, cmd.kind)
         if self.book.execution != self.execution_id:
             self.owner.handle_termination_checkpoint(cmd.symbol)
-        projections = self.book.respond(self.execution_id, cmd, reply, self.clock.monotonic())
-        if projections:
-            assert reply[2] is not None
-            for (symbol, spec, *_), (weight, values) in zip(reply[2], projections, strict=True):
-                self.sizing[symbol] = spec.evidence(symbol, weight, values)
+        self.book.respond(self.execution_id, cmd, reply, self.clock.monotonic())
 
     def _finished(self, task: asyncio.Task) -> None:
         del self._tasks[task]
@@ -375,7 +371,7 @@ class ExecutionPump:
                     self._tasks[task] = cmd
                     task.add_done_callback(self._finished)
                 if done:
-                    return self.book.engine_results(self.execution_id, self.strategies, self.sizing, self.snapshot)
+                    return self.book.engine_results(self.execution_id)
                 await self._wait(wake)
         finally:
             with self._posting:

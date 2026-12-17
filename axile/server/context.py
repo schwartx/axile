@@ -9,7 +9,7 @@ from typing import Protocol
 from axile.executor.constants.trading import PositionDirection
 from axile.executor.models.execution_result import TargetSizingDecision
 from axile.executor.models.portfolio_target import PortfolioTarget
-from axile.executor.pricing import Pricing
+from axile.executor.pricing import ConvertedPricing, Pricing
 from axile.server._native._trading import AccountAssets, Order, Position, PriceData, Trade
 
 
@@ -162,7 +162,10 @@ class Context:
                 raise ValueError(f"{symbol} 无法换算账户权重，{spec.reason_code}")
             inputs.append((symbol, weight, spec))
         rows = owner.ledger.preview_weights(inputs)
-        return {s: spec.evidence(s, w, row) for (s, w, spec), row in zip(inputs, rows, strict=True)}
+        for symbol, _, spec in inputs:
+            if isinstance(spec, ConvertedPricing):
+                spec.annotate(rows[symbol])
+        return rows
 
     @property
     def reference_quotes(self) -> dict[str, dict[str, str]]:
