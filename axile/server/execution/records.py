@@ -1,64 +1,56 @@
-"""
-执行记录持久化辅助函数.
-
-按执行场景统一封装成功、失败与 terminated 三类 ``dict[str, Any]`` 的落库逻辑。
-"""
+"""构造执行记录。暂存只冻结事实，终态事务提交后才唤醒通知。"""
 
 from __future__ import annotations
 
-import uuid
-from typing import Any, cast
+from typing import Any
+from uuid import uuid4
 
-import loguru
+from loguru import logger
 
-from axile.domain.execution import ExecutionKind, ExecutionTerminateMode
+from axile.domain.execution import ExecutionTerminateMode
 from axile.executor.algorithms.utils.clock import clock_async_sleep
-from axile.executor.termination import TERMINATION_TRIGGER_OPERATOR
+from axile.executor.termination import TERMINATION_TRIGGER_OPERATOR, ExecutionTerminated
 from axile.server._native import _core
 from axile.server._native._trading import record_conclusion
 from axile.server.business_facts.summary_refs import raise_business_fact_error
-from axile.server.db.models.account import AccountContext
 from axile.server.db.models.base import now_str
+from axile.server.execution.receipts import Receipt
 from axile.server.native_store import native_operation, native_operation_sync
 
 
+def _record(account_id, execution_id, result, success, created_at):
+    return {
+        "account_id": account_id,
+        "execution_id": execution_id,
+        "raw_result": result,
+        "is_success": int(success),
+        "created_at": created_at,
+        "input_id": str(uuid4()),
+        "result_input_id": str(uuid4()),
+    }
+
+
 def stage_execute_result_sync(*, account_id: int, execution_id: str, result: dict[str, object]) -> None:
-    """回传前冻结执行事实，不提前结束任务或发送终态通知。"""
-    native_operation_sync(
-        "persist_execution_state",
-        {
-            "account_id": account_id,
-            "execution_id": execution_id,
-            "raw_result": result,
-            "is_success": int(bool(result.get("success"))),
-            "created_at": now_str(),
-            "input_id": str(uuid.uuid4()),
-            "result_input_id": str(uuid.uuid4()),
-            "stage_only": True,
-        },
-    )
+    """保留交易事实，额度和执行上下文收尾后再提交终态。"""
+    request = _record(account_id, execution_id, result, bool(result.get("success")), now_str())
+    request["stage_only"] = True
+    native_operation_sync("persist_execution_state", request)
 
 
 async def _persist_execute_record(
     *,
     account_id: int,
     execution_id: str | None,
-    raw_input: dict[str, object] | None,
     raw_result: dict[str, object],
     is_success: int,
+    raw_input: dict[str, object] | None = None,
     asset_snapshot_id: int | None = None,
 ) -> dict[str, Any]:
-    """一次原生事务提交终态、输入、结果事实与资产历史。"""
-    request = {
-        "account_id": account_id,
-        "execution_id": execution_id,
-        "raw_input": raw_input,
-        "raw_result": raw_result,
-        "is_success": is_success,
-        "created_at": now_str(),
-        "input_id": str(uuid.uuid4()),
-        "result_input_id": str(uuid.uuid4()),
-    }
+    """同一份请求只在写锁竞争时重试，终态、补发和 Outbox 由 Rust 同事务提交。"""
+    from axile.server.execution.notification_outbox import wake_notifications
+
+    request = _record(account_id, execution_id, raw_result, is_success, now_str())
+    request["raw_input"] = raw_input
     if asset_snapshot_id is not None:
         request["asset_snapshot_id"] = asset_snapshot_id
     retrying = False
@@ -70,7 +62,7 @@ async def _persist_execute_record(
             if execution_id is None or error.args[:1] != ("EXECUTION_WRITE_BUSY",):
                 raise_business_fact_error(error)
             if not retrying:
-                loguru.logger.warning(
+                logger.warning(
                     "执行结果写入被 SQLite 锁阻塞，将重试 account_id={} execution_id={}：{}",
                     account_id,
                     execution_id,
@@ -78,213 +70,76 @@ async def _persist_execute_record(
                 )
                 retrying = True
             await clock_async_sleep(1.0)
-    from axile.server.execution.notification_outbox import wake_notifications
-
     wake_notifications(stored["account_id"])
     return stored
 
 
-async def append_error_execute_record(
-    account_id: int | None,
-    raw_input: dict[str, object] | None = None,
-    raw_result: dict[str, object] | None = None,
-    msg: str = "",
-    execution_id: str | None = None,
-    logger: "loguru.Logger" = loguru.logger,
-    *,
-    error: Exception | None = None,
-) -> dict[str, Any]:
-    """
-    添加失败的执行记录.
-
-    Parameters
-    ----------
-    account_id : int | None
-        本次执行对应的账户 ID。
-    raw_input : dict[str, object] | None, optional
-        需要持久化的输入快照。
-    raw_result : dict[str, object] | None, optional
-        需要持久化的结果快照；为空时会回填 ``msg``。
-    msg : str, default=""
-        错误日志和默认结果消息。
-    execution_id : str | None, optional
-        当前执行 ID。
-    logger : loguru.Logger, optional
-        用于输出错误日志的 logger。
-    error : Exception | None, optional
-        本次失败的异常；同一执行沿异常链复用已经提交的记录。
-
-    Returns
-    -------
-    dict[str, Any]
-        已写入数据库的失败执行记录。
-    """
-    if error is not None and execution_id is not None:
-        existing = _recorded_error(error, account_id, execution_id)
-        if existing is not None:
-            return existing
-    persisted_raw_result = dict(raw_result or {"msg": msg})
-    if record_conclusion(persisted_raw_result, False, False, msg):
-        logger.info("{}", msg)
-    else:
-        logger.error("{}", msg)
-    record = await _persist_execute_record(
-        account_id=cast("int", account_id),
-        execution_id=execution_id,
-        raw_input=raw_input,
-        raw_result=persisted_raw_result,
-        is_success=0,
-    )
-    if error is not None and execution_id is not None:
-        error.__dict__["_axile_execution_record"] = record
-    return record
-
-
-def _recorded_error(error: BaseException | None, account_id: int | None, execution_id: str) -> dict[str, Any] | None:
-    """只复用同账户、同执行的已提交记录，显式异常链允许出现环。"""
-    seen: set[int] = set()
-    while error is not None and id(error) not in seen:
-        seen.add(id(error))
-        record = error.__dict__.get("_axile_execution_record")
-        if (
-            isinstance(record, dict)
-            and record.get("account_id") == account_id
-            and record.get("execution_id") == execution_id
-        ):
-            return record
-        error = error.__cause__
-    return None
-
-
-async def append_success_execute_record(
-    account: AccountContext,
-    raw_input: dict[str, object] | None,
-    result: dict[str, object],
-    execution_id: str | None = None,
-    execution_kind: ExecutionKind | None = None,
-    *,
-    asset_snapshot_id: int | None = None,
-) -> dict[str, Any]:
-    """
-    添加成功的执行记录.
-
-    Parameters
-    ----------
-    account : Account
-        本次执行对应的账户对象。
-    raw_input : dict[str, object]
-        需要持久化的输入快照。
-    result : dict[str, object]
-        需要持久化的结果快照。
-    execution_id : str | None, optional
-        当前执行 ID。
-    execution_kind : ExecutionKind | None, optional
-        本次执行类型（``rebalance`` / ``clear_positions``）。写入 ``raw_result`` 供上层区分，
-        避免成功清仓被按调仓口径误判为「空跑」。
-
-    Returns
-    -------
-    dict[str, Any]
-        已写入数据库的成功执行记录。
-    """
-    persisted_raw_result = dict(result)
-    record_conclusion(persisted_raw_result, True, False, "")
-    if execution_kind is not None:
-        persisted_raw_result["execution_kind"] = execution_kind.value
-    return await _persist_execute_record(
-        account_id=cast("int", account.id),
-        execution_id=execution_id,
-        raw_input=raw_input,
-        raw_result=persisted_raw_result,
-        is_success=1,
-        asset_snapshot_id=asset_snapshot_id,
-    )
-
-
-async def append_terminated_execute_record(
-    *,
+async def finish(
     account_id: int,
     execution_id: str,
-    execution_kind: ExecutionKind,
-    reason: str | None,
-    mode: str | ExecutionTerminateMode,
-    requested_at: str,
-    acked_at: str | None,
-    finished_at: str,
-    cancel_attempted: bool,
-    cancel_failed_order_ids: list[str],
-    trigger: str = TERMINATION_TRIGGER_OPERATOR,
-    forced: bool = False,
-    cancel_unconfirmed: bool = False,
-    cancel_details: dict[str, str] | None = None,
-    cancel_outcomes: dict[str, dict[str, object]] | None = None,
+    result: dict[str, object],
+    *,
+    error: str | None = None,
     raw_input: dict[str, object] | None = None,
-    raw_result: dict[str, object] | None = None,
-) -> dict[str, Any]:
-    """
-    添加 terminated 状态的执行记录.
-
-    Parameters
-    ----------
-    account_id : int
-        本次执行对应的账户 ID。
-    execution_id : str
-        当前执行 ID。
-    execution_kind : ExecutionKind
-        当前执行类型。
-    reason : str | None
-        终止原因。
-    mode : str | ExecutionTerminateMode
-        终止模式。
-    requested_at : str
-        发起终止请求的时间。
-    acked_at : str | None
-        终止请求被执行侧确认的时间。
-    finished_at : str
-        执行真正结束的时间。
-    cancel_attempted : bool
-        是否尝试过撤单。
-    cancel_failed_order_ids : list[str]
-        上游明确返回撤单失败的订单 ID，与终态是否确认独立。
-    cancel_details : dict[str, str] | None, optional
-        逐笔不可撤单或终态未确认的原因。
-    cancel_outcomes : dict[str, dict[str, object]] | None, optional
-        逐笔撤单操作结果及独立的终态核实结果。
-    trigger : str, optional
-        终止来源：``operator``（人工请求）或 ``timeout``（执行层总超时）。与 ``mode``
-        正交——``mode`` 只表示是否撤单，人工终止两种 mode 都可能取，因此不能靠它区分二者。
-    raw_input : dict[str, object] | None, optional
-        需要持久化的输入快照。
-    raw_result : dict[str, object] | None, optional
-        需要持久化的结果快照。
-
-    Returns
-    -------
-    dict[str, Any]
-        已写入数据库的 terminated 执行记录。
-    """
-    persisted_raw_result = dict(raw_result or {})
-    record_conclusion(persisted_raw_result, False, True, "")
-    persisted_raw_result["execution_kind"] = execution_kind.value
-    mode_value = mode.value if isinstance(mode, ExecutionTerminateMode) else mode
-    persisted_raw_result["termination"] = {
-        "reason": reason,
-        "mode": mode_value,
-        "trigger": trigger,
-        "requested_at": requested_at,
-        "acked_at": acked_at,
-        "finished_at": finished_at,
-        "cancel_attempted": cancel_attempted,
-        "cancel_failed_order_ids": list(cancel_failed_order_ids),
-        "forced": forced,
-        "cancel_unconfirmed": cancel_unconfirmed,
-        "cancel_details": dict(cancel_details or {}),
-        "cancel_outcomes": dict(cancel_outcomes or {}),
-    }
+    asset_snapshot_id: int | None = None,
+):
+    """执行返回或抛错都由原生规则判定结论，包括休市跳过和部分成功。"""
+    result = dict(result)
+    skipped = record_conclusion(result, error is None, False, error or "")
+    if error is not None:
+        logger.log("INFO" if skipped else "ERROR", "{}", error)
     return await _persist_execute_record(
         account_id=account_id,
         execution_id=execution_id,
         raw_input=raw_input,
-        raw_result=persisted_raw_result,
-        is_success=0,
+        raw_result=result,
+        is_success=int(error is None),
+        asset_snapshot_id=asset_snapshot_id,
+    )
+
+
+def _termination(
+    row: Receipt,
+    reason: str | None,
+    mode: str,
+    now: str,
+    *,
+    feedback: ExecutionTerminated | None = None,
+    interrupted: bool = False,
+) -> dict[str, Any]:
+    result = {}
+    record_conclusion(result, False, True, "")
+    cancel = mode == ExecutionTerminateMode.CANCEL_PENDING.value
+    attempted = feedback.cancel_attempted if feedback else False
+    result["execution_kind"] = row.kind.value
+    result["termination"] = {
+        "reason": reason,
+        "mode": mode,
+        "trigger": feedback.trigger if feedback else TERMINATION_TRIGGER_OPERATOR,
+        "requested_at": row.cancel_requested_at or now,
+        "acked_at": feedback.acked_at if feedback else None,
+        "finished_at": now,
+        "cancel_attempted": cancel if attempted is None else attempted,
+        "cancel_failed_order_ids": feedback.cancel_failed_order_ids if feedback else [],
+        "forced": feedback.forced if feedback else interrupted,
+        "cancel_unconfirmed": feedback.cancel_unconfirmed if feedback else interrupted and cancel,
+        "cancel_details": feedback.cancel_details if feedback else {},
+        "cancel_outcomes": feedback.cancel_outcomes if feedback else {},
+    }
+    return result
+
+
+def cancelled_record(row: Receipt, reason: str | None, mode: ExecutionTerminateMode, now: str):
+    """排队取消或清仓替换时，跟随受理事务写入，不单独提交。"""
+    result = _termination(row, reason, mode.value, now)
+    return _record(row.account_id, row.execution_id, result, False, now)
+
+
+async def finish_termination(row: Receipt, feedback: ExecutionTerminated | None = None):
+    """执行线程的反馈优先。进程中断没有撤单反馈，不能推断已经撤单。"""
+    reason = feedback.reason if feedback and feedback.reason is not None else row.cancel_reason
+    mode = (feedback.mode if feedback else None) or (row.terminate_mode or ExecutionTerminateMode.GRACEFUL).value
+    result = _termination(row, reason, mode, now_str(), feedback=feedback, interrupted=feedback is None)
+    return await _persist_execute_record(
+        account_id=row.account_id, execution_id=row.execution_id, raw_result=result, is_success=0
     )
