@@ -3,15 +3,12 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from datetime import UTC, datetime
 
 from axile.common.gm_symbols import GM_SYMBOL_RESOLVER
-from axile.executor import replay as recording
 from axile.executor.quote_quality import quote_observation
 
-_MISSING = object()
-_NON_TRADE_EXEC_TYPES = frozenset({"1", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "18", "19"})
 _STATUS = {
     "1": "working",
     "2": "partially_filled",
@@ -111,32 +108,6 @@ class Fields:
         return choices.get(key) if key is not None else None
 
 
-def capture(owner: object, topic: str, build: Callable[[], dict[str, object]], *, receipt: object = _MISSING) -> None:
-    """规范化与交付均隔离于交易路径，并沿用入口录制身份。"""
-    if receipt is _MISSING:
-        receipt = recording.capture_receipt(owner)
-    if not isinstance(receipt, recording.ReplayReceipt):
-        return
-    try:
-        data = build()
-        if topic == "/trade" and data.get("execution_type") == "report":
-            topic = "/command"
-            data.update(operation="execution_report", phase="native_report", command_id=None)
-        recording.observe_receipt(receipt, topic, data)
-    except Exception:  # noqa: BLE001 - 旁路失败不能改变 SDK 返回或交易异常
-        recording.observe_receipt(
-            receipt,
-            "/connection",
-            {
-                "source": "gm.replay",
-                "available": False,
-                "connected": False,
-                "synchronized": False,
-                "reason": "normalization_failed",
-            },
-        )
-
-
 def _base(f: Fields, source: str) -> dict[str, object]:
     return {
         "source": source,
@@ -213,34 +184,6 @@ def order(row: object, *, source: str = "gm.order_return") -> dict[str, object]:
     return data
 
 
-def trade(owner: object, row: object, *, source: str = "gm.execution_report") -> dict[str, object]:
-    """缺少可靠成交号时保留弱身份，不使用合成 ID 强去重。"""
-    f = Fields(row)
-    data = _base(f, source)
-    identity, symbol = f.text("exec_id"), _symbol(f)
-    account = getattr(owner, "_replay_account_id", None)
-    order_id = f.text("cl_ord_id") or f.text("order_id")
-    exec_type = f.text("exec_type")
-    physical_trade = exec_type == "15"
-    stable = physical_trade and bool(identity and symbol and type(account) is int)
-    data.update(
-        symbol=symbol,
-        trade_id=identity,
-        trade_key=f"gm:{account}:{symbol}:{identity}" if stable else None,
-        identity_quality="stable" if stable else "weak",
-        order_id=order_id,
-        association="confirmed" if order_id else "pending",
-        direction=f.enum("side", {"1": "BUY", "2": "SELL"}),
-        offset=f.enum("position_effect", {"1": "OPEN", "2": "CLOSE", "3": "CLOSETODAY", "4": "CLOSEYESTERDAY"}),
-        price=f.number("price") if physical_trade else None,
-        quantity=f.number("volume") if physical_trade else None,
-        execution_type="trade" if physical_trade else "report" if exec_type in _NON_TRADE_EXEC_TYPES else "unknown",
-        source_time_us=_time(f, "created_at"),
-    )
-    _canonical_quality(data, "order_id")
-    return data
-
-
 def quote(row: object, *, source: str = "gm.tick") -> dict[str, object]:
     """保存真实档位与采样时间，不把补零或最近量变成连续市场成交。"""
     f = Fields(row)
@@ -272,41 +215,6 @@ def quote(row: object, *, source: str = "gm.tick") -> dict[str, object]:
         volume_kind="last",
     )
     _canonical_quality(data, "volume")
-    return data
-
-
-def _position(row: object, source: str) -> dict[str, object]:
-    f = Fields(row)
-    data = _base(f, source)
-    data.update(
-        symbol=_symbol(f),
-        position_side=f.enum("side", {"1": "LONG", "2": "SHORT"}),
-        quantity=f.number("volume"),
-        today_quantity=f.number("volume_today"),
-        available_quantity=f.number("available_now"),
-        frozen_quantity=f.number("order_frozen"),
-        position_basis={"status": "unverified", "proof": None},
-        source_time_us=_time(f, "updated_at"),
-    )
-    _canonical_quality(data, "position_side")
-    return data
-
-
-def account_observation(
-    cash: object, positions: list[object] | None, *, source: str = "gm.query_account"
-) -> dict[str, object]:
-    """采正常账户查询，保留可卖与冻结变化但不承诺成交原子对齐。"""
-    f = Fields(cash)
-    data = _base(f, source)
-    rows = [_position(row, source) for row in positions or []]
-    data.update(
-        positions=rows,
-        scope={"kind": "account", "symbols": []},
-        scope_complete=positions is not None
-        and all(row["symbol"] and row["position_side"] and row["quantity"] is not None for row in rows),
-        position_basis={"status": "unverified", "proof": None},
-        assets={"balance": f.number("nav"), "available_cash": f.number("available"), "frozen_margin": None},
-    )
     return data
 
 

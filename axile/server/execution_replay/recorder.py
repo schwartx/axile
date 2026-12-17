@@ -3,48 +3,33 @@
 from __future__ import annotations
 
 import threading
-from collections import deque
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-import msgspec
-
-from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_us
+from axile.executor.algorithms.utils.clock import RealClock, clock_monotonic, clock_now_us, get_default_clock
 from axile.executor.replay import set_replay_observer
+from axile.server._native._trading import ReplayCapture
 from axile.server.execution_replay.contracts import encode_json, freeze_data, freeze_json
-from axile.server.execution_replay.service import native_writer
 
 MAX_IDENTITIES = 4_096
-MAX_QUEUE_BYTES = 8 * 1024 * 1024
-MAX_EVENT_BYTES = 512 * 1024
-TAIL_US = 5_000_000
 
 
 @dataclass
 class _Session:
     recording_id: str
     context: dict[str, object]
-    queue: deque[bytes | tuple[str, int]] = field(default_factory=deque)
-    sequence: int = 0
+    capture: ReplayCapture
+    ledger: Any = None
     last_time_us: int | None = None
     stopping: bool = False
     error: str | None = None
     state: str = "starting"
     thread: threading.Thread | None = None
-    request_revision: int = 0
-    queries: dict[int, tuple[int, tuple[str, tuple[str, ...]], int]] = field(default_factory=dict)
-    completed_queries: dict[tuple[str, tuple[str, ...]], tuple[int, int, int]] = field(default_factory=dict)
-    seed_interest_scopes: dict[str, set[str] | None] = field(
-        default_factory=lambda: {"orders": set(), "positions": set()}
-    )
     next_poll: float = 0.0
-    poll_pending: bool = False
     waiting_for_writer: bool = False
-    queue_bytes: int = 0
-    capture_streams: set[str] = field(default_factory=set)
 
 
 class ReplayRecorder:
@@ -69,7 +54,6 @@ class ReplayRecorder:
         context: Mapping[str, object] | None = None,
         status_callback: Callable[[dict[str, object]], None] | None = None,
         *,
-        writer_factory: Callable[..., Any] | None = None,
         now_us: Callable[[], int] = clock_now_us,
     ) -> None:
         if isinstance(account_id, bool) or not isinstance(account_id, int) or account_id <= 0:
@@ -78,10 +62,7 @@ class ReplayRecorder:
         self.root = str(root)
         self._context = self._freeze_context(context or {})
         self._status_callback = status_callback
-        self._writer_factory = writer_factory or native_writer
         self._now_us = now_us
-        self._encoder = msgspec.json.Encoder()
-        self._scratch = bytearray()
         self._condition = threading.Condition(threading.RLock())
         self._owner: object | None = None
         self._supported = True
@@ -93,9 +74,6 @@ class ReplayRecorder:
         self._session: _Session | None = None
         self._closed = False
         self._executions: dict[str, set[str]] = {}
-        self._interest_orders: set[str] = set()
-        self._interest_positions: set[str] = set()
-        self._tails: dict[str, int] = {}
 
     @staticmethod
     def _freeze_context(context: Mapping[str, object]) -> dict[str, object]:
@@ -196,9 +174,6 @@ class ReplayRecorder:
                 self._stop_locked()
                 self._owner = executor
                 self._sync_generation += 1
-                self._interest_orders.clear()
-                self._interest_positions.clear()
-                self._tails.clear()
                 if frozen is not None:
                     self._context = frozen
             self._supported = bool(supported)
@@ -214,18 +189,38 @@ class ReplayRecorder:
     def _unbind_hook_locked(self) -> None:
         if self._owner is not None and getattr(self._owner, "_replay_recorder", None) is self:
             set_replay_observer(self._owner, None)
+            if self._session is not None and self._session.ledger is not None:
+                try:
+                    self._session.ledger.bind_replay(None)
+                except Exception:
+                    self._session.error = self._error = "replay_unbind_error"
+                self._session.ledger = None
 
     def _start_locked(self) -> None:
         if self._closed or not self._desired or not self._supported or self._owner is None or self._error:
             return
         if self._session is not None:
             return
-        session = _Session(uuid4().hex, self._freeze_context(self._context))
+        recording_id = uuid4().hex
+        # 普通实盘时钟由原生端直接读取；仿真和显式注入仍使用同一业务时钟。
+        real = self._now_us is clock_now_us and type(get_default_clock()) is RealClock
+        capture = ReplayCapture(None if real else self._now_us, self._sync_generation, recording_id)
+        ledger = None
+        if self._context.get("account_source", "ledger") == "ledger":
+            ledger = getattr(getattr(self._owner, "account_orders", None), "ledger", None)
+        session = _Session(recording_id, self._freeze_context(self._context), capture, ledger)
+        if ledger is not None:
+            try:
+                ledger.bind_replay(capture)
+            except Exception:
+                self._error = "replay_bind_error"
+                return
         self._session = session
-        self._interest_orders.clear()
-        self._interest_positions.clear()
 
         def observe_session(topic: str, data: Mapping[str, object]) -> None:
+            # 旧插件仍可能在业务回调前交付同一份回报。集合查询保留其请求覆盖证明。
+            if ledger is not None and topic in {"/order", "/trade", "/account_observation"}:
+                return
             with self._condition:
                 if self._session is session and not session.stopping:
                     self.observe(topic, data)
@@ -247,9 +242,9 @@ class ReplayRecorder:
         try:
             session.thread.start()
         except Exception:  # noqa: BLE001 - 创建旁路线程失败不能影响账户执行
+            self._unbind_hook_locked()
             self._session = None
             self._error = "replay_writer_start_error"
-            self._unbind_hook_locked()
 
     def _stop_locked(self, error: str | None = None) -> None:
         session = self._session
@@ -262,7 +257,7 @@ class ReplayRecorder:
             self._condition.notify_all()
 
     def observe(self, topic: str, data: Mapping[str, object]) -> None:
-        """冻结、取时和编号；编码与写入在后台执行。"""
+        """校验渠道字段；采集顺序、查询覆盖和落盘由原生录制器负责。"""
         with self._condition:
             session = self._session
             if session is None or session.stopping or not self._desired:
@@ -273,28 +268,17 @@ class ReplayRecorder:
                     raise ValueError("replay_invalid_clock")
                 if session.last_time_us is not None and timestamp < session.last_time_us:
                     raise ValueError("replay_clock_rollback")
-                if isinstance(data, Mapping) and not self._relevant_locked(topic, data, timestamp):
-                    return
+                if topic.startswith(("/quote/", "/market_trade/")):
+                    symbol = str(data.get("symbol") or topic.rsplit("/", 1)[-1])
+                    if not session.capture.relevant(symbol, timestamp):
+                        return
                 frozen = freeze_data(topic, data, session.context)
-                self._normalize_generation_locked(topic, frozen, session)
-                self._capture_interest_locked(frozen)
-                if topic.startswith(("/quote/", "/market_trade/")) and topic not in session.capture_streams:
-                    if len(session.capture_streams) >= 126:
-                        raise ValueError("replay_stream_budget")
-                    self._enqueue_locked(
-                        session,
-                        timestamp,
-                        "/capture",
-                        {
-                            "symbol": topic.rsplit("/", 1)[-1],
-                            "streams": [topic],
-                            "boundary": "start",
-                        },
-                    )
-                    session.capture_streams.add(topic)
-                self._enqueue_locked(session, timestamp, topic, frozen)
+                generation = session.capture.observe(timestamp, topic, frozen)
+                if generation != self._sync_generation:
+                    self._sync_generation = generation
+                    if self._owner is not None:
+                        setattr(self._owner, "_replay_sync_generation", generation)
                 session.last_time_us = timestamp
-                self._condition.notify_all()
             except Exception as error:  # noqa: BLE001 - 采集旁路不得改变业务结果
                 code = (
                     str(error)
@@ -302,44 +286,6 @@ class ReplayRecorder:
                     else "replay_capture_error"
                 )
                 self._stop_locked(code)
-
-    def _enqueue_locked(self, session: _Session, timestamp: int, topic: str, data: dict[str, object]) -> None:
-        self._encoder.encode_into(
-            {
-                "schema_version": 2,
-                "recording_id": session.recording_id,
-                "capture_seq": session.sequence + 1,
-                "time_us": timestamp,
-                "topic": topic,
-                "data": data,
-            },
-            self._scratch,
-        )
-        size = len(self._scratch)
-        if size > MAX_EVENT_BYTES or session.queue_bytes + size > MAX_QUEUE_BYTES:
-            raise ValueError("replay_capture_budget")
-        # 只保留有效字节，避免每个排队事件都持有编码器的扩容余量。
-        session.queue.append(bytes(self._scratch))
-        session.queue_bytes += size
-        session.sequence += 1
-
-    def _capture_interest_locked(self, data: dict[str, object]) -> None:
-        # Keep directly observed interest until recording ends; no trade merge or owner inference.
-        direct = data.get("symbols")
-        symbols = {
-            value
-            for value in [data.get("symbol"), *(direct if isinstance(direct, list) else [])]
-            if isinstance(value, str) and value
-        }
-        for name in ("orders", "positions"):
-            rows = data.get(name, [])
-            if isinstance(rows, list):
-                symbols.update(
-                    row["symbol"] for row in rows if isinstance(row, dict) and isinstance(row.get("symbol"), str)
-                )
-        if len(self._interest_positions | symbols) > MAX_IDENTITIES:
-            raise ValueError("replay_interest_budget")
-        self._interest_positions.update(symbols)
 
     def begin_query(self, scope: list[str]) -> dict[str, object] | None:
         """短锁分配查询覆盖 token；发起次序与消息序号分别维护。"""
@@ -351,20 +297,17 @@ class ReplayRecorder:
                 isinstance(symbol, str) and 0 < len(symbol) <= 128 for symbol in scope
             ):
                 return None
-            session.request_revision += 1
-            while len(session.queries) + len(session.completed_queries) >= MAX_IDENTITIES and session.completed_queries:
-                del session.completed_queries[next(iter(session.completed_queries))]
-            if len(session.queries) >= MAX_IDENTITIES:
+            try:
+                revision, start = session.capture.begin_query(scope)
+            except ValueError:
                 self._stop_locked("replay_query_budget")
                 return None
-            key = ("symbols", tuple(sorted(set(scope)))) if scope else ("account", ())
-            session.queries[session.request_revision] = self._sync_generation, key, session.sequence
             return {
                 "sync_generation": self._sync_generation,
                 "query_basis": {
                     "recording_id": session.recording_id,
-                    "start_seq": session.sequence,
-                    "request_revision": session.request_revision,
+                    "start_seq": start,
+                    "request_revision": revision,
                 },
             }
 
@@ -379,118 +322,12 @@ class ReplayRecorder:
                 return
             revision, start = basis.get("request_revision"), basis.get("start_seq")
             generation = token.get("sync_generation")
-            issued = session.queries.get(revision) if type(revision) is int else None
             if (
                 basis.get("recording_id") == session.recording_id
-                and type(generation) is int
                 and generation == self._sync_generation
-                and type(start) is int
-                and issued is not None
-                and issued[0] == generation
-                and issued[2] == start
+                and all(type(v) is int and 0 <= v <= 2**53 - 1 for v in (generation, revision, start))
             ):
-                del session.queries[revision]
-
-    def _normalize_generation_locked(self, topic: str, data: dict[str, object], session: _Session) -> None:
-        is_quote = topic.startswith("/quote/")
-        if topic not in {"/order", "/order_set", "/connection"} and not is_quote:
-            return
-        if topic == "/connection":
-            invalidated = any(data.get(key) is False for key in ("synchronized", "ready", "connected", "available"))
-            if invalidated:
-                self._sync_generation += 1
-                session.queries.clear()
-                session.completed_queries.clear()
-                if self._owner is not None:
-                    setattr(self._owner, "_replay_sync_generation", self._sync_generation)
-                data["sync_generation"] = self._sync_generation
-        generation = data.setdefault("sync_generation", self._sync_generation)
-        if (topic == "/order" or is_quote) and (type(generation) is not int or generation != self._sync_generation):
-            data["available" if is_quote else "confirmed_book"] = False
-        if generation is not None and (
-            type(generation) is not int or generation < 0 or generation > self._sync_generation
-        ):
-            details = data.get("details", {})
-            data["details"] = {
-                **(details if isinstance(details, dict) else {"source_details": details}),
-                "observed_sync_generation": generation,
-            }
-            data["sync_generation"] = None
-        if is_quote:
-            return
-        data.setdefault(
-            "scope",
-            {"kind": "symbols", "symbols": [data["symbol"]]}
-            if topic == "/order" and isinstance(data.get("symbol"), str)
-            else {"kind": "account", "symbols": []},
-        )
-        self._normalize_query_locked(topic, data, session)
-
-    def _normalize_query_locked(self, topic: str, data: dict[str, object], session: _Session) -> None:
-        if topic == "/order_set":
-            self._validate_query_locked(data, session)
-        elif topic == "/order" and "query_basis" in data:
-            self._validate_query_locked(data, session, save_completed=False)
-            if data["query_basis"] is None:
-                data["confirmed_book"] = False
-
-    @staticmethod
-    def _scope_key(scope: object) -> tuple[str, tuple[str, ...]] | None:
-        if isinstance(scope, list) and all(isinstance(symbol, str) for symbol in scope):
-            return "symbols", tuple(sorted(set(scope)))
-        if not isinstance(scope, dict):
-            return None
-        if scope.get("kind") == "account":
-            return "account", ()
-        symbols = scope.get("symbols")
-        if (
-            scope.get("kind") == "symbols"
-            and isinstance(symbols, list)
-            and all(isinstance(symbol, str) for symbol in symbols)
-        ):
-            return "symbols", tuple(sorted(set(symbols)))
-        return None
-
-    def _validate_query_locked(
-        self, data: dict[str, object], session: _Session, *, save_completed: bool = True
-    ) -> None:
-        basis = data.get("query_basis")
-        scope = self._scope_key(data.get("scope"))
-        if not isinstance(basis, dict) or scope is None:
-            data["query_basis"] = None
-            return
-        revision = basis.get("request_revision")
-        start = basis.get("start_seq")
-        issued = session.queries.get(revision) if type(revision) is int else None
-        completed = session.completed_queries.get(scope)
-        if (
-            basis.get("recording_id") != session.recording_id
-            or type(data.get("sync_generation")) is not int
-            or data.get("sync_generation") != self._sync_generation
-            or type(start) is not int
-            or type(revision) is not int
-            or issued != (self._sync_generation, scope, start)
-            and completed != (revision, self._sync_generation, start)
-        ):
-            data["query_basis"] = None
-            return
-        if not save_completed:
-            return
-        session.queries.pop(revision, None)
-        if completed is None or revision > completed[0]:
-            session.completed_queries.pop(scope, None)
-            session.completed_queries[scope] = (revision, self._sync_generation, start)
-
-    def _relevant_locked(self, topic: str, data: Mapping[str, object], timestamp: int) -> bool:
-        if not topic.startswith(("/quote/", "/market_trade/")):
-            return True
-        symbol = str(data.get("symbol") or topic.rsplit("/", 1)[-1])
-        return (
-            symbol in self._interest_orders
-            or symbol in self._interest_positions
-            or any(symbol in symbols for symbols in self._executions.values())
-            or timestamp < self._tails.get(symbol, 0)
-        )
+                session.capture.finish_query(session.recording_id, generation, revision, start)
 
     def begin_execution(
         self, execution_id: str, symbols: Iterable[str], data: Mapping[str, object] | None = None
@@ -511,16 +348,13 @@ class ReplayRecorder:
         """记录结束并保留已有订阅的五秒尾部；再迟成交仍接受。"""
         self.observe("/execution", {**(data or {}), "execution_id": execution_id, "phase": "end"})
         with self._condition:
-            timestamp = self._now_us()
-            for symbol in self._executions.pop(execution_id, set()):
-                self._tails[symbol] = timestamp + TAIL_US
-            self._seal_locked()
-
-    def _seal_locked(self) -> None:
-        session = self._session
-        if session is not None and not session.stopping and (not session.queue or session.queue[-1] != ("seal", 0)):
-            session.queue.append(("seal", 0))
-            self._condition.notify_all()
+            symbols = self._executions.pop(execution_id, set())
+            session = self._session
+            if session is not None and not session.stopping:
+                try:
+                    session.capture.end(list(symbols), self._now_us())
+                except Exception:
+                    self._stop_locked("replay_capture_error")
 
     def tick(self) -> None:
         """唤醒有界轮转和安静尾部封口，不在调用线程运行原生操作。"""
@@ -529,48 +363,41 @@ class ReplayRecorder:
                 self._condition.notify_all()
 
     def _write(self, session: _Session) -> None:
-        writer = None
+        """只管理启动、注入时钟和关闭；事件队列与写盘由 Rust 独占。"""
+        started = False
         try:
             self._seed_context_metadata(session)
             writer = self._open_writer(session)
             if writer is None:
                 return
+            with self._condition:
+                session.capture.start(writer)
+                started = True
+                session.state = "recording"
+            self._notify()
             self._seed_interest(session)
             self._seed_cached_observations(session)
-            while True:
-                with self._condition:
-                    if not session.queue and session.stopping:
-                        break
+            with self._condition:
+                while not session.stopping:
                     self._queue_poll_locked(session)
-                    if not session.queue:
-                        self._condition.wait(0.1)
-                        continue
-                    item = session.queue.popleft()
-                    if isinstance(item, bytes):
-                        session.queue_bytes -= len(item)
-                    elif item[0].startswith("poll"):
-                        session.poll_pending = False
-                if isinstance(item, bytes):
-                    writer.append_bytes(item)
-                elif item[0] == "seal":
-                    writer.seal()
-                else:
-                    writer.poll(item[1])
-                    if item[0] == "poll_seal":
-                        writer.seal()
-            writer.finish()
-        except Exception as error:  # noqa: BLE001 - writer 故障隔离且保留未封口文件
+                    self._condition.wait(0.1)
+        except Exception as error:
             with self._condition:
-                code = "replay_close_timeout" if isinstance(error, TimeoutError) else "replay_writer_error"
-                if isinstance(error, ValueError) and str(error).startswith("replay_"):
-                    code = str(error)
-                elif error.args and error.args[0] == "REPLAY_DISK_SPACE":
-                    code = "replay_disk_space_low"
-                self._stop_locked(code)
+                self._stop_locked(
+                    str(error)
+                    if isinstance(error, ValueError) and str(error).startswith("replay_")
+                    else "replay_writer_error"
+                )
         finally:
+            if started:
+                try:
+                    session.capture.finish(session.error is not None)
+                except Exception as error:
+                    with self._condition:
+                        self._stop_locked(
+                            session.error or (str(error) if isinstance(error, ValueError) else "replay_writer_error")
+                        )
             with self._condition:
-                session.queue.clear()
-                session.queue_bytes = 0
                 if self._session is session:
                     self._session = None
                     self._effective_version = self._config_version
@@ -582,15 +409,13 @@ class ReplayRecorder:
         context_json = encode_json(session.context)
         while True:
             with self._condition:
-                if session.stopping and not session.queue:
+                if session.stopping and not session.capture.sequence:
                     return None
             try:
-                writer = self._writer_factory(self.root, self.account_id, session.recording_id, context_json)
-                if writer is None:
-                    raise RuntimeError("writer factory returned no writer")
+                writer = ReplayCapture.open(self.root, self.account_id, session.recording_id, context_json)
             except BlockingIOError:
                 with self._condition:
-                    if session.stopping and not session.queue:
+                    if session.stopping and not session.capture.sequence:
                         return None
                     first_wait = not session.waiting_for_writer
                     session.waiting_for_writer = True
@@ -601,7 +426,6 @@ class ReplayRecorder:
                 continue
             with self._condition:
                 session.waiting_for_writer = False
-                session.state = "recording"
                 if not session.stopping:
                     self._effective_version = self._config_version
             self._notify()
@@ -644,46 +468,33 @@ class ReplayRecorder:
     def _seed_interest(self, session: _Session) -> None:
         with self._condition:
             owner = self._owner if self._session is session and not session.stopping else None
-        try:
-            seed = getattr(owner, "replay_interest_symbols", None)
-            if not callable(seed):
-                return
-            interest = seed()
-            if not isinstance(interest, dict) or set(interest) - {"orders", "positions"}:
-                raise ValueError("replay_interest_scope")
-            groups = {}
-            for name in ("orders", "positions"):
-                values = interest.get(name, [])
-                if not isinstance(values, (list, set, tuple)) or not all(
-                    isinstance(symbol, str) and 0 < len(symbol.encode("utf-8")) <= 256 for symbol in values
-                ):
-                    raise ValueError("replay_interest_budget")
-                groups[name] = set(values)
+        seed = getattr(owner, "replay_interest_symbols", None)
+        if not callable(seed):
+            return
+        interest = seed()
+        if not isinstance(interest, dict) or set(interest) - {"orders", "positions"}:
+            raise ValueError("replay_interest_scope")
+        for values in interest.values():
+            if (
+                not isinstance(values, (list, set, tuple))
+                or len(values) > MAX_IDENTITIES
+                or not all(isinstance(s, str) and 0 < len(s.encode()) <= 256 for s in values)
+            ):
+                raise ValueError("replay_interest_budget")
             with self._condition:
                 if self._session is session and not session.stopping:
-                    for name, target in (("orders", self._interest_orders), ("positions", self._interest_positions)):
-                        if (observed := session.seed_interest_scopes.get(name)) is not None:
-                            if len(target | groups[name]) > MAX_IDENTITIES:
-                                raise ValueError("replay_interest_budget")
-                            target.update(groups[name] - observed)
-        finally:
-            with self._condition:
-                session.seed_interest_scopes.clear()
+                    session.capture.seed(list(values))
 
     def _queue_poll_locked(self, session: _Session) -> None:
         now = clock_monotonic()
-        if session.stopping or session.poll_pending or now < session.next_poll:
+        if session.stopping or now < session.next_poll:
             return
         timestamp = self._now_us()
         if type(timestamp) is not int or not 0 <= timestamp <= 2**53 - 1:
             raise ValueError("replay_invalid_clock")
         if session.last_time_us is not None and timestamp < session.last_time_us:
             raise ValueError("replay_clock_rollback")
-        expired = [symbol for symbol, until in self._tails.items() if timestamp >= until]
-        for symbol in expired:
-            del self._tails[symbol]
-        session.queue.append(("poll_seal" if expired else "poll", timestamp))
-        session.poll_pending = True
+        session.capture.poll(timestamp)
         session.last_time_us = timestamp
         session.next_poll = now + 0.1
 

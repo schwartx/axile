@@ -15,7 +15,7 @@ def _source_text(path, relative):
     text = re.sub(rf"\b{re.escape(_DIGEST_API)}(?=\.(?:randomuuid|subtle\.digest)\b)", "", text)
     if relative in {"ui/scripts/build-replay-heat.ts", "ui/scripts/editorOffline.ts"}:
         text = text.replace("from 'node:" + _DIGEST_API + "'", "")
-    if relative == "rust/storage/Cargo.lock":
+    if relative in {"rust/storage/Cargo.lock", "rust/replay/Cargo.lock", "rust/trading/Cargo.lock"}:
         # 通用摘要算法依赖只按 Cargo 的完整包名或依赖项识别，其余文本继续扫描。
         digest_dependency = re.escape(_DIGEST_API + "-common")
         text = re.sub(rf'(?m)^(?:name = "{digest_dependency}"| "{digest_dependency}",)$', "", text)

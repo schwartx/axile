@@ -70,6 +70,8 @@ class ChannelReplayCapability:
     supported: bool = field(default=False)
     schema_version: Literal[1] = 1
     adapter_version: Annotated[str, Meta(min_length=1, max_length=80)] = field(default="1")
+    # 旧插件在渠道侧主动交付回报；迁移时显式切换，不能按行情能力推断。
+    account_source: Literal["channel", "ledger"] = "channel"
     streams: Annotated[dict[str, dict[str, object]], Meta(max_length=8)] = field(default_factory=dict)
     display: Annotated[dict[str, list[ReplayDisplayField]], Meta(max_length=8)] = field(default_factory=dict)
     attributes: Annotated[dict[str, list[str]], Meta(max_length=16)] = field(default_factory=dict)

@@ -68,6 +68,19 @@ impl ReplayIndex {
     ) -> ReplayResult<Self> {
         let dir = crate::common::account_directory(root, account, false)?;
         let path = crate::common::child_file(&dir, ".replay-v2.sqlite")?;
+        Self::open_path(&path, cancel)
+    }
+    pub fn open_path(
+        path: &std::path::Path,
+        cancel: impl FnMut() -> bool + Send + std::panic::RefUnwindSafe + 'static,
+    ) -> ReplayResult<Self> {
+        if std::fs::symlink_metadata(path)
+            .map_err(crate::io_error)?
+            .file_type()
+            .is_symlink()
+        {
+            return Err(failure("PATH", "replay index is a symlink"));
+        }
         let db =
             Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(error)?;
         db.set_prepared_statement_cache_capacity(64);

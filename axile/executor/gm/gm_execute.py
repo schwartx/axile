@@ -411,7 +411,7 @@ class GMExecutor(AbstractExecutor, CallbackClient):
         action = operation in {"order_volume", "order_cancel"}
         receipt = recording.capture_command_receipt(self) if action else recording.capture_receipt(self)
         command_id = recording.current_command_id()
-        token = self._begin_replay_query(operation, kwargs)
+        token = recording.begin_query(self, []) if operation in {"get_orders", "get_unfinished_orders"} else None
         try:
             with replay_bridge_call(self, receipt, command_id):
                 query = {
@@ -435,18 +435,6 @@ class GMExecutor(AbstractExecutor, CallbackClient):
         finally:
             recording.finish_query(self, token)
 
-    def _begin_replay_query(self, operation: str, kwargs: dict[str, Any]) -> dict[str, object] | None:
-        """单笔响应只证明该品种，集合查询才覆盖账户全范围。"""
-        if operation in {"get_orders", "get_unfinished_orders"}:
-            return recording.begin_query(self, [])
-        if operation != "order_volume" or not recording.replay_enabled(self):
-            return None
-        try:
-            symbol = GM_SYMBOL_RESOLVER.to_axile(kwargs["symbol"])
-        except (KeyError, TypeError, ValueError):
-            return None
-        return recording.begin_query(self, [symbol])
-
     def _observe_bridge_result(
         self, operation: str, result: Any, receipt: recording.ReplayReceipt | None, token: dict[str, object] | None
     ) -> None:
@@ -455,60 +443,24 @@ class GMExecutor(AbstractExecutor, CallbackClient):
             return
         source = f"gm.{operation}"
         if operation in {"get_orders", "get_unfinished_orders"} and isinstance(result, list):
-            replay.capture(
+            recording.capture_transport(
                 self,
                 "/order_set",
                 lambda: replay.order_set(result, token=token, synchronized=self._verify_connection()),
                 receipt=receipt,
+                source="gm.replay",
             )
-        elif operation == "get_position" and isinstance(result, list):
-            replay.capture(
-                self,
-                "/account_observation",
-                lambda: replay.account_observation(None, result, source=source),
-                receipt=receipt,
-            )
-        elif operation == "get_cash":
-            replay.capture(
-                self,
-                "/account_observation",
-                lambda: replay.account_observation(result, None, source=source),
-                receipt=receipt,
-            )
-        elif operation in {"current", "get_execution_reports", "order_volume"} and isinstance(result, list):
-            self._observe_bridge_rows(operation, result, source, receipt, token)
-
-    def _observe_bridge_rows(
-        self,
-        operation: str,
-        rows: list[Any],
-        source: str,
-        receipt: recording.ReplayReceipt,
-        token: dict[str, object] | None,
-    ) -> None:
-        """同一响应的各行沿用入口身份，不重新取样当前观察者。"""
-        for row in rows:
-            if operation == "current":
+        elif operation == "current" and isinstance(result, list):
+            for row in result:
                 symbol = row.get("symbol") if isinstance(row, dict) else getattr(row, "symbol", None)
                 if symbol:
-                    replay.capture(
+                    recording.capture_transport(
                         self,
                         f"/quote/{GM_SYMBOL_RESOLVER.to_axile(symbol)}",
                         lambda: replay.quote(row, source=source),
                         receipt=receipt,
+                        source="gm.replay",
                     )
-            elif operation == "get_execution_reports":
-                replay.capture(self, "/trade", lambda: replay.trade(self, row, source=source), receipt=receipt)
-            else:
-                replay.capture(
-                    self,
-                    "/order",
-                    lambda: {
-                        **replay.order(row, source=source),
-                        "query_basis": token.get("query_basis") if token else None,
-                    },
-                    receipt=receipt,
-                )
 
     def replay_context_metadata(self) -> dict[str, str]:
         """连接方式不证明实盘或模拟，历史环境保留未知。"""

@@ -35,6 +35,7 @@ jobs:
         set -eo pipefail
         run_suite analysis-core
         run_suite accounting
+        run_suite replay
         run_suite trading
         run_suite storage
         run_suite replay-heat --features raw-only

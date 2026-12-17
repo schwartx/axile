@@ -48,7 +48,7 @@ def main() -> None:
     trade = _trading.Trade(
         "1", "A", "1", trade_volume=1, trade_price=100, exchange_id="EX", direction="BUY", offset="OPEN"
     )
-    assert ledger.record_trade(trade, 10, False, False)[0]
+    assert ledger.record_trade(trade, (10, False, False), None)[0]
     assert ledger.position_quantities("A").net == 1
     # 执行结果会跨进程传给通知和 API，必须能恢复嵌套的原生只读快照。
     snapshot = ledger.read_assets(None, None)
@@ -63,14 +63,15 @@ def main() -> None:
     indices = {
         asset: (asset, rate, None, None, None, "fixture", "", None) for asset, rate in (("USDT", 1), ("USDC", 1.25))
     }
-    assert wallet.wallet_snapshot(({}, True, indices, 1), funds, [detail], wallet.revision, ("run", False))
+    rates = ({}, "USDT", indices, {"USDT": 1, "USDC": 1.25}, None, {"USDC"})
+    assert wallet.wallet_snapshot(rates, funds, [detail], wallet.revision, ("run", False))
     assert wallet.execution_position("A", "run").net == -2
     wallet.wallet_mark("A", 96, 1, 1, 1)
     assert wallet.estimate_wallet(1, 1)[0][0] == 1010
     wallet.open_control("local", (None, "sim"), "algorithm", _core.AccountControlPolicy(timezone="UTC"), 0)
     wallet.start_engine("run", None, (False, False), 1, [("A", 0.0)], "local")
     commands, _, _, _, _ = wallet.advance("run", 0.0, 0)
-    assert commands[0].kind == "plan" and commands[0].candidates[0][0] == "A"
+    assert commands[0].kind == "plan" and commands[0].planning_inputs(False)[0][0] == "A"
     assert callable(_trading.settle_follow) and callable(_trading.mark_contracts)
     assert callable(_core.ExecutionReplayWriter.append_bytes)
     assert callable(_core.transfer_data)
@@ -82,6 +83,7 @@ def main() -> None:
     assert callable(_core.instrument_specs_save)
     assert callable(_core.execution_replay_rebuild)
     assert callable(_core.ReplayIndex)
+    assert callable(_trading.ReplayCapture) and callable(_trading.AccountLedger.bind_replay)
     static = package / "server" / "_static"
     assert (static / "index.html").is_file()
     assert list(static.rglob("*.wasm")), "wheel 缺少回放 WASM"

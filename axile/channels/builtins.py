@@ -86,7 +86,8 @@ def _ctp_replay_capability() -> ChannelReplayCapability:
     ]
     return ChannelReplayCapability(
         supported=True,
-        adapter_version="2",
+        account_source="ledger",
+        adapter_version="3",
         streams={
             kind: {
                 "availability": "partial",
@@ -209,6 +210,8 @@ def _gm_replay_capability() -> ChannelReplayCapability:
     kinds = ("quote", "order", "trade", "command", "position", "account_observation", "order_set", "connection")
     return ChannelReplayCapability(
         supported=True,
+        account_source="ledger",
+        adapter_version="2",
         streams={
             kind: {
                 "availability": "partial",
@@ -246,6 +249,8 @@ def _tq_replay_capability() -> ChannelReplayCapability:
     identity = ["order_id", "exchange_order_id", "trade_id", "exchange_trade_id", "exchange_id", "instrument_id"]
     return ChannelReplayCapability(
         supported=True,
+        account_source="ledger",
+        adapter_version="2",
         streams={
             kind: {
                 "availability": "partial",

@@ -1,12 +1,14 @@
-//! GIL-free Python boundary; Python owns the bounded recorder queue.
+//! GIL-free Python boundary.
 
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
 use pyo3::prelude::*;
 
-use crate::execution_replay::{self, ReplayResult};
-use crate::execution_replay_raw::RawWriter;
+use axile_replay::{self as execution_replay, RawWriter, ReplayResult};
+pub(super) fn raise(e: axile_replay::ReplayError) -> PyErr {
+    crate::python::raise(crate::error::AnalysisError::new(e.code, e.error))
+}
 
 #[pyclass]
 struct ReplayReadOwner {
@@ -35,7 +37,7 @@ impl ReplayReadLease {
             fs2::FileExt::try_lock_shared(&file).map_err(execution_replay::io_error)?;
             Ok(Self { _lock: file })
         })
-        .map_err(crate::python::raise)
+        .map_err(raise)
     }
 }
 
@@ -59,7 +61,7 @@ impl ReplayReadOwner {
             })?;
             Ok(Self { _lock: file })
         })
-        .map_err(crate::python::raise)
+        .map_err(raise)
     }
 }
 
@@ -90,42 +92,36 @@ impl ExecutionReplayWriter {
             .map(|writer| Self {
                 writer: Mutex::new(writer),
             })
-            .map_err(crate::python::raise)
+            .map_err(raise)
     }
 
     fn append_bytes(&self, py: Python<'_>, message_json: &[u8]) -> PyResult<()> {
         py.detach(|| self.locked()?.append(message_json))
-            .map_err(crate::python::raise)
+            .map_err(raise)
     }
 
     fn seal(&self, py: Python<'_>) -> PyResult<()> {
-        py.detach(|| self.locked()?.seal())
-            .map_err(crate::python::raise)
+        py.detach(|| self.locked()?.seal()).map_err(raise)
     }
 
     fn finish(&self, py: Python<'_>) -> PyResult<()> {
-        py.detach(|| self.locked()?.finish())
-            .map_err(crate::python::raise)
+        py.detach(|| self.locked()?.finish()).map_err(raise)
     }
 
     fn poll(&self, py: Python<'_>, now_us: u64) -> PyResult<()> {
-        py.detach(|| self.locked()?.poll(now_us))
-            .map_err(crate::python::raise)
+        py.detach(|| self.locked()?.poll(now_us)).map_err(raise)
     }
 
     fn status_json(&self, py: Python<'_>) -> PyResult<String> {
         py.detach(|| Ok(self.locked()?.status().to_string()))
-            .map_err(crate::python::raise)
+            .map_err(raise)
     }
 }
 
 #[pyfunction]
 fn execution_replay_rebuild(py: Python<'_>, root: &str, account_id: u64) -> PyResult<String> {
-    py.detach(|| {
-        crate::execution_replay_raw_rebuild::rebuild(Path::new(root), account_id)
-            .map(|v| v.to_string())
-    })
-    .map_err(crate::python::raise)
+    py.detach(|| axile_replay::rebuild(Path::new(root), account_id).map(|v| v.to_string()))
+        .map_err(raise)
 }
 
 pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {

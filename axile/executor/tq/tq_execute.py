@@ -454,7 +454,7 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
     def _get_account_assets(self, *, valuation_cache_only: bool) -> AccountAssets:
         execution = self.account_execution_id
         runtime = self._require_runtime()
-        receipt = recording.capture_receipt(self)
+        recording.capture_receipt(self)
 
         def query(api: object):
             if not runtime.synchronized:
@@ -477,14 +477,6 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
                     if not str(key).startswith("_")
                 ]
             account = snapshot_entity(native_account)
-            replay.capture(
-                self,
-                "/account_observation",
-                lambda: replay.account(
-                    self, account, {str(name): snapshot_entity(row) for name, row in native_positions.items()}
-                ),
-                receipt=receipt,
-            )
             positions = {
                 str(symbol): snapshot_entity(row)
                 for symbol, row in native_positions.items()
@@ -613,27 +605,17 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
                 "limit_price": None if order_type is OrderType.MARKET else float(price),
                 "order_id": order_id,
             }
-            token = replay.begin_query(self, receipt, [symbol])
-            try:
 
-                def send():
-                    if validate is not None:
-                        validate()
-                    self.account_orders.register_terminal(symbol, order_id, execution_context)
-                    return insert_order(**arguments)
+            def send():
+                if validate is not None:
+                    validate()
+                self.account_orders.register_terminal(symbol, order_id, execution_context)
+                return insert_order(**arguments)
 
-                native_order = replay.command(self, receipt, command_id, "place_order", arguments, send)
-                row = snapshot_entity(native_order)
-                row["order_id"] = order_id
+            native_order = replay.command(self, receipt, command_id, "place_order", arguments, send)
+            row = snapshot_entity(native_order)
+            row["order_id"] = order_id
 
-                def observation():
-                    data = replay.order(self, row, source="tq.insert_order_return")
-                    data["query_basis"] = token.get("query_basis") if token else None
-                    return data
-
-                replay.capture(self, "/order", observation, receipt=receipt)
-            finally:
-                recording.finish_query(self, token)
             return row
 
         result = runtime.call(submit)
@@ -694,11 +676,12 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
             token = replay.begin_query(self, receipt, [])
             try:
                 rows = [snapshot_entity(row) for row in getattr(api, "get_order")().values()]
-                replay.capture(
+                recording.capture_transport(
                     self,
                     "/order_set",
                     lambda: replay.order_set(self, rows, synchronized=runtime.synchronized, token=token),
                     receipt=receipt,
+                    source="tq.replay",
                 )
                 return rows
             finally:
@@ -707,16 +690,10 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
         return runtime.call(query) if timeout is None else runtime.call(query, timeout=timeout, read_only=True)
 
     def _query_trade_rows(self) -> list[dict[str, object]]:
-        """正常成交查询也保存原始观察，推送与查询共用稳定身份。"""
-        receipt = recording.capture_receipt(self)
+        """仅转换业务查询使用的快照；已交付的成交由账本观察。"""
 
         def query(api):
-            rows = [snapshot_entity(row) for row in getattr(api, "get_trade")().values()]
-            for row in rows:
-                replay.capture(
-                    self, "/trade", lambda: replay.trade(self, row, source="tq.trade_query"), receipt=receipt
-                )
-            return rows
+            return [snapshot_entity(row) for row in getattr(api, "get_trade")().values()]
 
         return self._require_runtime().call(query)
 

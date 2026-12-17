@@ -61,18 +61,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "axile-replay"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "fs2",
+ "mcap",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "uuid",
+]
+
+[[package]]
 name = "axile-storage"
 version = "0.1.0"
 dependencies = [
  "axile-accounting",
  "axile-analysis-core",
+ "axile-replay",
  "base64",
  "chrono",
  "chrono-tz",
  "flate2",
  "fs2",
  "libc",
- "mcap",
  "pyo3",
  "regex",
  "rusqlite",

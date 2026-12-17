@@ -59,6 +59,9 @@ pub struct RawWriter {
 }
 
 impl RawWriter {
+    pub(crate) fn recording(&self) -> &str {
+        &self.recording
+    }
     pub fn new(root: &Path, account: u64, recording: &str, context: &str) -> ReplayResult<Self> {
         identifier(recording)?;
         if context.len() > 256 * 1024 {
@@ -190,6 +193,14 @@ impl RawWriter {
     }
 
     pub fn append(&mut self, bytes: &[u8]) -> ReplayResult<()> {
+        self.append_row(bytes, true)
+    }
+    // A threshold crossing must not publish only the order half of a fill frame.
+    pub(crate) fn append_frame(&mut self, order: &[u8], trade: &[u8]) -> ReplayResult<()> {
+        self.append_row(order, false)?;
+        self.append_row(trade, true)
+    }
+    fn append_row(&mut self, bytes: &[u8], commit: bool) -> ReplayResult<()> {
         if self.closed || bytes.len() > EVENT_LIMIT {
             return Err(failure("BUDGET", "raw event or writer limit"));
         }
@@ -255,7 +266,7 @@ impl RawWriter {
         self.buffered += size;
         self.sequence = seq;
         self.time = time;
-        if self.buffered >= BUFFER_LIMIT {
+        if commit && self.buffered >= BUFFER_LIMIT {
             self.commit(time)?;
         }
         Ok(())

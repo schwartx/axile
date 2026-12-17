@@ -7,7 +7,7 @@ from typing import NamedTuple
 from uuid import uuid4
 
 ReplayObserver = Callable[[str, Mapping[str, object]], None]
-_MISSING = object()
+TRANSPORT_DEFAULT = object()
 
 
 class ReplayReceipt(NamedTuple):
@@ -38,6 +38,43 @@ def observe_receipt(receipt: ReplayReceipt | None, topic: str, data: Mapping[str
     try:
         receipt.observer(topic, {**data, "sync_generation": receipt.sync_generation})
     except Exception:  # noqa: BLE001 - 录制旁路不能传播到交易路径
+        return
+
+
+def capture_transport(
+    owner: object | None,
+    topic: str,
+    build: Callable[[], dict],
+    *,
+    receipt: object = TRANSPORT_DEFAULT,
+    source: str | None = None,
+) -> None:
+    """冻结渠道入口身份；显式 None 不得借用随后开启的录制。"""
+    if receipt is TRANSPORT_DEFAULT:
+        receipt = capture_receipt(owner)
+    if not isinstance(receipt, ReplayReceipt):
+        return
+    try:
+        data = build()
+    except Exception:
+        if source is not None:
+            observe_receipt(
+                receipt,
+                "/connection",
+                {
+                    "source": source,
+                    "available": False,
+                    "connected": False,
+                    "synchronized": False,
+                    "reason": "normalization_failed",
+                    "status": "error",
+                },
+            )
+        return
+    try:
+        data.setdefault("sync_generation", receipt.sync_generation)
+        receipt.observer(topic, data)
+    except Exception:
         return
 
 
@@ -100,10 +137,10 @@ def capture_command_receipt(owner: object | None) -> ReplayReceipt | None:
 
 @contextmanager
 def replay_command(
-    owner: object, operation: str, data: Mapping[str, object], *, receipt: object = _MISSING
+    owner: object, operation: str, data: Mapping[str, object], *, receipt: object = TRANSPORT_DEFAULT
 ) -> Iterator[str | None]:
     """覆盖报撤调用及装饰器拒绝，异常原样传播且不保存异常文本。"""
-    if receipt is _MISSING:
+    if receipt is TRANSPORT_DEFAULT:
         receipt = capture_receipt(owner)
     receipt = receipt if isinstance(receipt, ReplayReceipt) else None
     identity = uuid4().hex if receipt is not None else None
