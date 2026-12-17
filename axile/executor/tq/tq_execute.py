@@ -432,8 +432,8 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
     def get_account_assets(self, *, positions: Literal["local", "broker"] = "broker") -> AccountAssets:
         """读取虚拟交易所当前资金和持仓观测。"""
         if positions == "broker":
-            if self.account_orders.execution is not None:
-                return self.read_execution_assets(self.account_execution_id or self.account_orders.execution)
+            if self.ledger.execution is not None:
+                return self.read_execution_assets(self.account_execution_id or self.ledger.execution)
             return self._get_account_assets(valuation_cache_only=False)
         runtime = self._require_runtime()
         revision = self.ledger.revision
@@ -464,8 +464,8 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
             with connection_monitor(self).accessing():
                 native_account = getattr(api, "get_account")()
                 native_positions = getattr(api, "get_position")()
-                if not self.account_orders.complete:
-                    watermark = self.account_orders.begin_sync()
+                if not self.ledger.complete:
+                    watermark = self.ledger.order_version
                     orders = [
                         to_order(row, runtime.resolver)
                         for key, row in getattr(api, "get_order")().items()
@@ -858,7 +858,7 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
         elif kind == "market_connection" and row.get("ready") is not True:
             self._quotes.clear()
         elif kind == "orders.reset":
-            watermark = self.account_orders.begin_sync()
+            watermark = self.ledger.order_version
             rows = cast(list[dict[str, object]], row["rows"])
             try:
                 orders = [to_order(value, runtime.resolver) for value in rows]

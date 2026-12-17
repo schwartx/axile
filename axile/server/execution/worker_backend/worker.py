@@ -80,7 +80,7 @@ def _finalize_with_orders(executor: object | None, state: _WorkerBackendState, *
     with state.resource_lock:
         try:
             if end_execution and isinstance(executor, AbstractExecutor):
-                executor.account_orders.end_execution()
+                executor.ledger.end_execution()
             _finalize_executor(executor if executor is not None else state.executor)
         except Exception:
             state.requires_worker_restart = True

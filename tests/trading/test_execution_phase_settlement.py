@@ -49,7 +49,7 @@ def test_command_rejection_cannot_starve_broker_reports():
         rejection = pool.submit(reject_expired_commands, book.ledger)
         assert all(map(book.apply, [order] * 500))
         rejection.result()
-    assert book.terminal_order(SELL, SELL).filled_volume == 400
+    assert book.ledger.terminal_order((SELL, SELL)).filled_volume == 400
 
 
 def engine(snapshots):

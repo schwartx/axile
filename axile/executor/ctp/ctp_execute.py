@@ -859,7 +859,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
                         "status": "connected",
                         "connected": True,
                         "ready": True,
-                        "synchronized": self.account_orders.complete,
+                        "synchronized": self.ledger.complete,
                     },
                 )
             self._replay_unassociated_trades()
@@ -1157,7 +1157,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
     def _disconnected(self, kind, reason):
         if kind == "行情":
             with self._lock:
-                if self.account_orders.execution is not None:
+                if self.ledger.execution is not None:
                     self.ledger.invalidate()
                 self._lose_market(reason)
             return
@@ -1504,7 +1504,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
         这是柜台查询屏障，不承诺多次查询在柜台侧构成原子快照。
         """
         c = self._config()
-        watermark = self.account_orders.begin_sync()
+        watermark = self.ledger.order_version
         orders = self._query_session_rows("query_orders", "ReqQryOrder", build_query_orders(c))
         replay_capture.capture(
             self,
@@ -1844,16 +1844,14 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
     def get_account_assets(self, *, positions: Literal["local", "broker"] = "broker") -> AccountAssets:
         """读取虚拟交易所当前资金和持仓观测。"""
         if positions == "local":
-            return self.read_execution_assets(
-                self.account_execution_id or self.account_orders.execution, refresh_cash=True
-            )
+            return self.read_execution_assets(self.account_execution_id or self.ledger.execution, refresh_cash=True)
         if self.audit_context.get("execution_id") and self.audit_context.get("trigger_source") in {
             "portfolio_calculation",
             "empty_positions",
         }:
             return self.initial_account_assets()
-        if self.account_orders.execution is not None:
-            return self.read_execution_assets(self.account_execution_id or self.account_orders.execution)
+        if self.ledger.execution is not None:
+            return self.read_execution_assets(self.account_execution_id or self.ledger.execution)
         return self._sync_account()
 
     @override
@@ -1888,7 +1886,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
 
     def _sync_account(self, *, execution: str | None = None, version: tuple[int, int] | None = None) -> AccountAssets:
         """只有完整且未跨越交易回报的柜台快照可以重置权益基准。"""
-        if not self.account_orders.complete:
+        if not self.ledger.complete:
             self.get_pending_orders()
         receipt = capture_command_receipt(self)
         revision = self.ledger.revision
@@ -1960,8 +1958,8 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
             account = cast(Any, self._query_cash()[-1])
         with self._execution_book(execution) as book:
             if account is None:
-                assets = book.read_assets(symbol, execution=execution)
-                if book.basis_current:
+                assets = book.ledger.read_assets(symbol, execution)
+                if book.ledger.basis_current:
                     return assets
             else:
                 assets = book.refresh_cash(revision, account.Balance, account.Available, **account_fields(account))
@@ -2016,9 +2014,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
                 symbol = str(leg.get("InstrumentID", "") if isinstance(leg, dict) else getattr(leg, "InstrumentID", ""))
                 if isinstance(volume, (int, float)) and volume > 0 and symbol in self._instruments:
                     symbols.append(symbol)
-        return self._valuation_for_symbols(
-            list(dict.fromkeys(symbols)), cache_only=self.account_orders.execution is not None
-        )
+        return self._valuation_for_symbols(list(dict.fromkeys(symbols)), cache_only=self.ledger.execution is not None)
 
     def _valuation_for_symbols(self, symbols: list[str], *, cache_only: bool):
         open_symbols = [
@@ -2324,7 +2320,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
         if raw is None:
             raw = "open"
             if is_close_intent(direction, kwargs.get("position_side")):
-                if self.account_orders.execution is None:
+                if self.ledger.execution is None:
                     self.get_account_assets()
                 raw = self._single_close_offset(symbol, direction == OrderDirection.SELL, volume)
         offset = resolve_offset(raw)

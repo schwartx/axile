@@ -665,20 +665,20 @@ impl PyLedger {
                 strategies.contains(&row.0)?,
                 sizing_code,
             );
-            let decision = super::engine::SymbolDecision {
-                family: d.family,
-                error: d.error,
-                confirmation: d.confirmation,
-                event: d.event,
-                severity: d.severity,
-                audit_family: d.audit_family,
-                audit_code: d.audit_code,
-            };
-            let (symbol, state, qty, error, orders, trades) = row;
-            results.push((
-                (symbol, state, qty, error, views(orders), views(trades)),
-                decision,
-            ));
+            let (symbol, state, qty, issue, orders, trades) = row;
+            let py = strategies.py();
+            let orders = orders
+                .into_iter()
+                .map(|o| Py::new(py, PyOrder::from(o)))
+                .collect::<PyResult<_>>()?;
+            let trades = trades
+                .into_iter()
+                .map(|t| Py::new(py, PyTrade::from(t)))
+                .collect::<PyResult<_>>()?;
+            results.push(super::engine::ReportRow {
+                row: (symbol, state, qty, issue, orders, trades),
+                decision: d,
+            });
         }
         let message = (empty_clear && snapshot.is_some_and(PyAssets::empty))
             .then_some("当前账户无持仓，无需清仓");

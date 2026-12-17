@@ -1,8 +1,10 @@
 //! 执行命令在同一进程内传递。只有实际需要该命令的 I/O 适配器才提取载荷。
+use super::facts::{PyOrder, PyTrade};
 use axile_accounting::engine::{
     self, Action, Cleanup, Command, Condition, Intent, Plan, Reply, Rules,
 };
 use axile_accounting::resident::Key;
+use pyo3::types::{PyDict, PyList};
 use pyo3::{exceptions::PyValueError, prelude::*};
 use std::collections::HashMap;
 
@@ -63,21 +65,95 @@ super::facts::view! { PyProgress {
     }
 }
 
-#[pyclass(frozen, get_all, module = "axile.server._native._trading")]
-pub(super) struct SymbolDecision {
-    pub family: Option<&'static str>,
-    pub error: Option<String>,
-    pub confirmation: bool,
-    pub event: &'static str,
-    pub severity: &'static str,
-    pub audit_family: &'static str,
-    pub audit_code: String,
+#[pyclass(frozen, module = "axile.server._native._trading")]
+pub(super) struct ReportRow {
+    pub row: engine::ResultRow<Py<PyOrder>, Py<PyTrade>>,
+    pub decision: axile_accounting::conclusion::Decision,
 }
 
-pub(super) type ReportRow = (
-    engine::ResultRow<super::facts::PyOrder, super::facts::PyTrade>,
-    SymbolDecision,
-);
+#[pymethods]
+impl ReportRow {
+    #[getter]
+    fn symbol(&self) -> &str {
+        &self.row.0
+    }
+
+    #[getter]
+    fn confirmation(&self) -> bool {
+        self.decision.confirmation
+    }
+
+    // 账本归还借用后再构造公共模型，避免在读取账本期间进入 Python 回调。
+    #[pyo3(signature=(algorithm, sizing, assets, tick, memory))]
+    fn project<'py>(
+        &self,
+        py: Python<'py>,
+        algorithm: &str,
+        sizing: &Bound<'py, PyAny>,
+        assets: &Bound<'py, PyAny>,
+        tick: &Bound<'py, PyAny>,
+        memory: &Bound<'py, PyDict>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let model = py.import("axile.executor.models.execution_result")?;
+        let (
+            symbol,
+            state,
+            (start, target, final_volume, expected, confirmed),
+            issue,
+            orders,
+            trades,
+        ) = &self.row;
+        let fields = PyDict::new(py);
+        fields.set_item(
+            "status",
+            model.getattr("ExecutionStatus")?.call1((*state,))?,
+        )?;
+        fields.set_item("start_volume", start)?;
+        fields.set_item("target_volume", target)?;
+        fields.set_item("final_volume", final_volume)?;
+        fields.set_item("expected_volume", expected)?;
+        fields.set_item("position_confirmed", confirmed)?;
+        fields.set_item("reason_code", issue.as_ref().map(|v| &v.0))?;
+        fields.set_item("outcome_reason", issue.as_ref().map(|v| &v.1))?;
+        fields.set_item("orders", PyList::new(py, orders)?)?;
+        fields.set_item("trades", PyList::new(py, trades)?)?;
+        if let Some(family) = self.decision.family {
+            fields.set_item(
+                "reason_family",
+                model.getattr("ExecutionReasonFamily")?.call1((family,))?,
+            )?;
+        }
+        fields.set_item("symbol", symbol)?;
+        fields.set_item("algorithm", algorithm)?;
+        fields.set_item("error", &self.decision.error)?;
+        fields.set_item("sizing", sizing)?;
+        fields.set_item("account_assets", assets)?;
+        fields.set_item("first_tick", tick)?;
+        fields.set_item("memory", memory)?;
+        model.getattr("AlgorithmResult")?.call((), Some(&fields))
+    }
+
+    fn audit<'py>(
+        &self,
+        py: Python<'py>,
+        algorithm: &str,
+    ) -> PyResult<(&str, &str, &str, &str, Bound<'py, PyDict>)> {
+        let (symbol, state, (_, target, ..), _, orders, _) = &self.row;
+        let facts = PyDict::new(py);
+        facts.set_item("symbol", symbol)?;
+        facts.set_item("algorithm", algorithm)?;
+        facts.set_item("status", *state)?;
+        facts.set_item("target_volume", target)?;
+        facts.set_item("orders_count", orders.len())?;
+        let details = PyDict::new(py);
+        details.set_item("decision", facts)?;
+        let d = &self.decision;
+        if let Some(error) = d.error.as_ref().filter(|e| !e.is_empty()) {
+            details.set_item("error", error)?;
+        }
+        Ok((d.event, d.severity, d.audit_family, &d.audit_code, details))
+    }
+}
 pub(super) type Report = (
     Vec<ReportRow>,
     &'static str,

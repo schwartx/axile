@@ -29,10 +29,10 @@ from axile.executor.pricing import Pricing
 from axile.executor.termination import ExecutionTerminated
 from axile.executor.termination_cleanup import termination_cleanup_scope
 from axile.server._native import _trading
-from axile.server._native._trading import AccountAssets, PriceData, StandardInput, StandardOutput
+from axile.server._native._trading import AccountAssets, PriceData, ReportRow, StandardInput, StandardOutput
 
 if TYPE_CHECKING:
-    from axile.executor.abstract_executor.base import AbstractExecutor
+    from axile.executor.abstract_executor.base import Executor
 
 
 type ObjectDict = dict[str, object]
@@ -50,7 +50,7 @@ def _coerce_object_dict(value: object) -> ObjectDict:
 class ExecutionEngine(ExecutionVenue):
     """连接实盘渠道、策略与常驻账本。"""
 
-    def __init__(self, owner: AbstractExecutor, runtime: ExecutionRuntime | None = None) -> None:
+    def __init__(self, owner: Executor, runtime: ExecutionRuntime | None = None) -> None:
         super().__init__(owner)
         self._runtime = runtime or owner.require_execution_runtime()
         self._reference_quotes: dict[str, PriceData] = {}
@@ -82,18 +82,17 @@ class ExecutionEngine(ExecutionVenue):
         if unavailable:
             self.snapshot = AccountAssets.unavailable()
         results = {}
-        for row, decision in rows:
-            symbol = row[0]
+        for row in rows:
+            symbol = row.symbol
             algorithm = (
-                "POSITION-CONFIRMATION"
-                if decision.confirmation
-                else self._get_symbol_algorithm_name(standard_input, symbol)
+                "POSITION-CONFIRMATION" if row.confirmation else self._get_symbol_algorithm_name(standard_input, symbol)
             )
-            result = self.project((row, decision), algorithm, self.sizing.get(symbol), self.snapshot)
-            if symbol not in self.strategies:
-                result.first_tick = self._planning_quotes.get(symbol)
+            result = self.project(
+                row, algorithm, self.sizing.get(symbol), self.snapshot, planning_quote=self._planning_quotes.get(symbol)
+            )
             results[symbol] = result
-            self._emit_symbol_decision(standard_input, result, decision)
+            if symbol and self._runtime.audit_sink is not None:
+                self._emit_symbol_decision(standard_input, result, row)
         memory = self._runtime.memory
         if message:
             memory = {**memory, "message": message}
@@ -338,28 +337,18 @@ class ExecutionEngine(ExecutionVenue):
         symbol_audit["algorithm"] = algorithm_name
         return symbol_audit
 
-    def _emit_symbol_decision(self, standard_input: StandardInput, result: AlgorithmResult, decision: Any) -> None:
+    def _emit_symbol_decision(
+        self, standard_input: StandardInput, result: AlgorithmResult, decision: ReportRow
+    ) -> None:
         """将账本选定的事件与外部审计上下文一起送交审计出口。"""
-        if not result.symbol:
-            return
-        details: dict[str, object] = {
-            "decision": {
-                "symbol": result.symbol,
-                "algorithm": result.algorithm,
-                "status": result.status.value,
-                "target_volume": result.target_volume,
-                "orders_count": len(result.orders),
-            },
-        }
+        event, severity, family, code, details = decision.audit(result.algorithm)
         if result.sizing is not None:
             details["sizing"] = to_payload(result.sizing, mode="json")
-        if result.error:
-            details["error"] = result.error
         self._runtime.emit_audit_event(
-            event_type=ExecutionEventType(decision.event),
-            status=ExecutionEventStatus(decision.severity),
-            reason_family=ExecutionReasonFamily(decision.audit_family),
-            reason_code=decision.audit_code,
+            event_type=ExecutionEventType(event),
+            status=ExecutionEventStatus(severity),
+            reason_family=ExecutionReasonFamily(family),
+            reason_code=code,
             symbol=result.symbol,
             details=details,
             audit_context=self._build_symbol_audit_context(standard_input, result.symbol, result.algorithm),

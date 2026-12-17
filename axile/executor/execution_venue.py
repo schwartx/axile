@@ -17,14 +17,14 @@ from axile.executor.algorithms.utils.clock import Clock, clock_now_iso, get_defa
 from axile.executor.constants.trading import OrderDirection, OrderType
 from axile.executor.execution_pump import ExecutionPump, Feed, Strategy
 from axile.executor.market_data_validation import MarketDataPurpose, MarketDataUnavailableError
-from axile.executor.models.execution_result import AlgorithmResult, ExecutionStatus, TargetSizingDecision
+from axile.executor.models.execution_result import AlgorithmResult, TargetSizingDecision
 from axile.executor.order_submission_context import order_submission_context
 from axile.executor.quota import Quota, account_control_scope
 from axile.executor.termination import ExecutionSignal, ExecutionTerminated
-from axile.server._native._trading import AccountAssets, PriceData, StandardInput
+from axile.server._native._trading import AccountAssets, PriceData, ReportRow, StandardInput
 
 if TYPE_CHECKING:
-    from axile.executor.abstract_executor.base import AbstractExecutor
+    from axile.executor.abstract_executor.base import Executor
 
 
 def answer(
@@ -46,7 +46,7 @@ class ExecutionVenue:
     snapshot: AccountAssets | None = None
     wake_event: ExecutionSignal | None = None
 
-    def __init__(self, owner: AbstractExecutor, clock: Clock | None = None):
+    def __init__(self, owner: Executor, clock: Clock | None = None):
         self._owner = owner
         self.clock = clock or get_default_clock()
         self.sizing: dict[str, TargetSizingDecision] = {}
@@ -70,7 +70,7 @@ class ExecutionVenue:
         persist: bool,
     ) -> tuple:
         """绑定本轮身份和目标并交由账户循环推进。"""
-        run = self.owner.account_orders.execution
+        run = self.owner.ledger.execution
         if not run:
             raise RuntimeError("当前执行未绑定账户")
         self.run_id = run
@@ -303,29 +303,15 @@ class ExecutionVenue:
         return answer(order_id=record.order_ref, status=state)
 
     def project(
-        self, row: tuple, algorithm: str, sizing: TargetSizingDecision | None, assets: AccountAssets | None
+        self,
+        row: ReportRow,
+        algorithm: str,
+        sizing: TargetSizingDecision | None,
+        assets: AccountAssets | None,
+        *,
+        planning_quote: PriceData | None = None,
     ) -> AlgorithmResult:
-        """把账本结算行转换为只供输出使用的品种报告。"""
-        (symbol, state, (start, target, final, expected, confirmed), issue, orders, trades), decision = row
-        code, message = issue or (None, None)
-        strategy = self.strategies.get(symbol)
-        return AlgorithmResult(
-            symbol=symbol,
-            algorithm=algorithm,
-            status=ExecutionStatus(state),
-            start_volume=start,
-            target_volume=target,
-            final_volume=final,
-            expected_volume=expected,
-            position_confirmed=confirmed,
-            error=decision.error,
-            outcome_reason=message,
-            reason_code=code,
-            reason_family=ExecutionReasonFamily(decision.family) if decision.family else None,
-            sizing=sizing,
-            first_tick=strategy.initial if strategy else None,
-            orders=orders,
-            trades=trades,
-            account_assets=assets,
-            memory=self.memory.get(symbol, {}),
-        )
+        """为账本报告补入策略持有的 Python 对象。"""
+        strategy = self.strategies.get(row.symbol)
+        tick = strategy.initial if strategy else planning_quote
+        return row.project(algorithm, sizing, assets, tick, self.memory.get(row.symbol, {}))

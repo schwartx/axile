@@ -10,6 +10,7 @@ from loguru import logger
 
 from axile.channels.gm_sessions import GMSessionSettings
 from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now
+from axile.executor.models.order_channel_health import OrderChannelHealth
 from axile.server.account_orders_runtime import _cancellation_failures, public_order
 from axile.server.cron import SCHEDULER_TIMEZONE
 from axile.server.trading_calendar import CalendarDecisionStatus, evaluate_channel_calendar_moment, schedule_windows
@@ -37,14 +38,17 @@ def _sample_orders(state: Any, *, force: bool) -> dict[str, Any] | None:
     if state.disconnected or state.connection_collector.needs_reconciliation:
         book.invalidate("账户连接已中断，委托状态待确认")
     health = getattr(executor, "get_order_channel_health", None)
-    if callable(health) and str(getattr(health(), "value", "")) in {"down", "degraded"}:
+    if callable(health) and str(getattr(health(), "value", "")) in {
+        OrderChannelHealth.DOWN,
+        OrderChannelHealth.DEGRADED,
+    }:
         book.invalidate("订单回报通道异常，委托状态待确认")
-    if book.error:
+    if book.ledger.error:
         _schedule_recovery(state)
     tracked = list(getattr(executor, "_manual_cancel_observations", {}))
     failures = _cancellation_failures(executor, tracked, persist=False)
     instance = f"{binding.instance_id}:{state.orders_generation}"
-    if not force and state.orders_last_sample == (instance, book.snapshot_version, failures):
+    if not force and state.orders_last_sample == (instance, book.ledger.order_snapshot_version, failures):
         return {"binding": asdict(binding), "heartbeat": True, "generation": state.orders_generation}
     snapshot = book.snapshot()
     snapshot["generation"] = state.orders_generation

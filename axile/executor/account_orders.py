@@ -50,30 +50,6 @@ class LedgerAdapter:
         self.on_reconciled: Callable[[Order], None] | None = None
         self.on_order_snapshot: Callable[[list[Order]], None] | None = None
 
-    @property
-    def execution(self) -> str | None:
-        """返回当前占用账本的执行编号。"""
-        return self.ledger.execution
-
-    @property
-    def interruption(self) -> str | None:
-        """返回账本要求中止执行的原因。"""
-        return self.ledger.interruption
-
-    @property
-    def complete(self) -> bool:
-        """委托同步是否已完整覆盖当前连接。"""
-        return self.ledger.complete
-
-    @property
-    def error(self) -> str | None:
-        """返回最近的委托同步错误。"""
-        return self.ledger.error
-
-    def end_execution(self) -> None:
-        """结束本轮归属，保留待恢复证据。"""
-        self.ledger.end_execution()
-
     @contextmanager
     def sending(self, symbol: str, reservation: int | None) -> Iterator[None]:
         """标记渠道发送窗口，退出时处理尚未归属的回报。"""
@@ -150,19 +126,6 @@ class LedgerAdapter:
             raise AccountRevisionChanged("账户执行已开始或委托成交未对齐，无法采纳本次快照")
         return assets
 
-    def check_submission(self, symbol: str) -> None:
-        """在交给渠道前核对当前品种的下单条件。"""
-        self.ledger.check_submission(symbol)
-
-    @property
-    def basis_current(self) -> bool:
-        """最近观测是否仍对应当前账本版本。"""
-        return self.ledger.basis_current
-
-    def read_assets(self, symbol: str | None = None, *, execution: str | None = None) -> AccountAssets:
-        """为资产查询接口投影账本当前状态。"""
-        return self.ledger.read_assets(symbol, execution)
-
     def refresh_cash(
         self,
         revision: int,
@@ -189,10 +152,6 @@ class LedgerAdapter:
         if row is None:
             raise AccountRevisionChanged("资金查询期间委托或成交发生变化，请重新读取账户")
         return row
-
-    def begin_sync(self) -> int:
-        """记录查询开始时的委托版本以辨识迟到结果。"""
-        return self.ledger.order_version
 
     def submitted(self, symbol: str, token: int | None, order: Order) -> None:
         """将发送回执绑定到本轮预留。"""
@@ -240,15 +199,6 @@ class LedgerAdapter:
         self.deliver(effects)
         return accepted
 
-    def pending(self, symbol: str | None) -> list[Order]:
-        """投影指定范围内尚在挂单的委托。"""
-        return self.ledger.pending(symbol)
-
-    @property
-    def snapshot_version(self) -> int:
-        """委托和成交都会更新监控视图，柜台查询水位只跟踪委托。"""
-        return self.ledger.order_snapshot_version
-
     def snapshot(self) -> dict[str, Any]:
         """返回挂单、最近终态和同步进度。"""
         active, resolved, complete, error, version, sampled = self.ledger.order_snapshot()
@@ -260,14 +210,6 @@ class LedgerAdapter:
             "version": version,
             "sampled_at": sampled,
         }
-
-    def known_symbols(self) -> list[str]:
-        """列出账本已知的委托品种。"""
-        return self.ledger.known_symbols()
-
-    def terminal_order(self, symbol: str, order_id: str) -> Order | None:
-        """读取已确认终态的委托。"""
-        return self.ledger.terminal_order((symbol, order_id))
 
     def claim_terminal(self, order: Order) -> tuple[str | None, dict, Order] | None:
         """领取基于账本最新成交证据的终态审计及其原执行上下文。"""

@@ -11,6 +11,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from itertools import count
 from typing import TYPE_CHECKING
+from uuid import uuid4
 
 from axile.domain.execution import (
     ExecutionEventStatus,
@@ -32,13 +33,13 @@ from axile.executor.termination import (
 )
 
 if TYPE_CHECKING:
-    from axile.executor.abstract_executor.base import AbstractExecutor, AuditContext
+    from axile.executor.abstract_executor.base import AuditContext, Executor
     from axile.executor.quota import Quota
 
 
 @dataclass(slots=True)
 class ExecutionRuntimeBindings:
-    """创建或同步 execution runtime 时注入的外部绑定."""
+    """宿主与当前执行共享的外部绑定。"""
 
     audit_context: dict[str, object] = field(default_factory=dict)
     audit_sink: ExecutionAuditSink | None = None
@@ -77,7 +78,7 @@ class _ActiveTermination:
 class ExecutionRuntime:
     """单次 execution 的可变状态中心."""
 
-    def __init__(self, *, owner: AbstractExecutor, bindings: ExecutionRuntimeBindings) -> None:
+    def __init__(self, *, owner: Executor, bindings: ExecutionRuntimeBindings) -> None:
         self.owner = owner
         self.channel_type = owner.channel_type
         self.logger = owner.logger
@@ -88,18 +89,20 @@ class ExecutionRuntime:
         # 因此绕过 execute() 直接构造 runtime 的路径（测试、只读查询）天然不受 deadline 影响。
         self.execution_timeout = 0
         self.memory: dict[str, object] = {}
-        self.audit_context: AuditContext = dict(bindings.audit_context)
+        self._local_execution_id: str | None = None
         self.audit_sequence = count(1)
         self._connection_failure: str | None = None
         self._wake = ExecutionSignal()
         self._deadline_acked_at: str | None = None
         self._deadline_ack_lock = threading.Lock()
 
-    def sync_bindings(self, bindings: ExecutionRuntimeBindings | None = None) -> None:
-        """将最新 bindings 同步到当前 runtime."""
-        if bindings is not None:
-            self.bindings = bindings
-        self.audit_context = dict(self.bindings.audit_context)
+    @property
+    def audit_context(self) -> AuditContext:
+        """临时执行编号只属于本轮，不写回跨请求复用的宿主。"""
+        context = self.bindings.audit_context
+        if self._local_execution_id and not context.get("execution_id"):
+            return {**context, "execution_id": self._local_execution_id}
+        return context
 
     def reset_for_execute(self, *, execution_timeout: int) -> None:
         """
@@ -119,6 +122,9 @@ class ExecutionRuntime:
         self.start_time = clock_now(tz=self.start_time.tzinfo)
         self._started = clock_monotonic()
         self.execution_timeout = int(execution_timeout)
+        self._local_execution_id = (
+            None if self.bindings.audit_context.get("execution_id") else self.owner.ledger.execution or uuid4().hex
+        )
         self.memory = {}
         with self._deadline_ack_lock:
             self._deadline_acked_at = None
@@ -184,11 +190,11 @@ class ExecutionRuntime:
             return _ActiveTermination(
                 TERMINATION_TRIGGER_DISCONNECT, ExecutionTerminateMode.GRACEFUL.value, self._connection_failure
             )
-        if self.owner.account_orders.interruption:
+        if interruption := self.owner.ledger.interruption:
             return _ActiveTermination(
                 TERMINATION_TRIGGER_EXTERNAL_ORDER,
                 ExecutionTerminateMode.GRACEFUL.value,
-                self.owner.account_orders.interruption,
+                interruption,
             )
         controller = self.termination_controller
         if controller is not None and controller.is_requested():

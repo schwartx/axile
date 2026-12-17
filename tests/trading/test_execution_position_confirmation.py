@@ -136,7 +136,7 @@ def test_timeout_cancels_known_order_and_blocks_next_submission(native_database,
     e._owner.cancel_order.assert_called_once_with(SELL, SELL, _reservation=ANY)
     e._owner._place_order_impl.assert_called_once()
     assert not result.success
-    assert e._owner.account_orders.pending(SELL)[0].order_id == SELL
+    assert e._owner.ledger.pending(SELL)[0].order_id == SELL
 
 
 def deliver_second(book):

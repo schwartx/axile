@@ -157,12 +157,11 @@ class CTPAccountConfig(BaseAccountConfig):
     app_id: Annotated[str, Meta(description="应用ID")]
 
     @classmethod
-    def validate_required_field(cls, value: str, info: object) -> str:
+    def validate_required_field(cls, value: str, info: str) -> str:
         """校验 CTP 凭据字段非空且为单行。"""
-        field_name = info
-        value = _validate_single_line(value, str(field_name))
-        if field_name != "password":
-            return validate_credential(str(field_name), value)
+        value = _validate_single_line(value, info)
+        if info != "password":
+            return validate_credential(info, value)
         return value
 
     @classmethod
@@ -246,10 +245,9 @@ class GMAccountConfig(BaseAccountConfig):
     serv_addr: Annotated[str | None, Meta(description="掘金服务地址")] = field(default=None)
 
     @classmethod
-    def validate_required_field(cls, value: str, info: object) -> str:
+    def validate_required_field(cls, value: str, info: str) -> str:
         """校验 GM 账号与 Token 非空且为单行。"""
-        field_name = info
-        return _validate_single_line(value, str(field_name))
+        return _validate_single_line(value, info)
 
     @classmethod
     def validate_terminal_path(cls, value: str | None) -> str | None:
@@ -346,18 +344,16 @@ class TQAccountConfig(BaseAccountConfig):
     initial_balance: Annotated[float, Meta(gt=0, description="本地模拟初始资金")] = field(default=10000000.0)
 
     @classmethod
-    def validate_tq_credential(cls, value: str, info: object) -> str:
+    def validate_tq_credential(cls, value: str, info: str) -> str:
         """校验天勤公共凭据非空且为单行。"""
-        field_name = info
-        return _validate_single_line(value, str(field_name))
+        return _validate_single_line(value, info)
 
     @classmethod
-    def validate_live_credential(cls, value: str | None, info: object) -> str | None:
+    def validate_live_credential(cls, value: str | None, info: str) -> str | None:
         """校验已填写的实盘凭据非空且为单行。"""
         if value is None:
             return None
-        field_name = info
-        return _validate_single_line(value, str(field_name))
+        return _validate_single_line(value, info)
 
     @classmethod
     def set_channel_type(cls, data: dict[str, object] | BaseAccountConfig) -> dict[str, object] | BaseAccountConfig:

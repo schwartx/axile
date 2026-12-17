@@ -634,11 +634,11 @@ class GMExecutor(AbstractExecutor, CallbackClient):
                 raw=encode_fields(diagnostics),
             )
 
-        if self.account_orders.execution is not None:
-            return self.read_execution_assets(self.account_execution_id or self.account_orders.execution)
+        if self.ledger.execution is not None:
+            return self.read_execution_assets(self.account_execution_id or self.ledger.execution)
         execution = self.account_execution_id
-        if not self.account_orders.complete:
-            watermark = self.account_orders.begin_sync()
+        if not self.ledger.complete:
+            watermark = self.ledger.order_version
             orders = dispatch(self, "query_order", lambda: self._query_order_records(timeout=query_timeout()))
             self.account_orders.replace(orders, watermark, drop_missing=True)
         revision = self.ledger.revision

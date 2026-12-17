@@ -3,18 +3,14 @@
 from __future__ import annotations
 
 from axile.common.trade_channel import TradeChannel
-from axile.executor.abstract_executor.capability import AbstractExecutorCapabilityMixin
-from axile.executor.abstract_executor.execution_lifecycle import AbstractExecutorExecutionLifecycleMixin
-from axile.executor.abstract_executor.facade import AbstractExecutorFacadeMixin
+from axile.executor.abstract_executor.base import Executor
 from axile.executor.algorithms.utils.clock import clock_now_ms
 from axile.executor.constants.trading import PositionDirection
 from axile.executor.models.account_config import BaseAccountConfig
 from axile.server._native._trading import AccountAssets, Position, PriceData
 
 
-class _TestExecutor(
-    AbstractExecutorExecutionLifecycleMixin, AbstractExecutorCapabilityMixin, AbstractExecutorFacadeMixin
-):
+class _TestExecutor(Executor):
     def __init__(self, account_assets_snapshots=None):
         super().__init__(TradeChannel("ctp"))
         self._snapshots = iter(account_assets_snapshots or [])
