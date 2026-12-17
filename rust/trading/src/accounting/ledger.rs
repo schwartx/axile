@@ -24,6 +24,7 @@ use axile_accounting::{
     resident::*,
     WalletRow,
 };
+use pyo3::types::PyDict;
 use pyo3::{
     exceptions::{PyRuntimeError, PyValueError},
     prelude::*,
@@ -181,26 +182,19 @@ impl PyLedger {
     fn futures_scope(symbol: &str, products: Vec<(String, String)>) -> Option<String> {
         engine::futures_scope(symbol, &products)
     }
-    #[pyo3(signature=(run,deadline,flags,parallel,request,control,products=Vec::new()))]
+    #[pyo3(signature=(run,deadline,flags,parallel,request,control))]
     fn start_engine(
         &mut self,
+        py: Python<'_>,
         run: &str,
         deadline: Option<f64>,
         flags: (bool, bool),
         parallel: usize,
         request: super::request::StartRequest,
         control: String,
-        products: Vec<(String, String)>,
     ) -> PyResult<()> {
         self.0
-            .start_engine(
-                run,
-                deadline,
-                flags,
-                parallel,
-                request.start(products).map_err(error)?,
-                control,
-            )
+            .start_engine(run, deadline, flags, parallel, request.start(py)?, control)
             .map_err(error)
     }
     #[staticmethod]
@@ -492,32 +486,65 @@ impl PyLedger {
     fn stop_engine(&mut self, run: &str, cancel: bool) -> PyResult<()> {
         self.0.stop_engine(run, cancel).map_err(error)
     }
-    #[pyo3(signature = (run,leg,ticket,now,wall,cancel=None))]
     fn check_command(
         &self,
         run: &str,
-        leg: u64,
-        ticket: u64,
+        cmd: &PyCommand,
         now: f64,
         wall: i64,
-        cancel: Option<(String, String)>,
+        valuable: Option<bool>,
     ) -> PyResult<bool> {
         self.0
-            .final_check(run, leg, ticket, now, wall, cancel.as_ref())
+            .authorize_command(run, &cmd.0, now, wall, valuable)
             .map_err(|e| LedgerCommandError::new_err((e.message, e.code, e.retry_after)))
     }
     fn engine_deadline(&self, run: &str) -> PyResult<Option<f64>> {
         self.0.engine_deadline(run).map_err(error)
     }
-    fn engine_results(&self, run: &str) -> PyResult<engine::Summary<PyOrder, PyTrade>> {
-        let (rows, status, issue, reason, refresh) = self.0.engine_results(run).map_err(error)?;
-        let results = rows
-            .into_iter()
-            .map(|(symbol, state, qty, error, orders, trades)| {
-                (symbol, state, qty, error, views(orders), views(trades))
-            })
-            .collect();
-        Ok((results, status, issue, reason, refresh))
+    fn engine_results(
+        &self,
+        run: &str,
+        strategies: &Bound<'_, PyDict>,
+        sizing: &Bound<'_, PyDict>,
+        snapshot: Option<&PyAssets>,
+    ) -> PyResult<super::engine::Report> {
+        let (rows, status, issue, reason, (refresh, unavailable, empty_clear)) =
+            self.0.engine_results(run).map_err(error)?;
+        let mut results = Vec::with_capacity(rows.len());
+        for row in rows {
+            let sizing_code = match sizing.get_item(&row.0)? {
+                Some(item) => Some(item.getattr("reason_code")?.extract::<String>()?),
+                None => None,
+            };
+            let d = axile_accounting::conclusion::decision(
+                &row,
+                strategies.contains(&row.0)?,
+                sizing_code,
+            );
+            let decision = super::engine::SymbolDecision {
+                family: d.family,
+                error: d.error,
+                confirmation: d.confirmation,
+                event: d.event,
+                severity: d.severity,
+                audit_family: d.audit_family,
+                audit_code: d.audit_code,
+            };
+            let (symbol, state, qty, error, orders, trades) = row;
+            results.push((
+                (symbol, state, qty, error, views(orders), views(trades)),
+                decision,
+            ));
+        }
+        let message = (empty_clear && snapshot.is_some_and(PyAssets::empty))
+            .then_some("当前账户无持仓，无需清仓");
+        Ok((
+            results,
+            status,
+            issue,
+            reason,
+            (refresh, unavailable, message),
+        ))
     }
     fn strategy_position(&self, run: &str, leg: u64) -> PyResult<PyProgress> {
         self.0
@@ -997,6 +1024,7 @@ impl PyLedger {
         &'static str,
         Option<&'static str>,
         HashMap<String, Vec<PyOrder>>,
+        &'static str,
     )> {
         let (orders, positions) = input.recovery_flags();
         let (code, issue, rows) = self.0.closed_session(orders, positions).map_err(error)?;
@@ -1007,7 +1035,12 @@ impl PyLedger {
             order.execution_id = execution;
             orders.push(order);
         }
-        Ok((code, issue, groups))
+        Ok((
+            code,
+            issue,
+            groups,
+            if issue.is_some() { "BLOCKED" } else { "NOOP" },
+        ))
     }
     // A portfolio preview is one read of the resident ledger. It cannot start or alter a plan.
     fn preview_weights(&self, inputs: Vec<(String, f64, Specification)>) -> PyResult<Vec<Size>> {
@@ -1016,19 +1049,6 @@ impl PyLedger {
             .iter()
             .map(|(symbol, weight, spec)| planning.preview(symbol, *weight, spec).map_err(error))
             .collect()
-    }
-    fn unchanged_lots(
-        &self,
-        inputs: Vec<(String, f64, Specification)>,
-    ) -> PyResult<HashSet<String>> {
-        let planning = self.0.planning(inputs.iter().map(|row| row.0.as_str()));
-        let mut unchanged = HashSet::new();
-        for (symbol, weight, spec) in &inputs {
-            if planning.unchanged(symbol, *weight, spec).map_err(error)? {
-                unchanged.insert(symbol.clone());
-            }
-        }
-        Ok(unchanged)
     }
     fn begin_cancel(&mut self) -> PyResult<PySweep> {
         self.0.begin_sweep().map(PySweep).map_err(error)

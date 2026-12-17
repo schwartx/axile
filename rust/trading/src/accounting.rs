@@ -10,8 +10,23 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add(
+        "COMMON_SESSION_CLOSED",
+        axile_accounting::conclusion::CLOSED,
+    )?;
+    m.add(
+        "SESSION_CLOSED_MESSAGE",
+        axile_accounting::conclusion::CLOSED_MESSAGE,
+    )?;
+    m.add_function(wrap_pyfunction!(output::session_closed_scope, m)?)?;
+    m.add_function(wrap_pyfunction!(output::normal_session_skip, m)?)?;
+    m.add_function(wrap_pyfunction!(output::execution_outcome, m)?)?;
+    m.add_function(wrap_pyfunction!(output::record_conclusion, m)?)?;
+    m.add_function(wrap_pyfunction!(output::is_success_status, m)?)?;
     m.add_class::<price::PyPrice>()?;
     m.add_class::<price::PyFeed>()?;
+    m.add_function(wrap_pyfunction!(request::position_targets, m)?)?;
+    m.add_function(wrap_pyfunction!(request::matches_symbol_control, m)?)?;
     m.add_class::<request::PyInput>()?;
     m.add_class::<output::PyOutput>()?;
     m.add_class::<facts::PyOrder>()?;

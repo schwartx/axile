@@ -258,6 +258,17 @@ impl Driver {
                 let mut inputs: std::collections::HashMap<_, _> =
                     candidates.iter().map(|c| (&c.0, c)).collect();
                 let mut rejected = reply.rejections;
+                for (symbol, _, _, closed, _) in candidates {
+                    if *closed {
+                        rejected.push((
+                            symbol.clone(),
+                            None,
+                            results::CLOSED.into(),
+                            crate::conclusion::CLOSED_MESSAGE.into(),
+                            true,
+                        ));
+                    }
+                }
                 for (s, ..) in &rejected {
                     inputs
                         .remove(s)

@@ -12,13 +12,11 @@ from typing import Any, cast
 import loguru
 
 from axile.common.serialization import to_payload
-from axile.domain.execution import ExecutionKind, ExecutionTaskStatus, ExecutionTerminateMode
+from axile.domain.execution import ExecutionKind, ExecutionTerminateMode
 from axile.executor.algorithms.utils.clock import clock_async_sleep
-from axile.executor.models.execution_result import ExecutionStatus, outcome_from_status
-from axile.executor.session_closed import session_closed_scope
 from axile.executor.termination import TERMINATION_TRIGGER_OPERATOR
 from axile.server._native import _core
-from axile.server._native._trading import StandardOutput
+from axile.server._native._trading import StandardOutput, record_conclusion
 from axile.server.business_facts.summary_refs import raise_business_fact_error
 from axile.server.db.models.account import AccountContext
 from axile.server.db.models.base import now_str
@@ -128,22 +126,9 @@ async def append_error_execute_record(
         if existing is not None:
             return existing
     persisted_raw_result = dict(raw_result or {"msg": msg})
-    # 柔和版契约：status/error 为权威结论，outcome 同步保留供旧展示路径消费。
-    persisted_raw_result.setdefault("status", ExecutionStatus.FAILED.value)
-    persisted_raw_result.setdefault("error", msg)
-    persisted_raw_result.setdefault("outcome", "error")
-    persisted_raw_result.setdefault("outcome_reason", msg)
-    session_scope = session_closed_scope(persisted_raw_result)
-    if session_scope:
-        persisted_raw_result["task_status"] = (
-            ExecutionTaskStatus.SKIPPED.value if session_scope == "all" else ExecutionTaskStatus.PARTIAL.value
-        )
-        if not persisted_raw_result.get("outcome_reason"):
-            persisted_raw_result["outcome_reason"] = persisted_raw_result.get("error") or msg
-        persisted_raw_result["outcome"] = "blocked" if session_scope == "all" else "not_reached"
+    if record_conclusion(persisted_raw_result, False, False, msg):
         logger.info("{}", msg)
     else:
-        persisted_raw_result.setdefault("task_status", ExecutionTaskStatus.FAILED.value)
         logger.error("{}", msg)
     record = await _persist_execute_record(
         account_id=cast("int", account_id),
@@ -209,9 +194,6 @@ async def append_execute_record_from_output(
     elif output.inputs is None and execution_kind == ExecutionKind.REBALANCE:
         # 调仓 worker 省略结果输入，预览可复用独立的审计输入。
         result.pop("inputs", None)
-    # 落库边界按当前 status 重新派生展示结论，防止绕过校验器的中途改写造成两套结论分离。
-    result["outcome"] = outcome_from_status(output.status).value
-    result["outcome_reason"] = output.outcome_reason
     if output.success:
         return await append_success_execute_record(
             account,
@@ -262,7 +244,7 @@ async def append_success_execute_record(
         已写入数据库的成功执行记录。
     """
     persisted_raw_result = dict(result)
-    persisted_raw_result["task_status"] = ExecutionTaskStatus.SUCCEEDED.value
+    record_conclusion(persisted_raw_result, True, False, "")
     if execution_kind is not None:
         persisted_raw_result["execution_kind"] = execution_kind.value
     return await _persist_execute_record(
@@ -338,8 +320,7 @@ async def append_terminated_execute_record(
         已写入数据库的 terminated 执行记录。
     """
     persisted_raw_result = dict(raw_result or {})
-    persisted_raw_result["outcome"] = "terminated"
-    persisted_raw_result["task_status"] = ExecutionTaskStatus.TERMINATED.value
+    record_conclusion(persisted_raw_result, False, True, "")
     persisted_raw_result["execution_kind"] = execution_kind.value
     mode_value = mode.value if isinstance(mode, ExecutionTerminateMode) else mode
     persisted_raw_result["termination"] = {

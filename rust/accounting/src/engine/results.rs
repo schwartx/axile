@@ -24,9 +24,9 @@ pub type Summary<O = OrderRow, T = TradeRow> = (
     &'static str,
     Option<String>,
     Option<String>,
-    Option<String>,
+    (Option<String>, bool, bool),
 );
-pub(super) const CLOSED: &str = "COMMON.SESSION.CLOSED";
+pub(super) use crate::conclusion::CLOSED;
 
 fn reason(row: &ResultRow) -> Option<&str> {
     row.3.as_ref().map(|r| r.0.as_str())
@@ -38,7 +38,7 @@ fn summarize(
 ) -> (&'static str, Option<String>, Option<String>) {
     let failed: Vec<_> = rows
         .iter()
-        .filter(|r| !matches!(r.1, "SUCCEEDED" | "NOOP"))
+        .filter(|r| !crate::conclusion::success(r.1))
         .collect();
     let n = failed.len();
     let only_closed = n > 0
@@ -78,13 +78,19 @@ fn summarize(
     } else {
         Some(format!("{n} 个品种执行未成功"))
     };
-    let skipped = |r: &ResultRow| r.1 == "NOOP" && reason(r) == Some(CLOSED);
+    let skipped = |r: &ResultRow| {
+        crate::conclusion::normal_skip(
+            r.1,
+            reason(r) == Some(CLOSED),
+            !r.4.is_empty() || !r.5.is_empty(),
+        )
+    };
     if let Some(err) = refresh {
         let independent = !rows.is_empty()
             && (rows.iter().all(skipped)
                 || rows
                     .iter()
-                    .all(|r| r.2 .3.is_some() && matches!(r.1, "SUCCEEDED" | "NOOP")));
+                    .all(|r| r.2 .3.is_some() && crate::conclusion::success(r.1)));
         if !independent && !matches!(status, "BLOCKED" | "FAILED") {
             let progress = success
                 || status == "PARTIAL"
@@ -308,12 +314,17 @@ impl Resident {
             }
         }
         let (status, error, code) = summarize(&rows, refresh);
+        let empty_clear = d.clearing && rows.is_empty() && refresh.is_none();
         Ok((
             rows,
             status,
             error,
             code,
-            refresh.map(|e| e.message.clone()),
+            (
+                refresh.map(|e| e.message.clone()),
+                unavailable.is_some(),
+                empty_clear,
+            ),
         ))
     }
 }

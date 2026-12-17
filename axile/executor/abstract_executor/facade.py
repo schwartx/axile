@@ -17,7 +17,7 @@ from axile.executor.callbacks import OrderUpdateCallback, PriceDataCallback, Tra
 from axile.executor.constants.trading import OrderDirection, OrderType
 from axile.executor.futures_close_policy import FuturesClosePolicy
 from axile.executor.market_data_validation import MarketDataUnavailableError
-from axile.executor.models.execution_result import ExecutionOutcome, ExecutionStatus
+from axile.executor.models.execution_result import ExecutionStatus
 from axile.executor.models.value_conversion import PriceValueConversion
 from axile.executor.order_cancellation import CancelNotAllowedError
 from axile.executor.order_input_validation import normalize_order_enums
@@ -759,7 +759,6 @@ class AbstractExecutorFacadeMixin:
             account_assets=account_assets,
             memory={"message": "当前账户无持仓，无需清仓"},
             symbol_results={},
-            outcome=ExecutionOutcome.COMPLETED,
             status=ExecutionStatus.NOOP,
             channel_type=executor.channel_type,
             inputs=empty_input,

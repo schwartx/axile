@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from math import isfinite
 from typing import TYPE_CHECKING, Any
 
 from axile.common.order_param_model import OrderParamModel
@@ -15,7 +14,6 @@ from axile.domain.execution import (
 from axile.executor.algorithms.core.base import resolve_algorithm
 from axile.executor.algorithms.core.context import ExecutionError
 from axile.executor.algorithms.exceptions import execution_error_message
-from axile.executor.asset_observations import is_degraded_snapshot_source
 from axile.executor.constants.trading import OrderType
 from axile.executor.execution_pump import Strategy
 from axile.executor.execution_runtime import ExecutionRuntime
@@ -28,7 +26,6 @@ from axile.executor.models.execution_result import (
 from axile.executor.order_terminal_audit import order_terminal_details
 from axile.executor.order_volume_limits import user_max_single_order_size
 from axile.executor.pricing import Pricing
-from axile.executor.session_closed import COMMON_SESSION_CLOSED, SESSION_CLOSED_MESSAGE
 from axile.executor.termination import ExecutionTerminated
 from axile.executor.termination_cleanup import termination_cleanup_scope
 from axile.server._native import _trading
@@ -41,26 +38,6 @@ if TYPE_CHECKING:
 type ObjectDict = dict[str, object]
 type AuditContext = ObjectDict
 type TradeRule = ObjectDict
-
-
-# 品种执行状态 → 审计事件状态的映射；成功/无操作记 SUCCESS，部分/阻塞记 WARNING，失败记 ERROR。
-_SYMBOL_EVENT_STATUS_MAP: dict[ExecutionStatus, ExecutionEventStatus] = {
-    ExecutionStatus.SUCCEEDED: ExecutionEventStatus.SUCCESS,
-    ExecutionStatus.NOOP: ExecutionEventStatus.SUCCESS,
-    ExecutionStatus.PARTIAL: ExecutionEventStatus.WARNING,
-    ExecutionStatus.BLOCKED: ExecutionEventStatus.WARNING,
-    ExecutionStatus.FAILED: ExecutionEventStatus.ERROR,
-}
-
-
-# 品种执行状态 → 审计原因族的映射；用于让审计能区分系统失败、账户阻塞与策略性跳过。
-_SYMBOL_EVENT_REASON_FAMILY_MAP: dict[ExecutionStatus, ExecutionReasonFamily] = {
-    ExecutionStatus.SUCCEEDED: ExecutionReasonFamily.EXECUTION_STRATEGY,
-    ExecutionStatus.NOOP: ExecutionReasonFamily.EXECUTION_STRATEGY,
-    ExecutionStatus.PARTIAL: ExecutionReasonFamily.SYSTEM,
-    ExecutionStatus.BLOCKED: ExecutionReasonFamily.ACCOUNT_STATE,
-    ExecutionStatus.FAILED: ExecutionReasonFamily.SYSTEM,
-}
 
 
 def _coerce_object_dict(value: object) -> ObjectDict:
@@ -81,22 +58,7 @@ class ExecutionEngine(ExecutionVenue):
     def run(self, standard_input: StandardInput) -> StandardOutput:
         """执行通用编排流程."""
         self._reference_quotes = {}
-        output = self._execute(standard_input)
-        return self._attach_replay_references(output)
-
-    def _attach_replay_references(self, output: StandardOutput) -> StandardOutput:
-        if not self._reference_quotes:
-            return output
-        first_ticks = output.first_ticks
-        references = {}
-        for symbol, quote in self._reference_quotes.items():
-            if symbol in first_ticks and first_ticks[symbol].book_valid:
-                continue
-            # 回测补价只用已冻结的缓存价，不要求满足下单时的行情条件。
-            if quote.timestamp <= 0 or not isfinite(quote.last_price) or quote.last_price <= 0:
-                continue
-            references[symbol] = {"price": quote.last_price, "timestamp": quote.timestamp}
-        return output.with_context(replay_reference_quotes=references) if references else output
+        return self._execute(standard_input)
 
     prechecked = False
 
@@ -105,47 +67,38 @@ class ExecutionEngine(ExecutionVenue):
         self._owner.handle_termination_checkpoint()
         self._runtime.report_progress("planning")
         self._input = standard_input
-        self._sizing.clear()
+        self.sizing.clear()
         self._planning_quotes: dict[str, PriceData] = {}
-        self._snapshot = self._owner.initial_account_assets(standard_input)
-        clearing = standard_input.close_all_positions
+        self.snapshot = self._owner.initial_account_assets(standard_input)
         self.wake_event = self._runtime.wake_event
         self.parallel = self._owner._max_parallel_symbol_workers()
-        scopes = []
-        if standard_input.channel_type in {"ctp", "tq"} and (
-            standard_input.forbidden_symbols or standard_input.risk_symbols
-        ):
-            from axile.executor.ctp_product_sessions import CTP_PRODUCT_SESSIONS
-
-            scopes = list(CTP_PRODUCT_SESSIONS)
-        rows, status, error, reason, refresh_error = self.execute_engine(
+        rows, status, error, reason, (_, unavailable, message) = self.execute_engine(
             request=standard_input,
-            products=scopes,
             deadline=self._runtime.deadline,
             prechecked=self.prechecked,
             persist=self._runtime.audit_sink is not None and bool(self._runtime.audit_context.get("execution_id")),
         )
         self._runtime.report_progress("settling")
-        if refresh_error and not self.owner.ledger.readable():
-            self._snapshot = AccountAssets.unavailable()
+        if unavailable:
+            self.snapshot = AccountAssets.unavailable()
         results = {}
-        for row in rows:
+        for row, decision in rows:
             symbol = row[0]
             algorithm = (
                 "POSITION-CONFIRMATION"
-                if symbol not in self._sizing and row[1] == "NOOP" and row[2][4]
+                if decision.confirmation
                 else self._get_symbol_algorithm_name(standard_input, symbol)
             )
-            result = self.project(row, algorithm, self._sizing.get(symbol), self._snapshot)
+            result = self.project((row, decision), algorithm, self.sizing.get(symbol), self.snapshot)
             if symbol not in self.strategies:
                 result.first_tick = self._planning_quotes.get(symbol)
             results[symbol] = result
-        self._emit_symbol_decision_events(standard_input, list(results.values()))
+            self._emit_symbol_decision(standard_input, result, decision)
         memory = self._runtime.memory
-        if clearing and not results and not refresh_error and not self._snapshot.positions:
-            memory = {**memory, "message": "当前账户无持仓，无需清仓"}
+        if message:
+            memory = {**memory, "message": message}
         return StandardOutput(
-            account_assets=self._snapshot,
+            account_assets=self.snapshot,
             memory=memory,
             symbol_results=results,
             status=ExecutionStatus(status),
@@ -154,80 +107,52 @@ class ExecutionEngine(ExecutionVenue):
             execution_time=self._runtime.elapsed_seconds(),
             channel_type=self._owner.channel_type,
             inputs=standard_input,
+            frozen_quotes=self._reference_quotes,
         )
 
-    def plan(self, candidates: list[tuple]) -> tuple:
-        """批量采集报价和外部交易规则，换算与分派使用同一笔账本读取。"""
-        trade_rules = self._input.trade_rules
-        rules = {s: trade_rules.get(s, {}) for s, *_ in candidates}
-        if self._input.target_mode == "quantity":
-            for rule in rules.values():
+    def plan(self, cmd: Any) -> tuple:
+        """提交渠道时段与合约规格，按账本的清单获取报价。"""
+        quantity = self._input.target_mode == "quantity"
+        candidates = cmd.planning_inputs(quantity and self.owner.order_param_model == OrderParamModel.OFFSET)
+        rules = self._input.trade_rules
+        sessions = {}
+        facts = {}
+        for symbol, weight, probe in candidates:
+            rule = rules.setdefault(symbol, {})
+            if quantity:
                 rule["sizing_mode"] = "quantity"
-        sessions = {s: self._symbol_session_block(s) for s, _, _, closed, _ in candidates if not closed}
-        unchanged = self._unchanged_lots(candidates, rules)
-        symbols = [
-            s
-            for s, w, _, closed, held in candidates
-            if not closed
-            and s not in unchanged
-            and (held or w or rules[s].get("sizing_mode") not in {"quantity", "lots"})
-        ]
-        quotes = self._planning_market_data(symbols, tuple(rules), sessions)
+            session = sessions[symbol] = self._symbol_session_block(symbol)
+            spec = self.owner.sizing_inputs(symbol, weight, 0.0, self.snapshot, rule) if probe else None
+            facts[symbol] = (rule.get("sizing_mode"), session is not None, spec if isinstance(spec, Pricing) else None)
+        blocking, cached, references, unchanged = cmd.quote_requests(self.owner.ledger, facts)
+        quotes = self._planning_market_data(blocking, cached, tuple(references))
         self._planning_quotes.update(quotes)
         commands = []
         errors = []
-        for symbol, weight, _, closed, _ in candidates:
-            if closed:
-                errors.append((symbol, None, COMMON_SESSION_CLOSED, SESSION_CLOSED_MESSAGE, True))
-                continue
+        for symbol, weight, _ in candidates:
             rule = rules[symbol]
             quote = quotes.get(symbol)
             if symbol in unchanged:
                 reference = self._reference_quotes.get(symbol)
-                price = (
-                    reference.last_price
-                    if reference
-                    and reference.timestamp > 0
-                    and isfinite(reference.last_price)
-                    and reference.last_price > 0
-                    else 0.0
-                )
-                spec = self.owner.sizing_inputs(symbol, weight, price, self._snapshot, rule)
+                price = reference.reference_price if reference else 0.0
+                spec = self.owner.sizing_inputs(symbol, weight, price, self.snapshot, rule)
             else:
-                spec = self.owner.pricing(symbol, weight, self._snapshot, quote, rule)
+                spec = self.owner.pricing(symbol, weight, self.snapshot, quote, rule)
             session = sessions[symbol]
             if isinstance(spec, TargetSizingDecision):
-                self._sizing[symbol] = spec
-                errors.append(self._reject_input(symbol, quote, spec, session))
+                self.sizing[symbol] = spec
+                error = None
+                if session is None:
+                    error = self.owner.market_data_error(quote, purpose="sizing") if quote else "缺少行情数据"
+                errors.append((symbol, spec.reason_code, spec.sizing_mode, error, session))
             else:
                 commands.append(self._strategy(symbol, rule, quote, spec, session))
         return answer(plans=commands, errors=errors)
 
-    def _unchanged_lots(self, candidates: list[tuple], rules: dict[str, TradeRule]) -> set[str]:
-        if self._input.target_mode != "quantity" or self.owner.order_param_model != OrderParamModel.OFFSET:
-            return set()
-        inputs = []
-        for symbol, weight, _, closed, _ in candidates:
-            if closed or not weight or not float(weight).is_integer():
-                continue
-            spec = self.owner.sizing_inputs(symbol, weight, 0.0, self._snapshot, rules[symbol])
-            if isinstance(spec, Pricing):
-                inputs.append((symbol, weight, spec))
-        return self.owner.ledger.unchanged_lots(inputs) if inputs else set()
-
     def record_sizing(self, plans: list[tuple], projections: list[tuple]) -> None:
         """冻结本次定量证据。目标仓位已经由账本接管。"""
         for (symbol, spec, *_), (weight, values) in zip(plans, projections, strict=True):
-            self._sizing[symbol] = spec.evidence(symbol, weight, values)
-
-    def _reject_input(
-        self, symbol: str, quote: PriceData | None, item: TargetSizingDecision, session: tuple[str, str] | None
-    ) -> tuple:
-        if session is not None:
-            return (symbol, None, *session, True)
-        blocked = item.reason_code == "COMMON.MARKET_DATA.UNAVAILABLE" or item.sizing_mode == "quantity"
-        error = self.owner.market_data_error(quote, purpose="sizing") if quote else "缺少行情数据"
-        return (symbol, None, item.reason_code, f"{symbol} {error or item.reason_code}，无法换算目标数量", blocked)
+            self.sizing[symbol] = spec.evidence(symbol, weight, values)
 
     def _strategy(
         self,
@@ -289,7 +214,7 @@ class ExecutionEngine(ExecutionVenue):
         elif cmd.kind in {"save_terminal", "save_review"}:
             self._save_recovery(cmd)
         elif cmd.kind == "refresh_cash":
-            self._snapshot, issue = self._read_result_assets()
+            self.snapshot, issue = self._read_result_assets()
             if issue:
                 raise ExecutionError("COMMON.POSITION.UNCONFIRMED", issue, True)
         elif cmd.kind.startswith("cleanup_"):
@@ -381,11 +306,9 @@ class ExecutionEngine(ExecutionVenue):
         return str(resolved_algorithm.get("method", standard_input.algorithm.get("method", "SINGLE-MAKER")))
 
     def _planning_market_data(
-        self, symbols: list[str], reference_symbols: tuple[str, ...], sessions: dict[str, tuple[str, str] | None]
+        self, blocking: list[str], blocked: list[str], reference_symbols: tuple[str, ...]
     ) -> dict[str, PriceData]:
-        """可下单品种走阻塞行情；时段阻断品种只 peek 缓存，避免 CTP 等全列表合法盘口."""
-        blocking = [s for s in symbols if sessions[s] is None]
-        blocked = [s for s in symbols if sessions[s] is not None]
+        """按账本要求阻塞取价或只读缓存。"""
         market_data = self._owner._get_planning_market_data(blocking, reference_symbols, self._capture_reference_quotes)
         cached = getattr(self._owner, "_quotes", None)
         if not isinstance(cached, dict):
@@ -415,75 +338,39 @@ class ExecutionEngine(ExecutionVenue):
         symbol_audit["algorithm"] = algorithm_name
         return symbol_audit
 
-    def _emit_symbol_decision_events(
-        self,
-        standard_input: StandardInput,
-        results: list[AlgorithmResult],
-    ) -> None:
-        """
-        为每个品种补发 symbol 级审计事件.
-
-        Parameters
-        ----------
-        standard_input : StandardInput
-            本次执行的统一输入，用于构造每个品种的审计上下文。
-        results : list[AlgorithmResult]
-            合并后的按品种执行结果。
-
-        Notes
-        -----
-        无操作品种记为 ``SYMBOL_SKIPPED``，其余记为 ``SYMBOL_DECISION_MADE``，
-        并把品种级错误写入 ``details.error``，使失败原因能进入事件流被
-        前端消费，而不再只躺在执行记录里。未配置审计时 ``emit_audit_event``
-        自身静默跳过。
-        """
-        for result in results:
-            if not result.symbol:
-                continue
-            is_skipped = result.status == ExecutionStatus.NOOP
-            event_type = ExecutionEventType.SYMBOL_SKIPPED if is_skipped else ExecutionEventType.SYMBOL_DECISION_MADE
-            reason_code = result.reason_code or (
-                result.sizing.reason_code
-                if is_skipped and result.sizing is not None
-                else ("COMMON.SYMBOL_SKIPPED" if is_skipped else "COMMON.SYMBOL_DECISION_MADE")
-            )
-            reason_family = result.reason_family or _SYMBOL_EVENT_REASON_FAMILY_MAP.get(
-                result.status, ExecutionReasonFamily.SYSTEM
-            )
-            details: dict[str, object] = {
-                "decision": {
-                    "symbol": result.symbol,
-                    "algorithm": result.algorithm,
-                    "status": result.status.value,
-                    "target_volume": result.target_volume,
-                    "orders_count": len(result.orders),
-                },
-            }
-            if result.sizing is not None:
-                details["sizing"] = to_payload(result.sizing, mode="json")
-            if result.error:
-                details["error"] = result.error
-            self._runtime.emit_audit_event(
-                event_type=event_type,
-                status=_SYMBOL_EVENT_STATUS_MAP.get(result.status, ExecutionEventStatus.INFO),
-                reason_family=reason_family,
-                reason_code=reason_code,
-                symbol=result.symbol,
-                details=details,
-                audit_context=self._build_symbol_audit_context(standard_input, result.symbol, result.algorithm),
-            )
+    def _emit_symbol_decision(self, standard_input: StandardInput, result: AlgorithmResult, decision: Any) -> None:
+        """将账本选定的事件与外部审计上下文一起送交审计出口。"""
+        if not result.symbol:
+            return
+        details: dict[str, object] = {
+            "decision": {
+                "symbol": result.symbol,
+                "algorithm": result.algorithm,
+                "status": result.status.value,
+                "target_volume": result.target_volume,
+                "orders_count": len(result.orders),
+            },
+        }
+        if result.sizing is not None:
+            details["sizing"] = to_payload(result.sizing, mode="json")
+        if result.error:
+            details["error"] = result.error
+        self._runtime.emit_audit_event(
+            event_type=ExecutionEventType(decision.event),
+            status=ExecutionEventStatus(decision.severity),
+            reason_family=ExecutionReasonFamily(decision.audit_family),
+            reason_code=decision.audit_code,
+            symbol=result.symbol,
+            details=details,
+            audit_context=self._build_symbol_audit_context(standard_input, result.symbol, result.algorithm),
+        )
 
     def _read_result_assets(self) -> tuple[AccountAssets, str | None]:
         """收尾查询失败也保留已生成的品种与订单证据。"""
         if not self._owner.ledger.settled:
             return AccountAssets.unavailable(), "委托与成交尚未核清，暂不可用整户持仓"
         try:
-            assets = self._owner.get_account_assets(positions="local")
-            if any(not isfinite(position.volume) for position in assets.positions):
-                return AccountAssets.unavailable(), "最终持仓尚未确认"
-            if is_degraded_snapshot_source(assets.source):
-                return assets, "最终持仓尚未确认"
-            return assets, None
+            return self._owner.get_account_assets(positions="local").settlement_snapshot()
         except (ExecutionTerminated, MemoryError):
             raise
         except Exception as exc:  # noqa: BLE001 - 收尾必须保留渠道 SDK 查询失败前的执行证据

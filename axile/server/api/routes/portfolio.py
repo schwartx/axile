@@ -11,7 +11,6 @@ from axile.channels.rebalance_signal import SIGNAL_CHANNEL
 from axile.channels.simulation import SimulationAccount, validate_leverage
 from axile.common.serialization import copy_data, from_payload, to_payload
 from axile.executor.models.portfolio_target import PortfolioTarget, apply_symbol_controls
-from axile.executor.request import matches_symbol_control
 from axile.server._native import _core
 from axile.server.api.inputs import json_body
 from axile.server.db.models import Portfolio, PortfolioCreate, PortfolioUpdate, ValidateCustomCalcRequest
@@ -276,11 +275,9 @@ async def preview_symbol_controls(
     payload: Annotated[SymbolControlPreviewRequest, Depends(json_body(SymbolControlPreviewRequest))],
 ) -> dict[str, float]:
     """仅预览函数返回的目标，不读取持仓或执行组合代码。"""
-
-    def resolve(codes: list[str]) -> list[str]:
-        return [symbol for symbol in payload.target if matches_symbol_control(payload.channel, symbol, codes)]
-
-    return apply_symbol_controls(payload.target, resolve(payload.forbidden_symbols), resolve(payload.risk_symbols))
+    return apply_symbol_controls(
+        payload.target, payload.forbidden_symbols, payload.risk_symbols, channel=payload.channel
+    )
 
 
 @router.post("/validate_custom_calc", response_model=None)

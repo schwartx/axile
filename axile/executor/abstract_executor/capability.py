@@ -23,7 +23,6 @@ from axile.executor.market_data_validation import (
 )
 from axile.executor.models.execution_result import (
     AlgorithmResult,
-    ExecutionOutcome,
     ExecutionStatus,
     TargetSizingDecision,
     TargetSizingStatus,
@@ -141,7 +140,7 @@ class AbstractExecutorCapabilityMixin:
         executor = _executor(self)
         runtime = executor.require_execution_runtime()
         empty_assets = AccountAssets.unavailable()
-        reason_code, error, retained = executor.ledger.closed_session(standard_input)
+        reason_code, error, retained, status = executor.ledger.closed_session(standard_input)
         symbol_results = {
             symbol: AlgorithmResult(
                 symbol=symbol,
@@ -157,9 +156,8 @@ class AbstractExecutorCapabilityMixin:
             account_assets=empty_assets,
             memory={"message": SESSION_CLOSED_MESSAGE},
             symbol_results=symbol_results,
-            outcome=ExecutionOutcome.BLOCKED if error else ExecutionOutcome.COMPLETED,
             outcome_reason=error or SESSION_CLOSED_MESSAGE,
-            status=ExecutionStatus.BLOCKED if error else ExecutionStatus.NOOP,
+            status=ExecutionStatus(status),
             error=error,
             reason_code=reason_code,
             execution_time=runtime.elapsed_seconds(),

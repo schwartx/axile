@@ -713,7 +713,7 @@ impl Resident {
     pub fn closed_session(&self, orders: bool, positions: bool) -> LedgerResult<ClosedSession> {
         let mut active = self.session.active(None, true);
         self.session.activity.enrich(&mut active, &self.account)?;
-        let closed = "COMMON.SESSION.CLOSED";
+        let closed = crate::conclusion::CLOSED;
         let (code, issue) =
             if orders || !self.recovery.unknown.is_empty() || self.channels.blocked() {
                 (

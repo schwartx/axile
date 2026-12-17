@@ -4,10 +4,88 @@ use super::{
     copy_fields,
     facts::{snapshot, PyOrder, PyTrade},
     optional_fields,
+    price::PyPrice,
     request::PyInput,
 };
+use axile_accounting::conclusion::{self, Evidence, CLOSED};
 use pyo3::{prelude::*, types::PyDict};
 use std::collections::HashMap;
+
+#[pyfunction]
+pub(super) fn execution_outcome(status: &str, terminated: bool) -> PyResult<&'static str> {
+    if terminated {
+        return Ok("terminated");
+    }
+    conclusion::outcome_from_status(status)
+        .ok_or_else(|| pyo3::exceptions::PyKeyError::new_err(status.to_owned()))
+}
+#[pyfunction]
+pub(super) fn is_success_status(status: &str) -> bool {
+    conclusion::success(status)
+}
+
+fn evidence(value: &Bound<'_, PyAny>) -> PyResult<Evidence> {
+    let get = |key: &str| match value.cast::<PyDict>() {
+        Ok(row) => row.get_item(key),
+        Err(_) => value.getattr(key).map(Some).or_else(|err| {
+            if err.is_instance_of::<pyo3::exceptions::PyAttributeError>(value.py()) {
+                Ok(None)
+            } else {
+                Err(err)
+            }
+        }),
+    };
+    let text = |key: &str| -> PyResult<String> {
+        Ok(get(key)?.and_then(|v| v.extract().ok()).unwrap_or_default())
+    };
+    let present = |key: &str| -> PyResult<bool> {
+        Ok(get(key)?
+            .map(|v| v.is_truthy())
+            .transpose()?
+            .unwrap_or(false))
+    };
+    Ok(Evidence {
+        status: text("status")?,
+        closed: text("reason_code")? == CLOSED,
+        traded: present("orders")? || present("trades")?,
+    })
+}
+
+#[pyfunction]
+pub(super) fn normal_session_skip(result: &Bound<'_, PyAny>) -> PyResult<bool> {
+    Ok(evidence(result)?.skipped())
+}
+
+#[pyfunction]
+pub(super) fn session_closed_scope(result: &Bound<'_, PyAny>) -> PyResult<Option<&'static str>> {
+    let Ok(row) = result.cast::<PyDict>() else {
+        return Ok(None);
+    };
+    if row
+        .get_item("task_status")?
+        .is_some_and(|v| v.extract::<String>().ok().as_deref() == Some("TERMINATED"))
+    {
+        return Ok(None);
+    }
+    let head = evidence(result)?;
+    if !head.closed {
+        return Ok(None);
+    }
+    let Some(items) = row.get_item("symbol_results")? else {
+        return Ok(head.scope(std::iter::empty()));
+    };
+    let Ok(symbols) = items.cast::<PyDict>() else {
+        return Ok(None);
+    };
+    let mut facts = Vec::with_capacity(symbols.len());
+    for (_, item) in symbols.iter() {
+        if !item.is_instance_of::<PyDict>() {
+            return Ok(None);
+        }
+        facts.push(evidence(&item)?);
+    }
+    Ok(head.scope(facts.into_iter().map(Some)))
+}
 
 #[derive(Clone, FromPyObject, IntoPyObject)]
 #[pyo3(from_item_all)]
@@ -75,7 +153,7 @@ snapshot! { PyOutput {} [account_assets,memory,inputs,symbol_results,status,erro
     #[new]
     #[allow(clippy::too_many_arguments)]
     #[pyo3(signature=(*,account_assets,status,channel_type,memory=None,inputs=None,symbol_results=None,error=None,reason_code=None,outcome=None,outcome_reason=None,execution_time=0.,success=true,
-        replay_reference_quotes=None, server_notification_context=None, worker_error=None))]
+        replay_reference_quotes=None, server_notification_context=None, worker_error=None, frozen_quotes=None))]
     fn new(
         py: Python<'_>,
         account_assets: Py<PyAssets>,
@@ -90,35 +168,40 @@ snapshot! { PyOutput {} [account_assets,memory,inputs,symbol_results,status,erro
         mut outcome_reason: Option<String>,
         execution_time: f64,
         success: bool,
-        replay_reference_quotes: Option<HashMap<String, ReferenceQuote>>,
+        mut replay_reference_quotes: Option<HashMap<String, ReferenceQuote>>,
         server_notification_context: Option<&Bound<'_, PyDict>>,
         worker_error: Option<&Bound<'_, PyDict>>,
+        frozen_quotes: Option<HashMap<String,Py<PyPrice>>>,
     ) -> PyResult<Self> {
         // 传输中的 success 只作展示，恢复时以实际状态为准。
         let _ = success;
         let model = py.import("axile.executor.models.execution_result")?;
-        let session = py.import("axile.executor.session_closed")?;
-        let closed: String = session.getattr("COMMON_SESSION_CLOSED")?.extract()?;
         let status = model.getattr("ExecutionStatus")?.call1((status,))?;
-        let ok = model.getattr("is_success_status")?;
-        let success = ok.call1((&status,))?.is_truthy()?;
+        let state = status.extract::<String>()?;
+        let success = conclusion::success(&state);
         let outcome = match outcome {
             Some(o) => model.getattr("ExecutionOutcome")?.call1((o,))?,
-            None => model.call_method1("outcome_from_status", (&status,))?,
+            None => model.getattr("ExecutionOutcome")?.call1((execution_outcome(&state,false)?,))?,
         };
         let symbol_results = copy_fields(py, symbol_results)?;
+        // 回放只补没有有效首档的品种，不能用缓存放宽实盘准入。
+        for (symbol,quote) in frozen_quotes.into_iter().flatten(){
+            let q=quote.get();
+            let price=q.reference_price();
+            if price==0. {continue;}
+            if let Some(result)=symbol_results.bind(py).get_item(&symbol)? {
+                let tick=result.getattr("first_tick")?.extract::<Option<Py<PyPrice>>>()?;
+                if tick.is_some_and(|t|t.get().book_valid()){continue;}
+            }
+            replay_reference_quotes.get_or_insert_with(HashMap::new).insert(symbol,ReferenceQuote{price,timestamp:q.timestamp});
+        }
         let mut skipped = 0;
         let mut codes = std::collections::HashSet::<Option<String>>::new();
         let mut traded = false;
         for (_, result) in symbol_results.bind(py).iter() {
-            if success
-                && session
-                    .call_method1("normal_session_skip", (&result,))?
-                    .is_truthy()?
-            {
-                skipped += 1;
-            }
-            if !success && !ok.call1((result.getattr("status")?,))?.is_truthy()? {
+            let facts = evidence(&result)?;
+            if success && facts.skipped() {skipped+=1;}
+            if !success && !conclusion::success(&facts.status) {
                 if error.is_none() {
                     error = result
                         .getattr("error")?
@@ -126,8 +209,7 @@ snapshot! { PyOutput {} [account_assets,memory,inputs,symbol_results,status,erro
                         .filter(|s| !s.is_empty());
                 }
                 codes.insert(result.getattr("reason_code")?.extract()?);
-                traded |= result.getattr("orders")?.is_truthy()?
-                    || result.getattr("trades")?.is_truthy()?;
+                traded |= facts.traded;
             }
             if outcome_reason.is_none() && result.getattr("outcome")?.eq(&outcome)? {
                 outcome_reason = result
@@ -138,13 +220,13 @@ snapshot! { PyOutput {} [account_assets,memory,inputs,symbol_results,status,erro
         }
         if skipped > 0 {
             outcome_reason = Some(format!("{skipped} 个品种休市，已跳过"));
-            reason_code.get_or_insert(closed);
+            reason_code.get_or_insert_with(||CLOSED.to_owned());
         } else if reason_code.is_none() && status.eq("BLOCKED")? && codes.len() == 1 {
             reason_code = codes
                 .into_iter()
                 .next()
                 .flatten()
-                .filter(|s| !s.is_empty() && !(traded && *s == closed));
+                .filter(|s| !s.is_empty() && !(traded && s == CLOSED));
         }
         Ok(Self {
             account_assets,
@@ -282,4 +364,60 @@ snapshot! { PyOutput {} [account_assets,memory,inputs,symbol_results,status,erro
             .get_item("message")?
             .and_then(|m| m.extract().ok()))
     }
+}
+
+// 仅用于新写入。历史记录读取保留原始结论与缺省字段。
+#[pyfunction]
+pub(super) fn record_conclusion(
+    row: &Bound<'_, PyDict>,
+    succeeded: bool,
+    terminated: bool,
+    message: &str,
+) -> PyResult<bool> {
+    let scope = if succeeded || terminated {
+        None
+    } else {
+        session_closed_scope(row.as_any())?
+    };
+    let task = conclusion::task_status(terminated, succeeded, scope);
+    if task != "FAILED" || !row.contains("task_status")? {
+        row.set_item("task_status", task)?;
+    }
+    if terminated {
+        row.set_item("outcome", "terminated")?;
+    } else {
+        if !succeeded {
+            for (key, value) in [
+                ("status", "FAILED"),
+                ("error", message),
+                ("outcome_reason", message),
+            ] {
+                if !row.contains(key)? {
+                    row.set_item(key, value)?;
+                }
+            }
+            if scope.is_some()
+                && !row
+                    .get_item("outcome_reason")?
+                    .map(|v| v.is_truthy())
+                    .transpose()?
+                    .unwrap_or(false)
+            {
+                let issue = row
+                    .get_item("error")?
+                    .and_then(|v| v.extract::<String>().ok())
+                    .filter(|s| !s.is_empty());
+                row.set_item("outcome_reason", issue.as_deref().unwrap_or(message))?;
+            }
+        }
+        if let Some(status) = row
+            .get_item("status")?
+            .and_then(|v| v.extract::<String>().ok())
+        {
+            if let Some(outcome) = conclusion::outcome_from_status(&status) {
+                row.set_item("outcome", outcome)?;
+            }
+        }
+    }
+    Ok(scope.is_some())
 }

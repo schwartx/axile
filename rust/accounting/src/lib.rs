@@ -33,6 +33,7 @@ mod raw;
 pub use raw::RawPayload;
 pub mod assets;
 pub mod channels;
+pub mod conclusion;
 pub mod control;
 pub mod engine;
 pub mod execution;

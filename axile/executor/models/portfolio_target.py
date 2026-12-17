@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from typing import Literal, cast
 
 from axile.common.serialization import parse_input, provided_fields, to_payload
+from axile.server._native._trading import position_targets
 
 TargetMode = Literal["weight", "quantity"]
 
@@ -70,22 +71,8 @@ class PortfolioTarget:
             object.__setattr__(self, "targets", self.validate_targets(self.targets))
 
 
-def position_targets(
-    target: dict[str, float], held: set[str], forbidden_symbols: list[str], risk_symbols: list[str]
-) -> dict[str, float]:
-    """为持有但未指定目标的品种补零，并应用交易限制。"""
-    planned = target.copy()
-    for symbol in sorted(held):
-        planned.setdefault(symbol, 0.0)
-    return apply_symbol_controls(planned, forbidden_symbols, risk_symbols)
-
-
 def apply_symbol_controls(
-    target: dict[str, float], forbidden_symbols: list[str], risk_symbols: list[str]
+    target: dict[str, float], forbidden_symbols: list[str], risk_symbols: list[str], *, channel: str = ""
 ) -> dict[str, float]:
-    """按已匹配的合约名单过滤目标，禁投优先于风险归零。"""
-    return {
-        symbol: 0.0 if symbol in risk_symbols else weight
-        for symbol, weight in target.items()
-        if symbol not in forbidden_symbols
-    }
+    """组合预览只应用当前目标的限制，不补账户持仓。"""
+    return position_targets(target, set(), forbidden_symbols, risk_symbols, channel)

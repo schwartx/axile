@@ -7,7 +7,7 @@ use axile_accounting::{
     resident::LedgerResult,
 };
 use pyo3::{exceptions::PyValueError, prelude::*, types::PyDict};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 const DEFAULT_TIMEOUT: i64 = 180;
 const PLUGINS: &str = "axile.executor.request";
@@ -190,8 +190,67 @@ pub(super) enum StartRequest {
     Simulation(Targets),
 }
 
+// 只读取渠道提供的产品目录，匹配及优先级均由 Targets 决定。
+fn products(py: Python<'_>, channel: &str, controlled: bool) -> PyResult<Vec<(String, String)>> {
+    if !controlled || !matches!(channel, "ctp" | "tq") {
+        return Ok(vec![]);
+    }
+    let module = py.import("axile.executor.ctp_product_sessions")?;
+    module
+        .getattr("CTP_PRODUCT_SESSIONS")?
+        .cast::<PyDict>()?
+        .keys()
+        .extract()
+}
+
+#[pyfunction]
+#[pyo3(signature=(target,held,forbidden_symbols,risk_symbols,channel=""))]
+pub(super) fn position_targets<'py>(
+    py: Python<'py>,
+    target: Option<&Bound<'py, PyDict>>,
+    held: HashSet<String>,
+    forbidden_symbols: Vec<String>,
+    risk_symbols: Vec<String>,
+    channel: &str,
+) -> PyResult<Bound<'py, PyDict>> {
+    let products = products(
+        py,
+        channel,
+        !forbidden_symbols.is_empty() || !risk_symbols.is_empty(),
+    )?;
+    let current = target.map(targets).transpose()?.unwrap_or_default();
+    let plan = engine::Targets::from((
+        current,
+        vec![],
+        HashSet::new(),
+        forbidden_symbols.into_iter().collect(),
+        risk_symbols.into_iter().collect(),
+        products,
+    ));
+    let result = PyDict::new(py);
+    for (symbol, weight, ..) in plan.candidates(&held, |_| true) {
+        result.set_item(symbol, weight)?;
+    }
+    Ok(result)
+}
+
+#[pyfunction]
+pub(super) fn matches_symbol_control(
+    py: Python<'_>,
+    channel: &str,
+    symbol: &str,
+    codes: Vec<String>,
+) -> PyResult<bool> {
+    let products = products(py, channel, !codes.is_empty())?;
+    Ok(engine::Targets::matches(
+        symbol,
+        &codes.into_iter().collect(),
+        &products,
+    ))
+}
+
 impl StartRequest {
-    pub(super) fn start(self, products: Vec<(String, String)>) -> LedgerResult<engine::Start> {
+    pub(super) fn start(self, py: Python<'_>) -> PyResult<engine::Start> {
         Ok(match self {
             Self::Account(input) => {
                 let input = input.get();
@@ -201,7 +260,11 @@ impl StartRequest {
                     input.portfolio_closed_symbols.iter().cloned().collect(),
                     input.forbidden_symbols.iter().cloned().collect(),
                     input.risk_symbols.iter().cloned().collect(),
-                    products,
+                    products(
+                        py,
+                        &input.channel_type,
+                        !input.forbidden_symbols.is_empty() || !input.risk_symbols.is_empty(),
+                    )?,
                 );
                 engine::Start {
                     targets: targets.into(),
@@ -210,7 +273,8 @@ impl StartRequest {
                         .pending_order_terminals
                         .iter()
                         .map(RecoveryGroup::review)
-                        .collect::<LedgerResult<_>>()?,
+                        .collect::<LedgerResult<_>>()
+                        .map_err(super::ledger::error)?,
                     clearing: input.close_all_positions,
                 }
             }
@@ -221,7 +285,7 @@ impl StartRequest {
                     Default::default(),
                     Default::default(),
                     Default::default(),
-                    products,
+                    vec![],
                 )
                     .into(),
                 ..Default::default()
@@ -427,12 +491,7 @@ snapshot! { PyInput {} [channel_type,account_config,curr_target,target_mode,last
         symbol: &str,
         codes: Vec<String>,
     ) -> PyResult<bool> {
-        py.import(PLUGINS)?
-            .call_method1(
-                "matches_symbol_control",
-                (&self.channel_type, symbol, codes),
-            )?
-            .extract()
+        matches_symbol_control(py,&self.channel_type,symbol,codes)
     }
     fn get_symbol_algorithm(&self, py: Python<'_>, symbol: &str) -> PyResult<Py<PyDict>> {
         if let Some(config) = self.symbol_algorithms.bind(py).get_item(symbol)? {

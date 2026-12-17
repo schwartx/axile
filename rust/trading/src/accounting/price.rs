@@ -36,7 +36,7 @@ type MarkEvent = (i64, f64, Option<f64>);
 pub(super) struct PyPrice {
     row: Arc<(String, f64, Levels, Levels, f64, f64)>,
     #[pyo3(get)]
-    timestamp: i64,
+    pub(super) timestamp: i64,
     #[pyo3(get)]
     update_time: String,
     #[pyo3(get)]
@@ -278,7 +278,11 @@ snapshot! { PyPrice {
         valid(&bids, &asks)
     }
     #[getter]
-    fn book_valid(&self) -> bool {
+    pub(super) fn reference_price(&self)->f64 {
+        if self.timestamp>0 && self.row.1.is_finite() && self.row.1>0. {self.row.1} else {0.}
+    }
+    #[getter]
+    pub(super) fn book_valid(&self) -> bool {
         valid(&self.row.2, &self.row.3)
     }
     fn get_spread(&self) -> Option<f64> {
@@ -288,7 +292,7 @@ snapshot! { PyPrice {
         Some(self.row.2.first()?.0 / 2. + self.row.3.first()?.0 / 2.)
     }
     fn is_valid(&self) -> bool {
-        self.book_valid() && self.row.1.is_finite() && self.row.1 > 0. && self.timestamp > 0
+        self.book_valid() && self.reference_price()>0.
     }
     #[getter]
     fn timestamp_datetime<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {

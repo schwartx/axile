@@ -50,31 +50,28 @@ pub fn futures_scope(symbol: &str, products: &[(String, String)]) -> Option<Stri
 }
 
 impl Targets {
-    pub(super) fn matches(&self, symbol: &str, codes: &HashSet<String>) -> bool {
+    pub fn matches(symbol: &str, codes: &HashSet<String>, products: &[(String, String)]) -> bool {
         !codes.is_empty()
             && (codes.contains(symbol)
-                || futures_scope(symbol, &self.products).is_some_and(|p| codes.contains(&p)))
+                || futures_scope(symbol, products).is_some_and(|p| codes.contains(&p)))
     }
     pub(super) fn excluded(&self, symbol: &str) -> bool {
-        self.matches(symbol, &self.forbidden)
+        Self::matches(symbol, &self.forbidden, &self.products)
     }
 
-    // 只有首次规划和旧单核对完成后重新发现持仓。第二阶段只重估已经获准的开仓任务。
-    fn candidates(&self, book: &Resident, opening: Option<&[Job]>) -> LedgerResult<Vec<Candidate>> {
-        let held = book.held_symbols()?;
+    // 各入口只提供自己的品种范围。当前目标优先，补零项不能覆盖已有目标。
+    pub fn candidates(
+        &self,
+        held: &HashSet<String>,
+        include: impl Fn(&str) -> bool,
+    ) -> Vec<Candidate> {
         let mut seen = HashSet::new();
         let mut result = Vec::new();
         let mut append = |symbol: &String, weight: f64| {
-            if opening.is_some_and(|jobs| {
-                !jobs
-                    .iter()
-                    .any(|j| j.symbol == *symbol && j.queue == Queue::Open)
-            }) || !seen.insert(symbol.clone())
-                || self.excluded(symbol)
-            {
+            if !include(symbol) || !seen.insert(symbol.clone()) || self.excluded(symbol) {
                 return;
             }
-            let risk = self.matches(symbol, &self.risk);
+            let risk = Self::matches(symbol, &self.risk, &self.products);
             result.push((
                 symbol.clone(),
                 if risk { 0. } else { weight },
@@ -96,14 +93,19 @@ impl Targets {
         for s in closed {
             append(s, 0.);
         }
-        Ok(result)
+        result
     }
 }
 
 impl Driver {
     pub(super) fn plan(&mut self, book: &mut Resident, batch: &mut Batch) -> LedgerResult<()> {
         let opening = (self.stage == Stage::Reprice).then_some(self.jobs.as_slice());
-        let rows = self.targets.candidates(book, opening)?;
+        let rows = self.targets.candidates(&book.held_symbols()?, |symbol| {
+            opening.is_none_or(|jobs| {
+                jobs.iter()
+                    .any(|j| j.symbol == symbol && j.queue == Queue::Open)
+            })
+        });
         if book.session.basis.as_ref().is_none_or(|b| b.degraded) {
             let issue = Failure::failed("账户起始持仓不可用，已阻断本次下单");
             self.rejections = rows
@@ -117,4 +119,81 @@ impl Driver {
         }
         Ok(())
     }
+}
+
+pub type QuoteFacts = (Option<String>, bool, Option<crate::sizing::Specification>);
+pub type QuoteRequests = (Vec<String>, Vec<String>, Vec<String>, HashSet<String>);
+
+impl Command {
+    pub fn planning_inputs(&self, quantity_offset: bool) -> Vec<(&str, f64, bool)> {
+        let Action::Plan(rows) = &self.action else {
+            return vec![];
+        };
+        rows.iter()
+            .filter(|r| !r.3)
+            .map(|(s, w, ..)| {
+                (
+                    s.as_str(),
+                    *w,
+                    quantity_offset && *w != 0. && w.fract() == 0.,
+                )
+            })
+            .collect()
+    }
+
+    pub fn quote_requests(
+        &self,
+        book: &Resident,
+        facts: HashMap<String, QuoteFacts>,
+    ) -> LedgerResult<QuoteRequests> {
+        let Action::Plan(rows) = &self.action else {
+            return Err(invalid("非规划命令"));
+        };
+        let planning = book.planning(
+            facts
+                .iter()
+                .filter(|(_, f)| f.2.is_some())
+                .map(|(s, _)| s.as_str()),
+        );
+        let (mut blocking, mut cached, mut references, mut unchanged) =
+            (vec![], vec![], vec![], HashSet::new());
+        for (s, w, _, closed, held) in rows {
+            references.push(s.clone());
+            if *closed {
+                continue;
+            }
+            let (mode, blocked, spec) = facts.get(s).ok_or_else(|| invalid("缺少品种行情条件"))?;
+            if let Some(spec) = spec {
+                if planning.unchanged(s, *w, spec)? {
+                    unchanged.insert(s.clone());
+                    continue;
+                }
+            }
+            if *held || *w != 0. || !matches!(mode.as_deref(), Some("quantity" | "lots")) {
+                if *blocked {
+                    cached.push(s.clone());
+                } else {
+                    blocking.push(s.clone());
+                }
+            }
+        }
+        Ok((blocking, cached, references, unchanged))
+    }
+}
+
+pub type PricingIssue = (
+    String,
+    String,
+    String,
+    Option<String>,
+    Option<(String, String)>,
+);
+pub fn pricing_rejection((symbol, code, mode, error, session): PricingIssue) -> Rejection {
+    if let Some((reason, message)) = session {
+        return (symbol, None, reason, message, true);
+    }
+    let blocked = code == "COMMON.MARKET_DATA.UNAVAILABLE" || mode == "quantity";
+    let detail = error.as_deref().filter(|v| !v.is_empty()).unwrap_or(&code);
+    let message = format!("{symbol} {detail}，无法换算目标数量");
+    (symbol, None, code, message, blocked)
 }

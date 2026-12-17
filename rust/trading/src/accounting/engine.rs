@@ -63,6 +63,29 @@ super::facts::view! { PyProgress {
     }
 }
 
+#[pyclass(frozen, get_all, module = "axile.server._native._trading")]
+pub(super) struct SymbolDecision {
+    pub family: Option<&'static str>,
+    pub error: Option<String>,
+    pub confirmation: bool,
+    pub event: &'static str,
+    pub severity: &'static str,
+    pub audit_family: &'static str,
+    pub audit_code: String,
+}
+
+pub(super) type ReportRow = (
+    engine::ResultRow<super::facts::PyOrder, super::facts::PyTrade>,
+    SymbolDecision,
+);
+pub(super) type Report = (
+    Vec<ReportRow>,
+    &'static str,
+    Option<String>,
+    Option<String>,
+    (Option<String>, bool, Option<&'static str>),
+);
+
 type BrokerSubmission = (
     bool,
     bool,
@@ -72,6 +95,7 @@ type BrokerSubmission = (
     Option<&'static str>,
     bool,
     Option<(String, f64)>,
+    &'static str,
 );
 pub(super) type ErrorRow = (String, String, bool, Option<f64>);
 pub(super) type Bounds = (Option<u64>, Option<u64>);
@@ -90,7 +114,7 @@ pub(super) type Answer = (
     Option<ErrorRow>,
     Option<String>,
     Option<Vec<PlanRow>>,
-    Vec<engine::Rejection>,
+    Vec<engine::PricingIssue>,
     Option<String>,
 );
 pub(super) type Notification = (
@@ -138,7 +162,10 @@ pub(super) fn answer((issue, id, plans, rejections, exercise_status): Answer) ->
         failure: issue.map(failure),
         id,
         plans: plans.map(|p| p.into_iter().map(plan).collect()),
-        rejections,
+        rejections: rejections
+            .into_iter()
+            .map(engine::pricing_rejection)
+            .collect(),
         exercise_status,
     }
 }
@@ -215,13 +242,17 @@ impl PyCommand {
             _ => Vec::new(),
         }
     }
-    #[getter]
-    fn candidates(&self) -> Vec<engine::Candidate> {
-        if let Action::Plan(v) = &self.0.action {
-            v.clone()
-        } else {
-            Vec::new()
-        }
+    fn planning_inputs(&self, quantity_offset: bool) -> Vec<(&str, f64, bool)> {
+        self.0.planning_inputs(quantity_offset)
+    }
+    fn quote_requests(
+        &self,
+        book: &super::ledger::PyLedger,
+        facts: HashMap<String, engine::QuoteFacts>,
+    ) -> PyResult<engine::QuoteRequests> {
+        self.0
+            .quote_requests(&book.0, facts)
+            .map_err(super::ledger::error)
     }
     #[getter]
     fn key(&self) -> Option<Key> {
@@ -246,6 +277,11 @@ impl PyCommand {
                 s.side,
                 s.reduce_only,
                 s.parent.clone(),
+                if s.market && s.parent.is_none() {
+                    "sizing"
+                } else {
+                    "order"
+                },
             ))
         } else {
             None
@@ -305,7 +341,7 @@ impl PyCommand {
     #[getter]
     fn exercise(&self) -> Option<(&str, u64, bool)> {
         match &self.0.action {
-            Action::Exercise(a, q, c) => Some((a, *q, *c)),
+            Action::Exercise(a, q, _) => Some((a, *q, self.0.requires_valuation())),
             Action::QueryExercise(id) => Some((id, 0, false)),
             _ => None,
         }

@@ -282,6 +282,10 @@ pub(super) struct PyAssets {
 }
 
 impl PyAssets {
+    pub(super) fn empty(&self) -> bool {
+        self.positions.is_empty()
+    }
+
     fn with_positions(&self, py: Python<'_>, positions: Vec<Py<PyPosition>>) -> Self {
         let mut next = Self {
             row: self.row.clone(),
@@ -483,6 +487,15 @@ snapshot! { PyAssets {
         result.row.2 = result.get_total_position_value();
         Ok(result)
     }
+    fn settlement_snapshot(slf:Py<Self>,py:Python<'_>)->PyResult<(Py<Self>,Option<&'static str>)>{
+        let assets=slf.get();
+        let issue=Some("最终持仓尚未确认");
+        if assets.positions.iter().any(|p|!p.get().row.2.is_finite()){
+            return Ok((Py::new(py,Self::unavailable(py)?)?,issue));
+        }
+        let degraded=axile_accounting::assets::DEGRADED_SOURCES.contains(&assets.row.5.as_str());
+        Ok((slf,if degraded {issue} else {None}))
+    }
     #[staticmethod]
     fn unavailable(py: Python<'_>) -> PyResult<Self> {
         let mut assets = Self::create(py, 0., 0., Vec::new(), "", "CNY")?;
@@ -605,22 +618,9 @@ snapshot! { PyAssets {
         curr_target: Option<&Bound<'py, PyDict>>,
         forbidden_symbols: Option<Vec<String>>,
         risk_symbols: Option<Vec<String>>,
-    ) -> PyResult<Bound<'py, PyAny>> {
-        let held: std::collections::HashSet<_> = self
-            .positions
-            .iter()
-            .map(|p| p.get().row.0.as_str())
-            .filter(|s| !s.is_empty())
-            .collect();
-        py.import("axile.executor.models.portfolio_target")?.call_method1(
-            "position_targets",
-            (
-                curr_target.cloned().unwrap_or_else(|| PyDict::new(py)),
-                held,
-                forbidden_symbols.unwrap_or_default(),
-                risk_symbols.unwrap_or_default(),
-            ),
-        )
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let held=self.positions.iter().map(|p| &p.get().row.0).filter(|s|!s.is_empty()).cloned().collect();
+        super::request::position_targets(py,curr_target,held,forbidden_symbols.unwrap_or_default(),risk_symbols.unwrap_or_default(),&self.row.6.1)
     }
     fn __repr__(&self) -> String {
         format!(

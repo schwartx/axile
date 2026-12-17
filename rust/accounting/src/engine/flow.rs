@@ -39,6 +39,28 @@ impl Resident {
             }
         }
     }
+    pub fn authorize_command(
+        &self,
+        run: &str,
+        cmd: &Command,
+        now: f64,
+        wall: i64,
+        valuable: Option<bool>,
+    ) -> Result<bool, Failure> {
+        if cmd.requires_valuation() && valuable != Some(true) {
+            return Err(Failure::blocked(
+                "COMMON.OPTION.NO_VALUE",
+                "期权无内在价值，已跳过行权",
+            ));
+        }
+        let cancel = if let Action::Cancel(key, _) = &cmd.action {
+            Some(key)
+        } else {
+            None
+        };
+        self.final_check(run, cmd.leg, cmd.ticket, now, wall, cancel)
+    }
+
     pub fn final_check(
         &self,
         run: &str,

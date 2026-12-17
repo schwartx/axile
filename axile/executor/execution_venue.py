@@ -45,12 +45,13 @@ class ExecutionVenue:
 
     virtual = False
     parallel = 1
+    snapshot: AccountAssets | None = None
     wake_event: ExecutionSignal | None = None
 
     def __init__(self, owner: AbstractExecutor, clock: Clock | None = None):
         self._owner = owner
         self.clock = clock or get_default_clock()
-        self._sizing: dict[str, TargetSizingDecision] = {}
+        self.sizing: dict[str, TargetSizingDecision] = {}
         self.strategies: dict[str, Strategy] = {}
         self.feeds: dict[int, Feed] = {}
         self.memory: dict[str, dict[str, Any]] = {}
@@ -69,7 +70,6 @@ class ExecutionVenue:
         deadline: float | None,
         prechecked: bool,
         persist: bool,
-        products: tuple | list = (),
     ) -> tuple:
         """绑定本轮身份和目标并交由账户循环推进。"""
         run = self.owner.account_orders.execution
@@ -85,7 +85,6 @@ class ExecutionVenue:
                 self.parallel,
                 request,
                 control.instance_id,
-                products,
             )
             try:
                 return asyncio.run(ExecutionPump(self, run).drive())
@@ -94,7 +93,7 @@ class ExecutionVenue:
                 traceback.clear_frames(exc.__traceback__)
                 raise
 
-    def plan(self, candidates: list[tuple]) -> tuple:
+    def plan(self, cmd: Any) -> tuple:
         """为账本选中的候选品种提供目标换算和交易规则。"""
         raise NotImplementedError
 
@@ -125,7 +124,7 @@ class ExecutionVenue:
         """命令和回执仅在执行引擎内配对。"""
         match cmd.kind:
             case "plan":
-                return self.plan(cmd.candidates)
+                return self.plan(cmd)
             case "query_orders":
                 self.owner.refresh_pending_orders(None, _reservation=cmd.ticket)
             case "subscribe":
@@ -134,16 +133,11 @@ class ExecutionVenue:
                 return answer(order_id=self._submit(cmd))
             case "cancel":
 
-                def needs_cancel() -> bool:
-                    return self.owner.ledger.check_command(
-                        self.run_id, cmd.leg, cmd.ticket, self.clock.monotonic(), int(self.clock.time() * 1000), cmd.key
-                    )
-
                 def validate_cancel() -> None:
-                    if not needs_cancel():
+                    if not self._authorize(cmd):
                         raise ExecutionError("COMMON.EXECUTION.CANCELLED", "原单已终态，无需撤销")
 
-                if not needs_cancel():
+                if not self._authorize(cmd):
                     return answer()
                 with order_submission_context({}, validate=validate_cancel):
                     if not self.owner.cancel_order(*cmd.key, _reservation=cmd.ticket):
@@ -178,8 +172,13 @@ class ExecutionVenue:
         if error is not None:
             raise MarketDataUnavailableError(symbol, error)
 
+    def _authorize(self, cmd: Any, valuable: bool | None = None) -> bool:
+        return self.owner.ledger.check_command(
+            self.run_id, cmd, self.clock.monotonic(), int(self.clock.time() * 1000), valuable
+        )
+
     def _submit(self, cmd: Any) -> str:
-        buy, market, quantity, price, offset, side, reduce_only, parent = cmd.submission
+        buy, market, quantity, price, offset, side, reduce_only, parent, purpose = cmd.submission
         symbol = cmd.symbol
         direction = OrderDirection.BUY if buy else OrderDirection.SELL
         kind = OrderType.MARKET if market else OrderType.LIMIT
@@ -197,12 +196,10 @@ class ExecutionVenue:
 
         def validate() -> None:
             self.owner.handle_termination_checkpoint(symbol)
-            self.owner.ledger.check_command(
-                self.run_id, cmd.leg, cmd.ticket, self.clock.monotonic(), int(self.clock.time() * 1000)
-            )
-            self.validate_quote(symbol, quote, "sizing" if market and not parent else "order")
+            self._authorize(cmd)
+            self.validate_quote(symbol, quote, purpose)
 
-        if (sizing := self._sizing.get(symbol)) is not None:
+        if (sizing := self.sizing.get(symbol)) is not None:
             # 同一合约的减仓和反向开仓可以使用不同的规划汇率。
             kwargs["_conversion"] = sizing.value_conversion
         context = self.audit.get(symbol, {})
@@ -295,11 +292,7 @@ class ExecutionVenue:
     def _exercise(self, cmd: Any) -> tuple:
         action, qty, check = cmd.exercise
         if cmd.kind == "exercise":
-            if check and action == "exercise" and not self.owner.is_exercise_valuable(cmd.symbol):
-                raise ExecutionError("COMMON.OPTION.NO_VALUE", "期权无内在价值，已跳过行权", True)
-            self.owner.ledger.check_command(
-                self.run_id, cmd.leg, cmd.ticket, self.clock.monotonic(), int(self.clock.time() * 1000)
-            )
+            self._authorize(cmd, self.owner.is_exercise_valuable(cmd.symbol) if check else None)
             record = self.owner.submit_option_action(
                 symbol=cmd.symbol, action=action, volume=qty, trade_rule=self.strategies[cmd.symbol].rules
             )
@@ -315,16 +308,9 @@ class ExecutionVenue:
         self, row: tuple, algorithm: str, sizing: TargetSizingDecision | None, assets: AccountAssets | None
     ) -> AlgorithmResult:
         """把账本结算行转换为只供输出使用的品种报告。"""
-        symbol, state, (start, target, final, expected, confirmed), issue, orders, trades = row
+        (symbol, state, (start, target, final, expected, confirmed), issue, orders, trades), decision = row
         code, message = issue or (None, None)
         strategy = self.strategies.get(symbol)
-        family = None
-        if code in {"COMMON.ORDER.RESTING", "COMMON.TARGET.NOT_REACHED"}:
-            family = ExecutionReasonFamily.EXECUTION_STRATEGY
-        elif code == "COMMON.POSITION.UNCONFIRMED":
-            family = ExecutionReasonFamily.ACCOUNT_STATE
-        elif code and (strategy is None or code == "COMMON.SESSION.CLOSED"):
-            family = ExecutionReasonFamily.MARKET_RULE
         return AlgorithmResult(
             symbol=symbol,
             algorithm=algorithm,
@@ -334,10 +320,10 @@ class ExecutionVenue:
             final_volume=final,
             expected_volume=expected,
             position_confirmed=confirmed,
-            error=None if code == "COMMON.ORDER.RESTING" or state == "NOOP" else message,
+            error=decision.error,
             outcome_reason=message,
             reason_code=code,
-            reason_family=family,
+            reason_family=ExecutionReasonFamily(decision.family) if decision.family else None,
             sizing=sizing,
             first_tick=strategy.initial if strategy else None,
             orders=orders,

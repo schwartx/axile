@@ -12,7 +12,8 @@ from msgspec import UNSET, Meta
 
 from axile.domain.execution import ExecutionReasonFamily
 from axile.executor.models.value_conversion import PriceValueConversion
-from axile.server._native._trading import AccountAssets, Order, PriceData, Trade
+from axile.server._native._trading import AccountAssets, Order, PriceData, Trade, execution_outcome
+from axile.server._native._trading import is_success_status as is_success_status
 
 
 class ExecutionStatus(StrEnum):
@@ -51,34 +52,9 @@ class ExecutionOutcome(StrEnum):
     UNKNOWN = "unknown"
 
 
-_OUTCOME_FROM_STATUS: dict[ExecutionStatus, ExecutionOutcome] = {
-    ExecutionStatus.SUCCEEDED: ExecutionOutcome.COMPLETED,
-    ExecutionStatus.NOOP: ExecutionOutcome.COMPLETED,
-    ExecutionStatus.BLOCKED: ExecutionOutcome.BLOCKED,
-    ExecutionStatus.PARTIAL: ExecutionOutcome.NOT_REACHED,
-    ExecutionStatus.FAILED: ExecutionOutcome.ERROR,
-}
-
-
 def outcome_from_status(status: ExecutionStatus, *, terminated: bool = False) -> ExecutionOutcome:
-    """
-    从控制流状态派生展示结论.
-
-    Parameters
-    ----------
-    status : ExecutionStatus
-        控制流状态，作为展示结论的唯一真源。
-    terminated : bool, optional
-        执行是否因用户终止而停止；终止优先于状态映射。
-
-    Returns
-    -------
-    ExecutionOutcome
-        与状态唯一对应的展示结论。
-    """
-    if terminated:
-        return ExecutionOutcome.TERMINATED
-    return _OUTCOME_FROM_STATUS[status]
+    """将公共核心的执行结论转换为公开枚举。"""
+    return ExecutionOutcome(execution_outcome(status, terminated))
 
 
 class TargetSizingStatus(StrEnum):
@@ -111,23 +87,6 @@ class TargetSizingDecision:
     value_conversion: Annotated[PriceValueConversion | None, Meta(description="规划时冻结的金额换算依据")] = field(
         default=None
     )
-
-
-def is_success_status(status: ExecutionStatus) -> bool:
-    """
-    判断执行状态是否属于成功态.
-
-    Parameters
-    ----------
-    status : ExecutionStatus
-        待判断的执行状态。
-
-    Returns
-    -------
-    bool
-        当状态属于成功集合时返回 ``True``。
-    """
-    return status in {ExecutionStatus.SUCCEEDED, ExecutionStatus.NOOP}
 
 
 @dataclass(kw_only=True)

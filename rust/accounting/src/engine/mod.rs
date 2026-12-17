@@ -15,7 +15,10 @@ use crate::resident::{invalid, runtime, Key, LedgerResult, Resident};
 pub use orders::{position_side, Condition, Intent, OrderView, PositionView, Submission};
 pub use results::{EvidenceView, ResultRow, Summary};
 use std::collections::{HashMap, HashSet, VecDeque};
-pub use targets::{futures_scope, Candidate, Input, Targets};
+pub use targets::{
+    futures_scope, pricing_rejection, Candidate, Input, PricingIssue, QuoteFacts, QuoteRequests,
+    Targets,
+};
 pub type Projection = Vec<(f64, crate::sizing::Size)>;
 pub type Rejection = (String, Option<f64>, String, String, bool);
 
@@ -126,6 +129,12 @@ pub struct Command {
     pub symbol: String,
     pub leg: u64,
     pub action: Action,
+}
+
+impl Command {
+    pub fn requires_valuation(&self) -> bool {
+        matches!(&self.action,Action::Exercise(action,_,true) if action=="exercise")
+    }
 }
 
 #[derive(Default)]

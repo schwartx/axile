@@ -33,7 +33,8 @@ const TERMINATION_FIELDS: &[(&str, &str)] = &[
     ("forced", "boolean"),
     ("cancel_unconfirmed", "boolean"),
 ];
-const COMMON_SESSION_CLOSED: &str = "COMMON.SESSION.CLOSED";
+pub(crate) use axile_accounting::conclusion::outcome_from_status;
+use axile_accounting::conclusion::{Evidence, CLOSED};
 
 fn container_kind(payload: &Map<String, Value>, key: &str, array: bool) -> &'static str {
     match payload.get(key) {
@@ -52,30 +53,18 @@ fn container_kind(payload: &Map<String, Value>, key: &str, array: bool) -> &'sta
     }
 }
 
-pub(crate) fn outcome_from_status(status: &str) -> Option<&'static str> {
-    match status {
-        "SUCCEEDED" | "NOOP" => Some("completed"),
-        "PARTIAL" => Some("not_reached"),
-        "FAILED" => Some("error"),
-        "BLOCKED" => Some("blocked"),
-        _ => None,
-    }
-}
-
-fn has_orders(result: &Map<String, Value>) -> bool {
-    ["orders", "trades"]
-        .iter()
-        .any(|key| result.get(*key).is_some_and(is_truthy))
+fn evidence(row: &Map<String, Value>) -> Option<Evidence> {
+    Some(Evidence {
+        status: row.get("status")?.as_str()?.to_owned(),
+        closed: row.get("reason_code").and_then(Value::as_str) == Some(CLOSED),
+        traded: ["orders", "trades"]
+            .iter()
+            .any(|key| row.get(*key).is_some_and(is_truthy)),
+    })
 }
 
 fn session_closed_scope(result: &Map<String, Value>) -> Option<&'static str> {
-    if result.get("reason_code").and_then(Value::as_str) != Some(COMMON_SESSION_CLOSED)
-        || result.get("task_status").and_then(Value::as_str) == Some("TERMINATED")
-    {
-        return None;
-    }
-    let status = result.get("status").and_then(Value::as_str)?;
-    if !["BLOCKED", "PARTIAL"].contains(&status) || status == "BLOCKED" && has_orders(result) {
+    if result.get("task_status").and_then(Value::as_str) == Some("TERMINATED") {
         return None;
     }
     let empty = Map::new();
@@ -83,46 +72,15 @@ fn session_closed_scope(result: &Map<String, Value>) -> Option<&'static str> {
         None => &empty,
         Some(symbols) => symbols.as_object()?,
     };
-    if symbols.is_empty() {
-        return (status == "BLOCKED").then_some("all");
-    }
-    let mut open = false;
-    let mut closed = false;
-    for item in symbols.values() {
-        let item = item.as_object()?;
-        match item.get("status").and_then(Value::as_str)? {
-            "SUCCEEDED" | "NOOP" => open = true,
-            "BLOCKED"
-                if item.get("reason_code").and_then(Value::as_str)
-                    == Some(COMMON_SESSION_CLOSED)
-                    && !has_orders(item) =>
-            {
-                closed = true
-            }
-            _ => return None,
-        }
-    }
-    if !closed {
-        None
-    } else if open {
-        (status == "PARTIAL").then_some("partial")
-    } else {
-        (status == "BLOCKED").then_some("all")
-    }
+    evidence(result)?.scope(symbols.values().map(|item| evidence(item.as_object()?)))
 }
 
 fn terminal_task_status(payload: &Map<String, Value>, is_success: i64) -> &'static str {
-    if payload.get("outcome").and_then(Value::as_str) == Some("terminated") {
-        "TERMINATED"
-    } else if is_success == 1 {
-        "SUCCEEDED"
-    } else {
-        match session_closed_scope(payload) {
-            Some("all") => "SKIPPED",
-            Some("partial") => "PARTIAL",
-            _ => "FAILED",
-        }
-    }
+    axile_accounting::conclusion::task_status(
+        payload.get("outcome").and_then(Value::as_str) == Some("terminated"),
+        is_success == 1,
+        session_closed_scope(payload),
+    )
 }
 
 /// 保存原字段及其展示投影。

@@ -13,6 +13,7 @@ from axile.executor.futures_close_policy import FuturesClosePolicy
 from axile.executor.models.account_config import BaseAccountConfig
 from axile.executor.models.portfolio_target import PortfolioTarget, TargetMode
 from axile.server._native._trading import StandardInput
+from axile.server._native._trading import matches_symbol_control as matches_symbol_control
 
 TradeRule = dict[str, object]
 TradeAlgorithm = dict[str, object]
@@ -397,18 +398,3 @@ def request_dict(self: StandardInput) -> dict[str, object]:
         if value := getattr(self, name):
             result[name] = value
     return result
-
-
-def matches_symbol_control(channel: str, symbol: str, codes: list[str]) -> bool:
-    """历史合约名单精确匹配；新期货品种键沿用分品种算法的合约归属。"""
-    if symbol in codes:
-        return True
-    if not codes or channel not in {"ctp", "tq"}:
-        return False
-    from axile.channels.algorithm_scopes import futures_algorithm_scope
-
-    try:
-        return futures_algorithm_scope(symbol) in codes
-    except ValueError:
-        # 期权、组合等没有期货算法品种，只参与上面的合约精确匹配。
-        return False

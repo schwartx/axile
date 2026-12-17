@@ -324,7 +324,9 @@ class ExecutionPump:
                     self._tasks.add(task)
                     task.add_done_callback(self._finished)
                 if done:
-                    return self.book.engine_results(self.run)
+                    return self.book.engine_results(
+                        self.run, self.venue.strategies, self.venue.sizing, self.venue.snapshot
+                    )
                 await self._wait(wake, bool(commands) or delivered)
         finally:
             with self._posting:
