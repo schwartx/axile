@@ -77,7 +77,7 @@ class CtpMarketData(md.CThostFtdcMdSpi):
             result = {}
             for raw, (exchange, symbol) in requests.items():
                 quote = rows[symbol]
-                if exchange and quote.extra.get("exchange_id") != exchange:
+                if exchange and quote.exchange_id != exchange:
                     raise MarketDataUnavailable(f"无法确认 {raw} 的行情归属该交易所")
                 result[raw] = quote
             return result
@@ -265,7 +265,7 @@ class CtpMarketData(md.CThostFtdcMdSpi):
                 self._state.notify_all()
 
     def _normalize_quote(self, quote: PriceData) -> PriceData:
-        exchange = quote.extra["exchange_id"]
+        exchange = quote.exchange_id
         product = quote.symbol.rstrip("0123456789").lower()
         if not exchange:
             matches = {venue for venue, code in CTP_PRODUCT_SESSIONS if code.lower() == product}
@@ -277,7 +277,7 @@ class CtpMarketData(md.CThostFtdcMdSpi):
         def is_open(day) -> bool | None:
             return calendar.is_open(CHINA_CALENDAR_ID, day)
 
-        native_day = quote.extra["trading_day"]
+        native_day = quote.trading_day
         trading_day = resolve_quote_trading_day(quote.update_time, native_day, sessions, is_open)
         normalized, status, reason = resolve_quote_time(quote.update_time, trading_day, sessions, is_open)
         return quote.updated(

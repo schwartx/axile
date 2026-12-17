@@ -20,3 +20,18 @@ def test_missing_order_stays_unknown_until_terminal_callback_despite_stale_query
     snapshot = book.snapshot()
     assert snapshot["complete"] and not snapshot["data"]
     assert snapshot["resolved"][0].filled_volume == 3
+
+
+def test_display_only_report_keeps_inflight_terminal_query_valid():
+    book = LedgerAdapter()
+    order = Order.create("one", "rb2610", "BUY", "LIMIT", 3, 3500, filled_volume=1, status="部分成交")
+    book.replace([order], 0)
+    watermark = book.begin_sync()
+    version = book.snapshot_version
+
+    book.apply(copy_data(order, update={"raw": "new display text"}))
+
+    assert book.snapshot_version == version
+    assert book.snapshot()["data"][0].raw == "new display text"
+    canceled = copy_data(order, update={"status": OrderStatus.CANCELED})
+    assert book.replace([canceled], watermark) == [0]

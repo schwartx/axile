@@ -1,5 +1,5 @@
 //! 执行计划的输入快照。账户与算法插件对象在边界实例化，目标顺序沿用调用方顺序。
-use super::{copy_fields, facts::snapshot};
+use super::{copy_fields, facts::snapshot, optional_fields};
 use pyo3::{exceptions::PyValueError, prelude::*, types::PyDict};
 
 const DEFAULT_TIMEOUT: i64 = 180;
@@ -49,15 +49,30 @@ pub(super) struct PyInput {
     feishu_account: Py<PyDict>,
     #[pyo3(get)]
     execution_timeout: i64,
-    extra: Py<PyDict>,
+    #[pyo3(get)]
+    close_all_positions: bool,
+    #[pyo3(get)]
+    require_portfolio_positions: bool,
+    #[pyo3(get)]
+    portfolio_closed_symbols: Vec<String>,
+    #[pyo3(get)]
+    server_notification: bool,
+    pending_positions: Targets,
+    pending_order_terminals: Vec<Py<PyDict>>,
+    audit: Option<Py<PyDict>>,
+    gm_session: Option<Py<PyDict>>,
 }
 
-snapshot! { PyInput {} [channel_type,account_config,curr_target,target_mode,last_target,algorithm,symbol_algorithms,product_algorithms,trade_rules,futures_close_policy,forbidden_symbols,risk_symbols,feishu_key,execution_notification_code,feishu_account,execution_timeout,extra]
+snapshot! { PyInput {} [channel_type,account_config,curr_target,target_mode,last_target,algorithm,symbol_algorithms,product_algorithms,trade_rules,futures_close_policy,forbidden_symbols,risk_symbols,feishu_key,execution_notification_code,feishu_account,execution_timeout,
+    close_all_positions, require_portfolio_positions, portfolio_closed_symbols,
+    server_notification, pending_positions, pending_order_terminals, audit, gm_session]
     #[classattr]
     const DEFAULT_EXECUTION_TIMEOUT_SECONDS: i64 = DEFAULT_TIMEOUT;
     #[new]
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature=(*,channel_type,account_config,curr_target,target_mode="weight",last_target=None,algorithm=None,symbol_algorithms=None,product_algorithms=None,trade_rules=None,futures_close_policy=None,forbidden_symbols=None,risk_symbols=None,feishu_key=None,execution_notification_code=None,feishu_account=None,execution_timeout=DEFAULT_TIMEOUT,extra=None))]
+    #[pyo3(signature=(*,channel_type,account_config,curr_target,target_mode="weight",last_target=None,algorithm=None,symbol_algorithms=None,product_algorithms=None,trade_rules=None,futures_close_policy=None,forbidden_symbols=None,risk_symbols=None,feishu_key=None,execution_notification_code=None,feishu_account=None,execution_timeout=DEFAULT_TIMEOUT,
+        close_all_positions=false, require_portfolio_positions=false, portfolio_closed_symbols=None,
+        server_notification=false, pending_positions=None, pending_order_terminals=None, audit=None, gm_session=None))]
     fn new(
         py: Python<'_>,
         channel_type: String,
@@ -76,7 +91,14 @@ snapshot! { PyInput {} [channel_type,account_config,curr_target,target_mode,last
         execution_notification_code: Option<String>,
         feishu_account: Option<&Bound<'_, PyDict>>,
         execution_timeout: i64,
-        extra: Option<&Bound<'_, PyDict>>,
+        close_all_positions: bool,
+        require_portfolio_positions: bool,
+        portfolio_closed_symbols: Option<Vec<String>>,
+        server_notification: bool,
+        pending_positions: Option<&Bound<'_, PyDict>>,
+        pending_order_terminals: Option<Vec<Bound<'_, PyDict>>>,
+        audit: Option<&Bound<'_, PyDict>>,
+        gm_session: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
         if !matches!(target_mode, "weight" | "quantity") {
             return Err(PyValueError::new_err("目标口径必须为 weight 或 quantity"));
@@ -124,8 +146,16 @@ snapshot! { PyInput {} [channel_type,account_config,curr_target,target_mode,last
                 )?
                 .extract()?;
         }
-        let extra = copy_fields(py, extra)?;
-        extra.bind(py).set_item("channel_type", &channel_type)?;
+        let mut pending = Vec::new();
+        if let Some(positions) = pending_positions {
+            for (key, value) in positions.iter() {
+                let amount = value.extract::<f64>()?;
+                if value.is_instance_of::<pyo3::types::PyBool>() || !amount.is_finite() {
+                    return Err(PyValueError::new_err("待核对持仓证据无效"));
+                }
+                pending.push((key.extract()?, amount));
+            }
+        }
         Ok(Self {
             channel_type,
             account_config,
@@ -143,7 +173,15 @@ snapshot! { PyInput {} [channel_type,account_config,curr_target,target_mode,last
             execution_notification_code,
             feishu_account: copy_fields(py, feishu_account)?,
             execution_timeout,
-            extra,
+            close_all_positions,
+            require_portfolio_positions,
+            portfolio_closed_symbols: portfolio_closed_symbols.unwrap_or_default(),
+            server_notification,
+            pending_positions: pending,
+            pending_order_terminals: pending_order_terminals.unwrap_or_default().iter()
+                .map(|group| copy_fields(py, Some(group))).collect::<PyResult<_>>()?,
+            audit: optional_fields(py, audit)?,
+            gm_session: optional_fields(py, gm_session)?,
         })
     }
     #[staticmethod]
@@ -155,13 +193,13 @@ snapshot! { PyInput {} [channel_type,account_config,curr_target,target_mode,last
     ) -> PyResult<Py<Self>> {
         py.import(PLUGINS)?
             .call_method1("parse_request", (input_dict, channel_type))?
-            .extract()
+            .extract().map_err(Into::into)
     }
     fn to_dict(slf: &Bound<'_, Self>) -> PyResult<Py<PyDict>> {
         slf.py()
             .import(PLUGINS)?
             .call_method1("request_dict", (slf,))?
-            .extract()
+            .extract().map_err(Into::into)
     }
     #[getter]
     fn curr_target<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
@@ -206,30 +244,20 @@ snapshot! { PyInput {} [channel_type,account_config,curr_target,target_mode,last
         copy_fields(py, Some(self.feishu_account.bind(py)))
     }
     #[getter]
-    fn extra(&self, py: Python<'_>) -> PyResult<Py<PyDict>> {
-        copy_fields(py, Some(self.extra.bind(py)))
+    fn pending_positions<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        mapping(py, &self.pending_positions)
     }
-    #[pyo3(signature=(**fields))]
-    fn with_extra(&self, py: Python<'_>, fields: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
-        Ok(Self {
-            channel_type: self.channel_type.clone(),
-            account_config: self.account_config.clone_ref(py),
-            curr_target: self.curr_target.clone(),
-            target_mode: self.target_mode.clone(),
-            last_target: self.last_target.clone(),
-            algorithm: self.algorithm.clone_ref(py),
-            symbol_algorithms: self.symbol_algorithms.clone_ref(py),
-            product_algorithms: self.product_algorithms.clone_ref(py),
-            trade_rules: self.trade_rules.clone_ref(py),
-            futures_close_policy: self.futures_close_policy.clone_ref(py),
-            forbidden_symbols: self.forbidden_symbols.clone(),
-            risk_symbols: self.risk_symbols.clone(),
-            feishu_key: self.feishu_key.clone(),
-            execution_notification_code: self.execution_notification_code.clone(),
-            feishu_account: self.feishu_account.clone_ref(py),
-            execution_timeout: self.execution_timeout,
-            extra: super::updated_extra(py, &self.extra, fields)?,
-        })
+    #[getter]
+    fn pending_order_terminals(&self, py: Python<'_>) -> PyResult<Vec<Py<PyDict>>> {
+        self.pending_order_terminals.iter().map(|group| copy_fields(py, Some(group.bind(py)))).collect()
+    }
+    #[getter]
+    fn audit(&self, py: Python<'_>) -> PyResult<Option<Py<PyDict>>> {
+        optional_fields(py, self.audit.as_ref().map(|v| v.bind(py)))
+    }
+    #[getter]
+    fn gm_session(&self, py: Python<'_>) -> PyResult<Option<Py<PyDict>>> {
+        optional_fields(py, self.gm_session.as_ref().map(|v| v.bind(py)))
     }
     fn matches_symbol_control(
         &self,
@@ -262,6 +290,6 @@ snapshot! { PyInput {} [channel_type,account_config,curr_target,target_mode,last
     fn get_resolved_symbol_algorithm(&self, py: Python<'_>, symbol: &str) -> PyResult<Py<PyDict>> {
         py.import(PLUGINS)?
             .call_method1("resolve_params", (self.get_symbol_algorithm(py, symbol)?,))?
-            .extract()
+            .extract().map_err(Into::into)
     }
 }

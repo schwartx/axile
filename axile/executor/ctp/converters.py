@@ -10,7 +10,6 @@ from zoneinfo import ZoneInfo
 
 from openctp_ctp import thosttraderapi as td
 
-from axile.common.trade_channel import TradeChannel
 from axile.executor.algorithms.utils.clock import clock_now
 from axile.executor.asset_observations import closeable_volume
 from axile.executor.constants.order_status import OrderStatus
@@ -57,16 +56,6 @@ def _time(day: str, clock: str, millisec: int = 0) -> str:
     return parsed.replace(tzinfo=_SHANGHAI, microsecond=millisec * 1000).isoformat()
 
 
-def _time_evidence(day: str, clock: str, source: str, event_time: str) -> dict[str, str]:
-    """保留日期来源及解析状态，供审计区分未知时间。"""
-    return {
-        "event_date": day,
-        "event_clock": clock,
-        "event_time_source": source,
-        "event_time_status": "native" if event_time else "unknown",
-    }
-
-
 def stable_order_id(trading_day: str, front_id: int, session_id: int, order_ref: str) -> str:
     """构造不随交易所系统编号变化的订单标识。"""
     return f"{trading_day}:{front_id}:{session_id}:{order_ref}"
@@ -108,36 +97,36 @@ def to_order(row: object, *, trading_day: str, front_id: int, session_id: int) -
         order_type=price_type.value,
         volume=volume,
         price=_price(row, "LimitPrice"),
-        channel_type=TradeChannel("ctp"),
         status=_ORDER_STATUS.get(_value(row, "OrderStatus"), OrderStatus.UNKNOWN),
         filled_volume=traded,
         avg_price=0.0,
         create_time=create_time,
         update_time=clock_now().astimezone(_SHANGHAI).isoformat(),
-        **{
-            key: _value(row, native, None)
-            for key, native in {
-                "hedge_flag": "CombHedgeFlag",
-                "native_order_type": "OrderPriceType",
-                "time_condition": "TimeCondition",
-                "gtd_date": "GTDDate",
-                "volume_condition": "VolumeCondition",
-                "min_volume": "MinVolume",
-                "contingent_condition": "ContingentCondition",
-                "stop_price": "StopPrice",
-                "submit_status": "OrderSubmitStatus",
-                "active_time": "ActiveTime",
-                "suspend_time": "SuspendTime",
-                "native_update_time": "UpdateTime",
-                "cancel_time": "CancelTime",
-                "order_local_id": "OrderLocalID",
-                "force_close_reason": "ForceCloseReason",
-            }.items()
-        },
+        raw=encode_fields(
+            {
+                key: _value(row, native, None)
+                for key, native in {
+                    "hedge_flag": "CombHedgeFlag",
+                    "native_order_type": "OrderPriceType",
+                    "time_condition": "TimeCondition",
+                    "gtd_date": "GTDDate",
+                    "volume_condition": "VolumeCondition",
+                    "min_volume": "MinVolume",
+                    "contingent_condition": "ContingentCondition",
+                    "stop_price": "StopPrice",
+                    "submit_status": "OrderSubmitStatus",
+                    "active_time": "ActiveTime",
+                    "suspend_time": "SuspendTime",
+                    "native_update_time": "UpdateTime",
+                    "cancel_time": "CancelTime",
+                    "order_local_id": "OrderLocalID",
+                    "force_close_reason": "ForceCloseReason",
+                    "status_msg": "StatusMsg",
+                }.items()
+            }
+        ),
         trading_day=day,
-        **_time_evidence(insert_day, insert_time, "InsertDate", create_time),
         exchange_id=str(_value(row, "ExchangeID", "") or ""),
-        status_msg=str(_value(row, "StatusMsg", "") or ""),
     )
 
 
@@ -157,10 +146,9 @@ def to_trade(row: object, *, trading_day: str, resolved_order_id: str = "") -> T
         order_id=resolved_order_id,
         trade_time=trade_time,
         trading_day=day,
-        **_time_evidence(trade_day, trade_clock, "TradeDate", trade_time),
+        raw=encode_fields({"order_ref": order_ref, "event_date": trade_day, "event_clock": trade_clock}),
         trade_volume=volume,
         trade_price=price,
-        order_ref=order_ref,
         exchange_id=str(_value(row, "ExchangeID", "") or ""),
         order_sys_id=str(_value(row, "OrderSysID", "") or "").strip(),
         direction={"0": "BUY", "1": "SELL"}.get(str(_value(row, "Direction", "")), ""),
@@ -198,16 +186,17 @@ def to_price_data(row: object) -> PriceData:
         turnover=_float(row, "Turnover"),
         timestamp=timestamp,
         update_time=update_time,
-        extra={
-            "volume_semantics": "cumulative",
-            "volume_known": volume is not None,
-            "lower_limit_price": _price(row, "LowerLimitPrice"),
-            "upper_limit_price": _price(row, "UpperLimitPrice"),
-            "exchange_id": str(_value(row, "ExchangeID", "") or ""),
-            "trading_day": str(_value(row, "TradingDay", "") or ""),
-            "event_millisec": _value(row, "UpdateMillisec", 0),
-            **_time_evidence(day, clock, "ActionDay", update_time),
-        },
+        volume_is_cumulative=True,
+        volume_known=volume is not None,
+        lower_limit_price=_price(row, "LowerLimitPrice"),
+        upper_limit_price=_price(row, "UpperLimitPrice"),
+        exchange_id=str(_value(row, "ExchangeID", "") or ""),
+        trading_day=str(_value(row, "TradingDay", "") or ""),
+        event_millisec=millisec,
+        event_date=day,
+        event_clock=clock,
+        event_time_source="ActionDay",
+        event_time_status="native" if update_time else "unknown",
     )
 
 
@@ -305,7 +294,7 @@ def to_account_assets(
                 trading_day=str(attrs.get("trading_day") or ""),
                 exchange_id=str(attrs.get("exchange_id") or ""),
                 fee_rows=fees,
-                extra={"raw": encode_fields({"position_attributes": attrs, "native_positions": group["native"]})},
+                raw=encode_fields({"position_attributes": attrs, "native_positions": group["native"]}),
             )
         )
         if progress is not None:
@@ -354,9 +343,9 @@ def value_positions(
             multiplier,
             quote.last_price if quote and not reason else None,
             reason,
-            quote.extra.get("valuation_source", "ctp_last_price") if quote and not reason else None,
-            bool(quote and quote.extra.get("valuation_reference")),
-            quote.extra.get("trading_day") if quote else None,
+            (quote.valuation_source or "ctp_last_price") if quote and not reason else None,
+            bool(quote and quote.valuation_reference),
+            quote.trading_day if quote else None,
             quote.timestamp if quote else None,
             quote.update_time if quote else None,
         )

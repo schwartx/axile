@@ -38,7 +38,7 @@ def _positions(data: dict) -> list[Position]:
             market_value=data["legs"][key]["notional"],
             today_volume=leg["today"],
             isolated=leg["isolated"],
-            extra={"raw": encode_fields({**data["legs"][key], "mark": leg["mark"], "pending": leg["pending"]})},
+            raw=encode_fields({**data["legs"][key], "mark": leg["mark"], "pending": leg["pending"]}),
         )
         for key, leg in data["state"]["legs"].items()
     ]
@@ -111,13 +111,12 @@ class ContractSimulation:
         adapter = self.plugin.signal_contract
         if adapter is None:
             raise ValueError(f"{symbol} 渠道不支持合约模拟")
-        extra = quote.extra
         params = self.parameters.get(symbol)
         if not params:
             raise ValueError(f"{symbol} 未从所选账户读到保证金和费率")
         params = self._options(params)
         try:
-            rules = adapter(symbol, extra, params)
+            rules = adapter(symbol, quote, params)
         except KeyError as exc:
             raise ValueError(f"{symbol} 缺少合约模拟字段 {exc.args[0]}") from None
         c = {
@@ -126,8 +125,8 @@ class ContractSimulation:
             "book": {
                 "bids": quote.bids,
                 "asks": quote.asks,
-                "lower": extra.get("lower_limit_price", 0),
-                "upper": extra.get("upper_limit_price", 0),
+                "lower": quote.lower_limit_price,
+                "upper": quote.upper_limit_price,
             },
             **rules,
         }
@@ -165,21 +164,26 @@ class ContractSimulation:
         start = leg.get("time", 0)
         if not start or start >= c["time"]:
             return
-        extra = self.queries.quotes[symbol].extra
-        events = extra.get("follow_events")
+        quote = self.queries.quotes[symbol]
+        events = None
         if self.queries.history is not None:
             events = self.queries.history(symbol, start, c["time"])
+        elif quote.follow_events is not None:
+            events = [
+                {"time": time, "mark": mark, **({"funding": fee} if fee is not None else {})}
+                for time, mark, fee in quote.follow_events
+            ]
         if symbol in self.history_required and events is None:
             raise ValueError(f"{symbol} 缺少持仓区间的资金费和标记价事件")
         if events is not None:
             c["events"] = events
-        elif leg.get("day") and leg["day"] != c.get("day") and extra.get("pre_settlement_price"):
+        elif leg.get("day") and leg["day"] != c.get("day") and quote.pre_settlement_price:
             from shinny_calendar import CalendarUtility
 
             next_day = CalendarUtility().trading_day(datetime.strptime(leg["day"], "%Y%m%d") + timedelta(days=1))
             if next_day.strftime("%Y%m%d") != c["day"]:
                 raise ValueError(f"{symbol} 缺少中间交易日的结算记录，请补充 follow_events")
-            c["events"] = [{"time": c["time"], "mark": extra["pre_settlement_price"], "settlement": True}]
+            c["events"] = [{"time": c["time"], "mark": quote.pre_settlement_price, "settlement": True}]
 
     def _assets(self, data: dict) -> AccountAssets:
         return copy_data(
@@ -192,17 +196,15 @@ class ContractSimulation:
                 "source": "signal_follow",
                 "positions_known": True,
                 "contract_state": data["state"],
-                "extra": {
-                    "raw": encode_fields(
-                        {
-                            "margin": data["margin"],
-                            "maintenance": data["maintenance"],
-                            "unrealized": data["unrealized"],
-                            "simulation_status": data["status"],
-                            "simulation_report": data["report"],
-                        }
-                    )
-                },
+                "raw": encode_fields(
+                    {
+                        "margin": data["margin"],
+                        "maintenance": data["maintenance"],
+                        "unrealized": data["unrealized"],
+                        "simulation_status": data["status"],
+                        "simulation_report": data["report"],
+                    }
+                ),
             },
         )
 

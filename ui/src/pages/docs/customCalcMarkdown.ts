@@ -46,10 +46,10 @@ export const CALC_EXAMPLES: CalcExample[] = [
     rb_price = context.get_price("rb2610")
     ag_price = context.get_price("ag2612")
     return {"rb2610": 1.0} if rb_price < ag_price else {"ag2612": 1.0}` },
-  { key: 'tq-contract', title: '读取 TQ 合约信息', desc: 'TQ 会把最小变动价位和合约乘数放在统一行情的 extra 中。', code: `def calculate_portfolio(context):
+  { key: 'tq-contract', title: '读取 TQ 合约信息', desc: '从统一行情读取 TQ 的最小变动价位和合约乘数。', code: `def calculate_portfolio(context):
     quote = context.get_quote("KQ.m@SHFE.rb")
-    multiplier = float(quote.extra["volume_multiple"])
-    price_tick = float(quote.extra["price_tick"])
+    multiplier = float(quote.volume_multiple)
+    price_tick = float(quote.price_tick)
     return {quote.symbol: min(1.0, 100.0 / (multiplier * price_tick))}` },
   { key: 'executor', title: '直接使用渠道 executor', desc: '仅在通用 Context 无法表达渠道专有能力时使用；可用方法取决于当前渠道实现。', advanced: true, code: `def calculate_portfolio(context):
     executor = context.executor

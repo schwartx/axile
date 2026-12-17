@@ -85,79 +85,11 @@ fn evidence(py: Python<'_>, value: &Option<Conversion>) -> PyResult<Option<Py<Py
         .transpose()
 }
 
-// 柜台回调可以带有私有上下文；只有经白名单筛选的 raw 进入历史账本。
-#[derive(Default)]
-struct Channel {
-    account_id: Option<String>,
-    native_symbol: String,
-    exchange_order_id: String,
-    extra: Option<Py<PyDict>>,
-}
-
-impl Channel {
-    fn clone_ref(&self, py: Python<'_>) -> Self {
-        Self {
-            account_id: self.account_id.clone(),
-            native_symbol: self.native_symbol.clone(),
-            exchange_order_id: self.exchange_order_id.clone(),
-            extra: self.extra.as_ref().map(|d| d.clone_ref(py)),
-        }
-    }
-    #[allow(clippy::too_many_arguments)]
-    fn capture(
-        py: Python<'_>,
-        kind: &str,
-        raw: String,
-        account_id: Option<String>,
-        native_symbol: String,
-        exchange_order_id: String,
-        extra: Option<&Bound<'_, PyDict>>,
-        attributes: Option<&Bound<'_, PyDict>>,
-    ) -> PyResult<(Self, String)> {
-        let (extra, raw) = if extra.is_none()
-            && attributes.is_none()
-            && native_symbol.is_empty()
-            && exchange_order_id.is_empty()
-        {
-            (None, raw)
-        } else {
-            py.import("axile.executor.ledger_codec")?
-                .call_method1(
-                    "channel_fields",
-                    (
-                        kind,
-                        raw,
-                        &native_symbol,
-                        &exchange_order_id,
-                        extra,
-                        attributes,
-                    ),
-                )?
-                .extract()?
-        };
-        Ok((
-            Self {
-                account_id,
-                native_symbol,
-                exchange_order_id,
-                extra,
-            },
-            raw,
-        ))
-    }
-
-    fn fields(&self, py: Python<'_>) -> PyResult<Py<PyDict>> {
-        match &self.extra {
-            Some(d) => py.import("copy")?.call_method1("deepcopy", (d,))?.extract(),
-            None => Ok(PyDict::new(py).unbind()),
-        }
-    }
-}
-
 #[pyclass(frozen, name = "Order", module = "axile.server._native._trading")]
 pub(super) struct PyOrder {
     pub row: OrderRow,
-    channel: Channel,
+    #[pyo3(get)]
+    account_id: Option<String>,
     #[pyo3(get)]
     exchange_time: Option<String>,
     #[pyo3(get)]
@@ -168,7 +100,7 @@ impl From<OrderRow> for PyOrder {
     fn from(row: OrderRow) -> Self {
         Self {
             row,
-            channel: Channel::default(),
+            account_id: None,
             exchange_time: None,
             execution_id: None,
         }
@@ -176,10 +108,10 @@ impl From<OrderRow> for PyOrder {
 }
 
 impl PyOrder {
-    fn snapshot(&self, py: Python<'_>) -> Self {
+    fn snapshot(&self) -> Self {
         Self {
             row: self.row.clone(),
-            channel: self.channel.clone_ref(py),
+            account_id: self.account_id.clone(),
             exchange_time: self.exchange_time.clone(),
             execution_id: self.execution_id.clone(),
         }
@@ -196,16 +128,17 @@ snapshot! { PyOrder {
     avg_price: f64 = (1,6),
     create_time: str = (1,7),
     update_time: str = (1,8),
-    raw: str = (2,0),
-    trading_day: str = (2,2),
-    exchange_id: str = (2,3),
-    offset: str = (2,4),
-    ctp_key: Option<CtpKey> = (2,5),
-    avg_from_trades: bool = (2,6),
-    client_order_id: str = (2,7),
-    position_side: str = (2,8),
-    last_msg: str = (2,9),
-} [direction, order_type, account_id, native_symbol, exchange_order_id, exchange_time, execution_id, value_conversion, extra]
+    native_symbol: str = (2,native_symbol),
+    exchange_order_id: str = (2,exchange_order_id),
+    trading_day: str = (2,trading_day),
+    exchange_id: str = (2,exchange_id),
+    offset: str = (2,offset),
+    ctp_key: Option<CtpKey> = (2,ctp_key),
+    avg_from_trades: bool = (2,avg_from_trades),
+    client_order_id: str = (2,client_order_id),
+    position_side: str = (2,position_side),
+    last_msg: str = (2,last_msg),
+} [direction, order_type, account_id, exchange_time, execution_id, value_conversion, raw]
     #[classattr]
     const BUY: &'static str = activity::BUY;
     #[classattr]
@@ -221,8 +154,7 @@ snapshot! { PyOrder {
         status=activity::SUBMITTED, filled_volume=0., avg_price=0., create_time=None, update_time=None,
         trading_day="", exchange_id="", offset="", position_side="", client_order_id="",
         account_id=None, native_symbol="", exchange_order_id="", raw="", exchange_time=None,
-        execution_id=None, ctp_key=None, avg_from_trades=false, last_msg="", value_conversion=None,
-        extra=None, **attributes))]
+        execution_id=None, ctp_key=None, avg_from_trades=false, last_msg="", value_conversion=None))]
     fn new(
         py: Python<'_>,
         order_id: String,
@@ -251,8 +183,6 @@ snapshot! { PyOrder {
         avg_from_trades: bool,
         last_msg: &str,
         value_conversion: Option<&Bound<'_, PyAny>>,
-        extra: Option<&Bound<'_, PyDict>>,
-        attributes: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
         if !matches!(direction.as_str(), Self::BUY | Self::SELL)
             || !matches!(order_type.as_str(), Self::LIMIT | Self::MARKET)
@@ -261,16 +191,6 @@ snapshot! { PyOrder {
                 "委托方向或类型无效",
             ));
         }
-        let (channel, raw) = Channel::capture(
-            py,
-            "order",
-            raw.into(),
-            account_id,
-            native_symbol.into(),
-            exchange_order_id.into(),
-            extra,
-            attributes,
-        )?;
         let fields = (
             direction,
             order_type,
@@ -282,21 +202,22 @@ snapshot! { PyOrder {
             observed(py, create_time)?,
             observed(py, update_time)?,
         );
-        let info = (
-            raw,
-            conversion(py, value_conversion)?,
-            trading_day.into(),
-            exchange_id.into(),
-            offset.into(),
+        let info = activity::OrderInfo {
+            conversion: conversion(py, value_conversion)?,
+            native_symbol: native_symbol.into(),
+            exchange_order_id: exchange_order_id.into(),
+            trading_day: trading_day.into(),
+            exchange_id: exchange_id.into(),
+            offset: offset.into(),
             ctp_key,
             avg_from_trades,
-            client_order_id.into(),
-            position_side.into(),
-            last_msg.into(),
-        );
+            client_order_id: client_order_id.into(),
+            position_side: position_side.into(),
+            last_msg: last_msg.into(),
+        };
         Ok(Self {
-            row: ((symbol, order_id), fields, info),
-            channel,
+            row: ((symbol, order_id), fields, info, raw.into()),
+            account_id,
             exchange_time,
             execution_id,
         })
@@ -309,30 +230,20 @@ snapshot! { PyOrder {
         args: &Bound<'py, PyTuple>,
         kwargs: Option<&Bound<'py, PyDict>>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let fields = match kwargs {
-            Some(d) => d.clone(),
-            None => PyDict::new(cls.py()),
-        };
-        if !fields.contains("channel_type")? {
-            fields.set_item("channel_type", "unknown")?;
-        }
-        if !fields.contains("raw_order_data")? {
-            fields.set_item("raw_order_data", PyDict::new(cls.py()))?;
-        }
-        cls.call(args, Some(&fields))
+        cls.call(args, kwargs)
     }
-    // 比较入账事实，渠道私有的回调上下文不随历史快照下发。
+    // 仅比较入账事实。
     fn __eq__(&self, other: &Self) -> bool {
-        self.row == other.row && self.channel.account_id == other.channel.account_id
+        self.row.0 == other.row.0 && self.row.1 == other.row.1 && self.row.2 == other.row.2 && self.account_id == other.account_id
     }
-    fn with_order_id(&self, py: Python<'_>, order_id: String) -> Self {
-        let mut next = self.snapshot(py);
+    fn with_order_id(&self, order_id: String) -> Self {
+        let mut next = self.snapshot();
         next.row.0 .1 = order_id;
         next
     }
     fn with_conversion(&self, py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<Self> {
-        let mut next = self.snapshot(py);
-        next.row.2 .1 = conversion(py, Some(value))?;
+        let mut next = self.snapshot();
+        next.row.2.conversion = conversion(py, Some(value))?;
         Ok(next)
     }
     #[getter]
@@ -344,24 +255,12 @@ snapshot! { PyOrder {
         enumeration(py, "OrderType", &self.row.1 .1)
     }
     #[getter]
-    fn account_id(&self) -> Option<&str> {
-        self.channel.account_id.as_deref()
-    }
-    #[getter]
-    fn native_symbol(&self) -> &str {
-        &self.channel.native_symbol
-    }
-    #[getter]
-    fn exchange_order_id(&self) -> &str {
-        &self.channel.exchange_order_id
-    }
-    #[getter]
-    fn extra(&self, py: Python<'_>) -> PyResult<Py<PyDict>> {
-        self.channel.fields(py)
+    fn raw(&self) -> &str {
+        self.row.3.for_display()
     }
     #[getter]
     fn value_conversion(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
-        evidence(py, &self.row.2 .1)
+        evidence(py, &self.row.2.conversion)
     }
     #[getter]
     fn remaining_volume(&self) -> f64 {
@@ -393,7 +292,7 @@ snapshot! { PyOrder {
             .unbind())
     }
     fn __repr__(&self) -> String {
-        let ((symbol, id), (direction, _, volume, price, status, ..), _) = &self.row;
+        let ((symbol, id), (direction, _, volume, price, status, ..), ..) = &self.row;
         format!("Order(id={id}, symbol={symbol}, {direction} {volume} @ {price}, status={status})")
     }
 }
@@ -401,14 +300,15 @@ snapshot! { PyOrder {
 #[pyclass(frozen, name = "Trade", module = "axile.server._native._trading")]
 pub(super) struct PyTrade {
     pub row: TradeRow,
-    channel: Channel,
+    #[pyo3(get)]
+    account_id: Option<String>,
 }
 
 impl From<TradeRow> for PyTrade {
     fn from(row: TradeRow) -> Self {
         Self {
             row,
-            channel: Channel::default(),
+            account_id: None,
         }
     }
 }
@@ -423,24 +323,25 @@ snapshot! { PyTrade {
     trade_volume: f64 = (1,2),
     trade_price: f64 = (1,3),
     trade_value: f64 = (1,4),
-    raw: str = (2,0),
-    direction: str = (2,2),
-    offset: str = (2,3),
-    position_side: str = (2,4),
-    timestamp: Option<i64> = (2,5),
-    client_order_id: str = (2,6),
-    commission: Option<f64> = (2,7),
-    commission_asset: str = (2,8),
-    hedge_flag: str = (2,9),
-    order_sys_id: str = (2,10),
-    offset_flag: str = (2,11),
-} [account_id, native_symbol, exchange_order_id, value_conversion, extra]
+    native_symbol: str = (2,native_symbol),
+    exchange_order_id: str = (2,exchange_order_id),
+    direction: str = (2,direction),
+    offset: str = (2,offset),
+    position_side: str = (2,position_side),
+    timestamp: Option<i64> = (2,timestamp),
+    client_order_id: str = (2,client_order_id),
+    commission: Option<f64> = (2,commission),
+    commission_asset: str = (2,commission_asset),
+    hedge_flag: str = (2,hedge_flag),
+    order_sys_id: str = (2,order_sys_id),
+    offset_flag: str = (2,offset_flag),
+} [account_id, value_conversion, raw]
     #[new]
     #[allow(clippy::too_many_arguments)]
     #[pyo3(signature = (trade_id, symbol="", order_id="", trade_time=None, trade_volume=0., trade_price=0.,
         direction="", offset="", trading_day="", exchange_id="", position_side="", timestamp=None, hedge_flag="",
         offset_flag="", order_sys_id="", account_id=None, native_symbol="", exchange_order_id="", client_order_id="",
-        commission=None, commission_asset="", *, trade_value=None, raw="", value_conversion=None, extra=None, **attributes))]
+        commission=None, commission_asset="", *, trade_value=None, raw="", value_conversion=None))]
     fn new(
         py: Python<'_>,
         trade_id: String,
@@ -467,19 +368,7 @@ snapshot! { PyTrade {
         trade_value: Option<f64>,
         raw: &str,
         value_conversion: Option<&Bound<'_, PyAny>>,
-        extra: Option<&Bound<'_, PyDict>>,
-        attributes: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
-        let (channel, raw) = Channel::capture(
-            py,
-            "trade",
-            raw.into(),
-            account_id,
-            native_symbol.into(),
-            exchange_order_id.into(),
-            extra,
-            attributes,
-        )?;
         let key = (
             symbol.into(),
             trading_day.into(),
@@ -493,23 +382,24 @@ snapshot! { PyTrade {
             trade_price,
             trade_value.unwrap_or(trade_volume * trade_price),
         );
-        let info = (
-            raw,
-            conversion(py, value_conversion)?,
-            direction.into(),
-            offset.into(),
-            position_side.into(),
+        let info = activity::TradeInfo {
+            conversion: conversion(py, value_conversion)?,
+            native_symbol: native_symbol.into(),
+            exchange_order_id: exchange_order_id.into(),
+            direction: direction.into(),
+            offset: offset.into(),
+            position_side: position_side.into(),
             timestamp,
-            client_order_id.into(),
+            client_order_id: client_order_id.into(),
             commission,
-            commission_asset.into(),
-            hedge_flag.into(),
-            order_sys_id.into(),
-            offset_flag.into(),
-        );
+            commission_asset: commission_asset.into(),
+            hedge_flag: hedge_flag.into(),
+            order_sys_id: order_sys_id.into(),
+            offset_flag: offset_flag.into(),
+        };
         Ok(Self {
-            row: (key, fill, info),
-            channel,
+            row: (key, fill, info, raw.into()),
+            account_id,
         })
     }
 
@@ -522,40 +412,28 @@ snapshot! { PyTrade {
     ) -> PyResult<Bound<'py, PyAny>> {
         cls.call(args, kwargs)
     }
-    // 比较入账事实，渠道私有的回调上下文不随历史快照下发。
+    // 仅比较入账事实。
     fn __eq__(&self, other: &Self) -> bool {
-        self.row == other.row && self.channel.account_id == other.channel.account_id
+        self.row.0 == other.row.0 && self.row.1 == other.row.1 && self.row.2 == other.row.2 && self.account_id == other.account_id
     }
-    fn with_order_id(&self, py: Python<'_>, order_id: String) -> Self {
+    fn with_order_id(&self, order_id: String) -> Self {
         let mut row = self.row.clone();
         row.1 .0 = order_id;
         Self {
             row,
-            channel: self.channel.clone_ref(py),
+            account_id: self.account_id.clone(),
         }
     }
     #[getter]
-    fn account_id(&self) -> Option<&str> {
-        self.channel.account_id.as_deref()
-    }
-    #[getter]
-    fn native_symbol(&self) -> &str {
-        &self.channel.native_symbol
-    }
-    #[getter]
-    fn exchange_order_id(&self) -> &str {
-        &self.channel.exchange_order_id
-    }
-    #[getter]
-    fn extra(&self, py: Python<'_>) -> PyResult<Py<PyDict>> {
-        self.channel.fields(py)
+    fn raw(&self) -> &str {
+        self.row.3.for_display()
     }
     #[getter]
     fn value_conversion(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
-        evidence(py, &self.row.2 .1)
+        evidence(py, &self.row.2.conversion)
     }
     fn __repr__(&self) -> String {
-        let ((symbol, _, _, id), (order, _, qty, price, _), _) = &self.row;
+        let ((symbol, _, _, id), (order, _, qty, price, _), ..) = &self.row;
         format!("Trade(id={id}, symbol={symbol}, order_id={order}, volume={qty}, price={price})")
     }
 }

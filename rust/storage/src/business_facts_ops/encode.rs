@@ -11,6 +11,89 @@ use crate::business_detail;
 pub(crate) type Rows = Vec<Map<String, Value>>;
 pub(crate) type InputRows = (Map<String, Value>, Rows, Rows, Rows);
 
+// 复用现有扩展列。写入和读取使用同一份字段清单，raw 只按字符串透传。
+pub(crate) const INPUT_FACTS: &[&str] = &[
+    "close_all_positions",
+    "require_portfolio_positions",
+    "portfolio_closed_symbols",
+    "pending_order_terminals",
+    "pending_positions",
+    "audit",
+    "gm_session",
+    "server_notification",
+    "algorithm_selection",
+    "product_algorithms",
+];
+pub(crate) const ORDER_FACTS: &[&str] = &[
+    "native_symbol",
+    "exchange_order_id",
+    "trading_day",
+    "exchange_id",
+    "offset",
+    "ctp_key",
+    "avg_from_trades",
+    "client_order_id",
+    "position_side",
+    "last_msg",
+    "account_id",
+    "exchange_time",
+    "execution_id",
+    "raw",
+];
+pub(crate) const TRADE_FACTS: &[&str] = &[
+    "trading_day",
+    "exchange_id",
+    "native_symbol",
+    "exchange_order_id",
+    "direction",
+    "offset",
+    "position_side",
+    "timestamp",
+    "client_order_id",
+    "commission",
+    "commission_asset",
+    "hedge_flag",
+    "order_sys_id",
+    "offset_flag",
+    "account_id",
+    "raw",
+];
+pub(crate) const TICK_FACTS: &[&str] = &[
+    "volume_known",
+    "volume_is_cumulative",
+    "source",
+    "time_basis",
+    "native_symbol",
+    "exchange_id",
+    "trading_day",
+    "received_at",
+    "lower_limit_price",
+    "upper_limit_price",
+    "pre_settlement_price",
+    "volume_multiple",
+    "price_tick",
+    "valuation_reference",
+    "valuation_source",
+    "event_date",
+    "event_clock",
+    "event_millisec",
+    "event_time_source",
+    "event_time_status",
+    "event_time_reason",
+    "raw_trading_day",
+    "normalized_date",
+    "price_basis",
+    "last_trade_price",
+    "mark_price",
+    "usdc_usdt",
+    "follow_events",
+    "sim_time_us",
+    "sim_seq",
+    "valid_until_us",
+    "field_quality",
+    "error",
+];
+
 const INPUT_FIELDS: &[(&str, &str)] = &[
     ("channel_type", "text"),
     ("execution_timeout", "integer"),
@@ -455,7 +538,7 @@ pub(crate) fn encode_inputs(
     {
         return Err("Invalid execution target_mode".into());
     }
-    let (columns, mut evidence) = store_columns(&body, INPUT_FIELDS, CHILD_FIELDS)?;
+    let (columns, mut evidence) = store_facts(&body, INPUT_FIELDS, CHILD_FIELDS, INPUT_FACTS)?;
     let mut root = Map::new();
     if let Some(mode) = target_mode {
         root.insert("target_mode".into(), mode);
@@ -830,10 +913,11 @@ fn worker_placeholder(result: &Map<String, Value>) -> bool {
         _ => false,
     };
     result.get("status").and_then(Value::as_str) == Some("FAILED")
-        && result
-            .get("extra")
-            .and_then(Value::as_object)
-            .is_some_and(|extra| extra.get("worker_error").is_some_and(Value::is_object))
+        && (result.get("worker_error").is_some_and(Value::is_object)
+            || result
+                .get("extra")
+                .and_then(|extra| extra.get("worker_error"))
+                .is_some_and(Value::is_object))
         && inputs_ok
         && matches!(result.get("execution_time"), Some(Value::Number(number)) if number.as_f64() == Some(0.0))
 }
@@ -895,7 +979,7 @@ pub(crate) struct Observation {
     pub(crate) positions: Vec<Map<String, Value>>,
 }
 
-fn asset_columns(
+pub(crate) fn store_facts(
     payload: &Map<String, Value>,
     specs: &[(&str, &str)],
     children: &[&str],
@@ -926,7 +1010,7 @@ pub(crate) fn encode_observation(
     let kind = kind_of(value);
     let empty = Map::new();
     let payload = value.as_object().unwrap_or(&empty);
-    let (columns, metadata) = asset_columns(
+    let (columns, metadata) = store_facts(
         payload,
         ASSET_FIELDS,
         &["positions", "availability"],
@@ -1019,7 +1103,7 @@ fn position_rows(
     for (ordinal, position) in positions.iter().enumerate() {
         let kind = kind_of(position);
         let payload = position.as_object().unwrap_or(&empty);
-        let (columns, metadata) = asset_columns(
+        let (columns, metadata) = store_facts(
             payload,
             POSITION_FIELDS,
             &["availability"],

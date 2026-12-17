@@ -25,6 +25,7 @@ const POSITION_FIELDS: &[&str] = &[
 ];
 // 旧表的扩展列存储已命名的快照字段。读写边界拆装，raw 始终是不透明的字符串。
 pub(crate) const FUND_FACTS: &[&str] = &[
+    "raw",
     "channel_type",
     "trading_day",
     "commission",
@@ -37,6 +38,7 @@ pub(crate) const FUND_FACTS: &[&str] = &[
     "contract_state",
 ];
 pub(crate) const POSITION_FACTS: &[&str] = &[
+    "raw",
     "today_volume",
     "isolated",
     "position_cost",
@@ -187,13 +189,7 @@ fn columns(
     } else {
         POSITION_FACTS
     };
-    if let Some(Value::Object(extra)) = result.get_mut("extra") {
-        let named: Vec<_> = facts
-            .iter()
-            .filter_map(|&key| extra.remove(key).map(|v| (key.to_string(), v)))
-            .collect();
-        result.extend(named);
-    }
+    crate::business_detail::restore_facts(&mut result, facts);
     Ok(result)
 }
 

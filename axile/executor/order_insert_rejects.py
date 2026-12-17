@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Mapping
+from typing import Mapping
 
 
 def insert_error_detail(info: object | None) -> tuple[int, str] | None:
@@ -63,45 +63,7 @@ def resolve_insert_reject_order_id(
     return str(stable_order_id(day, resolved[0], resolved[1], order_ref))
 
 
-def rejected_order_update(
-    *,
-    order_id: str,
-    symbol: str,
-    direction: object,
-    order_type: object,
-    volume: float,
-    price: float,
-    channel_type: object,
-    offset_flag: object,
-    error_id: int,
-    error_msg: str,
-    source: str,
-    extra: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    """构造拒绝终态订单的字段字典，供 Order.create 使用。"""
-    payload = {
-        "order_id": order_id,
-        "symbol": symbol,
-        "direction": direction,
-        "order_type": order_type,
-        "volume": volume,
-        "price": price,
-        "channel_type": channel_type,
-        "status": "已拒绝",
-        "offset_flag": offset_flag,
-        "filled_volume": 0.0,
-        "avg_price": 0.0,
-        "error_id": error_id,
-        "error_msg": error_msg,
-        "reject_source": source,
-    }
-    if extra:
-        payload.update(extra)
-    return payload
-
-
 __all__ = [
     "insert_error_detail",
-    "rejected_order_update",
     "resolve_insert_reject_order_id",
 ]

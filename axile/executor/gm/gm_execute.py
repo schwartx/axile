@@ -198,7 +198,7 @@ class GMExecutor(AbstractExecutor, CallbackClient):
 
     def _normalize_standard_input(self, standard_input: StandardInput) -> StandardInput:
         """在 planning 前统一标准输入中的 A 股代码."""
-        self._gm_session = standard_input.extra.get("audit", {}).get("gm_session")
+        self._gm_session = standard_input.gm_session
         return normalize_gm_standard_input(standard_input)
 
     # ==================== 连接管理方法 ====================
@@ -693,7 +693,7 @@ class GMExecutor(AbstractExecutor, CallbackClient):
                 position_cost=native_number(attrs.get("position_cost")),
                 volume_multiple=1.0,
                 native_symbol=str(pos_dict.get("symbol", "")),
-                extra={"raw": encode_fields({"position_attributes": attrs})},
+                raw=encode_fields({"position_attributes": attrs}),
             )
             account_positions.append(position)
 
@@ -712,7 +712,7 @@ class GMExecutor(AbstractExecutor, CallbackClient):
             currency="CNY",
             channel_type="gm",
             cash_balance=(cash_diagnostics["order_frozen"], cash_diagnostics["market_value"]),
-            extra={"raw": encode_fields(cash_diagnostics)},
+            raw=encode_fields(cash_diagnostics),
         )
         self.account_orders.remember_assets(
             assets,
@@ -1158,13 +1158,10 @@ class GMExecutor(AbstractExecutor, CallbackClient):
             order_type=order_type.value,
             volume=float(volume),
             price=float(price),
-            channel_type=TradeChannel("gm"),
             status=OrderStatus.SUBMITTED,
             create_time="",
             update_time="",
-            raw_order_data={"submit_result": result},
-            cl_ord_id=cl_ord_id,
-            gm_symbol=GM_SYMBOL_RESOLVER.to_gm(symbol),
+            native_symbol=GM_SYMBOL_RESOLVER.to_gm(symbol),
         )
         return self._identify(provisional_order)
 

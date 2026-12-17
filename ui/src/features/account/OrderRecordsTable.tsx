@@ -18,7 +18,7 @@ export function OrderDetails({ order }: { order: CurrentOrder }) {
 
 const identityLabels: Record<string, string> = {
   order_ref: '报单引用', front_id: '前置编号', session_id: '会话编号',
-  exchange_id: '交易所', order_sys_id: '交易所委托编号', trading_day: '交易日',
+  native_symbol: '原生品种代码', exchange_id: '交易所', order_sys_id: '交易所委托编号', trading_day: '交易日',
   client_order_id: '客户端订单编号', exchange_order_id: '交易所委托编号',
   cl_ord_id: '客户端订单编号', order_id: '原生订单编号',
 }

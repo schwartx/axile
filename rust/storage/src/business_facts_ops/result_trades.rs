@@ -44,48 +44,25 @@ fn trade_row(
     value: &Value,
 ) -> Result<Map<String, Value>, String> {
     let payload = value.as_object();
-    let (mut columns, evidence) = store_columns(
+    let (mut columns, evidence) = super::encode::store_facts(
         payload.unwrap_or(&Map::new()),
         TRADE_FIELDS,
         &["value_conversion"],
+        super::encode::TRADE_FACTS,
     )?;
-    // 既有事实表用 extra 列索引成交。只在写入时从标准字段投影，展示报文始终不参与计算。
-    if let Some(record) = payload.filter(|p| p.contains_key("offset_flag")) {
-        let mut facts = Map::new();
-        for key in [
-            "direction",
-            "offset",
-            "trading_day",
-            "exchange_id",
-            "hedge_flag",
-            "position_side",
-            "commission",
-            "commission_asset",
-            "order_sys_id",
-            "client_order_id",
-            "timestamp",
-        ] {
-            if let Some(value) = record
-                .get(key)
-                .filter(|v| !v.is_null() && v.as_str() != Some(""))
-            {
-                facts.insert(key.into(), value.clone());
+    // CTP 结算索引沿用柜台方向码。普通成交没有开平标记，不能进入结算匹配。
+    if let Some(extra) = columns.get_mut("extra").and_then(Value::as_object_mut) {
+        match extra.get("offset_flag").and_then(Value::as_str) {
+            Some("") => {
+                extra.remove("offset_flag");
             }
+            Some(_) => match extra.get("direction").and_then(Value::as_str) {
+                Some("BUY") => extra["direction"] = json!("0"),
+                Some("SELL") => extra["direction"] = json!("1"),
+                _ => {}
+            },
+            None => {}
         }
-        if let Some(flag) = record
-            .get("offset_flag")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-        {
-            facts.insert("offset_flag".into(), json!(flag));
-            let direction = match record.get("direction").and_then(Value::as_str) {
-                Some("BUY") => "0",
-                Some("SELL") => "1",
-                _ => "",
-            };
-            facts.insert("direction".into(), json!(direction));
-        }
-        columns.insert("extra".into(), Value::Object(facts));
     }
     let extra = columns.get("extra").and_then(Value::as_object);
     let commission = extra.and_then(|extra| extra.get("commission"));

@@ -24,7 +24,7 @@ pub(crate) fn build(request: &Value) -> Result<Value, AnalysisError> {
                 "invalid execution notification result",
             )
         })?;
-    let audit = &inputs["extra"]["audit"];
+    let audit = &inputs["audit"];
     for (key, source) in [
         ("id", "execution_id"),
         ("kind", "execution_kind"),

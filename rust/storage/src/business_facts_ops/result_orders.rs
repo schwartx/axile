@@ -49,18 +49,12 @@ fn order_row(
     value: &Value,
 ) -> Result<Map<String, Value>, String> {
     let payload = value.as_object();
-    let (mut columns, evidence) = store_columns(
+    let (columns, evidence) = super::encode::store_facts(
         payload.unwrap_or(&Map::new()),
         ORDER_FIELDS,
         &["value_conversion"],
+        super::encode::ORDER_FACTS,
     )?;
-    if let Some(client) = payload
-        .and_then(|p| p.get("client_order_id"))
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-    {
-        columns.insert("extra".into(), json!({"client_order_id": client}));
-    }
     let Value::Object(mut row) = json!({
         "record_id": record_id, "path": path, "map_key": map_key,
         "ordinal": ordinal, "kind": object_kind(value),

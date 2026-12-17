@@ -73,7 +73,7 @@ def _gm_quotes_worker(pipe: Connection, config: GMMarketDataConfig) -> None:
                 try:
                     quote = from_gm_current(dict(row))
                     if isfinite(quote.last_price) and quote.last_price > 0 and quote.timestamp > 0:
-                        quotes[str(quote.extra["gm_symbol"])] = quote
+                        quotes[str(quote.native_symbol)] = quote
                 except (KeyError, TypeError, ValueError, OverflowError, AttributeError):
                     continue
             pipe.send(quotes)

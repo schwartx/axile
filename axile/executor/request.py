@@ -46,8 +46,8 @@ def _coerce_channel_type(value: object) -> TradeChannel | None:
 
 
 def _as_dict(value: object) -> dict[str, object]:
-    """尽可能将输入转换为浅层字典."""
-    return dict(value) if isinstance(value, dict) else {}
+    """只读取映射，快照构造时统一隔离可变字段。"""
+    return value if isinstance(value, dict) else {}
 
 
 def _as_float_dict(value: object) -> dict[str, float]:
@@ -98,7 +98,7 @@ def as_timeout_int(value: object, default: int) -> int:
 
 def _algorithm_dict(value: object) -> TradeAlgorithm:
     """返回一个可变的算法配置映射."""
-    return _as_dict(value)
+    return _as_dict(value).copy()
 
 
 def _normalize_algorithm_config(
@@ -155,12 +155,10 @@ def _resolve_input_channel(
     """解析显式提供的交易渠道类型，禁止根据凭据字段猜测."""
     coerced_explicit_channel = _coerce_channel_type(explicit_channel)
     if coerced_explicit_channel is not None:
-        data["channel_type"] = coerced_explicit_channel
         return coerced_explicit_channel
 
     raw_channel = _coerce_channel_type(data.get("channel_type"))
     if raw_channel is not None:
-        data["channel_type"] = raw_channel
         return raw_channel
 
     raise ValueError("必须明确指定 channel_type；系统不会根据账户凭据字段推断渠道")
@@ -183,11 +181,6 @@ def _build_account_config(
     return parse_input(plugin.account_config_model, normalized_account_config)
 
 
-def _get_default_algorithm_method(channel: TradeChannel) -> str:
-    """返回指定渠道的默认算法名称."""
-    return cast("str", _get_channel_default_algorithm(channel)["method"])
-
-
 def _get_channel_default_algorithm(channel: TradeChannel) -> TradeAlgorithm:
     """返回指定渠道的默认调仓算法配置副本."""
     default = get_channel(channel).descriptor.defaults.trade_algorithm
@@ -201,47 +194,9 @@ def _normalize_trade_rules_dict(value: object) -> dict[str, TradeRule]:
     return {symbol: _as_dict(rule) for symbol, rule in _as_dict(value).items() if isinstance(symbol, str)}
 
 
-def _collect_request_extra(data: dict[str, object]) -> dict[str, object]:
-    """汇总标准输入中的额外字段."""
-    reserved_fields = {
-        "channel_type",
-        "account_config",
-        "curr_target",
-        "target_mode",
-        "last_target",
-        "algorithm",
-        "symbol_algorithms",
-        "product_algorithms",
-        "trade_rules",
-        "futures_close_policy",
-        "forbidden_symbols",
-        "risk_symbols",
-        "feishu_key",
-        "execution_notification_code",
-        "feishu_account",
-        "execution_timeout",
-        "extra",
-    }
-    extra = _as_dict(data.get("extra", {}))
-    extra.update({key: value for key, value in data.items() if key not in reserved_fields})
-    return extra
-
-
 def _serialize_account_config(account_config: BaseAccountConfig) -> dict[str, object]:
     """返回账户配置的标准序列化字典."""
     return dict(to_payload(account_config, mode="json", exclude_none=True))
-
-
-def _serialize_extra(
-    extra: dict[str, object],
-    *,
-    channel_type: TradeChannel,
-) -> dict[str, object]:
-    """移除可由主字段推导出的冗余 extra 内容."""
-    serialized = dict(extra)
-    if serialized.get("channel_type") == str(channel_type):
-        serialized.pop("channel_type", None)
-    return serialized
 
 
 def _parse_algorithm_params_with_metadata(
@@ -312,11 +267,13 @@ Notes
 
 def parse_request(input_dict: dict[str, object], channel_type: TradeChannel | None = None) -> StandardInput:
     """在渠道边界解析账户凭据、算法参数和交易规则。"""
-    data = input_dict.copy()
+    data = input_dict
+    if data.get("extra"):
+        raise ValueError("执行请求已停用 extra，请将交易参数传入对应的具名字段")
     channel = _resolve_input_channel(data, channel_type)
     account_config = _build_account_config(channel, _as_dict(data.get("account_config", {})))
-    default_algorithm_method = _get_default_algorithm_method(channel)
     default_algorithm = _get_channel_default_algorithm(channel)
+    default_algorithm_method = cast("str", default_algorithm["method"])
     algorithm = _normalize_algorithm_config(
         data.get("algorithm", {}),
         fallback_method=default_algorithm_method,
@@ -333,7 +290,6 @@ def parse_request(input_dict: dict[str, object], channel_type: TradeChannel | No
     feishu_key_obj = data.get("feishu_key")
     notification_code_obj = data.get("execution_notification_code")
     execution_timeout_obj = data.get("execution_timeout", DEFAULT_EXECUTION_TIMEOUT_SECONDS)
-    extra = _collect_request_extra(data)
 
     return StandardInput(
         channel_type=channel,
@@ -356,7 +312,14 @@ def parse_request(input_dict: dict[str, object], channel_type: TradeChannel | No
         execution_notification_code=notification_code_obj if isinstance(notification_code_obj, str) else None,
         feishu_account=_as_dict(data.get("feishu_account", {})),
         execution_timeout=as_timeout_int(execution_timeout_obj, DEFAULT_EXECUTION_TIMEOUT_SECONDS),
-        extra=extra,
+        close_all_positions=data.get("close_all_positions", False),
+        require_portfolio_positions=data.get("require_portfolio_positions", False),
+        portfolio_closed_symbols=data.get("portfolio_closed_symbols"),
+        pending_order_terminals=data.get("pending_order_terminals"),
+        pending_positions=data.get("pending_positions"),
+        audit=data.get("audit"),
+        gm_session=data.get("gm_session"),
+        server_notification=data.get("server_notification", False),
     )
 
 
@@ -398,7 +361,7 @@ def resolve_params(algorithm):
 
 def request_dict(self: StandardInput) -> dict[str, object]:
     """导出渠道账户配置及执行请求。"""
-    result = {
+    result: dict[str, object] = {
         "channel_type": str(self.channel_type),
         "account_config": _serialize_account_config(self.account_config),
         "curr_target": self.curr_target,
@@ -417,16 +380,22 @@ def request_dict(self: StandardInput) -> dict[str, object]:
 
     # 添加可选字段
     if self.feishu_key:
-        result = {**result, "feishu_key": self.feishu_key}
+        result["feishu_key"] = self.feishu_key
     if self.execution_notification_code:
         result["execution_notification_code"] = self.execution_notification_code
 
-    # 添加额外字段
-    if self.extra:
-        extra = _serialize_extra(self.extra, channel_type=self.channel_type)
-        if extra:
-            result["extra"] = extra
-
+    for name in (
+        "close_all_positions",
+        "require_portfolio_positions",
+        "portfolio_closed_symbols",
+        "pending_order_terminals",
+        "pending_positions",
+        "server_notification",
+        "audit",
+        "gm_session",
+    ):
+        if value := getattr(self, name):
+            result[name] = value
     return result
 
 

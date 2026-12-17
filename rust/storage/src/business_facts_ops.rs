@@ -230,6 +230,18 @@ fn persist_before_assets(
     Ok(())
 }
 
+// 首次冻结的原文保留给前端，终态只校验本次账本观测的业务字段。
+fn remove_display_payload(assets: &mut Value) {
+    if let Some(row) = assets.as_object_mut() {
+        row.remove("raw");
+        if let Some(Value::Array(positions)) = row.get_mut("positions") {
+            for position in positions.iter_mut().filter_map(Value::as_object_mut) {
+                position.remove("raw");
+            }
+        }
+    }
+}
+
 pub(crate) fn matching_after_asset(
     connection: &Connection,
     input_id: &str,
@@ -246,7 +258,7 @@ pub(crate) fn matching_after_asset(
     let positions =
         crate::business_detail::load(connection, "business_asset_position", "asset_id", &id)
             .map_err(facts_error)?;
-    let actual = crate::assets::observation_value(&root, &positions).map_err(facts_error)?;
+    let mut actual = crate::assets::observation_value(&root, &positions).map_err(facts_error)?;
     let incoming = payload
         .get("account_assets")
         .ok_or_else(|| facts_error("已持久化执行后观测，但终态结果缺少 account_assets"))?;
@@ -261,6 +273,8 @@ pub(crate) fn matching_after_asset(
             .map_err(facts_error)?;
         crate::time_us::decode_columns("business_asset_snapshot", row).map_err(facts_error)?;
     }
+    remove_display_payload(&mut actual);
+    remove_display_payload(&mut right);
     if py_eq(&actual, &right) {
         return Ok(Some(asset_id));
     }

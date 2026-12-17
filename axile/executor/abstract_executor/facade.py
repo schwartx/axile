@@ -598,11 +598,10 @@ class AbstractExecutorFacadeMixin:
         curr_target, last_target = executor.ledger.clear_targets(
             executor.order_param_model in (OrderParamModel.OFFSET, OrderParamModel.POSITION_SIDE)
         )
-        extra = _coerce_object_dict(kwargs.get("extra", {}))
         if not executor.account_config and not (
             curr_target
-            or extra.get("pending_order_terminals")
-            or extra.get("pending_positions")
+            or kwargs.get("pending_order_terminals")
+            or kwargs.get("pending_positions")
             or executor.ledger.has_pending_positions()
         ):
             return self._create_empty_positions_noop_output(account_assets)
@@ -676,7 +675,11 @@ class AbstractExecutorFacadeMixin:
             feishu_key=feishu_key_raw if isinstance(feishu_key_raw, str) else None,
             execution_notification_code=notification_code_raw if isinstance(notification_code_raw, str) else None,
             feishu_account=_coerce_object_dict(kwargs.get("feishu_account", {})),
-            extra={**_coerce_object_dict(kwargs.get("extra", {})), "close_all_positions": True},
+            close_all_positions=True,
+            pending_positions=kwargs.get("pending_positions"),
+            pending_order_terminals=kwargs.get("pending_order_terminals"),
+            audit=kwargs.get("audit"),
+            server_notification=kwargs.get("server_notification", False),
             execution_timeout=as_timeout_int(timeout_raw, DEFAULT_CLEAR_TIMEOUT),
             channel_type=executor.channel_type,
             account_config=account_config,

@@ -106,6 +106,7 @@ from axile.executor.execution_engine import ExecutionEngine
 from axile.executor.futures_order_intent import is_close_intent
 from axile.executor.instrument_catalog import catalog_deadline, catalog_remaining
 from axile.executor.instrument_catalog_records import EXCHANGES, Instrument, InstrumentRecord, from_ctp
+from axile.executor.ledger_codec import encode_fields
 from axile.executor.market_data_validation import (
     DEFAULT_QUOTE_MAX_AGE_SECONDS,
     QUOTE_FUTURE_TOLERANCE_SECONDS,
@@ -119,7 +120,6 @@ from axile.executor.models.execution_result import (
 from axile.executor.order_input_validation import normalize_order_enums
 from axile.executor.order_insert_rejects import (
     insert_error_detail,
-    rejected_order_update,
     resolve_insert_reject_order_id,
 )
 from axile.executor.order_submission_context import get_order_submission_context, validate_order_submission
@@ -1875,7 +1875,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
         """资金链、独立清仓和规划共用本轮唯一一次柜台持仓查询。"""
         if (
             standard_input
-            and standard_input.extra.get("require_portfolio_positions")
+            and standard_input.require_portfolio_positions
             and self.account_orders.execution != self.account_execution_id
         ):
             raise CtpRequestError("资金链会话已丢失，请重新运行资金链")
@@ -2104,7 +2104,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
             if error := market_data_error(quote, now=self.market_data_now(), max_age=float("inf"), purpose="sizing"):
                 raise ValueError(f"无法获取 CTP 参考行情: {symbol}，{error}")
         assert quote is not None
-        quote_exchange = quote.extra.get("exchange_id") or getattr(self._instruments.get(symbol), "ExchangeID", "")
+        quote_exchange = quote.exchange_id or getattr(self._instruments.get(symbol), "ExchangeID", "")
         if exchange and quote_exchange != exchange:
             raise ValueError(f"无法确认 {symbol} 的行情归属 {exchange}")
         return quote.updated(valuation_reference=True, **({"exchange_id": quote_exchange} if quote_exchange else {}))
@@ -2237,7 +2237,19 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
     def _quote_time_evidence(quote, now):
         age = now - quote.timestamp / 1000
         return {
-            **quote.extra,
+            "exchange_id": quote.exchange_id,
+            "trading_day": quote.trading_day,
+            "raw_trading_day": quote.raw_trading_day,
+            "received_at": quote.received_at,
+            "event_date": quote.event_date,
+            "event_clock": quote.event_clock,
+            "event_millisec": quote.event_millisec,
+            "event_time_source": quote.event_time_source,
+            "event_time_status": quote.event_time_status,
+            "event_time_reason": quote.event_time_reason,
+            "normalized_date": quote.normalized_date,
+            "lower_limit_price": quote.lower_limit_price,
+            "upper_limit_price": quote.upper_limit_price,
             "timestamp": quote.timestamp,
             "update_time": quote.update_time,
             "age_seconds": age,
@@ -2272,8 +2284,8 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
         if native_price_type == td.THOST_FTDC_OPT_LimitPrice and not price_in_bounds(
             price,
             tick=self.get_tick_size(symbol),
-            lower=quote.extra["lower_limit_price"],
-            upper=quote.extra["upper_limit_price"],
+            lower=quote.lower_limit_price,
+            upper=quote.upper_limit_price,
         ):
             raise ValueError(f"限价 {price} 不符合 tick 或涨跌停")
 
@@ -2353,7 +2365,6 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
             order_type=order_type.value,
             volume=volume,
             price=price,
-            channel_type=self.channel_type,
             status=OrderStatus.SUBMITTED,
             trading_day=self._trading_day,
             ctp_key=(self._front_id, self._session_id, ref, "", offset),
@@ -2519,34 +2530,26 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
             except (TypeError, ValueError):
                 price = 0.0
             offset = str(getattr(row, "CombOffsetFlag", key.get("offset_flag", "")) or "")
-            fields = rejected_order_update(
+            rejected = Order(
                 order_id=order_id,
                 symbol=symbol,
                 direction=direction_value,
                 order_type=order_type_value,
                 volume=volume,
                 price=price,
-                channel_type=self.channel_type,
-                offset_flag=offset,
-                error_id=error_id,
-                error_msg=error_msg,
-                source=source,
-                extra={
-                    "order_ref": key.get("order_ref", str(getattr(row, "OrderRef", "") or "")),
-                    "front_id": key.get("front_id", getattr(row, "FrontID", self._front_id)),
-                    "session_id": key.get("session_id", getattr(row, "SessionID", self._session_id)),
-                    "exchange_id": key.get("exchange_id", str(getattr(row, "ExchangeID", "") or "")),
-                    "order_sys_id": key.get("order_sys_id", ""),
-                },
+                status=OrderStatus.REJECTED,
+                trading_day=self._trading_day,
+                offset=OFFSETS.get(offset, ""),
+                exchange_id=key.get("exchange_id", str(getattr(row, "ExchangeID", "") or "")),
+                ctp_key=(
+                    int(key.get("front_id", getattr(row, "FrontID", self._front_id))),
+                    int(key.get("session_id", getattr(row, "SessionID", self._session_id))),
+                    key.get("order_ref", str(getattr(row, "OrderRef", "") or "")),
+                    key.get("order_sys_id", ""),
+                    offset,
+                ),
+                raw=encode_fields({"error_id": error_id, "error_msg": error_msg, "reject_source": source}),
             )
-            fields["ctp_key"] = (
-                int(fields.pop("front_id")),
-                int(fields.pop("session_id")),
-                fields.pop("order_ref"),
-                fields.pop("order_sys_id"),
-                offset,
-            )
-            rejected = Order(**fields, trading_day=self._trading_day, offset=OFFSETS.get(offset, ""))
             self.logger.error(f"报单拒绝已关联订单 {order_id}: ErrorID={error_id}, {error_msg}, source={source}")
             if not self.account_orders.apply(rejected):
                 return
@@ -2782,7 +2785,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
             if q.symbol not in self._subscriptions:
                 return
             q = self._normalize_quote_time(q)
-            quote_day = q.extra["trading_day"]
+            quote_day = q.trading_day
             if quote_day != self._trading_day:
                 try:
                     rollover = quote_day.isdigit() and date.fromisoformat(quote_day) > date.fromisoformat(
@@ -2808,7 +2811,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
                             "会话交易日": self._trading_day,
                             "行情交易日": quote_day,
                             "触发合约": q.symbol,
-                            "交易所": q.extra["exchange_id"],
+                            "交易所": q.exchange_id,
                             "行情时间": q.update_time,
                         },
                     ),
@@ -2860,7 +2863,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
         if calendar is None:
             calendar = self._quote_calendar
             calendar_id = CHINA_CALENDAR_ID
-        native_day = quote.extra["trading_day"]
+        native_day = quote.trading_day
         trading_day = resolve_quote_trading_day(
             quote.update_time, native_day, sessions, lambda day: calendar.is_open(calendar_id, day)
         )
@@ -2881,7 +2884,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
             self._quote_time_logged.add(key)
             self.logger.info(
                 f"CTP 行情时间: symbol={quote.symbol} status={status} reason={reason} "
-                f"original={quote.extra.get('event_date')} normalized={value}"
+                f"original={quote.event_date} normalized={value}"
             )
 
         return quote

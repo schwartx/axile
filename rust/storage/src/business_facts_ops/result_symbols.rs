@@ -136,7 +136,12 @@ fn encode_object(
         );
     }
     if let Some(payload) = object {
-        let (columns, evidence) = store_columns(payload, specs, child_keys).map_err(facts_error)?;
+        let (columns, evidence) = if specs == TICK_FIELDS {
+            super::encode::store_facts(payload, specs, child_keys, super::encode::TICK_FACTS)
+        } else {
+            store_columns(payload, specs, child_keys)
+        }
+        .map_err(facts_error)?;
         row.extend(columns);
         row.insert("node_kind".into(), json!("object"));
         row.insert("invalid_value".into(), Value::Null);

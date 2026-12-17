@@ -222,21 +222,20 @@ impl Resident {
             return Ok(Some(false));
         }
         if !crate::activity::valid_fill(&row.1) {
-            self.account.invalidate();
-            if self.account.trades.contains_key(&row.0) {
-                return Ok(Some(false));
+            let changed = !self.account.trades.contains_key(&row.0)
+                && self.session.activity.trade(row.clone(), false, None);
+            if changed || !self.account.invalid {
+                self.account.invalidate();
             }
-            let version = self.session.activity.version;
-            self.observe_trade(row.clone(), false)?;
-            return Ok(Some(self.session.activity.version != version));
+            return Ok(Some(changed));
         }
         Ok(None)
     }
 
     pub fn wallet_trade(&mut self, mut row: TradeRow, asset: String) -> LedgerResult<Option<bool>> {
-        let direction = row.2 .2.as_str();
-        let position = row.2 .4.as_str();
-        let Some(time) = row.2 .5.filter(|t| *t != 0) else {
+        let direction = row.2.direction.as_str();
+        let position = row.2.position_side.as_str();
+        let Some(time) = row.2.timestamp.filter(|t| *t != 0) else {
             return Ok(None);
         };
         if !matches!(direction, crate::activity::BUY | crate::activity::SELL)
@@ -735,7 +734,7 @@ impl Resident {
     }
 
     pub fn observe_order(&mut self, row: OrderRow) -> LedgerResult<()> {
-        let (key, fields, extra) = row;
+        let (key, fields, info, raw) = row;
         // 历史查询不允许覆盖柜台实时回报。
         if let Some(entity) = self.session.reference(&key) {
             self.session.activity.observe(key, entity);
@@ -749,7 +748,7 @@ impl Resident {
             {
                 return Ok(());
             }
-            let next = Order::merge(Some(&old), fields, extra);
+            let next = Order::merge(Some(&old), fields, info, raw);
             old.update(next);
         }
         activity.observe(key, entity);
@@ -759,7 +758,8 @@ impl Resident {
     pub fn observe_trade(&mut self, mut row: TradeRow, historical: bool) -> LedgerResult<()> {
         row.0 .3 = row.0 .3.trim().to_owned();
         let booked = self.account.trades.get(&row.0).cloned();
-        self.session.activity.trade(row, historical, booked)
+        self.session.activity.trade(row, historical, booked);
+        Ok(())
     }
 
     pub fn order_trades(&self, key: Key) -> Vec<TradeRow> {

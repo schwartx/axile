@@ -96,7 +96,7 @@ class ExecutionEngine(ExecutionVenue):
             if quote.timestamp <= 0 or not isfinite(quote.last_price) or quote.last_price <= 0:
                 continue
             references[symbol] = {"price": quote.last_price, "timestamp": quote.timestamp}
-        return output.with_extra(replay_reference_quotes=references) if references else output
+        return output.with_context(replay_reference_quotes=references) if references else output
 
     prechecked = False
 
@@ -108,15 +108,9 @@ class ExecutionEngine(ExecutionVenue):
         self._sizing.clear()
         self._planning_quotes: dict[str, PriceData] = {}
         self._snapshot = self._owner.initial_account_assets(standard_input)
-        self._previous = cast("list[ObjectDict]", standard_input.extra.get("pending_order_terminals", []))
-        clearing = standard_input.extra.get("close_all_positions") is True
-        pending = standard_input.extra.get("pending_positions", {})
-        if not isinstance(pending, dict) or any(
-            not isinstance(s, str) or not isinstance(v, (int, float)) or isinstance(v, bool) or not isfinite(v)
-            for s, v in pending.items()
-        ):
-            raise ValueError("待核对持仓证据无效")
-        self._owner.ledger.begin_recovery(pending)
+        self._previous = standard_input.pending_order_terminals
+        clearing = standard_input.close_all_positions
+        self._owner.ledger.begin_recovery(standard_input.pending_positions)
         self.wake_event = self._runtime.wake_event
         self.parallel = self._owner._max_parallel_symbol_workers()
         scopes = []
@@ -129,7 +123,7 @@ class ExecutionEngine(ExecutionVenue):
         targets = (
             list(standard_input.curr_target.items()),
             list(standard_input.last_target),
-            set(cast("list[str]", standard_input.extra.get("portfolio_closed_symbols", []))),
+            set(standard_input.portfolio_closed_symbols),
             set(standard_input.forbidden_symbols),
             set(standard_input.risk_symbols),
             scopes,
@@ -270,8 +264,8 @@ class ExecutionEngine(ExecutionVenue):
                 "symbol": symbol,
                 "algorithm": name,
             }
-            if "gm_session" in context:
-                rule["gm_session"] = context["gm_session"]
+            if (session_context := self._input.gm_session) is not None:
+                rule["gm_session"] = session_context
             self.audit[symbol] = context
             tick = self.owner.get_tick_size(symbol)
             params = self._input.get_resolved_symbol_algorithm(symbol).get("params")
@@ -466,8 +460,8 @@ class ExecutionEngine(ExecutionVenue):
         algorithm_name: str,
     ) -> AuditContext | None:
         """构造单品种执行会话的审计上下文."""
-        audit = standard_input.extra.get("audit")
-        if not isinstance(audit, dict):
+        audit = standard_input.audit
+        if audit is None:
             return None
 
         symbol_audit = _coerce_object_dict(audit)

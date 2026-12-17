@@ -21,16 +21,16 @@ pub type FeeRow = (
     (Option<f64>, Option<f64>, Option<f64>, Option<f64>),
     (Option<f64>, Option<f64>, Option<f64>, Option<f64>),
 );
-pub type CashUpdate = (
+pub type CashUpdate<R = crate::RawPayload> = (
     (String, f64),
-    String,
+    R,
     String,
     Option<f64>,
     Option<String>,
     Option<(Option<f64>, Option<f64>)>,
 );
 pub type Funds = (
-    String,
+    crate::RawPayload,
     String,
     String,
     Option<f64>,
@@ -67,7 +67,7 @@ pub type Detail = (
     f64,
     Option<f64>,
     Option<f64>,
-    String,
+    crate::RawPayload,
     Option<f64>,
     Option<String>,
     PositionFacts,
@@ -109,7 +109,7 @@ impl Basis {
     ) {
         self.header.4 = stamp;
         let funds = &mut self.header.6;
-        funds.0 = raw;
+        funds.0.refresh(raw);
         funds.2 = day;
         funds.3 = commission;
         funds.4 = currency;

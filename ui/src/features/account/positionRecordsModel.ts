@@ -12,11 +12,11 @@ export function recordObject(value: unknown): Attributes {
 const parsedPositions = new WeakMap<Position, Attributes>()
 
 export function positionEvidence(position: Position): Attributes {
-  const extra = recordObject(position.extra)
-  if (typeof extra.raw !== 'string') return extra
   const cached = parsedPositions.get(position)
   if (cached) return cached
-  const evidence = channelFields(extra.raw)
+  const extra = recordObject(position.extra)
+  const raw = position.raw ?? extra.raw
+  const evidence = typeof raw === 'string' ? channelFields(raw) : extra
   parsedPositions.set(position, evidence)
   return evidence
 }
@@ -28,7 +28,7 @@ export function positionAttributes(position: Position): Attributes {
   if (position.position_price !== undefined) return position
   // 旧快照的均价可能来自估算。只有钱包明确记录的开仓价可回填。
   if ((position.quote_asset || evidence.quote_asset) && position.avg_price != null) {
-    evidence.open_price = position.avg_price
+    return { ...evidence, open_price: position.avg_price }
   }
   return evidence
 }
@@ -91,7 +91,7 @@ export function positionColumns(channel?: string, positions: Position[] = []): P
 export function positionColumnText(position: Position, column: PositionColumn, channel?: string): string {
   const attrs = positionAttributes(position)
   if (column.key === 'today_yesterday') {
-    const extra = recordObject(position.extra)
+    const extra = positionEvidence(position)
     const today = positionNumber(position.today_volume) ?? positionNumber(attrs.today_volume)
     const yesterday = position.today_volume != null && today != null && position.volume != null
       ? position.volume - today
@@ -100,7 +100,7 @@ export function positionColumnText(position: Position, column: PositionColumn, c
   }
   const raw = channel === 'ctp' && column.key === 'frozen' && attrs.frozen == null ? attrs[positionDirection(position) === '多头' ? 'short_frozen' : 'long_frozen'] : attrs[column.key]
   const value = column.quantity ? positionText(raw) : positionDecimalText(raw)
-  const unit = positionCurrencyUnit(column.money ? attrs.margin_asset : position.quote_asset ?? recordObject(position.extra).quote_asset)
+  const unit = positionCurrencyUnit(column.money ? attrs.margin_asset : position.quote_asset ?? positionEvidence(position).quote_asset)
   return !columns[channel ?? ''] && (column.pnl || column.money) && value !== '—' && unit ? `${value} ${unit}` : value
 }
 

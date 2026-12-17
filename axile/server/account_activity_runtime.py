@@ -28,6 +28,8 @@ def _trade(trade: Trade) -> dict[str, Any]:
         "hedge_flag": trade.hedge_flag or None,
         "order_sys_id": trade.order_sys_id or None,
         "client_order_id": trade.client_order_id or None,
+        "exchange_order_id": trade.exchange_order_id or None,
+        "native_symbol": trade.native_symbol or None,
         "commission": trade.commission,
         "commission_asset": trade.commission_asset or None,
         "position_side": trade.position_side or None,

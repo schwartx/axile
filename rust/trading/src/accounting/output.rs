@@ -3,9 +3,18 @@ use super::{
     assets::PyAssets,
     copy_fields,
     facts::{snapshot, PyOrder, PyTrade},
+    optional_fields,
     request::PyInput,
 };
 use pyo3::{prelude::*, types::PyDict};
+use std::collections::HashMap;
+
+#[derive(Clone, FromPyObject, IntoPyObject)]
+#[pyo3(from_item_all)]
+struct ReferenceQuote {
+    price: f64,
+    timestamp: i64,
+}
 
 #[pyclass(
     frozen,
@@ -31,7 +40,10 @@ pub(super) struct PyOutput {
     channel_type: String,
     #[pyo3(get)]
     success: bool,
-    extra: Py<PyDict>,
+    #[pyo3(get)]
+    replay_reference_quotes: Option<HashMap<String, ReferenceQuote>>,
+    server_notification_context: Option<Py<PyDict>>,
+    worker_error: Option<Py<PyDict>>,
 }
 
 impl PyOutput {
@@ -58,10 +70,12 @@ impl PyOutput {
     }
 }
 
-snapshot! { PyOutput {} [account_assets,memory,inputs,symbol_results,status,error,reason_code,outcome,outcome_reason,execution_time,channel_type,success,extra]
+snapshot! { PyOutput {} [account_assets,memory,inputs,symbol_results,status,error,reason_code,outcome,outcome_reason,execution_time,channel_type,success,
+    replay_reference_quotes, server_notification_context, worker_error]
     #[new]
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature=(*,account_assets,status,channel_type,memory=None,inputs=None,symbol_results=None,error=None,reason_code=None,outcome=None,outcome_reason=None,execution_time=0.,success=true,extra=None))]
+    #[pyo3(signature=(*,account_assets,status,channel_type,memory=None,inputs=None,symbol_results=None,error=None,reason_code=None,outcome=None,outcome_reason=None,execution_time=0.,success=true,
+        replay_reference_quotes=None, server_notification_context=None, worker_error=None))]
     fn new(
         py: Python<'_>,
         account_assets: Py<PyAssets>,
@@ -76,7 +90,9 @@ snapshot! { PyOutput {} [account_assets,memory,inputs,symbol_results,status,erro
         mut outcome_reason: Option<String>,
         execution_time: f64,
         success: bool,
-        extra: Option<&Bound<'_, PyDict>>,
+        replay_reference_quotes: Option<HashMap<String, ReferenceQuote>>,
+        server_notification_context: Option<&Bound<'_, PyDict>>,
+        worker_error: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
         // 传输中的 success 只作展示，恢复时以实际状态为准。
         let _ = success;
@@ -130,10 +146,6 @@ snapshot! { PyOutput {} [account_assets,memory,inputs,symbol_results,status,erro
                 .flatten()
                 .filter(|s| !s.is_empty() && !(traded && *s == closed));
         }
-        let extra = copy_fields(py, extra)?;
-        if !extra.bind(py).contains("channel_type")? {
-            extra.bind(py).set_item("channel_type", &channel_type)?;
-        }
         Ok(Self {
             account_assets,
             inputs,
@@ -147,7 +159,9 @@ snapshot! { PyOutput {} [account_assets,memory,inputs,symbol_results,status,erro
             execution_time,
             channel_type,
             success,
-            extra,
+            replay_reference_quotes,
+            server_notification_context: optional_fields(py, server_notification_context)?,
+            worker_error: optional_fields(py, worker_error)?,
         })
     }
     #[getter]
@@ -175,11 +189,16 @@ snapshot! { PyOutput {} [account_assets,memory,inputs,symbol_results,status,erro
         copy_fields(py, Some(self.symbol_results.bind(py)))
     }
     #[getter]
-    fn extra(&self, py: Python<'_>) -> PyResult<Py<PyDict>> {
-        copy_fields(py, Some(self.extra.bind(py)))
+    fn worker_error(&self, py: Python<'_>) -> PyResult<Option<Py<PyDict>>> {
+        optional_fields(py, self.worker_error.as_ref().map(|v| v.bind(py)))
     }
-    #[pyo3(signature=(**fields))]
-    fn with_extra(&self, py: Python<'_>, fields: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
+    #[getter]
+    fn server_notification_context(&self, py: Python<'_>) -> PyResult<Option<Py<PyDict>>> {
+        optional_fields(py, self.server_notification_context.as_ref().map(|v| v.bind(py)))
+    }
+    #[pyo3(signature=(*, replay_reference_quotes=None, server_notification_context=None))]
+    fn with_context(&self, py: Python<'_>, replay_reference_quotes: Option<HashMap<String, ReferenceQuote>>,
+        server_notification_context: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
         Ok(Self {
             account_assets: self.account_assets.clone_ref(py),
             inputs: self.inputs(py),
@@ -193,7 +212,10 @@ snapshot! { PyOutput {} [account_assets,memory,inputs,symbol_results,status,erro
             execution_time: self.execution_time,
             channel_type: self.channel_type.clone(),
             success: self.success,
-            extra: super::updated_extra(py, &self.extra, fields)?,
+            replay_reference_quotes: replay_reference_quotes.or_else(|| self.replay_reference_quotes.clone()),
+            server_notification_context: optional_fields(py, server_notification_context)?
+                .or_else(|| self.server_notification_context.as_ref().map(|v| v.clone_ref(py))),
+            worker_error: self.worker_error.as_ref().map(|v| v.clone_ref(py)),
         })
     }
     #[getter]

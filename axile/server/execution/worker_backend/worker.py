@@ -393,7 +393,7 @@ def _handle_execute_trade(
         cast(dict[str, object], request.payload["standard_input"]),
         channel_type=account.trade_channel,
     )
-    audit_context = cast(dict[str, object], cast(dict[str, object], standard_input.extra).get("audit", {}))
+    audit_context = standard_input.audit or {}
     algorithm_name = resolve_execution_algorithm_name(account, ExecutionKind.REBALANCE)
     trigger_source = cast(str, request.payload["trigger_source"])
     audit_input = cast(dict[str, object], request.payload["audit_input"])
@@ -505,10 +505,7 @@ def _handle_empty_positions(
     account = from_payload(AccountSnapshot, request.account_payload)
     empty_kwargs = cast(dict[str, object], request.payload["empty_kwargs"])
     resolved_algorithm = cast(dict[str, object], empty_kwargs["algorithm"])
-    audit_context = cast(
-        dict[str, object],
-        cast(dict[str, object], cast(dict[str, object], empty_kwargs["extra"])["audit"]),
-    )
+    audit_context = cast(dict[str, object], empty_kwargs["audit"])
     algorithm_name = str(resolved_algorithm.get("method", "SINGLE-MAKER"))
     audit_input = cast(dict[str, object], request.payload["audit_input"])
     notification_snapshot = cast("dict[str, object] | None", request.payload.get("notification_snapshot"))

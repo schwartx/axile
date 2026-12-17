@@ -511,7 +511,7 @@ function buildTargetChange(artifacts: ExecutionArtifact[]): TargetChange | null 
     strategy: strategy ? asNum(strategy[symbol]) : null,
   }))
   const algo = asDict(stdInput?.algorithm)
-  const selection = asDict(asDict(stdInput?.extra)?.algorithm_selection)
+  const selection = asDict(stdInput?.algorithm_selection)
   const start = asStr(selection?.start), end = asStr(selection?.end)
   const forbidden = Array.isArray(stdInput?.forbidden_symbols) ? (stdInput.forbidden_symbols as string[]) : []
   const risk = Array.isArray(stdInput?.risk_symbols) ? (stdInput.risk_symbols as string[]) : []

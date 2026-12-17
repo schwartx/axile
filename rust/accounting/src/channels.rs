@@ -14,10 +14,10 @@ pub type WalletSnapshot = (
     HashMap<String, crate::assets::Index>,
     Option<f64>,
 );
-pub type WalletFunds = (f64, f64, (String, f64), String, Option<u64>);
+pub type WalletFunds<R = crate::RawPayload> = (f64, f64, (String, f64), R, Option<u64>);
 pub type BalanceUpdate = (String, f64);
 // 原生持仓、浮盈、持仓更新时间、名义金额、展示字段。
-pub type WalletDetail = (WalletRow, f64, Option<i64>, f64, String);
+pub type WalletDetail<R = crate::RawPayload> = (WalletRow, f64, Option<i64>, f64, R);
 
 #[derive(Default)]
 pub struct Channels {
@@ -104,7 +104,7 @@ impl Resident {
         key: &crate::resident::Key,
     ) -> Option<(crate::activity::CtpKey, String)> {
         let order = self.session.get(key)?;
-        Some((order.extra.5.clone()?, order.extra.3.clone()))
+        Some((order.info.ctp_key.clone()?, order.info.exchange_id.clone()))
     }
     pub fn stock_tick(&mut self, symbol: String, price: f64, timestamp: f64, stamp: String) {
         if price.is_finite()
@@ -387,12 +387,12 @@ pub fn side(
     row: &crate::activity::TradeRow,
     cash_stock: bool,
 ) -> Option<(bool, bool, Option<f64>)> {
-    let buy = match row.2 .2.as_str() {
+    let buy = match row.2.direction.as_str() {
         crate::activity::BUY => true,
         crate::activity::SELL => false,
         _ => return None,
     };
-    let offset = row.2 .3.as_str();
+    let offset = row.2.offset.as_str();
     if cash_stock
         && (row.0 .3.starts_with("gm-fallback:") || offset != if buy { "OPEN" } else { "CLOSE" })
     {
@@ -467,7 +467,7 @@ impl Turnover {
         let mut fills = Vec::with_capacity(rows.len());
         for row in rows {
             let fill = confirmed(row, false).ok()?;
-            let ((key, fields, _), (long, open)) = &fill;
+            let ((key, fields, ..), (long, open)) = &fill;
             if key.2.is_empty() {
                 return None;
             }

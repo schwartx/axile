@@ -23,14 +23,88 @@ fn valid(bids: &Levels, asks: &Levels) -> bool {
     valid_side(bids, true) && valid_side(asks, false) && bids[0].0 <= asks[0].0
 }
 
-#[pyclass(frozen, name = "PriceData", module = "axile.server._native._trading")]
+// 信号跟随使用的标记价与可选资金费。行情不保留任何 SDK 对象。
+type MarkEvent = (i64, f64, Option<f64>);
+
+#[derive(Clone, PartialEq)]
+#[pyclass(
+    frozen,
+    skip_from_py_object,
+    name = "PriceData",
+    module = "axile.server._native._trading"
+)]
 pub(super) struct PyPrice {
     row: Arc<(String, f64, Levels, Levels, f64, f64)>,
     #[pyo3(get)]
     timestamp: i64,
     #[pyo3(get)]
     update_time: String,
-    extra: Py<PyDict>,
+    #[pyo3(get)]
+    volume_known: bool,
+    #[pyo3(get)]
+    volume_is_cumulative: bool,
+    #[pyo3(get)]
+    source: String,
+    #[pyo3(get)]
+    time_basis: String,
+    #[pyo3(get)]
+    native_symbol: String,
+    #[pyo3(get)]
+    exchange_id: String,
+    #[pyo3(get)]
+    trading_day: String,
+    #[pyo3(get)]
+    received_at: f64,
+    #[pyo3(get)]
+    lower_limit_price: f64,
+    #[pyo3(get)]
+    upper_limit_price: f64,
+    #[pyo3(get)]
+    pre_settlement_price: Option<f64>,
+    #[pyo3(get)]
+    volume_multiple: Option<f64>,
+    #[pyo3(get)]
+    price_tick: Option<f64>,
+    #[pyo3(get)]
+    valuation_reference: bool,
+    #[pyo3(get)]
+    valuation_source: Option<String>,
+    #[pyo3(get)]
+    event_date: String,
+    #[pyo3(get)]
+    event_clock: String,
+    #[pyo3(get)]
+    event_millisec: i64,
+    #[pyo3(get)]
+    event_time_source: String,
+    #[pyo3(get)]
+    event_time_status: String,
+    #[pyo3(get)]
+    event_time_reason: String,
+    #[pyo3(get)]
+    raw_trading_day: String,
+    #[pyo3(get)]
+    normalized_date: String,
+    #[pyo3(get)]
+    price_basis: String,
+    #[pyo3(get)]
+    last_trade_price: Option<f64>,
+    #[pyo3(get)]
+    mark_price: Option<f64>,
+    #[pyo3(get)]
+    usdc_usdt: Option<f64>,
+    #[pyo3(get)]
+    follow_events: Option<Vec<MarkEvent>>,
+    #[pyo3(get)]
+    sim_time_us: Option<i64>,
+    #[pyo3(get)]
+    sim_seq: Option<i64>,
+    #[pyo3(get)]
+    valid_until_us: Option<i64>,
+    #[pyo3(get)]
+    field_quality: Option<std::collections::HashMap<String, String>>,
+    #[pyo3(get)]
+    error: Option<String>,
 }
 
 snapshot! { PyPrice {
@@ -40,12 +114,26 @@ snapshot! { PyPrice {
     asks: Levels = (3),
     volume: f64 = (4),
     turnover: f64 = (5),
-} [timestamp, update_time, extra]
+} [timestamp, update_time, volume_known, volume_is_cumulative, source,
+    time_basis, native_symbol, exchange_id, trading_day, received_at,
+    lower_limit_price, upper_limit_price, pre_settlement_price, volume_multiple, price_tick,
+    valuation_reference, valuation_source, event_date, event_clock, event_millisec,
+    event_time_source, event_time_status, event_time_reason, raw_trading_day, normalized_date,
+    price_basis, last_trade_price, mark_price, usdc_usdt, follow_events,
+    sim_time_us, sim_seq, valid_until_us, field_quality, error]
     #[new]
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature=(*, symbol, last_price, bids, asks, volume, timestamp, update_time, turnover=0., extra=None))]
+    #[pyo3(signature=(*, symbol, last_price, bids, asks, volume, timestamp, update_time, turnover=0.,
+        volume_known=true, volume_is_cumulative=false, source="", time_basis="",
+        native_symbol="", exchange_id="", trading_day="", received_at=0.,
+        lower_limit_price=0., upper_limit_price=0., pre_settlement_price=None, volume_multiple=None,
+        price_tick=None, valuation_reference=false, valuation_source=None, event_date="",
+        event_clock="", event_millisec=0, event_time_source="", event_time_status="",
+        event_time_reason="", raw_trading_day="", normalized_date="", price_basis="",
+        last_trade_price=None, mark_price=None, usdc_usdt=None, follow_events=None,
+        sim_time_us=None, sim_seq=None, valid_until_us=None, field_quality=None,
+        error=None))]
     fn new(
-        py: Python<'_>,
         symbol: String,
         last_price: f64,
         bids: Levels,
@@ -54,58 +142,136 @@ snapshot! { PyPrice {
         timestamp: i64,
         update_time: String,
         turnover: f64,
-        extra: Option<&Bound<'_, PyDict>>,
-    ) -> PyResult<Self> {
-        Ok(Self {
+        volume_known: bool,
+        volume_is_cumulative: bool,
+        source: &str,
+        time_basis: &str,
+        native_symbol: &str,
+        exchange_id: &str,
+        trading_day: &str,
+        received_at: f64,
+        lower_limit_price: f64,
+        upper_limit_price: f64,
+        pre_settlement_price: Option<f64>,
+        volume_multiple: Option<f64>,
+        price_tick: Option<f64>,
+        valuation_reference: bool,
+        valuation_source: Option<String>,
+        event_date: &str,
+        event_clock: &str,
+        event_millisec: i64,
+        event_time_source: &str,
+        event_time_status: &str,
+        event_time_reason: &str,
+        raw_trading_day: &str,
+        normalized_date: &str,
+        price_basis: &str,
+        last_trade_price: Option<f64>,
+        mark_price: Option<f64>,
+        usdc_usdt: Option<f64>,
+        follow_events: Option<Vec<MarkEvent>>,
+        sim_time_us: Option<i64>,
+        sim_seq: Option<i64>,
+        valid_until_us: Option<i64>,
+        field_quality: Option<std::collections::HashMap<String, String>>,
+        error: Option<String>,
+    ) -> Self {
+        Self {
             row: Arc::new((symbol, last_price, bids, asks, volume, turnover)),
             timestamp,
             update_time,
-            extra: super::copy_fields(py, extra)?,
-        })
+            volume_known,
+            volume_is_cumulative,
+            source: source.into(),
+            time_basis: time_basis.into(),
+            native_symbol: native_symbol.into(),
+            exchange_id: exchange_id.into(),
+            trading_day: trading_day.into(),
+            received_at,
+            lower_limit_price,
+            upper_limit_price,
+            pre_settlement_price,
+            volume_multiple,
+            price_tick,
+            valuation_reference,
+            valuation_source,
+            event_date: event_date.into(),
+            event_clock: event_clock.into(),
+            event_millisec,
+            event_time_source: event_time_source.into(),
+            event_time_status: event_time_status.into(),
+            event_time_reason: event_time_reason.into(),
+            raw_trading_day: raw_trading_day.into(),
+            normalized_date: normalized_date.into(),
+            price_basis: price_basis.into(),
+            last_trade_price,
+            mark_price,
+            usdc_usdt,
+            follow_events,
+            sim_time_us,
+            sim_seq,
+            valid_until_us,
+            field_quality,
+            error,
+        }
     }
-    #[getter]
-    fn extra(&self, py: Python<'_>) -> PyResult<Py<PyDict>> {
-        super::copy_fields(py, Some(self.extra.bind(py)))
-    }
-    #[pyo3(signature=(*,timestamp=None,update_time=None,**fields))]
+
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature=(*,
+        timestamp=None, update_time=None, volume_known=None, source=None,
+        time_basis=None, exchange_id=None, trading_day=None, received_at=None,
+        lower_limit_price=None, upper_limit_price=None, pre_settlement_price=None, volume_multiple=None,
+        price_tick=None, valuation_reference=None, valuation_source=None, event_time_status=None,
+        event_time_reason=None, raw_trading_day=None, normalized_date=None))]
     fn updated(
         &self,
-        py: Python<'_>,
         timestamp: Option<i64>,
         update_time: Option<String>,
-        fields: Option<&Bound<'_, PyDict>>,
-    ) -> PyResult<Self> {
-        let extra = if let Some(fields) = fields {
-            let d = self.extra.bind(py).copy()?;
-            for (key, value) in super::copy_fields(py, Some(fields))?.bind(py).iter() {
-                d.set_item(key, value)?;
-            }
-            d.unbind()
-        } else {
-            self.extra.clone_ref(py)
-        };
-        Ok(Self {
-            row: self.row.clone(),
+        volume_known: Option<bool>,
+        source: Option<String>,
+        time_basis: Option<String>,
+        exchange_id: Option<String>,
+        trading_day: Option<String>,
+        received_at: Option<f64>,
+        lower_limit_price: Option<f64>,
+        upper_limit_price: Option<f64>,
+        pre_settlement_price: Option<f64>,
+        volume_multiple: Option<f64>,
+        price_tick: Option<f64>,
+        valuation_reference: Option<bool>,
+        valuation_source: Option<String>,
+        event_time_status: Option<String>,
+        event_time_reason: Option<String>,
+        raw_trading_day: Option<String>,
+        normalized_date: Option<String>,
+    ) -> Self {
+        Self {
             timestamp: timestamp.unwrap_or(self.timestamp),
             update_time: update_time.unwrap_or_else(|| self.update_time.clone()),
-            extra,
-        })
+            volume_known: volume_known.unwrap_or(self.volume_known),
+            source: source.unwrap_or_else(|| self.source.clone()),
+            time_basis: time_basis.unwrap_or_else(|| self.time_basis.clone()),
+            exchange_id: exchange_id.unwrap_or_else(|| self.exchange_id.clone()),
+            trading_day: trading_day.unwrap_or_else(|| self.trading_day.clone()),
+            received_at: received_at.unwrap_or(self.received_at),
+            lower_limit_price: lower_limit_price.unwrap_or(self.lower_limit_price),
+            upper_limit_price: upper_limit_price.unwrap_or(self.upper_limit_price),
+            pre_settlement_price: pre_settlement_price.or(self.pre_settlement_price),
+            volume_multiple: volume_multiple.or(self.volume_multiple),
+            price_tick: price_tick.or(self.price_tick),
+            valuation_reference: valuation_reference.unwrap_or(self.valuation_reference),
+            valuation_source: valuation_source.or_else(|| self.valuation_source.clone()),
+            event_time_status: event_time_status.unwrap_or_else(|| self.event_time_status.clone()),
+            event_time_reason: event_time_reason.unwrap_or_else(|| self.event_time_reason.clone()),
+            raw_trading_day: raw_trading_day.unwrap_or_else(|| self.raw_trading_day.clone()),
+            normalized_date: normalized_date.unwrap_or_else(|| self.normalized_date.clone()),
+            ..self.clone()
+        }
     }
+
     #[getter]
-    fn volume_is_cumulative(&self, py: Python<'_>) -> PyResult<bool> {
-        self.extra
-            .bind(py)
-            .get_item("volume_semantics")?
-            .map_or(Ok(false), |v| v.eq("cumulative"))
-    }
-    #[getter]
-    fn known_volume(&self, py: Python<'_>) -> PyResult<Option<f64>> {
-        let known = self
-            .extra
-            .bind(py)
-            .get_item("volume_known")?
-            .map_or(Ok(true), |v| v.is_truthy())?;
-        Ok(known.then_some(self.row.4))
+    fn known_volume(&self) -> Option<f64> {
+        self.volume_known.then_some(self.row.4)
     }
     #[staticmethod]
     fn valid_book(bids: Levels, asks: Levels) -> bool {
@@ -149,11 +315,8 @@ snapshot! { PyPrice {
         }
         Ok(())
     }
-    fn __eq__(&self, py: Python<'_>, other: &Self) -> PyResult<bool> {
-        Ok(self.row == other.row
-            && self.timestamp == other.timestamp
-            && self.update_time == other.update_time
-            && self.extra.bind(py).eq(other.extra.bind(py))?)
+    fn __eq__(&self, other: &Self) -> bool {
+        self == other
     }
     fn __repr__(&self) -> String {
         format!(

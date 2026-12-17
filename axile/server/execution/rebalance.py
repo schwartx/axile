@@ -13,7 +13,7 @@ import loguru
 
 from axile.channels.gm_sessions import SHANGHAI, gm_session_context
 from axile.common.gm_symbols import normalize_gm_standard_input
-from axile.common.serialization import copy_data, from_payload, to_payload
+from axile.common.serialization import from_payload, to_payload
 from axile.common.trade_channel import TradeChannel
 from axile.domain.execution import ExecutionKind
 from axile.executor.algorithms.exceptions import execution_error_message
@@ -244,6 +244,10 @@ def _build_rebalance_standard_input(
     curr_target: dict[str, float],
     execution_id: str | None,
     trigger_source: str,
+    recovery: dict[str, object],
+    portfolio_closed_symbols: list[str] | None,
+    require_portfolio_positions: bool,
+    server_notification: bool,
     gm_session: dict[str, Any] | None = None,
     target_mode: TargetMode = "weight",
 ) -> StandardInput:
@@ -267,6 +271,11 @@ def _build_rebalance_standard_input(
         传递给执行器的统一标准输入。
     """
     feishu_key = account.feishu_key if account.feishu_key and len(account.feishu_key) else None
+    if account.trade_channel == TradeChannel("gm") and gm_session is None and trigger_source == "scheduler":
+        from axile.channels.gm_sessions import GMSessionSettings
+
+        sessions = GMSessionSettings.from_channel_options(account.channel_options) or GMSessionSettings()
+        gm_session = gm_session_context(to_payload(sessions), clock_now(tz=SHANGHAI))
     standard_input = StandardInput.from_dict(
         {
             "curr_target": curr_target,
@@ -279,7 +288,7 @@ def _build_rebalance_standard_input(
             "forbidden_symbols": account.forbidden_symbols,
             "risk_symbols": account.risk_symbols,
             "feishu_key": feishu_key,
-            "execution_notification_code": account.execution_notification_code,
+            "execution_notification_code": None if server_notification else account.execution_notification_code,
             "feishu_account": {
                 "id": account.id,
                 "name": account.name,
@@ -294,25 +303,22 @@ def _build_rebalance_standard_input(
             },
             "execution_timeout": account.execution_timeout,
             "channel_type": str(account.trade_channel),
-            "extra": {
-                "audit": {
-                    "execution_id": execution_id,
-                    "account_id": account.id,
-                    "channel": str(account.trade_channel),
-                    "algorithm": resolve_execution_algorithm_name(account, ExecutionKind.REBALANCE),
-                    "trigger_source": trigger_source,
-                    "execution_kind": "rebalance",
-                },
+            **recovery,
+            "require_portfolio_positions": require_portfolio_positions,
+            "portfolio_closed_symbols": portfolio_closed_symbols,
+            "server_notification": server_notification,
+            "gm_session": gm_session,
+            "audit": {
+                "execution_id": execution_id,
+                "account_id": account.id,
+                "channel": str(account.trade_channel),
+                "algorithm": resolve_execution_algorithm_name(account, ExecutionKind.REBALANCE),
+                "trigger_source": trigger_source,
+                "execution_kind": "rebalance",
             },
         }
     )
     if account.trade_channel == TradeChannel("gm"):
-        if gm_session is not None or trigger_source == "scheduler":
-            from axile.channels.gm_sessions import GMSessionSettings
-
-            sessions = GMSessionSettings.from_channel_options(account.channel_options) or GMSessionSettings()
-            session = gm_session or gm_session_context(to_payload(sessions), clock_now(tz=SHANGHAI))
-            standard_input = standard_input.with_extra(audit={**standard_input.extra["audit"], "gm_session": session})
         return normalize_gm_standard_input(standard_input)
     return standard_input
 
@@ -408,9 +414,9 @@ async def _record_closed_session(
     account: AccountContext, standard: StandardInput, audit_input: dict[str, object], execution_id: str | None
 ) -> dict[str, Any] | None:
     """全休市时复用历史资产 ID，保留逐合约休市证据，不派发交易。"""
-    if str(account.trade_channel) != "ctp" or standard.extra.get("require_portfolio_positions"):
+    if str(account.trade_channel) != "ctp" or standard.require_portfolio_positions:
         return None
-    symbols = set(standard.curr_target) | set(cast("list[str]", standard.extra.get("portfolio_closed_symbols", [])))
+    symbols = set(standard.curr_target) | set(standard.portfolio_closed_symbols)
     now = clock_now(tz=SHANGHAI)
     if not symbols or not all(_outside_ctp_hours(symbol, now) for symbol in symbols):
         return None
@@ -502,24 +508,18 @@ async def trade(
         trigger_source=trigger_source,
         gm_session=gm_session,
         target_mode=target_mode,
+        recovery=await pending_recovery(account),
+        portfolio_closed_symbols=portfolio_closed_symbols,
+        require_portfolio_positions=portfolio_id is not None and bool(execution_id),
+        server_notification=is_supplement_step
+        or bool(execution_id and requires_notification_data(account.execution_notification_code)),
     )
-    extra = {
-        **standard_input.extra,
-        **({"portfolio_closed_symbols": portfolio_closed_symbols} if portfolio_closed_symbols else {}),
-        "algorithm_selection": algorithm_selection,
-        **({"require_portfolio_positions": True} if portfolio_id is not None and execution_id else {}),
-        **await pending_recovery(account),
-    }
-    if is_supplement_step or (execution_id and requires_notification_data(account.execution_notification_code)):
-        extra["server_notification"] = True
-        standard_input = copy_data(standard_input, update={"extra": extra, "execution_notification_code": None})
-    else:
-        standard_input = copy_data(standard_input, update={"extra": extra})
     long_leverage, short_leverage = resolve_account_leverages(account)
     standard_input_dict = standard_input.to_dict()
     # 历史目标供审计和通知对比，旧合约不参与渠道解析。
     record_input = {**standard_input_dict, "last_target": last_target}
     audit_input = sanitize_execution_input(record_input)
+    audit_input["algorithm_selection"] = algorithm_selection
     audit_input["strategy_target"] = dict(curr_target)
     audit_input["sizing_context"] = {
         "long_leverage": long_leverage,

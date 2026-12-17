@@ -57,18 +57,15 @@ fn copy_fields(py: Python<'_>, fields: Option<&Bound<'_, PyDict>>) -> PyResult<P
     py.import("copy")?
         .call_method1("deepcopy", (fields,))?
         .extract()
+        .map_err(Into::into)
 }
 
-fn updated_extra(
+// 嵌套插件与审计数据在快照边界隔离。未提供的字段不创建空字典。
+fn optional_fields(
     py: Python<'_>,
-    old: &Py<PyDict>,
     fields: Option<&Bound<'_, PyDict>>,
-) -> PyResult<Py<PyDict>> {
-    let extra = old.bind(py).copy()?;
-    if let Some(fields) = fields {
-        for (key, value) in copy_fields(py, Some(fields))?.bind(py).iter() {
-            extra.set_item(key, value)?;
-        }
-    }
-    Ok(extra.unbind())
+) -> PyResult<Option<Py<PyDict>>> {
+    fields
+        .map(|fields| copy_fields(py, Some(fields)))
+        .transpose()
 }

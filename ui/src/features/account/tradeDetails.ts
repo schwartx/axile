@@ -4,7 +4,7 @@ import { orderOffset } from '@/features/account/currentOrdersModel'
 export interface TradeDetail { key: string; label: string; text: string; copyable?: boolean }
 
 const labels: Record<string, string> = {
-  exchange_id: '交易所', order_sys_id: '交易所委托编号', order_ref: '报单引用',
+  native_symbol: '原生品种代码', exchange_id: '交易所', order_sys_id: '交易所委托编号', order_ref: '报单引用',
   event_date: '原生成交日期', event_clock: '原生成交时间', tq_symbol: '完整合约代码',
   gm_symbol: '原生证券代码', cl_ord_id: '客户端订单编号', exchange_order_id: '柜台委托编号',
   client_order_id: '客户端订单编号', execution_type: '成交事件类型', order_status: '成交时委托状态',

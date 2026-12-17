@@ -28,7 +28,7 @@ def estimate_last(
             if quote and (last := native_number(quote.last_price)) is not None:
                 inputs[symbol] = (
                     last,
-                    native_number(quote.extra.get("volume_multiple")) or None,
+                    native_number(quote.volume_multiple) or None,
                     quote.update_time,
                     quote.timestamp,
                 )
@@ -48,11 +48,12 @@ def estimate_last(
         "projected": projected,
         "expired": expired,
         "reconciling": reconciling,
-        "positions": [_position(row, *selected[row[0]], stock) for _, row in rows],
+        "positions": [_position(row, selected[row[0]], stock) for _, row in rows],
     }
 
 
-def _position(row: tuple, price: float | None, quote_time: str | None, stock: bool) -> dict:
+def _position(row: tuple, quote: tuple[float | None, str | None], stock: bool) -> dict:
+    price, quote_time = quote
     symbol, long, quantities, amounts, closed, _ = row
     qty, today, yesterday, frozen, available = quantities
     value, cost, average, profit, change = amounts

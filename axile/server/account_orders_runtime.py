@@ -29,6 +29,8 @@ def public_order(order: Order) -> dict[str, Any]:
         "exchange_id": order.exchange_id,
         "trading_day": order.trading_day,
         "client_order_id": order.client_order_id,
+        "exchange_order_id": order.exchange_order_id,
+        "native_symbol": order.native_symbol,
     }
     if order.ctp_key:
         front, session, ref, sys_id, _ = order.ctp_key

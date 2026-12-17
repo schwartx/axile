@@ -221,7 +221,8 @@ impl Account {
                 || from.fields.5 > to.fields.5
             {
                 to.fields = std::mem::take(&mut from.fields);
-                to.extra = std::mem::take(&mut from.extra);
+                to.info = std::mem::take(&mut from.info);
+                to.raw.refresh(std::mem::take(&mut from.raw));
                 to.close = from.close;
                 to.reported = from.reported;
                 to.revision += 1;
@@ -310,9 +311,7 @@ impl Account {
             if order.status() != status {
                 return false;
             }
-            if !order.same(&next) {
-                order.update(next);
-            }
+            order.update(next);
             return true;
         }
         let first_close = order.close.is_none();
@@ -361,7 +360,7 @@ impl Account {
         let mut receipts = HashSet::with_capacity(fills.len());
         let mut totals = HashMap::<OrderKey, f64>::new();
         let mut changes = HashMap::<(String, bool), f64>::new();
-        for ((key, fields, _), (long, opening)) in &fills {
+        for ((key, fields, ..), (long, opening)) in &fills {
             let qty = fields.2;
             if key.3.is_empty() || fields.0.is_empty() || !crate::activity::valid_fill(fields) {
                 return false;
@@ -388,7 +387,7 @@ impl Account {
             return false;
         }
         // 整份核对通过后才接纳新增逐笔。历史先到时原地转为已记账实体。
-        for ((id, fields, extra), _) in fills {
+        for ((id, fields, info, raw), _) in fills {
             let seq = self.trades.len();
             let Entry::Vacant(slot) = self.trades.entry(id.clone()) else {
                 continue;
@@ -396,7 +395,8 @@ impl Account {
             let key = (id.0.clone(), fields.0.clone());
             let trade = Trade {
                 fields,
-                extra,
+                info,
+                raw,
                 version: 0,
                 booked: Some(seq),
                 delivered: false,
@@ -511,7 +511,7 @@ impl Account {
 
     // 只有首次到达且尚未被快照覆盖的成交需要改仓。其余返回是否仍需向上交付。
     fn record(&mut self, key: &OrderKey, row: &TradeRow) -> Result<&mut LiveLedger, bool> {
-        let (id, fields, extra) = row;
+        let (id, fields, info, raw) = row;
         let qty = fields.2;
         let seq = self.trades.len();
         let t = match self.trades.entry(id.clone()) {
@@ -520,13 +520,16 @@ impl Account {
                 if old.fields.0 != key.1 || !same(old.fields.2, qty) {
                     self.invalid = true;
                     self.revision += 1;
+                } else {
+                    old.raw.refresh(raw.clone());
                 }
                 return Err(!std::mem::replace(&mut old.delivered, true));
             }
             Entry::Vacant(entry) => entry
                 .insert(Shared::new(Trade {
                     fields: fields.clone(),
-                    extra: extra.clone(),
+                    info: info.clone(),
+                    raw: raw.clone(),
                     version: 0,
                     booked: Some(seq),
                     delivered: true,

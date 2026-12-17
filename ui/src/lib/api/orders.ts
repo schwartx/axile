@@ -81,6 +81,8 @@ export function cancelCurrentOrder(accountId: number, order: CurrentOrder, reque
 }
 
 export interface AccountTrade {
+  exchange_order_id?: string | null
+  native_symbol?: string | null
   raw?: string
   exchange_id?: string | null
   order_sys_id?: string | null
@@ -150,8 +152,8 @@ function numeric(value: unknown) {
 export function displayOrder(order: CurrentOrder): CurrentOrder {
   const fields = channelFields(order.raw)
   const attributes: NonNullable<CurrentOrder['attributes']> = {}
-  const native_identity = { ...order.native_identity }
   for (const [key, value] of Object.entries(fields)) {
+    if (Object.hasOwn(order.native_identity, key)) continue
     if (typeof value === 'boolean') attributes[key] = value
     else if (scalar(value) != null) attributes[key] = String(value)
   }
@@ -160,13 +162,10 @@ export function displayOrder(order: CurrentOrder): CurrentOrder {
     if (value == null) delete attributes[key]
     else attributes[key] = value
   }
-  for (const key of ['tq_symbol', 'exchange_order_id', 'ex_ord_id', 'cl_ord_id']) {
-    if (scalar(fields[key]) != null) native_identity[key] = String(fields[key])
-  }
   if (order.position_side) attributes.position_side = order.position_side
-  if (native_identity.trading_day) attributes.trading_day = native_identity.trading_day
+  if (order.native_identity.trading_day) attributes.trading_day = order.native_identity.trading_day
   const reason = [fields.error_msg, fields.ord_rej_reason_detail, fields.cancel_reason, fields.status_msg].find(v => typeof v === 'string' && v)
-  return { ...order, attributes, native_identity, reason: order.reason || (typeof reason === 'string' ? reason : null) }
+  return { ...order, attributes, reason: order.reason || (typeof reason === 'string' ? reason : null) }
 }
 
 function displayTrade(trade: AccountTrade): AccountTrade {
@@ -175,6 +174,8 @@ function displayTrade(trade: AccountTrade): AccountTrade {
   for (const [key, value] of Object.entries(fields)) {
     if (scalar(value) != null) attributes[key] = String(value)
   }
+  if (trade.native_symbol) attributes.native_symbol = trade.native_symbol
+  if (trade.exchange_order_id) attributes.exchange_order_id = trade.exchange_order_id
   if (trade.order_sys_id) attributes.order_sys_id = trade.order_sys_id
   if (trade.exchange_id) attributes.exchange_id = trade.exchange_id
   if (trade.client_order_id) attributes.client_order_id = trade.client_order_id

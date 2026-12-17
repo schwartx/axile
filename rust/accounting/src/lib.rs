@@ -29,6 +29,8 @@ pub fn equity(balance: f64, change: f64) -> Option<f64> {
 }
 
 pub mod activity;
+mod raw;
+pub use raw::RawPayload;
 pub mod assets;
 pub mod channels;
 pub mod control;

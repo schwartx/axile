@@ -523,7 +523,7 @@ class ChannelPlugin:
     canonicalize_symbol: CanonicalizeSymbol = _identity_symbol
     algorithm_scope_key: CanonicalizeSymbol = _identity_symbol
     quantize_target_quantity: QuantizeTargetQuantity | None = None
-    signal_contract: Callable[[str, dict, dict], dict] | None = None
+    signal_contract: Callable[[str, PriceData, dict], dict] | None = None
     signal_quotes: (
         Callable[[list[str], MarketDataConfiguration | None, dict[str, int]], dict[str, PriceData]] | None
     ) = None

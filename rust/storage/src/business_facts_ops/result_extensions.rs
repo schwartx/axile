@@ -3,7 +3,7 @@
 use rusqlite::Connection;
 use serde_json::{json, Map, Value};
 
-use super::encode::{audit_value, store_columns};
+use super::encode::{audit_value, store_facts};
 use crate::error::AnalysisError;
 
 const FIELDS: &[(&str, &str)] = &[("memory", "json"), ("extra", "json")];
@@ -36,7 +36,16 @@ pub(crate) fn encode_extensions(
     record_id: i64,
     payload: &Map<String, Value>,
 ) -> Result<Map<String, Value>, String> {
-    let (mut row, evidence) = store_columns(payload, FIELDS, DOMAINS)?;
+    let (mut row, evidence) = store_facts(
+        payload,
+        FIELDS,
+        DOMAINS,
+        &[
+            "server_notification_context",
+            "worker_error",
+            "replay_reference_quotes",
+        ],
+    )?;
     row.insert("record_id".into(), json!(record_id));
     row.insert("root_kind".into(), json!("object"));
     row.insert("root_value".into(), Value::Null);

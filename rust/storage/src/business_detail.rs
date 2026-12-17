@@ -1,5 +1,6 @@
 //! Frozen execution facts. No model defaults or legacy payload fallback.
 
+use crate::business_facts_ops::encode::{INPUT_FACTS, ORDER_FACTS, TICK_FACTS, TRADE_FACTS};
 use rusqlite::{types::ValueRef, Connection, Row};
 use serde_json::{json, Map, Value};
 
@@ -445,6 +446,20 @@ pub(crate) fn decode(row: &Row<'_>, table: &str) -> Result<Object, String> {
     crate::time_us::decode_columns(table, &mut item)?;
     Ok(item)
 }
+pub(crate) fn restore_facts(view: &mut Object, names: &[&str]) {
+    let Some(Value::Object(extra)) = view.get_mut("extra") else {
+        return;
+    };
+    let facts: Vec<_> = names
+        .iter()
+        .filter_map(|&key| extra.remove(key).map(|value| (key.to_owned(), value)))
+        .collect();
+    if extra.is_empty() && !facts.is_empty() {
+        view.remove("extra");
+    }
+    view.extend(facts);
+}
+
 pub(crate) fn columns(row: &Object, fields: &[&str], evidence: &Value) -> Result<Object, String> {
     let mut evidence = object(evidence)?.clone();
     let null_fields = evidence.remove("explicit_null_fields").unwrap_or(json!([]));
@@ -700,6 +715,7 @@ pub(crate) fn decode_input(
         return Ok(get(head, "root_value")?.clone());
     }
     let mut result = fields(head, INPUT)?;
+    restore_facts(&mut result, INPUT_FACTS);
     // 扩展字段沿用审计列保存，读回时恢复业务字段，无需修改已发布表结构。
     if let Some(products) = get(head, "audit_evidence")?
         .get("unrecognized_fields")
@@ -1008,7 +1024,11 @@ fn symbols(conn: &Connection, id: &Value, result: &mut Object) -> Result<(), Str
                         },
                     )?
                 };
-                if name == "symbol_results" {
+                if name == "first_ticks" {
+                    if let Some(view) = item.as_object_mut() {
+                        restore_facts(view, TICK_FACTS);
+                    }
+                } else if name == "symbol_results" {
                     if let Some(view) = item.as_object_mut() {
                         // 0036 的扩展证据保存新增字段，读取时恢复交易与持仓的独立结论。
                         for key in ["start_volume", "expected_volume", "position_confirmed"] {
@@ -1026,7 +1046,11 @@ fn symbols(conn: &Connection, id: &Value, result: &mut Object) -> Result<(), Str
                             let nested = pointer(child, field);
                             if let Some(saved) = find(source, "path", &nested)? {
                                 let mut decoded = node(saved, specs)?;
-                                if field == "sizing" {
+                                if field == "first_tick" {
+                                    if let Some(tick) = decoded.as_object_mut() {
+                                        restore_facts(tick, TICK_FACTS);
+                                    }
+                                } else if field == "sizing" {
                                     if let Some(sizing) = decoded.as_object_mut() {
                                         let conversion_path = pointer(&nested, "value_conversion");
                                         if let Some(conversion) =
@@ -1126,6 +1150,14 @@ pub(crate) fn collections(
                     continue;
                 }
                 let mut view = fields(&row, specs)?;
+                restore_facts(&mut view, if trade { TRADE_FACTS } else { ORDER_FACTS });
+                if trade && view.contains_key("offset_flag") {
+                    match view.get("direction").and_then(Value::as_str) {
+                        Some("0") => view["direction"] = json!("BUY"),
+                        Some("1") => view["direction"] = json!("SELL"),
+                        _ => {}
+                    }
+                }
                 availability(&mut view, &row, ids)?;
                 if trade {
                     let conversion = find(&conversions, "trade_path", text(&row, "path")?)?;

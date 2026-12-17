@@ -5,6 +5,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from axile.common.serialization import copy_data
 from axile.common.trade_channel import TradeChannel
 from axile.executor.account_orders import LedgerAdapter
 from axile.executor.algorithms.utils.clock import get_default_clock
@@ -86,7 +87,7 @@ def test_portfolio_handoff_survives_request_cleanup_but_cannot_cross_executions(
     venue = engine([assets(500), assets(0)])
     owner = venue.owner
     plan = inputs(venue)
-    plan = plan.with_extra(require_portfolio_positions=True)
+    plan = copy_data(plan, update={"require_portfolio_positions": True})
     owner.get_account_assets()
     state = _WorkerBackendState(executor=owner)
     _finalize_with_orders(owner, state)

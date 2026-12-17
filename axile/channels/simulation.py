@@ -98,7 +98,7 @@ class SimulationAccount:
         if descriptor.units.quantity_kind == "contract":
             for quote in self.quotes:
                 for name in ("volume_multiple", "price_tick"):
-                    value = quote.extra.get(name)
+                    value = getattr(quote, name)
                     if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
                         raise ValueError(f"模拟期货行情 {quote.symbol} 需要正数 {name}")
 
@@ -132,7 +132,8 @@ def simulation_account_preset(
                 turnover=price * 1000 * multiplier,
                 timestamp=1767225600000,
                 update_time=update_time,
-                extra={"volume_multiple": multiplier, "price_tick": tick},
+                volume_multiple=multiplier,
+                price_tick=tick,
             )
             for symbol, price, _, multiplier, tick in instruments
         ],

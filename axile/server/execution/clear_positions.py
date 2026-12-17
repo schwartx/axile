@@ -75,21 +75,19 @@ async def _run_clear_positions(
                 "long_leverage": account.long_leverage,
                 "short_leverage": account.short_leverage,
             },
-            "extra": {
-                **await pending_recovery(account),
-                "audit": {
-                    "execution_id": execution_id,
-                    "account_id": account.id,
-                    "channel": str(account.trade_channel),
-                    "algorithm": resolved_algorithm.get("method", "SINGLE-MAKER"),
-                    "trigger_source": "empty_positions",
-                    "execution_kind": "clear_positions",
-                },
+            **await pending_recovery(account),
+            "audit": {
+                "execution_id": execution_id,
+                "account_id": account.id,
+                "channel": str(account.trade_channel),
+                "algorithm": resolved_algorithm.get("method", "SINGLE-MAKER"),
+                "trigger_source": "empty_positions",
+                "execution_kind": "clear_positions",
             },
         }
         if execution_id and requires_notification_data(account.execution_notification_code):
             empty_kwargs["execution_notification_code"] = None
-            empty_kwargs["extra"]["server_notification"] = True
+            empty_kwargs["server_notification"] = True
         audit_input = sanitize_execution_input(empty_kwargs)
         if execution_id:
             from axile.server.execution.intents import promote_intent_to_running

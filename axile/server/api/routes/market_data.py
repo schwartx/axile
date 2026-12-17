@@ -50,7 +50,7 @@ async def _fill_ctp_contract_specs(account: AccountContext, quotes: dict[str, Pr
     manager = get_worker_backend_manager()
     missing: dict[str, list[str]] = {}
     for key, quote in quotes.items():
-        if exchange := quote.extra.get("exchange_id"):
+        if exchange := quote.exchange_id:
             symbol = f"{exchange}.{quote.symbol}"
             instrument = manager.instrument_catalog.cached(symbol)
             if instrument is not None and instrument.has_specs:

@@ -19,36 +19,31 @@ from loguru import logger
 
 from axile.channels.gm_sessions import AUCTION_PHASES, SHANGHAI, gm_phase
 from axile.common.gm_symbols import GM_SYMBOL_RESOLVER
-from axile.common.trade_channel import TradeChannel
 from axile.executor.constants.order_status import OrderStatus
 from axile.executor.constants.trading import OrderDirection, OrderType
+from axile.executor.ledger_codec import encode_fields
 from axile.executor.position_attributes import native_number
 from axile.server._native._trading import Order, PriceData, Trade
 
 
-def from_gm_price(
-    tick: dict[str, Any],
-    channel_type: TradeChannel = TradeChannel("gm"),
-    include_raw_data: bool = True,  # noqa: FBT001, FBT002
-) -> PriceData:
-    """转换 GM tick；竞价参考价使用买卖一一致的虚拟匹配价，原成交价保留在 extra。"""
+def from_gm_price(tick: dict[str, Any]) -> PriceData:
+    """竞价时买卖一一致才采用虚拟匹配价，单独保留最新成交价。"""
     bid_prices: list[Any] = tick["bid_price"] if tick["bid_price"] else []
     ask_prices: list[Any] = tick["ask_price"] if tick["ask_price"] else []
     bid_volumes: list[Any] = tick["bid_volume"] if tick["bid_volume"] else []
     ask_volumes: list[Any] = tick["ask_volume"] if tick["ask_volume"] else []
     gm_symbol = str(tick["symbol"])
-    extra: dict[str, object] = {"channel_type": channel_type, "gm_symbol": gm_symbol}
+    price_basis = ""
+    last_trade_price = None
     volume = native_number(tick.get("volume"))
-    extra["volume_known"] = volume is not None
     last_price = float(tick["price"])
     if tick["timestamp"] > 0 and gm_phase(datetime.fromtimestamp(tick["timestamp"] / 1000, SHANGHAI)) in AUCTION_PHASES:
         bid = float(bid_prices[0]) if bid_prices else 0.0
         ask = float(ask_prices[0]) if ask_prices else 0.0
-        extra.update(gm_last_trade_price=last_price, price_basis="auction_indicative")
+        last_trade_price = last_price
+        price_basis = "auction_indicative"
         # 未成交时 price 无效；没有明确匹配价则留零，让定量校验阻断。
         last_price = bid if math.isfinite(bid) and bid > 0 and bid == ask else 0.0
-    if include_raw_data:
-        extra["raw_data"] = tick
 
     return PriceData(
         symbol=GM_SYMBOL_RESOLVER.to_axile(gm_symbol),
@@ -59,7 +54,10 @@ def from_gm_price(
         turnover=0.0,
         timestamp=tick["timestamp"],
         update_time=tick["dt"],
-        extra=extra,
+        native_symbol=gm_symbol,
+        volume_known=volume is not None,
+        price_basis=price_basis,
+        last_trade_price=last_trade_price,
     )
 
 
@@ -199,13 +197,8 @@ def convert_gm_trade_to_trade_record(trade: dict[str, Any]) -> Trade | None:
         trade_time=trade_time or "",
         trade_volume=trade_volume,
         trade_price=trade_price,
-        extra={
-            "channel_type": TradeChannel("gm"),
-            "symbol": trade.get("symbol", ""),
-            "gm_symbol": gm_symbol,
-            "cl_ord_id": trade.get("cl_ord_id"),
-            "raw_trade_data": trade,
-        },
+        native_symbol=gm_symbol,
+        raw=encode_fields({key: trade[key] for key in ("amount", "cost") if key in trade}),
     )
 
 
@@ -235,7 +228,6 @@ def from_gm_order(order: dict[str, Any]) -> Order:
         order_type=convert_gm_order_type_to_type(order.get("order_type", 0)).value,
         volume=float(order.get("volume", 0)),
         price=float(order.get("price", 0)),
-        channel_type=TradeChannel("gm"),
         status=convert_gm_status_to_string(order.get("status", 0)),
         filled_volume=float(order.get("filled_volume") or 0),
         avg_price=float(order.get("filled_vwap") or 0),
@@ -245,7 +237,29 @@ def from_gm_order(order: dict[str, Any]) -> Order:
             if isinstance(order.get("updated_at"), datetime)
             else order.get("updated_at") or ""
         ),
-        raw_order_data=order,
+        native_symbol=gm_symbol,
+        raw=encode_fields(
+            {
+                key: order[key]
+                for key in (
+                    "ex_ord_id",
+                    "order_business",
+                    "order_style",
+                    "order_duration",
+                    "order_qualifier",
+                    "ord_rej_reason",
+                    "ord_rej_reason_detail",
+                    "algo_order_id",
+                    "filled_amount",
+                    "value",
+                    "percent",
+                    "target_volume",
+                    "target_value",
+                    "target_percent",
+                )
+                if isinstance(order.get(key), (str, int, float, bool))
+            }
+        ),
     )
 
 

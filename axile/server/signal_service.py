@@ -213,7 +213,7 @@ def _signal_notification(
     targets = result.target_quantities() if result is not None else {}
     assets = result.assets if result is not None else None
     positions = (
-        [to_payload(position, mode="json", exclude={"extra"}) for position in assets.positions]
+        [to_payload(position, mode="json", exclude={"raw"}) for position in assets.positions]
         if assets is not None and assets.positions_known
         else None
     )

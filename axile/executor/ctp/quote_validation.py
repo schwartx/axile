@@ -17,9 +17,9 @@ def quote_error(
     """要求同交易日、新鲜双边盘口及有效涨跌停；缺一侧时保守阻断。"""
     if quote is None:
         return "missing_quote"
-    if quote.extra.get("trading_day") != trading_day:
+    if quote.trading_day != trading_day:
         return "trading_day_mismatch"
-    received = quote.extra.get("received_at", 0)
+    received = quote.received_at
     if not isinstance(received, (int, float)) or not math.isfinite(received):
         return "invalid_receive_time"
     if quote_time_error(quote.timestamp, now=now, max_age=max_age) is not None:
@@ -32,8 +32,8 @@ def quote_error(
         or (quote.asks[0][1] if quote.asks else 0.0) <= 0
     ):
         return "missing_two_sided_book"
-    lower = quote.extra.get("lower_limit_price", 0)
-    upper = quote.extra.get("upper_limit_price", 0)
+    lower = quote.lower_limit_price
+    upper = quote.upper_limit_price
     if not all(isinstance(value, (int, float)) and math.isfinite(value) for value in (lower, upper, tick)):
         return "invalid_price_limits"
     if not 0 < lower <= upper or tick <= 0:
@@ -70,9 +70,9 @@ def fresh_valuation_quote_error(
     error = valuation_quote_error(quote)
     if error or quote is None:
         return error
-    if quote.extra.get("trading_day") != trading_day:
+    if quote.trading_day != trading_day:
         return "trading_day_mismatch"
-    received = quote.extra.get("received_at", 0)
+    received = quote.received_at
     if not isinstance(received, (int, float)) or not math.isfinite(received):
         return "invalid_receive_time"
     if quote_time_error(quote.timestamp, now=now, max_age=max_age) is not None:

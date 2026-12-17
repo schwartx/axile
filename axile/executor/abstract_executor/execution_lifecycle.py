@@ -103,7 +103,7 @@ class AbstractExecutorExecutionLifecycleMixin(AbstractExecutorExecutionRuntimeFa
 
             # 通知是尾部副作用，不影响主执行结果的返回；投递到有界后台队列，
             # 统一经有界后台队列发送，隔离飞书网络延迟且避免线程随执行次数增长。
-            if standard_input.extra.get("server_notification"):
+            if standard_input.server_notification:
                 try:
                     notification_context = build_execution_notification_context(
                         cast("FeishuNotificationSource", executor), output, notification_snapshot
@@ -111,7 +111,7 @@ class AbstractExecutorExecutionLifecycleMixin(AbstractExecutorExecutionRuntimeFa
                 except Exception as exc:
                     notification_context = {}
                     executor.logger.error(f"保存服务端通知快照失败: {exc}")
-                output = output.with_extra(server_notification_context=notification_context)
+                output = output.with_context(server_notification_context=notification_context)
             elif standard_input.execution_notification_code:
                 executor.logger.info("异步处理执行通知")
                 enqueue_execute_results_to_feishu(

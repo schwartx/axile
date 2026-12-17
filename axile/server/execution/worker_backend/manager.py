@@ -972,7 +972,7 @@ class WorkerBackendManager:
         channel_type: TradeChannel | None = None,
     ) -> StandardOutput:
         message = "worker backend 执行失败"
-        extra: dict[str, object] = {}
+        worker_error = None
         if error is not None:
             message = error.message or message
             worker_error = {
@@ -988,7 +988,7 @@ class WorkerBackendManager:
                 "retry_after": error.retry_after or None,
             }
 
-            extra["worker_error"] = {key: value for key, value in worker_error.items() if value is not None}
+            worker_error = {key: value for key, value in worker_error.items() if value is not None}
 
         return StandardOutput(
             account_assets=AccountAssets.unavailable(),
@@ -1002,7 +1002,7 @@ class WorkerBackendManager:
             execution_time=0.0,
             channel_type=channel_type or TradeChannel("gm"),
             success=False,
-            extra=extra,
+            worker_error=worker_error,
         )
 
     @staticmethod

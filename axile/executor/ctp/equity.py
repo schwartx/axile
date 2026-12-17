@@ -117,7 +117,7 @@ class EquityBasis:
             fresh = ready and quote is not None and quote_error(quote) is None
             candidate = None
             if quote is not None and (
-                fresh or (closed and valuation_quote_error(quote) is None and quote.extra.get("trading_day") == day)
+                fresh or (closed and valuation_quote_error(quote) is None and quote.trading_day == day)
             ):
                 candidate = (quote.last_price, quote.timestamp, quote.update_time)
             updates[symbol] = (multiple if multiple and multiple > 0 else None, candidate, closed, valid_day, fresh)

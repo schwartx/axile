@@ -253,7 +253,6 @@ def _convert_tick(tick: TickLikeDict2) -> PriceData:
             "timestamp": timestamp_ms,
             "dt": dt_str,
         },
-        include_raw_data=False,
     )
 
 

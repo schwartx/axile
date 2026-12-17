@@ -9,12 +9,11 @@ import { apiSend } from '@/lib/api/client'
 import type { AccountDashboardItem, ChannelCapability, SimulationAccount, SimulationPosition, SimulationQuote } from '@/types/api'
 
 type Section = 'account' | 'positions' | 'quotes'
-type Extra = Record<string, unknown>
 type Level = [price: string, volume: string]
-type PositionDraft = { id: string; symbol: string; direction: string; volume: string; available_volume: string; avg_price: string; extra?: Extra }
-type QuoteDraft = { id: string; symbol: string; last_price: string; volume: string; turnover?: number; timestamp: string; update_time: string; bids: Level[]; asks: Level[]; extra?: Extra; volume_multiple: string; price_tick: string }
+type PositionDraft = { id: string; symbol: string; direction: string; volume: string; available_volume: string; avg_price: string; raw?: string }
+type QuoteDraft = { id: string; symbol: string; last_price: string; volume: string; turnover?: number; timestamp: string; update_time: string; bids: Level[]; asks: Level[]; volume_multiple: string; price_tick: string }
 export interface SimulationAccountDraft {
-  account: { total_asset: string; available_cash: string; market_value: string; currency: string; source: string; update_time: string; extra?: Extra }
+  account: { total_asset: string; available_cash: string; market_value: string; currency: string; source: string; update_time: string; raw?: string }
   positions: PositionDraft[]
   quotes: QuoteDraft[]
   long_leverage: string
@@ -28,8 +27,8 @@ const specFields = [['volume_multiple', '合约乘数'], ['price_tick', '最小�
 function quoteDraft(row: SimulationQuote, id: string = crypto.randomUUID()): QuoteDraft {
   const levelDraft = (levels: SimulationQuote['bids']): Level[] => levels.map(([price, volume]) => [text(price), text(volume)])
   return { ...row, id, last_price: text(row.last_price), volume: text(row.volume), timestamp: text(row.timestamp),
-    bids: levelDraft(row.bids), asks: levelDraft(row.asks), extra: structuredClone(row.extra),
-    volume_multiple: specText(row.extra?.volume_multiple), price_tick: specText(row.extra?.price_tick) }
+    bids: levelDraft(row.bids), asks: levelDraft(row.asks),
+    volume_multiple: specText(row.volume_multiple), price_tick: specText(row.price_tick) }
 }
 
 /** 保留数值输入原文，直到保存才解析，避免空输入被静默转换成零。 */
@@ -37,8 +36,8 @@ function quoteDraft(row: SimulationQuote, id: string = crypto.randomUUID()): Quo
 export function simulationAccountDraft(value: SimulationAccount): SimulationAccountDraft {
   const account = value.account
   return {
-    account: { total_asset: text(account.total_asset), available_cash: text(account.available_cash), market_value: text(account.market_value), currency: account.currency, source: account.source ?? '', update_time: account.update_time ?? '', extra: structuredClone(account.extra) },
-    positions: account.positions.map((row) => ({ id: crypto.randomUUID(), symbol: row.symbol, direction: row.direction, volume: text(row.volume), available_volume: text(row.available_volume), avg_price: text(row.avg_price), extra: structuredClone(row.extra) })),
+    account: { total_asset: text(account.total_asset), available_cash: text(account.available_cash), market_value: text(account.market_value), currency: account.currency, source: account.source ?? '', update_time: account.update_time ?? '', raw: account.raw },
+    positions: account.positions.map((row) => ({ id: crypto.randomUUID(), symbol: row.symbol, direction: row.direction, volume: text(row.volume), available_volume: text(row.available_volume), avg_price: text(row.avg_price), raw: row.raw })),
     quotes: value.quotes.map((row) => quoteDraft(row)),
     long_leverage: text(value.long_leverage), short_leverage: text(value.short_leverage),
   }
@@ -86,7 +85,7 @@ export function validateSimulationAccount(draft: SimulationAccountDraft, channel
     if (available > volume) issue(`${prefix}.available_volume`, '可用量不能大于持仓量')
     const avgPrice = number(row.avg_price, `${prefix}.avg_price`, true)
     if (avgPrice !== null && avgPrice < 0) issue(`${prefix}.avg_price`, '成本价不能为负数')
-    return { symbol, direction: row.direction as SimulationPosition['direction'], volume, available_volume: available, market_value: null, avg_price: avgPrice, extra: row.extra }
+    return { symbol, direction: row.direction as SimulationPosition['direction'], volume, available_volume: available, market_value: null, avg_price: avgPrice, raw: row.raw }
   })
   const seenQuotes = new Set<string>()
   const quotes: SimulationQuote[] = draft.quotes.map((row) => {
@@ -96,15 +95,15 @@ export function validateSimulationAccount(draft: SimulationAccountDraft, channel
     seenQuotes.add(symbol)
     const lastPrice = number(row.last_price, `${prefix}.last_price`) ?? 0
     if (lastPrice <= 0) issue(`${prefix}.last_price`, '最新价需为正数')
-    const quoteExtra = { ...row.extra }
+    const specs: Pick<SimulationQuote, 'volume_multiple' | 'price_tick'> = {}
     if (channel.units?.quantity_kind === 'contract') {
       for (const [key, label] of specFields) {
         const value = Number(row[key])
         if (!Number.isFinite(value) || value <= 0) issue(`${prefix}.${key}`, `${label}需为正数`)
-        else quoteExtra[key] = value
+        else specs[key] = value
       }
     }
-    return { symbol, last_price: lastPrice, volume: nonnegative(row.volume, `${prefix}.volume`), turnover: row.turnover == null ? undefined : nonnegative(text(row.turnover), `${prefix}.turnover`), timestamp: nonnegative(row.timestamp, `${prefix}.timestamp`), update_time: required(row.update_time, `${prefix}.update_time`), bids: levels(row.bids, `${prefix}.bids`), asks: levels(row.asks, `${prefix}.asks`), extra: Object.keys(quoteExtra).length ? quoteExtra : row.extra }
+    return { symbol, last_price: lastPrice, volume: nonnegative(row.volume, `${prefix}.volume`), turnover: row.turnover == null ? undefined : nonnegative(text(row.turnover), `${prefix}.turnover`), timestamp: nonnegative(row.timestamp, `${prefix}.timestamp`), update_time: required(row.update_time, `${prefix}.update_time`), bids: levels(row.bids, `${prefix}.bids`), asks: levels(row.asks, `${prefix}.asks`), ...specs }
   })
   draft.positions.forEach((row) => {
     if (!seenQuotes.has(row.symbol.trim())) issue(`positions.${row.id}.symbol`, `缺少模拟行情：${row.symbol.trim()}`)
@@ -118,14 +117,14 @@ export function validateSimulationAccount(draft: SimulationAccountDraft, channel
   }
   for (const position of positions) {
     const quote = quotes.find((item) => item.symbol === position.symbol)
-    const multiplier = channel.units?.quantity_kind === 'contract' ? quote?.extra?.volume_multiple : 1
+    const multiplier = channel.units?.quantity_kind === 'contract' ? quote?.volume_multiple : 1
     const marketValue = quote && typeof multiplier === 'number' ? position.volume * quote.last_price * multiplier : NaN
     position.market_value = Number.isFinite(marketValue) ? marketValue : null
   }
   const marketValue = positions.every((position) => position.market_value !== null)
     ? positions.reduce((sum, position) => sum + position.market_value!, 0) : null
   const value: SimulationAccount = {
-    account: { total_asset: nonnegative(draft.account.total_asset, 'account.total_asset'), available_cash: nonnegative(draft.account.available_cash, 'account.available_cash'), market_value: marketValue, currency, source: draft.account.source || undefined, update_time: draft.account.update_time || undefined, extra: draft.account.extra, positions },
+    account: { total_asset: nonnegative(draft.account.total_asset, 'account.total_asset'), available_cash: nonnegative(draft.account.available_cash, 'account.available_cash'), market_value: marketValue, currency, source: draft.account.source || undefined, update_time: draft.account.update_time || undefined, raw: draft.account.raw, positions },
     quotes, long_leverage: Number(draft.long_leverage), short_leverage: Number(draft.short_leverage),
   }
   return issues.length ? { issues, marketValue } : { value, issues, marketValue }
@@ -185,7 +184,7 @@ export function SimulationAccountModal({ channel, value, sources = [], onSave, o
   const quoteSymbol = (row: QuoteDraft, symbol: string) => {
     if (symbol.trim() === row.symbol.trim()) { updateQuote(row, { symbol }); return }
     const preset = channel.simulation_account?.quotes.find((item) => item.symbol === symbol.trim())
-    updateQuote(row, { symbol, volume_multiple: specText(preset?.extra?.volume_multiple), price_tick: specText(preset?.extra?.price_tick), extra: preset?.extra })
+    updateQuote(row, { symbol, volume_multiple: specText(preset?.volume_multiple), price_tick: specText(preset?.price_tick) })
   }
   const importQuote = async (row: QuoteDraft) => {
     if (!source || quoteRequest.current || savingRef.current) return
@@ -201,7 +200,7 @@ export function SimulationAccountModal({ channel, value, sources = [], onSave, o
       if (!quote || quote.timestamp <= 0 || !quote.update_time) throw new Error('该合约暂无带有效时间的行情')
       const imported = quoteDraft({ ...quote, symbol: row.symbol }, row.id)
       setDraft((current) => ({ ...current, quotes: current.quotes.map((item) => item.id !== row.id ? item : {
-        ...imported, extra: { ...item.extra, ...imported.extra },
+        ...imported,
         volume_multiple: imported.volume_multiple || item.volume_multiple, price_tick: imported.price_tick || item.price_tick,
       }) }))
       setIssues((current) => current.filter((issue) => issue.row !== row.id))

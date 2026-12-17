@@ -7,7 +7,6 @@ from datetime import UTC, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from axile.common.trade_channel import TradeChannel
 from axile.executor.algorithms.utils.clock import clock_now
 from axile.executor.asset_observations import closeable_volume
 from axile.executor.constants.order_status import OrderStatus
@@ -84,14 +83,12 @@ def to_price_data(row: object, resolver: TQSymbolResolver) -> PriceData:
         turnover=_float(row, "amount"),
         timestamp=timestamp,
         update_time=update_time,
-        extra={
-            "volume_semantics": "cumulative",
-            "volume_known": volume is not None,
-            "tq_symbol": full_symbol,
-            "exchange_id": str(_value(row, "exchange_id", "") or ""),
-            "price_tick": _float(row, "price_tick"),
-            "volume_multiple": _float(row, "volume_multiple"),
-        },
+        volume_is_cumulative=True,
+        volume_known=volume is not None,
+        native_symbol=full_symbol,
+        exchange_id=str(_value(row, "exchange_id", "") or ""),
+        price_tick=_float(row, "price_tick"),
+        volume_multiple=_float(row, "volume_multiple"),
     )
 
 
@@ -138,22 +135,21 @@ def to_order(row: object, resolver: TQSymbolResolver) -> Order:
         order_type=OrderType.MARKET.value if _value(row, "price_type") == "ANY" else OrderType.LIMIT.value,
         volume=volume,
         price=_float(row, "limit_price"),
-        channel_type=TradeChannel("tq"),
         status=_order_status(row),
         filled_volume=max(0.0, volume - left),
         avg_price=_float(row, "trade_price"),
         create_time=_iso_from_nano(_value(row, "insert_date_time", 0)),
-        insert_date_time=_value(row, "insert_date_time", 0),
         exchange_id=exchange,
         offset=str(_value(row, "offset", "") or ""),
         last_msg=str(_value(row, "last_msg", "") or ""),
-        is_error=_value(row, "is_error", None),
         exchange_order_id=str(_value(row, "exchange_order_id", "") or ""),
         native_symbol=full_symbol,
-        **{
-            key: _value(row, key, None)
-            for key in ("time_condition", "volume_condition", "offset_leg2", "is_online", "is_dead")
-        },
+        raw=encode_fields(
+            {
+                key: _value(row, key, None)
+                for key in ("time_condition", "volume_condition", "offset_leg2", "is_online", "is_dead", "is_error")
+            }
+        ),
     )
 
 
@@ -173,7 +169,7 @@ def to_trade(row: object, resolver: TQSymbolResolver) -> Trade:
         direction=str(_value(row, "direction", "") or ""),
         offset=str(_value(row, "offset", "") or ""),
         native_symbol=full_symbol,
-        exchange_trade_id=str(_value(row, "exchange_trade_id", "") or ""),
+        raw=encode_fields({"exchange_trade_id": str(_value(row, "exchange_trade_id", "") or "")}),
     )
 
 
@@ -232,16 +228,14 @@ def to_account_assets(
                     exchange_id=str(attrs.get("exchange_id") or ""),
                     last_price=price,
                     volume_multiple=multiplier,
-                    extra={
-                        "raw": encode_fields(
-                            {
-                                "position_attributes": attrs,
-                                "market_value_provenance": _valuation_provenance(
-                                    price, multiplier, quote_time, reason, value
-                                ),
-                            }
-                        )
-                    },
+                    raw=encode_fields(
+                        {
+                            "position_attributes": attrs,
+                            "market_value_provenance": _valuation_provenance(
+                                price, multiplier, quote_time, reason, value
+                            ),
+                        }
+                    ),
                 )
             )
     return AccountAssets(

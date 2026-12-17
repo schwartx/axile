@@ -103,7 +103,7 @@ class AbstractExecutorCapabilityMixin:
         execution = owner.account_execution_id or owner.account_orders.execution
         if owner.account_orders.execution is not None:
             return owner.read_execution_assets(execution)
-        if standard_input and standard_input.extra.get("require_portfolio_positions"):
+        if standard_input and standard_input.require_portfolio_positions:
             raise RuntimeError("资金链账户会话已丢失，请重新运行资金链")
         return owner.get_account_assets()
 
@@ -139,13 +139,12 @@ class AbstractExecutorCapabilityMixin:
         runtime = executor.require_execution_runtime()
         empty_assets = AccountAssets.unavailable()
         retained = executor.account_orders.snapshot()["data"]
-        extra = standard_input.extra
         reason_code, error = COMMON_SESSION_CLOSED, None
-        if extra.get("pending_order_terminals"):
+        if standard_input.pending_order_terminals:
             reason_code, error = "COMMON.ORDER.TERMINAL_UNCONFIRMED", "非交易时段，仍有未决委托"
         elif retained:
             error = "非交易时段，仍有未决委托"
-        elif extra.get("pending_positions") or executor.ledger.has_pending_positions():
+        elif standard_input.pending_positions or executor.ledger.has_pending_positions():
             reason_code, error = "COMMON.POSITION.UNCONFIRMED", "非交易时段，仍有成交后的持仓待核对"
 
         symbol_results = {

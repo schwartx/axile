@@ -449,7 +449,7 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
         if (
             standard_input
             and standard_input.target_mode == "quantity"
-            and not standard_input.extra.get("require_portfolio_positions")
+            and not standard_input.require_portfolio_positions
             and not self.account_orders.execution
         ):
             return self._get_account_assets(valuation_cache_only=True)
@@ -524,7 +524,7 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
     @override
     def _market_data_matches_order_symbol(self, symbol: str, quote: PriceData) -> bool:
         native_symbol, quote_symbol = self._market_data_order_symbols(symbol)
-        return quote.symbol == quote_symbol and quote.extra.get("tq_symbol") == native_symbol
+        return quote.symbol == quote_symbol and quote.native_symbol == native_symbol
 
     @override
     def _get_planning_market_data(

@@ -573,7 +573,7 @@ impl Resident {
             .symbols
             .get(symbol)
             .and_then(|t| t.reservation);
-        let (key, fields, _) = &row;
+        let (key, fields, ..) = &row;
         if key.0 != symbol || key.1.trim().is_empty() {
             return Err(runtime("下单回执缺少正确的品种或委托号"));
         }
@@ -608,7 +608,7 @@ impl Resident {
         }
         let key = key.clone();
         let closing = reservation.filter(|r| !r.opening).map(|r| !r.buy);
-        let conversion = row.2 .1.take();
+        let conversion = row.2.conversion.take();
         self.accept_report(row, closing, false, true, None, sampled)?;
         {
             let o = self
@@ -619,7 +619,7 @@ impl Resident {
             let mut order = o.write();
             // 终态先于同步回执时也要保留该笔发送时的汇率。
             if conversion.is_some() {
-                order.extra.1 = conversion;
+                order.info.conversion = conversion;
             }
             order.submitted = true;
             order.close_today = reservation.and_then(|r| r.split);

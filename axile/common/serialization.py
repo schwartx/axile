@@ -52,6 +52,8 @@ def _snapshot_from_payload(cls: type, value: Any) -> Any:
     if cls is PriceData:
         for side in ("bids", "asks"):
             data[side] = [tuple(level) for level in data[side]]
+        if data.get("follow_events") is not None:
+            data["follow_events"] = [tuple(event) for event in data["follow_events"]]
     elif cls is StandardInput:
         from axile.channels import get_channel
         from axile.executor.futures_close_policy import FuturesClosePolicy

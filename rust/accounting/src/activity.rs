@@ -1,6 +1,7 @@
 //! 连接级历史。实时回报和历史视图共享可更新的实体，单独查询历史不参与记账。
 use crate::resident::{Key, LedgerResult};
 use crate::session::{Fields, Fill, FillKey};
+use crate::RawPayload;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::Hash;
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
@@ -35,34 +36,39 @@ impl<T: Default> Default for Shared<T> {
 pub const LIMIT: usize = 2000;
 // 原始展示载荷与换算证据只透传。定位、开平及均价来源独立于载荷。
 pub type CtpKey = (i32, i32, String, String, String);
-pub type OrderInfo = (
-    String,
-    Option<crate::assets::Conversion>,
-    String,
-    String,
-    String,
-    Option<CtpKey>,
-    bool,
-    String,
-    String,
-    String,
-);
-pub type TradeInfo = (
-    String,
-    Option<crate::assets::Conversion>,
-    String,
-    String,
-    String,
-    Option<i64>,
-    String,
-    Option<f64>,
-    String,
-    String,
-    String,
-    String,
-);
-pub type OrderRow = (Key, Fields, OrderInfo);
-pub type TradeRow = (FillKey, Fill, TradeInfo);
+#[derive(Clone, Default, PartialEq)]
+pub struct OrderInfo {
+    pub conversion: Option<crate::assets::Conversion>,
+    pub trading_day: String,
+    pub exchange_id: String,
+    pub offset: String,
+    pub ctp_key: Option<CtpKey>,
+    pub avg_from_trades: bool,
+    pub client_order_id: String,
+    pub position_side: String,
+    pub last_msg: String,
+    pub native_symbol: String,
+    pub exchange_order_id: String,
+}
+
+#[derive(Clone, Default, PartialEq)]
+pub struct TradeInfo {
+    pub conversion: Option<crate::assets::Conversion>,
+    pub direction: String,
+    pub offset: String,
+    pub position_side: String,
+    pub timestamp: Option<i64>,
+    pub client_order_id: String,
+    pub commission: Option<f64>,
+    pub commission_asset: String,
+    pub hedge_flag: String,
+    pub order_sys_id: String,
+    pub offset_flag: String,
+    pub native_symbol: String,
+    pub exchange_order_id: String,
+}
+pub type OrderRow = (Key, Fields, OrderInfo, RawPayload);
+pub type TradeRow = (FillKey, Fill, TradeInfo, RawPayload);
 pub type Failure = (
     String,
     String,
@@ -162,41 +168,37 @@ pub struct Order {
     pub(crate) fills: Vec<(FillKey, Shared<Trade>)>,
     pub(crate) revision: u64,
     pub fields: Fields,
-    pub extra: OrderInfo,
+    pub info: OrderInfo,
+    pub(crate) raw: RawPayload,
 }
 
 impl Order {
-    pub fn merge(old: Option<&Self>, mut fields: Fields, mut extra: OrderInfo) -> Self {
+    pub fn merge(
+        old: Option<&Self>,
+        mut fields: Fields,
+        mut info: OrderInfo,
+        raw: RawPayload,
+    ) -> Self {
         if let Some(previous) = old.filter(|o| !o.fields.4.is_empty()) {
-            let (_, conversion, day, exchange, offset, ctp, derived, client, side, _) = &mut extra;
-            let (
-                _,
-                prior,
-                old_day,
-                old_exchange,
-                old_offset,
-                old_ctp,
-                old_derived,
-                old_client,
-                old_side,
-                _,
-            ) = &previous.extra;
-            if prior.is_some() {
-                conversion.clone_from(prior);
+            let old = &previous.info;
+            if old.conversion.is_some() {
+                info.conversion.clone_from(&old.conversion);
             }
-            for (value, old) in [
-                (day, old_day),
-                (exchange, old_exchange),
-                (offset, old_offset),
-                (client, old_client),
-                (side, old_side),
+            for (value, prior) in [
+                (&mut info.trading_day, &old.trading_day),
+                (&mut info.exchange_id, &old.exchange_id),
+                (&mut info.offset, &old.offset),
+                (&mut info.client_order_id, &old.client_order_id),
+                (&mut info.position_side, &old.position_side),
+                (&mut info.native_symbol, &old.native_symbol),
+                (&mut info.exchange_order_id, &old.exchange_order_id),
             ] {
                 if value.is_empty() {
-                    value.clone_from(old);
+                    value.clone_from(prior);
                 }
             }
-            match (ctp, old_ctp) {
-                (slot @ None, Some(_)) => slot.clone_from(old_ctp),
+            match (&mut info.ctp_key, &old.ctp_key) {
+                (slot @ None, Some(_)) => slot.clone_from(&old.ctp_key),
                 (Some(next), Some(old)) => {
                     if next.3.is_empty() {
                         next.3.clone_from(&old.3);
@@ -209,24 +211,30 @@ impl Order {
             }
             if previous.fields.5 == fields.5 && fields.6 == 0. {
                 fields.6 = previous.fields.6;
-                *derived = *old_derived;
+                info.avg_from_trades = old.avg_from_trades;
             }
         }
         Self {
             fields,
-            extra,
+            info,
+            raw,
             ..Default::default()
         }
     }
 
     pub(crate) fn update(&mut self, next: Self) {
+        let changed = !self.same(&next);
+        self.raw.refresh(next.raw);
+        if !changed {
+            return;
+        }
         if self.fields.7.is_empty() {
             self.fields.7 = next.fields.7.clone();
         }
         let created = std::mem::take(&mut self.fields.7);
         self.fields = next.fields;
         self.fields.7 = created;
-        self.extra = next.extra;
+        self.info = next.info;
         self.revision += 1;
     }
     // 实盘成交已经由 Account 按交易所身份去重，重复快照只会带回同一实体。
@@ -238,8 +246,8 @@ impl Order {
     }
     pub(crate) fn fill_row(&self, key: &FillKey, trade: &Trade) -> TradeRow {
         let mut row = trade.row(key);
-        if self.extra.1.is_some() {
-            row.2 .1.clone_from(&self.extra.1);
+        if self.info.conversion.is_some() {
+            row.2.conversion.clone_from(&self.info.conversion);
         }
         row
     }
@@ -292,14 +300,19 @@ impl Order {
         self.fill_state().remaining
     }
     pub fn same(&self, old: &Self) -> bool {
-        self.fields == old.fields && self.extra == old.extra
+        self.fields == old.fields && self.info == old.info
     }
     pub fn terminal(&self) -> bool {
         terminal(&self.fields.4)
     }
 
     pub fn row(&self, key: &Key) -> OrderRow {
-        (key.clone(), self.fields.clone(), self.extra.clone())
+        (
+            key.clone(),
+            self.fields.clone(),
+            self.info.clone(),
+            self.raw.clone(),
+        )
     }
 }
 
@@ -312,13 +325,19 @@ pub struct Trade {
     pub(crate) booked: Option<usize>,
     pub(crate) delivered: bool,
     pub fields: Fill,
-    pub extra: TradeInfo,
+    pub info: TradeInfo,
+    pub(crate) raw: RawPayload,
     pub version: u64,
 }
 
 impl Trade {
     pub fn row(&self, key: &FillKey) -> TradeRow {
-        (key.clone(), self.fields.clone(), self.extra.clone())
+        (
+            key.clone(),
+            self.fields.clone(),
+            self.info.clone(),
+            self.raw.clone(),
+        )
     }
 }
 
@@ -340,24 +359,24 @@ impl Activity {
 
     pub fn trade(
         &mut self,
-        (key, mut fields, mut extra): TradeRow,
+        (key, mut fields, mut info, raw): TradeRow,
         historical: bool,
         booked: Option<Shared<Trade>>,
-    ) -> LedgerResult<()> {
+    ) -> bool {
         if key.3.is_empty() || fields.2 <= 0. {
-            return Ok(());
+            return false;
         }
         if let Some(t) = &booked {
             let t = t.read();
             if t.fields.0 != fields.0 || t.fields.2 != fields.2 {
-                return Ok(());
+                return false;
             }
         }
         let previous = self.trades.get(&key);
         if let Some(old) = previous {
-            let old = old.read();
+            let mut old = old.write();
             if historical {
-                return Ok(());
+                return false;
             }
             if fields.0.is_empty() {
                 fields.0.clone_from(&old.fields.0);
@@ -365,36 +384,24 @@ impl Activity {
             if fields.1.is_empty() {
                 fields.1.clone_from(&old.fields.1);
             }
-            let (
-                _,
-                conversion,
-                direction,
-                offset,
-                side,
-                time,
-                client,
-                fee,
-                currency,
-                hedge,
-                sys_id,
-                flag,
-            ) = &mut extra;
-            if old.extra.1.is_some() {
-                conversion.clone_from(&old.extra.1);
+            if old.info.conversion.is_some() {
+                info.conversion.clone_from(&old.info.conversion);
             }
-            *time = time.or(old.extra.5);
-            if fee.is_none() {
-                *fee = old.extra.7;
-                currency.clone_from(&old.extra.8);
+            info.timestamp = info.timestamp.or(old.info.timestamp);
+            if info.commission.is_none() {
+                info.commission = old.info.commission;
+                info.commission_asset.clone_from(&old.info.commission_asset);
             }
             for (value, prior) in [
-                (direction, &old.extra.2),
-                (offset, &old.extra.3),
-                (side, &old.extra.4),
-                (client, &old.extra.6),
-                (hedge, &old.extra.9),
-                (sys_id, &old.extra.10),
-                (flag, &old.extra.11),
+                (&mut info.direction, &old.info.direction),
+                (&mut info.offset, &old.info.offset),
+                (&mut info.position_side, &old.info.position_side),
+                (&mut info.client_order_id, &old.info.client_order_id),
+                (&mut info.hedge_flag, &old.info.hedge_flag),
+                (&mut info.order_sys_id, &old.info.order_sys_id),
+                (&mut info.offset_flag, &old.info.offset_flag),
+                (&mut info.native_symbol, &old.info.native_symbol),
+                (&mut info.exchange_order_id, &old.info.exchange_order_id),
             ] {
                 if value.is_empty() {
                     value.clone_from(prior);
@@ -402,12 +409,13 @@ impl Activity {
             }
             if old.version != 0
                 && old.fields == fields
-                && old.extra == extra
+                && old.info == info
                 && booked
                     .as_ref()
                     .is_none_or(|t| previous.is_some_and(|p| p.same(t)))
             {
-                return Ok(());
+                old.raw.refresh(raw);
+                return false;
             }
         }
         self.version += 1;
@@ -415,7 +423,8 @@ impl Activity {
         let entity = booked.or_else(|| previous.cloned()).unwrap_or_else(|| {
             Shared::new(Trade {
                 fields: fields.clone(),
-                extra: extra.clone(),
+                info: info.clone(),
+                raw: RawPayload::default(),
                 version,
                 booked: None,
                 delivered: false,
@@ -434,12 +443,13 @@ impl Activity {
                 t.fields = fields;
             }
             if !historical || t.version == 0 {
-                t.extra = extra;
+                t.info = info;
+                t.raw.refresh(raw);
                 t.version = version;
             }
         }
         self.dropped |= self.trades.put(key, entity, LIMIT);
-        Ok(())
+        true
     }
 
     pub fn symbols(&self) -> Vec<String> {
@@ -472,10 +482,10 @@ type AverageKey = (String, String, String, String);
 impl Activity {
     pub fn enrich(&self, rows: &mut [OrderRow], account: &crate::Account) -> LedgerResult<()> {
         let mut pending = Vec::new();
-        for (key, fields, extra) in rows {
-            if extra.6 {
+        for (key, fields, info, _) in rows {
+            if info.avg_from_trades {
                 fields.6 = 0.;
-                extra.6 = false;
+                info.avg_from_trades = false;
             }
             if fields.5 > 0. && !(fields.6 > 0. && fields.6.is_finite()) {
                 // 实时单直接读所关联的全部逐笔，历史窗口淘汰不可改变成交均价。
@@ -484,7 +494,7 @@ impl Activity {
                     if !order.fills.is_empty() {
                         if let Some(avg) = average(order.priced_fills(), fields.5) {
                             fields.6 = avg;
-                            extra.6 = true;
+                            info.avg_from_trades = true;
                         }
                         continue;
                     }
@@ -493,11 +503,11 @@ impl Activity {
                     (
                         key.0.clone(),
                         key.1.clone(),
-                        extra.2.clone(),
-                        extra.3.clone(),
+                        info.trading_day.clone(),
+                        info.exchange_id.clone(),
                     ),
                     fields,
-                    extra,
+                    info,
                 ));
             }
         }
@@ -520,10 +530,10 @@ impl Activity {
             }
             entry.1 += t.fields.2 * t.fields.3;
         }
-        for (k, fields, extra) in pending {
+        for (k, fields, info) in pending {
             if let Some(avg) = totals.get(&k).and_then(|total| average(*total, fields.5)) {
                 fields.6 = avg;
-                extra.6 = true;
+                info.avg_from_trades = true;
             }
         }
         Ok(())

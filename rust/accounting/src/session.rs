@@ -376,7 +376,7 @@ impl Resident {
     #[allow(clippy::too_many_arguments)]
     pub fn accept_report(
         &mut self,
-        (key, fields, extra): OrderRow,
+        (key, fields, info, raw): OrderRow,
         closing: Option<bool>,
         queried: bool,
         submitted: bool,
@@ -391,10 +391,10 @@ impl Resident {
         }
         let previous = self.session.get(&key);
         let increased = fields.5 > previous.as_ref().map_or(0., |r| r.fields.5);
-        let order = Order::merge(previous.as_deref(), fields, extra);
+        let order = Order::merge(previous.as_deref(), fields, info, raw);
         let closing = closing.or_else(|| {
             matches!(
-                order.extra.4.as_str(),
+                order.info.offset.as_str(),
                 "CLOSE" | "CLOSETODAY" | "CLOSEYESTERDAY"
             )
             .then_some(order.fields.0 == crate::activity::SELL)

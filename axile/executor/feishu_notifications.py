@@ -101,15 +101,28 @@ def build_execution_notification_context(
         mode="json",
         exclude={
             "memory": True,
-            "extra": True,
+            "server_notification_context": True,
+            "replay_reference_quotes": True,
+            "worker_error": True,
             "account_assets": True,
-            "inputs": {"account_config", "extra", "feishu_key", "execution_notification_code"},
+            "inputs": {
+                "account_config",
+                "feishu_key",
+                "execution_notification_code",
+                "audit",
+                "gm_session",
+                "pending_positions",
+                "pending_order_terminals",
+                "server_notification",
+                "portfolio_closed_symbols",
+                "close_all_positions",
+                "require_portfolio_positions",
+            },
             "symbol_results": {
                 "__all__": {
                     "memory": True,
-                    "first_tick": {"extra"},
-                    "orders": {"__all__": {"extra"}},
-                    "trades": {"__all__": {"extra"}},
+                    "orders": {"__all__": {"raw"}},
+                    "trades": {"__all__": {"raw"}},
                 }
             },
         },
@@ -117,19 +130,16 @@ def build_execution_notification_context(
     result["account_assets"] = to_payload(
         assets if assets is not None else output.account_assets,
         mode="json",
-        exclude={"extra": True, "positions": {"__all__": {"extra"}}},
+        exclude={"raw": True, "positions": {"__all__": {"raw"}}},
     )
     if output.inputs is not None:
         if notification_snapshot and "last_target" in notification_snapshot:
             result["inputs"]["last_target"] = notification_snapshot["last_target"]
-        audit = output.inputs.extra.get("audit")
-        audit = audit if isinstance(audit, dict) else {}
-        result["inputs"]["extra"] = {
-            "audit": {
-                key: value
-                for key in ("execution_id", "execution_kind", "trigger_source")
-                if isinstance(value := audit.get(key), str)
-            }
+        audit = output.inputs.audit or {}
+        result["inputs"]["audit"] = {
+            key: value
+            for key in ("execution_id", "execution_kind", "trigger_source")
+            if isinstance(value := audit.get(key), str)
         }
     lookup = {(order.symbol, order.order_id): order for order in output.orders}
     operations = [
@@ -159,7 +169,7 @@ def _record_notification_result(
     callback = getattr(source, "_notification_result_callback", None)
     if not callable(callback):
         return
-    audit = output.inputs.extra.get("audit", {}) if output.inputs else {}
+    audit = output.inputs.audit if output.inputs else None
     execution_id = audit.get("execution_id") if isinstance(audit, dict) else None
     try:
         callback(execution_id, clock_now().isoformat(), ok, error)
@@ -177,7 +187,7 @@ def dispatch_execution_notification(
     """执行账户唯一的通知函数。"""
     if not code:
         return
-    audit = output.inputs.extra.get("audit", {}) if output.inputs else {}
+    audit = output.inputs.audit if output.inputs else None
     execution_id = audit.get("execution_id") if isinstance(audit, dict) else None
     context = build_execution_notification_context(source, output, notification_snapshot)
     result = (

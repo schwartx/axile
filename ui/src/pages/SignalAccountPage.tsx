@@ -111,7 +111,8 @@ export function SignalAccountDetail({ item }: { item: AccountDashboardItem }) {
 
   const latest = assets.data?.data[0]
   const extra = latest?.assets.extra
-  const latestExtra = extra && typeof extra === 'object' && 'raw' in extra ? channelFields(extra.raw) : extra
+  const raw = latest?.assets.raw ?? (extra && typeof extra === 'object' && 'raw' in extra ? extra.raw : undefined)
+  const latestExtra = typeof raw === 'string' ? channelFields(raw) : extra
   const config = signalConfig.data?.account_config
   const useManual = storedFollow && config != null && !config.follow_target
   const following = storedFollow && !useManual

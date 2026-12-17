@@ -221,7 +221,7 @@ def _size_weight_target(
             quantities[key] = simulation.size(symbol, assets.total_asset * weights[key] / unit_value)
         elif channel.quantize_target_quantity is not None:
             if descriptor.units.quantity_kind == "contract":
-                unit_value *= signal_contract_multiplier(symbol, quote.extra)
+                unit_value *= signal_contract_multiplier(symbol, quote.volume_multiple)
             quantities[key] = channel.quantize_target_quantity(weights[key], assets.total_asset, unit_value)
         else:
             raw_quantity = assets.total_asset * weights[key] / unit_value
@@ -391,7 +391,7 @@ def _read_channel_quotes(
             catalog = get_worker_backend_manager().instrument_catalog
             for key, quote in rows.items():
                 if (
-                    (exchange := quote.extra.get("exchange_id"))
+                    (exchange := quote.exchange_id)
                     and (instrument := catalog.cached_signal_specs(f"{exchange}.{quote.symbol}"))
                     and instrument.has_specs
                 ):

@@ -699,10 +699,15 @@ impl PyLedger {
         py: Python<'_>,
         revision: u64,
         cash: (f64, f64),
-        update: assets::CashUpdate,
+        update: assets::CashUpdate<String>,
     ) -> PyResult<Option<PyAssets>> {
+        let (stamp, raw, day, fee, currency, balance) = update;
         self.0
-            .refresh_cash(revision, cash, update)
+            .refresh_cash(
+                revision,
+                cash,
+                (stamp, raw.as_str().into(), day, fee, currency, balance),
+            )
             .map_err(error)?
             .map(|view| PyAssets::view(py, view))
             .transpose()
@@ -1088,11 +1093,19 @@ impl PyLedger {
         &mut self,
         py: Python<'_>,
         wallet: WalletSnapshot,
-        funds: WalletFunds,
-        details: Vec<WalletDetail>,
+        funds: WalletFunds<String>,
+        details: Vec<WalletDetail<String>>,
         revision: u64,
         scope: (Option<String>, bool),
     ) -> PyResult<Option<PyAssets>> {
+        let (equity, available, observed, raw, generation) = funds;
+        let funds = (equity, available, observed, raw.as_str().into(), generation);
+        let details = details
+            .into_iter()
+            .map(|(row, pnl, stamp, notional, raw)| {
+                (row, pnl, stamp, notional, raw.as_str().into())
+            })
+            .collect();
         self.0
             .wallet_snapshot(wallet, funds, details, revision, scope)
             .map_err(error)?
