@@ -14,6 +14,7 @@ from pathlib import Path
 import grpc
 from loguru import logger
 
+from axile.channels.rebalance_signal import SIGNAL_CHANNEL
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime.account_pb2_grpc import AccountServiceStub
 from axile.server.account_runtime.mirror import QuotaMirror
@@ -26,6 +27,7 @@ from axile.server.connection_state import (
     end_connection_instance,
 )
 from axile.server.core.db import database_path
+from axile.server.db.models.base import now_str
 from axile.server.execution_trace import TraceCollector, trace_environment
 from axile.server.repositories import get_account_snapshot
 
@@ -120,7 +122,7 @@ class AccountSupervisor:
     def _lock(self, account_id):
         return self._locks.setdefault(account_id, asyncio.Lock())
 
-    async def get(self, account_id: int) -> AccountProcess:
+    async def get(self, account_id: int, *, for_execution: bool = False) -> AccountProcess:
         """按需创建，配置变更时先确认旧实例退出。"""
         async with self._lock(account_id):
             if self._closed:
@@ -130,11 +132,15 @@ class AccountSupervisor:
             if account is None:
                 await self._stop(account_id)
                 raise LookupError("账户不存在")
+            if for_execution and account.trade_channel == SIGNAL_CHANNEL:
+                raise ValueError("调仓信号账户不支持交易执行")
             key = connection_config_key(account.trade_channel, account.account_config)
-            if current and current.alive() and key == current.binding.config_key:
-                return current
-            await self._stop(account_id)
-            return await self._start(account_id, key)
+            if not current or not current.alive() or key != current.binding.config_key:
+                await self._stop(account_id)
+                current = await self._start(account_id, key)
+            if for_execution:
+                get_views().configure(current, account.is_started, now_str())
+            return current
 
     async def _start(self, account_id, key):
         process = await asyncio.create_subprocess_exec(

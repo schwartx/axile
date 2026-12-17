@@ -9,7 +9,6 @@ from typing import Any
 from axile.channels.gm_sessions import GMSessionSettings
 from axile.channels.rebalance_signal import SIGNAL_CHANNEL, signal_market_descriptor
 from axile.common.serialization import to_payload
-from axile.domain.execution import ExecutionKind
 from axile.executor.algorithms.utils.clock import clock_now
 from axile.server.core.scheduler import scheduler
 from axile.server.cron import SCHEDULER_TIMEZONE, combine_cron_triggers, effective_triggers, is_blank_cron_expr
@@ -21,10 +20,6 @@ from axile.server.supplement_plan import plan_supplements
 from axile.server.trading_calendar import CalendarDecisionStatus, evaluate_channel_calendar_moment, schedule_windows
 
 _locks: dict[int, asyncio.Lock] = {}
-
-
-class SupplementNotRunnable(ValueError):
-    """补发需求在准入之前被取消或过期。"""
 
 
 def account_lock(account_id: int) -> asyncio.Lock:
@@ -133,8 +128,10 @@ def schedule_step(step: dict[str, Any]) -> None:
 
 
 async def fire_step(step_id: str) -> None:
-    """日历在事务外判断，关联执行 时原子校验步骤仍然有效。"""
-    from axile.server.account_runtime.submit import submit
+    """日历在事务外判断，关联执行时原子校验步骤仍然有效。"""
+    from axile.server.account_runtime import account_pb2 as pb
+    from axile.server.account_runtime.supervisor import get_supervisor
+    from axile.server.account_runtime.transport import confirm_execution
 
     snapshot = await native_operation(
         "supplement_step", {"step_id": step_id, "now": clock_now(tz=SCHEDULER_TIMEZONE).isoformat()}
@@ -155,18 +152,11 @@ async def fire_step(step_id: str) -> None:
         await fire_signal_step(step_id, account_id, snapshot["scheduled_at"], context)
         return
 
-    try:
-        result = await submit(
-            account_id,
-            ExecutionKind.REBALANCE,
-            "scheduler",
-            supplement_step_id=step_id,
-            on_conflict="skip",
-        )
-    except SupplementNotRunnable:
-        await _interrupt_step(account_id, step_id)
-        return
-    if result.outcome == "skipped_busy":
+    request = pb.ExecuteRequest(execution_id=new_execution_id(), trigger_source="scheduler", supplement_step_id=step_id)
+    async with account_lock(account_id):
+        handle = await get_supervisor().get(account_id, for_execution=True)
+        result = await confirm_execution(account_id, request.execution_id, handle.stub.Execute(request, timeout=15))
+    if result.outcome in (pb.ExecutionAccepted.BUSY, pb.ExecutionAccepted.EXPIRED):
         await _interrupt_step(account_id, step_id)
 
 

@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import json
 import secrets
+from collections.abc import Awaitable
 
 import grpc
 from loguru import logger
 
 from axile.executor.instrument_catalog import CatalogError
+from axile.server.account_runtime import account_pb2 as pb
 from axile.server.connection_state import AccountConnectionUnavailable
 from axile.server.error_details import exception_details
 
@@ -33,6 +35,29 @@ class AccountRPCError(RuntimeError):
         self.error_id = fields.get("error_id")
         self.exception_type = fields.get("exception_type")
         super().__init__(self.execution_error)
+
+
+async def confirm_execution(account_id: int, key: str, call: Awaitable[pb.ExecutionAccepted]) -> pb.ExecutionAccepted:
+    """回包丢失时只按原始 ID 核对受理凭据，绝不重发。"""
+    from axile.server.execution.receipts import receipt, sync_account_live
+
+    try:
+        accepted = await call
+    except grpc.aio.AioRpcError as error:
+        known = await receipt(key, account_id)
+        if not known or known.account_id != account_id:
+            logger.error("执行受理未确认，禁止自动重发 account_id={} execution_id={}", account_id, key)
+            raise RuntimeError(f"执行受理未确认，请核对执行 {key}，请勿重复提交") from error
+        accepted = pb.ExecutionAccepted(
+            execution_id=known.execution_id,
+            outcome=pb.ExecutionAccepted.CREATED if key == known.execution_id else pb.ExecutionAccepted.COALESCED,
+        )
+    if accepted.outcome in (pb.ExecutionAccepted.CREATED, pb.ExecutionAccepted.COALESCED):
+        try:
+            await sync_account_live(account_id)
+        except Exception:
+            logger.exception("受理后更新执行投影失败 account_id={}", account_id)
+    return accepted
 
 
 async def rpc(method, request, *, timeout=30):

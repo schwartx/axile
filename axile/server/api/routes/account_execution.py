@@ -11,14 +11,14 @@ from loguru import logger
 from axile.channels import get_channel
 from axile.channels.rebalance_signal import SIGNAL_CHANNEL
 from axile.common.serialization import from_payload
-from axile.domain.execution import ExecutionKind, ExecutionTaskStatus
+from axile.domain.execution import ExecutionTaskStatus
 from axile.executor.models.portfolio_target import TargetMode
 from axile.server._native import _core
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime.execution import cancel_receipt
-from axile.server.account_runtime.submit import AccountExecutionAlreadyRunningError, submit
+from axile.server.account_runtime.state import encode
 from axile.server.account_runtime.supervisor import get_supervisor
-from axile.server.account_runtime.transport import rpc
+from axile.server.account_runtime.transport import confirm_execution, rpc
 from axile.server.account_runtime.views import get_views
 from axile.server.api.deps import HistoryPaginationDep, SchedDep
 from axile.server.api.inputs import json_body
@@ -31,6 +31,7 @@ from axile.server.api.routes.account_support import (
 from axile.server.api.routes.portfolio import resolve_target_snapshot_fields
 from axile.server.business_facts.assets import latest_asset_snapshot
 from axile.server.db.models import Account, ExecutionTerminateRequest, Portfolio
+from axile.server.db.models.base import new_execution_id
 from axile.server.error_details import exception_details
 from axile.server.execution.receipts import get_execution_status
 from axile.server.execution.runtime_locks import (
@@ -38,6 +39,7 @@ from axile.server.execution.runtime_locks import (
     try_register_target_refresh,
 )
 from axile.server.execution.scheduler import delete_job
+from axile.server.execution.supplements import account_lock
 from axile.server.execution_trace import query as query_trace
 from axile.server.integrity import plan_executable_target
 from axile.server.native_store import native_operation
@@ -193,6 +195,23 @@ async def account_rebalance_plan(account_id: int) -> dict[str, Any]:
     }
 
 
+def _accepted_response(account_id: int, result: pb.ExecutionAccepted, *, clear: bool = False) -> dict[str, Any]:
+    if result.outcome == pb.ExecutionAccepted.BUSY:
+        raise HTTPException(409, detail=f"账户 {account_id} 已有交易任务在执行中")
+    if result.outcome not in (pb.ExecutionAccepted.CREATED, pb.ExecutionAccepted.COALESCED) or not result.execution_id:
+        raise HTTPException(500, detail="未确认执行受理结果，请勿重复提交")
+    merged = result.outcome == pb.ExecutionAccepted.COALESCED
+    message = "已触发清仓" if clear else "已触发"
+    if merged:
+        message = "已与等待中的清仓合并" if clear else "已与等待中的执行合并"
+    return {
+        "message": message,
+        "execution_id": result.execution_id,
+        "account_id": account_id,
+        "accepted": "coalesced" if merged else "created",
+    }
+
+
 @router.post("/execute/{account_id}", response_model=None)
 async def execute(account_id: int) -> dict[str, Any]:
     """异步触发立即执行，并返回可用于轮询的执行标识."""
@@ -200,16 +219,13 @@ async def execute(account_id: int) -> dict[str, Any]:
     ensure_account_current(account)
     ensure_trading_account(account)
 
+    request = pb.ExecuteRequest(execution_id=new_execution_id(), trigger_source="manual")
     try:
-        submitted = await submit(account_id, ExecutionKind.REBALANCE, "manual")
+        async with account_lock(account_id):
+            handle = await get_supervisor().get(account_id, for_execution=True)
+            result = await confirm_execution(account_id, request.execution_id, handle.stub.Execute(request, timeout=15))
     except HTTPException:
         raise
-    except AccountExecutionAlreadyRunningError as exc:
-        logger.warning(f"执行交易冲突: account_id={account_id}, error={exc}")
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=str(exc),
-        ) from exc
     except Exception as exc:
         logger.exception(f"执行交易失败: account_id={account_id}, error={exc}")
         raise HTTPException(
@@ -217,18 +233,7 @@ async def execute(account_id: int) -> dict[str, Any]:
             detail=exception_details(exc, "执行请求失败"),
         ) from exc
 
-    execution_id = submitted.execution_id
-    if execution_id is None:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"账户 {account_id} 已有调仓任务在执行中",
-        )
-    return {
-        "message": "已与等待中的执行合并" if submitted.outcome == "coalesced" else "已触发",
-        "execution_id": execution_id,
-        "account_id": account_id,
-        "accepted": submitted.outcome if submitted.outcome in {"created", "coalesced"} else "created",
-    }
+    return _accepted_response(account_id, result)
 
 
 @router.get("/{account_id}/target_snapshot", response_model=None)
@@ -313,8 +318,6 @@ async def terminate_account_execution(
     response: Response,
 ) -> dict[str, Any]:
     """终止账户当前正在运行的执行任务."""
-    from axile.server.execution.supplements import account_lock
-
     async with account_lock(account_id):
         return await _terminate_account_execution(account_id, payload, response)
 
@@ -439,16 +442,17 @@ async def empty_all_positions(
     if handle := get_supervisor().processes.get(account_id):
         get_views().configure(handle, db_account.is_started, "")
 
+    request = pb.ClearPositionsRequest(
+        execution_id=new_execution_id(), algorithm_json=encode(algorithm) if algorithm else b""
+    )
     try:
-        submitted = await submit(account_id, ExecutionKind.CLEAR_POSITIONS, "empty_positions", payload=algorithm)
+        async with account_lock(account_id):
+            handle = await get_supervisor().get(account_id, for_execution=True)
+            result = await confirm_execution(
+                account_id, request.execution_id, handle.stub.ClearPositions(request, timeout=15)
+            )
     except HTTPException:
         raise
-    except AccountExecutionAlreadyRunningError as exc:
-        logger.warning(f"清仓冲突: account_id={account_id}, error={exc}")
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=str(exc),
-        ) from exc
     except Exception as exc:
         logger.exception(f"清仓失败: account_id={account_id}, error={exc}")
         raise HTTPException(
@@ -456,15 +460,4 @@ async def empty_all_positions(
             detail=exception_details(exc, "执行请求失败"),
         ) from exc
 
-    execution_id = submitted.execution_id
-    if execution_id is None:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"账户 {account_id} 已有调仓任务在执行中",
-        )
-    return {
-        "message": "已与等待中的清仓合并" if submitted.outcome == "coalesced" else "已触发清仓",
-        "execution_id": execution_id,
-        "account_id": account_id,
-        "accepted": submitted.outcome if submitted.outcome in {"created", "coalesced"} else "created",
-    }
+    return _accepted_response(account_id, result, clear=True)

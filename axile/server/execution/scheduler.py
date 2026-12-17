@@ -111,19 +111,24 @@ async def execute_scheduled_rebalance(account_id: int, scheduled_at: str | None 
         await run_scheduled_signal(account_id, triggered_at)
         return
 
-    from axile.domain.execution import ExecutionKind
-    from axile.server.account_runtime.submit import submit
+    from axile.server.account_runtime import account_pb2 as pb
+    from axile.server.account_runtime.state import encode
+    from axile.server.account_runtime.supervisor import get_supervisor
+    from axile.server.account_runtime.transport import confirm_execution
+    from axile.server.db.models.base import new_execution_id
+    from axile.server.execution.supplements import account_lock
 
-    result = await submit(
-        account_id,
-        ExecutionKind.REBALANCE,
-        "scheduler",
-        payload={"gm_session": gm_session_context(to_payload(sessions or GMSessionSettings()), triggered_at)}
+    request = pb.ExecuteRequest(
+        execution_id=new_execution_id(),
+        trigger_source="scheduler",
+        session_json=encode(gm_session_context(to_payload(sessions or GMSessionSettings()), triggered_at))
         if str(channel) == "gm"
-        else None,
-        on_conflict="skip",
+        else b"",
     )
-    if result.outcome == "skipped_busy":
+    async with account_lock(account_id):
+        handle = await get_supervisor().get(account_id, for_execution=True)
+        result = await confirm_execution(account_id, request.execution_id, handle.stub.Execute(request, timeout=15))
+    if result.outcome == pb.ExecutionAccepted.BUSY:
         try:
             await _record_schedule_skip(account_id, channel, triggered_at, decision, "BUSY")
         except Exception:  # noqa: BLE001 - 审计写入失败不能改变 busy 决策
