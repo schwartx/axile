@@ -874,8 +874,8 @@ impl PyLedger {
             .submitted(symbol, token, row, sampled)
             .map_err(command_error)
     }
-    fn ctp_order_fields(&self, key: Key) -> PyResult<Option<HashMap<String, String>>> {
-        self.0.ctp_order_fields(&key).map_err(error)
+    fn ctp_order_fields(&self, key: Key) -> Option<(axile_accounting::activity::CtpKey, String)> {
+        self.0.ctp_order_fields(&key)
     }
     fn stock_tick(&mut self, symbol: String, price: f64, timestamp: f64, stamp: String) {
         self.0.stock_tick(symbol, price, timestamp, stamp)

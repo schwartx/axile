@@ -227,7 +227,7 @@ class ExecutionVenue:
             reason_code="COMMON.ORDER_SUBMITTED",
             symbol=symbol,
             order_id=order.order_id,
-            client_order_id=order.extra.get("cl_ord_id" if self.owner.channel_type == "gm" else "client_order_id"),
+            client_order_id=order.client_order_id or None,
             intent_id=intent,
             audit_context=context,
             details={

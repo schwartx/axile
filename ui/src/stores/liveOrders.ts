@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import type { CurrentOrdersSnapshot } from '@/lib/api/orders'
+import { displayOrder, type CurrentOrdersSnapshot } from '@/lib/api/orders'
 
 export interface OrdersFrame { account_id: number; snapshot: CurrentOrdersSnapshot }
 export interface OrdersEnvelope {
@@ -19,6 +19,10 @@ interface State {
   disconnect: () => void
 }
 
+function displaySnapshot(snapshot: CurrentOrdersSnapshot) {
+  return { ...snapshot, data: snapshot.data.map(displayOrder) }
+}
+
 /** 委托随账户连接维护；页面只订阅快照，显式核对也不能证明 SSE 健康。 */
 export const useLiveOrders = create<State>((set) => ({
   frames: {}, streamId: null, version: -1, connected: false,
@@ -31,7 +35,7 @@ export const useLiveOrders = create<State>((set) => ({
       const previous = state.frames[frame.account_id]
       const older = message.stream_id === state.streamId && previous?.instance_id === frame.snapshot.instance_id
         && (previous?.version ?? 0) > (frame.snapshot.version ?? 0)
-      frames[frame.account_id] = older ? previous : frame.snapshot
+      frames[frame.account_id] = older ? previous : displaySnapshot(frame.snapshot)
     }
     for (const id of message.removed ?? []) delete frames[id]
     return { frames, streamId: message.stream_id, version: message.version, connected: true }
@@ -40,7 +44,7 @@ export const useLiveOrders = create<State>((set) => ({
     const previous = state.frames[accountId]
     if (previous && ((previous.instance_id && previous.instance_id !== snapshot.instance_id)
       || (previous.version ?? 0) > (snapshot.version ?? 0))) return state
-    return { frames: { ...state.frames, [accountId]: snapshot } }
+    return { frames: { ...state.frames, [accountId]: displaySnapshot(snapshot) } }
   }),
   disconnect: () => set({ connected: false }),
 }))

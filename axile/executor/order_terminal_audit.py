@@ -34,11 +34,11 @@ def order_terminal_details(order: UnifiedOrder) -> dict[str, object]:
             "remaining_volume": float(order.remaining_volume),
             "avg_price": float(order.avg_price),
             "filled_ratio": float(order.filled_ratio),
-            "offset": order.extra.get("offset"),
+            "offset": order.offset or None,
         },
         "exchange": {
-            "exchange_id": order.extra.get("exchange_id"),
-            "last_msg": order.extra.get("last_msg"),
+            "exchange_id": order.exchange_id or None,
+            "last_msg": order.last_msg or None,
         },
     }
 

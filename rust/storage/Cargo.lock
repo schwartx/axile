@@ -48,7 +48,6 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "rust_decimal",
- "serde_json",
 ]
 
 [[package]]

@@ -215,6 +215,7 @@ def _convert_execrpt_to_trade(execrpt: DictLikeExecRpt) -> TradeRecord | None:
             "symbol": str(getattr(execrpt, "symbol", "") or ""),
             "created_at": str(trade_time) if trade_time else "",
             "exec_type": getattr(execrpt, "exec_type", None),
+            "commission": getattr(execrpt, "commission", None),
             "side": getattr(execrpt, "side", None),
             "position_effect": getattr(execrpt, "position_effect", None),
             "volume": getattr(execrpt, "volume", None),
@@ -442,7 +443,7 @@ def on_order_status(_context: Context, order: DictLikeOrder) -> None:
 
         if dispatcher:
             unified_order = _convert_order_to_unified(order)
-            if owner is None or unified_order.extra.get("account_id") == owner.account_id:
+            if owner is None or unified_order.account_id == owner.account_id:
                 dispatcher.dispatch_order_update(unified_order)
 
     except Exception as e:

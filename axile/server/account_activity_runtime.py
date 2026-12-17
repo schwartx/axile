@@ -3,89 +3,34 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from math import isfinite
 from typing import Any
 from zoneinfo import ZoneInfo
 
 from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_iso
 from axile.executor.models.unified_order import TradeRecord
-from axile.server.account_orders_runtime import public_offset, public_order
-
-
-def _number(value: Any) -> float | None:
-    """只发布原生有效数值，缺失与零分开，不用估算值补手续费或金额。"""
-    if value is None or isinstance(value, bool):
-        return None
-    try:
-        result = float(value)
-    except (TypeError, ValueError, OverflowError):
-        return None
-    return result if isfinite(result) else None
-
-
-def _text(value: object) -> str | None:
-    return value if isinstance(value, str) and value else None
-
-
-def _trade_attributes(extra: dict[str, Any], raw: dict[str, Any]) -> dict[str, str]:
-    """只发布成交本身的渠道核对信息，不读取订单当前状态或原始载荷。"""
-    values = {**raw, **{key: value for key, value in extra.items() if value is not None and value != ""}}
-    if extra.get("channel_type") == "gm" and not values.get("gm_symbol"):
-        values["gm_symbol"] = raw.get("symbol")
-    fields = (
-        "exchange_id",
-        "order_sys_id",
-        "order_ref",
-        "event_date",
-        "event_clock",
-        "tq_symbol",
-        "gm_symbol",
-        "cl_ord_id",
-        "exchange_order_id",
-        "client_order_id",
-        "execution_type",
-        "order_status",
-    )
-    return {
-        key: str(values[key])
-        for key in fields
-        if isinstance(values.get(key), (str, int)) and not isinstance(values[key], bool) and str(values[key])
-    }
+from axile.server.account_orders_runtime import public_order
 
 
 def _trade(trade: TradeRecord) -> dict[str, Any]:
-    extra = trade.extra
-    raw = extra.get("raw_trade_data", {})
-    raw = raw if isinstance(raw, dict) else {}
-    direction = extra.get("direction", "")
-    direction = str(getattr(direction, "value", direction))
-    if isinstance(raw, dict) and not direction:
-        side = raw.get("side")
-        direction = {1: "BUY", 2: "SELL"}.get(side, "") if isinstance(side, int) and not isinstance(side, bool) else ""
-    if extra.get("channel_type") == "ctp" or direction in {"0", "1"}:
-        direction = {"0": "BUY", "1": "SELL"}.get(direction, direction)
-    maker = extra.get("is_maker")
     return {
         "trade_id": trade.trade_id,
-        "attributes": _trade_attributes(extra, raw),
+        "raw": trade.raw,
         "order_id": trade.order_id,
         "symbol": trade.symbol,
-        "direction": direction,
-        "offset": public_offset(extra),
+        "direction": trade.direction,
+        "offset": trade.offset or None,
         "time": trade.trade_time,
         "price": trade.trade_price,
         "volume": trade.trade_volume,
         "value": trade.trade_value,
-        "trading_day": _text(extra.get("trading_day")),
-        "hedge_flag": _text(extra.get("hedge_flag")),
-        "exchange_trade_id": _text(extra.get("exchange_trade_id")),
-        "amount": _number(raw.get("amount")),
-        "commission": _number(extra.get("commission", raw.get("commission"))),
-        "commission_asset": _text(extra.get("commission_asset")),
-        "cost": _number(raw.get("cost")),
-        "realized_pnl": _number(extra.get("realized_pnl")),
-        "is_maker": maker if isinstance(maker, bool) else None,
-        "position_side": _text(extra.get("position_side")),
+        "trading_day": trade.trading_day or None,
+        "exchange_id": trade.exchange_id or None,
+        "hedge_flag": trade.hedge_flag or None,
+        "order_sys_id": trade.order_sys_id or None,
+        "client_order_id": trade.client_order_id or None,
+        "commission": trade.commission,
+        "commission_asset": trade.commission_asset or None,
+        "position_side": trade.position_side or None,
     }
 
 

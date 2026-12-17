@@ -38,7 +38,7 @@ from axile.executor.connection_presentation import connection_problem
 from axile.executor.connection_state import connection_error_scope, connection_monitor, preserve_connection_failure
 from axile.executor.constants.order_status import OrderStatus
 from axile.executor.ctp import replay as replay_capture
-from axile.executor.ctp.accounting import fill_side, trade_rows, turnover
+from axile.executor.ctp.accounting import OFFSETS, fill_side, trade_rows, turnover
 from axile.executor.ctp.combination import split_combination_position
 from axile.executor.ctp.connection import report_ctp_failure, report_ctp_stage
 from axile.executor.ctp.connection_details import step_details
@@ -1593,7 +1593,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
 
     def _associate_order(self, order):
         with self._lock:
-            key = (self._trading_day, order.extra.get("exchange_id"), order.extra.get("order_sys_id"))
+            key = (order.trading_day, order.exchange_id, order.ctp_key[3] if order.ctp_key else "")
             if all(key) and not self.ledger.ctp_associate(key, order.order_id):
                 raise CtpRequestError(f"CTP 订单关联有歧义: {key}")
 
@@ -2369,13 +2369,6 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             offset=offset,
         )
         oid = stable_order_id(self._trading_day, self._front_id, self._session_id, ref)
-        key = {
-            "order_ref": ref,
-            "front_id": self._front_id,
-            "session_id": self._session_id,
-            "exchange_id": "",
-            "order_sys_id": "",
-        }
         self._call_trader_request("ReqOrderInsert", r)
         return UnifiedOrder.create(
             order_id=oid,
@@ -2386,8 +2379,9 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             price=price,
             channel_type=self.channel_type,
             status=OrderStatus.SUBMITTED,
-            offset_flag=offset,
-            **key,
+            trading_day=self._trading_day,
+            ctp_key=(self._front_id, self._session_id, ref, "", offset),
+            offset=OFFSETS.get(offset, ""),
         )
 
     def _on_order(self, row):
@@ -2472,7 +2466,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
     def record_trade(self, trade: TradeRecord) -> bool:
         """按柜台关联的订单、交易所和成交编号记账。"""
         with self._lock:
-            if not trade.extra.get("exchange_id"):
+            if not trade.exchange_id:
                 self.ledger.invalidate()
                 return False
             return self.account_orders.trade(
@@ -2570,7 +2564,14 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
                     "order_sys_id": key.get("order_sys_id", ""),
                 },
             )
-            rejected = UnifiedOrder.create(**fields)
+            fields["ctp_key"] = (
+                int(fields.pop("front_id")),
+                int(fields.pop("session_id")),
+                fields.pop("order_ref"),
+                fields.pop("order_sys_id"),
+                offset,
+            )
+            rejected = UnifiedOrder.create(**fields, trading_day=self._trading_day, offset=OFFSETS.get(offset, ""))
             self.logger.error(f"报单拒绝已关联订单 {order_id}: ErrorID={error_id}, {error_msg}, source={source}")
             if not self.account_orders.apply(rejected):
                 return
@@ -2618,7 +2619,18 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         return None
 
     def _order_fields(self, symbol, order_id):
-        return self.ledger.ctp_order_fields((symbol, order_id)) or {}
+        fields = self.ledger.ctp_order_fields((symbol, order_id))
+        if fields is None:
+            return {}
+        (front, session, ref, sys_id, offset), exchange = fields
+        return {
+            "front_id": front,
+            "session_id": session,
+            "order_ref": ref,
+            "order_sys_id": sys_id,
+            "exchange_id": exchange,
+            "offset_flag": offset,
+        }
 
     @override
     def _cancel_order_impl(self, symbol, order_id):
@@ -2678,8 +2690,8 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         trades = {}
         for trade in records:
             symbol = trade.symbol
-            day = str(trade.extra["trading_day"])
-            exchange = str(trade.extra["exchange_id"])
+            day = trade.trading_day
+            exchange = trade.exchange_id
             trade_id = trade.trade_id.strip()
             instrument = self._instruments[symbol]
             sessions = get_ctp_product_sessions(exchange, instrument.ProductID)
@@ -2687,7 +2699,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
                 trade.trade_time, day, sessions, lambda date: self._quote_calendar.is_open(CHINA_CALENDAR_ID, date)
             )
             multiple = self._resolve_volume_multiple(symbol, {})
-            direction = {"0": "BUY", "1": "SELL"}.get(str(trade.extra["direction"]))
+            direction = trade.direction or None
             if (
                 day != self._trading_day
                 or not all((day, exchange, symbol, trade_id, at, multiple, direction))
@@ -2701,9 +2713,9 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
                 symbol=symbol,
                 exchange=exchange,
                 direction=direction,
-                offset=trade.extra["offset_flag"],
-                hedge=trade.extra["hedge_flag"] or None,
-                order_sys_id=trade.extra["order_sys_id"],
+                offset=trade.offset_flag,
+                hedge=trade.hedge_flag or None,
+                order_sys_id=trade.order_sys_id,
                 volume=trade.trade_volume,
                 price=trade.trade_price,
                 multiplier=multiple,

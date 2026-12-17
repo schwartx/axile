@@ -102,36 +102,9 @@ impl Resident {
     pub fn ctp_order_fields(
         &self,
         key: &crate::resident::Key,
-    ) -> LedgerResult<Option<HashMap<String, String>>> {
-        let Some(order) = self.session.get(key) else {
-            return Ok(None);
-        };
-        let mut attrs = crate::activity::attributes(&order.extra.0)?;
-        attrs.retain(|k, _| {
-            matches!(
-                k.as_str(),
-                "front_id"
-                    | "session_id"
-                    | "order_ref"
-                    | "order_sys_id"
-                    | "exchange_id"
-                    | "offset_flag"
-            )
-        });
-        Ok(Some(
-            attrs
-                .into_iter()
-                .filter(|(_, v)| !v.is_null())
-                .map(|(k, v)| {
-                    (
-                        k,
-                        v.as_str()
-                            .map(str::to_owned)
-                            .unwrap_or_else(|| v.to_string()),
-                    )
-                })
-                .collect(),
-        ))
+    ) -> Option<(crate::activity::CtpKey, String)> {
+        let order = self.session.get(key)?;
+        Some((order.extra.5.clone()?, order.extra.3.clone()))
     }
     pub fn stock_tick(&mut self, symbol: String, price: f64, timestamp: f64, stamp: String) {
         if price.is_finite()
@@ -169,7 +142,8 @@ impl Resident {
                 return Err(invalid("账户持仓与成交尚未核清，禁止刷新钱包"));
             }
         }
-        let (rates, cash) = crate::wallet::Rates::from_snapshot(multi, indices, ask, equity, available)?;
+        let (rates, cash) =
+            crate::wallet::Rates::from_snapshot(multi, indices, ask, equity, available)?;
         if let Some(live) = &self.account.live {
             live.wallet.check_balances(&mut wallet)?;
         }
@@ -234,6 +208,7 @@ impl Resident {
                 leg.position.average(leg.data.unit),
                 fields,
                 None,
+                leg.data.wallet_asset.clone(),
             ));
         }
         let header = (

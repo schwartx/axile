@@ -11,16 +11,14 @@ OPEN = td.THOST_FTDC_OF_Open
 CLOSE = td.THOST_FTDC_OF_Close
 TODAY = td.THOST_FTDC_OF_CloseToday
 YESTERDAY = td.THOST_FTDC_OF_CloseYesterday
-_OFFSETS = dict(zip((OPEN, CLOSE, TODAY, YESTERDAY), ("OPEN", "CLOSE", "CLOSETODAY", "CLOSEYESTERDAY"), strict=True))
+OFFSETS = dict(zip((OPEN, CLOSE, TODAY, YESTERDAY), ("OPEN", "CLOSE", "CLOSETODAY", "CLOSEYESTERDAY"), strict=True))
 
 
 def fill_side(trade: TradeRecord) -> tuple[bool, str] | None:
     """提取柜台买卖和开平标记。"""
-    direction = trade.extra.get("direction")
-    offset = _OFFSETS.get(trade.extra.get("offset_flag"))
-    if direction not in (td.THOST_FTDC_D_Buy, td.THOST_FTDC_D_Sell) or offset is None:
+    if trade.direction not in ("BUY", "SELL") or not trade.offset:
         return None
-    return direction == td.THOST_FTDC_D_Buy, offset
+    return trade.direction == "BUY", trade.offset
 
 
 def turnover(assets: UnifiedAccountAssets) -> Turnover | None:

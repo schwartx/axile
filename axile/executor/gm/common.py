@@ -146,6 +146,22 @@ def _build_gm_trade_id(
     return f"gm-fallback:{digest}"
 
 
+def _effect(row: dict[str, Any]) -> str:
+    effect = row.get("position_effect")
+    if effect in (None, 0):
+        return {OrderSide_Buy: "OPEN", OrderSide_Sell: "CLOSE"}.get(row.get("side"), "")
+    return {
+        1: "OPEN",
+        2: "CLOSE",
+        3: "CLOSETODAY",
+        4: "CLOSEYESTERDAY",
+        "PositionEffect_Open": "OPEN",
+        "PositionEffect_Close": "CLOSE",
+        "PositionEffect_CloseToday": "CLOSETODAY",
+        "PositionEffect_CloseYesterday": "CLOSEYESTERDAY",
+    }.get(effect, "")
+
+
 def convert_gm_trade_to_trade_record(trade: dict[str, Any]) -> TradeRecord | None:
     """仅将有效成交回报转换为成交；其他回报保留在渠道日志中。"""
     if trade.get("exec_type") != ExecType_Trade:
@@ -168,6 +184,12 @@ def convert_gm_trade_to_trade_record(trade: dict[str, Any]) -> TradeRecord | Non
 
     gm_symbol = str(trade.get("symbol", ""))
     return TradeRecord.create(
+        direction={OrderSide_Buy: "BUY", OrderSide_Sell: "SELL"}.get(trade.get("side"), ""),
+        offset=_effect(trade),
+        account_id=trade.get("account_id"),
+        exchange_order_id=str(trade.get("order_id") or ""),
+        client_order_id=str(trade.get("cl_ord_id") or ""),
+        commission=native_number(trade.get("commission")),
         trade_id=_build_gm_trade_id(
             exec_id=trade.get("exec_id"),
             cl_ord_id=trade.get("cl_ord_id"),
@@ -184,11 +206,9 @@ def convert_gm_trade_to_trade_record(trade: dict[str, Any]) -> TradeRecord | Non
         trade_price=trade_price,
         extra={
             "channel_type": TradeChannel("gm"),
-            "account_id": trade.get("account_id"),
             "symbol": trade.get("symbol", ""),
             "gm_symbol": gm_symbol,
             "cl_ord_id": trade.get("cl_ord_id"),
-            "exchange_order_id": trade.get("order_id"),
             "raw_trade_data": trade,
         },
     )
@@ -208,8 +228,13 @@ def convert_gm_order_to_unified(order: dict[str, Any]) -> UnifiedOrder:
     actionable_order_id = _get_gm_actionable_order_id(order)
 
     gm_symbol = str(order.get("symbol", ""))
-    unified_order = UnifiedOrder.create(
+    return UnifiedOrder.create(
         order_id=actionable_order_id,
+        offset=_effect(order),
+        position_side={1: "LONG", 2: "SHORT"}.get(order.get("position_side"), ""),
+        account_id=order.get("account_id"),
+        exchange_order_id=str(order.get("order_id") or ""),
+        client_order_id=str(order.get("cl_ord_id") or ""),
         symbol=GM_SYMBOL_RESOLVER.to_axile(gm_symbol),
         direction=convert_gm_side_to_direction(order.get("side", 0)).value,
         order_type=convert_gm_order_type_to_type(order.get("order_type", 0)).value,
@@ -219,31 +244,14 @@ def convert_gm_order_to_unified(order: dict[str, Any]) -> UnifiedOrder:
         status=convert_gm_status_to_string(order.get("status", 0)),
         filled_volume=float(order.get("filled_volume") or 0),
         avg_price=float(order.get("filled_vwap") or 0),
-        create_time=create_time,
+        create_time=create_time or "",
         update_time=(
             order["updated_at"].isoformat()
             if isinstance(order.get("updated_at"), datetime)
-            else order.get("updated_at")
+            else order.get("updated_at") or ""
         ),
         raw_order_data=order,
     )
-
-    unified_order.extra.update(
-        {
-            "account_id": order.get("account_id"),
-            "gm_symbol": gm_symbol,
-            "cl_ord_id": order.get("cl_ord_id"),
-            "exchange_order_id": order.get("order_id"),
-            "order_style": order.get("order_style"),
-            "order_business": order.get("order_business"),
-            "position_effect": order.get("position_effect"),
-            "position_side": order.get("position_side"),
-            "ord_rej_reason": order.get("ord_rej_reason"),
-            "ord_rej_reason_detail": order.get("ord_rej_reason_detail"),
-        }
-    )
-
-    return unified_order
 
 
 class AccConnectionState(IntEnum):

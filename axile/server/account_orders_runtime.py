@@ -16,103 +16,49 @@ from axile.executor.account_control.transport import ControlIO
 from axile.executor.account_control.models import AccountControlContextKind, AccountControlSource
 from axile.executor.account_control.scope import account_control_scope
 from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_iso
+from axile.executor.ledger_codec import order_raw
 from axile.executor.models.unified_order import UnifiedOrder
 from axile.server.account_control import providers
 from axile.server.account_control.store import AccountControlStore
 from axile.server.db.models.account import AccountContext
 from axile.server.execution.execution_account_control import build_control_session, flush_account_control_records
-from axile.server.order_attributes import order_attributes
-
-_IDENTITY_FIELDS = (
-    "order_ref",
-    "front_id",
-    "session_id",
-    "exchange_id",
-    "order_sys_id",
-    "trading_day",
-    "client_order_id",
-    "cl_ord_id",
-    "tq_symbol",
-    "exchange_order_id",
-    "ex_ord_id",
-)
-
-
-def public_offset(extra: dict[str, Any]) -> str | None:
-    """保留渠道原生开平，GM 委托与成交使用同一套 position_effect 映射。"""
-    offset = extra.get("offset_flag", extra.get("offset"))
-    if offset is not None:
-        return str(offset)
-    effect = extra.get("position_effect")
-    if effect is None:
-        raw = extra.get("raw_trade_data", extra.get("raw_order_data", {}))
-        if isinstance(raw, dict):
-            effect = raw.get("position_effect")
-    return {
-        "1": "OPEN",
-        "2": "CLOSE",
-        "3": "CLOSETODAY",
-        "4": "CLOSEYESTERDAY",
-        "PositionEffect_Open": "OPEN",
-        "PositionEffect_Close": "CLOSE",
-        "PositionEffect_CloseToday": "CLOSETODAY",
-        "PositionEffect_CloseYesterday": "CLOSEYESTERDAY",
-    }.get(str(effect))
-
-
-def _native_time(value: Any) -> str | None:
-    """展示渠道实际提供的时间，缺失时不拿本地观测时间补齐。"""
-    if isinstance(value, datetime):
-        return value.isoformat()
-    return value if isinstance(value, str) and value else None
 
 
 def public_order(order: UnifiedOrder) -> dict[str, Any]:
-    """按白名单导出订单，未知开平与执行关联保持为空。"""
-    extra = order.extra
-    offset = public_offset(extra)
-    created = order.create_time
-    updated = order.update_time
-    if extra.get("channel_type") == "ctp":
-        updated = None
-    raw = extra.get("raw_order_data")
-    if extra.get("channel_type") == "gm" and isinstance(raw, dict):
-        created = _native_time(raw.get("created_at"))
-        updated = _native_time(raw.get("updated_at"))
-    if "insert_date_time" in extra:
-        created = order.create_time or None
-    execution_id = extra.get("execution_id")
+    """交易状态只读账本字段；渠道展示内容由浏览器解析。"""
+    identity = {
+        "exchange_id": order.exchange_id,
+        "trading_day": order.trading_day,
+        "client_order_id": order.client_order_id,
+    }
+    if order.ctp_key:
+        front, session, ref, sys_id, _ = order.ctp_key
+        identity.update(front_id=str(front), session_id=str(session), order_ref=ref, order_sys_id=sys_id)
     return {
+        "raw": order_raw(order),
+        "position_side": order.position_side or None,
         "avg_price": order.avg_price
         if order.filled_volume > 0 and isfinite(order.avg_price) and (order.avg_price > 0)
         else None,
-        "avg_price_source": ("trades" if extra.get("avg_price_source") == "trades" else "native")
+        "avg_price_source": ("trades" if order.avg_from_trades else "native")
         if order.filled_volume > 0 and isfinite(order.avg_price) and (order.avg_price > 0)
         else None,
-        "attributes": order_attributes(extra),
         "order_id": order.order_id,
         "symbol": order.symbol,
         "direction": str(getattr(order.direction, "value", order.direction)),
-        "offset": str(offset) if offset is not None else None,
+        "offset": order.offset or None,
         "order_type": str(getattr(order.order_type, "value", order.order_type)),
         "price": order.price,
         "volume": order.volume,
         "filled_volume": order.filled_volume,
         "remaining_volume": order.remaining_volume,
         "status": order.status,
-        "create_time": created,
-        "execution_id": execution_id if isinstance(execution_id, str) else None,
-        "native_identity": {key: str(extra[key]) for key in _IDENTITY_FIELDS if extra.get(key) is not None},
+        "create_time": order.create_time or None,
+        "execution_id": order.execution_id,
+        "native_identity": {key: value for key, value in identity.items() if value},
         "uncertain": not order.is_active() and (not order.is_completed()),
-        "update_time": updated,
-        "reason": next(
-            (
-                str(extra[key])
-                for key in ("error_msg", "ord_rej_reason_detail", "last_msg", "cancel_reason", "status_msg")
-                if extra.get(key)
-            ),
-            None,
-        ),
+        "update_time": None if order.ctp_key else order.update_time,
+        "reason": order.last_msg or None,
     }
 
 

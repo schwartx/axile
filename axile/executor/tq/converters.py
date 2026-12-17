@@ -154,7 +154,7 @@ def order_to_unified(row: object, resolver: TQSymbolResolver) -> UnifiedOrder:
         last_msg=str(_value(row, "last_msg", "") or ""),
         is_error=_value(row, "is_error", None),
         exchange_order_id=str(_value(row, "exchange_order_id", "") or ""),
-        tq_symbol=full_symbol,
+        native_symbol=full_symbol,
         **{
             key: _value(row, key, None)
             for key in ("time_condition", "volume_condition", "offset_leg2", "is_online", "is_dead")
@@ -177,7 +177,7 @@ def trade_to_unified(row: object, resolver: TQSymbolResolver) -> TradeRecord:
         exchange_id=exchange,
         direction=str(_value(row, "direction", "") or ""),
         offset=str(_value(row, "offset", "") or ""),
-        tq_symbol=full_symbol,
+        native_symbol=full_symbol,
         exchange_trade_id=str(_value(row, "exchange_trade_id", "") or ""),
     )
 

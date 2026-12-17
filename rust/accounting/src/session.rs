@@ -388,37 +388,14 @@ impl Resident {
         }
         let previous = self.session.get(&key);
         let increased = fields.5 > previous.as_ref().map_or(0., |r| r.fields.5);
-        let sell = fields.0 == "SELL";
-        let closing = if closing.is_some() {
-            closing
-        } else {
-            let attrs = crate::activity::attributes(&extra.0)?;
-            let channel = attrs.get("channel_type").and_then(|v| v.as_str());
-            let position_side = attrs.get("position_side").and_then(|v| v.as_str());
-            if position_side == Some(if sell { "LONG" } else { "SHORT" })
-                || attrs
-                    .get("reduce_only")
-                    .is_some_and(|v| v.as_bool() == Some(true) || v.as_str() == Some("true"))
-            {
-                Some(sell)
-            } else if sell && channel == Some("gm") {
-                Some(true)
-            } else if (channel == Some("ctp")
-                && matches!(
-                    attrs.get("offset_flag").and_then(|v| v.as_str()),
-                    Some("1" | "3" | "4")
-                ))
-                || matches!(
-                    attrs.get("offset").and_then(|v| v.as_str()),
-                    Some("CLOSE" | "CLOSETODAY" | "CLOSEYESTERDAY")
-                )
-            {
-                Some(sell)
-            } else {
-                None
-            }
-        };
-        let order = Order::merge(previous.as_deref(), fields, extra)?;
+        let order = Order::merge(previous.as_deref(), fields, extra);
+        let closing = closing.or_else(|| {
+            matches!(
+                order.extra.4.as_str(),
+                "CLOSE" | "CLOSETODAY" | "CLOSEYESTERDAY"
+            )
+            .then_some(order.fields.0 == "SELL")
+        });
         let changed = match previous.as_deref() {
             Some(old) => !order.same(old),
             None => true,

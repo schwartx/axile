@@ -10,10 +10,10 @@ from zoneinfo import ZoneInfo
 
 from openctp_ctp import thosttraderapi as td
 
-from axile.common.serialization import copy_data
 from axile.common.trade_channel import TradeChannel
 from axile.executor.algorithms.utils.clock import clock_now
 from axile.executor.constants.order_status import OrderStatus
+from axile.executor.ctp.accounting import OFFSETS
 from axile.executor.ctp.combination import split_combination_position
 from axile.executor.ctp.position_attributes import ctp_position_fields, ctp_position_totals
 from axile.executor.models.unified_account_assets import (
@@ -103,7 +103,10 @@ def order_to_unified(row: object, *, trading_day: str, front_id: int, session_id
     insert_time = str(_value(row, "InsertTime", "") or "")
     insert_day = str(_value(row, "InsertDate", "") or "")
     create_time = _time(insert_day, insert_time)
+    flag = str(_value(row, "CombOffsetFlag", "") or "")[:1]
     return UnifiedOrder.create(
+        ctp_key=(row_front, row_session, order_ref, str(_value(row, "OrderSysID", "") or "").strip(), flag),
+        offset=OFFSETS.get(flag, ""),
         order_id=stable_order_id(day, row_front, row_session, order_ref),
         symbol=str(_value(row, "InstrumentID", "") or ""),
         direction=direction.value,
@@ -138,12 +141,7 @@ def order_to_unified(row: object, *, trading_day: str, front_id: int, session_id
         },
         trading_day=day,
         **_time_evidence(insert_day, insert_time, "InsertDate", create_time),
-        order_ref=order_ref,
-        front_id=row_front,
-        session_id=row_session,
         exchange_id=str(_value(row, "ExchangeID", "") or ""),
-        order_sys_id=str(_value(row, "OrderSysID", "") or "").strip(),
-        offset_flag=str(_value(row, "CombOffsetFlag", "") or "")[:1],
         status_msg=str(_value(row, "StatusMsg", "") or ""),
     )
 
@@ -157,24 +155,23 @@ def trade_to_unified(row: object, *, trading_day: str, resolved_order_id: str = 
     trade_day = str(_value(row, "TradeDate", "") or "")
     trade_clock = str(_value(row, "TradeTime", "") or "")
     trade_time = _time(trade_day, trade_clock)
-    return copy_data(
-        TradeRecord.create(
-            trade_id=str(_value(row, "TradeID", "") or ""),
-            symbol=str(_value(row, "InstrumentID", "") or ""),
-            order_id=resolved_order_id,
-            trade_time=trade_time,
-            trading_day=day,
-            **_time_evidence(trade_day, trade_clock, "TradeDate", trade_time),
-            trade_volume=volume,
-            trade_price=price,
-            order_ref=order_ref,
-            exchange_id=str(_value(row, "ExchangeID", "") or ""),
-            order_sys_id=str(_value(row, "OrderSysID", "") or "").strip(),
-            direction=str(_value(row, "Direction", "") or ""),
-            offset_flag=str(_value(row, "OffsetFlag", "") or ""),
-            hedge_flag=str(_value(row, "HedgeFlag", "") or ""),
-        ),
-        update={"order_id": resolved_order_id},
+    flag = str(_value(row, "OffsetFlag", "") or "")
+    return TradeRecord.create(
+        trade_id=str(_value(row, "TradeID", "") or ""),
+        symbol=str(_value(row, "InstrumentID", "") or ""),
+        order_id=resolved_order_id,
+        trade_time=trade_time,
+        trading_day=day,
+        **_time_evidence(trade_day, trade_clock, "TradeDate", trade_time),
+        trade_volume=volume,
+        trade_price=price,
+        order_ref=order_ref,
+        exchange_id=str(_value(row, "ExchangeID", "") or ""),
+        order_sys_id=str(_value(row, "OrderSysID", "") or "").strip(),
+        direction={"0": "BUY", "1": "SELL"}.get(str(_value(row, "Direction", "")), ""),
+        offset=OFFSETS.get(flag, ""),
+        offset_flag=flag,
+        hedge_flag=str(_value(row, "HedgeFlag", "") or ""),
     )
 
 

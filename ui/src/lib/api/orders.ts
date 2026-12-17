@@ -1,6 +1,19 @@
 import { apiGet, apiSend } from '@/lib/api/client'
 
+export function channelFields(raw: unknown): Record<string, unknown> {
+  if (typeof raw !== 'string' || !raw) return {}
+  try {
+    const value: unknown = JSON.parse(raw)
+    if (value && typeof value === 'object' && !Array.isArray(value)) return value as Record<string, unknown>
+  } catch {
+    // 展示报文损坏时仍要保留委托状态和撤单入口。
+  }
+  return {}
+}
+
 export interface CurrentOrder {
+  raw?: string
+  position_side?: string | null
   avg_price?: number | null
   avg_price_source?: 'native' | 'trades' | null
   attributes?: Record<string, string | number | boolean>
@@ -68,6 +81,10 @@ export function cancelCurrentOrder(accountId: number, order: CurrentOrder, reque
 }
 
 export interface AccountTrade {
+  raw?: string
+  exchange_id?: string | null
+  order_sys_id?: string | null
+  client_order_id?: string | null
   trade_id: string
   attributes?: Record<string, string>
   order_id: string
@@ -117,8 +134,58 @@ export interface AccountActivity {
   truncated: boolean
 }
 
-export function getAccountActivity(accountId: number, symbol: string, limit: number, refresh: boolean, signal?: AbortSignal): Promise<AccountActivity> {
+function scalar(value: unknown) {
+  if (typeof value === 'number' && Number.isFinite(value) && Math.abs(value) < Number.MAX_VALUE) return value
+  if (typeof value === 'string' && value.trim()) return value
+  return null
+}
+
+function numeric(value: unknown) {
+  const field = scalar(value)
+  if (field == null) return null
+  const n = Number(field)
+  return Number.isFinite(n) && Math.abs(n) < Number.MAX_VALUE ? n : null
+}
+
+export function displayOrder(order: CurrentOrder): CurrentOrder {
+  const fields = channelFields(order.raw)
+  const attributes: NonNullable<CurrentOrder['attributes']> = {}
+  const native_identity = { ...order.native_identity }
+  for (const [key, value] of Object.entries(fields)) {
+    if (typeof value === 'boolean') attributes[key] = value
+    else if (scalar(value) != null) attributes[key] = String(value)
+  }
+  for (const key of ['min_volume', 'stop_price', 'filled_amount', 'value', 'percent', 'target_volume', 'target_value', 'target_percent', 'cum_quote', 'activate_price', 'price_rate']) {
+    const value = numeric(fields[key])
+    if (value == null) delete attributes[key]
+    else attributes[key] = value
+  }
+  for (const key of ['tq_symbol', 'exchange_order_id', 'ex_ord_id', 'cl_ord_id']) {
+    if (scalar(fields[key]) != null) native_identity[key] = String(fields[key])
+  }
+  if (order.position_side) attributes.position_side = order.position_side
+  if (native_identity.trading_day) attributes.trading_day = native_identity.trading_day
+  const reason = [fields.error_msg, fields.ord_rej_reason_detail, fields.cancel_reason, fields.status_msg].find(v => typeof v === 'string' && v)
+  return { ...order, attributes, native_identity, reason: order.reason || (typeof reason === 'string' ? reason : null) }
+}
+
+function displayTrade(trade: AccountTrade): AccountTrade {
+  const fields = channelFields(trade.raw)
+  const attributes: Record<string, string> = {}
+  for (const [key, value] of Object.entries(fields)) {
+    if (scalar(value) != null) attributes[key] = String(value)
+  }
+  if (trade.order_sys_id) attributes.order_sys_id = trade.order_sys_id
+  if (trade.exchange_id) attributes.exchange_id = trade.exchange_id
+  if (trade.client_order_id) attributes.client_order_id = trade.client_order_id
+  return { ...trade, attributes, exchange_trade_id: attributes.exchange_trade_id,
+    amount: numeric(fields.amount), cost: numeric(fields.cost), realized_pnl: numeric(fields.realized_pnl),
+    is_maker: typeof fields.is_maker === 'boolean' ? fields.is_maker : null }
+}
+
+export async function getAccountActivity(accountId: number, symbol: string, limit: number, refresh: boolean, signal?: AbortSignal): Promise<AccountActivity> {
   const params = new URLSearchParams({ limit: String(limit), refresh: String(refresh) })
   if (symbol) params.set('symbol', symbol)
-  return apiGet(`/account/${accountId}/orders/activity?${params}`, signal)
+  const result = await apiGet<AccountActivity>(`/account/${accountId}/orders/activity?${params}`, signal)
+  return { ...result, orders: result.orders.map(displayOrder), ended_orders: result.ended_orders?.map(displayOrder), trades: result.trades.map(displayTrade) }
 }

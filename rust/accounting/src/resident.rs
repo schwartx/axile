@@ -103,7 +103,7 @@ fn snapshot(basis: &BasisRow, rows: Vec<SnapshotRow>) -> LedgerResult<AccountLed
     for (detail, (today, cost, previous_settlement, profit, unit, expired)) in
         basis.1.iter().zip(rows)
     {
-        let (ref symbol, long, qty, available, _, _, _, price) = *detail;
+        let (ref symbol, long, qty, available, _, _, _, price, _) = *detail;
         if qty == 0. {
             continue;
         }
@@ -751,7 +751,7 @@ impl Resident {
             {
                 return Ok(());
             }
-            let next = Order::merge(Some(&old), fields, extra)?;
+            let next = Order::merge(Some(&old), fields, extra);
             old.update(next);
         }
         activity.observe(key, entity);

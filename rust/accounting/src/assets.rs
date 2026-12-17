@@ -13,6 +13,7 @@ pub type Detail = (
     Option<f64>,
     String,
     Option<f64>,
+    Option<String>,
 );
 pub type BasisRow = (Header, Vec<Detail>);
 
@@ -57,7 +58,7 @@ impl Basis {
     }
 
     pub fn details(&self, symbol: Option<&str>) -> Vec<Detail> {
-        let copy = |r: &Detail| (r.0.clone(), r.1, r.2, r.3, r.4, r.5, r.6.clone(), r.7);
+        let copy = Detail::clone;
         match symbol {
             None => self.rows.iter().map(copy).collect(),
             Some(s) => self
@@ -186,7 +187,7 @@ impl Resident {
         let mut previous = HashMap::new();
         let view = self.read_assets(None, self.execution())?;
         let total: Option<f64> = view.1.iter().map(|row| row.4).sum();
-        for (symbol, long, qty, free, value, _, _, _) in view.1 {
+        for (symbol, long, qty, free, value, ..) in view.1 {
             if qty > 0. && (include_frozen || free > 0.) {
                 targets.insert(symbol.clone(), 0.);
             }

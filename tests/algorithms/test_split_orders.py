@@ -22,7 +22,7 @@ def fill(book, number, args, offset):
         str(number), symbol, direction, kind, volume, price, status=OrderStatus.FILLED, filled_volume=volume
     )
     flag = offset.replace("_", "").upper()
-    order.extra["offset"] = flag
+    order.offset = flag
     trade = TradeRecord.create(str(number), symbol, order.order_id, trade_price=price, trade_volume=volume)
     assert book.trade(trade, (direction == "BUY", flag), 1, freeze_open=False, require_close_split=True)
     return order

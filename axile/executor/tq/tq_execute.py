@@ -129,8 +129,8 @@ _TQ_TRADING_SESSIONS = {
 
 
 def _fill_side(trade: TradeRecord) -> tuple[bool, str] | None:
-    direction = trade.extra["direction"]
-    return (direction == "BUY", trade.extra["offset"]) if direction in {"BUY", "SELL"} else None
+    direction = trade.direction
+    return (direction == "BUY", trade.offset) if direction in {"BUY", "SELL"} else None
 
 
 class TQTradingTimeStatus(StrEnum):
@@ -668,8 +668,7 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
                 symbol=symbol,
             )
         order = order_to_unified(result, runtime.resolver)
-        # 意图翻译结果落进 extra,供订单跟踪器追价重报时回读开平标志。
-        order.extra["offset_flag"] = offset_flag
+        order.offset = offset
         self._terminal_audit.emit(order)
         return order
 
@@ -758,11 +757,7 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
             order
             for order in orders
             if not order.is_completed()
-            and (
-                symbol is None
-                or order.symbol == symbol
-                or normalize_catalog_symbol(str(order.extra["tq_symbol"])) == symbol
-            )
+            and (symbol is None or order.symbol == symbol or normalize_catalog_symbol(order.native_symbol) == symbol)
         ]
 
     def _reconcile_terminal_order_impl(
@@ -870,7 +865,7 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
 
     def record_trade(self, trade: TradeRecord) -> bool:
         """用合约乘数将当日成交写入账户账本。"""
-        instrument = self._catalog_records.get(str(trade.extra["tq_symbol"]))
+        instrument = self._catalog_records.get(trade.native_symbol)
         return self.account_orders.trade(
             trade,
             _fill_side(trade),

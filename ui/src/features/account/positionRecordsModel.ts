@@ -1,3 +1,4 @@
+import { channelFields } from '@/lib/api/orders'
 import type { Position } from '@/types/api'
 import { displayCurrencyUnit } from '@/lib/format'
 
@@ -8,9 +9,18 @@ export function recordObject(value: unknown): Attributes {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Attributes : {}
 }
 
+const parsedPositions = new WeakMap<Position, Attributes>()
+
 export function positionAttributes(position: Position): Attributes {
   // 旧快照的 avg_price 含占位零和推算价格，展示只认明确保留的原生字段。
-  return recordObject(recordObject(position.extra).position_attributes)
+  const extra = recordObject(position.extra)
+  if (typeof extra.raw !== 'string') return recordObject(extra.position_attributes)
+  const cached = parsedPositions.get(position)
+  if (cached) return cached
+  const attrs = channelFields(extra.raw)
+  if (position.avg_price != null) attrs.open_price = position.avg_price
+  parsedPositions.set(position, attrs)
+  return attrs
 }
 
 export function positionNumber(value: unknown): number | null {

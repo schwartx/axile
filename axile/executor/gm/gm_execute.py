@@ -90,14 +90,12 @@ def _is_gm_ashare_symbol(symbol: str) -> bool:
 
 
 def _gm_fill_side(trade: TradeRecord) -> tuple[bool, str] | None:
-    data = cast(dict[str, Any], trade.extra["raw_trade_data"])
-    side = data.get("side")
-    if side not in (OrderSide_Buy, OrderSide_Sell) or trade.trade_id.startswith("gm-fallback:"):
+    if trade.direction not in ("BUY", "SELL") or trade.trade_id.startswith("gm-fallback:"):
         return None
-    opening = side == OrderSide_Buy
-    if data.get("position_effect") not in (None, 0, PositionEffect_Open if opening else PositionEffect_Close):
+    opening = trade.direction == "BUY"
+    if trade.offset != ("OPEN" if opening else "CLOSE"):
         return None
-    return opening, "OPEN" if opening else "CLOSE"
+    return opening, trade.offset
 
 
 def _gm_available_volume(position: dict[str, Any]) -> float:
@@ -736,8 +734,8 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
         return assets
 
     def _identify[T: (UnifiedOrder, TradeRecord)](self, row: T) -> T:
-        client = str(row.extra.get("cl_ord_id") or "")
-        exchange = str(row.extra.get("exchange_order_id") or "")
+        client = row.client_order_id
+        exchange = row.exchange_order_id
         if exchange:
             row.order_id = self.ledger.gm_order_id(row.symbol, client, exchange)
         elif client:
@@ -745,13 +743,13 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
         return row
 
     def _accept_order(self, order: UnifiedOrder) -> None:
-        if order.extra.get("account_id") == self.account_id:
+        if order.account_id == self.account_id:
             if self.account_orders.apply(self._identify(order)):
                 self._audit_terminal_order(order)
 
     def record_trade(self, trade: TradeRecord) -> bool:
         """股票买入记今仓并冻结，执行期间以账本可卖量为准。"""
-        if trade.extra.get("account_id") != self.account_id:
+        if trade.account_id != self.account_id:
             return False
         return self.account_orders.trade(
             self._identify(trade), _gm_fill_side(trade), 1.0, freeze_open=True, require_close_split=False
@@ -917,7 +915,7 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
 
     def _audit_terminal_order(self, order: UnifiedOrder) -> None:
         """仅接受当前 GM 账户已登记委托的真实终态。"""
-        if self.account_id and order.extra.get("account_id") == self.account_id:
+        if self.account_id and order.account_id == self.account_id:
             self._terminal_audit.emit(order)
 
     @property
@@ -1087,21 +1085,8 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
 
     def _get_operation_display(self, order: UnifiedOrder) -> str:
         """获取GM的操作类型显示."""
-        position_effect = order.extra.get("position_effect", "")
-        position_side = order.extra.get("position_side", "")
-
-        if position_effect and position_side:
-            if position_effect == "PositionEffect_Open":
-                if position_side == "PositionSide_Long":
-                    return "开多"
-                else:
-                    return "开空"
-            elif position_effect == "PositionEffect_Close":
-                if position_side == "PositionSide_Long":
-                    return "平多"
-                else:
-                    return "平空"
-
+        if order.position_side and order.offset:
+            return ("开" if order.offset == "OPEN" else "平") + ("多" if order.position_side == "LONG" else "空")
         return "买入" if order.direction == OrderDirection.BUY else "卖出"
 
     def _start_gm_desktop_if_not(self, base_dir: str) -> bool:
@@ -1169,6 +1154,9 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
         cl_ord_id = str(result[0]["cl_ord_id"])
         provisional_order = UnifiedOrder.create(
             order_id=cl_ord_id,
+            exchange_order_id=str(result[0].get("order_id") or ""),
+            client_order_id=cl_ord_id,
+            offset="CLOSE" if direction == OrderDirection.SELL else "OPEN",
             symbol=symbol,
             direction=direction.value,
             order_type=order_type.value,
@@ -1176,12 +1164,13 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
             price=float(price),
             channel_type=TradeChannel("gm"),
             status=OrderStatus.SUBMITTED,
+            create_time="",
+            update_time="",
             raw_order_data={"submit_result": result},
         )
         provisional_order.extra.update(
             {
                 "cl_ord_id": cl_ord_id,
-                "exchange_order_id": result[0].get("order_id"),
                 "gm_symbol": GM_SYMBOL_RESOLVER.to_gm(symbol),
             }
         )

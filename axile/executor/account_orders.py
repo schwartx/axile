@@ -75,20 +75,11 @@ def asset_basis(assets: UnifiedAccountAssets, rows: list[tuple] | None = None) -
             pos.avg_price,
             encode_fields(pos.extra),
             rows[i][0] if rows is not None else None,
+            None,
         )
         for i, pos in enumerate(assets.positions)
     ]
     return header, positions
-
-
-def _position_extra(fields: str, average: float | None) -> dict:
-    extra = msgspec.json.decode(fields)
-    if (attrs := extra.pop("wallet_position_attributes", None)) is not None:
-        # 钱包刷新可能沿用账本已核清的成本，展示与执行共用同一均价。
-        if average is not None:
-            attrs["open_price"] = average
-        extra["position_attributes"] = attrs
-    return extra
 
 
 def decode_assets(header: tuple, details: list, live: tuple | list = ()) -> UnifiedAccountAssets:
@@ -102,9 +93,9 @@ def decode_assets(header: tuple, details: list, live: tuple | list = ()) -> Unif
             available_volume=free,
             market_value=market,
             avg_price=average,
-            extra=_position_extra(fields, average),
+            extra={"quote_asset": quote, "raw": fields} if quote else msgspec.json.decode(fields),
         )
-        for symbol, long, volume, free, market, average, fields, _ in details
+        for symbol, long, volume, free, market, average, fields, _, quote in details
     ]
     positions.extend(_position(row) for row in live)
     return UnifiedAccountAssets(

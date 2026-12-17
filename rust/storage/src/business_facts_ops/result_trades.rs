@@ -44,14 +44,50 @@ fn trade_row(
     value: &Value,
 ) -> Result<Map<String, Value>, String> {
     let payload = value.as_object();
-    let (columns, evidence) = store_columns(
+    let (mut columns, evidence) = store_columns(
         payload.unwrap_or(&Map::new()),
         TRADE_FIELDS,
         &["value_conversion"],
     )?;
-    let extra = payload
-        .and_then(|payload| payload.get("extra"))
-        .and_then(Value::as_object);
+    // 既有事实表用 extra 列索引成交。只在写入时从标准字段投影，展示报文始终不参与计算。
+    if let Some(record) = payload.filter(|p| p.contains_key("offset_flag")) {
+        let mut facts = Map::new();
+        for key in [
+            "direction",
+            "offset",
+            "trading_day",
+            "exchange_id",
+            "hedge_flag",
+            "position_side",
+            "commission",
+            "commission_asset",
+            "order_sys_id",
+            "client_order_id",
+            "timestamp",
+        ] {
+            if let Some(value) = record
+                .get(key)
+                .filter(|v| !v.is_null() && v.as_str() != Some(""))
+            {
+                facts.insert(key.into(), value.clone());
+            }
+        }
+        if let Some(flag) = record
+            .get("offset_flag")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            facts.insert("offset_flag".into(), json!(flag));
+            let direction = match record.get("direction").and_then(Value::as_str) {
+                Some("BUY") => "0",
+                Some("SELL") => "1",
+                _ => "",
+            };
+            facts.insert("direction".into(), json!(direction));
+        }
+        columns.insert("extra".into(), Value::Object(facts));
+    }
+    let extra = columns.get("extra").and_then(Value::as_object);
     let commission = extra.and_then(|extra| extra.get("commission"));
     let fee = commission.filter(|value| !value.is_null() && valid(value, "number"));
     let currency = extra

@@ -62,6 +62,22 @@ class TradeRecord:
         成交价格。
     """
 
+    trading_day: str = ""
+    exchange_id: str = ""
+    offset: str = ""
+    position_side: str = ""
+    client_order_id: str = ""
+    account_id: str | None = None
+    native_symbol: str = ""
+    exchange_order_id: str = ""
+    raw: str = ""
+    direction: str = ""
+    timestamp: int | None = None
+    hedge_flag: str = ""
+    offset_flag: str = ""
+    order_sys_id: str = ""
+    commission: float | None = None
+    commission_asset: str = ""
     trade_id: Annotated[str, Meta(description="成交ID")]
     symbol: Annotated[str, Meta(description="成交对应的品种代码")] = field(default="")
     order_id: Annotated[str, Meta(description="成交对应的订单ID")] = field(default="")
@@ -95,6 +111,21 @@ class TradeRecord:
         trade_time: str | None = None,
         trade_volume: float = 0.0,
         trade_price: float = 0.0,
+        direction: str = "",
+        offset: str = "",
+        trading_day: str = "",
+        exchange_id: str = "",
+        position_side: str = "",
+        timestamp: int | None = None,
+        hedge_flag: str = "",
+        offset_flag: str = "",
+        order_sys_id: str = "",
+        account_id: str | None = None,
+        native_symbol: str = "",
+        exchange_order_id: str = "",
+        client_order_id: str = "",
+        commission: float | None = None,
+        commission_asset: str = "",
         **kwargs: object,
     ) -> "TradeRecord":
         """
@@ -131,22 +162,6 @@ class TradeRecord:
             if key == "extra":
                 continue
             extra[key] = value
-        if not symbol:
-            raw_symbol = extra.get("symbol")
-            symbol = str(raw_symbol or "") if raw_symbol is not None else ""
-        if not order_id:
-            for candidate_key in (
-                "order_id",
-                "cl_ord_id",
-                "order_ref",
-                "order_sysid",
-                "exchange_order_id",
-            ):
-                raw_order_id = extra.get(candidate_key)
-                if raw_order_id:
-                    order_id = str(raw_order_id)
-                    break
-
         trade_value = trade_volume * trade_price
 
         return cls(
@@ -157,6 +172,21 @@ class TradeRecord:
             trade_volume=trade_volume,
             trade_price=trade_price,
             trade_value=trade_value,
+            direction=direction,
+            offset=offset,
+            trading_day=trading_day,
+            exchange_id=exchange_id,
+            position_side=position_side,
+            timestamp=timestamp,
+            hedge_flag=hedge_flag,
+            offset_flag=offset_flag,
+            order_sys_id=order_sys_id,
+            account_id=account_id,
+            native_symbol=native_symbol,
+            exchange_order_id=exchange_order_id,
+            client_order_id=client_order_id,
+            commission=commission,
+            commission_asset=commission_asset,
             extra=extra,
         )
 
@@ -185,6 +215,20 @@ class UnifiedOrder:
     """
 
     # === 核心字段（所有渠道都有） ===
+    trading_day: str = ""
+    exchange_id: str = ""
+    offset: str = ""
+    position_side: str = ""
+    client_order_id: str = ""
+    account_id: str | None = None
+    native_symbol: str = ""
+    exchange_order_id: str = ""
+    raw: str = ""
+    exchange_time: str | None = None
+    execution_id: str | None = None
+    ctp_key: tuple[int, int, str, str, str] | None = None
+    avg_from_trades: bool = False
+    last_msg: str = ""
     order_id: Annotated[str, Meta(description="订单ID")]
     symbol: Annotated[str, Meta(description="品种代码（统一格式）")]
     direction: Annotated[OrderDirection, Meta(description="买卖方向")]
@@ -277,6 +321,17 @@ class UnifiedOrder:
         volume: float,
         price: float = 0.0,
         channel_type: TradeChannel = TradeChannel("unknown"),
+        trading_day: str = "",
+        exchange_id: str = "",
+        offset: str = "",
+        position_side: str = "",
+        account_id: str | None = None,
+        native_symbol: str = "",
+        exchange_order_id: str = "",
+        client_order_id: str = "",
+        ctp_key: tuple[int, int, str, str, str] | None = None,
+        exchange_time: str | None = None,
+        last_msg: str = "",
         **kwargs: object,
     ) -> "UnifiedOrder":
         """
@@ -329,6 +384,17 @@ class UnifiedOrder:
             volume=float(volume),
             price=float(price),
             status=status,
+            trading_day=trading_day,
+            exchange_id=exchange_id,
+            offset=offset,
+            position_side=position_side,
+            account_id=account_id,
+            native_symbol=native_symbol,
+            exchange_order_id=exchange_order_id,
+            client_order_id=client_order_id,
+            ctp_key=ctp_key,
+            exchange_time=exchange_time,
+            last_msg=last_msg,
             filled_volume=float(filled_volume_obj) if isinstance(filled_volume_obj, (int, float, str)) else 0.0,
             avg_price=float(avg_price_obj) if isinstance(avg_price_obj, (int, float, str)) else 0.0,
             create_time=(create_time_obj if isinstance(create_time_obj, str) else _get_now_iso()),
