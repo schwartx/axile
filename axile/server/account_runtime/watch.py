@@ -9,7 +9,6 @@ import grpc
 from loguru import logger
 
 from axile.executor.algorithms.utils.clock import clock_now_ms
-from axile.executor.connection_state import ConnectionObservation
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.connection_runtime import accounts, matches_session, observe_session
 from axile.server.execution.live import consume_progress
@@ -59,26 +58,8 @@ async def receive(latest, frame):
     if frame.revision <= latest.revision and not frame.reset:
         return
     latest.revision = frame.revision
-    if frame.HasField("connection") and clock_now_ms() - frame.connection.sampled_at_ms <= 5000:
-        latest.connection = frame.connection
-        connection = frame.connection
-        session = connection.session
-        observe_session(
-            binding,
-            connection.sequence,
-            ConnectionObservation(
-                status=session.status,
-                observed_at=session.observed_at,
-                kind=session.kind,
-                message=session.message if session.HasField("message") else None,
-                label=session.label if session.HasField("label") else None,
-                error=json.loads(session.error_json) if session.HasField("error_json") else None,
-                presentation=json.loads(session.presentation_json) if session.HasField("presentation_json") else None,
-            )
-            if connection.HasField("session")
-            else None,
-            progress=json.loads(connection.progress_json) if connection.HasField("progress_json") else None,
-        )
+    if frame.HasField("connection"):
+        observe_session(latest, frame.connection)
     if frame.HasField("orders"):
         _orders(binding, frame.orders)
     if frame.HasField("execution"):

@@ -162,8 +162,8 @@ def _observe(runtime: AccountRuntime, status: ConnectionStatus, message: str | N
         if trace != evidence["traceback"]:
             evidence["propagation_traceback"] = trace
         evidence["retry_after_seconds"] = max(0, math.ceil(runtime.next_connect_at - clock_monotonic()))
-    runtime.state.observe_session(
-        ConnectionObservation(status, clock_now_iso(), message, evidence, label, presentation)
+    runtime.state.observe(
+        ConnectionObservation(status, clock_now_iso(), message, evidence, label, presentation, kind="session")
     )
 
 

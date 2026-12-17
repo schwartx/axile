@@ -3,17 +3,19 @@
 import asyncio
 from types import SimpleNamespace
 from typing import cast
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from axile.common.config import settings
 from axile.executor.abstract_executor.base import AbstractExecutor
+from axile.executor.connection_state import ConnectionObservation
 from axile.executor.termination import TERMINATION_TRIGGER_TIMEOUT, ExecutionTerminated
-from axile.server import account_orders
+from axile.server import account_orders, orders_live
 from axile.server.account_runtime import account_pb2 as pb
-from axile.server.account_runtime import execution
+from axile.server.account_runtime import execution, watch
 from axile.server.account_runtime.runtime import AccountRuntime
+from axile.server.connection_runtime import Latest, accounts
 from axile.server.connection_state import begin_connection_instance
 from axile.server.db.models import now_str
 from axile.server.db.models.account_order import OrderCancelRequest
@@ -43,6 +45,25 @@ async def runtime(native_database, monkeypatch):
 
 def _command(key):
     return pb.ExecuteRequest(execution_id=key, trigger_source="manual")
+
+
+@pytest.mark.anyio
+async def test_lost_reconciliation_revokes_trusted_orders_despite_sdk_login(runtime, monkeypatch):
+    binding = runtime.state.binding
+    latest = Latest(Mock(binding=binding, alive=lambda: True))
+    monkeypatch.setitem(accounts, binding.account_id, latest)
+    runtime.state.observe(ConnectionObservation("ok", now_str(), kind="session"))
+    frame = pb.AccountUpdate(instance_id=binding.instance_id, revision=1, connection=runtime.state.connection(runtime))
+    await watch.receive(latest, frame)
+    orders_live.consume_orders_snapshot(binding, {"complete": True})
+    assert orders_live.read_orders_snapshot(runtime.account) == {"complete": True}
+
+    runtime.reconciled = False
+    frame = pb.AccountUpdate(instance_id=binding.instance_id, revision=2, connection=runtime.state.connection(runtime))
+    await watch.receive(latest, frame)
+
+    snapshot = orders_live.read_orders_snapshot(runtime.account)
+    assert snapshot is not None and not snapshot["complete"]
 
 
 @pytest.mark.anyio

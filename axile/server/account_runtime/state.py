@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
-from dataclasses import asdict, replace
+from dataclasses import asdict
 
 from loguru import logger
 
@@ -74,10 +74,6 @@ class AccountState:
             record_connection_observation(self.binding, sequence, observation, history=history)
         self.loop.call_soon_threadsafe(self.changed.set)
 
-    def observe_session(self, observation: ConnectionObservation) -> None:
-        """宿主在准备与核对完成后上报会话状态，独立于 SDK 的单次访问结果。"""
-        self.observe(replace(observation, kind="session"))
-
     @property
     def needs_reconciliation(self) -> bool:
         """原生连接故障恢复后仍需一次真实核对，成功回调不能直接恢复会话就绪。"""
@@ -114,12 +110,12 @@ class AccountState:
             self.progress.changed_at = now_str()
             self.changed.set()
 
-    def connection(self, runtime):
+    def connection(self, runtime, *, since=-1):
         """单次访问成功不改变会话的核对结论。"""
         with self._lock:
             session = self._session
             sequence = self._sequence
-            progress = self._progress
+            progress = self._progress if sequence > since else None
         status = "disconnected" if runtime.disconnected else session.status if session else "unknown"
         return pb.Connection(
             status=status,
@@ -215,6 +211,7 @@ class AccountState:
         if equity:
             self.equity_readers += 1
         revision = 0
+        sequence = -1
         orders = quota = estimate = None
         try:
             while not runtime.closing:
@@ -225,7 +222,8 @@ class AccountState:
                     instance_id=self.binding.instance_id, revision=self.revision, reset=not revision
                 )
                 revision = self.revision
-                frame.connection.CopyFrom(self.connection(runtime))
+                frame.connection.CopyFrom(self.connection(runtime, since=sequence))
+                sequence = frame.connection.sequence
                 frame.execution.CopyFrom(self._execution_frame(runtime))
                 if orders is not self.orders:
                     orders = self.orders

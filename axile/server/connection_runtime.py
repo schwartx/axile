@@ -11,7 +11,6 @@ from typing import TYPE_CHECKING, Any
 
 from axile.common.serialization import from_payload
 from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_iso, clock_now_ms
-from axile.executor.connection_state import ConnectionObservation, ConnectionStatus
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.db.models.account_connection import AccountSessionStatus
 
@@ -20,7 +19,7 @@ if TYPE_CHECKING:
 
 _STALE_SECONDS = 5.0
 _lock = RLock()
-_STATUS: dict[ConnectionStatus, AccountSessionStatus] = {
+_STATUS: dict[str, AccountSessionStatus] = {
     "ok": "ready",
     "error": "unavailable",
     "cooldown": "unavailable",
@@ -48,9 +47,7 @@ class Latest:
     request_equity: bool = False
     stream: Any = None
     quota: tuple | None = None
-    observation: ConnectionObservation | None = None
     progress: dict | None = None
-    sequence: int = 0
     sampled: float = field(default_factory=clock_monotonic)
     sampled_at: str | None = None
     ended: bool = False
@@ -100,41 +97,36 @@ def register_session(latest: Latest) -> None:
     connection_hub.sampled(binding.account_id, _STALE_SECONDS + 0.01)
 
 
-def observe_session(
-    binding, sequence: int, observation: ConnectionObservation | None, *, progress: dict | None = None
-) -> None:
-    """心跳只刷新采样时间，不能伪造新的渠道访问成功时间。"""
+def observe_session(session: Latest, connection: pb.Connection) -> None:
+    """初始化表格随连接变化交付，迟到帧只保留表格，不能为会话续期。"""
+    account_id = session.process.binding.account_id
     with _lock:
-        session = accounts.get(binding.account_id)
-        if (
-            session is None
-            or session.ended
-            or session.instance_id != binding.instance_id
-            or session.config_key != binding.config_key
-        ):
+        previous = session.connection
+        if accounts.get(account_id) is not session or session.ended or connection.sequence < previous.sequence:
             return
-        recovered = clock_monotonic() - session.sampled > _STALE_SECONDS
-        changed = sequence > session.sequence
-        session.sampled, session.sampled_at = clock_monotonic(), clock_now_iso()
-        if sequence > session.sequence:
-            session.sequence = sequence
-            if observation != session.observation:
-                session.updated_at = clock_now_iso()
-                seconds = (observation.error or {}).get("retry_after_seconds", 0) if observation else 0
-                session.retry_deadline = clock_monotonic() + (
-                    float(seconds) if isinstance(seconds, (int, float)) else 0
-                )
-            session.observation = observation
-            if progress is not None:
-                session.progress = progress
+        if connection.HasField("progress_json"):
+            session.progress = json.loads(connection.progress_json)
+        if clock_now_ms() - connection.sampled_at_ms > _STALE_SECONDS * 1000:
+            return
+        now = clock_monotonic()
+        recovered = now - session.sampled > _STALE_SECONDS
+        changed = connection.sequence != previous.sequence or connection.ready != previous.ready
+        session.sampled, session.sampled_at = now, clock_now_iso()
+        observation = connection.session
+        if observation != previous.session:
+            session.updated_at = session.sampled_at
+            error = json.loads(observation.error_json) if observation.HasField("error_json") else {}
+            seconds = error.get("retry_after_seconds", 0)
+            session.retry_deadline = now + (float(seconds) if isinstance(seconds, (int, float)) else 0)
+        session.connection = connection
     from axile.server.connection_events import connection_hub
 
-    connection_hub.sampled(binding.account_id, _STALE_SECONDS + 0.01)
+    connection_hub.sampled(account_id, _STALE_SECONDS + 0.01)
     if recovered or changed:
-        connection_hub.changed(binding.account_id)
+        connection_hub.changed(account_id)
         from axile.server.orders_live import orders_hub
 
-        orders_hub.changed(binding.account_id)
+        orders_hub.changed(account_id)
 
 
 def session_deadlines(sample_field: str) -> dict[int, float]:
@@ -174,7 +166,11 @@ def end_session(binding, message: str, *, failed: bool = False) -> bool:
             session.progress = tracker.snapshot(tables=True)
         if failed:
             session.retry_deadline = clock_monotonic() + 30
-        session.observation = ConnectionObservation("error" if failed else "disconnected", clock_now_iso(), message)
+        session.connection = pb.Connection(
+            session=pb.ConnectionSession(
+                status="error" if failed else "disconnected", observed_at=clock_now_iso(), message=message
+            )
+        )
     from axile.server.connection_events import connection_hub
 
     connection_hub.changed(binding.account_id)
@@ -230,7 +226,7 @@ def current_session(account_id: int, config_key: str) -> dict[str, Any]:
 
 
 def _public_session(session: Latest) -> dict[str, Any]:
-    observation = session.observation
+    observation = session.connection.session if session.connection.HasField("session") else None
     alive = not session.ended and session.process.alive()
     if not alive:
         status = "unavailable" if observation and observation.status == "error" else "disconnected"
@@ -239,9 +235,11 @@ def _public_session(session: Latest) -> dict[str, Any]:
         status, message = "unknown", "执行器监控已过期，当前会话状态待确认"
     elif observation is None:
         status, message = "uninitialized", "执行器尚未建立账户会话"
+    elif observation.status == "ok" and not session.connection.ready:
+        status, message = "recovering", "账户尚未完成核对"
     else:
-        status = _STATUS[observation.status]
-        message = observation.message
+        status = _STATUS.get(observation.status, "unknown")
+        message = observation.message if observation.HasField("message") else None
     if status != session.view_status:
         session.view_status, session.updated_at = status, clock_now_iso()
     return {
@@ -254,7 +252,9 @@ def _public_session(session: Latest) -> dict[str, Any]:
         "status": status,
         "observed_at": session.updated_at,
         "message": message,
-        "label": observation.label if observation and status == "unavailable" else None,
+        "label": observation.label
+        if observation and observation.HasField("label") and status == "unavailable"
+        else None,
         "worker_alive": alive,
         "sampled_at": session.sampled_at,
         "last_success_at": None,
