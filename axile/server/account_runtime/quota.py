@@ -8,7 +8,6 @@ from uuid import uuid4
 
 from loguru import logger
 
-from axile.executor.abstract_executor.base import AbstractExecutor
 from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_iso, clock_now_ms
 from axile.executor.quota import Quota
 from axile.server._native import _core
@@ -93,6 +92,22 @@ class ResidentQuota:
             state.loop.call_soon_threadsafe(state.changed.set)
 
     @contextmanager
+    def catalog(self, checkpoint):
+        """目录查询独立审计和提交，不切换交易线程的额度会话。"""
+        guard = self.open(
+            self.runtime.account,
+            f"catalog-{uuid4().hex}",
+            register_monitor=False,
+            context_kind="account_operation",
+            source="instrument_catalog",
+        )
+        guard.set_termination_checkpoint(lambda _symbol: checkpoint())
+        try:
+            yield guard
+        finally:
+            close_session(guard)
+
+    @contextmanager
     def background(self):
         """没有上层请求的渠道维护操作按批提交。"""
         with self._lock:
@@ -146,31 +161,3 @@ def close_session(guard: Quota | None):
                 guard.counter_mirror(guard.instance_id, committed=committed, closed=True)
             except RuntimeError:
                 logger.exception("提交回执未获确认，账户退出后核对原始增量")
-
-
-def _close_executor(executor: AbstractExecutor | None) -> None:
-    """清理请求级状态并释放缓存执行器。"""
-    if executor is None:
-        return
-    monitor = getattr(executor, "_connection_monitor", None)
-    if monitor is not None:
-        monitor.close()
-    finalize_error = None
-    try:
-        close_session(executor.get_control_session())
-        executor.resident_quota.flush_idle(force=True)
-    except Exception as exc:
-        finalize_error = exc
-    try:
-        stop = getattr(executor, "stop", None)
-        close = getattr(executor, "close", None)
-        if callable(stop):
-            stop()
-        elif callable(close):
-            close()
-    except Exception:
-        if finalize_error is not None:
-            logger.opt(exception=finalize_error).warning("运行时收尾失败，连接释放也失败")
-        raise
-    if finalize_error is not None:
-        raise finalize_error

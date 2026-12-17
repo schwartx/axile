@@ -252,7 +252,6 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
     def __init__(self, channel_type: TradeChannel, account_config: AccountConfig | None = None) -> None:
         self._init_instrument_catalog()
         self._catalog_query_state = threading.local()
-        self._catalog_control_factory = None
         self._validation_catalog: Callable[[], Mapping[str, InstrumentRecord]] | None = None
         self._trader_api = self._market_api = None
         self._trader_spi = self._market_spi = None
@@ -720,11 +719,11 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
     def _catalog_query_control(self):
         """取得查询权后才读取控制基线，记录刷盘完成后释放查询权。"""
         state = getattr(self, "_catalog_query_state", None)
-        factory = getattr(self, "_catalog_control_factory", None)
-        if state is None or not getattr(state, "active", False) or factory is None:
+        resident = getattr(self, "resident_quota", None)
+        if state is None or not getattr(state, "active", False) or resident is None:
             yield
             return
-        with factory(self._catalog_checkpoint) as guard:
+        with resident.catalog(self._catalog_checkpoint) as guard:
             state.guard = guard
             try:
                 yield

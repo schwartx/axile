@@ -55,7 +55,7 @@ class AccountState:
         self.changed = asyncio.Event()
         self.progress = pb.Progress()
         self.revision = 0
-        self.orders = None
+        self.orders = pb.OrderUpdate(unavailable=True)
         self.order_key = None
         self.quota = pb.Quota()
         self.equity = pb.Equity()
@@ -145,7 +145,7 @@ class AccountState:
             status=status,
             ready=runtime.ready,
             manually_disconnected=runtime.disconnected,
-            needs_reconciliation=self.needs_reconciliation or runtime.unresolved,
+            needs_reconciliation=self.needs_reconciliation or bool(runtime.unresolved_orders),
             trading_day=str(getattr(runtime.executor, "_trading_day", "") or ""),
             sequence=sequence,
             session=pb.ConnectionSession(
@@ -248,10 +248,10 @@ class AccountState:
                     orders = self.orders
                     frame.orders.CopyFrom(orders)
                 else:
-                    frame.orders.sampled_at_ms = orders.sampled_at_ms
-                    frame.orders.generation = orders.generation
-                    frame.orders.version = orders.version
-                    frame.orders.unavailable = orders.unavailable
+                    frame.orders.sampled_at_ms = self.orders.sampled_at_ms
+                    frame.orders.generation = self.orders.generation
+                    frame.orders.version = self.orders.version
+                    frame.orders.unavailable = self.orders.unavailable
                 if sampled != self.quota.sampled_at_ms or frame.reset:
                     frame.quota.CopyFrom(self.quota)
                     if equity:

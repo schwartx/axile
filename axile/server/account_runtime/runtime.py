@@ -5,34 +5,26 @@ from __future__ import annotations
 import asyncio
 import os
 import threading
-from functools import partial
 
 from loguru import logger
 
 from axile.channels import get_channel
 from axile.channels.gm_sessions import GMSessionSettings
-from axile.common.serialization import from_payload, parse_input
+from axile.common.serialization import from_payload
 from axile.executor.abstract_executor.base import AbstractExecutor
 from axile.executor.algorithms.utils.clock import clock_async_sleep, clock_monotonic, clock_now
 from axile.executor.connection_state import connection_observer_scope
-from axile.executor.models.order_channel_health import OrderChannelHealth
 from axile.executor.termination import ExecutionTerminationController
-from axile.executor.trading_calendar import ShinnyTradingCalendar
-from axile.server.account_orders_runtime import order_control_scope, run_order_command, terminal_order
+from axile.server.account_orders_runtime import order_control_scope, run_order_command
 from axile.server.account_runtime import connection, providers, replay
 from axile.server.account_runtime.catalog import CatalogProvider
 from axile.server.account_runtime.mirror import QuotaStream
-from axile.server.account_runtime.quota import ResidentQuota, _close_executor
 from axile.server.account_runtime.state import AccountState
 from axile.server.account_runtime.transport import Busy
 from axile.server.connection_state import AccountConnectionUnavailable, connection_config_key
 from axile.server.cron import SCHEDULER_TIMEZONE
 from axile.server.db.models import AccountSnapshot
-from axile.server.execution.catalog_control import catalog_control_scope
-from axile.server.execution.notification_state import record_notification_result
-from axile.server.execution.resources import close_executor
 from axile.server.native_store import native_call, native_operation
-from axile.server.order_submissions import create_order_submission_recorder
 from axile.server.trading_calendar import CalendarDecisionStatus, evaluate_channel_calendar_moment, schedule_windows
 
 
@@ -72,7 +64,7 @@ class AccountRuntime:
         self.quota = QuotaStream(binding)
         self.catalog = CatalogProvider(account.is_started)
         self.generation = 0
-        self._pending = set()
+        self.unresolved_orders: set[tuple[str, str]] = set()
         self.slot = asyncio.Lock()
         self.execution: asyncio.Task[None] | None = None
         self.admission = asyncio.Lock()
@@ -100,11 +92,6 @@ class AccountRuntime:
         return f"{self.state.binding.instance_id}:{self.generation}"
 
     @property
-    def unresolved(self):
-        """仅保留被替换会话尚无回报的订单身份。"""
-        return bool(self._pending)
-
-    @property
     def ready(self):
         """渠道登录、同代核对及 Ledger 可用性缺一不可。"""
         return (
@@ -113,7 +100,7 @@ class AccountRuntime:
             and not self.disconnected
             and not self.retired
             and not self.closing
-            and not self.unresolved
+            and not self.unresolved_orders
             and self.connection_error is None
             and not self.state.needs_reconciliation
             and self.reconciled_revision == getattr(self.executor, "connection_revision", None)
@@ -138,94 +125,6 @@ class AccountRuntime:
         self.account = account
         self.catalog.enabled = account.is_started
         return account
-
-    def _create(self):
-        account = self.account
-        try:
-            plugin = get_channel(account.trade_channel)
-        except KeyError as exc:
-            raise ValueError(f"未注册交易渠道: {account.trade_channel}") from exc
-        factory = plugin.create_executor
-        if factory is None:
-            raise ValueError("该渠道不支持交易执行")
-        config_data = dict(account.account_config)
-        config_data["channel_type"] = account.trade_channel
-        config = parse_input(plugin.account_config_model, config_data)
-        executor = factory(config)
-        try:
-            if str(account.trade_channel) == "ctp":
-                setattr(
-                    executor,
-                    "order_submission_recorder",
-                    create_order_submission_recorder(self.account_id, source="main_program"),
-                )
-            setattr(executor, "_notification_result_callback", partial(record_notification_result, self.account_id))
-            setattr(executor, "_requires_connection_initialization", plugin.requires_pre_connect_guard)
-            set_trading_calendar = getattr(executor, "set_trading_calendar", None)
-            if callable(set_trading_calendar):
-                set_trading_calendar(ShinnyTradingCalendar())
-            declaration = plugin.descriptor.calendar
-            set_channel_calendar = getattr(executor, "set_channel_calendar", None)
-            if callable(set_channel_calendar):
-                set_channel_calendar(declaration.calendar_id if declaration is not None else None)
-        except BaseException:
-            close_executor(executor)
-            raise
-        self.generation += 1
-        executor.resident_quota = ResidentQuota(self, executor)
-        try:
-            if str(self.account.trade_channel) == "ctp":
-                executor.logger = getattr(executor, "logger", logger).bind(account_id=self.account_id)
-                executor._catalog_control_factory = partial(catalog_control_scope, executor)
-            provider = getattr(executor, "set_instrument_catalog_provider", None)
-            if provider:
-                provider(self.catalog)
-            monitor = getattr(executor, "_connection_monitor", None)
-            if monitor:
-                monitor.bind(partial(self._observe, executor))
-            return executor
-        except BaseException:
-            _close_executor(executor)
-            raise
-
-    def _observe(self, executor, observation):
-        if self.executor is not executor:
-            return
-        self.state.observe(observation)
-        if observation.status == "error":
-            executor.account_orders.invalidate("账户连接异常，委托状态待确认")
-            replay.sync_replay_connection(self, False)
-
-    def _close(self, executor):
-        book = executor.account_orders
-        self._pending.update((row.symbol, row.order_id) for row in book.snapshot()["data"])
-        replay.sync_replay_connection(self, False)
-        self.executor = None
-        try:
-            self.catalog.close()
-        finally:
-            _close_executor(executor)
-
-    def _reconcile(self, executor):
-        from axile.executor.connection_reconciliation import reconcile_account_connection
-
-        reconcile_account_connection(executor, terminal_order)
-        snapshot = executor.account_orders.snapshot()
-        active = {(row.symbol, row.order_id) for row in snapshot["data"] if row.is_active()}
-        resolved = {(row.symbol, row.order_id) for row in snapshot["resolved"]}
-        self._pending.update((row.symbol, row.order_id) for row in snapshot["data"])
-        self._pending.difference_update(active, resolved)
-        for key in tuple(self._pending):
-            if terminal_order(executor, *key) is not None:
-                self._pending.remove(key)
-        if self._pending or not snapshot["complete"] or self._unhealthy(executor):
-            executor.account_orders.invalidate("委托尚未完成核对")
-            raise AccountConnectionUnavailable("订单回报通道或跨会话委托尚未核清")
-
-    @staticmethod
-    def _unhealthy(executor):
-        health = getattr(executor, "get_order_channel_health", None)
-        return health and health() in (OrderChannelHealth.DOWN, OrderChannelHealth.DEGRADED)
 
     async def connect(self, force=False, expected="", connect_account=False):
         """只有显式连接可以解除主动断开，查询从不自动重连。"""
@@ -293,14 +192,14 @@ class AccountRuntime:
     def _recovery_due(self):
         executor = self.executor
         if executor:
-            if self._unhealthy(executor) or self.state.needs_reconciliation:
+            if connection.unhealthy(executor) or self.state.needs_reconciliation:
                 if not executor.account_orders.ledger.error:
                     executor.account_orders.invalidate("订单回报通道异常，委托状态待确认")
             if self.ready or getattr(executor, "connection_recovery_in_progress", False):
                 return False
         if self.slot.locked() or clock_monotonic() < self.next_connect_at:
             return False
-        if self._pending or (executor and executor.account_orders.snapshot()["data"]):
+        if self.unresolved_orders or (executor and executor.account_orders.snapshot()["data"]):
             return True
         channel = self.account.trade_channel
         decision = evaluate_channel_calendar_moment(
@@ -337,5 +236,4 @@ class AccountRuntime:
         """只关闭资源，进程正常退出不改变用户的主动断开意愿。"""
         with self.resource_lock:
             replay.close_replay(self)
-            if self.executor is not None:
-                self._close(self.executor)
+            connection.close(self)
