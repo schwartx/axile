@@ -71,6 +71,8 @@ fn open() -> io::Result<Writer> {
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
     builder.create(&dir)?;
+    // Collectors discover map.tsv. The ring must already be readable when it appears.
+    let writer = Writer::create(dir.join("events.ring"), 1 << 20)?;
     fs::write(
         dir.join("map.tsv"),
         [
@@ -83,7 +85,7 @@ fn open() -> io::Result<Writer> {
         ]
         .concat(),
     )?;
-    Writer::create(dir.join("events.ring"), 1 << 20)
+    Ok(writer)
 }
 
 pub(super) fn record<T>(run: impl FnOnce() -> T) -> T {

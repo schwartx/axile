@@ -81,17 +81,17 @@ def _links(row: list[Event]) -> Iterator[tuple[str, str]]:
             yield symbol, v
 
 
-def _collect(db: sqlite3.Connection, folder: Path) -> None:
-    stream = folder.name
+def _collect(db: sqlite3.Connection, mapping: Path) -> None:
+    stream = mapping.parent.name
     last = db.execute("SELECT cursor FROM stream WHERE name=?", (stream,)).fetchone()
     pos = last[0] if last else 0
-    end, data, events = _trading.trace_drain(folder, pos)
+    end, data, events = _trading.trace_drain(mapping.parent, pos)
     if end == pos:
         return
     with db:
         db.execute(
             "INSERT INTO stream VALUES(?,?,?) ON CONFLICT(name) DO UPDATE SET cursor=excluded.cursor",
-            (stream, end, (folder / "map.tsv").read_text(encoding="utf8")),
+            (stream, end, mapping.read_text(encoding="utf8")),
         )
         db.execute("INSERT INTO chunk VALUES(?,?,?)", (stream, pos, bytes(data)))
         for context, state, row in _records(events):
@@ -120,13 +120,13 @@ def trace_environment() -> dict[str, str]:
 def collect(pid: int | None = None) -> None:
     """从已提交位置增量采集，指定 PID 时仅采集该账户实例的流。"""
     root = _root()
-    pattern = f"{pid}-*/events.ring" if pid is not None else "*/events.ring"
+    pattern = f"{pid}-*/map.tsv" if pid is not None else "*/map.tsv"
     with _collect_lock, closing(sqlite3.connect(root / "trace.sqlite3")) as db:
         db.execute("PRAGMA journal_mode=WAL")
         db.executescript(_SCHEMA)
         for path in root.glob(pattern):
             try:
-                _collect(db, path.parent)
+                _collect(db, path)
             except OSError:
                 logger.exception("Trace 流不可读: {}", path.parent.name)
 
@@ -188,7 +188,7 @@ def _meaning(row: list[Event]) -> dict[str, object]:
     }.get(method, method)
     actions = [v.strip() for k, v in _fields(row) if k == "DOC"]
     result = fields.get("RESULT")
-    if method == "authorize_command":
+    if method == "authorize_command" and result is not None:
         result = {"true": "允许发送", "false": "跳过发送", "Err": "检查失败"}.get(result, result)
     return {
         "method": method,
