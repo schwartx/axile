@@ -28,7 +28,7 @@ class QuotaStream:
         self._connected = asyncio.Event()
         self._stream = None
         self._sequence = 0
-        self._retry = []
+        self._retry = None
 
     async def wait_ready(self):
         """主服务完成身份核验并建立确认流后才启动交易。"""
@@ -42,9 +42,9 @@ class QuotaStream:
         self._stream = context, uuid4().hex, ended
         try:
             async with self._serial:
-                while self._retry:
-                    await self._exchange(self._retry[0])
-                    self._retry.pop(0)
+                if self._retry is not None:
+                    await self._exchange(self._retry)
+                    self._retry = None
                 self._connected.set()
             await ended.wait()
         finally:
@@ -75,7 +75,7 @@ class QuotaStream:
             try:
                 await self._exchange(message)
             except BaseException:
-                self._retry.append(message)
+                self._retry = message
                 raise
 
     def __call__(self, session_id, deltas=(), warning=None, *, committed=()):
@@ -160,7 +160,7 @@ class QuotaMirror:
         """退出和停止收流后调用。补写失败保留副本，重建账户前必须再次成功补写。"""
         if process.returncode is None:
             raise RuntimeError("账户尚未退出，禁止补写额度")
-        if not self.pending:
+        if not self.pending and not self.warnings:
             return
         deltas = [
             {key.name: value for key, value in row.ListFields()}

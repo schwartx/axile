@@ -291,10 +291,13 @@ fn control_open(
             } else {
                 None
             };
-            crate::control_store::register_session(path, &request)?;
+            if !crate::control_store::defer_registration(&request) {
+                crate::control_store::register_session(path, &request)?;
+            }
             Ok::<_, AnalysisError>(baseline)
         })
         .map_err(raise)?;
+    io.setattr("started_at_ms", now)?;
     io.setattr(
         "monitor_incomplete",
         baseline.as_ref().map(|b| b.incomplete).or(cached),
@@ -329,7 +332,20 @@ fn control_flush(
             ));
         }
         request["counter_deltas"] = crate::control_policy_python::input(&deltas)?;
-        request["close_session"] = serde_json::json!({"instance_id":io.getattr("instance_id")?.extract::<String>()?,"finished_at_ms":now});
+        let mut session = serde_json::json!({"finished_at_ms":now});
+        for key in [
+            "instance_id",
+            "account_id",
+            "execution_id",
+            "context_kind",
+            "source",
+            "started_at_ms",
+        ] {
+            session[key] = crate::control_policy_python::input(&io.getattr(key)?)?;
+        }
+        session["timezone"] =
+            crate::control_policy_python::input(&io.getattr("policy")?.getattr("timezone")?)?;
+        request["close_session"] = session;
     }
     let receipt = py
         .detach(|| crate::control_store::flush_records(path, &request))

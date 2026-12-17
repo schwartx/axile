@@ -434,10 +434,25 @@ fn refresh_on(connection: &Connection, requests: &[Value]) -> Result<Value, Anal
 }
 
 pub fn control_monitor_refresh(path: &str, request: &Value) -> Result<Value, AnalysisError> {
-    let requests = request["accounts"]
+    let mut requests = request["accounts"]
         .as_array()
-        .ok_or_else(|| invalid("accounts 必须是数组"))?;
+        .ok_or_else(|| invalid("accounts 必须是数组"))?
+        .clone();
     let created_at = text(request, "created_at")?;
+    // 活动会话的结果会随会话收尾提交；等待关闭期间不抢 SQLite 写锁。
+    if requests.iter().any(|row| {
+        row["outcomes"]
+            .as_array()
+            .is_some_and(|rows| !rows.is_empty())
+    }) {
+        let reader = crate::storage_connection::open_reader(Path::new(path))?;
+        for row in &mut requests {
+            if !row["mark_incomplete"].is_string() {
+                row["outcomes"] =
+                    json!(closed_outcomes(&reader, integer(row, "account_id")?, row)?);
+            }
+        }
+    }
     let has_updates = requests.iter().any(|request| {
         request["mark_incomplete"].is_string()
             || request["outcomes"]
@@ -455,12 +470,12 @@ pub fn control_monitor_refresh(path: &str, request: &Value) -> Result<Value, Ana
         crate::storage_connection::open_reader(Path::new(path))?
     };
     let mut result = if has_updates {
-        crate::writer_scope::immediate(&connection, || refresh_on(&connection, requests))?
+        crate::writer_scope::immediate(&connection, || refresh_on(&connection, &requests))?
     } else {
         connection
             .execute_batch("BEGIN DEFERRED")
             .map_err(database)?;
-        let result = refresh_on(&connection, requests)?;
+        let result = refresh_on(&connection, &requests)?;
         connection.execute_batch("COMMIT").map_err(database)?;
         result
     };

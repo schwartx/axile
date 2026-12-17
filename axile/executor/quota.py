@@ -104,6 +104,7 @@ class Quota:
     context_kind: str = "execution"
     source: str = "algorithm"
     instance_id: str = field(default_factory=lambda: uuid4().hex, init=False)
+    started_at_ms: int | None = None
     monitor_incomplete: bool = False
     monitor_outcome_sink: Any = None
     counter_mirror: Any = None

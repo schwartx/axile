@@ -95,8 +95,7 @@ struct Allowed {
 
 /// 在同一只读快照内加载本次 guard 的全部历史输入。
 pub(crate) fn load_baseline(path: &str, request: &Value) -> Result<Baseline, AnalysisError> {
-    // guard 随后用同一连接池登记会话，读基线只开延迟事务，不提前占写锁。
-    let connection = writer_scope::open_writer(Path::new(path))?;
+    let connection = crate::storage_connection::open_reader(Path::new(path))?;
     connection.execute_batch("BEGIN DEFERRED").map_err(sql)?;
     let result = load_baseline_on(&connection, request)?;
     connection.execute_batch("COMMIT").map_err(sql)?;
@@ -230,29 +229,39 @@ pub(crate) fn incomplete_history_on(
     Ok(false)
 }
 
-/// 登记 guard；此事务结束后才允许 Python 调用渠道 SDK。
+/// 目录查询没有独立的实时监控来源，正常结束时与计数一起登记。
+pub(crate) fn defer_registration(request: &Value) -> bool {
+    request["context_kind"] == "account_operation" && request["source"] == "instrument_catalog"
+}
+
+/// 登记实时监控所需 guard。
 pub fn register_session(path: &str, request: &Value) -> Result<Value, AnalysisError> {
     let connection = writer_scope::open_writer(Path::new(path))?;
     writer_scope::immediate(&connection, || {
-        connection
-            .prepare_cached(
-                "INSERT INTO account_control_session
-                 (instance_id,account_id,execution_id,context_kind,source,timezone,started_at_us,status)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,'active')",
-            )
-            .map_err(sql)?
-            .execute(params![
-                text(request, "instance_id")?,
-                number(request, "account_id")?,
-                text(request, "execution_id")?,
-                text(request, "context_kind")?,
-                text(request, "source")?,
-                text(request, "timezone")?,
-                micros(request, "started_at_ms")?,
-            ])
-            .map_err(sql)?;
+        register_session_on(&connection, request)?;
         Ok(Value::Null)
     })
+}
+
+fn register_session_on(connection: &Connection, request: &Value) -> Result<(), AnalysisError> {
+    connection
+        .prepare_cached(
+            "INSERT INTO account_control_session
+         (instance_id,account_id,execution_id,context_kind,source,timezone,started_at_us,status)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,'active') ON CONFLICT(instance_id) DO NOTHING",
+        )
+        .map_err(sql)?
+        .execute(params![
+            text(request, "instance_id")?,
+            number(request, "account_id")?,
+            text(request, "execution_id")?,
+            text(request, "context_kind")?,
+            text(request, "source")?,
+            text(request, "timezone")?,
+            micros(request, "started_at_ms")?,
+        ])
+        .map_err(sql)?;
+    Ok(())
 }
 
 /// 会话收尾、所有累计量和事件同事务提交；预警另起事务。
@@ -338,6 +347,9 @@ fn flush_records_on(connection: &Connection, request: &Value) -> Result<Value, A
         .get("close_session")
         .filter(|value| !value.is_null())
     {
+        if defer_registration(session) {
+            register_session_on(connection, session)?;
+        }
         connection
             .prepare_cached(
                 "UPDATE account_control_session SET status='closed',finished_at_us=?1 WHERE instance_id=?2",
