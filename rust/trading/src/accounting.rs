@@ -2,6 +2,7 @@
 mod assets;
 mod engine;
 mod facts;
+mod gm;
 mod ledger;
 mod output;
 mod price;
@@ -28,6 +29,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(request::position_targets, m)?)?;
     m.add_function(wrap_pyfunction!(request::matches_symbol_control, m)?)?;
     m.add_class::<request::PyInput>()?;
+    m.add_class::<gm::GMSymbolResolver>()?;
     m.add_class::<output::PyOutput>()?;
     m.add_class::<facts::PyOrder>()?;
     m.add_class::<facts::PyTrade>()?;
