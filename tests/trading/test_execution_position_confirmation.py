@@ -1,7 +1,7 @@
 """持仓确认结果使用真实原生存储跨执行恢复，保留账户隔离。"""
 
 from functools import partial
-from unittest.mock import Mock
+from unittest.mock import ANY, Mock
 
 import pytest
 
@@ -133,7 +133,7 @@ def test_timeout_cancels_known_order_and_blocks_next_submission(native_database,
     if write_fails:
         monkeypatch.setattr("axile.server.execution_audit.native_operation", fail_write)
     result = e.run(inputs(e, buy=False)).symbol_results[SELL]
-    e._owner.cancel_order.assert_called_once_with(SELL, SELL)
+    e._owner.cancel_order.assert_called_once_with(SELL, SELL, _reservation=ANY)
     e._owner._place_order_impl.assert_called_once()
     assert not result.success
     assert e._owner.account_orders.pending(SELL)[0].order_id == SELL
@@ -158,11 +158,11 @@ def test_cancel_cannot_release_replacement_until_unique_trades_match(monkeypatch
     e = retained_execution(monkeypatch, "replace", order)
     book = e._owner.account_orders
     terminal = copy_data(order, update={"status": OrderStatus.CANCELED, "filled_volume": 40})
-    e._owner.cancel_order = lambda *_: book.apply(terminal)
+    e._owner.cancel_order = lambda *_, _reservation: book.apply(terminal)
     second = sell_order(volume=360, order_id="replacement")
     orders = iter([order, second])
     e._owner._place_order_impl.side_effect = lambda *_: send(next(orders))
-    e._owner.query_trades = lambda *_: deliver_second(book)
+    e._owner.query_trades = lambda *_, _reservation: deliver_second(book)
 
     strategy = partial(replace_after_fill, book=book, second=second)
     monkeypatch.setattr("axile.executor.execution_engine.resolve_algorithm", lambda *_: strategy)

@@ -143,8 +143,17 @@ fn merge_extra(
     ))
 }
 
+pub const TERMINAL_STATUSES: &[&str] = &["已成交", "已撤销", "已拒绝", "已过期"];
+
 pub fn terminal(status: &str) -> bool {
-    matches!(status, "已成交" | "已撤销" | "已拒绝" | "已过期")
+    TERMINAL_STATUSES.contains(&status)
+}
+
+pub(crate) struct FillState {
+    pub traded: f64,
+    pub effective: f64,
+    pub remaining: f64,
+    pub aligned: bool,
 }
 
 #[derive(Default)]
@@ -223,8 +232,18 @@ impl Order {
                 }
             })
     }
+    pub(crate) fn fill_state(&self) -> FillState {
+        let traded = self.traded();
+        let effective = crate::execution::filled_quantity(self.fields.2, self.fields.5, traded);
+        FillState {
+            traded,
+            effective,
+            remaining: (self.fields.2 - effective).max(0.),
+            aligned: self.reported && crate::execution::same_fill(self.fields.5, traded),
+        }
+    }
     pub fn effective(&self) -> f64 {
-        crate::execution::filled_quantity(self.fields.2, self.fields.5, self.traded())
+        self.fill_state().effective
     }
     pub fn evidence(&self, key: &Key) -> crate::execution::Evidence {
         (
@@ -237,7 +256,7 @@ impl Order {
         )
     }
     pub fn remaining(&self) -> f64 {
-        (self.fields.2 - self.effective()).max(0.)
+        self.fill_state().remaining
     }
     pub fn same(&self, old: &Self) -> bool {
         self.fields == old.fields && self.extra == old.extra

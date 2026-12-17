@@ -17,6 +17,8 @@ Examples
         print("订单已完成")
 """
 
+from axile.server._native import _simulation
+
 
 class OrderStatus:
     """
@@ -65,7 +67,7 @@ class OrderStatus:
 
     # 状态分组
     ACTIVE_STATUSES = [PENDING, SUBMITTED, PARTIALLY_FILLED]
-    COMPLETED_STATUSES = [FILLED, CANCELED, REJECTED, EXPIRED]
+    COMPLETED_STATUSES = _simulation.TERMINAL_STATUSES
 
     @classmethod
     def is_active(cls, status: str) -> bool:

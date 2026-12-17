@@ -39,8 +39,12 @@ impl Order {
         }
     }
 
+    fn freezes(&self) -> bool {
+        self.close.is_some() && self.status() == Status::Active
+    }
+
     pub(crate) fn frozen(&self) -> f64 {
-        if self.status() == Status::Active && self.close.is_some() {
+        if self.freezes() {
             self.remaining()
         } else {
             0.
@@ -48,12 +52,16 @@ impl Order {
     }
 
     pub(crate) fn aligned(&self) -> bool {
-        self.status() != Status::Pending && same(self.fields.5, self.traded())
+        self.fill_state().aligned
     }
 
     fn replacement(&self) -> Option<(f64, f64)> {
-        (self.submitted && self.status() == Status::Canceled && self.aligned())
-            .then_some((self.effective(), (self.remaining() - self.replaced).max(0.)))
+        if !self.submitted || self.status() != Status::Canceled {
+            return None;
+        }
+        let fill = self.fill_state();
+        fill.aligned
+            .then_some((fill.effective, (fill.remaining - self.replaced).max(0.)))
     }
 }
 
@@ -469,8 +477,9 @@ impl Account {
         live.wallet.latest.extend(times);
         for ((symbol, _), order) in &self.orders {
             let o = order.read();
-            if let Some(side) = o.close.filter(|_| o.frozen() > 0.) {
-                live.freeze(symbol, side, o.frozen());
+            let frozen = o.frozen();
+            if let Some(side) = o.close.filter(|_| frozen > 0.) {
+                live.freeze(symbol, side, frozen);
             }
         }
         self.invalid = false;
@@ -532,11 +541,13 @@ impl Account {
         let Some(live) = &mut self.live else {
             return Err(true);
         };
-        let occupied = order.traded() + order.replaced;
+        let fill = order.fill_state();
+        let occupied = fill.traded + order.replaced;
         if order.submitted && occupied > order.fields.2 && !same(occupied, order.fields.2) {
             self.invalid = true;
         }
-        let change = order.frozen() - before;
+        let after = if order.freezes() { fill.remaining } else { 0. };
+        let change = after - before;
         if let Some(close) = order.close {
             if change != 0. {
                 live.freeze(&key.0, close, change);
@@ -604,7 +615,8 @@ impl Account {
             .iter()
             .filter(|(_, o)| {
                 let o = o.read();
-                o.fields.5 > o.traded() && !o.aligned()
+                let fill = o.fill_state();
+                o.fields.5 > fill.traded && !fill.aligned
             })
             .map(|(key, _)| key)
             .collect()

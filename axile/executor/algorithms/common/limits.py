@@ -56,11 +56,11 @@ async def follow(ctx: AlgorithmContext, order: Order, params: ChaseParamsMixin, 
     while params.chase_enabled and count < params.max_chase_count and ctx.now < deadline:
         if await order.wait(min(params.chase_interval, deadline - ctx.now)) != "timeout":
             return
-        while ctx.now < deadline and order.pending:
+        while ctx.now < deadline and (state := order.snapshot()).pending:
             quote = ctx.quote
             if quote.book_valid:
                 price = best(quote, ctx.buy, passive)
-                if _improves(ctx, price, order.snapshot().price, params.chase_ticks):
+                if _improves(ctx, price, state.price, params.chase_ticks):
                     if await reprice(ctx, order, deadline, price):
                         count += 1
                         break
@@ -76,11 +76,11 @@ async def follow(ctx: AlgorithmContext, order: Order, params: ChaseParamsMixin, 
 async def _market_finish(ctx: AlgorithmContext, order: Order, deadline: float) -> None:
     if ctx.now < deadline - 30 and await order.wait(deadline - 30 - ctx.now) != "timeout":
         return
-    while ctx.now < deadline and order.pending:
+    while ctx.now < deadline and (state := order.snapshot()).pending:
         quote = ctx.quote
         if not quote.book_valid:
             return
-        original = order.snapshot().initial_price
+        original = state.initial_price
         price = best(quote, ctx.buy, False)
         adverse = price - original if ctx.buy else original - price
         if not (original > 0 and adverse / original <= 0.005):

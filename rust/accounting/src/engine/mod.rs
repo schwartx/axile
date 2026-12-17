@@ -456,9 +456,10 @@ impl Resident {
             if let Some((id, fill)) = op.replacing.as_ref() {
                 let key = (job.symbol.clone(), id.clone());
                 let o = self.account.orders[&key].read();
+                let state = o.fill_state();
                 if !o.terminal()
-                    || !o.aligned()
-                    || !crate::execution::same_fill(o.effective(), *fill)
+                    || !state.aligned
+                    || !crate::execution::same_fill(state.effective, *fill)
                 {
                     return Err(runtime("撤单后成交变化，补单额度已失效").into());
                 }

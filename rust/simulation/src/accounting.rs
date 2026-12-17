@@ -5,6 +5,10 @@ use pyo3::prelude::*;
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add(
+        "TERMINAL_STATUSES",
+        axile_accounting::activity::TERMINAL_STATUSES.to_vec(),
+    )?;
+    m.add(
         "LedgerCommandError",
         m.py().get_type::<ledger::LedgerCommandError>(),
     )?;

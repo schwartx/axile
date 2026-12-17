@@ -35,20 +35,25 @@ def reconcile_account_connection(executor: object, terminal_order: Callable | No
     monitor.step("account_assets", "passed", asset_details)
     monitor.step("pending_orders", "running")
     book = getattr(executor, "account_orders", None)
-    if callable(orders) and (book is None or not book.snapshot()["complete"]):
+    current = book.snapshot() if book is not None else None
+    if callable(orders) and (current is None or not current["complete"]):
         orders(None)
-    if book is not None and terminal_order is not None:
-        for order in book.snapshot()["data"]:
-            if not order.is_active():
-                terminal_order(executor, order.symbol, order.order_id)
+        if book is not None:
+            current = book.snapshot()
+    if current is not None and terminal_order is not None:
+        unresolved = [order for order in current["data"] if not order.is_active()]
+        for order in unresolved:
+            terminal_order(executor, order.symbol, order.order_id)
+        if unresolved:
+            current = book.snapshot()
 
     order_details = None
-    if book is not None:
+    if current is not None:
         order_details = {
             "title": "委托核对",
             "rows": [
-                {"key": "委托记录数", "value": len(book.snapshot()["data"])},
-                {"key": "快照完整", "value": book.snapshot()["complete"]},
+                {"key": "委托记录数", "value": len(current["data"])},
+                {"key": "快照完整", "value": current["complete"]},
             ],
         }
     monitor.step("pending_orders", "passed", order_details)

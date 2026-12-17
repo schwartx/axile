@@ -10,7 +10,7 @@ from msgspec import Meta
 from axile.executor.algorithms.common.limits import best, follow, reprice
 from axile.executor.algorithms.common.params import BaseAlgorithmParams, ChaseParamsMixin
 from axile.executor.algorithms.core.base import ALL_ORDER_PARAM_MODELS, register_algorithm
-from axile.executor.algorithms.core.context import AlgorithmContext, ExecutionError, Order
+from axile.executor.algorithms.core.context import AlgorithmContext, ExecutionError, Order, OrderState
 
 
 @dataclass(kw_only=True)
@@ -129,23 +129,25 @@ def _price(ctx: AlgorithmContext, params: SingleMakerParams, passive: bool) -> f
     raise ExecutionError("COMMON.MARKET_DATA.UNAVAILABLE", "缺少可用报价", True)
 
 
-async def _last_quote(ctx: AlgorithmContext, order: Order, deadline: float) -> None:
+async def _last_quote(ctx: AlgorithmContext, order: Order, deadline: float, state: OrderState) -> None:
     params = ctx.params
     tick = ctx.tick_size
     if not tick or not isfinite(tick) or tick <= 0:
         return
-    while ctx.now < deadline and order.pending:
+    while ctx.now < deadline and state.pending:
         quote = ctx.quote
         if quote.book_valid:
             bid, ask = Decimal(str(quote.bid)), Decimal(str(quote.ask))
-            initial = Decimal(str(order.snapshot().initial_price))
+            initial = Decimal(str(state.initial_price))
             cost = ask - initial if ctx.buy else initial - bid
             if ask - bid == Decimal(str(tick)) and cost <= params.max_slippage_ticks * Decimal(str(tick)):
                 if await reprice(ctx, order, deadline, best(quote, ctx.buy, False)):
                     return
+                state = order.snapshot()
                 continue
         if await order.wait(deadline - ctx.now, or_quote=True) != "quote":
             return
+        state = order.snapshot()
 
 
 @register_algorithm(
@@ -167,6 +169,6 @@ async def single_maker(ctx: AlgorithmContext) -> None:
         return
     final = params.deadline_reprice_enabled and passive and ("close" if ctx.closing else "open") in params.order_scope
     await follow(ctx, order, params, passive, deadline - params.lead_seconds if final else deadline)
-    if final and order.pending:
-        await _last_quote(ctx, order, deadline)
+    if final and (state := order.snapshot()).pending:
+        await _last_quote(ctx, order, deadline, state)
         await order.wait(deadline - ctx.now)

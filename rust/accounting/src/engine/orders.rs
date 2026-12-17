@@ -1,7 +1,7 @@
 //! 协程发出意图，账本负责拆单、操作占用、撤单确认与替换。
 //! 逻辑委托只是本轮归属索引上的一组 id。改价沿用原句柄，成交量始终读真实委托。
 use super::*;
-use crate::activity::TradeRow;
+use crate::activity::{Order, TradeRow};
 use crate::resident::PositionQuantities;
 use crate::session::Ownership;
 
@@ -13,6 +13,17 @@ pub type PositionView = (
 pub type OrderView = (Vec<String>, &'static str, f64, f64, f64, f64, f64);
 type OrderOwnership = (u64, u64, Option<(String, f64)>);
 pub type QuoteRequest = (Option<f64>, f64, bool, bool);
+
+fn repair_fill(key: &Key, order: &Order) -> Option<Action> {
+    let fill = order.fill_state();
+    if fill.aligned {
+        None
+    } else if fill.traded < order.fields.5 {
+        Some(Action::Trades(key.clone()))
+    } else {
+        Some(Action::Reconcile(key.clone()))
+    }
+}
 
 pub enum Intent {
     Submit(QuoteRequest),
@@ -204,14 +215,15 @@ impl Resident {
             if owner.parent.is_none() {
                 quantity += order.fields.2
             }
-            filled += order.effective();
+            let fill = order.fill_state();
+            filled += fill.effective;
             if !order.terminal() {
-                pending += order.remaining();
+                pending += fill.remaining;
                 terminal = false;
             }
             rejected |= order.fields.4 == "已拒绝";
             sent |= !order.reported || order.fields.4 == "已报";
-            aligned &= order.aligned();
+            aligned &= fill.aligned;
         }
         if !found {
             return Err(runtime("委托不属于当前执行"));
@@ -454,10 +466,11 @@ impl Job {
             .filter(|(_, o)| o.leg == leg.id)
         {
             let order = book.account.orders[k].read();
-            filled += order.effective();
+            let fill = order.fill_state();
+            filled += fill.effective;
             if !order.terminal() {
                 terminal = false;
-                pending += order.remaining();
+                pending += fill.remaining;
             }
         }
         if let Some(order) = book.session.execution.symbols[&self.symbol].reservation {
@@ -783,20 +796,16 @@ impl Job {
             let mut unresolved = None;
             for (key, _) in book.leg_orders(self.leg.id, Some(handle)) {
                 let order = book.account.orders[key].read();
-                if !order.terminal() && op.cancels.insert(key.1.clone()) {
-                    return Ok(Some(Action::Cancel(
-                        key.clone(),
-                        !op.cancel() && op.cancels.len() == 1,
-                    )));
-                }
-                if !order.terminal() || !order.aligned() {
-                    unresolved.get_or_insert_with(|| {
-                        if order.terminal() && order.traded() < order.fields.5 {
-                            Action::Trades(key.clone())
-                        } else {
-                            Action::Reconcile(key.clone())
-                        }
-                    });
+                if !order.terminal() {
+                    if op.cancels.insert(key.1.clone()) {
+                        return Ok(Some(Action::Cancel(
+                            key.clone(),
+                            !op.cancel() && op.cancels.len() == 1,
+                        )));
+                    }
+                    unresolved.get_or_insert_with(|| Action::Reconcile(key.clone()));
+                } else if unresolved.is_none() {
+                    unresolved = repair_fill(key, &order);
                 }
             }
             if unresolved.is_some() {
@@ -972,16 +981,9 @@ impl Job {
                     || book.session.missing(k)
                     || (!book.session.complete && !o.terminal())
                 {
-                    Some(Action::Reconcile(k.clone()))
-                } else if !o.aligned() {
-                    Some(if o.traded() < o.fields.5 {
-                        Action::Trades(k.clone())
-                    } else {
-                        Action::Reconcile(k.clone())
-                    })
-                } else {
-                    None
+                    return Some(Action::Reconcile(k.clone()));
                 }
+                repair_fill(k, &o)
             })
     }
 

@@ -39,7 +39,7 @@ def sell_order(filled=0, status=OrderStatus.PENDING, volume=400, order_id=SELL):
 
 def reject_expired_commands(book):
     for _ in range(2_000):
-        pytest.raises(LedgerCommandError, book.check_command, "expired", 1, 1, 0)
+        pytest.raises(LedgerCommandError, book.check_command, "expired", 1, 1, 0, 0)
 
 
 def test_command_rejection_cannot_starve_broker_reports():
