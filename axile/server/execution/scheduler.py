@@ -112,9 +112,8 @@ async def execute_scheduled_rebalance(account_id: int, scheduled_at: str | None 
         return
 
     from axile.server.account_runtime import account_pb2 as pb
-    from axile.server.account_runtime.state import encode
     from axile.server.account_runtime.supervisor import get_supervisor
-    from axile.server.account_runtime.transport import confirm_execution
+    from axile.server.account_runtime.transport import confirm_execution, encode
     from axile.server.db.models.base import new_execution_id
     from axile.server.execution.supplements import account_lock
 

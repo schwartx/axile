@@ -43,8 +43,6 @@ class ReplayRecorder:
         服务端确定的录制根目录，不从请求取得。
     context : Mapping | None
         冻结的渠道能力、扩展字段声明和品种语义。
-    status_callback : Callable | None
-        状态变化的只读通知；通知异常不影响交易。
     """
 
     def __init__(
@@ -52,7 +50,6 @@ class ReplayRecorder:
         account_id: int,
         root: str | Path,
         context: Mapping[str, object] | None = None,
-        status_callback: Callable[[dict[str, object]], None] | None = None,
         *,
         now_us: Callable[[], int] = clock_now_us,
     ) -> None:
@@ -61,7 +58,6 @@ class ReplayRecorder:
         self.account_id = account_id
         self.root = str(root)
         self._context = self._freeze_context(context or {})
-        self._status_callback = status_callback
         self._now_us = now_us
         self._condition = threading.Condition(threading.RLock())
         self._owner: object | None = None
@@ -118,21 +114,12 @@ class ReplayRecorder:
             result["error"] = self._error
         return result
 
-    def _notify(self) -> None:
-        if self._status_callback is not None:
-            try:
-                self._status_callback(self.status())
-            except Exception:  # noqa: BLE001 - 运行状态回传不影响录制或交易
-                pass
-
     def configure(self, enabled: bool, config_version: int) -> dict[str, object]:
         """请求启停并立即返回，旧版本忽略；不等待 writer 创建或封口。"""
         if type(enabled) is not bool or type(config_version) is not int or config_version < 0:
             raise ValueError("invalid_replay_configuration")
         with self._condition:
-            if self._closed or config_version < self._config_version:
-                return self._status_locked()
-            if config_version == self._config_version:
+            if self._closed or config_version <= self._config_version:
                 return self._status_locked()
             was_enabled = self._desired
             self._desired = enabled
@@ -148,9 +135,7 @@ class ReplayRecorder:
                 self._start_locked()
                 if self._session is None or not self._session.stopping:
                     self._effective_version = config_version
-            result = self._status_locked()
-        self._notify()
-        return result
+            return self._status_locked()
 
     def attach(
         self, executor: object | None, context: Mapping[str, object] | None = None, *, supported: bool = True
@@ -182,9 +167,7 @@ class ReplayRecorder:
                 setattr(executor, "_replay_account_id", self.account_id)
                 setattr(executor, "_replay_sync_generation", self._sync_generation)
             self._start_locked()
-            result = self._status_locked()
-        self._notify()
-        return result
+            return self._status_locked()
 
     def _unbind_hook_locked(self) -> None:
         if self._owner is not None and getattr(self._owner, "_replay_recorder", None) is self:
@@ -374,7 +357,6 @@ class ReplayRecorder:
                 session.capture.start(writer)
                 started = True
                 session.state = "recording"
-            self._notify()
             self._seed_interest(session)
             self._seed_cached_observations(session)
             with self._condition:
@@ -402,7 +384,6 @@ class ReplayRecorder:
                     self._session = None
                     self._effective_version = self._config_version
                     self._start_locked()
-            self._notify()
 
     def _open_writer(self, session: _Session):
         """重试交接期间的文件锁占用；已有事件需要等候写入。"""
@@ -417,18 +398,13 @@ class ReplayRecorder:
                 with self._condition:
                     if session.stopping and not session.capture.sequence:
                         return None
-                    first_wait = not session.waiting_for_writer
                     session.waiting_for_writer = True
-                if first_wait:
-                    self._notify()
-                with self._condition:
                     self._condition.wait(0.1)
                 continue
             with self._condition:
                 session.waiting_for_writer = False
                 if not session.stopping:
                     self._effective_version = self._config_version
-            self._notify()
             return writer
 
     def _seed_context_metadata(self, session: _Session) -> None:
@@ -459,7 +435,9 @@ class ReplayRecorder:
     def _seed_cached_observations(self, session: _Session) -> None:
         with self._condition:
             owner = self._owner if self._session is session and not session.stopping else None
-        seed = getattr(owner, "replay_seed_observations", None)
+        seed: Callable[[], Iterable[tuple[str, Mapping[str, object]]]] | None = getattr(
+            owner, "replay_seed_observations", None
+        )
         if not callable(seed):
             return
         for topic, data in seed():
@@ -516,5 +494,4 @@ class ReplayRecorder:
             thread = session.thread if session is not None else None
         if thread is not None and thread is not threading.current_thread():
             thread.join(timeout)
-        self._notify()
         return self.status()

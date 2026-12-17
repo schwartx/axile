@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import threading
 from dataclasses import asdict, replace
 
@@ -11,32 +10,13 @@ from loguru import logger
 
 from axile.executor.algorithms.utils.clock import clock_now_ms
 from axile.executor.connection_state import ConnectionObservation
-from axile.server.account_orders_runtime import _cancellation_failures, public_order
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime import providers
+from axile.server.account_runtime.orders import cancellation_failures, orders_message
+from axile.server.account_runtime.transport import encode
 from axile.server.connection_state import ConnectionBinding, record_connection_observation
 from axile.server.db.models import now_str
 from axile.server.execution.live import PHASE_ORDER
-
-
-def encode(value) -> bytes:
-    """保留现有公开 JSON 的整数、可选字段及原始时间精度。"""
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
-
-
-def orders_message(snapshot, instance_id, generation):
-    """序列化已公开的委托行；版本与完整性来自 Ledger。"""
-    return pb.Orders(
-        instance_id=f"{instance_id}:{generation}",
-        generation=generation,
-        version=snapshot["version"],
-        complete=snapshot["complete"],
-        error=snapshot.get("error"),
-        sampled_at=snapshot.get("sampled_at") or "",
-        active_json=[encode(row) for row in snapshot["data"]],
-        resolved_json=[encode(row) for row in snapshot["resolved"]],
-        cancel_failures_json=[encode(row) for row in snapshot.get("cancel_failures", [])],
-    )
 
 
 class AccountState:
@@ -169,15 +149,12 @@ class AccountState:
             self.order_key = None
             return pb.OrderUpdate(sampled_at_ms=clock_now_ms(), unavailable=True, generation=runtime.generation)
         tracked = list(getattr(executor, "_manual_cancel_observations", {}))
-        failures = _cancellation_failures(executor, tracked, persist=False)
+        failures = cancellation_failures(executor, tracked, persist=False)
         book = executor.account_orders
         key = runtime.generation, book.ledger.order_snapshot_version, failures
         if key != self.order_key:
             data = book.snapshot()
-            data["data"] = [public_order(o) for o in data["data"]]
-            data["resolved"] = [public_order(o) for o in data["resolved"]]
-            data["cancel_failures"] = failures
-            snapshot = orders_message(data, self.binding.instance_id, runtime.generation)
+            snapshot = orders_message(runtime, data, failures)
             self.orders = pb.OrderUpdate(generation=runtime.generation, version=data["version"], snapshot=snapshot)
             self.order_key = runtime.generation, data["version"], failures
         self.orders.sampled_at_ms = clock_now_ms()

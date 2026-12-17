@@ -15,8 +15,7 @@ from axile.executor.abstract_executor.base import AbstractExecutor
 from axile.executor.algorithms.utils.clock import clock_async_sleep, clock_monotonic, clock_now
 from axile.executor.connection_state import connection_observer_scope
 from axile.executor.termination import ExecutionTerminationController
-from axile.server.account_orders_runtime import order_control_scope, run_order_command
-from axile.server.account_runtime import connection, providers, replay
+from axile.server.account_runtime import connection, replay
 from axile.server.account_runtime.catalog import CatalogProvider
 from axile.server.account_runtime.mirror import QuotaStream
 from axile.server.account_runtime.state import AccountState
@@ -170,19 +169,16 @@ class AccountRuntime:
         async with self.slot:
             return await bounded(self.read_sync, await self.current(), query, seconds=30)
 
-    async def order_command(self, account, payload):
-        """人工操作可在交易中借用当前 guard，不改变执行上下文。"""
+    async def order_operation(self, account, operation, *, cancel_instance: str | None = None):
+        """人工操作可与交易并行，借用期间禁止切换执行器或结束额度会话。"""
 
         def run():
             with self.resource_lock, connection_observer_scope(self.state.observe):
                 executor = connection.require_ready(self, account)
-                if "instance_id" in payload and payload["instance_id"] != self.order_instance:
+                if cancel_instance is not None and cancel_instance != self.order_instance:
                     raise ValueError("委托会话已变化，请重新核对")
-                guard = providers.active_control(self.account_id)
-                with order_control_scope(executor, account, guard, command=payload["command"]):
-                    result = run_order_command(executor, payload)
-                result.update(generation=self.generation, instance_id=self.order_instance)
-                return result
+                with executor.resident_quota.orders(account, cancel=cancel_instance is not None):
+                    return operation(executor)
 
         try:
             return await native_call(run)

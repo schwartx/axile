@@ -1,4 +1,4 @@
-"""在账户已有 worker 中读取近期记录；历史查询与纯观测读取明确分开。"""
+"""读取本次账户连接的近期委托、成交和失败记录。"""
 
 from __future__ import annotations
 
@@ -8,7 +8,9 @@ from zoneinfo import ZoneInfo
 
 from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_iso
 from axile.server._native._trading import Trade
-from axile.server.account_orders_runtime import public_order
+from axile.server.account_runtime import account_pb2 as pb
+from axile.server.account_runtime.orders import public_order
+from axile.server.account_runtime.transport import encode
 
 
 def _trade(trade: Trade) -> dict[str, Any]:
@@ -103,14 +105,14 @@ def _query_symbol(executor: Any, symbol: str | None, errors: list[str], *, allow
     return supported
 
 
-def run_activity_command(executor: Any, payload: dict[str, Any]) -> dict[str, Any]:
+def query_activity(runtime, executor, request: pb.ActivityRequest) -> pb.Activity:
     """显式核对才访问渠道；分页及自动刷新只复制连接内记录。"""
-    symbol = payload.get("symbol") or None
-    if payload.get("refresh"):
+    symbol = request.symbol or None
+    if request.refresh:
         _query(executor, symbol)
     activity = executor.account_orders.activity
     snapshot = activity.snapshot(symbol)
-    limit = min(500, max(1, int(payload.get("limit", 100))))
+    limit = min(500, max(1, request.limit if request.HasField("limit") else 100))
     orders = sorted(
         [public_order(order) for order in snapshot["orders"]],
         key=lambda order: (_time(order["create_time"]), order["order_id"]),
@@ -135,5 +137,12 @@ def run_activity_command(executor: Any, payload: dict[str, Any]) -> dict[str, An
         "limit": limit,
         "truncated": any((len(rows) > limit for rows in (orders, ended_orders, trades, failures))),
         "asset_refresh": None,
+        "generation": runtime.generation,
+        "instance_id": runtime.order_instance,
     }
-    return result
+    return pb.Activity(
+        channel=result["channel"],
+        sampled_at=result["sampled_at"],
+        truncated=result["truncated"],
+        activity_json=encode(result),
+    )

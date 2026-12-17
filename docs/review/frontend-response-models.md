@@ -9,7 +9,7 @@
 | 账户及组合读取、资产页、运行态、审计、执行事件及附件、通知状态 | 对应 `*_json` 原生操作与路由中的 `Response` | 保持 JSON 字节、状态码和响应头透传，不解析重编码 |
 | 创建、复制、更新及归档账户 | `account_crud._account_response` → 原生 `account_public` | 直接消费已有公开投影；运行态重试显式选择公开字段 |
 | 仪表盘、未来执行、持仓对照、目标快照及换算证据 | `account_crud`、`account_execution`、`target_weight_snapshots` | 字典承接字段默认值和历史证据降级；不新增换算规则 |
-| 当前委托、撤单回执、近期成交与操作失败 | `public_order`、`run_activity_command`、`account_orders` | 保留身份、排序、版本、未知状态和深拷贝；HTTP 与 SSE 复用同一公开快照 |
+| 当前委托、撤单回执、近期成交与操作失败 | `public_order`、`query_orders`、`query_activity`、`account_orders` | 保留身份、排序、版本、未知状态和深拷贝；HTTP 与 SSE 复用同一公开快照 |
 | 执行触发、终止、状态轮询、组合试跑 | `account_execution`、`portfolio` | 显式响应字段与默认空值，保留原状态码和异常映射 |
 | 算法目录、列表、渠道能力、本机目录 | 原生扫描、`algorithms._to_public`、`capabilities`、`utils` | 去掉输出包装；保留参数模型生成 JSON Schema、稳定顺序及渠道能力公开字段 |
 | 排程预览、初始化、通知试跑 | 对应路由的现有函数 | 保留默认值、日期编码和成功／失败回执 |

@@ -8,6 +8,7 @@ from typing import Any
 
 from axile.channels import get_channel
 from axile.common.serialization import to_payload
+from axile.server.account_runtime import account_pb2 as pb
 from axile.server.db.models.account import AccountContext
 
 
@@ -57,28 +58,26 @@ def replay_config(account: AccountContext) -> ReplayConfig:
     )
 
 
-def replay_status(state: Any) -> dict[str, object]:
+def replay_status(state: Any) -> pb.ReplayStatus:
     """读取录制状态，不访问连接或文件系统。"""
     config = state.replay_config
     if state.replay_recorder is not None and state.replay_error is None:
         try:
-            return state.replay_recorder.status()
+            return pb.ReplayStatus(**state.replay_recorder.status())
         except Exception:
             state.replay_error = "录制状态读取失败，交易继续运行"
     desired = config.enabled if config is not None else False
     status = "error" if state.replay_error else "disabled"
-    if desired and not state.replay_error:
+    if config is not None and desired and not state.replay_error:
         status = "waiting_connection" if config.supported else "unsupported"
-    return {
-        "desired": desired,
-        "state": status,
-        "config_version": config.config_version if config is not None else 0,
-        "effective_version": config.config_version
-        if config is not None and not desired and not state.replay_error
-        else 0,
-        "recording_id": None,
-        "error": state.replay_error,
-    }
+    version = config.config_version if config is not None else 0
+    return pb.ReplayStatus(
+        desired=desired,
+        state=status,
+        config_version=version,
+        effective_version=version if not desired and not state.replay_error else 0,
+        error=state.replay_error,
+    )
 
 
 def bind_replay_resources(state: Any, account: AccountContext, executor: object) -> None:
@@ -120,7 +119,7 @@ def sync_replay_connection(state: Any, ready: bool | None = None) -> None:
             state.replay_error = "录制连接观察失败，交易继续运行"
 
 
-def configure_replay(state: Any, config: ReplayConfig) -> dict[str, object]:
+def configure_replay(state: Any, config: ReplayConfig) -> pb.ReplayStatus:
     """按版本请求启停，创建和排空文件均由录制器后台负责。"""
     with state.replay_lock:
         previous = state.replay_config
@@ -182,7 +181,6 @@ async def recording_status(account, *, update=False):
 
     import grpc
 
-    from axile.server.account_runtime import account_pb2 as pb
     from axile.server.account_runtime.supervisor import get_supervisor
 
     handle = get_supervisor().processes.get(account.id)

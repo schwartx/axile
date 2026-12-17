@@ -11,11 +11,12 @@ from axile.executor.instrument_catalog import CatalogError
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime import replay
 from axile.server.account_runtime.account_pb2_grpc import AccountServiceServicer
+from axile.server.account_runtime.activity import query_activity
 from axile.server.account_runtime.catalog import wire
 from axile.server.account_runtime.execution import accept, terminate
+from axile.server.account_runtime.orders import cancel_order, query_orders
 from axile.server.account_runtime.runtime import AccountRuntime
-from axile.server.account_runtime.state import encode, orders_message
-from axile.server.account_runtime.transport import PROTOCOL_VERSION, Busy
+from axile.server.account_runtime.transport import PROTOCOL_VERSION, Busy, encode
 from axile.server.db.models.account_order import OrderCancelRequest
 from axile.server.native_store import native_call, native_operation
 from axile.server.portfolio_runner import calculate_portfolio
@@ -103,20 +104,13 @@ class AccountService(AccountServiceServicer):
         rows = await self.runtime.read(lambda executor: executor.get_income_statement(request.day))
         return pb.IncomeStatement(rows=[pb.Income(**to_payload(row, mode="json")) for row in rows])
 
-    async def _orders(self, command, **fields):
-        return await self.runtime.order_command(await self.runtime.current(), {"command": command, **fields})
-
     async def GetOrders(self, request, context):
         """读取 Ledger，显式刷新或核实指定订单。"""
-        command = {
-            pb.OrdersRequest.REFRESH: "query",
-            pb.OrdersRequest.VERIFY: "verify",
-            pb.OrdersRequest.SNAPSHOT: "snapshot",
-        }.get(request.read)
-        if not command:
+        if request.read not in (pb.OrdersRequest.REFRESH, pb.OrdersRequest.VERIFY, pb.OrdersRequest.SNAPSHOT):
             raise ValueError("无效的委托查询方式")
-        result = await self._orders(command, tracked=[(key.symbol, key.order_id) for key in request.tracked])
-        return orders_message(result, self.runtime.state.binding.instance_id, result["generation"])
+        return await self.runtime.order_operation(
+            await self.runtime.current(), lambda executor: query_orders(self.runtime, executor, request)
+        )
 
     async def CancelOrder(self, request, context):
         """按委托代际和业务命令身份提交一次撤单，保留未确认回执。"""
@@ -146,39 +140,24 @@ class AccountService(AccountServiceServicer):
             # 先记录不确定结果。即使 RPC 在 SDK 返回之前取消，也不能再次提交。
             reply = pb.Cancellation(command_id=key, state="unknown", message="撤单结果待确认")
             self._cancellations[key] = (request, reply)
-            result = await self.runtime.order_command(
-                account,
-                {
-                    "command": "cancel",
-                    "symbol": payload.symbol,
-                    "order_id": payload.order_id,
-                    "instance_id": request.instance_id,
-                },
+            result = await self.runtime.order_operation(
+                account, lambda executor: cancel_order(executor, request), cancel_instance=request.instance_id
             )
-            reply.state, reply.message = result["state"], result["message"]
-            if result.get("order"):
-                reply.order_json = encode(result["order"])
+            reply.CopyFrom(result)
             return reply
 
     async def GetActivity(self, request, context):
         """近期订单、成交和失败记录，只在显式要求时查询柜台。"""
-        data = await self._orders(
-            "activity",
-            symbol=request.symbol or None,
-            refresh=request.refresh,
-            limit=request.limit if request.HasField("limit") else 100,
-        )
-        return pb.Activity(
-            channel=data["channel"],
-            sampled_at=data["sampled_at"],
-            truncated=data["truncated"],
-            activity_json=encode(data),
+        return await self.runtime.order_operation(
+            await self.runtime.current(), lambda executor: query_activity(self.runtime, executor, request)
         )
 
     async def GetRepairTrades(self, request, context):
         """用户发起的成交核对。"""
-        data = await self._orders("repair_trades")
-        return pb.Trades(trades_json=[encode(row) for row in data["trades"]])
+        trades = await self.runtime.order_operation(
+            await self.runtime.current(), lambda executor: executor.query_repair_trades()
+        )
+        return pb.Trades(trades_json=[encode(row) for row in trades])
 
     async def CalculatePortfolio(self, request, context):
         """计算已保存的组合，进程间只传组合 ID 和试算选项。"""
@@ -283,11 +262,11 @@ class AccountService(AccountServiceServicer):
     async def ConfigureReplay(self, request, context):
         """读取持久化录制意愿，按版本应用。"""
         config = replay.replay_config(await self.runtime.current())
-        return pb.ReplayStatus(**await native_call(replay.configure_replay, self.runtime, config))
+        return await native_call(replay.configure_replay, self.runtime, config)
 
     async def GetReplayStatus(self, request, context):
         """只观察当前录制器，不连接渠道。"""
-        return pb.ReplayStatus(**replay.replay_status(self.runtime))
+        return replay.replay_status(self.runtime)
 
     async def Watch(self, request, context):
         """共享分区快照，流量控制由 gRPC 负责。"""

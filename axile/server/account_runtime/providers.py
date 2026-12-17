@@ -3,9 +3,8 @@
 from __future__ import annotations
 
 from collections import deque
-from threading import Lock, RLock
+from threading import RLock
 from typing import Any
-from weakref import WeakKeyDictionary
 
 from loguru import logger
 
@@ -15,7 +14,6 @@ _lock = RLock()
 _guards: dict[int, Quota] = {}
 _final: dict[int, dict[str, Any]] = {}
 _updates: dict[int, deque[dict[str, Any]]] = {}
-_operation_locks: WeakKeyDictionary[Quota, Lock] = WeakKeyDictionary()
 
 
 def observe_outcomes(guard: Quota) -> None:
@@ -87,12 +85,6 @@ def account_ids() -> list[int]:
 
 
 def active_control(account_id: int) -> Quota | None:
-    """供同账户人工委托操作共用正在运行的额度，不创建第二份基线。"""
+    """开立辅助会话时识别正在使用的额度基线。"""
     with _lock:
         return _guards.get(account_id)
-
-
-def operation_lock(guard: Quota) -> Lock:
-    """人工操作与最终刷盘共用锁，避免收尾后才产生未计入的报撤次数。"""
-    with _lock:
-        return _operation_locks.setdefault(guard, Lock())

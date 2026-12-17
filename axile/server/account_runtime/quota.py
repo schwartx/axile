@@ -9,7 +9,7 @@ from uuid import uuid4
 from loguru import logger
 
 from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_iso, clock_now_ms
-from axile.executor.quota import Quota
+from axile.executor.quota import Quota, account_control_scope, quota_wait_budget
 from axile.server._native import _core
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime import providers
@@ -92,6 +92,23 @@ class ResidentQuota:
             state.loop.call_soon_threadsafe(state.changed.set)
 
     @contextmanager
+    def orders(self, account, *, cancel: bool):
+        """调用者持有账户资源锁，与交易收尾互斥。借用会话只刷诊断，不结束交易。"""
+        source = "manual_cancel" if cancel else "order_query"
+        active = self.executor.get_control_session()
+        guard = active or self.open(
+            account, f"orders-{uuid4().hex}", register_monitor=False, context_kind="account_operation", source=source
+        )
+        try:
+            with account_control_scope(self.executor, guard, source=source), quota_wait_budget(clock_monotonic() + 20):
+                yield
+        finally:
+            if active is None:
+                close_session(guard)
+            else:
+                flush(guard, close=False)
+
+    @contextmanager
     def catalog(self, checkpoint):
         """目录查询独立审计和提交，不切换交易线程的额度会话。"""
         guard = self.open(
@@ -149,15 +166,14 @@ def close_session(guard: Quota | None):
     """存储提交成功后才清除对应水位，失联时由主进程按原键补写。"""
     if guard is None:
         return
-    with providers.operation_lock(guard):
+    try:
+        committed = flush(guard, close=True)
+    except BaseException:
+        providers.finish(guard, committed=False)
+        raise
+    providers.finish(guard, committed=True)
+    if committed is not None:
         try:
-            committed = flush(guard, close=True)
-        except BaseException:
-            providers.finish(guard, committed=False)
-            raise
-        providers.finish(guard, committed=True)
-        if committed is not None:
-            try:
-                guard.counter_mirror(guard.instance_id, committed=committed, closed=True)
-            except RuntimeError:
-                logger.exception("提交回执未获确认，账户退出后核对原始增量")
+            guard.counter_mirror(guard.instance_id, committed=committed, closed=True)
+        except RuntimeError:
+            logger.exception("提交回执未获确认，账户退出后核对原始增量")

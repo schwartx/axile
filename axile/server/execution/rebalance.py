@@ -21,7 +21,7 @@ from axile.executor.ctp_product_sessions import decide_ctp_product_session, get_
 from axile.executor.models.portfolio_target import PortfolioTarget, TargetMode, normalize_target_weights
 from axile.executor.session_closed import COMMON_SESSION_CLOSED
 from axile.server._native._trading import StandardInput
-from axile.server.account_runtime.state import encode
+from axile.server.account_runtime.transport import encode
 from axile.server.business_facts.assets import latest_asset_snapshot
 from axile.server.db.models import Portfolio
 from axile.server.db.models.account import AccountContext

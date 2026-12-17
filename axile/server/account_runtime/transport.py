@@ -17,6 +17,11 @@ from axile.server.error_details import exception_details
 PROTOCOL_VERSION = 6
 
 
+def encode(value) -> bytes:
+    """保留现有公开 JSON 的整数、可选字段及原始时间精度。"""
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
+
+
 class Busy(RuntimeError):
     """当前操作不能与已受理的账户任务并发。"""
 
