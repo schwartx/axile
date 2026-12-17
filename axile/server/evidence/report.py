@@ -12,10 +12,10 @@ from typing import Any
 
 from axile.executor.asset_observations import is_degraded_snapshot_source
 from axile.executor.constants.order_status import OrderStatus
+from axile.server._native import _core
 from axile.server.evidence.models import EvidenceError, EvidenceSnapshot, ExecutionEvidence
 from axile.server.evidence.records import normalize_result_records
 from axile.server.evidence.timing import context_time_known, counter_time_evidence, selection_time_evidence
-from axile.server.execution.execution_summaries import execution_result_view
 
 _TASK_LABELS = {
     "QUEUED": "排队中",
@@ -85,11 +85,10 @@ def reconciliation(item: ExecutionEvidence, result: dict[str, Any]) -> tuple[dic
     """从归档同一快照中的冻结事实临时计算对账。"""
     if item.record is None or not result:
         return {}, "unavailable"
-    return as_dict(
-        execution_result_view(
-            result, as_dict(_artifact(item, "account_snapshot_before").get("account_assets")) or None
-        )["reconciliation"]
-    ), "record.json#/result (derived)"
+    before = as_dict(_artifact(item, "account_snapshot_before").get("account_assets")) or None
+    request = json.dumps({"result": result, "before_account_assets": before}, ensure_ascii=False)
+    view = _core.execution_result_view(request)
+    return as_dict(view["reconciliation"]), "record.json#/result (derived)"
 
 
 def _coverage(item: ExecutionEvidence, task_status: str) -> dict[str, Any]:
