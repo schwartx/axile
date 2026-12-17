@@ -81,7 +81,18 @@ def asset_basis(assets: UnifiedAccountAssets, rows: list[tuple] | None = None) -
     return header, positions
 
 
+def _position_extra(fields: str, average: float | None) -> dict:
+    extra = msgspec.json.decode(fields)
+    if (attrs := extra.pop("wallet_position_attributes", None)) is not None:
+        # 钱包刷新可能沿用账本已核清的成本，展示与执行共用同一均价。
+        if average is not None:
+            attrs["open_price"] = average
+        extra["position_attributes"] = attrs
+    return extra
+
+
 def decode_assets(header: tuple, details: list, live: tuple | list = ()) -> UnifiedAccountAssets:
+    """从账本已核清的快照或实时持仓还原账户资产。"""
     total, available, value, currency, (updated, _), source, extra = header
     positions = [
         Position(
@@ -91,7 +102,7 @@ def decode_assets(header: tuple, details: list, live: tuple | list = ()) -> Unif
             available_volume=free,
             market_value=market,
             avg_price=average,
-            extra=msgspec.json.decode(fields),
+            extra=_position_extra(fields, average),
         )
         for symbol, long, volume, free, market, average, fields, _ in details
     ]

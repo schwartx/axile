@@ -202,8 +202,7 @@ impl Resident {
             if let Some(time) = time {
                 times.insert((symbol.clone(), *side), time);
             }
-            let attrs = crate::activity::attributes(&fields)?;
-            metadata.push(((symbol.clone(), Some(long)), value, attrs));
+            metadata.push(((symbol.clone(), Some(long)), value, fields));
             rows.push(row);
         }
         if !market.is_finite() {
@@ -221,28 +220,19 @@ impl Resident {
         live.wallet.rates = rates;
         live.wallet.balances = wallet;
         let mut positions = Vec::with_capacity(metadata.len());
-        for (key, value, mut attrs) in metadata {
+        for (key, value, fields) in metadata {
             let index = live
                 .wallet_leg(&key)
                 .ok_or_else(|| invalid("钱包缺少对应持仓"))?;
             let leg = &live.book.legs[index];
-            let average = leg.position.average(leg.data.unit);
-            // 快照中的展示字段与执行均价只取一次成本。
-            if let Some(price) = average {
-                attrs.insert("open_price".into(), price.into());
-            }
-            let extra = serde_json::json!({
-                "quote_asset": leg.data.wallet_asset,
-                "position_attributes": attrs,
-            });
             positions.push((
                 key.0,
                 leg.sign > 0,
                 leg.position.qty,
                 crate::resident::quantities(leg).4,
                 Some(value),
-                average,
-                extra.to_string(),
+                leg.position.average(leg.data.unit),
+                fields,
                 None,
             ));
         }
