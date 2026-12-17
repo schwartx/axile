@@ -7,15 +7,21 @@ import os
 
 from loguru import logger
 
+from axile.domain.execution import ExecutionKind, ExecutionTerminateMode
 from axile.domain.execution import ExecutionTaskStatus as Status
-from axile.domain.execution import ExecutionTerminateMode
-from axile.executor.termination import ExecutionSignal, ExecutionTerminationController
+from axile.executor.termination import (
+    TERMINATION_TRIGGER_TIMEOUT,
+    ExecutionSignal,
+    ExecutionTerminated,
+    ExecutionTerminationController,
+)
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime.runtime import AccountRuntime
 from axile.server.account_runtime.trading import Trading
 from axile.server.db.models import now_str
-from axile.server.execution import intents, lifecycle, supplements
-from axile.server.execution.records import append_terminated_execute_record
+from axile.server.error_details import exception_details
+from axile.server.execution import intents, supplements
+from axile.server.execution.records import append_error_execute_record, append_terminated_execute_record
 from axile.server.execution.resident_connection import AccountConnectionUnavailable
 from axile.server.native_store import native_operation
 from axile.server.repositories import get_account_snapshot
@@ -24,7 +30,6 @@ from axile.server.repositories import get_account_snapshot
 async def _append_interrupted_record(intent: intents.IntentSnapshot) -> None:
     """幂等补写进程中断的终态，不重复结算 intent 或通知。"""
     from axile.server.execution.intents import PROCESS_INTERRUPTED_REASON
-    from axile.server.execution.records import append_error_execute_record
 
     await append_error_execute_record(
         account_id=intent.account_id,
@@ -140,8 +145,6 @@ class Executions:
                 if not runtime.ready:
                     raise AccountConnectionUnavailable("执行前必须完成账户核对")
             except Exception as exc:
-                from axile.server.execution.records import append_error_execute_record
-
                 current = await self._intent(key)
                 if current.status == Status.QUEUED and not current.accepted_by:
                     await append_error_execute_record(
@@ -158,7 +161,7 @@ class Executions:
                     return
                 self.trading.controller = ExecutionTerminationController(ExecutionSignal())
                 try:
-                    await lifecycle.run_queued_execution(intent, self.trading)
+                    await run_queued_execution(intent, self.trading)
                 finally:
                     if runtime.executor is not None:
                         if runtime.executor.get_control_session() is not None:
@@ -209,3 +212,84 @@ class Executions:
         controller.cancel_event.set()
         self.runtime.state.progress.status = Status.TERMINATING.value
         self._termination_timer = asyncio.get_running_loop().call_later(5, os._exit, 125)
+
+
+async def run_queued_execution(intent: intents.IntentSnapshot, trading: Trading) -> None:
+    """准备期间可能被清仓替换或终止，执行前重读当前意图。"""
+    from axile.server.execution import clear_positions, rebalance
+
+    key, account_id = intent.execution_id, intent.account_id
+    current = await intents.get_intent(key)
+    if not current or current.account_id != account_id or current.status != Status.QUEUED:
+        return
+    try:
+        if current.kind == ExecutionKind.CLEAR_POSITIONS:
+            account = await get_account_snapshot(account_id)
+            if account is None:
+                raise ValueError("清仓账户不存在")
+            await clear_positions._run_clear_positions(
+                trading, account, execution_id=key, algorithm=current.payload or None
+            )
+        else:
+            await rebalance._run_account_rebalance(
+                trading, account_id, execution_id=key, trigger_source=current.trigger_source
+            )
+    except intents.IntentNotRunnable:
+        return
+    except ExecutionTerminated as exc:
+        await _record_termination(current, exc)
+    except Exception as exc:
+        await append_error_execute_record(
+            account_id=account_id, msg=str(exc), execution_id=key, raw_result=exception_details(exc), error=exc
+        )
+
+
+async def _record_termination(intent: intents.IntentSnapshot, exc: ExecutionTerminated) -> None:
+    """优先记录执行线程的撤单反馈，缺失的终止参数取自持久化请求。"""
+    current = await intents.get_intent(intent.execution_id)
+    reason = exc.reason if exc.reason is not None else (current.cancel_reason if current else None)
+    mode = exc.mode
+    if mode is None and current and current.terminate_mode:
+        mode = current.terminate_mode.value
+    finished_at = now_str()
+    record = await append_terminated_execute_record(
+        account_id=intent.account_id,
+        execution_id=intent.execution_id,
+        execution_kind=intent.kind,
+        reason=reason,
+        mode=mode or ExecutionTerminateMode.GRACEFUL.value,
+        requested_at=(current.cancel_requested_at if current else None) or finished_at,
+        acked_at=exc.acked_at,
+        finished_at=finished_at,
+        cancel_attempted=exc.cancel_attempted
+        if exc.cancel_attempted is not None
+        else mode == ExecutionTerminateMode.CANCEL_PENDING.value,
+        cancel_failed_order_ids=exc.cancel_failed_order_ids,
+        trigger=exc.trigger,
+        forced=exc.forced,
+        cancel_unconfirmed=exc.cancel_unconfirmed,
+        cancel_details=exc.cancel_details,
+        cancel_outcomes=exc.cancel_outcomes,
+    )
+    if record["status"] != Status.TERMINATED or exc.trigger != TERMINATION_TRIGGER_TIMEOUT:
+        return
+
+    from axile.common.config import settings
+    from axile.server.error_notifications import send_feishu_error
+
+    # 告警占用账户执行槽，限制等待时间。
+    try:
+        async with asyncio.timeout(5):
+            account = await get_account_snapshot(intent.account_id)
+            if account is not None:
+                await send_feishu_error(
+                    RuntimeError(f"执行被总超时终止（execution_id={intent.execution_id}）：{reason}"),
+                    account,
+                    settings.exe_err_feishu_key,
+                    event_type="execution_timeout",
+                    execution_id=intent.execution_id,
+                )
+    except TimeoutError:
+        logger.warning("总超时告警发送超时，已放弃 execution_id={}", intent.execution_id)
+    except Exception as error:
+        logger.warning("总超时告警发送失败 execution_id={}: {}", intent.execution_id, error)

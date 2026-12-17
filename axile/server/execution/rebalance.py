@@ -1,7 +1,7 @@
 """
 编排调仓 execution 的输入解析与入口流程.
 
-该模块准备调仓输入、调用账户 worker 并归档结果。队列认领与任务收尾由 lifecycle 负责。
+该模块准备调仓输入、调用账户执行器并归档结果。
 """
 
 import re
@@ -460,7 +460,7 @@ async def trade(
     logger : loguru.Logger | None, optional
         用于输出日志的 logger；未提供时使用全局 logger。
     portfolio_id : int | None, optional
-        调仓绑定的组合；认领成功后、派发 worker 前保存目标快照。
+        调仓绑定的组合；认领成功后、执行前保存目标快照。
     portfolio_closed_symbols : list[str] | None, optional
         组合取价前确认休市、本轮保留原仓的合约。
 
@@ -491,7 +491,7 @@ async def trade(
     )
     # 持久化输入、执行器输入与回传给调用方的 curr_target 必须共享同一份
     # 规范化结果，避免回放执行时出现“显示目标”和“实际下单目标”不一致。
-    # 目标和通知准备可能跨时段，直到即将开跑才选择；worker 与执行记录共用这份账户快照。
+    # 目标和通知准备可能跨时段，直到即将开跑才选择；执行器与执行记录共用这份账户快照。
     account, algorithm_selection = select_rebalance_algorithm(account)
     standard_input = _build_rebalance_standard_input(
         account=account,

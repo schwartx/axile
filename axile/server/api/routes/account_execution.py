@@ -11,7 +11,7 @@ from loguru import logger
 from axile.channels import get_channel
 from axile.channels.rebalance_signal import SIGNAL_CHANNEL
 from axile.common.serialization import from_payload
-from axile.domain.execution import ExecutionTaskStatus
+from axile.domain.execution import ExecutionKind, ExecutionTaskStatus
 from axile.executor.models.portfolio_target import TargetMode
 from axile.server._native import _core
 from axile.server.account_runtime import account_pb2 as pb
@@ -29,8 +29,12 @@ from axile.server.api.routes.portfolio import resolve_target_snapshot_fields
 from axile.server.business_facts.assets import latest_asset_snapshot
 from axile.server.db.models import Account, ExecutionTerminateRequest, Portfolio
 from axile.server.error_details import exception_details
-from axile.server.execution.intents import AccountExecutionAlreadyRunningError, get_execution_status, terminate
-from axile.server.execution.lifecycle import enqueue_empty_positions, enqueue_execute_trade
+from axile.server.execution.intents import (
+    AccountExecutionAlreadyRunningError,
+    get_execution_status,
+    submit_intent,
+    terminate,
+)
 from axile.server.execution.runtime_locks import (
     clear_target_refresh,
     try_register_target_refresh,
@@ -199,7 +203,7 @@ async def execute(account_id: int) -> dict[str, Any]:
     ensure_trading_account(account)
 
     try:
-        submitted = await enqueue_execute_trade(account_id)
+        submitted = await submit_intent(account_id, ExecutionKind.REBALANCE, "manual")
     except HTTPException:
         raise
     except AccountExecutionAlreadyRunningError as exc:
@@ -438,7 +442,7 @@ async def empty_all_positions(
         get_host().views.configure(handle, db_account.is_started, "")
 
     try:
-        submitted = await enqueue_empty_positions(account_id, algorithm=algorithm)
+        submitted = await submit_intent(account_id, ExecutionKind.CLEAR_POSITIONS, "empty_positions", payload=algorithm)
     except HTTPException:
         raise
     except AccountExecutionAlreadyRunningError as exc:

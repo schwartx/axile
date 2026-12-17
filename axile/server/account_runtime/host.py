@@ -116,16 +116,3 @@ class AccountHost:
                         await intents.sync_account_live(frame["account_id"])
             except Exception:
                 logger.exception("账户和通知恢复检查失败，稍后重试")
-
-    async def clear_positions(self, account_id, algorithm=None):
-        """停止自动调仓，清仓沿用原准入和补发规则。"""
-        from axile.server.core.scheduler import scheduler
-        from axile.server.execution import lifecycle
-        from axile.server.execution.scheduler import delete_job
-        from axile.server.repositories import stop_account_for_clear_positions
-
-        account = await stop_account_for_clear_positions(account_id)
-        if handle := self.supervisor.processes.get(account_id):
-            self.views.configure(handle, account.is_started, "")
-        delete_job(scheduler, account_id)
-        return await lifecycle.enqueue_empty_positions(account_id, algorithm=algorithm)
