@@ -12,9 +12,9 @@ from axile.server._native import _core
 from axile.server.account_assets import AccountAssetRefreshBusyError
 from axile.server.account_assets import refresh_account_assets as refresh_assets
 from axile.server.api.routes.account_support import _get_account_or_404, ensure_account_current
+from axile.server.connection_state import AccountConnectionUnavailable
 from axile.server.core.db import analysis_store
 from axile.server.error_details import exception_details
-from axile.server.execution.resident_connection import AccountConnectionUnavailable
 
 router = APIRouter()
 

@@ -17,8 +17,8 @@ from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime.supervisor import existing
 from axile.server.account_runtime.transport import rpc
 from axile.server.api.routes.account_support import ensure_account_current
+from axile.server.connection_state import AccountConnectionUnavailable
 from axile.server.db.models.account import AccountContext
-from axile.server.execution.resident_connection import AccountConnectionUnavailable
 from axile.server.execution.runtime_locks import clear_account_asset_refresh, try_register_account_asset_refresh
 from axile.server.history_repair import read_history, supplement_rates
 from axile.server.native_store import native_operation

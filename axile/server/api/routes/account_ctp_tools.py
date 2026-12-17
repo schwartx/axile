@@ -17,10 +17,10 @@ from axile.server.account_runtime.supervisor import existing
 from axile.server.account_runtime.transport import AccountRPCError, rpc
 from axile.server.api.inputs import json_body
 from axile.server.api.routes.account_support import _get_account_snapshot_or_404, ensure_account_current
+from axile.server.connection_state import AccountConnectionUnavailable
 from axile.server.ctp_statements import statement_operation
 from axile.server.db.models.account import AccountContext
 from axile.server.error_details import exception_details
-from axile.server.execution.resident_connection import AccountConnectionUnavailable
 from axile.server.execution.runtime_locks import clear_account_asset_refresh, try_register_account_asset_refresh
 from axile.server.trading_calendar import CalendarDecisionStatus, evaluate_channel_calendar_day
 

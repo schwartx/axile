@@ -19,8 +19,8 @@ from axile.server.account_runtime.transport import AccountRPCError, rpc
 from axile.server.account_runtime.views import get_views
 from axile.server.api.inputs import json_body
 from axile.server.api.routes.account_support import _get_account_snapshot_or_404, ensure_account_current
+from axile.server.connection_state import AccountConnectionUnavailable
 from axile.server.db.models.account import AccountContext
-from axile.server.execution.resident_connection import AccountConnectionUnavailable
 from axile.server.execution.runtime_locks import clear_account_asset_refresh, try_register_account_asset_refresh
 from axile.server.instrument_catalog import query_instruments
 from axile.server.market_data import market_data_status, read_market_data

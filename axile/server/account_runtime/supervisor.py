@@ -19,9 +19,13 @@ from axile.server.account_runtime.account_pb2_grpc import AccountServiceStub
 from axile.server.account_runtime.mirror import QuotaMirror
 from axile.server.account_runtime.transport import OPTIONS
 from axile.server.account_runtime.views import get_views
-from axile.server.connection_state import ConnectionBinding, connection_config_key, end_connection_instance
+from axile.server.connection_state import (
+    AccountConnectionUnavailable,
+    ConnectionBinding,
+    connection_config_key,
+    end_connection_instance,
+)
 from axile.server.core.db import database_path
-from axile.server.execution.resident_connection import AccountConnectionUnavailable
 from axile.server.repositories import get_account_snapshot
 
 

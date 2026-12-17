@@ -11,7 +11,7 @@ from axile.executor.algorithms.utils.clock import clock_now_ms
 from axile.server.account_orders_runtime import _cancellation_failures, public_order
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime import providers
-from axile.server.connection_state import ConnectionCollector, record_connection_observation
+from axile.server.connection_state import ConnectionBinding, ConnectionCollector, record_connection_observation
 from axile.server.db.models import now_str
 from axile.server.execution.live import PHASE_ORDER
 
@@ -39,7 +39,9 @@ def orders_message(snapshot, instance_id, generation):
 class AccountState(ConnectionCollector):
     """连接和阶段变化唤醒同一组读者。慢流只记最后交付的版本。"""
 
-    def __init__(self, binding):
+    binding: ConnectionBinding
+
+    def __init__(self, binding: ConnectionBinding):
         super().__init__(binding)
         self.loop = asyncio.get_running_loop()
         self.changed = asyncio.Event()

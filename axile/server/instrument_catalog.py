@@ -18,8 +18,8 @@ from axile.executor.tq.runtime import TQRuntime
 from axile.server._native import _core
 from axile.server.account_runtime.supervisor import existing
 from axile.server.account_runtime.views import get_views
+from axile.server.connection_state import AccountConnectionUnavailable
 from axile.server.core.db import database_path
-from axile.server.execution.resident_connection import AccountConnectionUnavailable
 from axile.server.native_store import native_operation_sync
 
 _SHANGHAI = ZoneInfo("Asia/Shanghai")

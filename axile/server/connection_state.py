@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import threading
+import traceback
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
@@ -15,11 +17,25 @@ from uuid import uuid4
 from loguru import logger
 
 from axile.executor.connection_state import (
+    CONNECTION_ERROR_SCOPE,
     ConnectionObservation,
     connection_observer_scope,
     current_connection_observer,
 )
 from axile.server.native_store import native_operation, native_operation_sync
+
+
+class AccountConnectionUnavailable(ConnectionError):
+    """连接暂不可用；只读调用不得据此重新登录或重放交易请求。"""
+
+    error_scope = CONNECTION_ERROR_SCOPE
+
+    def __init__(self, message: str, *, cause: BaseException | None = None, retry_after: float = 0) -> None:
+        super().__init__(message)
+        self.execution_error = message
+        self.retry_after = max(0, math.ceil(retry_after))
+        self.technical_detail = str(cause) if cause is not None else message
+        self.formatted_traceback = "".join(traceback.format_exception(cause)) if cause is not None else None
 
 
 def connection_config_key(channel: object, config: object) -> str:

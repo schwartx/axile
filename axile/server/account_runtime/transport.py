@@ -9,8 +9,8 @@ import grpc
 from loguru import logger
 
 from axile.executor.instrument_catalog import CatalogError
+from axile.server.connection_state import AccountConnectionUnavailable
 from axile.server.error_details import exception_details
-from axile.server.execution.resident_connection import AccountConnectionUnavailable
 
 
 class Busy(RuntimeError):

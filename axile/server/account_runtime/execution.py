@@ -17,11 +17,11 @@ from axile.executor.termination import (
 )
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime.runtime import AccountRuntime
+from axile.server.connection_state import AccountConnectionUnavailable
 from axile.server.db.models import now_str
 from axile.server.error_details import exception_details
 from axile.server.execution import intents, supplements
 from axile.server.execution.records import append_error_execute_record, append_terminated_execute_record
-from axile.server.execution.resident_connection import AccountConnectionUnavailable
 from axile.server.native_store import native_operation
 from axile.server.repositories import get_account_snapshot
 

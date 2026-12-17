@@ -16,7 +16,7 @@ from axile.server.account_cash_flows import sync_cash_flows
 from axile.server.api.inputs import json_body
 from axile.server.api.routes.account_support import _get_account_or_404, ensure_account_current
 from axile.server.business_facts.assets import latest_asset_snapshot
-from axile.server.execution.resident_connection import AccountConnectionUnavailable
+from axile.server.connection_state import AccountConnectionUnavailable
 from axile.server.execution.runtime_locks import clear_account_asset_refresh, try_register_account_asset_refresh
 from axile.server.native_store import native_operation
 

@@ -53,7 +53,7 @@ async def calculate_portfolio(
     )
     if not execution_id and not runtime.ready:
         from axile.channels import get_channel
-        from axile.server.execution.resident_connection import AccountConnectionUnavailable
+        from axile.server.connection_state import AccountConnectionUnavailable
         from axile.server.market_data import read_market_data
 
         if not trial or get_channel(str(account.trade_channel)).configure_market_data is None:

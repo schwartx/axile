@@ -17,9 +17,9 @@ from axile.server.api.routes.account_support import (
     _get_account_snapshot_or_404,
     ensure_trading_account,
 )
+from axile.server.connection_state import AccountConnectionUnavailable
 from axile.server.core.db import analysis_store
 from axile.server.db.models.account_order import OrderCancelRequest
-from axile.server.execution.resident_connection import AccountConnectionUnavailable
 from axile.server.order_submissions import submission_window
 from axile.server.submission_monitor import (
     SubmissionMonitorUpdate,

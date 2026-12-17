@@ -13,30 +13,23 @@ from loguru import logger
 
 from axile.channels.gm_sessions import GMSessionSettings
 from axile.common.serialization import from_payload
+from axile.executor.abstract_executor.base import AbstractExecutor
 from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now
 from axile.executor.connection_state import connection_observer_scope
 from axile.executor.models.order_channel_health import OrderChannelHealth
 from axile.executor.termination import ExecutionTerminationController
 from axile.server.account_orders_runtime import order_control_scope, run_order_command, terminal_order
-from axile.server.account_runtime import providers, replay
+from axile.server.account_runtime import connection, providers, replay
 from axile.server.account_runtime.catalog import CatalogProvider
 from axile.server.account_runtime.mirror import QuotaStream
 from axile.server.account_runtime.quota import ResidentQuota, _close_executor, _finalize_executor, _prepare_executor
 from axile.server.account_runtime.state import AccountState
 from axile.server.account_runtime.transport import Busy
+from axile.server.connection_state import AccountConnectionUnavailable, connection_config_key
 from axile.server.cron import SCHEDULER_TIMEZONE
 from axile.server.db.models import AccountSnapshot
 from axile.server.execution.catalog_control import catalog_control_scope
-from axile.server.execution.factory import create_executor_instance, initialize_executor_instance
-from axile.server.execution.resident_connection import (
-    AccountConnectionUnavailable,
-    ResidentConnectionState,
-    disconnect_resident_executor,
-    ensure_resident_connection,
-    executor_config_signature,
-    reconcile_resident_executor,
-    reuse_resident_connection,
-)
+from axile.server.execution.factory import create_executor_instance
 from axile.server.native_store import native_call, native_operation
 from axile.server.trading_calendar import CalendarDecisionStatus, evaluate_channel_calendar_moment, schedule_windows
 
@@ -60,20 +53,21 @@ async def bounded(call, *args, seconds, progress=None):
         alarm.cancel()
 
 
-class AccountRuntime(ResidentConnectionState):
+class AccountRuntime:
     """账户独占执行器和 Ledger。资源锁只保护切换、人工委托和会话收尾。"""
 
     def __init__(self, account, binding):
-        super().__init__(
-            account_id=binding.account_id,
-            config_signature=executor_config_signature(account),
-            disconnected=binding.manually_disconnected,
-            connection_attempted=binding.manually_disconnected,
-        )
+        self.executor: AbstractExecutor | None = None
+        self.resource_lock = threading.RLock()
+        self.disconnected = binding.manually_disconnected
+        self.connection_attempted = self.disconnected
+        self.reconciled = False
+        self.reconciled_revision = None
+        self.connection_error: BaseException | None = None
+        self.next_connect_at = 0.0
         self.account = account
         self.state = AccountState(binding)
         self.quota = QuotaStream(binding)
-        self.connection_observer = self.state.observe_session
         self.catalog = CatalogProvider(account.is_started)
         self.generation = 0
         self._pending = set()
@@ -89,8 +83,12 @@ class AccountRuntime(ResidentConnectionState):
         self.replay_error = self.replay_execution_id = None
         self.replay_execution_symbols = ()
         self.replay_connection_ready = False
-        self.replay_connection_observer = partial(replay.sync_replay_connection, self)
         replay.configure_replay(self, replay.replay_config(account))
+
+    @property
+    def account_id(self) -> int:
+        """账户身份固定到进程启动时注册的连接实例。"""
+        return self.state.binding.account_id
 
     @property
     def order_instance(self):
@@ -106,7 +104,7 @@ class AccountRuntime(ResidentConnectionState):
     def ready(self):
         """渠道登录、同代核对及 Ledger 可用性缺一不可。"""
         return (
-            self.connected_once
+            self.reconciled
             and self.executor is not None
             and not self.disconnected
             and not self.retired
@@ -127,7 +125,7 @@ class AccountRuntime(ResidentConnectionState):
             self.retired = True
             raise AccountConnectionUnavailable("账户已停用或实例已失效")
         account = from_payload(AccountSnapshot, value)
-        if executor_config_signature(account) != self.config_signature:
+        if connection_config_key(account.trade_channel, account.account_config) != self.state.binding.config_key:
             self.retired = True
             self.state.changed.set()
             raise AccountConnectionUnavailable("账户已删除或连接配置已变更，请重建账户进程")
@@ -175,7 +173,13 @@ class AccountRuntime(ResidentConnectionState):
             _close_executor(executor)
 
     def _reconcile(self, executor):
-        reconcile_resident_executor(executor)
+        from axile.executor.connection_progress import current_connection_progress
+        from axile.executor.connection_reconciliation import reconcile_account_connection
+
+        progress = current_connection_progress()
+        # CTP 首次登录已核对，原生重连仍须主动补查。
+        if not (progress and progress.run.channel == "ctp" and progress.run.purpose == "connect"):
+            reconcile_account_connection(executor, terminal_order)
         snapshot = executor.account_orders.snapshot()
         active = {(row.symbol, row.order_id) for row in snapshot["data"] if row.is_active()}
         resolved = {(row.symbol, row.order_id) for row in snapshot["resolved"]}
@@ -193,59 +197,14 @@ class AccountRuntime(ResidentConnectionState):
         health = getattr(executor, "get_order_channel_health", None)
         return health and health() in (OrderChannelHealth.DOWN, OrderChannelHealth.DEGRADED)
 
-    def _connect(self, force, expected):
-        def prepare(executor):
-            replay.bind_replay_resources(self, self.account, executor)
-            _prepare_executor(
-                account=self.account,
-                executor=executor,
-                execution_id=uuid4().hex,
-                trigger_source="prepare",
-                context_kind="account_operation",
-                source="connection_prepare",
-            )
-
-        with self.resource_lock, connection_observer_scope(self.state.observe):
-            if self.disconnected and not force:
-                raise AccountConnectionUnavailable("账户已主动断开，请显式连接")
-            if self.ready and not self._unhealthy(self.executor):
-                try:
-                    executor = reuse_resident_connection(self, self.account)
-                except AccountConnectionUnavailable:
-                    if not force:
-                        raise
-                else:
-                    self._check_day(executor, expected)
-                    return
-            self.connected_once = False
-            revision = self.reconciled_revision
-            previous = self.executor
-            try:
-                executor = ensure_resident_connection(
-                    self,
-                    self.account,
-                    create=self._create,
-                    close=self._close,
-                    initialize=initialize_executor_instance,
-                    prepare=prepare,
-                    reconcile=self._reconcile,
-                    allow_recovery=True,
-                    force=force,
-                )
-                if executor is previous and revision != self.reconciled_revision:
-                    self.generation += 1
-                self._check_day(executor, expected)
-            finally:
-                self._finish()
-
-    def _check_day(self, executor, expected):
-        if expected and str(self.account.trade_channel) == "ctp" and executor._trading_day != expected:
-            raise AccountConnectionUnavailable("柜台交易日与预期不符")
-
     async def connect(self, force=False, expected="", connect_account=False):
         """只有显式连接可以解除主动断开，查询从不自动重连。"""
+        cooldown = self.next_connect_at
         async with self.slot:
             await self.current()
+            # 并发重连等锁期间刚发生的失败不能被同批请求绕过。
+            if self.next_connect_at > cooldown and clock_monotonic() < self.next_connect_at:
+                raise connection.unavailable(self) from self.connection_error
             if connect_account:
                 from axile.channels import get_channel
 
@@ -255,7 +214,7 @@ class AccountRuntime(ResidentConnectionState):
                 config = from_payload(plugin.account_config_model, self.account.account_config)
                 await bounded(plugin.connect_account, config, seconds=60)
             self.catalog.updated = clock_monotonic()
-            await bounded(self._connect, force, expected, seconds=60, progress=lambda: self.catalog.updated)
+            await bounded(connection.connect, self, force, expected, seconds=60, progress=lambda: self.catalog.updated)
             return self.state.connection(self)
 
     async def disconnect(self):
@@ -264,7 +223,7 @@ class AccountRuntime(ResidentConnectionState):
             raise Busy("执行期间无法断开账户")
         async with self.slot:
             await self.current()
-            await native_call(disconnect_resident_executor, self, close=self._close)
+            await native_call(connection.disconnect, self)
             value = await native_operation("account_get", {"account_id": self.account_id})
             if not (value.get("connection_state") or {}).get("manually_disconnected"):
                 raise AccountConnectionUnavailable("主动断开意愿未能保存")
@@ -285,7 +244,7 @@ class AccountRuntime(ResidentConnectionState):
         with connection_observer_scope(self.state.observe):
             try:
                 with self.resource_lock:
-                    executor = self._reuse(account)
+                    executor = connection.require_ready(self, account)
                     if execution_id is None:
                         options.update(context_kind="account_operation", source="account_assets")
                     _prepare_executor(
@@ -299,11 +258,6 @@ class AccountRuntime(ResidentConnectionState):
                     self._finish(
                         keep_control=bool(execution_id and options.get("trigger_source") == "portfolio_calculation")
                     )
-
-    def _reuse(self, account):
-        if not self.ready or self._unhealthy(self.executor):
-            raise AccountConnectionUnavailable("账户尚未完成核对")
-        return reuse_resident_connection(self, account)
 
     async def read(self, query):
         """普通查询与执行互斥，gRPC 取消后仍等同步操作收尾。"""
@@ -320,7 +274,7 @@ class AccountRuntime(ResidentConnectionState):
 
         def run():
             with self.resource_lock, connection_observer_scope(self.state.observe):
-                executor = self._reuse(account)
+                executor = connection.require_ready(self, account)
                 if "instance_id" in payload and payload["instance_id"] != self.order_instance:
                     raise ValueError("委托会话已变化，请重新核对")
                 guard = providers.active_control(self.account_id)
