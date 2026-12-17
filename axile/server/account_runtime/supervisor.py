@@ -8,6 +8,7 @@ import secrets
 import sys
 from contextlib import suppress
 from dataclasses import dataclass, field
+from functools import cache
 from pathlib import Path
 
 import grpc
@@ -17,8 +18,10 @@ from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime.account_pb2_grpc import AccountServiceStub
 from axile.server.account_runtime.mirror import QuotaMirror
 from axile.server.account_runtime.transport import OPTIONS
+from axile.server.account_runtime.views import get_views
 from axile.server.connection_state import ConnectionBinding, connection_config_key, end_connection_instance
 from axile.server.core.db import database_path
+from axile.server.execution.resident_connection import AccountConnectionUnavailable
 from axile.server.repositories import get_account_snapshot
 
 
@@ -99,8 +102,28 @@ class AccountSupervisor:
     def __init__(self, *streams):
         self.processes: dict[int, AccountProcess] = {}
         self._locks = {}
+        self._waking = {}
         self._streams = streams
         self._closed = False
+
+    def wake(self, account_id):
+        """提交只负责唤醒。调用失败不更改已提交的意图。"""
+        if not self._closed and account_id not in self._waking:
+            self._waking[account_id] = asyncio.create_task(self._wake(account_id))
+
+    async def _wake(self, account_id):
+        from axile.server.db.models import now_str
+
+        try:
+            handle = await self.get(account_id)
+            account = await get_account_snapshot(account_id)
+            get_views().configure(handle, account.is_started, now_str())
+            await handle.stub.Wake(pb.Empty(), timeout=2)
+        except Exception:
+            logger.exception("账户暂未唤醒，保留已提交意图 account_id={}", account_id)
+
+        finally:
+            self._waking.pop(account_id, None)
 
     def _lock(self, account_id):
         return self._locks.setdefault(account_id, asyncio.Lock())
@@ -181,6 +204,7 @@ class AccountSupervisor:
     async def shutdown(self):
         """停止受理，等待所有正在创建或退出的账户回收。"""
         self._closed = True
+        await asyncio.gather(*self._waking.values(), return_exceptions=True)
         await asyncio.gather(*(self.stop(key) for key in tuple(self._locks)))
 
     async def __aenter__(self):
@@ -190,3 +214,19 @@ class AccountSupervisor:
     async def __aexit__(self, *exc):
         """回收全部账户。"""
         await self.shutdown()
+
+
+@cache
+def get_supervisor() -> AccountSupervisor:
+    """HTTP 与调度器共用同一个进程主管。"""
+    views = get_views()
+    return AccountSupervisor(views.watch, views.share)
+
+
+def existing(account) -> AccountProcess:
+    """读操作只复用当前配置对应的进程。SDK 就绪性由账户在调用前核验。"""
+    process = get_supervisor().processes.get(account.id)
+    key = connection_config_key(account.trade_channel, account.account_config)
+    if not process or not process.alive() or process.binding.config_key != key:
+        raise AccountConnectionUnavailable("账户尚未连接或会话未就绪，请先连接账户")
+    return process

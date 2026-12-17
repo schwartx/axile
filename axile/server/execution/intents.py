@@ -330,9 +330,9 @@ async def _submit_intent(account, kind, trigger_source, payload):
 
 
 def _wake(account_id: int):
-    from axile.server.account_runtime.host import get_host
+    from axile.server.account_runtime.supervisor import get_supervisor
 
-    get_host().wake(account_id)
+    get_supervisor().wake(account_id)
 
 
 async def promote_intent_to_running(execution_id: str, account_id: int, *, algorithm: str | None = None) -> None:

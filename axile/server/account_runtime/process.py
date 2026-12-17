@@ -41,7 +41,7 @@ async def _serve(account_id, handshake, output, lost):
 
     from axile.executor.algorithms.utils.clock import clock_now_ms
     from axile.server.account_runtime.account_pb2_grpc import add_AccountServiceServicer_to_server
-    from axile.server.account_runtime.execution import recover_interrupted
+    from axile.server.account_runtime.execution import consume, recover_interrupted, terminate
     from axile.server.account_runtime.runtime import AccountRuntime
     from axile.server.account_runtime.service import AccountService
     from axile.server.account_runtime.transport import OPTIONS, Authorization
@@ -81,7 +81,7 @@ async def _serve(account_id, handshake, output, lost):
             output.close()
             tasks = [
                 asyncio.create_task(runtime.maintain()),
-                asyncio.create_task(service.executions.consume()),
+                asyncio.create_task(consume(runtime)),
                 asyncio.create_task(runtime.state.publish(runtime)),
                 asyncio.create_task(service.shutdown.wait()),
                 asyncio.create_task(lost.wait()),
@@ -93,12 +93,13 @@ async def _serve(account_id, handshake, output, lost):
             if lost.is_set() and runtime.execution and runtime.state.progress.execution_id:
                 from axile.server.account_runtime import account_pb2 as pb
 
-                await service.executions.terminate(
+                await terminate(
+                    runtime,
                     pb.TerminateRequest(
                         execution_id=runtime.state.progress.execution_id,
                         reason="主进程已退出",
                         mode=pb.TerminateRequest.CANCEL_PENDING,
-                    )
+                    ),
                 )
                 if runtime.execution:
                     await runtime.execution

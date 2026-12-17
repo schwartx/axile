@@ -17,7 +17,6 @@ from axile.executor.termination import (
 )
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime.runtime import AccountRuntime
-from axile.server.account_runtime.trading import Trading
 from axile.server.db.models import now_str
 from axile.server.error_details import exception_details
 from axile.server.execution import intents, supplements
@@ -98,123 +97,118 @@ async def recover_intents_on_startup():
         intents._wake(intent.account_id)
 
 
-class Executions:
-    """运行槽覆盖组合计算、下单、结果提交和清理。"""
+async def _intent(runtime: AccountRuntime, execution_id):
+    intent = await intents.get_intent(execution_id)
+    if intent is None or intent.account_id != runtime.account_id:
+        raise LookupError("账户没有此执行意图")
+    return intent
 
-    def __init__(self, runtime: AccountRuntime):
-        self.runtime = runtime
-        self.trading = Trading(runtime)
-        self.wakeup = asyncio.Event()
-        self._termination_timer = None
 
-    async def _intent(self, execution_id):
-        intent = await intents.get_intent(execution_id)
-        if intent is None or intent.account_id != self.runtime.account_id:
-            raise LookupError("账户没有此执行意图")
-        return intent
-
-    async def consume(self):
-        """先扫描再等待。启动、重复唤醒及丢失唤醒都按同一持久化准入规则处理。"""
-        runtime = self.runtime
-        await runtime.quota.wait_ready()
-        while True:
-            self.wakeup.clear()
-            try:
-                running, queued = await intents.load_active_intents(runtime.account_id)
-                if queued and not running and not runtime.closing and not runtime.retired:
-                    runtime.state.begin(queued)
-                    runtime.execution = asyncio.create_task(self._run(queued))
-                    try:
-                        await runtime.execution
-                    finally:
-                        runtime.execution = None
-                    continue
-            except Exception:
-                logger.exception("账户消费执行意图失败 account_id={}", runtime.account_id)
-            try:
-                await asyncio.wait_for(self.wakeup.wait(), 5)
-            except TimeoutError:
-                pass
-
-    async def _run(self, intent):
-        runtime = self.runtime
-        key = intent.execution_id
+async def consume(runtime: AccountRuntime):
+    """先扫描再等待。启动、重复唤醒及丢失唤醒都按同一持久化准入规则处理。"""
+    await runtime.quota.wait_ready()
+    while True:
+        runtime.wakeup.clear()
         try:
-            try:
-                await runtime.connect()
-                if not runtime.ready:
-                    raise AccountConnectionUnavailable("执行前必须完成账户核对")
-            except Exception as exc:
-                current = await self._intent(key)
-                if current.status == Status.QUEUED and not current.accepted_by:
-                    await append_error_execute_record(
-                        account_id=runtime.account_id, msg=str(exc), execution_id=key, error=exc
-                    )
-                return
-            async with runtime.slot:
-                await runtime.current()
-                if not await native_operation(
-                    "intent_accept", {"execution_id": key, "instance_id": runtime.state.binding.instance_id}
-                ):
-                    if (await self._intent(key)).status == Status.QUEUED:
-                        runtime.retired = True
-                    return
-                self.trading.controller = ExecutionTerminationController(ExecutionSignal())
+            running, queued = await intents.load_active_intents(runtime.account_id)
+            if queued and not running and not runtime.closing and not runtime.retired:
+                runtime.state.begin(queued)
+                runtime.execution = asyncio.create_task(_run(runtime, queued))
                 try:
-                    await run_queued_execution(intent, self.trading)
+                    await runtime.execution
                 finally:
-                    if runtime.executor is not None:
-                        if runtime.executor.get_control_session() is not None:
-                            await asyncio.to_thread(runtime._finish)
-                        runtime.executor.ledger.end_execution()
+                    runtime.execution = None
+                continue
         except Exception:
-            runtime.retired = True
-            logger.exception("执行事务未能收尾 execution_id={}", key)
-        finally:
-            if self._termination_timer:
-                self._termination_timer.cancel()
-                self._termination_timer = None
-            runtime.state.finish(key)
+            logger.exception("账户消费执行意图失败 account_id={}", runtime.account_id)
+        try:
+            await asyncio.wait_for(runtime.wakeup.wait(), 5)
+        except TimeoutError:
+            pass
 
-    async def terminate(self, request):
-        """持久化终止意图后才发出终止信号。"""
-        account_id = self.runtime.account_id
-        mode = ExecutionTerminateMode(pb.TerminateRequest.Mode.Name(request.mode).lower())
-        reason = request.reason if request.HasField("reason") else None
-        cancelled = False
-        primary = None
-        async with supplements.account_lock(account_id):
-            if request.HasField("execution_id"):
-                selected = [await self._intent(request.execution_id)]
-            else:
-                cancelled = await supplements.cancel_groups_locked(account_id, reason or "terminated")
-                selected = await intents.load_active_intents(account_id)
-            for intent in selected:
-                if intent is None:
-                    continue
-                state = await intents.terminate(intent, reason, mode) if intent.status in intents.ACTIVE else intent
-                if state and state.status == Status.TERMINATING:
-                    self._interrupt(state)
-                primary = primary or state
-        self.runtime.state.changed.set()
-        return pb.Termination(
-            execution_id=primary.execution_id if primary else None,
-            status=primary.status.value if primary else None,
-            supplements_cancelled=cancelled,
-        )
 
-    def _interrupt(self, intent):
-        if self.runtime.state.progress.execution_id != intent.execution_id or self._termination_timer:
+async def _run(runtime: AccountRuntime, intent):
+    key = intent.execution_id
+    try:
+        try:
+            await runtime.connect()
+            if not runtime.ready:
+                raise AccountConnectionUnavailable("执行前必须完成账户核对")
+        except Exception as exc:
+            current = await _intent(runtime, key)
+            if current.status == Status.QUEUED and not current.accepted_by:
+                await append_error_execute_record(
+                    account_id=runtime.account_id, msg=str(exc), execution_id=key, error=exc
+                )
             return
-        controller = self.trading.controller
-        controller.reason_provider = lambda: intent.cancel_reason
-        controller.mode_provider = lambda: intent.terminate_mode.value
-        controller.cancel_event.set()
-        self.runtime.state.progress.status = Status.TERMINATING.value
-        self._termination_timer = asyncio.get_running_loop().call_later(5, os._exit, 125)
+        async with runtime.slot:
+            await runtime.current()
+            if not await native_operation(
+                "intent_accept", {"execution_id": key, "instance_id": runtime.state.binding.instance_id}
+            ):
+                if (await _intent(runtime, key)).status == Status.QUEUED:
+                    runtime.retired = True
+                return
+            runtime.controller = ExecutionTerminationController(ExecutionSignal())
+            try:
+                await run_queued_execution(intent, runtime)
+            finally:
+                if runtime.executor is not None:
+                    if runtime.executor.get_control_session() is not None:
+                        await asyncio.to_thread(runtime._finish)
+                    runtime.executor.ledger.end_execution()
+    except Exception:
+        runtime.retired = True
+        logger.exception("执行事务未能收尾 execution_id={}", key)
+    finally:
+        if runtime.termination_timer:
+            runtime.termination_timer.cancel()
+            runtime.termination_timer = None
+        runtime.controller = None
+        runtime.state.finish(key)
 
 
-async def run_queued_execution(intent: intents.IntentSnapshot, trading: Trading) -> None:
+async def terminate(runtime: AccountRuntime, request):
+    """持久化终止意图后才发出终止信号。"""
+    account_id = runtime.account_id
+    mode = ExecutionTerminateMode(pb.TerminateRequest.Mode.Name(request.mode).lower())
+    reason = request.reason if request.HasField("reason") else None
+    cancelled = False
+    primary = None
+    async with supplements.account_lock(account_id):
+        if request.HasField("execution_id"):
+            selected = [await _intent(runtime, request.execution_id)]
+        else:
+            cancelled = await supplements.cancel_groups_locked(account_id, reason or "terminated")
+            selected = await intents.load_active_intents(account_id)
+        for intent in selected:
+            if intent is None:
+                continue
+            state = await intents.terminate(intent, reason, mode) if intent.status in intents.ACTIVE else intent
+            if state and state.status == Status.TERMINATING:
+                _interrupt(runtime, state)
+            primary = primary or state
+    runtime.state.changed.set()
+    return pb.Termination(
+        execution_id=primary.execution_id if primary else None,
+        status=primary.status.value if primary else None,
+        supplements_cancelled=cancelled,
+    )
+
+
+def _interrupt(runtime: AccountRuntime, intent):
+    if runtime.state.progress.execution_id != intent.execution_id or runtime.termination_timer:
+        return
+    controller = runtime.controller
+    assert controller is not None
+    controller.reason_provider = lambda: intent.cancel_reason
+    controller.mode_provider = lambda: intent.terminate_mode.value
+    controller.cancel_event.set()
+    runtime.state.progress.status = Status.TERMINATING.value
+    runtime.termination_timer = asyncio.get_running_loop().call_later(5, os._exit, 125)
+
+
+async def run_queued_execution(intent: intents.IntentSnapshot, runtime: AccountRuntime) -> None:
     """准备期间可能被清仓替换或终止，执行前重读当前意图。"""
     from axile.server.execution import clear_positions, rebalance
 
@@ -228,11 +222,11 @@ async def run_queued_execution(intent: intents.IntentSnapshot, trading: Trading)
             if account is None:
                 raise ValueError("清仓账户不存在")
             await clear_positions._run_clear_positions(
-                trading, account, execution_id=key, algorithm=current.payload or None
+                runtime, account, execution_id=key, algorithm=current.payload or None
             )
         else:
             await rebalance._run_account_rebalance(
-                trading, account_id, execution_id=key, trigger_source=current.trigger_source
+                runtime, account_id, execution_id=key, trigger_source=current.trigger_source
             )
     except intents.IntentNotRunnable:
         return

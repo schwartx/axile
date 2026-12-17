@@ -17,6 +17,12 @@ recovering = False
 _rerun: set[int] = set()
 
 
+async def wake_pending():
+    """发现账户进程已提交的通知，即使 Watch 未连接。"""
+    for key in await native_operation("notifications_pending", {}):
+        wake_notifications(key)
+
+
 def wake_notifications(account_id: int) -> None:
     """为账户启动一个按持久化顺序消费的通知运行器。"""
     if recovering:

@@ -12,9 +12,10 @@ from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime import replay
 from axile.server.account_runtime.account_pb2_grpc import AccountServiceServicer
 from axile.server.account_runtime.catalog import wire
-from axile.server.account_runtime.execution import Executions
+from axile.server.account_runtime.execution import terminate
 from axile.server.account_runtime.runtime import AccountRuntime
 from axile.server.account_runtime.state import encode, orders_message
+from axile.server.account_runtime.trading import calculate_portfolio
 from axile.server.account_runtime.transport import Busy
 from axile.server.db.models.account_order import OrderCancelRequest
 from axile.server.native_store import native_call, native_operation
@@ -25,7 +26,6 @@ class AccountService(AccountServiceServicer):
 
     def __init__(self, runtime: AccountRuntime):
         self.runtime = runtime
-        self.executions = Executions(runtime)
         self.shutdown = asyncio.Event()
         self._cancellations = {}
         self._cancel_lock = asyncio.Lock()
@@ -59,12 +59,12 @@ class AccountService(AccountServiceServicer):
 
     async def Wake(self, request, context):
         """唤醒账户自有的消费循环，不传递也不等待执行任务。"""
-        self.executions.wakeup.set()
+        self.runtime.wakeup.set()
         return pb.Empty()
 
     async def Terminate(self, request, context):
         """明确终止一笔或账户全部执行。"""
-        return await asyncio.shield(self.executions.terminate(request))
+        return await asyncio.shield(terminate(self.runtime, request))
 
     async def GetAssets(self, request, context):
         """读取已核对会话的资产。"""
@@ -180,7 +180,8 @@ class AccountService(AccountServiceServicer):
         output = {} if request.capture_output else None
         async with self.runtime.slot:
             try:
-                target = await self.executions.trading.calculate_portfolio(
+                target = await calculate_portfolio(
+                    self.runtime,
                     await self.runtime.current(),
                     code,
                     trial=request.trial,

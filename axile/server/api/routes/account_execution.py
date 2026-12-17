@@ -15,8 +15,9 @@ from axile.domain.execution import ExecutionKind, ExecutionTaskStatus
 from axile.executor.models.portfolio_target import TargetMode
 from axile.server._native import _core
 from axile.server.account_runtime import account_pb2 as pb
-from axile.server.account_runtime.host import get_host
+from axile.server.account_runtime.supervisor import get_supervisor
 from axile.server.account_runtime.transport import rpc
+from axile.server.account_runtime.views import get_views
 from axile.server.api.deps import HistoryPaginationDep, SchedDep
 from axile.server.api.inputs import json_body
 from axile.server.api.routes.account_support import (
@@ -335,7 +336,7 @@ async def _terminate_account_execution(
     running, queued = await load_active_intents(account_id)
     active = running or queued
     current_task_status = active.status if active else None
-    handle = get_host().supervisor.processes.get(account_id)
+    handle = get_supervisor().processes.get(account_id)
     if handle and handle.alive():
         request = pb.TerminateRequest(
             mode=pb.TerminateRequest.Mode.Value(payload.mode.value.upper()), reason=payload.reason
@@ -438,8 +439,8 @@ async def empty_all_positions(
     # 先停调度，再入队一次性清仓，避免 CRON 在人工清仓期间再次拉起执行。
     db_account = await stop_account_for_clear_positions(account_id)
     delete_job(sched, account_id)
-    if handle := get_host().supervisor.processes.get(account_id):
-        get_host().views.configure(handle, db_account.is_started, "")
+    if handle := get_supervisor().processes.get(account_id):
+        get_views().configure(handle, db_account.is_started, "")
 
     try:
         submitted = await submit_intent(account_id, ExecutionKind.CLEAR_POSITIONS, "empty_positions", payload=algorithm)

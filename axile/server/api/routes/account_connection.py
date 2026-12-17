@@ -7,7 +7,7 @@ from fastapi import APIRouter, HTTPException, Response
 
 from axile.channels import get_channel
 from axile.server.account_runtime import account_pb2 as pb
-from axile.server.account_runtime.host import get_host
+from axile.server.account_runtime.supervisor import get_supervisor
 from axile.server.account_runtime.transport import rpc
 from axile.server.api.routes.account_crud import account_connection
 from axile.server.api.routes.account_support import (
@@ -30,7 +30,7 @@ async def _check_idle(account_id: int) -> None:
 
 
 async def _operate_connection(account: AccountContext, *, reconnect: bool, connect_account: bool) -> None:
-    handle = await get_host().supervisor.get(account.id)
+    handle = await get_supervisor().get(account.id)
     if reconnect:
         await rpc(handle.stub.Connect, pb.ConnectRequest(force=True, connect_account=connect_account), timeout=None)
     else:

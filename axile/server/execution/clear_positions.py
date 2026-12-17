@@ -8,6 +8,7 @@ from axile.common.serialization import to_payload
 from axile.domain.execution import ExecutionKind
 from axile.executor.algorithms.exceptions import execution_error_message
 from axile.executor.termination import ExecutionTerminated
+from axile.server.account_runtime.trading import execute
 from axile.server.core.log_config import execution_log_context
 from axile.server.db.models.account import AccountContext
 from axile.server.error_details import exception_details
@@ -21,7 +22,7 @@ from axile.server.utils import trade_channel_check
 
 
 async def _run_clear_positions(
-    trading,
+    runtime,
     account: AccountContext,
     execution_id: str,
     algorithm: dict[str, object] | None = None,
@@ -85,12 +86,15 @@ async def _run_clear_positions(
 
             await promote_intent_to_running(execution_id, cast("int", account.id))
         try:
-            output = await trading.empty_positions(
-                account=account,
-                empty_kwargs=empty_kwargs,
-                execution_input=execution_input,
+            output, _ = await execute(
+                runtime,
+                account,
                 execution_id=execution_id,
-                **({"notification_snapshot": notification_snapshot} if notification_snapshot else {}),
+                frozen=execution_input,
+                notification=notification_snapshot,
+                data=empty_kwargs,
+                trigger_source="empty_positions",
+                clear=True,
             )
             record = await append_execute_record_from_output(
                 account=account,

@@ -16,6 +16,7 @@ from axile.common.serialization import from_payload
 from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now
 from axile.executor.connection_state import connection_observer_scope
 from axile.executor.models.order_channel_health import OrderChannelHealth
+from axile.executor.termination import ExecutionTerminationController
 from axile.server.account_orders_runtime import order_control_scope, run_order_command, terminal_order
 from axile.server.account_runtime import providers, replay
 from axile.server.account_runtime.catalog import CatalogProvider
@@ -77,7 +78,10 @@ class AccountRuntime(ResidentConnectionState):
         self.generation = 0
         self._pending = set()
         self.slot = asyncio.Lock()
-        self.execution = None
+        self.execution: asyncio.Task[None] | None = None
+        self.wakeup = asyncio.Event()
+        self.controller: ExecutionTerminationController | None = None
+        self.termination_timer: asyncio.TimerHandle | None = None
         self.closing = False
         self.retired = False
         self.replay_lock = threading.RLock()

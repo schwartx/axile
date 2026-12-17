@@ -9,7 +9,7 @@ from typing import cast
 from axile.channels.rebalance_signal import SIGNAL_CHANNEL
 from axile.executor.models.portfolio_target import PortfolioTarget
 from axile.server.account_runtime import account_pb2 as pb
-from axile.server.account_runtime.host import existing, get_host
+from axile.server.account_runtime.supervisor import existing, get_supervisor
 from axile.server.account_runtime.transport import rpc
 from axile.server.portfolio_function import (
     PortfolioFunctionError,
@@ -44,7 +44,7 @@ async def calculate_portfolio_for_account(
             assert target is not None
             return target
         assert resolved_account.id is not None
-        handle = await get_host().supervisor.get(resolved_account.id) if trial else existing(resolved_account)
+        handle = await get_supervisor().get(resolved_account.id) if trial else existing(resolved_account)
         request = pb.PortfolioRequest(
             portfolio_id=portfolio_id or 0,
             draft_source=code if portfolio_id is None else None,

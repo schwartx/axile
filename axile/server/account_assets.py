@@ -13,7 +13,7 @@ from axile.common.serialization import from_payload, to_payload
 from axile.executor.algorithms.utils.clock import clock_async_sleep
 from axile.server._native._trading import AccountAssets
 from axile.server.account_runtime import account_pb2 as pb
-from axile.server.account_runtime.host import existing
+from axile.server.account_runtime.supervisor import existing
 from axile.server.account_runtime.transport import rpc
 from axile.server.asset_observations import is_asset_observation
 from axile.server.business_facts.assets import save_manual_asset_snapshot

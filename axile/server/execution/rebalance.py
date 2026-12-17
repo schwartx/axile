@@ -23,6 +23,7 @@ from axile.executor.models.portfolio_target import PortfolioTarget, TargetMode, 
 from axile.executor.session_closed import COMMON_SESSION_CLOSED
 from axile.executor.termination import ExecutionTerminated
 from axile.server._native._trading import StandardInput
+from axile.server.account_runtime.trading import calculate_portfolio, execute
 from axile.server.business_facts.assets import latest_asset_snapshot
 from axile.server.core.log_config import execution_log_context
 from axile.server.db.models import Portfolio
@@ -111,7 +112,7 @@ async def _load_bound_portfolio(
 
 
 async def _execute_portfolio_function(
-    trading,
+    runtime,
     account: AccountContext,
     portfolio: Portfolio,
     execution_id: str | None,
@@ -144,7 +145,8 @@ async def _execute_portfolio_function(
     """
     try:
         return PortfolioTarget.from_result(
-            await trading.calculate_portfolio(
+            await calculate_portfolio(
+                runtime,
                 account,
                 portfolio.custom_calc_py_code,
                 execution_id=execution_id,
@@ -179,14 +181,14 @@ async def _load_rebalance_account(
 
 
 async def _resolve_rebalance_request(
-    trading,
+    runtime,
     account: AccountContext,
     execution_id: str | None,
     logger: "loguru.Logger",
 ) -> _ResolvedRebalanceRequest:
     """解析本次调仓实际要执行的目标权重."""
     portfolio = await _load_bound_portfolio(account, cast("int", account.id), execution_id)
-    curr_target = await _execute_portfolio_function(trading, account, portfolio, execution_id, logger)
+    curr_target = await _execute_portfolio_function(runtime, account, portfolio, execution_id, logger)
     return _ResolvedRebalanceRequest(
         portfolio_id=cast("int", portfolio.id),
         curr_target=curr_target.targets,
@@ -313,7 +315,7 @@ def _build_rebalance_standard_input(
 
 
 async def _run_account_rebalance(
-    trading,
+    runtime,
     account_id: int,
     execution_id: str,
     trigger_source: str = "scheduler",
@@ -368,14 +370,14 @@ async def _run_account_rebalance(
             portfolio_id = None
             closed_symbols = snapshot.get("portfolio_closed_symbols")
         else:
-            request = await _resolve_rebalance_request(trading, account, execution_id, logger)
+            request = await _resolve_rebalance_request(runtime, account, execution_id, logger)
             curr_target = request.curr_target
             target_mode = request.target_mode
             normalized_target = _normalize_rebalance_target(account, curr_target, target_mode=target_mode)
             portfolio_id = request.portfolio_id
             closed_symbols = request.closed_symbols
         return await trade(
-            trading,
+            runtime,
             account,
             curr_target,
             execution_id=execution_id,
@@ -433,7 +435,7 @@ async def _record_closed_session(
 
 
 async def trade(
-    trading,
+    runtime,
     account: AccountContext,
     curr_target: dict[str, float],
     execution_id: str | None = None,
@@ -540,13 +542,15 @@ async def trade(
         closed = await _record_closed_session(account, standard_input, execution_input, execution_id)
         if closed is not None:
             return closed
-        output, normalized_symbol_fields = await trading.execute_trade(
-            account=account,
-            standard_input_dict=standard_input_dict,
-            execution_input=execution_input,
+        output, normalized_symbol_fields = await execute(
+            runtime,
+            account,
             execution_id=execution_id,
+            frozen=execution_input,
+            notification=notification_snapshot,
+            data=standard_input_dict,
             trigger_source=trigger_source,
-            **({"notification_snapshot": notification_snapshot} if notification_snapshot else {}),
+            clear=False,
         )
         record = await append_execute_record_from_output(
             account=account,

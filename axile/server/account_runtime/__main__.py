@@ -9,7 +9,7 @@ from pathlib import Path
 
 async def _run(args):
     from axile.server.account_runtime import account_pb2 as pb
-    from axile.server.account_runtime.host import AccountHost
+    from axile.server.account_runtime import account_services
     from axile.server.core.db import initialize_database
     from axile.server.core.log_config import setup_logging
     from axile.server.native_store import native_call
@@ -22,8 +22,8 @@ async def _run(args):
         return
     setup_logging()
     await native_call(initialize_database)
-    async with AccountHost() as host:
-        handle = await host.supervisor.get(args.account_id)
+    async with account_services() as supervisor:
+        handle = await supervisor.get(args.account_id)
         identity = await handle.stub.Identify(pb.Empty(), timeout=3)
         result = {
             "account_id": identity.account_id,

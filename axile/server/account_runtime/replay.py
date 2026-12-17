@@ -183,9 +183,9 @@ async def recording_status(account, *, update=False):
     import grpc
 
     from axile.server.account_runtime import account_pb2 as pb
-    from axile.server.account_runtime.host import get_host
+    from axile.server.account_runtime.supervisor import get_supervisor
 
-    handle = get_host().supervisor.processes.get(account.id)
+    handle = get_supervisor().processes.get(account.id)
     config = replay_config(account)
     base = dict(desired=config.enabled, config_version=config.config_version, recording_id=None, error=None)
     if not handle or not handle.alive():

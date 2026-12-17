@@ -14,7 +14,7 @@ from axile.executor.algorithms.utils.clock import clock_now_iso
 from axile.executor.models.cash_flow import IncomeEntry
 from axile.server._native import _core
 from axile.server.account_runtime import account_pb2 as pb
-from axile.server.account_runtime.host import existing
+from axile.server.account_runtime.supervisor import existing
 from axile.server.account_runtime.transport import rpc
 from axile.server.api.routes.account_support import ensure_account_current
 from axile.server.db.models.account import AccountContext

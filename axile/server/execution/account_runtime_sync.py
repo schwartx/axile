@@ -14,8 +14,9 @@ from axile.common.serialization import from_payload
 from axile.common.trade_channel import TradeChannel
 from axile.server._native import _core
 from axile.server.account_runtime import account_pb2 as pb
-from axile.server.account_runtime.host import get_host
+from axile.server.account_runtime.supervisor import get_supervisor
 from axile.server.account_runtime.transport import AccountRPCError, rpc
+from axile.server.account_runtime.views import get_views
 from axile.server.api.routes.account_support import _apply_account_job
 from axile.server.core.scheduler import Scheduler
 from axile.server.db.models.account import AccountSnapshot
@@ -106,23 +107,23 @@ async def _prepare_runtime_target(
     from axile.server.connection_runtime import forget_session
 
     account = target.account
-    host = get_host()
+    supervisor = get_supervisor()
     key = account.id
     if account.archived_at is not None or account.trade_channel == SIGNAL_CHANNEL:
-        await host.supervisor.stop(key)
+        await supervisor.stop(key)
         forget_session(key)
         return "synchronized", None
     if target.reset_worker or mode in {"day", "night"}:
         try:
-            await host.supervisor.stop(key)
+            await supervisor.stop(key)
         except grpc.aio.AioRpcError as exc:
             if exc.code() == grpc.StatusCode.ABORTED:
                 return "pending", "账户正在执行操作，待空闲后重新对齐"
             raise
-    if not account.is_started and key not in host.supervisor.processes:
+    if not account.is_started and key not in supervisor.processes:
         return "synchronized", None
-    handle = await host.supervisor.get(key)
-    host.views.configure(handle, account.is_started, target.last_execution)
+    handle = await supervisor.get(key)
+    get_views().configure(handle, account.is_started, target.last_execution)
     await rpc(handle.stub.ConfigureReplay, pb.Empty(), timeout=5)
     if not account.is_started or (await rpc(handle.stub.Identify, pb.Empty(), timeout=3)).manually_disconnected:
         return "synchronized", None

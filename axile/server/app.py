@@ -20,8 +20,8 @@ from loguru import logger
 from axile.common.config import API_V1_STR, PROJECT_NAME, is_configured, settings
 from axile.executor.algorithms.core.base import list_algorithms_metadata
 from axile.executor.algorithms.core.loader import load_algorithm_modules
+from axile.server.account_runtime import account_services
 from axile.server.account_runtime.execution import recover_intents_on_startup
-from axile.server.account_runtime.host import get_host
 from axile.server.algorithm_discovery import discover_directory
 from axile.server.api.main import api_router
 from axile.server.compression import CompressionMiddleware
@@ -269,7 +269,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     await recover_connection_sessions()
     await recover_sessions()
     try:
-        async with get_host():
+        async with account_services():
             _load_configured_algorithm_directories()
             _load_configured_algorithm_modules()
             register_china_channel_jobs(scheduler)

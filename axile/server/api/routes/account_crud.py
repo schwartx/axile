@@ -27,7 +27,7 @@ from axile.common.serialization import from_payload, parse_input, provided_field
 from axile.common.trade_channel import TradeChannel
 from axile.executor.algorithms.utils.clock import clock_now
 from axile.server._native import _core
-from axile.server.account_runtime.host import get_host
+from axile.server.account_runtime.supervisor import get_supervisor
 from axile.server.api.deps import HistoryPaginationDep, SchedDep
 from axile.server.api.inputs import json_body
 from axile.server.api.routes.account_support import _get_account_or_404
@@ -635,7 +635,7 @@ async def delete_account(sched: SchedDep, account_id: int) -> dict[str, Any]:
     async with account_runtime_lock(account_id):
         await _account_operation("account_delete", {"account_id": account_id})
         delete_job(sched, account_id)
-        await get_host().supervisor.stop(account_id)
+        await get_supervisor().stop(account_id)
         from axile.server.connection_runtime import forget_session
 
         forget_session(account_id)

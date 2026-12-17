@@ -5,7 +5,7 @@ import json
 from loguru import logger
 
 from axile.server.account_runtime import account_pb2 as pb
-from axile.server.account_runtime.host import existing
+from axile.server.account_runtime.supervisor import existing
 from axile.server.account_runtime.transport import rpc
 from axile.server.connection_state import connection_config_key
 from axile.server.db.models.account import AccountContext

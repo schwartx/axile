@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from dataclasses import asdict
+from functools import cache
 
 import grpc
 
@@ -139,6 +140,12 @@ class AccountView:
         return None
 
 
+@cache
+def get_views() -> Views:
+    """一个服务生命周期共享一份目录和账户投影。"""
+    return Views()
+
+
 class Views:
     """共享目录与投影随主服务创建，不依赖订阅者。"""
 
@@ -182,9 +189,7 @@ class Views:
 
 def set_equity_accounts(account_ids: set[int]):
     """多个浏览器共用同一账户估值采样。"""
-    from axile.server.account_runtime.host import get_host
-
-    views = get_host().views
+    views = get_views()
     for key in views.equity_ids ^ account_ids:
         if view := views.accounts.get(key):
             view.subscribe_equity(key in account_ids)
@@ -193,7 +198,5 @@ def set_equity_accounts(account_ids: set[int]):
 
 def equity_samples(account_ids: set[int]):
     """只读本地新鲜估值。"""
-    from axile.server.account_runtime.host import get_host
-
-    accounts = get_host().views.accounts
+    accounts = get_views().accounts
     return {key: accounts[key].estimate() if key in accounts else None for key in account_ids}
