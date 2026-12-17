@@ -78,6 +78,11 @@ class CatalogProvider:
             self._connected.clear()
             self._stream = None
 
+    def end_stream(self) -> None:
+        """账户资源释放后让当前 RPC 正常返回。"""
+        if self._stream is not None:
+            self._stream[1].set()
+
     async def _exchange(self, demand):
         async with self._serial:
             await asyncio.wait_for(self._connected.wait(), 5)

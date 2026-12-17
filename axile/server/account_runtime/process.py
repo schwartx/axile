@@ -114,6 +114,10 @@ async def _serve(account_id, handshake, output, lost, register):
             try:
                 await native_call(runtime.close)
             finally:
+                # 目录注销和最后一批额度确认必须先完成，再结束常驻流。
+                runtime.catalog.end_stream()
+                runtime.quota.end_stream()
+                runtime.state.end_stream()
                 await server.stop(0.2)
 
 

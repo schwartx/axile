@@ -52,7 +52,14 @@ class QuotaStream:
             self._connected.clear()
             self._stream = None
 
+    def end_stream(self) -> None:
+        """账户资源释放后让当前 RPC 正常返回。"""
+        if self._stream is not None:
+            self._connected.clear()
+            self._stream[2].set()
+
     async def _exchange(self, message):
+        assert self._stream is not None
         context, epoch, ended = self._stream
         self._sequence += 1
         identity = message.identity

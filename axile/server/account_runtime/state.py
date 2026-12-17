@@ -206,6 +206,10 @@ class AccountState:
         frame.sampled_at_ms = clock_now_ms()
         return frame
 
+    def end_stream(self) -> None:
+        """唤醒正在等下一版快照的读者。"""
+        self._published.set()
+
     async def watch(self, runtime, equity):
         """首帧及跳过更新后的帧均携带最新状态，心跳只确认实际重采样的分区。"""
         if equity:
@@ -213,9 +217,10 @@ class AccountState:
         revision = 0
         orders = quota = estimate = None
         try:
-            while True:
+            while not runtime.closing:
                 if revision == self.revision:
                     await self._published.wait()
+                    continue
                 frame = pb.AccountUpdate(
                     instance_id=self.binding.instance_id, revision=self.revision, reset=not revision
                 )
