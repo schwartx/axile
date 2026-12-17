@@ -326,7 +326,7 @@ class ExecutionEngine(ExecutionVenue):
         elif cmd.kind.startswith("cleanup_"):
             symbol, order_id = cmd.key
             budget = cmd.cleanup_deadline - self.clock.monotonic()
-            guard = self._runtime.account_control_guard
+            guard = self._runtime.control_session
             with (
                 termination_cleanup_scope(self._runtime, guard, symbol, seconds=budget),
                 quota_wait_budget(cmd.cleanup_deadline, self.clock.monotonic),
@@ -348,7 +348,7 @@ class ExecutionEngine(ExecutionVenue):
 
     def wake_calls(self) -> None:
         """打断正在等待账户限频的外部请求。"""
-        if (guard := self._runtime.account_control_guard) is not None:
+        if (guard := self._runtime.control_session) is not None:
             guard.wake()
 
     def _stop(self, unconfirmed: bool, cancellations: list[tuple]) -> None:

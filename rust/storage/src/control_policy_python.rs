@@ -1,8 +1,7 @@
-//! 策略配置的原生快照直接供 Python guard 使用，不重建 Python 业务模型。
+//! 策略配置的原生快照仅用于配置输入和展示，不重建 Python 业务模型。
 
 use std::collections::BTreeSet;
 
-use axile_accounting::control::{Bucket, Deltas, Hit, Quota, Request, Rules, Scope, Stamp, Window};
 use pyo3::prelude::*;
 use pyo3::types::{
     PyBool, PyDict, PyFloat, PyFrozenSet, PyInt, PyList, PySet, PyString, PyTuple, PyType,
@@ -276,157 +275,6 @@ fn resolve_control_policy(
     .map_err(PyErr::from)
 }
 
-fn rules(scope: &AccountControlScopePolicy) -> Rules {
-    [
-        scope.per_day.as_ref(),
-        scope.per_minute.as_ref(),
-        scope.min_interval_ms.as_ref(),
-    ]
-    .map(|r| {
-        r.map(|r| {
-            (
-                r.limit,
-                r.on_trigger == AccountControlTriggerBehavior::BLOCK,
-            )
-        })
-    })
-}
-
-#[pyclass(name = "QuotaDeltas", module = "axile.server._native._core")]
-struct PyDeltas(Deltas);
-
-#[pymethods]
-impl PyDeltas {
-    #[new]
-    fn new() -> Self {
-        Self(Deltas::new())
-    }
-    fn rows(&self) -> Vec<((Bucket, String), i64)> {
-        self.0.iter().map(|(k, v)| (k.clone(), *v)).collect()
-    }
-    fn get(&self, key: Bucket, source: String) -> i64 {
-        self.0.get(&(key, source)).copied().unwrap_or(0)
-    }
-}
-
-#[pyclass(name = "Quota", module = "axile.server._native._core")]
-struct PyQuota(Quota);
-
-#[pymethods]
-impl PyQuota {
-    #[new]
-    fn new() -> Self {
-        Self(Quota::default())
-    }
-
-    fn load(&mut self, counts: Vec<(Bucket, i64)>, last: Vec<(Stamp, i64)>) {
-        self.0.load(counts, last)
-    }
-    fn merge(&mut self, other: &PyQuota) {
-        self.0.merge(&other.0)
-    }
-    fn snapshot(&self) -> Self {
-        Self(self.0.clone())
-    }
-    fn enqueue(
-        &mut self,
-        priority: i64,
-        operation: String,
-        symbol: Option<String>,
-        when: i64,
-    ) -> u64 {
-        self.0.enqueue(priority, operation, symbol, when)
-    }
-    fn turn(&mut self, priority: i64, ticket: u64, now: i64) -> bool {
-        self.0.turn(priority, ticket, now)
-    }
-    fn schedule(&mut self, priority: i64, ticket: u64, now: i64, wait: Option<i64>) -> Option<u64> {
-        self.0.schedule(priority, ticket, now, wait)
-    }
-    fn waiting(&self) -> Vec<Request> {
-        self.0.waiting()
-    }
-    fn names(&self) -> (BTreeSet<String>, BTreeSet<String>) {
-        let (ops, symbols) = self.0.names();
-        (
-            ops.into_iter().map(str::to_owned).collect(),
-            symbols.into_iter().map(str::to_owned).collect(),
-        )
-    }
-    fn count(
-        &self,
-        ops: Vec<String>,
-        symbol: Option<&str>,
-        date: &str,
-        kind: &str,
-        start: &str,
-    ) -> i64 {
-        self.0.count(&ops, symbol, date, kind, start)
-    }
-    fn last(&self, ops: Vec<String>, symbol: Option<&str>) -> Option<i64> {
-        self.0.last(&ops, symbol)
-    }
-    fn change(
-        &mut self,
-        window: Window,
-        op: &str,
-        symbol: Option<String>,
-        source: &str,
-        mut history: PyRefMut<'_, PyDeltas>,
-    ) {
-        self.0.change(&window, op, symbol, source, &mut history.0)
-    }
-    fn decide(
-        &self,
-        policy: &Bound<'_, PyAny>,
-        operation: String,
-        symbol: Option<&str>,
-        membership: Vec<(String, Vec<String>)>,
-        window: Window,
-    ) -> PyResult<Option<Hit>> {
-        let (operations, groups) =
-            if let Ok(policy) = policy.cast::<EffectiveAccountControlPolicy>() {
-                let policy = policy.get();
-                (&policy.operations, &policy.groups)
-            } else {
-                let policy = policy.cast::<AccountControlPolicy>()?.get();
-                (&policy.operations, &policy.groups)
-            };
-        let mut scopes = Vec::with_capacity(2 + membership.len());
-        if let Some(op) = operations.get(&operation) {
-            let members = std::slice::from_ref(&operation);
-            scopes.push(Scope {
-                name: "account",
-                key: &operation,
-                symbol: None,
-                members,
-                rules: rules(&op.account),
-            });
-            if let Some((symbol, scope)) = symbol.zip(op.symbol.as_ref()) {
-                scopes.push(Scope {
-                    name: "symbol",
-                    key: &operation,
-                    symbol: Some(symbol),
-                    members,
-                    rules: rules(scope),
-                });
-            }
-        }
-        for (key, members) in &membership {
-            if let Some(scope) = groups.get(key) {
-                scopes.push(Scope {
-                    name: "group",
-                    key,
-                    symbol: None,
-                    members,
-                    rules: rules(scope),
-                });
-            }
-        }
-        Ok(self.0.decide(scopes.into_iter(), &window))
-    }
-}
-
 pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<AccountControlTriggerBehavior>()?;
     module.add_class::<AccountControlRuleOverride>()?;
@@ -440,7 +288,5 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<EffectiveAccountControlPolicy>()?;
     module.add_function(wrap_pyfunction!(control_registry, module)?)?;
     module.add_function(wrap_pyfunction!(resolve_control_policy, module)?)?;
-    module.add_class::<PyQuota>()?;
-    module.add_class::<PyDeltas>()?;
     Ok(())
 }

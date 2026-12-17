@@ -166,10 +166,6 @@ impl PyCommand {
         }
     }
     #[getter]
-    fn preview_replacement(&self) -> bool {
-        matches!(self.0.action, Action::Cancel(_, true))
-    }
-    #[getter]
     fn key(&self) -> Option<Key> {
         match &self.0.action {
             Action::Cleanup(Cleanup::Query(s), _) => Some((s.clone(), String::new())),

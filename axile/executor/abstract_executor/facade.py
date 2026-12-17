@@ -174,7 +174,7 @@ class AbstractExecutorFacadeMixin:
         },
         success_outcome="fetched",
     )
-    def refresh_pending_orders(self, symbol: str | None = None) -> None:
+    def refresh_pending_orders(self, symbol: str | None = None, *, _reservation: int | None = None) -> None:
         """一次柜台查询更新同一账户委托索引，执行引擎无需导出订单列表。"""
         executor = _executor(self)
         normalized = None if symbol is None else executor._normalize_symbol(symbol)
@@ -194,7 +194,7 @@ class AbstractExecutorFacadeMixin:
         metadata_resolver=lambda bound_arguments: {"order_id": str(bound_arguments.arguments["order_id"])},
         success_outcome="fetched",
     )
-    def query_trades(self, symbol: str, order_id: str) -> list[TradeRecord]:
+    def query_trades(self, symbol: str, order_id: str, *, _reservation: int | None = None) -> list[TradeRecord]:
         """
         获取指定订单的成交明细.
 
@@ -446,7 +446,7 @@ class AbstractExecutorFacadeMixin:
         metadata_resolver=lambda bound_arguments: {"order_id": str(bound_arguments.arguments["order_id"])},
         success_outcome="submitted",
     )
-    def cancel_order(self, symbol: str, order_id: str) -> bool:
+    def cancel_order(self, symbol: str, order_id: str, *, _reservation: int | None = None) -> bool:
         """
         撤销指定订单.
 

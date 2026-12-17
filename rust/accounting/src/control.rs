@@ -2,6 +2,9 @@
 //! 分组用量和最近放行时间由成员直接求和、取最大值，不设分组计数器。
 use std::collections::{BTreeMap, BTreeSet};
 
+mod flow;
+pub use flow::*;
+
 pub type Bucket = (String, Option<String>, String, String, String);
 pub type Stamp = (Option<String>, String);
 pub type Request = (u64, i64, String, Option<String>, i64);
@@ -16,7 +19,9 @@ pub struct Quota {
     counts: BTreeMap<Bucket, i64>,
     last: BTreeMap<Stamp, i64>,
     serial: u64,
-    queue: BTreeMap<(i64, u64), (Request, i64)>,
+    queue: BTreeMap<(i64, u64), Entry>,
+    restricted: BTreeMap<String, i64>,
+    identity: Option<(String, String)>,
 }
 
 pub struct Scope<'a> {
@@ -45,11 +50,7 @@ impl Quota {
         }
     }
 
-    pub fn merge(&mut self, other: &Self) {
-        self.load(other.counts.clone(), other.last.clone());
-    }
-
-    pub fn enqueue(
+    fn enqueue(
         &mut self,
         priority: i64,
         operation: String,
@@ -59,7 +60,11 @@ impl Quota {
         self.serial += 1;
         self.queue.insert(
             (priority, self.serial),
-            ((self.serial, priority, operation, symbol, when), 0),
+            Entry {
+                request: (self.serial, priority, operation, symbol, when),
+                due: 0,
+                hits: Vec::new(),
+            },
         );
         self.serial
     }
@@ -67,35 +72,26 @@ impl Quota {
     fn head(&self, now: i64) -> Option<u64> {
         self.queue
             .iter()
-            .find(|(_, (_, due))| *due <= now)
+            .find(|(_, e)| e.due <= now)
             .map(|(k, _)| k.1)
     }
 
-    pub fn turn(&mut self, priority: i64, ticket: u64, now: i64) -> bool {
+    fn turn(&mut self, priority: i64, ticket: u64, now: i64) -> bool {
         // 主动唤醒会提前结束本次定时等待，不能再让上一轮的时间挡住当前票据。
-        self.queue.get_mut(&(priority, ticket)).unwrap().1 = 0;
+        self.queue.get_mut(&(priority, ticket)).unwrap().due = 0;
         self.head(now) == Some(ticket)
     }
 
-    pub fn schedule(
-        &mut self,
-        priority: i64,
-        ticket: u64,
-        now: i64,
-        wait: Option<i64>,
-    ) -> Option<u64> {
+    fn schedule(&mut self, priority: i64, ticket: u64, now: i64, wait: Option<i64>) -> Option<u64> {
         let key = (priority, ticket);
         if let Some(delay) = wait {
-            self.queue.get_mut(&key).unwrap().1 = now + delay;
+            self.queue.get_mut(&key).unwrap().due = now + delay;
         } else {
             self.queue.remove(&key);
         }
         self.head(now)
     }
 
-    pub fn waiting(&self) -> Vec<Request> {
-        self.queue.values().map(|(r, _)| r.clone()).collect()
-    }
     pub fn names(&self) -> (BTreeSet<&str>, BTreeSet<&str>) {
         let mut ops = BTreeSet::new();
         let mut symbols = BTreeSet::new();
@@ -191,11 +187,7 @@ impl Quota {
         best
     }
 
-    pub fn decide<'a>(
-        &self,
-        scopes: impl Iterator<Item = Scope<'a>>,
-        window: &Window,
-    ) -> Option<Hit> {
+    fn decide<'a>(&self, scopes: impl Iterator<Item = Scope<'a>>, window: &Window) -> Option<Hit> {
         let mut best = None;
         for scope in scopes {
             let Some(hit) = self.hit(&scope, window) else {
@@ -214,7 +206,7 @@ impl Quota {
         best
     }
 
-    pub fn change(
+    fn change(
         &mut self,
         window: &Window,
         op: &str,

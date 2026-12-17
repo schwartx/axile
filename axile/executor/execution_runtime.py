@@ -38,7 +38,7 @@ from axile.executor.termination import (
 
 if TYPE_CHECKING:
     from axile.executor.abstract_executor.base import AbstractExecutor, AuditContext
-    from axile.executor.account_control.guard import AccountControlGuard
+    from axile.executor.account_control.session import ControlSession
 
 
 @dataclass(slots=True)
@@ -48,7 +48,7 @@ class ExecutionRuntimeBindings:
     audit_context: dict[str, object] = field(default_factory=dict)
     audit_sink: ExecutionAuditSink | None = None
     progress_observer: Callable[[str], None] | None = None
-    account_control_guard: AccountControlGuard | None = None
+    control_session: ControlSession | None = None
     termination_controller: ExecutionTerminationController | None = None
 
 
@@ -133,9 +133,9 @@ class ExecutionRuntime:
         return clock_monotonic() - self._started
 
     @property
-    def account_control_guard(self) -> AccountControlGuard | None:
+    def control_session(self) -> ControlSession | None:
         """当前 runtime 绑定的账户控制 guard."""
-        return self.bindings.account_control_guard
+        return self.bindings.control_session
 
     @property
     def termination_controller(self) -> ExecutionTerminationController | None:
@@ -151,7 +151,7 @@ class ExecutionRuntime:
         self,
     ) -> tuple[list[AccountControlCounterDeltaWrite], list[AccountControlEventWrite]]:
         """导出当前 runtime 累积的账户控制记录."""
-        guard = self.account_control_guard
+        guard = self.control_session
         if guard is None:
             return [], []
         return guard.flush_records()

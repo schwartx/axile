@@ -322,7 +322,7 @@ impl Resident {
         }
         Ok(())
     }
-    pub fn sending(&mut self, symbol: &str, token: u64) -> LedgerResult<()> {
+    pub(crate) fn check_reservation(&self, symbol: &str, token: u64) -> LedgerResult<Reservation> {
         self.check_submission(symbol)?;
         let order = self
             .session
@@ -336,6 +336,11 @@ impl Resident {
         if order.state != SendState::Reserved {
             return Err(runtime("委托已经开始发送"));
         }
+        Ok(order)
+    }
+
+    pub fn sending(&mut self, symbol: &str, token: u64) -> LedgerResult<()> {
+        let order = self.check_reservation(symbol, token)?;
         if let Some((id, expected)) = self.replacement_basis(symbol) {
             let key = (symbol.to_owned(), id);
             let (filled, remaining) = self

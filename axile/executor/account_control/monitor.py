@@ -8,10 +8,9 @@ from typing import TYPE_CHECKING, Any
 
 from axile.common.serialization import to_payload
 from axile.executor.account_control.models import AccountControlBucketType, AccountControlScopePolicy
-from axile.executor.account_control.quota_state import AccountControlQueuedRequest
 
 if TYPE_CHECKING:
-    from axile.executor.account_control.guard import AccountControlEvaluationContext, AccountControlGuard
+    from axile.executor.account_control.session import AccountControlEvaluationContext, ControlSession
 
 
 def policy_fingerprint(policy: object) -> str:
@@ -20,7 +19,7 @@ def policy_fingerprint(policy: object) -> str:
 
 
 def _scope_rows(
-    guard: AccountControlGuard,
+    guard: ControlSession,
     operation: str,
     scope: AccountControlScopePolicy,
     *,
@@ -77,18 +76,18 @@ def _scope_rows(
     return rows
 
 
-def render_guard_snapshot(guard: AccountControlGuard) -> dict[str, Any]:
+def render_control_snapshot(guard: ControlSession) -> dict[str, Any]:
     """从冻结的 guard 输入生成规则、队列和本地放行计数。"""
     context = guard._current_context() if guard.policy is not None else None
     policy = None if guard.policy is None else to_payload(guard.policy, mode="json")
     rows: list[dict[str, Any]] = []
-    state = guard._quota_state
-    waiting = [AccountControlQueuedRequest(*q) for q in state.quota.waiting()]
-    if guard.policy is not None:
+    view = guard._view
+    waiting = [] if view is None else view.waiting()
+    if view is not None:
         assert context is not None
-        operations, symbols = state.quota.names()
+        operations, symbols = view.names()
         operations |= set(guard.policy.operations) | {"place_order", "cancel_order"}
-        symbols |= {q.symbol for q in waiting if q.symbol is not None}
+        symbols |= {q[3] for q, _ in waiting if q[3] is not None}
         for operation in sorted(operations):
             op = guard.policy.operation(operation)
             rows.extend(
@@ -108,18 +107,26 @@ def render_guard_snapshot(guard: AccountControlGuard) -> dict[str, Any]:
         for group, scope in guard.policy.groups.items():
             rows.extend(_scope_rows(guard, group, scope, context=context, group=True))
     now_ms = None if context is None else context.occurred_at_ms
-    queue = [
-        {
-            "id": q.seq,
-            "operation": q.operation,
-            "symbol": q.symbol,
-            "priority": q.priority,
-            "entered_at_ms": q.entered_at_ms,
-            "waited_ms": max(0, (now_ms or q.entered_at_ms) - q.entered_at_ms),
-            **state.monitor_waits.get(q.seq, {"kind": "queue", "hits": []}),
+    queue = []
+    for (seq, priority, operation, symbol, entered), hit in waiting[:100]:
+        row = {
+            "id": seq,
+            "operation": operation,
+            "symbol": symbol,
+            "priority": priority,
+            "entered_at_ms": entered,
+            "waited_ms": max(0, (now_ms or entered) - entered),
+            "kind": "queue",
+            "hits": [],
         }
-        for q in waiting[:100]
-    ]
+        if hit is not None:
+            at, reason = hit
+            row.update(
+                kind="quota",
+                estimated_wait_ms=reason[2][4],
+                hits=[guard._detail(operation, symbol, at, reason).to_metadata()],
+            )
+        queue.append(row)
     return {
         "account_id": guard.account_id,
         "execution_id": guard.execution_id,

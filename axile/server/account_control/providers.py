@@ -10,16 +10,16 @@ from weakref import WeakKeyDictionary
 from loguru import logger
 
 from axile.common.serialization import to_payload
-from axile.executor.account_control.guard import AccountControlGuard
+from axile.executor.account_control.session import ControlSession
 
 _lock = RLock()
-_guards: dict[int, AccountControlGuard] = {}
+_guards: dict[int, ControlSession] = {}
 _final: dict[int, dict[str, Any]] = {}
 _updates: dict[int, deque[dict[str, Any]]] = {}
-_operation_locks: WeakKeyDictionary[AccountControlGuard, Lock] = WeakKeyDictionary()
+_operation_locks: WeakKeyDictionary[ControlSession, Lock] = WeakKeyDictionary()
 
 
-def observe_outcomes(guard: AccountControlGuard) -> None:
+def observe_outcomes(guard: ControlSession) -> None:
     """只接收迟到的操作结果，不接管当前交易 guard 或计数来源。"""
     if guard.account_id is None:
         return
@@ -37,7 +37,7 @@ def observe_outcomes(guard: AccountControlGuard) -> None:
     guard.monitor_outcome_sink = outcome
 
 
-def register(guard: AccountControlGuard) -> None:
+def register(guard: ControlSession) -> None:
     """绑定新实例，旧实例的收尾不能撤销此绑定。"""
     if guard.account_id is None:
         return
@@ -47,7 +47,7 @@ def register(guard: AccountControlGuard) -> None:
         _final.pop(guard.account_id, None)
 
 
-def finish(guard: AccountControlGuard, *, committed: bool) -> None:
+def finish(guard: ControlSession, *, committed: bool) -> None:
     """保留最后已知值，落库确认随最终快照一并发布。"""
     if guard.account_id is None:
         return
@@ -85,13 +85,13 @@ def account_ids() -> list[int]:
         return list(_guards.keys() | _final.keys())
 
 
-def active_guard(account_id: int) -> AccountControlGuard | None:
+def active_control(account_id: int) -> ControlSession | None:
     """供同账户人工委托操作共用正在运行的额度，不创建第二份基线。"""
     with _lock:
         return _guards.get(account_id)
 
 
-def operation_lock(guard: AccountControlGuard) -> Lock:
+def operation_lock(guard: ControlSession) -> Lock:
     """人工操作与最终刷盘共用锁，避免收尾后才产生未计入的报撤次数。"""
     with _lock:
         return _operation_locks.setdefault(guard, Lock())

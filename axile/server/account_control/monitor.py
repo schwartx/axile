@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 from loguru import logger
 
 from axile.common.serialization import from_payload, to_payload
-from axile.executor.account_control.guard import AccountControlGuard, resolve_control_window
+from axile.executor.account_control.session import ControlSession, resolve_control_window
 from axile.executor.account_control.models import (
     AccountControlContextKind,
     EffectiveAccountControlPolicy,
@@ -392,7 +392,7 @@ class AccountControlMonitor:
         cached = self._history.get(account_id)
         assert cached is not None and cached[0] == signature
         baseline, recent = cached[1]
-        guard = AccountControlGuard(
+        guard = ControlSession(
             account_id=account_id,
             execution_id=None,
             channel=account["trade_channel"],

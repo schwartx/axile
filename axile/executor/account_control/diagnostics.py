@@ -72,6 +72,7 @@ class AccountControlHit:
             scope = "账户共享操作组：" + GROUP_LABELS.get(self.scope_key, f"共享操作组（{self.scope_key}）")
         operation = "共享操作" if self.scope_type == "group" else operation_label(self.operation)
         rule = {
+            "broker": "柜台限流",
             "per_day": f"每日{operation}次数已达上限",
             "per_minute": f"每分钟{operation}次数已达上限",
             "min_interval_ms": f"最小{operation}间隔不足",
@@ -86,7 +87,9 @@ class AccountControlHit:
         if self.symbol is not None:
             parts.append(f"合约 {self.symbol}")
         parts.extend([operation_label(self.operation), self.rule_label])
-        if self.rule_kind == "min_interval_ms":
+        if self.rule_kind == "broker":
+            parts.append(f"柜台要求等待 {self.retry_after_ms} 毫秒")
+        elif self.rule_kind == "min_interval_ms":
             parts.append(
                 f"已间隔 {self.current_value} 毫秒，要求至少 {self.limit} 毫秒，还需等待 {self.retry_after_ms} 毫秒"
             )

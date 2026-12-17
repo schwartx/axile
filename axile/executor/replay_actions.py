@@ -25,8 +25,8 @@ def _action_context(owner: object) -> dict[str, object]:
         context = get_order_submission_context()
         if context and isinstance(context.get("execution_id"), str):
             return {"execution_id": context["execution_id"], "origin": "execution"}
-        getter = getattr(owner, "get_account_control_guard", None)
-        guard = getter() if callable(getter) else getattr(owner, "_account_control_guard", None)
+        getter = getattr(owner, "get_control_session", None)
+        guard = getter() if callable(getter) else getattr(owner, "_control_session", None)
         if getattr(guard, "source", None) == "manual_cancel":
             return {"origin": "manual"}
         execution_id = getattr(guard, "execution_id", None)

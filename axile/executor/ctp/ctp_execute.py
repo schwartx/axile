@@ -29,11 +29,9 @@ from axile.executor.abstract_executor.base import AbstractExecutor
 from axile.executor.account_control.context import quota_wait_budget
 from axile.executor.account_control.decorators import run_controlled_call
 from axile.executor.account_control.exceptions import AccountControlBlockedError
-from axile.executor.account_control.guard import AccountControlGuard
-from axile.executor.account_control.quota_state import AccountControlQuotaState
 from axile.executor.account_orders import AccountRevisionChanged
 from axile.executor.algorithms.utils import clock_now
-from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_iso, get_default_clock
+from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_iso, clock_now_ms, get_default_clock
 from axile.executor.catalog_execution import CatalogExecutionMixin
 from axile.executor.china_futures_session import is_within_possible_china_futures_session
 from axile.executor.connection_presentation import connection_problem
@@ -280,7 +278,6 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         self._init_instrument_catalog()
         self._catalog_query_state = threading.local()
         self._catalog_control_factory = None
-        self._control_quota_state = AccountControlQuotaState()
         self._validation_catalog: Callable[[], Mapping[str, InstrumentRecord]] | None = None
         self._trader_api = self._market_api = None
         self._trader_spi = self._market_spi = None
@@ -389,7 +386,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
                 req.InstrumentID,
                 allow_all=name in {"ReqQryInstrument", "ReqQryOrder", "ReqQryTrade", "ReqQryInvestorPosition"},
             )
-        guard = getattr(self._catalog_query_state, "guard", None) or self.get_account_control_guard()
+        guard = getattr(self._catalog_query_state, "guard", None) or self.get_control_session()
         rid = self._next_id()
         scope = self._trader_send_scope(name, req, rid, guard, before_send)
         if name == "ReqOrderInsert":
@@ -404,6 +401,8 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             with self._lock:
                 order_id = self._submitted_order_id(req)
                 self.ledger.not_sent((str(req.InstrumentID), order_id))
+        if code == -3:
+            self.ledger.broker_limit("ctp_second", clock_now_ms())
         self._control_request_result(rid, "broker_sync_rejected", {"return_code": code})
         meanings = {
             -1: "网络连接失败",
@@ -412,8 +411,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         }
         policy = getattr(guard, "policy", None)
         preset = getattr(policy, "preset_key", "unknown")
-        waited_ms = guard.current_waited_ms() if guard is not None else 0
-        wait_hits = guard.current_wait_hits() if guard is not None else ()
+        waited_ms, wait_hits = guard.current_wait() if guard is not None else (0, ())
         meaning = meanings.get(code, "柜台返回未知同步拒绝")
         message = (
             f"{name}：{meaning}，返回码={code}，生效 preset={preset}，"
@@ -466,6 +464,8 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
                     self._validate_order_quote(symbol, req.LimitPrice, req.OrderPriceType)
             elif name in {"ReqOrderAction", "ReqExecOrderAction", "ReqOptionSelfCloseAction"}:
                 self._require_session_ready()
+            if name == "ReqOrderAction":
+                validate_order_submission()
             if before_send is not None:
                 before_send(rid)
             self._link_control_request(guard, rid, name, req)
@@ -604,27 +604,11 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         if deadline is not None and clock_monotonic() >= deadline:
             raise TimeoutError("手续费查询超时")
 
-    @override
-    def get_account_control_guard(self) -> AccountControlGuard | None:
-        """公开操作进入额度检查前即绑定会话总量，覆盖人工操作的局部 guard。"""
-        guard = super().get_account_control_guard()
-        if guard is not None:
-            guard.share_quota_state(self._control_quota_state)
-        return guard
-
-    @override
-    def set_account_control_guard(self, guard: AccountControlGuard | None) -> None:
-        """新执行读取基线后合入会话总量，不重置其他上下文已占用的额度。"""
-        if guard is not None:
-            guard.share_quota_state(self._control_quota_state)
-        super().set_account_control_guard(guard)
-
     def _send_trader_request(self, operation, name, req, *, symbol=None, before_send=None) -> int:
         """经通用账户控制发送一次 TraderApi 请求，不在适配层重试。"""
-        guard = getattr(self._catalog_query_state, "guard", None) or self.get_account_control_guard()
-        share = getattr(guard, "share_quota_state", None)
-        if callable(share):
-            share(self._control_quota_state)
+        guard = getattr(self._catalog_query_state, "guard", None) or self.get_control_session()
+        if guard is not None:
+            guard.bind(self.account_orders)
 
         return run_controlled_call(
             guard=guard,

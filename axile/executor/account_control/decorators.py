@@ -9,7 +9,7 @@ Notes
 from __future__ import annotations
 
 import inspect
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Callable, Mapping
 from functools import wraps
 from typing import Any, ParamSpec, TypeVar, cast
 
@@ -41,6 +41,7 @@ def run_controlled_call[R](
     guard: Any | None,
     operation: str,
     call: Callable[[], R],
+    ticket: int | None = None,
     symbol: str | None = None,
     metadata: Mapping[str, object] | None = None,
     success_outcome: SuccessOutcomeResolver[R] = "succeeded",
@@ -81,79 +82,14 @@ def run_controlled_call[R](
     if guard is None:
         return call()
 
-    attempt = guard.begin_operation(
+    attempt = guard.request(
         operation,
         symbol=symbol,
         metadata=resolved_metadata,
+        ticket=ticket,
     )
     try:
         result = call()
-    except Exception:
-        record_controlled_failure(attempt=attempt, metadata=resolved_metadata)
-        raise
-
-    record_controlled_success(
-        attempt=attempt,
-        result=result,
-        metadata=resolved_metadata,
-        success_outcome=success_outcome,
-        result_metadata_resolver=result_metadata_resolver,
-    )
-    return result
-
-
-async def run_controlled_async_call[R](
-    *,
-    guard: Any | None,
-    operation: str,
-    call: Callable[[], Awaitable[R]],
-    symbol: str | None = None,
-    metadata: Mapping[str, object] | None = None,
-    success_outcome: SuccessOutcomeResolver[R] = "succeeded",
-    result_metadata_resolver: ResultMetadataResolver[R] | None = None,
-) -> R:
-    """
-    执行异步账户控制调用并记录结果.
-
-    Parameters
-    ----------
-    guard : Any | None
-        当前对象绑定的账户控制守卫；为空时直接执行调用。
-    operation : str
-        当前调用对应的操作键。
-    call : Callable[[], Awaitable[R]]
-        实际需要执行的异步调用。
-    symbol : str | None, optional
-        本次调用关联的交易标的代码。
-    metadata : Mapping[str, object] | None, optional
-        需要随事件一起记录的附加元数据。
-    success_outcome : SuccessOutcomeResolver[R], optional
-        成功时写入事件的 outcome，支持固定字符串或基于返回值的解析函数。
-    result_metadata_resolver : ResultMetadataResolver[R] | None, optional
-        基于返回值补充事件元数据的解析函数。
-
-    Returns
-    -------
-    R
-        原始异步调用的返回值。
-
-    Raises
-    ------
-    Exception
-        原始调用抛出的异常会原样向上抛出，同时事件 outcome 会记为
-        ``downstream_error``。
-    """
-    resolved_metadata = normalize_metadata(metadata)
-    if guard is None:
-        return await call()
-
-    attempt = guard.begin_operation(
-        operation,
-        symbol=symbol,
-        metadata=resolved_metadata,
-    )
-    try:
-        result = await call()
     except Exception:
         record_controlled_failure(attempt=attempt, metadata=resolved_metadata)
         raise
@@ -198,7 +134,7 @@ def controlled_operation(
     Returns
     -------
     Callable[[Callable[P, R]], Callable[P, R]]
-        可包装同步或异步函数的装饰器。
+        同步 SDK 操作的装饰器。
 
     Notes
     -----
@@ -215,33 +151,6 @@ def controlled_operation(
     def decorator(function: Callable[P, R]) -> Callable[P, R]:
         signature = inspect.signature(function)
 
-        if inspect.iscoroutinefunction(function):
-
-            @wraps(function)
-            async def async_wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
-                bound_arguments = signature.bind_partial(*args, **kwargs)
-                call_context = resolve_controlled_call_context(
-                    bound_arguments=bound_arguments,
-                    owner=args[0] if args else None,
-                    symbol_arg=symbol_arg,
-                    metadata_resolver=metadata_resolver,
-                )
-
-                async def _call() -> R:
-                    return await function(*args, **kwargs)
-
-                return await run_controlled_async_call(
-                    guard=call_context.guard,
-                    operation=registered_operation.key,
-                    symbol=call_context.symbol,
-                    metadata=call_context.metadata,
-                    call=_call,
-                    success_outcome=success_outcome,
-                    result_metadata_resolver=result_metadata_resolver,
-                )
-
-            return cast("Callable[P, R]", async_wrapper)
-
         @wraps(function)
         def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
             bound_arguments = signature.bind_partial(*args, **kwargs)
@@ -253,6 +162,7 @@ def controlled_operation(
             )
             return run_controlled_call(
                 guard=call_context.guard,
+                ticket=bound_arguments.arguments.get("_reservation"),
                 operation=registered_operation.key,
                 symbol=call_context.symbol,
                 metadata=call_context.metadata,

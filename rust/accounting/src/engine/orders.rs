@@ -285,10 +285,6 @@ impl Resident {
         } else {
             // 已进入渠道的调用须保留归属，等回执后再收回可能已发出的订单。
             ops[0].result = Some(Ok("withdrawn"));
-            let pending = job.pending;
-            if let Some((_, until)) = pending.and_then(|t| driver.quota_waits.get_mut(&t)) {
-                *until = f64::NEG_INFINITY;
-            }
         }
     }
 

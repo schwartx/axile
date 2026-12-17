@@ -24,7 +24,7 @@ from axile.server.connection_state import ConnectionBinding, ConnectionCollector
 from axile.server.db.models.account import AccountSnapshot
 from axile.server.execution.audit_sink import build_server_execution_audit_sink
 from axile.server.execution.execution_account_control import (
-    build_account_control_guard,
+    build_control_session,
     flush_account_control_records,
 )
 from axile.server.execution.factory import create_executor_instance, initialize_executor_instance
@@ -230,12 +230,12 @@ def _prepare_executor(
     if callable(set_audit_sink):
         set_audit_sink(build_server_execution_audit_sink())
 
-    guard = asyncio.run(build_account_control_guard(account, execution_id, context_kind=context_kind, source=source))
+    guard = asyncio.run(build_control_session(account, execution_id, context_kind=context_kind, source=source))
     if guard is not None and quota_client is not None:
         guard.counter_mirror = quota_client
-    set_account_control_guard = getattr(executor, "set_account_control_guard", None)
-    if callable(set_account_control_guard):
-        set_account_control_guard(guard)
+    set_control_session = getattr(executor, "set_control_session", None)
+    if callable(set_control_session):
+        set_control_session(guard)
 
     set_termination_controller = getattr(executor, "set_termination_controller", None)
     if callable(set_termination_controller):
@@ -406,7 +406,7 @@ def _finalize_executor(executor: object | None) -> None:
     except Exception as exc:
         error = exc
     request_bindings = (
-        ("set_account_control_guard", None),
+        ("set_control_session", None),
         ("set_termination_controller", None),
         ("set_audit_sink", None),
         ("set_progress_observer", None),

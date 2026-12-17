@@ -110,22 +110,31 @@ class ExecutionVenue:
             case "plan":
                 return self.plan(cmd.candidates)
             case "query_orders":
-                self.owner.refresh_pending_orders(None)
+                self.owner.refresh_pending_orders(None, _reservation=cmd.ticket)
             case "subscribe":
                 self.subscribe(cmd.symbols)
             case "submit":
                 return answer(order_id=self._submit(cmd))
             case "cancel":
-                if not self.owner.ledger.check_command(
-                    self.run_id, cmd.leg, cmd.ticket, self.clock.monotonic(), cmd.key
-                ):
+
+                def needs_cancel() -> bool:
+                    return self.owner.ledger.check_command(
+                        self.run_id, cmd.leg, cmd.ticket, self.clock.monotonic(), cmd.key
+                    )
+
+                def validate_cancel() -> None:
+                    if not needs_cancel():
+                        raise ExecutionError("COMMON.EXECUTION.CANCELLED", "原单已终态，无需撤销")
+
+                if not needs_cancel():
                     return answer()
-                if not self.owner.cancel_order(*cmd.key):
-                    raise ExecutionError("COMMON.CANCEL.FAILED", "撤单失败，订单终态尚未确认")
+                with order_submission_context({}, validate=validate_cancel):
+                    if not self.owner.cancel_order(*cmd.key, _reservation=cmd.ticket):
+                        raise ExecutionError("COMMON.CANCEL.FAILED", "撤单失败，订单终态尚未确认")
             case "reconcile":
                 self.owner.reconcile_terminal_order(*cmd.key)
             case "trades":
-                for trade in self.owner.query_trades(*cmd.key):
+                for trade in self.owner.query_trades(*cmd.key, _reservation=cmd.ticket):
                     self.owner.record_trade(trade)
             case "exercise" | "query_exercise":
                 return self._exercise(cmd)

@@ -80,7 +80,7 @@ def _command(state: Any, payload: dict[str, Any]) -> dict[str, Any]:
             if binding.manually_disconnected and not state.connection_attempted:
                 state.account_id, state.config_signature = account.id, worker_state._config_signature(account)
                 state.disconnected = state.connection_attempted = True
-        guard = providers.active_guard(account.id)
+        guard = providers.active_control(account.id)
 
         if busy:
             executor = state.executor

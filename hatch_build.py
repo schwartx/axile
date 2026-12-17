@@ -25,7 +25,7 @@ spec = importlib.util.spec_from_file_location(name, sys.argv[1])
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 if name == '_simulation':
-    if not all(callable(getattr(module, entry, None)) for entry in ('mark_contracts', 'settle_follow', 'AccountLedger')):
+    if not all(callable(getattr(module, entry, None)) for entry in ('mark_contracts', 'settle_follow', 'AccountLedger', 'ControlUsage')):
         raise RuntimeError('Missing simulation functions')
     if not module.futures_close_presets(True) or not module.futures_close_presets(False):
         raise RuntimeError('Missing futures close presets')
@@ -63,7 +63,7 @@ required = (
     'account_public', 'cash_flow_operation', 'account_archive', 'connection_accounts', 'execution_read', 'supplement_has_execution_steps',
     'account_runtime_sync_json', 'notifications_get_system_json',
     'AccountControlOverride', 'EffectiveAccountControlPolicy',
-    'control_registry', 'resolve_control_policy', 'Quota', 'QuotaDeltas',
+    'control_registry', 'resolve_control_policy',
     'logging_start', 'logging_emit', 'logging_stats', 'logging_close',
     'logging_console', 'logging_archive', 'logging_span', 'logging_scope',
     'logging_invalid', 'logging_console_failed', 'logging_archive_failed',

@@ -19,6 +19,7 @@ pub fn runtime(s: impl Into<String>) -> Error {
     Error::Runtime(s.into())
 }
 pub struct Resident {
+    pub quota: crate::control::Quota,
     pub account: Account,
     pub session: Session,
     pub recovery: crate::execution::Recovery,
@@ -166,6 +167,7 @@ impl Resident {
         session.sampled = started.unwrap_or_default();
         session.activity.started.clone_from(&session.sampled);
         Self {
+            quota: Default::default(),
             account: Account::default(),
             session,
             recovery: Default::default(),
@@ -282,6 +284,7 @@ impl Resident {
     }
 
     pub fn disconnect(&mut self, message: Option<String>, started: Option<String>) {
+        self.release_queued();
         self.freeze_recovery();
         self.account.disconnect();
         self.channels = Default::default();
@@ -318,6 +321,7 @@ impl Resident {
     }
 
     fn set_execution(&mut self, id: Option<String>) {
+        self.release_queued();
         self.session.execution = session::Execution {
             id,
             ..Default::default()

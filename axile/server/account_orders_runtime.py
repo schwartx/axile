@@ -11,8 +11,9 @@ from types import SimpleNamespace
 from typing import Any, cast
 from uuid import uuid4
 
+from axile.executor.account_control.context import quota_wait_budget
 from axile.executor.account_control.decorators import run_controlled_call
-from axile.executor.account_control.guard import AccountControlGuard
+from axile.executor.account_control.session import ControlSession
 from axile.executor.account_control.models import AccountControlContextKind, AccountControlSource
 from axile.executor.account_control.scope import account_control_scope
 from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_iso
@@ -20,7 +21,7 @@ from axile.executor.models.unified_order import UnifiedOrder
 from axile.server.account_control import providers
 from axile.server.account_control.store import AccountControlStore
 from axile.server.db.models.account import AccountContext
-from axile.server.execution.execution_account_control import build_account_control_guard, flush_account_control_records
+from axile.server.execution.execution_account_control import build_control_session, flush_account_control_records
 from axile.server.order_attributes import order_attributes
 
 _IDENTITY_FIELDS = (
@@ -129,13 +130,13 @@ def order_control_scope(executor: Any, account: AccountContext, active_guard: An
     borrowed_lock = providers.operation_lock(active_guard) if active_guard is not None else None
     if borrowed_lock is not None:
         borrowed_lock.acquire()
-        if providers.active_guard(account.id) is not active_guard:
+        if providers.active_control(account.id) is not active_guard:
             borrowed_lock.release()
             borrowed_lock, active_guard = None, None
     owned = active_guard is None
     source = AccountControlSource.MANUAL_CANCEL if command == "cancel" else AccountControlSource.ORDER_QUERY
     guard = active_guard or asyncio.run(
-        build_account_control_guard(
+        build_control_session(
             account,
             f"orders-{uuid4().hex}",
             register_monitor=False,
@@ -153,12 +154,12 @@ def order_control_scope(executor: Any, account: AccountContext, active_guard: An
 
         guard.set_termination_checkpoint(checkpoint)
     try:
-        with account_control_scope(executor, guard, source=source):
+        with account_control_scope(executor, guard, source=source), quota_wait_budget(deadline, clock_monotonic):
             yield
     finally:
         if owned:
             adapter = SimpleNamespace(
-                export_account_control_records=guard.flush_records, get_account_control_guard=lambda: guard
+                export_account_control_records=guard.flush_records, get_control_session=lambda: guard
             )
             asyncio.run(flush_account_control_records(adapter))
         else:
@@ -177,7 +178,7 @@ def terminal_order(executor: Any, symbol: str, order_id: str) -> UnifiedOrder | 
     order = cast(
         UnifiedOrder | None,
         run_controlled_call(
-            guard=executor.get_account_control_guard(),
+            guard=executor.get_control_session(),
             operation="query_order",
             symbol=symbol,
             metadata={"order_id": order_id, "source": "current_orders"},
@@ -193,8 +194,8 @@ def terminal_order(executor: Any, symbol: str, order_id: str) -> UnifiedOrder | 
 
 
 def _observe_cancellation(executor: Any, symbol: str, order_id: str) -> None:
-    getter = getattr(executor, "get_account_control_guard", None)
-    guard = cast(AccountControlGuard | None, getter() if callable(getter) else None)
+    getter = getattr(executor, "get_control_session", None)
+    guard = cast(ControlSession | None, getter() if callable(getter) else None)
     if guard is None:
         return
     records = cast(list[dict[str, Any]], guard.monitor_snapshot()["records"])

@@ -10,7 +10,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from axile.executor.account_control.decorator_support import resolve_guard_from_owner
+from axile.executor.account_control.context import quota_wait_budget
+from axile.executor.account_control.decorator_support import resolve_control_session
 from axile.executor.account_control.exceptions import AccountControlBlockedError
 from axile.executor.algorithms.core.base import AlgorithmFunc
 from axile.executor.algorithms.core.context import AlgorithmContext, ExecutionError, MarketTrade
@@ -182,6 +183,7 @@ class ExecutionPump:
         self.venue = venue
         self.run = run
         self.book = venue.owner.ledger
+        self.control = resolve_control_session(venue.owner)
         self.now = venue.clock.monotonic
         self._waiting: dict[int, tuple[int, asyncio.Future[tuple]]] = {}
         self._tasks: set[asyncio.Task] = set()
@@ -249,40 +251,13 @@ class ExecutionPump:
             feed.close()
         self.book.strategy_finished(self.run, cmd.leg, issue)
 
-    async def _dispatch(self, cmd: Any) -> tuple:
-        if cmd.kind not in {"submit", "cancel"} or (guard := resolve_guard_from_owner(self.venue.owner)) is None:
-            return await asyncio.to_thread(self.venue.perform, cmd)
-        cancel = cmd.key if cmd.kind == "cancel" else None
-        symbol, order_id = cancel or (cmd.symbol, None)
-
-        symbol = self.venue.owner._normalize_symbol(symbol)
-
-        def eligible() -> bool:
-            self.venue.owner.handle_termination_checkpoint(symbol)
-            delay = guard.place_wait(symbol) if cmd.preview_replacement else None
-            return self.book.check_command(self.run, cmd.leg, cmd.ticket, self.now(), cancel, delay)
-
-        def park(event: asyncio.Event, wait_ms: int | None) -> None:
-            self.book.park_command(self.run, cmd, self.now(), wait_ms)
-            future = self._loop.create_future()
-            self._waiting[cmd.ticket] = 0, future
-            future.add_done_callback(lambda _: event.set())
-            self.signal()
-
+    def _perform(self, cmd: Any) -> tuple:
         try:
-            reply = await guard.dispatch(
-                "cancel_order" if cancel else "place_order",
-                symbol,
-                order_id,
-                eligible,
-                lambda: self.venue.perform(cmd),
-                park,
-            )
-            if reply is None:
-                return (None, None, None, [], None)
-            return reply
+            with quota_wait_budget(self.book.command_deadline(self.run, cmd), self.now):
+                return self.venue.perform(cmd)
         finally:
-            self._waiting.pop(cmd.ticket, None)
+            if self.control is not None and cmd.kind in {"submit", "cancel", "trades", "query_orders"}:
+                self.control.discard(cmd.ticket)
 
     async def _command(self, cmd: Any) -> None:
         try:
@@ -290,9 +265,14 @@ class ExecutionPump:
                 await self._launch(cmd)
                 return
             if self.venue.virtual:
-                reply = self.venue.perform(cmd)
+                reply = self._perform(cmd)
             else:
-                reply = await self._dispatch(cmd)
+                task = asyncio.create_task(asyncio.to_thread(self._perform, cmd))
+                try:
+                    reply = await asyncio.shield(task)
+                except asyncio.CancelledError:
+                    await task
+                    raise
         except ExecutionTerminated as exc:
             if cmd.kind == "stop" or cmd.kind.startswith("cleanup_") or self.book.execution != self.run:
                 raise
@@ -369,7 +349,10 @@ class ExecutionPump:
                 if (mode := self.venue.stop_mode()) is not None:
                     self.book.stop_engine(self.run, mode == "cancel_pending")
                     self.venue.wake_calls()
-                commands, notices, wake, done = self.book.advance(self.run, self.now())
+                context = self.control.native_context(int(self.venue.clock.time() * 1000)) if self.control else None
+                commands, notices, wake, done, ticket, blocked = self.book.advance(self.run, self.now(), context)
+                if self.control and (ticket is not None or blocked):
+                    self.control.deliver(ticket, blocked)
                 delivered = self._deliver(notices)
                 for cmd in commands:
                     task = self._loop.create_task(self._command(cmd))

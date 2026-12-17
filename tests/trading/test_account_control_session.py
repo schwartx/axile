@@ -1,15 +1,13 @@
 """账户控制防护层测试。"""
 
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import suppress
-from threading import Barrier, BrokenBarrierError
 
 import pytest
 
 from axile.common.serialization import from_payload
 from axile.common.trade_channel import TradeChannel
 from axile.executor.account_control.exceptions import AccountControlBlockedError
-from axile.executor.account_control.guard import AccountControlGuard
+from axile.executor.account_control.session import ControlSession
 from axile.executor.account_control.models import AccountControlOverride
 from axile.executor.account_control.presets import resolve_account_control_policy
 from axile.executor.account_control.snapshot import AccountControlCounterSnapshot
@@ -24,7 +22,7 @@ from tests.trading.test_base_executor_symbol_dispatch import _TestExecutor
 
 def order_guard(limits, clock):
     override = from_payload(AccountControlOverride, {"operations": {"place_order": {"account": limits}}})
-    return AccountControlGuard(
+    return ControlSession(
         account_id=1,
         execution_id="guard",
         channel=TradeChannel("ctp"),
@@ -36,7 +34,7 @@ def order_guard(limits, clock):
 
 def _reserve(guard):
     try:
-        attempt = guard.begin_operation("place_order", symbol="rb2610")
+        attempt = guard.request("place_order", symbol="rb2610")
     except AccountControlBlockedError:
         return "blocked"
     attempt.record_outcome("submitted")
@@ -44,20 +42,8 @@ def _reserve(guard):
 
 
 @pytest.fixture
-def quota_guard(monkeypatch):
-    guard = order_guard({"per_day": {"limit": 1, "on_trigger": "block"}}, clock_module.get_default_clock())
-    original_resolve = guard._resolve_operation_attempt
-    concurrent_resolutions = Barrier(2)
-
-    def resolve_with_old_race_window(*, operation: str, symbol: str | None):
-        resolved = original_resolve(operation=operation, symbol=symbol)
-        with suppress(BrokenBarrierError):
-            concurrent_resolutions.wait(timeout=0.1)
-        return resolved
-
-    monkeypatch.setattr(guard, "_resolve_operation_attempt", resolve_with_old_race_window)
-
-    return guard
+def quota_guard():
+    return order_guard({"per_day": {"limit": 1, "on_trigger": "block"}}, clock_module.get_default_clock())
 
 
 def test_guard_atomically_checks_and_reserves_concurrent_account_quota(quota_guard):
@@ -75,8 +61,8 @@ def test_submission_revalidates_consumed_quote_after_real_guard_wait(monkeypatch
     consumed = owner.get_market_data([symbol])[symbol]
     owner._place_order_impl = lambda *_: validate_order_submission()
     guard = order_guard({"min_interval_ms": {"limit": 31000}}, clock)
-    guard.begin_operation("place_order", symbol="other").record_outcome("submitted")
-    owner.set_account_control_guard(guard)
+    owner.set_control_session(guard)
+    guard.request("place_order", symbol="other").record_outcome("submitted")
 
     venue = ExecutionVenue(owner, clock)
     with (

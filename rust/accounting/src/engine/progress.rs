@@ -278,6 +278,12 @@ impl Driver {
             }
             Action::CheckOrders => self.stage = Stage::Review,
             Action::QueryOrders => {
+                if let Some(failure) = reply.failure {
+                    self.block(failure.clone());
+                    self.refresh_error = Some(failure);
+                    self.stage = Stage::Finish;
+                    return Ok(vec![]);
+                }
                 self.sweep = Some(Sweep {
                     keys: book.begin_cancel().into(),
                     cancel_sent: false,
@@ -451,18 +457,6 @@ impl Driver {
         } else if let Some(d) = self.deadline {
             batch.by(d);
         }
-        self.quota_waits.retain(|ticket, (key, until)| {
-            if self.stop.is_some()
-                || now >= *until
-                || key.as_ref().is_some_and(|k| book.session.is_terminal(k))
-                || (key.is_none() && book.account.invalid)
-            {
-                batch.resolve(*ticket, "recheck", 0);
-                return false;
-            }
-            batch.by(*until);
-            true
-        });
         while self.pending.is_none() {
             match self.stage {
                 Stage::Plan | Stage::Replan | Stage::Reprice => self.plan(book, &mut batch)?,

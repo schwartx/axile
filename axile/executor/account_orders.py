@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
+from threading import Event, RLock
 from typing import Any
 
 import msgspec
@@ -114,6 +115,8 @@ class LedgerAdapter:
         from axile.server._native._simulation import AccountLedger
 
         self.ledger = AccountLedger(clock_now_iso(tz=UTC))
+        self.control_lock = RLock()
+        self.control_signals: dict[int, Event] = {}
         self.activity = ActivityAdapter(self.ledger)
         self._wake_execution = wake_execution
         self.on_change: Callable[[], None] | None = None
@@ -171,6 +174,9 @@ class LedgerAdapter:
     def disconnect(self, message: str) -> None:
         """清除连接级数据，保留跨连接恢复约束。"""
         self.ledger.disconnect(message, clock_now_iso(tz=UTC))
+        with self.control_lock:
+            for event in self.control_signals.values():
+                event.set()
         self.notify(False)
 
     def trade(

@@ -70,7 +70,7 @@ def resolve_controlled_call_context(
     if symbol is not None and callable(normalize_symbol):
         symbol = normalize_symbol(symbol)
     return ControlledCallContext(
-        guard=resolve_guard_from_owner(owner),
+        guard=resolve_control_session(owner),
         symbol=symbol,
         metadata=normalize_metadata(None if metadata_resolver is None else metadata_resolver(bound_arguments)),
     )
@@ -90,7 +90,7 @@ def record_controlled_success(
     Parameters
     ----------
     attempt : Any
-        `guard.begin_operation()` 返回的尝试对象。
+        `ControlSession.request()` 返回的尝试对象。
     result : R
         下游调用的返回值。
     metadata : dict[str, object]
@@ -117,7 +117,7 @@ def record_controlled_failure(*, attempt: Any, metadata: dict[str, object]) -> N
     Parameters
     ----------
     attempt : Any
-        `guard.begin_operation()` 返回的尝试对象。
+        `ControlSession.request()` 返回的尝试对象。
     metadata : dict[str, object]
         需要随失败结果一起写入的元数据。
     """
@@ -130,15 +130,15 @@ def _normalize_optional_string(value: object) -> str | None:
     return str(value)
 
 
-def resolve_guard_from_owner(owner: object | None) -> Any | None:
+def resolve_control_session(owner: object | None) -> Any | None:
     """读取调用方当前绑定的账户控制器。"""
     if owner is None:
         return None
     # 优先走显式 getter，给执行器一层机会决定当前 guard 的真实来源。
-    guard_getter = getattr(owner, "get_account_control_guard", None)
+    guard_getter = getattr(owner, "get_control_session", None)
     if callable(guard_getter):
         return guard_getter()
-    return getattr(owner, "_account_control_guard", None)
+    return None
 
 
 def _resolve_value_from_arguments(

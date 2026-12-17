@@ -12,5 +12,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<ledger::PyReview>()?;
     m.add_class::<ledger::PyAudit>()?;
     m.add_class::<engine::PyCommand>()?;
+    m.add_class::<ledger::PyUsage>()?;
     m.add_class::<ledger::PyLedger>()
 }

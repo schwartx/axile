@@ -1,4 +1,5 @@
 //! 单账户执行。外部请求只在 advance 返回后发出，任何异步完成均须匹配本轮票号。
+mod flow;
 mod orders;
 mod progress;
 mod results;
@@ -258,7 +259,8 @@ pub struct Driver {
     stop: Option<bool>,
     shutdown: Option<stop::Shutdown>,
     sweep: Option<progress::Sweep>,
-    quota_waits: HashMap<u64, (Option<Key>, f64)>,
+    pub(crate) approved: HashMap<u64, (Option<String>, crate::control::Receipt)>,
+    quota_waits: std::collections::BTreeMap<crate::control::Ticket, Command>,
 }
 impl Driver {
     fn job(&self, leg: u64) -> LedgerResult<&Job> {
@@ -322,7 +324,8 @@ impl Resident {
             stop: None,
             shutdown: None,
             sweep: None,
-            quota_waits: HashMap::new(),
+            approved: HashMap::new(),
+            quota_waits: Default::default(),
         });
         Ok(())
     }
@@ -350,40 +353,6 @@ impl Resident {
         self.session.execution.driver = Some(driver);
         result
     }
-    pub fn advance(&mut self, run: &str, now: f64) -> LedgerResult<Batch> {
-        self.with_driver(run, |driver, book| driver.advance(book, now))
-    }
-    /// 额度仍由账户队列分配。这里用同一命令票据等下一次评估、原单终态或操作截止。
-    pub fn park_command(
-        &mut self,
-        run: &str,
-        cmd: &Command,
-        now: f64,
-        wait_ms: Option<u64>,
-    ) -> LedgerResult<()> {
-        self.with_driver(run, |d, _| {
-            let mut until = d.deadline.unwrap_or(f64::INFINITY);
-            if cmd.leg != 0 {
-                let job = d.job(cmd.leg)?;
-                if let Some(op) = job.leg.operations.front() {
-                    until = if op.result.is_some() {
-                        now
-                    } else {
-                        until.min(op.deadline)
-                    };
-                }
-            }
-            if let Some(delay) = wait_ms {
-                until = until.min(now + delay as f64 / 1000.);
-            }
-            let key = match &cmd.action {
-                Action::Cancel(k, _) => Some(k.clone()),
-                _ => None,
-            };
-            d.quota_waits.insert(cmd.ticket, (key, until));
-            Ok(())
-        })
-    }
     pub fn respond(
         &mut self,
         run: &str,
@@ -392,7 +361,7 @@ impl Resident {
         now: f64,
     ) -> LedgerResult<Projection> {
         self.with_driver(run, |d, book| {
-            d.quota_waits.remove(&cmd.ticket);
+            d.approved.remove(&cmd.ticket);
             if cmd.leg == 0 {
                 if d.pending != Some(cmd.ticket) {
                     return Err(runtime("失效的账户操作回执"));

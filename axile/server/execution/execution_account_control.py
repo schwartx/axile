@@ -5,7 +5,7 @@ from typing import cast
 
 from loguru import logger
 
-from axile.executor.account_control.guard import AccountControlGuard, resolve_control_window
+from axile.executor.account_control.session import ControlSession, resolve_control_window
 from axile.executor.account_control.models import (
     AccountControlContextKind,
     AccountControlCounterDeltaWrite,
@@ -23,14 +23,14 @@ from axile.server.account_control.store import AccountControlStore
 from axile.server.db.models.account import AccountContext
 
 
-async def build_account_control_guard(
+async def build_control_session(
     account: AccountContext,
     execution_id: str | None,
     *,
     register_monitor: bool = True,
     context_kind: AccountControlContextKind = AccountControlContextKind.EXECUTION,
     source: AccountControlSource = AccountControlSource.ALGORITHM,
-) -> AccountControlGuard:
+) -> ControlSession:
     """
     构造本次 execution 使用的账户控制防护层.
 
@@ -49,12 +49,12 @@ async def build_account_control_guard(
 
     Returns
     -------
-    AccountControlGuard
+    ControlSession
         已加载基线计数与最近放行快照的账户控制防护层。
     """
     policy = resolve_account_control_policy(account.account_control_preset, account.account_control_override)
     if account.id is None or execution_id is None:
-        return AccountControlGuard(
+        return ControlSession(
             account_id=account.id,
             execution_id=execution_id,
             context_kind=context_kind,
@@ -67,14 +67,14 @@ async def build_account_control_guard(
 
     control_window = resolve_control_window(policy.timezone)
     store = AccountControlStore()
-    active_guard = providers.active_guard(account.id)
+    active_guard = providers.active_control(account.id)
     baseline, recent_allowed_snapshot, incomplete = await store.load_baseline(
         account.id,
         control_window.control_date,
         policy.timezone,
         active_instance_id=None if active_guard is None else active_guard.instance_id,
     )
-    guard = AccountControlGuard(
+    guard = ControlSession(
         account_id=account.id,
         execution_id=execution_id,
         context_kind=context_kind,
@@ -83,6 +83,7 @@ async def build_account_control_guard(
         policy=policy,
         baseline=baseline,
         recent_allowed_snapshot=recent_allowed_snapshot,
+        baseline_date=control_window.control_date,
     )
 
     if incomplete:
@@ -110,8 +111,8 @@ async def build_account_control_guard(
 
 async def flush_account_control_records(executor: object) -> None:
     """等待同 guard 的人工操作结束后，持久化最终计数并关闭控制会话。"""
-    getter = getattr(executor, "get_account_control_guard", None)
-    guard = cast(AccountControlGuard | None, getter() if callable(getter) else None)
+    getter = getattr(executor, "get_control_session", None)
+    guard = cast(ControlSession | None, getter() if callable(getter) else None)
     if guard is None:
         await _flush_account_control_records(executor)
         return
@@ -146,8 +147,8 @@ async def _flush_account_control_records(executor: object) -> None:
         "tuple[list[AccountControlCounterDeltaWrite], list[AccountControlEventWrite]]",
         export_records(),
     )
-    getter = getattr(executor, "get_account_control_guard", None)
-    guard = cast(AccountControlGuard | None, getter() if callable(getter) else None)
+    getter = getattr(executor, "get_control_session", None)
+    guard = cast(ControlSession | None, getter() if callable(getter) else None)
     try:
         await AccountControlStore().flush_execution_records(
             counter_deltas=counter_deltas,
