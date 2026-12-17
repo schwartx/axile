@@ -7,15 +7,20 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from axile.common.config import settings
 from axile.executor.abstract_executor.base import AbstractExecutor
+from axile.executor.termination import TERMINATION_TRIGGER_TIMEOUT, ExecutionTerminated
 from axile.server import account_orders
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime import execution
 from axile.server.account_runtime.runtime import AccountRuntime
 from axile.server.connection_state import begin_connection_instance
+from axile.server.db.models import now_str
 from axile.server.db.models.account_order import OrderCancelRequest
-from axile.server.execution import receipts
+from axile.server.execution import notification_outbox, receipts, records
+from axile.server.native_store import native_operation
 from axile.server.repositories import get_account_snapshot
+from tests.support._business_facts_test_support import rows
 from tests.support._execution_test_support import create_account
 from tests.trading.test_base_executor_symbol_dispatch import _TestExecutor
 
@@ -60,6 +65,28 @@ async def test_manual_cancel_reaches_current_account_once(runtime, monkeypatch):
     stub.CancelOrder.assert_awaited_once()
     sent = stub.CancelOrder.await_args_list[0].args[0]
     assert (sent.instance_id, sent.command_id) == ("one:1", "cancel")
+
+
+@pytest.mark.anyio
+async def test_timeout_alert_recovers_as_unknown_without_repeating(runtime, native_database, monkeypatch):
+    monkeypatch.setattr(settings, "system_execution_notification_mode", "function")
+    monkeypatch.setattr(notification_outbox, "recovering", True)
+    await execution.accept(runtime, _command("timeout"))
+    await execution.begin(runtime, "timeout")
+    row = await receipts.receipt("timeout")
+    assert row is not None
+    timeout = ExecutionTerminated(reason="超时", mode="graceful", trigger=TERMINATION_TRIGGER_TIMEOUT)
+
+    await records.finish_termination(row, timeout, account=runtime.account)
+    await records.finish_termination(row, timeout, account=runtime.account)
+    await native_operation("notifications_claim", {"account_id": 1})
+    await native_operation("notifications_recover", {"finished_at": now_str()})
+
+    (event,) = rows(native_database, "notification_event")
+    assert (event["event_type"], event["status"]) == ("execution_timeout", "unknown")
+    (summary,) = rows(native_database, "system_notification_state")
+    assert summary["execution_id"] == "timeout"
+    assert not rows(native_database, "account_notification_state")
 
 
 @pytest.mark.anyio

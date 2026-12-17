@@ -176,40 +176,16 @@ def notify_execution(source, output, snapshot=None):
             context = {}
             source.logger.error(f"保存服务端通知快照失败: {exc}")
         return output.with_context(server_notification_context=context)
-    enqueue_execute_results_to_feishu(source, output, inputs.feishu_key, inputs.execution_notification_code, snapshot)
+    _ensure_feishu_notify_workers_started()
+    try:
+        _notify_queue.put_nowait((source, output, inputs.feishu_key, inputs.execution_notification_code, snapshot))
+    except queue.Full:
+        loguru.logger.warning("执行通知队列已满（maxsize={}），丢弃本次通知", _notify_queue.maxsize)
     return output
 
 
-def _notification_id(snapshot: dict[str, object] | None) -> str | None:
-    origin = (snapshot or {}).get("execution")
-    return origin.get("execution_id") if isinstance(origin, dict) else None
-
-
-def _record_notification_result(
-    source: FeishuNotificationSource, notification_snapshot: dict[str, object] | None, ok: bool, error: str | None
-) -> None:
-    """记录后台通知结果，存储失败不影响执行器。"""
-    callback = getattr(source, "_notification_result_callback", None)
-    if not callable(callback):
-        return
-    execution_id = _notification_id(notification_snapshot)
-    try:
-        callback(execution_id, clock_now().isoformat(), ok, error)
-    except Exception:  # noqa: BLE001 - 状态落库不影响通知结果
-        loguru.logger.exception("保存通知结果失败 execution_id={}", execution_id)
-
-
-def dispatch_execution_notification(
-    source: FeishuNotificationSource,
-    output: StandardOutput,
-    feishu_key: str | None,
-    code: str | None,
-    notification_snapshot: dict[str, object] | None,
-) -> None:
-    """执行账户唯一的通知函数。"""
-    if not code:
-        return
-    execution_id = _notification_id(notification_snapshot)
+def _send_standalone(source, output, feishu_key, code, notification_snapshot):
+    execution_id = notification_snapshot["execution"]["execution_id"]
     context = build_execution_notification_context(source, output, notification_snapshot)
     result = (
         NotificationFunctionResult(False, "未配置飞书 Webhook，无法发送通知")
@@ -219,30 +195,12 @@ def dispatch_execution_notification(
     if not result.ok:
         source.logger.error(f"执行通知失败: {result.error}")
     loguru.logger.info("执行通知完成 execution_id={} ok={} error={}", execution_id, result.ok, result.error)
-    _record_notification_result(source, notification_snapshot, result.ok, result.error)
-    if result.ok:
-        callback = getattr(source, "_notification_success_callback", None)
-        if callable(callback):
-            try:
-                callback(execution_id, clock_now().isoformat())
-            except Exception:  # noqa: BLE001 - 状态落库失败不得改变通知或交易结果
-                loguru.logger.exception("保存通知成功状态失败 execution_id={}", execution_id)
 
 
-# ---- 有界后台通知派发器 ----
-#
-# 飞书通知是执行尾部的尽力而为副作用。HTTP 请求虽有超时，仍使用固定 worker 与
-# 有界队列隔离网络延迟；队列满时丢弃新通知，保证主执行链路不阻塞且资源有界。
-
+# 独立调用不使用 Server Outbox，保留原有的线程数和排队上限。
 _FEISHU_NOTIFY_WORKER_COUNT = 2
-"""后台飞书通知 worker 线程数。"""
-
-_FEISHU_NOTIFY_QUEUE_MAXSIZE = 64
-"""待发通知队列容量；超出后丢弃最新通知，避免无界堆积。"""
-
-_FeishuNotifyTask = tuple["FeishuNotificationSource", StandardOutput, str | None, str | None, dict[str, object] | None]
-
-_notify_queue: queue.Queue[_FeishuNotifyTask] = queue.Queue(maxsize=_FEISHU_NOTIFY_QUEUE_MAXSIZE)
+_FeishuNotifyTask = tuple[FeishuNotificationSource, StandardOutput, str | None, str, dict]
+_notify_queue: queue.Queue[_FeishuNotifyTask] = queue.Queue(maxsize=64)
 _notify_workers_started = False
 _notify_workers_lock = threading.Lock()
 
@@ -250,12 +208,10 @@ _notify_workers_lock = threading.Lock()
 def _feishu_notify_worker_loop() -> None:
     """后台 worker 主循环：串行消费队列并发送飞书通知，异常不退出。"""
     while True:
-        source, output, feishu_key, code, notification_snapshot = _notify_queue.get()
         try:
-            dispatch_execution_notification(source, output, feishu_key, code, notification_snapshot)
+            _send_standalone(*_notify_queue.get())
         except Exception as exc:  # noqa: BLE001 - 通知任务异常不得拖垮 worker
             loguru.logger.error(f"执行通知任务异常: {exc}")
-            _record_notification_result(source, notification_snapshot, False, f"执行通知任务异常: {exc}")
         finally:
             _notify_queue.task_done()
 
@@ -275,43 +231,3 @@ def _ensure_feishu_notify_workers_started() -> None:
                 daemon=True,
             ).start()
         _notify_workers_started = True
-
-
-def enqueue_execute_results_to_feishu(
-    source: FeishuNotificationSource,
-    output: StandardOutput,
-    feishu_key: str | None = None,
-    code: str | None = None,
-    notification_snapshot: dict[str, object] | None = None,
-) -> None:
-    """
-    将执行结果飞书通知投递到有界后台队列.
-
-    Parameters
-    ----------
-    source : FeishuNotificationSource
-        提供日志与账户视图的执行器。
-    output : StandardOutput
-        本次执行的统一输出对象。
-    feishu_key : str | None, default=None
-        飞书群机器人 key；为空时直接跳过。
-
-    Returns
-    -------
-    None
-        该函数仅投递任务，不返回结果。
-
-    Notes
-    -----
-    尽力而为语义：由固定数量的后台 worker 串行发送。队列满时**丢弃本次通知并记
-    warning**，用「丢通知」换取「主执行链路不阻塞、线程与内存有界」。绝不为单次
-    执行新建线程。
-    """
-    if not code:
-        return
-    _ensure_feishu_notify_workers_started()
-    try:
-        _notify_queue.put_nowait((source, output, feishu_key, code, notification_snapshot))
-    except queue.Full:
-        _record_notification_result(source, notification_snapshot, False, "通知队列已满，本次通知未发送")
-        loguru.logger.warning(f"执行通知队列已满（maxsize={_FEISHU_NOTIFY_QUEUE_MAXSIZE}），丢弃本次通知以避免无界堆积")

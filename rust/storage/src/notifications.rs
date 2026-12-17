@@ -10,6 +10,7 @@ use crate::writer_scope::{immediate, open_writer};
 
 pub(crate) const CONTROL_WARNING: &str = "account_control.warning";
 pub(crate) const CONNECTION_FAILURE: &str = "account_connection_failure";
+pub(crate) const EXECUTION_TIMEOUT: &str = "execution_timeout";
 const UNKNOWN: &str = "服务重启，通知调用结果未知";
 const EVENT_COLUMNS: &str =
     "sequence,id,account_id,created_at_us,event_type,context,status,finished_at_us,error";
@@ -79,7 +80,7 @@ fn event(
         .map_err(database)
 }
 
-/// 在补发、intent 或控制事实调用方的事务内入队；已冻结的上下文不被覆盖。
+/// 在执行、补发或控制事实的事务内入队；已冻结的上下文不被覆盖。
 pub(crate) fn enqueue_in_connection(
     connection: &Connection,
     request: &Value,
@@ -176,18 +177,19 @@ pub(crate) fn pending_system_accounts(connection: &Connection) -> Result<Vec<i64
     let mut statement = connection
         .prepare(
             "SELECT DISTINCT account_id FROM notification_event
-         WHERE status='pending' AND event_type IN (?1,?2) ORDER BY account_id",
+         WHERE status='pending' AND event_type IN (?1,?2,?3) ORDER BY account_id",
         )
         .map_err(database)?;
     let accounts = statement
-        .query_map(params![CONTROL_WARNING, CONNECTION_FAILURE], |row| {
-            row.get(0)
-        })
+        .query_map(
+            params![CONTROL_WARNING, CONNECTION_FAILURE, EXECUTION_TIMEOUT],
+            |row| row.get(0),
+        )
         .map_err(database)?;
     accounts.collect::<rusqlite::Result<_>>().map_err(database)
 }
 
-pub(crate) fn record_account_in_connection(
+fn record_account_in_connection(
     connection: &Connection,
     request: &Value,
 ) -> Result<Value, AnalysisError> {
@@ -212,13 +214,6 @@ pub(crate) fn record_account_in_connection(
         params![account_id,finished,execution,event_type,ok,error],
     ).map_err(database)?;
     Ok(json!({"updated":changed==1}))
-}
-
-pub fn record_account(path: &str, request: &Value) -> Result<Value, AnalysisError> {
-    let connection = open_writer(Path::new(path))?;
-    immediate(&connection, || {
-        record_account_in_connection(&connection, request)
-    })
 }
 
 fn record_system_in_connection(
@@ -289,12 +284,28 @@ fn result_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
     )
 }
 
+fn system_event(event: &Value) -> bool {
+    matches!(
+        event["event_type"].as_str(),
+        Some(CONTROL_WARNING | CONNECTION_FAILURE | EXECUTION_TIMEOUT)
+    )
+}
+
 fn execution_id(connection: &Connection, event: &Value) -> Result<Option<String>, AnalysisError> {
-    connection.query_row(
-        "SELECT CASE WHEN event_type IN ('account_control.warning','account_connection_failure') THEN json_extract(context,'$.execution_id') \
-         ELSE json_extract(context,'$.execution.id') END FROM notification_event WHERE sequence=?1",
-        [event["sequence"].as_i64().unwrap()], |row|row.get::<_,Option<String>>(0),
-    ).optional().map_err(database).map(Option::flatten)
+    let path = if system_event(event) {
+        "$.execution_id"
+    } else {
+        "$.execution.id"
+    };
+    connection
+        .query_row(
+            "SELECT json_extract(context,?2) FROM notification_event WHERE sequence=?1",
+            params![event["sequence"].as_i64().unwrap(), path],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .optional()
+        .map_err(database)
+        .map(Option::flatten)
 }
 
 fn account_result(event: &Value, execution_id: Option<&str>, ok: bool) -> Value {
@@ -314,12 +325,7 @@ pub fn finish(path: &str, request: &Value) -> Result<Value, AnalysisError> {
         return Ok(json!({"updated":false}));
     }
     let mut result = json!({"updated":true,"status":event["status"],"finished_at":event["finished_at"],"summary_error":null});
-    if record_summary
-        && !matches!(
-            event["event_type"].as_str(),
-            Some(CONTROL_WARNING | CONNECTION_FAILURE)
-        )
-    {
+    if record_summary && !system_event(&event) {
         if let Err(error) = immediate(&connection, || {
             let execution_id = execution_id(&connection, &event)?;
             record_account_in_connection(
@@ -374,10 +380,7 @@ pub fn recover(path: &str, request: &Value) -> Result<Value, AnalysisError> {
         event["error"] = json!(UNKNOWN);
         let result = immediate(&connection, || {
             let execution_id = execution_id(&connection, &event)?;
-            if matches!(
-                event["event_type"].as_str(),
-                Some(CONTROL_WARNING | CONNECTION_FAILURE)
-            ) {
+            if system_event(&event) {
                 record_system_in_connection(
                     &connection,
                     &json!({"finished_at":finished,"event_type":event["event_type"],"execution_id":execution_id,"account_id":event["account_id"],"ok":null,"error":UNKNOWN}),

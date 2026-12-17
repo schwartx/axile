@@ -9,7 +9,7 @@ from loguru import logger
 
 from axile.domain.execution import ExecutionTerminateMode
 from axile.executor.algorithms.utils.clock import clock_async_sleep
-from axile.executor.termination import TERMINATION_TRIGGER_OPERATOR, ExecutionTerminated
+from axile.executor.termination import TERMINATION_TRIGGER_OPERATOR, TERMINATION_TRIGGER_TIMEOUT, ExecutionTerminated
 from axile.server._native import _core
 from axile.server._native._trading import record_conclusion
 from axile.server.business_facts.summary_refs import raise_business_fact_error
@@ -45,6 +45,7 @@ async def _persist_execute_record(
     is_success: int,
     raw_input: dict[str, object] | None = None,
     asset_snapshot_id: int | None = None,
+    timeout_notification: dict[str, object] | None = None,
 ) -> dict[str, Any]:
     """同一份请求只在写锁竞争时重试，终态、补发和 Outbox 由 Rust 同事务提交。"""
     from axile.server.execution.notification_outbox import wake_notifications
@@ -53,6 +54,8 @@ async def _persist_execute_record(
     request["raw_input"] = raw_input
     if asset_snapshot_id is not None:
         request["asset_snapshot_id"] = asset_snapshot_id
+    if timeout_notification is not None:
+        request["timeout_notification"] = timeout_notification
     retrying = False
     while True:
         try:
@@ -135,11 +138,28 @@ def cancelled_record(row: Receipt, reason: str | None, mode: ExecutionTerminateM
     return _record(row.account_id, row.execution_id, result, False, now)
 
 
-async def finish_termination(row: Receipt, feedback: ExecutionTerminated | None = None):
+async def finish_termination(row: Receipt, feedback: ExecutionTerminated | None = None, *, account=None):
     """执行线程的反馈优先。进程中断没有撤单反馈，不能推断已经撤单。"""
     reason = feedback.reason if feedback and feedback.reason is not None else row.cancel_reason
     mode = (feedback.mode if feedback else None) or (row.terminate_mode or ExecutionTerminateMode.GRACEFUL).value
     result = _termination(row, reason, mode, now_str(), feedback=feedback, interrupted=feedback is None)
+    alert = None
+    if feedback and feedback.trigger == TERMINATION_TRIGGER_TIMEOUT:
+        from axile.common.config import settings
+        from axile.common.notification_context import EXECUTION_TIMEOUT_EVENT
+        from axile.server.error_notifications import build_system_notification_context
+
+        if settings.system_execution_notification_mode != "default" or settings.exe_err_feishu_key:
+            alert = build_system_notification_context(
+                RuntimeError(f"执行被总超时终止（execution_id={row.execution_id}）：{reason}"),
+                account,
+                event_type=EXECUTION_TIMEOUT_EVENT,
+                execution_id=row.execution_id,
+            )
     return await _persist_execute_record(
-        account_id=row.account_id, execution_id=row.execution_id, raw_result=result, is_success=0
+        account_id=row.account_id,
+        execution_id=row.execution_id,
+        raw_result=result,
+        is_success=0,
+        timeout_notification=alert,
     )

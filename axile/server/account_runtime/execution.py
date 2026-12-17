@@ -18,7 +18,6 @@ from axile.executor.execution import execute
 from axile.executor.feishu_notifications import notify_execution
 from axile.executor.session_closed import session_closed_scope
 from axile.executor.termination import (
-    TERMINATION_TRIGGER_TIMEOUT,
     ExecutionTerminated,
     ExecutionTerminationController,
 )
@@ -40,9 +39,8 @@ from axile.server.execution.input_persistence import (
     persist_pre_execute_input_sync,
 )
 from axile.server.execution.inputs import account_inputs, clear_algorithm
-from axile.server.execution.notification_assets import load_notification_snapshot
+from axile.server.execution.notification_data import load_notification_snapshot
 from axile.server.native_store import native_call, native_operation
-from axile.server.repositories import get_account_snapshot
 from axile.server.target_weight_snapshots import append_target_weight_snapshot
 
 
@@ -411,7 +409,8 @@ async def _run(runtime, request):
                         await native_call(_end_execution, runtime, executor)
 
                 if termination is not None:
-                    await _record_termination(row, termination)
+                    current = await receipts.receipt(key) or row
+                    await records.finish_termination(current, termination, account=account)
                     return
                 result["execution_kind"] = row.kind.value
                 record = await records.finish(
@@ -482,32 +481,3 @@ def _interrupt(runtime: AccountRuntime, row):
     controller.cancel_event.set()
     runtime.state.progress.status = Status.TERMINATING.value
     runtime.termination_timer = asyncio.get_running_loop().call_later(5, os._exit, 125)
-
-
-async def _record_termination(row: receipts.Receipt, exc: ExecutionTerminated) -> None:
-    """优先记录执行线程的撤单反馈，缺失的终止参数取自持久化请求。"""
-    current = await receipts.receipt(row.execution_id) or row
-    record = await records.finish_termination(current, exc)
-    if record["status"] != Status.TERMINATED or exc.trigger != TERMINATION_TRIGGER_TIMEOUT:
-        return
-
-    from axile.common.config import settings
-    from axile.server.error_notifications import send_feishu_error
-
-    reason = exc.reason if exc.reason is not None else current.cancel_reason
-    # 告警占用账户执行槽，限制等待时间。
-    try:
-        async with asyncio.timeout(5):
-            account = await get_account_snapshot(row.account_id)
-            if account is not None:
-                await send_feishu_error(
-                    RuntimeError(f"执行被总超时终止（execution_id={row.execution_id}）：{reason}"),
-                    account,
-                    settings.exe_err_feishu_key,
-                    event_type="execution_timeout",
-                    execution_id=row.execution_id,
-                )
-    except TimeoutError:
-        logger.warning("总超时告警发送超时，已放弃 execution_id={}", row.execution_id)
-    except Exception as error:
-        logger.warning("总超时告警发送失败 execution_id={}: {}", row.execution_id, error)

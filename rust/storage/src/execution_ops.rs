@@ -142,6 +142,18 @@ pub(crate) fn persist_in(connection: &Connection, request: &Value) -> Result<Val
                     || request["raw_result"]["extra"]["server_notification_context"].is_object(),
             }),
         )?;
+        if status == "TERMINATED" && record["termination_trigger"] == "timeout" {
+            if let Some(context) = request.get("timeout_notification") {
+                crate::notifications::enqueue_in_connection(
+                    connection,
+                    &json!({
+                        "id": context["event_id"], "account_id": record["account_id"],
+                        "event_type": crate::notifications::EXECUTION_TIMEOUT,
+                        "context": context, "created_at": finished,
+                    }),
+                )?;
+            }
+        }
     }
     crate::execution_reads::record_status(connection, record.as_object().expect("persisted record"))
 }
@@ -180,7 +192,7 @@ fn finalize_staged_result(
     let raw_result = &request["raw_result"];
     attach_inputs(connection, request, record_id, raw_input, raw_result)?;
 
-    // 只覆盖父进程负责的终态字段，保留 worker 已冻结的交易事实。
+    // 只更新终态字段，保留交易线程已冻结的事实。
     let mut fields = result_head::execution_head_values(raw_result, Some(is_success))?;
     let failed = fields["task_status"] == "FAILED";
     fields.retain(|name, _| {

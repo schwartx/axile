@@ -15,12 +15,16 @@ import loguru
 
 from axile.common.config import settings
 from axile.common.feishu import push_feishu_card
-from axile.common.notification_context import ACCOUNT_CONTROL_WARNING_EVENT, CONNECTION_FAILURE_EVENT
+from axile.common.notification_context import (
+    ACCOUNT_CONTROL_WARNING_EVENT,
+    CONNECTION_FAILURE_EVENT,
+    EXECUTION_TIMEOUT_EVENT,
+)
 from axile.common.notification_function import NotificationFunctionResult, run_notification_function
 from axile.common.quota_warning_card import build_quota_warning_card
 from axile.executor.algorithms.utils.clock import clock_now
 from axile.server.db.models.account import AccountContext
-from axile.server.execution.notification_state import record_system_notification_result
+from axile.server.native_store import native_operation
 
 
 def build_error_card(
@@ -192,23 +196,27 @@ async def send_feishu_error(
     feishu_key : str
         飞书机器人 webhook key。
     """
-    mode = settings.system_execution_notification_mode
-    if mode == "default" and not feishu_key:
+    if settings.system_execution_notification_mode == "default" and not feishu_key:
         return
     context = build_system_notification_context(error, account, event_type=event_type, execution_id=execution_id)
-    result = await _send_system_notification(mode, context, error, account, feishu_key)
-    await _record_system_result(context, mode, result)
+    await send_system_notification(context, feishu_key=feishu_key)
 
 
-async def send_system_notification(context: dict[str, object]) -> NotificationFunctionResult:
+async def send_system_notification(
+    context: dict[str, object], *, feishu_key: str | None = None
+) -> NotificationFunctionResult:
     """复用系统告警配置派发持久化事件；默认缺少凭据时如实记录失败。"""
     mode = settings.system_execution_notification_mode
-    key = settings.exe_err_feishu_key or ""
-    result = (
-        NotificationFunctionResult(False, "未配置系统飞书 Webhook，系统告警未发送")
-        if mode == "default" and not key
-        else await _send_system_notification(mode, context, None, None, key)
-    )
+    key = (settings.exe_err_feishu_key or "") if feishu_key is None else feishu_key
+    try:
+        async with asyncio.timeout(5 if context["event_type"] == EXECUTION_TIMEOUT_EVENT else None):
+            result = (
+                NotificationFunctionResult(False, "未配置系统飞书 Webhook，系统告警未发送")
+                if mode == "default" and not key
+                else await _send_system_notification(mode, context, key)
+            )
+    except TimeoutError:
+        result = NotificationFunctionResult(False, "总超时告警发送超时，未自动重发")
     await _record_system_result(context, mode, result)
     return result
 
@@ -226,7 +234,7 @@ async def _record_system_result(context: dict, mode: str, result: NotificationFu
         "error": result.error,
     }
     try:
-        await asyncio.to_thread(record_system_notification_result, state)
+        await native_operation("notifications_record_system", state)
     except Exception as exc:
         # 摘要写入失败不能反过来改变交易或发送结果。
         loguru.logger.warning("保存系统告警结果失败: {}", exc)
@@ -260,8 +268,6 @@ def build_system_notification_context(
 async def _send_system_notification(
     mode: str,
     context: dict[str, object],
-    error: Exception | None,
-    account: AccountContext | None,
     feishu_key: str,
 ) -> NotificationFunctionResult:
     """两种发送路径返回相同结果；失败只记通知错误，不补发另一模式。"""
@@ -278,18 +284,17 @@ async def _send_system_notification(
             return result
         if context["event_type"] == ACCOUNT_CONTROL_WARNING_EVENT:
             card = build_quota_warning_card(context)
-        elif error is None:
+        else:
             details = context.get("error")
             identity = context.get("account")
             message = details.get("message") if isinstance(details, dict) else None
             name = identity.get("name") if isinstance(identity, dict) else None
-            card = build_error_card(str(message or "账户连接不可用"), name)
             if context["event_type"] == CONNECTION_FAILURE_EVENT:
+                card = build_error_card(str(message or "账户连接不可用"), name)
                 card["header"] = {"title": {"tag": "plain_text", "content": "账户连接告警"}, "template": "orange"}
-        else:
-            error_msg = f"{error}\n\n堆栈跟踪:\n{''.join(traceback.format_exception(error))}"
-            external_ip = await get_external_ip()
-            card = build_error_card(error_msg, account.name if account else None, external_ip)
+            else:
+                trace = details["traceback"] if isinstance(details, dict) else ""
+                card = build_error_card(f"{message}\n\n堆栈跟踪:\n{trace}", name, await get_external_ip())
         await asyncio.to_thread(push_feishu_card, card, feishu_key)
         return NotificationFunctionResult(True)
     except Exception as exc:

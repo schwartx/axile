@@ -5,7 +5,6 @@ from __future__ import annotations
 import math
 import traceback
 from contextlib import contextmanager
-from functools import partial
 from typing import TYPE_CHECKING
 
 from loguru import logger
@@ -30,7 +29,6 @@ from axile.server.account_orders_runtime import terminal_order
 from axile.server.account_runtime import replay
 from axile.server.account_runtime.quota import ResidentQuota, close_session
 from axile.server.connection_state import AccountConnectionUnavailable, connection_config_key
-from axile.server.execution.notification_state import record_notification_result
 from axile.server.order_submissions import create_order_submission_recorder
 
 if TYPE_CHECKING:
@@ -68,7 +66,6 @@ def _create(runtime: AccountRuntime):
                 "order_submission_recorder",
                 create_order_submission_recorder(runtime.account_id, source="main_program"),
             )
-        setattr(executor, "_notification_result_callback", partial(record_notification_result, runtime.account_id))
         setattr(executor, "_requires_connection_initialization", plugin.requires_pre_connect_guard)
         executor.set_trading_calendar(ShinnyTradingCalendar())
         calendar = plugin.descriptor.calendar
