@@ -32,11 +32,6 @@ from axile.server.core.log_config import execution_log_context
 from axile.server.db.models import now_str
 from axile.server.error_details import exception_details
 from axile.server.execution import receipts, records, supplements
-from axile.server.execution.input_persistence import (
-    execution_input_facts,
-    persist_post_execute_assets_sync,
-    persist_pre_execute_input_sync,
-)
 from axile.server.execution.inputs import account_inputs, clear_algorithm
 from axile.server.execution.notification_data import load_notification_snapshot
 from axile.server.native_store import native_call, native_operation
@@ -271,15 +266,12 @@ def _trade_sync(runtime, row: receipts.Receipt, account, algorithm, trade, evide
     clear = row.kind == ExecutionKind.CLEAR_POSITIONS
     executor = trading_executor(runtime, account, execution_id, trigger_source=row.trigger_source, algorithm=algorithm)
     runtime.state.report(execution_id, "snapshot")
-    identity = {"account_id": account.id, "execution_id": execution_id}
 
     def freeze(standard, initial):
         assets = to_payload(initial, mode="json")
         symbols = tuple(row["symbol"] for row in assets["positions"]) if clear else tuple(standard.curr_target)
         begin_replay_execution(runtime, execution_id, symbols)
-        persist_pre_execute_input_sync(
-            **identity, payload=execution_input_facts(standard, evidence), before_account_assets=assets
-        )
+        records.freeze_input(row, standard, evidence, assets)
 
     reason = "failed"
     try:
@@ -293,13 +285,12 @@ def _trade_sync(runtime, row: receipts.Receipt, account, algorithm, trade, evide
         reason = str(output.status)
         if session_closed_scope(result) != "all":
             runtime.state.report(execution_id, "settling")
-        persist_post_execute_assets_sync(**identity, payload=result)
-        records.stage_execute_result_sync(**identity, result=result)
+        records.stage_result(row, result)
         return result, None if output.success else output.get_error_message() or "执行未成功完成"
     except ExecutionTerminated as exc:
         reason = "terminated"
         if exc.raw_result is not None:
-            records.stage_execute_result_sync(**identity, result={**exc.raw_result, "outcome": reason})
+            records.stage_result(row, exc.raw_result, terminated=True)
         raise
     finally:
         end_replay_execution(runtime, reason)
@@ -324,7 +315,7 @@ async def _record_failure(runtime, key, trade, evidence, action, exc):
             key,
             exception_details(original),
             error=msg,
-            raw_input=execution_input_facts(trade, evidence) if trade is not None else None,
+            raw_input=records.input_facts(trade, evidence) if trade is not None else None,
         )
     except Exception:
         runtime.retired = True
@@ -387,7 +378,7 @@ async def _run(runtime, request):
                     raw_input = asset_id = None
                     if closed is not None:
                         result, asset_id = closed
-                        raw_input = execution_input_facts(trade, evidence)
+                        raw_input = records.input_facts(trade, evidence)
                         error = None
                     else:
                         result, error = await bounded(
