@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from math import isfinite
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 from axile.common.order_param_model import OrderParamModel
-from axile.common.serialization import copy_data, from_payload, to_payload
+from axile.common.serialization import to_payload
 from axile.domain.execution import (
     ExecutionEventStatus,
     ExecutionEventType,
@@ -32,7 +32,7 @@ from axile.executor.session_closed import COMMON_SESSION_CLOSED, SESSION_CLOSED_
 from axile.executor.termination import ExecutionTerminated
 from axile.executor.termination_cleanup import termination_cleanup_scope
 from axile.server._native import _trading
-from axile.server._native._trading import AccountAssets, Order, PriceData, StandardInput, StandardOutput
+from axile.server._native._trading import AccountAssets, PriceData, StandardInput, StandardOutput
 
 if TYPE_CHECKING:
     from axile.executor.abstract_executor.base import AbstractExecutor
@@ -108,9 +108,7 @@ class ExecutionEngine(ExecutionVenue):
         self._sizing.clear()
         self._planning_quotes: dict[str, PriceData] = {}
         self._snapshot = self._owner.initial_account_assets(standard_input)
-        self._previous = standard_input.pending_order_terminals
         clearing = standard_input.close_all_positions
-        self._owner.ledger.begin_recovery(standard_input.pending_positions)
         self.wake_event = self._runtime.wake_event
         self.parallel = self._owner._max_parallel_symbol_workers()
         scopes = []
@@ -120,19 +118,10 @@ class ExecutionEngine(ExecutionVenue):
             from axile.executor.ctp_product_sessions import CTP_PRODUCT_SESSIONS
 
             scopes = list(CTP_PRODUCT_SESSIONS)
-        targets = (
-            list(standard_input.curr_target.items()),
-            list(standard_input.last_target),
-            set(standard_input.portfolio_closed_symbols),
-            set(standard_input.forbidden_symbols),
-            set(standard_input.risk_symbols),
-            scopes,
-        )
         rows, status, error, reason, refresh_error = self.execute_engine(
-            targets=targets,
+            request=standard_input,
+            products=scopes,
             deadline=self._runtime.deadline,
-            previous=bool(self._previous),
-            clearing=clearing,
             prechecked=self.prechecked,
             persist=self._runtime.audit_sink is not None and bool(self._runtime.audit_context.get("execution_id")),
         )
@@ -169,7 +158,8 @@ class ExecutionEngine(ExecutionVenue):
 
     def plan(self, candidates: list[tuple]) -> tuple:
         """批量采集报价和外部交易规则，换算与分派使用同一笔账本读取。"""
-        rules = {s: dict(self._input.trade_rules.get(s, {})) for s, *_ in candidates}
+        trade_rules = self._input.trade_rules
+        rules = {s: trade_rules.get(s, {}) for s, *_ in candidates}
         if self._input.target_mode == "quantity":
             for rule in rules.values():
                 rule["sizing_mode"] = "quantity"
@@ -296,11 +286,8 @@ class ExecutionEngine(ExecutionVenue):
         """执行账户级渠道请求并返回本次回执。"""
         if cmd.kind == "check_orders":
             self._check_orders()
-        elif cmd.kind == "review":
-            for group in self._previous:
-                symbol = cast(str, group["symbol"])
-                if (issue := self._reconcile_order_group(symbol, group)) is not None:
-                    raise ExecutionError("COMMON.ORDER.TERMINAL_UNCONFIRMED", issue, True)
+        elif cmd.kind in {"save_terminal", "save_review"}:
+            self._save_recovery(cmd)
         elif cmd.kind == "refresh_cash":
             self._snapshot, issue = self._read_result_assets()
             if issue:
@@ -345,79 +332,38 @@ class ExecutionEngine(ExecutionVenue):
             raise
         raise ExecutionTerminated(reason="执行已到截止时间", mode="graceful", trigger="timeout")
 
-    @staticmethod
-    def _review_basis(source: ObjectDict) -> tuple:
-        rows = from_payload(list[Order], source["orders"] or [])
-        return source["start_volume"], [
-            (o.symbol, o.order_id, o.direction, o.volume, o.filled_volume, o.status) for o in rows
-        ]
-
-    def _reconcile_order_group(self, symbol: str, previous: ObjectDict) -> str | None:
-        recovery_intent = cast("str | None", self._runtime.audit_context.get("execution_id"))
-        context = {
-            **self._runtime.audit_context,
-            "execution_id": previous["execution_id"],
-            "algorithm": previous["algorithm"],
+    def _save_recovery(self, cmd: Any) -> None:
+        """按原执行归属写入账本选定的终态和核对结果。"""
+        execution_id, algorithm, symbol, cursor = cmd.review_origin
+        context = self._runtime.audit_context
+        origin = {
+            "symbol": symbol,
+            "intent_id": context.get("execution_id"),
+            "audit_context": {**context, "execution_id": execution_id, "algorithm": algorithm},
         }
-        recorded = previous.get("recorded_position")
-        review = _trading.OrderReview(
-            self._review_basis(previous), self._review_basis(recorded) if isinstance(recorded, dict) else None
-        )
-        pending = dict(cast("dict[str,ObjectDict|None]", previous["pending"]))
-        for order_id in review.missing():
-            pending.setdefault(order_id, None)
-        for order_id, evidence in pending.items():
-            self._owner.handle_termination_checkpoint()
-            if evidence is not None:
-                review.accept(
-                    (
-                        symbol,
-                        order_id,
-                        str(evidence["direction"]).rsplit(".", 1)[-1],
-                        evidence["volume"],
-                        evidence["filled_volume"],
-                        evidence["terminal_status"],
-                    )
-                )
-                continue
-            terminal = self._owner.reconcile_terminal_order(symbol, order_id)
-            filled = review.accept_terminal(self._owner.ledger, (symbol, order_id))
-            if terminal is None or filled is None:
-                return f"上一轮委托 {order_id} 终态尚未确认，已阻断本次下单"
-            if filled != terminal.filled_volume:
-                terminal = copy_data(terminal, update={"filled_volume": filled})
-            if not self._runtime.emit_audit_event(
+        if cmd.kind == "save_terminal":
+            order = cmd.review_order
+            written = self._runtime.emit_audit_event(
                 event_type=ExecutionEventType.ORDER_TERMINAL,
                 status=ExecutionEventStatus.SUCCESS,
                 reason_family=ExecutionReasonFamily.EXCHANGE,
                 reason_code="COMMON.ORDER_TERMINAL",
-                symbol=symbol,
-                order_id=order_id,
-                intent_id=recovery_intent,
-                details=order_terminal_details(terminal),
-                audit_context=context,
-            ):
-                return "旧委托终态保存失败，已阻断本次下单"
-        try:
-            expected, reviewed = self._owner.ledger.recover_orders(symbol, review)
-        except RuntimeError as exc:
-            return str(exc)
-        if not self._runtime.emit_audit_event(
-            event_type=ExecutionEventType.ORDER_POSITION_RECONCILED,
-            status=ExecutionEventStatus.INFO,
-            reason_family=ExecutionReasonFamily.ACCOUNT_STATE,
-            reason_code="COMMON.POSITION.UNCONFIRMED",
-            symbol=symbol,
-            intent_id=recovery_intent,
-            details={
-                "expected_volume": expected,
-                "terminal_cursor": previous.get("terminal_cursor", 0),
-                "reviewed_fills": reviewed,
-            },
-            audit_context=context,
-        ):
-            return "旧委托核对结果保存失败，已阻断本次下单"
-        return None
+                order_id=order.order_id,
+                details=order_terminal_details(order),
+                **origin,
+            )
+        else:
+            expected, fills = cmd.reviewed_fills
+            written = self._runtime.emit_audit_event(
+                event_type=ExecutionEventType.ORDER_POSITION_RECONCILED,
+                status=ExecutionEventStatus.INFO,
+                reason_family=ExecutionReasonFamily.ACCOUNT_STATE,
+                reason_code="COMMON.POSITION.UNCONFIRMED",
+                details={"expected_volume": expected, "terminal_cursor": cursor, "reviewed_fills": fills},
+                **origin,
+            )
+        if not written:
+            raise ExecutionError("COMMON.ORDER.TERMINAL_UNCONFIRMED", "旧委托核对记录保存失败，已阻断本次下单", True)
 
     def _symbol_session_block(self, symbol: str) -> tuple[str, str] | None:
         """返回该品种因交易时段不能下单时的 ``(reason_code, message)``；可下单则 ``None``.

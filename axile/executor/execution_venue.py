@@ -23,7 +23,7 @@ from axile.executor.market_data_validation import MarketDataPurpose, MarketDataU
 from axile.executor.models.execution_result import AlgorithmResult, ExecutionStatus, TargetSizingDecision
 from axile.executor.order_submission_context import order_submission_context
 from axile.executor.termination import ExecutionSignal, ExecutionTerminated
-from axile.server._native._trading import AccountAssets, PriceData
+from axile.server._native._trading import AccountAssets, PriceData, StandardInput
 
 if TYPE_CHECKING:
     from axile.executor.abstract_executor.base import AbstractExecutor
@@ -63,7 +63,13 @@ class ExecutionVenue:
         return self._owner
 
     def execute_engine(
-        self, *, targets: tuple, deadline: float | None, previous: bool, clearing: bool, prechecked: bool, persist: bool
+        self,
+        *,
+        request: StandardInput | list[tuple[str, float]],
+        deadline: float | None,
+        prechecked: bool,
+        persist: bool,
+        products: tuple | list = (),
     ) -> tuple:
         """绑定本轮身份和目标并交由账户循环推进。"""
         run = self.owner.account_orders.execution
@@ -75,10 +81,11 @@ class ExecutionVenue:
             self.owner.ledger.start_engine(
                 run,
                 deadline,
-                (previous, clearing, prechecked, persist),
+                (prechecked, persist),
                 self.parallel,
-                targets,
+                request,
                 control.instance_id,
+                products,
             )
             try:
                 return asyncio.run(ExecutionPump(self, run).drive())

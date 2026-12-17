@@ -1,10 +1,119 @@
 //! 执行计划的输入快照。账户与算法插件对象在边界实例化，目标顺序沿用调用方顺序。
 use super::{copy_fields, facts::snapshot, optional_fields};
+use axile_accounting::{
+    engine,
+    execution::Evidence,
+    recovery::{Basis, Review},
+    resident::LedgerResult,
+};
 use pyo3::{exceptions::PyValueError, prelude::*, types::PyDict};
+use std::collections::BTreeMap;
 
 const DEFAULT_TIMEOUT: i64 = 180;
 const PLUGINS: &str = "axile.executor.request";
 type Targets = Vec<(String, f64)>;
+
+// 检查点与柜台终态只提供恢复证据，不构造实时委托或补造观测时间。
+#[derive(Clone, FromPyObject, IntoPyObject)]
+#[pyo3(from_item_all)]
+struct CheckpointOrder {
+    symbol: String,
+    order_id: String,
+    direction: String,
+    volume: f64,
+    filled_volume: f64,
+    status: String,
+    order_type: String,
+    price: f64,
+}
+
+#[derive(Clone, FromPyObject, IntoPyObject)]
+#[pyo3(from_item_all)]
+struct Checkpoint {
+    start_volume: Option<f64>,
+    orders: Option<Vec<CheckpointOrder>>,
+}
+
+impl Checkpoint {
+    fn basis(start: Option<f64>, orders: &Option<Vec<CheckpointOrder>>) -> Basis {
+        (
+            start,
+            orders
+                .iter()
+                .flatten()
+                .map(|o| {
+                    (
+                        o.symbol.clone(),
+                        o.order_id.clone(),
+                        o.direction.clone(),
+                        o.volume,
+                        o.filled_volume,
+                        o.status.clone(),
+                    )
+                })
+                .collect(),
+        )
+    }
+}
+
+#[derive(Clone, FromPyObject, IntoPyObject)]
+#[pyo3(from_item_all)]
+struct Terminal {
+    direction: String,
+    volume: f64,
+    filled_volume: f64,
+    terminal_status: String,
+}
+
+#[derive(Clone, FromPyObject, IntoPyObject)]
+#[pyo3(from_item_all)]
+struct RecoveryGroup {
+    execution_id: String,
+    symbol: String,
+    algorithm: String,
+    start_volume: Option<f64>,
+    orders: Option<Vec<CheckpointOrder>>,
+    pending: BTreeMap<String, Option<Terminal>>,
+    #[pyo3(default)]
+    terminal_cursor: u64,
+    #[pyo3(default)]
+    recorded_position: Option<Checkpoint>,
+}
+
+impl RecoveryGroup {
+    fn review(&self) -> LedgerResult<Review> {
+        let pending = self
+            .pending
+            .iter()
+            .map(|(id, terminal)| {
+                let evidence: Option<Evidence> = terminal.as_ref().map(|row| {
+                    (
+                        self.symbol.clone(),
+                        id.clone(),
+                        row.direction.rsplit('.').next().unwrap().to_owned(),
+                        row.volume,
+                        row.filled_volume,
+                        row.terminal_status.clone(),
+                    )
+                });
+                (id.clone(), evidence)
+            })
+            .collect();
+        Review::new(
+            (
+                self.execution_id.clone(),
+                self.algorithm.clone(),
+                self.symbol.clone(),
+                self.terminal_cursor,
+            ),
+            Checkpoint::basis(self.start_volume, &self.orders),
+            self.recorded_position
+                .as_ref()
+                .map(|r| Checkpoint::basis(r.start_volume, &r.orders)),
+            pending,
+        )
+    }
+}
 
 fn targets(fields: &Bound<'_, PyDict>) -> PyResult<Targets> {
     fields
@@ -58,9 +167,58 @@ pub(super) struct PyInput {
     #[pyo3(get)]
     server_notification: bool,
     pending_positions: Targets,
-    pending_order_terminals: Vec<Py<PyDict>>,
+    #[pyo3(get)]
+    pending_order_terminals: Vec<RecoveryGroup>,
     audit: Option<Py<PyDict>>,
     gm_session: Option<Py<PyDict>>,
+}
+
+#[derive(FromPyObject)]
+pub(super) enum StartRequest {
+    #[pyo3(transparent)]
+    Account(Py<PyInput>),
+    #[pyo3(transparent)]
+    Simulation(Targets),
+}
+
+impl StartRequest {
+    pub(super) fn start(self, products: Vec<(String, String)>) -> LedgerResult<engine::Start> {
+        Ok(match self {
+            Self::Account(input) => {
+                let input = input.get();
+                let targets: engine::Input = (
+                    input.curr_target.clone(),
+                    input.last_target.iter().map(|(s, _)| s.clone()).collect(),
+                    input.portfolio_closed_symbols.iter().cloned().collect(),
+                    input.forbidden_symbols.iter().cloned().collect(),
+                    input.risk_symbols.iter().cloned().collect(),
+                    products,
+                );
+                engine::Start {
+                    targets: targets.into(),
+                    positions: input.pending_positions.iter().cloned().collect(),
+                    reviews: input
+                        .pending_order_terminals
+                        .iter()
+                        .map(RecoveryGroup::review)
+                        .collect::<LedgerResult<_>>()?,
+                    clearing: input.close_all_positions,
+                }
+            }
+            Self::Simulation(current) => engine::Start {
+                targets: (
+                    current,
+                    vec![],
+                    Default::default(),
+                    Default::default(),
+                    Default::default(),
+                    products,
+                )
+                    .into(),
+                ..Default::default()
+            },
+        })
+    }
 }
 
 snapshot! { PyInput {} [channel_type,account_config,curr_target,target_mode,last_target,algorithm,symbol_algorithms,product_algorithms,trade_rules,futures_close_policy,forbidden_symbols,risk_symbols,feishu_key,execution_notification_code,feishu_account,execution_timeout,
@@ -96,7 +254,7 @@ snapshot! { PyInput {} [channel_type,account_config,curr_target,target_mode,last
         portfolio_closed_symbols: Option<Vec<String>>,
         server_notification: bool,
         pending_positions: Option<&Bound<'_, PyDict>>,
-        pending_order_terminals: Option<Vec<Bound<'_, PyDict>>>,
+        pending_order_terminals: Option<Vec<RecoveryGroup>>,
         audit: Option<&Bound<'_, PyDict>>,
         gm_session: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
@@ -178,8 +336,7 @@ snapshot! { PyInput {} [channel_type,account_config,curr_target,target_mode,last
             portfolio_closed_symbols: portfolio_closed_symbols.unwrap_or_default(),
             server_notification,
             pending_positions: pending,
-            pending_order_terminals: pending_order_terminals.unwrap_or_default().iter()
-                .map(|group| copy_fields(py, Some(group))).collect::<PyResult<_>>()?,
+            pending_order_terminals: pending_order_terminals.unwrap_or_default(),
             audit: optional_fields(py, audit)?,
             gm_session: optional_fields(py, gm_session)?,
         })
@@ -246,10 +403,6 @@ snapshot! { PyInput {} [channel_type,account_config,curr_target,target_mode,last
     #[getter]
     fn pending_positions<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         mapping(py, &self.pending_positions)
-    }
-    #[getter]
-    fn pending_order_terminals(&self, py: Python<'_>) -> PyResult<Vec<Py<PyDict>>> {
-        self.pending_order_terminals.iter().map(|group| copy_fields(py, Some(group.bind(py)))).collect()
     }
     #[getter]
     fn audit(&self, py: Python<'_>) -> PyResult<Option<Py<PyDict>>> {

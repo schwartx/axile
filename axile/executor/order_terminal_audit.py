@@ -9,7 +9,7 @@ from queue import Queue
 from typing import TYPE_CHECKING
 
 from axile.domain.execution import ExecutionEventStatus, ExecutionEventType, ExecutionReasonFamily
-from axile.executor.abstract_executor.support import _coerce_int
+from axile.executor.audit import audit_account_id
 
 if TYPE_CHECKING:
     from loguru import Logger
@@ -83,7 +83,7 @@ class OrderTerminalAudit:
             return False
         context = audit_context or runtime.audit_context
         execution_id = context.get("execution_id")
-        account_id = _coerce_int(context.get("account_id"))
+        account_id = audit_account_id(context.get("account_id"))
         algorithm = context.get("algorithm")
         sink = runtime.audit_sink
         if not execution_id or account_id is None or not algorithm or sink is None:

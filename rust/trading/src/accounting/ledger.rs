@@ -14,7 +14,7 @@ use axile_accounting::control::{
     AuditRow, Bucket, ControlSession, Hit, Progress, QueueRow, Quota, Stamp,
 };
 use axile_accounting::engine::{self, Intent};
-use axile_accounting::execution::{Evidence, Positions};
+use axile_accounting::execution::Positions;
 use axile_accounting::session::OrderMetadata;
 use axile_accounting::sizing::{Size, Specification};
 use axile_accounting::valuation;
@@ -143,18 +143,26 @@ impl PyLedger {
     fn futures_scope(symbol: &str, products: Vec<(String, String)>) -> Option<String> {
         engine::futures_scope(symbol, &products)
     }
-    #[pyo3(signature=(run,deadline,flags,parallel,targets,control))]
+    #[pyo3(signature=(run,deadline,flags,parallel,request,control,products=Vec::new()))]
     fn start_engine(
         &mut self,
         run: &str,
         deadline: Option<f64>,
-        flags: (bool, bool, bool, bool),
+        flags: (bool, bool),
         parallel: usize,
-        targets: engine::Input,
+        request: super::request::StartRequest,
         control: String,
+        products: Vec<(String, String)>,
     ) -> PyResult<()> {
         self.0
-            .start_engine(run, deadline, flags, parallel, targets.into(), control)
+            .start_engine(
+                run,
+                deadline,
+                flags,
+                parallel,
+                request.start(products).map_err(error)?,
+                control,
+            )
             .map_err(error)
     }
     #[staticmethod]
@@ -922,16 +930,6 @@ impl PyLedger {
         axile_accounting::futures::single_offset(&self.0, symbol, sell, volume, &rules)
             .map_err(PyValueError::new_err)
     }
-    fn begin_recovery(&mut self, positions: Positions) {
-        self.0.recovery.begin(positions)
-    }
-    fn recover_orders(
-        &mut self,
-        symbol: String,
-        review: &mut PyReview,
-    ) -> PyResult<(Option<f64>, Positions)> {
-        self.0.recover_orders(symbol, &mut review.0).map_err(error)
-    }
     fn has_pending_positions(&self) -> bool {
         self.0.recovery.has_pending()
     }
@@ -1151,26 +1149,6 @@ impl PyAudit {
     }
     fn finish(&mut self, id: String, filled: f64, volume: f64, written: bool) -> bool {
         self.0.finish(id, filled, volume, written)
-    }
-}
-
-use axile_accounting::recovery::{Basis as ReviewBasis, Review};
-#[pyclass(name = "OrderReview", module = "axile.server._native._trading")]
-pub(super) struct PyReview(Review);
-#[pymethods]
-impl PyReview {
-    #[new]
-    fn new(base: ReviewBasis, recorded: Option<ReviewBasis>) -> Self {
-        Self(Review::new(base, recorded))
-    }
-    fn missing(&self) -> Vec<String> {
-        self.0.missing()
-    }
-    fn accept(&mut self, row: Evidence) {
-        self.0.accept(row);
-    }
-    fn accept_terminal(&mut self, book: &PyLedger, key: Key) -> Option<f64> {
-        self.0.accept_terminal(&book.0, key)
     }
 }
 

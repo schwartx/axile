@@ -31,7 +31,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.py().get_type::<ledger::LedgerCommandError>(),
     )?;
     m.add_class::<ledger::PyTurnover>()?;
-    m.add_class::<ledger::PyReview>()?;
     m.add_class::<ledger::PyAudit>()?;
     m.add_class::<engine::PyCommand>()?;
     m.add_class::<engine::PyOrderState>()?;

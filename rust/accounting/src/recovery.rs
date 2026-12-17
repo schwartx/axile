@@ -4,7 +4,7 @@ use crate::{
     execution::{confirmed_position, Evidence, Positions},
     resident::{runtime, Key, LedgerResult, Resident},
 };
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 
 // 连接有效时按委托身份读取最新有效成交。断线时才把不可再更新的证据固化成数量。
 pub(crate) struct Pending {
@@ -63,7 +63,13 @@ impl Resident {
 }
 
 pub type Basis = (Option<f64>, Vec<Evidence>);
+// 原执行、算法、品种、最后确认的柜台审计游标。
+pub type Origin = (String, String, String, u64);
+
 pub struct Review {
+    pub(crate) origin: Origin,
+    missing: VecDeque<String>,
+    queried: bool,
     start: Option<f64>,
     orders: BTreeMap<String, Evidence>,
 }
@@ -71,9 +77,24 @@ pub struct Review {
 fn index(rows: Vec<Evidence>) -> BTreeMap<String, Evidence> {
     rows.into_iter().map(|row| (row.1.clone(), row)).collect()
 }
+fn check_identity(a: &Evidence, b: &Evidence) -> LedgerResult<()> {
+    if a.0 != b.0 || a.2 != b.2 || !crate::execution::same_fill(a.3, b.3) {
+        return Err(runtime("恢复委托的品种、方向或数量不一致，已阻断本次下单"));
+    }
+    Ok(())
+}
+
 impl Review {
-    pub fn new((start, rows): Basis, recorded: Option<Basis>) -> Self {
+    pub fn new(
+        origin: Origin,
+        (start, rows): Basis,
+        recorded: Option<Basis>,
+        pending: BTreeMap<String, Option<Evidence>>,
+    ) -> LedgerResult<Self> {
         let mut review = Self {
+            origin,
+            missing: VecDeque::new(),
+            queried: false,
             start,
             orders: index(rows),
         };
@@ -85,6 +106,7 @@ impl Review {
             }
             for (id, mut update) in other {
                 if let Some(order) = review.orders.get_mut(&id) {
+                    check_identity(order, &update)?;
                     if terminal(&update.5) && !terminal(&order.5) {
                         std::mem::swap(order, &mut update)
                     }
@@ -92,27 +114,66 @@ impl Review {
                 }
             }
         }
-        review
+        let mut missing = std::collections::BTreeSet::new();
+        for (id, evidence) in pending {
+            if let Some(row) = evidence {
+                review.accept(row)?;
+            } else {
+                missing.insert(id);
+            }
+        }
+        missing.extend(
+            review
+                .orders
+                .values()
+                .filter(|row| !terminal(&row.5))
+                .map(|row| row.1.clone()),
+        );
+        review.missing.extend(missing);
+        Ok(review)
     }
-    pub fn missing(&self) -> Vec<String> {
-        self.orders
-            .values()
-            .filter(|row| !terminal(&row.5))
-            .map(|row| row.1.clone())
-            .collect()
-    }
-    pub fn accept(&mut self, mut row: Evidence) -> f64 {
-        let id = row.1.clone();
-        if let Some(previous) = self.orders.get(&id) {
-            row.4 = row.4.max(previous.4)
+
+    fn accept(&mut self, mut row: Evidence) -> LedgerResult<f64> {
+        if let Some(previous) = self.orders.get(&row.1) {
+            check_identity(previous, &row)?;
+            row.4 = row.4.max(previous.4);
         }
         let filled = row.4;
-        self.orders.insert(id, row);
-        filled
+        self.orders.insert(row.1.clone(), row);
+        Ok(filled)
     }
-    pub fn accept_terminal(&mut self, book: &Resident, key: Key) -> Option<f64> {
-        let order = book.session.get(&key).filter(|o| o.terminal())?;
-        Some(self.accept(order.evidence(&key)))
+
+    // 一次只发一条查询或审计命令。收回回执后重新读取账本，迟到成交可以提高已知下限。
+    pub(crate) fn next(&mut self, book: &mut Resident) -> LedgerResult<crate::engine::Action> {
+        use crate::engine::Action;
+        let symbol = self.origin.2.clone();
+        let Some(id) = self.missing.front() else {
+            let (expected, fills) = book.recover_orders(symbol, self)?;
+            return Ok(Action::SaveReview(self.origin.clone(), expected, fills));
+        };
+        let key = (symbol, id.clone());
+        let Some(order) = book.session.get(&key).filter(|o| o.terminal()) else {
+            if !self.queried {
+                self.queried = true;
+                return Ok(Action::Reconcile(key));
+            }
+            return Err(runtime(format!(
+                "上一轮委托 {id} 终态尚未确认，已阻断本次下单"
+            )));
+        };
+        let mut row = order.row(&key);
+        let filled = self.accept(order.evidence(&key))?;
+        drop(order);
+        if filled > row.1 .5 {
+            row.1 .5 = filled;
+            row.1 .6 = 0.;
+        }
+        book.session
+            .activity
+            .enrich(std::slice::from_mut(&mut row), &book.account)?;
+        self.missing.pop_front();
+        self.queried = false;
+        Ok(Action::SaveTerminal(self.origin.clone(), Box::new(row)))
     }
 
     fn finish(&self) -> LedgerResult<(Option<f64>, Positions)> {
@@ -136,7 +197,7 @@ impl Review {
 }
 
 impl Resident {
-    pub fn recover_orders(
+    fn recover_orders(
         &mut self,
         symbol: String,
         review: &mut Review,

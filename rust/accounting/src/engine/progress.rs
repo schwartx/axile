@@ -140,8 +140,14 @@ impl Driver {
         }
     }
 
+    fn block_review(&mut self, error: Failure) {
+        self.block(error.clone());
+        self.refresh_error = Some(error);
+        self.stage = Stage::Finish;
+    }
+
     fn sweep(&mut self, book: &mut Resident, batch: &mut Batch) -> LedgerResult<()> {
-        if self.prechecked && !self.previous {
+        if self.prechecked && self.reviews.is_empty() {
             self.issue(book, Action::CheckOrders, batch);
             return Ok(());
         }
@@ -270,7 +276,7 @@ impl Driver {
                     let eligible = dispatch
                         || (self.rejections.is_empty()
                             && self.jobs.iter().all(|j| j.error.is_none()));
-                    self.stage = if self.previous
+                    self.stage = if !self.reviews.is_empty()
                         || (eligible && (dispatch || self.prechecked || !book.session.idle()))
                     {
                         Stage::Sweep
@@ -294,20 +300,26 @@ impl Driver {
                     issue: None,
                 });
             }
+            Action::Reconcile(_) if self.stage == Stage::Review => {
+                if let Some(error) = reply.failure {
+                    self.block_review(error);
+                }
+            }
             Action::Cancel(..) | Action::Reconcile(_) => {
                 if let (Some(s), Some(err)) = (self.sweep.as_mut(), reply.failure) {
                     s.issue = Some(err);
                 }
             }
-            Action::Review => {
-                if let Some(err) = reply.failure {
-                    self.block(err.clone());
-                    self.refresh_error = Some(err);
-                    self.stage = Stage::Finish;
-                } else {
-                    book.settle_cancel()?;
-                    self.replan = true;
-                    self.stage = Stage::Replan;
+            Action::SaveTerminal(..) | Action::SaveReview(..) => {
+                if let Some(error) = reply.failure {
+                    self.block_review(error);
+                } else if matches!(action, Action::SaveReview(..)) {
+                    self.reviews.pop_front();
+                    if self.reviews.is_empty() {
+                        book.settle_cancel()?;
+                        self.replan = true;
+                        self.stage = Stage::Replan;
+                    }
                 }
             }
             Action::Subscribe(_) => self.subscribed = true,
@@ -465,8 +477,14 @@ impl Driver {
                 Stage::Plan | Stage::Replan | Stage::Reprice => self.plan(book, &mut batch)?,
                 Stage::Sweep => self.sweep(book, &mut batch)?,
                 Stage::Review => {
-                    if self.previous {
-                        self.issue(book, Action::Review, &mut batch);
+                    if let Some(review) = self.reviews.front_mut() {
+                        match review.next(book) {
+                            Ok(action) => self.issue(book, action, &mut batch),
+                            Err(error) => self.block_review(Failure::blocked(
+                                "COMMON.ORDER.TERMINAL_UNCONFIRMED",
+                                Failure::from(error).message,
+                            )),
+                        }
                     } else if book.settle_cancel()? {
                         self.replan = true;
                         self.stage = Stage::Replan;

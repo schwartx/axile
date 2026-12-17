@@ -191,7 +191,8 @@ impl PyCommand {
             Action::QueryOrders => "query_orders",
             Action::CheckOrders => "check_orders",
             Action::Cancel(..) => "cancel",
-            Action::Review => "review",
+            Action::SaveTerminal(..) => "save_terminal",
+            Action::SaveReview(..) => "save_review",
             Action::Reconcile(_) => "reconcile",
             Action::Trades(_) => "trades",
             Action::Subscribe(_) => "subscribe",
@@ -264,6 +265,29 @@ impl PyCommand {
             s.decision.clone()
         } else {
             None
+        }
+    }
+    #[getter]
+    fn review_origin(&self) -> Option<axile_accounting::recovery::Origin> {
+        match &self.0.action {
+            Action::SaveTerminal(origin, _) | Action::SaveReview(origin, ..) => {
+                Some(origin.clone())
+            }
+            _ => None,
+        }
+    }
+    #[getter]
+    fn review_order(&self) -> Option<super::facts::PyOrder> {
+        match &self.0.action {
+            Action::SaveTerminal(_, order) => Some((**order).clone().into()),
+            _ => None,
+        }
+    }
+    #[getter]
+    fn reviewed_fills(&self) -> Option<(Option<f64>, &HashMap<String, f64>)> {
+        match &self.0.action {
+            Action::SaveReview(_, expected, fills) => Some((*expected, fills)),
+            _ => None,
         }
     }
     #[getter]

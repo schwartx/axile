@@ -6,8 +6,7 @@ from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING
 
 from axile.executor.abstract_executor.execution_runtime_host import _executor
-from axile.executor.abstract_executor.support import _coerce_int
-from axile.executor.audit import ExecutionAuditSink
+from axile.executor.audit import ExecutionAuditSink, audit_account_id
 
 if TYPE_CHECKING:
     from axile.executor.abstract_executor.base import AuditContext, OrderAuditMetadata
@@ -184,7 +183,7 @@ class AbstractExecutorExecutionAuditFacadeMixin:
         # 预执行阶段常常只有 binding 上的 audit_context，此时允许惰性补建 runtime 落审计。
         context = audit_context or executor.audit_context
         execution_id = context.get("execution_id")
-        account_id = _coerce_int(context.get("account_id"))
+        account_id = audit_account_id(context.get("account_id"))
         algorithm = context.get("algorithm")
         if not execution_id or account_id is None or not algorithm or executor._runtime_bindings.audit_sink is None:
             return False

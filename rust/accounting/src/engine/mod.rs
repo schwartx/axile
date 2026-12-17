@@ -8,6 +8,7 @@ mod targets;
 pub use stop::{Cancellation, Cleanup};
 
 use crate::execution::{same, Positions};
+use crate::recovery::{Origin, Review};
 use crate::resident::{invalid, runtime, Key, LedgerResult, Resident};
 pub use orders::{position_side, Condition, Intent, OrderView, PositionView, Submission};
 pub use results::{EvidenceView, ResultRow, Summary};
@@ -105,7 +106,8 @@ pub enum Action {
     Cancel(Key, bool),
     Reconcile(Key),
     Trades(Key),
-    Review,
+    SaveTerminal(Origin, Box<crate::activity::OrderRow>),
+    SaveReview(Origin, Option<f64>, Positions),
     Subscribe(Vec<String>),
     Launch,
     Submit(Submission),
@@ -242,13 +244,21 @@ impl Job {
     }
 }
 
+#[derive(Default)]
+pub struct Start {
+    pub targets: Targets,
+    pub positions: Positions,
+    pub reviews: VecDeque<Review>,
+    pub clearing: bool,
+}
+
 pub struct Driver {
     stage: Stage,
     jobs: Vec<Job>,
     pending: Option<u64>,
     deadline: Option<f64>,
     parallel: usize,
-    previous: bool,
+    reviews: VecDeque<Review>,
     clearing: bool,
     prechecked: bool,
     persist: bool,
@@ -296,9 +306,14 @@ impl Resident {
         &mut self,
         execution: &str,
         deadline: Option<f64>,
-        (previous, clearing, prechecked, persist): (bool, bool, bool, bool),
+        (prechecked, persist): (bool, bool),
         parallel: usize,
-        targets: Targets,
+        Start {
+            targets,
+            positions,
+            reviews,
+            clearing,
+        }: Start,
         control: String,
     ) -> LedgerResult<()> {
         self.require_execution(Some(execution))?;
@@ -310,13 +325,14 @@ impl Resident {
         if slot.is_some() {
             return Err(runtime("账户执行引擎已启动"));
         }
+        self.recovery.begin(positions);
         *slot = Some(Driver {
             stage: Stage::Plan,
             jobs: vec![],
             pending: None,
             deadline,
             parallel,
-            previous,
+            reviews,
             clearing,
             prechecked,
             persist,

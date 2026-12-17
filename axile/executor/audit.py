@@ -43,3 +43,29 @@ class ExecutionAuditSink(Protocol):
         bool
             审计事件成功输出时返回 ``True``。
         """
+
+
+def audit_account_id(value: object) -> int | None:
+    """
+    将常见整型输入安全收敛为 ``int``.
+
+    Parameters
+    ----------
+    value : object
+        待收敛的原始对象。
+
+    Returns
+    -------
+    int | None
+        转换成功时返回整数，否则返回 ``None``。
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        try:
+            return int(value)
+        except ValueError:
+            return None
+    return None

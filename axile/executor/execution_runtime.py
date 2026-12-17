@@ -18,13 +18,12 @@ from axile.domain.execution import (
     ExecutionReasonFamily,
     ExecutionTerminateMode,
 )
-from axile.executor.abstract_executor.support import _coerce_int
 from axile.executor.account_control.models import (
     AccountControlCounterDeltaWrite,
     AccountControlEventWrite,
 )
 from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now
-from axile.executor.audit import ExecutionAuditSink
+from axile.executor.audit import ExecutionAuditSink, audit_account_id
 from axile.executor.termination import (
     TERMINATION_TRIGGER_DISCONNECT,
     TERMINATION_TRIGGER_EXTERNAL_ORDER,
@@ -267,7 +266,7 @@ class ExecutionRuntime:
         """写入执行审计事件；未配置审计上下文时静默跳过."""
         context = audit_context or self.audit_context
         execution_id = context.get("execution_id")
-        account_id = _coerce_int(context.get("account_id"))
+        account_id = audit_account_id(context.get("account_id"))
         algorithm = context.get("algorithm")
         audit_sink = self.audit_sink
         if not execution_id or account_id is None or not algorithm or audit_sink is None:

@@ -44,29 +44,3 @@ def _coerce_trade_rules(value: object) -> TradeRules:
     if not isinstance(value, dict):
         return {}
     return {str(symbol): _coerce_object_dict(rule) for symbol, rule in value.items()}
-
-
-def _coerce_int(value: object) -> int | None:
-    """
-    将常见整型输入安全收敛为 ``int``.
-
-    Parameters
-    ----------
-    value : object
-        待收敛的原始对象。
-
-    Returns
-    -------
-    int | None
-        转换成功时返回整数，否则返回 ``None``。
-    """
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, int):
-        return value
-    if isinstance(value, str):
-        try:
-            return int(value)
-        except ValueError:
-            return None
-    return None
