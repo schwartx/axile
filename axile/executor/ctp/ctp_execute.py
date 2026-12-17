@@ -735,7 +735,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
         preparation = getattr(self, "_catalog_prepare_deadline", None)
         if preparation is not None and clock_monotonic() >= preparation:
             raise TimeoutError("等待合约资料超时")
-        controller = self._termination
+        controller = self.controller
         if controller is not None and not cleanup_query_allowed(controller):
             controller.checkpoint(self.ledger)
 
@@ -1266,7 +1266,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
     def _require_new_order_ready(self, symbol=None):
         """未归属成交只阻止新增委托，不阻止健康会话撤销已知订单。"""
         self._require_session_ready()
-        controller = self._termination
+        controller = self.controller
         if controller is not None:
             controller.checkpoint(self.ledger)
         context = get_order_submission_context() or {}

@@ -6,7 +6,6 @@ import asyncio
 import traceback
 from uuid import uuid4
 
-from axile.executor.algorithms.utils import clock_now
 from axile.executor.execution_pump import ExecutionPump
 from axile.executor.feishu_notifications import notify_execution
 from axile.executor.models.execution_result import AlgorithmResult, ExecutionStatus, TargetSizingDecision
@@ -51,8 +50,9 @@ def execute(
     virtual=False,
 ) -> StandardOutput:
     """执行一轮交易。账户进程已绑定控制器，独立调用自行管理账本和连接。"""
-    controller = owner._termination
+    controller = owner.controller
     standalone = controller is None
+    context = owner.execution_context
     try:
         if not isinstance(standard_input, StandardInput):
             raise TypeError("standard_input 必须是 StandardInput")
@@ -61,11 +61,10 @@ def execute(
         # 登录完成后开始计时，合约准备计入交易时限。
         if controller is None:
             controller = ExecutionTerminationController()
-            owner.set_termination_controller(controller)
-        owner.start_time = clock_now()
+            owner.controller = controller
         controller.start(standard_input.execution_timeout)
-        if not owner.execution_context:
-            owner._local_execution_id = owner.ledger.execution or uuid4().hex
+        if not context:
+            owner.execution_context = {"execution_id": owner.ledger.execution or uuid4().hex}
         owner._prepare_instrument_catalog(standard_input)
         standard_input = owner._normalize_connected_standard_input(standard_input)
         snapshot = None
@@ -87,7 +86,6 @@ def execute(
                 owner.ledger.initial_execution(owner.account_execution_id, standard_input.require_portfolio_positions)
             pump = ExecutionPump(owner, standard_input, clock=clock, virtual=virtual)
             pump.snapshot = snapshot
-            context = owner.execution_context
             report = drive(
                 pump,
                 deadline=controller.deadline,
@@ -107,16 +105,17 @@ def execute(
         raise
     finally:
         owner._release_execution()
+        owner.execution_context = context
         if standalone:
             owner.ledger.end_execution()
-            owner.set_termination_controller(None)
+            owner.controller = None
             if cleanup:
                 owner._cleanup()
 
 
 def _closed_result(owner, standard_input: StandardInput) -> StandardOutput:
     """创建休市跳过输出；有待核对的委托或仓位时返回受阻。"""
-    assert owner._termination is not None
+    assert owner.controller is not None
     empty_assets = AccountAssets.unavailable()
     reason_code, error, retained, status = owner.ledger.closed_session(standard_input)
     symbol_results = {
@@ -138,7 +137,7 @@ def _closed_result(owner, standard_input: StandardInput) -> StandardOutput:
         status=ExecutionStatus(status),
         error=error,
         reason_code=reason_code,
-        execution_time=owner._termination.elapsed_seconds(),
+        execution_time=owner.controller.elapsed_seconds(),
         channel_type=owner.channel_type,
         inputs=standard_input,
     )

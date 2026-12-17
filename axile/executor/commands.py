@@ -101,7 +101,7 @@ def _cancel(pump, cmd):
 
 def _cleanup(owner, cmd):
     symbol, order_id = cmd.key
-    with termination_cleanup_scope(owner._termination, cmd.cleanup_deadline):
+    with termination_cleanup_scope(owner.controller, cmd.cleanup_deadline):
         if cmd.kind == "cleanup_query":
             owner.refresh_pending_orders(symbol)
         elif cmd.kind == "cleanup_cancel":

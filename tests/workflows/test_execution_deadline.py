@@ -1,7 +1,5 @@
 """账户总时限耗尽后不得继续执行。"""
 
-from threading import Event
-
 import pytest
 
 from axile.executor.algorithms.utils import clock
@@ -15,13 +13,12 @@ def test_deadline_stops_execution_and_respects_operator_cancel(monkeypatch, trig
     now = ClockStub()
     monkeypatch.setattr(clock, "_default_clock", now)
     executor = _TestExecutor()
-    cancel = Event()
-    controller = ExecutionTerminationController(cancel_event=cancel, mode_provider=lambda: "cancel_pending")
-    executor.set_termination_controller(controller)
+    controller = ExecutionTerminationController(mode="cancel_pending")
+    executor.controller = controller
     controller.start(180)
     now.sleep(181)
     if trigger == "operator":
-        cancel.set()
+        controller.cancel_event.set()
     with pytest.raises(ExecutionTerminated) as stopped:
         executor.handle_termination_checkpoint("ag2612")
     assert stopped.value.trigger == trigger

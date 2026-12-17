@@ -61,7 +61,7 @@ def channel(snapshots, execution_id=None):
     owner._normalize_symbol = lambda symbol: symbol
     owner._reconcile_terminal_order_impl = lambda *_: None
     owner._query_trades_impl = lambda *_: []
-    owner.set_execution_context(
+    owner.execution_context = dict(
         execution_id=execution_id or "offline", account_id=1 if execution_id else None, algorithm="TEST"
     )
     owner.clock = ClockStub() if execution_id is None else None

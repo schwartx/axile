@@ -246,11 +246,11 @@ def trading_executor(runtime, account, execution_id, *, trigger_source, algorith
             return executor
 
         executor.ledger.prepare_execution(execution_id)
-        executor.set_execution_context(
+        executor.execution_context = dict(
             execution_id=execution_id, account_id=account.id, algorithm=algorithm, trigger_source=trigger_source
         )
-        executor.set_termination_controller(runtime.controller)
-        executor.set_progress_observer(partial(runtime.state.report, execution_id))
+        executor.controller = runtime.controller
+        executor.progress_observer = partial(runtime.state.report, execution_id)
         executor.resident_quota.open(account, execution_id)
         return executor
 
@@ -260,9 +260,9 @@ def _end_execution(runtime, executor):
         try:
             executor.resident_quota.finish()
         finally:
-            executor.set_progress_observer(None)
-            executor.set_termination_controller(None)
-            executor.set_execution_context(execution_id=None, account_id=None, algorithm=None)
+            executor.progress_observer = None
+            executor.controller = None
+            executor.execution_context = {}
             executor.ledger.end_execution()
 
 
@@ -475,8 +475,8 @@ def _interrupt(runtime: AccountRuntime, row):
         return
     controller = runtime.controller
     assert controller is not None
-    controller.reason_provider = lambda: row.cancel_reason
-    controller.mode_provider = lambda: row.terminate_mode.value
+    controller.reason = row.cancel_reason
+    controller.mode = row.terminate_mode.value
     controller.cancel_event.set()
     runtime.state.progress.status = Status.TERMINATING.value
     runtime.termination_timer = asyncio.get_running_loop().call_later(5, os._exit, 125)

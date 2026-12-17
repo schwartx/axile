@@ -329,7 +329,7 @@ class ExecutionPump:
         self._loop = asyncio.get_running_loop()
         self.owner.account_orders.on_change = self.signal
         self.control = self.owner.get_control_session()
-        controller = getattr(self.owner, "_termination", None)
+        controller = self.owner.controller
         wake_event = controller.cancel_event if controller else None
         if wake_event is not None:
             wake_event.notify = self.signal

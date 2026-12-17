@@ -547,7 +547,7 @@ class GMExecutor(AbstractExecutor, CallbackClient):
         if not self.account_id:
             raise ValueError("账户ID未初始化")
 
-        deadline = self._termination.deadline if self._termination else None
+        deadline = self.controller.deadline if self.controller else None
 
         def query_timeout() -> float:
             if deadline is None:

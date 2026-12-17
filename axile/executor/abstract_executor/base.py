@@ -6,7 +6,7 @@ import math
 import os
 from abc import ABC, abstractmethod
 from collections.abc import Callable
-from datetime import date, datetime
+from datetime import date
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from loguru import logger
@@ -57,7 +57,6 @@ if TYPE_CHECKING:
     from axile.server.account_runtime.quota import ResidentQuota
 
 type ObjectDict = dict[str, object]
-type ExecutionContext = ObjectDict
 type TargetVolumeValue = int | float
 type TargetVolumes = dict[str, TargetVolumeValue]
 
@@ -85,12 +84,9 @@ class Executor:
     channel_type: TradeChannel
     logger: Logger
     account_config: AccountConfig | None
-    _termination: ExecutionTerminationController | None = None
+    controller: ExecutionTerminationController | None = None
     primary_quota: Quota | None = None
-    _progress_observer: Callable[[str], None] | None = None
-    _execution_context: ExecutionContext | None = None
-    _local_execution_id: str | None = None
-    start_time: datetime | None = None
+    progress_observer: Callable[[str], None] | None = None
     _trading_calendar: TradingCalendar | None
     _channel_calendar_id: str | None
 
@@ -143,9 +139,10 @@ class Executor:
         self.channel_type = channel_type
         self.logger = logger
         self.account_config = account_config
+        self.execution_context: ObjectDict = {}
 
         def wake_execution() -> None:
-            if controller := self._termination:
+            if controller := self.controller:
                 controller.cancel_event.set()
 
         self.account_orders = LedgerAdapter(wake_execution)
@@ -157,7 +154,7 @@ class Executor:
 
     def trading_disconnected(self, reason: str) -> None:
         """唤醒全部执行线程，并废弃此交易连接上的账本。"""
-        if controller := self._termination:
+        if controller := self.controller:
             controller.disconnect(reason)
         self.account_orders.disconnect(reason)
 
@@ -210,54 +207,17 @@ class Executor:
             guard.termination_checkpoint = self.handle_termination_checkpoint
         self.primary_quota = guard
 
-    def set_termination_controller(self, controller: ExecutionTerminationController | None) -> None:
-        """设置本次执行的协作式终止控制器。"""
-        self._termination = controller
-        if controller is None:
-            self.start_time = None
-            self._local_execution_id = None
-
-    def is_termination_requested(self) -> bool:
-        """是否存在已生效的终止请求。"""
-        return self._termination is not None and self._termination.active(self.ledger) is not None
-
     def get_termination_mode(self) -> str | None:
         """返回本轮的撤单清理方式。"""
-        if self._termination and (active := self._termination.active(self.ledger)):
+        if self.controller and (active := self.controller.active(self.ledger)):
             return active[1]
         return None
 
-    @property
-    def execution_context(self) -> ExecutionContext:
-        """独立调用的临时身份不得写回宿主的持久化上下文。"""
-        return self._execution_context or (
-            {"execution_id": self._local_execution_id} if self._local_execution_id else {}
-        )
-
-    def set_execution_context(
-        self,
-        *,
-        execution_id: str | None,
-        account_id: int | None,
-        algorithm: str | None,
-        trigger_source: str | None = None,
-    ) -> None:
-        """绑定订单归属，防止常驻连接跨请求复用上一轮身份。"""
-        self._execution_context = (
-            dict(execution_id=execution_id, account_id=account_id, algorithm=algorithm, trigger_source=trigger_source)
-            if execution_id
-            else {}
-        )
-
-    def set_progress_observer(self, observer: Callable[[str], None] | None) -> None:
-        """绑定本次执行的内存进度观察者，传入 None 解除绑定。"""
-        self._progress_observer = observer
-
     def report_progress(self, phase: str) -> None:
         """进度观察失败不改变交易结果。"""
-        if self._progress_observer:
+        if observer := self.progress_observer:
             try:
-                self._progress_observer(phase)
+                observer(phase)
             except Exception as exc:
                 self.logger.warning("执行进度更新失败: {}", exc)
 
@@ -638,7 +598,7 @@ class Executor:
 
     def handle_termination_checkpoint(self, symbol: str | None = None) -> None:
         """在执行检查点响应 terminate 请求."""
-        if controller := self._termination:
+        if controller := self.controller:
             controller.checkpoint(self.ledger)
 
     def register_order_callback_for_symbol(
@@ -907,7 +867,7 @@ class Executor:
             request = clear_input(self.channel_type, self.account_config, current, previous, kwargs)
             return execute(self, request, cleanup=cleanup, freeze=freeze)
         finally:
-            if self._termination is None and self.ledger.execution is not None:
+            if self.controller is None and self.ledger.execution is not None:
                 self.ledger.end_execution()
 
 

@@ -6,7 +6,7 @@ import pytest
 
 from axile.executor.ctp.ctp_execute import CtpSessionRecoveryRequired
 from axile.executor.order_submission_context import validate_order_submission
-from axile.executor.termination import ExecutionSignal, ExecutionTerminated, ExecutionTerminationController
+from axile.executor.termination import ExecutionTerminated, ExecutionTerminationController
 from tests.trading.test_execution_phase_settlement import SELL, assets, channel, inputs, run_plan, sell_order
 
 
@@ -18,17 +18,13 @@ def send(*args):
 @pytest.fixture
 def termination(monkeypatch):
     e = channel([assets(900)])
-    event = ExecutionSignal()
-    e.set_termination_controller(
-        ExecutionTerminationController(
-            cancel_event=event, reason_provider=lambda: "manual stop", mode_provider=lambda: "cancel_pending"
-        )
-    )
+    controller = ExecutionTerminationController(reason="manual stop", mode="cancel_pending")
+    e.controller = controller
     order = sell_order()
 
     async def strategy(ctx):
         await ctx.submit(price=ctx.quote.ask)
-        event.set()
+        controller.cancel_event.set()
         await ctx.sleep(60)
 
     monkeypatch.setattr("axile.executor.planning.resolve_algorithm", lambda *_: strategy)

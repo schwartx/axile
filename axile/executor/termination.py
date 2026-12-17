@@ -6,36 +6,17 @@ import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from axile.executor.algorithms.utils.clock import clock_monotonic
+from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now
 
 TERMINATION_TRIGGER_OPERATOR = "operator"
-"""终止来源：人工（或调用方）发起的 terminate 请求。."""
-
 TERMINATION_TRIGGER_DISCONNECT = "disconnect"
 TERMINATION_TRIGGER_EXTERNAL_ORDER = "external_order"
-"""交易连接中断，本轮不得继续发单。"""
-
 TERMINATION_TRIGGER_TIMEOUT = "timeout"
-"""终止来源：执行层总超时兜底。."""
 
 
 def termination_ack_now() -> str:
-    """
-    返回终止 ACK 使用的时间字符串.
-
-    Returns
-    -------
-    str
-        本地时间的 ISO 字符串，不带微秒。
-
-    Notes
-    -----
-    人工终止与总超时两条路径共用这一个取时点，两者写进 ``acked_at`` 的格式才一致；
-    该字段会直接落库并在前端展示，格式漂移会让同一列出现两种精度。
-    """
-    from axile.executor.algorithms.utils.clock import clock_now
-
-    return clock_now().replace(microsecond=0).isoformat()
+    """沿用终止记录的本地 ISO 秒精度。"""
+    return clock_now().isoformat(timespec="seconds")
 
 
 class ExecutionTerminated(RuntimeError):
@@ -59,7 +40,7 @@ class ExecutionTerminated(RuntimeError):
     acked_at : str | None
         执行线程首次确认终止的时间。
     trigger : str
-        终止来源为 ``operator``（人工）、``timeout``（总超时）或 ``disconnect``（交易断线）。
+        终止来源包括人工、总超时、交易断线和外部委托。
 
     Notes
     -----
@@ -125,44 +106,11 @@ class ExecutionTerminationController:
     _started: float = field(default_factory=clock_monotonic, init=False)
     _timeout: int = field(default=0, init=False)
     _failure: str | None = field(default=None, init=False)
-    _stop_ack: str | None = field(default=None, init=False)
-    reason_provider: Callable[[], str | None] = field(default=lambda: None)
-    mode_provider: Callable[[], str | None] = field(default=lambda: None)
-    acknowledge_callback: Callable[[str], None] | None = None
+    reason: str | None = None
+    mode: str | None = None
     _ack_lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
-    _acked_at: str | None = field(default=None, init=False, repr=False)
-
-    def is_requested(self) -> bool:
-        """是否已收到 terminate 请求."""
-        return self.cancel_event.is_set()
-
-    def reason(self) -> str | None:
-        """读取 terminate 原因."""
-        return self.reason_provider()
-
-    def mode(self) -> str | None:
-        """读取 terminate 模式."""
-        return self.mode_provider()
-
-    @property
-    def acked_at(self) -> str | None:
-        """执行线程首次确认 terminate 的时间."""
-        return self._acked_at
-
-    def acknowledge_if_requested(self) -> bool:
-        """在首次观察到 terminate 请求时记录 ACK."""
-        if not self.is_requested():
-            return False
-
-        with self._ack_lock:
-            if self._acked_at is not None:
-                return False
-
-            acked_at = termination_ack_now()
-            self._acked_at = acked_at
-            if self.acknowledge_callback is not None:
-                self.acknowledge_callback(acked_at)
-            return True
+    _operator_ack: str | None = field(default=None, init=False)
+    _stop_ack: str | None = field(default=None, init=False)
 
     def start(self, seconds: int) -> None:
         """连接就绪才开始计算执行期限，保留准备阶段收到的终止信号。"""
@@ -189,8 +137,8 @@ class ExecutionTerminationController:
             return TERMINATION_TRIGGER_DISCONNECT, "graceful", self._failure
         if interruption := ledger.interruption:
             return TERMINATION_TRIGGER_EXTERNAL_ORDER, "graceful", interruption
-        if self.is_requested():
-            return TERMINATION_TRIGGER_OPERATOR, self.mode(), self.reason()
+        if self.cancel_event.is_set():
+            return TERMINATION_TRIGGER_OPERATOR, self.mode, self.reason
         if (deadline := self.deadline) is not None and clock_monotonic() >= deadline:
             return TERMINATION_TRIGGER_TIMEOUT, "graceful", f"执行总超时（{self._timeout}s）"
         return None
@@ -201,12 +149,12 @@ class ExecutionTerminationController:
         if active is None:
             return
         trigger, mode, reason = active
-        if trigger == TERMINATION_TRIGGER_OPERATOR:
-            self.acknowledge_if_requested()
-            ack = self.acked_at
-        else:
-            with self._ack_lock:
-                if self._stop_ack is None:
-                    self._stop_ack = termination_ack_now()
+        # 人工请求的首次确认独立于超时或断线，后到请求不能沿用更早的时间。
+        with self._ack_lock:
+            if trigger == TERMINATION_TRIGGER_OPERATOR:
+                self._operator_ack = self._operator_ack or termination_ack_now()
+                ack = self._operator_ack
+            else:
+                self._stop_ack = self._stop_ack or termination_ack_now()
                 ack = self._stop_ack
         raise ExecutionTerminated(reason=reason, mode=mode, acked_at=ack, trigger=trigger)
