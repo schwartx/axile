@@ -277,7 +277,7 @@ async def calculate_portfolio(
 ):
     """复用同一轮的起始资产，离线试跑只提供独立行情。"""
     from axile.server.account_runtime.runtime import bounded
-    from axile.server.execution.execution_algorithms import resolve_account_leverages
+    from axile.server.execution.inputs import resolve_account_leverages
     from axile.server.native_store import native_call
 
     long, short = resolve_account_leverages(account)

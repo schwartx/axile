@@ -13,16 +13,13 @@ from loguru import logger
 
 from axile.channels import get_channel
 from axile.common.order_param_model import OrderParamModel
-from axile.common.serialization import parse_input
 from axile.common.trade_channel import TradeChannel
-from axile.executor.abstract_executor.support import _coerce_object_dict, _coerce_trade_rules
 from axile.executor.account_orders import LedgerAdapter
 from axile.executor.algorithms.utils import clock_now
 from axile.executor.algorithms.utils.clock import get_default_clock
 from axile.executor.callbacks import OrderUpdateCallback, PriceDataCallback, TradeCallback
 from axile.executor.connection_state import connection_monitor
 from axile.executor.constants.trading import OrderDirection, OrderType
-from axile.executor.futures_close_policy import FuturesClosePolicy
 from axile.executor.market_data_validation import (
     DEFAULT_QUOTE_MAX_AGE_SECONDS,
     QUOTE_FUTURE_TOLERANCE_SECONDS,
@@ -48,7 +45,7 @@ from axile.executor.order_submission_context import (
 from axile.executor.pricing import Pricing
 from axile.executor.quota import Quota, dispatch, scoped_session
 from axile.executor.replay_actions import replay_operation
-from axile.executor.request import DEFAULT_EXECUTION_TIMEOUT_SECONDS, as_timeout_int
+from axile.executor.request import clear_input
 from axile.executor.termination import ExecutionTerminated, ExecutionTerminationController
 from axile.server._native._trading import AccountAssets, Order, PriceData, StandardInput, StandardOutput, Trade
 
@@ -63,9 +60,6 @@ type ObjectDict = dict[str, object]
 type ExecutionContext = ObjectDict
 type TargetVolumeValue = int | float
 type TargetVolumes = dict[str, TargetVolumeValue]
-
-# 清仓可能串行处理多个品种，预留比调仓更长的执行时间。
-DEFAULT_CLEAR_TIMEOUT = 10 * DEFAULT_EXECUTION_TIMEOUT_SECONDS
 
 
 def _available_cpu_count() -> int:
@@ -885,138 +879,39 @@ class Executor:
     def empty_positions(
         self,
         cleanup: bool = True,
+        *,
+        freeze: Callable[[StandardInput, AccountAssets], None] | None = None,
         **kwargs: object,
     ) -> StandardOutput:
-        """
-        执行统一清仓流程.
+        """从本轮账本构造专用清仓请求，锁仓和冻结数量按渠道报单模型处理。"""
+        from axile.executor.execution import execute
 
-        Parameters
-        ----------
-        cleanup : bool, default=True
-            执行完成后是否清理资源。
-        **kwargs : object
-            透传给清仓流程的扩展配置，例如算法、交易规则和通知配置。
-
-        Returns
-        -------
-        StandardOutput
-            清仓流程返回的统一输出对象。
-
-        Raises
-        ------
-        ValueError
-            当账户配置缺失时抛出。
-        """
         try:
-            return self._empty_positions(cleanup, kwargs)
+            assets = self.initial_account_assets()
+            current, previous = self.ledger.clear_targets(
+                self.order_param_model in (OrderParamModel.OFFSET, OrderParamModel.POSITION_SIDE)
+            )
+            if not self.account_config:
+                if (
+                    current
+                    or kwargs.get("pending_order_terminals")
+                    or kwargs.get("pending_positions")
+                    or self.ledger.needs_recovery()
+                ):
+                    raise ValueError("账户配置不能为空，请确保在初始化时传入account_config")
+                return StandardOutput(
+                    account_assets=assets,
+                    memory={"message": "当前账户无持仓，无需清仓"},
+                    symbol_results={},
+                    status=ExecutionStatus.NOOP,
+                    channel_type=self.channel_type,
+                    inputs=None,
+                )
+            request = clear_input(self.channel_type, self.account_config, current, previous, kwargs)
+            return execute(self, request, cleanup=cleanup, freeze=freeze)
         finally:
             if self._termination is None and self.ledger.execution is not None:
                 self.ledger.end_execution()
-
-    def _empty_positions(self, cleanup: bool, kwargs: dict[str, object]) -> StandardOutput:
-        account_assets = self.initial_account_assets()
-        freeze = cast(Callable[[StandardInput, AccountAssets], None] | None, kwargs.pop("freeze", None))
-        curr_target, last_target = self.ledger.clear_targets(
-            self.order_param_model in (OrderParamModel.OFFSET, OrderParamModel.POSITION_SIDE)
-        )
-        if not self.account_config and not (
-            curr_target
-            or kwargs.get("pending_order_terminals")
-            or kwargs.get("pending_positions")
-            or self.ledger.needs_recovery()
-        ):
-            return self._create_empty_positions_noop_output(account_assets)
-
-        account_config = self.account_config
-        if not account_config:
-            raise ValueError("账户配置不能为空，请确保在初始化时传入account_config")
-
-        standard_input = self._build_empty_positions_standard_input(
-            account_config=account_config,
-            last_target=last_target,
-            curr_target=curr_target,
-            kwargs=kwargs,
-        )
-
-        from axile.executor.execution import execute
-
-        return execute(
-            self,
-            standard_input,
-            cleanup=cleanup,
-            freeze=freeze,
-        )
-
-    def _build_empty_positions_standard_input(
-        self,
-        *,
-        account_config: AccountConfig,
-        last_target: dict[str, float],
-        curr_target: dict[str, float],
-        kwargs: dict[str, object],
-    ) -> StandardInput:
-        """解析清仓配置并直接构造标准输入."""
-        forbidden_symbols_raw = kwargs.get("forbidden_symbols", [])
-        forbidden_symbols = (
-            [symbol for symbol in forbidden_symbols_raw if isinstance(symbol, str)]
-            if isinstance(forbidden_symbols_raw, list)
-            else []
-        )
-        feishu_key_raw = kwargs.get("feishu_key")
-        notification_code_raw = kwargs.get("execution_notification_code")
-        timeout_raw = kwargs.get("execution_timeout")
-        result = StandardInput(
-            curr_target=curr_target,
-            last_target=last_target,
-            trade_rules=_coerce_trade_rules(kwargs.get("trade_rules", {})),
-            futures_close_policy=parse_input(
-                FuturesClosePolicy, _coerce_object_dict(kwargs.get("futures_close_policy", {}))
-            ),
-            algorithm=_coerce_object_dict(kwargs.get("algorithm", self._get_default_algorithm())),
-            forbidden_symbols=forbidden_symbols,
-            feishu_key=feishu_key_raw if isinstance(feishu_key_raw, str) else None,
-            execution_notification_code=notification_code_raw if isinstance(notification_code_raw, str) else None,
-            feishu_account=_coerce_object_dict(kwargs.get("feishu_account", {})),
-            close_all_positions=True,
-            pending_positions=kwargs.get("pending_positions"),
-            pending_order_terminals=kwargs.get("pending_order_terminals"),
-            server_notification=kwargs.get("server_notification", False),
-            execution_timeout=as_timeout_int(timeout_raw, DEFAULT_CLEAR_TIMEOUT),
-            channel_type=self.channel_type,
-            account_config=account_config,
-            risk_symbols=[],
-        )
-        return result
-
-    def _create_empty_positions_noop_output(self, account_assets: AccountAssets) -> StandardOutput:
-        """在当前无持仓时返回 noop 输出."""
-        account_config = self.account_config
-        empty_input = (
-            StandardInput(
-                channel_type=self.channel_type,
-                account_config=account_config,
-                curr_target={},
-                last_target={},
-                feishu_key=None,
-            )
-            if account_config
-            else None
-        )
-        return StandardOutput(
-            account_assets=account_assets,
-            memory={"message": "当前账户无持仓，无需清仓"},
-            symbol_results={},
-            status=ExecutionStatus.NOOP,
-            channel_type=self.channel_type,
-            inputs=empty_input,
-        )
-
-    def _get_default_algorithm(self) -> dict[str, object]:
-        """返回默认算法配置."""
-        return {
-            "method": "SINGLE-MAKER",
-            "params": {"max_wait_seconds": 60},
-        }
 
 
 class AbstractExecutor(Executor, ABC):

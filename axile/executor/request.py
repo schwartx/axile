@@ -266,6 +266,36 @@ Notes
 """
 
 
+def clear_input(channel, config, current, previous, options: dict[str, object]) -> StandardInput:
+    """保留清仓独立的算法、超时和键名转换规则，账户配置直接使用渠道已解析的对象。"""
+
+    def fields(value):
+        return {str(key): item for key, item in _as_dict(value).items()}
+
+    key = options.get("feishu_key")
+    code = options.get("execution_notification_code")
+    default = {"method": "SINGLE-MAKER", "params": {"max_wait_seconds": 60}}
+    return StandardInput(
+        channel_type=channel,
+        account_config=config,
+        curr_target=current,
+        last_target=previous,
+        close_all_positions=True,
+        trade_rules={str(symbol): fields(rule) for symbol, rule in _as_dict(options.get("trade_rules")).items()},
+        futures_close_policy=parse_input(FuturesClosePolicy, fields(options.get("futures_close_policy"))),
+        algorithm=fields(options.get("algorithm", default)),
+        forbidden_symbols=_as_str_list(options.get("forbidden_symbols")),
+        risk_symbols=[],
+        feishu_key=key if isinstance(key, str) else None,
+        execution_notification_code=code if isinstance(code, str) else None,
+        feishu_account=fields(options.get("feishu_account")),
+        pending_positions=options.get("pending_positions"),
+        pending_order_terminals=options.get("pending_order_terminals"),
+        server_notification=options.get("server_notification", False),
+        execution_timeout=as_timeout_int(options.get("execution_timeout"), 10 * DEFAULT_EXECUTION_TIMEOUT_SECONDS),
+    )
+
+
 def parse_request(input_dict: dict[str, object], channel_type: TradeChannel | None = None) -> StandardInput:
     """在渠道边界解析账户凭据、算法参数和交易规则。"""
     data = input_dict

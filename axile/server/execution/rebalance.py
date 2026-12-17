@@ -16,8 +16,6 @@ from axile.channels.gm_sessions import (
     gm_session_context,
 )
 from axile.common.serialization import from_payload, to_payload
-from axile.common.trade_channel import TradeChannel
-from axile.domain.execution import ExecutionKind
 from axile.executor.algorithms.utils.clock import clock_now
 from axile.executor.ctp_product_sessions import decide_ctp_product_session, get_ctp_product_sessions
 from axile.executor.models.portfolio_target import PortfolioTarget, TargetMode, normalize_target_weights
@@ -27,12 +25,11 @@ from axile.server.account_runtime.state import encode
 from axile.server.business_facts.assets import latest_asset_snapshot
 from axile.server.db.models import Portfolio
 from axile.server.db.models.account import AccountContext
-from axile.server.execution.execution_algorithms import (
+from axile.server.execution.inputs import (
+    account_inputs,
     resolve_account_leverages,
-    resolve_execution_algorithm_name,
     select_rebalance_algorithm,
 )
-from axile.server.execution.recovery import pending_recovery
 from axile.server.futures_products import PRODUCTS
 from axile.server.native_store import native_operation
 from axile.server.portfolio_runner import calculate_portfolio
@@ -56,7 +53,7 @@ def admission_algorithm(account, request) -> str | None:
             request.session_json = encode(context)
     if account.algorithm_schedule or account.product_algorithms:
         return None
-    return resolve_execution_algorithm_name(account, ExecutionKind.REBALANCE)
+    return str(account.algorithm.get("method", "SINGLE-MAKER"))
 
 
 async def _portfolio_target(runtime, account, execution_id):
@@ -123,74 +120,6 @@ async def _load_last_target_snapshot(account: AccountContext) -> dict[str, objec
         raise
 
     return cast("dict[str, object]", evidence["target"]) if evidence["present"] else {}
-
-
-def _build_rebalance_standard_input(
-    *,
-    account: AccountContext,
-    curr_target: dict[str, float],
-    trigger_source: str,
-    recovery: dict[str, object],
-    portfolio_closed_symbols: list[str] | None,
-    require_portfolio_positions: bool,
-    server_notification: bool,
-    gm_session: dict[str, Any] | None = None,
-    target_mode: TargetMode = "weight",
-) -> StandardInput:
-    """
-    构造调仓执行器所需的标准输入模型.
-
-    Parameters
-    ----------
-    account : Account
-        当前待执行的账户对象。
-    curr_target : dict[str, float]
-        已规范化的目标权重。
-    trigger_source : str
-        触发来源。
-
-    Returns
-    -------
-    StandardInput
-        传递给执行器的统一标准输入。
-    """
-    if account.trade_channel == TradeChannel("gm") and gm_session is None and trigger_source == "scheduler":
-        from axile.channels.gm_sessions import GMSessionSettings
-
-        sessions = GMSessionSettings.from_channel_options(account.channel_options) or GMSessionSettings()
-        gm_session = gm_session_context(to_payload(sessions), clock_now(tz=SHANGHAI))
-    return StandardInput.from_dict(
-        {
-            "curr_target": curr_target,
-            "target_mode": target_mode,
-            "account_config": account.account_config,
-            "algorithm": account.algorithm,
-            "product_algorithms": {key: profile.algorithm for key, profile in account.product_algorithms.items()},
-            "trade_rules": account.trade_rules,
-            "futures_close_policy": to_payload(account.futures_close_policy),
-            "forbidden_symbols": account.forbidden_symbols,
-            "risk_symbols": account.risk_symbols,
-            "feishu_account": {
-                "id": account.id,
-                "name": account.name,
-                "market": account.market,
-                "trade_channel": str(account.trade_channel),
-                "brokerage": account.brokerage,
-                "remark": account.remark,
-                "portfolio_id": account.portfolio_id,
-                "weight_precision": account.weight_precision,
-                "long_leverage": account.long_leverage,
-                "short_leverage": account.short_leverage,
-            },
-            "execution_timeout": account.execution_timeout,
-            "channel_type": str(account.trade_channel),
-            **recovery,
-            "require_portfolio_positions": require_portfolio_positions,
-            "portfolio_closed_symbols": portfolio_closed_symbols,
-            "server_notification": server_notification,
-            "gm_session": gm_session,
-        }
-    )
 
 
 def _outside_ctp_hours(symbol: str, now: datetime) -> bool:
@@ -261,18 +190,27 @@ async def prepare_rebalance(
     is_supplement_step = bool(
         account.supplement and await native_operation("supplement_has_execution_steps", {"execution_id": execution_id})
     )
-    # 目标和通知准备可能跨时段，直到即将开跑才选择；执行器与执行记录共用这份账户快照。
-    account, algorithm_selection = select_rebalance_algorithm(account)
-    standard_input = _build_rebalance_standard_input(
-        account=account,
-        curr_target=normalized_target,
-        trigger_source=trigger_source,
-        gm_session=gm_session,
-        target_mode=target_mode,
-        recovery=await pending_recovery(account),
-        portfolio_closed_symbols=closed_symbols,
-        require_portfolio_positions=portfolio_id is not None,
-        server_notification=is_supplement_step or bool(account.execution_notification_code),
+    algorithm, products, algorithm_selection = select_rebalance_algorithm(account)
+    params = await account_inputs(account, supplement=is_supplement_step)
+    if str(account.trade_channel) == "gm" and gm_session is None and trigger_source == "scheduler":
+        sessions = GMSessionSettings.from_channel_options(account.channel_options) or GMSessionSettings()
+        gm_session = gm_session_context(to_payload(sessions), clock_now(tz=SHANGHAI))
+    standard_input = StandardInput.from_dict(
+        {
+            **params,
+            "channel_type": str(account.trade_channel),
+            "account_config": account.account_config,
+            "curr_target": normalized_target,
+            "target_mode": target_mode,
+            "algorithm": algorithm,
+            "product_algorithms": products,
+            "forbidden_symbols": account.forbidden_symbols,
+            "risk_symbols": account.risk_symbols,
+            "execution_timeout": account.execution_timeout,
+            "require_portfolio_positions": portfolio_id is not None,
+            "portfolio_closed_symbols": closed_symbols,
+            "gm_session": gm_session,
+        }
     )
     long_leverage, short_leverage = resolve_account_leverages(account)
     # 历史目标供记录和通知对比，旧合约不参与渠道解析。

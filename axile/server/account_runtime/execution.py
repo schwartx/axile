@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import os
 from functools import partial
 from uuid import uuid4
@@ -37,12 +36,12 @@ from axile.server.core.log_config import execution_log_context
 from axile.server.db.models import now_str
 from axile.server.error_details import exception_details
 from axile.server.execution import receipts, supplements
-from axile.server.execution.execution_algorithms import resolve_execution_algorithm_name
 from axile.server.execution.input_persistence import (
     execution_input_facts,
     persist_post_execute_assets_sync,
     persist_pre_execute_input_sync,
 )
+from axile.server.execution.inputs import account_inputs, clear_algorithm
 from axile.server.execution.notification_assets import load_notification_snapshot
 from axile.server.execution.records import (
     append_error_execute_record,
@@ -185,8 +184,7 @@ async def _save_acceptance(runtime, request, queued, merge):
         data["merged_id"] = request.execution_id
     else:
         if clear:
-            override = json.loads(request.algorithm_json) if request.algorithm_json else None
-            data["algorithm"] = resolve_execution_algorithm_name(account, ExecutionKind.CLEAR_POSITIONS, override)
+            data["algorithm"] = str(clear_algorithm(account, request).get("method", "SINGLE-MAKER"))
         else:
             from axile.server.execution.rebalance import admission_algorithm
 
@@ -320,16 +318,10 @@ def _end_execution(runtime, executor):
             executor.ledger.end_execution()
 
 
-def _trade_sync(runtime, request, account, algorithm, trade, evidence, notification):
-    execution_id = request.execution_id
-    clear = isinstance(request, pb.ClearPositionsRequest)
-    executor = trading_executor(
-        runtime,
-        account,
-        execution_id,
-        trigger_source="empty_positions" if clear else request.trigger_source,
-        algorithm=algorithm,
-    )
+def _trade_sync(runtime, row: receipts.Receipt, account, algorithm, trade, evidence, notification):
+    execution_id = row.execution_id
+    clear = row.kind == ExecutionKind.CLEAR_POSITIONS
+    executor = trading_executor(runtime, account, execution_id, trigger_source=row.trigger_source, algorithm=algorithm)
     runtime.state.report(execution_id, "snapshot")
     identity = {"account_id": account.id, "execution_id": execution_id}
 
@@ -392,7 +384,7 @@ async def _record_failure(runtime, key, trade, evidence, action, exc):
 
 
 async def _run(runtime, request):
-    from axile.server.execution import clear_positions, rebalance
+    from axile.server.execution import rebalance
 
     key = request.execution_id
     trade = None
@@ -427,16 +419,17 @@ async def _run(runtime, request):
                     if missing_packages(account.trade_channel):
                         raise ValueError(f"请先安装 {str(account.trade_channel).upper()} 对应的依赖")
                     if clear:
-                        trade = await clear_positions.prepare_clear_positions(
-                            account, json.loads(request.algorithm_json) if request.algorithm_json else None
-                        )
-                        algorithm = resolve_execution_algorithm_name(account, row.kind, trade["algorithm"])
+                        selected = clear_algorithm(account, request)
+                        trade = {"algorithm": selected, **await account_inputs(account)}
+                        algorithm = str(selected.get("method", "SINGLE-MAKER"))
                         timeout = None
                     else:
                         trade, evidence, snapshot = await rebalance.prepare_rebalance(runtime, account, request)
                         timeout = trade.execution_timeout
-                        algorithm = resolve_execution_algorithm_name(
-                            account, row.kind, None if account.product_algorithms else trade.algorithm
+                        algorithm = (
+                            "按品种"
+                            if account.product_algorithms
+                            else str(trade.algorithm.get("method", "SINGLE-MAKER"))
                         )
                     notification = await load_notification_snapshot(account, evidence.get("last_target"))
                     await begin(runtime, key, algorithm=algorithm)
@@ -447,7 +440,7 @@ async def _run(runtime, request):
                         result, error = await bounded(
                             _trade_sync,
                             runtime,
-                            request,
+                            row,
                             account,
                             algorithm,
                             trade,
