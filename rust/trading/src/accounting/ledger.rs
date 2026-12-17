@@ -675,38 +675,38 @@ impl PyLedger {
     fn engine_deadline(&self, run: &str) -> PyResult<Option<f64>> {
         self.0.engine_deadline(run).map_err(error)
     }
-    fn engine_results(&self, py: Python<'_>, run: &str) -> PyResult<super::engine::Report> {
-        let (rows, status, issue, reason, flags) = self.0.engine_results(run).map_err(error)?;
-        let evidence = self.0.plan_evidence(run).map_err(error)?;
-        let mut results = Vec::with_capacity(rows.len());
-        for row in rows {
-            let plan = evidence.get(&row.0);
-            let d = axile_accounting::conclusion::decision(
-                &row,
-                plan.is_some_and(|p| p.strategy),
-                plan.is_some(),
-            );
-            // Sim 直接给出增量，不向外暴露账户权重换算字段。
-            let sizing = plan
-                .and_then(|p| p.sizing.as_ref())
-                .filter(|s| s.mode != "delta")
-                .cloned();
-            let (symbol, state, qty, issue, orders, trades) = row;
-            let orders = orders
-                .into_iter()
-                .map(|o| Py::new(py, PyOrder::from(o)))
-                .collect::<PyResult<_>>()?;
-            let trades = trades
-                .into_iter()
-                .map(|t| Py::new(py, PyTrade::from(t)))
-                .collect::<PyResult<_>>()?;
-            results.push(super::engine::ReportRow {
-                row: (symbol, state, qty, issue, orders, trades),
-                decision: d,
-                sizing,
-            });
-        }
-        Ok((results, status, issue, reason, flags))
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature=(run, channel_type, elapsed, strategies, references, assets=None, inputs=None, simulation_assets=None))]
+    fn finish_execution(
+        slf: &Bound<'_, Self>,
+        run: &str,
+        channel_type: String,
+        elapsed: f64,
+        strategies: &Bound<'_, PyDict>,
+        references: &Bound<'_, PyDict>,
+        assets: Option<Py<PyAssets>>,
+        inputs: Option<Py<super::request::PyInput>>,
+        simulation_assets: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<super::output::PyOutput> {
+        let summary = slf.borrow().0.engine_results(run).map_err(error)?;
+        // 先归还账本，再进入虚拟交易所、渠道扩展和公共模型。
+        let assets = if let Some(read) = simulation_assets {
+            if let Some(issue) = summary.refresh_error.as_deref().filter(|s| !s.is_empty()) {
+                return Err(PyRuntimeError::new_err(issue.to_owned()));
+            }
+            read.call0()?.extract()?
+        } else {
+            assets.ok_or_else(|| PyValueError::new_err("缺少执行资产快照"))?
+        };
+        super::output::PyOutput::from_execution(
+            summary,
+            channel_type,
+            elapsed,
+            strategies,
+            references,
+            assets,
+            inputs,
+        )
     }
     fn strategy_position(&self, run: &str, leg: u64) -> PyResult<PyProgress> {
         self.0
@@ -1192,30 +1192,19 @@ impl PyLedger {
     fn needs_recovery(&self) -> bool {
         self.0.needs_recovery()
     }
-    fn closed_session(
-        &self,
-        input: &super::request::PyInput,
-    ) -> PyResult<(
-        &'static str,
-        Option<&'static str>,
-        HashMap<String, Vec<PyOrder>>,
-        &'static str,
-    )> {
-        let (orders, positions) = input.recovery_flags();
-        let (code, issue, rows) = self.0.closed_session(orders, positions).map_err(error)?;
-        let mut groups = HashMap::<String, Vec<PyOrder>>::new();
-        for (row, execution) in rows {
-            let orders = groups.entry(row.0 .0.clone()).or_default();
-            let mut order = PyOrder::from(row);
-            order.execution_id = execution;
-            orders.push(order);
-        }
-        Ok((
-            code,
-            issue,
-            groups,
-            if issue.is_some() { "BLOCKED" } else { "NOOP" },
-        ))
+    fn closed_output(
+        slf: &Bound<'_, Self>,
+        input: Py<super::request::PyInput>,
+        channel_type: String,
+        elapsed: f64,
+    ) -> PyResult<super::output::PyOutput> {
+        let (orders, positions) = input.get().recovery_flags();
+        let closed = slf
+            .borrow()
+            .0
+            .closed_session(orders, positions)
+            .map_err(error)?;
+        super::output::PyOutput::closed(slf.py(), closed, input, channel_type, elapsed)
     }
     // A portfolio preview is one read of the resident ledger. It cannot start or alter a plan.
     fn preview_weights<'py>(

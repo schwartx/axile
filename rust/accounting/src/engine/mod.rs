@@ -21,7 +21,7 @@ pub use targets::{
     Targets,
 };
 #[derive(Default)]
-pub struct PlanEvidence {
+struct PlanEvidence {
     pub strategy: bool,
     pub sizing: Option<crate::sizing::Sizing>,
 }
@@ -389,10 +389,6 @@ impl Resident {
             quota_waits: Default::default(),
         });
         Ok(())
-    }
-
-    pub fn plan_evidence(&self, run: &str) -> LedgerResult<&HashMap<String, PlanEvidence>> {
-        Ok(&self.driver(run)?.evidence)
     }
 
     fn driver(&self, run: &str) -> LedgerResult<&Driver> {

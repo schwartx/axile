@@ -6,11 +6,8 @@ from uuid import uuid4
 
 from axile.executor.execution_pump import ExecutionPump
 from axile.executor.feishu_notifications import notify_execution
-from axile.executor.models.execution_result import AlgorithmResult, ExecutionStatus, TargetSizingDecision
-from axile.executor.pricing import ConvertedPricing
-from axile.executor.session_closed import COMMON_SESSION_CLOSED, SESSION_CLOSED_MESSAGE
 from axile.executor.termination import ExecutionTerminated, ExecutionTerminationController
-from axile.server._native._trading import AccountAssets, ReportRow, StandardInput, StandardOutput
+from axile.server._native._trading import StandardInput, StandardOutput
 
 
 def execute(
@@ -46,7 +43,7 @@ def execute(
             freeze(standard_input, snapshot)
         if not owner._check_trading_time():
             owner.logger.info("非交易时段")
-            output = _closed_result(owner, standard_input)
+            output = owner.ledger.closed_output(standard_input, owner.channel_type, controller.elapsed_seconds())
         else:
             if not standard_input.account_config:
                 raise ValueError("账户配置不能为空")
@@ -58,13 +55,12 @@ def execute(
             else:
                 owner.ledger.initial_execution(owner.account_execution_id, standard_input.require_portfolio_positions)
             pump = ExecutionPump(owner, standard_input, snapshot=snapshot, clock=clock, virtual=virtual)
-            report = pump.run(
+            output = pump.run(
                 deadline=controller.deadline,
                 parallel=owner._max_parallel_symbol_workers(),
                 persist=bool(context.get("execution_id") and context.get("account_id") is not None),
             )
             owner.report_progress("settling")
-            output = _output(pump, report, controller.elapsed_seconds())
         if standalone:
             return notify_execution(owner, output)
         return output
@@ -82,76 +78,3 @@ def execute(
             owner.controller = None
             if cleanup:
                 owner._cleanup()
-
-
-def _closed_result(owner, standard_input: StandardInput) -> StandardOutput:
-    """创建休市跳过输出；有待核对的委托或仓位时返回受阻。"""
-    assert owner.controller is not None
-    empty_assets = AccountAssets.unavailable()
-    reason_code, error, retained, status = owner.ledger.closed_session(standard_input)
-    symbol_results = {
-        symbol: AlgorithmResult(
-            symbol=symbol,
-            status=ExecutionStatus.BLOCKED,
-            error="非交易时段，仍有未决委托",
-            reason_code=COMMON_SESSION_CLOSED,
-            orders=orders,
-        )
-        for symbol, orders in retained.items()
-    }
-
-    return StandardOutput(
-        account_assets=empty_assets,
-        memory={"message": SESSION_CLOSED_MESSAGE},
-        symbol_results=symbol_results,
-        outcome_reason=error or SESSION_CLOSED_MESSAGE,
-        status=ExecutionStatus(status),
-        error=error,
-        reason_code=reason_code,
-        execution_time=owner.controller.elapsed_seconds(),
-        channel_type=owner.channel_type,
-        inputs=standard_input,
-    )
-
-
-def _output(pump, report, elapsed):
-    rows, status, error, reason, (_, unavailable, empty_clear) = report
-    standard_input = pump.request
-    memory = {"message": "当前账户无持仓，无需清仓"} if empty_clear and not pump.snapshot.positions else {}
-    if unavailable:
-        pump.snapshot = AccountAssets.unavailable()
-    results = {row.symbol: project(pump, row, pump.snapshot) for row in rows}
-    return StandardOutput(
-        account_assets=pump.snapshot,
-        memory=memory,
-        symbol_results=results,
-        status=ExecutionStatus(status),
-        error=error,
-        reason_code=reason,
-        execution_time=elapsed,
-        channel_type=pump.owner.channel_type,
-        inputs=standard_input,
-        frozen_quotes=pump.reference_quotes,
-    )
-
-
-def project(pump, row: ReportRow, assets: AccountAssets | None, *, algorithm: str | None = None) -> AlgorithmResult:
-    """账本生成通用证据，渠道仅补充外部拒绝或汇率。"""
-    symbol = row.symbol
-    strategy = pump.strategies.get(symbol)
-    if algorithm is None:
-        if row.confirmation:
-            algorithm = "POSITION-CONFIRMATION"
-        elif strategy:
-            algorithm = strategy.name
-        else:
-            config = pump.request.get_symbol_algorithm(symbol)
-            algorithm = str(config.get("method") or pump.request.algorithm.get("method", "SINGLE-MAKER"))
-    tick = strategy.initial if strategy else pump.fallback_quotes.get(symbol)
-    result = row.project(algorithm, assets, tick, pump.memory.get(symbol, {}))
-    extra = pump.channel_evidence.get(symbol)
-    if isinstance(extra, TargetSizingDecision):
-        result.sizing = extra
-    elif isinstance(extra, ConvertedPricing) and result.sizing is not None:
-        extra.annotate(result.sizing)
-    return result

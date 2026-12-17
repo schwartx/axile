@@ -30,7 +30,6 @@ from axile.executor.market_data_validation import (
 from axile.executor.models.account_config import AccountConfig
 from axile.executor.models.cash_flow import ChannelCashFlow, IncomeEntry
 from axile.executor.models.execution_result import (
-    ExecutionStatus,
     TargetSizingDecision,
     TargetSizingStatus,
 )
@@ -856,14 +855,7 @@ class Executor:
                     or self.ledger.needs_recovery()
                 ):
                     raise ValueError("账户配置不能为空，请确保在初始化时传入account_config")
-                return StandardOutput(
-                    account_assets=assets,
-                    memory={"message": "当前账户无持仓，无需清仓"},
-                    symbol_results={},
-                    status=ExecutionStatus.NOOP,
-                    channel_type=self.channel_type,
-                    inputs=None,
-                )
+                return StandardOutput.empty_clear(assets, self.channel_type)
             request = clear_input(self.channel_type, self.account_config, current, previous, kwargs)
             return execute(self, request, cleanup=cleanup, freeze=freeze)
         finally:

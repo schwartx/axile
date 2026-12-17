@@ -10,26 +10,42 @@ type Quantities = (
     Option<f64>,
     Option<bool>,
 );
-pub type ResultRow<O = OrderRow, T = TradeRow> = (
+pub type ResultRow = (
     String,
     &'static str,
     Quantities,
     Option<(String, String)>,
-    Vec<O>,
-    Vec<T>,
+    Vec<OrderRow>,
+    Vec<TradeRow>,
 );
 
-pub type Summary<O = OrderRow, T = TradeRow> = (
-    Vec<ResultRow<O, T>>,
-    &'static str,
-    Option<String>,
-    Option<String>,
-    (Option<String>, bool, bool),
-);
+/// 自有快照。外部模型和渠道回调只在释放账本借用后构造。
+pub struct Summary {
+    pub rows: Vec<(
+        ResultRow,
+        crate::conclusion::Decision,
+        Option<crate::sizing::Sizing>,
+    )>,
+    pub status: &'static str,
+    pub error: Option<String>,
+    pub reason_code: Option<String>,
+    pub outcome_reason: Option<String>,
+    pub refresh_error: Option<String>,
+    pub unavailable: bool,
+    pub empty_clear: bool,
+}
 pub(super) use crate::conclusion::CLOSED;
 
 fn reason(row: &ResultRow) -> Option<&str> {
     row.3.as_ref().map(|r| r.0.as_str())
+}
+
+fn skipped(r: &ResultRow) -> bool {
+    crate::conclusion::normal_skip(
+        r.1,
+        reason(r) == Some(CLOSED),
+        !r.4.is_empty() || !r.5.is_empty(),
+    )
 }
 
 fn summarize(
@@ -77,13 +93,6 @@ fn summarize(
         }
     } else {
         Some(format!("{n} 个品种执行未成功"))
-    };
-    let skipped = |r: &ResultRow| {
-        crate::conclusion::normal_skip(
-            r.1,
-            reason(r) == Some(CLOSED),
-            !r.4.is_empty() || !r.5.is_empty(),
-        )
     };
     if let Some(err) = refresh {
         let independent = !rows.is_empty()
@@ -315,16 +324,44 @@ impl Resident {
         }
         let (status, error, code) = summarize(&rows, refresh);
         let empty_clear = d.clearing && rows.is_empty() && refresh.is_none();
-        Ok((
+        let outcome = crate::conclusion::outcome_from_status(status);
+        let skipped = if crate::conclusion::success(status) {
+            rows.iter().filter(|r| skipped(r)).count()
+        } else {
+            0
+        };
+        let outcome_reason = crate::conclusion::skip_message(skipped).or_else(|| {
+            rows.iter()
+                .filter(|r| crate::conclusion::outcome_from_status(r.1) == outcome)
+                .filter_map(|r| r.3.as_ref().map(|v| &v.1))
+                .find(|text| !text.is_empty())
+                .cloned()
+        });
+        let rows = rows
+            .into_iter()
+            .map(|row| {
+                let plan = d.evidence.get(&row.0);
+                let decision = crate::conclusion::decision(
+                    &row,
+                    plan.is_some_and(|p| p.strategy),
+                    plan.is_some(),
+                );
+                let sizing = plan
+                    .and_then(|p| p.sizing.as_ref())
+                    .filter(|s| s.mode != "delta")
+                    .cloned();
+                (row, decision, sizing)
+            })
+            .collect();
+        Ok(Summary {
             rows,
             status,
             error,
-            code,
-            (
-                refresh.map(|e| e.message.clone()),
-                unavailable.is_some(),
-                empty_clear,
-            ),
-        ))
+            reason_code: code,
+            outcome_reason,
+            refresh_error: refresh.map(|e| e.message.clone()),
+            unavailable: unavailable.is_some(),
+            empty_clear,
+        })
     }
 }

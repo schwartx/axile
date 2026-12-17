@@ -282,6 +282,7 @@ pub(super) struct PyAssets {
 }
 
 impl PyAssets {
+    pub(super) fn empty(&self) -> bool { self.positions.is_empty() }
     fn with_positions(&self, py: Python<'_>, positions: Vec<Py<PyPosition>>) -> Self {
         let mut next = Self {
             row: self.row.clone(),
@@ -493,7 +494,7 @@ snapshot! { PyAssets {
         Ok((slf,if degraded {issue} else {None}))
     }
     #[staticmethod]
-    fn unavailable(py: Python<'_>) -> PyResult<Self> {
+    pub(super) fn unavailable(py: Python<'_>) -> PyResult<Self> {
         let mut assets = Self::create(py, 0., 0., Vec::new(), "", "CNY")?;
         assets.row.5 = "unavailable".into();
         Ok(assets)

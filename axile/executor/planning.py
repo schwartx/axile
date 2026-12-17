@@ -49,21 +49,25 @@ def plan(pump, cmd: Any) -> tuple:
         else:
             spec = pump.owner.pricing(symbol, weight, pump.snapshot, quote, rule)
         session = sessions[symbol]
-        # 仅保留账本无法推导的渠道拒绝和原币汇率，重定价覆盖上一阶段。
-        if isinstance(spec, (TargetSizingDecision, ConvertedPricing)):
-            pump.channel_evidence[symbol] = spec
-        else:
-            pump.channel_evidence.pop(symbol, None)
+        active = session is None and isinstance(spec, Pricing)
+        config = (
+            pump.request.get_resolved_symbol_algorithm(symbol) if active else pump.request.get_symbol_algorithm(symbol)
+        )
+        name = str(config.get("method") or pump.request.algorithm.get("method", "SINGLE-MAKER"))
+        strategy = pump.strategies.get(symbol)
+        if strategy is None:
+            strategy = pump.strategies[symbol] = Strategy(name)
+        if active or (strategy.function is None and quote is not None):
+            strategy.initial = quote
+        strategy.pricing = spec if isinstance(spec, ConvertedPricing) else None
+        strategy.rejection = spec if isinstance(spec, TargetSizingDecision) else None
         if isinstance(spec, TargetSizingDecision):
             error = None
             if session is None:
                 error = pump.owner.market_data_error(quote, purpose="sizing") if quote else "缺少行情数据"
             errors.append((symbol, spec.reason_code, spec.sizing_mode, error, session))
         else:
-            commands.append(_strategy(pump, symbol, rule, quote, spec, session))
-    for symbol, quote in quotes.items():
-        if symbol not in pump.strategies:
-            pump.fallback_quotes[symbol] = quote
+            commands.append(_strategy(pump, symbol, rule, config.get("params"), spec, session))
     return answer(plans=commands, errors=errors)
 
 
@@ -71,7 +75,7 @@ def _strategy(
     pump,
     symbol: str,
     rule: TradeRule,
-    quote: PriceData | None,
+    params: Any,
     spec: Pricing,
     session: tuple[str, str] | None,
 ) -> tuple:
@@ -80,12 +84,8 @@ def _strategy(
     dual = model == OrderParamModel.POSITION_SIDE
     settings = pump.request.futures_close_policy
     protect = offset and _trading.futures_product(symbol) in settings.avoid_close_today
-    config = (
-        pump.request.get_resolved_symbol_algorithm(symbol)
-        if session is None
-        else pump.request.get_symbol_algorithm(symbol)
-    )
-    name = str(config.get("method") or pump.request.algorithm.get("method", "SINGLE-MAKER"))
+    strategy = pump.strategies[symbol]
+    name = strategy.name
     option = name == "CTP_OPTION_EXERCISE"
     tick = None
     limit = market = (None, None)
@@ -93,11 +93,10 @@ def _strategy(
     if session is None:
         if (session_context := pump.request.gm_session) is not None:
             rule["gm_session"] = session_context
-        pump.fallback_quotes.pop(symbol, None)
-        tick = pump.owner.get_tick_size(symbol)
-        pump.strategies[symbol] = Strategy(
-            name, resolve_algorithm(name, pump.owner.channel_type, model), config.get("params"), rule, tick, quote
-        )
+        tick = strategy.tick = pump.owner.get_tick_size(symbol)
+        strategy.function = resolve_algorithm(name, pump.owner.channel_type, model)
+        strategy.params = params
+        strategy.rules = rule
         if offset:
             policy = (pump.owner.futures_exchange(symbol), settings.overrides, settings.fallback)
             limit = pump.owner.get_order_volume_bounds(symbol, OrderType.LIMIT, rule)

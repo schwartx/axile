@@ -1,11 +1,10 @@
 //! 执行命令在同一进程内传递。只有实际需要该命令的 I/O 适配器才提取载荷。
-use super::facts::{PyOrder, PyTrade};
 use axile_accounting::engine::{
     self, Action, Cleanup, Command, Condition, Intent, Plan, Reply, Rules,
 };
 use axile_accounting::resident::Key;
 use axile_accounting::sizing::Sizing;
-use pyo3::types::{PyDict, PyList};
+use pyo3::types::PyDict;
 use pyo3::{exceptions::PyValueError, prelude::*};
 use std::collections::HashMap;
 
@@ -103,84 +102,6 @@ pub(super) fn sizing_model<'py>(
         .getattr("TargetSizingDecision")?
         .call((), Some(&fields))
 }
-
-#[pyclass(frozen, module = "axile.server._native._trading")]
-pub(super) struct ReportRow {
-    pub row: engine::ResultRow<Py<PyOrder>, Py<PyTrade>>,
-    pub sizing: Option<Sizing>,
-    pub decision: axile_accounting::conclusion::Decision,
-}
-
-#[pymethods]
-impl ReportRow {
-    #[getter]
-    fn symbol(&self) -> &str {
-        &self.row.0
-    }
-
-    #[getter]
-    fn confirmation(&self) -> bool {
-        self.decision.confirmation
-    }
-
-    // 账本归还借用后再构造公共模型，避免在读取账本期间进入 Python 回调。
-    #[pyo3(signature=(algorithm, assets, tick, memory))]
-    fn project<'py>(
-        &self,
-        py: Python<'py>,
-        algorithm: &str,
-        assets: &Bound<'py, PyAny>,
-        tick: &Bound<'py, PyAny>,
-        memory: &Bound<'py, PyDict>,
-    ) -> PyResult<Bound<'py, PyAny>> {
-        let model = py.import("axile.executor.models.execution_result")?;
-        let (
-            symbol,
-            state,
-            (start, target, final_volume, expected, confirmed),
-            issue,
-            orders,
-            trades,
-        ) = &self.row;
-        let fields = PyDict::new(py);
-        fields.set_item(
-            "status",
-            model.getattr("ExecutionStatus")?.call1((*state,))?,
-        )?;
-        fields.set_item("start_volume", start)?;
-        fields.set_item("target_volume", target)?;
-        fields.set_item("final_volume", final_volume)?;
-        fields.set_item("expected_volume", expected)?;
-        fields.set_item("position_confirmed", confirmed)?;
-        fields.set_item("reason_code", issue.as_ref().map(|v| &v.0))?;
-        fields.set_item("outcome_reason", issue.as_ref().map(|v| &v.1))?;
-        fields.set_item("orders", PyList::new(py, orders)?)?;
-        fields.set_item("trades", PyList::new(py, trades)?)?;
-        if let Some(family) = self.decision.family {
-            fields.set_item(
-                "reason_family",
-                model.getattr("ExecutionReasonFamily")?.call1((family,))?,
-            )?;
-        }
-        fields.set_item("symbol", symbol)?;
-        fields.set_item("algorithm", algorithm)?;
-        fields.set_item("error", &self.decision.error)?;
-        if let Some(sizing) = &self.sizing {
-            fields.set_item("sizing", sizing_model(py, symbol, sizing)?)?;
-        }
-        fields.set_item("account_assets", assets)?;
-        fields.set_item("first_tick", tick)?;
-        fields.set_item("memory", memory)?;
-        model.getattr("AlgorithmResult")?.call((), Some(&fields))
-    }
-}
-pub(super) type Report = (
-    Vec<ReportRow>,
-    &'static str,
-    Option<String>,
-    Option<String>,
-    (Option<String>, bool, bool),
-);
 
 type BrokerSubmission = (
     bool,

@@ -11,7 +11,6 @@ from axile.executor.algorithms.exceptions import execution_error_message
 from axile.executor.constants.trading import OrderDirection, OrderType
 from axile.executor.market_data_validation import MarketDataPurpose, MarketDataUnavailableError
 from axile.executor.order_submission_context import order_submission_context
-from axile.executor.pricing import ConvertedPricing
 from axile.executor.termination import ExecutionTerminated
 from axile.executor.termination_cleanup import termination_cleanup_scope
 from axile.server._native._trading import AccountAssets, PriceData
@@ -149,7 +148,7 @@ def _submit(pump, cmd: Any) -> str:
         _authorize(pump, cmd)
         validate_quote(pump.owner, symbol, quote, purpose)
 
-    if isinstance(pricing := pump.channel_evidence.get(symbol), ConvertedPricing):
+    if (pricing := pump.strategies[symbol].pricing) is not None:
         kwargs["_conversion"] = pricing.conversion
     context = (
         {}
@@ -212,7 +211,7 @@ def _exercise(pump, cmd: Any) -> tuple:
     if record is None:
         return answer()
     state = record.status.value
-    pump.memory[cmd.symbol]["option_action"] = dict(order_ref=record.order_ref, final_status=state)
+    pump.strategies[cmd.symbol].memory["option_action"] = dict(order_ref=record.order_ref, final_status=state)
     return answer(order_id=record.order_ref, status=state)
 
 

@@ -451,7 +451,7 @@ snapshot! { PyInput {} [channel_type,account_config,curr_target,target_mode,last
             .unbind())
     }
     #[getter]
-    fn algorithm(&self, py: Python<'_>) -> PyResult<Py<PyDict>> {
+    pub(super) fn algorithm(&self, py: Python<'_>) -> PyResult<Py<PyDict>> {
         copy_fields(py, Some(self.algorithm.bind(py)))
     }
     #[getter]
@@ -486,7 +486,7 @@ snapshot! { PyInput {} [channel_type,account_config,curr_target,target_mode,last
     ) -> PyResult<bool> {
         matches_symbol_control(py,&self.channel_type,symbol,codes)
     }
-    fn get_symbol_algorithm(&self, py: Python<'_>, symbol: &str) -> PyResult<Py<PyDict>> {
+    pub(super) fn get_symbol_algorithm(&self, py: Python<'_>, symbol: &str) -> PyResult<Py<PyDict>> {
         if let Some(config) = self.symbol_algorithms.bind(py).get_item(symbol)? {
             return copy_fields(py, Some(config.cast::<PyDict>()?));
         }

@@ -8,7 +8,10 @@ use super::{
     request::PyInput,
 };
 use axile_accounting::conclusion::{self, Evidence, CLOSED};
-use pyo3::{prelude::*, types::PyDict};
+use pyo3::{
+    prelude::*,
+    types::{PyDict, PyList},
+};
 use std::collections::HashMap;
 
 #[pyfunction]
@@ -124,6 +127,215 @@ pub(super) struct PyOutput {
     worker_error: Option<Py<PyDict>>,
 }
 
+const EMPTY_CLEAR: &str = "当前账户无持仓，无需清仓";
+
+impl PyOutput {
+    // 正式执行已有完整结论，不再从 Python 模型反查状态和成交。
+    fn native(
+        py: Python<'_>,
+        state: &str,
+        account_assets: Py<PyAssets>,
+        channel_type: String,
+        inputs: Option<Py<PyInput>>,
+        execution_time: f64,
+    ) -> PyResult<Self> {
+        let model = py.import("axile.executor.models.execution_result")?;
+        Ok(Self {
+            account_assets,
+            channel_type,
+            inputs,
+            execution_time,
+            memory: PyDict::new(py).unbind(),
+            symbol_results: PyDict::new(py).unbind(),
+            status: model.getattr("ExecutionStatus")?.call1((state,))?.unbind(),
+            outcome: model
+                .getattr("ExecutionOutcome")?
+                .call1((execution_outcome(state, false)?,))?
+                .unbind(),
+            success: conclusion::success(state),
+            error: None,
+            reason_code: None,
+            outcome_reason: None,
+            replay_reference_quotes: None,
+            server_notification_context: None,
+            worker_error: None,
+        })
+    }
+
+    pub(super) fn closed(
+        py: Python<'_>,
+        (code, issue, rows): axile_accounting::resident::ClosedSession,
+        input: Py<PyInput>,
+        channel: String,
+        elapsed: f64,
+    ) -> PyResult<Self> {
+        let state = if issue.is_some() { "BLOCKED" } else { "NOOP" };
+        let mut out = Self::native(
+            py,
+            state,
+            Py::new(py, PyAssets::unavailable(py)?)?,
+            channel,
+            Some(input),
+            elapsed,
+        )?;
+        out.memory
+            .bind(py)
+            .set_item("message", conclusion::CLOSED_MESSAGE)?;
+        out.reason_code = Some(code.into());
+        out.error = issue.map(str::to_owned);
+        out.outcome_reason = Some(issue.unwrap_or(conclusion::CLOSED_MESSAGE).into());
+        let mut groups = HashMap::<String, Vec<PyOrder>>::new();
+        for (row, execution) in rows {
+            let orders = groups.entry(row.0 .0.clone()).or_default();
+            let mut order = PyOrder::from(row);
+            order.execution_id = execution;
+            orders.push(order);
+        }
+        let model = py.import("axile.executor.models.execution_result")?;
+        for (symbol, orders) in groups {
+            let fields = PyDict::new(py);
+            fields.set_item("symbol", &symbol)?;
+            fields.set_item("orders", orders)?;
+            fields.set_item(
+                "status",
+                model.getattr("ExecutionStatus")?.getattr("BLOCKED")?,
+            )?;
+            fields.set_item("reason_code", CLOSED)?;
+            fields.set_item("error", "非交易时段，仍有未决委托")?;
+            out.symbol_results.bind(py).set_item(
+                symbol,
+                model.getattr("AlgorithmResult")?.call((), Some(&fields))?,
+            )?;
+        }
+        Ok(out)
+    }
+
+    pub(super) fn from_execution(
+        summary: axile_accounting::engine::Summary,
+        channel: String,
+        elapsed: f64,
+        strategies: &Bound<'_, PyDict>,
+        references: &Bound<'_, PyDict>,
+        assets: Py<PyAssets>,
+        inputs: Option<Py<PyInput>>,
+    ) -> PyResult<Self> {
+        let py = strategies.py();
+        let empty = summary.empty_clear && assets.get().empty();
+        let assets = if summary.unavailable {
+            Py::new(py, PyAssets::unavailable(py)?)?
+        } else {
+            assets
+        };
+        let mut out = Self::native(py, summary.status, assets, channel, inputs, elapsed)?;
+        out.error = summary.error;
+        out.reason_code = summary.reason_code;
+        out.outcome_reason = summary.outcome_reason;
+        if empty {
+            out.memory.bind(py).set_item("message", EMPTY_CLEAR)?;
+        }
+        let model = py.import("axile.executor.models.execution_result")?;
+        let results = out.symbol_results.bind(py);
+        let mut quotes: HashMap<String, Py<PyPrice>> = references.extract()?;
+        for (row, decision, sizing) in summary.rows {
+            let (
+                symbol,
+                state,
+                (start, target, final_volume, expected, confirmed),
+                issue,
+                orders,
+                trades,
+            ) = row;
+            let fields = PyDict::new(py);
+            fields.set_item("symbol", &symbol)?;
+            fields.set_item("status", model.getattr("ExecutionStatus")?.call1((state,))?)?;
+            fields.set_item("start_volume", start)?;
+            fields.set_item("target_volume", target)?;
+            fields.set_item("final_volume", final_volume)?;
+            fields.set_item("expected_volume", expected)?;
+            fields.set_item("position_confirmed", confirmed)?;
+            fields.set_item("reason_code", issue.as_ref().map(|v| &v.0))?;
+            fields.set_item("outcome_reason", issue.as_ref().map(|v| &v.1))?;
+            fields.set_item(
+                "orders",
+                PyList::new(py, orders.into_iter().map(PyOrder::from))?,
+            )?;
+            fields.set_item(
+                "trades",
+                PyList::new(py, trades.into_iter().map(PyTrade::from))?,
+            )?;
+            fields.set_item("error", decision.error)?;
+            fields.set_item("account_assets", &out.account_assets)?;
+            if let Some(family) = decision.family {
+                fields.set_item(
+                    "reason_family",
+                    model.getattr("ExecutionReasonFamily")?.call1((family,))?,
+                )?;
+            }
+            let strategy = strategies.get_item(&symbol)?;
+            if decision.confirmation && out.inputs.is_some() {
+                fields.set_item("algorithm", "POSITION-CONFIRMATION")?;
+            } else if let Some(s) = &strategy {
+                fields.set_item("algorithm", s.getattr("name")?)?;
+            } else if let Some(input) = &out.inputs {
+                let config = input.get().get_symbol_algorithm(py, &symbol)?;
+                let method = match config.bind(py).get_item("method")? {
+                    Some(m) if m.is_truthy()? => Some(m),
+                    _ => input.get().algorithm(py)?.bind(py).get_item("method")?,
+                };
+                if let Some(method) = method {
+                    fields.set_item("algorithm", method.str()?)?;
+                } else {
+                    fields.set_item("algorithm", "SINGLE-MAKER")?;
+                }
+            }
+            if let Some(s) = strategy {
+                let tick = s.getattr("initial")?;
+                if !quotes.is_empty()
+                    && !tick.is_none()
+                    && tick.extract::<Py<PyPrice>>()?.get().book_valid()
+                {
+                    quotes.remove(&symbol);
+                }
+                fields.set_item("first_tick", tick)?;
+                fields.set_item("memory", s.getattr("memory")?)?;
+                let rejected = s.getattr("rejection")?;
+                if !rejected.is_none() {
+                    fields.set_item("sizing", rejected)?;
+                } else if let Some(size) = sizing.as_ref() {
+                    let sizing = super::engine::sizing_model(py, &symbol, size)?;
+                    let pricing = s.getattr("pricing")?;
+                    if !pricing.is_none() {
+                        pricing.call_method1("annotate", (&sizing,))?;
+                    }
+                    fields.set_item("sizing", sizing)?;
+                }
+            }
+            results.set_item(
+                symbol,
+                model.getattr("AlgorithmResult")?.call((), Some(&fields))?,
+            )?;
+        }
+        out.symbol_results = copy_fields(py, Some(results))?;
+        // 回放只补没有有效首档的品种。
+        for (symbol, quote) in quotes {
+            let q = quote.get();
+            let price = q.reference_price();
+            if price != 0. {
+                out.replay_reference_quotes
+                    .get_or_insert_with(HashMap::new)
+                    .insert(
+                        symbol,
+                        ReferenceQuote {
+                            price,
+                            timestamp: q.timestamp,
+                        },
+                    );
+            }
+        }
+        Ok(out)
+    }
+}
+
 impl PyOutput {
     fn select<'py>(&self, py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyDict>> {
         let selected = PyDict::new(py);
@@ -150,10 +362,17 @@ impl PyOutput {
 
 snapshot! { PyOutput {} [account_assets,memory,inputs,symbol_results,status,error,reason_code,outcome,outcome_reason,execution_time,channel_type,success,
     replay_reference_quotes, server_notification_context, worker_error]
+    #[staticmethod]
+    fn empty_clear(py: Python<'_>, assets: Py<PyAssets>, channel: String) -> PyResult<Self> {
+        let output = Self::native(py, "NOOP", assets, channel, None, 0.)?;
+        output.memory.bind(py).set_item("message", EMPTY_CLEAR)?;
+        Ok(output)
+    }
+
     #[new]
     #[allow(clippy::too_many_arguments)]
     #[pyo3(signature=(*,account_assets,status,channel_type,memory=None,inputs=None,symbol_results=None,error=None,reason_code=None,outcome=None,outcome_reason=None,execution_time=0.,success=true,
-        replay_reference_quotes=None, server_notification_context=None, worker_error=None, frozen_quotes=None))]
+        replay_reference_quotes=None, server_notification_context=None, worker_error=None))]
     fn new(
         py: Python<'_>,
         account_assets: Py<PyAssets>,
@@ -168,10 +387,9 @@ snapshot! { PyOutput {} [account_assets,memory,inputs,symbol_results,status,erro
         mut outcome_reason: Option<String>,
         execution_time: f64,
         success: bool,
-        mut replay_reference_quotes: Option<HashMap<String, ReferenceQuote>>,
+        replay_reference_quotes: Option<HashMap<String, ReferenceQuote>>,
         server_notification_context: Option<&Bound<'_, PyDict>>,
         worker_error: Option<&Bound<'_, PyDict>>,
-        frozen_quotes: Option<HashMap<String,Py<PyPrice>>>,
     ) -> PyResult<Self> {
         // 传输中的 success 只作展示，恢复时以实际状态为准。
         let _ = success;
@@ -184,17 +402,6 @@ snapshot! { PyOutput {} [account_assets,memory,inputs,symbol_results,status,erro
             None => model.getattr("ExecutionOutcome")?.call1((execution_outcome(&state,false)?,))?,
         };
         let symbol_results = copy_fields(py, symbol_results)?;
-        // 回放只补没有有效首档的品种，不能用缓存放宽实盘准入。
-        for (symbol,quote) in frozen_quotes.into_iter().flatten(){
-            let q=quote.get();
-            let price=q.reference_price();
-            if price==0. {continue;}
-            if let Some(result)=symbol_results.bind(py).get_item(&symbol)? {
-                let tick=result.getattr("first_tick")?.extract::<Option<Py<PyPrice>>>()?;
-                if tick.is_some_and(|t|t.get().book_valid()){continue;}
-            }
-            replay_reference_quotes.get_or_insert_with(HashMap::new).insert(symbol,ReferenceQuote{price,timestamp:q.timestamp});
-        }
         let mut skipped = 0;
         let mut codes = std::collections::HashSet::<Option<String>>::new();
         let mut traded = false;
@@ -218,8 +425,8 @@ snapshot! { PyOutput {} [account_assets,memory,inputs,symbol_results,status,erro
                     .filter(|s| !s.is_empty());
             }
         }
-        if skipped > 0 {
-            outcome_reason = Some(format!("{skipped} 个品种休市，已跳过"));
+        if let Some(message) = conclusion::skip_message(skipped) {
+            outcome_reason = Some(message);
             reason_code.get_or_insert_with(||CLOSED.to_owned());
         } else if reason_code.is_none() && status.eq("BLOCKED")? && codes.len() == 1 {
             reason_code = codes

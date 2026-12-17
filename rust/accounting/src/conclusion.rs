@@ -20,6 +20,10 @@ pub fn normal_skip(status: &str, closed: bool, traded: bool) -> bool {
     status == "NOOP" && closed && !traded
 }
 
+pub fn skip_message(count: usize) -> Option<String> {
+    (count > 0).then(|| format!("{count} 个品种休市，已跳过"))
+}
+
 pub struct Evidence {
     pub status: String,
     pub closed: bool,
@@ -75,11 +79,7 @@ pub struct Decision {
     pub confirmation: bool,
 }
 
-pub fn decision<O, T>(
-    row: &crate::engine::ResultRow<O, T>,
-    strategy: bool,
-    has_sizing: bool,
-) -> Decision {
+pub fn decision(row: &crate::engine::ResultRow, strategy: bool, has_sizing: bool) -> Decision {
     let code = row
         .3
         .as_ref()

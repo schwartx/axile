@@ -7,7 +7,7 @@ import threading
 import traceback
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from axile.executor.algorithms.core.base import AlgorithmFunc
@@ -16,11 +16,13 @@ from axile.executor.algorithms.exceptions import execution_error_message
 from axile.executor.algorithms.utils.clock import get_default_clock
 from axile.executor.commands import perform, validate_quote
 from axile.executor.market_data_validation import MarketDataUnavailableError
+from axile.executor.models.execution_result import TargetSizingDecision
 from axile.executor.order_cancellation import CancelNotAllowedError
+from axile.executor.pricing import ConvertedPricing
 from axile.executor.quota import AccountControlBlockedError, Quota, account_control_scope, control_command
 from axile.executor.termination import ExecutionTerminated
 from axile.server._native import _trading
-from axile.server._native._trading import PriceData
+from axile.server._native._trading import PriceData, StandardOutput
 
 type Failure = tuple[str, str, bool, float | None]
 
@@ -47,11 +49,14 @@ class Strategy:
     """策略配置与外部行情。目标量和执行状态保存在账本。"""
 
     name: str
-    function: AlgorithmFunc
-    params: Any
-    rules: dict[str, Any]
-    tick: float | None
-    initial: PriceData | None
+    function: AlgorithmFunc | None = None
+    params: Any = None
+    rules: dict[str, Any] = field(default_factory=dict)
+    tick: float | None = None
+    initial: PriceData | None = None
+    memory: dict[str, Any] = field(default_factory=dict)
+    rejection: TargetSizingDecision | None = None
+    pricing: ConvertedPricing | None = None
 
 
 class Feed:
@@ -164,12 +169,9 @@ class ExecutionPump:
         if not self.execution_id:
             raise RuntimeError("当前执行未绑定账户")
         self.snapshot = snapshot
-        self.fallback_quotes = {}
         self.reference_quotes = {}
-        self.channel_evidence = {}
         self.strategies: dict[str, Strategy] = {}
         self.feeds: dict[int, Feed] = {}
-        self.memory = {}
         self._waiting: dict[int, tuple[int, asyncio.Future[tuple]]] = {}
         self._tasks: dict[asyncio.Task, Any] = {}
         self._event = asyncio.Event()
@@ -216,7 +218,8 @@ class ExecutionPump:
         try:
             if not self.virtual:
                 feed.observe_quotes()
-            ctx = AlgorithmContext(self, feed, strategy.params, self.memory.setdefault(cmd.symbol, {}))
+            ctx = AlgorithmContext(self, feed, strategy.params, strategy.memory)
+            assert strategy.function is not None
             await strategy.function(ctx)
         except asyncio.CancelledError:
             if not self._active:
@@ -321,7 +324,7 @@ class ExecutionPump:
         if not self.delta:
             self.control.wake()
 
-    def run(self, *, deadline, persist, parallel=1) -> tuple:
+    def run(self, *, deadline, persist, parallel=1) -> StandardOutput:
         """用同一额度会话启动账本并运行策略，独立执行时创建临时会话。"""
         self.control = self.owner.get_control_session() or Quota.standalone(self.owner, self.execution_id, self.clock)
         with account_control_scope(self.owner, self.control):
@@ -334,14 +337,25 @@ class ExecutionPump:
                 self.control.instance_id,
             )
             try:
-                return asyncio.run(self._dispatch())
+                asyncio.run(self._dispatch())
             except ExecutionTerminated as exc:
                 # 保留撤单证据，释放已退出的策略任务和行情引用。
                 traceback.clear_frames(exc.__traceback__)
                 raise
 
-    async def _dispatch(self) -> tuple:
-        """消费账本命令和完成通知，直至收到最终报告。"""
+        return self.book.finish_execution(
+            self.execution_id,
+            self.owner.channel_type,
+            self.clock.monotonic() if self.delta else self.owner.controller.elapsed_seconds(),
+            self.strategies,
+            self.reference_quotes,
+            self.snapshot,
+            None if self.delta else self.request,
+            self.owner.get_account_assets if self.delta else None,
+        )
+
+    async def _dispatch(self) -> None:
+        """消费账本命令和完成通知，直至账本完成执行。"""
         self._thread = threading.get_ident()
         self._loop = asyncio.get_running_loop()
         self.owner.account_orders.on_change = self.signal
@@ -371,7 +385,7 @@ class ExecutionPump:
                     self._tasks[task] = cmd
                     task.add_done_callback(self._finished)
                 if done:
-                    return self.book.engine_results(self.execution_id)
+                    return
                 await self._wait(wake)
         finally:
             with self._posting:
