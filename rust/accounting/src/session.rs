@@ -80,10 +80,13 @@ impl Execution {
     }
 }
 
-#[derive(PartialEq)]
 pub struct OrderMetadata {
-    pub data: String,
     pub execution_id: Option<String>,
+    pub intent_id: Option<String>,
+    pub parent_order_id: Option<String>,
+    pub position_side: Option<String>,
+    // 绑定层保存事件上下文快照。账本只使用上面的归属字段。
+    pub context: crate::channels::Payload,
 }
 
 #[derive(Default)]
@@ -108,7 +111,7 @@ impl Session {
         &mut self,
         key: Key,
         filled: f64,
-    ) -> Option<(Option<String>, Option<String>)> {
+    ) -> Option<(Option<String>, Option<&OrderMetadata>)> {
         let run = &mut self.execution;
         let metadata = self.metadata.get(&key);
         // 用户流可早于发送回执。先入账，待委托与执行意图关联后再领取这次终态审计。
@@ -122,7 +125,7 @@ impl Session {
             .entry(key)
             .or_default()
             .claim(filled)
-            .then(|| (run.id.clone(), metadata.map(|m| m.data.clone())))
+            .then(|| (run.id.clone(), metadata))
     }
 
     pub fn new(version: u64, error: Option<String>) -> Self {

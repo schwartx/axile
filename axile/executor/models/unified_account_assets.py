@@ -4,7 +4,6 @@
 定义执行器内部通用的账户资产快照结构与单品种持仓结构。
 """
 
-import math
 from dataclasses import dataclass, field
 from datetime import UTC
 from enum import Enum
@@ -51,11 +50,6 @@ def _get_now_iso() -> str:
 ExtraData = dict[str, Any]
 
 
-def position_day_fields(side: str, volume: float, today: float | None) -> ExtraData:
-    """昨仓只计当前剩余量，今仓未知时保留未知。"""
-    return {f"{side}_td": today, f"{side}_yd": None if today is None else volume - today}
-
-
 def closeable_volume(volume: float, frozen: float) -> float:
     """扣除已冻结的平仓量。"""
     return max(0.0, volume - frozen)
@@ -67,6 +61,39 @@ class PositionDirection(str, Enum):
     LONG = "多头"
     SHORT = "空头"
     NET = "净"
+
+
+@dataclass(frozen=True)
+class PositionFee:
+    """按交易日、交易所和套保标志保留柜台成交量额及费用，包括已清仓分项。"""
+
+    symbol: str
+    direction: str
+    volume_multiple: float | None
+    trading_day: str | None = None
+    exchange_id: str | None = None
+    hedge_flag: str | None = None
+    volume: float | None = None
+    position_cost: float | None = None
+    position_profit: float | None = None
+    commission: float | None = None
+    open_volume: float | None = None
+    open_amount: float | None = None
+    close_volume: float | None = None
+    close_amount: float | None = None
+
+    def ledger_row(self) -> tuple:
+        return (
+            (self.symbol, self.direction, self.volume_multiple),
+            (self.trading_day, self.exchange_id, self.hedge_flag),
+            (self.volume, self.position_cost, self.position_profit, self.commission),
+            (self.open_volume, self.open_amount, self.close_volume, self.close_amount),
+        )
+
+    @classmethod
+    def from_row(cls, row: tuple) -> "PositionFee":
+        identity, venue, costs, turnover = row
+        return cls(*identity, *venue, *costs, *turnover)
 
 
 @dataclass(kw_only=True)
@@ -95,22 +122,37 @@ class Position:
     direction: Annotated[PositionDirection, Meta(description="持仓方向")]
     avg_price: Annotated[float | None, Meta(description="成本价")] = field(default=None)
 
-    # 渠道特有数据
-    extra: Annotated[ExtraData, Meta(description="渠道特有数据，包含原始数据和渠道特定字段")] = field(
-        default_factory=lambda: {}
-    )
+    isolated: float | None = None
+    today_volume: float | None = None
+    frozen: float | None = None
+    position_cost: float | None = None
+    previous_settlement_price: float | None = None
+    position_profit: float | None = None
+    volume_multiple: float | None = None
+    last_price: float | None = None
+    trading_day: str = ""
+    exchange_id: str = ""
+    native_symbol: str = ""
+    quote_asset: str | None = None
+    fee_rows: list[PositionFee] = field(default_factory=list)
+    combination_origin: str | None = None
+    valuation_reason: str | None = None
+    valuation_source: str | None = None
+    valuation_reference: bool = False
+    quote_trading_day: str | None = None
+    quote_timestamp: int | None = None
+    quote_update_time: str | None = None
+    extra: ExtraData = field(default_factory=dict)
 
-    def ledger_row(self, *, price: float | None, unit: float | None, day: str | None = None) -> tuple:
-        """传递柜台给出的今仓、成本和昨结，不用均价猜测缺失值。"""
-        long = self.direction == PositionDirection.LONG
-        attrs = self.extra["position_attributes"]
-        return price, (
-            self.extra.get("long_td" if long else "short_td", attrs.get("today_volume")),
-            attrs.get("position_cost"),
-            attrs.get("previous_settlement_price") or None,
-            attrs.get("position_profit"),
-            unit,
-            day is not None and (attrs.get("trading_day") or day) != day,
+    def ledger_row(self, *, day: str | None = None) -> tuple:
+        """今仓、成本与昨结直接取渠道归一化后的观测。"""
+        return (
+            self.today_volume,
+            self.position_cost,
+            self.previous_settlement_price or None,
+            self.position_profit,
+            self.volume_multiple,
+            bool(day and self.trading_day and day != self.trading_day),
         )
 
     @override
@@ -159,10 +201,17 @@ class UnifiedAccountAssets:
         ),
     ] = field(default="real")
 
-    # === 渠道特有数据 ===
-    extra: Annotated[ExtraData, Meta(description="渠道特有数据，包含原始账户数据和渠道特定字段")] = field(
-        default_factory=lambda: {}
-    )
+    channel_type: str = ""
+    trading_day: str = ""
+    commission: float | None = None
+    commission_currency: str | None = None
+    closed_position_fees: list[PositionFee] = field(default_factory=list)
+    cash_balance: tuple[float | None, float | None] | None = None
+    asset_indices: dict[str, ExtraData] = field(default_factory=dict)
+    index_generation: int | None = None
+    contract_state: dict[str, Any] | None = None
+    positions_known: bool = True
+    extra: ExtraData = field(default_factory=dict)
 
     @classmethod
     def unavailable(cls) -> "UnifiedAccountAssets":
@@ -201,7 +250,7 @@ class UnifiedAccountAssets:
             字段不完整时返回 ``False``。其他渠道保留可用资金加持仓市值的校验。
             本方法仅提供诊断，不重算或覆盖原生权益。
         """
-        if self.extra.get("channel_type") == TradeChannel("gm"):
+        if self.channel_type == "gm":
             return self._validate_gm_cash_balance()
         if self.market_value is None:
             return False
@@ -211,23 +260,13 @@ class UnifiedAccountAssets:
 
     def _validate_gm_cash_balance(self) -> bool:
         """使用同一次 GM 股票资金查询的字段诊断余额关系。"""
-        cash = self.extra.get("gm_cash")
-        if self.extra.get("total_asset_source") != "gm.cash.nav" or not isinstance(cash, dict):
+        if self.cash_balance is None:
             return False
-        values: list[float] = []
-        for name in ("nav", "available", "order_frozen", "market_value"):
-            value = cash.get(name)
-            if isinstance(value, bool) or not isinstance(value, int | float):
-                return False
-            number = float(value)
-            if not math.isfinite(number):
-                return False
-            values.append(number)
-        nav, available, frozen, market_value = values
+        frozen, market_value = self.cash_balance
         return (
-            abs(self.total_asset - nav) <= 0.01
-            and abs(self.available_cash - available) <= 0.01
-            and abs(nav - (available + frozen + market_value)) <= 0.01
+            frozen is not None
+            and market_value is not None
+            and abs(self.total_asset - (self.available_cash + frozen + market_value)) <= 0.01
         )
 
     def update_curr_target(
@@ -292,12 +331,6 @@ class UnifiedAccountAssets:
                 if isinstance(pos_copy.get("available_volume"), int):
                     pos_copy["available_volume"] = float(pos_copy["available_volume"])
 
-                # 添加渠道类型标识到extra字段
-                if "extra" not in pos_copy:
-                    pos_copy["extra"] = {}
-                if isinstance(pos_copy["extra"], dict):
-                    pos_copy["extra"]["channel_type"] = channel_type
-
                 # 使用安全的参数创建Position实例
                 positions.append(
                     Position(
@@ -323,7 +356,7 @@ class UnifiedAccountAssets:
             ),
             positions=positions,
             currency=currency,
-            extra={"channel_type": channel_type},
+            channel_type=channel_type,
         )
 
 

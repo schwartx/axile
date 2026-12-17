@@ -95,15 +95,11 @@ pub(crate) fn sign(long: bool) -> i8 {
     }
 }
 
-fn snapshot(basis: &BasisRow, rows: Vec<SnapshotRow>) -> LedgerResult<AccountLedger> {
-    if rows.len() != basis.1.len() {
-        return Err(invalid("柜台持仓与持仓明细数量不一致"));
-    }
-    let mut book = AccountLedger::new(basis.0 .0, Vec::with_capacity(rows.len()));
-    for (detail, (today, cost, previous_settlement, profit, unit, expired)) in
-        basis.1.iter().zip(rows)
-    {
-        let (ref symbol, long, qty, available, _, _, _, price, _) = *detail;
+fn snapshot(basis: &BasisRow) -> LedgerResult<AccountLedger> {
+    let mut book = AccountLedger::new(basis.0 .0, Vec::with_capacity(basis.1.len()));
+    for detail in &basis.1 {
+        let (ref symbol, long, qty, available, _, _, _, price, ..) = *detail;
+        let (today, cost, previous_settlement, profit, unit, expired) = detail.9 .0;
         if qty == 0. {
             continue;
         }
@@ -461,7 +457,6 @@ impl Resident {
         basis: BasisRow,
         degraded: bool,
         (execution, revision): (Option<String>, Option<u64>),
-        rows: Vec<SnapshotRow>,
         fills: Option<Vec<crate::channels::FillInput>>,
         ctp: Option<CtpSnapshot<'_>>,
     ) -> LedgerResult<bool> {
@@ -471,7 +466,7 @@ impl Resident {
         if revision.is_some_and(|r| r != self.account.revision) {
             return Ok(false);
         }
-        let book = snapshot(&basis, rows)?;
+        let book = snapshot(&basis)?;
         let totals = ctp.as_ref().and_then(|(totals, ..)| *totals);
         let confirmed = match (totals, fills) {
             (Some(t), Some(rows)) => match t.match_trades(rows) {
@@ -582,6 +577,7 @@ impl Resident {
         &mut self,
         revision: u64,
         cash: (f64, f64),
+        update: crate::assets::CashUpdate,
     ) -> LedgerResult<Option<AssetView<'_>>> {
         if revision != self.account.revision {
             return Ok(None);
@@ -591,12 +587,9 @@ impl Resident {
             return Err(runtime("账户持仓与成交尚未核清，禁止按旧快照执行"));
         }
         self.set_cash(cash)?;
-        if let Some(basis) = self
-            .session
-            .basis
-            .as_mut()
-            .filter(|b| b.revision == revision)
-        {
+        let basis = self.session.basis.as_mut().unwrap();
+        basis.update_cash(update);
+        if basis.revision == revision {
             basis.revision = self.account.revision;
         }
         self.read_assets(None, None).map(Some)
@@ -701,9 +694,9 @@ impl Resident {
         Ok((interrupted, accepted))
     }
 
-    pub fn remember_metadata(&mut self, key: Key, data: String, execution_id: Option<String>) {
-        let metadata = OrderMetadata { data, execution_id };
-        if self.session.metadata.get(&key) != Some(&metadata) {
+    pub fn remember_metadata(&mut self, key: Key, metadata: OrderMetadata) {
+        if self.session.metadata.get(&key).map(|m| &m.execution_id) != Some(&metadata.execution_id)
+        {
             self.session.version += 1;
         }
         self.session.metadata.put(key, metadata, 4096);
@@ -724,12 +717,11 @@ impl Resident {
         })
     }
 
-    pub fn metadata(&self, id: String, symbol: Option<String>) -> Option<String> {
-        let entry = match symbol {
+    pub fn metadata(&self, id: String, symbol: Option<String>) -> Option<&OrderMetadata> {
+        match symbol {
             Some(symbol) => self.order_metadata(&(symbol, id)),
             None => self.unique_metadata(&id).map(|(_, data)| data),
-        };
-        entry.map(|m| m.data.clone())
+        }
     }
 
     pub fn activity_symbols(&self) -> Vec<String> {

@@ -167,7 +167,12 @@ fn read_snapshot(
         let direction = r.get::<_, Option<String>>(1)?.unwrap_or_default();
         let p: Value = serde_json::from_str(&r.get::<_, Option<String>>(2)?.unwrap_or_default())
             .unwrap_or_default();
-        let Some(native) = p["native_positions"].as_array().filter(|v| !v.is_empty()) else {
+        let Some(native) = p
+            .get("fee_rows")
+            .unwrap_or(&p["native_positions"])
+            .as_array()
+            .filter(|v| !v.is_empty())
+        else {
             s.complete = false;
             continue;
         };

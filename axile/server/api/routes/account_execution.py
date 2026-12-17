@@ -118,7 +118,7 @@ async def account_rebalance_plan(account_id: int) -> dict[str, Any]:
     is_signal = account.trade_channel == SIGNAL_CHANNEL
     if (
         not isinstance(positions, list)
-        or (is_signal and not (assets.get("extra") or {}).get("positions_known"))
+        or (is_signal and not assets.get("positions_known"))
         or (
             not is_signal
             and mode == "weight"

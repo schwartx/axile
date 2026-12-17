@@ -11,10 +11,10 @@ pub type Price = (f64, f64, Option<String>);
 pub type WalletSnapshot = (
     HashMap<String, (f64, i64)>,
     bool,
-    HashMap<String, f64>,
+    HashMap<String, crate::assets::Index>,
     Option<f64>,
 );
-pub type WalletFunds = (f64, f64, (String, f64), String);
+pub type WalletFunds = (f64, f64, (String, f64), String, Option<u64>);
 pub type BalanceUpdate = (String, f64);
 // 原生持仓、浮盈、持仓更新时间、名义金额、展示字段。
 pub type WalletDetail = (WalletRow, f64, Option<i64>, f64, String);
@@ -128,7 +128,7 @@ impl Resident {
     pub fn wallet_snapshot(
         &mut self,
         (mut wallet, multi, indices, ask): WalletSnapshot,
-        (equity, available, observed, evidence): WalletFunds,
+        (equity, available, observed, evidence, generation): WalletFunds,
         details: Vec<WalletDetail>,
         revision: u64,
         (execution, refresh): (Option<String>, bool),
@@ -142,8 +142,16 @@ impl Resident {
                 return Err(invalid("账户持仓与成交尚未核清，禁止刷新钱包"));
             }
         }
-        let (rates, cash) =
-            crate::wallet::Rates::from_snapshot(multi, indices, ask, equity, available)?;
+        let (rates, cash) = crate::wallet::Rates::from_snapshot(
+            multi,
+            indices
+                .iter()
+                .map(|(asset, row)| (asset.clone(), row.1))
+                .collect(),
+            ask,
+            equity,
+            available,
+        )?;
         if let Some(live) = &self.account.live {
             live.wallet.check_balances(&mut wallet)?;
         }
@@ -209,6 +217,7 @@ impl Resident {
                 fields,
                 None,
                 leg.data.wallet_asset.clone(),
+                Default::default(),
             ));
         }
         let header = (
@@ -218,7 +227,18 @@ impl Resident {
             "USDT".into(),
             observed,
             "real".into(),
-            evidence,
+            (
+                evidence,
+                String::new(),
+                String::new(),
+                None,
+                None,
+                Vec::new(),
+                None,
+                indices,
+                generation,
+                true,
+            ),
         );
         let basis = (header, positions);
         if refresh {

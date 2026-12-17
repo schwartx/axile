@@ -3,7 +3,63 @@ use crate::resident::{runtime, LedgerResult, Resident};
 use std::collections::HashMap;
 
 // 原始时区格式用于输出，毫秒值是同一次观测不可变的行情时间索引。
-pub type Header = (f64, f64, Option<f64>, String, (String, f64), String, String);
+// 指数、报价和采样时点属于同一次观测；规划与成交共用这份依据。
+pub type Index = (
+    String,
+    f64,
+    Option<f64>,
+    Option<f64>,
+    Option<f64>,
+    String,
+    String,
+    Option<f64>,
+);
+pub type Conversion = (String, String, f64, Option<(Index, Index, Option<u64>)>);
+pub type FeeRow = (
+    (String, String, Option<f64>),
+    (Option<String>, Option<String>, Option<String>),
+    (Option<f64>, Option<f64>, Option<f64>, Option<f64>),
+    (Option<f64>, Option<f64>, Option<f64>, Option<f64>),
+);
+pub type CashUpdate = (
+    (String, f64),
+    String,
+    String,
+    Option<f64>,
+    Option<String>,
+    Option<(Option<f64>, Option<f64>)>,
+);
+pub type Funds = (
+    String,
+    String,
+    String,
+    Option<f64>,
+    Option<String>,
+    Vec<FeeRow>,
+    Option<(Option<f64>, Option<f64>)>,
+    HashMap<String, Index>,
+    Option<u64>,
+    bool,
+);
+pub type Header = (f64, f64, Option<f64>, String, (String, f64), String, Funds);
+pub type Observation = (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    bool,
+    Option<String>,
+    Option<i64>,
+    Option<String>,
+);
+pub type PositionFacts = (
+    crate::resident::SnapshotRow,
+    String,
+    String,
+    String,
+    Option<f64>,
+    Vec<FeeRow>,
+    Observation,
+);
 pub type Detail = (
     String,
     bool,
@@ -14,6 +70,7 @@ pub type Detail = (
     String,
     Option<f64>,
     Option<String>,
+    PositionFacts,
 );
 pub type BasisRow = (Header, Vec<Detail>);
 
@@ -44,17 +101,22 @@ impl Basis {
         (self.header.0, &self.header.4 .0)
     }
 
+    pub(crate) fn update_cash(
+        &mut self,
+        (stamp, raw, day, commission, currency, balance): CashUpdate,
+    ) {
+        self.header.4 = stamp;
+        let funds = &mut self.header.6;
+        funds.0 = raw;
+        funds.2 = day;
+        funds.3 = commission;
+        funds.4 = currency;
+        funds.5.clear();
+        funds.6 = balance;
+    }
+
     pub fn header(&self) -> Header {
-        let h = &self.header;
-        (
-            h.0,
-            h.1,
-            h.2,
-            h.3.clone(),
-            h.4.clone(),
-            h.5.clone(),
-            h.6.clone(),
-        )
+        self.header.clone()
     }
 
     pub fn details(&self, symbol: Option<&str>) -> Vec<Detail> {

@@ -4,18 +4,18 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from copy import deepcopy
 from datetime import UTC, datetime
 from threading import Event, RLock
 from typing import Any
 
-import msgspec
-
 from axile.executor.account_activity import ActivityAdapter
 from axile.executor.algorithms.utils.clock import clock_now_iso
-from axile.executor.ledger_codec import decode_order, encode_fields, order_row, trade_row
+from axile.executor.ledger_codec import decode_index, decode_order, index_row, order_row, trade_row
 from axile.executor.models.unified_account_assets import (
     Position,
     PositionDirection,
+    PositionFee,
     PositionQuantities,
     UnifiedAccountAssets,
     is_degraded_snapshot_source,
@@ -38,7 +38,7 @@ class AccountRevisionChanged(RuntimeError):
 
 
 def _position(row: tuple) -> Position:
-    symbol, long, volume, today, cost, frozen, yesterday, available, average = row
+    symbol, long, volume, today, cost, frozen, _, available, average = row
     return Position(
         symbol=symbol,
         direction=PositionDirection.LONG if long else PositionDirection.SHORT,
@@ -46,16 +46,26 @@ def _position(row: tuple) -> Position:
         available_volume=available,
         market_value=None,
         avg_price=average,
-        extra={
-            "long_td" if long else "short_td": today,
-            "long_yd" if long else "short_yd": yesterday,
-            "position_attributes": {"today_volume": today, "position_cost": cost, "frozen": frozen},
-        },
+        today_volume=today,
+        frozen=frozen,
+        position_cost=cost,
     )
 
 
-def asset_basis(assets: UnifiedAccountAssets, rows: list[tuple] | None = None) -> tuple:
-    """编码柜台资产快照的只读明细与资金基准。"""
+def asset_basis(assets: UnifiedAccountAssets, day: str | None) -> tuple:
+    """持仓数量与成本整行传递，避免原生端再按下标配对。"""
+    funds = (
+        assets.extra.get("raw", ""),
+        assets.channel_type,
+        assets.trading_day,
+        assets.commission,
+        assets.commission_currency,
+        [fee.ledger_row() for fee in assets.closed_position_fees],
+        assets.cash_balance,
+        {key: index_row(value) for key, value in assets.asset_indices.items()},
+        assets.index_generation,
+        assets.positions_known,
+    )
     header = (
         assets.total_asset,
         assets.available_cash,
@@ -63,7 +73,7 @@ def asset_basis(assets: UnifiedAccountAssets, rows: list[tuple] | None = None) -
         assets.currency,
         (assets.update_time, datetime.fromisoformat(assets.update_time).timestamp() * 1000),
         assets.source,
-        encode_fields(assets.extra),
+        funds,
     )
     positions = [
         (
@@ -73,30 +83,71 @@ def asset_basis(assets: UnifiedAccountAssets, rows: list[tuple] | None = None) -
             pos.available_volume,
             pos.market_value,
             pos.avg_price,
-            encode_fields(pos.extra),
-            rows[i][0] if rows is not None else None,
-            None,
+            pos.extra.get("raw", ""),
+            pos.last_price,
+            pos.quote_asset,
+            (
+                pos.ledger_row(day=day),
+                pos.trading_day,
+                pos.exchange_id,
+                pos.native_symbol,
+                pos.frozen,
+                [fee.ledger_row() for fee in pos.fee_rows],
+                (
+                    pos.combination_origin,
+                    pos.valuation_reason,
+                    pos.valuation_source,
+                    pos.valuation_reference,
+                    pos.quote_trading_day,
+                    pos.quote_timestamp,
+                    pos.quote_update_time,
+                ),
+            ),
         )
-        for i, pos in enumerate(assets.positions)
+        for pos in assets.positions
     ]
     return header, positions
 
 
+def _detail(row: tuple) -> Position:
+    symbol, long, volume, free, market, average, raw, price, quote, facts = row
+    (today, cost, settlement, profit, unit, _), day, exchange, native, frozen, fees, observation = facts
+    origin, reason, source, reference, quote_day, stamp, updated = observation
+    return Position(
+        symbol=symbol,
+        direction=PositionDirection.LONG if long else PositionDirection.SHORT,
+        volume=volume,
+        available_volume=free,
+        market_value=market,
+        avg_price=average,
+        today_volume=today,
+        position_cost=cost,
+        previous_settlement_price=settlement,
+        position_profit=profit,
+        volume_multiple=unit,
+        trading_day=day,
+        exchange_id=exchange,
+        native_symbol=native,
+        frozen=frozen,
+        combination_origin=origin,
+        valuation_reason=reason,
+        valuation_source=source,
+        valuation_reference=reference,
+        quote_trading_day=quote_day,
+        quote_timestamp=stamp,
+        quote_update_time=updated,
+        fee_rows=[PositionFee.from_row(row) for row in fees],
+        last_price=price,
+        quote_asset=quote,
+        extra={"raw": raw} if raw else {},
+    )
+
+
 def decode_assets(header: tuple, details: list, live: tuple | list = ()) -> UnifiedAccountAssets:
     """从账本已核清的快照或实时持仓还原账户资产。"""
-    total, available, value, currency, (updated, _), source, extra = header
-    positions = [
-        Position(
-            symbol=symbol,
-            direction=PositionDirection.LONG if long else PositionDirection.SHORT,
-            volume=volume,
-            available_volume=free,
-            market_value=market,
-            avg_price=average,
-            extra={"quote_asset": quote, "raw": fields} if quote else msgspec.json.decode(fields),
-        )
-        for symbol, long, volume, free, market, average, fields, _, quote in details
-    ]
+    total, available, value, currency, (updated, _), source, funds = header
+    raw, channel, day, fee, fee_currency, closed, cash, indices, generation, known = funds
+    positions = [_detail(row) for row in details]
     positions.extend(_position(row) for row in live)
     return UnifiedAccountAssets(
         total_asset=total,
@@ -105,9 +156,34 @@ def decode_assets(header: tuple, details: list, live: tuple | list = ()) -> Unif
         currency=currency,
         update_time=updated,
         source=source,
-        extra=msgspec.json.decode(extra),
         positions=positions,
+        channel_type=channel,
+        trading_day=day,
+        commission=fee,
+        commission_currency=fee_currency,
+        closed_position_fees=[PositionFee.from_row(row) for row in closed],
+        cash_balance=cash,
+        asset_indices={key: decode_index(index) for key, index in indices.items()},
+        index_generation=generation,
+        positions_known=known,
+        extra={"raw": raw} if raw else {},
     )
+
+
+def _metadata(row: tuple | None) -> dict[str, Any]:
+    if row is None:
+        return {}
+    execution, intent, parent, side, (symbol, context) = row
+    audit = deepcopy(context)
+    if execution is not None:
+        audit["execution_id"] = execution
+    return {
+        "symbol": symbol,
+        "intent_id": intent,
+        "parent_order_id": parent,
+        "position_side": side,
+        "audit_context": audit,
+    }
 
 
 class LedgerAdapter:
@@ -207,16 +283,15 @@ class LedgerAdapter:
         execution: str | None,
         *,
         revision: int | None = None,
-        rows: list[tuple],
         confirmed: list[ConfirmedFill] | None = None,
         ctp: tuple | None = None,
+        trading_day: str | None = None,
     ) -> UnifiedAccountAssets:
         """将同一观测时点的资产、持仓和成交交给账本采纳。"""
         if not self.ledger.install_assets(
-            asset_basis(assets, rows),
+            asset_basis(assets, trading_day),
             is_degraded_snapshot_source(assets.source),
             (execution, revision),
-            [detail for _, detail in rows],
             confirmed,
             ctp,
         ):
@@ -241,14 +316,32 @@ class LedgerAdapter:
         """为资产查询接口投影账本当前状态。"""
         return decode_assets(*self.ledger.read_assets(symbol, execution))
 
-    def refresh_cash(self, revision: int, total: float, available: float) -> UnifiedAccountAssets:
-        """更新资金观测，拒绝覆盖查询期间发生的交易变化。"""
-        row = self.ledger.refresh_cash(revision, (total, available))
+    def refresh_cash(
+        self,
+        revision: int,
+        total: float,
+        available: float,
+        *,
+        trading_day: str = "",
+        commission: float | None = None,
+        commission_currency: str | None = None,
+        cash_balance: tuple[float | None, float | None] | None = None,
+        raw: str = "",
+    ) -> UnifiedAccountAssets:
+        """资金与对应的核对字段按同一账户版本更新。"""
+        stamp = clock_now_iso(tz=UTC)
+        update = (
+            (stamp, datetime.fromisoformat(stamp).timestamp() * 1000),
+            raw,
+            trading_day,
+            commission,
+            commission_currency,
+            cash_balance,
+        )
+        row = self.ledger.refresh_cash(revision, (total, available), update)
         if row is None:
             raise AccountRevisionChanged("资金查询期间委托或成交发生变化，请重新读取账户")
-        assets = decode_assets(*row)
-        assets.update_time = clock_now_iso(tz=UTC)
-        return assets
+        return decode_assets(*row)
 
     def idle_version(self) -> int | None:
         """无未决委托时返回可用于同步的版本。"""
@@ -329,16 +422,23 @@ class LedgerAdapter:
         if claim is None:
             return None
         execution, metadata = claim
-        return execution, msgspec.json.decode(metadata) if metadata else {}
+        return execution, _metadata(metadata)
 
     def remember_metadata(self, order_id: str, metadata: dict[str, Any]) -> None:
-        """登记渠道撤单或审计需要的原生标识。"""
-        context = metadata.get("audit_context")
-        execution_id = context.get("execution_id") if isinstance(context, dict) else None
+        """按品种和委托号冻结审计归属，动态上下文不经过 JSON。"""
+        context = deepcopy(metadata.get("audit_context") or {})
+        symbol = str(metadata.get("symbol") or "")
         self.ledger.remember_metadata(
-            (str(metadata.get("symbol") or ""), order_id), encode_fields(metadata), execution_id
+            (symbol, order_id),
+            (
+                context.pop("execution_id", None),
+                metadata.get("intent_id"),
+                metadata.get("parent_order_id"),
+                metadata.get("position_side"),
+                (symbol, context),
+            ),
         )
 
     def metadata(self, order_id: str, symbol: str | None = None) -> dict[str, Any]:
         """按品种与订单编号查询渠道标识。"""
-        return msgspec.json.decode(self.ledger.metadata(order_id, symbol) or "{}")
+        return _metadata(self.ledger.metadata(order_id, symbol))

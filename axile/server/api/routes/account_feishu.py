@@ -158,7 +158,7 @@ def _sample_legs(assets: UnifiedAccountAssets) -> list[_SampleLeg]:
             continue
         price = float(position.avg_price or 0.0)
         if price <= 0 and position.market_value is not None:
-            multiplier = position.extra.get("volume_multiple", 1)
+            multiplier = position.volume_multiple or 1
             if isinstance(multiplier, (int, float)) and multiplier > 0:
                 price = position.market_value / (volume * multiplier)
         if price <= 0:

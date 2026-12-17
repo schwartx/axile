@@ -9,7 +9,7 @@ from axile.common.trade_channel import TradeChannel
 from axile.executor.account_orders import AccountRevisionChanged
 from axile.executor.ctp.accounting import trade_rows, turnover
 from axile.executor.ctp.ctp_execute import CTPExecutor, CtpRequestError
-from axile.executor.models.unified_account_assets import PositionDirection
+from axile.executor.models.unified_account_assets import PositionDirection, PositionFee
 from tests.trading.test_base_executor_symbol_dispatch import _assets, _price
 
 
@@ -115,7 +115,9 @@ def test_late_trade_already_in_account_snapshot_is_not_counted_twice(broker):
     trade = changed(broker.trade, Direction=td.THOST_FTDC_D_Buy, OffsetFlag=td.THOST_FTDC_OF_Open)
     assets = _assets(positions=[("ag2612", 1, PositionDirection.LONG)])
     attrs = {"open_volume": 1, "close_volume": 0, "open_amount": 135000, "position_cost": 135000}
-    assets.positions[0].extra.update(volume_multiple=15, long_td=1, position_attributes=attrs)
+    position = assets.positions[0]
+    position.volume_multiple, position.today_volume, position.position_cost = 15, 1, 135000
+    position.fee_rows = [PositionFee(position.symbol, position.direction.value, 15, **attrs)]
     executor._on_order(order)
     valuation = executor._valuation
     totals = turnover(assets)

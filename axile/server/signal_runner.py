@@ -120,7 +120,7 @@ def _account_assets(
         currency=assets.currency,
         update_time=clock_now_iso(),
         source="signal_function" if account_code else "signal_manual",
-        extra={"positions_known": assets.positions is not None},
+        positions_known=assets.positions is not None,
     )
 
 
@@ -174,7 +174,7 @@ class _SignalQueries:
 class _SignalContext(Context):
     @property
     def positions(self) -> list[Position]:
-        if self.account.extra["positions_known"] is False:
+        if self.account.positions_known is False:
             raise ValueError("该账户尚未提供实际持仓")
         return self.account.positions
 
@@ -283,7 +283,7 @@ def _stock_assets(
                 "market_value": market_value,
                 "source": "signal_follow",
                 "positions": positions,
-                "extra": {"positions_known": True},
+                "positions_known": True,
             },
         )
     if result is None:

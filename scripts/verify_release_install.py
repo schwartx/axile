@@ -32,23 +32,28 @@ def main() -> None:
     assert not package.is_relative_to(repository), f"必须从隔离环境导入 wheel: {package}"
     assert version("axile") == expected
     ledger = _trading.AccountLedger()
-    header = (1000, 900, None, "USD", ("", 0), "live", "{}")
-    assert ledger.install_assets((header, []), False, (None, None), [], None, (None, "day", {}, 0))
+    header = (1000, 900, None, "USD", ("", 0), "live", ("", "", "", None, None, [], None, {}, None, True))
+    assert ledger.install_assets((header, []), False, (None, None), None, (None, "day", {}, 0))
     key = ("A", "1")
     assert ledger.submit(key, 2)
-    extra = ("{}", None)
+    extra = ("", None, "", "", "", None, False, "", "", "")
     assert ledger.report((key, ("BUY", "LIMIT", 2, 100, "已撤销", 1, 100, "", ""), extra), None, False, "")[0]
-    trade = (("A", "", "EX", "1"), ("1", "", 1, 100, 100), extra)
+    trade = (
+        ("A", "", "EX", "1"),
+        ("1", "", 1, 100, 100),
+        ("", None, "BUY", "OPEN", "", None, "", None, "", "", "", ""),
+    )
     assert ledger.record_trade(trade, (True, "OPEN"), 10, False, False)[0]
     assert ledger.position_quantities("A")[0] == 1
     quote = (10, (102, 1, None), False, True, True)
     assert ledger.estimate_ctp(ledger.revision, "day", 1, {"A": quote})[0][0] == 1020
     wallet = _trading.AccountLedger()
-    funds = (1000, 900, ("", 0), "{}")
+    funds = (1000, 900, ("", 0), "", None)
     detail = (("A", False, -2, 100, "USDC"), 0, None, -200, "{}")
-    assert wallet.wallet_snapshot(
-        ({}, True, {"USDT": 1, "USDC": 1.25}, 1), funds, [detail], wallet.revision, ("run", False)
-    )
+    indices = {
+        asset: (asset, rate, None, None, None, "fixture", "", None) for asset, rate in (("USDT", 1), ("USDC", 1.25))
+    }
+    assert wallet.wallet_snapshot(({}, True, indices, 1), funds, [detail], wallet.revision, ("run", False))
     assert wallet.execution_position("A", "run")[0] == -2
     wallet.wallet_mark("A", 96, 1, 1, 1)
     assert wallet.estimate_wallet(1, 1)[0][0] == 1010

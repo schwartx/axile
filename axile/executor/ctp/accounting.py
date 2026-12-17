@@ -23,26 +23,20 @@ def fill_side(trade: TradeRecord) -> tuple[bool, str] | None:
 
 def turnover(assets: UnifiedAccountAssets) -> Turnover | None:
     """汇总持仓行与已平仓行的当日开平量额。"""
-    positions = [
-        (p.symbol, p.direction == PositionDirection.LONG, p.extra["volume_multiple"], p.extra["position_attributes"])
-        for p in assets.positions
-    ]
-    positions.extend(
-        (row["symbol"], row["direction"] == PositionDirection.LONG.value, row["volume_multiple"], row)
-        for row in assets.extra.get("closed_position_fees", [])
-    )
+    rows = [row for position in assets.positions for row in position.fee_rows]
+    rows.extend(assets.closed_position_fees)
     return Turnover.aggregate(
         [
             (
-                symbol,
-                long,
-                unit,
-                attrs.get("open_volume"),
-                attrs.get("open_amount"),
-                attrs.get("close_volume"),
-                attrs.get("close_amount"),
+                row.symbol,
+                row.direction == PositionDirection.LONG.value,
+                row.volume_multiple,
+                row.open_volume,
+                row.open_amount,
+                row.close_volume,
+                row.close_amount,
             )
-            for symbol, long, unit, attrs in positions
+            for row in rows
         ]
     )
 

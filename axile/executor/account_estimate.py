@@ -68,13 +68,9 @@ def _position(row: tuple, price: float | None, quote_time: str | None, stock: bo
         "closed": closed,
         "pnl": change,
         "unrealized_pnl" if stock else "daily_holding_pnl": profit,
-        "extra": {
-            "position_attributes": {
-                "today_volume": today,
-                "yesterday_volume": yesterday,
-                "position_price": average,
-                "position_cost": cost,
-                "frozen": frozen,
-            }
-        },
+        "today_volume": today,
+        "yesterday_volume": yesterday,
+        "position_price": average,
+        "position_cost": cost,
+        "frozen": frozen,
     }

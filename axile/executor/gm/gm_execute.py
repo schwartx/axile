@@ -57,6 +57,7 @@ from axile.executor.gm.core.bridge_context import get_gm_strategy_runtime_contex
 from axile.executor.gm.core.callback_dispatcher import GMCallbackDispatcher
 from axile.executor.gm.core.strategy_bridge import GMStrategyBridge, replay_bridge_call
 from axile.executor.gm_terminal import gm_rpc_port, launch_gm_terminal, wait_for_gm_port
+from axile.executor.ledger_codec import encode_fields
 from axile.executor.models.execution_result import TargetSizingDecision
 from axile.executor.models.unified_account_assets import Position, PositionDirection, UnifiedAccountAssets
 from axile.executor.models.unified_callback import (
@@ -625,9 +626,13 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
             revision = self.ledger.revision
             cash = self._call_bridge("get_cash", account_id=self.account_id, timeout=query_timeout())
             total, available, diagnostics = _gm_cash_snapshot(cash)
-            assets = self.account_orders.refresh_cash(revision, total, available)
-            assets.extra["gm_cash"] = diagnostics
-            return assets
+            return self.account_orders.refresh_cash(
+                revision,
+                total,
+                available,
+                cash_balance=(diagnostics["order_frozen"], diagnostics["market_value"]),
+                raw=encode_fields(diagnostics),
+            )
 
         if self.account_orders.execution is not None:
             return self.read_execution_assets(self.account_execution_id or self.account_orders.execution)
@@ -689,11 +694,12 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
                 market_value=float(pos_dict.get("market_value", 0)),
                 direction=direction,
                 avg_price=native_number(attrs.get("position_price")),
-                extra={
-                    "channel_type": TradeChannel("gm"),
-                    "position_attributes": attrs,
-                    "gm_symbol": str(pos_dict.get("symbol", "")),
-                },
+                today_volume=native_number(attrs.get("today_volume")),
+                frozen=native_number(attrs.get("frozen")),
+                position_cost=native_number(attrs.get("position_cost")),
+                volume_multiple=1.0,
+                native_symbol=str(pos_dict.get("symbol", "")),
+                extra={"raw": encode_fields({"position_attributes": attrs})},
             )
             unified_positions.append(position)
 
@@ -710,22 +716,17 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
             market_value=market_value,
             positions=unified_positions,
             currency="CNY",
-            extra={
-                "channel_type": TradeChannel("gm"),
-                "total_asset_source": "gm.cash.nav",
-                "gm_cash": cash_diagnostics,
-            },
+            channel_type="gm",
+            cash_balance=(cash_diagnostics["order_frozen"], cash_diagnostics["market_value"]),
+            extra={"raw": encode_fields(cash_diagnostics)},
         )
-
-        rows = [
-            p.ledger_row(price=p.market_value / p.volume if p.market_value is not None and p.volume else None, unit=1.0)
-            for p in unified_positions
-        ]
+        for position in unified_positions:
+            if position.volume and position.market_value is not None:
+                position.last_price = position.market_value / position.volume
         self.account_orders.remember_assets(
             assets,
             execution,
             revision=revision,
-            rows=rows,
             confirmed=[confirmed_fill(t, _gm_fill_side(t)) for t in fills],
         )
         context = get_gm_strategy_runtime_context()

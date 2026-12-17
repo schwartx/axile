@@ -119,8 +119,9 @@ export function holdingBook(positions: Position[], symbol: string, observed: boo
     const extra = (position: Position, key: string): unknown =>
       position.extra && typeof position.extra === 'object' ? (position.extra as Record<string, unknown>)[key] : undefined
     return { volume: sum(row => row.volume), available: sum(row => row.available_volume),
-      today: sum(row => extra(row, short ? 'short_td' : 'long_td')),
-      yesterday: sum(row => extra(row, short ? 'short_yd' : 'long_yd')) }
+      today: sum(row => row.today_volume ?? extra(row, short ? 'short_td' : 'long_td')),
+      yesterday: sum(row => typeof row.today_volume === 'number' && row.volume != null
+        ? row.volume - row.today_volume : extra(row, short ? 'short_yd' : 'long_yd')) }
   }
   return { long: side(false), short: side(true) }
 }

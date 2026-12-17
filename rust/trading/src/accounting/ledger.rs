@@ -10,6 +10,7 @@ use axile_accounting::control::{
 };
 use axile_accounting::engine::{self, Intent};
 use axile_accounting::execution::{Evidence, Positions};
+use axile_accounting::session::OrderMetadata;
 use axile_accounting::sizing::{Size, Specification};
 use axile_accounting::valuation;
 use axile_accounting::{
@@ -23,6 +24,27 @@ use pyo3::{
     prelude::*,
 };
 use std::collections::{HashMap, HashSet};
+
+type AuditMetadata = (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Py<PyAny>,
+);
+
+fn audit_metadata(py: Python<'_>, row: &OrderMetadata) -> AuditMetadata {
+    (
+        row.execution_id.clone(),
+        row.intent_id.clone(),
+        row.parent_order_id.clone(),
+        row.position_side.clone(),
+        row.context
+            .downcast_ref::<Py<PyAny>>()
+            .unwrap()
+            .clone_ref(py),
+    )
+}
 
 // 公共端点按网络出口共享限流，账户签名请求仍使用 Resident。
 #[pyclass(name = "PublicRequests", module = "axile.server._native._trading")]
@@ -597,7 +619,6 @@ impl PyLedger {
         basis: BasisRow,
         degraded: bool,
         session: (Option<String>, Option<u64>),
-        rows: Vec<SnapshotRow>,
         confirmed: Option<Vec<FillInput>>,
         ctp: Option<PyCtpSnapshot<'_>>,
     ) -> PyResult<bool> {
@@ -609,7 +630,7 @@ impl PyLedger {
             None
         };
         self.0
-            .install_assets(basis, degraded, session, rows, confirmed, market)
+            .install_assets(basis, degraded, session, confirmed, market)
             .map_err(error)
     }
     #[getter]
@@ -645,8 +666,13 @@ impl PyLedger {
     ) -> PyResult<AssetView<'_>> {
         self.0.read_assets(symbol, execution).map_err(error)
     }
-    fn refresh_cash(&mut self, revision: u64, cash: (f64, f64)) -> PyResult<Option<AssetView<'_>>> {
-        self.0.refresh_cash(revision, cash).map_err(error)
+    fn refresh_cash(
+        &mut self,
+        revision: u64,
+        cash: (f64, f64),
+        update: assets::CashUpdate,
+    ) -> PyResult<Option<AssetView<'_>>> {
+        self.0.refresh_cash(revision, cash, update).map_err(error)
     }
     fn known_symbols(&self) -> PyResult<Vec<String>> {
         self.0.known_symbols().map_err(error)
@@ -697,11 +723,28 @@ impl PyLedger {
             .accept_report(row, closing, queried, false, watermark, sampled)
             .map_err(error)
     }
-    fn remember_metadata(&mut self, key: Key, data: String, execution_id: Option<String>) {
-        self.0.remember_metadata(key, data, execution_id)
+    fn remember_metadata(&mut self, key: Key, data: AuditMetadata) {
+        let (execution_id, intent_id, parent_order_id, position_side, context) = data;
+        self.0.remember_metadata(
+            key,
+            OrderMetadata {
+                execution_id,
+                intent_id,
+                parent_order_id,
+                position_side,
+                context: Box::new(context),
+            },
+        )
     }
-    fn metadata(&self, id: String, symbol: Option<String>) -> Option<String> {
-        self.0.metadata(id, symbol)
+    fn metadata(
+        &self,
+        py: Python<'_>,
+        id: String,
+        symbol: Option<String>,
+    ) -> Option<AuditMetadata> {
+        self.0
+            .metadata(id, symbol)
+            .map(|row| audit_metadata(py, row))
     }
     fn activity_symbols(&self) -> Vec<String> {
         self.0.activity_symbols()
@@ -933,10 +976,14 @@ impl PyLedger {
     }
     fn claim_terminal(
         &mut self,
+        py: Python<'_>,
         key: Key,
         filled: f64,
-    ) -> Option<(Option<String>, Option<String>)> {
-        self.0.session.claim_terminal(key, filled)
+    ) -> Option<(Option<String>, Option<AuditMetadata>)> {
+        self.0
+            .session
+            .claim_terminal(key, filled)
+            .map(|(run, row)| (run, row.map(|m| audit_metadata(py, m))))
     }
     fn finish_terminal(&mut self, key: Key, execution: Option<String>, filled: f64, written: bool) {
         self.0

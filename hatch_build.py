@@ -31,11 +31,11 @@ if name == '_trading':
         raise RuntimeError('Missing futures close presets')
     if not all(callable(getattr(module.AccountLedger, method, None)) for method in ('open_control', 'authorize', 'confirm_operation', 'start_engine', 'advance', 'respond', 'watch', 'strategy_position', 'engine_results')):
         raise RuntimeError('Missing resident execution engine')
-    basis = ((1, 1, 0, "USD", ("", 0), "live", "{}"), [])
-    if not module.AccountLedger().install_assets(basis, False, (None, None), [], None, None):
+    basis = ((1, 1, 0, "USD", ("", 0), "live", ("", "", "", None, None, [], None, {}, None, True)), [])
+    if not module.AccountLedger().install_assets(basis, False, (None, None), None, None):
         raise RuntimeError('Incompatible account synchronization')
     wallet = module.AccountLedger()
-    wallet.wallet_snapshot(({}, False, {}, None), (1, 1, ("", 0), "{}"), [], wallet.revision, (None, False))
+    wallet.wallet_snapshot(({}, False, {}, None), (1, 1, ("", 0), "", None), [], wallet.revision, (None, False))
     if wallet.estimate_wallet(0, 1)[0][0] != 1:
         raise RuntimeError('Incompatible account ledger')
     valuation, session = module.mark_contracts({"wallet": 1, "legs": {}}, {}, False)

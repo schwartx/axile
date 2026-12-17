@@ -1933,8 +1933,8 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
                     raise CtpRequestError("读取初始持仓期间委托或成交发生变化，请重新执行")
                 if is_degraded_snapshot_source(assets.source) or any(
                     not isfinite(p.volume)
-                    or p.extra.get("combination_origin")
-                    or (p.extra["position_attributes"].get("trading_day") or self._trading_day) != self._trading_day
+                    or p.combination_origin
+                    or (p.trading_day or self._trading_day) != self._trading_day
                     for p in assets.positions
                 ):
                     raise CtpRequestError("初始持仓不完整或有组合仓位，无法建立本轮持仓账本")
@@ -1988,21 +1988,18 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
                 if book.basis_current:
                     return assets
             else:
-                assets = book.refresh_cash(revision, account.Balance, account.Available)
+                assets = book.refresh_cash(revision, account.Balance, account.Available, **account_fields(account))
         assets.source = "ctp_local_positions"
         if account is None:
             assets.update_time = clock_now_iso()
-            assets.extra = {"trading_day": self._trading_day}
-        else:
-            assets.extra = account_fields(account)
+            assets.trading_day = self._trading_day
+            assets.commission = assets.commission_currency = None
+            assets.closed_position_fees = []
         symbols = list(dict.fromkeys(pos.symbol for pos in assets.positions))
         if not self._validation_catalog:
             self._ensure_instrument_symbols(symbols)
         quotes, errors = self._valuation_for_symbols(symbols, cache_only=True)
         value_positions(assets, self._instruments, quotes, errors)
-        for position in assets.positions:
-            position.extra.pop("native_positions", None)
-            position.extra.pop("position_attributes", None)
         return assets
 
     def _convert_assets(self, account, positions) -> UnifiedAccountAssets:

@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 from axile.channels import get_channel
 from axile.channels.rebalance_signal import SignalAccountConfig, signal_market_descriptor
 from axile.common.serialization import copy_data
+from axile.executor.ledger_codec import encode_fields
 from axile.executor.models.unified_account_assets import Position, PositionDirection, UnifiedAccountAssets
 from axile.server.portfolio_runner import QUERY_BATCH_SIZE
 
@@ -34,13 +35,9 @@ def _positions(data: dict) -> list[Position]:
             available_volume=leg["qty"],
             avg_price=leg["basis"],
             market_value=data["legs"][key]["notional"],
-            extra={
-                **data["legs"][key],
-                "mark": leg["mark"],
-                "today": leg["today"],
-                "isolated": leg["isolated"],
-                "pending": leg["pending"],
-            },
+            today_volume=leg["today"],
+            isolated=leg["isolated"],
+            extra={"raw": encode_fields({**data["legs"][key], "mark": leg["mark"], "pending": leg["pending"]})},
         )
         for key, leg in data["state"]["legs"].items()
     ]
@@ -96,8 +93,8 @@ class ContractSimulation:
                 "qty": p.volume,
                 "basis": basis,
                 "mark": basis,
-                "today": p.extra.get("today", 0),
-                "isolated": p.extra.get("isolated"),
+                "today": p.today_volume or 0,
+                "isolated": p.isolated,
             }
         return {"wallet": assets.total_asset, "legs": legs}
 
@@ -192,14 +189,18 @@ class ContractSimulation:
                 "positions": _positions(data),
                 "market_value": None,
                 "source": "signal_follow",
+                "positions_known": True,
+                "contract_state": data["state"],
                 "extra": {
-                    "positions_known": True,
-                    "contract_state": data["state"],
-                    "margin": data["margin"],
-                    "maintenance": data["maintenance"],
-                    "unrealized": data["unrealized"],
-                    "simulation_status": data["status"],
-                    "simulation_report": data["report"],
+                    "raw": encode_fields(
+                        {
+                            "margin": data["margin"],
+                            "maintenance": data["maintenance"],
+                            "unrealized": data["unrealized"],
+                            "simulation_status": data["status"],
+                            "simulation_report": data["report"],
+                        }
+                    )
                 },
             },
         )

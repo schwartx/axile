@@ -38,7 +38,9 @@ def test_mixed_today_yesterday_close_before_crossing_zero(direction, sign):
     owner._futures_close_policy = FuturesClosePolicy()
     owner.get_order_volume_bounds = lambda *_: (1, 2)
     book = owner.account_orders
-    book.remember_assets(held, "offline", rows=[(100, (3, None, None, None, 1, False))])
+    position = held.positions[0]
+    position.last_price, position.today_volume, position.volume_multiple = 100, 3, 1
+    book.remember_assets(held, "offline")
     counter = iter(range(1, 10))
     place = Mock(side_effect=lambda *args, offset_flag, **_: fill(book, next(counter), args, offset_flag))
     owner._place_order_impl = place

@@ -1,3 +1,4 @@
+import { channelFields } from '@/lib/api/orders'
 import { useAccountSettingsLink, useOpenAccountSettings } from '@/features/account/useAccountSettingsLink'
 import { subscribeAccountSettingsSave } from '@/features/account/accountSettingsNavigation'
 import { useCallback, useEffect, useState } from 'react'
@@ -109,12 +110,13 @@ export function SignalAccountDetail({ item }: { item: AccountDashboardItem }) {
   }
 
   const latest = assets.data?.data[0]
-  const latestExtra = latest?.assets.extra
+  const extra = latest?.assets.extra
+  const latestExtra = extra && typeof extra === 'object' && 'raw' in extra ? channelFields(extra.raw) : extra
   const config = signalConfig.data?.account_config
   const useManual = storedFollow && config != null && !config.follow_target
   const following = storedFollow && !useManual
   const positions = useManual ? config.manual_assets?.positions ?? undefined
-    : latestExtra != null && typeof latestExtra === 'object' && 'positions_known' in latestExtra && latestExtra.positions_known === true
+    : latest?.assets.positions_known === true
       ? latest?.assets.positions ?? [] : undefined
   const positionsKnown = positions !== undefined
   const equity = latest?.assets.total_asset ?? currentEquity(item)

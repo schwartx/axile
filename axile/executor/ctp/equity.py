@@ -24,14 +24,13 @@ _SHORT = PositionDirection.SHORT.value
 
 
 def _snapshot_price(pos: Position, day: str) -> tuple | None:
-    extra = pos.extra
-    price = native_number(extra.get("last_price"))
-    quote_day = extra.get("quote_trading_day")
-    update_time = extra.get("quote_update_time")
+    price = pos.last_price
+    quote_day = pos.quote_trading_day
+    update_time = pos.quote_update_time
     if not quote_day and update_time:
         quote_day = update_time[:10].replace("-", "")
     if price and price > 0 and quote_day == day:
-        return price, extra.get("quote_timestamp") or 0, update_time
+        return price, pos.quote_timestamp or 0, update_time
     return None
 
 
@@ -51,17 +50,12 @@ def _position(row: tuple, prices: dict[str, tuple]) -> dict:
         "closed": closed,
         "daily_holding_pnl": daily,
         "pnl": pnl,
-        "extra": {
-            "long_td" if long else "short_td": today,
-            "long_yd" if long else "short_yd": yesterday,
-            "position_attributes": {
-                "today_volume": today,
-                "short_frozen" if long else "long_frozen": frozen,
-                "position_cost": cost,
-                "position_profit": daily,
-                "position_price": average,
-            },
-        },
+        "today_volume": today,
+        "yesterday_volume": yesterday,
+        "frozen": frozen,
+        "position_cost": cost,
+        "position_profit": daily,
+        "position_price": average,
     }
 
 
@@ -82,21 +76,20 @@ class EquityBasis:
         revision: int | None = None,
     ) -> UnifiedAccountAssets:
         """在同一个版本安装资金、持仓、逐笔及行情基准。"""
-        rows = []
         snapshots = {}
         for pos in assets.positions:
             snapshot = _snapshot_price(pos, day)
-            multiple = pos.extra["volume_multiple"]
-            rows.append(pos.ledger_row(day=day, price=snapshot[0] if snapshot else None, unit=multiple))
             if snapshot:
                 snapshots[pos.symbol] = snapshot
-        observed_day = assets.extra.get("trading_day") or day
+            else:
+                pos.last_price = None
+        observed_day = assets.trading_day or day
         limit = clock_now(tz=ZoneInfo("Asia/Shanghai")).timestamp() * 1000
         return self._book.remember_assets(
             assets,
             execution,
             revision=revision,
-            rows=rows,
+            trading_day=day,
             confirmed=confirmed,
             ctp=(totals, observed_day, snapshots, limit),
         )

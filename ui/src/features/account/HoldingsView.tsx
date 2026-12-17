@@ -97,11 +97,6 @@ function isShort(direction: unknown): boolean {
 }
 
 function signedPositionQuantity(position: Position): number | null {
-  const extra = position.extra
-  if (extra && typeof extra === 'object' && 'net_position' in extra) {
-    const net = Number((extra as { net_position?: unknown }).net_position)
-    if (Number.isFinite(net)) return net
-  }
   const volume = Number(position.volume)
   if (!Number.isFinite(volume)) return null
   return isShort(position.direction) ? -Math.abs(volume) : Math.abs(volume)

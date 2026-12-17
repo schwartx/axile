@@ -23,6 +23,41 @@ const POSITION_FIELDS: &[&str] = &[
     "avg_price",
     "extra",
 ];
+// 旧表的扩展列存储已命名的快照字段。读写边界拆装，raw 始终是不透明的字符串。
+pub(crate) const FUND_FACTS: &[&str] = &[
+    "channel_type",
+    "trading_day",
+    "commission",
+    "commission_currency",
+    "closed_position_fees",
+    "cash_balance",
+    "asset_indices",
+    "index_generation",
+    "positions_known",
+    "contract_state",
+];
+pub(crate) const POSITION_FACTS: &[&str] = &[
+    "today_volume",
+    "isolated",
+    "position_cost",
+    "position_profit",
+    "previous_settlement_price",
+    "frozen",
+    "volume_multiple",
+    "last_price",
+    "trading_day",
+    "exchange_id",
+    "native_symbol",
+    "quote_asset",
+    "fee_rows",
+    "combination_origin",
+    "valuation_reason",
+    "valuation_source",
+    "valuation_reference",
+    "quote_trading_day",
+    "quote_timestamp",
+    "quote_update_time",
+];
 const FILTER: &str = "s.account_id=?1 AND EXISTS (SELECT 1 FROM business_asset_snapshot a
     WHERE a.asset_id=s.asset_fact_id AND a.observation_valid IS TRUE)";
 
@@ -146,7 +181,20 @@ fn columns(
     } else {
         json!({})
     };
-    crate::business_detail::columns(&row, fields, &evidence)
+    let mut result = crate::business_detail::columns(&row, fields, &evidence)?;
+    let facts = if fields == ASSET_FIELDS {
+        FUND_FACTS
+    } else {
+        POSITION_FACTS
+    };
+    if let Some(Value::Object(extra)) = result.get_mut("extra") {
+        let named: Vec<_> = facts
+            .iter()
+            .filter_map(|&key| extra.remove(key).map(|v| (key.to_string(), v)))
+            .collect();
+        result.extend(named);
+    }
+    Ok(result)
 }
 
 fn availability(

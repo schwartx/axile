@@ -37,7 +37,7 @@ pub const LIMIT: usize = 2000;
 pub type CtpKey = (i32, i32, String, String, String);
 pub type OrderInfo = (
     String,
-    Option<String>,
+    Option<crate::assets::Conversion>,
     String,
     String,
     String,
@@ -49,7 +49,7 @@ pub type OrderInfo = (
 );
 pub type TradeInfo = (
     String,
-    Option<String>,
+    Option<crate::assets::Conversion>,
     String,
     String,
     String,

@@ -20,7 +20,9 @@ pub(crate) fn product(channel: &str, symbol: &str, extra: &Value) -> String {
         return symbol.into();
     }
     let native = extra
-        .get("tq_symbol")
+        .get("native_symbol")
+        .filter(|s| s.as_str() != Some(""))
+        .or_else(|| extra.get("tq_symbol"))
         .and_then(Value::as_str)
         .unwrap_or(symbol);
     let (exchange, contract) = native.split_once('.').unwrap_or(("", native));

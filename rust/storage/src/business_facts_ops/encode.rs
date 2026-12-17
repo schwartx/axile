@@ -895,6 +895,26 @@ pub(crate) struct Observation {
     pub(crate) positions: Vec<Map<String, Value>>,
 }
 
+fn asset_columns(
+    payload: &Map<String, Value>,
+    specs: &[(&str, &str)],
+    children: &[&str],
+    facts: &[&str],
+) -> StoreResult {
+    let (mut columns, evidence) = store_columns(payload, specs, &[children, facts].concat())?;
+    for &key in facts {
+        if let Some(value) = payload.get(key).filter(|value| !value.is_null()) {
+            if columns["extra"].is_null() {
+                columns.insert("extra".into(), json!({}));
+            }
+            if let Some(extra) = columns.get_mut("extra").and_then(Value::as_object_mut) {
+                extra.insert(key.into(), audit_value(value));
+            }
+        }
+    }
+    Ok((columns, evidence))
+}
+
 pub(crate) fn encode_observation(
     value: &Value,
     asset_id: &str,
@@ -906,7 +926,12 @@ pub(crate) fn encode_observation(
     let kind = kind_of(value);
     let empty = Map::new();
     let payload = value.as_object().unwrap_or(&empty);
-    let (columns, metadata) = store_columns(payload, ASSET_FIELDS, &["positions", "availability"])?;
+    let (columns, metadata) = asset_columns(
+        payload,
+        ASSET_FIELDS,
+        &["positions", "availability"],
+        crate::assets::FUND_FACTS,
+    )?;
     let positions_value = payload.get("positions");
     let positions_kind = if !payload.contains_key("positions") {
         "absent"
@@ -994,7 +1019,12 @@ fn position_rows(
     for (ordinal, position) in positions.iter().enumerate() {
         let kind = kind_of(position);
         let payload = position.as_object().unwrap_or(&empty);
-        let (columns, metadata) = store_columns(payload, POSITION_FIELDS, &["availability"])?;
+        let (columns, metadata) = asset_columns(
+            payload,
+            POSITION_FIELDS,
+            &["availability"],
+            crate::assets::POSITION_FACTS,
+        )?;
         let mut row = Map::new();
         row.insert("asset_id".into(), json!(asset_id));
         row.insert("ordinal".into(), json!(ordinal));

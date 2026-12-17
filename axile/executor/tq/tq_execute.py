@@ -518,11 +518,7 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
         else:
             quotes = runtime.quote_snapshots(symbols) if symbols else {}
         assets = account_to_unified(account, positions, runtime.resolver, quotes)
-        rows = []
-        for position in assets.positions:
-            quote = position.extra["market_value_provenance"]
-            rows.append(position.ledger_row(price=quote["price"], unit=quote["multiplier"]))
-        return self.account_orders.remember_assets(assets, execution, revision=revision, rows=rows, confirmed=fills)
+        return self.account_orders.remember_assets(assets, execution, revision=revision, confirmed=fills)
 
     def _quote_snapshot(self, symbol: str) -> dict[str, object]:
         runtime = self._require_runtime()

@@ -124,7 +124,7 @@ def _adjustment(
         if stock_orders
         else {}
     )
-    if not assets.extra["positions_known"]:
+    if not assets.positions_known:
         return {"status": "unknown", **order_info}
     actual: dict[str, float] = {}
     for position in assets.positions:
@@ -154,7 +154,7 @@ async def calculate_signal(
         if not stock:
             snapshot = await latest_asset_snapshot(account.id, follow_only=True)
             if snapshot:
-                state = (snapshot["assets"].get("extra") or {}).get("contract_state")
+                state = snapshot["assets"].get("contract_state")
         if state is None:
             previous = await _latest_signal_record(account.id, followed=not stock, ledger=stock)
             if previous is not None:
@@ -213,7 +213,7 @@ def _signal_notification(
     assets = result.assets if result is not None else None
     positions = (
         [to_payload(position, mode="json", exclude={"extra"}) for position in assets.positions]
-        if assets is not None and assets.extra["positions_known"]
+        if assets is not None and assets.positions_known
         else None
     )
     return {
@@ -264,7 +264,6 @@ def signal_notification_sample(name: str, market: str, at: str) -> dict[str, obj
         market_value=0,
         currency=descriptor.currency,
         update_time=at,
-        extra={"positions_known": True},
     )
     result = SignalCalculation(assets, PortfolioTarget(mode="quantity", targets=targets))
     context = _signal_notification(

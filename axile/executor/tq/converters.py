@@ -11,12 +11,12 @@ from axile.common.trade_channel import TradeChannel
 from axile.executor.algorithms.utils.clock import clock_now
 from axile.executor.constants.order_status import OrderStatus
 from axile.executor.instrument_catalog_records import EXCHANGES, normalize_catalog_symbol
+from axile.executor.ledger_codec import encode_fields
 from axile.executor.models.unified_account_assets import (
     Position,
     PositionDirection,
     UnifiedAccountAssets,
     closeable_volume,
-    position_day_fields,
 )
 from axile.executor.models.unified_order import OrderDirection, OrderType, TradeRecord, UnifiedOrder
 from axile.executor.models.unified_price import UnifiedPriceData
@@ -212,14 +212,6 @@ def account_to_unified(
         short_yd = _float(row, "pos_short_his")
         long_total = long_td + long_yd
         short_total = short_td + short_yd
-        common_extra = {
-            **position_day_fields("long", long_total, long_td),
-            **position_day_fields("short", short_total, short_td),
-            "long_total": long_total,
-            "short_total": short_total,
-            "net_position": long_total - short_total,
-            "tq_symbol": full_symbol,
-        }
         for direction, side, total in (
             (PositionDirection.LONG, "long", long_total),
             (PositionDirection.SHORT, "short", short_total),
@@ -237,10 +229,23 @@ def account_to_unified(
                     market_value=value,
                     direction=direction,
                     avg_price=native_number(attrs.get("position_price")),
+                    today_volume=long_td if side == "long" else short_td,
+                    frozen=frozen,
+                    position_cost=native_number(attrs.get("position_cost")),
+                    position_profit=native_number(attrs.get("position_profit")),
+                    native_symbol=str(full_symbol),
+                    exchange_id=str(attrs.get("exchange_id") or ""),
+                    last_price=price,
+                    volume_multiple=multiplier,
                     extra={
-                        **common_extra,
-                        "position_attributes": attrs,
-                        "market_value_provenance": _valuation_provenance(price, multiplier, quote_time, reason, value),
+                        "raw": encode_fields(
+                            {
+                                "position_attributes": attrs,
+                                "market_value_provenance": _valuation_provenance(
+                                    price, multiplier, quote_time, reason, value
+                                ),
+                            }
+                        )
                     },
                 )
             )
@@ -249,7 +254,7 @@ def account_to_unified(
         total_asset=_float(account, "balance"),
         market_value=_total_value(positions),
         positions=positions,
-        extra={"account_id": str(_value(account, "account_id", "") or "")},
+        channel_type="tq",
     )
 
 

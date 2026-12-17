@@ -486,7 +486,7 @@ async def account_dashboard(sched: SchedDep, archived: bool = False, include_arc
             currency = assets.get("currency") or (account["account_config"].get("manual_assets") or {}).get(
                 "currency", ""
             )
-            if not (assets.get("extra") or {}).get("positions_known"):
+            if not assets.get("positions_known"):
                 holdings_count = None
 
         job = sched.get_job(str(account_id))  # type: ignore[no-untyped-call]

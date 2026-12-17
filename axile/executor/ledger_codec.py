@@ -1,5 +1,7 @@
 """原生账本的渠道扩展字段编解码。"""
 
+from typing import cast
+
 import msgspec
 
 from axile.executor.models.unified_order import OrderDirection, OrderType, TradeRecord, UnifiedOrder
@@ -110,12 +112,39 @@ def order_raw(order: UnifiedOrder) -> str:
     return _public_raw(order, "raw_order_data", _ORDER_FIELDS)
 
 
-def _conversion(record: UnifiedOrder | TradeRecord) -> str | None:
-    return encode_fields(record.value_conversion) if record.value_conversion else None
+_INDEX_FIELDS = ("symbol", "index", "ask_rate", "time_ms", "received_at", "source", "valuation_type", "assumed_at")
 
 
-def _decode_conversion(value: str | None) -> PriceValueConversion | None:
-    return msgspec.json.decode(value, type=PriceValueConversion) if value else None
+def index_row(index: dict) -> tuple:
+    return tuple(index[key] for key in _INDEX_FIELDS)
+
+
+def decode_index(row: tuple) -> dict:
+    return dict(zip(_INDEX_FIELDS, row, strict=True))
+
+
+def _conversion(record: UnifiedOrder | TradeRecord) -> tuple | None:
+    value = record.value_conversion
+    if value is None:
+        return None
+    ref = value.reference
+    indices = (
+        (index_row(cast("dict", ref["quote_index"])), index_row(cast("dict", ref["usdt_index"])), ref["generation"])
+        if ref
+        else None
+    )
+    return value.price_currency, value.value_currency, value.rate, indices
+
+
+def _decode_conversion(value: tuple | None) -> PriceValueConversion | None:
+    if value is None:
+        return None
+    price, currency, rate, indices = value
+    reference = {}
+    if indices:
+        quote, base, generation = indices
+        reference = {"quote_index": decode_index(quote), "usdt_index": decode_index(base), "generation": generation}
+    return PriceValueConversion(price_currency=price, value_currency=currency, rate=rate, reference=reference)
 
 
 def order_row(order: UnifiedOrder) -> tuple:

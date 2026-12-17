@@ -6,6 +6,7 @@ import { isDegradedSnapshotSource } from '@/features/account/accountSnapshot'
 import { recordOrders } from './recordOrders'
 import type { CurrentOrder } from '@/lib/api/orders'
 import { isActiveExecution } from '@/features/dashboard/execProgress'
+import { positionAttributes } from '@/features/account/positionRecordsModel'
 import { holdingBook } from '@/features/account/holdingDetailModel'
 /**
  * 把执行事件流 + 附件组合成「执行详情」视图模型（纯函数，与组件解耦、便于测试）。
@@ -242,7 +243,7 @@ function exposure(assets: Dict | null): number | null {
   return (mv / eq) * 100
 }
 
-/** 从账户快照里取每只的未实现盈亏（`positions[].extra.unrealized_pnl`）。 */
+/** 从账户快照读取每个标的的未实现盈亏。 */
 function pnlBySymbol(assets: Dict | null): Map<string, number> {
   const out = new Map<string, number>()
   const positions = assets?.positions
@@ -250,8 +251,7 @@ function pnlBySymbol(assets: Dict | null): Map<string, number> {
   for (const p of positions) {
     const pd = asDict(p)
     const symbol = asStr(pd?.symbol)
-    const extra = asDict(pd?.extra)
-    const pnl = asNum(extra?.unrealized_pnl)
+    const pnl = pd && asNum(positionAttributes(pd).unrealized_pnl)
     if (symbol && pnl != null) out.set(symbol, pnl)
   }
   return out
@@ -942,7 +942,7 @@ export function buildExecutionDetail(
   const stdInput = asDict(artifactContent(artifacts, AT.standardInput)?.input)
   const isReferenceValue = (assets: Dict | null): boolean =>
     Array.isArray(assets?.positions) && assets.positions.some((position) =>
-      asStr(asDict(asDict(asDict(position)?.extra)?.market_value_provenance)?.source)
+      asStr(asDict(position)?.valuation_source ?? asDict(asDict(asDict(position)?.extra)?.market_value_provenance)?.source)
         === 'ctp_first_tick_last_price_0014')
   const bookends: AccountBookends = {
     cashBefore: isDegradedSnapshotSource(srcBefore) ? null : asNum(beforeAssets?.available_cash),

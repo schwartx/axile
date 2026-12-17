@@ -479,7 +479,7 @@ fn insert_on(connection: &Connection, data: &Value, now: &str) -> Result<i64, An
         }
         assets["source"] = json!("signal_opening");
         assets["update_time"] = json!(now);
-        assets["extra"] = json!({"positions_known": positions_known});
+        assets["positions_known"] = json!(positions_known);
         crate::asset_ops::write_manual_snapshot(
             connection,
             account_id,

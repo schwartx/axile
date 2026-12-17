@@ -11,16 +11,26 @@ export function recordObject(value: unknown): Attributes {
 
 const parsedPositions = new WeakMap<Position, Attributes>()
 
-export function positionAttributes(position: Position): Attributes {
-  // 旧快照的 avg_price 含占位零和推算价格，展示只认明确保留的原生字段。
+export function positionEvidence(position: Position): Attributes {
   const extra = recordObject(position.extra)
-  if (typeof extra.raw !== 'string') return recordObject(extra.position_attributes)
+  if (typeof extra.raw !== 'string') return extra
   const cached = parsedPositions.get(position)
   if (cached) return cached
-  const attrs = channelFields(extra.raw)
-  if (position.avg_price != null) attrs.open_price = position.avg_price
-  parsedPositions.set(position, attrs)
-  return attrs
+  const evidence = channelFields(extra.raw)
+  parsedPositions.set(position, evidence)
+  return evidence
+}
+
+export function positionAttributes(position: Position): Attributes {
+  const evidence = positionEvidence(position)
+  if (evidence.position_attributes != null) return recordObject(evidence.position_attributes)
+  if (position.native_unrealized_pnl !== undefined) return { ...position, unrealized_pnl: position.native_unrealized_pnl }
+  if (position.position_price !== undefined) return position
+  // 旧快照的均价可能来自估算。只有钱包明确记录的开仓价可回填。
+  if ((position.quote_asset || evidence.quote_asset) && position.avg_price != null) {
+    evidence.open_price = position.avg_price
+  }
+  return evidence
 }
 
 export function positionNumber(value: unknown): number | null {
@@ -82,13 +92,15 @@ export function positionColumnText(position: Position, column: PositionColumn, c
   const attrs = positionAttributes(position)
   if (column.key === 'today_yesterday') {
     const extra = recordObject(position.extra)
-    const yesterday = channel === 'ctp' && attrs.today_volume != null
-      ? extra[position.direction === '多头' ? 'long_yd' : 'short_yd'] : attrs.yesterday_volume
-    return `${positionText(attrs.today_volume)} / ${positionText(yesterday)}`
+    const today = positionNumber(position.today_volume) ?? positionNumber(attrs.today_volume)
+    const yesterday = position.today_volume != null && today != null && position.volume != null
+      ? position.volume - today
+      : channel === 'ctp' ? extra[position.direction === '多头' ? 'long_yd' : 'short_yd'] : attrs.yesterday_volume
+    return `${positionText(today)} / ${positionText(yesterday)}`
   }
-  const raw = channel === 'ctp' && column.key === 'frozen' ? attrs[positionDirection(position) === '多头' ? 'short_frozen' : 'long_frozen'] : attrs[column.key]
+  const raw = channel === 'ctp' && column.key === 'frozen' && attrs.frozen == null ? attrs[positionDirection(position) === '多头' ? 'short_frozen' : 'long_frozen'] : attrs[column.key]
   const value = column.quantity ? positionText(raw) : positionDecimalText(raw)
-  const unit = positionCurrencyUnit(column.money ? attrs.margin_asset : recordObject(position.extra).quote_asset)
+  const unit = positionCurrencyUnit(column.money ? attrs.margin_asset : position.quote_asset ?? recordObject(position.extra).quote_asset)
   return !columns[channel ?? ''] && (column.pnl || column.money) && value !== '—' && unit ? `${value} ${unit}` : value
 }
 
@@ -110,7 +122,7 @@ export function positionCommonNumber(position: Position, key: 'volume' | 'availa
     return positionNumber(attrs[field])
   }
   if (key === 'available_volume' && channel === 'tq' && positionNumber(attrs.frozen) == null) return null
-  if (key === 'available_volume' && channel === 'ctp' && positionNumber(attrs[positionDirection(position) === '多头' ? 'short_frozen' : 'long_frozen']) == null) return null
+  if (key === 'available_volume' && channel === 'ctp' && attrs.frozen == null && positionNumber(attrs[positionDirection(position) === '多头' ? 'short_frozen' : 'long_frozen']) == null) return null
   return positionNumber(position[key])
 }
 
