@@ -4,7 +4,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from enum import StrEnum
 
-from axile.executor.models.unified_order import UnifiedOrder
+from axile.executor.models.unified_order import Order
 from axile.executor.termination import ExecutionTerminated
 
 
@@ -31,7 +31,7 @@ class OrderCancellation:
 
     request_status: CancelRequestStatus
     reason: str
-    terminal_order: UnifiedOrder | None = None
+    terminal_order: Order | None = None
     query_error: str | None = None
 
 
@@ -49,7 +49,7 @@ class CancellationResult:
         }
 
     @property
-    def terminal_orders(self) -> list[UnifiedOrder]:
+    def terminal_orders(self) -> list[Order]:
         """返回已核实的真实终态。"""
         return [item.terminal_order for item in self.orders.values() if item.terminal_order is not None]
 
@@ -91,11 +91,11 @@ def _raise_if_fatal(exc: Exception) -> None:
 
 
 def cancel_orders(
-    orders: Iterable[UnifiedOrder | tuple[str, str]],
+    orders: Iterable[Order | tuple[str, str]],
     *,
     cancel: Callable[[str, str], bool],
-    reconcile: Callable[[str, str], UnifiedOrder | None],
-    on_terminal: Callable[[UnifiedOrder], None] | None = None,
+    reconcile: Callable[[str, str], Order | None],
+    on_terminal: Callable[[Order], None] | None = None,
     result: CancellationResult | None = None,
     before_cancel: Callable[[], None] | None = None,
 ) -> CancellationResult:
@@ -130,7 +130,7 @@ def reconcile_cancellation(
     symbol: str,
     order_id: str,
     item: OrderCancellation,
-    reconcile: Callable[[str, str], UnifiedOrder | None],
+    reconcile: Callable[[str, str], Order | None],
 ) -> None:
     """补齐单笔撤单的终态证据，保留提交结果。"""
     try:

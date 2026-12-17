@@ -10,7 +10,7 @@ from loguru import logger
 from axile.channels.rebalance_signal import SIGNAL_CHANNEL
 from axile.common.serialization import to_payload
 from axile.executor.algorithms.utils.clock import clock_async_sleep
-from axile.executor.models.unified_account_assets import UnifiedAccountAssets
+from axile.executor.models.unified_account_assets import AccountAssets
 from axile.server.asset_observations import is_asset_observation
 from axile.server.business_facts.assets import save_manual_asset_snapshot
 from axile.server.connection_state import connection_config_key
@@ -28,7 +28,7 @@ class AccountAssetRefreshBusyError(RuntimeError):
     """账户执行或其他操作正在占用资产查询通路。"""
 
 
-async def query_account_assets(account: AccountContext) -> UnifiedAccountAssets:
+async def query_account_assets(account: AccountContext) -> AccountAssets:
     """查询最新账户资产。"""
     if account.trade_channel == SIGNAL_CHANNEL:
         from axile.server.signal_service import calculate_signal

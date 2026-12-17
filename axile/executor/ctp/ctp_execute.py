@@ -38,7 +38,7 @@ from axile.executor.connection_presentation import connection_problem
 from axile.executor.connection_state import connection_error_scope, connection_monitor, preserve_connection_failure
 from axile.executor.constants.order_status import OrderStatus
 from axile.executor.ctp import replay as replay_capture
-from axile.executor.ctp.accounting import OFFSETS, fill_side, trade_rows, turnover
+from axile.executor.ctp.accounting import OFFSETS, turnover
 from axile.executor.ctp.combination import split_combination_position
 from axile.executor.ctp.connection import report_ctp_failure, report_ctp_stage
 from axile.executor.ctp.connection_details import step_details
@@ -113,14 +113,14 @@ from axile.executor.models.execution_result import (
     TargetSizingStatus,
 )
 from axile.executor.models.unified_account_assets import (
-    UnifiedAccountAssets,
+    AccountAssets,
     is_degraded_snapshot_source,
 )
 from axile.executor.models.unified_callback import (
     UnifiedCallbackClient,
 )
 from axile.executor.models.unified_input import AccountConfig, CTPAccountConfig, UnifiedStandardInput
-from axile.executor.models.unified_order import OrderDirection, OrderType, TradeRecord, UnifiedOrder
+from axile.executor.models.unified_order import OrderDirection, OrderType, Trade, Order
 from axile.executor.models.unified_price import UnifiedPriceData
 from axile.executor.order_input_validation import normalize_order_enums
 from axile.executor.order_insert_rejects import (
@@ -1862,7 +1862,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         return _settlement_documents(rows, trading_day)
 
     @override
-    def get_account_assets(self, *, positions: Literal["local", "broker"] = "broker") -> UnifiedAccountAssets:
+    def get_account_assets(self, *, positions: Literal["local", "broker"] = "broker") -> AccountAssets:
         """读取虚拟交易所当前资金和持仓观测。"""
         if positions == "local":
             return self.read_execution_assets(
@@ -1878,7 +1878,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         return self._sync_account()
 
     @override
-    def initial_account_assets(self, standard_input: UnifiedStandardInput | None = None) -> UnifiedAccountAssets:
+    def initial_account_assets(self, standard_input: UnifiedStandardInput | None = None) -> AccountAssets:
         """资金链、独立清仓和规划共用本轮唯一一次柜台持仓查询。"""
         if (
             standard_input
@@ -1908,7 +1908,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
 
     def _sync_account(
         self, *, execution: str | None = None, version: tuple[int, int] | None = None
-    ) -> UnifiedAccountAssets:
+    ) -> AccountAssets:
         """只有完整且未跨越交易回报的柜台快照可以重置权益基准。"""
         if not self.account_orders.complete:
             self.get_pending_orders()
@@ -1926,7 +1926,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         totals = turnover(assets)
         confirmed = None
         if totals is not None and self.ledger.needs_fills(totals):
-            confirmed = trade_rows(self._query_recent_trades_impl())
+            confirmed = self._query_recent_trades_impl()
         with self._lock:
             if execution is not None:
                 if version != self._idle_position_version(reconciling=True):
@@ -1976,7 +1976,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
     @override
     def read_execution_assets(
         self, execution: str | None, symbol: str | None = None, *, refresh_cash: bool = False
-    ) -> UnifiedAccountAssets:
+    ) -> AccountAssets:
         """柜台身份和交易日由 CTP 核对，持仓与资金由公共账本读取。"""
         if refresh_cash:
             self._require_execution_ledger(execution)
@@ -1989,20 +1989,14 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
                     return assets
             else:
                 assets = book.refresh_cash(revision, account.Balance, account.Available, **account_fields(account))
-        assets.source = "ctp_local_positions"
-        if account is None:
-            assets.update_time = clock_now_iso()
-            assets.trading_day = self._trading_day
-            assets.commission = assets.commission_currency = None
-            assets.closed_position_fees = []
+        local = (self._trading_day, clock_now_iso() if account is None else None)
         symbols = list(dict.fromkeys(pos.symbol for pos in assets.positions))
         if not self._validation_catalog:
             self._ensure_instrument_symbols(symbols)
         quotes, errors = self._valuation_for_symbols(symbols, cache_only=True)
-        value_positions(assets, self._instruments, quotes, errors)
-        return assets
+        return value_positions(assets, self._instruments, quotes, errors, local=local)
 
-    def _convert_assets(self, account, positions) -> UnifiedAccountAssets:
+    def _convert_assets(self, account, positions) -> AccountAssets:
         if not self._validation_catalog:
             self._ensure_instrument_symbols(self._position_catalog_symbols(positions))
         quotes, quote_errors = self._position_valuation_quotes(positions)
@@ -2367,7 +2361,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         )
         oid = stable_order_id(self._trading_day, self._front_id, self._session_id, ref)
         self._call_trader_request("ReqOrderInsert", r)
-        return UnifiedOrder.create(
+        return Order(
             order_id=oid,
             symbol=symbol,
             direction=direction.value,
@@ -2409,7 +2403,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             )
         self._dispatch(self._order_callbacks, o)
 
-    def _accepted_orders(self, orders: list[UnifiedOrder]) -> None:
+    def _accepted_orders(self, orders: list[Order]) -> None:
         """快照水位过滤完成后，才向持久化记录器交付委托事实。"""
         recorder = self.order_submission_recorder
         for order in orders:
@@ -2460,7 +2454,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             return None
         return trade if self.record_trade(trade) else None
 
-    def record_trade(self, trade: TradeRecord) -> bool:
+    def record_trade(self, trade: Trade) -> bool:
         """按柜台关联的订单、交易所和成交编号记账。"""
         with self._lock:
             if not trade.exchange_id:
@@ -2468,9 +2462,8 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
                 return False
             return self.account_orders.trade(
                 trade,
-                fill_side(trade),
                 getattr(self._instruments.get(trade.symbol), "VolumeMultiple", None),
-                freeze_open=False,
+                cash_stock=False,
                 require_close_split=True,
             )
 
@@ -2568,7 +2561,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
                 fields.pop("order_sys_id"),
                 offset,
             )
-            rejected = UnifiedOrder.create(**fields, trading_day=self._trading_day, offset=OFFSETS.get(offset, ""))
+            rejected = Order(**fields, trading_day=self._trading_day, offset=OFFSETS.get(offset, ""))
             self.logger.error(f"报单拒绝已关联订单 {order_id}: ErrorID={error_id}, {error_msg}, source={source}")
             if not self.account_orders.apply(rejected):
                 return
@@ -2753,7 +2746,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
 
     @override
     def sizing_inputs(
-        self, symbol: str, weight: float, price: float, assets: UnifiedAccountAssets, rule: dict[str, object]
+        self, symbol: str, weight: float, price: float, assets: AccountAssets, rule: dict[str, object]
     ) -> Pricing | TargetSizingDecision:
         """采集交易所合约乘数和数量规则，按手数输入时允许不取报价。"""
         mode = str(rule.get("sizing_mode", "weight"))

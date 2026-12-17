@@ -18,14 +18,14 @@ export const CONTEXT_MODES: ContextMode[] = [
 
 export const CONTEXT_FIELDS: ContextField[] = [
   { name: 'settings', type: 'ContextSettings', desc: '只读执行配置：long_leverage、short_leverage、weight_precision；杠杆已解析渠道默认值。工作台的临时杠杆只覆盖本次试跑，显式保存后才修改账户。模拟账户的资金、持仓、行情及杠杆由渠道预设起步，配置保存在本浏览器；每次试跑重新复制快照，不回写运行中的修改；权重精度默认 0.01；权重模式在执行层应用杠杆和精度，数量模式跳过这两项缩放' },
-  { name: 'account', type: 'UnifiedAccountAssets', desc: '本次计算内缓存的账户资产快照' },
+  { name: 'account', type: 'AccountAssets', desc: '本次计算内缓存的账户资产快照' },
   { name: 'positions', type: 'list[Position]', desc: 'account.positions 的便捷入口' },
   { name: 'get_positions(symbol=None, direction=None)', type: 'list[Position]', desc: '按标的和多空方向筛选持仓' },
   { name: 'get_quote(symbol, *, allow_stale=False)', type: 'UnifiedPriceData', desc: '获取并在本次计算内缓存统一行情。CTP 手动重算直接使用参考价，试跑时可传 allow_stale=True 读取参考价。' },
   { name: 'skip_if_session_closed(symbol)', type: 'bool', desc: '正式 CTP 调仓时，在取价前调用。返回 True 时跳过该合约，执行器保留其原持仓。' },
   { name: 'get_price(symbol)', type: 'float', desc: '获取统一行情中的最新成交价' },
-  { name: 'get_pending_orders(symbol=None)', type: 'list[UnifiedOrder]', desc: '查询全部或指定标的的未完成订单' },
-  { name: 'query_trades(symbol, order_id)', type: 'list[TradeRecord]', desc: '查询指定订单的成交明细' },
+  { name: 'get_pending_orders(symbol=None)', type: 'list[Order]', desc: '查询全部或指定标的的未完成订单' },
+  { name: 'query_trades(symbol, order_id)', type: 'list[Trade]', desc: '查询指定订单的成交明细' },
   { name: 'executor', type: '渠道执行器', desc: '完整的当前账户渠道执行器，供高级代码直接使用' },
 ]
 

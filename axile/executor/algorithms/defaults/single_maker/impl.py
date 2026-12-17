@@ -10,7 +10,7 @@ from msgspec import Meta
 from axile.executor.algorithms.common.limits import best, follow, reprice
 from axile.executor.algorithms.common.params import BaseAlgorithmParams, ChaseParamsMixin
 from axile.executor.algorithms.core.base import ALL_ORDER_PARAM_MODELS, register_algorithm
-from axile.executor.algorithms.core.context import AlgorithmContext, ExecutionError, Order, OrderState
+from axile.executor.algorithms.core.context import AlgorithmContext, ExecutionError, OrderHandle, OrderState
 
 
 @dataclass(kw_only=True)
@@ -129,7 +129,7 @@ def _price(ctx: AlgorithmContext, params: SingleMakerParams, passive: bool) -> f
     raise ExecutionError("COMMON.MARKET_DATA.UNAVAILABLE", "缺少可用报价", True)
 
 
-async def _last_quote(ctx: AlgorithmContext, order: Order, deadline: float, state: OrderState) -> None:
+async def _last_quote(ctx: AlgorithmContext, order: OrderHandle, deadline: float, state: OrderState) -> None:
     params = ctx.params
     tick = ctx.tick_size
     if not tick or not isfinite(tick) or tick <= 0:

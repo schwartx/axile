@@ -8,8 +8,8 @@ from typing import Protocol
 
 from axile.executor.models.execution_result import TargetSizingDecision
 from axile.executor.models.portfolio_target import PortfolioTarget
-from axile.executor.models.unified_account_assets import Position, PositionDirection, UnifiedAccountAssets
-from axile.executor.models.unified_order import TradeRecord, UnifiedOrder
+from axile.executor.models.unified_account_assets import Position, PositionDirection, AccountAssets
+from axile.executor.models.unified_order import Trade, Order
 from axile.executor.models.unified_price import UnifiedPriceData
 from axile.executor.pricing import Pricing
 
@@ -17,7 +17,7 @@ from axile.executor.pricing import Pricing
 class PortfolioExecutor(Protocol):
     """组合上下文依赖的最小执行器查询协议."""
 
-    def get_account_assets(self) -> UnifiedAccountAssets:
+    def get_account_assets(self) -> AccountAssets:
         """获取统一账户资产."""
         ...
 
@@ -25,11 +25,11 @@ class PortfolioExecutor(Protocol):
         """获取统一行情."""
         ...
 
-    def get_pending_orders(self, symbol: str | None = None) -> list[UnifiedOrder]:
+    def get_pending_orders(self, symbol: str | None = None) -> list[Order]:
         """获取未完成订单."""
         ...
 
-    def query_trades(self, symbol: str, order_id: str) -> list[TradeRecord]:
+    def query_trades(self, symbol: str, order_id: str) -> list[Trade]:
         """查询成交记录."""
         ...
 
@@ -64,7 +64,7 @@ class Context:
         """初始化组合上下文."""
         self._executor = executor
         self._settings = settings if settings is not None else ContextSettings()
-        self._account: UnifiedAccountAssets | None = None
+        self._account: AccountAssets | None = None
         self._reference_quote_reader = reference_quote_reader
         self._use_reference_quotes = use_reference_quotes
         self._session_closed_symbol = session_closed_symbol
@@ -84,7 +84,7 @@ class Context:
         return self._settings
 
     @property
-    def account(self) -> UnifiedAccountAssets:
+    def account(self) -> AccountAssets:
         """返回本次计算内缓存的统一账户快照."""
         if self._account is None:
             self._account = self.executor.get_account_assets()
@@ -178,11 +178,11 @@ class Context:
         """返回指定标的的最新价."""
         return self.get_quote(symbol).last_price
 
-    def get_pending_orders(self, symbol: str | None = None) -> list[UnifiedOrder]:
+    def get_pending_orders(self, symbol: str | None = None) -> list[Order]:
         """返回当前账户的未完成订单."""
         return self.executor.get_pending_orders(symbol)
 
-    def query_trades(self, symbol: str, order_id: str) -> list[TradeRecord]:
+    def query_trades(self, symbol: str, order_id: str) -> list[Trade]:
         """返回指定订单的成交明细."""
         return self.executor.query_trades(symbol, order_id)
 

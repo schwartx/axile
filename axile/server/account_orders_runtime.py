@@ -5,26 +5,25 @@ from __future__ import annotations
 import asyncio
 from collections import OrderedDict
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC
 from math import isfinite
 from types import SimpleNamespace
 from typing import Any, cast
 from uuid import uuid4
 
 from axile.executor.account_control.context import quota_wait_budget
-from axile.executor.account_control.transport import ControlIO
 from axile.executor.account_control.models import AccountControlContextKind, AccountControlSource
 from axile.executor.account_control.scope import account_control_scope
+from axile.executor.account_control.transport import ControlIO
 from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_iso
-from axile.executor.ledger_codec import order_raw
-from axile.executor.models.unified_order import UnifiedOrder
+from axile.executor.models.unified_order import Order
 from axile.server.account_control import providers
 from axile.server.account_control.store import AccountControlStore
 from axile.server.db.models.account import AccountContext
 from axile.server.execution.execution_account_control import build_control_session, flush_account_control_records
 
 
-def public_order(order: UnifiedOrder) -> dict[str, Any]:
+def public_order(order: Order) -> dict[str, Any]:
     """交易状态只读账本字段；渠道展示内容由浏览器解析。"""
     identity = {
         "exchange_id": order.exchange_id,
@@ -35,7 +34,7 @@ def public_order(order: UnifiedOrder) -> dict[str, Any]:
         front, session, ref, sys_id, _ = order.ctp_key
         identity.update(front_id=str(front), session_id=str(session), order_ref=ref, order_sys_id=sys_id)
     return {
-        "raw": order_raw(order),
+        "raw": order.raw,
         "position_side": order.position_side or None,
         "avg_price": order.avg_price
         if order.filled_volume > 0 and isfinite(order.avg_price) and (order.avg_price > 0)
@@ -45,9 +44,9 @@ def public_order(order: UnifiedOrder) -> dict[str, Any]:
         else None,
         "order_id": order.order_id,
         "symbol": order.symbol,
-        "direction": str(getattr(order.direction, "value", order.direction)),
+        "direction": order.direction.value,
         "offset": order.offset or None,
-        "order_type": str(getattr(order.order_type, "value", order.order_type)),
+        "order_type": order.order_type.value,
         "price": order.price,
         "volume": order.volume,
         "filled_volume": order.filled_volume,
@@ -56,7 +55,7 @@ def public_order(order: UnifiedOrder) -> dict[str, Any]:
         "create_time": order.create_time or None,
         "execution_id": order.execution_id,
         "native_identity": {key: value for key, value in identity.items() if value},
-        "uncertain": not order.is_active() and (not order.is_completed()),
+        "uncertain": not order.is_active() and not order.is_completed(),
         "update_time": None if order.ctp_key else order.update_time,
         "reason": order.last_msg or None,
     }
@@ -110,12 +109,12 @@ def order_control_scope(executor: Any, account: AccountContext, active_guard: An
                 borrowed_lock.release()
 
 
-def terminal_order(executor: Any, symbol: str, order_id: str) -> UnifiedOrder | None:
+def terminal_order(executor: Any, symbol: str, order_id: str) -> Order | None:
     """只有渠道返回明确终态才确认结束，查不到订单不推断撤单成功。"""
     reconcile = getattr(executor, "reconcile_terminal_order", None)
     if not callable(reconcile):
         return None
-    order = cast(UnifiedOrder | None, reconcile(symbol, order_id))
+    order = cast(Order | None, reconcile(symbol, order_id))
     return (
         order
         if order is not None and order.is_completed() and order.order_id == order_id and order.symbol == symbol

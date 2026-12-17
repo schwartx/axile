@@ -18,10 +18,9 @@ from axile.executor.account_control.transport import ControlIO
 from axile.executor.algorithms.core.context import ExecutionError
 from axile.executor.algorithms.utils.clock import Clock, clock_now_iso, get_default_clock
 from axile.executor.execution_pump import ExecutionPump, Feed, Strategy
-from axile.executor.ledger_codec import decode_order, decode_trade
 from axile.executor.market_data_validation import MarketDataPurpose, MarketDataUnavailableError
 from axile.executor.models.execution_result import AlgorithmResult, ExecutionStatus, TargetSizingDecision
-from axile.executor.models.unified_account_assets import UnifiedAccountAssets
+from axile.executor.models.unified_account_assets import AccountAssets
 from axile.executor.models.unified_order import OrderDirection, OrderType
 from axile.executor.models.unified_price import UnifiedPriceData
 from axile.executor.order_submission_context import order_submission_context
@@ -308,7 +307,7 @@ class ExecutionVenue:
         return answer(order_id=record.order_ref, status=state)
 
     def project(
-        self, row: tuple, algorithm: str, sizing: TargetSizingDecision | None, assets: UnifiedAccountAssets | None
+        self, row: tuple, algorithm: str, sizing: TargetSizingDecision | None, assets: AccountAssets | None
     ) -> AlgorithmResult:
         """把账本结算行转换为只供输出使用的品种报告。"""
         symbol, state, (start, target, final, expected, confirmed), issue, orders, trades = row
@@ -336,8 +335,8 @@ class ExecutionVenue:
             reason_family=family,
             sizing=sizing,
             first_tick=strategy.initial if strategy else None,
-            orders=[decode_order(o) for o in orders],
-            trades=[decode_trade(t) for t in trades],
+            orders=orders,
+            trades=trades,
             account_assets=assets,
             memory=self.memory.get(symbol, {}),
         )

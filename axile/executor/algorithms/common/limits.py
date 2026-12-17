@@ -4,7 +4,7 @@ from decimal import Decimal
 from math import isfinite
 
 from axile.executor.algorithms.common.params import ChaseParamsMixin
-from axile.executor.algorithms.core.context import AlgorithmContext, ExecutionError, Order, Quote
+from axile.executor.algorithms.core.context import AlgorithmContext, ExecutionError, OrderHandle, Quote
 
 
 def best(quote: Quote, buy: bool, passive: bool) -> float:
@@ -38,7 +38,7 @@ def _improves(ctx: AlgorithmContext, price: float, current: float, ticks: int) -
     return (change if ctx.buy else -change) >= ticks * Decimal(str(tick))
 
 
-async def reprice(ctx: AlgorithmContext, order: Order, deadline: float, price: float | None) -> bool:
+async def reprice(ctx: AlgorithmContext, order: OrderHandle, deadline: float, price: float | None) -> bool:
     """限额跨过本次改价期限时等待原单成交或额度恢复，醒来重新取价。"""
     try:
         await order.replace(price=price, market=price is None, timeout=min(3.0, deadline - ctx.now))
@@ -50,7 +50,7 @@ async def reprice(ctx: AlgorithmContext, order: Order, deadline: float, price: f
     return True
 
 
-async def follow(ctx: AlgorithmContext, order: Order, params: ChaseParamsMixin, passive: bool, deadline: float) -> None:
+async def follow(ctx: AlgorithmContext, order: OrderHandle, params: ChaseParamsMixin, passive: bool, deadline: float) -> None:
     """到达最小追价间隔后，仅在新盘口或委托终态时恢复。"""
     count = 0
     while params.chase_enabled and count < params.max_chase_count and ctx.now < deadline:
@@ -73,7 +73,7 @@ async def follow(ctx: AlgorithmContext, order: Order, params: ChaseParamsMixin, 
         await order.wait(deadline - ctx.now)
 
 
-async def _market_finish(ctx: AlgorithmContext, order: Order, deadline: float) -> None:
+async def _market_finish(ctx: AlgorithmContext, order: OrderHandle, deadline: float) -> None:
     if ctx.now < deadline - 30 and await order.wait(deadline - 30 - ctx.now) != "timeout":
         return
     while ctx.now < deadline and (state := order.snapshot()).pending:

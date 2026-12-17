@@ -21,7 +21,7 @@ from axile.executor.algorithms.utils.clock import clock_monotonic
 from axile.executor.instrument_catalog import InstrumentCatalog
 from axile.executor.models.execution_result import ExecutionOutcome, ExecutionStatus
 from axile.executor.models.portfolio_target import PortfolioTarget
-from axile.executor.models.unified_account_assets import UnifiedAccountAssets
+from axile.executor.models.unified_account_assets import AccountAssets
 from axile.executor.models.unified_output import UnifiedStandardOutput
 from axile.executor.termination import ExecutionTerminated, ExecutionTerminationController
 from axile.server.account_control.ipc import RemoteMonitor
@@ -992,7 +992,7 @@ class WorkerBackendManager:
             extra["worker_error"] = {key: value for key, value in worker_error.items() if value is not None}
 
         return UnifiedStandardOutput(
-            account_assets=UnifiedAccountAssets.unavailable(),
+            account_assets=AccountAssets.unavailable(),
             memory={"message": message},
             inputs=None,
             symbol_results={},
@@ -1183,7 +1183,7 @@ class WorkerBackendManager:
         """查询不再包含登录准备预算。"""
         return _ACCOUNT_ASSET_RECV_TIMEOUT_SECONDS
 
-    async def get_account_assets(self, account: AccountContext) -> UnifiedAccountAssets:
+    async def get_account_assets(self, account: AccountContext) -> AccountAssets:
         """通过账户常驻 worker 查询最新资产快照."""
         self._check_read_session(account)
         request = WorkerBackendRequest(
@@ -1201,7 +1201,7 @@ class WorkerBackendManager:
         )
         if response.kind != "result" or response.output_payload is None:
             raise WorkerBackendExecutionError.from_payload(response.error, "账户资产查询失败")
-        return from_payload(UnifiedAccountAssets, response.output_payload)
+        return from_payload(AccountAssets, response.output_payload)
 
     async def query_ctp_account(
         self,

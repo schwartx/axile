@@ -14,10 +14,10 @@ from axile.executor.abstract_executor.execution import AbstractExecutorExecution
 from axile.executor.abstract_executor.facade import AbstractExecutorFacadeMixin
 from axile.executor.account_orders import LedgerAdapter
 from axile.executor.models.cash_flow import ChannelCashFlow, IncomeEntry
-from axile.executor.models.unified_account_assets import UnifiedAccountAssets
+from axile.executor.models.unified_account_assets import AccountAssets
 from axile.executor.models.unified_callback import OrderUpdateCallback, PriceDataCallback
 from axile.executor.models.unified_input import AccountConfig
-from axile.executor.models.unified_order import OrderDirection, OrderType, TradeRecord, UnifiedOrder
+from axile.executor.models.unified_order import OrderDirection, OrderType, Trade, Order
 from axile.executor.models.unified_price import UnifiedPriceData
 
 if TYPE_CHECKING:
@@ -101,13 +101,13 @@ class AbstractExecutor(
         """
 
     @abstractmethod
-    def get_account_assets(self, *, positions: Literal["local", "broker"] = "broker") -> UnifiedAccountAssets:
+    def get_account_assets(self, *, positions: Literal["local", "broker"] = "broker") -> AccountAssets:
         """
         获取账户资产快照。CTP 按 positions 选择持仓来源，其他渠道沿用原读取方式。
 
         Returns
         -------
-        UnifiedAccountAssets
+        AccountAssets
             统一格式的账户资产信息。
         """
 
@@ -225,7 +225,7 @@ class AbstractExecutor(
         volume: float,
         price: float = 0,
         **kwargs: object,
-    ) -> UnifiedOrder:
+    ) -> Order:
         """
         执行渠道原生下单.
 
@@ -246,12 +246,12 @@ class AbstractExecutor(
 
         Returns
         -------
-        UnifiedOrder
+        Order
             渠道返回并规范化后的订单对象。
         """
 
     @abstractmethod
-    def _get_pending_orders_impl(self, symbol: str | None = None) -> list[UnifiedOrder]:
+    def _get_pending_orders_impl(self, symbol: str | None = None) -> list[Order]:
         """
         执行渠道原生挂单查询.
 
@@ -262,16 +262,16 @@ class AbstractExecutor(
 
         Returns
         -------
-        list[UnifiedOrder]
+        list[Order]
             渠道返回的未完成订单列表。
         """
 
-    def record_trade(self, trade: TradeRecord) -> bool:
+    def record_trade(self, trade: Trade) -> bool:
         """常驻账本渠道在推送和执行补查中复用同一个成交入口。"""
         raise NotImplementedError
 
     @abstractmethod
-    def _query_trades_impl(self, symbol: str, order_id: str) -> list[TradeRecord]:
+    def _query_trades_impl(self, symbol: str, order_id: str) -> list[Trade]:
         """
         执行渠道原生的按单成交查询.
 
@@ -284,7 +284,7 @@ class AbstractExecutor(
 
         Returns
         -------
-        list[TradeRecord]
+        list[Trade]
             该订单对应的成交明细列表。
         """
 

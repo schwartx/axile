@@ -8,7 +8,7 @@
 from abc import ABC, abstractmethod
 from typing import Protocol
 
-from axile.executor.models.unified_order import TradeRecord, UnifiedOrder
+from axile.executor.models.unified_order import Trade, Order
 from axile.executor.models.unified_price import UnifiedPriceData
 
 # ===== 回调协议定义 =====
@@ -23,13 +23,13 @@ class OrderUpdateCallback(Protocol):
     该协议用于约束订单更新回调函数的签名，便于静态类型检查与实现统一。
     """
 
-    def __call__(self, order: UnifiedOrder) -> None:
+    def __call__(self, order: Order) -> None:
         """
         处理订单更新事件.
 
         Parameters
         ----------
-        order : UnifiedOrder
+        order : Order
             包含最新状态变化的统一订单对象。
         """
         ...
@@ -44,13 +44,13 @@ class TradeRecordCallback(Protocol):
     该协议用于约束成交回调函数的签名，便于静态类型检查与实现统一。
     """
 
-    def __call__(self, trade: TradeRecord) -> None:
+    def __call__(self, trade: Trade) -> None:
         """
         处理成交记录事件.
 
         Parameters
         ----------
-        trade : TradeRecord
+        trade : Trade
             包含成交明细的统一成交记录对象。
         """
         ...

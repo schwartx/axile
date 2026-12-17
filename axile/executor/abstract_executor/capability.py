@@ -30,7 +30,7 @@ from axile.executor.models.execution_result import (
 )
 from axile.executor.models.unified_account_assets import (
     PositionQuantities,
-    UnifiedAccountAssets,
+    AccountAssets,
 )
 from axile.executor.models.unified_input import UnifiedStandardInput
 from axile.executor.models.unified_output import UnifiedStandardOutput
@@ -97,13 +97,13 @@ class AbstractExecutorCapabilityMixin:
         with self._execution_book(execution) as book:
             return book.read_position(symbol, execution)
 
-    def read_execution_assets(self, execution: str | None, symbol: str | None = None) -> UnifiedAccountAssets:
+    def read_execution_assets(self, execution: str | None, symbol: str | None = None) -> AccountAssets:
         """按执行会话读取本品种已核清的持仓。"""
         if execution is None:
             raise RuntimeError("当前执行未绑定账户")
         return _executor(self).account_orders.read_assets(symbol, execution=execution)
 
-    def initial_account_assets(self, standard_input: UnifiedStandardInput | None = None) -> UnifiedAccountAssets:
+    def initial_account_assets(self, standard_input: UnifiedStandardInput | None = None) -> AccountAssets:
         """资金链、清仓和规划复用同一轮起始观测，禁止从新连接续跑旧资金链。"""
         owner = _executor(self)
         execution = owner.account_execution_id or owner.account_orders.execution
@@ -143,7 +143,7 @@ class AbstractExecutorCapabilityMixin:
         """
         executor = _executor(self)
         runtime = executor.require_execution_runtime()
-        empty_assets = UnifiedAccountAssets.unavailable()
+        empty_assets = AccountAssets.unavailable()
         retained = executor.account_orders.snapshot()["data"]
         extra = standard_input.extra
         reason_code, error = COMMON_SESSION_CLOSED, None
@@ -262,7 +262,7 @@ class AbstractExecutorCapabilityMixin:
         executor.logger.info(f"输入参数验证通过 - 目标持仓: {standard_input.curr_target}")
 
     def sizing_inputs(
-        self, symbol: str, weight: float, price: float, assets: UnifiedAccountAssets, rule: dict[str, object]
+        self, symbol: str, weight: float, price: float, assets: AccountAssets, rule: dict[str, object]
     ) -> Pricing | TargetSizingDecision:
         """读取渠道提供的外部定量条件。"""
         volume = rule.get("最小交易单位", 1)
@@ -282,7 +282,7 @@ class AbstractExecutorCapabilityMixin:
         self,
         symbol: str,
         weight: float,
-        assets: UnifiedAccountAssets,
+        assets: AccountAssets,
         quote: UnifiedPriceData | None,
         rule: dict[str, object],
     ) -> Pricing | TargetSizingDecision:

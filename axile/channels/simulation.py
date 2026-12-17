@@ -6,7 +6,7 @@ from dataclasses import dataclass, fields, is_dataclass
 from math import isfinite
 from typing import TYPE_CHECKING
 
-from axile.executor.models.unified_account_assets import Position, PositionDirection, UnifiedAccountAssets
+from axile.executor.models.unified_account_assets import Position, PositionDirection, AccountAssets
 from axile.executor.models.unified_price import UnifiedPriceData
 
 if TYPE_CHECKING:
@@ -19,6 +19,9 @@ def _finite_values(value: object) -> None:
     if is_dataclass(value) and not isinstance(value, type):
         for item in fields(value):
             _finite_values(getattr(value, item.name))
+    elif hasattr(type(value), "__snapshot_fields__"):
+        for name in getattr(type(value), "__snapshot_fields__"):
+            _finite_values(getattr(value, name))
     elif isinstance(value, dict):
         for item in value.values():
             _finite_values(item)
@@ -40,7 +43,7 @@ def validate_leverage(descriptor: ChannelDescriptor, values: dict[str, float]) -
 class SimulationAccount:
     """用户可编辑的统一账户、行情及多空杠杆快照。"""
 
-    account: UnifiedAccountAssets
+    account: AccountAssets
     quotes: list[UnifiedPriceData]
     long_leverage: float
     short_leverage: float
@@ -110,7 +113,7 @@ def simulation_account_preset(
     """根据渠道给定的标的、价格、数量、乘数与 tick 构造完整静态示例。"""
     update_time = "2026-01-01T00:00:00+00:00"
     return SimulationAccount(
-        account=UnifiedAccountAssets(
+        account=AccountAssets(
             available_cash=1_000_000,
             total_asset=1_000_000,
             market_value=0,

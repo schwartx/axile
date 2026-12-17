@@ -17,9 +17,9 @@ from axile.executor.models.execution_result import (
     is_success_status,
     outcome_from_status,
 )
-from axile.executor.models.unified_account_assets import UnifiedAccountAssets
+from axile.executor.models.unified_account_assets import AccountAssets
 from axile.executor.models.unified_input import UnifiedStandardInput
-from axile.executor.models.unified_order import TradeRecord, UnifiedOrder
+from axile.executor.models.unified_order import Trade, Order
 from axile.executor.models.unified_price import UnifiedPriceData
 from axile.executor.session_closed import COMMON_SESSION_CLOSED, normal_session_skip
 
@@ -88,7 +88,7 @@ class UnifiedStandardOutput:
 
     Attributes
     ----------
-    account_assets : UnifiedAccountAssets
+    account_assets : AccountAssets
         执行完成后的账户资产快照。
     symbol_results : dict[str, AlgorithmResult]
         各品种维度的执行结果映射。
@@ -103,7 +103,7 @@ class UnifiedStandardOutput:
     """
 
     # === 核心字段（与现有standard_output完全一致） ===
-    account_assets: Annotated[UnifiedAccountAssets, Meta(description="账户资产信息")]
+    account_assets: Annotated[AccountAssets, Meta(description="账户资产信息")]
     memory: Annotated[dict[str, Any], Meta(description="执行过程中的附加信息")] = field(default_factory=dict)
     inputs: Annotated[UnifiedStandardInput | None, Meta(description="原始输入参数")] = field(default=None)
     symbol_results: Annotated[dict[str, AlgorithmResult], Meta(description="各品种执行结果")] = field(
@@ -179,31 +179,31 @@ class UnifiedStandardOutput:
             self.outcome_reason = f"{len(skipped)} 个品种休市，已跳过"
 
     @property
-    def orders(self) -> list[UnifiedOrder]:
+    def orders(self) -> list[Order]:
         """
         聚合所有品种结果中的订单.
 
         Returns
         -------
-        list[UnifiedOrder]
+        list[Order]
             当前输出中全部订单的扁平列表。
         """
-        orders: list[UnifiedOrder] = []
+        orders: list[Order] = []
         for result in self.symbol_results.values():
             orders.extend(result.orders)
         return orders
 
     @property
-    def trades(self) -> list[TradeRecord]:
+    def trades(self) -> list[Trade]:
         """
         聚合所有品种结果中的成交明细.
 
         Returns
         -------
-        list[TradeRecord]
+        list[Trade]
             当前输出中全部成交明细的扁平列表。
         """
-        trades: list[TradeRecord] = []
+        trades: list[Trade] = []
         for result in self.symbol_results.values():
             trades.extend(result.trades)
         return trades
@@ -251,29 +251,29 @@ class UnifiedStandardOutput:
         """
         return len(self.orders)
 
-    def get_filled_orders(self) -> list[UnifiedOrder]:
+    def get_filled_orders(self) -> list[Order]:
         """
         返回已完成的订单列表.
 
         Returns
         -------
-        list[UnifiedOrder]
+        list[Order]
             已完成或终态订单列表。
         """
         return [order for order in self.orders if order.is_completed()]
 
-    def get_active_orders(self) -> list[UnifiedOrder]:
+    def get_active_orders(self) -> list[Order]:
         """
         返回当前活跃的订单列表.
 
         Returns
         -------
-        list[UnifiedOrder]
+        list[Order]
             仍处于活跃状态的订单列表。
         """
         return [order for order in self.orders if order.is_active()]
 
-    def get_orders_by_symbol(self, symbol: str) -> list[UnifiedOrder]:
+    def get_orders_by_symbol(self, symbol: str) -> list[Order]:
         """
         返回指定品种的订单列表.
 
@@ -284,7 +284,7 @@ class UnifiedStandardOutput:
 
         Returns
         -------
-        list[UnifiedOrder]
+        list[Order]
             属于指定品种的订单列表。
         """
         return [order for order in self.orders if order.symbol == symbol]

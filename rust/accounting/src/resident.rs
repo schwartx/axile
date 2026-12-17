@@ -29,17 +29,11 @@ pub struct Resident {
 
 pub type Key = (String, String);
 pub type AssetView<'a> = (Header, Vec<Detail>, Vec<PositionRow<'a>>);
-pub type OrderView = (
-    Vec<(OrderRow, Option<String>)>,
-    Vec<OrderRow>,
-    bool,
-    Option<String>,
-    u64,
-    String,
-);
-pub type ActivityView = (
-    Vec<OrderRow>,
-    Vec<TradeRow>,
+pub type OrderView<A = (OrderRow, Option<String>), R = OrderRow> =
+    (Vec<A>, Vec<R>, bool, Option<String>, u64, String);
+pub type ActivityView<O = OrderRow, T = TradeRow> = (
+    Vec<O>,
+    Vec<T>,
     Vec<Failure>,
     String,
     usize,
@@ -56,12 +50,7 @@ pub type SnapshotRow = (
     Option<f64>,
     bool,
 );
-pub type CtpSnapshot<'a> = (
-    Option<&'a crate::channels::Turnover>,
-    String,
-    std::collections::HashMap<String, crate::channels::Price>,
-    f64,
-);
+pub type CtpSnapshot<'a> = (Option<&'a crate::channels::Turnover>, &'a str, f64);
 pub type PositionRow<'a> = (
     &'a str,
     bool,
@@ -244,16 +233,24 @@ impl Resident {
         Ok(None)
     }
 
-    pub fn wallet_trade(
-        &mut self,
-        mut row: TradeRow,
-        buy: bool,
-        side: Option<bool>,
-        time: i64,
-        asset: String,
-    ) -> LedgerResult<bool> {
+    pub fn wallet_trade(&mut self, mut row: TradeRow, asset: String) -> LedgerResult<Option<bool>> {
+        let direction = row.2 .2.as_str();
+        let position = row.2 .4.as_str();
+        let Some(time) = row.2 .5.filter(|t| *t != 0) else {
+            return Ok(None);
+        };
+        if !matches!(direction, crate::activity::BUY | crate::activity::SELL)
+            || !matches!(position, "LONG" | "SHORT" | "BOTH")
+            || row.0 .3.is_empty()
+            || !row.0 .3.bytes().all(|b| b.is_ascii_digit())
+            || row.1 .0.is_empty()
+        {
+            return Ok(None);
+        }
+        let buy = direction == crate::activity::BUY;
+        let side = (position != "BOTH").then_some(position == "LONG");
         if let Some(deliver) = self.check_trade(&mut row)? {
-            return Ok(deliver);
+            return Ok(Some(deliver));
         }
         let key = (row.0 .0.clone(), row.1 .0.clone());
         let revision = self.account.revision;
@@ -266,7 +263,7 @@ impl Resident {
         if delivered {
             self.observe_trade(row, false)?;
         }
-        Ok(delivered)
+        Ok(Some(delivered))
     }
 
     pub fn missing_orders(&self) -> Vec<(&str, &str)> {
@@ -454,10 +451,9 @@ impl Resident {
 
     pub fn install_assets(
         &mut self,
-        basis: BasisRow,
-        degraded: bool,
+        mut basis: BasisRow,
         (execution, revision): (Option<String>, Option<u64>),
-        fills: Option<Vec<crate::channels::FillInput>>,
+        fills: Option<Vec<TradeRow>>,
         ctp: Option<CtpSnapshot<'_>>,
     ) -> LedgerResult<bool> {
         if self.execution().is_some() {
@@ -466,6 +462,18 @@ impl Resident {
         if revision.is_some_and(|r| r != self.account.revision) {
             return Ok(false);
         }
+        let market = ctp.map(|(_, day, limit)| {
+            let observed = if basis.0 .6 .2.is_empty() {
+                day.to_owned()
+            } else {
+                basis.0 .6 .2.clone()
+            };
+            (
+                observed,
+                crate::valuation::ctp_prices(&mut basis.1, day),
+                limit,
+            )
+        });
         let book = snapshot(&basis)?;
         let totals = ctp.as_ref().and_then(|(totals, ..)| *totals);
         let confirmed = match (totals, fills) {
@@ -478,7 +486,7 @@ impl Resident {
             },
             (None, Some(rows)) => Some(
                 rows.into_iter()
-                    .map(crate::channels::confirmed)
+                    .map(|row| crate::channels::confirmed(row, basis.0 .6 .1 == "gm"))
                     .collect::<LedgerResult<Vec<_>>>()?,
             ),
             (_, None) => None,
@@ -499,25 +507,25 @@ impl Resident {
         self.channels
             .prices
             .retain(|s, _| !live.indices(s).is_empty());
-        if let Some((_, day, prices, limit)) = ctp {
+        if let Some((day, prices, limit)) = market {
             self.ctp_basis(day, prices, limit);
         }
-        self.install_basis(basis, degraded, execution)
+        self.install_basis(basis, execution)
     }
 
     pub(crate) fn install_basis(
         &mut self,
         basis: BasisRow,
-        degraded: bool,
         execution: Option<String>,
     ) -> LedgerResult<bool> {
         if !self.readable(None) {
             return Err(runtime("账户账本尚未核清，无法使用本次快照"));
         }
-        self.session.basis = Some(Basis::new(self.account.revision, degraded, basis));
-        if self.session.idle() && !degraded && !self.channels.blocked() {
+        let basis = Basis::new(self.account.revision, basis);
+        if self.session.idle() && !basis.degraded && !self.channels.blocked() {
             self.recovery.unknown.clear();
         }
+        self.session.basis = Some(basis);
         self.set_execution(execution);
         Ok(true)
     }
@@ -624,10 +632,8 @@ impl Resident {
 
     pub fn order_snapshot(&self) -> LedgerResult<OrderView> {
         let mut active = self.session.active(None, true);
-        let complete = self.session.complete
-            && active
-                .iter()
-                .all(|r| matches!(r.1 .4.as_str(), "待成交" | "已报" | "部分成交"));
+        let complete =
+            self.session.complete && active.iter().all(|r| crate::activity::active(&r.1 .4));
         let count = active.len();
         active.extend(self.session.resolved());
         self.session.activity.enrich(&mut active, &self.account)?;
@@ -877,9 +883,8 @@ impl Resident {
     pub fn record_trade(
         &mut self,
         mut row: TradeRow,
-        side: Option<crate::channels::FillSide>,
         unit: Option<f64>,
-        freeze_open: bool,
+        cash_stock: bool,
         require_close_split: bool,
     ) -> LedgerResult<(bool, bool)> {
         if let Some(deliver) = self.check_trade(&mut row)? {
@@ -887,24 +892,22 @@ impl Resident {
         }
         let key = (row.0 .0.clone(), row.1 .0.clone());
         self.channels.release(&row.0);
-        let side = side
-            .and_then(|s| crate::channels::side(&row.0 .2, row.1 .2, s))
-            .map(|(long, opening, today)| {
-                let offset = if opening {
-                    Offset::Open { today: true }
-                } else if let Some(today) = today {
-                    Offset::Close { today }
-                } else {
-                    Offset::AutoClose {
-                        strict: require_close_split,
-                    }
-                };
-                (sign(long), offset)
-            });
+        let side = crate::channels::side(&row, cash_stock).map(|(long, opening, today)| {
+            let offset = if opening {
+                Offset::Open { today: true }
+            } else if let Some(today) = today {
+                Offset::Close { today }
+            } else {
+                Offset::AutoClose {
+                    strict: require_close_split,
+                }
+            };
+            (sign(long), offset)
+        });
         let revision = self.account.revision;
         let delivered = self
             .account
-            .trade(key.clone(), &row, side, unit, freeze_open);
+            .trade(key.clone(), &row, side, unit, cash_stock);
         let interrupt =
             delivered && revision != self.account.revision && self.session.execution.external(key);
         if delivered {

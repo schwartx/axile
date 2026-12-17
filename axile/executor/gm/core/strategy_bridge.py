@@ -49,7 +49,7 @@ from axile.executor.gm.core.bridge_context import (
     clear_gm_strategy_runtime_context,
     install_gm_strategy_runtime_context,
 )
-from axile.executor.models.unified_order import TradeRecord, UnifiedOrder
+from axile.executor.models.unified_order import Trade, Order
 from axile.executor.models.unified_price import UnifiedPriceData
 
 GMBridgeScalar: TypeAlias = str | int | float | bool | None
@@ -107,10 +107,10 @@ def _normalize_startup_error(error: Exception) -> GMBridgeStartupError:
 class GMBridgeEventSink(Protocol):
     """GM bridge 可写入的事件 sink 协议."""
 
-    def dispatch_order_update(self, order: UnifiedOrder) -> None:
+    def dispatch_order_update(self, order: Order) -> None:
         """分发订单更新事件."""
 
-    def dispatch_trade_record(self, trade: TradeRecord) -> None:
+    def dispatch_trade_record(self, trade: Trade) -> None:
         """分发成交记录事件."""
 
     def dispatch_price_data(self, price_data: UnifiedPriceData) -> None:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import pickle
 import re
 import tempfile
 import tomllib
@@ -32,19 +33,28 @@ def main() -> None:
     assert not package.is_relative_to(repository), f"必须从隔离环境导入 wheel: {package}"
     assert version("axile") == expected
     ledger = _trading.AccountLedger()
-    header = (1000, 900, None, "USD", ("", 0), "live", ("", "", "", None, None, [], None, {}, None, True))
-    assert ledger.install_assets((header, []), False, (None, None), None, (None, "day", {}, 0))
-    key = ("A", "1")
-    assert ledger.submit(key, 2)
-    extra = ("", None, "", "", "", None, False, "", "", "")
-    assert ledger.report((key, ("BUY", "LIMIT", 2, 100, "已撤销", 1, 100, "", ""), extra), None, False, "")[0]
-    trade = (
-        ("A", "", "EX", "1"),
-        ("1", "", 1, 100, 100),
-        ("", None, "BUY", "OPEN", "", None, "", None, "", "", "", ""),
+    assets = _trading.AccountAssets(
+        total_asset=1000,
+        available_cash=900,
+        market_value=None,
+        currency="USD",
+        update_time="1970-01-01T00:00:00Z",
+        source="live",
     )
-    assert ledger.record_trade(trade, (True, "OPEN"), 10, False, False)[0]
-    assert ledger.position_quantities("A")[0] == 1
+    assert ledger.install_assets(assets, "day", (None, None), None, (None, 0))
+    assert ledger.submit(("A", "1"), 2)
+    order = _trading.Order("1", "A", "BUY", "LIMIT", 2, 100, status="已撤销", filled_volume=1, avg_price=100)
+    assert ledger.report(order, None, False, "")[0]
+    trade = _trading.Trade(
+        "1", "A", "1", trade_volume=1, trade_price=100, exchange_id="EX", direction="BUY", offset="OPEN"
+    )
+    assert ledger.record_trade(trade, 10, False, False)[0]
+    assert ledger.position_quantities("A").net == 1
+    # 执行结果会跨进程传给通知和 API，必须能恢复嵌套的原生只读快照。
+    snapshot = ledger.read_assets(None, None)
+    restored, fill = pickle.loads(pickle.dumps((snapshot, trade)))
+    assert isinstance(restored, _trading.AccountAssets) and isinstance(restored.positions[0], _trading.Position)
+    assert restored.positions[0].volume == 1 and fill == trade
     quote = (10, (102, 1, None), False, True, True)
     assert ledger.estimate_ctp(ledger.revision, "day", 1, {"A": quote})[0][0] == 1020
     wallet = _trading.AccountLedger()
@@ -54,7 +64,7 @@ def main() -> None:
         asset: (asset, rate, None, None, None, "fixture", "", None) for asset, rate in (("USDT", 1), ("USDC", 1.25))
     }
     assert wallet.wallet_snapshot(({}, True, indices, 1), funds, [detail], wallet.revision, ("run", False))
-    assert wallet.execution_position("A", "run")[0] == -2
+    assert wallet.execution_position("A", "run").net == -2
     wallet.wallet_mark("A", 96, 1, 1, 1)
     assert wallet.estimate_wallet(1, 1)[0][0] == 1010
     wallet.open_control("local", (None, "sim"), "algorithm", _core.AccountControlPolicy(timezone="UTC"), {}, [], [], 0)

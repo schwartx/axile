@@ -74,6 +74,8 @@ pub type Detail = (
 );
 pub type BasisRow = (Header, Vec<Detail>);
 
+pub const DEGRADED_SOURCES: &[&str] = &["assumed", "error", "unavailable"];
+
 pub struct Basis {
     pub revision: u64,
     pub degraded: bool,
@@ -83,14 +85,14 @@ pub struct Basis {
 }
 
 impl Basis {
-    pub fn new(revision: u64, degraded: bool, (header, rows): BasisRow) -> Self {
+    pub fn new(revision: u64, (header, rows): BasisRow) -> Self {
         let mut symbols = HashMap::<String, Vec<usize>>::new();
         for (i, row) in rows.iter().enumerate() {
             symbols.entry(row.0.clone()).or_default().push(i);
         }
         Self {
             revision,
-            degraded,
+            degraded: DEGRADED_SOURCES.contains(&header.5.as_str()),
             header,
             rows,
             symbols,

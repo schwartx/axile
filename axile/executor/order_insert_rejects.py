@@ -78,7 +78,7 @@ def rejected_order_update(
     source: str,
     extra: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """构造拒绝终态订单的字段字典，供 UnifiedOrder.create 使用。"""
+    """构造拒绝终态订单的字段字典，供 Order.create 使用。"""
     payload = {
         "order_id": order_id,
         "symbol": symbol,

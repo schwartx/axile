@@ -242,13 +242,9 @@ impl Resident {
         );
         let basis = (header, positions);
         if refresh {
-            self.session.basis = Some(crate::assets::Basis::new(
-                self.account.revision,
-                false,
-                basis,
-            ));
+            self.session.basis = Some(crate::assets::Basis::new(self.account.revision, basis));
         } else {
-            self.install_basis(basis, false, execution)?;
+            self.install_basis(basis, execution)?;
         }
         self.read_assets(None, None).map(Some)
     }
@@ -387,28 +383,38 @@ impl Audit {
     }
 }
 
-pub type FillSide = (bool, String);
-pub type FillInput = (crate::activity::TradeRow, FillSide);
 pub fn side(
-    exchange: &str,
-    qty: f64,
-    (buy, offset): FillSide,
+    row: &crate::activity::TradeRow,
+    cash_stock: bool,
 ) -> Option<(bool, bool, Option<f64>)> {
-    let today = match offset.as_str() {
+    let buy = match row.2 .2.as_str() {
+        crate::activity::BUY => true,
+        crate::activity::SELL => false,
+        _ => return None,
+    };
+    let offset = row.2 .3.as_str();
+    if cash_stock
+        && (row.0 .3.starts_with("gm-fallback:") || offset != if buy { "OPEN" } else { "CLOSE" })
+    {
+        return None;
+    }
+    let today = match offset {
         "OPEN" => return Some((buy, true, None)),
-        "CLOSETODAY" => Some(qty),
+        "CLOSETODAY" => Some(row.1 .2),
         "CLOSEYESTERDAY" => Some(0.),
-        "CLOSE" if matches!(exchange, "SHFE" | "INE") => Some(0.),
+        "CLOSE" if matches!(row.0 .2.as_str(), "SHFE" | "INE") => Some(0.),
         "CLOSE" => None,
         _ => return None,
     };
     Some((!buy, false, today))
 }
-pub fn confirmed((mut row, flags): FillInput) -> LedgerResult<crate::ConfirmedFill> {
-    let (key, fields, _) = &mut row;
-    key.3 = key.3.trim().to_owned();
+pub fn confirmed(
+    mut row: crate::activity::TradeRow,
+    cash_stock: bool,
+) -> LedgerResult<crate::ConfirmedFill> {
+    row.0 .3 = row.0 .3.trim().to_owned();
     let (long, open, _) =
-        side(&key.2, fields.2, flags).ok_or_else(|| invalid("无法核对成交的持仓方向和开平"))?;
+        side(&row, cash_stock).ok_or_else(|| invalid("无法核对成交的持仓方向和开平"))?;
     Ok((row, (long, open)))
 }
 pub type TotalsInput = (
@@ -453,11 +459,14 @@ impl Turnover {
         }
         Some(result)
     }
-    pub fn match_trades(&self, rows: Vec<FillInput>) -> Option<Vec<crate::ConfirmedFill>> {
+    pub fn match_trades(
+        &self,
+        rows: Vec<crate::activity::TradeRow>,
+    ) -> Option<Vec<crate::ConfirmedFill>> {
         let mut actual = HashMap::<TurnKey, (f64, f64)>::new();
         let mut fills = Vec::with_capacity(rows.len());
         for row in rows {
-            let fill = confirmed(row).ok()?;
+            let fill = confirmed(row, false).ok()?;
             let ((key, fields, _), (long, open)) = &fill;
             if key.2.is_empty() {
                 return None;

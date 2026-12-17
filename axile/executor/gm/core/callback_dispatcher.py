@@ -6,12 +6,13 @@ GM 回调分发器.
 """
 
 import threading
+from collections.abc import Callable
 from typing import Literal, TypeAlias
 
 from loguru import logger
 
 from axile.executor.models.unified_callback import OrderUpdateCallback, PriceDataCallback, TradeRecordCallback
-from axile.executor.models.unified_order import TradeRecord, UnifiedOrder
+from axile.executor.models.unified_order import Trade, Order
 from axile.executor.models.unified_price import UnifiedPriceData
 
 GMRuntimeLogLevel: TypeAlias = Literal["info", "warning", "error"]
@@ -28,7 +29,7 @@ class GMCallbackDispatcher:
         self._order_callbacks: list[OrderUpdateCallback] = []
         self._trade_callbacks: list[TradeRecordCallback] = []
         self._price_callbacks: list[PriceDataCallback] = []
-        self._order_observers: list[OrderUpdateCallback] = []
+        self._order_observers: list[Callable[[Order], Order]] = []
         self._callbacks_lock = threading.Lock()
 
         # 统计信息
@@ -57,7 +58,7 @@ class GMCallbackDispatcher:
             else:
                 logger.warning(f"订单回调已注册: {callback}")
 
-    def register_order_observer(self, callback: OrderUpdateCallback) -> None:
+    def register_order_observer(self, callback: Callable[[Order], Order]) -> None:
         """注册内部订单观察者，不计入对外回调数量."""
         with self._callbacks_lock:
             if callback not in self._order_observers:
@@ -148,13 +149,13 @@ class GMCallbackDispatcher:
             else:
                 logger.warning(f"价格回调未注册: {callback}")
 
-    def dispatch_order_update(self, order: UnifiedOrder) -> None:
+    def dispatch_order_update(self, order: Order) -> None:
         """
         分发订单更新到所有注册的回调函数.
 
         Parameters
         ----------
-        order : UnifiedOrder
+        order : Order
             统一格式的订单信息。
         """
         self._stats["order_updates_received"] += 1
@@ -165,7 +166,7 @@ class GMCallbackDispatcher:
 
         for observer in observers:
             try:
-                observer(order)
+                order = observer(order)
             except Exception as e:
                 callback_name = getattr(observer, "__name__", "unknown")
                 logger.error(f"内部订单观察者 {callback_name} 出错: {e}", exc_info=True)
@@ -182,13 +183,13 @@ class GMCallbackDispatcher:
                 callback_name = getattr(callback, "__name__", "unknown")
                 logger.error(f"订单回调 {callback_name} 出错: {e}", exc_info=True)
 
-    def dispatch_trade_record(self, trade: TradeRecord) -> None:
+    def dispatch_trade_record(self, trade: Trade) -> None:
         """
         分发成交记录到所有注册的回调函数.
 
         Parameters
         ----------
-        trade : TradeRecord
+        trade : Trade
             统一格式的成交记录。
         """
         self._stats["trade_records_received"] += 1

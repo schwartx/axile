@@ -8,7 +8,6 @@ from dataclasses import dataclass
 from queue import Queue
 from typing import TYPE_CHECKING
 
-from axile.common.serialization import copy_data
 from axile.domain.execution import ExecutionEventStatus, ExecutionEventType, ExecutionReasonFamily
 from axile.executor.abstract_executor.support import _coerce_int
 
@@ -18,10 +17,10 @@ if TYPE_CHECKING:
     from axile.common.trade_channel import TradeChannel
     from axile.executor.audit import ExecutionAuditSink
     from axile.executor.execution_runtime import ExecutionRuntime
-    from axile.executor.models.unified_order import UnifiedOrder
+    from axile.executor.models.unified_order import Order
 
 
-def order_terminal_details(order: UnifiedOrder) -> dict[str, object]:
+def order_terminal_details(order: Order) -> dict[str, object]:
     """将已知终态转成共享的逐单审计证据。"""
     return {
         "order": {
@@ -67,7 +66,7 @@ class OrderTerminalAudit:
         self._lock = threading.Lock()
         self._outputs: dict[str, tuple[ExecutionAuditSink, Callable[[], int]]] = {}
         self._condition = threading.Condition(self._lock)
-        self._queue: Queue[UnifiedOrder | None] = Queue()
+        self._queue: Queue[Order | None] = Queue()
         self._worker: threading.Thread | None = None
         self._closed = False
 
@@ -102,7 +101,7 @@ class OrderTerminalAudit:
             self._state.discard(order_id)
             self._outputs.pop(order_id, None)
 
-    def emit(self, order: UnifiedOrder) -> bool:
+    def emit(self, order: Order) -> bool:
         """只排队真实终态，不在 SDK owner 线程或调用线程执行审计 IO。"""
         if not order.order_id or not order.is_completed():
             return False
@@ -114,7 +113,7 @@ class OrderTerminalAudit:
                     target=self._run, name=f"{str(self._channel)}-terminal-audit", daemon=True
                 )
                 self._worker.start()
-            self._queue.put(copy_data(order, deep=True))
+            self._queue.put(order)
         return True
 
     def flush(self, timeout: float = 5) -> bool:
@@ -149,7 +148,7 @@ class OrderTerminalAudit:
         with self._lock:
             self._outputs.clear()
 
-    def _write(self, order: UnifiedOrder, origin: _OrderOrigin) -> bool:
+    def _write(self, order: Order, origin: _OrderOrigin) -> bool:
         """独立线程写入；失败保留原归属，后续回报或快照可重新排队。"""
         try:
             written = origin.sink.append_event(

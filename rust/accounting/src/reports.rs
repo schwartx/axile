@@ -23,7 +23,7 @@ impl Order {
     fn status(&self) -> Status {
         if !self.reported {
             Status::Pending
-        } else if self.fields.4 == "已撤销" {
+        } else if self.fields.4 == crate::activity::CANCELED {
             Status::Canceled
         } else if self.terminal() {
             Status::Closed
@@ -32,7 +32,7 @@ impl Order {
         }
     }
     pub(crate) fn signed(&self, volume: f64) -> f64 {
-        if self.fields.0 == "BUY" {
+        if self.fields.0 == crate::activity::BUY {
             volume
         } else {
             -volume
@@ -257,7 +257,7 @@ impl Account {
             self.invalidate();
             return false;
         }
-        o.reported = submitted && !native && order.fields.4 == "已报";
+        o.reported = submitted && !native && order.fields.4 == crate::activity::SUBMITTED;
         o.update(order);
         o.close = close;
         if let (Some(live), Some(sign)) = (&mut self.live, close) {
@@ -275,7 +275,7 @@ impl Account {
     ) -> bool {
         let volume = next.fields.2;
         let filled = next.fields.5;
-        let status = if next.fields.4 == "已撤销" {
+        let status = if next.fields.4 == crate::activity::CANCELED {
             Status::Canceled
         } else if next.terminal() {
             Status::Closed
@@ -681,7 +681,7 @@ impl Account {
             return 0.;
         };
         let o = entity.read();
-        if o.terminal() || (o.fields.0 == "BUY") != buy {
+        if o.terminal() || (o.fields.0 == crate::activity::BUY) != buy {
             0.
         } else {
             o.remaining()

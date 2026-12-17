@@ -1,6 +1,11 @@
 //! Python 仅负责参数提取与错误类型映射。
 use super::engine::{
-    answer, condition, failure, intent, Answer, ErrorRow, Notification, PyCommand, Request,
+    answer, condition, failure, intent, Answer, ErrorRow, Notification, PyCommand, PyOrderState,
+    PyProgress, PyQuantities, Request,
+};
+use super::{
+    assets::{PyAssets, PyPosition},
+    facts::{PyOrder, PyTrade},
 };
 use axile_accounting::channels::{
     Audit, BalanceUpdate, Identity, Origin, WalletDetail, WalletFunds, WalletSnapshot,
@@ -14,8 +19,8 @@ use axile_accounting::session::OrderMetadata;
 use axile_accounting::sizing::{Size, Specification};
 use axile_accounting::valuation;
 use axile_accounting::{
-    activity::{Failure, OrderRow, Query, TradeRow},
-    assets::{self, BasisRow},
+    activity::{Failure, Query},
+    assets,
     resident::*,
     WalletRow,
 };
@@ -103,6 +108,10 @@ type Advance = (
     bool,
     Option<u64>,
 );
+
+fn views<T, V: From<T>>(rows: Vec<T>) -> Vec<V> {
+    rows.into_iter().map(V::from).collect()
+}
 
 fn error(e: Error) -> PyErr {
     match e {
@@ -406,7 +415,7 @@ impl PyLedger {
                     n.handle,
                     n.error
                         .map(|f| (f.code, f.message, f.blocked, f.retry_after)),
-                    n.trade,
+                    n.trade.map(PyTrade::from),
                 )
             })
             .collect();
@@ -454,11 +463,21 @@ impl PyLedger {
     fn engine_deadline(&self, run: &str) -> PyResult<Option<f64>> {
         self.0.engine_deadline(run).map_err(error)
     }
-    fn engine_results(&self, run: &str) -> PyResult<engine::Summary> {
-        self.0.engine_results(run).map_err(error)
+    fn engine_results(&self, run: &str) -> PyResult<engine::Summary<PyOrder, PyTrade>> {
+        let (rows, status, issue, reason, refresh) = self.0.engine_results(run).map_err(error)?;
+        let results = rows
+            .into_iter()
+            .map(|(symbol, state, qty, error, orders, trades)| {
+                (symbol, state, qty, error, views(orders), views(trades))
+            })
+            .collect();
+        Ok((results, status, issue, reason, refresh))
     }
-    fn strategy_position(&self, run: &str, leg: u64) -> PyResult<engine::PositionView> {
-        self.0.strategy_position(run, leg).map_err(error)
+    fn strategy_position(&self, run: &str, leg: u64) -> PyResult<PyProgress> {
+        self.0
+            .strategy_position(run, leg)
+            .map(|row| PyProgress { row })
+            .map_err(error)
     }
     fn strategy_volume(
         &mut self,
@@ -474,11 +493,17 @@ impl PyLedger {
     fn strategy_orders(&self, run: &str, leg: u64) -> PyResult<Vec<u64>> {
         self.0.strategy_orders(run, leg).map_err(error)
     }
-    fn strategy_trades(&self, run: &str, leg: u64, handle: Option<u64>) -> PyResult<Vec<TradeRow>> {
-        self.0.strategy_trades(run, leg, handle).map_err(error)
+    fn strategy_trades(&self, run: &str, leg: u64, handle: Option<u64>) -> PyResult<Vec<PyTrade>> {
+        self.0
+            .strategy_trades(run, leg, handle)
+            .map(views)
+            .map_err(error)
     }
-    fn strategy_order(&self, run: &str, leg: u64, handle: u64) -> PyResult<engine::OrderView> {
-        self.0.strategy_order(run, leg, handle).map_err(error)
+    fn strategy_order(&self, run: &str, leg: u64, handle: u64) -> PyResult<PyOrderState> {
+        self.0
+            .strategy_order(run, leg, handle)
+            .map(|row| PyOrderState { row })
+            .map_err(error)
     }
     fn watch(
         &mut self,
@@ -544,17 +569,8 @@ impl PyLedger {
     fn clear_targets(&self, include_frozen: bool) -> PyResult<(Positions, Positions)> {
         self.0.clear_targets(include_frozen).map_err(error)
     }
-    fn wallet_trade(
-        &mut self,
-        row: TradeRow,
-        buy: bool,
-        side: Option<bool>,
-        time: i64,
-        asset: String,
-    ) -> PyResult<bool> {
-        self.0
-            .wallet_trade(row, buy, side, time, asset)
-            .map_err(error)
+    fn wallet_trade(&mut self, trade: &PyTrade, asset: String) -> PyResult<Option<bool>> {
+        self.0.wallet_trade(trade.row.clone(), asset).map_err(error)
     }
     fn missing_orders(&self) -> Vec<(&str, &str)> {
         self.0.missing_orders()
@@ -616,21 +632,29 @@ impl PyLedger {
     }
     fn install_assets(
         &mut self,
-        basis: BasisRow,
-        degraded: bool,
+        py: Python<'_>,
+        assets: &PyAssets,
+        trading_day: Option<&str>,
         session: (Option<String>, Option<u64>),
-        confirmed: Option<Vec<FillInput>>,
+        confirmed: Option<Vec<Py<PyTrade>>>,
         ctp: Option<PyCtpSnapshot<'_>>,
     ) -> PyResult<bool> {
-        let totals;
-        let market = if let Some((turnover, day, quotes, limit)) = ctp {
-            totals = turnover;
-            Some((totals.as_ref().map(|t| &t.0), day, quotes, limit))
-        } else {
-            None
-        };
+        let basis = assets.basis(py, trading_day)?;
+        let confirmed = confirmed.map(|fills| {
+            fills
+                .into_iter()
+                .map(|trade| trade.get().row.clone())
+                .collect()
+        });
+        let market = ctp.as_ref().map(|(totals, limit)| {
+            (
+                totals.as_ref().map(|t| &t.0),
+                trading_day.unwrap_or_default(),
+                *limit,
+            )
+        });
         self.0
-            .install_assets(basis, degraded, session, confirmed, market)
+            .install_assets(basis, session, confirmed, market)
             .map_err(error)
     }
     #[getter]
@@ -656,39 +680,62 @@ impl PyLedger {
         &self,
         symbol: &str,
         execution: Option<&str>,
-    ) -> PyResult<Option<PositionQuantities>> {
-        self.0.execution_position(symbol, execution).map_err(error)
+    ) -> PyResult<Option<PyQuantities>> {
+        self.0
+            .execution_position(symbol, execution)
+            .map(|values| values.map(|row| PyQuantities { row }))
+            .map_err(error)
     }
     fn read_assets(
         &self,
+        py: Python<'_>,
         symbol: Option<&str>,
         execution: Option<&str>,
-    ) -> PyResult<AssetView<'_>> {
-        self.0.read_assets(symbol, execution).map_err(error)
+    ) -> PyResult<PyAssets> {
+        PyAssets::view(py, self.0.read_assets(symbol, execution).map_err(error)?)
     }
     fn refresh_cash(
         &mut self,
+        py: Python<'_>,
         revision: u64,
         cash: (f64, f64),
         update: assets::CashUpdate,
-    ) -> PyResult<Option<AssetView<'_>>> {
-        self.0.refresh_cash(revision, cash, update).map_err(error)
+    ) -> PyResult<Option<PyAssets>> {
+        self.0
+            .refresh_cash(revision, cash, update)
+            .map_err(error)?
+            .map(|view| PyAssets::view(py, view))
+            .transpose()
     }
     fn known_symbols(&self) -> PyResult<Vec<String>> {
         self.0.known_symbols().map_err(error)
     }
-    fn terminal_order(&self, key: Key) -> PyResult<Option<OrderRow>> {
-        self.0.terminal_order(key).map_err(error)
+    fn terminal_order(&self, key: Key) -> PyResult<Option<PyOrder>> {
+        Ok(self
+            .0
+            .terminal_order(key)
+            .map_err(error)?
+            .map(PyOrder::from))
     }
-    fn pending(&self, symbol: Option<&str>) -> Vec<OrderRow> {
-        self.0.pending(symbol)
+    fn pending(&self, symbol: Option<&str>) -> Vec<PyOrder> {
+        views(self.0.pending(symbol))
     }
     #[getter]
     fn order_snapshot_version(&self) -> u64 {
         self.0.order_snapshot_version()
     }
-    fn order_snapshot(&self) -> PyResult<OrderView> {
-        self.0.order_snapshot().map_err(error)
+    fn order_snapshot(&self) -> PyResult<OrderView<PyOrder, PyOrder>> {
+        let (active, resolved, complete, issue, version, sampled) =
+            self.0.order_snapshot().map_err(error)?;
+        let active = active
+            .into_iter()
+            .map(|(row, execution)| {
+                let mut order = PyOrder::from(row);
+                order.execution_id = execution;
+                order
+            })
+            .collect();
+        Ok((active, views(resolved), complete, issue, version, sampled))
     }
     fn expire_orders(&mut self) {
         self.0.expire_orders()
@@ -700,27 +747,33 @@ impl PyLedger {
     #[allow(clippy::too_many_arguments)]
     fn reconcile_orders(
         &mut self,
-        rows: Vec<OrderRow>,
+        rows: Vec<Py<PyOrder>>,
         watermark: u64,
         drop_missing: bool,
         symbol: Option<&str>,
         sampled: String,
     ) -> PyResult<(bool, Vec<usize>)> {
         self.0
-            .reconcile_orders(rows, watermark, drop_missing, symbol, sampled)
+            .reconcile_orders(
+                rows.into_iter().map(|o| o.get().row.clone()).collect(),
+                watermark,
+                drop_missing,
+                symbol,
+                sampled,
+            )
             .map_err(error)
     }
     #[pyo3(signature = (row, closing, queried, sampled, watermark=None))]
     fn report(
         &mut self,
-        row: OrderRow,
+        row: &PyOrder,
         closing: Option<bool>,
         queried: bool,
         sampled: String,
         watermark: Option<u64>,
     ) -> PyResult<(bool, bool)> {
         self.0
-            .accept_report(row, closing, queried, false, watermark, sampled)
+            .accept_report(row.row.clone(), closing, queried, false, watermark, sampled)
             .map_err(error)
     }
     fn remember_metadata(&mut self, key: Key, data: AuditMetadata) {
@@ -749,14 +802,16 @@ impl PyLedger {
     fn activity_symbols(&self) -> Vec<String> {
         self.0.activity_symbols()
     }
-    fn observe_order(&mut self, row: OrderRow) -> PyResult<()> {
-        self.0.observe_order(row).map_err(error)
+    fn observe_order(&mut self, row: &PyOrder) -> PyResult<()> {
+        self.0.observe_order(row.row.clone()).map_err(error)
     }
-    fn observe_trade(&mut self, row: TradeRow, historical: bool) -> PyResult<()> {
-        self.0.observe_trade(row, historical).map_err(error)
+    fn observe_trade(&mut self, row: &PyTrade, historical: bool) -> PyResult<()> {
+        self.0
+            .observe_trade(row.row.clone(), historical)
+            .map_err(error)
     }
-    fn order_trades(&self, key: Key) -> Vec<TradeRow> {
-        self.0.order_trades(key)
+    fn order_trades(&self, key: Key) -> Vec<PyTrade> {
+        views(self.0.order_trades(key))
     }
     fn record_failure(&mut self, failure: Failure) {
         self.0.record_failure(failure)
@@ -764,8 +819,18 @@ impl PyLedger {
     fn mark_query(&mut self, symbol: String, query: Query) {
         self.0.mark_query(symbol, query)
     }
-    fn activity_snapshot(&self, symbol: Option<&str>) -> PyResult<ActivityView> {
-        self.0.activity_snapshot(symbol).map_err(error)
+    fn activity_snapshot(&self, symbol: Option<&str>) -> PyResult<ActivityView<PyOrder, PyTrade>> {
+        let (orders, trades, failures, started, capacity, dropped, query) =
+            self.0.activity_snapshot(symbol).map_err(error)?;
+        Ok((
+            views(orders),
+            views(trades),
+            failures,
+            started,
+            capacity,
+            dropped,
+            query,
+        ))
     }
     #[setter]
     fn set_cash(&mut self, cash: (f64, f64)) -> PyResult<()> {
@@ -803,17 +868,15 @@ impl PyLedger {
     fn not_sent(&mut self, key: Key) {
         self.0.not_sent(key)
     }
-    #[allow(clippy::too_many_arguments)]
     fn record_trade(
         &mut self,
-        row: TradeRow,
-        side: Option<axile_accounting::channels::FillSide>,
+        row: &PyTrade,
         unit: Option<f64>,
-        freeze_open: bool,
+        cash_stock: bool,
         require_close_split: bool,
     ) -> PyResult<(bool, bool)> {
         self.0
-            .record_trade(row, side, unit, freeze_open, require_close_split)
+            .record_trade(row.row.clone(), unit, cash_stock, require_close_split)
             .map_err(error)
     }
     #[getter]
@@ -824,12 +887,17 @@ impl PyLedger {
     fn readable(&self, symbol: Option<&str>) -> bool {
         self.0.readable(symbol)
     }
-    fn position_quantities(&self, symbol: &str) -> PyResult<PositionQuantities> {
-        self.0.position_quantities(symbol).map_err(error)
+    fn position_quantities(&self, symbol: &str) -> PyResult<PyQuantities> {
+        self.0
+            .position_quantities(symbol)
+            .map(|row| PyQuantities { row })
+            .map_err(error)
     }
     #[pyo3(signature = (symbol=None))]
-    fn positions(&self, symbol: Option<&str>) -> Option<Vec<PositionRow<'_>>> {
-        self.0.positions(symbol)
+    fn positions(&self, symbol: Option<&str>) -> Option<Vec<PyPosition>> {
+        self.0
+            .positions(symbol)
+            .map(|rows| rows.into_iter().map(PyPosition::live).collect())
     }
     fn held_symbols(&self) -> PyResult<HashSet<String>> {
         self.0.held_symbols().map_err(error)
@@ -910,11 +978,11 @@ impl PyLedger {
         &mut self,
         symbol: &str,
         token: Option<u64>,
-        row: OrderRow,
+        row: &PyOrder,
         sampled: String,
     ) -> PyResult<()> {
         self.0
-            .submitted(symbol, token, row, sampled)
+            .submitted(symbol, token, row.row.clone(), sampled)
             .map_err(command_error)
     }
     fn ctp_order_fields(&self, key: Key) -> Option<(axile_accounting::activity::CtpKey, String)> {
@@ -1016,21 +1084,20 @@ impl PyLedger {
     ) -> PyResult<Option<valuation::WalletView<'_>>> {
         self.0.estimate_wallet(now, age).map_err(error)
     }
-    #[staticmethod]
-    fn position_values(rows: Vec<valuation::ValueInput>) -> valuation::Values {
-        valuation::values(rows)
-    }
     fn wallet_snapshot(
         &mut self,
+        py: Python<'_>,
         wallet: WalletSnapshot,
         funds: WalletFunds,
         details: Vec<WalletDetail>,
         revision: u64,
         scope: (Option<String>, bool),
-    ) -> PyResult<Option<AssetView<'_>>> {
+    ) -> PyResult<Option<PyAssets>> {
         self.0
             .wallet_snapshot(wallet, funds, details, revision, scope)
-            .map_err(error)
+            .map_err(error)?
+            .map(|view| PyAssets::view(py, view))
+            .transpose()
     }
     fn wallet_update(
         &mut self,
@@ -1094,19 +1161,14 @@ impl PyReview {
     }
 }
 
-use axile_accounting::channels::{FillInput, Price, TotalsInput, Turnover};
-type PyCtpSnapshot<'a> = (
-    Option<PyRef<'a, PyTurnover>>,
-    String,
-    HashMap<String, Price>,
-    f64,
-);
+use axile_accounting::channels::Turnover;
+type PyCtpSnapshot<'a> = (Option<PyRef<'a, PyTurnover>>, f64);
 #[pyclass(name = "Turnover", module = "axile.server._native._trading")]
 pub(super) struct PyTurnover(Turnover);
 #[pymethods]
 impl PyTurnover {
     #[staticmethod]
-    fn aggregate(rows: Vec<TotalsInput>) -> Option<Self> {
-        Turnover::new(rows).map(Self)
+    fn aggregate(assets: &PyAssets) -> Option<Self> {
+        Turnover::new(assets.turnover()).map(Self)
     }
 }

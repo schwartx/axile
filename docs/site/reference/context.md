@@ -20,14 +20,14 @@ def calculate_portfolio(context):
 | 字段或方法 | 返回类型 | 含义 |
 | --- | --- | --- |
 | `settings` | `ContextSettings` | 只读执行配置：`long_leverage`、`short_leverage`、`weight_precision`；杠杆与执行层一致，已解析渠道默认值 |
-| `account` | `UnifiedAccountAssets` | 本次调用内缓存的账户资产快照 |
+| `account` | `AccountAssets` | 本次调用内缓存的账户资产快照 |
 | `positions` | `list[Position]` | `account.positions` 的便捷入口 |
 | `get_positions(symbol=None, direction=None)` | `list[Position]` | 按标的和方向筛选持仓 |
 | `get_quote(symbol, *, allow_stale=False)` | `UnifiedPriceData` | 获取并缓存统一行情。CTP 手动重算直接使用参考价，试跑时可传 `allow_stale=True` 读取参考价。 |
 | `size_weights(weights)` | `dict[str, TargetSizingDecision]` | 在已连接账户上按传入的带符号权重批量换算数量，沿用执行引擎的持仓、交易单位和最低金额规则。输入已含杠杆，不再按账户精度舍入权重。 |
 | `get_price(symbol)` | `float` | 统一行情的最新成交价 |
-| `get_pending_orders(symbol=None)` | `list[UnifiedOrder]` | 查询未完成订单 |
-| `query_trades(symbol, order_id)` | `list[TradeRecord]` | 查询指定订单的成交明细 |
+| `get_pending_orders(symbol=None)` | `list[Order]` | 查询未完成订单 |
+| `query_trades(symbol, order_id)` | `list[Trade]` | 查询指定订单的成交明细 |
 | `executor` | 当前渠道执行器 | 完整、共享且常驻的执行器对象 |
 
 ![内置 Context API 的字段和方法说明](../assets/screenshots/08-reference/02-context-api.png)

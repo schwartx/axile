@@ -7,7 +7,7 @@ import pytest
 
 from axile.common.serialization import copy_data, to_payload
 from axile.executor.constants.order_status import OrderStatus
-from axile.executor.models.unified_order import TradeRecord
+from axile.executor.models.unified_order import Trade
 from axile.executor.order_submission_context import validate_order_submission
 from tests.conftest import native_store_call
 from tests.support._business_facts_test_support import seed_account
@@ -87,8 +87,8 @@ def test_recovered_late_fill_blocks_until_account_position_catches_up(native_dat
 
 
 def record(book, trade_id):
-    trade = TradeRecord.create(trade_id, SELL, SELL, trade_volume=20, trade_price=100)
-    return book.trade(trade, (False, "CLOSE"), 1, freeze_open=False, require_close_split=False)
+    trade = Trade.create(trade_id, SELL, SELL, trade_volume=20, trade_price=100, direction="SELL", offset="CLOSE")
+    return book.trade(trade, 1, cash_stock=False, require_close_split=False)
 
 
 async def conflicting_fills(ctx, book, trade_first):

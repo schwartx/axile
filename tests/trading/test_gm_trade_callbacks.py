@@ -12,7 +12,7 @@ from axile.executor.account_orders import LedgerAdapter
 from axile.executor.gm.common import convert_gm_trade_to_trade_record
 from axile.executor.gm.core import gm_strategy
 from axile.executor.gm.core.callback_dispatcher import GMCallbackDispatcher
-from axile.executor.models.unified_order import UnifiedOrder
+from axile.executor.models.unified_order import Order
 
 
 @pytest.fixture
@@ -40,13 +40,13 @@ def test_early_native_trade_callback_replays_after_canonical_order_is_added(monk
     monkeypatch.setattr(gm_strategy, "_is_stopped", lambda: False)
 
     gm_strategy.on_execution_report(None, SimpleNamespace(**native_trade))
-    order = UnifiedOrder.create("gm-client-1", "600000.SH", "BUY", "LIMIT", 100, 12.3, status="待成交")
-    assert book.trade(trades[0], None, None, freeze_open=False, require_close_split=False)
+    order = Order.create("gm-client-1", "600000.SH", "BUY", "LIMIT", 100, 12.3, status="待成交")
+    assert book.trade(trades[0], None, cash_stock=False, require_close_split=False)
     book.submitted(order.symbol, None, order)
 
     query_trade = convert_gm_trade_to_trade_record(native_trade)
     assert query_trade.trade_id
-    assert not book.trade(query_trade, None, None, freeze_open=False, require_close_split=False)
+    assert not book.trade(query_trade, None, cash_stock=False, require_close_split=False)
     assert [trade.trade_id for trade in trades] == [query_trade.trade_id]
     assert trades[0].symbol == query_trade.symbol == "600000.SH"
     assert trades[0].trade_time == query_trade.trade_time

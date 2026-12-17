@@ -38,7 +38,7 @@ from axile.executor.gm.core.api_bridge import GM_MARKET_OPERATIONS, GMApiBridge,
 from axile.executor.gm.core.bridge_context import GMStrategyRuntimeContext, get_gm_strategy_runtime_context
 from axile.executor.gm.core.callback_dispatcher import GMRuntimeLogLevel
 from axile.executor.market_data_validation import MarketDataUnavailableError
-from axile.executor.models.unified_order import TradeRecord, UnifiedOrder
+from axile.executor.models.unified_order import Trade, Order
 from axile.executor.models.unified_price import UnifiedPriceData
 
 _StartupDetailValue: TypeAlias = str | int | float | bool | None
@@ -157,7 +157,7 @@ def _emit_runtime_log(level: GMRuntimeLogLevel, message: str) -> None:
         print(message, flush=True)
 
 
-def _convert_order_to_unified(order: DictLikeOrder) -> UnifiedOrder:
+def _convert_order_to_unified(order: DictLikeOrder) -> Order:
     """将GM订单对象转换为统一订单模型."""
     from axile.executor.gm.common import convert_gm_order_to_unified
 
@@ -201,14 +201,15 @@ def _convert_order_to_unified(order: DictLikeOrder) -> UnifiedOrder:
     return convert_gm_order_to_unified(raw)
 
 
-def _convert_execrpt_to_trade(execrpt: DictLikeExecRpt) -> TradeRecord | None:
+def _convert_execrpt_to_trade(execrpt: DictLikeExecRpt) -> Trade | None:
     """将GM执行回报转换为统一成交记录."""
     trade_time = execrpt.created_at
     if isinstance(trade_time, datetime):
         trade_time = trade_time.isoformat()
 
-    trade = convert_gm_trade_to_trade_record(
+    return convert_gm_trade_to_trade_record(
         {
+            **(dict(execrpt) if hasattr(execrpt, "__iter__") else {}),
             "exec_id": getattr(execrpt, "exec_id", None),
             "cl_ord_id": getattr(execrpt, "cl_ord_id", None),
             "order_id": getattr(execrpt, "order_id", None),
@@ -223,11 +224,6 @@ def _convert_execrpt_to_trade(execrpt: DictLikeExecRpt) -> TradeRecord | None:
             "account_id": getattr(execrpt, "account_id", None),
         }
     )
-    if trade is None:
-        return None
-    if hasattr(execrpt, "__iter__"):
-        trade.extra["raw_trade_data"].update(dict(execrpt))
-    return trade
 
 
 def _convert_tick_to_unified(tick: TickLikeDict2) -> UnifiedPriceData:
@@ -475,7 +471,9 @@ def on_execution_report(_context: Context, execrpt: DictLikeExecRpt) -> None:
 
         if dispatcher:
             trade_record = _convert_execrpt_to_trade(execrpt)
-            if trade_record is not None and (owner is None or owner.record_trade(trade_record)):
+            if trade_record is not None and owner is not None:
+                trade_record = owner.accept_trade(trade_record)
+            if trade_record is not None:
                 dispatcher.dispatch_trade_record(trade_record)
 
     except Exception as e:

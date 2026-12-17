@@ -5,9 +5,10 @@ from types import SimpleNamespace
 import pytest
 from openctp_ctp import thosttraderapi as td
 
+from axile.common.serialization import copy_data
 from axile.common.trade_channel import TradeChannel
 from axile.executor.account_orders import AccountRevisionChanged
-from axile.executor.ctp.accounting import trade_rows, turnover
+from axile.executor.ctp.accounting import turnover
 from axile.executor.ctp.ctp_execute import CTPExecutor, CtpRequestError
 from axile.executor.models.unified_account_assets import PositionDirection, PositionFee
 from tests.trading.test_base_executor_symbol_dispatch import _assets, _price
@@ -113,17 +114,18 @@ def test_late_trade_already_in_account_snapshot_is_not_counted_twice(broker):
         OrderStatus=td.THOST_FTDC_OST_PartTradedQueueing,
     )
     trade = changed(broker.trade, Direction=td.THOST_FTDC_D_Buy, OffsetFlag=td.THOST_FTDC_OF_Open)
-    assets = _assets(positions=[("ag2612", 1, PositionDirection.LONG)])
-    attrs = {"open_volume": 1, "close_volume": 0, "open_amount": 135000, "position_cost": 135000}
+    assets = _assets(positions=[("ag2612", 1, PositionDirection.LONG)], today=1)
     position = assets.positions[0]
-    position.volume_multiple, position.today_volume, position.position_cost = 15, 1, 135000
-    position.fee_rows = [PositionFee(position.symbol, position.direction.value, 15, **attrs)]
+    attrs = {"open_volume": 1, "close_volume": 0, "open_amount": 135000, "position_cost": 135000}
+    fee = PositionFee(position.symbol, position.direction.value, 15, **attrs)
+    updated = copy_data(position, update={"volume_multiple": 15, "position_cost": 135000, "fee_rows": [fee]})
+    assets = copy_data(assets, update={"positions": [updated]})
     executor._on_order(order)
     valuation = executor._valuation
     totals = turnover(assets)
     with pytest.raises(AccountRevisionChanged):
         valuation.observe_snapshot(assets, executor._trading_day, totals=totals)
-    confirmed = trade_rows([executor._convert_trade(trade)])
+    confirmed = [executor._convert_trade(trade)]
     valuation.observe_snapshot(assets, executor._trading_day, totals=totals, confirmed=confirmed)
 
     assert executor.estimate_equity()["positions"][0]["volume"] == 1
@@ -132,4 +134,4 @@ def test_late_trade_already_in_account_snapshot_is_not_counted_twice(broker):
     executor._on_trade(trade)
     executor._on_order(changed(order, VolumeTraded=2, OrderStatus=td.THOST_FTDC_OST_AllTraded))
     assert executor.estimate_equity()["positions"][0]["volume"] == 2
-    assert executor.ledger.positions()[0][4] == 271500
+    assert executor.ledger.positions()[0].position_cost == 271500

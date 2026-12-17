@@ -221,8 +221,8 @@ impl Resident {
                 pending += fill.remaining;
                 terminal = false;
             }
-            rejected |= order.fields.4 == "已拒绝";
-            sent |= !order.reported || order.fields.4 == "已报";
+            rejected |= order.fields.4 == crate::activity::REJECTED;
+            sent |= !order.reported || order.fields.4 == crate::activity::SUBMITTED;
             aligned &= fill.aligned;
         }
         if !found {

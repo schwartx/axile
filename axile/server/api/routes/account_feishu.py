@@ -24,9 +24,9 @@ from axile.executor.feishu_notifications import (
     build_execute_results_feishu_card,
 )
 from axile.executor.models.execution_result import AlgorithmResult, ExecutionStatus
-from axile.executor.models.unified_account_assets import UnifiedAccountAssets
+from axile.executor.models.unified_account_assets import AccountAssets
 from axile.executor.models.unified_input import UnifiedStandardInput
-from axile.executor.models.unified_order import OrderDirection, OrderType, TradeRecord, UnifiedOrder
+from axile.executor.models.unified_order import OrderDirection, OrderType, Trade, Order
 from axile.executor.models.unified_output import UnifiedStandardOutput
 from axile.server._native import _core
 from axile.server.account_assets import query_account_assets
@@ -85,7 +85,7 @@ class _TestNotificationSource:
     def _get_account_mark(self) -> str:
         return f"{self._account_mark}（样例）"
 
-    def _get_operation_display(self, order: UnifiedOrder) -> str:
+    def _get_operation_display(self, order: Order) -> str:
         return "买入" if order.direction == OrderDirection.BUY else "卖出"
 
 
@@ -149,7 +149,7 @@ class _SampleLeg(NamedTuple):
     target_volume: float
 
 
-def _sample_legs(assets: UnifiedAccountAssets) -> list[_SampleLeg]:
+def _sample_legs(assets: AccountAssets) -> list[_SampleLeg]:
     """从真实持仓取最多两个品种派生样例成交腿（首腿加仓一倍、次腿减半）。"""
     legs: list[_SampleLeg] = []
     for position in assets.positions[:2]:
@@ -177,7 +177,7 @@ def _sample_symbol_results(legs: list[_SampleLeg], algorithm: str) -> dict[str, 
     results: dict[str, AlgorithmResult] = {}
     for index, leg in enumerate(legs):
         order_id = f"sample-order-{index + 1}"
-        order = UnifiedOrder(
+        order = Order(
             order_id=order_id,
             symbol=leg.symbol,
             direction=leg.direction,
@@ -188,7 +188,7 @@ def _sample_symbol_results(legs: list[_SampleLeg], algorithm: str) -> dict[str, 
             filled_volume=leg.trade_volume,
             avg_price=leg.price,
         )
-        trade = TradeRecord(
+        trade = Trade(
             trade_id=f"sample-trade-{index + 1}",
             symbol=leg.symbol,
             order_id=order_id,
@@ -208,7 +208,7 @@ def _sample_symbol_results(legs: list[_SampleLeg], algorithm: str) -> dict[str, 
     return results
 
 
-def _holding_weights(assets: UnifiedAccountAssets) -> dict[str, float]:
+def _holding_weights(assets: AccountAssets) -> dict[str, float]:
     """把当前持仓市值折算为目标权重视角的「上一期权重」。"""
     total = float(assets.total_asset)
     if total <= 0:
@@ -220,7 +220,7 @@ def _holding_weights(assets: UnifiedAccountAssets) -> dict[str, float]:
     }
 
 
-def _leg_target_weights(legs: list[_SampleLeg], assets: UnifiedAccountAssets) -> dict[str, float]:
+def _leg_target_weights(legs: list[_SampleLeg], assets: AccountAssets) -> dict[str, float]:
     """无目标快照时，按样例目标市值折算当前目标权重。"""
     total = float(assets.total_asset)
     if total <= 0:
@@ -239,7 +239,7 @@ async def _load_sample_target_weights(account: AccountContext) -> dict[str, floa
 
 async def _build_sample_output(
     account: AccountContext,
-    assets: UnifiedAccountAssets,
+    assets: AccountAssets,
 ) -> UnifiedStandardOutput:
     """用真实资产叠加样例成交，构造接近真实执行版面的输出。"""
     legs = _sample_legs(assets)

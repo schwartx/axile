@@ -21,10 +21,10 @@ from axile.executor.models.unified_account_assets import (
     Position,
     PositionDirection,
     PositionFee,
-    UnifiedAccountAssets,
+    AccountAssets,
     closeable_volume,
 )
-from axile.executor.models.unified_order import OrderDirection, OrderType, TradeRecord, UnifiedOrder
+from axile.executor.models.unified_order import OrderDirection, OrderType, Trade, Order
 from axile.executor.models.unified_price import UnifiedPriceData
 from axile.executor.position_attributes import native_number, native_position_attributes
 
@@ -91,7 +91,7 @@ _ORDER_STATUS = {
 }
 
 
-def order_to_unified(row: object, *, trading_day: str, front_id: int, session_id: int) -> UnifiedOrder:
+def order_to_unified(row: object, *, trading_day: str, front_id: int, session_id: int) -> Order:
     """转换原生报单回报或查询帧。"""
     row_front = int(_value(row, "FrontID", front_id) or front_id)
     row_session = int(_value(row, "SessionID", session_id) or session_id)
@@ -105,7 +105,7 @@ def order_to_unified(row: object, *, trading_day: str, front_id: int, session_id
     insert_day = str(_value(row, "InsertDate", "") or "")
     create_time = _time(insert_day, insert_time)
     flag = str(_value(row, "CombOffsetFlag", "") or "")[:1]
-    return UnifiedOrder.create(
+    return Order(
         ctp_key=(row_front, row_session, order_ref, str(_value(row, "OrderSysID", "") or "").strip(), flag),
         offset=OFFSETS.get(flag, ""),
         order_id=stable_order_id(day, row_front, row_session, order_ref),
@@ -147,7 +147,7 @@ def order_to_unified(row: object, *, trading_day: str, front_id: int, session_id
     )
 
 
-def trade_to_unified(row: object, *, trading_day: str, resolved_order_id: str = "") -> TradeRecord:
+def trade_to_unified(row: object, *, trading_day: str, resolved_order_id: str = "") -> Trade:
     """转换原生成交帧并保持稳定订单关联。"""
     day = str(_value(row, "TradingDay", trading_day) or trading_day)
     order_ref = str(_value(row, "OrderRef", "") or "")
@@ -157,7 +157,7 @@ def trade_to_unified(row: object, *, trading_day: str, resolved_order_id: str = 
     trade_clock = str(_value(row, "TradeTime", "") or "")
     trade_time = _time(trade_day, trade_clock)
     flag = str(_value(row, "OffsetFlag", "") or "")
-    return TradeRecord.create(
+    return Trade(
         trade_id=str(_value(row, "TradeID", "") or ""),
         symbol=str(_value(row, "InstrumentID", "") or ""),
         order_id=resolved_order_id,
@@ -244,7 +244,7 @@ def account_to_unified(
     quotes: Mapping[str, UnifiedPriceData] | None = None,
     quote_errors: Mapping[str, str] | None = None,
     progress: Callable[[], None] | None = None,
-) -> UnifiedAccountAssets:
+) -> AccountAssets:
     """聚合资金与原生持仓帧为统一账户快照。"""
     expanded: list[object] = []
     for row in position_rows:
@@ -316,7 +316,7 @@ def account_to_unified(
         )
         if progress is not None:
             progress()
-    assets = UnifiedAccountAssets(
+    assets = AccountAssets(
         available_cash=_float(account, "Available"),
         total_asset=_float(account, "Balance"),
         market_value=None,
@@ -325,8 +325,7 @@ def account_to_unified(
         closed_position_fees=closed_fees,
         **account_fields(account),
     )
-    value_positions(assets, instruments, quotes, quote_errors)
-    return assets
+    return value_positions(assets, instruments, quotes, quote_errors)
 
 
 def account_fields(account: object) -> dict[str, Any]:
@@ -338,17 +337,16 @@ def account_fields(account: object) -> dict[str, Any]:
 
 
 def value_positions(
-    assets: UnifiedAccountAssets,
+    assets: AccountAssets,
     instruments: Mapping[str, object],
     quotes: Mapping[str, UnifiedPriceData] | None,
     quote_errors: Mapping[str, str] | None,
-) -> None:
-    """柜台持仓和账本持仓共用合约乘数、成本及行情口径。"""
-    from axile.server._native._trading import AccountLedger
-
-    rows = []
-    for pos in assets.positions:
-        symbol = pos.symbol
+    *,
+    local: tuple[str, str | None] | None = None,
+) -> AccountAssets:
+    """同一合约共用行情观测，Rust 在新快照中核算持仓市值和均价。"""
+    observations = {}
+    for symbol in dict.fromkeys(p.symbol for p in assets.positions):
         multiplier = _float(instruments.get(symbol), "VolumeMultiple")
         quote = quotes.get(symbol) if quotes else None
         reason = (quote_errors or {}).get(symbol)
@@ -358,18 +356,17 @@ def value_positions(
             reason = "missing_quote"
         elif quote is not None and _price({"LastPrice": quote.last_price}, "LastPrice") <= 0:
             reason = "invalid_last_price"
-        pos.volume_multiple = multiplier if multiplier > 0 else None
-        pos.last_price = quote.last_price if quote and not reason else None
-        pos.quote_trading_day = quote.extra.get("trading_day") if quote else None
-        pos.quote_timestamp = quote.timestamp if quote else None
-        pos.quote_update_time = quote.update_time if quote else None
-        pos.valuation_reason = reason
-        pos.valuation_source = quote.extra.get("valuation_source", "ctp_last_price") if quote and not reason else None
-        pos.valuation_reference = bool(quote and quote.extra.get("valuation_reference"))
-        rows.append((pos.volume, multiplier, pos.position_cost, pos.last_price))
-    assets.market_value, values = AccountLedger.position_values(rows)
-    for pos, value in zip(assets.positions, values, strict=True):
-        pos.market_value, pos.avg_price = value
+        observations[symbol] = (
+            multiplier,
+            quote.last_price if quote and not reason else None,
+            reason,
+            quote.extra.get("valuation_source", "ctp_last_price") if quote and not reason else None,
+            bool(quote and quote.extra.get("valuation_reference")),
+            quote.extra.get("trading_day") if quote else None,
+            quote.timestamp if quote else None,
+            quote.update_time if quote else None,
+        )
+    return assets.valued_ctp(observations, local)
 
 
 def _position_quantity(row: object, name: str) -> float:

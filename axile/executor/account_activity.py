@@ -1,4 +1,4 @@
-"""账户活动记录的渠道模型转换。"""
+"""账户活动记录与查询范围。"""
 
 from __future__ import annotations
 
@@ -7,30 +7,29 @@ from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from axile.executor.algorithms.utils.clock import clock_now_iso
-from axile.executor.ledger_codec import decode_order, decode_trade, order_row, trade_row
-from axile.executor.models.unified_order import TradeRecord, UnifiedOrder
+from axile.executor.models.unified_order import Trade, Order
 
 if TYPE_CHECKING:
     from axile.server._native._trading import AccountLedger
 
 
 class ActivityAdapter:
-    """在渠道对象与账本的连接历史视图之间转换。"""
+    """为账本中的连接历史补充渠道查询信息。"""
 
     def __init__(self, ledger: AccountLedger) -> None:
         self._ledger = ledger
 
-    def observe_order(self, order: UnifiedOrder) -> None:
+    def observe_order(self, order: Order) -> None:
         """记录单独查询的历史委托，保留实时回报的优先级。"""
-        self._ledger.observe_order(order_row(order))
+        self._ledger.observe_order(order)
 
-    def observe_trade(self, trade: TradeRecord, *, historical: bool = False) -> None:
+    def observe_trade(self, trade: Trade, *, historical: bool = False) -> None:
         """补全成交展示字段，历史查询不改变持仓。"""
-        self._ledger.observe_trade(trade_row(trade), historical)
+        self._ledger.observe_trade(trade, historical)
 
-    def order_trades(self, symbol: str, order_id: str) -> list[TradeRecord]:
+    def order_trades(self, symbol: str, order_id: str) -> list[Trade]:
         """按委托读取已归属的逐笔成交。"""
-        return [decode_trade(row) for row in self._ledger.order_trades((symbol, order_id))]
+        return self._ledger.order_trades((symbol, order_id))
 
     def record_failure(
         self,
@@ -61,8 +60,8 @@ class ActivityAdapter:
         scope, errors, queried_at = query or ("本次连接观测记录，尚未核对渠道记录", [], None)
         names = ("event_id", "operation", "outcome", "symbol", "order_id", "message", "time")
         return {
-            "orders": [decode_order(row) for row in orders],
-            "trades": [decode_trade(row) for row in trades],
+            "orders": orders,
+            "trades": trades,
             "failures": [dict(zip(names, row, strict=True)) for row in failures],
             "started_at": started,
             "capacity": capacity,

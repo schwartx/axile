@@ -1,10 +1,11 @@
 """原生账本的渠道扩展字段编解码。"""
 
+from copy import deepcopy
+from datetime import UTC
 from typing import cast
 
 import msgspec
 
-from axile.executor.models.unified_order import OrderDirection, OrderType, TradeRecord, UnifiedOrder
 from axile.executor.models.value_conversion import PriceValueConversion
 
 
@@ -91,40 +92,51 @@ _TRADE_FIELDS = {
 }
 
 
-def _public_raw(record: UnifiedOrder | TradeRecord, source: str, names: set[str]) -> str:
-    if record.raw:
-        return record.raw
-    extra = record.extra
+def observed_at() -> str:
+    """仅在渠道未提供时间时读取当前注入的时钟。"""
+    from axile.executor.algorithms.utils.clock import clock_now_iso
+
+    return clock_now_iso(tz=UTC)
+
+
+def channel_fields(
+    kind: str, raw: str, native_symbol: str, exchange_order_id: str, extra: dict | None, attributes: dict | None
+) -> tuple[dict, str]:
+    """隔离渠道回调的私有上下文，账本只接收展示白名单中的标量。"""
+    extra = {**(extra or {}), **(attributes or {})}
+    if any(value is not None and not isinstance(value, (str, int, float, bytes)) for value in extra.values()):
+        extra = deepcopy(extra)
+    if raw:
+        return extra, raw
+    names = _ORDER_FIELDS if kind == "order" else _TRADE_FIELDS
     row = {}
-    for fields in (extra.get(source), extra):
+    for fields in (extra.get(f"raw_{kind}_data"), extra):
         if isinstance(fields, dict):
             for key, value in fields.items():
                 if key in names and isinstance(value, (str, int, float, bool)):
                     row[key] = value
-    if record.exchange_order_id:
-        row["exchange_order_id"] = record.exchange_order_id
-    if record.native_symbol:
-        row["tq_symbol"] = record.native_symbol
-    return encode_fields(row) if row else ""
-
-
-def order_raw(order: UnifiedOrder) -> str:
-    return _public_raw(order, "raw_order_data", _ORDER_FIELDS)
+    if exchange_order_id:
+        row["exchange_order_id"] = exchange_order_id
+    if native_symbol:
+        row["tq_symbol"] = native_symbol
+    return extra, encode_fields(row) if row else ""
 
 
 _INDEX_FIELDS = ("symbol", "index", "ask_rate", "time_ms", "received_at", "source", "valuation_type", "assumed_at")
 
 
 def index_row(index: dict) -> tuple:
+    """提取渠道确认的资产指数观测。"""
     return tuple(index[key] for key in _INDEX_FIELDS)
 
 
 def decode_index(row: tuple) -> dict:
+    """按原字段名公开资产指数。"""
     return dict(zip(_INDEX_FIELDS, row, strict=True))
 
 
-def _conversion(record: UnifiedOrder | TradeRecord) -> tuple | None:
-    value = record.value_conversion
+def conversion(value: PriceValueConversion | None) -> tuple | None:
+    """冻结成交计价所使用的汇率及指数来源。"""
     if value is None:
         return None
     ref = value.reference
@@ -136,7 +148,8 @@ def _conversion(record: UnifiedOrder | TradeRecord) -> tuple | None:
     return value.price_currency, value.value_currency, value.rate, indices
 
 
-def _decode_conversion(value: tuple | None) -> PriceValueConversion | None:
+def decode_conversion(value: tuple | None) -> PriceValueConversion | None:
+    """读取委托或成交所引用的换算证据。"""
     if value is None:
         return None
     price, currency, rate, indices = value
@@ -145,122 +158,3 @@ def _decode_conversion(value: tuple | None) -> PriceValueConversion | None:
         quote, base, generation = indices
         reference = {"quote_index": decode_index(quote), "usdt_index": decode_index(base), "generation": generation}
     return PriceValueConversion(price_currency=price, value_currency=currency, rate=rate, reference=reference)
-
-
-def order_row(order: UnifiedOrder) -> tuple:
-    """将渠道委托编码为账本输入。"""
-    fields = (
-        order.direction,
-        order.order_type,
-        order.volume,
-        order.price,
-        order.status,
-        order.filled_volume,
-        order.avg_price,
-        order.create_time,
-        order.update_time,
-    )
-    info = (
-        order_raw(order),
-        _conversion(order),
-        order.trading_day,
-        order.exchange_id,
-        order.offset,
-        order.ctp_key,
-        order.avg_from_trades,
-        order.client_order_id,
-        order.position_side,
-        order.last_msg,
-    )
-    return (order.symbol, order.order_id), fields, info
-
-
-def decode_order(row: tuple, execution_id: str | None = None) -> UnifiedOrder:
-    """将账本委托投影为渠道模型。"""
-    (symbol, order_id), fields, extension = row
-    direction, kind, volume, price, status, filled, avg, created, updated = fields
-    raw, conversion, day, exchange, offset, ctp, derived, client, side, message = extension
-    return UnifiedOrder(
-        execution_id=execution_id,
-        raw=raw,
-        trading_day=day,
-        exchange_id=exchange,
-        offset=offset,
-        ctp_key=ctp,
-        avg_from_trades=derived,
-        client_order_id=client,
-        position_side=side,
-        last_msg=message,
-        symbol=symbol,
-        order_id=order_id,
-        direction=OrderDirection(direction),
-        order_type=OrderType(kind),
-        volume=volume,
-        price=price,
-        status=status,
-        filled_volume=filled,
-        avg_price=avg,
-        create_time=created,
-        update_time=updated,
-        value_conversion=_decode_conversion(conversion),
-    )
-
-
-def trade_key(trade: TradeRecord) -> tuple:
-    """按合约、交易日、交易所和成交号标识逐笔。"""
-    return (
-        trade.symbol,
-        trade.trading_day,
-        trade.exchange_id,
-        trade.trade_id,
-    )
-
-
-def trade_row(trade: TradeRecord) -> tuple:
-    """将渠道成交编码为账本输入。"""
-    key = trade_key(trade)
-    fields = trade.order_id, trade.trade_time, trade.trade_volume, trade.trade_price, trade.trade_value
-    info = (
-        _public_raw(trade, "raw_trade_data", _TRADE_FIELDS),
-        _conversion(trade),
-        trade.direction,
-        trade.offset,
-        trade.position_side,
-        trade.timestamp,
-        trade.client_order_id,
-        trade.commission,
-        trade.commission_asset,
-        trade.hedge_flag,
-        trade.order_sys_id,
-        trade.offset_flag,
-    )
-    return key, fields, info
-
-
-def decode_trade(row: tuple) -> TradeRecord:
-    """将账本成交投影为渠道模型。"""
-    key, (order_id, time, volume, price, value), extension = row
-    raw, conversion, direction, offset, side, timestamp, client, fee, currency, hedge, sys_id, flag = extension
-    return TradeRecord(
-        offset_flag=flag,
-        hedge_flag=hedge,
-        order_sys_id=sys_id,
-        raw=raw,
-        direction=direction,
-        offset=offset,
-        position_side=side,
-        timestamp=timestamp,
-        trading_day=key[1],
-        exchange_id=key[2],
-        client_order_id=client,
-        commission=fee,
-        commission_asset=currency,
-        symbol=key[0],
-        trade_id=key[3],
-        order_id=order_id,
-        trade_time=time,
-        trade_volume=volume,
-        trade_price=price,
-        trade_value=value,
-        value_conversion=_decode_conversion(conversion),
-    )

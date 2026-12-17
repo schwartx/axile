@@ -9,29 +9,19 @@ from zoneinfo import ZoneInfo
 
 from openctp_ctp import thosttraderapi as td
 
-from axile.executor.account_orders import ConfirmedFill, LedgerAdapter
+from axile.executor.account_orders import LedgerAdapter
 from axile.executor.algorithms.utils import clock_now
 from axile.executor.ctp.quote_validation import valuation_quote_error
 from axile.executor.ctp_product_sessions import ctp_valuation_session, get_ctp_product_sessions
 from axile.executor.instrument_catalog_records import InstrumentRecord
-from axile.executor.models.unified_account_assets import Position, PositionDirection, UnifiedAccountAssets
+from axile.executor.models.unified_account_assets import PositionDirection, AccountAssets
+from axile.executor.models.unified_order import Trade
 from axile.executor.position_attributes import native_number
 from axile.executor.trading_calendar import TradingCalendar
 from axile.server._native._trading import Turnover
 
 _LONG = PositionDirection.LONG.value
 _SHORT = PositionDirection.SHORT.value
-
-
-def _snapshot_price(pos: Position, day: str) -> tuple | None:
-    price = pos.last_price
-    quote_day = pos.quote_trading_day
-    update_time = pos.quote_update_time
-    if not quote_day and update_time:
-        quote_day = update_time[:10].replace("-", "")
-    if price and price > 0 and quote_day == day:
-        return price, pos.quote_timestamp or 0, update_time
-    return None
 
 
 def _position(row: tuple, prices: dict[str, tuple]) -> dict:
@@ -67,23 +57,15 @@ class EquityBasis:
 
     def observe_snapshot(
         self,
-        assets: UnifiedAccountAssets,
+        assets: AccountAssets,
         day: str,
         *,
         totals: Turnover | None,
-        confirmed: list[ConfirmedFill] | None = None,
+        confirmed: list[Trade] | None = None,
         execution: str | None = None,
         revision: int | None = None,
-    ) -> UnifiedAccountAssets:
+    ) -> AccountAssets:
         """在同一个版本安装资金、持仓、逐笔及行情基准。"""
-        snapshots = {}
-        for pos in assets.positions:
-            snapshot = _snapshot_price(pos, day)
-            if snapshot:
-                snapshots[pos.symbol] = snapshot
-            else:
-                pos.last_price = None
-        observed_day = assets.trading_day or day
         limit = clock_now(tz=ZoneInfo("Asia/Shanghai")).timestamp() * 1000
         return self._book.remember_assets(
             assets,
@@ -91,7 +73,7 @@ class EquityBasis:
             revision=revision,
             trading_day=day,
             confirmed=confirmed,
-            ctp=(totals, observed_day, snapshots, limit),
+            ctp=(totals, limit),
         )
 
     def estimate(

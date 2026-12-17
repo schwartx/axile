@@ -24,11 +24,11 @@ from axile.executor.models.execution_result import (
     TargetSizingDecision,
 )
 from axile.executor.models.unified_account_assets import (
-    UnifiedAccountAssets,
+    AccountAssets,
     is_degraded_snapshot_source,
 )
 from axile.executor.models.unified_input import UnifiedStandardInput
-from axile.executor.models.unified_order import OrderType, UnifiedOrder
+from axile.executor.models.unified_order import OrderType, Order
 from axile.executor.models.unified_output import UnifiedStandardOutput
 from axile.executor.models.unified_price import UnifiedPriceData, clone_price_data
 from axile.executor.order_terminal_audit import order_terminal_details
@@ -151,7 +151,7 @@ class ExecutionEngine(ExecutionVenue):
         )
         self._runtime.report_progress("settling")
         if refresh_error and not self.owner.ledger.readable():
-            self._snapshot = UnifiedAccountAssets.unavailable()
+            self._snapshot = AccountAssets.unavailable()
         results = {}
         for row in rows:
             symbol = row[0]
@@ -360,7 +360,7 @@ class ExecutionEngine(ExecutionVenue):
 
     @staticmethod
     def _review_basis(source: ObjectDict) -> tuple:
-        rows = from_payload(list[UnifiedOrder], source["orders"] or [])
+        rows = from_payload(list[Order], source["orders"] or [])
         return source["start_volume"], [
             (o.symbol, o.order_id, o.direction, o.volume, o.filled_volume, o.status) for o in rows
         ]
@@ -540,14 +540,14 @@ class ExecutionEngine(ExecutionVenue):
                 audit_context=self._build_symbol_audit_context(standard_input, result.symbol, result.algorithm),
             )
 
-    def _read_result_assets(self) -> tuple[UnifiedAccountAssets, str | None]:
+    def _read_result_assets(self) -> tuple[AccountAssets, str | None]:
         """收尾查询失败也保留已生成的品种与订单证据。"""
         if not self._owner.ledger.settled:
-            return UnifiedAccountAssets.unavailable(), "委托与成交尚未核清，暂不可用整户持仓"
+            return AccountAssets.unavailable(), "委托与成交尚未核清，暂不可用整户持仓"
         try:
             assets = self._owner.get_account_assets(positions="local")
             if any(not isfinite(position.volume) for position in assets.positions):
-                return UnifiedAccountAssets.unavailable(), "最终持仓尚未确认"
+                return AccountAssets.unavailable(), "最终持仓尚未确认"
             if is_degraded_snapshot_source(assets.source):
                 return assets, "最终持仓尚未确认"
             return assets, None
@@ -557,4 +557,4 @@ class ExecutionEngine(ExecutionVenue):
             if getattr(exc, "requires_session_recovery", False):
                 raise
             self._owner.logger.exception("执行收尾持仓查询失败")
-            return UnifiedAccountAssets.unavailable(), execution_error_message(exc, "最终持仓查询")
+            return AccountAssets.unavailable(), execution_error_message(exc, "最终持仓查询")

@@ -48,6 +48,28 @@ impl CtpMarket {
         }
     }
 }
+// 只采纳本交易日的基准价，避免把上一日行情带入开盘后的浮盈。
+pub(crate) fn ctp_prices(rows: &mut [crate::assets::Detail], day: &str) -> HashMap<String, Price> {
+    let mut prices = HashMap::new();
+    for row in rows {
+        let (_, _, _, _, quote_day, timestamp, update) = &row.9 .6;
+        let current = match quote_day.as_deref() {
+            Some(d) if !d.is_empty() => d == day,
+            _ => update.as_deref().is_some_and(|s| {
+                !s.is_empty() && s.chars().take(10).filter(|c| *c != '-').eq(day.chars())
+            }),
+        };
+        row.7 = row.7.filter(|p| current && *p > 0.);
+        if let Some(price) = row.7 {
+            prices.insert(
+                row.0.clone(),
+                (price, timestamp.unwrap_or_default() as f64, update.clone()),
+            );
+        }
+    }
+    prices
+}
+
 impl Resident {
     pub(crate) fn ctp_basis(&mut self, day: String, snapshots: HashMap<String, Price>, limit: f64) {
         if self.channels.day != day {
@@ -193,18 +215,16 @@ impl Resident {
         Ok(Some(((equity, rows, projected), cash, pending)))
     }
 }
-pub type ValueInput = (f64, f64, Option<f64>, Option<f64>);
-pub type Values = (Option<f64>, Vec<(Option<f64>, Option<f64>)>);
-pub fn values(rows: Vec<ValueInput>) -> Values {
-    let rows: Vec<_> = rows
-        .into_iter()
-        .map(|(qty, multiple, cost, price)| {
-            let units = qty * multiple;
-            (
-                price.map(|p| crate::notional(qty, p, multiple)),
-                cost.filter(|_| units > 0.).map(|v| v / units),
-            )
-        })
-        .collect();
-    (rows.iter().map(|row| row.0).sum(), rows)
+
+pub fn value(
+    qty: f64,
+    multiple: f64,
+    cost: Option<f64>,
+    price: Option<f64>,
+) -> (Option<f64>, Option<f64>) {
+    let units = qty * multiple;
+    (
+        price.map(|p| crate::notional(qty, p, multiple)),
+        cost.filter(|_| units > 0.).map(|v| v / units),
+    )
 }

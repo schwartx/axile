@@ -10,7 +10,7 @@ from axile.executor.algorithms.utils.clock import clock_now_ms
 from axile.executor.models.unified_account_assets import (
     Position,
     PositionDirection,
-    UnifiedAccountAssets,
+    AccountAssets,
 )
 from axile.executor.models.unified_input import BaseAccountConfig
 from axile.executor.models.unified_price import UnifiedPriceData
@@ -24,14 +24,12 @@ class _TestExecutor(AbstractExecutorExecutionMixin, AbstractExecutorCapabilityMi
         self.price_callbacks = []
         self.account_config = BaseAccountConfig(channel_type=self.channel_type)
 
-    def get_account_assets(self, *, positions="broker") -> UnifiedAccountAssets:
+    def get_account_assets(self, *, positions="broker") -> AccountAssets:
         self._assets = next(self._snapshots, self._assets)
         if positions == "local":
             return self.account_orders.refresh_cash(
                 self.ledger.revision, self._assets.total_asset, self._assets.available_cash
             )
-        for position in self._assets.positions:
-            position.last_price, position.today_volume, position.volume_multiple = 100, 0, 1
         return self.account_orders.remember_assets(self._assets, self.account_execution_id or "offline")
 
     def get_market_data(self, symbols: list[str]) -> dict[str, UnifiedPriceData]:
@@ -67,7 +65,8 @@ def _assets(
     *,
     total_asset: float = 1000.0,
     positions: list[tuple[str, float, PositionDirection]] | None = None,
-) -> UnifiedAccountAssets:
+    today: float = 0,
+) -> AccountAssets:
     """构造带持仓的账户资产快照。"""
     holdings = [
         Position(
@@ -77,10 +76,13 @@ def _assets(
             market_value=volume * 100,
             direction=direction,
             avg_price=100,
+            last_price=100,
+            today_volume=today,
+            volume_multiple=1,
         )
         for symbol, volume, direction in positions or []
     ]
     value = sum(p.market_value for p in holdings)
-    return UnifiedAccountAssets(
+    return AccountAssets(
         available_cash=max(total_asset - value, 0), total_asset=total_asset, market_value=value, positions=holdings
     )

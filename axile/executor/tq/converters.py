@@ -15,10 +15,10 @@ from axile.executor.ledger_codec import encode_fields
 from axile.executor.models.unified_account_assets import (
     Position,
     PositionDirection,
-    UnifiedAccountAssets,
+    AccountAssets,
     closeable_volume,
 )
-from axile.executor.models.unified_order import OrderDirection, OrderType, TradeRecord, UnifiedOrder
+from axile.executor.models.unified_order import OrderDirection, OrderType, Trade, Order
 from axile.executor.models.unified_price import UnifiedPriceData
 from axile.executor.position_attributes import native_number, native_position_attributes
 from axile.executor.tq.symbols import TQSymbolResolver
@@ -128,7 +128,7 @@ def _trade_symbol(exchange: str, full_symbol: str, resolver: TQSymbolResolver) -
     )
 
 
-def order_to_unified(row: object, resolver: TQSymbolResolver) -> UnifiedOrder:
+def order_to_unified(row: object, resolver: TQSymbolResolver) -> Order:
     """转换天勤订单快照."""
     exchange = str(_value(row, "exchange_id", "") or "")
     local = str(_value(row, "instrument_id", "") or "")
@@ -136,7 +136,7 @@ def order_to_unified(row: object, resolver: TQSymbolResolver) -> UnifiedOrder:
     symbol = _trade_symbol(exchange, full_symbol, resolver)
     volume = _float(row, "volume_orign")
     left = _float(row, "volume_left")
-    return UnifiedOrder.create(
+    return Order(
         order_id=str(_value(row, "order_id", "") or ""),
         symbol=symbol,
         direction=OrderDirection.BUY.value if _value(row, "direction") == "BUY" else OrderDirection.SELL.value,
@@ -162,12 +162,12 @@ def order_to_unified(row: object, resolver: TQSymbolResolver) -> UnifiedOrder:
     )
 
 
-def trade_to_unified(row: object, resolver: TQSymbolResolver) -> TradeRecord:
+def trade_to_unified(row: object, resolver: TQSymbolResolver) -> Trade:
     """转换天勤成交快照."""
     exchange = str(_value(row, "exchange_id", "") or "")
     local = str(_value(row, "instrument_id", "") or "")
     full_symbol = f"{exchange}.{local}" if exchange and "." not in local else local
-    return TradeRecord.create(
+    return Trade(
         trade_id=str(_value(row, "trade_id", "") or _value(row, "exchange_trade_id", "")),
         symbol=_trade_symbol(exchange, full_symbol, resolver),
         order_id=str(_value(row, "order_id", "") or ""),
@@ -187,7 +187,7 @@ def account_to_unified(
     position_rows: dict[str, object],
     resolver: TQSymbolResolver,
     quotes: dict[str, dict[str, object]] | None = None,
-) -> UnifiedAccountAssets:
+) -> AccountAssets:
     """聚合天勤资金与持仓快照，并按最新成交价计算持仓货值."""
     positions: list[Position] = []
     quotes = quotes or {}
@@ -249,7 +249,7 @@ def account_to_unified(
                     },
                 )
             )
-    return UnifiedAccountAssets(
+    return AccountAssets(
         available_cash=_float(account, "available"),
         total_asset=_float(account, "balance"),
         market_value=_total_value(positions),

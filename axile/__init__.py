@@ -22,14 +22,14 @@ from axile.executor.algorithms.core.base import (
     register_algorithm,
     resolve_algorithm,
 )
-from axile.executor.algorithms.core.context import AlgorithmContext, ExecutionError, MarketTrade, Order, Progress, Quote
+from axile.executor.algorithms.core.context import AlgorithmContext, ExecutionError, MarketTrade, OrderHandle, Progress, Quote
 from axile.executor.algorithms.core.loader import load_algorithm_modules, load_entrypoint_algorithms
 from axile.executor.models.execution_result import AlgorithmResult
 
 # 统一模型
-from axile.executor.models.unified_account_assets import Position, PositionDirection, UnifiedAccountAssets
+from axile.executor.models.unified_account_assets import Position, PositionDirection, AccountAssets
 from axile.executor.models.unified_input import UnifiedStandardInput
-from axile.executor.models.unified_order import OrderDirection, OrderType, UnifiedOrder
+from axile.executor.models.unified_order import Order, OrderDirection, OrderType, Trade
 from axile.executor.models.unified_price import UnifiedPriceData
 
 # 友好别名
@@ -40,8 +40,9 @@ __all__ = [
     "TradeChannel",
     # 统一模型
     "UnifiedStandardInput",
-    "UnifiedAccountAssets",
-    "UnifiedOrder",
+    "AccountAssets",
+    "Order",
+    "Trade",
     "UnifiedPriceData",
     "Position",
     "PositionDirection",
@@ -66,7 +67,7 @@ __all__ = [
     "ChaseParamsMixin",
     "AlgorithmContext",
     "ExecutionError",
-    "Order",
+    "OrderHandle",
     "Quote",
     "MarketTrade",
     "Progress",

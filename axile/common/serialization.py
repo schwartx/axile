@@ -23,9 +23,36 @@ def _hints(cls: type) -> dict[str, Any]:
 
 @cache
 def _export_fields(cls: type) -> tuple[str, ...]:
-    return tuple(field.name for field in fields(cls) if not field.metadata.get("exclude")) + getattr(
-        cls, "__json_properties__", ()
-    )
+    if hasattr(cls, "__snapshot_fields__"):
+        names = tuple(cls.__snapshot_fields__)
+    else:
+        names = tuple(field.name for field in fields(cls) if not field.metadata.get("exclude"))
+    return names + getattr(cls, "__json_properties__", ())
+
+
+def _snapshot_reduce(snapshot: Any) -> tuple:
+    """跨进程只传递本次读取的值，不携带账本句柄。"""
+    return from_payload, (type(snapshot), to_payload(snapshot))
+
+
+def _snapshot_from_payload(cls: type, value: Any) -> Any:
+    """恢复原生快照的嵌套对象，忽略输出时附加的派生属性。"""
+    from axile.executor.models.value_conversion import PriceValueConversion
+    from axile.server._native._trading import Position, PositionFee
+
+    raw = value if isinstance(value, Mapping) else vars(value)
+    data = {name: raw[name] for name in getattr(cls, "__snapshot_fields__") if name in raw}
+    for name, target in (
+        ("positions", list[Position]),
+        ("closed_position_fees", list[PositionFee]),
+        ("fee_rows", list[PositionFee]),
+        ("value_conversion", PriceValueConversion),
+        ("ctp_key", tuple[int, int, str, str, str]),
+        ("cash_balance", tuple[float | None, float | None]),
+    ):
+        if name in data:
+            data[name] = from_payload(target, data[name])
+    return cls(**data)
 
 
 def from_payload(cls: Any, value: Any) -> Any:
@@ -45,6 +72,8 @@ def from_payload(cls: Any, value: Any) -> Any:
         return tuple(
             from_payload(args[0] if args[-1] is Ellipsis else args[index], item) for index, item in enumerate(value)
         )
+    if isinstance(cls, type) and hasattr(cls, "__snapshot_fields__"):
+        return _snapshot_from_payload(cls, value)
     if isinstance(cls, type) and is_dataclass(cls):
         prepare = getattr(cls, "prepare", None)
         if prepare is not None:
@@ -87,7 +116,7 @@ def to_payload(
         return value
     if isinstance(value, float):
         return None if mode == "json" and not isfinite(value) else value
-    if is_dataclass(value) and not isinstance(value, type):
+    if hasattr(type(value), "__snapshot_fields__") or (is_dataclass(value) and not isinstance(value, type)):
         selected = None if include is None else set(include)
         omitted = (
             set()
@@ -98,7 +127,7 @@ def to_payload(
                 if not isinstance(exclude, dict) or exclude[key] is True or exclude[key] is Ellipsis
             }
         )
-        provided = provided_fields(value) if exclude_unset else None
+        provided = provided_fields(value) if exclude_unset and is_dataclass(value) else None
         result = {}
         for name in _export_fields(type(value)):
             if (
@@ -164,6 +193,11 @@ def to_payload(
 
 def copy_data(value: Any, *, update: Mapping[str, Any] | None = None, deep: bool = False) -> Any:
     """复制数据对象，保留调用方要求的快照隔离。"""
+    if hasattr(type(value), "__snapshot_fields__"):
+        if not update:
+            return value
+        data = {key: getattr(value, key) for key in value.__snapshot_fields__ if key not in update}
+        return type(value)(**data, **update)
     if not is_dataclass(value) and callable(native_copy := getattr(value, "model_copy", None)):
         return native_copy(update=update, deep=deep)
     result = copy.deepcopy(value) if deep else copy.copy(value)
@@ -205,7 +239,13 @@ def validate_input(value: Any) -> Any:
 def parse_input(cls: type, value: Any, *, strict: bool = True) -> Any:
     """解析编辑或执行入口的输入；内部转发使用 from_payload。"""
     value = _prepare_input(cls, value)
-    result = msgspec.convert(value, type=cls, strict=strict, dec_hook=lambda target, item: target(item))
+
+    def decode(target: type, item: Any) -> Any:
+        if hasattr(target, "__snapshot_fields__"):
+            return _snapshot_from_payload(target, item)
+        return target(item)
+
+    result = msgspec.convert(value, type=cls, strict=strict, dec_hook=decode)
     _mark_provided(result, value)
     return validate_input(result)
 

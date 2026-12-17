@@ -7,11 +7,11 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_iso
-from axile.executor.models.unified_order import TradeRecord
+from axile.executor.models.unified_order import Trade
 from axile.server.account_orders_runtime import public_order
 
 
-def _trade(trade: TradeRecord) -> dict[str, Any]:
+def _trade(trade: Trade) -> dict[str, Any]:
     return {
         "trade_id": trade.trade_id,
         "raw": trade.raw,

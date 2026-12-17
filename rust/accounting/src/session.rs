@@ -203,7 +203,7 @@ impl Session {
             .map(|(k, r)| {
                 let mut row = r.order.read().row(k);
                 if r.missing {
-                    row.1 .4 = "状态未知".into();
+                    row.1 .4 = crate::activity::UNKNOWN.into();
                 }
                 row
             })
@@ -397,7 +397,7 @@ impl Resident {
                 order.extra.4.as_str(),
                 "CLOSE" | "CLOSETODAY" | "CLOSEYESTERDAY"
             )
-            .then_some(order.fields.0 == "SELL")
+            .then_some(order.fields.0 == crate::activity::SELL)
         });
         let changed = match previous.as_deref() {
             Some(old) => !order.same(old),
@@ -407,7 +407,9 @@ impl Resident {
         drop(previous);
         let terminal = order.terminal();
         let revision = self.account.revision;
-        if (submitted && order.fields.4 == "已报") || order.fields.4 == "状态未知" {
+        if (submitted && order.fields.4 == crate::activity::SUBMITTED)
+            || order.fields.4 == crate::activity::UNKNOWN
+        {
             if known {
                 if !submitted && increased && !self.session.is_terminal(&key) {
                     self.account.invalidate();

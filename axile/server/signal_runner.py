@@ -23,8 +23,8 @@ from axile.common.python_output import capture_python_output
 from axile.common.serialization import copy_data, parse_input
 from axile.executor.algorithms.utils.clock import clock_now_iso
 from axile.executor.models.portfolio_target import PortfolioTarget, normalize_target_weights
-from axile.executor.models.unified_account_assets import Position, PositionDirection, UnifiedAccountAssets
-from axile.executor.models.unified_order import TradeRecord, UnifiedOrder
+from axile.executor.models.unified_account_assets import Position, PositionDirection, AccountAssets
+from axile.executor.models.unified_order import Trade, Order
 from axile.executor.models.unified_price import UnifiedPriceData
 from axile.server.context import Context, ContextSettings
 from axile.server.contract_follow import ContractSimulation, target_symbol
@@ -44,11 +44,11 @@ from axile.server.tushare_quotes import read_tushare_quotes
 class SignalCalculation:
     """同一轮计算使用的账户观测与目标。"""
 
-    assets: UnifiedAccountAssets
+    assets: AccountAssets
     target: PortfolioTarget | None
     normalized_weights: dict[str, float] | None = None
     quantities: dict[str, float] | None = None
-    follow_assets: UnifiedAccountAssets | None = None
+    follow_assets: AccountAssets | None = None
     follow_ledger: dict[str, object] | None = None
     sizing_prices: dict[str, float] | None = None
     settlement_prices: dict[str, float] | None = None
@@ -107,12 +107,12 @@ def _read_account_function(code: str, context: SignalAccountContext) -> SignalAs
 
 def _account_assets(
     assets: SignalAssets | None, account_code: str | None, context: SignalAccountContext
-) -> UnifiedAccountAssets:
+) -> AccountAssets:
     if account_code:
         assets = _read_account_function(account_code, context)
     if assets is None:
         raise ValueError("缺少账户资产")
-    return UnifiedAccountAssets(
+    return AccountAssets(
         total_asset=assets.total_asset,
         available_cash=assets.available_cash,
         market_value=None,
@@ -128,7 +128,7 @@ class _SignalQueries:
     """只提供组合计算所需的数据访问，行情按组合请求读取。"""
 
     def __init__(
-        self, assets: UnifiedAccountAssets, code: str | None, pipe: Connection, *, reuse_quotes: bool = False
+        self, assets: AccountAssets, code: str | None, pipe: Connection, *, reuse_quotes: bool = False
     ) -> None:
         self.assets = assets
         self.code = code
@@ -139,7 +139,7 @@ class _SignalQueries:
         self.simulation: ContractSimulation | None = None
         self.quotes: dict[str, UnifiedPriceData] = {}
 
-    def get_account_assets(self) -> UnifiedAccountAssets:
+    def get_account_assets(self) -> AccountAssets:
         return self.assets
 
     def get_market_data(self, symbols: list[str]) -> dict[str, UnifiedPriceData]:
@@ -164,10 +164,10 @@ class _SignalQueries:
             else rows
         )
 
-    def get_pending_orders(self, symbol: str | None = None) -> list[UnifiedOrder]:
+    def get_pending_orders(self, symbol: str | None = None) -> list[Order]:
         return []
 
-    def query_trades(self, symbol: str, order_id: str) -> list[TradeRecord]:
+    def query_trades(self, symbol: str, order_id: str) -> list[Trade]:
         return []
 
 

@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from axile.common.order_param_model import OrderParamModel
 from axile.common.serialization import parse_input
@@ -16,11 +16,11 @@ from axile.executor.account_control.decorators import controlled_operation
 from axile.executor.futures_close_policy import FuturesClosePolicy
 from axile.executor.market_data_validation import MarketDataUnavailableError
 from axile.executor.models.execution_result import ExecutionOutcome, ExecutionStatus
-from axile.executor.models.unified_account_assets import UnifiedAccountAssets
+from axile.executor.models.unified_account_assets import AccountAssets
 from axile.executor.models.unified_callback import OrderUpdateCallback, PriceDataCallback, TradeRecordCallback
 from axile.executor.models.unified_input import DEFAULT_EXECUTION_TIMEOUT_SECONDS, UnifiedStandardInput
 from axile.executor.models.unified_input_support import as_timeout_int
-from axile.executor.models.unified_order import OrderDirection, OrderType, TradeRecord, UnifiedOrder
+from axile.executor.models.unified_order import OrderDirection, OrderType, Trade, Order
 from axile.executor.models.unified_output import UnifiedStandardOutput
 from axile.executor.models.unified_price import clone_price_data
 from axile.executor.models.value_conversion import PriceValueConversion
@@ -82,7 +82,7 @@ class AbstractExecutorFacadeMixin:
         _reservation: int | None = None,
         _conversion: PriceValueConversion | None = None,
         **kwargs: object,
-    ) -> UnifiedOrder:
+    ) -> Order:
         """
         按账本占用发送委托并登记回执。
 
@@ -103,7 +103,7 @@ class AbstractExecutorFacadeMixin:
 
         Returns
         -------
-        UnifiedOrder
+        Order
             下单后返回的统一订单对象。
         """
         executor = _executor(self)
@@ -155,7 +155,7 @@ class AbstractExecutorFacadeMixin:
                             normalized_symbol, direction, order_type, volume, price, **kwargs
                         )
                 if _conversion is not None:
-                    order.value_conversion = _conversion
+                    order = order.with_conversion(_conversion)
                 executor.account_orders.submitted(normalized_symbol, reservation, order)
             except Exception as exc:
                 unknown = not isinstance(exc, MarketDataUnavailableError)
@@ -191,7 +191,7 @@ class AbstractExecutorFacadeMixin:
         orders = executor._get_pending_orders_impl(normalized)
         executor.account_orders.replace(orders, watermark, symbol=normalized)
 
-    def get_pending_orders(self, symbol: str | None = None) -> list[UnifiedOrder]:
+    def get_pending_orders(self, symbol: str | None = None) -> list[Order]:
         """对外提供完成查询后的最新委托。"""
         executor = _executor(self)
         executor.refresh_pending_orders(symbol)
@@ -203,7 +203,7 @@ class AbstractExecutorFacadeMixin:
         metadata_resolver=lambda bound_arguments: {"order_id": str(bound_arguments.arguments["order_id"])},
         success_outcome="fetched",
     )
-    def query_trades(self, symbol: str, order_id: str, *, _reservation: int | None = None) -> list[TradeRecord]:
+    def query_trades(self, symbol: str, order_id: str, *, _reservation: int | None = None) -> list[Trade]:
         """
         获取指定订单的成交明细.
 
@@ -216,7 +216,7 @@ class AbstractExecutorFacadeMixin:
 
         Returns
         -------
-        list[TradeRecord]
+        list[Trade]
             指定订单关联的成交明细列表。
         """
         executor = _executor(self)
@@ -263,11 +263,11 @@ class AbstractExecutorFacadeMixin:
     )
     def reconcile_terminal_order(
         self, symbol: str, order_id: str, *, _reservation: int | None = None, **kwargs: Any
-    ) -> UnifiedOrder | None:
+    ) -> Order | None:
         """执行核对、管理查询及清理共用一次单笔查询授权。"""
         return self._reconcile_terminal_order_impl(symbol, order_id, **kwargs)
 
-    def _reconcile_terminal_order_impl(self, symbol: str, order_id: str) -> UnifiedOrder | None:
+    def _reconcile_terminal_order_impl(self, symbol: str, order_id: str) -> Order | None:
         """默认使用已收到的真实终态回报；不以挂单查询缺失推断撤单成功。"""
         executor = _executor(self)
         normalized = executor._normalize_symbol(symbol)
@@ -524,30 +524,30 @@ class AbstractExecutorFacadeMixin:
         return canceled
 
     @controlled_operation("query_order", symbol_arg="symbol", success_outcome="fetched")
-    def query_recent_orders(self, symbol: str | None = None) -> list[UnifiedOrder]:
+    def query_recent_orders(self, symbol: str | None = None) -> list[Order]:
         """读取渠道可查询的近期委托，具体时间范围由渠道声明。"""
         return self._query_recent_orders_impl(symbol)
 
-    def _query_recent_orders_impl(self, symbol: str | None = None) -> list[UnifiedOrder]:
+    def _query_recent_orders_impl(self, symbol: str | None = None) -> list[Order]:
         """外部渠道未实现历史查询时明确报告能力缺失。"""
         raise NotImplementedError("渠道尚未支持近期委托查询")
 
     @controlled_operation("query_trades", symbol_arg="symbol", success_outcome="fetched")
-    def query_recent_trades(self, symbol: str | None = None) -> list[TradeRecord]:
+    def query_recent_trades(self, symbol: str | None = None) -> list[Trade]:
         """读取账户近期逐笔成交，不按某一次 execution 过滤。"""
         return self._query_recent_trades_impl(symbol)
 
-    def _query_recent_trades_impl(self, symbol: str | None = None) -> list[TradeRecord]:
+    def _query_recent_trades_impl(self, symbol: str | None = None) -> list[Trade]:
         """外部渠道未实现历史查询时明确报告能力缺失。"""
         raise NotImplementedError("渠道尚未支持近期成交查询")
 
-    def _get_operation_display(self, order: UnifiedOrder) -> str:
+    def _get_operation_display(self, order: Order) -> str:
         """
         返回默认的订单操作显示文本.
 
         Parameters
         ----------
-        order : UnifiedOrder
+        order : Order
             需要展示的订单对象。
 
         Returns
@@ -688,13 +688,13 @@ class AbstractExecutorFacadeMixin:
         result.validate_consistency()
         return result
 
-    def _create_empty_positions_noop_output(self, account_assets: UnifiedAccountAssets) -> UnifiedStandardOutput:
+    def _create_empty_positions_noop_output(self, account_assets: AccountAssets) -> UnifiedStandardOutput:
         """
         在当前无持仓时返回 noop 输出.
 
         Parameters
         ----------
-        account_assets : UnifiedAccountAssets
+        account_assets : AccountAssets
             当前账户资产快照。
 
         Returns

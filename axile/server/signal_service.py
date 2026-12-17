@@ -19,7 +19,7 @@ from axile.channels.rebalance_signal import (
 from axile.common.serialization import copy_data, parse_input, to_payload
 from axile.executor.algorithms.utils.clock import clock_now_iso
 from axile.executor.models.portfolio_target import PortfolioTarget
-from axile.executor.models.unified_account_assets import Position, PositionDirection, UnifiedAccountAssets
+from axile.executor.models.unified_account_assets import Position, PositionDirection, AccountAssets
 from axile.server.business_facts.assets import latest_asset_snapshot
 from axile.server.context import ContextSettings
 from axile.server.cron import SCHEDULER_TIMEZONE, is_blank_cron_expr, parse_cron_expr
@@ -112,7 +112,7 @@ async def _node_change(account: Account, planned: str, targets: dict[str, float]
 
 
 def _adjustment(
-    assets: UnifiedAccountAssets, targets: dict[str, float], *, stock_orders: bool = False
+    assets: AccountAssets, targets: dict[str, float], *, stock_orders: bool = False
 ) -> dict[str, object] | None:
     if not stock_orders and assets.source != "signal_function":
         return None
@@ -258,7 +258,7 @@ def signal_notification_sample(name: str, market: str, at: str) -> dict[str, obj
     assert descriptor.portfolio is not None
     quantity = 100.0 if descriptor.units.quantity_kind == "share" else 1.0
     targets = dict.fromkeys(descriptor.portfolio.example_symbols[:2], quantity)
-    assets = UnifiedAccountAssets(
+    assets = AccountAssets(
         total_asset=10000,
         available_cash=10000,
         market_value=0,

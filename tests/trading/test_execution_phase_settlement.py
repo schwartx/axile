@@ -13,7 +13,7 @@ from axile.executor.execution_engine import ExecutionEngine
 from axile.executor.models.execution_result import ExecutionStatus
 from axile.executor.models.unified_account_assets import PositionDirection
 from axile.executor.models.unified_input import UnifiedStandardInput
-from axile.executor.models.unified_order import TradeRecord, UnifiedOrder
+from axile.executor.models.unified_order import Trade, Order
 from axile.executor.order_submission_context import validate_order_submission
 from axile.server._native._trading import LedgerCommandError
 from axile.server.execution.audit_sink import ServerExecutionAuditSink
@@ -34,7 +34,7 @@ def assets(sell=500):
 
 
 def sell_order(filled=0, status=OrderStatus.PENDING, volume=400, order_id=SELL):
-    return UnifiedOrder.create(order_id, SELL, "SELL", "LIMIT", volume, 100, status=status, filled_volume=filled)
+    return Order.create(order_id, SELL, "SELL", "LIMIT", volume, 100, status=status, filled_volume=filled)
 
 
 def reject_expired_commands(book):
@@ -110,9 +110,17 @@ def execute_fill(e, order, offset, fault=None):
 def deliver(e, order, offset, fault):
     validate_order_submission()
     if fault != "stale":
-        trade = TradeRecord.create(order.order_id, SELL, order.order_id, trade_volume=order.volume, trade_price=100)
+        trade = Trade.create(
+            order.order_id,
+            SELL,
+            order.order_id,
+            trade_volume=order.volume,
+            trade_price=100,
+            direction="SELL",
+            offset=offset,
+        )
         book = e._owner.account_orders
-        assert book.trade(trade, (False, offset), 1, freeze_open=False, require_close_split=False)
+        assert book.trade(trade, 1, cash_stock=False, require_close_split=False)
     return order
 
 

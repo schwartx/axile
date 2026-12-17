@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import queue
 import threading
-from dataclasses import replace
 from typing import Protocol
 
 import loguru
@@ -14,8 +13,8 @@ from axile.common.default_account_notification import DEFAULT_ACCOUNT_NOTIFICATI
 from axile.common.notification_function import NotificationFunctionResult, run_notification_function
 from axile.common.serialization import from_payload, to_payload
 from axile.executor.algorithms.utils import clock_now
-from axile.executor.models.unified_account_assets import UnifiedAccountAssets, is_degraded_snapshot_source
-from axile.executor.models.unified_order import UnifiedOrder
+from axile.executor.models.unified_account_assets import AccountAssets, is_degraded_snapshot_source
+from axile.executor.models.unified_order import Order
 from axile.executor.models.unified_output import UnifiedStandardOutput
 
 type ObjectDict = dict[str, object]
@@ -38,34 +37,25 @@ class FeishuNotificationSource(Protocol):
 
     def _get_account_mark(self) -> str: ...
 
-    def _get_operation_display(self, order: UnifiedOrder) -> str: ...
+    def _get_operation_display(self, order: Order) -> str: ...
 
 
 def _select_notification_assets(
     source: FeishuNotificationSource,
     output: UnifiedStandardOutput,
     notification_snapshot: dict[str, object] | None,
-) -> UnifiedAccountAssets | None:
+) -> AccountAssets | None:
     """优先使用本次可信资产，否则使用与账户页面同源的备用快照。"""
     current = output.account_assets
     if not is_degraded_snapshot_source(current.source):
         unit_values = (notification_snapshot or {}).get("unit_values")
         if current.market_value is None and isinstance(unit_values, dict) and unit_values:
-            positions = [
-                replace(p, market_value=p.volume * unit_values[p.symbol])
-                if p.market_value is None and p.symbol in unit_values
-                else p
-                for p in current.positions
-            ]
-            if positions != current.positions:
-                valued = replace(current, positions=positions)
-                valued.market_value = valued.get_total_position_value()
-                return valued
+            return current.with_unit_values(unit_values)
         return current
     if notification_snapshot is None or "assets" not in notification_snapshot:
         return None
     try:
-        assets = from_payload(UnifiedAccountAssets, notification_snapshot["assets"])
+        assets = from_payload(AccountAssets, notification_snapshot["assets"])
     except Exception as exc:
         source.logger.error(f"飞书通知备用资产快照无效: {exc}")
         return None

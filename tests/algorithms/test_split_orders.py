@@ -9,7 +9,7 @@ from axile.executor.constants.order_status import OrderStatus
 from axile.executor.futures_close_policy import FuturesClosePolicy
 from axile.executor.models.unified_account_assets import PositionDirection
 from axile.executor.models.unified_input import UnifiedStandardInput
-from axile.executor.models.unified_order import TradeRecord, UnifiedOrder
+from axile.executor.models.unified_order import Trade, Order
 from axile.executor.order_submission_context import validate_order_submission
 from tests.trading.test_base_executor_symbol_dispatch import _assets
 from tests.trading.test_execution_phase_settlement import SELL, assets, engine, inputs
@@ -18,19 +18,28 @@ from tests.trading.test_execution_phase_settlement import SELL, assets, engine, 
 def fill(book, number, args, offset):
     symbol, direction, kind, volume, price = args
     validate_order_submission()
-    order = UnifiedOrder.create(
-        str(number), symbol, direction, kind, volume, price, status=OrderStatus.FILLED, filled_volume=volume
-    )
     flag = offset.replace("_", "").upper()
-    order.offset = flag
-    trade = TradeRecord.create(str(number), symbol, order.order_id, trade_price=price, trade_volume=volume)
-    assert book.trade(trade, (direction == "BUY", flag), 1, freeze_open=False, require_close_split=True)
+    order = Order.create(
+        str(number),
+        symbol,
+        direction,
+        kind,
+        volume,
+        price,
+        status=OrderStatus.FILLED,
+        filled_volume=volume,
+        offset=flag,
+    )
+    trade = Trade.create(
+        str(number), symbol, order.order_id, trade_price=price, trade_volume=volume, direction=direction, offset=flag
+    )
+    assert book.trade(trade, 1, cash_stock=False, require_close_split=True)
     return order
 
 
 @pytest.mark.parametrize("direction,sign", [(PositionDirection.LONG, 1), (PositionDirection.SHORT, -1)])
 def test_mixed_today_yesterday_close_before_crossing_zero(direction, sign):
-    held = _assets(positions=[(SELL, 5, direction)])
+    held = _assets(positions=[(SELL, 5, direction)], today=3)
     e = engine([held])
     owner = e.owner
     owner.channel_type = TradeChannel("ctp")
@@ -38,8 +47,6 @@ def test_mixed_today_yesterday_close_before_crossing_zero(direction, sign):
     owner._futures_close_policy = FuturesClosePolicy()
     owner.get_order_volume_bounds = lambda *_: (1, 2)
     book = owner.account_orders
-    position = held.positions[0]
-    position.last_price, position.today_volume, position.volume_multiple = 100, 3, 1
     book.remember_assets(held, "offline")
     counter = iter(range(1, 10))
     place = Mock(side_effect=lambda *args, offset_flag, **_: fill(book, next(counter), args, offset_flag))

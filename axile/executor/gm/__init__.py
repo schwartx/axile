@@ -11,7 +11,7 @@ GM (掘金) 交易执行器模块.
     ```python
     from axile.executor.gm import GMExecutor
     from axile.executor.models.unified_input import GMAccountConfig
-    from axile.executor.models.unified_order import UnifiedOrder
+    from axile.executor.models.unified_order import Order
 
     # 创建账户配置
     config = GMAccountConfig(
@@ -25,7 +25,7 @@ GM (掘金) 交易执行器模块.
     executor = GMExecutor(config)
 
     # 注册回调
-    def on_order_update(order: UnifiedOrder):
+    def on_order_update(order: Order):
         print(f"订单更新: {order.order_id} - {order.status}")
 
     def on_trade_record(trade):

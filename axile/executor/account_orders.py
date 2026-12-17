@@ -11,163 +11,12 @@ from typing import Any
 
 from axile.executor.account_activity import ActivityAdapter
 from axile.executor.algorithms.utils.clock import clock_now_iso
-from axile.executor.ledger_codec import decode_index, decode_order, index_row, order_row, trade_row
-from axile.executor.models.unified_account_assets import (
-    Position,
-    PositionDirection,
-    PositionFee,
-    PositionQuantities,
-    UnifiedAccountAssets,
-    is_degraded_snapshot_source,
-)
-from axile.executor.models.unified_order import TradeRecord, UnifiedOrder
-
-type FillSide = tuple[bool, str]
-type ConfirmedFill = tuple[tuple, FillSide]
-
-
-def confirmed_fill(trade: TradeRecord, side: FillSide | None) -> ConfirmedFill:
-    """查询与回调共用合约、交易日、交易所和成交编号。"""
-    if side is None:
-        raise ValueError("无法核对成交的持仓方向和开平")
-    return trade_row(trade), side
+from axile.executor.models.unified_account_assets import PositionQuantities, AccountAssets
+from axile.executor.models.unified_order import Trade, Order
 
 
 class AccountRevisionChanged(RuntimeError):
     """查询期间账户已经更新，本次资金不能配给新持仓。"""
-
-
-def _position(row: tuple) -> Position:
-    symbol, long, volume, today, cost, frozen, _, available, average = row
-    return Position(
-        symbol=symbol,
-        direction=PositionDirection.LONG if long else PositionDirection.SHORT,
-        volume=volume,
-        available_volume=available,
-        market_value=None,
-        avg_price=average,
-        today_volume=today,
-        frozen=frozen,
-        position_cost=cost,
-    )
-
-
-def asset_basis(assets: UnifiedAccountAssets, day: str | None) -> tuple:
-    """持仓数量与成本整行传递，避免原生端再按下标配对。"""
-    funds = (
-        assets.extra.get("raw", ""),
-        assets.channel_type,
-        assets.trading_day,
-        assets.commission,
-        assets.commission_currency,
-        [fee.ledger_row() for fee in assets.closed_position_fees],
-        assets.cash_balance,
-        {key: index_row(value) for key, value in assets.asset_indices.items()},
-        assets.index_generation,
-        assets.positions_known,
-    )
-    header = (
-        assets.total_asset,
-        assets.available_cash,
-        assets.market_value,
-        assets.currency,
-        (assets.update_time, datetime.fromisoformat(assets.update_time).timestamp() * 1000),
-        assets.source,
-        funds,
-    )
-    positions = [
-        (
-            pos.symbol,
-            pos.direction == PositionDirection.LONG,
-            pos.volume,
-            pos.available_volume,
-            pos.market_value,
-            pos.avg_price,
-            pos.extra.get("raw", ""),
-            pos.last_price,
-            pos.quote_asset,
-            (
-                pos.ledger_row(day=day),
-                pos.trading_day,
-                pos.exchange_id,
-                pos.native_symbol,
-                pos.frozen,
-                [fee.ledger_row() for fee in pos.fee_rows],
-                (
-                    pos.combination_origin,
-                    pos.valuation_reason,
-                    pos.valuation_source,
-                    pos.valuation_reference,
-                    pos.quote_trading_day,
-                    pos.quote_timestamp,
-                    pos.quote_update_time,
-                ),
-            ),
-        )
-        for pos in assets.positions
-    ]
-    return header, positions
-
-
-def _detail(row: tuple) -> Position:
-    symbol, long, volume, free, market, average, raw, price, quote, facts = row
-    (today, cost, settlement, profit, unit, _), day, exchange, native, frozen, fees, observation = facts
-    origin, reason, source, reference, quote_day, stamp, updated = observation
-    return Position(
-        symbol=symbol,
-        direction=PositionDirection.LONG if long else PositionDirection.SHORT,
-        volume=volume,
-        available_volume=free,
-        market_value=market,
-        avg_price=average,
-        today_volume=today,
-        position_cost=cost,
-        previous_settlement_price=settlement,
-        position_profit=profit,
-        volume_multiple=unit,
-        trading_day=day,
-        exchange_id=exchange,
-        native_symbol=native,
-        frozen=frozen,
-        combination_origin=origin,
-        valuation_reason=reason,
-        valuation_source=source,
-        valuation_reference=reference,
-        quote_trading_day=quote_day,
-        quote_timestamp=stamp,
-        quote_update_time=updated,
-        fee_rows=[PositionFee.from_row(row) for row in fees],
-        last_price=price,
-        quote_asset=quote,
-        extra={"raw": raw} if raw else {},
-    )
-
-
-def decode_assets(header: tuple, details: list, live: tuple | list = ()) -> UnifiedAccountAssets:
-    """从账本已核清的快照或实时持仓还原账户资产。"""
-    total, available, value, currency, (updated, _), source, funds = header
-    raw, channel, day, fee, fee_currency, closed, cash, indices, generation, known = funds
-    positions = [_detail(row) for row in details]
-    positions.extend(_position(row) for row in live)
-    return UnifiedAccountAssets(
-        total_asset=total,
-        available_cash=available,
-        market_value=value,
-        currency=currency,
-        update_time=updated,
-        source=source,
-        positions=positions,
-        channel_type=channel,
-        trading_day=day,
-        commission=fee,
-        commission_currency=fee_currency,
-        closed_position_fees=[PositionFee.from_row(row) for row in closed],
-        cash_balance=cash,
-        asset_indices={key: decode_index(index) for key, index in indices.items()},
-        index_generation=generation,
-        positions_known=known,
-        extra={"raw": raw} if raw else {},
-    )
 
 
 def _metadata(row: tuple | None) -> dict[str, Any]:
@@ -187,7 +36,7 @@ def _metadata(row: tuple | None) -> dict[str, Any]:
 
 
 class LedgerAdapter:
-    """只转换渠道载荷和原生结果，连接内状态由 AccountLedger 持有。"""
+    """负责渠道调用和执行唤醒，交易事实由 AccountLedger 持有。"""
 
     def __init__(self, wake_execution: Callable[[], None] | None = None) -> None:
         from axile.server._native._trading import AccountLedger
@@ -198,7 +47,7 @@ class LedgerAdapter:
         self.activity = ActivityAdapter(self.ledger)
         self._wake_execution = wake_execution
         self.on_change: Callable[[], None] | None = None
-        self.on_order_snapshot: Callable[[list[UnifiedOrder]], None] | None = None
+        self.on_order_snapshot: Callable[[list[Order]], None] | None = None
 
     @property
     def execution(self) -> str | None:
@@ -259,19 +108,17 @@ class LedgerAdapter:
 
     def trade(
         self,
-        trade: TradeRecord,
-        side: FillSide | None,
+        trade: Trade,
         unit: float | None,
         *,
-        freeze_open: bool,
+        cash_stock: bool,
         require_close_split: bool,
     ) -> bool:
         """提交单笔成交，仅首次交付时返回真。"""
         delivered, interrupted = self.ledger.record_trade(
-            trade_row(trade),
-            side,
+            trade,
             unit,
-            freeze_open,
+            cash_stock,
             require_close_split,
         )
         self.notify(interrupted)
@@ -279,18 +126,18 @@ class LedgerAdapter:
 
     def remember_assets(
         self,
-        assets: UnifiedAccountAssets,
+        assets: AccountAssets,
         execution: str | None,
         *,
         revision: int | None = None,
-        confirmed: list[ConfirmedFill] | None = None,
+        confirmed: list[Trade] | None = None,
         ctp: tuple | None = None,
         trading_day: str | None = None,
-    ) -> UnifiedAccountAssets:
+    ) -> AccountAssets:
         """将同一观测时点的资产、持仓和成交交给账本采纳。"""
         if not self.ledger.install_assets(
-            asset_basis(assets, trading_day),
-            is_degraded_snapshot_source(assets.source),
+            assets,
+            trading_day,
             (execution, revision),
             confirmed,
             ctp,
@@ -309,12 +156,11 @@ class LedgerAdapter:
 
     def read_position(self, symbol: str, execution: str | None) -> PositionQuantities | None:
         """读取本次执行中指定品种的持仓和可用量。"""
-        row = self.ledger.execution_position(symbol, execution)
-        return PositionQuantities(*row) if row is not None else None
+        return self.ledger.execution_position(symbol, execution)
 
-    def read_assets(self, symbol: str | None = None, *, execution: str | None = None) -> UnifiedAccountAssets:
+    def read_assets(self, symbol: str | None = None, *, execution: str | None = None) -> AccountAssets:
         """为资产查询接口投影账本当前状态。"""
-        return decode_assets(*self.ledger.read_assets(symbol, execution))
+        return self.ledger.read_assets(symbol, execution)
 
     def refresh_cash(
         self,
@@ -327,7 +173,7 @@ class LedgerAdapter:
         commission_currency: str | None = None,
         cash_balance: tuple[float | None, float | None] | None = None,
         raw: str = "",
-    ) -> UnifiedAccountAssets:
+    ) -> AccountAssets:
         """资金与对应的核对字段按同一账户版本更新。"""
         stamp = clock_now_iso(tz=UTC)
         update = (
@@ -341,7 +187,7 @@ class LedgerAdapter:
         row = self.ledger.refresh_cash(revision, (total, available), update)
         if row is None:
             raise AccountRevisionChanged("资金查询期间委托或成交发生变化，请重新读取账户")
-        return decode_assets(*row)
+        return row
 
     def idle_version(self) -> int | None:
         """无未决委托时返回可用于同步的版本。"""
@@ -351,44 +197,43 @@ class LedgerAdapter:
         """记录查询开始时的委托版本以辨识迟到结果。"""
         return self.ledger.order_version
 
-    def submitted(self, symbol: str, token: int | None, order: UnifiedOrder) -> None:
+    def submitted(self, symbol: str, token: int | None, order: Order) -> None:
         """将发送回执绑定到本轮预留。"""
-        self.ledger.submitted(symbol, token, order_row(order), clock_now_iso(tz=UTC))
+        self.ledger.submitted(symbol, token, order, clock_now_iso(tz=UTC))
 
     def apply(
         self,
-        order: UnifiedOrder,
+        order: Order,
         *,
         queried: bool = False,
         closing: bool | None = None,
         watermark: int | None = None,
     ) -> bool:
         """提交一条回报，返回账本是否采纳。"""
-        accepted, interrupted = self.ledger.report(order_row(order), closing, queried, clock_now_iso(tz=UTC), watermark)
+        accepted, interrupted = self.ledger.report(order, closing, queried, clock_now_iso(tz=UTC), watermark)
         self.notify(interrupted)
         return accepted
 
     def replace(
         self,
-        orders: list[UnifiedOrder],
+        orders: list[Order],
         watermark: int,
         *,
         drop_missing: bool = False,
         symbol: str | None = None,
     ) -> list[int]:
         """按查询起始版本合并委托，交付已采纳行的下标。"""
-        rows = [order_row(order) for order in orders]
         interrupted, accepted = self.ledger.reconcile_orders(
-            rows, watermark, drop_missing, symbol, clock_now_iso(tz=UTC)
+            orders, watermark, drop_missing, symbol, clock_now_iso(tz=UTC)
         )
         self.notify(interrupted)
         if self.on_order_snapshot is not None:
             self.on_order_snapshot([orders[i] for i in accepted])
         return accepted
 
-    def pending(self, symbol: str | None) -> list[UnifiedOrder]:
+    def pending(self, symbol: str | None) -> list[Order]:
         """投影指定范围内尚在挂单的委托。"""
-        return [decode_order(row) for row in self.ledger.pending(symbol)]
+        return self.ledger.pending(symbol)
 
     @property
     def snapshot_version(self) -> int:
@@ -399,8 +244,8 @@ class LedgerAdapter:
         """返回挂单、最近终态和同步进度。"""
         active, resolved, complete, error, version, sampled = self.ledger.order_snapshot()
         return {
-            "data": [decode_order(row, execution_id) for row, execution_id in active],
-            "resolved": [decode_order(row) for row in resolved],
+            "data": active,
+            "resolved": resolved,
             "complete": complete,
             "error": error,
             "version": version,
@@ -411,10 +256,9 @@ class LedgerAdapter:
         """列出账本已知的委托品种。"""
         return self.ledger.known_symbols()
 
-    def terminal_order(self, symbol: str, order_id: str) -> UnifiedOrder | None:
+    def terminal_order(self, symbol: str, order_id: str) -> Order | None:
         """读取已确认终态的委托。"""
-        row = self.ledger.terminal_order((symbol, order_id))
-        return decode_order(row) if row is not None else None
+        return self.ledger.terminal_order((symbol, order_id))
 
     def claim_terminal(self, key: tuple[str, str], filled: float) -> tuple[str | None, dict] | None:
         """一次读取终态审计的执行归属和委托元数据。"""

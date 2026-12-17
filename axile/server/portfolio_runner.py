@@ -14,8 +14,8 @@ from axile.common.python_output import capture_python_output
 from axile.common.serialization import copy_data
 from axile.executor.algorithms.utils.clock import clock_monotonic
 from axile.executor.models.portfolio_target import PortfolioTarget
-from axile.executor.models.unified_account_assets import UnifiedAccountAssets
-from axile.executor.models.unified_order import TradeRecord, UnifiedOrder
+from axile.executor.models.unified_account_assets import AccountAssets
+from axile.executor.models.unified_order import Trade, Order
 from axile.executor.models.unified_price import UnifiedPriceData
 from axile.server.context import Context, ContextSettings, PortfolioExecutor
 from axile.server.portfolio_function import (
@@ -63,13 +63,13 @@ class _MarketPortfolioExecutor:
             raise result
         return result
 
-    def get_account_assets(self) -> UnifiedAccountAssets:
+    def get_account_assets(self) -> AccountAssets:
         raise ValueError("读取资产或持仓需要先连接交易账户")
 
-    def get_pending_orders(self, symbol: str | None = None) -> list[UnifiedOrder]:
+    def get_pending_orders(self, symbol: str | None = None) -> list[Order]:
         raise ValueError("读取委托需要先连接交易账户")
 
-    def query_trades(self, symbol: str, order_id: str) -> list[TradeRecord]:
+    def query_trades(self, symbol: str, order_id: str) -> list[Trade]:
         raise ValueError("读取成交需要先连接交易账户")
 
 
@@ -80,7 +80,7 @@ class SimulationPortfolioExecutor:
         self._snapshot = copy_data(snapshot, deep=True)
         self._quotes = {quote.symbol: quote for quote in self._snapshot.quotes}
 
-    def get_account_assets(self) -> UnifiedAccountAssets:
+    def get_account_assets(self) -> AccountAssets:
         return self._snapshot.account
 
     def get_market_data(self, symbols: list[str]) -> dict[str, UnifiedPriceData]:
@@ -89,10 +89,10 @@ class SimulationPortfolioExecutor:
             raise ValueError(f"缺少模拟行情: {', '.join(missing)}")
         return {symbol: self._quotes[symbol] for symbol in symbols}
 
-    def get_pending_orders(self, symbol: str | None = None) -> list[UnifiedOrder]:
+    def get_pending_orders(self, symbol: str | None = None) -> list[Order]:
         return []
 
-    def query_trades(self, symbol: str, order_id: str) -> list[TradeRecord]:
+    def query_trades(self, symbol: str, order_id: str) -> list[Trade]:
         return []
 
 

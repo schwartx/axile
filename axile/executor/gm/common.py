@@ -24,8 +24,8 @@ from axile.executor.constants.order_status import OrderStatus
 from axile.executor.models.unified_order import (
     OrderDirection,
     OrderType,
-    TradeRecord,
-    UnifiedOrder,
+    Trade,
+    Order,
 )
 from axile.executor.models.unified_price import UnifiedPriceData
 from axile.executor.position_attributes import native_number
@@ -162,7 +162,7 @@ def _effect(row: dict[str, Any]) -> str:
     }.get(effect, "")
 
 
-def convert_gm_trade_to_trade_record(trade: dict[str, Any]) -> TradeRecord | None:
+def convert_gm_trade_to_trade_record(trade: dict[str, Any]) -> Trade | None:
     """仅将有效成交回报转换为成交；其他回报保留在渠道日志中。"""
     if trade.get("exec_type") != ExecType_Trade:
         logger.warning("GM 非成交执行回报: {}", trade)
@@ -183,7 +183,7 @@ def convert_gm_trade_to_trade_record(trade: dict[str, Any]) -> TradeRecord | Non
         trade_time = trade_time.isoformat()
 
     gm_symbol = str(trade.get("symbol", ""))
-    return TradeRecord.create(
+    return Trade(
         direction={OrderSide_Buy: "BUY", OrderSide_Sell: "SELL"}.get(trade.get("side"), ""),
         offset=_effect(trade),
         account_id=trade.get("account_id"),
@@ -219,7 +219,7 @@ def _get_gm_actionable_order_id(order: dict[str, Any]) -> str:
     return str(order.get("cl_ord_id") or order.get("order_id") or "")
 
 
-def convert_gm_order_to_unified(order: dict[str, Any]) -> UnifiedOrder:
+def convert_gm_order_to_unified(order: dict[str, Any]) -> Order:
     """将 GM 订单数据转换为统一订单模型."""
     create_time = order.get("created_at")
     if isinstance(create_time, datetime):
@@ -228,7 +228,7 @@ def convert_gm_order_to_unified(order: dict[str, Any]) -> UnifiedOrder:
     actionable_order_id = _get_gm_actionable_order_id(order)
 
     gm_symbol = str(order.get("symbol", ""))
-    return UnifiedOrder.create(
+    return Order(
         order_id=actionable_order_id,
         offset=_effect(order),
         position_side={1: "LONG", 2: "SHORT"}.get(order.get("position_side"), ""),

@@ -11,8 +11,8 @@ from typing import Annotated, cast
 from msgspec import UNSET, Meta
 
 from axile.domain.execution import ExecutionReasonFamily
-from axile.executor.models.unified_account_assets import UnifiedAccountAssets
-from axile.executor.models.unified_order import TradeRecord, UnifiedOrder
+from axile.executor.models.unified_account_assets import AccountAssets
+from axile.executor.models.unified_order import Trade, Order
 from axile.executor.models.unified_price import UnifiedPriceData
 from axile.executor.models.value_conversion import PriceValueConversion
 
@@ -143,9 +143,9 @@ class AlgorithmResult:
         结果对应的品种代码。
     algorithm : str
         实际执行的算法名称。
-    orders : list[UnifiedOrder]
+    orders : list[Order]
         该品种产生的订单列表。
-    trades : list[TradeRecord]
+    trades : list[Trade]
         该品种产生的成交明细列表。
     status : ExecutionStatus
         该品种的执行状态。
@@ -169,8 +169,8 @@ class AlgorithmResult:
     )
     symbol: Annotated[str, Meta(description="品种代码")] = field(default="")
     algorithm: Annotated[str, Meta(description="实际执行的算法名")] = field(default="")
-    orders: Annotated[list[UnifiedOrder], Meta(description="该品种产生的订单")] = field(default_factory=list)
-    trades: Annotated[list[TradeRecord], Meta(description="该品种产生的成交明细")] = field(default_factory=list)
+    orders: Annotated[list[Order], Meta(description="该品种产生的订单")] = field(default_factory=list)
+    trades: Annotated[list[Trade], Meta(description="该品种产生的成交明细")] = field(default_factory=list)
     target_volume: Annotated[int | float | None, Meta(description="该品种目标持仓数量")] = field(default=None)
     sizing: Annotated[TargetSizingDecision | None, Meta(description="目标数量换算证据")] = field(default=None)
     first_tick: Annotated[UnifiedPriceData | None, Meta(description="该品种首笔行情快照")] = field(default=None)
@@ -182,7 +182,7 @@ class AlgorithmResult:
         default=None
     )
     account_assets: Annotated[
-        UnifiedAccountAssets | None, Meta(description="执行结束时的账户资产快照，仅供运行时使用")
+        AccountAssets | None, Meta(description="执行结束时的账户资产快照，仅供运行时使用")
     ] = field(default=None, metadata={"exclude": True}, repr=False)
 
     def __post_init__(self) -> None:

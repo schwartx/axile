@@ -120,7 +120,26 @@ impl<K: Clone + Hash + Eq, V> Recent<K, V> {
     }
 }
 
-pub const TERMINAL_STATUSES: &[&str] = &["已成交", "已撤销", "已拒绝", "已过期"];
+pub const BUY: &str = "BUY";
+pub const SELL: &str = "SELL";
+pub const LIMIT_ORDER: &str = "LIMIT";
+pub const MARKET_ORDER: &str = "MARKET";
+
+pub const PENDING: &str = "待成交";
+pub const SUBMITTED: &str = "已报";
+pub const PARTIALLY_FILLED: &str = "部分成交";
+pub const UNKNOWN: &str = "状态未知";
+pub const FILLED: &str = "已成交";
+pub const CANCELED: &str = "已撤销";
+pub const REJECTED: &str = "已拒绝";
+pub const EXPIRED: &str = "已过期";
+
+pub const ACTIVE_STATUSES: &[&str] = &[PENDING, SUBMITTED, PARTIALLY_FILLED];
+pub const TERMINAL_STATUSES: &[&str] = &[FILLED, CANCELED, REJECTED, EXPIRED];
+
+pub fn active(status: &str) -> bool {
+    ACTIVE_STATUSES.contains(&status)
+}
 
 pub fn terminal(status: &str) -> bool {
     TERMINAL_STATUSES.contains(&status)

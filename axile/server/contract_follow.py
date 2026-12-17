@@ -9,7 +9,7 @@ from axile.channels import get_channel
 from axile.channels.rebalance_signal import SignalAccountConfig, signal_market_descriptor
 from axile.common.serialization import copy_data
 from axile.executor.ledger_codec import encode_fields
-from axile.executor.models.unified_account_assets import Position, PositionDirection, UnifiedAccountAssets
+from axile.executor.models.unified_account_assets import Position, PositionDirection, AccountAssets
 from axile.server.portfolio_runner import QUERY_BATCH_SIZE
 
 if TYPE_CHECKING:
@@ -77,7 +77,7 @@ class ContractSimulation:
             self.parameters.update(self.queries.market.contract_parameters(list(batch)))
         self.queries.get_market_data(symbols)
 
-    def _opening(self, assets: UnifiedAccountAssets, anchors: dict[str, float]) -> dict:
+    def _opening(self, assets: AccountAssets, anchors: dict[str, float]) -> dict:
         self.prepare(list(dict.fromkeys(p.symbol for p in assets.positions if p.volume)))
         legs = {}
         for p in assets.positions:
@@ -180,7 +180,7 @@ class ContractSimulation:
                 raise ValueError(f"{symbol} 缺少中间交易日的结算记录，请补充 follow_events")
             c["events"] = [{"time": c["time"], "mark": extra["pre_settlement_price"], "settlement": True}]
 
-    def _assets(self, data: dict) -> UnifiedAccountAssets:
+    def _assets(self, data: dict) -> AccountAssets:
         return copy_data(
             self.queries.assets,
             update={

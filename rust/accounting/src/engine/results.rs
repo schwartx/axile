@@ -10,17 +10,17 @@ type Quantities = (
     Option<f64>,
     Option<bool>,
 );
-pub type ResultRow = (
+pub type ResultRow<O = OrderRow, T = TradeRow> = (
     String,
     &'static str,
     Quantities,
     Option<(String, String)>,
-    Vec<OrderRow>,
-    Vec<TradeRow>,
+    Vec<O>,
+    Vec<T>,
 );
 
-pub type Summary = (
-    Vec<ResultRow>,
+pub type Summary<O = OrderRow, T = TradeRow> = (
+    Vec<ResultRow<O, T>>,
     &'static str,
     Option<String>,
     Option<String>,

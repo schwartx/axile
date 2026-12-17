@@ -5,13 +5,13 @@ from unittest.mock import Mock
 import pytest
 
 from axile.executor.models.execution_result import ExecutionStatus
-from axile.executor.models.unified_account_assets import UnifiedAccountAssets
+from axile.executor.models.unified_account_assets import AccountAssets
 from tests.trading.test_execution_phase_settlement import engine, inputs
 
 
 @pytest.mark.parametrize("source", ["unavailable", "assumed", "error"])
 def test_algorithm_does_not_trade_when_start_snapshot_is_unknown(source):
-    assets = UnifiedAccountAssets(available_cash=1, total_asset=1, market_value=0, positions=[], source=source)
+    assets = AccountAssets(available_cash=1, total_asset=1, market_value=0, positions=[], source=source)
     e = engine([assets])
     e.owner.get_market_data = Mock()
     result = e.run(inputs(e, buy=False))

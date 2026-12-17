@@ -11,10 +11,10 @@ from functools import partial
 from math import inf
 from typing import TYPE_CHECKING, Any, NamedTuple, Self
 
-from axile.executor.ledger_codec import decode_trade
 from axile.executor.models.unified_account_assets import PositionQuantities
-from axile.executor.models.unified_order import TradeRecord
+from axile.executor.models.unified_order import Trade
 from axile.executor.models.unified_price import UnifiedPriceData
+from axile.server._native._trading import OrderState, Progress
 
 if TYPE_CHECKING:
     from axile.executor.execution_pump import ExecutionPump, Feed
@@ -95,30 +95,8 @@ class Quote:
         return self._data.book_valid
 
 
-class Progress(NamedTuple):
-    """remaining 含在途量。available 还受冻结、持仓及数量步长限制。"""
-
-    filled: float
-    pending: float
-    remaining: float
-    available: float
-    finished: bool
-
-
-class OrderState(NamedTuple):
-    """一次读取的逻辑委托状态，后续变化需通过原句柄查看。"""
-
-    ids: list[str]
-    status: str
-    quantity: float
-    filled_quantity: float
-    pending: float
-    price: float
-    initial_price: float
-
-
 @dataclass(frozen=True, slots=True)
-class Order:
+class OrderHandle:
     """一次意图产生的委托组。拆单和改价沿用同一逻辑句柄。"""
 
     _ctx: AlgorithmContext
@@ -127,7 +105,7 @@ class Order:
     def snapshot(self) -> OrderState:
         """一次取得拆单及改价后的汇总状态。"""
         ctx = self._ctx
-        return OrderState(*ctx._pump.book.strategy_order(ctx._pump.run, ctx._leg, self._handle))
+        return ctx._pump.book.strategy_order(ctx._pump.run, ctx._leg, self._handle)
 
     @property
     def status(self) -> str:
@@ -137,7 +115,7 @@ class Order:
     @property
     def filled(self) -> bool:
         """该组订单已完全成交并核清。"""
-        return self.status == "filled"
+        return self.snapshot().filled
 
     @property
     def filled_quantity(self) -> float:
@@ -150,7 +128,7 @@ class Order:
         return self.snapshot().pending
 
     @property
-    def trades(self) -> list[TradeRecord]:
+    def trades(self) -> list[Trade]:
         """按账本身份去重的逐笔成交。"""
         return self._ctx._trades(self._handle)
 
@@ -187,60 +165,57 @@ class AlgorithmContext:
         self.memory = memory
         self.tick_size = feed.tick
         self._deadline = pump.book.engine_deadline(pump.run)
-        self.initial, self.target, self.start, self.buy, self.closing, self.clearing = self._view()[1]
+        self.initial, self.target, self.start, self.buy, self.closing, self.clearing = self.progress().setup
         # 并发任务各自沿用作出决策时的原始行情，不能用别的协程的新帧刷新旧报价。
         self._evidence: ContextVar[UnifiedPriceData | None] = ContextVar("quote", default=None)
 
-    def _view(self) -> tuple:
-        return self._pump.book.strategy_position(self._pump.run, self._leg)
-
     def progress(self) -> Progress:
-        """一次读取同一时点的全部执行量。"""
-        return Progress(*self._view()[2])
+        """一次读取同一时点的执行量和持仓。remaining 含在途量，available 扣除冻结与步长约束。"""
+        return self._pump.book.strategy_position(self._pump.run, self._leg)
 
     @property
     def position(self) -> PositionQuantities:
         """当前可核清的净仓、双边数量及各自可平量。"""
-        values = self._view()[0]
+        values = self.progress().position
         if values is None:
             raise ExecutionError("COMMON.POSITION.UNCONFIRMED", "持仓与成交尚未核清", True)
-        return PositionQuantities(*values)
+        return values
 
     @property
     def filled(self) -> float:
         """本腿已核对的有效成交数量。"""
-        return self._view()[2][0]
+        return self.progress().filled
 
     @property
     def pending(self) -> float:
         """尚未释放的委托数量。"""
-        return self._view()[2][1]
+        return self.progress().pending
 
     @property
     def remaining(self) -> float:
         """尚需成交的数量，含在途部分。"""
-        return self._view()[2][2]
+        return self.progress().remaining
 
     @property
     def available(self) -> float:
         """扣除在途量、冻结和数量步长约束后的可发量。"""
-        return self._view()[2][3]
+        return self.progress().available
 
     @property
     def finished(self) -> bool:
         """当前执行腿已核清且达到目标。"""
-        return self._view()[2][4]
+        return self.progress().finished
 
     @property
-    def orders(self) -> list[Order]:
+    def orders(self) -> list[OrderHandle]:
         """按首次报单顺序返回本腿逻辑委托句柄。"""
-        return [Order(self, handle) for handle in self._pump.book.strategy_orders(self._pump.run, self._leg)]
+        return [OrderHandle(self, handle) for handle in self._pump.book.strategy_orders(self._pump.run, self._leg)]
 
-    def _trades(self, handle: int | None) -> list[TradeRecord]:
-        return [decode_trade(row) for row in self._pump.book.strategy_trades(self._pump.run, self._leg, handle)]
+    def _trades(self, handle: int | None) -> list[Trade]:
+        return self._pump.book.strategy_trades(self._pump.run, self._leg, handle)
 
     @property
-    def trades(self) -> list[TradeRecord]:
+    def trades(self) -> list[Trade]:
         """按账本身份去重的逐笔成交。"""
         return self._trades(None)
 
@@ -285,10 +260,10 @@ class AlgorithmContext:
         ident = self._feed.watch("time", 0, timestamp)
         await self._pump.suspend(ident, self._leg)
 
-    async def next_trade(self, timeout: float | None = None) -> TradeRecord | None:
+    async def next_trade(self, timeout: float | None = None) -> Trade | None:
         """按账本成交身份逐笔消费本腿成交，截止时返回 None。"""
-        _, _, row = await self._watch("trade", 0, timeout)
-        return decode_trade(row) if row is not None else None
+        _, _, trade = await self._watch("trade", 0, timeout)
+        return trade
 
     async def next_quote(self, timeout: float | None = None) -> Quote | None:
         """只取最新盘口。两次读取间的多次更新会合并。"""
@@ -359,9 +334,9 @@ class AlgorithmContext:
         market: bool = False,
         retain: bool = False,
         deadline: float | None = None,
-    ) -> Order:
+    ) -> OrderHandle:
         """返回已获得发送回执的句柄。柜台受理、部分成交与核清由句柄分别呈现。"""
-        return Order(self, await self._intent("submit", 0, quantity, price, market, retain, deadline))
+        return OrderHandle(self, await self._intent("submit", 0, quantity, price, market, retain, deadline))
 
     async def exercise(self, action: str, *, check_value: bool, interval: float, timeout: float) -> None:
         """提交渠道期权指令并等待柜台终态。"""

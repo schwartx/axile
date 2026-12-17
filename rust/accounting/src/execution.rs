@@ -107,8 +107,8 @@ pub(crate) fn confirmed_position<'a>(
             || *filled < 0.
             || (filled > volume && !same_fill(*filled, *volume))
             || !crate::activity::terminal(status)
-            || (status == "已拒绝" && *filled != 0.)
-            || (status == "已成交" && !same_fill(*filled, *volume))
+            || (status == crate::activity::REJECTED && *filled != 0.)
+            || (status == crate::activity::FILLED && !same_fill(*filled, *volume))
         {
             return None;
         }
@@ -118,8 +118,8 @@ pub(crate) fn confirmed_position<'a>(
             *filled
         };
         expected += match direction.as_str() {
-            "BUY" => qty,
-            "SELL" => -qty,
+            crate::activity::BUY => qty,
+            crate::activity::SELL => -qty,
             _ => return None,
         };
     }
@@ -546,7 +546,7 @@ pub fn outcome(start: f64, final_qty: f64, target: Option<f64>, orders: &[Eviden
     let progress = orders.iter().any(|o| o.4 > 0.)
         || (final_qty.is_finite() && final_qty != start)
         || !terminal;
-    let rejected = orders.iter().any(|o| o.5 == "已拒绝");
+    let rejected = orders.iter().any(|o| o.5 == crate::activity::REJECTED);
     let expected = confirmed_position(start, orders);
     let confirmed = expected.map(|q| same(final_qty, q));
     (
@@ -585,7 +585,12 @@ impl Resident {
             // 原生登记可以先于回执，其他渠道也可先收到推送，但旧单号不能再次认领。
             let owner = self.session.execution.owned.get(key);
             if r.state == SendState::Reserved
-                || fields.0 != if r.buy { "BUY" } else { "SELL" }
+                || fields.0
+                    != if r.buy {
+                        crate::activity::BUY
+                    } else {
+                        crate::activity::SELL
+                    }
                 || !same_fill(fields.2, r.qty)
                 || !fields.5.is_finite()
                 || fields.5 < 0.
