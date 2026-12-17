@@ -10,7 +10,8 @@ from axile.common.serialization import to_payload
 from axile.executor.account_control.models import AccountControlBucketType, AccountControlScopePolicy
 
 if TYPE_CHECKING:
-    from axile.executor.account_control.session import AccountControlEvaluationContext, ControlSession
+    from axile.executor.account_control.records import AccountControlEvaluationContext
+    from axile.executor.account_control.transport import ControlIO
 
 
 def policy_fingerprint(policy: object) -> str:
@@ -19,7 +20,7 @@ def policy_fingerprint(policy: object) -> str:
 
 
 def _scope_rows(
-    guard: ControlSession,
+    guard: ControlIO,
     operation: str,
     scope: AccountControlScopePolicy,
     *,
@@ -76,7 +77,7 @@ def _scope_rows(
     return rows
 
 
-def render_control_snapshot(guard: ControlSession) -> dict[str, Any]:
+def render_control_snapshot(guard: ControlIO) -> dict[str, Any]:
     """从冻结的 guard 输入生成规则、队列和本地放行计数。"""
     context = guard._current_context() if guard.policy is not None else None
     policy = None if guard.policy is None else to_payload(guard.policy, mode="json")
@@ -135,7 +136,7 @@ def render_control_snapshot(guard: ControlSession) -> dict[str, Any]:
         "incomplete": guard.monitor_incomplete,
         "risk_operations_blocked": False,
         "sampled_at_ms": now_ms,
-        "status": "running" if guard._enabled() else "disabled",
+        "status": "running" if guard.execution_id is not None else "disabled",
         "timezone": None if guard.policy is None else guard.policy.timezone,
         "control_date": None if context is None else context.window.control_date,
         "minute_start": None if context is None else context.window.minute_bucket_start,
@@ -144,6 +145,10 @@ def render_control_snapshot(guard: ControlSession) -> dict[str, Any]:
         "rules": rows,
         "waiting": queue,
         "waiting_total": len(waiting),
-        "records": [to_payload(event, mode="json") for event in reversed(guard._events)],
-        "quota_warnings": [to_payload(warning, mode="json") for warning in guard._quota_warnings.values()],
+        "records": [to_payload(event, mode="json") for event in reversed(guard._events[-100:])],
+        "quota_warnings": [
+            event.metadata["quota_warning"]
+            for event in guard._events
+            if event.metadata and "quota_warning" in event.metadata
+        ],
     }

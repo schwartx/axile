@@ -1,6 +1,6 @@
 """账户控制来源在调用上下文中隔离，不修改正在共享的 guard。"""
 
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 
@@ -9,7 +9,8 @@ from axile.executor.account_control.models import AccountControlSource
 _source: ContextVar[tuple[object, AccountControlSource] | None] = ContextVar("account_control_source", default=None)
 
 
-quota_wait_remaining: ContextVar[Callable[[], float] | None] = ContextVar("quota_wait_remaining", default=None)
+quota_deadlines: ContextVar[tuple[float, ...]] = ContextVar("quota_deadlines", default=())
+control_command: ContextVar[object | None] = ContextVar("control_command", default=None)
 
 
 def controlled_source(guard: object, fallback: AccountControlSource) -> AccountControlSource:
@@ -32,13 +33,10 @@ def control_source_scope(guard: object, source: AccountControlSource | None) -> 
 
 
 @contextmanager
-def quota_wait_budget(deadline: float | None, now: Callable[[], float]) -> Iterator[None]:
-    """让本次查询的流控排队与渠道响应共用截止时间。"""
-    if deadline is None:
-        yield
-        return
-    token = quota_wait_remaining.set(lambda: deadline - now())
+def quota_wait_budget(*deadlines: float | None) -> Iterator[None]:
+    """传递 SDK 外部期限，引擎在同一时钟上决定最终期限。"""
+    token = quota_deadlines.set((*quota_deadlines.get(), *(t for t in deadlines if t is not None)))
     try:
         yield
     finally:
-        quota_wait_remaining.reset(token)
+        quota_deadlines.reset(token)

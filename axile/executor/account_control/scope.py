@@ -11,12 +11,12 @@ from axile.executor.account_control.context import control_source_scope
 from axile.executor.account_control.models import AccountControlSource
 
 if TYPE_CHECKING:
-    from axile.executor.account_control.session import ControlSession
+    from axile.executor.account_control.transport import ControlIO
 
-_scope: ContextVar[tuple[object, ControlSession] | None] = ContextVar("account_control_scope", default=None)
+_scope: ContextVar[tuple[object, ControlIO] | None] = ContextVar("account_control_scope", default=None)
 
 
-def scoped_session(owner: object) -> ControlSession | None:
+def scoped_session(owner: object) -> ControlIO | None:
     """只返回当前调用宿主的局部 guard。"""
     value = _scope.get()
     return value[1] if value is not None and value[0] is owner else None
@@ -24,7 +24,7 @@ def scoped_session(owner: object) -> ControlSession | None:
 
 @contextmanager
 def account_control_scope(
-    owner: object, guard: ControlSession, *, source: AccountControlSource | None = None
+    owner: object, guard: ControlIO, *, source: AccountControlSource | None = None
 ) -> Iterator[None]:
     """临时覆盖公开操作和渠道原生操作共同读取的 guard。"""
     guard.bind(owner.account_orders)

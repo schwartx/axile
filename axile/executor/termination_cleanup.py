@@ -6,14 +6,11 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 
 from axile.executor.algorithms.utils.clock import clock_monotonic
-from axile.executor.termination import ExecutionTerminated
 
 
 @dataclass(frozen=True)
 class _CleanupScope:
     owner: object
-    guard: object | None
-    symbol: str
     deadline: float
 
 
@@ -21,15 +18,9 @@ _scope: ContextVar[_CleanupScope | None] = ContextVar("termination_cleanup", def
 
 
 @contextmanager
-def termination_cleanup_scope(
-    owner: object, guard: object | None, symbol: str, *, seconds: float = 4
-) -> Iterator[None]:
-    """绑定线程／任务局部身份；嵌套不能延长清理期限。"""
-    deadline = clock_monotonic() + seconds
-    previous = _scope.get()
-    if previous is not None:
-        deadline = min(deadline, previous.deadline)
-    token = _scope.set(_CleanupScope(owner, guard, symbol, deadline))
+def termination_cleanup_scope(owner: object, deadline: float) -> Iterator[None]:
+    """向 SDK 传递 Rust 清理命令的绝对期限。"""
+    token = _scope.set(_CleanupScope(owner, deadline))
     try:
         yield
     finally:
@@ -44,18 +35,6 @@ def cleanup_query_allowed(owner: object) -> bool:
     if clock_monotonic() >= scope.deadline:
         raise TimeoutError("终止清理超过时间预算")
     return True
-
-
-def cleanup_guard_allowed(guard: object, operation: str, symbol: str | None) -> bool:
-    """清理只使用同一 guard 的查询／撤单，不能借作用域提交其他品种新单。"""
-    scope = _scope.get()
-    if scope is None or scope.guard is not guard:
-        return False
-    if not (operation.startswith("query_") or operation in {"cancel_order", "cancel_order_ctp"}):
-        raise ExecutionTerminated(reason="终止清理期间禁止新增操作", mode="cancel_pending", cancel_unconfirmed=True)
-    if symbol is not None and symbol.split(".")[-1] != scope.symbol.split(".")[-1]:
-        raise ExecutionTerminated(reason="终止清理不能操作其他品种", mode="cancel_pending", cancel_unconfirmed=True)
-    return cleanup_query_allowed(scope.owner)
 
 
 def cleanup_timeout() -> float | None:

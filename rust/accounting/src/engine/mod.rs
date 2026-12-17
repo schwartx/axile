@@ -259,7 +259,8 @@ pub struct Driver {
     stop: Option<bool>,
     shutdown: Option<stop::Shutdown>,
     sweep: Option<progress::Sweep>,
-    pub(crate) approved: HashMap<u64, (Option<String>, crate::control::Receipt)>,
+    control: String,
+    dispatching: HashMap<u64, (crate::control::Ticket, Option<String>, bool)>,
     quota_waits: std::collections::BTreeMap<crate::control::Ticket, Command>,
 }
 impl Driver {
@@ -295,8 +296,10 @@ impl Resident {
         (previous, clearing, prechecked, persist): (bool, bool, bool, bool),
         parallel: usize,
         targets: Targets,
+        control: String,
     ) -> LedgerResult<()> {
         self.require_execution(Some(execution))?;
+        self.control(&control)?;
         let slot = &mut self.session.execution.driver;
         if parallel == 0 {
             return Err(invalid("渠道并发限制无效"));
@@ -324,7 +327,8 @@ impl Resident {
             stop: None,
             shutdown: None,
             sweep: None,
-            approved: HashMap::new(),
+            control,
+            dispatching: HashMap::new(),
             quota_waits: Default::default(),
         });
         Ok(())
@@ -361,7 +365,9 @@ impl Resident {
         now: f64,
     ) -> LedgerResult<Projection> {
         self.with_driver(run, |d, book| {
-            d.approved.remove(&cmd.ticket);
+            if let Some((key, _, _)) = d.dispatching.remove(&cmd.ticket) {
+                book.quota.release(key, 0);
+            }
             if cmd.leg == 0 {
                 if d.pending != Some(cmd.ticket) {
                     return Err(runtime("失效的账户操作回执"));

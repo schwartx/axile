@@ -12,6 +12,9 @@ from axile.domain.execution import (
     ExecutionEventType,
     ExecutionReasonFamily,
 )
+from axile.executor.account_control.decorator_support import resolve_control_session
+from axile.executor.account_control.scope import account_control_scope
+from axile.executor.account_control.transport import ControlIO
 from axile.executor.algorithms.core.context import ExecutionError
 from axile.executor.algorithms.utils.clock import Clock, clock_now_iso, get_default_clock
 from axile.executor.execution_pump import ExecutionPump, Feed, Strategy
@@ -69,13 +72,22 @@ class ExecutionVenue:
         if not run:
             raise RuntimeError("当前执行未绑定账户")
         self.run_id = run
-        self.owner.ledger.start_engine(run, deadline, (previous, clearing, prechecked, persist), self.parallel, targets)
-        try:
-            return asyncio.run(ExecutionPump(self, run).drive())
-        except ExecutionTerminated as exc:
-            # 终止信号要带回撤单证据，已退出的 Runner 栈帧不再持有策略任务和行情。
-            traceback.clear_frames(exc.__traceback__)
-            raise
+        control = resolve_control_session(self.owner) or ControlIO.standalone(self.owner, run, self.clock)
+        with account_control_scope(self.owner, control):
+            self.owner.ledger.start_engine(
+                run,
+                deadline,
+                (previous, clearing, prechecked, persist),
+                self.parallel,
+                targets,
+                control.instance_id,
+            )
+            try:
+                return asyncio.run(ExecutionPump(self, run).drive())
+            except ExecutionTerminated as exc:
+                # 终止信号要带回撤单证据，已退出的 Runner 栈帧不再持有策略任务和行情。
+                traceback.clear_frames(exc.__traceback__)
+                raise
 
     def plan(self, candidates: list[tuple]) -> tuple:
         """为账本选中的候选品种提供目标换算和交易规则。"""
@@ -119,7 +131,7 @@ class ExecutionVenue:
 
                 def needs_cancel() -> bool:
                     return self.owner.ledger.check_command(
-                        self.run_id, cmd.leg, cmd.ticket, self.clock.monotonic(), cmd.key
+                        self.run_id, cmd.leg, cmd.ticket, self.clock.monotonic(), int(self.clock.time() * 1000), cmd.key
                     )
 
                 def validate_cancel() -> None:
@@ -132,7 +144,7 @@ class ExecutionVenue:
                     if not self.owner.cancel_order(*cmd.key, _reservation=cmd.ticket):
                         raise ExecutionError("COMMON.CANCEL.FAILED", "撤单失败，订单终态尚未确认")
             case "reconcile":
-                self.owner.reconcile_terminal_order(*cmd.key)
+                self.owner.reconcile_terminal_order(*cmd.key, _reservation=cmd.ticket)
             case "trades":
                 for trade in self.owner.query_trades(*cmd.key, _reservation=cmd.ticket):
                     self.owner.record_trade(trade)
@@ -181,7 +193,9 @@ class ExecutionVenue:
 
         def validate() -> None:
             self.owner.handle_termination_checkpoint(symbol)
-            self.owner.ledger.check_command(self.run_id, cmd.leg, cmd.ticket, self.clock.monotonic())
+            self.owner.ledger.check_command(
+                self.run_id, cmd.leg, cmd.ticket, self.clock.monotonic(), int(self.clock.time() * 1000)
+            )
             self.validate_quote(symbol, quote, "sizing" if market and not parent else "order")
 
         if (sizing := self._sizing.get(symbol)) is not None:
@@ -279,7 +293,9 @@ class ExecutionVenue:
         if cmd.kind == "exercise":
             if check and action == "exercise" and not self.owner.is_exercise_valuable(cmd.symbol):
                 raise ExecutionError("COMMON.OPTION.NO_VALUE", "期权无内在价值，已跳过行权", True)
-            self.owner.ledger.check_command(self.run_id, cmd.leg, cmd.ticket, self.clock.monotonic())
+            self.owner.ledger.check_command(
+                self.run_id, cmd.leg, cmd.ticket, self.clock.monotonic(), int(self.clock.time() * 1000)
+            )
             record = self.owner.submit_option_action(
                 symbol=cmd.symbol, action=action, volume=qty, trade_rule=self.strategies[cmd.symbol].rules
             )

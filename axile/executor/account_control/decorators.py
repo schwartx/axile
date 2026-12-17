@@ -11,6 +11,7 @@ from __future__ import annotations
 import inspect
 from collections.abc import Callable, Mapping
 from functools import wraps
+from contextlib import nullcontext
 from typing import Any, ParamSpec, TypeVar, cast
 
 from axile.executor.account_control.decorator_registry import (
@@ -24,6 +25,7 @@ from axile.executor.account_control.decorator_support import (
     record_controlled_success,
     resolve_controlled_call_context,
 )
+from axile.executor.account_control.scope import account_control_scope
 from axile.executor.account_control.registry import (
     register_default_registry_bootstrap,
 )
@@ -38,6 +40,7 @@ type SuccessOutcomeResolver[R] = str | Callable[[R], str]
 
 def run_controlled_call[R](
     *,
+    owner: Any,
     guard: Any | None,
     operation: str,
     call: Callable[[], R],
@@ -52,8 +55,10 @@ def run_controlled_call[R](
 
     Parameters
     ----------
+    owner : Any
+        共享常驻账本的执行器。
     guard : Any | None
-        当前对象绑定的账户控制守卫；为空时直接执行调用。
+        调用方绑定的流控 I/O，独立调用使用本次请求的作用域。
     operation : str
         当前调用对应的操作键。
     call : Callable[[], R]
@@ -80,28 +85,34 @@ def run_controlled_call[R](
     """
     resolved_metadata = normalize_metadata(metadata)
     if guard is None:
-        return call()
+        from axile.executor.account_control.transport import ControlIO
+        from axile.executor.algorithms.utils.clock import get_default_clock
 
-    attempt = guard.request(
-        operation,
-        symbol=symbol,
-        metadata=resolved_metadata,
-        ticket=ticket,
-    )
-    try:
-        result = call()
-    except Exception:
-        record_controlled_failure(attempt=attempt, metadata=resolved_metadata)
-        raise
+        guard = ControlIO.standalone(owner, None, get_default_clock())
+        scope = account_control_scope(owner, guard)
+    else:
+        scope = nullcontext()
+    with scope:
+        attempt = guard.request(
+            operation,
+            symbol=symbol,
+            metadata=resolved_metadata,
+            ticket=ticket,
+        )
+        try:
+            result = call()
+        except BaseException:
+            record_controlled_failure(attempt=attempt, metadata=resolved_metadata)
+            raise
 
-    record_controlled_success(
-        attempt=attempt,
-        result=result,
-        metadata=resolved_metadata,
-        success_outcome=success_outcome,
-        result_metadata_resolver=result_metadata_resolver,
-    )
-    return result
+        record_controlled_success(
+            attempt=attempt,
+            result=result,
+            metadata=resolved_metadata,
+            success_outcome=success_outcome,
+            result_metadata_resolver=result_metadata_resolver,
+        )
+        return result
 
 
 def controlled_operation(
@@ -161,6 +172,7 @@ def controlled_operation(
                 metadata_resolver=metadata_resolver,
             )
             return run_controlled_call(
+                owner=args[0],
                 guard=call_context.guard,
                 ticket=bound_arguments.arguments.get("_reservation"),
                 operation=registered_operation.key,

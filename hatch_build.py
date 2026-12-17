@@ -25,11 +25,11 @@ spec = importlib.util.spec_from_file_location(name, sys.argv[1])
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 if name == '_simulation':
-    if not all(callable(getattr(module, entry, None)) for entry in ('mark_contracts', 'settle_follow', 'AccountLedger', 'ControlUsage')):
+    if not all(callable(getattr(module, entry, None)) for entry in ('mark_contracts', 'settle_follow', 'AccountLedger')):
         raise RuntimeError('Missing simulation functions')
     if not module.futures_close_presets(True) or not module.futures_close_presets(False):
         raise RuntimeError('Missing futures close presets')
-    if not all(callable(getattr(module.AccountLedger, method, None)) for method in ('start_engine', 'advance', 'respond', 'watch', 'strategy_position', 'engine_results')):
+    if not all(callable(getattr(module.AccountLedger, method, None)) for method in ('open_control', 'authorize', 'confirm_operation', 'start_engine', 'advance', 'respond', 'watch', 'strategy_position', 'engine_results')):
         raise RuntimeError('Missing resident execution engine')
     basis = ((1, 1, 0, "USD", ("", 0), "live", "{}"), [])
     if not module.AccountLedger().install_assets(basis, False, (None, None), [], None, None):

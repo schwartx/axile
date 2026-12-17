@@ -5,7 +5,8 @@ from typing import cast
 
 from loguru import logger
 
-from axile.executor.account_control.session import ControlSession, resolve_control_window
+from axile.executor.account_control.records import resolve_control_window
+from axile.executor.account_control.transport import ControlIO
 from axile.executor.account_control.models import (
     AccountControlContextKind,
     AccountControlCounterDeltaWrite,
@@ -30,7 +31,7 @@ async def build_control_session(
     register_monitor: bool = True,
     context_kind: AccountControlContextKind = AccountControlContextKind.EXECUTION,
     source: AccountControlSource = AccountControlSource.ALGORITHM,
-) -> ControlSession:
+) -> ControlIO:
     """
     构造本次 execution 使用的账户控制防护层.
 
@@ -49,12 +50,12 @@ async def build_control_session(
 
     Returns
     -------
-    ControlSession
+    ControlIO
         已加载基线计数与最近放行快照的账户控制防护层。
     """
     policy = resolve_account_control_policy(account.account_control_preset, account.account_control_override)
     if account.id is None or execution_id is None:
-        return ControlSession(
+        return ControlIO(
             account_id=account.id,
             execution_id=execution_id,
             context_kind=context_kind,
@@ -74,7 +75,7 @@ async def build_control_session(
         policy.timezone,
         active_instance_id=None if active_guard is None else active_guard.instance_id,
     )
-    guard = ControlSession(
+    guard = ControlIO(
         account_id=account.id,
         execution_id=execution_id,
         context_kind=context_kind,
@@ -87,7 +88,6 @@ async def build_control_session(
     )
 
     if incomplete:
-        guard.incomplete_control_dates = frozenset({control_window.control_date})
         guard.monitor_incomplete = True
 
     try:
@@ -102,7 +102,6 @@ async def build_control_session(
         )
     except Exception:
         guard.monitor_incomplete = True
-        guard.counter_integrity_unavailable = True
         logger.exception("流控监控会话登记失败，统计完整性未知")
     if register_monitor:
         providers.register(guard)
@@ -112,7 +111,7 @@ async def build_control_session(
 async def flush_account_control_records(executor: object) -> None:
     """等待同 guard 的人工操作结束后，持久化最终计数并关闭控制会话。"""
     getter = getattr(executor, "get_control_session", None)
-    guard = cast(ControlSession | None, getter() if callable(getter) else None)
+    guard = cast(ControlIO | None, getter() if callable(getter) else None)
     if guard is None:
         await _flush_account_control_records(executor)
         return
@@ -148,7 +147,7 @@ async def _flush_account_control_records(executor: object) -> None:
         export_records(),
     )
     getter = getattr(executor, "get_control_session", None)
-    guard = cast(ControlSession | None, getter() if callable(getter) else None)
+    guard = cast(ControlIO | None, getter() if callable(getter) else None)
     try:
         await AccountControlStore().flush_execution_records(
             counter_deltas=counter_deltas,

@@ -12,7 +12,6 @@ from axile.domain.execution import (
     ExecutionEventType,
     ExecutionReasonFamily,
 )
-from axile.executor.account_control.context import quota_wait_budget
 from axile.executor.algorithms.core.base import resolve_algorithm
 from axile.executor.algorithms.core.context import ExecutionError
 from axile.executor.algorithms.exceptions import execution_error_message
@@ -325,14 +324,7 @@ class ExecutionEngine(ExecutionVenue):
                 raise ExecutionError("COMMON.POSITION.UNCONFIRMED", issue, True)
         elif cmd.kind.startswith("cleanup_"):
             symbol, order_id = cmd.key
-            budget = cmd.cleanup_deadline - self.clock.monotonic()
-            guard = self._runtime.control_session
-            with (
-                termination_cleanup_scope(self._runtime, guard, symbol, seconds=budget),
-                quota_wait_budget(cmd.cleanup_deadline, self.clock.monotonic),
-            ):
-                if budget <= 0:
-                    raise TimeoutError("终止清理超过时间预算")
+            with termination_cleanup_scope(self._runtime, cmd.cleanup_deadline):
                 if cmd.kind == "cleanup_query":
                     self._owner.refresh_pending_orders(symbol)
                 elif cmd.kind == "cleanup_cancel":
@@ -348,7 +340,7 @@ class ExecutionEngine(ExecutionVenue):
 
     def wake_calls(self) -> None:
         """打断正在等待账户限频的外部请求。"""
-        if (guard := self._runtime.control_session) is not None:
+        if (guard := self.owner.get_control_session()) is not None:
             guard.wake()
 
     def _stop(self, unconfirmed: bool, cancellations: list[tuple]) -> None:

@@ -57,7 +57,7 @@ def engine(snapshots):
     owner = _TestExecutor(account_assets_snapshots=snapshots)
     owner.channel_type = TradeChannel("gm")
     owner._normalize_symbol = lambda symbol: symbol
-    owner.reconcile_terminal_order = lambda *_: None
+    owner._reconcile_terminal_order_impl = lambda *_: None
     owner._query_trades_impl = lambda *_: []
     runtime = owner.prepare_execution_runtime()
     runtime.audit_context = {"execution_id": "offline", "algorithm": "TEST", "account_id": 1}

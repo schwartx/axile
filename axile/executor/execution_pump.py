@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from axile.executor.account_control.context import quota_wait_budget
+from axile.executor.account_control.context import control_command
 from axile.executor.account_control.decorator_support import resolve_control_session
 from axile.executor.account_control.exceptions import AccountControlBlockedError
 from axile.executor.algorithms.core.base import AlgorithmFunc
@@ -252,11 +252,12 @@ class ExecutionPump:
         self.book.strategy_finished(self.run, cmd.leg, issue)
 
     def _perform(self, cmd: Any) -> tuple:
+        token = control_command.set(cmd)
         try:
-            with quota_wait_budget(self.book.command_deadline(self.run, cmd), self.now):
-                return self.venue.perform(cmd)
+            return self.venue.perform(cmd)
         finally:
-            if self.control is not None and cmd.kind in {"submit", "cancel", "trades", "query_orders"}:
+            control_command.reset(token)
+            if self.control is not None:
                 self.control.discard(cmd.ticket)
 
     async def _command(self, cmd: Any) -> None:
@@ -349,10 +350,11 @@ class ExecutionPump:
                 if (mode := self.venue.stop_mode()) is not None:
                     self.book.stop_engine(self.run, mode == "cancel_pending")
                     self.venue.wake_calls()
-                context = self.control.native_context(int(self.venue.clock.time() * 1000)) if self.control else None
-                commands, notices, wake, done, ticket, blocked = self.book.advance(self.run, self.now(), context)
-                if self.control and (ticket is not None or blocked):
-                    self.control.deliver(ticket, blocked)
+                commands, notices, wake, done, ticket = self.book.advance(
+                    self.run, self.now(), int(self.venue.clock.time() * 1000)
+                )
+                if self.control and ticket is not None:
+                    self.control.notify_external(ticket)
                 delivered = self._deliver(notices)
                 for cmd in commands:
                     task = self._loop.create_task(self._command(cmd))

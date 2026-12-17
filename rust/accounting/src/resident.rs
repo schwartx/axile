@@ -20,6 +20,7 @@ pub fn runtime(s: impl Into<String>) -> Error {
 }
 pub struct Resident {
     pub quota: crate::control::Quota,
+    pub controls: std::collections::BTreeMap<String, crate::control::ControlSession>,
     pub account: Account,
     pub session: Session,
     pub recovery: crate::execution::Recovery,
@@ -168,6 +169,7 @@ impl Resident {
         session.activity.started.clone_from(&session.sampled);
         Self {
             quota: Default::default(),
+            controls: Default::default(),
             account: Account::default(),
             session,
             recovery: Default::default(),
@@ -285,6 +287,10 @@ impl Resident {
 
     pub fn disconnect(&mut self, message: Option<String>, started: Option<String>) {
         self.release_queued();
+        self.quota.interrupt();
+        for session in self.controls.values_mut() {
+            session.interrupt();
+        }
         self.freeze_recovery();
         self.account.disconnect();
         self.channels = Default::default();

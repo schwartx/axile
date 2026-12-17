@@ -867,7 +867,12 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
     ) -> None:
         """执行纯 GM 撤单请求，不处理账户控制."""
         check_gm_operation(clock_now(tz=SHANGHAI), cancel=True)
-        self._call_bridge("order_cancel", wait_cancel_orders=wait_cancel_orders, timeout=cleanup_timeout() or 10.0)
+        self._call_bridge(
+            "order_cancel",
+            wait_cancel_orders=wait_cancel_orders,
+            submission_validator=get_order_submission_validator(),
+            timeout=cleanup_timeout() or 10.0,
+        )
 
     def _cancel_order_impl(self, symbol: str, order_id: str) -> bool:
         """
@@ -1026,7 +1031,7 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
             available_long_volume += _gm_available_volume(pos_dict)
         return available_long_volume
 
-    def reconcile_terminal_order(self, symbol: str, order_id: str) -> UnifiedOrder | None:
+    def _reconcile_terminal_order_impl(self, symbol: str, order_id: str) -> UnifiedOrder | None:
         """按完整订单身份核实实际终态，不以挂单列表缺失代替撤单回报。"""
         watermark = self.account_orders.begin_sync()
         for order in self._query_order_records():

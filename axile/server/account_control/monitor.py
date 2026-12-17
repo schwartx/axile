@@ -13,7 +13,8 @@ from zoneinfo import ZoneInfo
 from loguru import logger
 
 from axile.common.serialization import from_payload, to_payload
-from axile.executor.account_control.session import ControlSession, resolve_control_window
+from axile.executor.account_control.records import resolve_control_window
+from axile.executor.account_control.transport import ControlIO
 from axile.executor.account_control.models import (
     AccountControlContextKind,
     EffectiveAccountControlPolicy,
@@ -392,15 +393,18 @@ class AccountControlMonitor:
         cached = self._history.get(account_id)
         assert cached is not None and cached[0] == signature
         baseline, recent = cached[1]
-        guard = ControlSession(
+        from axile.executor.account_orders import LedgerAdapter
+
+        guard = ControlIO(
             account_id=account_id,
-            execution_id=None,
+            execution_id="history",
             channel=account["trade_channel"],
             policy=policy,
             baseline=baseline,
             recent_allowed_snapshot=recent,
             clock=lambda: sampled_at,
         )
+        guard.bind(LedgerAdapter())
         frame = guard.monitor_snapshot()
         frame.update(
             status="idle",

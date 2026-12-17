@@ -12,7 +12,7 @@ from axile.executor.account_control.models import (
 from axile.executor.account_control.scope import scoped_session
 
 if TYPE_CHECKING:
-    from axile.executor.account_control.session import ControlSession
+    from axile.executor.account_control.transport import ControlIO
 
 
 class AbstractExecutorExecutionAccountControlFacadeMixin:
@@ -25,13 +25,13 @@ class AbstractExecutorExecutionAccountControlFacadeMixin:
     runtime 宿主初始化逻辑。
     """
 
-    def get_control_session(self) -> ControlSession | None:
+    def get_control_session(self) -> ControlIO | None:
         """
         返回当前 execution 绑定的账户控制 guard。
 
         Returns
         -------
-        ControlSession | None
+        ControlIO | None
             当前执行绑定的账户控制 guard；不存在时返回 ``None``。
         """
         executor = _executor(self)
@@ -43,13 +43,13 @@ class AbstractExecutorExecutionAccountControlFacadeMixin:
             return runtime.control_session
         return executor._runtime_bindings.control_session
 
-    def set_control_session(self, guard: ControlSession | None) -> None:
+    def set_control_session(self, guard: ControlIO | None) -> None:
         """
         绑定本次执行的账户控制防护层。
 
         Parameters
         ----------
-        guard : ControlSession | None
+        guard : ControlIO | None
             账户控制防护层；传入 ``None`` 表示解除绑定。
         """
         if guard is not None:

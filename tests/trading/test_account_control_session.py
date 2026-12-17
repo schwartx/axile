@@ -7,11 +7,12 @@ import pytest
 from axile.common.serialization import from_payload
 from axile.common.trade_channel import TradeChannel
 from axile.executor.account_control.exceptions import AccountControlBlockedError
-from axile.executor.account_control.session import ControlSession
+from axile.executor.account_control.transport import ControlIO
 from axile.executor.account_control.models import AccountControlOverride
 from axile.executor.account_control.presets import resolve_account_control_policy
 from axile.executor.account_control.snapshot import AccountControlCounterSnapshot
 from axile.executor.algorithms.utils import clock as clock_module
+from axile.executor.account_orders import LedgerAdapter
 from axile.executor.execution_venue import ExecutionVenue
 from axile.executor.market_data_validation import MarketDataUnavailableError
 from axile.executor.models.unified_order import OrderDirection, OrderType
@@ -22,7 +23,7 @@ from tests.trading.test_base_executor_symbol_dispatch import _TestExecutor
 
 def order_guard(limits, clock):
     override = from_payload(AccountControlOverride, {"operations": {"place_order": {"account": limits}}})
-    return ControlSession(
+    return ControlIO(
         account_id=1,
         execution_id="guard",
         channel=TradeChannel("ctp"),
@@ -43,7 +44,9 @@ def _reserve(guard):
 
 @pytest.fixture
 def quota_guard():
-    return order_guard({"per_day": {"limit": 1, "on_trigger": "block"}}, clock_module.get_default_clock())
+    io = order_guard({"per_day": {"limit": 1, "on_trigger": "block"}}, clock_module.get_default_clock())
+    io.bind(LedgerAdapter())
+    return io
 
 
 def test_guard_atomically_checks_and_reserves_concurrent_account_quota(quota_guard):

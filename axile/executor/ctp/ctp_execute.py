@@ -611,6 +611,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             guard.bind(self.account_orders)
 
         return run_controlled_call(
+            owner=self,
             guard=guard,
             operation=operation,
             symbol=symbol,
@@ -1433,7 +1434,9 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
                 self._pending_queries[rid] = pending
 
             try:
-                with quota_wait_budget(order_deadline, clock_monotonic):
+                with quota_wait_budget(
+                    order_deadline, getattr(state, "deadline", None), getattr(state, "fee_deadline", None)
+                ):
                     self._send_trader_request(operation, name, req, symbol=symbol, before_send=register_pending)
                 if pending.idle is not None:
                     pending.idle.sent()
@@ -2576,7 +2579,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             )
         self._dispatch(self._order_callbacks, rejected)
 
-    def reconcile_terminal_order(self, symbol: str, order_id: str, *, timeout: float | None = None):
+    def _reconcile_terminal_order_impl(self, symbol: str, order_id: str, *, timeout: float | None = None):
         """向柜台核对单笔委托并返回已确认的终态。"""
         timeout = cleanup_timeout() if timeout is None else timeout
         """查询单订单终态；查不到时返回 None，不把缺失当成已撤。"""

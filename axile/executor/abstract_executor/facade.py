@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, cast
 from axile.common.order_param_model import OrderParamModel
 from axile.common.serialization import parse_input
 from axile.executor.abstract_executor.support import _coerce_object_dict, _coerce_trade_rules
+from axile.executor.account_control.decorator_support import resolve_control_session
 from axile.executor.account_control.decorators import controlled_operation
 from axile.executor.futures_close_policy import FuturesClosePolicy
 from axile.executor.market_data_validation import MarketDataUnavailableError
@@ -109,6 +110,8 @@ class AbstractExecutorFacadeMixin:
         normalized_symbol = executor._normalize_symbol(symbol)
         validator = get_order_submission_validator()
         reservation = _reservation if validator is not None else None
+        io = resolve_control_session(executor)
+        confirm = io.send_check()
         with executor.account_orders.sending(normalized_symbol, reservation):
             try:
                 direction, order_type = normalize_order_enums(direction, order_type)
@@ -117,6 +120,7 @@ class AbstractExecutorFacadeMixin:
 
                     def at_send() -> None:
                         validator()
+                        confirm()
                         if reservation is not None:
                             executor.ledger.sending(normalized_symbol, reservation)
 
@@ -141,7 +145,12 @@ class AbstractExecutorFacadeMixin:
                             raise MarketDataUnavailableError(normalized_symbol, error)
 
                     validate()
-                    with order_submission_context(get_order_submission_context() or {}, validate=validate):
+
+                    def direct_send():
+                        validate()
+                        confirm()
+
+                    with order_submission_context(get_order_submission_context() or {}, validate=direct_send):
                         order = executor._place_order_impl(
                             normalized_symbol, direction, order_type, volume, price, **kwargs
                         )
@@ -246,7 +255,19 @@ class AbstractExecutorFacadeMixin:
             setattr(error, "execution_error", message)
             raise error
 
-    def reconcile_terminal_order(self, symbol: str, order_id: str) -> UnifiedOrder | None:
+    @controlled_operation(
+        "query_order",
+        symbol_arg="symbol",
+        metadata_resolver=lambda args: {"order_id": str(args.arguments["order_id"])},
+        success_outcome="fetched",
+    )
+    def reconcile_terminal_order(
+        self, symbol: str, order_id: str, *, _reservation: int | None = None, **kwargs: Any
+    ) -> UnifiedOrder | None:
+        """执行核对、管理查询及清理共用一次单笔查询授权。"""
+        return self._reconcile_terminal_order_impl(symbol, order_id, **kwargs)
+
+    def _reconcile_terminal_order_impl(self, symbol: str, order_id: str) -> UnifiedOrder | None:
         """默认使用已收到的真实终态回报；不以挂单查询缺失推断撤单成功。"""
         executor = _executor(self)
         normalized = executor._normalize_symbol(symbol)
@@ -470,7 +491,17 @@ class AbstractExecutorFacadeMixin:
         executor = _executor(self)
         normalized_symbol = executor._normalize_symbol(symbol)
         try:
-            canceled = executor._cancel_order_impl(normalized_symbol, order_id)
+            validator = get_order_submission_validator()
+            io = resolve_control_session(executor)
+            confirm = io.send_check()
+
+            def check_cancel():
+                if validator is not None:
+                    validator()
+                confirm()
+
+            with order_submission_context(get_order_submission_context() or {}, validate=check_cancel):
+                canceled = executor._cancel_order_impl(normalized_symbol, order_id)
         except Exception as exc:
             rejected = getattr(exc, "cancel_rejected", False)
             outcome = "blocked" if isinstance(exc, CancelNotAllowedError) else "unknown"

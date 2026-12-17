@@ -1,48 +1,127 @@
-//! 只有账户已批准的报撤操作才离开引擎。排队期间仍接受撤回、终态和超时。
+//! 引擎按额度安排渠道调用。移交命令不扣额，原请求在渠道领取时再次评估。
 use super::*;
-use crate::control::{Admission, Usage};
+use crate::control::{Admission, ControlSession};
 
 impl Resident {
-    pub fn consume_operation(
-        &mut self,
+    pub fn operation_key(
+        &self,
+        id: &str,
         ticket: u64,
-        op: &str,
-        symbol: Option<&str>,
         order: Option<&str>,
-    ) -> LedgerResult<crate::control::Receipt> {
-        let driver = self
+    ) -> LedgerResult<crate::control::Ticket> {
+        let d = self
             .session
             .execution
             .driver
-            .as_mut()
+            .as_ref()
             .ok_or_else(|| invalid("执行已结束"))?;
-        let valid = driver.approved.get(&ticket).is_some_and(|(id, r)| {
-            id.as_deref() == order && r.0 .2 == op && r.0 .3.as_deref() == symbol
-        });
-        if !valid {
-            return Err(invalid("发送授权已失效或与命令不匹配"));
+        let (key, expected, _) = d
+            .dispatching
+            .get(&ticket)
+            .ok_or_else(|| invalid("命令已失效"))?;
+        if d.control != id || expected.as_deref() != order || d.stop.is_some() {
+            return Err(invalid("执行已中断或流控身份不匹配"));
         }
-        Ok(driver.approved.remove(&ticket).unwrap().1)
+        Ok(*key)
     }
-    pub fn discard_operation(
-        &mut self,
-        ticket: u64,
-    ) -> Option<(Option<String>, crate::control::Receipt)> {
-        self.session
-            .execution
-            .driver
-            .as_mut()?
-            .approved
-            .remove(&ticket)
+    pub fn discard_operation(&mut self, ticket: u64, wall: i64) -> Option<u64> {
+        let d = self.session.execution.driver.as_mut()?;
+        let (key, _, _) = d.dispatching.remove(&ticket)?;
+        self.quota.release(key, wall)
     }
     pub(crate) fn release_queued(&mut self) {
         if let Some(d) = &mut self.session.execution.driver {
             for (key, _) in std::mem::take(&mut d.quota_waits) {
                 self.quota.release(key, 0);
             }
+            for (_, (key, _, _)) in d.dispatching.drain() {
+                self.quota.release(key, 0);
+            }
         }
     }
-    pub fn command_deadline(&self, run: &str, cmd: &Command) -> LedgerResult<Option<f64>> {
+    pub fn final_check(
+        &self,
+        run: &str,
+        leg: u64,
+        ticket: u64,
+        now: f64,
+        wall: i64,
+        cancel: Option<&Key>,
+    ) -> Result<bool, Failure> {
+        let d = self.driver(run)?;
+        let mut wait = None;
+        if cancel.is_some() {
+            let id = &d.control;
+            let (_, _, replace) = d
+                .dispatching
+                .get(&ticket)
+                .ok_or_else(|| invalid("发送请求已失效"))?;
+            let session = self
+                .controls
+                .get(id)
+                .ok_or_else(|| invalid("流控会话已结束"))?;
+            if let Some(k) = cancel.filter(|_| *replace) {
+                wait = self.place_wait(session, &k.0, &session.window(wall)?);
+            }
+        }
+        self.check_command(run, leg, ticket, now, cancel, wait)
+    }
+    fn place_wait(
+        &self,
+        session: &ControlSession,
+        symbol: &str,
+        w: &crate::control::Window,
+    ) -> Option<f64> {
+        self.quota
+            .evaluate(session, "place_order", Some(symbol), w)
+            .map(|h| {
+                if h.2 .3 {
+                    f64::INFINITY
+                } else {
+                    h.2 .4 as f64 / 1000.
+                }
+            })
+    }
+    pub fn request_budget(
+        &self,
+        cmd: Option<&Command>,
+        id: &str,
+        op: &str,
+        symbol: Option<&str>,
+        deadlines: Vec<f64>,
+    ) -> LedgerResult<(Option<f64>, bool)> {
+        let mut limit = deadlines.into_iter().reduce(f64::min);
+        let Some(cmd) = cmd else {
+            return Ok((limit, false));
+        };
+        let run = self.execution().ok_or_else(|| invalid("执行已结束"))?;
+        let driver = self.driver(run)?;
+        if driver.control != id {
+            return Err(invalid("流控请求不属于当前执行"));
+        }
+        let cleanup = if let Action::Cleanup(action, _) = &cmd.action {
+            let expected = match action {
+                Cleanup::Query(s) => s,
+                Cleanup::Cancel(k) | Cleanup::Reconcile(k) => &k.0,
+            };
+            if !(op.starts_with("query_") || matches!(op, "cancel_order" | "cancel_order_ctp"))
+                || symbol.is_some_and(|s| s.rsplit('.').next() != expected.rsplit('.').next())
+            {
+                return Err(invalid("清理只允许本品种撤单和查询"));
+            }
+            true
+        } else {
+            false
+        };
+        if driver.stop.is_some() && !cleanup {
+            return Err(invalid("执行已中断"));
+        }
+        if let Some(until) = self.command_deadline(run, cmd)? {
+            limit = Some(limit.map_or(until, |t| t.min(until)));
+        }
+        Ok((limit, cleanup))
+    }
+    fn command_deadline(&self, run: &str, cmd: &Command) -> LedgerResult<Option<f64>> {
         if let Action::Cleanup(_, until) = &cmd.action {
             return Ok(Some(*until));
         }
@@ -63,11 +142,11 @@ impl Resident {
         run: &str,
         cmd: &Command,
         now: f64,
-        usage: &Usage,
+        usage: &ControlSession,
         window: &crate::control::Window,
     ) -> Result<bool, Failure> {
         match &cmd.action {
-            Action::QueryOrders | Action::Trades(_) => {
+            Action::QueryOrders | Action::Trades(_) | Action::Reconcile(_) => {
                 if self.driver(run)?.stop.is_some() {
                     return Ok(false);
                 }
@@ -78,15 +157,7 @@ impl Resident {
             }
             Action::Cancel(key, replace) => {
                 let wait = if *replace {
-                    self.quota
-                        .evaluate(usage, "place_order", Some(&key.0), window)
-                        .map(|h| {
-                            if h.2 .3 {
-                                f64::INFINITY
-                            } else {
-                                h.2 .4 as f64 / 1000.
-                            }
-                        })
+                    self.place_wait(usage, &key.0, window)
                 } else {
                     None
                 };
@@ -100,22 +171,20 @@ impl Resident {
             _ => unreachable!(),
         }
     }
-    pub fn advance(
-        &mut self,
-        run: &str,
-        now: f64,
-        control: Option<(&mut Usage, i64, &str)>,
-    ) -> LedgerResult<Batch> {
+    pub fn advance(&mut self, run: &str, now: f64, wall: i64) -> LedgerResult<Batch> {
         let mut batch = self.with_driver(run, |driver, book| driver.advance(book, now))?;
-        let Some((usage, wall, source)) = control else {
-            return Ok(batch);
-        };
+        let id = self.driver(run)?.control.clone();
+        let usage = self
+            .controls
+            .get(&id)
+            .ok_or_else(|| invalid("流控会话已结束"))?;
         let d = self.session.execution.driver.as_mut().unwrap();
         for cmd in std::mem::take(&mut batch.commands) {
             let (op, symbol) = match &cmd.action {
                 Action::Submit(_) => ("place_order", Some(cmd.symbol.clone())),
                 Action::Cancel(key, _) => ("cancel_order", Some(key.0.clone())),
                 Action::QueryOrders => ("query_order", None),
+                Action::Reconcile(key) => ("query_order", Some(key.0.clone())),
                 Action::Trades(key) => ("query_trades", Some(key.0.clone())),
                 _ => {
                     batch.commands.push(cmd);
@@ -130,7 +199,7 @@ impl Resident {
         }
         let keys: Vec<_> = d.quota_waits.keys().copied().collect();
         let window = usage.window(wall)?;
-        // 优先级相同则按入队序号。先检查操作有效性，再在同一账本借用内扣额。
+        // 优先级相同则按入队序号。只有可以立即执行的操作才分配渠道线程。
         for key in keys {
             let cmd = self
                 .session
@@ -141,9 +210,11 @@ impl Resident {
                 .quota_waits
                 .remove(&key)
                 .unwrap();
-            let check = self.eligible(run, &cmd, now, usage, &window);
+            let check = self.eligible(run, &cmd, now, &self.controls[&id], &window);
             let failure = if matches!(&check, Ok(true)) {
-                match self.quota.poll(usage, key, &window, source)? {
+                let usage = self.controls.get_mut(&id).unwrap();
+                let source = usage.source.clone();
+                match self.quota.poll(usage, key, &window, &source, true)? {
                     Admission::Wait(wait) => {
                         if let Some(ms) = wait {
                             batch.by(now + ms as f64 / 1000.)
@@ -155,26 +226,33 @@ impl Resident {
                         d.quota_waits.insert(key, cmd);
                         continue;
                     }
+                    Admission::Ready => {
+                        let (order, replace) = match &cmd.action {
+                            Action::Cancel(k, replace) => (Some(k.1.clone()), *replace),
+                            Action::Trades(k) | Action::Reconcile(k) => (Some(k.1.clone()), false),
+                            _ => (None, false),
+                        };
+                        self.session
+                            .execution
+                            .driver
+                            .as_mut()
+                            .unwrap()
+                            .dispatching
+                            .insert(cmd.ticket, (key, order, replace));
+                        batch.commands.push(cmd);
+                        continue;
+                    }
                     Admission::Done(receipt) => {
-                        let id = match &cmd.action {
-                            Action::Cancel(k, _) | Action::Trades(k) => Some(k.1.clone()),
+                        let order = match &cmd.action {
+                            Action::Cancel(k, _) | Action::Trades(k) | Action::Reconcile(k) => {
+                                Some(k.1.clone())
+                            }
                             _ => None,
                         };
-                        if let Some(hit) = &receipt.3 {
-                            let message = format!("账户流控阻断 {}.{}", hit.1, hit.2 .0);
-                            usage.denied.push((id, receipt));
-                            Some(Failure::blocked("COMMON.ACCOUNT_CONTROL.BLOCKED", message))
-                        } else {
-                            self.session
-                                .execution
-                                .driver
-                                .as_mut()
-                                .unwrap()
-                                .approved
-                                .insert(cmd.ticket, (id, receipt));
-                            batch.commands.push(cmd);
-                            continue;
-                        }
+                        let hit = receipt.3.as_ref().unwrap();
+                        let message = format!("账户流控阻断 {}.{}", hit.1, hit.2 .0);
+                        usage.record(receipt, &source, order, None);
+                        Some(Failure::blocked("COMMON.ACCOUNT_CONTROL.BLOCKED", message))
                     }
                 }
             } else {

@@ -686,16 +686,24 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
         command_id = recording.current_command_id() or (uuid4().hex if receipt is not None else None)
         runtime = self._require_runtime()
 
+        validate = get_order_submission_validator()
+
         def cancel(api):
             if not runtime.synchronized:
                 raise ConnectionError("天勤交易会话尚未同步")
+
+            def send():
+                if validate is not None:
+                    validate()
+                return getattr(api, "cancel_order")(order_id)
+
             return replay.command(
                 self,
                 receipt,
                 command_id,
                 "cancel_order",
                 {"symbol": symbol, "order_id": order_id},
-                lambda: getattr(api, "cancel_order")(order_id),
+                send,
             )
 
         runtime.call(cancel)
@@ -757,7 +765,7 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
             )
         ]
 
-    def reconcile_terminal_order(
+    def _reconcile_terminal_order_impl(
         self, symbol: str, order_id: str, *, timeout: float | None = None
     ) -> UnifiedOrder | None:
         """读取 SDK 订单真实终态；缺失订单保持未知。"""

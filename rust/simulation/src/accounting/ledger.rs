@@ -6,7 +6,7 @@ use axile_accounting::channels::{
     Audit, BalanceUpdate, Identity, Origin, WalletDetail, WalletFunds, WalletSnapshot,
 };
 use axile_accounting::control::{
-    Bucket, Groups, Operations, QueueRow, Quota, Receipt, Stamp, Ticket, Usage,
+    AuditRow, Bucket, ControlSession, Hit, Progress, QueueRow, Quota, Stamp,
 };
 use axile_accounting::engine::{self, Intent};
 use axile_accounting::execution::{Evidence, Positions};
@@ -24,28 +24,31 @@ use pyo3::{
 };
 use std::collections::{HashMap, HashSet};
 
-#[pyclass(name = "ControlUsage", module = "axile.server._native._simulation")]
-pub(super) struct PyUsage(Usage);
+// 公共端点按网络出口共享限流，账户签名请求仍使用 Resident。
+#[pyclass(name = "PublicRequests", module = "axile.server._native._simulation")]
+#[derive(Default)]
+pub(super) struct PublicRequests(Quota);
 #[pymethods]
-impl PyUsage {
+impl PublicRequests {
     #[new]
-    fn new(timezone: &str, ops: Operations, groups: Groups) -> PyResult<Self> {
-        let tz = timezone
-            .parse()
-            .map_err(|_| PyValueError::new_err("流控时区无效"))?;
-        Ok(Self(Usage::new(tz, ops, groups)))
+    fn new() -> Self {
+        Self::default()
     }
-    fn rows(&self) -> Vec<((Bucket, String), i64)> {
-        self.0.deltas.iter().map(|(k, v)| (k.clone(), *v)).collect()
+    fn available(&self, now: i64) -> bool {
+        self.0.restricted_until(now).is_none()
+    }
+    #[pyo3(signature=(kind,now,deadline))]
+    fn limited(&mut self, kind: &str, now: i64, deadline: Option<i64>) -> PyResult<Option<i64>> {
+        self.0.feedback(kind, now, deadline).map_err(error)?;
+        Ok(self.0.restricted_until(now))
     }
 }
-
 #[pyclass(frozen)]
-struct QuotaView(Quota);
+struct QuotaView(Quota, Vec<QueueRow>);
 #[pymethods]
 impl QuotaView {
     fn waiting(&self) -> Vec<QueueRow> {
-        self.0.waiting()
+        self.1.clone()
     }
     fn names(&self) -> (HashSet<String>, HashSet<String>) {
         let (ops, symbols) = self.0.names();
@@ -77,7 +80,6 @@ type Advance = (
     Option<f64>,
     bool,
     Option<u64>,
-    Vec<(Option<String>, Receipt)>,
 );
 
 fn error(e: Error) -> PyErr {
@@ -110,6 +112,7 @@ impl PyLedger {
     fn futures_scope(symbol: &str, products: Vec<(String, String)>) -> Option<String> {
         engine::futures_scope(symbol, &products)
     }
+    #[pyo3(signature=(run,deadline,flags,parallel,targets,control))]
     fn start_engine(
         &mut self,
         run: &str,
@@ -117,85 +120,259 @@ impl PyLedger {
         flags: (bool, bool, bool, bool),
         parallel: usize,
         targets: engine::Input,
+        control: String,
     ) -> PyResult<()> {
         self.0
-            .start_engine(run, deadline, flags, parallel, targets.into())
+            .start_engine(run, deadline, flags, parallel, targets.into(), control)
             .map_err(error)
     }
-    #[pyo3(signature=(ticket,op,symbol,order))]
-    fn consume_operation(
-        &mut self,
-        ticket: u64,
-        op: &str,
-        symbol: Option<&str>,
-        order: Option<&str>,
-    ) -> PyResult<Receipt> {
-        self.0
-            .consume_operation(ticket, op, symbol, order)
-            .map_err(error)
+    #[staticmethod]
+    fn control_window(zone: &str, ms: i64) -> PyResult<(String, String, String)> {
+        let tz = zone
+            .parse()
+            .map_err(|_| PyValueError::new_err("流控时区无效"))?;
+        let w = ControlSession::window_at(tz, ms).map_err(error)?;
+        Ok((w.0, w.1, w.2))
     }
-    fn discard_operation(&mut self, ticket: u64) -> Option<(Option<String>, Receipt)> {
-        self.0.discard_operation(ticket)
-    }
-    fn load_control(
-        &mut self,
-        identity: (String, String),
+    fn open_control(
+        slf: &Bound<'_, Self>,
+        id: String,
+        identity: (Option<String>, String),
+        source: String,
+        policy: &Bound<'_, PyAny>,
+        registry: HashMap<String, Vec<String>>,
         counts: Vec<(Bucket, i64)>,
         last: Vec<(Stamp, i64)>,
+        ms: i64,
     ) -> PyResult<()> {
-        self.0.quota.bind(identity).map_err(error)?;
-        self.0.quota.load(counts, last);
+        let input = policy.call_method0("flow_input")?.extract()?;
+        let session = ControlSession::from_policy(input, registry, source).map_err(error)?;
+        let w = session.window(ms).map_err(error)?;
+        let mut ledger = slf.try_borrow_mut()?;
+        if let (Some(account), channel) = identity {
+            ledger.0.quota.bind((account, channel)).map_err(error)?;
+        }
+        ledger.0.quota.prune(&w);
+        ledger.0.quota.load(
+            counts.into_iter().filter(|((date, _, kind, start, _), _)| {
+                date == &w.0 && (kind == "day" || start == &w.2)
+            }),
+            last,
+        );
+        ledger.0.controls.insert(id, session);
         Ok(())
     }
-    fn control_view(&self) -> QuotaView {
-        QuotaView(self.0.quota.clone())
+    fn close_control(&mut self, id: &str) {
+        self.0.controls.remove(id);
+    }
+    fn control_view(&self, id: &str, ms: i64) -> PyResult<QuotaView> {
+        let w = self
+            .0
+            .control(id)
+            .map_err(error)?
+            .window(ms)
+            .map_err(error)?;
+        Ok(QuotaView(self.0.quota.snapshot(&w), self.0.quota.waiting()))
+    }
+    fn control_groups(&self, id: &str, op: &str) -> PyResult<Vec<String>> {
+        Ok(self.0.control(id).map_err(error)?.groups_for(op))
+    }
+    fn control_members(&self, id: &str, group: &str) -> PyResult<Vec<String>> {
+        Ok(self
+            .0
+            .control(id)
+            .map_err(error)?
+            .groups
+            .get(group)
+            .map(|v| v.1.clone())
+            .unwrap_or_default())
+    }
+    #[pyo3(signature=(id,index=None))]
+    fn control_deltas(
+        &self,
+        id: &str,
+        index: Option<usize>,
+    ) -> PyResult<Vec<((Bucket, String), i64)>> {
+        let session = self.0.control(id).map_err(error)?;
+        if let Some(i) = index {
+            let (receipt, source, _, _) = &session.events[i];
+            let (_, _, op, symbol, _) = &receipt.0;
+            let w = session.window(receipt.1).map_err(error)?;
+            let mut rows = Vec::new();
+            for local in [None, symbol.clone()]
+                .into_iter()
+                .take(1 + usize::from(symbol.is_some()))
+            {
+                for (kind, start) in [("day", &w.1), ("minute", &w.2)] {
+                    let key = (
+                        (
+                            w.0.clone(),
+                            local.clone(),
+                            kind.to_string(),
+                            start.clone(),
+                            op.clone(),
+                        ),
+                        source.clone(),
+                    );
+                    if let Some(count) = session.deltas.get(&key) {
+                        rows.push((key, *count));
+                    }
+                }
+            }
+            return Ok(rows);
+        }
+        Ok(session
+            .deltas
+            .iter()
+            .map(|(key, n)| (key.clone(), *n))
+            .collect())
+    }
+    #[pyo3(signature=(id,limit=None))]
+    fn control_events(&self, id: &str, limit: Option<usize>) -> PyResult<Vec<(usize, AuditRow)>> {
+        let events = &self.0.control(id).map_err(error)?.events;
+        let start = events.len().saturating_sub(limit.unwrap_or(events.len()));
+        Ok(events
+            .iter()
+            .enumerate()
+            .filter(|(i, e)| *i >= start || e.0 .4.is_some())
+            .map(|(i, e)| (i, e.clone()))
+            .collect())
+    }
+    fn control_event(&self, id: &str, index: usize) -> PyResult<AuditRow> {
+        Ok(self.0.control(id).map_err(error)?.events[index].clone())
+    }
+    fn control_outcome(&mut self, id: &str, index: usize, outcome: String) -> PyResult<()> {
+        self.0
+            .controls
+            .get_mut(id)
+            .ok_or_else(|| PyRuntimeError::new_err("流控会话已结束"))?
+            .outcome(index, outcome);
+        Ok(())
+    }
+    // Python 提供时钟和 I/O 唤醒对象；等待、回调时没有 PyLedger 借用。
+    #[pyo3(signature=(io,id,request,source,deadlines,cmd,checkpoint))]
+    fn authorize(
+        slf: &Bound<'_, Self>,
+        io: &Bound<'_, PyAny>,
+        id: &str,
+        request: (Option<u64>, String, Option<String>, Option<String>),
+        source: &str,
+        deadlines: Vec<f64>,
+        cmd: Option<&PyCommand>,
+        checkpoint: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<(usize, Option<Hit>)> {
+        let (command, op, symbol, order) = request;
+        let (deadline, cleanup) = slf
+            .try_borrow()?
+            .0
+            .request_budget(cmd.map(|c| &c.0), id, &op, symbol.as_deref(), deadlines)
+            .map_err(error)?;
+        let clock = io.getattr("_wait_clock")?;
+        let wall = || io.call_method0("_now_ms")?.extract::<i64>();
+        let now = || clock.call_method0("monotonic")?.extract::<f64>();
+        let start = wall()?;
+        let key = slf
+            .try_borrow_mut()?
+            .0
+            .enqueue_operation(
+                id,
+                command,
+                &op,
+                symbol.as_deref(),
+                order.as_deref(),
+                start,
+                deadline,
+            )
+            .map_err(error)?;
+        let mut ms = start;
+        let mut listener = None;
+        let result: PyResult<(usize, Option<Hit>)> = (|| {
+            loop {
+                if let Some(event) = &listener {
+                    let event: &Bound<'_, PyAny> = event;
+                    event.call_method0("clear")?;
+                }
+                if let Some(check) = checkpoint.filter(|_| !cleanup) {
+                    check.call1((symbol.as_deref(),))?;
+                }
+                ms = wall()?;
+                let t = now()?;
+                if let Some(ticket) = command {
+                    slf.try_borrow()?
+                        .0
+                        .operation_key(id, ticket, order.as_deref())
+                        .map_err(error)?;
+                }
+                let progress = slf
+                    .try_borrow_mut()?
+                    .0
+                    .progress_operation(id, key, source, order.as_deref(), ms, t)
+                    .map_err(error)?;
+                match progress {
+                    Progress::Timeout => {
+                        return Err(pyo3::exceptions::PyTimeoutError::new_err(
+                            "等待账户流控额度超时",
+                        ))
+                    }
+                    Progress::Complete(i, hit) => return Ok((i, hit)),
+                    Progress::Wait(delay) => {
+                        // 先注册再重读，覆盖注册期间释放额度或中断的情况。
+                        let Some(event) = &listener else {
+                            listener = Some(io.call_method1("_listen", (key.1,))?);
+                            continue;
+                        };
+                        let next = slf.try_borrow()?.0.quota.next(ms);
+                        io.call_method1("_signal", (next,))?;
+                        if let Some(seconds) = delay {
+                            let signaled = clock
+                                .call_method1("event_wait", (event, seconds))?
+                                .is_truthy()?;
+                            if !signaled && now()? <= t && wall()? <= ms {
+                                return Err(pyo3::exceptions::PyTimeoutError::new_err(
+                                    "流控等待已达到时钟边界",
+                                ));
+                            }
+                        } else {
+                            event.call_method0("wait")?;
+                        }
+                    }
+                }
+            }
+        })();
+        let next = slf.try_borrow_mut()?.0.quota.release(key, ms);
+        if listener.is_some() {
+            io.call_method1("_unlisten", (key.1, next))?;
+        } else if next.is_some() {
+            io.call_method1("_signal", (next,))?;
+        }
+        result
+    }
+    fn confirm_operation(&mut self, id: &str, index: usize, ms: i64, now: f64) -> PyResult<()> {
+        let b = &mut self.0;
+        let session = b
+            .controls
+            .get_mut(id)
+            .ok_or_else(|| PyRuntimeError::new_err("流控会话已结束"))?;
+        b.quota.confirm(session, index, ms, now).map_err(error)
+    }
+    fn check_broker_limit(&self, now: i64) -> PyResult<()> {
+        if let Some(until) = self.0.quota.restricted_until(now) {
+            return Err(PyRuntimeError::new_err(format!(
+                "柜台限流尚未解除，到期时间 {until}"
+            )));
+        }
+        Ok(())
+    }
+    fn discard_operation(&mut self, ticket: u64, ms: i64) -> Option<u64> {
+        self.0.discard_operation(ticket, ms)
     }
     #[pyo3(signature=(kind,now,deadline=None))]
     fn broker_limit(&mut self, kind: &str, now: i64, deadline: Option<i64>) -> PyResult<()> {
         self.0.quota.feedback(kind, now, deadline).map_err(error)
     }
-    #[pyo3(signature=(usage,op,symbol,ms))]
-    fn request_operation(
-        &mut self,
-        usage: &PyUsage,
-        op: String,
-        symbol: Option<String>,
-        ms: i64,
-    ) -> Ticket {
-        self.0.quota.request(&usage.0, op, symbol, ms)
-    }
-    fn release_operation(&mut self, ticket: Ticket, ms: i64) -> Option<u64> {
-        self.0.quota.release(ticket, ms)
-    }
-    fn next_operation(&self, ms: i64) -> Option<u64> {
-        self.0.quota.next(ms)
-    }
-    #[pyo3(signature=(usage,ticket,ms,source,remaining))]
-    fn resume_operation(
-        &mut self,
-        mut usage: PyRefMut<'_, PyUsage>,
-        ticket: Ticket,
-        ms: i64,
-        source: &str,
-        remaining: Option<f64>,
-    ) -> PyResult<(Option<Receipt>, Option<f64>)> {
-        let w = usage.0.window(ms).map_err(error)?;
-        self.0
-            .quota
-            .resume(&mut usage.0, ticket, &w, source, remaining)
-            .map_err(|e| pyo3::exceptions::PyTimeoutError::new_err(e))
-    }
-    #[pyo3(signature=(run,now,control=None))]
-    fn advance(
-        &mut self,
-        run: &str,
-        now: f64,
-        mut control: Option<(PyRefMut<'_, PyUsage>, i64, String)>,
-    ) -> PyResult<Advance> {
-        let context = control
-            .as_mut()
-            .map(|(usage, ms, source)| (&mut usage.0, *ms, source.as_str()));
-        let batch = self.0.advance(run, now, context).map_err(error)?;
+
+    fn advance(&mut self, run: &str, now: f64, wall: i64) -> PyResult<Advance> {
+        let batch = self.0.advance(run, now, wall).map_err(error)?;
         let commands = batch.commands.into_iter().map(PyCommand).collect();
         let notices = batch
             .completed
@@ -211,10 +388,13 @@ impl PyLedger {
                 )
             })
             .collect();
-        let (wake, denied) = control
-            .map(|(mut usage, ms, _)| (self.0.quota.next(ms), std::mem::take(&mut usage.0.denied)))
-            .unwrap_or_default();
-        Ok((commands, notices, batch.wake, batch.finished, wake, denied))
+        Ok((
+            commands,
+            notices,
+            batch.wake,
+            batch.finished,
+            self.0.quota.next(wall),
+        ))
     }
     fn respond(
         &mut self,
@@ -235,20 +415,18 @@ impl PyLedger {
     fn stop_engine(&mut self, run: &str, cancel: bool) -> PyResult<()> {
         self.0.stop_engine(run, cancel).map_err(error)
     }
-    fn command_deadline(&self, run: &str, cmd: &PyCommand) -> PyResult<Option<f64>> {
-        self.0.command_deadline(run, &cmd.0).map_err(error)
-    }
-    #[pyo3(signature = (run,leg,ticket,now,cancel=None))]
+    #[pyo3(signature = (run,leg,ticket,now,wall,cancel=None))]
     fn check_command(
         &self,
         run: &str,
         leg: u64,
         ticket: u64,
         now: f64,
+        wall: i64,
         cancel: Option<(String, String)>,
     ) -> PyResult<bool> {
         self.0
-            .check_command(run, leg, ticket, now, cancel.as_ref(), None)
+            .final_check(run, leg, ticket, now, wall, cancel.as_ref())
             .map_err(|e| LedgerCommandError::new_err((e.message, e.code, e.retry_after)))
     }
     fn engine_deadline(&self, run: &str) -> PyResult<Option<f64>> {

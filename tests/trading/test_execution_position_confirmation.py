@@ -68,7 +68,7 @@ def test_recovered_late_fill_blocks_until_account_position_catches_up(native_dat
     replacement = engine([assets(sell=900)] * 2)
     attach_audit(replacement, "recovery")
     replacement._owner.account_orders.apply(terminal, queried=True)
-    replacement._owner.reconcile_terminal_order = lambda *_: terminal
+    replacement._owner._reconcile_terminal_order_impl = lambda *_: terminal
     assert replacement.run(request).status == "BLOCKED"
 
     positions = pending(native_database, "pending_positions")

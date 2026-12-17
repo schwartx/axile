@@ -51,7 +51,11 @@ class QuotaMirror:
                         self._connection.send(False)
                         return
                     pending = self._pending.setdefault(instance_id, {})
-                    pending.update((delta.delta_uid, delta) for delta in deltas)
+                    # 不同发送线程的累计快照可能乱序抵达，恢复水位只能前进。
+                    for delta in deltas:
+                        old = pending.get(delta.delta_uid)
+                        if old is None or old.delta_count < delta.delta_count:
+                            pending[delta.delta_uid] = delta
                 else:
                     self._pending.pop(instance_id, None)
                 self._connection.send(True)

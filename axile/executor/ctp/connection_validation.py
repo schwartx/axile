@@ -7,7 +7,7 @@ from openctp_ctp import thosttraderapi as td
 
 from axile.channels.contracts import ConnectionProgress
 from axile.common.trade_channel import TradeChannel
-from axile.executor.account_control.session import ControlSession
+from axile.executor.account_control.transport import ControlIO
 from axile.executor.account_control.presets import resolve_account_control_policy
 from axile.executor.account_control.snapshot import AccountControlCounterSnapshot
 from axile.executor.connection_reconciliation import reconcile_account_connection
@@ -51,7 +51,7 @@ def validate_connection(config: BaseAccountConfig, report: ConnectionProgress) -
         # 每次会话使用独立的内存身份；不查询数据库，也不持久化其控制记录。
         validation_identity = uuid4()
         executor.set_control_session(
-            ControlSession(
+            ControlIO(
                 account_id=validation_identity.int,
                 execution_id=f"connection-validation-{validation_identity.hex}",
                 channel=TradeChannel("ctp"),

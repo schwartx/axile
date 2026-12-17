@@ -12,8 +12,7 @@ from typing import Any, cast
 from uuid import uuid4
 
 from axile.executor.account_control.context import quota_wait_budget
-from axile.executor.account_control.decorators import run_controlled_call
-from axile.executor.account_control.session import ControlSession
+from axile.executor.account_control.transport import ControlIO
 from axile.executor.account_control.models import AccountControlContextKind, AccountControlSource
 from axile.executor.account_control.scope import account_control_scope
 from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_iso
@@ -148,13 +147,8 @@ def order_control_scope(executor: Any, account: AccountContext, active_guard: An
     if owned:
         providers.observe_outcomes(guard)
 
-        def checkpoint(_symbol=None):
-            if clock_monotonic() >= deadline:
-                raise TimeoutError("当前委托操作等待额度超时")
-
-        guard.set_termination_checkpoint(checkpoint)
     try:
-        with account_control_scope(executor, guard, source=source), quota_wait_budget(deadline, clock_monotonic):
+        with account_control_scope(executor, guard, source=source), quota_wait_budget(deadline):
             yield
     finally:
         if owned:
@@ -175,17 +169,7 @@ def terminal_order(executor: Any, symbol: str, order_id: str) -> UnifiedOrder | 
     reconcile = getattr(executor, "reconcile_terminal_order", None)
     if not callable(reconcile):
         return None
-    order = cast(
-        UnifiedOrder | None,
-        run_controlled_call(
-            guard=executor.get_control_session(),
-            operation="query_order",
-            symbol=symbol,
-            metadata={"order_id": order_id, "source": "current_orders"},
-            call=lambda: reconcile(symbol, order_id),
-            success_outcome="fetched",
-        ),
-    )
+    order = cast(UnifiedOrder | None, reconcile(symbol, order_id))
     return (
         order
         if order is not None and order.is_completed() and order.order_id == order_id and order.symbol == symbol
@@ -195,7 +179,7 @@ def terminal_order(executor: Any, symbol: str, order_id: str) -> UnifiedOrder | 
 
 def _observe_cancellation(executor: Any, symbol: str, order_id: str) -> None:
     getter = getattr(executor, "get_control_session", None)
-    guard = cast(ControlSession | None, getter() if callable(getter) else None)
+    guard = cast(ControlIO | None, getter() if callable(getter) else None)
     if guard is None:
         return
     records = cast(list[dict[str, Any]], guard.monitor_snapshot()["records"])

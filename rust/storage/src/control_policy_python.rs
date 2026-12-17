@@ -1,6 +1,7 @@
 //! 策略配置的原生快照仅用于配置输入和展示，不重建 Python 业务模型。
 
-use std::collections::BTreeSet;
+use axile_accounting::control::{Policy, Rules};
+use std::collections::{BTreeMap, BTreeSet};
 
 use pyo3::prelude::*;
 use pyo3::types::{
@@ -191,7 +192,48 @@ model!(AccountControlScopePolicy, {});
 model!(AccountControlOperationOverride, {});
 model!(AccountControlOperationPolicy, {});
 model!(AccountControlOverride, {});
+fn control_rules(scope: &AccountControlScopePolicy) -> Rules {
+    [&scope.per_day, &scope.per_minute, &scope.min_interval_ms].map(|rule| {
+        rule.as_ref().map(|r| {
+            (
+                r.limit,
+                r.on_trigger == AccountControlTriggerBehavior::BLOCK,
+            )
+        })
+    })
+}
+fn control_input(
+    zone: &str,
+    ops: &BTreeMap<String, AccountControlOperationPolicy>,
+    groups: &BTreeMap<String, AccountControlScopePolicy>,
+) -> Policy {
+    (
+        zone.into(),
+        ops.iter()
+            .map(|(key, v)| {
+                (
+                    key.clone(),
+                    (
+                        v.priority,
+                        control_rules(&v.account),
+                        v.symbol.as_ref().map(control_rules),
+                        v.daily_warning_percent,
+                        Vec::new(),
+                    ),
+                )
+            })
+            .collect(),
+        groups
+            .iter()
+            .map(|(k, v)| (k.clone(), control_rules(v)))
+            .collect(),
+        BTreeMap::new(),
+    )
+}
 model!(AccountControlPolicy, {
+    fn flow_input(&self) -> Policy {
+        control_input(&self.timezone, &self.operations, &self.groups)
+    }
     fn operation(&self, key: &str) -> Option<AccountControlOperationPolicy> {
         self.operations.get(key).cloned()
     }
@@ -206,6 +248,11 @@ model!(AccountControlPolicy, {
     }
 });
 model!(EffectiveAccountControlPolicy, {
+    fn flow_input(&self) -> Policy {
+        let mut policy = control_input(&self.timezone, &self.operations, &self.groups);
+        policy.3.clone_from(&self.operation_groups);
+        policy
+    }
     fn operation(&self, key: &str) -> Option<AccountControlOperationPolicy> {
         self.operations.get(key).cloned()
     }

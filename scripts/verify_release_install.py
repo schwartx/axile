@@ -52,8 +52,11 @@ def main() -> None:
     assert wallet.execution_position("A", "run")[0] == -2
     wallet.wallet_mark("A", 96, 1, 1, 1)
     assert wallet.estimate_wallet(1, 1)[0][0] == 1010
-    wallet.start_engine("run", None, (False, False, False, False), 1, ([("A", 0.0)], [], set(), set(), set(), []))
-    commands, _, _, _, _, _ = wallet.advance("run", 0.0)
+    wallet.open_control("local", (None, "sim"), "algorithm", _core.AccountControlPolicy(timezone="UTC"), {}, [], [], 0)
+    wallet.start_engine(
+        "run", None, (False, False, False, False), 1, ([("A", 0.0)], [], set(), set(), set(), []), "local"
+    )
+    commands, _, _, _, _ = wallet.advance("run", 0.0, 0)
     assert commands[0].kind == "plan" and commands[0].candidates[0][0] == "A"
     assert callable(_simulation.settle_follow) and callable(_simulation.mark_contracts)
     assert callable(_core.ExecutionReplayWriter.append_bytes)

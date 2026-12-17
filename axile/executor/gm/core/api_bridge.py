@@ -144,7 +144,7 @@ class GMApiBridge:
             account_id = kwargs.get("account_id")
             rows = method(account_id=account_id) if operation != "get_execution_reports" else method()
             return rows if account_id is None else [row for row in rows if row.get("account_id") == account_id]
-        if operation == "order_volume" and submission_validator is not None:
+        if operation in {"order_volume", "order_cancel"} and submission_validator is not None:
             submission_validator()
         if operation == "current":
             kwargs["include_call_auction"] = True

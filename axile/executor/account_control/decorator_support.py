@@ -90,7 +90,7 @@ def record_controlled_success(
     Parameters
     ----------
     attempt : Any
-        `ControlSession.request()` 返回的尝试对象。
+        `ControlIO.request()` 返回的尝试对象。
     result : R
         下游调用的返回值。
     metadata : dict[str, object]
@@ -117,7 +117,7 @@ def record_controlled_failure(*, attempt: Any, metadata: dict[str, object]) -> N
     Parameters
     ----------
     attempt : Any
-        `ControlSession.request()` 返回的尝试对象。
+        `ControlIO.request()` 返回的尝试对象。
     metadata : dict[str, object]
         需要随失败结果一起写入的元数据。
     """

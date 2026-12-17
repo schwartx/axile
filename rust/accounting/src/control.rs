@@ -14,8 +14,9 @@ pub type Hit = (&'static str, String, (&'static str, i64, i64, bool, i64));
 pub type Window = (String, String, String, i64, i64);
 pub type Deltas = BTreeMap<(Bucket, String), i64>;
 
-#[derive(Default, Clone)]
+#[derive(Default)]
 pub struct Quota {
+    minute: String,
     counts: BTreeMap<Bucket, i64>,
     last: BTreeMap<Stamp, i64>,
     serial: u64,
@@ -50,6 +51,18 @@ impl Quota {
         }
     }
 
+    pub fn prune(&mut self, w: &Window) {
+        if self.minute != w.2 {
+            self.minute.clone_from(&w.2);
+            self.counts.retain(|(date, _, kind, start, _), _| {
+                date == &w.0 && (kind == "day" || start == &w.2)
+            });
+            self.restricted.retain(|_, until| *until > w.3);
+        }
+    }
+    pub fn interrupt(&mut self) {
+        self.queue.clear();
+    }
     fn enqueue(
         &mut self,
         priority: i64,
@@ -63,6 +76,7 @@ impl Quota {
             Entry {
                 request: (self.serial, priority, operation, symbol, when),
                 due: 0,
+                deadline: None,
                 hits: Vec::new(),
             },
         );
@@ -92,6 +106,21 @@ impl Quota {
         self.head(now)
     }
 
+    pub fn snapshot(&self, window: &Window) -> Self {
+        let counts = self
+            .counts
+            .iter()
+            .filter(|((date, _, kind, start, _), _)| {
+                date == &window.0 && (kind == "day" || start == &window.2)
+            })
+            .map(|(k, v)| (k.clone(), *v))
+            .collect();
+        Self {
+            counts,
+            last: self.last.clone(),
+            ..Default::default()
+        }
+    }
     pub fn names(&self) -> (BTreeSet<&str>, BTreeSet<&str>) {
         let mut ops = BTreeSet::new();
         let mut symbols = BTreeSet::new();
