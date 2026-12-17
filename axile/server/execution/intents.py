@@ -23,13 +23,14 @@ from axile.server.execution.registry import (
     ExecutionTaskState,
     clear_queued_execution,
     clear_running_execution,
+    discard_queued_task,
     get_execution_task_state,
     get_queued_execution_id,
     get_running_execution_id,
     set_execution_task_state,
     set_queued_execution,
+    transition_execution_task_to_running,
     try_register_running_execution,
-    update_execution_task_state,
 )
 from axile.server.native_store import native_operation
 
@@ -538,7 +539,7 @@ async def promote_intent_to_running(execution_id: str, account_id: int, *, algor
     async with account_lock(account_id):
         if not await validate_execution_requests(execution_id):
             await mark_intent_finished(execution_id, ExecutionTaskStatus.TERMINATED)
-            clear_queued_execution(account_id, execution_id)
+            discard_queued_task(account_id, execution_id)
             raise IntentNotRunnable("补发需求已取消或过期")
         await _promote_intent_to_running(execution_id, account_id, algorithm=algorithm)
 
@@ -568,14 +569,7 @@ async def _promote_intent_to_running(execution_id: str, account_id: int, *, algo
         raise IntentNotRunnable(f"intent {execution_id} 状态为 {intent.status.value}，不能开跑")
 
     memory = get_execution_task_state(execution_id)
-    if memory is not None and memory.status in {
-        ExecutionTaskStatus.TERMINATED,
-        ExecutionTaskStatus.TERMINATING,
-        ExecutionTaskStatus.FAILED,
-        ExecutionTaskStatus.SUCCEEDED,
-        ExecutionTaskStatus.SKIPPED,
-        ExecutionTaskStatus.PARTIAL,
-    }:
+    if memory is not None and memory.status != ExecutionTaskStatus.QUEUED:
         raise IntentNotRunnable(f"intent {execution_id} 内存态为 {memory.status.value}")
 
     if not try_register_running_execution(account_id, execution_id):
@@ -600,12 +594,7 @@ async def _promote_intent_to_running(execution_id: str, account_id: int, *, algo
         raise IntentNotRunnable(f"intent {execution_id} 未能从 QUEUED 推进到 RUNNING")
 
     clear_queued_execution(account_id, execution_id)
-    from axile.server.execution.registry import transition_execution_task_to_running
-
-    transition_execution_task_to_running(execution_id)
-    update_execution_task_state(
-        execution_id, started_at=started_at, **({"algorithm": algorithm} if algorithm is not None else {})
-    )
+    transition_execution_task_to_running(execution_id, started_at, algorithm)
     sync_account_live(account_id)
 
 

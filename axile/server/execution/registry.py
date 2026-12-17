@@ -3,6 +3,7 @@
 import asyncio
 from dataclasses import dataclass, field
 from threading import Event, Lock
+from typing import TYPE_CHECKING
 
 from axile.common.trade_channel import TradeChannel
 from axile.domain.execution import (
@@ -20,6 +21,9 @@ from axile.server.db.models import (
 from axile.server.execution.records import append_terminated_execute_record
 from axile.server.execution_audit import append_execution_event
 from axile.server.native_store import native_operation
+
+if TYPE_CHECKING:
+    from axile.server.execution.intents import IntentSnapshot
 
 
 @dataclass
@@ -220,6 +224,15 @@ def set_execution_task_state(execution_id: str, state: ExecutionTaskState) -> No
         _execution_tasks[execution_id] = state
 
 
+def discard_queued_task(account_id: int, execution_id: str) -> None:
+    """持久化队列已撤销时丢弃旧投影，让后续查询直接读取持久化结果。"""
+    clear_queued_execution(account_id, execution_id)
+    with _execution_tasks_lock:
+        state = _execution_tasks.get(execution_id)
+        if state is not None and state.status == ExecutionTaskStatus.QUEUED:
+            del _execution_tasks[execution_id]
+
+
 def _evict_terminal_execution_task_state(execution_id: str) -> None:
     """仅在任务仍处于终态时，从内存注册表移除其状态条目。"""
     with _execution_tasks_lock:
@@ -345,12 +358,6 @@ def _serialize_execution_task_state(state: ExecutionTaskState) -> dict[str, obje
     }
 
 
-def _acknowledge_execution_termination(execution_id: str, acked_at: str) -> None:
-    """在执行线程首次观测到 terminate 请求时更新内存状态."""
-    _ = acked_at
-    update_execution_task_state(execution_id, status=ExecutionTaskStatus.TERMINATING)
-
-
 def request_execution_termination(
     execution_id: str,
     *,
@@ -454,7 +461,7 @@ def create_termination_controller(execution_id: str, cancel_event: Event) -> Exe
     Returns
     -------
     ExecutionTerminationController
-        绑定了状态读取和终止确认回调的 terminate controller。
+        绑定了终止原因和模式读取回调的 terminate controller。
     """
 
     def _get_state() -> ExecutionTaskState | None:
@@ -470,14 +477,10 @@ def create_termination_controller(execution_id: str, cancel_event: Event) -> Exe
             return None
         return state.terminate_mode.value
 
-    def _acknowledge_callback(acked_at: str) -> None:
-        _acknowledge_execution_termination(execution_id, acked_at)
-
     return ExecutionTerminationController(
         cancel_event=cancel_event,
         reason_provider=_reason_provider,
         mode_provider=_mode_provider,
-        acknowledge_callback=_acknowledge_callback,
     )
 
 
@@ -510,11 +513,6 @@ async def _append_termination_requested_event(
     )
 
 
-def _is_terminated_before_start(state: ExecutionTaskState) -> bool:
-    """判断任务是否在真正启动前就已经进入终止态。"""
-    return state.status == ExecutionTaskStatus.TERMINATED and state.started_at is None
-
-
 async def _finalize_terminated_queued_execution(
     state: ExecutionTaskState,
     *,
@@ -542,6 +540,7 @@ async def _finalize_terminated_queued_execution(
         record_id=record["record_id"],
         is_success=record["is_success"],
     )
+    finalize_execution_task_state(state.execution_id)
     if state.channel is None or not state.algorithm:
         return
 
@@ -587,131 +586,66 @@ async def terminate_running_account_execution(
     ExecutionTaskState | None
         命中时返回更新后的任务状态；账户当前无运行任务时返回 ``None``。
     """
-    running_id = _get_running_execution_id(account_id)
-    queued_id = get_queued_execution_id(account_id)
-    if running_id is None and queued_id is None:
-        from axile.server.execution.intents import load_active_intents
+    from axile.server.execution.intents import load_active_intents, sync_account_live
 
-        intent_running, intent_queued = await load_active_intents(account_id)
-        running_id = None if intent_running is None else intent_running.execution_id
-        queued_id = None if intent_queued is None else intent_queued.execution_id
-    if running_id is None and queued_id is None:
-        return None
-
+    # 调用方持有账户锁。两个槽位必须来自同一持久化快照，不能只看已加载的任务。
+    running, queued = await load_active_intents(account_id)
     primary: ExecutionTaskState | None = None
-    for execution_id, expected_queued in (
-        (running_id, False),
-        (queued_id, True),
-    ):
-        if execution_id is None:
-            continue
-        state = await _terminate_one_execution(
-            account_id,
-            execution_id,
-            expected_queued=expected_queued,
-            reason=reason,
-            mode=mode,
-        )
-        if state is not None and primary is None:
-            primary = state
-
-    from axile.server.execution.intents import sync_account_live
-
+    for intent in (running, queued):
+        if intent is not None:
+            state = await _terminate_one_execution(intent, reason=reason, mode=mode)
+            if primary is None:
+                primary = state
     sync_account_live(account_id)
     return primary
 
 
 async def _terminate_one_execution(
-    account_id: int,
-    execution_id: str,
-    *,
-    expected_queued: bool,
-    reason: str | None,
-    mode: ExecutionTerminateMode,
+    intent: "IntentSnapshot", *, reason: str | None, mode: ExecutionTerminateMode
 ) -> ExecutionTaskState | None:
-    """先 CAS 落库再改内存；无 intent 行时退回纯内存路径（测试/遗留）。"""
-    from axile.server.execution.intents import (
-        ensure_memory_from_intent,
-        get_intent,
-        persist_intent_termination,
-    )
+    """只在终止请求已持久化后发信号；完成先赢得 CAS 时不再改写任务。"""
+    from axile.server.execution.intents import ensure_memory_from_intent, persist_intent_termination
 
-    intent = await get_intent(execution_id)
-    expected = ExecutionTaskStatus.QUEUED if expected_queued else ExecutionTaskStatus.RUNNING
-    target = ExecutionTaskStatus.TERMINATED if expected_queued else ExecutionTaskStatus.TERMINATING
-    if intent is not None:
-        persisted = await persist_intent_termination(
-            execution_id,
-            expected=expected,
-            target=target,
-            reason=reason,
-            mode=mode,
-        )
-        if not persisted:
-            latest = await get_intent(execution_id)
-            if latest is None or latest.status in _TERMINAL_EXECUTION_TASK_STATES:
-                state = get_execution_task_state(execution_id)
-                if state is None and latest is not None:
-                    state = ensure_memory_from_intent(latest, status=latest.status)
-                elif state is not None:
-                    state, _ = request_execution_termination(execution_id, reason=reason, mode=mode)
-                return state
-            if expected_queued and latest.status == ExecutionTaskStatus.RUNNING:
-                persisted = await persist_intent_termination(
-                    execution_id,
-                    expected=ExecutionTaskStatus.RUNNING,
-                    target=ExecutionTaskStatus.TERMINATING,
-                    reason=reason,
-                    mode=mode,
-                )
-                expected_queued = False
-            elif latest.status == ExecutionTaskStatus.TERMINATING:
-                # 落库已是终止中：仍要补内存并点亮 cancel_event。
-                expected_queued = False
-                persisted = True
-            if not persisted:
-                state, _ = request_execution_termination(execution_id, reason=reason, mode=mode)
-                return state
-
-    if get_execution_task_state(execution_id) is None and intent is not None:
-        hydrate_status = ExecutionTaskStatus.QUEUED if expected_queued else ExecutionTaskStatus.RUNNING
-        ensure_memory_from_intent(intent, status=hydrate_status)
-
-    state, transitioned = request_execution_termination(execution_id, reason=reason, mode=mode)
-    if state is None:
+    queued = intent.status == ExecutionTaskStatus.QUEUED
+    execution_id = intent.execution_id
+    repeated = intent.status == ExecutionTaskStatus.TERMINATING
+    if repeated:
+        reason = intent.cancel_reason
+        mode = intent.terminate_mode or mode
+    elif not await persist_intent_termination(
+        execution_id,
+        expected=intent.status,
+        target=ExecutionTaskStatus.TERMINATED if queued else ExecutionTaskStatus.TERMINATING,
+        reason=reason,
+        mode=mode,
+    ):
         return None
-    if expected_queued or _is_terminated_before_start(state):
-        clear_queued_execution(account_id, execution_id)
-    if not transitioned:
+
+    if not queued:
+        clear_queued_execution(intent.account_id, execution_id)
+        transition_execution_task_to_running(execution_id, intent.started_at, intent.algorithm)
+    ensure_memory_from_intent(intent, status=ExecutionTaskStatus.RUNNING if repeated else intent.status)
+    state, transitioned = request_execution_termination(execution_id, reason=reason, mode=mode)
+    if state is None or not transitioned:
         return state
-    await _append_termination_requested_event(state, reason=reason, mode=mode)
-    if _is_terminated_before_start(state):
+    if queued:
+        clear_queued_execution(intent.account_id, execution_id)
+    if not repeated:
+        await _append_termination_requested_event(state, reason=reason, mode=mode)
+    if queued:
         await _finalize_terminated_queued_execution(state, reason=reason, mode=mode)
     return state
 
 
-def transition_execution_task_to_running(execution_id: str) -> ExecutionTaskState | None:
-    """
-    仅当任务仍处于 QUEUED 时，将其推进到 RUNNING.
-
-    Parameters
-    ----------
-    execution_id : str
-        目标 execution ID。
-
-    Returns
-    -------
-    ExecutionTaskState | None
-        更新后的任务状态；若任务不存在则返回 ``None``。
-    """
+def transition_execution_task_to_running(execution_id: str, started_at: str | None, algorithm: str | None) -> None:
+    """一次发布准入事务确认的状态、时间和算法，不覆盖并发终止。"""
     with _execution_tasks_lock:
         state = _execution_tasks.get(execution_id)
-        if state is None:
-            return None
-        if state.status == ExecutionTaskStatus.QUEUED:
+        if state is not None and state.status == ExecutionTaskStatus.QUEUED:
             state.status = ExecutionTaskStatus.RUNNING
-            state.started_at = now_str()
-        return state
+            state.started_at = started_at
+            if algorithm is not None:
+                state.algorithm = algorithm
 
 
 def get_running_execution_id(account_id: int) -> str | None:

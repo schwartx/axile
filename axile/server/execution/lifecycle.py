@@ -31,7 +31,6 @@ from axile.server.execution.intents import (
     SubmitResult,
     ensure_memory_from_intent,
     get_intent,
-    mark_intent_finished,
     submit_intent,
     sync_account_live,
 )
@@ -40,6 +39,7 @@ from axile.server.execution.registry import (
     ExecutionTaskState,
     clear_queued_execution,
     clear_running_execution,
+    discard_queued_task,
     finalize_execution_task_state,
     get_execution_task_state,
     update_execution_task_state,
@@ -58,16 +58,6 @@ Notes
 下一次调度。取值与单个外网探测的超时同量级：够一个健康服务应答，又不至于让整条
 串行探测链把运行位拖住几十秒。
 """
-
-_TERMINAL_INTENT_STATUSES = frozenset(
-    {
-        ExecutionTaskStatus.TERMINATED,
-        ExecutionTaskStatus.FAILED,
-        ExecutionTaskStatus.SUCCEEDED,
-        ExecutionTaskStatus.SKIPPED,
-        ExecutionTaskStatus.PARTIAL,
-    }
-)
 
 
 @dataclass(frozen=True, slots=True)
@@ -344,22 +334,17 @@ async def _bind_queued_execution_state(account_id: int, execution_id: str) -> Ex
     内存缺失且 intent 仍是 QUEUED 时补水合，不把票标成终止。
     已终态返回 ``None``；intent 是 RUNNING/TERMINATING 则抛 ``IntentNotRunnable``.
     """
-    state = get_execution_task_state(execution_id)
-    if state is not None:
-        if state.status == ExecutionTaskStatus.TERMINATED:
-            _release_execution_slots(account_id, execution_id)
-            await mark_intent_finished(execution_id, ExecutionTaskStatus.TERMINATED)
-            return None
-        return state
-
     intent = await get_intent(execution_id)
-    if intent is not None and intent.status == ExecutionTaskStatus.QUEUED:
-        return ensure_memory_from_intent(intent, status=ExecutionTaskStatus.QUEUED)
-
-    _release_execution_slots(account_id, execution_id)
-    if intent is None or intent.status in _TERMINAL_INTENT_STATUSES:
+    if intent is not None and intent.status in (ExecutionTaskStatus.RUNNING, ExecutionTaskStatus.TERMINATING):
+        # 重复派发不能释放原任务仍占用的运行槽。
+        raise IntentNotRunnable(f"intent {execution_id} 状态为 {intent.status.value}，不能开跑")
+    if intent is None or intent.status != ExecutionTaskStatus.QUEUED:
+        discard_queued_task(account_id, execution_id)
         return None
-    raise IntentNotRunnable(f"intent {execution_id} 状态为 {intent.status.value}，不能开跑")
+    state = ensure_memory_from_intent(intent)
+    if state.status != ExecutionTaskStatus.QUEUED:
+        raise IntentNotRunnable(f"intent {execution_id} 内存态为 {state.status.value}")
+    return state
 
 
 async def _run_execution_task(
@@ -388,11 +373,15 @@ async def _run_execution_task(
     None
         该函数仅推进任务状态，不返回结果。
     """
-    state = await _bind_queued_execution_state(account_id, execution_id)
+    from axile.server.execution.supplements import account_lock
+
+    async with account_lock(account_id):
+        state = await _bind_queued_execution_state(account_id, execution_id)
     if state is None:
         sync_account_live(account_id)
         return
 
+    update_execution_task_state(execution_id, task=asyncio.current_task())
     keep_queued = False
     try:
         try:
@@ -422,7 +411,9 @@ async def _run_execution_task(
         _mark_execution_finished(execution_id, record=record, finished_at=record["finished_at"] or now_str())
     finally:
         # 渠道锁被刷新占用：intent 仍是 QUEUED，不能拆内存槽，否则终止会 409。
-        if not keep_queued:
+        if keep_queued:
+            update_execution_task_state(execution_id, task=None)
+        else:
             _release_execution_slots(account_id, execution_id)
         sync_account_live(account_id)
 

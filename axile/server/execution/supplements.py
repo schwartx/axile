@@ -232,9 +232,8 @@ async def reap_cancelled_queue(account_id: int) -> None:
     """提交撤销后才清理内存槽，保留仍承接共享请求的队列。"""
     from axile.server.execution.intents import get_intent, sync_account_live
     from axile.server.execution.registry import (
-        clear_queued_execution,
+        discard_queued_task,
         get_queued_execution_id,
-        update_execution_task_state,
     )
 
     execution_id = get_queued_execution_id(account_id)
@@ -242,6 +241,5 @@ async def reap_cancelled_queue(account_id: int) -> None:
         return
     intent = await get_intent(execution_id)
     if intent is not None and intent.status == ExecutionTaskStatus.TERMINATED:
-        clear_queued_execution(account_id, execution_id)
-        update_execution_task_state(execution_id, status=ExecutionTaskStatus.TERMINATED, finished_at=intent.finished_at)
+        discard_queued_task(account_id, execution_id)
         sync_account_live(account_id)

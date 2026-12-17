@@ -20,10 +20,8 @@ from axile.server.execution.intents import (
 from axile.server.execution.registry import (
     clear_queued_execution,
     clear_running_execution,
-    get_execution_task_state,
     get_queued_execution_id,
     get_running_execution_id,
-    set_execution_task_state,
 )
 from axile.server.repositories import get_account_snapshot
 
@@ -53,8 +51,8 @@ async def _dispatch_account(account_id: int) -> None:
     """串行消费该账户的 QUEUED intent，直到没有可跑的票."""
     try:
         while True:
-            _running, queued = await load_active_intents(account_id)
-            if queued is None:
+            running, queued = await load_active_intents(account_id)
+            if running is not None or queued is None:
                 return
             if get_running_execution_id(account_id) is not None:
                 return
@@ -74,8 +72,8 @@ async def _dispatch_account(account_id: int) -> None:
             current = _dispatch_tasks.get(account_id)
             if current is asyncio.current_task():
                 _dispatch_tasks.pop(account_id, None)
-        _running, queued = await load_active_intents(account_id)
-        if queued is not None and get_running_execution_id(account_id) is None:
+        running, queued = await load_active_intents(account_id)
+        if running is None and queued is not None and get_running_execution_id(account_id) is None:
             wake_account_dispatcher(account_id)
 
 
@@ -83,30 +81,19 @@ async def _run_claimed_intent(intent: IntentSnapshot) -> None:
     """跑一张已排队的票（子 task，终止 QUEUED 时可单独取消）."""
     from axile.server.execution import lifecycle as execution_lifecycle
 
-    state = get_execution_task_state(intent.execution_id)
-    if state is not None and state.status == ExecutionTaskStatus.TERMINATED:
-        clear_queued_execution(intent.account_id, intent.execution_id)
-        return
-
     task = asyncio.create_task(
         execution_lifecycle.run_queued_execution(intent), name=f"axile-exec-{intent.execution_id}"
     )
-    if state is not None:
-        state.task = task
-        set_execution_task_state(intent.execution_id, state)
 
-    done, _ = await asyncio.wait({task})
-    _ = done
-    if not task.cancelled():
-        exc = task.exception()
-        if isinstance(exc, IntentNotRunnable):
-            raise exc
+    await asyncio.wait({task})
     if task.cancelled():
         await mark_intent_finished(
             intent.execution_id,
             ExecutionTaskStatus.TERMINATED,
             finished_at=now_str(),
         )
+    else:
+        task.result()
     sync_account_live(intent.account_id)
 
 
