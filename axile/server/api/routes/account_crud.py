@@ -40,7 +40,7 @@ from axile.server.db.models.account_validation import _check_algorithm_channel_c
 from axile.server.db.models.base import now_str
 from axile.server.execution import receipts
 from axile.server.execution.account_runtime_sync import reconcile_account_runtime
-from axile.server.execution.live import live_hub
+from axile.server.execution.live import progress_for
 from axile.server.execution.runtime_locks import (
     account_runtime_lock,
     clear_account_asset_refresh,
@@ -500,7 +500,7 @@ async def account_dashboard(sched: SchedDep, archived: bool = False, include_arc
         running_execution_id = current.execution_id if current else None
         running_kind = current.kind.value if current else None
         running_status = current.status.value.lower() if current else None
-        progress = live_hub.progress_for(account_id)
+        progress = progress_for(account_id)
         running_phase = "queued" if queued and not running else None
         if running and progress and progress.get("execution_id") == running_execution_id:
             running_phase = progress.get("phase")

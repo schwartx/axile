@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 from threading import RLock
 from uuid import uuid4
 
-from axile.server.connection_runtime import public_session_views
+from axile.server.connection_runtime import accounts, public_session_views
 from axile.server.native_store import native_operation
 
 type Change = tuple[int, set[int] | None]
@@ -17,7 +17,8 @@ type Change = tuple[int, set[int] | None]
 class ConnectionEventHub:
     """合并线程上报，队列满时合并变更账户，保留全部待发送状态。"""
 
-    def __init__(self) -> None:
+    def __init__(self, sample_field: str = "sampled") -> None:
+        self.sample_field = sample_field
         self.stream_id = uuid4().hex
         self._version = 0
         self._lock = RLock()
@@ -63,7 +64,9 @@ class ConnectionEventHub:
 
     def _expired(self, account_id: int) -> None:
         self._deadlines.pop(account_id, None)
-        self.changed(account_id)
+        latest = accounts.get(account_id)
+        if latest and getattr(latest, self.sample_field):
+            self.changed(account_id)
 
     @asynccontextmanager
     async def subscribe(self) -> AsyncIterator[asyncio.Queue[Change]]:
@@ -74,7 +77,7 @@ class ConnectionEventHub:
         with self._lock:
             self._loop = asyncio.get_running_loop()
             self._subscribers.add(queue)
-        for account_id, seconds in session_deadlines().items():
+        for account_id, seconds in session_deadlines(self.sample_field).items():
             self._arm(account_id, seconds)
         try:
             yield queue

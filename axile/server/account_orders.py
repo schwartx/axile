@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from copy import deepcopy
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from datetime import UTC
 from typing import Any
 from uuid import uuid4
@@ -71,7 +71,7 @@ async def _orders(account, read, tracked):
     request = pb.OrdersRequest(read=read, tracked=[pb.OrderKey(symbol=s, order_id=o) for s, o in tracked])
     value = await rpc(handle.stub.GetOrders, request)
     result = order_snapshot(handle.binding, value)
-    consume_orders_snapshot({"binding": asdict(handle.binding), "generation": value.generation, "snapshot": result})
+    consume_orders_snapshot(handle.binding, result)
     return result
 
 

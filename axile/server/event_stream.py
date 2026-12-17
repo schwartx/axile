@@ -7,7 +7,7 @@ import json
 from collections.abc import AsyncGenerator, Callable
 from contextlib import aclosing
 from dataclasses import dataclass
-from typing import Literal, cast
+from typing import Literal
 from uuid import uuid4
 
 import anyio
@@ -17,7 +17,7 @@ from loguru import logger
 
 from axile.server.account_runtime.views import equity_samples, set_equity_accounts
 from axile.server.connection_events import connection_frames, connection_hub
-from axile.server.execution.live import live_hub
+from axile.server.execution.live import execution_frame, execution_hub
 from axile.server.orders_live import orders_frames, orders_hub
 from axile.server.quota_stream import monitor
 
@@ -36,15 +36,14 @@ class StreamEvent:
 
 async def execution_events() -> AsyncGenerator[StreamEvent, None]:
     """先注册订阅再读取原子快照，跳过快照水位之前的延迟广播。"""
-    async with live_hub.subscribe() as queue:
-        snapshot = live_hub.snapshot_envelope()
-        version = cast("int", snapshot["version"])
-        yield StreamEvent("execution.snapshot", snapshot)
+    async with execution_hub.subscribe() as queue:
+        version = execution_hub.version
+        yield StreamEvent("execution.snapshot", execution_frame(version))
         while True:
-            frame = await queue.get()
-            incoming = cast("int", frame["version"])
+            incoming, ids = await queue.get()
             if incoming <= version:
                 continue
+            frame = execution_frame(incoming, ids if incoming == version + 1 else None)
             version = incoming
             yield StreamEvent(f"execution.{frame['type']}", frame)
 
@@ -76,58 +75,25 @@ async def control_events() -> AsyncGenerator[StreamEvent, None]:
             yield StreamEvent(f"control.{frame['kind']}", frame)
 
 
-async def connection_events() -> AsyncGenerator[StreamEvent, None]:
-    """订阅时读取全量，其后只响应生命周期、历史证据与监控过期通知。"""
-    async with connection_hub.subscribe() as queue:
-        version = connection_hub.version
+async def _account_events(topic, hub, read) -> AsyncGenerator[StreamEvent, None]:
+    """连接与委托共用增量协议，各自维护水位和过期时间。"""
+    async with hub.subscribe() as queue:
+        version = hub.version
         yield StreamEvent(
-            "connection.snapshot",
-            {
-                "stream_id": connection_hub.stream_id,
-                "version": version,
-                "kind": "snapshot",
-                "data": await connection_frames(),
-            },
+            f"{topic}.snapshot",
+            {"stream_id": hub.stream_id, "version": version, "kind": "snapshot", "data": await read()},
         )
         while True:
             incoming, ids = await queue.get()
             if incoming <= version:
                 continue
-            frames = await connection_frames(ids)
-            version = incoming
-            present = {frame["account_id"] for frame in frames}
-            kind = "snapshot" if ids is None else "update"
-            yield StreamEvent(
-                f"connection.{kind}",
-                {
-                    "stream_id": connection_hub.stream_id,
-                    "version": version,
-                    "kind": kind,
-                    "data": frames,
-                    "removed": sorted(ids - present) if ids is not None else [],
-                },
-            )
-
-
-async def orders_events() -> AsyncGenerator[StreamEvent, None]:
-    """读取共享委托镜像；采样和渠道核对均不由浏览器订阅触发。"""
-    async with orders_hub.subscribe() as queue:
-        version = orders_hub.version
-        yield StreamEvent(
-            "orders.snapshot",
-            {"stream_id": orders_hub.stream_id, "version": version, "kind": "snapshot", "data": await orders_frames()},
-        )
-        while True:
-            incoming, ids = await queue.get()
-            if incoming <= version:
-                continue
-            frames = await orders_frames(ids)
+            frames = await read(ids)
             version = incoming
             kind = "snapshot" if ids is None else "update"
             yield StreamEvent(
-                f"orders.{kind}",
+                f"{topic}.{kind}",
                 {
-                    "stream_id": orders_hub.stream_id,
+                    "stream_id": hub.stream_id,
                     "version": version,
                     "kind": kind,
                     "data": frames,
@@ -219,8 +185,8 @@ async def merge_events(
     sources = {
         "execution": execution_events,
         "control": control_events,
-        "connection": connection_events,
-        "orders": orders_events,
+        "connection": lambda: _account_events("connection", connection_hub, connection_frames),
+        "orders": lambda: _account_events("orders", orders_hub, orders_frames),
         "time_check": time_check_events,
         "equity": equity_events,
     }

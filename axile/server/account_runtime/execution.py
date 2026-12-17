@@ -107,7 +107,8 @@ async def recover_executions_on_startup():
             await recover_interrupted(key)
 
 
-def _kind(request):
+def request_kind(request):
+    """按提交消息区分调仓与清仓。"""
     return ExecutionKind.CLEAR_POSITIONS if isinstance(request, pb.ClearPositionsRequest) else ExecutionKind.REBALANCE
 
 
@@ -167,7 +168,7 @@ async def _save_acceptance(runtime, request, queued, merge):
         "account_id": runtime.account_id,
         "instance_id": runtime.state.binding.instance_id,
         "execution_id": queued.execution_id if merge else request.execution_id,
-        "kind": _kind(request),
+        "kind": request_kind(request),
         "created_at": now,
         "channel": account.trade_channel,
         "trigger_source": "empty_positions" if clear else request.trigger_source,
@@ -196,7 +197,7 @@ async def _save_acceptance(runtime, request, queued, merge):
 
 def _launch(runtime, request):
     runtime.command = request
-    runtime.state.begin(request.execution_id, _kind(request))
+    runtime.state.begin(request.execution_id, request_kind(request))
     runtime.execution = asyncio.create_task(_run(runtime, request))
 
 
@@ -207,7 +208,7 @@ async def accept(runtime: AccountRuntime, request):
             raise Busy("账户正在退出")
         previous = await receipts.receipt(request.execution_id, runtime.account_id)
         if previous:
-            if previous.account_id != runtime.account_id or previous.kind != _kind(request):
+            if previous.account_id != runtime.account_id or previous.kind != request_kind(request):
                 raise ValueError("执行身份冲突")
             return pb.ExecutionAccepted(
                 execution_id=previous.execution_id,
@@ -217,10 +218,10 @@ async def accept(runtime: AccountRuntime, request):
             )
         await runtime.current()
         clear = ExecutionKind.CLEAR_POSITIONS
-        kind = _kind(request)
+        kind = request_kind(request)
         current = runtime.command
         started = current and runtime.state.progress.status in ("RUNNING", "TERMINATING")
-        if started and (kind == clear or _kind(current) == clear):
+        if started and (kind == clear or request_kind(current) == clear):
             return pb.ExecutionAccepted(outcome=pb.ExecutionAccepted.BUSY)
         while True:
             waiting = runtime.pending or (current if not started else None)
@@ -240,6 +241,7 @@ async def accept(runtime: AccountRuntime, request):
             return pb.ExecutionAccepted(execution_id=queued.execution_id, outcome=pb.ExecutionAccepted.COALESCED)
         if runtime.execution:
             runtime.pending = request
+            runtime.state.changed.set()
         else:
             _launch(runtime, request)
         return pb.ExecutionAccepted(execution_id=request.execution_id)

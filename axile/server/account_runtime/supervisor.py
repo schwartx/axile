@@ -20,6 +20,7 @@ from axile.server.account_runtime.account_pb2_grpc import AccountServiceStub
 from axile.server.account_runtime.mirror import QuotaMirror
 from axile.server.account_runtime.transport import OPTIONS
 from axile.server.account_runtime.views import get_views
+from axile.server.connection_runtime import Latest, register_session
 from axile.server.connection_state import (
     AccountConnectionUnavailable,
     ConnectionBinding,
@@ -43,6 +44,7 @@ class AccountProcess:
     mirror: QuotaMirror
     streams: list[asyncio.Task] = field(default_factory=list)
     stopped: asyncio.Task = field(init=False)
+    latest: Latest = field(init=False, repr=False)
     trace: TraceCollector = field(init=False)
     stopping: bool = False
     source: tuple[str, str, str] | None = None
@@ -164,6 +166,8 @@ class AccountSupervisor:
             await process.wait()
             raise
         handle.trace = TraceCollector(process.pid)
+        handle.latest = Latest(handle)
+        register_session(handle.latest)
         self.processes[account_id] = handle
         handle.stopped = asyncio.create_task(_reap(handle))
         handle.streams.append(asyncio.create_task(handle.mirror.watch(handle)))

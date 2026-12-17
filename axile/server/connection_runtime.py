@@ -1,15 +1,22 @@
 """主进程的当前会话真源；读取只使用本地存活信息与监控缓存。"""
 
+from __future__ import annotations
+
+import asyncio
+import json
 import math
-from collections.abc import Callable
 from dataclasses import dataclass, field
 from threading import RLock
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from axile.common.serialization import from_payload
-from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_iso
+from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_iso, clock_now_ms
 from axile.executor.connection_state import ConnectionObservation, ConnectionStatus
+from axile.server.account_runtime import account_pb2 as pb
 from axile.server.db.models.account_connection import AccountSessionStatus
+
+if TYPE_CHECKING:
+    from axile.server.account_runtime.supervisor import AccountProcess
 
 _STALE_SECONDS = 5.0
 _lock = RLock()
@@ -24,10 +31,23 @@ _STATUS: dict[ConnectionStatus, AccountSessionStatus] = {
 
 
 @dataclass
-class _LiveSession:
-    config_key: str
-    instance_id: str
-    alive: Callable[[], bool]
+class Latest:
+    """账户实例的最新状态，各分区独立续期。"""
+
+    process: AccountProcess = field(repr=False)
+    revision: int = 0
+    connection: pb.Connection = field(default_factory=pb.Connection)
+    execution: pb.Progress = field(default_factory=pb.Progress)
+    completed: pb.Progress | None = None
+    execution_sampled: float = 0
+    slot_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    watched_slots: tuple | None = None
+    orders: dict | None = None
+    orders_sampled: float = 0
+    equity: pb.Equity = field(default_factory=pb.Equity)
+    request_equity: bool = False
+    stream: Any = None
+    quota: tuple | None = None
     observation: ConnectionObservation | None = None
     progress: dict | None = None
     sequence: int = 0
@@ -38,14 +58,39 @@ class _LiveSession:
     view_status: AccountSessionStatus | None = None
     updated_at: str | None = None
 
+    @property
+    def instance_id(self):
+        """当前进程身份。"""
+        return self.process.binding.instance_id
 
-_sessions: dict[int, _LiveSession] = {}
+    @property
+    def config_key(self):
+        """启动时的账户配置身份。"""
+        return self.process.binding.config_key
+
+    def subscribe_equity(self, enabled):
+        """只有全账户权益需求改变时才刷新一次订阅。"""
+        if enabled != self.request_equity:
+            self.request_equity = enabled
+            self.equity.Clear()
+            if self.stream is not None:
+                self.stream.cancel()
+
+    def estimate(self):
+        """过期或失联时不展示旧估值。"""
+        if self.process.alive() and self.equity.estimate_json and clock_now_ms() - self.equity.sampled_at_ms < 3000:
+            return json.loads(self.equity.estimate_json)
+        return None
 
 
-def register_session(binding, alive: Callable[[], bool]) -> None:
+accounts: dict[int, Latest] = {}
+
+
+def register_session(latest: Latest) -> None:
     """新实例接管当前状态，历史记录不能代替新实例的就绪报告。"""
+    binding = latest.process.binding
     with _lock:
-        _sessions[binding.account_id] = _LiveSession(binding.config_key, binding.instance_id, alive)
+        accounts[binding.account_id] = latest
     from axile.server.connection_events import connection_hub
 
     connection_hub.changed(binding.account_id)
@@ -60,7 +105,7 @@ def observe_session(
 ) -> None:
     """心跳只刷新采样时间，不能伪造新的渠道访问成功时间。"""
     with _lock:
-        session = _sessions.get(binding.account_id)
+        session = accounts.get(binding.account_id)
         if (
             session is None
             or session.ended
@@ -92,21 +137,21 @@ def observe_session(
         orders_hub.changed(binding.account_id)
 
 
-def session_deadlines() -> dict[int, float]:
+def session_deadlines(sample_field: str) -> dict[int, float]:
     """为新订阅恢复一次性过期通知，不安排周期采样。"""
     with _lock:
         now = clock_monotonic()
         return {
-            account_id: max(0, session.sampled + _STALE_SECONDS + 0.01 - now)
-            for account_id, session in _sessions.items()
-            if not session.ended
+            account_id: max(0, getattr(session, sample_field) + _STALE_SECONDS + 0.01 - now)
+            for account_id, session in accounts.items()
+            if not session.ended and getattr(session, sample_field)
         }
 
 
 def end_session(binding, message: str, *, failed: bool = False) -> bool:
     """会话结束保留原因；旧实例不能结束已经替换的新实例。"""
     with _lock:
-        session = _sessions.get(binding.account_id)
+        session = accounts.get(binding.account_id)
         if session is None or session.instance_id != binding.instance_id or session.ended:
             return False
         session.ended = True
@@ -142,7 +187,7 @@ def end_session(binding, message: str, *, failed: bool = False) -> bool:
 def clear_sessions() -> None:
     """服务启动时重置进程内会话，旧数据库观察只作为历史。"""
     with _lock:
-        _sessions.clear()
+        accounts.clear()
     from axile.server.connection_events import connection_hub
 
     connection_hub.changed()
@@ -154,7 +199,7 @@ def clear_sessions() -> None:
 def forget_session(account_id: int) -> None:
     """账户删除后清除本地状态，避免数据库复用 ID 时继承旧会话。"""
     with _lock:
-        _sessions.pop(account_id, None)
+        accounts.pop(account_id, None)
     from axile.server.connection_events import connection_hub
 
     connection_hub.changed(account_id)
@@ -166,7 +211,7 @@ def forget_session(account_id: int) -> None:
 def current_session(account_id: int, config_key: str) -> dict[str, Any]:
     """返回有存活依据的当前状态；没有实例时返回未建立。"""
     with _lock:
-        session = _sessions.get(account_id)
+        session = accounts.get(account_id)
         if session is None or session.config_key != config_key:
             return {
                 "progress": None,
@@ -184,9 +229,9 @@ def current_session(account_id: int, config_key: str) -> dict[str, Any]:
         return _public_session(session)
 
 
-def _public_session(session: _LiveSession) -> dict[str, Any]:
+def _public_session(session: Latest) -> dict[str, Any]:
     observation = session.observation
-    alive = not session.ended and session.alive()
+    alive = not session.ended and session.process.alive()
     if not alive:
         status = "unavailable" if observation and observation.status == "error" else "disconnected"
         message = observation.message if session.ended and observation else "账户执行器已退出，会话已结束"
@@ -229,27 +274,27 @@ def public_session_views() -> dict[str, dict[str, object]]:
                 "config_key": session.config_key,
                 "connection": _public_session(session),
             }
-            for account_id, session in _sessions.items()
+            for account_id, session in accounts.items()
         }
 
 
 def matches_session(binding) -> bool:
     """确认 IPC 来源仍是当前存活实例，拒绝替换后的迟到帧。"""
     with _lock:
-        session = _sessions.get(binding.account_id)
+        session = accounts.get(binding.account_id)
         return bool(
             session
             and not session.ended
             and session.instance_id == binding.instance_id
             and session.config_key == binding.config_key
-            and session.alive()
+            and session.process.alive()
         )
 
 
 def connection_table(account_id: int, config_key: str, run_id: str, step_id: str) -> dict | None:
     """读取当前实例已有的表格，不查询柜台；旧过程不能误读新过程记录。"""
     with _lock:
-        session = _sessions.get(account_id)
+        session = accounts.get(account_id)
         if session is None or session.config_key != config_key or not session.progress:
             return None
         if session.progress.get("run_id") != run_id:

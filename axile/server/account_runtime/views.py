@@ -1,33 +1,29 @@
-"""主进程共享只读投影。订阅者只读取本地视图，不各自订阅账户。"""
+"""每账户共享一条 Watch，客户端只读进程句柄上的最新状态。"""
 
 from __future__ import annotations
 
 import asyncio
 import json
-from dataclasses import asdict
 from functools import cache
 
 import grpc
+from loguru import logger
 
 from axile.executor.algorithms.utils.clock import clock_now_ms
 from axile.executor.connection_state import ConnectionObservation
 from axile.executor.instrument_catalog import InstrumentCatalog
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime.catalog import share_catalog, source_query
-from axile.server.connection_runtime import matches_session, observe_session, register_session
-from axile.server.execution.live import live_hub
+from axile.server.connection_runtime import accounts, matches_session, observe_session
+from axile.server.execution.live import consume_progress
 from axile.server.orders_live import consume_orders_snapshot
 
 
 def _orders(binding, update):
-    if update.unavailable or clock_now_ms() - update.sampled_at_ms > 5000:
+    if not update.unavailable and clock_now_ms() - update.sampled_at_ms > 5000:
         return
-    frame = {"binding": asdict(binding), "generation": update.generation}
-    if update.HasField("snapshot"):
-        frame["snapshot"] = order_snapshot(binding, update.snapshot)
-    else:
-        frame["heartbeat"] = True
-    consume_orders_snapshot(frame)
+    snapshot = order_snapshot(binding, update.snapshot) if update.HasField("snapshot") else None
+    consume_orders_snapshot(binding, snapshot, update)
 
 
 def order_snapshot(binding, value):
@@ -46,112 +42,58 @@ def order_snapshot(binding, value):
     }
 
 
-class AccountView:
-    """按各自采样时间维护连接、进度、委托、估值和额度。"""
+async def _execution(latest, progress, reset):
+    from axile.server.execution.receipts import sync_account_live
 
-    def __init__(self, process):
-        self.process = process
-        self.request_equity = False
-        self.stream = None
-        self.connection = pb.Connection()
-        self.execution = pb.Progress()
-        self.equity = pb.Equity()
-        self.quota = None
-        self.revision = 0
-        register_session(process.binding, process.alive)
+    latest.process.trace.observe(progress.execution_id, progress.changed_at)
+    slots = progress.execution_id, progress.status, progress.pending_execution_id
+    if reset or latest.watched_slots != slots:
+        await sync_account_live(latest.process.binding.account_id)
+        latest.watched_slots = slots
+    if progress.execution_id and clock_now_ms() - progress.sampled_at_ms <= 5000:
+        consume_progress(latest, progress)
 
-    async def _execution(self, progress):
-        from axile.server.execution.receipts import sync_account_live
 
-        previous = self.execution
-        self.execution = progress
-        self.process.trace.observe(progress.execution_id, progress.changed_at)
-        account_id = self.process.binding.account_id
-        if (progress.execution_id, progress.status) != (previous.execution_id, previous.status):
-            await sync_account_live(account_id)
-        if not progress.execution_id or clock_now_ms() - progress.sampled_at_ms > 5000:
-            return
-        live_hub.consume_progress(
-            self.process.binding,
-            {
-                "execution_id": progress.execution_id,
-                "phase": progress.phase,
-                "changed_at": progress.changed_at,
-                "version": self.revision,
-            },
+async def receive(latest, frame):
+    """拒绝迟到帧。首帧必须带完整状态；只有新鲜的分区可为现有 SSE 续期。"""
+    binding = latest.process.binding
+    if frame.instance_id != binding.instance_id or not matches_session(binding):
+        return
+    if frame.revision <= latest.revision and not frame.reset:
+        return
+    latest.revision = frame.revision
+    if frame.HasField("connection") and clock_now_ms() - frame.connection.sampled_at_ms <= 5000:
+        latest.connection = frame.connection
+        raw = json.loads(latest.connection.snapshot_json) if latest.connection.snapshot_json else {}
+        session = raw.get("session")
+        observe_session(
+            binding,
+            latest.connection.sequence,
+            ConnectionObservation(**session) if session else None,
+            progress=raw.get("progress"),
         )
-
-    async def receive(self, frame):
-        """拒绝迟到帧。首帧必须带完整状态；只有新鲜的分区可为现有 SSE 续期。"""
-        binding = self.process.binding
-        if frame.instance_id != binding.instance_id or not matches_session(binding):
-            return
-        if frame.revision <= self.revision and not frame.reset:
-            return
-        self.revision = frame.revision
-        if frame.HasField("connection") and clock_now_ms() - frame.connection.sampled_at_ms <= 5000:
-            self.connection = frame.connection
-            raw = json.loads(self.connection.snapshot_json) if self.connection.snapshot_json else {}
-            session = raw.get("session")
-            observe_session(
-                binding,
-                self.connection.sequence,
-                ConnectionObservation(**session) if session else None,
-                progress=raw.get("progress"),
-            )
-        if frame.HasField("orders"):
-            _orders(binding, frame.orders)
-        if frame.HasField("execution"):
-            await self._execution(frame.execution)
-        if frame.HasField("equity"):
-            self.equity = frame.equity
-        if frame.HasField("quota"):
-            data = json.loads(frame.quota.control_json) if frame.quota.HasField("control_json") else None
-            self.quota = data, frame.quota.sampled_at_ms
-
-    async def watch(self):
-        """每次 gRPC 重连自动重新获取各分区的完整首帧。"""
-        while self.process.alive():
-            self.stream = self.process.stub.Watch(pb.WatchRequest(equity=self.request_equity))
-            try:
-                async for frame in self.stream:
-                    await self.receive(frame)
-            except asyncio.CancelledError:
-                if asyncio.current_task().cancelling():
-                    raise
-                continue
-            except grpc.aio.AioRpcError:
-                pass
-            finally:
-                self.stream.cancel()
-            await asyncio.sleep(0.5)
-
-    def subscribe_equity(self, enabled):
-        """只有全账户权益需求改变时才刷新一次订阅。"""
-        if enabled != self.request_equity:
-            self.request_equity = enabled
-            self.equity.Clear()
-            if self.stream is not None:
-                self.stream.cancel()
-
-    def estimate(self):
-        """过期或失联时不展示旧估值。"""
-        if self.process.alive() and self.equity.estimate_json and clock_now_ms() - self.equity.sampled_at_ms < 3000:
-            return json.loads(self.equity.estimate_json)
-        return None
+    if frame.HasField("orders"):
+        _orders(binding, frame.orders)
+    if frame.HasField("execution"):
+        await _execution(latest, frame.execution, frame.reset)
+    if frame.HasField("equity"):
+        latest.equity = frame.equity
+    if frame.HasField("quota"):
+        data = json.loads(frame.quota.control_json) if frame.quota.HasField("control_json") else None
+        latest.quota = data, frame.quota.sampled_at_ms
 
 
 @cache
 def get_views() -> Views:
-    """一个服务生命周期共享一份目录和账户投影。"""
+    """一个服务生命周期共享一份目录和账户状态。"""
     return Views()
 
 
 class Views:
-    """共享目录与投影随主服务创建，不依赖订阅者。"""
+    """共享目录与订阅随主服务创建，不依赖订阅者。"""
 
     def __init__(self):
-        self.accounts: dict[int, AccountView] = {}
+        self.accounts = accounts
         self.catalog = InstrumentCatalog()
         self.equity_ids = set()
         self.priorities = {}
@@ -173,10 +115,24 @@ class Views:
 
     async def watch(self, process):
         """账户生命周期内只有一个主进程读者。"""
-        view = AccountView(process)
-        self.accounts[process.binding.account_id] = view
-        view.subscribe_equity(process.binding.account_id in self.equity_ids)
-        await view.watch()
+        latest = process.latest
+        latest.subscribe_equity(process.binding.account_id in self.equity_ids)
+        while process.alive():
+            latest.stream = process.stub.Watch(pb.WatchRequest(equity=latest.request_equity))
+            try:
+                async for frame in latest.stream:
+                    await receive(latest, frame)
+            except asyncio.CancelledError:
+                if asyncio.current_task().cancelling():
+                    raise
+                continue
+            except grpc.aio.AioRpcError:
+                pass
+            except Exception:
+                logger.exception("账户状态同步失败，重新订阅全量快照 account_id={}", process.binding.account_id)
+            finally:
+                latest.stream.cancel()
+            await asyncio.sleep(0.5)
 
     async def share(self, process):
         """流失联只重建目录来源，不重发交易 RPC。"""

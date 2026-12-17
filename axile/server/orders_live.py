@@ -1,74 +1,64 @@
-"""主服务委托镜像与版本通知；IPC 接收线程不访问数据库或柜台。"""
+"""账户句柄上的委托快照与 SSE 变更通知。"""
 
 from __future__ import annotations
 
 from copy import deepcopy
-from threading import RLock
 from typing import Any
 
 from axile.common.serialization import from_payload
 from axile.executor.algorithms.utils.clock import clock_monotonic
 from axile.server.connection_events import ConnectionEventHub
+from axile.server.connection_runtime import accounts, current_session, matches_session
 from axile.server.connection_state import ConnectionBinding, connection_config_key
 
-orders_hub = ConnectionEventHub()
-_lock = RLock()
-_frames: dict[int, tuple[ConnectionBinding, dict[str, Any], float]] = {}
+orders_hub = ConnectionEventHub("orders_sampled")
 
 
-def consume_orders_snapshot(frame: dict[str, Any] | None) -> None:
-    """只接收当前实例的快照；重复采样只续期，不制造订单更新。"""
-    if not frame:
+def consume_orders_snapshot(binding: ConnectionBinding, snapshot: dict | None, update=None) -> None:
+    """只允许同一实例、同一代际和版本的委托心跳续期。"""
+    key = binding.account_id
+    latest = accounts.get(key)
+    if latest is None or latest.process.binding != binding or not matches_session(binding):
         return
-    from axile.server.connection_runtime import matches_session
-
-    binding = ConnectionBinding(**frame["binding"])
-    if not matches_session(binding):
-        return
-    with _lock:
-        if not matches_session(binding):
+    previous = latest.orders
+    now = clock_monotonic()
+    if snapshot is None:
+        if previous is None or update.generation < previous["generation"]:
             return
-        previous = _frames.get(binding.account_id)
-        if frame.get("heartbeat"):
-            if previous is None or previous[0] != binding:
-                return
-            if frame.get("generation", 0) != previous[1].get("generation", 0):
-                return
-            value = previous[1]
-            changed = False
-        else:
-            value = frame["snapshot"]
-            if previous and previous[0] == binding:
-                generation, previous_generation = value.get("generation", 0), previous[1].get("generation", 0)
-                if (
-                    generation < previous_generation
-                    or generation == previous_generation
-                    and value["version"] < previous[1]["version"]
-                ):
-                    return
-            changed = previous is None or previous[0] != binding or previous[1] != value
-            value = deepcopy(value)
-        recovered = previous is not None and clock_monotonic() - previous[2] > 5
-        _frames[binding.account_id] = binding, value, clock_monotonic()
-    orders_hub.sampled(binding.account_id, 5.01)
-    if changed or recovered:
-        orders_hub.changed(binding.account_id)
+        if update.unavailable:
+            if latest.orders_sampled:
+                latest.orders_sampled = 0
+                orders_hub.changed(key)
+            return
+        if not latest.orders_sampled or (update.generation, update.version) != (
+            previous["generation"],
+            previous["version"],
+        ):
+            return
+    elif previous and (snapshot["generation"], snapshot["version"]) < (previous["generation"], previous["version"]):
+        return
+    recovered = now - latest.orders_sampled > 5
+    latest.orders = deepcopy(snapshot) if snapshot is not None else previous
+    latest.orders_sampled = now
+    orders_hub.sampled(key, 5.01)
+    if recovered or snapshot is not None and snapshot != previous:
+        orders_hub.changed(key)
 
 
 def read_orders_snapshot(account: Any) -> dict[str, Any] | None:
-    """读取镜像；连接、配置或采样失效时保留数据并撤销可信状态。"""
-    from axile.server.connection_runtime import current_session, matches_session
-
+    """读取最近委托，失联时保留数据并撤销可信状态。"""
     key = connection_config_key(account.trade_channel, account.account_config)
-    with _lock:
-        cached = _frames.get(account.id)
-        if cached is None or cached[0].config_key != key:
-            return None
-        binding, value, sampled = cached
-        result = deepcopy(value)
+    latest = accounts.get(account.id)
+    if latest is None or latest.config_key != key or latest.orders is None:
+        return None
+    result = deepcopy(latest.orders)
     current = current_session(account.id, key)
-    stale = not matches_session(binding) or current["status"] != "ready" or clock_monotonic() - sampled > 5
-    if stale:
+    if (
+        not matches_session(latest.process.binding)
+        or current["status"] != "ready"
+        or not latest.orders_sampled
+        or clock_monotonic() - latest.orders_sampled > 5
+    ):
         result.update(complete=False, error=current["message"] or "账户委托同步已中断，状态待确认")
     return result
 
@@ -95,8 +85,6 @@ def forget_orders(account_id: int) -> None:
     """账户删除时清理镜像和回执，避免 ID 复用继承旧状态。"""
     from axile.server.account_orders import _states
 
-    with _lock:
-        _frames.pop(account_id, None)
     _states.pop(account_id, None)
     orders_hub.changed(account_id)
 
@@ -105,7 +93,5 @@ def reset_orders() -> None:
     """服务会话重置时丢弃旧进程镜像，重新等待真实基线。"""
     from axile.server.account_orders import _states
 
-    with _lock:
-        _frames.clear()
     _states.clear()
     orders_hub.changed()

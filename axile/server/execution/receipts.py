@@ -6,7 +6,8 @@ from dataclasses import dataclass
 
 from axile.common.serialization import from_payload
 from axile.domain.execution import ExecutionKind, ExecutionTaskStatus, ExecutionTerminateMode
-from axile.server.execution.live import live_hub
+from axile.server.connection_runtime import accounts
+from axile.server.execution.live import publish_slots
 from axile.server.native_store import native_operation
 
 
@@ -58,19 +59,11 @@ async def busy(account_id: int) -> bool:
 
 
 async def sync_account_live(account_id: int):
-    """只将持久化槽位投影到现有 SSE，进度由账户提供。"""
-    running, queued = await active_slots(account_id)
-    current = running or queued
-    if current is None:
-        live_hub.clear_live_account(account_id)
+    """串行读取受理凭据，避免旧查询覆盖后续取消。"""
+    latest = accounts.get(account_id)
+    if latest is None:
         return
-    pending = queued if running else None
-    live_hub.publish_slots(
-        account_id=account_id,
-        execution_id=current.execution_id,
-        kind=current.kind.value,
-        status=current.status.value.lower(),
-        phase=None if running else "queued",
-        pending_execution_id=pending.execution_id if pending else None,
-        pending_kind=pending.kind.value if pending else None,
-    )
+    async with latest.slot_lock:
+        running, queued = await active_slots(account_id)
+        if latest is accounts.get(account_id):
+            publish_slots(latest, running, queued)

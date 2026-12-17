@@ -31,7 +31,6 @@ from axile.server.core.single_worker import ensure_single_worker
 from axile.server.db.models.account import AccountControlConfigError
 from axile.server.error_details import json_error_value
 from axile.server.execution.ctp_channels import register_china_channel_jobs
-from axile.server.execution.live import live_hub
 from axile.server.initial_data import init_scheduler
 
 __all__ = [
@@ -245,11 +244,6 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     # 可能重复调度与重复下单，因此在做任何事之前先拒绝启动，而不是带病运行。
     ensure_single_worker()
     setup_logging()
-
-    # 把执行实时态广播中枢绑到主事件循环：事件可能经独立线程产生，需 call_soon_threadsafe
-    # 回投到这里才能安全投递给 SSE 订阅者（见 axile.server.execution.live）。向导模式下也绑，
-    # 无害且让 SSE 端点始终可用。
-    live_hub.bind_loop(asyncio.get_running_loop())
 
     if not is_configured():
         logger.warning("axile 未完成初始化配置，进入初始化向导模式（跳过调度与账户加载）。")

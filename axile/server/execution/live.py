@@ -1,280 +1,105 @@
-"""
-执行实时态广播中枢（进程内 pub/sub + 阶段进度镜像）.
-
-Notes
------
-主服务从持久化意图读取排队与运行身份，账户通过 gRPC Watch 提供执行阶段。
-实时投影只用于展示，交易终态由 Storage 事务确认。
-"""
-
-from __future__ import annotations
-
-import asyncio
-import contextlib
-import threading
-from collections.abc import AsyncIterator
-from dataclasses import dataclass
-from uuid import uuid4
+"""执行 SSE 只读取账户句柄，受理凭据决定执行身份，Watch 提供阶段。"""
 
 from axile.executor.algorithms.utils.clock import clock_monotonic
-from axile.server.connection_state import ConnectionBinding
+from axile.server.account_runtime import account_pb2 as pb
+from axile.server.connection_events import ConnectionEventHub
+from axile.server.connection_runtime import accounts
 from axile.server.db.models import now_str
 
-# 阶段序：索引越大越靠后，用于「单调不回退」。对应前端五步阶段条
-# 触发 → 冻结输入 → 算目标 → 下单 → 收口。
-PHASE_ORDER: tuple[str, ...] = ("triggered", "snapshot", "planning", "executing", "settling")
-_PHASE_INDEX: dict[str, int] = {name: i for i, name in enumerate(PHASE_ORDER)}
-
-# 运行态状态标记。
-STATUS_RUNNING = "running"
-STATUS_QUEUED = "queued"
-STATUS_TERMINATING = "terminating"
-_LIVE_STATUS: frozenset[str] = frozenset({STATUS_QUEUED, STATUS_RUNNING, STATUS_TERMINATING})
-# 每订阅者队列容量；满了改发权威全量快照（见 _deliver）。
-_QUEUE_MAXSIZE = 256
+PHASE_ORDER = ("triggered", "snapshot", "planning", "executing", "settling")
+execution_hub = ConnectionEventHub("execution_sampled")
 
 
-def _later_phase(current: str, incoming: str | None) -> str:
-    """返回两个阶段中更靠后的一个（单调不回退）；``incoming`` 为空时保持 ``current``。"""
-    if incoming is None:
-        return current
-    return incoming if _PHASE_INDEX.get(incoming, -1) > _PHASE_INDEX.get(current, -1) else current
-
-
-@dataclass
-class _Progress:
-    """某账户当前执行的进度镜像项。"""
-
-    execution_id: str
-    account_id: int
-    kind: str | None
-    phase: str
-    status: str
-    updated_at: str
-    pending_execution_id: str | None = None
-    pending_kind: str | None = None
-    sampled_at: float | None = None
-    worker_version: int = -1
-    worker_instance: str | None = None
-
-
-class ExecutionLiveHub:
-    """
-    进程内执行实时态广播中枢.
-
-    Attributes
-    ----------
-    该类不对外暴露内部字段，统一经方法访问；进度镜像与订阅者集合分别以
-    ``threading.Lock`` 保护写入，队列投递只在绑定的主事件循环上进行。
-    """
-
-    def __init__(self) -> None:
-        self._loop: asyncio.AbstractEventLoop | None = None
-        self._subscribers: set[asyncio.Queue[dict[str, object]]] = set()
-        self._progress: dict[int, _Progress] = {}
-        self._lock = threading.Lock()
-        self._stream_id = uuid4().hex
-        self._version = 0
-        self._progress_expiry: dict[int, asyncio.TimerHandle] = {}
-
-    def bind_loop(self, loop: asyncio.AbstractEventLoop) -> None:
-        """绑定主事件循环（应在服务启动 lifespan 内调用）。"""
-        self._loop = loop
-
-    def publish_slots(
-        self,
-        *,
-        account_id: int,
-        execution_id: str,
-        kind: str | None,
-        status: str,
-        phase: str | None,
-        pending_execution_id: str | None,
-        pending_kind: str | None,
-    ) -> None:
-        """发布账户 headline + pending（入队当下即可被 SSE 看见）."""
-        with self._lock:
-            cur = self._progress.get(account_id)
-            keep_phase = (
-                cur.phase
-                if cur is not None and cur.execution_id == execution_id and cur.phase not in {"queued", ""}
-                else (phase or "triggered")
-            )
-            if status == STATUS_QUEUED:
-                keep_phase = "queued"
-            prog = _Progress(
-                execution_id=execution_id,
-                account_id=account_id,
-                kind=kind,
-                phase=keep_phase,
-                status=status,
-                updated_at=cur.updated_at if cur is not None and cur.execution_id == execution_id else now_str(),
-                sampled_at=cur.sampled_at
-                if cur is not None and cur.execution_id == execution_id
-                else clock_monotonic(),
-                worker_version=cur.worker_version if cur is not None and cur.execution_id == execution_id else -1,
-                worker_instance=cur.worker_instance if cur is not None and cur.execution_id == execution_id else None,
-                pending_execution_id=pending_execution_id,
-                pending_kind=pending_kind,
-            )
-            self._progress[account_id] = prog
-            self._broadcast_locked({"type": "event", **self._as_dict(prog)})
-
-    def consume_progress(self, binding: ConnectionBinding, frame: dict[str, object]) -> None:
-        """接受当前实例的采样；阶段不回退，终态以持久化记录为准。"""
-        from axile.server.connection_runtime import matches_session
-
-        phase, version = frame.get("phase"), frame.get("version")
-        if phase not in PHASE_ORDER or type(version) is not int or version < 0:
+def publish_slots(latest, running, queued):
+    """受理、替换、取消和收尾时同步槽位，重复通知不能延长阶段有效期。"""
+    current = running or queued
+    previous = latest.execution
+    if current is None:
+        if not previous.execution_id:
             return
-        if not isinstance(frame.get("changed_at"), str) or not matches_session(binding):
-            return
-        with self._lock:
-            cur = self._progress.get(binding.account_id)
-            if (
-                cur is None
-                or cur.execution_id != frame.get("execution_id")
-                or cur.status not in {STATUS_RUNNING, STATUS_TERMINATING}
-                or not matches_session(binding)
-            ):
-                return
-            if cur.worker_instance == binding.instance_id and version < cur.worker_version:
-                return
-            stale = cur.sampled_at is not None and clock_monotonic() - cur.sampled_at > 5
-            next_phase = _later_phase(cur.phase, str(phase))
-            changed = next_phase != cur.phase or cur.worker_instance != binding.instance_id or stale
-            if next_phase != cur.phase:
-                cur.updated_at = str(frame["changed_at"])
-            cur.phase, cur.sampled_at = next_phase, clock_monotonic()
-            cur.worker_version, cur.worker_instance = version, binding.instance_id
-            if changed:
-                self._broadcast_locked({"type": "event", **self._as_dict(cur)})
-            loop = self._loop
-            if loop is not None and not loop.is_closed():
-                loop.call_soon_threadsafe(self._arm_progress_expiry, binding.account_id, cur.execution_id)
+        value = pb.Progress(
+            execution_id=previous.execution_id,
+            kind=previous.kind,
+            phase=previous.phase,
+            status="done",
+            changed_at=now_str(),
+        )
+        latest.completed = value
+        value = pb.Progress()
+        latest.execution_sampled = 0
+    else:
+        latest.completed = None
+        same = previous.execution_id == current.execution_id
+        pending = queued if running else None
+        value = pb.Progress(
+            execution_id=current.execution_id,
+            kind=current.kind.value,
+            status=current.status.value.lower(),
+            phase=(previous.phase if same and previous.phase in PHASE_ORDER else "triggered") if running else "queued",
+            changed_at=previous.changed_at if same else now_str(),
+            pending_execution_id=pending.execution_id if pending else None,
+            pending_kind=pending.kind.value if pending else None,
+        )
+        if not same:
+            latest.execution_sampled = clock_monotonic()
+            execution_hub.sampled(latest.process.binding.account_id, 5.01)
+    if previous != value:
+        latest.execution = value
+        execution_hub.changed(latest.process.binding.account_id)
 
-    def _arm_progress_expiry(self, account_id: int, execution_id: str) -> None:
-        if timer := self._progress_expiry.pop(account_id, None):
-            timer.cancel()
-        if self._loop is not None:
-            self._progress_expiry[account_id] = self._loop.call_later(
-                5.01, self._expire_progress, account_id, execution_id
-            )
 
-    def _expire_progress(self, account_id: int, execution_id: str) -> None:
-        self._progress_expiry.pop(account_id, None)
-        with self._lock:
-            cur = self._progress.get(account_id)
-            if (
-                cur is not None
-                and cur.execution_id == execution_id
-                and cur.status in _LIVE_STATUS
-                and cur.sampled_at is not None
-                and clock_monotonic() - cur.sampled_at > 5
-            ):
-                self._broadcast_locked({"type": "event", **self._as_dict(cur)})
+def consume_progress(latest, progress):
+    """迟到阶段不能覆盖下一笔执行或回退当前阶段。"""
+    current = latest.execution
+    if current.execution_id != progress.execution_id or current.status == "done" or progress.phase not in PHASE_ORDER:
+        return
+    key = latest.process.binding.account_id
+    now = clock_monotonic()
+    recovered = now - latest.execution_sampled > 5
+    latest.execution_sampled = now
+    execution_hub.sampled(key, 5.01)
+    if current.phase in PHASE_ORDER and PHASE_ORDER.index(progress.phase) > PHASE_ORDER.index(current.phase):
+        current.phase = progress.phase
+        current.changed_at = progress.changed_at
+        execution_hub.changed(key)
+    elif recovered:
+        execution_hub.changed(key)
 
-    def execution_progress(self, account_id: int, execution_id: str) -> dict[str, object] | None:
-        """读取指定执行的实时阶段，不把下一笔执行的阶段返回给历史页面。"""
-        value = self.progress_for(account_id)
-        if value is None or value["execution_id"] != execution_id:
-            return None
+
+def progress_for(account_id: int, *, include_done=False):
+    """返回当前执行，只有 SSE 增量帧需要刚结束的身份。"""
+    latest = accounts.get(account_id)
+    if not latest:
+        return None
+    value = latest.execution
+    if include_done and latest.completed:
+        value = latest.completed
+    if not value.execution_id:
+        return None
+    return dict(
+        account_id=account_id,
+        execution_id=value.execution_id,
+        kind=value.kind,
+        phase=value.phase,
+        status=value.status,
+        pending_execution_id=value.pending_execution_id or None,
+        pending_kind=value.pending_kind or None,
+        ts=value.changed_at,
+        progress_stale=value.status != "done" and clock_monotonic() - latest.execution_sampled > 5,
+    )
+
+
+def execution_progress(account_id: int, execution_id: str):
+    """历史页面只读取指定执行。"""
+    value = progress_for(account_id)
+    if value and value["execution_id"] == execution_id:
         return {"phase": value["phase"], "updated_at": value["ts"], "stale": value["progress_stale"]}
-
-    def snapshot(self) -> list[dict[str, object]]:
-        """返回当前所有仍在运行或排队的账户进度（SSE 首帧 / 冷渲染用）。"""
-        with self._lock:
-            return [self._as_dict(p) for p in self._progress.values() if p.status in _LIVE_STATUS]
-
-    def progress_for(self, account_id: int) -> dict[str, object] | None:
-        """返回某账户的当前进度镜像（含刚结束的短窗口）；无则 ``None``。"""
-        with self._lock:
-            prog = self._progress.get(account_id)
-            return self._as_dict(prog) if prog is not None else None
-
-    def snapshot_envelope(self) -> dict[str, object]:
-        """在同一把锁内读取全量及版本，供初连、重连与背压恢复使用。"""
-        with self._lock:
-            return {
-                "type": "snapshot",
-                "stream_id": self._stream_id,
-                "version": self._version,
-                "data": [self._as_dict(p) for p in self._progress.values() if p.status in _LIVE_STATUS],
-            }
-
-    def clear_live_account(self, account_id: int) -> None:
-        """账户槽位已空时立刻摘掉进度镜像，并向订阅者发终态帧."""
-        with self._lock:
-            cur = self._progress.pop(account_id, None)
-            if cur is None:
-                return
-            self._broadcast_locked(
-                {
-                    "type": "event",
-                    "account_id": account_id,
-                    "execution_id": cur.execution_id,
-                    "kind": cur.kind,
-                    "phase": cur.phase,
-                    "status": "done",
-                    "pending_execution_id": None,
-                    "pending_kind": None,
-                    "ts": now_str(),
-                }
-            )
-
-    @contextlib.asynccontextmanager
-    async def subscribe(self) -> AsyncIterator[asyncio.Queue[dict[str, object]]]:
-        """
-        订阅广播帧.
-
-        必须在主事件循环（SSE 处理协程）内使用；退出时自动退订。
-        """
-        queue: asyncio.Queue[dict[str, object]] = asyncio.Queue(maxsize=_QUEUE_MAXSIZE)
-        self._subscribers.add(queue)
-        try:
-            yield queue
-        finally:
-            self._subscribers.discard(queue)
-
-    # ---- 内部 ----
-
-    @staticmethod
-    def _as_dict(prog: _Progress) -> dict[str, object]:
-        return {
-            "account_id": prog.account_id,
-            "execution_id": prog.execution_id,
-            "kind": prog.kind,
-            "phase": prog.phase,
-            "status": prog.status,
-            "pending_execution_id": prog.pending_execution_id,
-            "pending_kind": prog.pending_kind,
-            "ts": prog.updated_at,
-            "progress_stale": prog.sampled_at is not None and clock_monotonic() - prog.sampled_at > 5,
-        }
-
-    def _fanout(self, frame: dict[str, object]) -> None:
-        """把一帧投递到主循环线程再分发给订阅者（跨线程安全）。"""
-        loop = self._loop
-        if loop is None or loop.is_closed():
-            return
-        loop.call_soon_threadsafe(self._deliver, frame)
-
-    def _broadcast_locked(self, frame: dict[str, object]) -> None:
-        """锁内分配版本并安排投递，保持跨线程发布与快照水位的顺序。"""
-        self._version += 1
-        frame.update(stream_id=self._stream_id, version=self._version)
-        self._fanout(frame)
-
-    def _deliver(self, frame: dict[str, object]) -> None:
-        """在主循环投递；队列满时用全量快照替换积压，恢复全部账户状态。"""
-        for queue in self._subscribers:
-            try:
-                queue.put_nowait(frame)
-            except asyncio.QueueFull:
-                while not queue.empty():
-                    queue.get_nowait()
-                queue.put_nowait(self.snapshot_envelope())
+    return None
 
 
-# 模块级单例。
-live_hub = ExecutionLiveHub()
+def execution_frame(version, ids=None):
+    """初连、合并与背压恢复发送完整快照。"""
+    header = dict(stream_id=execution_hub.stream_id, version=version)
+    if ids and len(ids) == 1 and (value := progress_for(next(iter(ids)), include_done=True)):
+        return dict(header, type="event", **value)
+    return dict(header, type="snapshot", data=[v for key in list(accounts) if (v := progress_for(key))])

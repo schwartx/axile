@@ -162,9 +162,14 @@ class AccountState(ConnectionCollector):
             except TimeoutError:
                 pass
 
-    def _execution_frame(self):
+    def _execution_frame(self, runtime):
+        from axile.server.account_runtime.execution import request_kind
+
         frame = pb.Progress()
         frame.CopyFrom(self.progress)
+        if runtime.pending:
+            frame.pending_execution_id = runtime.pending.execution_id
+            frame.pending_kind = request_kind(runtime.pending).value
         frame.sampled_at_ms = clock_now_ms()
         return frame
 
@@ -182,7 +187,7 @@ class AccountState(ConnectionCollector):
                 )
                 revision = self.revision
                 frame.connection.CopyFrom(self.connection(runtime))
-                frame.execution.CopyFrom(self._execution_frame())
+                frame.execution.CopyFrom(self._execution_frame(runtime))
                 if orders is not self.orders:
                     orders = self.orders
                     frame.orders.CopyFrom(orders)
