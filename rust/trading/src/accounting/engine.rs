@@ -109,7 +109,7 @@ pub(super) fn intent(kind: &str, handle: u64, q: Request) -> PyResult<Intent> {
 #[pyclass(
     frozen,
     name = "ExecutionCommand",
-    module = "axile.server._native._simulation"
+    module = "axile.server._native._trading"
 )]
 pub(super) struct PyCommand(pub(super) Command);
 

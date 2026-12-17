@@ -69,11 +69,11 @@ class FuturesCloseCapability:
 
 def close_capability() -> FuturesCloseCapability:
     """CTP 与天勤共用平仓规则，预设表由独立接口提供。"""
-    from axile.server._native import _simulation
+    from axile.server._native import _trading
 
     return FuturesCloseCapability(
         modes=["rules"],
-        preset_version=_simulation.PRESET_VERSION,
-        notice=_simulation.PRESET_NOTICE,
+        preset_version=_trading.PRESET_VERSION,
+        notice=_trading.PRESET_NOTICE,
         avoid_close_today_products=["IF", "IH", "IC", "IM"],
     )

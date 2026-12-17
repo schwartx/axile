@@ -41,7 +41,7 @@ from axile.executor.session_closed import COMMON_SESSION_CLOSED, SESSION_CLOSED_
 if TYPE_CHECKING:
     from axile.executor.abstract_executor.base import AbstractExecutor
     from axile.executor.account_orders import LedgerAdapter
-    from axile.server._native._simulation import AccountLedger
+    from axile.server._native._trading import AccountLedger
 
 
 def _executor(owner: object) -> AbstractExecutor:

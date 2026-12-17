@@ -19,7 +19,7 @@ from axile.executor.account_control.models import (
 )
 from axile.executor.account_control.warnings import AccountControlQuotaWarning
 from axile.executor.algorithms.utils.clock import clock_now
-from axile.server._native import _simulation
+from axile.server._native import _trading
 
 type AccountCounterKey = tuple[str, AccountControlBucketType, str, str]
 
@@ -103,7 +103,7 @@ def resolve_control_window(
     current = clock_now(tz=tz) if now is None else now
     local_now = current.replace(tzinfo=tz) if current.tzinfo is None else current.astimezone(tz)
     return AccountControlWindow(
-        *_simulation.AccountLedger.control_window(timezone_name, int(local_now.timestamp() * 1000))
+        *_trading.AccountLedger.control_window(timezone_name, int(local_now.timestamp() * 1000))
     )
 
 

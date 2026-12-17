@@ -24,9 +24,9 @@ name = Path(sys.argv[1]).name.split('.')[0]
 spec = importlib.util.spec_from_file_location(name, sys.argv[1])
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
-if name == '_simulation':
+if name == '_trading':
     if not all(callable(getattr(module, entry, None)) for entry in ('mark_contracts', 'settle_follow', 'AccountLedger')):
-        raise RuntimeError('Missing simulation functions')
+        raise RuntimeError('Missing trading functions')
     if not module.futures_close_presets(True) or not module.futures_close_presets(False):
         raise RuntimeError('Missing futures close presets')
     if not all(callable(getattr(module.AccountLedger, method, None)) for method in ('open_control', 'authorize', 'confirm_operation', 'start_engine', 'advance', 'respond', 'watch', 'strategy_position', 'engine_results')):
@@ -93,7 +93,7 @@ class NativeAnalysisBuildHook(BuildHookInterface):
     def initialize(self, version: str, build_data: dict[str, Any]) -> None:
         """Include validated native artifacts with the crate's CPython 3.12 stable ABI tag."""
         native_dir = Path(self.root) / "axile" / "server" / "_native"
-        for module in ("_core", "_simulation"):
+        for module in ("_core", "_trading"):
             extension = native_dir / (module + (".pyd" if os.name == "nt" else ".abi3.so"))
             verify_native_extension(extension)
             build_data.setdefault("force_include", {})[str(extension)] = extension.relative_to(self.root).as_posix()

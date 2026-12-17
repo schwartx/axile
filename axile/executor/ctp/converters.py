@@ -340,7 +340,7 @@ def value_positions(
     quote_errors: Mapping[str, str] | None,
 ) -> None:
     """柜台持仓和账本持仓共用合约乘数、成本及行情口径。"""
-    from axile.server._native._simulation import AccountLedger
+    from axile.server._native._trading import AccountLedger
 
     rows = []
     for pos in assets.positions:

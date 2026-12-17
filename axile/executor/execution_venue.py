@@ -242,7 +242,7 @@ class ExecutionVenue:
         )
 
     def _close_audit(self, symbol: str, close_decision: tuple) -> None:
-        from axile.server._native import _simulation
+        from axile.server._native import _trading
 
         product, priority, source, legs = close_decision
         decision = dict(
@@ -250,7 +250,7 @@ class ExecutionVenue:
             priority=priority,
             source=source,
             mode=self.owner._futures_close_policy.mode,
-            preset_version=_simulation.PRESET_VERSION,
+            preset_version=_trading.PRESET_VERSION,
             symbol=symbol,
             exchange=self.owner.futures_exchange(symbol),
             observed_at=clock_now_iso(self.clock),

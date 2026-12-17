@@ -14,7 +14,7 @@ from loguru import logger
 
 from axile.common.serialization import copy_data
 from axile.executor.algorithms.utils.clock import clock_now_ms
-from axile.server._native._simulation import AccountLedger
+from axile.server._native._trading import AccountLedger
 
 
 @dataclass(kw_only=True)

@@ -34,13 +34,13 @@ def validate_algorithm_scope(channel: str, code: Annotated[str, Query(min_length
 @router.get("/futures-close-presets")
 def futures_close_presets(request: Request) -> Response:
     """CTP 和 TQ 共用同一份构建时压缩的品种预设。"""
-    from axile.server._native import _simulation
+    from axile.server._native import _trading
 
     headers = {"Vary": "Accept-Encoding"}
     compressed = preferred_encoding(request.headers.get("accept-encoding", "")) == b"zstd"
     if compressed:
         headers["Content-Encoding"] = "zstd"
-    return Response(_simulation.futures_close_presets(compressed), media_type="application/json", headers=headers)
+    return Response(_trading.futures_close_presets(compressed), media_type="application/json", headers=headers)
 
 
 @router.get("/channels", response_model=None)

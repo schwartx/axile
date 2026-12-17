@@ -114,7 +114,7 @@ class LedgerAdapter:
     """只转换渠道载荷和原生结果，连接内状态由 AccountLedger 持有。"""
 
     def __init__(self, wake_execution: Callable[[], None] | None = None) -> None:
-        from axile.server._native._simulation import AccountLedger
+        from axile.server._native._trading import AccountLedger
 
         self.ledger = AccountLedger(clock_now_iso(tz=UTC))
         self.control_lock = RLock()

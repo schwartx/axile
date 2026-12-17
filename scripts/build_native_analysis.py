@@ -39,7 +39,7 @@ def main() -> None:
     temporary_dir = native / f".stage-{os.getpid()}"
     temporary_dir.mkdir()
     try:
-        for crate, module in (("storage", "_core"), ("simulation", "_simulation")):
+        for crate, module in (("storage", "_core"), ("trading", "_trading")):
             if not args.no_build:
                 manifest = ROOT / "rust" / crate / "Cargo.toml"
                 command = [

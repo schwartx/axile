@@ -37,7 +37,7 @@ from axile.executor.pricing import Pricing
 from axile.executor.session_closed import COMMON_SESSION_CLOSED, SESSION_CLOSED_MESSAGE
 from axile.executor.termination import ExecutionTerminated
 from axile.executor.termination_cleanup import termination_cleanup_scope
-from axile.server._native import _simulation
+from axile.server._native import _trading
 
 if TYPE_CHECKING:
     from axile.executor.abstract_executor.base import AbstractExecutor
@@ -264,7 +264,7 @@ class ExecutionEngine(ExecutionVenue):
         offset = model == OrderParamModel.OFFSET
         dual = model == OrderParamModel.POSITION_SIDE
         settings = self._input.futures_close_policy
-        protect = offset and _simulation.futures_product(symbol) in settings.avoid_close_today
+        protect = offset and _trading.futures_product(symbol) in settings.avoid_close_today
         name = self._get_symbol_algorithm_name(self._input, symbol)
         option = name == "CTP_OPTION_EXERCISE"
         tick = None
@@ -373,7 +373,7 @@ class ExecutionEngine(ExecutionVenue):
             "algorithm": previous["algorithm"],
         }
         recorded = previous.get("recorded_position")
-        review = _simulation.OrderReview(
+        review = _trading.OrderReview(
             self._review_basis(previous), self._review_basis(recorded) if isinstance(recorded, dict) else None
         )
         pending = dict(cast("dict[str,ObjectDict|None]", previous["pending"]))

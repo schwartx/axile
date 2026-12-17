@@ -59,7 +59,7 @@ class OrderTerminalAudit:
     """回报与主动对账共享订单归属，按累计成交量去重并记录迟到的成交修正。"""
 
     def __init__(self, logger: Logger, channel: TradeChannel) -> None:
-        from axile.server._native._simulation import TerminalAudit
+        from axile.server._native._trading import TerminalAudit
 
         self._state = TerminalAudit()
         self._logger = logger

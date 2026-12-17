@@ -5,7 +5,7 @@ from openctp_ctp import thosttraderapi as td
 from axile.executor.account_orders import ConfirmedFill, confirmed_fill
 from axile.executor.models.unified_account_assets import PositionDirection, UnifiedAccountAssets
 from axile.executor.models.unified_order import TradeRecord
-from axile.server._native._simulation import Turnover
+from axile.server._native._trading import Turnover
 
 OPEN = td.THOST_FTDC_OF_Open
 CLOSE = td.THOST_FTDC_OF_Close

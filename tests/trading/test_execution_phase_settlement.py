@@ -15,7 +15,7 @@ from axile.executor.models.unified_account_assets import PositionDirection
 from axile.executor.models.unified_input import UnifiedStandardInput
 from axile.executor.models.unified_order import TradeRecord, UnifiedOrder
 from axile.executor.order_submission_context import validate_order_submission
-from axile.server._native._simulation import LedgerCommandError
+from axile.server._native._trading import LedgerCommandError
 from axile.server.execution.audit_sink import ServerExecutionAuditSink
 from axile.server.execution.worker_backend.worker import _capture_before_account_snapshot, _finalize_with_orders
 from axile.server.execution.worker_backend.worker_state import _WorkerBackendState

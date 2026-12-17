@@ -25,7 +25,7 @@ use pyo3::{
 use std::collections::{HashMap, HashSet};
 
 // 公共端点按网络出口共享限流，账户签名请求仍使用 Resident。
-#[pyclass(name = "PublicRequests", module = "axile.server._native._simulation")]
+#[pyclass(name = "PublicRequests", module = "axile.server._native._trading")]
 #[derive(Default)]
 pub(super) struct PublicRequests(Quota);
 #[pymethods]
@@ -90,14 +90,14 @@ fn error(e: Error) -> PyErr {
 }
 
 // PyErr 延迟到归还账本借用后再构造 Python 异常。不能在这里触发可能释放 GIL 的异常归一化。
-pyo3::create_exception!(_simulation, LedgerCommandError, PyRuntimeError);
+pyo3::create_exception!(_trading, LedgerCommandError, PyRuntimeError);
 
 fn command_error(e: Error) -> PyErr {
     let f = engine::Failure::from(e);
     LedgerCommandError::new_err((f.message, f.code, f.retry_after))
 }
 
-#[pyclass(name = "AccountLedger", module = "axile.server._native._simulation")]
+#[pyclass(name = "AccountLedger", module = "axile.server._native._trading")]
 pub(super) struct PyLedger(Resident);
 
 #[pymethods]
@@ -998,7 +998,7 @@ impl PyLedger {
     }
 }
 
-#[pyclass(name = "TerminalAudit", module = "axile.server._native._simulation")]
+#[pyclass(name = "TerminalAudit", module = "axile.server._native._trading")]
 pub(super) struct PyAudit(Audit);
 
 #[pymethods]
@@ -1028,7 +1028,7 @@ impl PyAudit {
 }
 
 use axile_accounting::recovery::{Basis as ReviewBasis, Review};
-#[pyclass(name = "OrderReview", module = "axile.server._native._simulation")]
+#[pyclass(name = "OrderReview", module = "axile.server._native._trading")]
 pub(super) struct PyReview(Review);
 #[pymethods]
 impl PyReview {
@@ -1054,7 +1054,7 @@ type PyCtpSnapshot<'a> = (
     HashMap<String, Price>,
     f64,
 );
-#[pyclass(name = "Turnover", module = "axile.server._native._simulation")]
+#[pyclass(name = "Turnover", module = "axile.server._native._trading")]
 pub(super) struct PyTurnover(Turnover);
 #[pymethods]
 impl PyTurnover {

@@ -1,4 +1,4 @@
-//! 纯内存模拟。调用方提供时钟、行情和初始状态。
+//! 实盘与仿真共用的交易绑定，以及内存撮合和跟随结算。
 mod account;
 #[cfg(feature = "python")]
 mod accounting;
@@ -90,7 +90,7 @@ mod python {
     }
 
     #[pymodule]
-    fn _simulation(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    fn _trading(m: &Bound<'_, PyModule>) -> PyResult<()> {
         crate::accounting::register(m)?;
         crate::futures_close::register(m)?;
         m.add_function(wrap_pyfunction!(settle_follow, m)?)?;

@@ -210,9 +210,9 @@ class ContractSimulation:
         self.prepare(list(by_symbol))
         for leg in by_symbol.values():
             self._events(leg)
-        from axile.server._native import _simulation
+        from axile.server._native import _trading
 
-        valuation, session = _simulation.mark_contracts(self.state, self.contracts, self.config.follow_hedge)
+        valuation, session = _trading.mark_contracts(self.state, self.contracts, self.config.follow_hedge)
         self._coverage = {symbol: len(c.get("events", ())) for symbol, c in self.contracts.items()}
         valuation["report"]["coverage"] = self._coverage
         if valuation["report"]["liquidated"]:

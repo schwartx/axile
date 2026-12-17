@@ -2,7 +2,7 @@
 
 第一方生产代码的 SQLite 查询、业务写入、初始化和迁移由 Rust 负责。Python 保留 HTTP 鉴权与参数校验、普通 dataclass 数据对象、策略、渠道 SDK、Clock 和调度编排。`db/models/` 中的模型保留业务字段、默认值和验证规则，不持有 ORM 会话。
 
-调仓跟随的撮合和结算位于独立的 `rust/simulation` 库，存储层仅保存账户快照。`scripts/build_native_analysis.py` 同时构建 `_core` 与 `_simulation`。信号进程在计算跟随账户时按需导入 `_simulation`，实盘执行路径不加载该模块。
+存储层通过 `_core` 提供账户快照的持久化。`rust/trading` 通过 `_trading` 暴露 `rust/accounting` 的账户账本、执行引擎和流控，供实盘与仿真共用。模拟撮合和跟随结算也由 `rust/trading` 提供。`scripts/build_native_analysis.py` 同时构建这两个扩展。
 
 ## 调用与事务
 

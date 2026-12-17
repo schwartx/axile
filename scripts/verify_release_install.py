@@ -24,14 +24,14 @@ def runtime_config(runtime: PurePath) -> str:
 def main() -> None:
     """断言 wheel 内容和运行能力与构建源码一致。"""
     import axile
-    from axile.server._native import _core, _simulation
+    from axile.server._native import _core, _trading
 
     repository = Path(__file__).resolve().parents[1]
     expected = tomllib.loads((repository / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
     package = Path(axile.__file__).resolve().parent
     assert not package.is_relative_to(repository), f"必须从隔离环境导入 wheel: {package}"
     assert version("axile") == expected
-    ledger = _simulation.AccountLedger()
+    ledger = _trading.AccountLedger()
     header = (1000, 900, None, "USD", ("", 0), "live", "{}")
     assert ledger.install_assets((header, []), False, (None, None), [], None, (None, "day", {}, 0))
     key = ("A", "1")
@@ -43,7 +43,7 @@ def main() -> None:
     assert ledger.position_quantities("A")[0] == 1
     quote = (10, (102, 1, None), False, True, True)
     assert ledger.estimate_ctp(ledger.revision, "day", 1, {"A": quote})[0][0] == 1020
-    wallet = _simulation.AccountLedger()
+    wallet = _trading.AccountLedger()
     funds = (1000, 900, ("", 0), "{}")
     detail = (("A", False, -2, 100, "USDC"), 0, None, -200, "{}")
     assert wallet.wallet_snapshot(
@@ -58,7 +58,7 @@ def main() -> None:
     )
     commands, _, _, _, _ = wallet.advance("run", 0.0, 0)
     assert commands[0].kind == "plan" and commands[0].candidates[0][0] == "A"
-    assert callable(_simulation.settle_follow) and callable(_simulation.mark_contracts)
+    assert callable(_trading.settle_follow) and callable(_trading.mark_contracts)
     assert callable(_core.ExecutionReplayWriter.append_bytes)
     assert callable(_core.transfer_data)
     assert _core.TRANSFER_PACKAGE_VERSION == 1

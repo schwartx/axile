@@ -17,7 +17,7 @@ from axile.executor.instrument_catalog_records import InstrumentRecord
 from axile.executor.models.unified_account_assets import Position, PositionDirection, UnifiedAccountAssets
 from axile.executor.position_attributes import native_number
 from axile.executor.trading_calendar import TradingCalendar
-from axile.server._native._simulation import Turnover
+from axile.server._native._trading import Turnover
 
 _LONG = PositionDirection.LONG.value
 _SHORT = PositionDirection.SHORT.value

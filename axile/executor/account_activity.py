@@ -11,7 +11,7 @@ from axile.executor.ledger_codec import decode_order, decode_trade, order_row, t
 from axile.executor.models.unified_order import TradeRecord, UnifiedOrder
 
 if TYPE_CHECKING:
-    from axile.server._native._simulation import AccountLedger
+    from axile.server._native._trading import AccountLedger
 
 
 class ActivityAdapter:
