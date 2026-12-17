@@ -1,4 +1,4 @@
-"""在一次性子进程中执行组合试跑与信号数据函数。"""
+"""账户组合计算、独立组合试跑与信号数据函数。"""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from multiprocessing import get_context
 from multiprocessing.connection import Connection
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 from axile.channels.market_data import MarketDataUnavailable
 from axile.channels.simulation import SimulationAccount
@@ -22,6 +22,10 @@ from axile.server.portfolio_function import (
     _normalize_target,
     calculate_portfolio_target,
 )
+
+if TYPE_CHECKING:
+    from axile.executor.ctp.ctp_execute import CTPExecutor
+    from axile.server.account_runtime.runtime import AccountRuntime
 
 PORTFOLIO_FUNCTION_TIMEOUT_SECONDS = 30.0
 """单次组合函数允许占用的最大墙钟时间."""
@@ -268,7 +272,63 @@ def run_portfolio_child(
         process.close()
 
 
+async def calculate_portfolio(
+    runtime: AccountRuntime, account, code, *, execution_id=None, leverage_overrides=None, trial=False, output=None
+):
+    """复用同一轮的起始资产，离线试跑只提供独立行情。"""
+    from axile.server.account_runtime.runtime import bounded
+    from axile.server.execution.execution_algorithms import resolve_account_leverages
+    from axile.server.native_store import native_call
+
+    long, short = resolve_account_leverages(account)
+    overrides = leverage_overrides or {}
+    settings = ContextSettings(
+        long_leverage=overrides.get("long_leverage", long),
+        short_leverage=overrides.get("short_leverage", short),
+        weight_precision=account.weight_precision,
+    )
+    if not execution_id and not runtime.ready:
+        from axile.channels import get_channel
+        from axile.server.connection_state import AccountConnectionUnavailable
+        from axile.server.market_data import read_market_data
+
+        if not trial or get_channel(str(account.trade_channel)).configure_market_data is None:
+            raise AccountConnectionUnavailable("账户当前未就绪，无法读取组合资产")
+
+        return await native_call(
+            calculate_market_portfolio,
+            code,
+            settings,
+            lambda symbols, timeout: read_market_data(
+                str(account.trade_channel), account.account_config, symbols, timeout=timeout
+            ),
+            output=output,
+        )
+
+    def run():
+        with runtime.prepared(account, execution_id, trigger_source="portfolio_calculation") as executor:
+            ctp = cast("CTPExecutor", executor) if str(account.trade_channel) == "ctp" else None
+            reference = ctp.get_valuation_quote if ctp is not None and not execution_id else None
+            context = Context(
+                cast(PortfolioExecutor, executor),
+                settings=settings,
+                reference_quote_reader=reference,
+                use_reference_quotes=reference is not None and not trial,
+                session_closed_symbol=ctp.closed_portfolio_symbol if ctp is not None and execution_id else None,
+            )
+            if execution_id:
+                _ = context.account
+            with capture_python_output(output):
+                target = calculate_portfolio_target(code, context)
+            target.closed_symbols = sorted(context.closed_symbols)
+            target.reference_quotes = context.reference_quotes
+            return target
+
+    return await bounded(run, seconds=PORTFOLIO_FUNCTION_TIMEOUT_SECONDS)
+
+
 __all__ = [
+    "calculate_portfolio",
     "PORTFOLIO_FUNCTION_IPC_GRACE_SECONDS",
     "PORTFOLIO_FUNCTION_TIMEOUT_SECONDS",
     "calculate_market_portfolio",

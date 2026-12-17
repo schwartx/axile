@@ -15,10 +15,10 @@ from axile.server.account_runtime.catalog import wire
 from axile.server.account_runtime.execution import accept, terminate
 from axile.server.account_runtime.runtime import AccountRuntime
 from axile.server.account_runtime.state import encode, orders_message
-from axile.server.account_runtime.trading import calculate_portfolio
 from axile.server.account_runtime.transport import Busy
 from axile.server.db.models.account_order import OrderCancelRequest
 from axile.server.native_store import native_call, native_operation
+from axile.server.portfolio_runner import calculate_portfolio
 
 
 class AccountService(AccountServiceServicer):

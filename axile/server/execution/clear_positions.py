@@ -1,127 +1,48 @@
 """清仓执行场景."""
 
-from typing import Any
-
-import loguru
-
 from axile.common.serialization import to_payload
-from axile.domain.execution import ExecutionKind
-from axile.executor.algorithms.exceptions import execution_error_message
-from axile.executor.termination import ExecutionTerminated
-from axile.server.account_runtime.trading import execute
-from axile.server.core.log_config import execution_log_context
+from axile.server.account_runtime.execution import PreparedTrade
 from axile.server.db.models.account import AccountContext
-from axile.server.error_details import exception_details
 from axile.server.execution.execution_algorithms import resolve_empty_positions_algorithm
 from axile.server.execution.input_persistence import sanitize_execution_input
 from axile.server.execution.notification_assets import load_notification_snapshot
 from axile.server.execution.notification_data import requires_notification_data
-from axile.server.execution.records import append_error_execute_record, append_execute_record_from_output
 from axile.server.execution.recovery import pending_recovery
-from axile.server.utils import trade_channel_check
 
 
-async def _run_clear_positions(
-    runtime,
-    account: AccountContext,
-    execution_id: str,
-    algorithm: dict[str, object] | None = None,
-) -> dict[str, Any]:
-    """
-    执行队列已认领的清仓任务，并持久化执行记录.
+async def prepare_clear_positions(account: AccountContext, algorithm: dict[str, object] | None = None) -> PreparedTrade:
+    """解析清仓算法、通知和恢复参数。"""
+    notification_snapshot = await load_notification_snapshot(account)
+    resolved_algorithm = resolve_empty_positions_algorithm(account, algorithm)
+    empty_kwargs = {
+        "trade_rules": account.trade_rules,
+        "futures_close_policy": to_payload(account.futures_close_policy),
+        "algorithm": resolved_algorithm,
+        "feishu_key": account.feishu_key if account.feishu_key else None,
+        "execution_notification_code": account.execution_notification_code,
+        "feishu_account": {
+            "id": account.id,
+            "name": account.name,
+            "market": account.market,
+            "trade_channel": str(account.trade_channel),
+            "brokerage": account.brokerage,
+            "remark": account.remark,
+            "portfolio_id": account.portfolio_id,
+            "weight_precision": account.weight_precision,
+            "long_leverage": account.long_leverage,
+            "short_leverage": account.short_leverage,
+        },
+        **await pending_recovery(account),
+    }
+    if requires_notification_data(account.execution_notification_code):
+        empty_kwargs["execution_notification_code"] = None
+        empty_kwargs["server_notification"] = True
+    execution_input = sanitize_execution_input(empty_kwargs)
 
-    Parameters
-    ----------
-    account : Account
-        待清仓的账户对象。
-    execution_id : str
-        当前队列任务的 execution 标识。
-    algorithm : dict[str, object] | None, optional
-        显式指定的清仓算法配置；为空时使用账户级默认配置。
-
-    Returns
-    -------
-    dict[str, Any]
-        本次清仓对应的执行记录。
-    """
-    logger = loguru.logger
-    with logger.contextualize(
-        **execution_log_context(
-            account_id=account.id,
-            account_name=account.name,
-            channel=account.trade_channel,
-            execution_id=execution_id,
-        )
-    ):
-        logger.info("清除持仓")
-        await trade_channel_check(account, execution_id=execution_id)
-        notification_snapshot = await load_notification_snapshot(account)
-        resolved_algorithm = resolve_empty_positions_algorithm(account, algorithm)
-        empty_kwargs = {
-            "trade_rules": account.trade_rules,
-            "futures_close_policy": to_payload(account.futures_close_policy),
-            "algorithm": resolved_algorithm,
-            "feishu_key": account.feishu_key if account.feishu_key else None,
-            "execution_notification_code": account.execution_notification_code,
-            "feishu_account": {
-                "id": account.id,
-                "name": account.name,
-                "market": account.market,
-                "trade_channel": str(account.trade_channel),
-                "brokerage": account.brokerage,
-                "remark": account.remark,
-                "portfolio_id": account.portfolio_id,
-                "weight_precision": account.weight_precision,
-                "long_leverage": account.long_leverage,
-                "short_leverage": account.short_leverage,
-            },
-            **await pending_recovery(account),
-        }
-        if execution_id and requires_notification_data(account.execution_notification_code):
-            empty_kwargs["execution_notification_code"] = None
-            empty_kwargs["server_notification"] = True
-        execution_input = sanitize_execution_input(empty_kwargs)
-        if execution_id:
-            from axile.server.account_runtime.execution import begin
-
-            await begin(runtime, execution_id)
-        try:
-            output, _ = await execute(
-                runtime,
-                account,
-                execution_id=execution_id,
-                frozen=execution_input,
-                notification=notification_snapshot,
-                data=empty_kwargs,
-                trigger_source="empty_positions",
-                clear=True,
-            )
-            record = await append_execute_record_from_output(
-                account=account,
-                raw_input={},
-                output=output,
-                execution_id=execution_id,
-                execution_kind=ExecutionKind.CLEAR_POSITIONS,
-            )
-            logger.info(
-                f"名称={account.name} | 渠道={account.trade_channel} | 清仓完成 | "
-                f"execution_id={execution_id} | record_id={record['record_id']} | success={record['is_success']}"
-            )
-            return record
-        except ExecutionTerminated:
-            logger.warning(
-                f"名称={account.name} | 渠道={account.trade_channel} | 清仓被终止 | "
-                f"execution_id={execution_id} | trigger=empty_positions"
-            )
-            raise
-        except Exception as exc:
-            msg = execution_error_message(exc, "清仓执行")
-            await append_error_execute_record(
-                account_id=account.id,
-                msg=msg,
-                raw_result=exception_details(exc),
-                execution_id=execution_id,
-                error=exc,
-            )
-            logger.opt(exception=exc).error("{}", msg)
-            raise ValueError(execution_error_message(exc, "清仓执行")) from exc
+    return PreparedTrade(
+        account,
+        execution_input,
+        notification_snapshot,
+        str(resolved_algorithm.get("method", "SINGLE-MAKER")),
+        clear_options=empty_kwargs,
+    )

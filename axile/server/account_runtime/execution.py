@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+from dataclasses import dataclass, field
+from typing import Any
 from uuid import uuid4
 
 from loguru import logger
@@ -13,6 +15,8 @@ from axile.channels.gm_sessions import GMSessionSettings
 from axile.common.serialization import from_payload, to_payload
 from axile.domain.execution import ExecutionKind, ExecutionTerminateMode
 from axile.domain.execution import ExecutionTaskStatus as Status
+from axile.executor.algorithms.exceptions import execution_error_message
+from axile.executor.session_closed import session_closed_scope
 from axile.executor.termination import (
     TERMINATION_TRIGGER_TIMEOUT,
     ExecutionSignal,
@@ -20,19 +24,34 @@ from axile.executor.termination import (
     ExecutionTerminationController,
 )
 from axile.server._native import _core
-from axile.server._native._trading import record_conclusion
+from axile.server._native._trading import StandardInput, record_conclusion
 from axile.server.account_runtime import account_pb2 as pb
-from axile.server.account_runtime.runtime import AccountRuntime
-from axile.server.account_runtime.state import encode
+from axile.server.account_runtime.replay import begin_replay_execution, end_replay_execution
+from axile.server.account_runtime.runtime import AccountRuntime, bounded
 from axile.server.account_runtime.transport import Busy
+from axile.server.channel_capabilities import missing_packages
 from axile.server.connection_state import AccountConnectionUnavailable
+from axile.server.core.log_config import execution_log_context
 from axile.server.db.models import now_str
+from axile.server.db.models.account import AccountContext
 from axile.server.error_details import exception_details
 from axile.server.execution import receipts, supplements
 from axile.server.execution.execution_algorithms import resolve_execution_algorithm_name
-from axile.server.execution.records import append_error_execute_record, append_terminated_execute_record
+from axile.server.execution.input_persistence import (
+    persist_post_execute_assets_sync,
+    persist_pre_execute_input_sync,
+    sanitize_execution_input,
+)
+from axile.server.execution.records import (
+    append_error_execute_record,
+    append_execute_record_from_output,
+    append_success_execute_record,
+    append_terminated_execute_record,
+    stage_execute_result_sync,
+)
 from axile.server.native_store import native_operation
 from axile.server.repositories import get_account_snapshot
+from axile.server.target_weight_snapshots import append_target_weight_snapshot
 
 
 class CancelledBeforeStart(Exception):
@@ -90,44 +109,6 @@ async def recover_executions_on_startup():
 
 def _kind(request):
     return ExecutionKind.CLEAR_POSITIONS if isinstance(request, pb.ClearPositionsRequest) else ExecutionKind.REBALANCE
-
-
-def _algorithm(account, request):
-    kind = _kind(request)
-    trigger_source = request.trigger_source if kind == ExecutionKind.REBALANCE else "empty_positions"
-    payload = (
-        json.loads(request.algorithm_json) if kind == ExecutionKind.CLEAR_POSITIONS and request.algorithm_json else {}
-    )
-    if str(account.trade_channel) == "gm" and kind == ExecutionKind.REBALANCE:
-        from axile.channels.gm_sessions import (
-            AUCTION_PHASES,
-            SHANGHAI,
-            check_gm_operation,
-            gm_phase,
-            gm_session_context,
-        )
-        from axile.executor.algorithms.utils.clock import clock_now
-
-        sessions = GMSessionSettings.from_channel_options(account.channel_options) or GMSessionSettings()
-        now = clock_now(tz=SHANGHAI)
-        context = json.loads(request.session_json) if request.session_json else None
-        phase = gm_phase(now)
-        if (
-            context is not None
-            or trigger_source == "scheduler"
-            or (phase in AUCTION_PHASES and getattr(sessions, phase).enabled)
-        ):
-            context = context or gm_session_context(to_payload(sessions), now)
-            check_gm_operation(now, context=context)
-            request.session_json = encode(context)
-    algorithm = resolve_execution_algorithm_name(
-        account,
-        kind,
-        algorithm_override=payload if kind == ExecutionKind.CLEAR_POSITIONS and payload else None,
-    )
-    if kind == ExecutionKind.REBALANCE and (account.algorithm_schedule or account.product_algorithms):
-        algorithm = None  # 等待阶段尚未选定，不能把默认算法显示成实际算法。
-    return algorithm
 
 
 def _cancel_record(row, reason, mode, now):
@@ -201,7 +182,13 @@ async def _save_acceptance(runtime, request, queued, merge):
     if merge:
         data["merged_id"] = request.execution_id
     else:
-        data["algorithm"] = _algorithm(account, request)
+        if clear:
+            override = json.loads(request.algorithm_json) if request.algorithm_json else None
+            data["algorithm"] = resolve_execution_algorithm_name(account, ExecutionKind.CLEAR_POSITIONS, override)
+        else:
+            from axile.server.execution.rebalance import admission_algorithm
+
+            data["algorithm"] = admission_algorithm(account, request)
         if queued:
             data["replacement"] = _cancel_record(queued, "superseded_by_clear", ExecutionTerminateMode.GRACEFUL, now)
     return await native_operation("execution_accepted", data)
@@ -229,42 +216,44 @@ async def accept(runtime: AccountRuntime, request):
                 else pb.ExecutionAccepted.COALESCED,
             )
         await runtime.current()
-        try:
-            return await _admit(runtime, request)
-        except _core.NativeError as exc:
-            if exc.args[:1] == ("SUPPLEMENT_NOT_RUNNABLE",):
-                return pb.ExecutionAccepted(outcome=pb.ExecutionAccepted.EXPIRED)
-            raise
-
-
-async def _admit(runtime, request):
-    clear = ExecutionKind.CLEAR_POSITIONS
-    kind = _kind(request)
-    current = runtime.command
-    started = current and runtime.state.progress.status in ("RUNNING", "TERMINATING")
-    if started and (kind == clear or _kind(current) == clear):
-        return pb.ExecutionAccepted(outcome=pb.ExecutionAccepted.BUSY)
-    while True:
-        waiting = runtime.pending or (current if not started else None)
-        queued = await receipts.receipt(waiting.execution_id) if waiting else None
-        if queued and queued.status != Status.QUEUED:
-            if waiting is runtime.pending:
-                runtime.pending = None
-                continue
-            queued = None
-        if queued and queued.kind == clear and kind != clear:
+        clear = ExecutionKind.CLEAR_POSITIONS
+        kind = _kind(request)
+        current = runtime.command
+        started = current and runtime.state.progress.status in ("RUNNING", "TERMINATING")
+        if started and (kind == clear or _kind(current) == clear):
             return pb.ExecutionAccepted(outcome=pb.ExecutionAccepted.BUSY)
-        merge = queued is not None and queued.kind == kind
-        if await _save_acceptance(runtime, request, queued, merge):
-            break
-        # 仅补发任务可能在受理事务前被主进程撤销，重新核实后决定。
-    if merge and queued is not None:
-        return pb.ExecutionAccepted(execution_id=queued.execution_id, outcome=pb.ExecutionAccepted.COALESCED)
-    if runtime.execution:
-        runtime.pending = request
-    else:
-        _launch(runtime, request)
-    return pb.ExecutionAccepted(execution_id=request.execution_id)
+        while True:
+            waiting = runtime.pending or (current if not started else None)
+            queued = await _waiting(runtime, waiting)
+            if queued and queued.kind == clear and kind != clear:
+                return pb.ExecutionAccepted(outcome=pb.ExecutionAccepted.BUSY)
+            merge = queued is not None and queued.kind == kind
+            try:
+                if await _save_acceptance(runtime, request, queued, merge):
+                    break
+            except _core.NativeError as exc:
+                if exc.args[:1] == ("SUPPLEMENT_NOT_RUNNABLE",):
+                    return pb.ExecutionAccepted(outcome=pb.ExecutionAccepted.EXPIRED)
+                raise
+            # 仅补发任务可能在受理事务前被主进程撤销，重新核实后决定。
+        if merge and queued is not None:
+            return pb.ExecutionAccepted(execution_id=queued.execution_id, outcome=pb.ExecutionAccepted.COALESCED)
+        if runtime.execution:
+            runtime.pending = request
+        else:
+            _launch(runtime, request)
+        return pb.ExecutionAccepted(execution_id=request.execution_id)
+
+
+async def _waiting(runtime, waiting):
+    if waiting is None:
+        return None
+    queued = await receipts.receipt(waiting.execution_id)
+    if queued and queued.status == Status.QUEUED:
+        return queued
+    if waiting is runtime.pending:
+        runtime.pending = None
+    return None
 
 
 async def begin(runtime, execution_id, *, algorithm=None):
@@ -296,8 +285,112 @@ async def begin(runtime, execution_id, *, algorithm=None):
         runtime.state.changed.set()
 
 
+@dataclass(slots=True)
+class PreparedTrade:
+    """仅在账户进程内传递。原始输入用于记录，冻结输入用于回放。"""
+
+    account: AccountContext
+    frozen: dict[str, object]
+    notification: dict[str, Any] | None
+    algorithm: str
+    standard: StandardInput | None = None
+    clear_options: dict[str, Any] = field(default_factory=dict)
+    record_input: dict[str, Any] = field(default_factory=dict)
+    target_snapshot: dict[str, Any] | None = None
+
+
+def _trade_sync(runtime, request, prepared: PreparedTrade):
+    execution_id = request.execution_id
+    clear = prepared.standard is None
+    trigger_source = "empty_positions" if clear else request.trigger_source
+    with runtime.prepared(
+        prepared.account,
+        execution_id,
+        algorithm=prepared.algorithm,
+        trigger_source=trigger_source,
+        termination_controller=runtime.controller,
+    ) as executor:
+        standard = prepared.standard
+        normalized = {}
+        if standard is not None:
+            standard = executor._normalize_standard_input(standard)
+            standard = executor._normalize_connected_standard_input(standard)
+            normalized = sanitize_execution_input(standard.to_dict())
+            if not standard.last_target:
+                normalized.pop("last_target", None)
+        runtime.state.report(execution_id, "snapshot")
+        assets = to_payload(executor.initial_account_assets(standard), mode="json")
+        symbols = (
+            tuple(row["symbol"] for row in assets["positions"]) if standard is None else tuple(standard.curr_target)
+        )
+        begin_replay_execution(runtime, execution_id, symbols)
+        identity = {"account_id": prepared.account.id, "execution_id": execution_id}
+        reason = "failed"
+        try:
+            persist_pre_execute_input_sync(
+                **identity, payload={**prepared.frozen, **normalized}, before_account_assets=assets
+            )
+            options: dict[str, Any] = {"cleanup": False, "retain_runtime": True}
+            if prepared.notification:
+                options["notification_snapshot"] = prepared.notification
+            if standard is None:
+                output = executor.empty_positions(**options, **prepared.clear_options)
+                fields = {}
+            else:
+                fields = {
+                    name: getattr(standard, name)
+                    for name in ("curr_target", "symbol_algorithms", "trade_rules", "forbidden_symbols", "risk_symbols")
+                }
+                output = executor.execute(standard, **options)
+            result = to_payload(output, mode="json", exclude={"inputs"})
+            reason = str(output.status)
+            if session_closed_scope(result) != "all":
+                runtime.state.report(execution_id, "settling")
+            persist_post_execute_assets_sync(**identity, payload=result)
+            stage_execute_result_sync(**identity, result=result)
+            return output, fields
+        except ExecutionTerminated as exc:
+            reason = "terminated"
+            if exc.raw_result is not None:
+                stage_execute_result_sync(**identity, result={**exc.raw_result, "outcome": reason})
+            raise
+        finally:
+            end_replay_execution(runtime, reason)
+
+
+async def _record_failure(runtime, key, prepared, action, exc):
+    from axile.server.execution.rebalance import PortfolioCalculationError
+
+    try:
+        row = await receipts.receipt(key)
+        if row is None or row.status in (Status.QUEUED, Status.RUNNING, Status.TERMINATING):
+            original = (
+                exc.__cause__
+                if isinstance(exc, PortfolioCalculationError) and isinstance(exc.__cause__, Exception)
+                else exc
+            )
+            msg = execution_error_message(exc, action + "执行") if prepared else str(exc)
+            logger.opt(exception=exc).error("账户 {} 执行 {} 失败 {}", runtime.account_id, key, msg)
+            await append_error_execute_record(
+                account_id=runtime.account_id,
+                raw_input=prepared.record_input if prepared else None,
+                msg=msg,
+                execution_id=key,
+                raw_result=exception_details(original),
+                error=original,
+            )
+    except Exception:
+        runtime.retired = True
+        logger.exception("执行事务未能收尾 execution_id={}", key)
+
+
 async def _run(runtime, request):
+    from axile.server.execution import clear_positions, rebalance
+
     key = request.execution_id
+    prepared = None
+    clear = isinstance(request, pb.ClearPositionsRequest)
+    action = "清仓" if clear else "调仓"
     try:
         await asyncio.wait_for(runtime.quota.wait_ready(), 10)
         await runtime.connect()
@@ -312,58 +405,82 @@ async def _run(runtime, request):
                 return
             runtime.controller = ExecutionTerminationController(ExecutionSignal())
             try:
-                await _execute(runtime, request, row, account)
+                with logger.contextualize(
+                    **execution_log_context(
+                        account_id=runtime.account_id,
+                        account_name=account.name,
+                        channel=account.trade_channel,
+                        execution_id=key,
+                    )
+                ):
+                    logger.info("{}开始", action)
+                    if missing_packages(account.trade_channel):
+                        raise ValueError(f"请先安装 {str(account.trade_channel).upper()} 对应的依赖")
+                    if clear:
+                        prepared = await clear_positions.prepare_clear_positions(
+                            account, json.loads(request.algorithm_json) if request.algorithm_json else None
+                        )
+                    else:
+                        prepared = await rebalance.prepare_rebalance(runtime, account, request)
+                    await begin(runtime, key, algorithm=prepared.algorithm)
+                    if prepared.target_snapshot:
+                        await append_target_weight_snapshot(**prepared.target_snapshot)
+                    if prepared.standard is not None:
+                        closed = await rebalance.closed_session_result(prepared.account, prepared.standard)
+                        if closed is not None:
+                            result, asset_id = closed
+                            await append_success_execute_record(
+                                prepared.account,
+                                prepared.frozen,
+                                result,
+                                key,
+                                execution_kind=row.kind,
+                                asset_snapshot_id=asset_id,
+                            )
+                            return
+                    timeout = prepared.record_input.get("execution_timeout")
+                    output, fields = await bounded(
+                        _trade_sync,
+                        runtime,
+                        request,
+                        prepared,
+                        seconds=timeout + 60 if timeout and timeout > 0 else 600,
+                    )
+                    record = await append_execute_record_from_output(
+                        account=prepared.account,
+                        raw_input={**prepared.record_input, **fields},
+                        output=output,
+                        execution_id=key,
+                        execution_kind=row.kind,
+                    )
+                    logger.info("{}完成 record_id={} success={}", action, record["record_id"], record["is_success"])
+            except CancelledBeforeStart:
+                return
+            except ExecutionTerminated as exc:
+                await _record_termination(row, exc)
             finally:
                 if runtime.executor is not None:
                     if runtime.executor.get_control_session() is not None:
                         await asyncio.to_thread(runtime._finish)
                     runtime.executor.ledger.end_execution()
     except Exception as exc:
-        try:
-            row = await receipts.receipt(key)
-            if row is None or row.status in (Status.QUEUED, Status.RUNNING, Status.TERMINATING):
-                await append_error_execute_record(
-                    account_id=runtime.account_id,
-                    msg=str(exc),
-                    execution_id=key,
-                    raw_result=exception_details(exc),
-                    error=exc,
-                )
-        except Exception:
-            runtime.retired = True
-            logger.exception("执行事务未能收尾 execution_id={}", key)
+        await _record_failure(runtime, key, prepared, action, exc)
     finally:
-        async with runtime.admission:
-            if runtime.termination_timer:
-                runtime.termination_timer.cancel()
-                runtime.termination_timer = None
-            runtime.controller = None
-            runtime.command = runtime.execution = None
-            runtime.state.finish(key)
-            if runtime.pending and not runtime.retired and not runtime.closing:
-                pending, runtime.pending = runtime.pending, None
-                _launch(runtime, pending)
+        await _release(runtime, key)
 
 
-async def _execute(runtime, request, row, account):
-    from axile.server.execution import clear_positions, rebalance
-
-    try:
-        if row.kind == ExecutionKind.CLEAR_POSITIONS:
-            await clear_positions._run_clear_positions(
-                runtime,
-                account,
-                execution_id=row.execution_id,
-                algorithm=json.loads(request.algorithm_json) if request.algorithm_json else None,
-            )
-        else:
-            await rebalance._run_account_rebalance(
-                runtime, runtime.account_id, execution_id=row.execution_id, trigger_source=request.trigger_source
-            )
-    except CancelledBeforeStart:
-        return
-    except ExecutionTerminated as exc:
-        await _record_termination(row, exc)
+async def _release(runtime, key):
+    """在同一把准入锁内清理本次执行并启动等待命令。"""
+    async with runtime.admission:
+        if runtime.termination_timer:
+            runtime.termination_timer.cancel()
+            runtime.termination_timer = None
+        runtime.controller = None
+        runtime.command = runtime.execution = None
+        runtime.state.finish(key)
+        if runtime.pending and not runtime.retired and not runtime.closing:
+            pending, runtime.pending = runtime.pending, None
+            _launch(runtime, pending)
 
 
 async def terminate(runtime: AccountRuntime, request):

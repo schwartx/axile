@@ -1,34 +1,34 @@
-"""
-编排调仓 execution 的输入解析与入口流程.
+"""准备调仓目标、算法与执行输入。"""
 
-该模块准备调仓输入、调用账户执行器并归档结果。
-"""
-
+import json
 import re
-from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, cast
 
 import loguru
 
-from axile.channels.gm_sessions import SHANGHAI, gm_session_context
+from axile.channels.gm_sessions import (
+    AUCTION_PHASES,
+    SHANGHAI,
+    GMSessionSettings,
+    check_gm_operation,
+    gm_phase,
+    gm_session_context,
+)
 from axile.common.gm_symbols import normalize_gm_standard_input
 from axile.common.serialization import from_payload, to_payload
 from axile.common.trade_channel import TradeChannel
 from axile.domain.execution import ExecutionKind
-from axile.executor.algorithms.exceptions import execution_error_message
 from axile.executor.algorithms.utils.clock import clock_now
 from axile.executor.ctp_product_sessions import decide_ctp_product_session, get_ctp_product_sessions
 from axile.executor.models.portfolio_target import PortfolioTarget, TargetMode, normalize_target_weights
 from axile.executor.session_closed import COMMON_SESSION_CLOSED
-from axile.executor.termination import ExecutionTerminated
 from axile.server._native._trading import StandardInput
-from axile.server.account_runtime.trading import calculate_portfolio, execute
+from axile.server.account_runtime.execution import PreparedTrade
+from axile.server.account_runtime.state import encode
 from axile.server.business_facts.assets import latest_asset_snapshot
-from axile.server.core.log_config import execution_log_context
 from axile.server.db.models import Portfolio
-from axile.server.db.models.account import AccountContext, AccountSnapshot
-from axile.server.error_details import exception_details
+from axile.server.db.models.account import AccountContext
 from axile.server.execution.execution_algorithms import (
     resolve_account_leverages,
     resolve_execution_algorithm_name,
@@ -37,164 +37,54 @@ from axile.server.execution.execution_algorithms import (
 from axile.server.execution.input_persistence import sanitize_execution_input
 from axile.server.execution.notification_assets import load_notification_snapshot
 from axile.server.execution.notification_data import requires_notification_data
-from axile.server.execution.records import (
-    append_error_execute_record,
-    append_execute_record_from_output,
-    append_success_execute_record,
-)
 from axile.server.execution.recovery import pending_recovery
 from axile.server.futures_products import PRODUCTS
 from axile.server.native_store import native_operation
-from axile.server.repositories import get_account_snapshot
-from axile.server.target_weight_snapshots import append_target_weight_snapshot, get_execution_target_snapshot
-from axile.server.utils import trade_channel_check
+from axile.server.portfolio_runner import calculate_portfolio
+from axile.server.target_weight_snapshots import get_execution_target_snapshot
 
 
-@dataclass(frozen=True)
-class _ResolvedRebalanceRequest:
-    """承载调仓准备阶段解析出的目标权重."""
-
-    portfolio_id: int
-    curr_target: dict[str, float]
-    target_mode: TargetMode = "weight"
-    closed_symbols: list[str] | None = None
-
-
-async def _load_bound_portfolio(
-    account: AccountContext,
-    account_id: int,
-    execution_id: str | None,
-) -> Portfolio:
-    """
-    加载账户当前绑定的最新组合，必要时先落库错误记录.
-
-    Parameters
-    ----------
-    account : Account
-        当前待执行的账户对象。
-    account_id : int
-        账户 ID。
-    execution_id : str | None
-        当前 execution 标识；用于关联错误记录。
-
-    Returns
-    -------
-    Portfolio
-        已解析出的组合对象。
-
-    Raises
-    ------
-    ValueError
-        当账户未绑定组合或绑定记录已失效时抛出。
-    """
-    context = await native_operation("portfolio_operation", {"op": "bound_context", "account_id": account_id})
-    curr_portfolio_id = context["portfolio_id"]
-    if curr_portfolio_id is None:
-        msg = "无法调仓，该账户未绑定组合"
-        error = ValueError(msg)
-        await append_error_execute_record(account_id=account.id, msg=msg, execution_id=execution_id, error=error)
-        raise error
-
-    portfolio = context["portfolio"]
-
-    if portfolio is None:
-        msg = f"无法调仓，该账户绑定的组合不存在, 组合id: {curr_portfolio_id}"
-        error = ValueError(msg)
-        await append_error_execute_record(
-            account_id=account.id,
-            msg=msg,
-            execution_id=execution_id,
-            error=error,
-        )
-        raise error
-
-    return from_payload(Portfolio, portfolio)
+def admission_algorithm(account, request) -> str | None:
+    """受理时检查交易时段，动态算法等到实际执行时选择。"""
+    if str(account.trade_channel) == "gm":
+        sessions = GMSessionSettings.from_channel_options(account.channel_options) or GMSessionSettings()
+        now = clock_now(tz=SHANGHAI)
+        context = json.loads(request.session_json) if request.session_json else None
+        phase = gm_phase(now)
+        if (
+            context is not None
+            or request.trigger_source == "scheduler"
+            or (phase in AUCTION_PHASES and getattr(sessions, phase).enabled)
+        ):
+            context = context or gm_session_context(to_payload(sessions), now)
+            check_gm_operation(now, context=context)
+            request.session_json = encode(context)
+    if account.algorithm_schedule or account.product_algorithms:
+        return None
+    return resolve_execution_algorithm_name(account, ExecutionKind.REBALANCE)
 
 
-async def _execute_portfolio_function(
-    runtime,
-    account: AccountContext,
-    portfolio: Portfolio,
-    execution_id: str | None,
-    logger: "loguru.Logger",
-) -> PortfolioTarget:
-    """
-    执行账户绑定的组合函数并返回目标权重.
-
-    Parameters
-    ----------
-    account : Account
-        当前待执行的账户对象。
-    portfolio : Portfolio
-        账户当前绑定的组合。
-    execution_id : str | None
-        当前 execution 标识；用于关联错误记录。
-    logger : loguru.Logger
-        当前执行使用的日志对象。
-
-    Returns
-    -------
-    dict[str, float]
-        用户函数计算出的目标权重。
-
-    Raises
-    ------
-    ValueError
-        当自定义脚本执行失败时抛出。
-
-    """
+async def _portfolio_target(runtime, account, execution_id):
+    context = await native_operation("portfolio_operation", {"op": "bound_context", "account_id": account.id})
+    portfolio_id = context["portfolio_id"]
+    if portfolio_id is None:
+        raise ValueError("无法调仓，该账户未绑定组合")
+    if context["portfolio"] is None:
+        raise ValueError(f"无法调仓，该账户绑定的组合不存在, 组合id: {portfolio_id}")
+    portfolio = from_payload(Portfolio, context["portfolio"])
     try:
-        return PortfolioTarget.from_result(
-            await calculate_portfolio(
-                runtime,
-                account,
-                portfolio.custom_calc_py_code,
-                execution_id=execution_id,
-            )
+        target = PortfolioTarget.from_result(
+            await calculate_portfolio(runtime, account, portfolio.custom_calc_py_code, execution_id=execution_id)
         )
-    except Exception as e:
-        # 脚本错误行号对用户有定位价值；异常原文属于技术证据，只进 technical_detail 与日志。
-        line = getattr(e, "error_line", None)
+    except Exception as exc:
+        line = getattr(exc, "error_line", None)
         where = f"（第 {line} 行）" if isinstance(line, int) else ""
-        msg = f"自定义组合脚本执行失败{where}，具体原因见执行证据"
-        await append_error_execute_record(
-            account_id=account.id,
-            msg=msg,
-            execution_id=execution_id,
-            raw_result=exception_details(e),
-            error=e,
-        )
-        raise ValueError(msg) from e
+        raise PortfolioCalculationError(f"自定义组合脚本执行失败{where}，具体原因见执行证据") from exc
+    return portfolio.id, target
 
 
-async def _load_rebalance_account(
-    account_id: int,
-    logger: "loguru.Logger",
-) -> AccountSnapshot:
-    """读取不持有数据库会话的独立执行快照。"""
-    account = await get_account_snapshot(account_id)
-    if account is None:
-        msg = f"无法执行任务 账户id: {account_id} 不存在"
-        logger.error("{}", msg)
-        raise ValueError(msg)
-    return account
-
-
-async def _resolve_rebalance_request(
-    runtime,
-    account: AccountContext,
-    execution_id: str | None,
-    logger: "loguru.Logger",
-) -> _ResolvedRebalanceRequest:
-    """解析本次调仓实际要执行的目标权重."""
-    portfolio = await _load_bound_portfolio(account, cast("int", account.id), execution_id)
-    curr_target = await _execute_portfolio_function(runtime, account, portfolio, execution_id, logger)
-    return _ResolvedRebalanceRequest(
-        portfolio_id=cast("int", portfolio.id),
-        curr_target=curr_target.targets,
-        target_mode=curr_target.mode,
-        closed_symbols=curr_target.closed_symbols or None,
-    )
+class PortfolioCalculationError(ValueError):
+    """用户看到脚本行号，原始异常保留在执行证据中。"""
 
 
 def _normalize_rebalance_target(
@@ -314,82 +204,6 @@ def _build_rebalance_standard_input(
     return standard_input
 
 
-async def _run_account_rebalance(
-    runtime,
-    account_id: int,
-    execution_id: str,
-    trigger_source: str = "scheduler",
-    logger: "loguru.Logger | None" = None,
-) -> dict[str, Any]:
-    """
-    加载账户并执行队列已认领的调仓任务.
-
-    Parameters
-    ----------
-    account_id : int
-        目标账户 ID。
-    execution_id : str
-        当前队列任务的 execution 标识。
-    trigger_source : str, optional
-        本次执行的触发来源。
-    logger : loguru.Logger | None, optional
-        用于输出日志的 logger；未提供时使用全局 logger。
-
-    Returns
-    -------
-    dict[str, Any]
-        本次调仓完成后持久化的执行记录。
-    """
-    if logger is None:
-        logger = loguru.logger
-
-    account = await _load_rebalance_account(account_id, logger)
-    with logger.contextualize(
-        **execution_log_context(
-            account_id=account_id,
-            account_name=account.name,
-            channel=account.trade_channel,
-            execution_id=execution_id,
-        )
-    ):
-        logger.info("执行任务")
-        await trade_channel_check(account, execution_id=execution_id)
-        snapshot = await get_execution_target_snapshot(execution_id) if execution_id else None
-        if snapshot is not None:
-            if (
-                snapshot["account_id"] != account_id
-                or snapshot["raw_weights"] is None
-                or snapshot["normalized_weights"] is None
-            ):
-                raise ValueError("执行目标快照不完整或不属于当前账户")
-            target_mode = PortfolioTarget(
-                mode=snapshot.get("target_mode", "weight"), targets=snapshot["raw_weights"]
-            ).mode
-            curr_target = snapshot["raw_weights"]
-            normalized_target = PortfolioTarget(mode=target_mode, targets=snapshot["normalized_weights"]).targets
-            portfolio_id = None
-            closed_symbols = snapshot.get("portfolio_closed_symbols")
-        else:
-            request = await _resolve_rebalance_request(runtime, account, execution_id, logger)
-            curr_target = request.curr_target
-            target_mode = request.target_mode
-            normalized_target = _normalize_rebalance_target(account, curr_target, target_mode=target_mode)
-            portfolio_id = request.portfolio_id
-            closed_symbols = request.closed_symbols
-        return await trade(
-            runtime,
-            account,
-            curr_target,
-            execution_id=execution_id,
-            trigger_source=trigger_source,
-            logger=logger,
-            normalized_target=normalized_target,
-            portfolio_id=portfolio_id,
-            target_mode=target_mode,
-            portfolio_closed_symbols=closed_symbols,
-        )
-
-
 def _outside_ctp_hours(symbol: str, now: datetime) -> bool:
     """仅静态时段即可确认的休市可提前跳过，未知合约和时段内的日历判断交给执行器。"""
     match = re.fullmatch(r"([a-zA-Z]+)[0-9]{3,4}", symbol)
@@ -403,9 +217,7 @@ def _outside_ctp_hours(symbol: str, now: datetime) -> bool:
     )
 
 
-async def _record_closed_session(
-    account: AccountContext, standard: StandardInput, execution_input: dict[str, object], execution_id: str | None
-) -> dict[str, Any] | None:
+async def closed_session_result(account: AccountContext, standard: StandardInput) -> tuple[dict[str, Any], int] | None:
     """全休市时复用历史资产 ID，保留逐合约休市证据，不派发交易。"""
     if str(account.trade_channel) != "ctp" or standard.require_portfolio_positions:
         return None
@@ -420,79 +232,47 @@ async def _record_closed_session(
     if not all(_outside_ctp_hours(symbol, now) for symbol in held - symbols):
         return None
     skipped = {"status": "NOOP", "reason_code": COMMON_SESSION_CLOSED, "success": True, "outcome": "completed"}
-    return await append_success_execute_record(
-        account,
-        execution_input,
-        {
-            **skipped,
-            "channel_type": "ctp",
-            "symbol_results": {symbol: {**skipped, "symbol": symbol} for symbol in sorted(symbols | held)},
-        },
-        execution_id,
-        execution_kind=ExecutionKind.REBALANCE,
-        asset_snapshot_id=snapshot["id"],
-    )
+    return {
+        **skipped,
+        "channel_type": "ctp",
+        "symbol_results": {symbol: {**skipped, "symbol": symbol} for symbol in sorted(symbols | held)},
+    }, snapshot["id"]
 
 
-async def trade(
-    runtime,
-    account: AccountContext,
-    curr_target: dict[str, float],
-    execution_id: str | None = None,
-    trigger_source: str = "scheduler",
-    logger: "loguru.Logger | None" = None,
-    normalized_target: dict[str, float] | None = None,
-    target_mode: TargetMode = "weight",
-    portfolio_id: int | None = None,
-    portfolio_closed_symbols: list[str] | None = None,
-) -> dict[str, Any]:
-    """
-    为账户执行一次调仓任务，并持久化结果.
-
-    Parameters
-    ----------
-    account : Account
-        待执行的账户对象。
-    curr_target : dict[str, float]
-        本次调仓目标权重。
-    execution_id : str | None, optional
-        当前 execution 标识。
-    trigger_source : str, optional
-        本次执行的触发来源。
-    logger : loguru.Logger | None, optional
-        用于输出日志的 logger；未提供时使用全局 logger。
-    portfolio_id : int | None, optional
-        调仓绑定的组合；认领成功后、执行前保存目标快照。
-    portfolio_closed_symbols : list[str] | None, optional
-        组合取价前确认休市、本轮保留原仓的合约。
-
-    Returns
-    -------
-    dict[str, Any]
-        本次调仓对应的执行记录。
-    """
-    if logger is None:
-        logger = loguru.logger
-
-    if normalized_target is None:
+async def prepare_rebalance(runtime, account: AccountContext, request) -> PreparedTrade:
+    """优先复用冻结目标，计算结束后再选择实际执行算法。"""
+    execution_id = request.execution_id
+    account_id = account.id
+    trigger_source = request.trigger_source
+    snapshot = await get_execution_target_snapshot(execution_id)
+    if snapshot is not None:
+        if (
+            snapshot["account_id"] != account_id
+            or snapshot["raw_weights"] is None
+            or snapshot["normalized_weights"] is None
+        ):
+            raise ValueError("执行目标快照不完整或不属于当前账户")
+        target_mode = PortfolioTarget(mode=snapshot.get("target_mode", "weight"), targets=snapshot["raw_weights"]).mode
+        curr_target = snapshot["raw_weights"]
+        normalized_target = PortfolioTarget(mode=target_mode, targets=snapshot["normalized_weights"]).targets
+        portfolio_id = None
+        closed_symbols = snapshot.get("portfolio_closed_symbols")
+    else:
+        portfolio_id, target = await _portfolio_target(runtime, account, execution_id)
+        curr_target = target.targets
+        target_mode = target.mode
         normalized_target = _normalize_rebalance_target(account, curr_target, target_mode=target_mode)
+        closed_symbols = target.closed_symbols or None
     last_target = await _load_last_target_snapshot(account) or {}
     notification_snapshot = await load_notification_snapshot(account)
     if last_target:
         notification_snapshot = {**(notification_snapshot or {}), "last_target": last_target}
-    gm_session = None
-    if execution_id and str(account.trade_channel) == "gm":
-        import json
-
-        if runtime.command and runtime.command.session_json:
-            gm_session = json.loads(runtime.command.session_json)
-    is_supplement_step = bool(
-        execution_id
-        and account.supplement
-        and await native_operation("supplement_has_execution_steps", {"execution_id": execution_id})
+    gm_session = (
+        json.loads(request.session_json) if str(account.trade_channel) == "gm" and request.session_json else None
     )
-    # 持久化输入、执行器输入与回传给调用方的 curr_target 必须共享同一份
-    # 规范化结果，避免回放执行时出现“显示目标”和“实际下单目标”不一致。
+    is_supplement_step = bool(
+        account.supplement and await native_operation("supplement_has_execution_steps", {"execution_id": execution_id})
+    )
     # 目标和通知准备可能跨时段，直到即将开跑才选择；执行器与执行记录共用这份账户快照。
     account, algorithm_selection = select_rebalance_algorithm(account)
     standard_input = _build_rebalance_standard_input(
@@ -502,15 +282,13 @@ async def trade(
         gm_session=gm_session,
         target_mode=target_mode,
         recovery=await pending_recovery(account),
-        portfolio_closed_symbols=portfolio_closed_symbols,
-        require_portfolio_positions=portfolio_id is not None and bool(execution_id),
-        server_notification=is_supplement_step
-        or bool(execution_id and requires_notification_data(account.execution_notification_code)),
+        portfolio_closed_symbols=closed_symbols,
+        require_portfolio_positions=portfolio_id is not None,
+        server_notification=is_supplement_step or requires_notification_data(account.execution_notification_code),
     )
     long_leverage, short_leverage = resolve_account_leverages(account)
-    standard_input_dict = standard_input.to_dict()
     # 历史目标供记录和通知对比，旧合约不参与渠道解析。
-    record_input = {**standard_input_dict, "last_target": last_target}
+    record_input = {**standard_input.to_dict(), "last_target": last_target}
     execution_input = sanitize_execution_input(record_input)
     execution_input["algorithm_selection"] = algorithm_selection
     execution_input["strategy_target"] = dict(curr_target)
@@ -519,61 +297,24 @@ async def trade(
         "short_leverage": short_leverage,
         "weight_precision": account.weight_precision,
     }
-    if execution_id is not None:
-        from axile.server.account_runtime.execution import begin
-
-        await begin(
-            runtime,
-            execution_id,
-            algorithm=resolve_execution_algorithm_name(account, ExecutionKind.REBALANCE),
-        )
-    try:
-        if portfolio_id is not None:
-            await append_target_weight_snapshot(
-                portfolio_id=portfolio_id,
-                account_id=cast("int", account.id),
-                raw_weights=curr_target,
-                target_mode=target_mode,
-                normalized_weights=normalized_target,
-                source="execution",
-                execution_id=execution_id,
-                portfolio_closed_symbols=portfolio_closed_symbols,
-            )
-        closed = await _record_closed_session(account, standard_input, execution_input, execution_id)
-        if closed is not None:
-            return closed
-        output, normalized_symbol_fields = await execute(
-            runtime,
-            account,
+    snapshot_data = None
+    if portfolio_id is not None:
+        snapshot_data = dict(
+            portfolio_id=portfolio_id,
+            account_id=account_id,
+            raw_weights=curr_target,
+            target_mode=target_mode,
+            normalized_weights=normalized_target,
+            source="execution",
             execution_id=execution_id,
-            frozen=execution_input,
-            notification=notification_snapshot,
-            data=standard_input_dict,
-            trigger_source=trigger_source,
-            clear=False,
+            portfolio_closed_symbols=closed_symbols,
         )
-        record = await append_execute_record_from_output(
-            account=account,
-            raw_input={**record_input, **(normalized_symbol_fields or {})},
-            output=output,
-            execution_id=execution_id,
-            execution_kind=ExecutionKind.REBALANCE,
-        )
-        logger.info(f"交易完成 record_id={record['record_id']} success={record['is_success']}")
-        return record
-    except ExecutionTerminated:
-        logger.warning(f"交易被终止 trigger={trigger_source}")
-        raise
-    except Exception as exc:
-        # 摘要说明执行阶段；原文与实际 traceback 单独留存。
-        msg = execution_error_message(exc, "调仓执行")
-        await append_error_execute_record(
-            account_id=account.id,
-            raw_input=record_input,
-            msg=msg,
-            raw_result=exception_details(exc),
-            execution_id=execution_id,
-            error=exc,
-        )
-        logger.opt(exception=exc).error("{}", msg)
-        raise
+    return PreparedTrade(
+        account,
+        execution_input,
+        notification_snapshot,
+        resolve_execution_algorithm_name(account, ExecutionKind.REBALANCE),
+        standard=standard_input,
+        record_input=record_input,
+        target_snapshot=snapshot_data,
+    )
