@@ -20,13 +20,12 @@ from axile.executor.account_control.models import (
 from axile.executor.account_control.monitor import policy_fingerprint
 from axile.executor.account_control.presets import resolve_account_control_policy
 from axile.executor.account_control.records import resolve_control_window
-from axile.executor.account_control.transport import ControlIO, QuotaBaseline
+from axile.executor.account_control.transport import ControlIO
 from axile.executor.account_control.warnings import AccountControlQuotaWarning
 from axile.executor.algorithms.utils.clock import clock_now, clock_now_iso, clock_now_ms
 from axile.server.account_control import providers
 from axile.server.account_control.ipc import sample
 from axile.server.account_control.schema import public_frame
-from axile.server.account_control.store import quota_baseline
 from axile.server.db.models.account_control_session import AccountControlSession
 from axile.server.execution.notification_outbox import wake_notifications
 from axile.server.native_store import native_operation
@@ -62,7 +61,7 @@ class AccountControlMonitor:
         self._local_tasks: dict[int, asyncio.Task[Any]] = {}
         self._sources: dict[int, list[tuple[Any, Any, bool]]] = {}
         self._outcomes: dict[str, str] = {}
-        self._history: dict[int, tuple[tuple, QuotaBaseline, list[dict[str, Any]]]] = {}
+        self._history: dict[int, tuple[tuple, dict[str, Any]]] = {}
         self._refresh_lock = asyncio.Lock()
         self._queued_warnings: dict[tuple[str, str], None] = {}
 
@@ -307,8 +306,7 @@ class AccountControlMonitor:
         if raw is not None:
             self._history[account_id] = (
                 self._history_signature(policy, sessions, sampled_at),
-                quota_baseline(raw, window.control_date),
-                raw["records"],
+                raw,
             )
         execution_sessions = [
             session
@@ -404,7 +402,7 @@ class AccountControlMonitor:
             sampled_at_ms=int(sampled_at.timestamp() * 1000),
             actual_policy=None,
             actual_fingerprint=None,
-            records=cached[2],
+            records=cached[1]["records"],
         )
         return frame
 

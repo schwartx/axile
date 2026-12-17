@@ -289,11 +289,6 @@ impl AccountControlTriggerBehavior {
     }
 }
 
-#[pyfunction]
-fn control_registry(operations: Vec<String>, groups: Vec<String>) {
-    set_registry(operations, groups);
-}
-
 fn override_input(value: &Bound<'_, PyAny>) -> PyResult<Option<AccountControlOverride>> {
     if value.is_none() {
         return Ok(None);
@@ -309,17 +304,8 @@ fn resolve_control_policy(
     preset_key: String,
     preset: PyRef<'_, AccountControlOverride>,
     override_: &Bound<'_, PyAny>,
-    operation_groups: &Bound<'_, PyAny>,
 ) -> PyResult<EffectiveAccountControlPolicy> {
-    let groups = decode(input(operation_groups)?)
-        .map_err(|error| PyErr::from(error.at("operation_groups")))?;
-    resolve(
-        preset_key,
-        &preset,
-        override_input(override_)?.as_ref(),
-        groups,
-    )
-    .map_err(PyErr::from)
+    resolve(preset_key, &preset, override_input(override_)?.as_ref()).map_err(PyErr::from)
 }
 
 pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -333,7 +319,6 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<AccountControlOverride>()?;
     module.add_class::<AccountControlPolicy>()?;
     module.add_class::<EffectiveAccountControlPolicy>()?;
-    module.add_function(wrap_pyfunction!(control_registry, module)?)?;
     module.add_function(wrap_pyfunction!(resolve_control_policy, module)?)?;
     Ok(())
 }

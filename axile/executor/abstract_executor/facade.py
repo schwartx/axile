@@ -12,8 +12,7 @@ from axile.common.order_param_model import OrderParamModel
 from axile.common.serialization import parse_input
 from axile.executor.abstract_executor.execution_runtime_host import _executor
 from axile.executor.abstract_executor.support import _coerce_object_dict, _coerce_trade_rules
-from axile.executor.account_control.decorator_support import resolve_control_session
-from axile.executor.account_control.decorators import controlled_operation
+from axile.executor.account_control.transport import dispatch
 from axile.executor.callbacks import OrderUpdateCallback, PriceDataCallback, TradeCallback
 from axile.executor.constants.trading import OrderDirection, OrderType
 from axile.executor.futures_close_policy import FuturesClosePolicy
@@ -59,12 +58,6 @@ class AbstractExecutorFacadeMixin:
         return {"orders": _executor(self).account_orders.known_symbols(), "positions": []}
 
     @replay_operation("place_order")
-    @controlled_operation(
-        "place_order",
-        symbol_arg="symbol",
-        success_outcome="submitted",
-        result_metadata_resolver=lambda order: {"order_id": order.order_id},
-    )
     def place_order(
         self,
         symbol: str,
@@ -102,10 +95,22 @@ class AbstractExecutorFacadeMixin:
         """
         executor = _executor(self)
         normalized_symbol = executor._normalize_symbol(symbol)
+        return dispatch(
+            executor,
+            "place_order",
+            lambda confirm: self._submit_order(
+                confirm, normalized_symbol, direction, order_type, volume, price, _reservation, _conversion, kwargs
+            ),
+            symbol=normalized_symbol,
+            ticket=_reservation,
+        )
+
+    def _submit_order(
+        self, confirm, normalized_symbol, direction, order_type, volume, price, _reservation, _conversion, kwargs
+    ):
+        executor = _executor(self)
         validator = get_order_submission_validator()
         reservation = _reservation if validator is not None else None
-        io = resolve_control_session(executor)
-        confirm = io.send_check()
         with executor.account_orders.sending(normalized_symbol, reservation):
             try:
                 direction, order_type = normalize_order_enums(direction, order_type)
@@ -171,21 +176,24 @@ class AbstractExecutorFacadeMixin:
                 raise
         return order
 
-    @controlled_operation(
-        "query_order",
-        symbol_arg="symbol",
-        metadata_resolver=lambda args: {
-            "query_scope": "snapshot" if args.arguments.get("symbol") is None else "symbol"
-        },
-        success_outcome="fetched",
-    )
     def refresh_pending_orders(self, symbol: str | None = None, *, _reservation: int | None = None) -> None:
         """一次柜台查询更新同一账户委托索引，执行引擎无需导出订单列表。"""
         executor = _executor(self)
         normalized = None if symbol is None else executor._normalize_symbol(symbol)
-        watermark = executor.account_orders.begin_sync()
-        orders = executor._get_pending_orders_impl(normalized)
-        executor.account_orders.replace(orders, watermark, symbol=normalized)
+
+        def refresh():
+            watermark = executor.account_orders.begin_sync()
+            orders = executor._get_pending_orders_impl(normalized)
+            executor.account_orders.replace(orders, watermark, symbol=normalized)
+
+        dispatch(
+            executor,
+            "query_order",
+            refresh,
+            symbol=normalized,
+            ticket=_reservation,
+            metadata={"query_scope": "snapshot" if symbol is None else "symbol"},
+        )
 
     def get_pending_orders(self, symbol: str | None = None) -> list[Order]:
         """对外提供完成查询后的最新委托。"""
@@ -193,12 +201,6 @@ class AbstractExecutorFacadeMixin:
         executor.refresh_pending_orders(symbol)
         return executor.account_orders.pending(None if symbol is None else executor._normalize_symbol(symbol))
 
-    @controlled_operation(
-        "query_trades",
-        symbol_arg="symbol",
-        metadata_resolver=lambda bound_arguments: {"order_id": str(bound_arguments.arguments["order_id"])},
-        success_outcome="fetched",
-    )
     def query_trades(self, symbol: str, order_id: str, *, _reservation: int | None = None) -> list[Trade]:
         """
         获取指定订单的成交明细.
@@ -216,7 +218,15 @@ class AbstractExecutorFacadeMixin:
             指定订单关联的成交明细列表。
         """
         executor = _executor(self)
-        return executor._query_trades_impl(executor._normalize_symbol(symbol), order_id)
+        symbol = executor._normalize_symbol(symbol)
+        return dispatch(
+            executor,
+            "query_trades",
+            lambda: executor._query_trades_impl(symbol, order_id),
+            symbol=symbol,
+            ticket=_reservation,
+            metadata={"order_id": str(order_id)},
+        )
 
     def cancel_all_orders(self) -> dict[tuple[str, str], float]:
         """
@@ -260,21 +270,21 @@ class AbstractExecutorFacadeMixin:
             raise error
         return deltas
 
-    @controlled_operation(
-        "query_order",
-        symbol_arg="symbol",
-        metadata_resolver=lambda args: {"order_id": str(args.arguments["order_id"])},
-        success_outcome="fetched",
-    )
     def reconcile_terminal_order(
         self, symbol: str, order_id: str, *, _reservation: int | None = None, **kwargs: Any
     ) -> Order | None:
         """执行核对、管理查询及清理共用一次单笔查询授权。"""
         executor = _executor(self)
         symbol = executor._normalize_symbol(symbol)
-        watermark = executor.account_orders.begin_sync()
-        report = self._reconcile_terminal_order_impl(symbol, order_id, **kwargs)
-        return self._accept_order_query((symbol, order_id), report, watermark, project=_reservation is None)
+
+        def reconcile():
+            watermark = executor.account_orders.begin_sync()
+            report = self._reconcile_terminal_order_impl(symbol, order_id, **kwargs)
+            return self._accept_order_query((symbol, order_id), report, watermark, project=_reservation is None)
+
+        return dispatch(
+            executor, "query_order", reconcile, symbol=symbol, ticket=_reservation, metadata={"order_id": str(order_id)}
+        )
 
     def _reconcile_terminal_order_impl(self, symbol: str, order_id: str) -> Order | None:
         """返回柜台单笔事实。渠道无查询接口时账本沿用已确认的回报。"""
@@ -495,12 +505,6 @@ class AbstractExecutorFacadeMixin:
         return None
 
     @replay_operation("cancel_order")
-    @controlled_operation(
-        "cancel_order",
-        symbol_arg="symbol",
-        metadata_resolver=lambda bound_arguments: {"order_id": str(bound_arguments.arguments["order_id"])},
-        success_outcome="submitted",
-    )
     def cancel_order(self, symbol: str, order_id: str, *, _reservation: int | None = None) -> bool:
         """
         撤销指定订单.
@@ -524,10 +528,19 @@ class AbstractExecutorFacadeMixin:
         """
         executor = _executor(self)
         normalized_symbol = executor._normalize_symbol(symbol)
+        return dispatch(
+            executor,
+            "cancel_order",
+            lambda confirm: self._submit_cancel(confirm, normalized_symbol, order_id),
+            symbol=normalized_symbol,
+            ticket=_reservation,
+            metadata={"order_id": str(order_id)},
+        )
+
+    def _submit_cancel(self, confirm, normalized_symbol: str, order_id: str) -> bool:
+        executor = _executor(self)
         try:
             validator = get_order_submission_validator()
-            io = resolve_control_session(executor)
-            confirm = io.send_check()
 
             def check_cancel():
                 if validator is not None:
@@ -557,19 +570,19 @@ class AbstractExecutorFacadeMixin:
             )
         return canceled
 
-    @controlled_operation("query_order", symbol_arg="symbol", success_outcome="fetched")
     def query_recent_orders(self, symbol: str | None = None) -> list[Order]:
         """读取渠道可查询的近期委托，具体时间范围由渠道声明。"""
-        return self._query_recent_orders_impl(symbol)
+        normalized = None if symbol is None else _executor(self)._normalize_symbol(symbol)
+        return dispatch(self, "query_order", lambda: self._query_recent_orders_impl(symbol), symbol=normalized)
 
     def _query_recent_orders_impl(self, symbol: str | None = None) -> list[Order]:
         """外部渠道未实现历史查询时明确报告能力缺失。"""
         raise NotImplementedError("渠道尚未支持近期委托查询")
 
-    @controlled_operation("query_trades", symbol_arg="symbol", success_outcome="fetched")
     def query_recent_trades(self, symbol: str | None = None) -> list[Trade]:
         """读取账户近期逐笔成交，不按某一次 execution 过滤。"""
-        return self._query_recent_trades_impl(symbol)
+        normalized = None if symbol is None else _executor(self)._normalize_symbol(symbol)
+        return dispatch(self, "query_trades", lambda: self._query_recent_trades_impl(symbol), symbol=normalized)
 
     def _query_recent_trades_impl(self, symbol: str | None = None) -> list[Trade]:
         """外部渠道未实现历史查询时明确报告能力缺失。"""

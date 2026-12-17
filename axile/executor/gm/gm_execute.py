@@ -40,6 +40,7 @@ from axile.common.gm_symbols import GM_SYMBOL_RESOLVER, normalize_gm_standard_in
 from axile.common.trade_channel import TradeChannel
 from axile.executor import replay as recording
 from axile.executor.abstract_executor.base import AbstractExecutor
+from axile.executor.account_control.transport import dispatch
 from axile.executor.algorithms.utils.clock import clock_now, clock_now_iso
 from axile.executor.callbacks import CallbackClient, OrderUpdateCallback, PriceDataCallback, TradeCallback
 from axile.executor.connection_state import connection_monitor, preserve_connection_failure
@@ -415,7 +416,15 @@ class GMExecutor(AbstractExecutor, CallbackClient):
         token = self._begin_replay_query(operation, kwargs)
         try:
             with replay_bridge_call(self, receipt, command_id):
-                result = self._call_bridge_impl(operation, timeout=timeout, **kwargs)
+                query = {
+                    "get_cash": "query_account",
+                    "get_position": "query_positions",
+                    "current": "query_depth_market_data",
+                }.get(operation)
+                if query is None:
+                    result = self._call_bridge_impl(operation, timeout=timeout, **kwargs)
+                else:
+                    result = dispatch(self, query, lambda: self._call_bridge_impl(operation, timeout=timeout, **kwargs))
             try:
                 self._observe_bridge_result(operation, result, receipt, token)
             except Exception:  # noqa: BLE001 - 旁路观察失败不得覆盖 SDK 返回值
@@ -630,10 +639,10 @@ class GMExecutor(AbstractExecutor, CallbackClient):
         execution = self.account_execution_id
         if not self.account_orders.complete:
             watermark = self.account_orders.begin_sync()
-            orders = self._query_order_records(timeout=query_timeout())
+            orders = dispatch(self, "query_order", lambda: self._query_order_records(timeout=query_timeout()))
             self.account_orders.replace(orders, watermark, drop_missing=True)
         revision = self.ledger.revision
-        fills = self._query_trade_records(timeout=query_timeout())
+        fills = dispatch(self, "query_trades", lambda: self._query_trade_records(timeout=query_timeout()))
         logger.info(f"开始获取账户资产: account_id={self.account_id}")
         logger.info(f"准备查询持仓: account_id={self.account_id}")
         raw_positions = cast(

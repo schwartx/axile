@@ -69,6 +69,7 @@ fn metadata(row: &Value) -> Result<String, AnalysisError> {
 #[derive(serde::Serialize)]
 #[cfg_attr(feature = "python", derive(pyo3::IntoPyObject))]
 pub(crate) struct Baseline {
+    control_date: String,
     counters: Vec<Counter>,
     recent_allowed: Vec<Allowed>,
     incomplete: bool,
@@ -176,6 +177,7 @@ pub(crate) fn load_baseline_on(
         .collect::<Result<Vec<_>, _>>()
         .map_err(sql)?;
     Ok(Baseline {
+        control_date: control_date.to_owned(),
         counters,
         recent_allowed,
         incomplete: incomplete_history_on(connection, request)?,

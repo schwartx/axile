@@ -12,7 +12,6 @@ from axile.domain.execution import (
     ExecutionEventType,
     ExecutionReasonFamily,
 )
-from axile.executor.account_control.decorator_support import resolve_control_session
 from axile.executor.account_control.scope import account_control_scope
 from axile.executor.account_control.transport import ControlIO
 from axile.executor.algorithms.core.context import ExecutionError
@@ -76,7 +75,7 @@ class ExecutionVenue:
         if not run:
             raise RuntimeError("当前执行未绑定账户")
         self.run_id = run
-        control = resolve_control_session(self.owner) or ControlIO.standalone(self.owner, run, self.clock)
+        control = self.owner.get_control_session() or ControlIO.standalone(self.owner, run, self.clock)
         with account_control_scope(self.owner, control):
             self.owner.ledger.start_engine(
                 run,

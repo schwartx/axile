@@ -67,13 +67,11 @@ _NATIVE_MODELS = frozenset(
 
 
 def __getattr__(name: str) -> Any:
-    """使用配置时才加载原生模块，CLI 帮助和装饰器声明无需二进制。"""
+    """使用配置时才加载原生模块，CLI 帮助无需二进制。"""
     if name not in _NATIVE_MODELS:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    from axile.executor.account_control.registry import get_default_account_control_registry
     from axile.server._native import _core
 
-    get_default_account_control_registry()._sync_native()
     return getattr(_core, name)
 
 
@@ -165,7 +163,6 @@ class AccountControlPresetDefinition:
     preset_key: str
     compatible_trade_channels: frozenset[TradeChannel] | None
     policy: AccountControlOverride
-    operation_groups: dict[str, frozenset[str]] = field(default_factory=dict)
 
 
 @dataclass(kw_only=True)

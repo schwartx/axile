@@ -10,7 +10,6 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from axile.executor.account_control.context import control_command
-from axile.executor.account_control.decorator_support import resolve_control_session
 from axile.executor.account_control.exceptions import AccountControlBlockedError
 from axile.executor.algorithms.core.base import AlgorithmFunc
 from axile.executor.algorithms.core.context import AlgorithmContext, ExecutionError, MarketTrade
@@ -146,7 +145,7 @@ class ExecutionPump:
         self.venue = venue
         self.run = run
         self.book = venue.owner.ledger
-        self.control = resolve_control_session(venue.owner)
+        self.control = venue.owner.get_control_session()
         self.now = venue.clock.monotonic
         self._waiting: dict[int, tuple[int, asyncio.Future[tuple]]] = {}
         self._tasks: set[asyncio.Task] = set()

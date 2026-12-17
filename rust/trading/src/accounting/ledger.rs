@@ -11,7 +11,7 @@ use axile_accounting::channels::{
     BalanceUpdate, Identity, Output, WalletDetail, WalletFunds, WalletSnapshot,
 };
 use axile_accounting::control::{
-    AuditRow, Bucket, ControlSession, Hit, Progress, QueueRow, Quota, Stamp,
+    AuditRow, Bucket, ControlSession, Hit, Progress, QueueRow, Quota, Window,
 };
 use axile_accounting::engine::{self, Intent};
 use axile_accounting::execution::Positions;
@@ -133,6 +133,58 @@ fn command_error(e: Error) -> PyErr {
 pub(super) struct PyLedger(pub(super) Resident);
 
 #[derive(FromPyObject)]
+#[pyo3(from_item_all)]
+struct Baseline {
+    control_date: String,
+    counters: Vec<Counter>,
+    recent_allowed: Vec<Allowed>,
+}
+#[derive(FromPyObject)]
+#[pyo3(from_item_all)]
+struct Counter {
+    symbol: Option<String>,
+    bucket_type: String,
+    bucket_start: String,
+    operation: String,
+    delta_count: i64,
+}
+#[derive(FromPyObject)]
+#[pyo3(from_item_all)]
+struct Allowed {
+    symbol: Option<String>,
+    operation: String,
+    occurred_at_ms: i64,
+}
+impl Baseline {
+    fn restore(self, quota: &mut Quota, window: &Window) {
+        let date = self.control_date;
+        let counts = self
+            .counters
+            .into_iter()
+            .filter(|row| {
+                date == window.0 && (row.bucket_type == "day" || row.bucket_start == window.2)
+            })
+            .map(|row| {
+                (
+                    (
+                        date.clone(),
+                        row.symbol,
+                        row.bucket_type,
+                        row.bucket_start,
+                        row.operation,
+                    ),
+                    row.delta_count,
+                )
+            });
+        let recent = self
+            .recent_allowed
+            .into_iter()
+            .map(|row| ((row.symbol, row.operation), row.occurred_at_ms));
+        quota.load(counts, recent);
+    }
+}
+
+#[derive(FromPyObject)]
 enum FillTerms {
     #[pyo3(transparent)]
     Instrument((Option<f64>, bool, bool)),
@@ -156,172 +208,34 @@ fn audit_output(output: &Output) -> &Py<PyAny> {
     output.downcast_ref::<Py<PyAny>>().unwrap()
 }
 
-impl PyLedger {
-    fn effects(&mut self, py: Python<'_>, before: (u64, u64, bool)) -> Effects {
-        let wake = self.0.changed_since(before);
-        let ready = &mut self.0.audit.ready;
-        let events = (!ready.is_empty()).then(|| {
-            ready
-                .drain(..)
-                .map(|(row, output)| (PyOrder::from(row), audit_output(&output).clone_ref(py)))
-                .collect()
-        });
-        (wake, events)
-    }
+fn ctp_operation(name: &str, action: Option<&str>) -> PyResult<&'static str> {
+    Ok(match name {
+        "ReqAuthenticate" => "authenticate",
+        "ReqUserLogin" => "trader_login",
+        "ReqSettlementInfoConfirm" => "confirm_settlement",
+        "ReqOrderAction" => "cancel_order_ctp",
+        "ReqQryInstrument" => "query_instruments",
+        "ReqQryInstrumentCommissionRate" => "query_commission_rates",
+        "ReqQryInstrumentMarginRate" | "ReqQryExchangeMarginRate" => "query_margin_rates",
+        "ReqQryTradingAccount" | "ReqQryTransferSerial" => "query_account",
+        "ReqQryInvestorPosition" => "query_positions",
+        "ReqQryDepthMarketData" => "query_depth_market_data",
+        "ReqQryOrder" => "query_orders",
+        "ReqQryTrade" => "ctp_query_trades",
+        "ReqQrySettlementInfoConfirm" => "query_settlement_status",
+        "ReqQrySettlementInfo" => "query_settlement_info",
+        "ReqOptionSelfCloseInsert" => "option_self_close",
+        "ReqOptionSelfCloseAction" => "cancel_option_self_close",
+        "ReqExecOrderInsert" if action == Some("exercise") => "option_exercise",
+        "ReqExecOrderInsert" if action == Some("abandon") => "option_abandon",
+        "ReqExecOrderAction" if action == Some("exercise") => "cancel_option_exercise",
+        "ReqExecOrderAction" if action == Some("abandon") => "cancel_option_abandon",
+        _ => return Err(PyValueError::new_err(format!("未知 CTP 指令: {name}"))),
+    })
 }
 
-#[pymethods]
 impl PyLedger {
-    #[new]
-    #[pyo3(signature = (started=None))]
-    fn new(started: Option<String>) -> Self {
-        Self(Resident::new(started))
-    }
-
-    #[staticmethod]
-    fn futures_scope(symbol: &str, products: Vec<(String, String)>) -> Option<String> {
-        engine::futures_scope(symbol, &products)
-    }
-    #[pyo3(signature=(run,deadline,flags,parallel,request,control))]
-    fn start_engine(
-        &mut self,
-        py: Python<'_>,
-        run: &str,
-        deadline: Option<f64>,
-        flags: (bool, bool),
-        parallel: usize,
-        request: super::request::StartRequest,
-        control: String,
-    ) -> PyResult<()> {
-        self.0
-            .start_engine(run, deadline, flags, parallel, request.start(py)?, control)
-            .map_err(error)
-    }
-    #[staticmethod]
-    fn control_window(zone: &str, ms: i64) -> PyResult<(String, String, String)> {
-        let tz = zone
-            .parse()
-            .map_err(|_| PyValueError::new_err("流控时区无效"))?;
-        let w = ControlSession::window_at(tz, ms).map_err(error)?;
-        Ok((w.0, w.1, w.2))
-    }
-    fn open_control(
-        slf: &Bound<'_, Self>,
-        id: String,
-        identity: (Option<String>, String),
-        source: String,
-        policy: &Bound<'_, PyAny>,
-        registry: HashMap<String, Vec<String>>,
-        counts: Vec<(Bucket, i64)>,
-        last: Vec<(Stamp, i64)>,
-        ms: i64,
-    ) -> PyResult<()> {
-        let input = policy.call_method0("flow_input")?.extract()?;
-        let session = ControlSession::from_policy(input, registry, source).map_err(error)?;
-        let w = session.window(ms).map_err(error)?;
-        let mut ledger = slf.try_borrow_mut()?;
-        if let (Some(account), channel) = identity {
-            ledger.0.quota.bind((account, channel)).map_err(error)?;
-        }
-        ledger.0.quota.prune(&w);
-        ledger.0.quota.load(
-            counts.into_iter().filter(|((date, _, kind, start, _), _)| {
-                date == &w.0 && (kind == "day" || start == &w.2)
-            }),
-            last,
-        );
-        ledger.0.controls.insert(id, session);
-        Ok(())
-    }
-    fn close_control(&mut self, id: &str) {
-        self.0.controls.remove(id);
-    }
-    fn control_view(&self, id: &str, ms: i64) -> PyResult<QuotaView> {
-        let w = self
-            .0
-            .control(id)
-            .map_err(error)?
-            .window(ms)
-            .map_err(error)?;
-        Ok(QuotaView(self.0.quota.snapshot(&w), self.0.quota.waiting()))
-    }
-    fn control_groups(&self, id: &str, op: &str) -> PyResult<Vec<String>> {
-        Ok(self.0.control(id).map_err(error)?.groups_for(op))
-    }
-    fn control_members(&self, id: &str, group: &str) -> PyResult<Vec<String>> {
-        Ok(self
-            .0
-            .control(id)
-            .map_err(error)?
-            .groups
-            .get(group)
-            .map(|v| v.1.clone())
-            .unwrap_or_default())
-    }
-    #[pyo3(signature=(id,index=None))]
-    fn control_deltas(
-        &self,
-        id: &str,
-        index: Option<usize>,
-    ) -> PyResult<Vec<((Bucket, String), i64)>> {
-        let session = self.0.control(id).map_err(error)?;
-        if let Some(i) = index {
-            let (receipt, source, _, _) = &session.events[i];
-            let (_, _, op, symbol, _) = &receipt.0;
-            let w = session.window(receipt.1).map_err(error)?;
-            let mut rows = Vec::new();
-            for local in [None, symbol.clone()]
-                .into_iter()
-                .take(1 + usize::from(symbol.is_some()))
-            {
-                for (kind, start) in [("day", &w.1), ("minute", &w.2)] {
-                    let key = (
-                        (
-                            w.0.clone(),
-                            local.clone(),
-                            kind.to_string(),
-                            start.clone(),
-                            op.clone(),
-                        ),
-                        source.clone(),
-                    );
-                    if let Some(count) = session.deltas.get(&key) {
-                        rows.push((key, *count));
-                    }
-                }
-            }
-            return Ok(rows);
-        }
-        Ok(session
-            .deltas
-            .iter()
-            .map(|(key, n)| (key.clone(), *n))
-            .collect())
-    }
-    #[pyo3(signature=(id,limit=None))]
-    fn control_events(&self, id: &str, limit: Option<usize>) -> PyResult<Vec<(usize, AuditRow)>> {
-        let events = &self.0.control(id).map_err(error)?.events;
-        let start = events.len().saturating_sub(limit.unwrap_or(events.len()));
-        Ok(events
-            .iter()
-            .enumerate()
-            .filter(|(i, e)| *i >= start || e.0 .4.is_some())
-            .map(|(i, e)| (i, e.clone()))
-            .collect())
-    }
-    fn control_event(&self, id: &str, index: usize) -> PyResult<AuditRow> {
-        Ok(self.0.control(id).map_err(error)?.events[index].clone())
-    }
-    fn control_outcome(&mut self, id: &str, index: usize, outcome: String) -> PyResult<()> {
-        self.0
-            .controls
-            .get_mut(id)
-            .ok_or_else(|| PyRuntimeError::new_err("流控会话已结束"))?
-            .outcome(index, outcome);
-        Ok(())
-    }
     // Python 提供时钟和 I/O 唤醒对象；等待、回调时没有 PyLedger 借用。
-    #[pyo3(signature=(io,id,request,source,deadlines,cmd,checkpoint))]
     fn authorize(
         slf: &Bound<'_, Self>,
         io: &Bound<'_, PyAny>,
@@ -418,6 +332,32 @@ impl PyLedger {
         }
         result
     }
+    // 发送可能切换到 SDK 专用线程，固定原始会话和收据，不再从 Python 上下文查找。
+    fn send_validator<'py>(
+        slf: &Bound<'py, Self>,
+        io: &Bound<'_, PyAny>,
+        id: String,
+        index: usize,
+    ) -> PyResult<Bound<'py, pyo3::types::PyCFunction>> {
+        let book = slf.clone().unbind();
+        let clock = io.clone().unbind();
+        pyo3::types::PyCFunction::new_closure(
+            slf.py(),
+            None,
+            None,
+            move |args, _| -> PyResult<()> {
+                let io = clock.bind(args.py());
+                let ms = io.call_method0("_now_ms")?.extract()?;
+                let now = io
+                    .getattr("_wait_clock")?
+                    .call_method0("monotonic")?
+                    .extract()?;
+                book.bind(args.py())
+                    .try_borrow_mut()?
+                    .confirm_operation(&id, index, ms, now)
+            },
+        )
+    }
     fn confirm_operation(&mut self, id: &str, index: usize, ms: i64, now: f64) -> PyResult<()> {
         let b = &mut self.0;
         let session = b
@@ -425,6 +365,248 @@ impl PyLedger {
             .get_mut(id)
             .ok_or_else(|| PyRuntimeError::new_err("流控会话已结束"))?;
         b.quota.confirm(session, index, ms, now).map_err(error)
+    }
+    fn effects(&mut self, py: Python<'_>, before: (u64, u64, bool)) -> Effects {
+        let wake = self.0.changed_since(before);
+        let ready = &mut self.0.audit.ready;
+        let events = (!ready.is_empty()).then(|| {
+            ready
+                .drain(..)
+                .map(|(row, output)| (PyOrder::from(row), audit_output(&output).clone_ref(py)))
+                .collect()
+        });
+        (wake, events)
+    }
+}
+
+#[pymethods]
+impl PyLedger {
+    #[new]
+    #[pyo3(signature = (started=None))]
+    fn new(started: Option<String>) -> Self {
+        Self(Resident::new(started))
+    }
+
+    #[staticmethod]
+    fn futures_scope(symbol: &str, products: Vec<(String, String)>) -> Option<String> {
+        engine::futures_scope(symbol, &products)
+    }
+    #[pyo3(signature=(run,deadline,flags,parallel,request,control))]
+    fn start_engine(
+        &mut self,
+        py: Python<'_>,
+        run: &str,
+        deadline: Option<f64>,
+        flags: (bool, bool),
+        parallel: usize,
+        request: super::request::StartRequest,
+        control: String,
+    ) -> PyResult<()> {
+        self.0
+            .start_engine(run, deadline, flags, parallel, request.start(py)?, control)
+            .map_err(error)
+    }
+    #[staticmethod]
+    fn control_window(zone: &str, ms: i64) -> PyResult<(String, String, String)> {
+        let tz = zone
+            .parse()
+            .map_err(|_| PyValueError::new_err("流控时区无效"))?;
+        let w = ControlSession::window_at(tz, ms).map_err(error)?;
+        Ok((w.0, w.1, w.2))
+    }
+    #[pyo3(signature=(id, identity, source, policy, ms, baseline=None))]
+    fn open_control(
+        slf: &Bound<'_, Self>,
+        id: String,
+        identity: (Option<String>, String),
+        source: String,
+        policy: &Bound<'_, PyAny>,
+        ms: i64,
+        baseline: Option<Baseline>,
+    ) -> PyResult<()> {
+        if baseline.as_ref().is_some_and(|b| {
+            b.counters
+                .iter()
+                .any(|r| !matches!(r.bucket_type.as_str(), "day" | "minute"))
+        }) {
+            return Err(PyValueError::new_err("无效额度时间桶"));
+        }
+        let input = policy.call_method0("flow_input")?.extract()?;
+        let session = ControlSession::from_policy(input, source).map_err(error)?;
+        let w = session.window(ms).map_err(error)?;
+        let mut ledger = slf.try_borrow_mut()?;
+        if let (Some(account), channel) = identity {
+            ledger.0.quota.bind((account, channel)).map_err(error)?;
+        }
+        ledger.0.quota.prune(&w);
+        if let Some(baseline) = baseline {
+            baseline.restore(&mut ledger.0.quota, &w);
+        }
+        ledger.0.controls.insert(id, session);
+        Ok(())
+    }
+    fn close_control(&mut self, id: &str) {
+        self.0.controls.remove(id);
+    }
+    fn control_view(&self, id: &str, ms: i64) -> PyResult<QuotaView> {
+        let w = self
+            .0
+            .control(id)
+            .map_err(error)?
+            .window(ms)
+            .map_err(error)?;
+        Ok(QuotaView(self.0.quota.snapshot(&w), self.0.quota.waiting()))
+    }
+    fn control_groups(&self, id: &str, op: &str) -> PyResult<Vec<String>> {
+        Ok(self.0.control(id).map_err(error)?.groups_for(op))
+    }
+    fn control_members(&self, id: &str, group: &str) -> PyResult<Vec<String>> {
+        Ok(self
+            .0
+            .control(id)
+            .map_err(error)?
+            .groups
+            .get(group)
+            .map(|v| v.1.clone())
+            .unwrap_or_default())
+    }
+    #[pyo3(signature=(id,index=None))]
+    fn control_deltas(
+        &self,
+        id: &str,
+        index: Option<usize>,
+    ) -> PyResult<Vec<((Bucket, String), i64)>> {
+        let session = self.0.control(id).map_err(error)?;
+        if let Some(i) = index {
+            let (receipt, source, _, _) = &session.events[i];
+            let (_, _, op, symbol, _) = &receipt.0;
+            let w = session.window(receipt.1).map_err(error)?;
+            let mut rows = Vec::new();
+            for local in [None, symbol.clone()]
+                .into_iter()
+                .take(1 + usize::from(symbol.is_some()))
+            {
+                for (kind, start) in [("day", &w.1), ("minute", &w.2)] {
+                    let key = (
+                        (
+                            w.0.clone(),
+                            local.clone(),
+                            kind.to_string(),
+                            start.clone(),
+                            op.clone(),
+                        ),
+                        source.clone(),
+                    );
+                    if let Some(count) = session.deltas.get(&key) {
+                        rows.push((key, *count));
+                    }
+                }
+            }
+            return Ok(rows);
+        }
+        Ok(session
+            .deltas
+            .iter()
+            .map(|(key, n)| (key.clone(), *n))
+            .collect())
+    }
+    #[pyo3(signature=(id,limit=None))]
+    fn control_events(&self, id: &str, limit: Option<usize>) -> PyResult<Vec<(usize, AuditRow)>> {
+        let events = &self.0.control(id).map_err(error)?.events;
+        let start = events.len().saturating_sub(limit.unwrap_or(events.len()));
+        Ok(events
+            .iter()
+            .enumerate()
+            .filter(|(i, e)| *i >= start || e.0 .4.is_some())
+            .map(|(i, e)| (i, e.clone()))
+            .collect())
+    }
+    fn control_event(&self, id: &str, index: usize) -> PyResult<AuditRow> {
+        Ok(self.0.control(id).map_err(error)?.events[index].clone())
+    }
+    fn control_outcome(&mut self, id: &str, index: usize, outcome: String) -> PyResult<()> {
+        self.0
+            .controls
+            .get_mut(id)
+            .ok_or_else(|| PyRuntimeError::new_err("流控会话已结束"))?
+            .outcome(index, outcome);
+        Ok(())
+    }
+    // 只在队列取得许可后调用 SDK；阻塞、重入回调和结果投递期间不借用账本。
+    #[pyo3(signature=(io, request, source, deadlines, cmd, call, metadata))]
+    fn dispatch(
+        slf: &Bound<'_, Self>,
+        io: &Bound<'_, PyAny>,
+        request: (Option<u64>, String, Option<String>, Option<String>),
+        source: &str,
+        deadlines: Vec<f64>,
+        cmd: Option<&PyCommand>,
+        call: &Bound<'_, PyAny>,
+        metadata: &Bound<'_, PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        let id = io.getattr("instance_id")?.extract::<String>()?;
+        let mut request = request;
+        let native_request = request.1.starts_with("Req");
+        if native_request {
+            let action = metadata
+                .call_method1("pop", ("option_action", slf.py().None()))?
+                .extract::<Option<String>>()?;
+            let operation = ctp_operation(&request.1, action.as_deref())?;
+            metadata.set_item("request_name", &request.1)?;
+            metadata.set_item("group", axile_accounting::control::CTP_GROUP)?;
+            request.1 = operation.to_owned();
+        }
+        let op = request.1.clone();
+        if !axile_accounting::control::operations().any(|key| key == op) {
+            return Err(PyValueError::new_err(format!("未知账户指令: {op}")));
+        }
+        let checkpoint = io.getattr("_termination_checkpoint")?;
+        let (index, blocked) = Self::authorize(
+            slf,
+            io,
+            &id,
+            request,
+            source,
+            deadlines,
+            cmd,
+            (!checkpoint.is_none()).then_some(&checkpoint),
+        )?;
+        if let Some(hit) = blocked {
+            return Err(PyErr::from_value(
+                io.call_method1("_blocked", (index, hit, metadata))?,
+            ));
+        }
+        let result = (|| -> PyResult<_> {
+            io.call_method1("_started", (index, op == "place_order", metadata))?;
+            let result = if matches!(op.as_str(), "place_order" | "cancel_order") {
+                let confirm = Self::send_validator(slf, io, id.clone(), index)?;
+                call.call1((confirm,))?
+            } else {
+                call.call0()?
+            };
+            if op == "place_order" && !result.is_none() {
+                let order = result.getattr("order_id")?.extract::<String>()?;
+                let mut book = slf.try_borrow_mut()?;
+                let session = book
+                    .0
+                    .controls
+                    .get_mut(&id)
+                    .ok_or_else(|| PyRuntimeError::new_err("流控会话已结束"))?;
+                session.events[index].3 = Some(order);
+            }
+            Ok(result.unbind())
+        })();
+        let outcome = match op.as_str() {
+            _ if result.is_err() => "downstream_error",
+            "place_order" | "cancel_order" => "submitted",
+            "query_order" | "query_trades" => "fetched",
+            "query_account" | "query_positions" if !native_request => "fetched",
+            _ => "accepted",
+        };
+        slf.try_borrow_mut()?
+            .control_outcome(&id, index, outcome.into())?;
+        io.call_method1("_finished", (index,))?;
+        result
     }
     fn check_broker_limit(&self, now: i64) -> PyResult<()> {
         if let Some(until) = self.0.quota.restricted_until(now) {

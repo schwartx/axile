@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from contextvars import ContextVar
 from datetime import datetime
 from threading import Event, RLock
+from typing import Any
 from uuid import uuid4
 from weakref import finalize
 from zoneinfo import ZoneInfo
@@ -23,40 +24,27 @@ from axile.executor.account_control.models import (
     AccountControlSource,
 )
 from axile.executor.account_control.records import ControlRecords, _business_metadata
-from axile.executor.account_control.registry import get_default_account_control_registry
+from axile.executor.account_control.scope import account_control_scope
 from axile.executor.algorithms.utils.clock import Clock, get_default_clock
 
-type QuotaBaseline = tuple[
-    list[tuple[tuple[str, str | None, str, str, str], int]],
-    list[tuple[tuple[str | None, str], int]],
-]
 
-
-class AccountControlAttempt:
-    """
-    表示一次已经放行的账户控制尝试.
-
-    Notes
-    -----
-    该对象用于在真实对外交互完成后回填最终 outcome 与附加元数据。
-    """
-
-    def __init__(self, guard: "ControlIO", event_index: int) -> None:
-        self._guard = guard
-        self._event_index = event_index
-
-    def record_outcome(self, outcome: str, *, metadata: Mapping[str, object] | None = None) -> None:
-        """
-        在对外交互结果落定后更新事件事实.
-
-        Parameters
-        ----------
-        outcome : str
-            调用完成后的最终结果。
-        metadata : Mapping[str, object] | None, optional
-            需要合并回事件中的附加元数据。
-        """
-        self._guard.update_event_outcome(self._event_index, outcome=outcome, metadata=metadata)
+def dispatch[R](
+    owner: Any,
+    operation: str,
+    call: Callable[..., R],
+    *,
+    symbol: str | None = None,
+    ticket: int | None = None,
+    metadata: dict[str, object] | None = None,
+    session: ControlIO | None = None,
+) -> R:
+    """交给账户账本调度；离线入口也复用宿主账本，不自行发放许可。"""
+    getter = getattr(owner, "get_control_session", None)
+    io = session if session is not None else getter() if getter else None
+    if io is None:
+        io = ControlIO.standalone(owner, None, get_default_clock())
+    with account_control_scope(owner, io):
+        return io.dispatch(operation, call, symbol=symbol, ticket=ticket, metadata=metadata)
 
 
 class ControlIO(ControlRecords):
@@ -69,7 +57,7 @@ class ControlIO(ControlRecords):
         execution_id: str | None,
         channel: TradeChannel,
         policy: AccountControlPolicy,
-        baseline: QuotaBaseline | None = None,
+        baseline: dict[str, Any] | None = None,
         clock: Callable[[], datetime] | None = None,
         wait_clock: Clock | None = None,
         termination_checkpoint: Callable[[str | None], None] | None = None,
@@ -116,17 +104,13 @@ class ControlIO(ControlRecords):
                 return
             if self.port is not None:
                 raise RuntimeError("流控会话不能切换账本")
-            counts, recent = self._baseline if self._baseline is not None else ([], [])
-            registry = get_default_account_control_registry()
             port.ledger.open_control(
                 self.instance_id,
                 (str(self.account_id) if self.account_id is not None else None, str(self.channel)),
                 self.source.value,
                 self.policy,
-                {key: list(operation.groups) for key, operation in registry.operations.items()},
-                counts,
-                recent,
                 self._now_ms(),
+                self._baseline,
             )
             finalize(self, port.ledger.close_control, self.instance_id)
             self.port = port
@@ -144,12 +128,14 @@ class ControlIO(ControlRecords):
         self._termination_checkpoint = callback
 
     def wake(self) -> None:
+        """唤醒账本上所有等待者，重新检查终止状态。"""
         if self.port is not None:
             with self.port.control_lock:
                 for event in self.port.control_signals.values():
                     event.set()
 
     def notify_external(self, ticket):
+        """通知指定的外部请求重新检查队列。"""
         with self.port.control_lock:
             if (event := self.port.control_signals.get(ticket)) is not None:
                 event.set()
@@ -183,52 +169,48 @@ class ControlIO(ControlRecords):
             current = current.replace(tzinfo=ZoneInfo(self.policy.timezone))
         return int(current.timestamp() * 1000)
 
-    def request(self, operation, *, symbol=None, metadata=None, ticket=None):
-        ledger = self.port.ledger
-        source = controlled_source(self, self.source)
-        index, blocked = ledger.authorize(
+    def dispatch[R](self, operation: str, call: Callable[..., R], *, symbol=None, metadata=None, ticket=None) -> R:
+        """仅传递外部时钟、调用上下文和 SDK 回调，许可及结果由 Rust 管理。"""
+        fields = _business_metadata(metadata)
+        return self.port.ledger.dispatch(
             self,
-            self.instance_id,
-            (ticket, operation, symbol, (metadata or {}).get("order_id")),
-            source.value,
+            (ticket, operation, symbol, fields.get("order_id")),
+            controlled_source(self, self.source).value,
             quota_deadlines.get(),
             control_command.get(),
-            self._termination_checkpoint,
+            call,
+            fields,
         )
-        if metadata:
-            self._metadata[index] = _business_metadata(metadata)
-        if blocked:
-            receipt = ledger.control_event(self.instance_id, index)[0]
-            detail = self._detail(operation, symbol, receipt[1], blocked)
-            raise AccountControlBlockedError(
-                detail.message(),
-                details=detail,
-                account_id=self.account_id,
-                execution_id=self.execution_id,
-                channel=self.channel,
-                operation=operation,
-                symbol=symbol,
-            )
-        self._active.set((*self._active.get(), index))
-        attempt = AccountControlAttempt(self, index)
-        if operation == "place_order" and self.counter_mirror is not None:
-            try:
-                self.counter_mirror(self.instance_id, self._build_counter_deltas(index))
-            except BaseException:
-                attempt.record_outcome("downstream_error")
-                raise
-        return attempt
 
-    def send_check(self):
-        index = self._active.get()[-1]
-        return lambda: self.port.ledger.confirm_operation(
-            self.instance_id, index, self._now_ms(), self._wait_clock.monotonic()
+    def _blocked(self, index, hit, metadata):
+        if metadata:
+            self._metadata[index] = metadata
+        request, ms, *_ = self.port.ledger.control_event(self.instance_id, index)[0]
+        operation, symbol = request[2:4]
+        detail = self._detail(operation, symbol, ms, hit)
+        return AccountControlBlockedError(
+            detail.message(),
+            details=detail,
+            account_id=self.account_id,
+            execution_id=self.execution_id,
+            channel=self.channel,
+            operation=operation,
+            symbol=symbol,
         )
+
+    def _started(self, index, mirror, metadata):
+        if metadata:
+            self._metadata[index] = metadata
+        self._active.set((*self._active.get(), index))
+        if mirror and self.counter_mirror is not None:
+            self.counter_mirror(self.instance_id, self._build_counter_deltas(index))
 
     def discard(self, ticket):
+        """释放未发送的引擎指令并唤醒后继。"""
         self._signal(self.port.ledger.discard_operation(ticket, self._now_ms()))
 
     def monitor_snapshot(self):
+        """读取冻结的账本视图和最近审计记录。"""
         from copy import copy
 
         from axile.executor.account_control.monitor import render_control_snapshot
@@ -246,9 +228,11 @@ class ControlIO(ControlRecords):
         return render_control_snapshot(frozen)
 
     def active_attempt_indices(self):
+        """返回用于关联渠道回报的当前调用栈。"""
         return self._active.get()
 
     def current_wait(self):
+        """读取最近指令的等待时间和命中规则。"""
         indices = self._active.get()
         if not indices:
             return 0, ()
@@ -256,12 +240,17 @@ class ControlIO(ControlRecords):
         return max(0, row[1] - row[0][4]), tuple(f"{h[1]}.{h[2][0]}" for _, h in row[2])
 
     def update_event_outcome(self, event_index, *, outcome, metadata=None):
+        """按事件编号交付渠道异步回报。"""
+        with self._state_lock:
+            self.port.ledger.control_outcome(self.instance_id, event_index, outcome)
+            if metadata:
+                self._metadata.setdefault(event_index, {}).update(_business_metadata(metadata))
+        self._finished(event_index)
+
+    def _finished(self, event_index):
         self._active.set(tuple(i for i in self._active.get() if i != event_index))
         with self._state_lock:
             ledger = self.port.ledger
-            ledger.control_outcome(self.instance_id, event_index, outcome)
-            if metadata:
-                self._metadata.setdefault(event_index, {}).update(_business_metadata(metadata))
             if self.monitor_outcome_sink is None:
                 return
             updated = self._event(event_index, ledger.control_event(self.instance_id, event_index))

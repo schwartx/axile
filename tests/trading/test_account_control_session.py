@@ -33,10 +33,9 @@ def order_guard(limits, clock):
 
 def _reserve(guard):
     try:
-        attempt = guard.request("place_order", symbol="rb2610")
+        guard.dispatch("place_order", lambda confirm: confirm(), symbol="rb2610")
     except AccountControlBlockedError:
         return "blocked"
-    attempt.record_outcome("submitted")
     return "allowed"
 
 
@@ -63,7 +62,7 @@ def test_submission_revalidates_consumed_quote_after_real_guard_wait(monkeypatch
     owner._place_order_impl = lambda *_: validate_order_submission()
     guard = order_guard({"min_interval_ms": {"limit": 31000}}, clock)
     owner.set_control_session(guard)
-    guard.request("place_order", symbol="other").record_outcome("submitted")
+    guard.dispatch("place_order", lambda confirm: confirm(), symbol="other")
 
     venue = ExecutionVenue(owner, clock)
     with (

@@ -12,7 +12,6 @@ from axile.executor.account_control.presets import (
     ensure_account_control_preset_compatible,
     resolve_account_control_policy,
 )
-from axile.executor.account_control.registry import get_default_account_control_registry
 from axile.server.api.routes.account_support import _get_account_or_404
 
 router = APIRouter()
@@ -89,30 +88,29 @@ async def get_account_control_policy(
     override = None if raw_override is None else from_payload(AccountControlOverride, raw_override)
     effective_policy = resolve_account_control_policy(selected_key, override)
 
-    registry = get_default_account_control_registry()
     operations: list[dict] = []
-    for index, operation in enumerate(registry.operations.values(), start=1):
+    for index, operation in enumerate(effective_policy.operations, start=1):
         name, description, category = _OPERATION_META.get(
-            operation.key,
+            operation,
             (f"扩展操作 {index}", "渠道提供的扩展流控操作", "扩展操作"),
         )
         operations.append(
             dict(
-                key=operation.key,
+                key=operation,
                 display_name=name,
                 description=description,
                 category=category,
-                groups=sorted(set(operation.groups) | set(effective_policy.groups_for(operation.key))),
+                groups=sorted(effective_policy.groups_for(operation)),
             )
         )
 
     groups: list[dict] = []
-    for index, group in enumerate(registry.groups.values(), start=1):
+    for index, group in enumerate(effective_policy.groups, start=1):
         name, description = _GROUP_META.get(
-            group.key,
+            group,
             (f"扩展共享限制 {index}", "渠道提供的共享流控限制"),
         )
-        groups.append(dict(key=group.key, display_name=name, description=description))
+        groups.append(dict(key=group, display_name=name, description=description))
 
     preset_name, _ = _PRESET_META.get(selected_key, ("扩展方案", ""))
     return dict(

@@ -9,32 +9,11 @@ from loguru import logger
 
 from axile.common.serialization import to_payload
 from axile.executor.account_control.models import (
-    AccountControlBucketType,
     AccountControlCounterDeltaWrite,
     AccountControlEventWrite,
 )
-from axile.executor.account_control.transport import QuotaBaseline
 from axile.executor.algorithms.utils.clock import clock_now_iso
 from axile.server.native_store import native_operation
-
-
-def quota_baseline(raw: dict, control_date: str) -> QuotaBaseline:
-    """将存储端已聚合的基线按原查询日期映射到 Rust 账本的 Bucket 和 Stamp。"""
-    counts = [
-        (
-            (
-                control_date,
-                row["symbol"],
-                AccountControlBucketType(row["bucket_type"]).value,
-                row["bucket_start"],
-                row["operation"],
-            ),
-            row["delta_count"],
-        )
-        for row in raw["counters"]
-    ]
-    recent = [((row["symbol"], row["operation"]), row["occurred_at_ms"]) for row in raw["recent_allowed"]]
-    return counts, recent
 
 
 class AccountControlStore:
@@ -42,10 +21,10 @@ class AccountControlStore:
 
     async def load_baseline(
         self, account_id: int, control_date: str, timezone: str, *, active_instance_id: str | None = None
-    ) -> tuple[QuotaBaseline, bool]:
+    ) -> dict:
         """一次加载已聚合计数、最近放行时间和窗口内未收尾风险会话。"""
         start = datetime.fromisoformat(control_date).replace(tzinfo=ZoneInfo(timezone))
-        raw = await native_operation(
+        return await native_operation(
             "control_load_baseline",
             {
                 "account_id": account_id,
@@ -55,7 +34,6 @@ class AccountControlStore:
                 "active_instance_id": active_instance_id,
             },
         )
-        return quota_baseline(raw, control_date), raw["incomplete"]
 
     async def register_session(self, **session: object) -> None:
         """在首次调用 SDK 前登记控制会话。"""

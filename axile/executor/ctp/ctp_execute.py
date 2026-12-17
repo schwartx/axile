@@ -27,8 +27,8 @@ from axile.common.serialization import copy_data
 from axile.common.trade_channel import TradeChannel
 from axile.executor.abstract_executor.base import AbstractExecutor
 from axile.executor.account_control.context import quota_wait_budget
-from axile.executor.account_control.decorators import run_controlled_call
 from axile.executor.account_control.exceptions import AccountControlBlockedError
+from axile.executor.account_control.transport import dispatch
 from axile.executor.account_orders import AccountRevisionChanged
 from axile.executor.algorithms.utils import clock_now
 from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_iso, clock_now_ms, get_default_clock
@@ -602,20 +602,15 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
         if deadline is not None and clock_monotonic() >= deadline:
             raise TimeoutError("手续费查询超时")
 
-    def _send_trader_request(self, operation, name, req, *, symbol=None, before_send=None) -> int:
+    def _send_trader_request(self, name, req, *, symbol=None, before_send=None, action=None) -> int:
         """经通用账户控制发送一次 TraderApi 请求，不在适配层重试。"""
-        guard = getattr(self._catalog_query_state, "guard", None) or self.get_control_session()
-        if guard is not None:
-            guard.bind(self.account_orders)
-
-        return run_controlled_call(
-            owner=self,
-            guard=guard,
-            operation=operation,
+        return dispatch(
+            self,
+            name,
+            lambda: self._call_trader_request(name, req, before_send=before_send),
+            session=getattr(self._catalog_query_state, "guard", None),
             symbol=symbol,
-            metadata={"request_name": name, "group": "ctp_td_global"},
-            call=lambda: self._call_trader_request(name, req, before_send=before_send),
-            success_outcome="accepted",
+            metadata={"option_action": action.value} if action is not None else None,
         )
 
     def _report_stage_failure(self, stage, error, *, timeout=False):
@@ -911,7 +906,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
         connection_monitor(self).step("trader_connection", "passed", step_details(self, "trader_connection"))
         connection_monitor(self).step("authenticate", "running")
         req = build_authenticate(self._config())
-        self._send_stage(self._auth, "authenticate", "ReqAuthenticate", req)
+        self._send_stage(self._auth, "ReqAuthenticate", req)
 
     def _authenticated(self, row, info, request_id):
         if not self._finish_stage(self._auth, info, "认证", request_id):
@@ -919,7 +914,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
         connection_monitor(self).step("authenticate", "passed", step_details(self, "authenticate"))
         connection_monitor(self).step("trader_login", "running")
         req = build_trader_login(self._config())
-        self._send_stage(self._login, "trader_login", "ReqUserLogin", req)
+        self._send_stage(self._login, "ReqUserLogin", req)
 
     def _logged_in(self, row, info, request_id):
         with self._lock:
@@ -956,7 +951,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
                 self._settlement.done.set()
                 return
         req = build_settlement_confirm(self._config())
-        self._send_stage(self._settlement, "confirm_settlement", "ReqSettlementInfoConfirm", req)
+        self._send_stage(self._settlement, "ReqSettlementInfoConfirm", req)
         self._wait(self._settlement, "结算确认")
 
     @staticmethod
@@ -1318,10 +1313,10 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
         if symbol:
             self._require_session_ready(symbol)
 
-    def _send_stage(self, stage, operation, name, req):
+    def _send_stage(self, stage, name, req):
         """在原生发送前绑定阶段请求编号，兼容同步回调的 SDK 替身。"""
         try:
-            self._send_trader_request(operation, name, req, before_send=lambda rid: setattr(stage, "request_id", rid))
+            self._send_trader_request(name, req, before_send=lambda rid: setattr(stage, "request_id", rid))
         except Exception as e:
             if stage is not self._settlement:
                 self._report_stage_failure(stage, e)
@@ -1400,20 +1395,6 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
         state = self._catalog_query_state
         slot_timeout = None if getattr(state, "active", False) and state.deadline is None else wait_seconds
         with self._query_slot(slot_timeout), self._catalog_query_control():
-            operation = {
-                "ReqQryInstrument": "query_instruments",
-                "ReqQryInstrumentCommissionRate": "query_commission_rates",
-                "ReqQryInstrumentMarginRate": "query_margin_rates",
-                "ReqQryExchangeMarginRate": "query_margin_rates",
-                "ReqQryTradingAccount": "query_account",
-                "ReqQryTransferSerial": "query_account",
-                "ReqQryInvestorPosition": "query_positions",
-                "ReqQryDepthMarketData": "query_depth_market_data",
-                "ReqQryOrder": "query_orders",
-                "ReqQryTrade": "ctp_query_trades",
-                "ReqQrySettlementInfoConfirm": "query_settlement_status",
-                "ReqQrySettlementInfo": "query_settlement_info",
-            }[name]
             pending = _PendingQuery([], threading.Event())
             pending.timeout = wait_seconds
             if name == "ReqQryInstrument":
@@ -1433,7 +1414,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
                 with quota_wait_budget(
                     order_deadline, getattr(state, "deadline", None), getattr(state, "fee_deadline", None)
                 ):
-                    self._send_trader_request(operation, name, req, symbol=symbol, before_send=register_pending)
+                    self._send_trader_request(name, req, symbol=symbol, before_send=register_pending)
                 if pending.idle is not None:
                     pending.idle.sent()
             except Exception:
@@ -2613,7 +2594,6 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
             raise ValueError(f"找不到订单撤单键: {order_id}")
         r = build_order_cancel(self._config(), symbol=symbol, key=key)
         self._send_trader_request(
-            "cancel_order_ctp",
             "ReqOrderAction",
             r,
             symbol=symbol,
@@ -3006,12 +2986,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
         )
         self._option_actions[ref] = record
         try:
-            operation = {
-                OptionActionType.EXERCISE: "option_exercise",
-                OptionActionType.ABANDON: "option_abandon",
-                OptionActionType.SELF_CLOSE: "option_self_close",
-            }[kind]
-            self._send_trader_request(operation, name, req, symbol=symbol)
+            self._send_trader_request(name, req, symbol=symbol, action=kind)
         except Exception:
             self._option_actions.pop(ref, None)
             raise
@@ -3024,12 +2999,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
             raise KeyError(f"未知期权指令: {ref}")
         c = self._config()
         req, name = build_option_cancel(record, broker_id=c.broker_id, investor_id=c.investor_id)
-        operation = {
-            OptionActionType.EXERCISE: "cancel_option_exercise",
-            OptionActionType.ABANDON: "cancel_option_abandon",
-            OptionActionType.SELF_CLOSE: "cancel_option_self_close",
-        }[record.action]
-        self._send_trader_request(operation, name, req, symbol=record.instrument_id)
+        self._send_trader_request(name, req, symbol=record.instrument_id, action=record.action)
         record.status = OptionActionStatus.CANCELLING
         return True
 

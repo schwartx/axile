@@ -1,22 +1,9 @@
-"""
-提供系统内置的账户控制 preset 定义与解析逻辑.
-
-Notes
------
-该模块会先导入内置 operation 与 group 的声明来源，再基于注册结果叠加 preset
-和运行时 override，生成执行期有效策略。
-"""
+"""账户控制预设数据；操作词表、共享组及覆盖策略由 Rust 管理。"""
 
 from __future__ import annotations
 
-import importlib
-
 from axile.common.serialization import from_payload
 from axile.common.trade_channel import TradeChannel
-from axile.executor.account_control.ctp_operations import (
-    CTP_TRADER_API_OPERATIONS,
-    CTP_TRADER_API_THROTTLE_GROUP,
-)
 from axile.executor.account_control.exceptions import AccountControlConfigError
 from axile.executor.account_control.models import (
     AccountControlOverride,
@@ -75,20 +62,6 @@ _OPTION_SELF_CLOSE_OVERRIDES: dict[str, dict[str, object]] = {
 }
 
 
-def _import_builtin_account_control_declarers() -> None:
-    """
-    导入内置声明模块以建立默认注册.
-
-    Notes
-    -----
-    这些模块在导入时会通过装饰器或显式调用向默认注册表登记 operation 与 group。
-    """
-    importlib.import_module("axile.executor.abstract_executor.base")
-
-
-_import_builtin_account_control_declarers()
-
-
 ACCOUNT_CONTROL_PRESETS: dict[str, AccountControlPresetDefinition] = {
     "default": AccountControlPresetDefinition(
         preset_key="default",
@@ -129,10 +102,6 @@ ACCOUNT_CONTROL_PRESETS: dict[str, AccountControlPresetDefinition] = {
     "ctp": AccountControlPresetDefinition(
         preset_key="ctp",
         compatible_trade_channels=frozenset({TradeChannel("ctp")}),
-        operation_groups={
-            operation: frozenset({CTP_TRADER_API_THROTTLE_GROUP})
-            for operation in {"place_order", *CTP_TRADER_API_OPERATIONS}
-        },
         policy=from_payload(
             AccountControlOverride,
             {
@@ -298,4 +267,4 @@ def resolve_account_control_policy(
     每次调用创建独立快照，不与 preset 或 override 共享可变规则；执行期间仅读取。
     """
     preset = get_account_control_preset(preset_key)
-    return _core.resolve_control_policy(preset_key, preset.policy, override, preset.operation_groups)
+    return _core.resolve_control_policy(preset_key, preset.policy, override)

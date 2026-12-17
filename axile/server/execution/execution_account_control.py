@@ -63,7 +63,7 @@ async def build_control_session(
     control_window = resolve_control_window(policy.timezone)
     store = AccountControlStore()
     active_guard = providers.active_control(account.id)
-    baseline, incomplete = await store.load_baseline(
+    baseline = await store.load_baseline(
         account.id,
         control_window.control_date,
         policy.timezone,
@@ -79,7 +79,7 @@ async def build_control_session(
         baseline=baseline,
     )
 
-    if incomplete:
+    if baseline["incomplete"]:
         guard.monitor_incomplete = True
 
     try:

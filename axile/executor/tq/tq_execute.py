@@ -16,6 +16,7 @@ from axile.common.trade_channel import TradeChannel
 from axile.executor import replay as recording
 from axile.executor.abstract_executor.base import AbstractExecutor
 from axile.executor.account_control.exceptions import AccountControlBlockedError
+from axile.executor.account_control.transport import dispatch
 from axile.executor.account_estimate import estimate_last
 from axile.executor.algorithms.utils.clock import clock_now
 from axile.executor.callbacks import OrderUpdateCallback, PriceDataCallback, TradeCallback
@@ -207,7 +208,7 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
         runtime.add_listener(self._on_runtime_event)
         self._runtime = runtime
         runtime.replay_owner = self
-        self._instrument_provider.bind(runtime.query_catalog, channel="tq")
+        self._instrument_provider.bind(self._query_catalog, channel="tq")
         runtime.install_catalog([], self._resolve_catalog_symbol)
 
     def _install_catalog(self, rows) -> None:
@@ -221,7 +222,10 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
         self._instrument_provider.close()
         super().set_instrument_catalog_provider(provider)
         if self._runtime is not None:
-            provider.bind(self._runtime.query_catalog, channel="tq")
+            provider.bind(self._query_catalog, channel="tq")
+
+    def _query_catalog(self, symbols, timeout):
+        return dispatch(self, "query_instruments", lambda: self._require_runtime().query_catalog(symbols, timeout))
 
     def _resolve_catalog_symbol(self, symbol: str) -> list[TQInstrument]:
         from axile.executor.instrument_catalog_records import EXCHANGES
@@ -254,7 +258,7 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
             )
             return symbols
 
-        return self._require_runtime().call(collect)
+        return dispatch(self, "query_positions", lambda: self._require_runtime().call(collect))
 
     def _require_runtime(self) -> TQRuntime:
         if self._runtime is None:
@@ -441,7 +445,7 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
             with connection_monitor(self).accessing():
                 return snapshot_entity(getattr(api, "get_account")())
 
-        cash = to_account_assets(runtime.call(query), {}, runtime.resolver)
+        cash = to_account_assets(dispatch(self, "query_account", lambda: runtime.call(query)), {}, runtime.resolver)
         return self.account_orders.refresh_cash(revision, cash.total_asset, cash.available_cash)
 
     @override
@@ -494,7 +498,7 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
             }
             return account, positions, fills, self.ledger.revision
 
-        account, positions, fills, revision = runtime.call(query)
+        account, positions, fills, revision = dispatch(self, "query_account", lambda: runtime.call(query))
         symbols = list(positions)
         self._ensure_instrument_symbols(symbols)
         # 权益和手数来自账户快照，定手数执行无需等待持仓市值的行情。

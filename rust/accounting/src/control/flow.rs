@@ -39,18 +39,9 @@ pub struct ControlSession {
 }
 
 impl ControlSession {
-    pub fn from_policy(
-        policy: Policy,
-        registry: std::collections::HashMap<String, Vec<String>>,
-        source: String,
-    ) -> LedgerResult<Self> {
-        let (zone, mut operations, limits, mut memberships) = policy;
+    pub fn from_policy(policy: Policy, source: String) -> LedgerResult<Self> {
+        let (zone, mut operations, limits, memberships) = policy;
         let timezone = zone.parse().map_err(|_| invalid("流控时区无效"))?;
-        for (key, groups) in registry {
-            if !groups.is_empty() {
-                memberships.entry(key).or_default().extend(groups);
-            }
-        }
         for (op, groups) in memberships {
             operations
                 .entry(op)
@@ -485,8 +476,7 @@ fn broker_cooldown_invalidates_a_handoff_before_send() {
         BTreeMap::new(),
         BTreeMap::new(),
     );
-    let session =
-        ControlSession::from_policy(policy, Default::default(), "algorithm".into()).unwrap();
+    let session = ControlSession::from_policy(policy, "algorithm".into()).unwrap();
     book.controls.insert("run".into(), session);
     let ticket = book
         .enqueue_operation("run", None, "place_order", Some("A"), None, 100, None)

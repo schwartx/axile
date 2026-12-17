@@ -1,7 +1,7 @@
 //! 账户控制配置的类型、校验与策略合并；存储保留调用方的稀疏 JSON。
 
+use axile_accounting::control::{operations, CTP_GROUP, CTP_REQUESTS};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{LazyLock, RwLock};
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::Value;
@@ -196,21 +196,6 @@ object_serde!(
     EffectiveAccountControlPolicy,
 );
 
-#[derive(Default)]
-pub struct Registry {
-    operations: BTreeSet<String>,
-    groups: BTreeSet<String>,
-}
-
-static REGISTRY: LazyLock<RwLock<Registry>> = LazyLock::new(|| RwLock::new(Registry::default()));
-
-pub fn set_registry(operations: Vec<String>, groups: Vec<String>) {
-    *REGISTRY.write().unwrap() = Registry {
-        operations: operations.into_iter().collect(),
-        groups: groups.into_iter().collect(),
-    };
-}
-
 pub trait Validate {
     fn validate(&self) -> Result<(), ConfigError>;
 }
@@ -380,8 +365,8 @@ impl Validate for AccountControlOperationPolicy {
     }
 }
 
-fn operation_key(registry: &Registry, key: &str, warning: Option<i64>) -> Result<(), ConfigError> {
-    if !registry.operations.contains(key) {
+fn operation_key(key: &str, warning: Option<i64>) -> Result<(), ConfigError> {
+    if !operations().any(|name| name == key) {
         return Err(ConfigError::new(
             "CONTROL_CONFIG_UNKNOWN_OPERATION",
             format!("未注册的 operation key: {key}"),
@@ -397,8 +382,8 @@ fn operation_key(registry: &Registry, key: &str, warning: Option<i64>) -> Result
     Ok(())
 }
 
-fn group_key(registry: &Registry, key: &str) -> Result<(), ConfigError> {
-    if !registry.groups.contains(key) {
+fn group_key(key: &str) -> Result<(), ConfigError> {
+    if key != CTP_GROUP {
         return Err(ConfigError::new(
             "CONTROL_CONFIG_UNKNOWN_GROUP",
             format!("未注册的 group key: {key}"),
@@ -412,14 +397,13 @@ impl Validate for AccountControlOverride {
         if let Some(value) = &self.timezone {
             timezone(value)?;
         }
-        let registry = REGISTRY.read().unwrap();
         for (key, operation) in &self.operations {
-            operation_key(&registry, key, operation.daily_warning_percent)
+            operation_key(key, operation.daily_warning_percent)
                 .and_then(|_| operation.validate())
                 .map_err(|error| error.at(key).at("operations"))?;
         }
         for (key, scope) in &self.groups {
-            group_key(&registry, key)
+            group_key(key)
                 .and_then(|_| scope.validate())
                 .map_err(|error| error.at(key).at("groups"))?;
         }
@@ -433,14 +417,13 @@ fn validate_policy(
     groups: &BTreeMap<String, AccountControlScopePolicy>,
 ) -> Result<(), ConfigError> {
     timezone(timezone_name)?;
-    let registry = REGISTRY.read().unwrap();
     for (key, operation) in operations {
-        operation_key(&registry, key, operation.daily_warning_percent)
+        operation_key(key, operation.daily_warning_percent)
             .and_then(|_| operation.validate())
             .map_err(|error| error.at(key).at("operations"))?;
     }
     for (key, scope) in groups {
-        group_key(&registry, key)
+        group_key(key)
             .and_then(|_| scope.validate())
             .map_err(|error| error.at(key).at("groups"))?;
     }
@@ -463,13 +446,11 @@ impl Validate for EffectiveAccountControlPolicy {
 fn validate_operation_groups(
     groups: &BTreeMap<String, BTreeSet<String>>,
 ) -> Result<(), ConfigError> {
-    let registry = REGISTRY.read().unwrap();
     for (operation, groups) in groups {
-        operation_key(&registry, operation, None)
+        operation_key(operation, None)
             .map_err(|error| error.at(operation).at("operation_groups"))?;
         for group in groups {
-            group_key(&registry, group)
-                .map_err(|error| error.at(operation).at("operation_groups"))?;
+            group_key(group).map_err(|error| error.at(operation).at("operation_groups"))?;
         }
     }
     Ok(())
@@ -558,12 +539,15 @@ pub fn resolve(
     preset_key: String,
     preset: &AccountControlOverride,
     override_: Option<&AccountControlOverride>,
-    operation_groups: BTreeMap<String, BTreeSet<String>>,
 ) -> Result<EffectiveAccountControlPolicy, ConfigError> {
-    validate_operation_groups(&operation_groups)?;
+    let mut operation_groups = BTreeMap::new();
+    if preset_key == "ctp" {
+        for op in CTP_REQUESTS.iter().copied().chain(["place_order"]) {
+            operation_groups.insert(op.to_owned(), BTreeSet::from([CTP_GROUP.to_owned()]));
+        }
+    }
     let empty = AccountControlOverride::default();
     let override_ = override_.unwrap_or(&empty);
-    let registry = REGISTRY.read().unwrap();
     Ok(EffectiveAccountControlPolicy {
         preset_key,
         timezone: override_
@@ -572,22 +556,19 @@ pub fn resolve(
             .or(preset.timezone.as_ref())
             .map_or("Asia/Shanghai", String::as_str)
             .into(),
-        operations: registry
-            .operations
-            .iter()
+        operations: operations()
             .map(|key| {
                 (
-                    key.clone(),
+                    key.to_owned(),
                     resolve_operation(preset.operations.get(key), override_.operations.get(key)),
                 )
             })
             .collect(),
-        groups: registry
-            .groups
-            .iter()
+        groups: [CTP_GROUP]
+            .into_iter()
             .map(|key| {
                 (
-                    key.clone(),
+                    key.to_owned(),
                     resolve_scope(preset.groups.get(key), override_.groups.get(key)),
                 )
             })

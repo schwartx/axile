@@ -3,13 +3,12 @@
 
 Notes
 -----
-该模块聚合账户控制相关的模型、注册表、装饰器与 preset 解析能力，
+该模块聚合账户控制相关的模型与 preset 解析能力，
 供执行器和上层业务以稳定入口导入。
 """
 
 from typing import TYPE_CHECKING, Any
 
-from axile.executor.account_control.decorators import controlled_operation
 from axile.executor.account_control.exceptions import AccountControlBlockedError, AccountControlConfigError
 from axile.executor.account_control.models import (
     AccountControlBucketType,
@@ -18,12 +17,6 @@ from axile.executor.account_control.models import (
     AccountControlEventWrite,
     AccountControlPresetDefinition,
     AccountControlScopeType,
-)
-from axile.executor.account_control.registry import (
-    AccountControlRegistry,
-    RegisteredAccountControlOperation,
-    RegisteredThrottleGroup,
-    get_default_account_control_registry,
 )
 
 if TYPE_CHECKING:
@@ -43,7 +36,6 @@ if TYPE_CHECKING:
 
 __all__ = [
     "ACCOUNT_CONTROL_PRESETS",
-    "AccountControlRegistry",
     "AccountControlBucketType",
     "AccountControlCounterDeltaWrite",
     "AccountControlBlockedError",
@@ -57,12 +49,8 @@ __all__ = [
     "AccountControlScopeOverride",
     "AccountControlScopePolicy",
     "EffectiveAccountControlPolicy",
-    "RegisteredAccountControlOperation",
-    "RegisteredThrottleGroup",
-    "controlled_operation",
     "ensure_account_control_preset_compatible",
     "get_account_control_preset",
-    "get_default_account_control_registry",
     "resolve_account_control_policy",
 ]
 
