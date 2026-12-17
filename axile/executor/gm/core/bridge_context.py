@@ -79,63 +79,10 @@ class GMStrategyRuntimeContext:
 _active_context: GMStrategyRuntimeContext | None = None
 
 
-def install_gm_strategy_runtime_context(
-    *,
-    dispatcher: GMBridgeEventSink,
-    ready_event: threading.Event,
-    stop_event: threading.Event,
-    stats: dict[str, int],
-    subscribe_symbols: list[str],
-    request_queue: queue.Queue[GMBridgeRequest],
-    startup_state: dict[str, GMStartupStateValue],
-    runtime_stop_requested: threading.Event,
-    runtime_stop_lock: threading.Lock,
-    account_id: str = "",
-    connection_monitor: ConnectionMonitor | None = None,
-    startup_failure_handler: Callable[[Exception], None] | None = None,
-) -> None:
-    """
-    注册当前 bridge 线程对应的 GM 策略运行时上下文.
-
-    Parameters
-    ----------
-    dispatcher : GMBridgeEventSink
-        用于分发订单、成交和行情事件的桥接 sink。
-    ready_event : threading.Event
-        策略初始化完成后通知主线程的事件对象。
-    stop_event : threading.Event
-        主线程请求停止时设置的事件对象。
-    stats : dict[str, int]
-        bridge 线程共享的统计信息。
-    subscribe_symbols : list[str]
-        当前 bridge 已订阅的行情标的列表。
-    request_queue : queue.Queue[GMBridgeRequest]
-        主线程提交给 GM runtime 执行的请求队列。
-    startup_state : dict[str, GMStartupStateValue]
-        启动阶段诊断状态。
-    runtime_stop_requested : threading.Event
-        标记是否已请求 GM runtime 软停止。
-    runtime_stop_lock : threading.Lock
-        协调软停止请求的互斥锁。
-
-    """
+def install_gm_strategy_runtime_context(context: GMStrategyRuntimeContext) -> None:
+    """注册当前 GM 策略运行时上下文。"""
     global _active_context
-
-    active_context = GMStrategyRuntimeContext(
-        dispatcher=dispatcher,
-        ready_event=ready_event,
-        stop_event=stop_event,
-        stats=stats,
-        subscribe_symbols=subscribe_symbols,
-        request_queue=request_queue,
-        startup_state=startup_state,
-        runtime_stop_requested=runtime_stop_requested,
-        runtime_stop_lock=runtime_stop_lock,
-        account_id=account_id,
-        connection_monitor=connection_monitor,
-        startup_failure_handler=startup_failure_handler,
-    )
-    _active_context = active_context
+    _active_context = context
 
 
 def get_gm_strategy_runtime_context() -> GMStrategyRuntimeContext | None:

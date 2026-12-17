@@ -12,6 +12,8 @@ from openctp_ctp import thosttraderapi as td
 
 from axile.executor.algorithms.utils.clock import clock_now
 from axile.executor.asset_observations import closeable_volume
+from axile.executor.channel_fields import field_float as _float
+from axile.executor.channel_fields import field_value as _value
 from axile.executor.constants.order_status import OrderStatus
 from axile.executor.constants.trading import OrderDirection, OrderType, PositionDirection
 from axile.executor.ctp.accounting import OFFSETS
@@ -20,20 +22,6 @@ from axile.executor.ctp.position_attributes import ctp_position_fields, ctp_posi
 from axile.executor.ledger_codec import encode_fields
 from axile.executor.position_attributes import native_number, native_position_attributes
 from axile.server._native._trading import AccountAssets, Order, Position, PositionFee, PriceData, Trade
-
-
-def _value(row: object, name: str, default: Any = "") -> Any:
-    if isinstance(row, dict):
-        return row.get(name, default)
-    return getattr(row, name, default)
-
-
-def _float(row: object, name: str) -> float:
-    try:
-        value = float(_value(row, name, 0) or 0)
-    except (TypeError, ValueError):
-        return 0.0
-    return value if math.isfinite(value) else 0.0
 
 
 def _price(row: object, name: str) -> float:

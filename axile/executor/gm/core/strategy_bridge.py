@@ -46,6 +46,7 @@ from axile.executor.gm.core.api_bridge import (
 from axile.executor.gm.core.bridge_context import (
     GMStartupHistoryEntry,
     GMStartupStateValue,
+    GMStrategyRuntimeContext,
     clear_gm_strategy_runtime_context,
     install_gm_strategy_runtime_context,
 )
@@ -611,7 +612,9 @@ class GMStrategyBridge:
         """执行策略文件."""
         import sys
 
-        install_gm_strategy_runtime_context(
+        from axile.executor.gm.account_connection import can_connect_account
+
+        context = GMStrategyRuntimeContext(
             dispatcher=self._callback_dispatcher,
             ready_event=self._ready_event,
             stop_event=self._stop_event,
@@ -624,14 +627,9 @@ class GMStrategyBridge:
             account_id=self._account_id,
             connection_monitor=self.connection_monitor,
             startup_failure_handler=self._account_startup_failed,
+            can_connect_account=lambda: can_connect_account(self._token, self._account_id, self._serv_addr),
         )
-
-        from axile.executor.gm.account_connection import can_connect_account
-        from axile.executor.gm.core.bridge_context import get_gm_strategy_runtime_context
-
-        context = get_gm_strategy_runtime_context()
-        if context is not None:
-            context.can_connect_account = lambda: can_connect_account(self._token, self._account_id, self._serv_addr)
+        install_gm_strategy_runtime_context(context)
 
         # 保存原始的 sys.argv，并临时替换为最小参数
         # 掘金的 run() 函数会解析 sys.argv，但主进程的命令行参数（如 --ssl-keyfile）不被支持
