@@ -15,15 +15,14 @@ from axile.channels.gm_sessions import (
     gm_phase,
     gm_session_context,
 )
-from axile.common.serialization import from_payload, to_payload
+from axile.common.serialization import to_payload
 from axile.executor.algorithms.utils.clock import clock_now
 from axile.executor.ctp_product_sessions import decide_ctp_product_session, get_ctp_product_sessions
-from axile.executor.models.portfolio_target import PortfolioTarget, TargetMode, normalize_target_weights
+from axile.executor.models.portfolio_target import TargetMode, normalize_target_weights
 from axile.executor.session_closed import COMMON_SESSION_CLOSED
 from axile.server._native._trading import StandardInput
 from axile.server.account_runtime.transport import encode
 from axile.server.business_facts.assets import latest_asset_snapshot
-from axile.server.db.models import Portfolio
 from axile.server.db.models.account import AccountContext
 from axile.server.execution.inputs import (
     account_inputs,
@@ -61,18 +60,18 @@ async def _portfolio_target(runtime, account, execution_id):
     portfolio_id = context["portfolio_id"]
     if portfolio_id is None:
         raise ValueError("无法调仓，该账户未绑定组合")
-    if context["portfolio"] is None:
+    portfolio = context["portfolio"]
+    if portfolio is None:
         raise ValueError(f"无法调仓，该账户绑定的组合不存在, 组合id: {portfolio_id}")
-    portfolio = from_payload(Portfolio, context["portfolio"])
     try:
-        target = PortfolioTarget.from_result(
-            await calculate_portfolio(runtime, account, portfolio.custom_calc_py_code, execution_id=execution_id)
+        target = await calculate_portfolio(
+            runtime, account, portfolio["custom_calc_py_code"], execution_id=execution_id
         )
     except Exception as exc:
         line = getattr(exc, "error_line", None)
         where = f"（第 {line} 行）" if isinstance(line, int) else ""
         raise PortfolioCalculationError(f"自定义组合脚本执行失败{where}，具体原因见执行证据") from exc
-    return portfolio.id, target
+    return portfolio_id, target
 
 
 class PortfolioCalculationError(ValueError):
@@ -172,9 +171,9 @@ async def prepare_rebalance(
             or snapshot["normalized_weights"] is None
         ):
             raise ValueError("执行目标快照不完整或不属于当前账户")
-        target_mode = PortfolioTarget(mode=snapshot.get("target_mode", "weight"), targets=snapshot["raw_weights"]).mode
+        target_mode = snapshot.get("target_mode", "weight")
         curr_target = snapshot["raw_weights"]
-        normalized_target = PortfolioTarget(mode=target_mode, targets=snapshot["normalized_weights"]).targets
+        normalized_target = snapshot["normalized_weights"]
         portfolio_id = None
         closed_symbols = snapshot.get("portfolio_closed_symbols")
     else:

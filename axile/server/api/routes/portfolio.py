@@ -10,7 +10,7 @@ from axile.channels import get_channel
 from axile.channels.rebalance_signal import SIGNAL_CHANNEL
 from axile.channels.simulation import SimulationAccount, validate_leverage
 from axile.common.serialization import copy_data, from_payload, to_payload
-from axile.executor.models.portfolio_target import PortfolioTarget, apply_symbol_controls
+from axile.executor.models.portfolio_target import apply_symbol_controls
 from axile.server._native import _core
 from axile.server.api.inputs import json_body
 from axile.server.db.models import Portfolio, PortfolioCreate, PortfolioUpdate, ValidateCustomCalcRequest
@@ -164,7 +164,7 @@ async def _target_fields(portfolio: Portfolio, account: AccountContext | None) -
                 detail=exception_details(exc, "调仓信号目标计算失败"),
             ) from exc
     try:
-        result = await calculate_portfolio_for_account(
+        raw_target = await calculate_portfolio_for_account(
             account, portfolio.custom_calc_py_code, portfolio_id=portfolio.id
         )
     except HTTPException:
@@ -176,7 +176,6 @@ async def _target_fields(portfolio: Portfolio, account: AccountContext | None) -
         ) from exc
     except Exception as exc:
         raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, exception_details(exc, "目标计算失败")) from exc
-    raw_target = PortfolioTarget.from_result(result)
     return {
         "target_mode": raw_target.mode,
         "raw_weights": raw_target.targets,
@@ -251,7 +250,7 @@ async def _run_custom_calc_validation(
     output: dict[str, str] = {}
     try:
         if account is None:
-            result = await asyncio.to_thread(
+            target = await asyncio.to_thread(
                 calculate_sample_portfolio,
                 custom_calc_py_code,
                 leverage_overrides=leverage_overrides,
@@ -259,7 +258,7 @@ async def _run_custom_calc_validation(
                 output=output,
             )
         else:
-            result = await calculate_portfolio_for_account(
+            target = await calculate_portfolio_for_account(
                 account,
                 custom_calc_py_code,
                 leverage_overrides=leverage_overrides,
@@ -280,7 +279,6 @@ async def _run_custom_calc_validation(
             "error_message": error.error_message,
             "output": output,
         }
-    target = PortfolioTarget.from_result(result)
     return {
         "valid": True,
         "target": target.targets,

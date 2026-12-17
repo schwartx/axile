@@ -19,7 +19,6 @@ from axile.server.context import Context, ContextSettings, PortfolioExecutor
 from axile.server.portfolio_function import (
     PortfolioFunctionError,
     _error_from_exception,
-    _normalize_target,
     calculate_portfolio_target,
 )
 
@@ -221,7 +220,7 @@ def _run_portfolio(
         raise _error_from_exception(TimeoutError(f"自定义组合函数执行超时（{timeout:g}s）")) from None
     except EOFError as exc:
         raise _error_from_exception(RuntimeError(f"组合试跑子进程异常退出: {exc}")) from exc
-    return _normalize_target(payload)
+    return PortfolioTarget.from_result(payload)
 
 
 def run_portfolio_child(

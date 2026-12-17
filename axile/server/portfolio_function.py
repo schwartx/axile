@@ -60,11 +60,6 @@ def _error_from_exception(exc: BaseException) -> PortfolioFunctionError:
     )
 
 
-def _normalize_target(target: object) -> PortfolioTarget:
-    """校验旧权重字典或带显式口径的目标返回值。"""
-    return PortfolioTarget.from_result(target)
-
-
 def calculate_portfolio_target(code: str, context: Context) -> PortfolioTarget:
     """在当前 Python 运行环境执行 ``calculate_portfolio(context)``."""
     try:
@@ -75,7 +70,7 @@ def calculate_portfolio_target(code: str, context: Context) -> PortfolioTarget:
             raise ValueError("脚本必须定义 calculate_portfolio(context) 函数")
         if not accepts_context(function):
             raise TypeError("calculate_portfolio 必须是同步函数，且只能接收一个位置参数 context")
-        return _normalize_target(function(context))
+        return PortfolioTarget.from_result(function(context))
     except BaseException as exc:  # noqa: BLE001 - 用户函数错误需结构化返回
         if bool(getattr(exc, "requires_session_recovery", False)):
             raise
@@ -84,6 +79,5 @@ def calculate_portfolio_target(code: str, context: Context) -> PortfolioTarget:
 
 __all__ = [
     "PortfolioFunctionError",
-    "_normalize_target",
     "calculate_portfolio_target",
 ]
