@@ -36,7 +36,7 @@ def _parent_eof(loop, lost, done):
             os._exit(125)
 
 
-async def _serve(account_id, handshake, output, lost):
+async def _serve(account_id, handshake, output, lost, register):
     import grpc
 
     from axile.executor.algorithms.utils.clock import clock_now_ms
@@ -73,6 +73,8 @@ async def _serve(account_id, handshake, output, lost):
         service = AccountService(runtime)
         server = grpc.aio.server(interceptors=[Authorization(handshake["token"])], options=OPTIONS)
         add_AccountServiceServicer_to_server(service, server)
+        if register is not None:
+            register(server, runtime)
         socket = handshake.get("socket")
         transport = grpc.LocalConnectionType.UDS if socket else grpc.LocalConnectionType.LOCAL_TCP
         port = server.add_secure_port(socket or "127.0.0.1:0", grpc.local_server_credentials(transport))
@@ -115,7 +117,7 @@ async def _serve(account_id, handshake, output, lost):
                 await server.stop(0.2)
 
 
-async def _start(account_id, output):
+async def _start(account_id, output, register):
     handshake = json.loads(sys.stdin.buffer.readline(4096))
     lost = asyncio.Event()
     done = threading.Event()
@@ -126,19 +128,19 @@ async def _start(account_id, output):
         daemon=True,
     ).start()
     try:
-        await _serve(account_id, handshake, output, lost)
+        await _serve(account_id, handshake, output, lost, register)
     finally:
         done.set()
 
 
-def main():
+def main(*, register=None):
     """隔离启动通道和所有 SDK 标准输出。"""
     parser = argparse.ArgumentParser()
     parser.add_argument("--account-id", type=int, required=True)
     args = parser.parse_args()
     with os.fdopen(os.dup(1), "w", encoding="ascii") as output:
         os.dup2(2, 1)
-        asyncio.run(_start(args.account_id, output))
+        asyncio.run(_start(args.account_id, output, register))
 
 
 if __name__ == "__main__":

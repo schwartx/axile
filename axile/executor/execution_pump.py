@@ -168,7 +168,7 @@ class ExecutionPump:
         self.memory = {}
         self.origins = {}
         self._waiting: dict[int, tuple[int, asyncio.Future[tuple]]] = {}
-        self._tasks: set[asyncio.Task] = set()
+        self._tasks: dict[asyncio.Task, Any] = {}
         self._event = asyncio.Event()
         self._thread = threading.get_ident()
         self._error: BaseException | None = None
@@ -284,29 +284,32 @@ class ExecutionPump:
                 self.sizing[symbol] = spec.evidence(symbol, weight, values)
 
     def _finished(self, task: asyncio.Task) -> None:
-        self._tasks.discard(task)
+        del self._tasks[task]
         if not task.cancelled() and (exc := task.exception()) is not None and self._active:
             self._error = self._error or exc
         self.signal()
 
-    def _deliver(self, notices: list[tuple]) -> bool:
-        delivered = False
+    def _deliver(self, notices: list[tuple]) -> None:
         for ticket, status, handle, error, trade in notices:
             holder = self._waiting.get(ticket)
             if holder is None or holder[1].done():
                 continue
-            delivered = True
             _, future = holder
             if error is None:
                 future.set_result((status, handle, trade))
             else:
                 future.set_exception(ExecutionError(*error))
-        return delivered
 
-    async def _wait(self, wake: float | None, runnable: bool) -> None:
-        wait = getattr(self.clock, "wait_execution", None)
-        if wait is not None and not runnable and not self._event.is_set() and wake is not None:
-            await wait(self._event, wake)
+    async def _wait(self, wake: float | None) -> None:
+        if self._event.is_set():
+            return
+        if wait := getattr(self.clock, "wait_execution", None):
+            # 策略在账本挂起时不占用当前时刻。渠道命令直至 respond 后才算交还。
+            suspended = {leg for leg, future in self._waiting.values() if not future.done()}
+            pending = tuple(
+                cmd.ticket for cmd in self._tasks.values() if cmd.kind != "launch" or cmd.leg not in suspended
+            )
+            await wait(self._event, wake, pending)
             return
         if self.virtual or wake is None:
             await self._event.wait()
@@ -346,14 +349,14 @@ class ExecutionPump:
                 )
                 if self.control and ticket is not None:
                     self.control.notify_external(ticket)
-                delivered = self._deliver(notices)
+                self._deliver(notices)
                 for cmd in commands:
                     task = self._loop.create_task(self._command(cmd))
-                    self._tasks.add(task)
+                    self._tasks[task] = cmd
                     task.add_done_callback(self._finished)
                 if done:
                     return self.book.engine_results(self.run, self.strategies, self.sizing, self.snapshot)
-                await self._wait(wake, bool(commands) or delivered)
+                await self._wait(wake)
         finally:
             with self._posting:
                 self._active = False

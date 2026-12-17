@@ -169,14 +169,16 @@ def clock_monotonic(clock: Clock | None = None) -> float:
     return _resolve_clock(clock).monotonic()
 
 
-async def clock_async_sleep(seconds: float, clock: Clock | None = None) -> None:
-    """异步等待；仿真时推进时钟并让出事件循环。"""
+async def clock_async_sleep(seconds: float, clock: Clock | None = None, *, background: bool = False) -> None:
+    """异步等待。后台维护只观察时钟，业务等待参与下一次唤醒。"""
     resolved = _resolve_clock(clock)
-    if isinstance(resolved, RealClock):
+    if sleep := getattr(resolved, "async_sleep", None):
+        await sleep(seconds, background=background)
+    elif isinstance(resolved, RealClock):
         await asyncio.sleep(seconds)
-        return
-    resolved.sleep(seconds)
-    await asyncio.sleep(0)
+    else:
+        resolved.sleep(seconds)
+        await asyncio.sleep(0)
 
 
 def clock_now_us(clock: Clock | None = None) -> int:

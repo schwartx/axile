@@ -10,7 +10,6 @@ from uuid import uuid4
 import grpc
 from loguru import logger
 
-from axile.executor.algorithms.utils.clock import clock_monotonic
 from axile.executor.instrument_catalog import (
     CatalogError,
     InstrumentCatalog,
@@ -53,7 +52,7 @@ class CatalogProvider:
         self.channel = ""
         self.epoch = ""
         self.query: Query | None = None
-        self.updated = clock_monotonic()
+        self.updated = self.loop.time()
         self._stream = None
         self._serial = asyncio.Lock()
         self._connected = asyncio.Event()
@@ -126,7 +125,7 @@ class CatalogProvider:
 
     def progress(self, phase: str) -> None:
         """仅真实初始化进度可延长登录预算。"""
-        self.updated = clock_monotonic()
+        self.updated = self.loop.time()
 
     def ensure(self, symbols, checkpoint=None, timeout=None, *, require_specs=False):
         """读取共享合约资料。"""

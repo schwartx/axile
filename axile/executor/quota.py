@@ -218,7 +218,7 @@ class Quota:
                     event.set()
 
     def _listen(self, ticket):
-        event = Event()
+        event = getattr(self.wait_clock, "event", Event)()
         with self.port.control_lock:
             self.port.control_signals[ticket] = event
         return event

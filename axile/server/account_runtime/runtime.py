@@ -15,7 +15,7 @@ from axile.channels import get_channel
 from axile.channels.gm_sessions import GMSessionSettings
 from axile.common.serialization import from_payload, parse_input
 from axile.executor.abstract_executor.base import AbstractExecutor
-from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now
+from axile.executor.algorithms.utils.clock import clock_async_sleep, clock_monotonic, clock_now
 from axile.executor.connection_state import connection_observer_scope
 from axile.executor.models.order_channel_health import OrderChannelHealth
 from axile.executor.termination import ExecutionTerminationController
@@ -44,7 +44,7 @@ async def bounded(call, *args, seconds, progress=None):
 
     def expire():
         nonlocal alarm
-        left = progress() + seconds - clock_monotonic() if progress else 0
+        left = progress() + seconds - loop.time() if progress else 0
         if left > 0:
             alarm = loop.call_later(left, expire)
         else:
@@ -209,13 +209,9 @@ class AccountRuntime:
             _close_executor(executor)
 
     def _reconcile(self, executor):
-        from axile.executor.connection_progress import current_connection_progress
         from axile.executor.connection_reconciliation import reconcile_account_connection
 
-        progress = current_connection_progress()
-        # CTP 首次登录已核对，原生重连仍须主动补查。
-        if not (progress and progress.run.channel == "ctp" and progress.run.purpose == "connect"):
-            reconcile_account_connection(executor, terminal_order)
+        reconcile_account_connection(executor, terminal_order)
         snapshot = executor.account_orders.snapshot()
         active = {(row.symbol, row.order_id) for row in snapshot["data"] if row.is_active()}
         resolved = {(row.symbol, row.order_id) for row in snapshot["resolved"]}
@@ -247,7 +243,7 @@ class AccountRuntime:
                     raise NotImplementedError("当前渠道不支持连接交易账户")
                 config = from_payload(plugin.account_config_model, self.account.account_config)
                 await bounded(plugin.connect_account, config, seconds=60)
-            self.catalog.updated = clock_monotonic()
+            self.catalog.updated = self.catalog.loop.time()
             await bounded(connection.connect, self, force, expected, seconds=60, progress=lambda: self.catalog.updated)
             return self.state.connection(self)
 
@@ -346,7 +342,7 @@ class AccountRuntime:
         """独立于所有 Watch 订阅检查回报通道，单一协程串行恢复。"""
         retry_at = 0
         while True:
-            await asyncio.sleep(1)
+            await clock_async_sleep(1, background=True)
             if self.executor and not self.slot.locked():
                 try:
                     await native_call(self.executor.resident_quota.flush_idle)
