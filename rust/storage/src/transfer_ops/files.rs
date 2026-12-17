@@ -67,7 +67,7 @@ pub(super) fn archive_name(path: &Path) -> Result<String> {
         .join("/"))
 }
 pub(super) fn sync_directory(path: &Path) -> Result<()> {
-    crate::execution_replay::sync_directory(path).map_err(invalid)
+    axile_replay::sync_directory(path).map_err(invalid)
 }
 pub(super) fn write_json(path: &Path, value: &Value) -> Result<()> {
     reject_links(path)?;

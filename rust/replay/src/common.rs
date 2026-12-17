@@ -11,14 +11,14 @@ pub(crate) const JS_SAFE: u64 = 9_007_199_254_740_991;
 
 pub type ReplayResult<T> = Result<T, ReplayError>;
 
-pub(crate) fn failure(code: &str, message: impl Into<String>) -> ReplayError {
+pub fn failure(code: &str, message: impl Into<String>) -> ReplayError {
     ReplayError {
         code: format!("REPLAY_{code}"),
         error: message.into(),
     }
 }
 
-pub(crate) fn io_error(error: impl std::fmt::Display) -> ReplayError {
+pub fn io_error(error: impl std::fmt::Display) -> ReplayError {
     failure("IO", error.to_string())
 }
 
@@ -26,7 +26,7 @@ pub(crate) fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
-pub(crate) fn identifier(value: &str) -> ReplayResult<()> {
+pub fn identifier(value: &str) -> ReplayResult<()> {
     if value.is_empty()
         || value.len() > 128
         || !value
@@ -38,11 +38,7 @@ pub(crate) fn identifier(value: &str) -> ReplayResult<()> {
     Ok(())
 }
 
-pub(crate) fn account_directory(
-    root: &Path,
-    account_id: u64,
-    create: bool,
-) -> ReplayResult<PathBuf> {
+pub fn account_directory(root: &Path, account_id: u64, create: bool) -> ReplayResult<PathBuf> {
     if account_id == 0 || account_id > JS_SAFE {
         return Err(failure("INVALID_REQUEST", "invalid account identity"));
     }
@@ -65,7 +61,7 @@ pub(crate) fn account_directory(
     Ok(account)
 }
 
-pub(crate) fn child_file(directory: &Path, name: &str) -> ReplayResult<PathBuf> {
+pub fn child_file(directory: &Path, name: &str) -> ReplayResult<PathBuf> {
     if name.is_empty() || name.contains(['/', '\\']) || matches!(name, "." | "..") {
         return Err(failure("PATH", "invalid replay file name"));
     }
@@ -76,7 +72,7 @@ pub(crate) fn child_file(directory: &Path, name: &str) -> ReplayResult<PathBuf> 
     Ok(path)
 }
 
-pub(crate) fn sync_directory(path: &Path) -> ReplayResult<()> {
+pub fn sync_directory(path: &Path) -> ReplayResult<()> {
     #[cfg(unix)]
     File::open(path)
         .and_then(|file| file.sync_all())

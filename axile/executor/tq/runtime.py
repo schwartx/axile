@@ -426,7 +426,7 @@ class TQRuntime:
         kind: str,
         payload: dict[str, object],
         *,
-        receipt: object = replay.MISSING,
+        receipt: object = recording.TRANSPORT_DEFAULT,
         token: dict[str, object] | None = None,
         synchronized: bool = False,
     ) -> bool:

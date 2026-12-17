@@ -116,7 +116,7 @@ pub(super) fn validate_name(name: &str) -> Result<()> {
             && parts[2]
                 .strip_prefix("raw-")
                 .and_then(|s| s.strip_suffix(".mcap"))
-                .is_some_and(|s| crate::execution_replay::identifier(s).is_ok()));
+                .is_some_and(|s| axile_replay::identifier(s).is_ok()));
     if !valid {
         return Err(invalid("无效数据包路径"));
     }

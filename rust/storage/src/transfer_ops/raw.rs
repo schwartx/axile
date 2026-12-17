@@ -22,7 +22,7 @@ fn database(account: &Path) -> Result<Connection> {
     Ok(db)
 }
 pub(super) fn pin(account: &Path, recording: &str, exclusive: bool) -> Result<File> {
-    crate::execution_replay::identifier(recording).map_err(invalid)?;
+    axile_replay::identifier(recording).map_err(invalid)?;
     let path = account.join(format!(".raw-{recording}.lock"));
     files::reject_links(&path)?;
     let file = OpenOptions::new()
@@ -127,7 +127,7 @@ pub(super) fn collect(
                     let id = reference["recording"]
                         .as_str()
                         .ok_or_else(|| invalid("无效内容引用"))?;
-                    crate::execution_replay::identifier(id).map_err(invalid)?;
+                    axile_replay::identifier(id).map_err(invalid)?;
                     let commit = reference["commit_id"]
                         .as_str()
                         .filter(|s| s.len() == 64)
@@ -222,18 +222,15 @@ impl DirectAccount {
                     row.get::<_, String>(0)
                 })
                 .ok();
-            if layout.as_deref() != Some(crate::execution_replay_raw_index::LAYOUT) {
+            if layout.as_deref() != Some(axile_replay::LAYOUT) {
                 return Ok(None);
             }
         } else {
-            db.execute_batch(include_str!("../execution_replay_raw.sql"))
+            db.execute_batch(axile_replay::INDEX_SCHEMA)
                 .map_err(invalid)?;
             db.execute(
                 "INSERT INTO meta VALUES ('layout',?1),('generation',?2)",
-                params![
-                    crate::execution_replay_raw_index::LAYOUT,
-                    uuid::Uuid::new_v4().to_string()
-                ],
+                params![axile_replay::LAYOUT, uuid::Uuid::new_v4().to_string()],
             )
             .map_err(invalid)?;
         }
@@ -310,8 +307,7 @@ pub(super) fn install_direct(
         if retired {
             return Err(invalid("请等待原始录制清理完成"));
         }
-        crate::execution_replay_raw_rebuild::scan(db, &source, recording, false)
-            .map_err(invalid)?;
+        axile_replay::import_recording(db, &source, recording).map_err(invalid)?;
         let closed: bool = db
             .query_row(
                 "SELECT state='closed' AND seq>0 FROM recordings WHERE id=?1",
@@ -386,7 +382,7 @@ pub(super) fn install(base: &Path, staging: &Path, manifest: &Manifest) -> Resul
             })
             .ok()
         })
-        .is_some_and(|layout| layout == crate::execution_replay_raw_index::LAYOUT);
+        .is_some_and(|layout| layout == axile_replay::LAYOUT);
         if pending.exists() || !index_ok {
             accounts.insert(account.to_owned());
         }
@@ -418,7 +414,7 @@ pub(super) fn install(base: &Path, staging: &Path, manifest: &Manifest) -> Resul
             .unwrap()
             .parse()
             .map_err(invalid)?;
-        crate::execution_replay_raw_rebuild::rebuild(&base.join("replay"), id).map_err(invalid)?;
+        axile_replay::rebuild(&base.join("replay"), id).map_err(invalid)?;
         files::remove_file(&account.join(".raw-import-pending"))?;
     }
     Ok(())
@@ -439,8 +435,7 @@ pub(super) fn validate(staging: &Path, manifest: &Manifest) -> Result<()> {
         })
         .collect::<Result<_>>()?;
     for account in accounts {
-        crate::execution_replay_raw_rebuild::rebuild(&staging.join("replay"), account)
-            .map_err(invalid)?;
+        axile_replay::rebuild(&staging.join("replay"), account).map_err(invalid)?;
         let db = database(&staging.join("replay").join(format!("account-{account}")))?;
         let missing: bool=db.query_row("SELECT EXISTS(SELECT 1 FROM content_refs r WHERE NOT EXISTS(SELECT 1 FROM commits c WHERE c.recording=r.target AND c.id=r.commit_id))",[],|r|r.get(0)).map_err(invalid)?;
         if missing {

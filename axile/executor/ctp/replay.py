@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from collections import OrderedDict
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from datetime import UTC, datetime
 
 from axile.executor import replay as recording
@@ -15,7 +15,6 @@ from axile.executor.market_data_validation import DEFAULT_QUOTE_MAX_AGE_SECONDS
 from axile.executor.quote_quality import quote_observation
 from axile.executor.trading_calendar import CHINA_CALENDAR_ID
 
-_MISSING = object()
 _DIRECTION = {"0": "BUY", "1": "SELL"}
 _OFFSET = {
     "0": "OPEN",
@@ -111,35 +110,6 @@ class Fields:
         if value is not None and value not in values:
             self.quality[name] = "invalid"
         return values.get(value) if value is not None else None
-
-
-def capture(owner: object, topic: str, build: Callable[[], dict[str, object]], *, receipt: object = _MISSING) -> None:
-    """只在开启时构造观察；规范化故障也不能改变交易返回。"""
-    if receipt is _MISSING:
-        receipt = recording.capture_receipt(owner)
-    if not isinstance(receipt, recording.ReplayReceipt):
-        return
-    observer, generation = receipt
-    try:
-        data = build()
-        data.setdefault("sync_generation", generation)
-        observer(topic, data)
-    except Exception:  # noqa: BLE001 - 旁路规范化也必须隔离于交易
-        try:
-            observer(
-                "/connection",
-                {
-                    "source": "ctp.replay",
-                    "status": "error",
-                    "reason": "normalization_failed",
-                    "available": False,
-                    "connected": False,
-                    "synchronized": False,
-                    "sync_generation": generation,
-                },
-            )
-        except Exception:  # noqa: BLE001 - 故障观察也只能交付原观察者，不能重新绑定当前录制
-            return
 
 
 def _base(fields: Fields, source: str) -> dict[str, object]:
@@ -264,29 +234,6 @@ def order(row: object, *, source: str = "ctp.order_return") -> dict[str, object]
     return data
 
 
-def trade(owner: object, row: object, *, source: str, order_id: str | None = None) -> dict[str, object]:
-    """保留成交源观察，缺账号命名空间时不制造稳定去重键。"""
-    f = Fields(row)
-    data = _base(f, source)
-    account = getattr(owner, "_replay_account_id", None)
-    symbol, day, exchange, identity = (f.text(k) for k in ("InstrumentID", "TradingDay", "ExchangeID", "TradeID"))
-    stable = isinstance(account, int) and not isinstance(account, bool) and all((symbol, day, exchange, identity))
-    data.update(
-        symbol=symbol,
-        trade_id=identity,
-        trade_key=f"ctp:{account}:{day}:{exchange}:{symbol}:{identity}" if stable else None,
-        identity_quality="stable" if stable else "weak" if identity else "unknown",
-        order_id=order_id,
-        association="confirmed" if order_id else "pending",
-        direction=f.enum("Direction", _DIRECTION),
-        offset=f.enum("OffsetFlag", _OFFSET),
-        price=f.number("Price"),
-        quantity=f.number("Volume"),
-    )
-    data.update(_source_time(f, "TradeDate", "TradeTime"))
-    return data
-
-
 def quote(owner: object, row: object) -> dict[str, object]:
     """提取真实价量档位；缺档和无效哨兵不补成零挂量。"""
     f = Fields(row)
@@ -313,60 +260,6 @@ def quote(owner: object, row: object) -> dict[str, object]:
         volume_kind="cumulative",
     )
     return data
-
-
-def account_observation(accounts: list[object], positions: list[object], *, source: str) -> dict[str, object]:
-    """正常查询结果不承诺资产与成交的业务原子对齐。"""
-    groups: dict[tuple[str | None, str | None], list[dict[str, object]]] = {}
-    rows = []
-    for row in positions:
-        f = Fields(row)
-        position = _base(f, source)
-        position.update(
-            symbol=f.text("InstrumentID"),
-            position_side=f.enum("PosiDirection", {"2": "LONG", "3": "SHORT"}),
-            quantity=f.number("Position"),
-            today_quantity=f.number("TodayPosition"),
-            long_frozen=f.number("LongFrozen"),
-            short_frozen=f.number("ShortFrozen"),
-            position_basis={"status": "unverified", "proof": None},
-        )
-        if position["symbol"] is None or position["position_side"] is None:
-            rows.append(position)
-        else:
-            groups.setdefault((position["symbol"], position["position_side"]), []).append(position)
-    rows.extend(_sum_positions(group) for group in groups.values())
-    f = Fields(accounts[-1] if accounts else {})
-    data = _base(f, source)
-    data.update(
-        scope={"kind": "account", "symbols": []},
-        scope_complete=bool(accounts)
-        and all(
-            row["symbol"] is not None and row["position_side"] is not None and row["quantity"] is not None
-            for row in rows
-        ),
-        positions=rows,
-        position_basis={"status": "unverified", "proof": None},
-        assets={
-            "balance": f.number("Balance"),
-            "available_cash": f.number("Available"),
-            "frozen_margin": f.number("FrozenMargin"),
-        },
-    )
-    return data
-
-
-def _sum_positions(rows: list[dict[str, object]]) -> dict[str, object]:
-    """合并同侧今昨分项；任一分项缺值时对应总量仍未知。"""
-    result = dict(rows[0])
-    quality = dict(result["field_quality"])
-    for field in ("quantity", "today_quantity", "long_frozen", "short_frozen"):
-        values = [row[field] for row in rows]
-        known = all(value is not None for value in values)
-        result[field] = sum(values) if known else None
-        quality[field] = "known" if known else "missing"
-    result["field_quality"] = quality
-    return result
 
 
 def command(

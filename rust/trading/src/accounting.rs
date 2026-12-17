@@ -6,6 +6,7 @@ mod gm;
 mod ledger;
 mod output;
 mod price;
+mod replay;
 mod request;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
@@ -24,6 +25,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(output::execution_outcome, m)?)?;
     m.add_function(wrap_pyfunction!(output::record_conclusion, m)?)?;
     m.add_function(wrap_pyfunction!(output::is_success_status, m)?)?;
+    m.add_class::<replay::Capture>()?;
     m.add_class::<price::PyPrice>()?;
     m.add_class::<price::PyFeed>()?;
     m.add_function(wrap_pyfunction!(request::position_targets, m)?)?;

@@ -77,7 +77,13 @@ def _observe_replay_tick(owner: object, receipt: recording.ReplayReceipt | None,
     try:
         symbol = replay.symbol(tick)
         if symbol:
-            replay.capture(owner, f"/quote/{symbol}", lambda: replay.quote(tick, source="gm.tick"), receipt=receipt)
+            recording.capture_transport(
+                owner,
+                f"/quote/{symbol}",
+                lambda: replay.quote(tick, source="gm.tick"),
+                receipt=receipt,
+                source="gm.replay",
+            )
     except Exception:  # noqa: BLE001 - 代码解析故障仍交付原观察者
         recording.observe_receipt(
             receipt, "/connection", {"source": "gm.replay", "available": False, "reason": "normalization_failed"}
@@ -88,7 +94,7 @@ def _observe_native_request(request, phase: str, *, result: object = None, error
     """仅在实际消费队列时记录原生动作，取消或过期请求不冒充已发送。"""
     if request.operation not in {"order_volume", "order_cancel"}:
         return
-    replay.capture(
+    recording.capture_transport(
         request.replay_owner,
         "/command",
         lambda: replay.command(
@@ -100,6 +106,7 @@ def _observe_native_request(request, phase: str, *, result: object = None, error
             error_type=type(error).__name__ if error is not None else None,
         ),
         receipt=request.replay_receipt,
+        source="gm.replay",
     )
 
 
@@ -421,15 +428,13 @@ def on_order_status(_context: Context, order: DictLikeOrder) -> None:
 
     当委托状态变化时（已报、部成、已成、撤单等）触发此回调。
     """
-    owner, receipt = _capture_replay_receipt()
     if _is_stopped():
         return
-
-    replay.capture(owner, "/order", lambda: replay.order(order, source="gm.order_return"), receipt=receipt)
 
     try:
         context = _get_bridge_context()
         dispatcher = None if context is None else context.dispatcher
+        owner = getattr(dispatcher, "_replay_owner", None)
         stats = _get_bridge_stats()
 
         if stats:
@@ -453,15 +458,13 @@ def on_execution_report(_context: Context, execrpt: DictLikeExecRpt) -> None:
 
     当订单产生新的成交时触发此回调。
     """
-    owner, receipt = _capture_replay_receipt()
     if _is_stopped():
         return
-
-    replay.capture(owner, "/trade", lambda: replay.trade(owner, execrpt, source="gm.trade_return"), receipt=receipt)
 
     try:
         context = _get_bridge_context()
         dispatcher = None if context is None else context.dispatcher
+        owner = getattr(dispatcher, "_replay_owner", None)
         stats = _get_bridge_stats()
 
         if stats:

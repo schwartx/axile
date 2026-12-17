@@ -8,11 +8,9 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from axile.executor import replay as recording
-from axile.executor.asset_observations import closeable_volume
 from axile.executor.instrument_catalog_records import EXCHANGES, normalize_catalog_symbol
 from axile.executor.quote_quality import quote_observation
 
-MISSING = object()
 _IDENTITIES = ("order_id", "exchange_order_id", "trade_id", "exchange_trade_id", "exchange_id", "instrument_id")
 _ORDER_ATTRIBUTES = (
     "status",
@@ -76,20 +74,6 @@ def _base(owner: object, row: Mapping[str, object], source: str) -> dict[str, ob
     }
 
 
-def capture(owner: object, topic: str, build: Callable[[], dict[str, object]], *, receipt: object = MISSING) -> None:
-    """始终使用入口凭据，规范化失败不能改变交易结果。"""
-    if receipt is MISSING:
-        receipt = recording.capture_receipt(owner)
-    if not isinstance(receipt, recording.ReplayReceipt):
-        return
-    try:
-        recording.observe_receipt(receipt, topic, build())
-    except Exception:  # noqa: BLE001 - 旁路不能影响 owner 事件泵或交易结果
-        recording.observe_receipt(
-            receipt, "/connection", {"source": "tq.replay", "available": False, "reason": "normalization_failed"}
-        )
-
-
 def begin_query(owner: object, receipt: recording.ReplayReceipt | None, scope: list[str]) -> dict[str, object] | None:
     """排队前的观察者已更换时，不向新录制借覆盖凭据。"""
     if receipt is None or recording.capture_receipt(owner) != receipt:
@@ -106,7 +90,7 @@ def event(
     kind: str,
     row: dict[str, object],
     *,
-    receipt: object = MISSING,
+    receipt: object = recording.TRANSPORT_DEFAULT,
     token: dict[str, object] | None = None,
     synchronized: bool = False,
 ) -> None:
@@ -114,20 +98,20 @@ def event(
     if kind == "quote":
         name = symbol(row)
         if name:
-            capture(owner, f"/quote/{name}", lambda: quote(owner, row), receipt=receipt)
-    elif kind in {"order", "trade"}:
-        build = order if kind == "order" else trade
-        capture(owner, f"/{kind}", lambda: build(owner, row), receipt=receipt)
+            recording.capture_transport(
+                owner, f"/quote/{name}", lambda: quote(owner, row), receipt=receipt, source="tq.replay"
+            )
     elif kind == "orders.reset":
-        capture(
+        recording.capture_transport(
             owner,
             "/order_set",
             lambda: order_set(owner, row["rows"], synchronized=synchronized, token=token),
             receipt=receipt,
+            source="tq.replay",
         )
     elif kind == "connection":
         ready = row.get("ready") is True
-        capture(
+        recording.capture_transport(
             owner,
             "/connection",
             lambda: {
@@ -138,10 +122,11 @@ def event(
                 "reason": "synchronized" if ready else "disconnected",
             },
             receipt=receipt,
+            source="tq.replay",
         )
     elif kind == "market_connection":
         ready = row.get("ready") is True
-        capture(
+        recording.capture_transport(
             owner,
             "/connection",
             lambda: {
@@ -151,6 +136,7 @@ def event(
                 "reason": "market_transport_connected" if ready else "market_transport_disconnected",
             },
             receipt=receipt,
+            source="tq.replay",
         )
 
 
@@ -199,29 +185,6 @@ def order(owner: object, row: Mapping[str, object], *, source: str = "tq.order_s
     return data
 
 
-def trade(owner: object, row: Mapping[str, object], *, source: str = "tq.trade_snapshot") -> dict[str, object]:
-    """账户成交不是市场逐笔；无可靠身份时不强去重。"""
-    data = _base(owner, row, source)
-    tid = text(row, "trade_id")
-    account = getattr(owner, "_replay_account_id", None)
-    moment = _time(row.get("trade_date_time"))
-    stable = tid is not None and type(account) is int
-    data.update(
-        order_id=text(row, "order_id"),
-        trade_id=tid or text(row, "exchange_trade_id"),
-        trade_key=f"tq:{account}:{tid}" if stable else None,
-        identity_quality="stable" if stable else "weak",
-        granularity="individual",
-        direction=row.get("direction") if row.get("direction") in {"BUY", "SELL"} else None,
-        offset=row.get("offset") if row.get("offset") in {"OPEN", "CLOSE", "CLOSETODAY"} else None,
-        price=number(row, "price"),
-        quantity=number(row, "volume"),
-        source_time_us=moment,
-        source_precision="nanosecond",
-    )
-    return data
-
-
 def quote(owner: object, row: Mapping[str, object]) -> dict[str, object]:
     """仅记录实际有效档位，不把补零或累计量转成市场成交。"""
     data = _base(owner, row, "tq.quote_snapshot")
@@ -265,42 +228,6 @@ def order_set(
         "sync_generation": token.get("sync_generation") if token else None,
         "query_basis": token.get("query_basis") if token else None,
         "orders": [order(owner, row, source="tq.order_set") for row in rows],
-    }
-
-
-def account(owner: object, assets: dict[str, object], positions: dict[str, dict[str, object]]) -> dict[str, object]:
-    """保留正常查询的今昨与冻结数量，不从成交增量推算持仓。"""
-    rows = []
-    for full_symbol, native in positions.items():
-        for side in ("long", "short"):
-            row = {**native, "symbol": full_symbol}
-            today, yesterday = number(row, f"pos_{side}_today"), number(row, f"pos_{side}_his")
-            frozen = number(row, f"volume_{side}_frozen")
-            total = today + yesterday if today is not None and yesterday is not None else None
-            position = _base(owner, row, "tq.account_query")
-            position.update(
-                position_side=side.upper(),
-                quantity=total,
-                today_quantity=today,
-                yesterday_quantity=yesterday,
-                frozen_quantity=frozen,
-                available_quantity=(
-                    closeable_volume(total, frozen) if total is not None and frozen is not None else None
-                ),
-                position_basis={"status": "unverified", "proof": None},
-            )
-            rows.append(position)
-    return {
-        "source": "tq.account_query",
-        "scope": {"kind": "account", "symbols": []},
-        "scope_complete": all(row["symbol"] is not None and row["quantity"] is not None for row in rows),
-        "positions": rows,
-        "position_basis": {"status": "unverified", "proof": None},
-        "assets": {
-            "balance": number(assets, "balance"),
-            "available_cash": number(assets, "available"),
-            "frozen_margin": number(assets, "frozen_margin"),
-        },
     }
 
 

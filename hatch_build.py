@@ -25,11 +25,11 @@ spec = importlib.util.spec_from_file_location(name, sys.argv[1])
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 if name == '_trading':
-    if not all(callable(getattr(module, entry, None)) for entry in ('mark_contracts', 'settle_follow', 'AccountLedger', 'ReportRow')):
+    if not all(callable(getattr(module, entry, None)) for entry in ('mark_contracts', 'settle_follow', 'AccountLedger', 'ReportRow', 'ReplayCapture')):
         raise RuntimeError('Missing trading functions')
     if not module.futures_close_presets(True) or not module.futures_close_presets(False):
         raise RuntimeError('Missing futures close presets')
-    if not all(callable(getattr(module.AccountLedger, method, None)) for method in ('open_control', 'control_snapshot', 'control_records', 'dispatch', 'start_engine', 'advance', 'respond', 'initial_execution', 'strategy_position', 'engine_results')):
+    if not all(callable(getattr(module.AccountLedger, method, None)) for method in ('bind_replay', 'open_control', 'control_snapshot', 'control_records', 'dispatch', 'start_engine', 'advance', 'respond', 'initial_execution', 'strategy_position', 'engine_results')):
         raise RuntimeError('Missing resident execution engine')
     if not all(callable(getattr(module.MarketFeed, method, None)) for method in ('quote', 'watch', 'request')):
         raise RuntimeError('Missing execution market feed')
@@ -37,7 +37,7 @@ if name == '_trading':
     if not module.AccountLedger().install_assets(basis, None, (None, None), None, None):
         raise RuntimeError('Incompatible account synchronization')
     wallet = module.AccountLedger()
-    wallet.wallet_snapshot(({}, False, {}, None), (1, 1, ("", 0), "", None), [], wallet.revision, (None, False))
+    wallet.wallet_snapshot(({}, "USD", {}, {"USD": 1}, None, set()), (1, 1, ("", 0), "", None), [], wallet.revision, (None, False))
     if wallet.estimate_wallet(0, 1)[0][0] != 1:
         raise RuntimeError('Incompatible account ledger')
     valuation, session = module.mark_contracts({"wallet": 1, "legs": {}}, {}, False)

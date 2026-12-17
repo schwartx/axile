@@ -13,4 +13,4 @@ rusqlite = { version = "0.31", features = ["bundled", "hooks"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip", "arbitrary_precision"] }
 sha2 = "0.10"
-uuid = { version = "=1.11.0", default-features = false, features = ["std", "v4"] }
+uuid = { version = "1.11", default-features = false, features = ["std", "v4"] }
