@@ -18,8 +18,8 @@ from axile.server.account_runtime.host import existing
 from axile.server.account_runtime.transport import rpc
 from axile.server.api.routes.account_support import ensure_account_current
 from axile.server.db.models.account import AccountContext
-from axile.server.execution.registry import clear_account_asset_refresh, try_register_account_asset_refresh
 from axile.server.execution.resident_connection import AccountConnectionUnavailable
+from axile.server.execution.runtime_locks import clear_account_asset_refresh, try_register_account_asset_refresh
 from axile.server.history_repair import read_history, supplement_rates
 from axile.server.native_store import native_operation
 
@@ -30,7 +30,7 @@ async def _download(account: AccountContext, day: str, automatic: bool) -> list[
     ensure_account_current(account)
     assert account.id is not None
     provider = get_channel(account.trade_channel).history_income if automatic else None
-    if not provider and not try_register_account_asset_refresh(account.id):
+    if not provider and not await try_register_account_asset_refresh(account.id):
         raise HTTPException(409, detail="账户正在执行或查询，请稍后重试")
     try:
         if provider:

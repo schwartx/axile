@@ -12,7 +12,7 @@ from fastapi import HTTPException
 from axile.channels import get_channel
 from axile.channels.contracts import HistoryAdvance
 from axile.server.db.models.account import AccountContext
-from axile.server.execution.registry import get_queued_execution_id, get_running_execution_id
+from axile.server.execution.intents import busy
 
 
 @dataclass
@@ -68,7 +68,7 @@ async def fetch_quotes(account: AccountContext, gaps: list[dict], progress: Hist
 async def read_history[T, A](account: AccountContext, provider: Callable[[dict, A], T], argument: A) -> T:
     """独立只读请求在执行时让路，不占用账户执行槽。"""
     assert account.id is not None
-    if get_running_execution_id(account.id) or get_queued_execution_id(account.id):
+    if await busy(account.id):
         raise HTTPException(409, detail="账户正在执行，请稍后重试")
     try:
         return await asyncio.to_thread(provider, account.account_config, argument)

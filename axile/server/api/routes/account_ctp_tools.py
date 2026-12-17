@@ -20,8 +20,8 @@ from axile.server.api.routes.account_support import _get_account_snapshot_or_404
 from axile.server.ctp_statements import statement_operation
 from axile.server.db.models.account import AccountContext
 from axile.server.error_details import exception_details
-from axile.server.execution.registry import clear_account_asset_refresh, try_register_account_asset_refresh
 from axile.server.execution.resident_connection import AccountConnectionUnavailable
+from axile.server.execution.runtime_locks import clear_account_asset_refresh, try_register_account_asset_refresh
 from axile.server.trading_calendar import CalendarDecisionStatus, evaluate_channel_calendar_day
 
 router = APIRouter()
@@ -182,7 +182,7 @@ async def query_settlement_statement(
 async def _query_ctp_account(account: AccountContext, response: Response, query, label: str) -> dict[str, object]:
     account_id = account.id
     assert account_id is not None
-    if not try_register_account_asset_refresh(account_id):
+    if not await try_register_account_asset_refresh(account_id):
         raise HTTPException(409, detail="账户正在执行或查询，请稍后重试")
 
     async def read():

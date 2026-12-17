@@ -17,15 +17,15 @@ from axile.server.api.routes.account_support import (
     ensure_trading_account,
 )
 from axile.server.db.models.account import AccountContext
-from axile.server.execution.registry import get_queued_execution_id, get_running_execution_id
+from axile.server.execution.intents import busy
 from axile.server.execution.runtime_locks import account_runtime_lock
 
 router = APIRouter()
 _reconnect_tasks: dict[tuple[int, bool], asyncio.Task[Response]] = {}
 
 
-def _check_idle(account_id: int) -> None:
-    if get_running_execution_id(account_id) or get_queued_execution_id(account_id):
+async def _check_idle(account_id: int) -> None:
+    if await busy(account_id):
         raise HTTPException(409, detail="账户有待执行或正在执行的任务，当前不能操作连接")
 
 
@@ -39,7 +39,7 @@ async def _operate_connection(account: AccountContext, *, reconnect: bool, conne
 
 async def _connection_operation(account_id: int, *, reconnect: bool, connect_account: bool = False) -> Response:
     async with account_runtime_lock(account_id):
-        _check_idle(account_id)
+        await _check_idle(account_id)
         account = await _get_account_snapshot_or_404(account_id)
         ensure_account_current(account)
         ensure_trading_account(account)

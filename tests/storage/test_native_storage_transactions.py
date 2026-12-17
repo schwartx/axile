@@ -6,7 +6,8 @@ from pathlib import Path
 import pytest
 
 from axile.server._native import _core
-from axile.server.execution import dispatcher, notification_outbox, registry, supplements
+from axile.server.account_runtime import execution
+from axile.server.execution import intents, notification_outbox, supplements
 from tests.conftest import native_store_call
 from tests.support._business_facts_test_support import rows as _rows
 from tests.support._business_facts_test_support import sql as _sql
@@ -118,6 +119,7 @@ def test_terminal_transition_supplement_and_outbox_are_atomic(database: Path, st
     assert _rows(database, "business_trade")[0]["trade_volume"] == 2
     assert _rows(database, "execution_intent")[0]["status"] == "SUCCEEDED"
     assert _rows(database, "supplement_group")[0]["status"] == "completed"
+    assert native_store_call(database, "notifications_pending", {}) == [1]
     (event,) = _rows(database, "notification_event")
     assert event["id"] == f"execution:{execution_id}"
     committed = _snapshot(database)
@@ -132,7 +134,7 @@ def test_failed_recovery_terminal_commit_remains_recoverable(database, monkeypat
     if interrupted_status == "TERMINATING":
         _sql(database, "UPDATE execution_intent SET status='TERMINATING'")
     seed_intent(database, "waiting", _NOW)
-    monkeypatch.setattr(dispatcher, "wake_account_dispatcher", lambda _: None)
+    monkeypatch.setattr(intents, "_wake", lambda _: None)
     monkeypatch.setattr(notification_outbox, "wake_notifications", lambda _: None)
     _sql(
         database,
@@ -140,29 +142,25 @@ def test_failed_recovery_terminal_commit_remains_recoverable(database, monkeypat
         "BEGIN SELECT RAISE(ABORT,'recovery-terminal'); END",
     )
     before = _snapshot(database)
-    try:
-        with pytest.raises(_core.NativeError, match="recovery-terminal"):
-            asyncio.run(dispatcher.recover_intents_on_startup())
-        assert _snapshot(database) == before
-        _sql(database, "DROP TRIGGER fail_recovery")
-        asyncio.run(dispatcher.recover_intents_on_startup())
-        assert registry.get_queued_execution_id(1) == "waiting"
-        assert [row["execution_id"] for row in _rows(database, "executerecord")] == ["interrupted"]
-        committed = _snapshot(database)
-        asyncio.run(dispatcher.recover_intents_on_startup())
-        assert _snapshot(database) == committed
-    finally:
-        registry.clear_queued_execution(1, "waiting")
-        registry._execution_tasks.pop("waiting", None)
+    with pytest.raises(_core.NativeError, match="recovery-terminal"):
+        asyncio.run(execution.recover_intents_on_startup())
+    assert _snapshot(database) == before
+    _sql(database, "DROP TRIGGER fail_recovery")
+    asyncio.run(execution.recover_intents_on_startup())
+    assert asyncio.run(intents.load_active_intents(1))[1].execution_id == "waiting"
+    assert [row["execution_id"] for row in _rows(database, "executerecord")] == ["interrupted"]
+    committed = _snapshot(database)
+    asyncio.run(execution.recover_intents_on_startup())
+    assert _snapshot(database) == committed
 
 
 def test_recovery_fails_queued_intent_for_deleted_account(database, monkeypatch):
     from unittest.mock import AsyncMock
 
     seed_intent(database, "deleted-account", _NOW)
-    monkeypatch.setattr(dispatcher, "get_account_snapshot", AsyncMock(return_value=None))
-    monkeypatch.setattr(dispatcher, "wake_account_dispatcher", lambda _: pytest.fail("已删除账户不能启动 dispatcher"))
-    asyncio.run(dispatcher.recover_intents_on_startup())
+    monkeypatch.setattr(execution, "get_account_snapshot", AsyncMock(return_value=None))
+    monkeypatch.setattr(intents, "_wake", lambda _: pytest.fail("已删除账户不能唤醒进程"))
+    asyncio.run(execution.recover_intents_on_startup())
     (intent,) = _rows(database, "execution_intent")
     assert intent["status"] == "FAILED"
     assert intent["error"] == "账户不存在"

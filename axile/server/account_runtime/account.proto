@@ -10,10 +10,8 @@ service AccountService {
   rpc Disconnect(Empty) returns (Connection);
   rpc Shutdown(Empty) returns (Empty);
 
-  // The intent, including frozen configuration and algorithm overrides, lives in Storage.
-  rpc Execute(Execution) returns (Accepted);
-  rpc ClearPositions(Execution) returns (Accepted);
-  rpc WaitExecution(Execution) returns (ExecutionResult);
+  // Wake is advisory. The account always claims work from Storage.
+  rpc Wake(Empty) returns (Empty);
   rpc Terminate(TerminateRequest) returns (Termination);
 
   rpc GetAssets(Empty) returns (Assets);
@@ -63,14 +61,6 @@ message Connection {
   // Existing connection observation, progress and failure history.
   bytes snapshot_json = 7;
   int64 sampled_at_ms = 8;
-}
-message Execution { string execution_id = 1; }
-message Accepted { string execution_id = 1; string status = 2; }
-message ExecutionResult {
-  string execution_id = 1;
-  string status = 2;
-  optional int64 record_id = 3;
-  bytes status_json = 4;
 }
 message TerminateRequest {
   enum Mode { GRACEFUL = 0; CANCEL_PENDING = 1; }

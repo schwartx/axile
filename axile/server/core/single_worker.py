@@ -1,22 +1,9 @@
 """
 单 worker 部署护栏.
 
-Axile 的实盘互斥、定时调度与实时进度镜像**全部是进程内内存态**：
-
-- 账户执行互斥锁是模块级 ``threading.Lock`` + 全局 dict
-  （``axile.server.execution.registry``），只做线程级互斥；
-- 定时调度器是 ``AsyncIOScheduler`` + ``MemoryJobStore``
-  （``axile.server.core.scheduler``），无持久化、无 leader 选举；
-- 实盘进度镜像与 SSE 订阅者是内存态单例 ``live_hub``
-  （``axile.server.execution.live``）。
-
-因此一旦以多 worker 部署，同一账户可在不同进程并发执行（互斥锁被完全旁路，
-可能重复下单/重复撤单），且每个 worker 的 lifespan 都会各自
-``init_scheduler()``，同一 cron 触发点会被触发 N 次。
-
-在把上述三件内存态迁移到共享基础设施（DB running 标志 + 分布式锁、leader
-选举、Redis pub/sub）之前，正确做法是**拒绝启动**而不是带病运行——多下一笔
-单的代价远大于起不来。本模块提供该护栏，覆盖两条入口：
+定时调度、账户进程监管、额度镜像和 SSE 订阅由同一主进程持有。
+多个 ASGI worker 会重复触发调度，且无法共享已建立的账户连接。
+以下两处入口均需校验：
 
 1. CLI（``axile.server.main``）：解析参数后立即校验 ``--workers``；
 2. 任意外部启动方式（``uvicorn --workers N`` / ``gunicorn -w N``）：在

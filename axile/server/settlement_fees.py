@@ -9,7 +9,7 @@ from axile.server.account_runtime.host import existing
 from axile.server.account_runtime.transport import rpc
 from axile.server.connection_state import connection_config_key
 from axile.server.db.models.account import AccountContext
-from axile.server.execution.registry import clear_account_asset_refresh, try_register_account_asset_refresh
+from axile.server.execution.runtime_locks import clear_account_asset_refresh, try_register_account_asset_refresh
 from axile.server.native_store import native_operation
 from axile.server.repositories import get_account_snapshot
 
@@ -39,7 +39,7 @@ async def sync_latest_fees(account_id: int) -> None:
     account = await get_account_snapshot(account_id)
     if not account or account.trade_channel != "ctp" or not account.is_started or account.archived_at:
         return
-    if not try_register_account_asset_refresh(account_id):
+    if not await try_register_account_asset_refresh(account_id):
         return
     try:
         result = json.loads((await rpc(existing(account).stub.GetSettlementInfo, pb.StatementDate())).statement_json)

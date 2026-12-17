@@ -304,12 +304,12 @@ async def publish_account_signal(
     account: Account, scheduled_at: datetime | None = None, *, supplement_step_id: str | None = None
 ) -> dict[str, str] | None:
     """计算并原子保存目标快照、资产快照和待发通知。"""
-    from axile.server.execution.registry import clear_account_asset_refresh, try_register_account_asset_refresh
+    from axile.server.execution.runtime_locks import clear_account_asset_refresh, try_register_account_asset_refresh
 
     account_id = account.id
     assert account_id is not None
     portfolio_id = account.portfolio_id
-    if portfolio_id is None or not try_register_account_asset_refresh(account_id):
+    if portfolio_id is None or not await try_register_account_asset_refresh(account_id):
         return None
     try:
         planned = scheduled_at.astimezone(UTC).isoformat() if scheduled_at is not None else None

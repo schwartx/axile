@@ -21,10 +21,10 @@ async def get_account_snapshot(account_id: int) -> AccountSnapshot | None:
 async def stop_account_for_clear_positions(account_id: int) -> AccountSnapshot:
     """停止自动调度并取消补发，提交后返回清仓使用的账户快照。"""
     value = await native_operation("account_stop_for_clear", {"account_id": account_id, "now": now_str()})
+    from axile.server.execution.intents import sync_account_live
     from axile.server.execution.notification_outbox import wake_notifications
-    from axile.server.execution.supplements import reap_cancelled_queue
 
-    await reap_cancelled_queue(account_id)
+    await sync_account_live(account_id)
     wake_notifications(account_id)
     return from_payload(AccountSnapshot, value)
 

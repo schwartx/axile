@@ -52,7 +52,7 @@ async def _serve(account_id, handshake, output, lost):
     from axile.server.native_store import native_call, native_operation
     from axile.server.repositories import get_account_snapshot
 
-    # 子进程只提交 Outbox，主进程观察终态后统一派发。
+    # 子进程只提交 Outbox，主进程按持久化顺序统一发送。
     notification_outbox.recovering = True
     database = Path(database_path()).resolve(strict=True)
     if str(database) != handshake["database"]:
@@ -81,6 +81,7 @@ async def _serve(account_id, handshake, output, lost):
             output.close()
             tasks = [
                 asyncio.create_task(runtime.maintain()),
+                asyncio.create_task(service.executions.consume()),
                 asyncio.create_task(runtime.state.publish(runtime)),
                 asyncio.create_task(service.shutdown.wait()),
                 asyncio.create_task(lost.wait()),
@@ -88,7 +89,8 @@ async def _serve(account_id, handshake, output, lost):
             completed, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             for task in completed:
                 task.result()
-            if lost.is_set() and runtime.execution:
+            runtime.closing = True
+            if lost.is_set() and runtime.execution and runtime.state.progress.execution_id:
                 from axile.server.account_runtime import account_pb2 as pb
 
                 await service.executions.terminate(
@@ -108,7 +110,7 @@ async def _serve(account_id, handshake, output, lost):
             try:
                 await native_call(runtime.close)
             finally:
-                await server.stop(0)
+                await server.stop(0.2)
 
 
 async def _start(account_id, output):

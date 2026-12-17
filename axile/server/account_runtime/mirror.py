@@ -30,6 +30,10 @@ class QuotaStream:
         self._sequence = 0
         self._retry = []
 
+    async def wait_ready(self):
+        """主服务完成身份核验并建立确认流后才启动意图消费。"""
+        await self._connected.wait()
+
     async def serve(self, context):
         """仅重放未获确认的额度事实，重连后不重放任何 SDK 命令。"""
         if self._stream is not None:

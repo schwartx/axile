@@ -337,6 +337,22 @@ pub fn finish(path: &str, request: &Value) -> Result<Value, AnalysisError> {
     Ok(result)
 }
 
+fn pending_accounts(connection: &Connection) -> Result<Vec<i64>, AnalysisError> {
+    let mut statement = connection.prepare("SELECT DISTINCT n.account_id FROM notification_event n JOIN account a ON a.id=n.account_id WHERE n.status='pending' ORDER BY n.account_id").map_err(database)?;
+    let accounts = statement
+        .query_map([], |row| row.get::<_, i64>(0))
+        .map_err(database)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(database)?;
+    Ok(accounts)
+}
+
+pub fn pending(path: &str, _: &Value) -> Result<Value, AnalysisError> {
+    crate::with_read_snapshot(Path::new(path), |connection| {
+        Ok(json!(pending_accounts(connection)?))
+    })
+}
+
 pub fn recover(path: &str, request: &Value) -> Result<Value, AnalysisError> {
     let finished = crate::time_us::parse(text(request, "finished_at")?).map_err(invalid)?;
     let connection = open_writer(Path::new(path))?;
@@ -348,12 +364,7 @@ pub fn recover(path: &str, request: &Value) -> Result<Value, AnalysisError> {
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(database)?;
         connection.execute("UPDATE notification_event SET status='unknown',finished_at_us=?1,error=?2 WHERE status='calling'",params![finished,UNKNOWN]).map_err(database)?;
-        let mut statement = connection.prepare("SELECT DISTINCT n.account_id FROM notification_event n JOIN account a ON a.id=n.account_id WHERE n.status='pending' ORDER BY n.account_id").map_err(database)?;
-        let accounts = statement
-            .query_map([], |row| row.get::<_, i64>(0))
-            .map_err(database)?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(database)?;
+        let accounts = pending_accounts(&connection)?;
         Ok((rows, accounts))
     })?;
     let mut summary_errors = Vec::new();

@@ -24,7 +24,7 @@ from axile.server.account_runtime.views import order_snapshot
 from axile.server.connection_state import connection_config_key
 from axile.server.db.models.account import AccountContext
 from axile.server.db.models.account_order import OrderCancelRequest
-from axile.server.execution.registry import get_running_execution_id
+from axile.server.execution.intents import busy
 from axile.server.native_store import native_operation
 
 
@@ -238,7 +238,7 @@ async def _reconcile_assets(account: AccountContext, deadline: float) -> dict[st
 
     task = _background(reconcile())
     assert account.id is not None
-    if get_running_execution_id(account.id) is not None:
+    if await busy(account.id):
         pending["message"] = "账户正在执行，结束后继续核对持仓"
         return pending
     try:

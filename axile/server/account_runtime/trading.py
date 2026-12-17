@@ -6,12 +6,11 @@ from axile.common.python_output import capture_python_output
 from axile.common.serialization import to_payload
 from axile.domain.execution import ExecutionKind
 from axile.executor.session_closed import session_closed_scope
-from axile.executor.termination import ExecutionTerminated
+from axile.executor.termination import ExecutionTerminated, ExecutionTerminationController
 from axile.server._native._trading import StandardInput
 from axile.server.account_runtime.replay import begin_replay_execution, end_replay_execution
 from axile.server.account_runtime.runtime import bounded
 from axile.server.context import Context, ContextSettings
-from axile.server.execution import registry
 from axile.server.execution.execution_algorithms import resolve_account_leverages, resolve_execution_algorithm_name
 from axile.server.execution.input_persistence import (
     persist_post_execute_assets_sync,
@@ -41,6 +40,7 @@ class Trading:
 
     def __init__(self, runtime):
         self.runtime = runtime
+        self.controller: ExecutionTerminationController
 
     async def calculate_portfolio(
         self, account, code, *, execution_id=None, leverage_overrides=None, trial=False, output=None
@@ -124,8 +124,9 @@ class Trading:
         return output
 
     async def _execute(self, account, execution_id, frozen, data, source, algorithm, notification, *, clear):
-        task = registry.get_execution_task_state(execution_id)
-        controller = registry.create_termination_controller(execution_id, task.cancel_event)
+        if not self.controller.is_requested():
+            self.runtime.state.progress.status = "RUNNING"
+            self.runtime.state.changed.set()
 
         def run():
             with self.runtime.prepared(
@@ -133,7 +134,7 @@ class Trading:
                 execution_id,
                 algorithm=algorithm,
                 trigger_source=source,
-                termination_controller=controller,
+                termination_controller=self.controller,
             ) as executor:
                 return self._trade(executor, account, execution_id, frozen, data, notification, clear)
 

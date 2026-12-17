@@ -65,7 +65,7 @@ required = (
     'account_public', 'cash_flow_operation', 'account_archive', 'connection_accounts', 'execution_read', 'supplement_has_execution_steps',
     'account_runtime_sync_json', 'notifications_get_system_json',
     'AccountControlOverride', 'EffectiveAccountControlPolicy',
-    'intent_accept', 'control_open', 'control_flush', 'control_recover', 'control_update_event_outcomes', 'resolve_control_policy',
+    'notifications_pending', 'intent_accept', 'control_open', 'control_flush', 'control_recover', 'control_update_event_outcomes', 'resolve_control_policy',
     'logging_start', 'logging_emit', 'logging_stats', 'logging_close',
     'logging_console', 'logging_archive', 'logging_span', 'logging_scope',
     'logging_invalid', 'logging_console_failed', 'logging_archive_failed',

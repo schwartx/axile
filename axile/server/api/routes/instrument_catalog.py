@@ -19,12 +19,11 @@ from axile.server.account_runtime.transport import AccountRPCError, rpc
 from axile.server.api.inputs import json_body
 from axile.server.api.routes.account_support import ensure_account_current
 from axile.server.db.models import AccountSnapshot
-from axile.server.execution.registry import (
+from axile.server.execution.resident_connection import AccountConnectionUnavailable
+from axile.server.execution.runtime_locks import (
     clear_account_asset_refresh,
-    get_queued_execution_id,
     try_register_account_asset_refresh,
 )
-from axile.server.execution.resident_connection import AccountConnectionUnavailable
 from axile.server.futures_products import PRODUCTS
 from axile.server.instrument_catalog import delete_signal_spec, fetch_tq_specs
 from axile.server.instrument_catalog import query_instruments as lookup_instruments
@@ -244,7 +243,7 @@ async def download_product_rule(code: str, account_id: int):
     account = await get_account_snapshot(account_id)
     if not account or account.archived_at or account.trade_channel != "ctp":
         raise HTTPException(422, detail="请选择有效的 CTP 账户")
-    if get_queued_execution_id(account_id) or not try_register_account_asset_refresh(account_id):
+    if not await try_register_account_asset_refresh(account_id):
         raise HTTPException(409, detail="来源账户正在执行或查询")
     try:
         rows = await _read_ctp_products(account, [f"{exchange}.{product}"])

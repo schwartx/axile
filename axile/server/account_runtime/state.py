@@ -13,7 +13,6 @@ from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime import providers
 from axile.server.connection_state import ConnectionCollector, record_connection_observation
 from axile.server.db.models import now_str
-from axile.server.execution import registry
 from axile.server.execution.live import PHASE_ORDER
 
 
@@ -60,9 +59,15 @@ class AccountState(ConnectionCollector):
             record_connection_observation(self.binding, self._sequence, observation, history=self._history())
         self.loop.call_soon_threadsafe(self.changed.set)
 
-    def begin(self, execution_id):
+    def begin(self, intent):
         """新的执行拥有独立的阶段身份。"""
-        self.progress = pb.Progress(execution_id=execution_id, phase="triggered", changed_at=now_str())
+        self.progress = pb.Progress(
+            execution_id=intent.execution_id,
+            phase="triggered",
+            changed_at=now_str(),
+            status=intent.status.value,
+            kind=intent.kind.value,
+        )
         self.changed.set()
 
     def report(self, execution_id, phase):
@@ -158,10 +163,6 @@ class AccountState(ConnectionCollector):
         frame = pb.Progress()
         frame.CopyFrom(self.progress)
         frame.sampled_at_ms = clock_now_ms()
-        task = registry.get_execution_task_state(frame.execution_id) if frame.execution_id else None
-        if task:
-            frame.status = task.status.value
-            frame.kind = task.execution_kind.value
         return frame
 
     async def watch(self, runtime, equity):

@@ -54,32 +54,6 @@ class Connection(_message.Message):
     sampled_at_ms: int
     def __init__(self, status: _Optional[str] = ..., trading_day: _Optional[str] = ..., ready: bool = ..., manually_disconnected: bool = ..., needs_reconciliation: bool = ..., sequence: _Optional[int] = ..., snapshot_json: _Optional[bytes] = ..., sampled_at_ms: _Optional[int] = ...) -> None: ...
 
-class Execution(_message.Message):
-    __slots__ = ("execution_id",)
-    EXECUTION_ID_FIELD_NUMBER: _ClassVar[int]
-    execution_id: str
-    def __init__(self, execution_id: _Optional[str] = ...) -> None: ...
-
-class Accepted(_message.Message):
-    __slots__ = ("execution_id", "status")
-    EXECUTION_ID_FIELD_NUMBER: _ClassVar[int]
-    STATUS_FIELD_NUMBER: _ClassVar[int]
-    execution_id: str
-    status: str
-    def __init__(self, execution_id: _Optional[str] = ..., status: _Optional[str] = ...) -> None: ...
-
-class ExecutionResult(_message.Message):
-    __slots__ = ("execution_id", "status", "record_id", "status_json")
-    EXECUTION_ID_FIELD_NUMBER: _ClassVar[int]
-    STATUS_FIELD_NUMBER: _ClassVar[int]
-    RECORD_ID_FIELD_NUMBER: _ClassVar[int]
-    STATUS_JSON_FIELD_NUMBER: _ClassVar[int]
-    execution_id: str
-    status: str
-    record_id: int
-    status_json: bytes
-    def __init__(self, execution_id: _Optional[str] = ..., status: _Optional[str] = ..., record_id: _Optional[int] = ..., status_json: _Optional[bytes] = ...) -> None: ...
-
 class TerminateRequest(_message.Message):
     __slots__ = ("mode", "reason", "execution_id")
     class Mode(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):

@@ -5,12 +5,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Literal, cast
 
-import loguru
-
 from axile.channels.gm_sessions import GMSessionSettings
 from axile.channels.rebalance_signal import SIGNAL_CHANNEL
-from axile.common.serialization import to_payload
-from axile.common.trade_channel import TradeChannel
+from axile.common.serialization import from_payload, to_payload
 from axile.domain.execution import ExecutionKind, ExecutionTaskStatus, ExecutionTerminateMode
 from axile.server._native import _core
 from axile.server.business_facts.summary_refs import raise_business_fact_error
@@ -18,34 +15,20 @@ from axile.server.db.models import new_execution_id, now_str
 from axile.server.db.models.account import AccountContext, AccountSnapshot
 from axile.server.execution.execution_algorithms import resolve_execution_algorithm_name
 from axile.server.execution.live import live_hub
-from axile.server.execution.registry import (
-    AccountExecutionAlreadyRunningError,
-    ExecutionTaskState,
-    clear_queued_execution,
-    clear_running_execution,
-    discard_queued_task,
-    get_execution_task_state,
-    get_queued_execution_id,
-    get_running_execution_id,
-    set_execution_task_state,
-    set_queued_execution,
-    transition_execution_task_to_running,
-    try_register_running_execution,
-)
 from axile.server.native_store import native_operation
 
 PROCESS_INTERRUPTED_REASON = "上次执行中断，未自动续跑"
 SUPERSEDED_BY_CLEAR = "superseded_by_clear"
 
-_RUNNING_STATUSES = (ExecutionTaskStatus.RUNNING, ExecutionTaskStatus.TERMINATING)
+ACTIVE = (ExecutionTaskStatus.QUEUED, ExecutionTaskStatus.RUNNING, ExecutionTaskStatus.TERMINATING)
+
+
+class AccountExecutionAlreadyRunningError(RuntimeError):
+    """清仓与当前账户任务冲突。"""
 
 
 class IntentNotRunnable(RuntimeError):
-    """当前 intent 不能开跑（已终止、CAS 失败或渠道锁占用）."""
-
-    def __init__(self, message: str, *, retry: bool = False) -> None:
-        super().__init__(message)
-        self.retry = retry
+    """任务已取消或失去准入资格。"""
 
 
 @dataclass(frozen=True)
@@ -57,13 +40,7 @@ class IntentSnapshot:
     kind: ExecutionKind
     trigger_source: str
     status: ExecutionTaskStatus
-    channel: TradeChannel | None
-    algorithm: str | None
     payload: dict[str, Any]
-    created_at: str
-    started_at: str | None
-    finished_at: str | None
-    error: str | None
     cancel_requested_at: str | None
     cancel_reason: str | None
     terminate_mode: ExecutionTerminateMode | None
@@ -81,24 +58,8 @@ class SubmitResult:
 
 def _snapshot(row: dict[str, Any]) -> IntentSnapshot:
     payload = dict(row["payload"])
-    return IntentSnapshot(
-        execution_id=row["execution_id"],
-        account_id=row["account_id"],
-        kind=ExecutionKind(row["kind"]),
-        trigger_source=row["trigger_source"],
-        status=ExecutionTaskStatus(row["status"]),
-        channel=None if row["channel"] is None else TradeChannel(row["channel"]),
-        algorithm=row["algorithm"],
-        payload=payload,
-        accepted_by=payload.pop("_accepted_by", None),
-        created_at=row["created_at"],
-        started_at=row["started_at"],
-        finished_at=row["finished_at"],
-        error=row["error"],
-        cancel_requested_at=row["cancel_requested_at"],
-        cancel_reason=row["cancel_reason"],
-        terminate_mode=None if row["terminate_mode"] is None else ExecutionTerminateMode(row["terminate_mode"]),
-    )
+    owner = payload.pop("_accepted_by", None)
+    return from_payload(IntentSnapshot, {**row, "payload": payload, "accepted_by": owner})
 
 
 async def _require_account(account_id: int) -> AccountSnapshot:
@@ -125,9 +86,9 @@ async def load_active_intents(account_id: int) -> tuple[IntentSnapshot | None, I
     )
 
 
-async def list_intents_by_status(*statuses: ExecutionTaskStatus) -> list[IntentSnapshot]:
-    """列出指定状态的全部 intent（启动恢复用）."""
-    rows = await native_operation("intent_list", {"statuses": statuses})
+async def active_intents() -> list[IntentSnapshot]:
+    """批量读取运行和排队任务."""
+    rows = await native_operation("intent_list", {"statuses": ACTIVE})
     return [_snapshot(row) for row in rows]
 
 
@@ -186,97 +147,33 @@ async def mark_intent_finished(
     wake_notifications(result["intent"]["account_id"])
 
 
-def _conflict(
-    *,
-    kind: ExecutionKind,
-    on_conflict: Literal["raise", "skip"],
-    account_id: int,
-    message: str,
-) -> SubmitResult:
-    if on_conflict == "skip":
-        loguru.logger.info(f"intent 跳过 BUSY account_id={account_id} kind={kind.value}")
-        return SubmitResult(outcome="skipped_busy", execution_id=None, account_id=account_id)
-    raise AccountExecutionAlreadyRunningError(message)
+async def get_execution_status(execution_id: str):
+    """从同一持久化快照读取执行意图或已提交结果。"""
+    return await native_operation("execution_read", {"op": "status", "execution_id": execution_id})
 
 
-def ensure_memory_from_intent(
-    intent: IntentSnapshot,
-    *,
-    status: ExecutionTaskStatus | None = None,
-) -> ExecutionTaskState:
-    """内存没有这张票时按 intent 补一份；已有则原样返回.
+async def busy(account_id: int) -> bool:
+    """包含准备中与终止中的执行。"""
+    return any(await load_active_intents(account_id))
 
-    Parameters
-    ----------
-    intent : IntentSnapshot
-        落库快照。
-    status : ExecutionTaskStatus, optional
-        写入内存的状态；默认用 intent 当前状态。终止补内存时应传入
-        ``QUEUED`` / ``RUNNING``，以便随后的 ``request_execution_termination``
-        能迁移并点亮 ``cancel_event``。
-    """
-    from axile.executor.termination import ExecutionSignal
 
-    existing = get_execution_task_state(intent.execution_id)
-    if existing is not None:
-        return existing
-    resolved = intent.status if status is None else status
-    state = ExecutionTaskState(
-        execution_id=intent.execution_id,
-        account_id=intent.account_id,
-        execution_kind=intent.kind,
-        status=resolved,
-        created_at=intent.created_at,
-        started_at=intent.started_at,
-        cancel_event=ExecutionSignal(),
-        cancel_requested_at=intent.cancel_requested_at,
-        cancel_reason=intent.cancel_reason,
-        terminate_mode=intent.terminate_mode,
+async def sync_account_live(account_id: int):
+    """只将持久化槽位投影到现有 SSE，进度由账户提供。"""
+    running, queued = await load_active_intents(account_id)
+    current = running or queued
+    if current is None:
+        live_hub.clear_live_account(account_id)
+        return
+    pending = queued if running else None
+    live_hub.publish_slots(
+        account_id=account_id,
+        execution_id=current.execution_id,
+        kind=current.kind.value,
+        status=current.status.value.lower(),
+        phase=None if running else "queued",
+        pending_execution_id=pending.execution_id if pending else None,
+        pending_kind=pending.kind.value if pending else None,
     )
-    set_execution_task_state(intent.execution_id, state)
-    if resolved == ExecutionTaskStatus.QUEUED:
-        set_queued_execution(intent.account_id, intent.execution_id)
-    elif resolved in _RUNNING_STATUSES:
-        try_register_running_execution(intent.account_id, intent.execution_id)
-    return state
-
-
-def sync_account_live(account_id: int) -> None:
-    """按内存槽位刷新 SSE/仪表盘镜像。"""
-    running_id = get_running_execution_id(account_id)
-    queued_id = get_queued_execution_id(account_id)
-    if queued_id == running_id:
-        queued_id = None
-    running_state = None if running_id is None else get_execution_task_state(running_id)
-    queued_state = None if queued_id is None else get_execution_task_state(queued_id)
-    if running_id is not None and running_state is not None:
-        status = "terminating" if running_state.status == ExecutionTaskStatus.TERMINATING else "running"
-        live_hub.publish_slots(
-            account_id=account_id,
-            execution_id=running_id,
-            kind=None if running_state.execution_kind is None else running_state.execution_kind.value,
-            status=status,
-            phase=None,
-            pending_execution_id=queued_id,
-            pending_kind=(
-                None
-                if queued_state is None or queued_state.execution_kind is None
-                else queued_state.execution_kind.value
-            ),
-        )
-        return
-    if queued_id is not None and queued_state is not None:
-        live_hub.publish_slots(
-            account_id=account_id,
-            execution_id=queued_id,
-            kind=None if queued_state.execution_kind is None else queued_state.execution_kind.value,
-            status="queued",
-            phase="queued",
-            pending_execution_id=None,
-            pending_kind=None,
-        )
-        return
-    live_hub.clear_live_account(account_id)
 
 
 async def _insert_intent(
@@ -329,9 +226,7 @@ async def _insert_intent(
             **_request_context(account, payload),
         },
     )
-    snap = _snapshot(row)
-    ensure_memory_from_intent(snap, status=ExecutionTaskStatus.QUEUED)
-    return snap
+    return _snapshot(row)
 
 
 def _request_context(account: AccountContext, payload: dict[str, object]) -> dict[str, object]:
@@ -344,48 +239,39 @@ def _request_context(account: AccountContext, payload: dict[str, object]) -> dic
     )
 
 
-async def _supersede_queued_with_clear(
-    account: AccountContext,
-    queued: IntentSnapshot,
-    trigger_source: str,
-    payload: dict[str, object],
-) -> IntentSnapshot | None:
-    requested_at = now_str()
-    updated = await cas_intent_status(
-        queued.execution_id,
-        ExecutionTaskStatus.QUEUED,
-        ExecutionTaskStatus.TERMINATED,
-        finished_at=requested_at,
-        cancel_requested_at=requested_at,
-        cancel_reason=SUPERSEDED_BY_CLEAR,
-        terminate_mode=ExecutionTerminateMode.GRACEFUL.value,
+async def terminate(intent: IntentSnapshot, reason: str | None, mode: ExecutionTerminateMode):
+    """先提交终止意愿。排队任务直接写终态，运行任务由账户执行线程收尾。"""
+    from axile.server.execution.records import append_terminated_execute_record
+
+    if intent.status == ExecutionTaskStatus.TERMINATING:
+        return intent
+    queued = intent.status == ExecutionTaskStatus.QUEUED
+    now = now_str()
+    changed = await cas_intent_status(
+        intent.execution_id,
+        intent.status,
+        ExecutionTaskStatus.TERMINATED if queued else ExecutionTaskStatus.TERMINATING,
+        cancel_requested_at=now,
+        cancel_reason=reason,
+        terminate_mode=mode.value,
+        finished_at=now if queued else None,
     )
-    if updated:
-        from axile.server.execution.registry import request_execution_termination
-
-        request_execution_termination(
-            queued.execution_id,
-            reason=SUPERSEDED_BY_CLEAR,
-            mode=ExecutionTerminateMode.GRACEFUL,
+    if not changed:
+        return None
+    if queued:
+        await append_terminated_execute_record(
+            account_id=intent.account_id,
+            execution_id=intent.execution_id,
+            execution_kind=intent.kind,
+            reason=reason,
+            mode=mode.value,
+            requested_at=now,
+            acked_at=None,
+            finished_at=now,
+            cancel_attempted=False,
+            cancel_failed_order_ids=[],
         )
-        clear_queued_execution(queued.account_id, queued.execution_id)
-        state = get_execution_task_state(queued.execution_id)
-        if state is not None:
-            from axile.server.execution.registry import _finalize_terminated_queued_execution
-
-            await _finalize_terminated_queued_execution(
-                state,
-                reason=SUPERSEDED_BY_CLEAR,
-                mode=ExecutionTerminateMode.GRACEFUL,
-            )
-        return await _insert_intent(
-            account=account,
-            kind=ExecutionKind.CLEAR_POSITIONS,
-            trigger_source=trigger_source,
-            payload=payload,
-        )
-    clear_queued_execution(queued.account_id, queued.execution_id)
-    return None
+    return await get_intent(intent.execution_id)
 
 
 async def submit_intent(
@@ -396,209 +282,73 @@ async def submit_intent(
     payload: dict[str, object] | None = None,
     on_conflict: Literal["raise", "skip"] = "raise",
 ) -> SubmitResult:
-    """串行化账户入队与补发取消；关联在入队事务内提交。"""
+    """每账户最多一个运行任务和一个排队任务。跨进程竞争由 Storage CAS 决定。"""
     from axile.server.execution.supplements import account_lock
 
     async with account_lock(account_id):
+        account = await _require_account(account_id)
+        if account.trade_channel == SIGNAL_CHANNEL:
+            raise ValueError("调仓信号账户不支持交易执行")
         while True:
             try:
-                result = await _submit_intent(
-                    account_id, kind, trigger_source, payload=payload, on_conflict=on_conflict
-                )
-                break
-            except Exception as exc:
+                result = await _submit_intent(account, kind, trigger_source, payload or {})
+                if result:
+                    break
+            except AccountExecutionAlreadyRunningError:
+                if on_conflict == "skip":
+                    return SubmitResult("skipped_busy", None, account_id)
+                raise
+            except _core.NativeError as exc:
                 if exc.args[:1] != ("INTENT_CONFLICT",):
                     raise
-    # 上一笔执行可能在本次入队期间退出，新建和合并都需要唤醒。
-    if result.outcome in {"created", "coalesced"}:
-        _wake(account_id)
+    _wake(account_id)
+    await sync_account_live(account_id)
     return result
 
 
-async def _coalesce(execution_id: str, account: AccountContext, payload: dict[str, object]) -> SubmitResult:
-    """保留共享执行承接的每一条触发需求。"""
-    try:
+async def _submit_intent(account, kind, trigger_source, payload):
+    account_id = account.id
+    running, queued = await load_active_intents(account_id)
+    clear = ExecutionKind.CLEAR_POSITIONS
+    if (running and (running.kind == clear or kind == clear)) or (queued and queued.kind == clear and kind != clear):
+        raise AccountExecutionAlreadyRunningError(f"账户 {account_id} 已有调仓任务在执行中")
+    if queued and queued.kind == kind:
         await _intent_operation(
             "intent_coalesce",
             {
-                "execution_id": execution_id,
-                "account_id": account.id,
+                "execution_id": queued.execution_id,
+                "account_id": account_id,
                 "payload": payload,
                 **_request_context(account, payload),
             },
         )
-    except Exception as exc:
-        if exc.args[:1] == ("INTENT_CONFLICT",):
-            clear_queued_execution(cast("int", account.id), execution_id)
-        raise
-    return SubmitResult(outcome="coalesced", execution_id=execution_id, account_id=cast("int", account.id))
+        return SubmitResult("coalesced", queued.execution_id, account_id)
+    if queued and not await terminate(queued, SUPERSEDED_BY_CLEAR, ExecutionTerminateMode.GRACEFUL):
+        return None
+    created = await _insert_intent(account=account, kind=kind, trigger_source=trigger_source, payload=payload)
+    return SubmitResult("created", created.execution_id, account_id)
 
 
-async def _submit_intent(
-    account_id: int,
-    kind: ExecutionKind,
-    trigger_source: str,
-    *,
-    payload: dict[str, object] | None = None,
-    on_conflict: Literal["raise", "skip"] = "raise",
-) -> SubmitResult:
-    """
-    为账户提交一张执行票.
+def _wake(account_id: int):
+    from axile.server.account_runtime.host import get_host
 
-    Parameters
-    ----------
-    account_id : int
-        目标账户。
-    kind : ExecutionKind
-        调仓或清仓。
-    trigger_source : str
-        ``manual`` / ``scheduler`` / ``empty_positions``。
-    payload : dict[str, object] | None
-        清仓算法覆盖等。
-    on_conflict : {'raise', 'skip'}
-        冲突时抛 409 语义异常或返回 ``skipped_busy``（Cron 用）。
-    """
-    account = await _require_account(account_id)
-    if account.trade_channel == SIGNAL_CHANNEL:
-        raise ValueError("调仓信号账户不支持交易执行")
-    payload = dict(payload or {})
-    running, queued = await load_active_intents(account_id)
-    # 主进程运行槽还覆盖 RPC 收尾。排队与合并只采信 Storage 当前事务快照。
-    has_running = running is not None
-    has_queued = queued is not None
-    running_kind = running.kind if running else None
-    queued_kind = queued.kind if queued else None
-
-    busy_msg = f"账户 {account_id} 已有调仓任务在执行中"
-
-    if running_kind == ExecutionKind.CLEAR_POSITIONS or (has_running and kind == ExecutionKind.CLEAR_POSITIONS):
-        return _conflict(kind=kind, on_conflict=on_conflict, account_id=account_id, message=busy_msg)
-
-    if queued_kind == ExecutionKind.CLEAR_POSITIONS and (has_running or kind != ExecutionKind.CLEAR_POSITIONS):
-        return _conflict(kind=kind, on_conflict=on_conflict, account_id=account_id, message=busy_msg)
-
-    if queued_kind == ExecutionKind.REBALANCE and kind == ExecutionKind.CLEAR_POSITIONS:
-        if queued is None:
-            return _conflict(kind=kind, on_conflict=on_conflict, account_id=account_id, message=busy_msg)
-        created = await _supersede_queued_with_clear(account, queued, trigger_source, payload)
-        if created is None:
-            return await _submit_intent(
-                account_id,
-                kind,
-                trigger_source,
-                payload=payload,
-                on_conflict=on_conflict,
-            )
-        sync_account_live(account_id)
-        return SubmitResult(outcome="created", execution_id=created.execution_id, account_id=account_id)
-
-    if queued_kind in (ExecutionKind.REBALANCE, ExecutionKind.CLEAR_POSITIONS):
-        assert queued is not None
-        execution_id = queued.execution_id
-        return await _coalesce(execution_id, account, payload)
-
-    if has_running and has_queued:
-        return _conflict(kind=kind, on_conflict=on_conflict, account_id=account_id, message=busy_msg)
-
-    created = await _insert_intent(
-        account=account,
-        kind=kind,
-        trigger_source=trigger_source,
-        payload=payload,
-    )
-    sync_account_live(account_id)
-    return SubmitResult(outcome="created", execution_id=created.execution_id, account_id=account_id)
-
-
-def _wake(account_id: int) -> None:
-    from axile.server.execution.dispatcher import wake_account_dispatcher
-
-    wake_account_dispatcher(account_id)
+    get_host().wake(account_id)
 
 
 async def promote_intent_to_running(execution_id: str, account_id: int, *, algorithm: str | None = None) -> None:
-    """取消和开跑共享账户锁，防止失效补发越过准入。"""
+    """实际下单前复核补发需求，取消先于 CAS 时禁止执行。"""
     from axile.server.execution.supplement_notifications import validate_execution_requests
     from axile.server.execution.supplements import account_lock
 
     async with account_lock(account_id):
         if not await validate_execution_requests(execution_id):
             await mark_intent_finished(execution_id, ExecutionTaskStatus.TERMINATED)
-            discard_queued_task(account_id, execution_id)
             raise IntentNotRunnable("补发需求已取消或过期")
-        await _promote_intent_to_running(execution_id, account_id, algorithm=algorithm)
-
-
-async def _promote_intent_to_running(execution_id: str, account_id: int, *, algorithm: str | None = None) -> None:
-    """在真正下单前把 QUEUED 推进 RUNNING，并占用渠道锁.
-
-    Parameters
-    ----------
-    execution_id : str
-        当前执行票。
-    account_id : int
-        账户 ID。
-
-    algorithm : str | None, optional
-        本次选定的算法名，与 RUNNING 状态一起持久化并同步内存；省略则保留原值。
-
-    Raises
-    ------
-    IntentNotRunnable
-        已终止、CAS 失败或渠道锁被刷新占用。``retry=True`` 表示仍应保持 QUEUED 稍后重试。
-    """
-    intent = await get_intent(execution_id)
-    if intent is None:
-        raise IntentNotRunnable(f"intent {execution_id} 不存在")
-    if intent.status != ExecutionTaskStatus.QUEUED:
-        raise IntentNotRunnable(f"intent {execution_id} 状态为 {intent.status.value}，不能开跑")
-
-    memory = get_execution_task_state(execution_id)
-    if memory is not None and memory.status != ExecutionTaskStatus.QUEUED:
-        raise IntentNotRunnable(f"intent {execution_id} 内存态为 {memory.status.value}")
-
-    if not try_register_running_execution(account_id, execution_id):
-        raise IntentNotRunnable("账户渠道锁占用中", retry=True)
-
-    started_at = now_str()
-    try:
-        ok = await cas_intent_status(
+        if not await cas_intent_status(
             execution_id,
             ExecutionTaskStatus.QUEUED,
             ExecutionTaskStatus.RUNNING,
-            started_at=started_at,
+            started_at=now_str(),
             **({"algorithm": algorithm} if algorithm is not None else {}),
-        )
-    except BaseException as exc:
-        clear_running_execution(account_id, execution_id)
-        if exc.args[:1] == ("INTENT_CONFLICT",):
-            raise IntentNotRunnable("账户已有执行占用运行槽位", retry=True) from exc
-        raise
-    if not ok:
-        clear_running_execution(account_id, execution_id)
-        raise IntentNotRunnable(f"intent {execution_id} 未能从 QUEUED 推进到 RUNNING")
-
-    clear_queued_execution(account_id, execution_id)
-    transition_execution_task_to_running(execution_id, started_at)
-    sync_account_live(account_id)
-
-
-async def persist_intent_termination(
-    execution_id: str,
-    *,
-    expected: ExecutionTaskStatus,
-    target: ExecutionTaskStatus,
-    reason: str | None,
-    mode: ExecutionTerminateMode,
-) -> bool:
-    """CAS 更新 intent 终止相关字段."""
-    requested_at = now_str()
-    return await cas_intent_status(
-        execution_id,
-        expected,
-        target,
-        cancel_requested_at=requested_at,
-        cancel_reason=reason,
-        terminate_mode=mode.value,
-        finished_at=requested_at if target == ExecutionTaskStatus.TERMINATED else None,
-    )
+        ):
+            raise IntentNotRunnable(f"intent {execution_id} 未能从 QUEUED 推进到 RUNNING")

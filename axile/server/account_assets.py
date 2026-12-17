@@ -19,7 +19,7 @@ from axile.server.asset_observations import is_asset_observation
 from axile.server.business_facts.assets import save_manual_asset_snapshot
 from axile.server.connection_state import connection_config_key
 from axile.server.db.models.account import AccountContext
-from axile.server.execution.registry import clear_account_asset_refresh, try_register_account_asset_refresh
+from axile.server.execution.runtime_locks import clear_account_asset_refresh, try_register_account_asset_refresh
 
 _refreshes: dict[int, tuple[str, asyncio.Task[dict[str, Any]]]] = {}
 
@@ -80,7 +80,7 @@ async def refresh_account_assets(account: AccountContext) -> dict[str, Any]:
     previous = _refreshes.get(account_id)
     if previous is not None and previous[0] == key and not previous[1].done():
         return await asyncio.shield(previous[1])
-    if not try_register_account_asset_refresh(account_id):
+    if not await try_register_account_asset_refresh(account_id):
         raise AccountAssetRefreshBusyError("账户正在执行或刷新资产，请稍后再试")
     task = asyncio.create_task(_refresh_and_save(account))
     _refreshes[account_id] = key, task

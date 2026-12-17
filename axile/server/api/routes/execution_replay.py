@@ -11,7 +11,7 @@ from starlette.responses import Response
 
 from axile.server.account_runtime.replay import recording_status, replay_root
 from axile.server.api.routes.account_support import _get_account_or_404
-from axile.server.execution.registry import get_execution_status
+from axile.server.execution.intents import get_execution_status
 from axile.server.execution_replay import reader
 
 router = APIRouter()

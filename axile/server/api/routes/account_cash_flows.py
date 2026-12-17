@@ -16,8 +16,8 @@ from axile.server.account_cash_flows import sync_cash_flows
 from axile.server.api.inputs import json_body
 from axile.server.api.routes.account_support import _get_account_or_404, ensure_account_current
 from axile.server.business_facts.assets import latest_asset_snapshot
-from axile.server.execution.registry import clear_account_asset_refresh, try_register_account_asset_refresh
 from axile.server.execution.resident_connection import AccountConnectionUnavailable
+from axile.server.execution.runtime_locks import clear_account_asset_refresh, try_register_account_asset_refresh
 from axile.server.native_store import native_operation
 
 router = APIRouter()
@@ -110,7 +110,7 @@ async def sync_account_cash_flows(account_id: AccountId):
     """查询渠道流水；与执行、资产刷新及目标计算互斥。"""
     account = await _get_account_or_404(account_id)
     ensure_account_current(account)
-    if not try_register_account_asset_refresh(account_id):
+    if not await try_register_account_asset_refresh(account_id):
         raise HTTPException(409, detail="账户正在执行或查询，请稍后重试")
     try:
         return await sync_cash_flows(account)

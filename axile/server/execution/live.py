@@ -3,11 +3,8 @@
 
 Notes
 -----
-主服务中的镜像与 registry 同处一个 ASGI 进程。账户 worker 的真实阶段经既有
-监控 IPC 采样后合入此镜像。任务终态
-由主服务生命周期结算，worker 的进度采样不能释放运行槽位。
-
-多 ASGI 进程部署仍不受支持，镜像与 registry 均为主服务进程内状态。
+主服务从持久化意图读取排队与运行身份，账户通过 gRPC Watch 提供执行阶段。
+实时投影只用于展示，交易终态由 Storage 事务确认。
 """
 
 from __future__ import annotations
@@ -124,7 +121,7 @@ class ExecutionLiveHub:
             self._broadcast_locked({"type": "event", **self._as_dict(prog)})
 
     def consume_progress(self, binding: ConnectionBinding, frame: dict[str, object]) -> None:
-        """接受当前实例的采样；阶段不回退，任务状态仍由父进程结算。"""
+        """接受当前实例的采样；阶段不回退，终态以持久化记录为准。"""
         from axile.server.connection_runtime import matches_session
 
         phase, version = frame.get("phase"), frame.get("version")

@@ -19,8 +19,8 @@ from axile.server.account_runtime.transport import AccountRPCError, rpc
 from axile.server.api.inputs import json_body
 from axile.server.api.routes.account_support import _get_account_snapshot_or_404, ensure_account_current
 from axile.server.db.models.account import AccountContext
-from axile.server.execution.registry import clear_account_asset_refresh, try_register_account_asset_refresh
 from axile.server.execution.resident_connection import AccountConnectionUnavailable
+from axile.server.execution.runtime_locks import clear_account_asset_refresh, try_register_account_asset_refresh
 from axile.server.instrument_catalog import query_instruments
 from axile.server.market_data import market_data_status, read_market_data
 
@@ -73,7 +73,7 @@ async def _read_ctp_reference_quotes(
     account_id: int, account: AccountContext, query: MarketDataRequest
 ) -> dict[str, PriceData]:
     """复用已登录的柜台，账户忙或断开时交给独立行情。"""
-    if not try_register_account_asset_refresh(account_id):
+    if not await try_register_account_asset_refresh(account_id):
         return {}
 
     async def read():

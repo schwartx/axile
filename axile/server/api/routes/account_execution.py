@@ -29,12 +29,10 @@ from axile.server.api.routes.portfolio import resolve_target_snapshot_fields
 from axile.server.business_facts.assets import latest_asset_snapshot
 from axile.server.db.models import Account, ExecutionTerminateRequest, Portfolio
 from axile.server.error_details import exception_details
+from axile.server.execution.intents import AccountExecutionAlreadyRunningError, get_execution_status, terminate
 from axile.server.execution.lifecycle import enqueue_empty_positions, enqueue_execute_trade
-from axile.server.execution.registry import (
-    AccountExecutionAlreadyRunningError,
+from axile.server.execution.runtime_locks import (
     clear_target_refresh,
-    get_execution_status,
-    terminate_running_account_execution,
     try_register_target_refresh,
 )
 from axile.server.execution.scheduler import delete_job
@@ -259,7 +257,7 @@ async def refresh_account_target_snapshot(account_id: int) -> dict[str, Any]:
     portfolio = context["portfolio"]
     if portfolio is None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="账户绑定的组合不存在")
-    if not try_register_target_refresh(portfolio_id, account_id):
+    if not await try_register_target_refresh(portfolio_id, account_id):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="账户正在执行或刷新，请稍后再试")
 
     try:
@@ -343,7 +341,10 @@ async def _terminate_account_execution(
         await _after_cancel(account_id)
     else:
         cancelled_supplement = await cancel_groups_locked(account_id, payload.reason or "terminated")
-        state = await terminate_running_account_execution(account_id, reason=payload.reason, mode=payload.mode)
+        state = await terminate(active, payload.reason, payload.mode) if active else None
+        if running and queued:
+            await terminate(queued, payload.reason, payload.mode)
+        await _after_cancel(account_id)
     if not state or not state.execution_id:
         if cancelled_supplement:
             response.status_code = status.HTTP_200_OK

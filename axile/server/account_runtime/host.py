@@ -4,10 +4,15 @@ from __future__ import annotations
 
 import asyncio
 
+from loguru import logger
+
+from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime.supervisor import AccountProcess, AccountSupervisor
 from axile.server.account_runtime.views import Views
 from axile.server.connection_state import connection_config_key
+from axile.server.execution import intents
 from axile.server.execution.resident_connection import AccountConnectionUnavailable
+from axile.server.native_store import native_operation
 
 _host: AccountHost | None = None
 
@@ -33,6 +38,7 @@ class AccountHost:
     """HTTP 和命令行共用同一套调度、恢复和资源回收。"""
 
     def __init__(self):
+        self._waking = {}
         self.views = Views()
         self.supervisor = AccountSupervisor(self.views.watch, self.views.share)
 
@@ -52,25 +58,64 @@ class AccountHost:
         await native_call(restore_signal_specs, self.views.catalog)
         arm_catalog_preheat()
         monitor.start()
+        self._background = asyncio.create_task(self._maintain())
         return self
 
     async def __aexit__(self, *exc):
-        """停止派发，回收所有账户及额度，再关闭共享目录。"""
+        """停止唤醒，回收所有账户及额度，再关闭共享目录。"""
         global _host
-        from axile.server.execution.dispatcher import shutdown_dispatchers
         from axile.server.quota_stream import monitor
 
-        await shutdown_dispatchers()
+        self._background.cancel()
+        await asyncio.gather(self._background, return_exceptions=True)
+        await asyncio.gather(*self._waking.values(), return_exceptions=True)
         await self.supervisor.shutdown()
         await monitor.close()
         await asyncio.to_thread(self.views.catalog.close)
         _host = None
 
-    async def wait(self, account_id, execution_id):
-        """使用持久化身份观察终态，不依赖 Watch。"""
-        from axile.server.execution.dispatcher import wait_for_execution
+    def wake(self, account_id):
+        """提交只负责唤醒。调用失败不更改已提交的意图。"""
+        if account_id not in self._waking:
+            self._waking[account_id] = asyncio.create_task(self._wake(account_id))
 
-        return await wait_for_execution(account_id, execution_id)
+    async def _wake(self, account_id):
+        from axile.server.db.models import now_str
+        from axile.server.repositories import get_account_snapshot
+
+        try:
+            handle = await self.supervisor.get(account_id)
+            account = await get_account_snapshot(account_id)
+            self.views.configure(handle, account.is_started, now_str())
+            await handle.stub.Wake(pb.Empty(), timeout=2)
+        except Exception:
+            logger.exception("账户暂未唤醒，保留已提交意图 account_id={}", account_id)
+
+        finally:
+            self._waking.pop(account_id, None)
+
+    async def _maintain(self):
+        """补拉缺失的账户进程和未发送通知，不依赖 Watch 或执行回包。"""
+        from axile.server.execution import notification_outbox
+        from axile.server.execution.live import live_hub
+
+        while True:
+            await asyncio.sleep(2)
+            if notification_outbox.recovering:
+                continue
+            try:
+                active = {row.account_id for row in await intents.active_intents()}
+                for key in active:
+                    process = self.supervisor.processes.get(key)
+                    if not process or not process.alive():
+                        self.wake(key)
+                for key in await native_operation("notifications_pending", {}):
+                    notification_outbox.wake_notifications(key)
+                for frame in live_hub.snapshot():
+                    if frame["account_id"] not in active:
+                        await intents.sync_account_live(frame["account_id"])
+            except Exception:
+                logger.exception("账户和通知恢复检查失败，稍后重试")
 
     async def clear_positions(self, account_id, algorithm=None):
         """停止自动调仓，清仓沿用原准入和补发规则。"""

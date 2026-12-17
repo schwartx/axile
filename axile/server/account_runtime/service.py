@@ -6,7 +6,6 @@ import asyncio
 import json
 
 from axile.common.serialization import parse_input, to_payload
-from axile.domain.execution import ExecutionKind
 from axile.executor.algorithms.utils.clock import clock_monotonic
 from axile.executor.instrument_catalog import CatalogError
 from axile.server.account_runtime import account_pb2 as pb
@@ -35,7 +34,7 @@ class AccountService(AccountServiceServicer):
         """返回版本、账户、连接实例和配置身份。"""
         binding = self.runtime.state.binding
         return pb.Identity(
-            protocol=2,
+            protocol=3,
             account_id=binding.account_id,
             instance_id=binding.instance_id,
             config_key=binding.config_key,
@@ -52,28 +51,20 @@ class AccountService(AccountServiceServicer):
 
     async def Shutdown(self, request, context):
         """已受理执行保有槽位，不能直接销毁。"""
-        async with self.executions.admission:
-            if self.runtime.execution or self.runtime.slot.locked():
-                raise Busy("账户正在执行操作")
-            self.runtime.closing = True
-            context.add_done_callback(lambda _: self.shutdown.set())
-            return pb.Empty()
+        if self.runtime.execution or self.runtime.slot.locked():
+            raise Busy("账户正在执行操作")
+        self.runtime.closing = True
+        context.add_done_callback(lambda _: self.shutdown.set())
+        return pb.Empty()
 
-    async def Execute(self, request, context):
-        """受理已有调仓意图。"""
-        return await asyncio.shield(self.executions.accept(request.execution_id, ExecutionKind.REBALANCE))
-
-    async def ClearPositions(self, request, context):
-        """受理已有清仓意图。"""
-        return await asyncio.shield(self.executions.accept(request.execution_id, ExecutionKind.CLEAR_POSITIONS))
-
-    async def WaitExecution(self, request, context):
-        """独立等待并读取 Storage 结果。"""
-        return await self.executions.wait(request.execution_id)
+    async def Wake(self, request, context):
+        """唤醒账户自有的消费循环，不传递也不等待执行任务。"""
+        self.executions.wakeup.set()
+        return pb.Empty()
 
     async def Terminate(self, request, context):
         """明确终止一笔或账户全部执行。"""
-        return await self.executions.terminate(request)
+        return await asyncio.shield(self.executions.terminate(request))
 
     async def GetAssets(self, request, context):
         """读取已核对会话的资产。"""

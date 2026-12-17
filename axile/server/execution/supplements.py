@@ -9,7 +9,7 @@ from typing import Any
 from axile.channels.gm_sessions import GMSessionSettings
 from axile.channels.rebalance_signal import SIGNAL_CHANNEL, signal_market_descriptor
 from axile.common.serialization import to_payload
-from axile.domain.execution import ExecutionKind, ExecutionTaskStatus
+from axile.domain.execution import ExecutionKind
 from axile.executor.algorithms.utils.clock import clock_now
 from axile.server.core.scheduler import scheduler
 from axile.server.cron import SCHEDULER_TIMEZONE, combine_cron_triggers, effective_triggers, is_blank_cron_expr
@@ -210,10 +210,11 @@ async def cancel_groups_locked(account_id: int, reason: str, *, pending_step: st
 
 
 async def _after_cancel(account_id: int) -> None:
-    """持久化提交成功后才允许消费通知与清理内存槽。"""
+    """持久化提交成功后才允许消费通知与更新执行投影。"""
+    from axile.server.execution.intents import sync_account_live
     from axile.server.execution.notification_outbox import wake_notifications
 
-    await reap_cancelled_queue(account_id)
+    await sync_account_live(account_id)
     wake_notifications(account_id)
 
 
@@ -226,20 +227,3 @@ async def recover_supplements() -> None:
             schedule_step(step)
     for account_id in result["account_ids"]:
         await _after_cancel(account_id)
-
-
-async def reap_cancelled_queue(account_id: int) -> None:
-    """提交撤销后才清理内存槽，保留仍承接共享请求的队列。"""
-    from axile.server.execution.intents import get_intent, sync_account_live
-    from axile.server.execution.registry import (
-        discard_queued_task,
-        get_queued_execution_id,
-    )
-
-    execution_id = get_queued_execution_id(account_id)
-    if execution_id is None:
-        return
-    intent = await get_intent(execution_id)
-    if intent is not None and intent.status == ExecutionTaskStatus.TERMINATED:
-        discard_queued_task(account_id, execution_id)
-        sync_account_live(account_id)

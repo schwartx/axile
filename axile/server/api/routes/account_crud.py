@@ -38,16 +38,14 @@ from axile.server.db.models import Account, AccountCreate, AccountUpdate
 from axile.server.db.models.account import AccountControlConfigError
 from axile.server.db.models.account_validation import _check_algorithm_channel_compat
 from axile.server.db.models.base import now_str
+from axile.server.execution import intents
 from axile.server.execution.account_runtime_sync import reconcile_account_runtime
 from axile.server.execution.live import live_hub
-from axile.server.execution.registry import (
+from axile.server.execution.runtime_locks import (
+    account_runtime_lock,
     clear_account_asset_refresh,
-    get_execution_task_state,
-    get_queued_execution_id,
-    get_running_execution_id,
     try_register_account_asset_refresh,
 )
-from axile.server.execution.runtime_locks import account_runtime_lock
 from axile.server.execution.scheduler import delete_job
 from axile.server.integrity import plan_executable_target
 from axile.server.native_store import native_operation
@@ -347,10 +345,10 @@ async def create_account(
             detail=f"服务器错误: {str(exc)}",
         ) from exc
 
+    from axile.server.execution.intents import sync_account_live
     from axile.server.execution.notification_outbox import wake_notifications
-    from axile.server.execution.supplements import reap_cancelled_queue
 
-    await reap_cancelled_queue(db_account["id"])
+    await sync_account_live(db_account["id"])
     wake_notifications(db_account["id"])
     sync = await _reconcile_committed_runtime(sched, db_account["id"])
     if sync["status"] != "synchronized":
@@ -374,7 +372,7 @@ async def copy_account(
             raise HTTPException(status_code=409, detail="请先暂停来源账户的自动调度")
         if sched.get_job(str(account_id)) is not None:  # type: ignore[no-untyped-call]
             raise HTTPException(status_code=409, detail="来源账户的调度任务尚未移除，请稍后重试")
-        if get_running_execution_id(account_id) or get_queued_execution_id(account_id):
+        if await intents.busy(account_id):
             raise HTTPException(status_code=409, detail="来源账户仍有执行中或排队中的任务，请等待结束")
 
         try:
@@ -454,6 +452,10 @@ async def account_dashboard(sched: SchedDep, archived: bool = False, include_arc
     两者之比为 ``live_daily_return``。
     执行记录、资产、目标与绩效均批量读取，避免逐账户查询。
     """
+    running_by_account, queued_by_account = {}, {}
+    for intent in await intents.active_intents():
+        slots = queued_by_account if intent.status == intents.ExecutionTaskStatus.QUEUED else running_by_account
+        slots[intent.account_id] = intent
     context = await _account_operation(
         "account_dashboard_context",
         {"live_sessions": public_session_views(), "archived": archived, "include_archived": include_archived},
@@ -491,42 +493,19 @@ async def account_dashboard(sched: SchedDep, archived: bool = False, include_arc
         job = sched.get_job(str(account_id))  # type: ignore[no-untyped-call]
         next_run = getattr(job, "next_run_time", None) if job is not None else None
 
-        # 在途快照：优先 live hub 的 queued/running/terminating 帧（含阶段），
-        # 没有在途帧时退回内存槽位。刚结束的终态帧不填 running_execution_id。
+        running = running_by_account.get(account_id)
+        queued = queued_by_account.get(account_id)
+        current = running or queued
+        pending = queued if running else None
+        running_execution_id = current.execution_id if current else None
+        running_kind = current.kind.value if current else None
+        running_status = current.status.value.lower() if current else None
         progress = live_hub.progress_for(account_id)
-        if progress is not None and progress.get("status") not in {"queued", "running", "terminating"}:
-            progress = None
-        running_execution_id = get_running_execution_id(account_id)
-        queued_execution_id = get_queued_execution_id(account_id)
-        running_kind: str | None = None
-        running_phase: str | None = None
-        running_status: str | None = None
-        pending_execution_id: str | None = None
-        pending_kind: str | None = None
-        if progress is not None:
-            running_execution_id = cast("str", progress.get("execution_id"))
-            running_kind = cast("str | None", progress.get("kind"))
-            running_phase = cast("str | None", progress.get("phase"))
-            running_status = cast("str | None", progress.get("status"))
-            pending_execution_id = cast("str | None", progress.get("pending_execution_id"))
-            pending_kind = cast("str | None", progress.get("pending_kind"))
-        elif running_execution_id is not None:
-            task_state = get_execution_task_state(running_execution_id)
-            running_kind = task_state.execution_kind.value if task_state is not None else None
-            running_status = (
-                "terminating" if task_state is not None and task_state.status.value == "TERMINATING" else "running"
-            )
-            running_phase = None
-            pending_execution_id = queued_execution_id
-            if queued_execution_id is not None:
-                queued_state = get_execution_task_state(queued_execution_id)
-                pending_kind = queued_state.execution_kind.value if queued_state is not None else None
-        elif queued_execution_id is not None:
-            task_state = get_execution_task_state(queued_execution_id)
-            running_execution_id = queued_execution_id
-            running_kind = task_state.execution_kind.value if task_state is not None else None
-            running_status = "queued"
-            running_phase = "queued"
+        running_phase = "queued" if queued and not running else None
+        if running and progress and progress.get("execution_id") == running_execution_id:
+            running_phase = progress.get("phase")
+        pending_execution_id = pending.execution_id if pending else None
+        pending_kind = pending.kind.value if pending else None
 
         last_output_status = None if latest is None else latest["display_status"]
         performance = persisted["performance"]
@@ -621,7 +600,7 @@ async def _set_account_archived(
 ) -> dict[str, Any]:
     """持久化归档意愿后复用运行态同步；同步失败仍保留禁止运行的真源。"""
     async with account_runtime_lock(account_id):
-        if not try_register_account_asset_refresh(account_id):
+        if not await try_register_account_asset_refresh(account_id):
             raise HTTPException(409, detail="账户正在执行或刷新，请结束后再归档或恢复")
         try:
             result = await _account_operation(
@@ -893,8 +872,8 @@ async def _update_account(
             detail=f"服务器错误: {str(exc)}",
         ) from exc
 
+    from axile.server.execution.intents import sync_account_live
     from axile.server.execution.notification_outbox import wake_notifications
-    from axile.server.execution.supplements import reap_cancelled_queue
 
     if set(data) == {"replay_recording_enabled"}:
         # 录制配置不进入普通运行态对齐，避免已连接账户被 prepare 或修改调度。
@@ -915,7 +894,7 @@ async def _update_account(
             )
         return await _account_response(db_account, sync)
 
-    await reap_cancelled_queue(db_account["id"])
+    await sync_account_live(db_account["id"])
     wake_notifications(db_account["id"])
     sync = await _reconcile_committed_runtime(sched, db_account["id"])
     if "replay_recording_enabled" in data:

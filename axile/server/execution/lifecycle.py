@@ -19,28 +19,16 @@ from axile.executor.termination import (
 from axile.server.db.models import (
     now_str,
 )
-from axile.server.db.models.account import AccountSnapshot
 from axile.server.error_details import exception_details
 from axile.server.error_notifications import send_feishu_error
 from axile.server.execution.intents import (
     IntentNotRunnable,
     IntentSnapshot,
     SubmitResult,
-    ensure_memory_from_intent,
     get_intent,
     submit_intent,
-    sync_account_live,
 )
 from axile.server.execution.records import append_terminated_execute_record
-from axile.server.execution.registry import (
-    ExecutionTaskState,
-    clear_queued_execution,
-    clear_running_execution,
-    discard_queued_task,
-    finalize_execution_task_state,
-    get_execution_task_state,
-    update_execution_task_state,
-)
 from axile.server.repositories import get_account_snapshot
 
 type ExecutionRunner = Callable[[str], Awaitable[dict[str, Any]]]
@@ -74,23 +62,9 @@ class _TerminationSnapshot:
 
 def _resolve_termination_snapshot(
     exc: ExecutionTerminated,
-    current_state: ExecutionTaskState | None,
+    current_state: IntentSnapshot | None,
 ) -> _TerminationSnapshot:
-    """
-    将终止异常与当前内存态合并为最终终止快照.
-
-    Parameters
-    ----------
-    exc : ExecutionTerminated
-        上层捕获到的终止异常对象。
-    current_state : ExecutionTaskState | None
-        当前 execution 的内存状态快照，用于补齐异常里缺失的 reason / mode。
-
-    Returns
-    -------
-    _TerminationSnapshot
-        统一收敛后的终止快照。
-    """
+    """从终止异常与持久化请求合并退出原因。"""
     state_mode = (
         None if current_state is None or current_state.terminate_mode is None else current_state.terminate_mode.value
     )
@@ -105,69 +79,6 @@ def _resolve_termination_snapshot(
         cancel_unconfirmed=exc.cancel_unconfirmed,
         cancel_details=exc.cancel_details,
         cancel_outcomes=exc.cancel_outcomes,
-    )
-
-
-async def _load_account(account_id: int) -> AccountSnapshot | None:
-    """
-    按 ID 读取账户；不存在时返回 ``None``.
-
-    Parameters
-    ----------
-    account_id : int
-        目标账户 ID。
-
-    Returns
-    -------
-    AccountSnapshot | None
-        命中时返回账户对象；否则返回 ``None``。
-    """
-    return await get_account_snapshot(account_id)
-
-
-async def _require_account(account_id: int) -> AccountSnapshot:
-    """
-    按 ID 读取账户；不存在时直接拒绝本次执行.
-
-    Parameters
-    ----------
-    account_id : int
-        目标账户 ID。
-
-    Returns
-    -------
-    Account
-        命中的账户对象。
-
-    Raises
-    ------
-    ValueError
-        目标账户不存在。
-    """
-    account = await _load_account(account_id)
-    if account is None:
-        raise ValueError(f"无法执行任务 账户id: {account_id} 不存在")
-    return account
-
-
-def _mark_execution_finished(
-    execution_id: str,
-    *,
-    finished_at: str,
-    record: dict[str, Any],
-) -> None:
-    """按已提交的执行记录更新内存终态。"""
-    update_execution_task_state(
-        execution_id,
-        status=ExecutionTaskStatus(record["status"]),
-        finished_at=finished_at,
-        record_id=record["record_id"],
-        is_success=record["is_success"],
-        error=record["error"],
-        output_status=record["output_status"],
-        outcome=record["outcome"],
-        outcome_reason=record["outcome_reason"],
-        outcome_symbols=record["outcome_symbols"],
     )
 
 
@@ -205,7 +116,7 @@ async def _notify_timeout_termination_if_needed(
     try:
         from axile.common.config import settings
 
-        account = await _load_account(account_id)
+        account = await get_account_snapshot(account_id)
         if account is None:
             return
         await send_feishu_error(
@@ -229,7 +140,7 @@ async def _record_terminated_execution(
     termination: _TerminationSnapshot,
 ) -> dict[str, Any]:
     """
-    持久化 terminated 执行记录并同步更新内存态.
+    持久化终止记录并按需发送超时告警.
 
     Parameters
     ----------
@@ -272,14 +183,8 @@ async def _record_terminated_execution(
         cancel_details=termination.cancel_details,
         cancel_outcomes=termination.cancel_outcomes,
     )
-    # 先落内存态再发告警：告警链路里的 get_external_ip 会串行探测多个外网服务，
-    # 而超时终止恰恰常发生在网络劣化时——放在前面会把 TERMINATED 的可见时间拖上几十秒。
-    _mark_execution_finished(execution_id, record=record, finished_at=finished_at)
     if record["status"] != ExecutionTaskStatus.TERMINATED:
         return record
-    # 同一条外网探测链路还会占住账户的运行位：调用方要等这里返回才走到 finally 里的
-    # clear_running_execution，探测全超时的话下一次定时调仓会被判为「已在运行」而直接失败。
-    # 六个服务各 5s 串行 = 最坏 30s，故在这里单独封顶；超时由内部 except 吞掉，不影响收尾。
     try:
         await asyncio.wait_for(
             _notify_timeout_termination_if_needed(account_id, execution_id, termination),
@@ -290,100 +195,34 @@ async def _record_terminated_execution(
     return record
 
 
-def _release_execution_slots(account_id: int, execution_id: str) -> None:
-    """释放账户槽位并丢掉该 execution 的内存态."""
-    clear_queued_execution(account_id, execution_id)
-    clear_running_execution(account_id, execution_id)
-    finalize_execution_task_state(execution_id)
-
-
-async def _bind_queued_execution_state(account_id: int, execution_id: str) -> ExecutionTaskState | None:
-    """准备可开跑的内存态.
-
-    内存缺失且 intent 仍是 QUEUED 时补水合，不把票标成终止。
-    已终态返回 ``None``；intent 是 RUNNING/TERMINATING 则抛 ``IntentNotRunnable``.
-    """
-    intent = await get_intent(execution_id)
-    if intent is not None and intent.status in (ExecutionTaskStatus.RUNNING, ExecutionTaskStatus.TERMINATING):
-        # 重复派发不能释放原任务仍占用的运行槽。
-        raise IntentNotRunnable(f"intent {execution_id} 状态为 {intent.status.value}，不能开跑")
-    if intent is None or intent.status != ExecutionTaskStatus.QUEUED:
-        discard_queued_task(account_id, execution_id)
-        return None
-    state = ensure_memory_from_intent(intent)
-    if state.status != ExecutionTaskStatus.QUEUED:
-        raise IntentNotRunnable(f"intent {execution_id} 内存态为 {state.status.value}")
-    return state
-
-
 async def _run_execution_task(
-    *,
-    account_id: int,
-    execution_id: str,
-    execution_kind: ExecutionKind,
-    runner: ExecutionRunner,
-) -> None:
-    """
-    运行已入队的后台 execution，并收敛任务生命周期状态.
-
-    Parameters
-    ----------
-    account_id : int
-        当前执行所属账户 ID。
-    execution_id : str
-        当前 execution 标识。
-    execution_kind : ExecutionKind
-        当前执行类型。
-    runner : ExecutionRunner
-        真正执行任务的异步回调。
-
-    Returns
-    -------
-    None
-        该函数仅推进任务状态，不返回结果。
-    """
-    from axile.server.execution.supplements import account_lock
-
-    async with account_lock(account_id):
-        state = await _bind_queued_execution_state(account_id, execution_id)
-    if state is None:
-        sync_account_live(account_id)
+    *, account_id: int, execution_id: str, execution_kind: ExecutionKind, runner: ExecutionRunner
+):
+    """组合准备期间也能被清仓替换或终止，执行前重新核对持久化身份。"""
+    intent = await get_intent(execution_id)
+    if not intent or intent.account_id != account_id or intent.status != ExecutionTaskStatus.QUEUED:
         return
-
-    update_execution_task_state(execution_id, task=asyncio.current_task())
-    keep_queued = False
     try:
-        try:
-            record = await runner(execution_id)
-        except IntentNotRunnable as exc:
-            keep_queued = exc.retry
-            raise
-        except ExecutionTerminated as exc:
-            current_state = get_execution_task_state(execution_id)
-            finished_at = now_str()
-            termination = _resolve_termination_snapshot(exc, current_state)
-            record = await _record_terminated_execution(
-                account_id=account_id,
-                execution_id=execution_id,
-                execution_kind=execution_kind,
-                requested_at=(None if current_state is None else current_state.cancel_requested_at) or finished_at,
-                finished_at=finished_at,
-                termination=termination,
-            )
-        except Exception as e:
-            from axile.server.execution.records import append_error_execute_record
+        await runner(execution_id)
+    except IntentNotRunnable:
+        return
+    except ExecutionTerminated as exc:
+        current = await get_intent(execution_id)
+        finished_at = now_str()
+        await _record_terminated_execution(
+            account_id=account_id,
+            execution_id=execution_id,
+            execution_kind=execution_kind,
+            requested_at=(current.cancel_requested_at if current else None) or finished_at,
+            finished_at=finished_at,
+            termination=_resolve_termination_snapshot(exc, current),
+        )
+    except Exception as exc:
+        from axile.server.execution.records import append_error_execute_record
 
-            record = await append_error_execute_record(
-                account_id=account_id, msg=str(e), execution_id=execution_id, raw_result=exception_details(e), error=e
-            )
-        _mark_execution_finished(execution_id, record=record, finished_at=record["finished_at"] or now_str())
-    finally:
-        # 渠道锁被刷新占用：intent 仍是 QUEUED，不能拆内存槽，否则终止会 409。
-        if keep_queued:
-            update_execution_task_state(execution_id, task=None)
-        else:
-            _release_execution_slots(account_id, execution_id)
-        sync_account_live(account_id)
+        await append_error_execute_record(
+            account_id=account_id, msg=str(exc), execution_id=execution_id, raw_result=exception_details(exc), error=exc
+        )
 
 
 async def run_queued_execution(intent: IntentSnapshot, trading) -> None:
@@ -392,7 +231,9 @@ async def run_queued_execution(intent: IntentSnapshot, trading) -> None:
 
     async def runner(execution_id: str) -> dict[str, Any]:
         if intent.kind == ExecutionKind.CLEAR_POSITIONS:
-            account = await _require_account(intent.account_id)
+            account = await get_account_snapshot(intent.account_id)
+            if account is None:
+                raise ValueError("清仓账户不存在")
             return await clear_positions._run_clear_positions(
                 trading,
                 account,

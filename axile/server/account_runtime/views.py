@@ -59,38 +59,16 @@ class AccountView:
         self.revision = 0
         register_session(process.binding, process.alive)
 
-    def _execution(self, progress):
-        from axile.server.execution.registry import get_execution_task_state, get_queued_execution_id
+    async def _execution(self, progress):
+        from axile.server.execution.intents import sync_account_live
 
-        key = get_queued_execution_id(self.process.binding.account_id)
-        if key and key != progress.execution_id:
-            queued = get_execution_task_state(key)
-            if queued:
-                progress.pending_execution_id = key
-                progress.pending_kind = queued.execution_kind.value
         previous = self.execution
         self.execution = progress
         account_id = self.process.binding.account_id
-        if not progress.execution_id:
-            if previous.execution_id:
-                live_hub.clear_live_account(account_id)
+        if (progress.execution_id, progress.status) != (previous.execution_id, previous.status):
+            await sync_account_live(account_id)
+        if not progress.execution_id or clock_now_ms() - progress.sampled_at_ms > 5000:
             return
-        if not progress.status or clock_now_ms() - progress.sampled_at_ms > 5000:
-            return
-        if (progress.execution_id, progress.status, progress.pending_execution_id) != (
-            previous.execution_id,
-            previous.status,
-            previous.pending_execution_id,
-        ):
-            live_hub.publish_slots(
-                account_id=account_id,
-                execution_id=progress.execution_id,
-                kind=progress.kind,
-                status=progress.status.lower(),
-                phase=progress.phase,
-                pending_execution_id=progress.pending_execution_id or None,
-                pending_kind=progress.pending_kind or None,
-            )
         live_hub.consume_progress(
             self.process.binding,
             {
@@ -101,7 +79,7 @@ class AccountView:
             },
         )
 
-    def receive(self, frame):
+    async def receive(self, frame):
         """拒绝迟到帧。首帧必须带完整状态；只有新鲜的分区可为现有 SSE 续期。"""
         binding = self.process.binding
         if frame.instance_id != binding.instance_id or not matches_session(binding):
@@ -122,7 +100,7 @@ class AccountView:
         if frame.HasField("orders"):
             _orders(binding, frame.orders)
         if frame.HasField("execution"):
-            self._execution(frame.execution)
+            await self._execution(frame.execution)
         if frame.HasField("equity"):
             self.equity = frame.equity
         if frame.HasField("quota"):
@@ -135,7 +113,7 @@ class AccountView:
             self.stream = self.process.stub.Watch(pb.WatchRequest(equity=self.request_equity))
             try:
                 async for frame in self.stream:
-                    self.receive(frame)
+                    await self.receive(frame)
             except asyncio.CancelledError:
                 if asyncio.current_task().cancelling():
                     raise

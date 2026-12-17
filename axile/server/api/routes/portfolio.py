@@ -19,7 +19,7 @@ from axile.server.db.models.base import now_str
 from axile.server.db.models.portfolio import RunAndSavePortfolioRequest, SymbolControlPreviewRequest
 from axile.server.error_details import exception_details
 from axile.server.execution.rebalance import _normalize_rebalance_target
-from axile.server.execution.registry import (
+from axile.server.execution.runtime_locks import (
     clear_account_asset_refresh,
     clear_target_refresh,
     try_register_account_asset_refresh,
@@ -88,7 +88,7 @@ async def portfolio_info(portfolio_id: int) -> Response:
 
 async def _set_portfolio_archived(portfolio_id: int, *, archived: bool) -> Response:
     """与组合试跑互斥，并在存储事务内校验现有绑定。"""
-    if not try_register_target_refresh(portfolio_id, None):
+    if not await try_register_target_refresh(portfolio_id, None):
         raise HTTPException(409, detail="组合正在刷新，请结束后再归档或恢复")
     try:
         value = await _portfolio_native(
@@ -200,7 +200,7 @@ async def refresh_portfolio_target_snapshot(portfolio_id: int) -> dict[str, Any]
     portfolio = from_payload(Portfolio, context["portfolio"])
     account_id = context["account_id"]
     account = from_payload(AccountSnapshot, context["account"]) if context["account"] is not None else None
-    if not try_register_target_refresh(portfolio_id, account_id):
+    if not await try_register_target_refresh(portfolio_id, account_id):
         raise HTTPException(status_code=409, detail="组合或上下文账户正在执行或刷新，请稍后再试")
     try:
         # 取得刷新槽后重读，避免等待期间组合已经归档。
@@ -317,7 +317,7 @@ async def validate_custom_calc(
         validate_leverage(get_channel(account.trade_channel).descriptor, overrides)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    if not try_register_account_asset_refresh(payload.account_id):
+    if not await try_register_account_asset_refresh(payload.account_id):
         raise HTTPException(409, detail="账户正在执行或刷新，请稍后再试")
     try:
         return await _run_custom_calc_validation(
@@ -333,7 +333,7 @@ async def run_and_save_portfolio(
 ) -> dict[str, Any]:
     """只执行一次草稿；通过后由 Rust 原子保存组合与原始快照。"""
     update = PortfolioUpdate(name=payload.name, custom_calc_py_code=payload.custom_calc_py_code)
-    if not try_register_target_refresh(portfolio_id, payload.account_id):
+    if not await try_register_target_refresh(portfolio_id, payload.account_id):
         raise HTTPException(status_code=409, detail="组合或上下文账户正在执行或刷新，请稍后再试")
     try:
         context = await _portfolio_native(
