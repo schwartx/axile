@@ -10,7 +10,7 @@ from loguru import logger
 
 from axile.channels.gm_sessions import GMSessionSettings
 from axile.common.order_param_model import OrderParamModel
-from axile.common.serialization import from_payload, to_payload
+from axile.common.serialization import to_payload
 from axile.domain.execution import ExecutionKind, ExecutionTerminateMode
 from axile.domain.execution import ExecutionTaskStatus as Status
 from axile.executor.algorithms.exceptions import execution_error_message
@@ -44,61 +44,9 @@ class CancelledBeforeStart(Exception):
     """准备期间被替换、取消或失去补发需求。"""
 
 
-async def recover_interrupted(account_id):
-    """只在旧进程退出后收尾，任何未执行的请求也不自动重发。"""
-    for row in await receipts.open_receipts(account_id):
-        if row.status == Status.TERMINATING:
-            await records.finish_termination(row)
-        else:
-            reason = "上次执行中断，未自动续跑"
-            await records.finish(
-                account_id,
-                row.execution_id,
-                error=reason,
-                result={
-                    "status": "FAILED",
-                    "task_status": "FAILED",
-                    "error": reason,
-                    "interrupt_reason": "process_interrupted",
-                    "outcome": "error",
-                    "outcome_reason": "process_interrupted",
-                    "execution_kind": row.kind.value,
-                },
-            )
-
-
-async def recover_executions_on_startup():
-    """独占账户后仅收尾，不从库里恢复命令。"""
-    from pathlib import Path
-
-    from axile.server.account_runtime.process import _exclusive
-
-    for key in {row.account_id for row in await receipts.open_receipts()}:
-        with _exclusive(Path(db.database_path()).resolve(), key):
-            await recover_interrupted(key)
-
-
 def request_kind(request):
     """按提交消息区分调仓与清仓。"""
     return ExecutionKind.CLEAR_POSITIONS if isinstance(request, pb.ClearPositionsRequest) else ExecutionKind.REBALANCE
-
-
-async def cancel_receipt(row, reason, mode):
-    """排队取消和终止记录同事务。开跑后的终态由交易线程提交。"""
-    if row.status not in (Status.QUEUED, Status.RUNNING):
-        return row
-    now = now_str()
-    result = await native_operation(
-        "execution_cancel_requested",
-        {
-            "execution_id": row.execution_id,
-            "now": now,
-            "reason": reason,
-            "mode": mode.value,
-            "record": records.cancelled_record(row, reason, mode, now) if row.status == Status.QUEUED else None,
-        },
-    )
-    return from_payload(receipts.Receipt, result)
 
 
 async def _save_acceptance(runtime, request, queued, merge):
@@ -497,7 +445,7 @@ async def terminate(runtime: AccountRuntime, request):
         for row in selected:
             if row is None:
                 continue
-            state = await cancel_receipt(row, reason, mode)
+            state = await records.cancel_receipt(row, reason, mode)
             if runtime.pending and runtime.pending.execution_id == state.execution_id:
                 runtime.pending = None
             if state.status == Status.TERMINATING:

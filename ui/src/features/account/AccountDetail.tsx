@@ -217,7 +217,7 @@ export function AccountDetail({
   const snapshotPositions = positionsOfAssets(latestAssets)
   const positions = snapshotPositions
   const connection = useAccountConnection(accountId)
-  const { estimate, toggle, estimateEnabled, notice: estimateNotice } = useEquityEstimate(accountId, channelDescriptor, connection.status === 'ready')
+  const { estimate, toggle, estimateEnabled, notice: estimateNotice } = useEquityEstimate(accountId, channelDescriptor, connection.status === 'ready', 'watch')
   const { equity, pnl } = displayedEquity(item, estimate)
   const holdingsCount = estimate ? estimate.positions.length : positionsObserved ? snapshotPositions.length : null
   const comparisonLoading = comparison.data === null && comparison.loading

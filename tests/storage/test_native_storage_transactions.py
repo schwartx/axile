@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from axile.server._native import _core
-from axile.server.account_runtime import execution
+from axile.server.account_runtime import recovery
 from axile.server.execution import notification_outbox, receipts, supplements
 from tests.conftest import native_store_call
 from tests.support._business_facts_test_support import rows as _rows
@@ -141,14 +141,14 @@ def test_failed_recovery_terminal_commit_remains_recoverable(database, monkeypat
     )
     before = _snapshot(database)
     with pytest.raises(_core.NativeError, match="recovery-terminal"):
-        asyncio.run(execution.recover_executions_on_startup())
+        asyncio.run(recovery.recover_executions_on_startup())
     assert _snapshot(database) == before
     _sql(database, "DROP TRIGGER fail_recovery")
-    asyncio.run(execution.recover_executions_on_startup())
+    asyncio.run(recovery.recover_executions_on_startup())
     assert asyncio.run(receipts.active_slots(1)) == (None, None)
     assert {row["execution_id"] for row in _rows(database, "executerecord")} == {"interrupted", "waiting"}
     committed = _snapshot(database)
-    asyncio.run(execution.recover_executions_on_startup())
+    asyncio.run(recovery.recover_executions_on_startup())
     assert _snapshot(database) == committed
 
 

@@ -113,10 +113,8 @@ async def execute_scheduled_rebalance(account_id: int, scheduled_at: str | None 
         return
 
     from axile.server.account_runtime import account_pb2 as pb
-    from axile.server.account_runtime.supervisor import get_supervisor
-    from axile.server.account_runtime.transport import confirm_execution, encode
+    from axile.server.account_runtime.transport import encode, submit_execution
     from axile.server.db.models.base import new_execution_id
-    from axile.server.execution.supplements import account_lock
 
     request = pb.ExecuteRequest(
         execution_id=new_execution_id(),
@@ -125,9 +123,7 @@ async def execute_scheduled_rebalance(account_id: int, scheduled_at: str | None 
         if str(channel) == "gm"
         else b"",
     )
-    async with account_lock(account_id):
-        handle = await get_supervisor().get(account_id, for_execution=True)
-        result = await confirm_execution(account_id, request.execution_id, handle.stub.Execute(request, timeout=15))
+    result = await submit_execution(account_id, request)
     if result.outcome == pb.ExecutionAccepted.BUSY:
         try:
             await _record_schedule_skip(account_id, channel, triggered_at, decision, "BUSY")

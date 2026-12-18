@@ -41,7 +41,8 @@ async def _serve(account_id, handshake, output, lost, register):
 
     from axile.executor.algorithms.utils.clock import clock_now_ms
     from axile.server.account_runtime.account_pb2_grpc import add_AccountServiceServicer_to_server
-    from axile.server.account_runtime.execution import recover_interrupted, terminate
+    from axile.server.account_runtime.execution import terminate
+    from axile.server.account_runtime.recovery import recover_interrupted
     from axile.server.account_runtime.runtime import AccountRuntime
     from axile.server.account_runtime.service import AccountService
     from axile.server.account_runtime.transport import OPTIONS, Authorization

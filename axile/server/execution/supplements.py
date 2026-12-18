@@ -135,8 +135,7 @@ def schedule_step(step: dict[str, Any]) -> None:
 async def fire_step(step_id: str) -> None:
     """日历在事务外判断，关联执行时原子校验步骤仍然有效。"""
     from axile.server.account_runtime import account_pb2 as pb
-    from axile.server.account_runtime.supervisor import get_supervisor
-    from axile.server.account_runtime.transport import confirm_execution
+    from axile.server.account_runtime.transport import submit_execution
 
     snapshot = await native_operation(
         "supplement_step", {"step_id": step_id, "now": clock_now(tz=SCHEDULER_TIMEZONE).isoformat()}
@@ -158,9 +157,7 @@ async def fire_step(step_id: str) -> None:
         return
 
     request = pb.ExecuteRequest(execution_id=new_execution_id(), trigger_source="scheduler", supplement_step_id=step_id)
-    async with account_lock(account_id):
-        handle = await get_supervisor().get(account_id, for_execution=True)
-        result = await confirm_execution(account_id, request.execution_id, handle.stub.Execute(request, timeout=15))
+    result = await submit_execution(account_id, request)
     if result.outcome in (pb.ExecutionAccepted.BUSY, pb.ExecutionAccepted.EXPIRED):
         await _interrupt_step(account_id, step_id)
 

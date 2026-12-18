@@ -1,5 +1,6 @@
 """账户当前委托查询及逐笔撤单接口。"""
 
+from contextlib import contextmanager
 from datetime import date, datetime
 from typing import Annotated, Any
 from zoneinfo import ZoneInfo
@@ -76,6 +77,20 @@ async def order_submissions(
     return Response(content=content, media_type="application/json")
 
 
+@contextmanager
+def _order_query(account_id: int, label: str, timeout_hint: str, failure_hint: str):
+    try:
+        yield
+    except AccountConnectionUnavailable as exc:
+        headers = {"Retry-After": str(exc.retry_after)} if exc.retry_after else None
+        raise HTTPException(503, detail=exc.execution_error, headers=headers) from exc
+    except TimeoutError as exc:
+        raise HTTPException(504, detail=f"{label}查询超时，{timeout_hint}") from exc
+    except Exception as exc:
+        logger.exception("{}查询失败 account_id={}", label, account_id)
+        raise HTTPException(502, detail=f"{label}查询失败，{failure_hint}") from exc
+
+
 @router.get("/{account_id}/orders/activity", response_model=None)
 async def recent_activity(
     account_id: int,
@@ -85,16 +100,8 @@ async def recent_activity(
 ) -> dict[str, Any]:
     """读取账户近期委托与成交，查询范围及失败独立返回。"""
     account = await _get_account_snapshot_or_404(account_id)
-    try:
+    with _order_query(account_id, "近期交易记录", "请稍后核对", "请稍后核对"):
         return await query_account_activity(account, refresh=refresh, symbol=symbol, limit=limit)
-    except AccountConnectionUnavailable as exc:
-        headers = {"Retry-After": str(exc.retry_after)} if exc.retry_after else None
-        raise HTTPException(503, detail=exc.execution_error, headers=headers) from exc
-    except TimeoutError as exc:
-        raise HTTPException(504, detail="近期交易记录查询超时，请稍后核对") from exc
-    except Exception as exc:
-        logger.exception("近期交易记录查询失败 account_id={}", account_id)
-        raise HTTPException(502, detail="近期交易记录查询失败，请稍后核对") from exc
 
 
 @router.get("/{account_id}/orders", response_model=None)
@@ -107,20 +114,8 @@ async def current_orders(
     account = await _get_account_snapshot_or_404(account_id)
     if reconciliation_id is not None and refresh:
         raise HTTPException(422, detail="读取核对结果不能同时发起新核对")
-    try:
-        if reconciliation_id is not None:
-            result = await query_account_orders(account, reconciliation_id=reconciliation_id)
-        else:
-            result = await query_account_orders(account, refresh=refresh)
-    except AccountConnectionUnavailable as exc:
-        headers = {"Retry-After": str(exc.retry_after)} if exc.retry_after else None
-        raise HTTPException(503, detail=exc.execution_error, headers=headers) from exc
-    except TimeoutError as exc:
-        raise HTTPException(504, detail="当前委托查询超时，状态待确认") from exc
-    except Exception as exc:
-        logger.exception("当前委托查询失败 account_id={}", account_id)
-        raise HTTPException(502, detail="当前委托查询失败，请稍后刷新") from exc
-    return result
+    with _order_query(account_id, "当前委托", "状态待确认", "请稍后刷新"):
+        return await query_account_orders(account, refresh=refresh, reconciliation_id=reconciliation_id)
 
 
 @router.post("/{account_id}/orders/cancel", response_model=None, status_code=202)

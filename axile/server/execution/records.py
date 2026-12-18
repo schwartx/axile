@@ -8,6 +8,8 @@ from uuid import uuid4
 
 from loguru import logger
 
+from axile.common.serialization import from_payload
+from axile.domain.execution import ExecutionTaskStatus as Status
 from axile.domain.execution import ExecutionTerminateMode
 from axile.executor.algorithms.utils.clock import clock_async_sleep
 from axile.executor.termination import TERMINATION_TRIGGER_OPERATOR, TERMINATION_TRIGGER_TIMEOUT, ExecutionTerminated
@@ -159,6 +161,24 @@ def cancelled_record(row: Receipt, reason: str | None, mode: ExecutionTerminateM
     """排队取消或清仓替换时，跟随受理事务写入，不单独提交。"""
     result = _termination(row, reason, mode.value, now)
     return _record(row.account_id, row.execution_id, result, False, now)
+
+
+async def cancel_receipt(row, reason, mode):
+    """排队取消和终止记录同事务。开跑后的终态由交易线程提交。"""
+    if row.status not in (Status.QUEUED, Status.RUNNING):
+        return row
+    now = now_str()
+    result = await native_operation(
+        "execution_cancel_requested",
+        {
+            "execution_id": row.execution_id,
+            "now": now,
+            "reason": reason,
+            "mode": mode.value,
+            "record": cancelled_record(row, reason, mode, now) if row.status == Status.QUEUED else None,
+        },
+    )
+    return from_payload(Receipt, result)
 
 
 async def finish_termination(row: Receipt, feedback: ExecutionTerminated | None = None, *, account=None):

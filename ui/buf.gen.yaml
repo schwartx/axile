@@ -1,0 +1,9 @@
+version: v2
+inputs:
+  - directory: ../axile/server/account_runtime
+    types:
+      - axile.account.v1.AccountService.Watch
+plugins:
+  - local: protoc-gen-es
+    out: src/lib/api/runtime
+    opt: target=ts

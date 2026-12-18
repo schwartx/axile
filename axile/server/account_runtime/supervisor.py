@@ -72,7 +72,7 @@ async def _reap(handle):
         await handle.mirror.recover(handle.process)
     except Exception:
         logger.exception("额度恢复未完成，阻止账户重建 account_id={}", handle.binding.account_id)
-    from axile.server.account_runtime.execution import recover_interrupted
+    from axile.server.account_runtime.recovery import recover_interrupted
     from axile.server.execution.receipts import sync_account_live
 
     await recover_interrupted(handle.binding.account_id)

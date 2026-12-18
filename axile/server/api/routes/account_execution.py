@@ -3,20 +3,20 @@
 from __future__ import annotations
 
 import math
-from typing import Annotated, Any, cast
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from loguru import logger
 
 from axile.channels import get_channel
 from axile.channels.rebalance_signal import SIGNAL_CHANNEL
+from axile.common.serialization import to_payload
 from axile.domain.execution import ExecutionTaskStatus
 from axile.executor.models.portfolio_target import TargetMode
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime.catalog import configure_source
-from axile.server.account_runtime.execution import cancel_receipt
 from axile.server.account_runtime.supervisor import get_supervisor
-from axile.server.account_runtime.transport import confirm_execution, rpc
+from axile.server.account_runtime.transport import rpc, submit_execution
 from axile.server.api.deps import HistoryPaginationDep, SchedDep
 from axile.server.api.inputs import json_body
 from axile.server.api.routes.account_support import (
@@ -30,6 +30,7 @@ from axile.server.db.models import Account, ExecutionTerminateRequest
 from axile.server.db.models.base import new_execution_id
 from axile.server.error_details import exception_details
 from axile.server.execution.receipts import get_execution_status
+from axile.server.execution.records import cancel_receipt
 from axile.server.execution.scheduler import delete_job
 from axile.server.execution.supplements import account_lock
 from axile.server.execution_trace import query as query_trace
@@ -83,28 +84,28 @@ async def account_rebalance_plan(account_id: int) -> dict[str, Any]:
     """对照账户持仓与手动计算的 CTP 策略数量或已冻结的执行数量。"""
     account = await _get_account_or_404(account_id)
     portfolio_id = await get_latest_portfolio_id_by_account_id(account_id)
+    plan_view: dict[str, Any] = {
+        "rows": [],
+        "target_mode": "weight",
+        "off_symbol_count": None,
+        "observed_at": None,
+        "target_calculated_at": None,
+    }
     if portfolio_id is None:
-        return {
-            "rows": [],
-            "target_mode": "weight",
-            "off_symbol_count": None,
-            "observed_at": None,
-            "target_calculated_at": None,
-        }
+        return plan_view
     assets_snapshot = await latest_asset_snapshot(account_id)
     snapshot, retained_target = await _read_account_comparison_target(
         account_id, account, portfolio_id, assets_snapshot
     )
+    if assets_snapshot is not None:
+        plan_view["observed_at"] = assets_snapshot["created_at"]
+    if snapshot is not None:
+        plan_view["target_calculated_at"] = snapshot["calculated_at"]
     target = None if snapshot is None else snapshot.get("normalized_weights")
     if snapshot is None or assets_snapshot is None or not isinstance(target, dict):
-        return {
-            "rows": [],
-            "target_mode": "weight",
-            "off_symbol_count": None,
-            "observed_at": None if assets_snapshot is None else assets_snapshot["created_at"],
-            "target_calculated_at": None if snapshot is None else snapshot["calculated_at"],
-        }
+        return plan_view
     mode: TargetMode = snapshot.get("target_mode", "weight")
+    plan_view["target_mode"] = mode
     assets = assets_snapshot["assets"]
     total_asset = assets.get("total_asset")
     positions = assets.get("positions")
@@ -123,25 +124,13 @@ async def account_rebalance_plan(account_id: int) -> dict[str, Any]:
             )
         )
     ):
-        return {
-            "rows": [],
-            "target_mode": mode,
-            "off_symbol_count": None,
-            "observed_at": assets_snapshot["created_at"],
-            "target_calculated_at": snapshot["calculated_at"],
-        }
+        return plan_view
     plugin = get_channel(account.trade_channel)
     strategy_quantity = account.trade_channel == "ctp" and mode == "quantity" and snapshot["source"] == "manual"
     public_target = {} if strategy_quantity else retained_target or await _account_target_public(account, snapshot)
     quantities = target if strategy_quantity else public_target["quantities"]
     if quantities is None:
-        return {
-            "rows": [],
-            "target_mode": mode,
-            "off_symbol_count": None,
-            "observed_at": assets_snapshot["created_at"],
-            "target_calculated_at": snapshot["calculated_at"],
-        }
+        return plan_view
     reference_quotes = snapshot.get("reference_quotes", {})
 
     def canonicalize(symbol: str) -> str:
@@ -158,35 +147,30 @@ async def account_rebalance_plan(account_id: int) -> dict[str, Any]:
         closed_symbols=public_target.get("portfolio_closed_symbols", ()),
     )
     reference_quote_times = {canonicalize(symbol): quote["update_time"] for symbol, quote in reference_quotes.items()}
+    rows = []
+    for row in plan.rows:
+        item = to_payload(row)
+        if row.symbol in reference_quote_times:
+            item["reference_quote_time"] = reference_quote_times[row.symbol]
+        rows.append(item)
     return {
-        "rows": [
-            {
-                "symbol": row.symbol,
-                "current_weight": row.current_weight,
-                "target_weight": row.target_weight,
-                "current_quantity": row.current_quantity,
-                "target_quantity": row.target_quantity,
-                "action": row.action,
-                "side": row.side,
-                "aligned": row.aligned,
-                **(
-                    {"reference_quote_time": reference_quote_times[row.symbol]}
-                    if row.symbol in reference_quote_times
-                    else {}
-                ),
-            }
-            for row in plan.rows
-        ],
-        "target_mode": mode,
+        **plan_view,
+        "rows": rows,
         **({"strategy_quantity": True} if strategy_quantity else {}),
         "off_symbol_count": plan.off_symbol_count,
-        "observed_at": assets_snapshot["created_at"],
-        "target_calculated_at": snapshot["calculated_at"],
         **({"closed_calculation": retained_target["closed_calculation"]} if retained_target else {}),
     }
 
 
-def _accepted_response(account_id: int, result: pb.ExecutionAccepted, *, clear: bool = False) -> dict[str, Any]:
+async def _submit(account_id: int, request: pb.ExecuteRequest | pb.ClearPositionsRequest) -> dict[str, Any]:
+    clear = isinstance(request, pb.ClearPositionsRequest)
+    try:
+        result = await submit_execution(account_id, request)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("{}失败: account_id={}", "清仓" if clear else "执行交易", account_id)
+        raise HTTPException(500, detail=exception_details(exc, "执行请求失败")) from exc
     if result.outcome == pb.ExecutionAccepted.BUSY:
         raise HTTPException(409, detail=f"账户 {account_id} 已有交易任务在执行中")
     if result.outcome not in (pb.ExecutionAccepted.CREATED, pb.ExecutionAccepted.COALESCED) or not result.execution_id:
@@ -210,20 +194,7 @@ async def execute(account_id: int) -> dict[str, Any]:
     account = await _get_account_or_404(account_id)
     ensure_account_current(account)
     ensure_trading_account(account)
-    try:
-        async with account_lock(account_id):
-            handle = await get_supervisor().get(account_id, for_execution=True)
-            result = await confirm_execution(account_id, request.execution_id, handle.stub.Execute(request, timeout=15))
-    except HTTPException:
-        raise
-    except Exception as exc:
-        logger.exception(f"执行交易失败: account_id={account_id}, error={exc}")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=exception_details(exc, "执行请求失败"),
-        ) from exc
-
-    return _accepted_response(account_id, result)
+    return await _submit(account_id, request)
 
 
 @router.get("/{account_id}/target_snapshot", response_model=None)
@@ -246,34 +217,18 @@ async def refresh_account_target_snapshot(account_id: int) -> dict[str, Any]:
 @router.get("/executions/{execution_id}", response_model=None)
 async def execution_status(execution_id: str) -> dict[str, Any]:
     """查询指定执行标识对应的任务状态."""
-    status_payload = await get_execution_status(execution_id)
-    if status_payload is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="执行不存在",
-        )
-
     from axile.server.execution.live import execution_progress
 
+    payload = await get_execution_status(execution_id)
+    if payload is None:
+        raise HTTPException(404, detail="执行不存在")
+    # 未落执行记录的受理凭据没有结果字段。
     return {
-        "progress": execution_progress(cast(int, status_payload["account_id"]), execution_id),
-        "execution_id": status_payload["execution_id"],
-        "account_id": status_payload["account_id"],
-        "execution_kind": status_payload.get("execution_kind"),
-        "status": status_payload["status"],
-        "created_at": status_payload["created_at"],
-        "started_at": status_payload.get("started_at"),
-        "finished_at": status_payload.get("finished_at"),
-        "error": status_payload.get("error"),
-        "output_status": status_payload.get("output_status"),
-        "outcome": status_payload.get("outcome"),
-        "outcome_reason": status_payload.get("outcome_reason"),
-        "outcome_symbols": status_payload.get("outcome_symbols", []),
-        "record_id": status_payload.get("record_id"),
-        "is_success": status_payload.get("is_success"),
-        "cancel_requested_at": status_payload.get("cancel_requested_at"),
-        "cancel_reason": status_payload.get("cancel_reason"),
-        "terminate_mode": status_payload.get("terminate_mode"),
+        "outcome": None,
+        "outcome_reason": None,
+        "outcome_symbols": [],
+        **payload,
+        "progress": execution_progress(payload["account_id"], execution_id),
     }
 
 
@@ -382,20 +337,4 @@ async def empty_all_positions(
     if handle := get_supervisor().processes.get(account_id):
         configure_source(handle, db_account.is_started, "")
 
-    request = pb.ClearPositionsRequest(execution_id=new_execution_id())
-    try:
-        async with account_lock(account_id):
-            handle = await get_supervisor().get(account_id, for_execution=True)
-            result = await confirm_execution(
-                account_id, request.execution_id, handle.stub.ClearPositions(request, timeout=15)
-            )
-    except HTTPException:
-        raise
-    except Exception as exc:
-        logger.exception(f"清仓失败: account_id={account_id}, error={exc}")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=exception_details(exc, "执行请求失败"),
-        ) from exc
-
-    return _accepted_response(account_id, result, clear=True)
+    return await _submit(account_id, pb.ClearPositionsRequest(execution_id=new_execution_id()))

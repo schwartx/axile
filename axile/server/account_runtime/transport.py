@@ -44,6 +44,19 @@ class AccountRPCError(RuntimeError):
         super().__init__(self.execution_error)
 
 
+async def submit_execution(
+    account_id: int, request: pb.ExecuteRequest | pb.ClearPositionsRequest
+) -> pb.ExecutionAccepted:
+    """同一账户串行提交；回包丢失时只核对原始 ID，绝不重发。"""
+    from axile.server.account_runtime.supervisor import get_supervisor
+    from axile.server.execution.supplements import account_lock
+
+    async with account_lock(account_id):
+        handle = await get_supervisor().get(account_id, for_execution=True)
+        method = handle.stub.ClearPositions if isinstance(request, pb.ClearPositionsRequest) else handle.stub.Execute
+        return await confirm_execution(account_id, request.execution_id, method(request, timeout=15))
+
+
 async def confirm_execution(account_id: int, key: str, call: Awaitable[pb.ExecutionAccepted]) -> pb.ExecutionAccepted:
     """回包丢失时只按原始 ID 核对受理凭据，绝不重发。"""
     from axile.server.execution.receipts import receipt, sync_account_live

@@ -14,7 +14,7 @@ from loguru import logger
 
 from axile.common.config import API_V1_STR, PROJECT_NAME, is_configured, settings
 from axile.server.account_runtime import account_services
-from axile.server.account_runtime.execution import recover_executions_on_startup
+from axile.server.account_runtime.recovery import recover_executions_on_startup
 from axile.server.algorithm_loading import (
     ALGORITHM_DIRECTORIES_ENV,
     get_algorithm_directories,
