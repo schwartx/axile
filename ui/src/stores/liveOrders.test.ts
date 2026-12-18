@@ -10,20 +10,8 @@ const apply = (frame: Omit<OrdersEnvelope, 'data' | 'stream_id'>, value: Current
 
 beforeEach(() => useLiveOrders.setState({ frames: {}, streamId: null, version: -1, connected: false }))
 
-test('manual reconcile cannot make a disconnected stream healthy or replace another worker', () => {
-  apply({ version: 1, kind: 'snapshot' }, { ...snapshot(0, null), complete: false, count: null })
-  useLiveOrders.getState().applyRead(1, snapshot(1))
-  expect(useLiveOrders.getState().frames[1].complete).toBe(true)
-  useLiveOrders.getState().disconnect()
-  useLiveOrders.getState().applyRead(1, snapshot(3))
-  expect(useLiveOrders.getState().connected).toBe(false)
-  useLiveOrders.getState().applyRead(1, snapshot(99, 'old-worker'))
-  expect(useLiveOrders.getState().frames[1].version).toBe(3)
-})
-
-test('SSE assembled before a manual response cannot roll back newer order progress', () => {
-  apply({ version: 1, kind: 'snapshot' }, snapshot())
-  useLiveOrders.getState().applyRead(1, snapshot(3))
+test('SSE cannot roll back newer order progress', () => {
+  apply({ version: 1, kind: 'snapshot' }, snapshot(3))
   apply({ version: 2, kind: 'update' }, snapshot(2))
   expect(useLiveOrders.getState().frames[1].version).toBe(3)
   const failed = { ...snapshot(3), complete: false, error: '连接中断' }

@@ -15,7 +15,6 @@ interface State {
   version: number
   connected: boolean
   apply: (message: OrdersEnvelope) => void
-  applyRead: (accountId: number, snapshot: CurrentOrdersSnapshot) => void
   disconnect: () => void
 }
 
@@ -23,7 +22,7 @@ function displaySnapshot(snapshot: CurrentOrdersSnapshot) {
   return { ...snapshot, data: snapshot.data.map(displayOrder) }
 }
 
-/** 委托随账户连接维护；页面只订阅快照，显式核对也不能证明 SSE 健康。 */
+/** 委托随账户连接维护，只接收聚合 SSE。 */
 export const useLiveOrders = create<State>((set) => ({
   frames: {}, streamId: null, version: -1, connected: false,
   apply: (message) => set((state) => {
@@ -39,12 +38,6 @@ export const useLiveOrders = create<State>((set) => ({
     }
     for (const id of message.removed ?? []) delete frames[id]
     return { frames, streamId: message.stream_id, version: message.version, connected: true }
-  }),
-  applyRead: (accountId, snapshot) => set(state => {
-    const previous = state.frames[accountId]
-    if (previous && ((previous.instance_id && previous.instance_id !== snapshot.instance_id)
-      || (previous.version ?? 0) > (snapshot.version ?? 0))) return state
-    return { frames: { ...state.frames, [accountId]: displaySnapshot(snapshot) } }
   }),
   disconnect: () => set({ connected: false }),
 }))

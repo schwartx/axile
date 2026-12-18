@@ -14,7 +14,7 @@ from loguru import logger
 
 from axile.common.serialization import to_payload
 from axile.common.trade_channel import TradeChannel
-from axile.executor.algorithms.utils.clock import clock_now_iso
+from axile.executor.algorithms.utils.clock import clock_async_sleep, clock_now_iso
 from axile.executor.ctp_input_validation import validate_cancel_id
 from axile.server.account_assets import reconcile_account_assets
 from axile.server.account_runtime import account_pb2 as pb
@@ -182,21 +182,11 @@ async def _link_executions(account: AccountContext, orders: list[dict[str, Any]]
             order["execution_id"] = linked.get((order["symbol"], order["order_id"]))
 
 
-async def query_account_orders(
-    account: AccountContext, *, refresh: bool = False, reconciliation_id: str | None = None
-) -> dict[str, Any]:
+async def query_account_orders(account: AccountContext, *, refresh: bool = False) -> dict[str, Any]:
     """普通读取只使用镜像；显式核对复用已有独立委托操作通路。"""
-    if not refresh:
-        state = _state(account)
-        snapshot = await _query(account, state, False)
-        if reconciliation_id is not None:
-            snapshot["asset_refresh"] = state.reconciliations.get(reconciliation_id) or {
-                "status": "failed",
-                "reconciliation_id": reconciliation_id,
-                "message": "核对任务已失效，请重新核对",
-            }
-        return snapshot
     state = _state(account)
+    if not refresh:
+        return await _query(account, state, False)
     if state.refresh_task is None or state.refresh_task.done():
         state.refresh_task = _background(_refresh_orders(account, state))
     return await asyncio.shield(state.refresh_task)
@@ -274,7 +264,9 @@ async def query_account_activity(
     return await asyncio.shield(_background(query()))
 
 
-async def _cancel(account: AccountContext, state: _OrdersState, payload: OrderCancelRequest) -> dict[str, Any]:
+async def _cancel(
+    account: AccountContext, state: _OrdersState, payload: OrderCancelRequest, expected: str | None
+) -> dict[str, Any]:
     from axile.server.orders_live import orders_hub, read_orders_snapshot
 
     async with state.lock:
@@ -296,6 +288,8 @@ async def _cancel(account: AccountContext, state: _OrdersState, payload: OrderCa
             return deepcopy(pending)
 
         snapshot = read_orders_snapshot(account)
+        if expected is not None and (not snapshot or snapshot["instance_id"] != expected or not snapshot["complete"]):
+            raise ValueError("委托会话已变化，请先核对当前委托")
         last = next(
             (
                 order
@@ -348,7 +342,7 @@ async def _verify_cancel(account: AccountContext, state: _OrdersState, request_i
     from axile.server.orders_live import orders_hub, read_orders_snapshot
 
     assert account.id is not None
-    await asyncio.sleep(3)
+    await clock_async_sleep(3)
     async with state.lock:
         if _states.get(account.id, (None, None))[1] is not state:
             return
@@ -368,12 +362,14 @@ async def _verify_cancel(account: AccountContext, state: _OrdersState, request_i
         orders_hub.changed(account.id)
 
 
-async def cancel_account_order(account: AccountContext, payload: OrderCancelRequest) -> dict[str, Any]:
+async def cancel_account_order(
+    account: AccountContext, payload: OrderCancelRequest, *, instance_id: str | None = None
+) -> dict[str, Any]:
     """提交幂等单笔撤单，HTTP 请求重试不会重复报撤。"""
     if account.trade_channel == TradeChannel("ctp"):
         validate_cancel_id(payload.order_id)
     state = _state(account)
-    task = _background(_cancel(account, state, payload))
+    task = _background(_cancel(account, state, payload, instance_id))
     try:
         return await asyncio.wait_for(asyncio.shield(task), timeout=35)
     except TimeoutError:

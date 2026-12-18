@@ -11,16 +11,14 @@ from starlette.concurrency import run_in_threadpool
 
 from axile.executor.algorithms.utils.clock import clock_now_ms
 from axile.server._native import _core
-from axile.server.account_orders import cancel_account_order, query_account_activity, query_account_orders
+from axile.server.account_orders import query_account_activity, query_account_orders
 from axile.server.api.inputs import json_body
 from axile.server.api.routes.account_support import (
     _get_account_or_404,
     _get_account_snapshot_or_404,
-    ensure_trading_account,
 )
 from axile.server.connection_state import AccountConnectionUnavailable
 from axile.server.core.db import analysis_store
-from axile.server.db.models.account_order import OrderCancelRequest
 from axile.server.order_submissions import submission_window
 from axile.server.submission_monitor import (
     SubmissionMonitorUpdate,
@@ -108,24 +106,8 @@ async def recent_activity(
 async def current_orders(
     account_id: int,
     refresh: bool = Query(False),
-    reconciliation_id: str | None = Query(None, pattern=r"^[0-9a-f]{32}$"),
 ) -> dict[str, Any]:
     """读取整个账户的未完成委托；读取失败不能作为零挂单证明。"""
     account = await _get_account_snapshot_or_404(account_id)
-    if reconciliation_id is not None and refresh:
-        raise HTTPException(422, detail="读取核对结果不能同时发起新核对")
     with _order_query(account_id, "当前委托", "状态待确认", "请稍后刷新"):
-        return await query_account_orders(account, refresh=refresh, reconciliation_id=reconciliation_id)
-
-
-@router.post("/{account_id}/orders/cancel", response_model=None, status_code=202)
-async def cancel_order(
-    account_id: int, payload: Annotated[OrderCancelRequest, Depends(json_body(OrderCancelRequest))]
-) -> dict[str, Any]:
-    """受理单笔撤单；202 及 submitted 均不表示柜台已完成撤单。"""
-    account = await _get_account_snapshot_or_404(account_id)
-    ensure_trading_account(account)
-    try:
-        return await cancel_account_order(account, payload)
-    except ValueError as exc:
-        raise HTTPException(409, detail=str(exc)) from exc
+        return await query_account_orders(account, refresh=refresh)

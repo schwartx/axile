@@ -61,6 +61,11 @@ class AccountServiceStub(object):
                 request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.SerializeToString,
                 response_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Assets.FromString,
                 )
+        self.RefreshAssets = channel.unary_unary(
+                '/axile.account.v1.AccountService/RefreshAssets',
+                request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.SerializeToString,
+                response_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.CommandResult.FromString,
+                )
         self.GetCashFlows = channel.unary_unary(
                 '/axile.account.v1.AccountService/GetCashFlows',
                 request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.SerializeToString,
@@ -212,6 +217,12 @@ class AccountServiceServicer(object):
         raise NotImplementedError('Method not implemented!')
 
     def GetAssets(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def RefreshAssets(self, request, context):
         """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -378,6 +389,11 @@ def add_AccountServiceServicer_to_server(servicer, server):
                     servicer.GetAssets,
                     request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.FromString,
                     response_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Assets.SerializeToString,
+            ),
+            'RefreshAssets': grpc.unary_unary_rpc_method_handler(
+                    servicer.RefreshAssets,
+                    request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.FromString,
+                    response_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.CommandResult.SerializeToString,
             ),
             'GetCashFlows': grpc.unary_unary_rpc_method_handler(
                     servicer.GetCashFlows,
@@ -636,6 +652,23 @@ class AccountService(object):
         return grpc.experimental.unary_unary(request, target, '/axile.account.v1.AccountService/GetAssets',
             axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.SerializeToString,
             axile_dot_server_dot_account__runtime_dot_account__pb2.Assets.FromString,
+            options, channel_credentials,
+            insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
+
+    @staticmethod
+    def RefreshAssets(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(request, target, '/axile.account.v1.AccountService/RefreshAssets',
+            axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.SerializeToString,
+            axile_dot_server_dot_account__runtime_dot_account__pb2.CommandResult.FromString,
             options, channel_credentials,
             insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
 
@@ -959,5 +992,201 @@ class AccountService(object):
         return grpc.experimental.unary_stream(request, target, '/axile.account.v1.AccountService/Watch',
             axile_dot_server_dot_account__runtime_dot_account__pb2.WatchRequest.SerializeToString,
             axile_dot_server_dot_account__runtime_dot_account__pb2.AccountUpdate.FromString,
+            options, channel_credentials,
+            insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
+
+
+class PublicAccountStub(object):
+    """Public commands coordinate persistence and trading locks with the supervisor.
+    """
+
+    def __init__(self, channel):
+        """Constructor.
+
+        Args:
+            channel: A grpc.Channel.
+        """
+        self.Watch = channel.unary_stream(
+                '/axile.account.v1.PublicAccount/Watch',
+                request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.WatchRequest.SerializeToString,
+                response_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.AccountUpdate.FromString,
+                )
+        self.RefreshAssets = channel.unary_unary(
+                '/axile.account.v1.PublicAccount/RefreshAssets',
+                request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.SerializeToString,
+                response_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.CommandResult.FromString,
+                )
+        self.VerifyOrders = channel.unary_unary(
+                '/axile.account.v1.PublicAccount/VerifyOrders',
+                request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.SerializeToString,
+                response_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.CommandResult.FromString,
+                )
+        self.VerifyActivity = channel.unary_unary(
+                '/axile.account.v1.PublicAccount/VerifyActivity',
+                request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.ActivityRequest.SerializeToString,
+                response_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.CommandResult.FromString,
+                )
+        self.CancelOrder = channel.unary_unary(
+                '/axile.account.v1.PublicAccount/CancelOrder',
+                request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.CancelRequest.SerializeToString,
+                response_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.CommandResult.FromString,
+                )
+
+
+class PublicAccountServicer(object):
+    """Public commands coordinate persistence and trading locks with the supervisor.
+    """
+
+    def Watch(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def RefreshAssets(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def VerifyOrders(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def VerifyActivity(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def CancelOrder(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+
+def add_PublicAccountServicer_to_server(servicer, server):
+    rpc_method_handlers = {
+            'Watch': grpc.unary_stream_rpc_method_handler(
+                    servicer.Watch,
+                    request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.WatchRequest.FromString,
+                    response_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.AccountUpdate.SerializeToString,
+            ),
+            'RefreshAssets': grpc.unary_unary_rpc_method_handler(
+                    servicer.RefreshAssets,
+                    request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.FromString,
+                    response_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.CommandResult.SerializeToString,
+            ),
+            'VerifyOrders': grpc.unary_unary_rpc_method_handler(
+                    servicer.VerifyOrders,
+                    request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.FromString,
+                    response_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.CommandResult.SerializeToString,
+            ),
+            'VerifyActivity': grpc.unary_unary_rpc_method_handler(
+                    servicer.VerifyActivity,
+                    request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.ActivityRequest.FromString,
+                    response_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.CommandResult.SerializeToString,
+            ),
+            'CancelOrder': grpc.unary_unary_rpc_method_handler(
+                    servicer.CancelOrder,
+                    request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.CancelRequest.FromString,
+                    response_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.CommandResult.SerializeToString,
+            ),
+    }
+    generic_handler = grpc.method_handlers_generic_handler(
+            'axile.account.v1.PublicAccount', rpc_method_handlers)
+    server.add_generic_rpc_handlers((generic_handler,))
+
+
+ # This class is part of an EXPERIMENTAL API.
+class PublicAccount(object):
+    """Public commands coordinate persistence and trading locks with the supervisor.
+    """
+
+    @staticmethod
+    def Watch(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_stream(request, target, '/axile.account.v1.PublicAccount/Watch',
+            axile_dot_server_dot_account__runtime_dot_account__pb2.WatchRequest.SerializeToString,
+            axile_dot_server_dot_account__runtime_dot_account__pb2.AccountUpdate.FromString,
+            options, channel_credentials,
+            insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
+
+    @staticmethod
+    def RefreshAssets(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(request, target, '/axile.account.v1.PublicAccount/RefreshAssets',
+            axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.SerializeToString,
+            axile_dot_server_dot_account__runtime_dot_account__pb2.CommandResult.FromString,
+            options, channel_credentials,
+            insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
+
+    @staticmethod
+    def VerifyOrders(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(request, target, '/axile.account.v1.PublicAccount/VerifyOrders',
+            axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.SerializeToString,
+            axile_dot_server_dot_account__runtime_dot_account__pb2.CommandResult.FromString,
+            options, channel_credentials,
+            insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
+
+    @staticmethod
+    def VerifyActivity(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(request, target, '/axile.account.v1.PublicAccount/VerifyActivity',
+            axile_dot_server_dot_account__runtime_dot_account__pb2.ActivityRequest.SerializeToString,
+            axile_dot_server_dot_account__runtime_dot_account__pb2.CommandResult.FromString,
+            options, channel_credentials,
+            insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
+
+    @staticmethod
+    def CancelOrder(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(request, target, '/axile.account.v1.PublicAccount/CancelOrder',
+            axile_dot_server_dot_account__runtime_dot_account__pb2.CancelRequest.SerializeToString,
+            axile_dot_server_dot_account__runtime_dot_account__pb2.CommandResult.FromString,
             options, channel_credentials,
             insecure, call_credentials, compression, wait_for_ready, timeout, metadata)

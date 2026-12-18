@@ -1,17 +1,12 @@
-"""只向浏览器开放已有账户进程的二进制 gRPC-Web Watch。"""
+"""二进制 gRPC-Web 帧转换；消息负载对 HTTP 层不透明。"""
 
-from collections.abc import AsyncIterator
+from contextlib import aclosing
 
 import grpc
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
-from google.protobuf.message import DecodeError
 
-from axile.server.account_runtime import account_pb2 as pb
-from axile.server.account_runtime.supervisor import existing
-from axile.server.connection_runtime import matches_session
-from axile.server.connection_state import AccountConnectionUnavailable
-from axile.server.repositories import get_account_snapshot
+from axile.server.account_runtime.public import invoke
 
 router = APIRouter()
 
@@ -20,7 +15,7 @@ def _frame(flag: int, payload: bytes) -> bytes:
     return bytes([flag]) + len(payload).to_bytes(4, "big") + payload
 
 
-async def _request(request: Request) -> pb.WatchRequest:
+async def _request(request: Request) -> bytes:
     body = bytearray()
     async for chunk in request.stream():
         if len(body) + len(chunk) > 1024:
@@ -28,41 +23,27 @@ async def _request(request: Request) -> pb.WatchRequest:
         body.extend(chunk)
     if len(body) < 5 or body[0] or int.from_bytes(body[1:5], "big") != len(body) - 5:
         raise HTTPException(400)
-    try:
-        parsed = pb.WatchRequest.FromString(bytes(body[5:]))
-    except DecodeError:
-        raise HTTPException(400) from None
-    return pb.WatchRequest(equity=parsed.equity)
+    return bytes(body[5:])
 
 
-def _public_update(update: pb.AccountUpdate) -> bytes:
-    # 详情页只订阅估值，不公开账户内部诊断、原始委托和额度数据。
-    public = pb.AccountUpdate(instance_id=update.instance_id, revision=update.revision, reset=update.reset)
-    if update.HasField("equity"):
-        public.equity.CopyFrom(update.equity)
-        public.DiscardUnknownFields()
-    return public.SerializeToString()
-
-
-async def _watch(account_id: int, query: pb.WatchRequest) -> AsyncIterator[bytes]:
+async def _response(account_id: int, method: str, payload: bytes):
     code = grpc.StatusCode.OK
     try:
-        account = await get_account_snapshot(account_id)
-        if account is None or account.archived_at is not None:
-            code = grpc.StatusCode.NOT_FOUND
-        else:
-            process = existing(account)
-            call = process.stub.Watch(query)
-            try:
-                async for update in call:
-                    if update.instance_id != process.instance_id or not matches_session(process.binding):
-                        code = grpc.StatusCode.UNAVAILABLE
-                        break
-                    yield _frame(0, _public_update(update))
-            finally:
-                call.cancel()
-    except AccountConnectionUnavailable:
+        async with aclosing(invoke(account_id, method, payload)) as replies:
+            async for reply in replies:
+                yield _frame(0, reply)
+    except NotImplementedError:
+        code = grpc.StatusCode.UNIMPLEMENTED
+    except ValueError:
+        code = grpc.StatusCode.INVALID_ARGUMENT
+    except LookupError:
+        code = grpc.StatusCode.NOT_FOUND
+    except BlockingIOError:
+        code = grpc.StatusCode.FAILED_PRECONDITION
+    except ConnectionError:
         code = grpc.StatusCode.UNAVAILABLE
+    except TimeoutError:
+        code = grpc.StatusCode.DEADLINE_EXCEEDED
     except grpc.aio.AioRpcError as exc:
         code = exc.code()
     except Exception:
@@ -70,14 +51,14 @@ async def _watch(account_id: int, query: pb.WatchRequest) -> AsyncIterator[bytes
     yield _frame(0x80, f"grpc-status: {code.value[0]}\r\n".encode("ascii"))
 
 
-@router.post("/runtime/{account_id}/axile.account.v1.AccountService/Watch", response_class=StreamingResponse)
-async def watch(account_id: int, request: Request) -> StreamingResponse:
-    """仅接受一帧未压缩的 WatchRequest，不转发浏览器元数据。"""
+@router.post("/runtime/{account_id}/axile.account.v1.PublicAccount/{method}", response_class=StreamingResponse)
+async def proxy(account_id: int, method: str, request: Request) -> StreamingResponse:
+    """只接收单帧未压缩请求，不转发浏览器元数据。"""
     media = request.headers.get("content-type", "").partition(";")[0].strip().lower()
     if media not in {"application/grpc-web", "application/grpc-web+proto"}:
         raise HTTPException(415)
     return StreamingResponse(
-        _watch(account_id, await _request(request)),
+        _response(account_id, method, await _request(request)),
         media_type=media,
         headers={"Cache-Control": "no-store, no-transform", "X-Accel-Buffering": "no"},
     )

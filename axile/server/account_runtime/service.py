@@ -15,7 +15,7 @@ from axile.server.account_runtime.activity import query_activity
 from axile.server.account_runtime.catalog import wire
 from axile.server.account_runtime.execution import accept, terminate
 from axile.server.account_runtime.orders import cancel_order, query_orders
-from axile.server.account_runtime.runtime import AccountRuntime
+from axile.server.account_runtime.runtime import AccountRuntime, bounded
 from axile.server.account_runtime.transport import PROTOCOL_VERSION, Busy, encode
 from axile.server.db.models.account_order import OrderCancelRequest
 from axile.server.native_store import native_call, native_operation
@@ -93,6 +93,21 @@ class AccountService(AccountServiceServicer):
             source=data.get("source"),
             assets_json=encode(data),
         )
+
+    async def RefreshAssets(self, request, context):
+        """账户进程持有查询槽直到可信观测落库。"""
+        from axile.server.asset_snapshots import save_manual_asset_snapshot
+
+        runtime = self.runtime
+        async with runtime.slot:
+            account = await runtime.current()
+            assets = await bounded(
+                runtime.read_sync, account, lambda executor: executor.get_account_assets(), seconds=30
+            )
+            data = to_payload(assets, mode="json")
+            snapshot = await save_manual_asset_snapshot(runtime.account_id, data)
+            runtime.state.changed.set()
+            return pb.CommandResult(result_json=encode({**snapshot, "assets": data}))
 
     async def GetCashFlows(self, request, context):
         """读取渠道流水。"""
@@ -270,5 +285,20 @@ class AccountService(AccountServiceServicer):
 
     async def Watch(self, request, context):
         """共享分区快照，流量控制由 gRPC 负责。"""
+        activity = None
+        if request.HasField("activity_symbol"):
+            activity = pb.ActivityRequest(symbol=request.activity_symbol, limit=request.activity_limit or 100)
         async for frame in self.runtime.state.watch(self.runtime, request.equity):
+            if request.assets or activity is not None:
+                executor = self.runtime.executor
+                if executor is not None and frame.connection.ready:
+                    if request.assets:
+                        try:
+                            assets = executor.ledger.read_assets(None, execution=None)
+                        except RuntimeError:
+                            pass  # 未核清不能用旧快照补齐。
+                        else:
+                            frame.assets_json = encode(to_payload(assets, mode="json"))
+                    if activity is not None:
+                        frame.activity_json = query_activity(self.runtime, executor, activity).activity_json
             yield frame

@@ -19,7 +19,7 @@ import { describeCron } from '@/features/setup/cron'
 import { getSignalConfig, getSignalRecords } from '@/features/signal/signalApi'
 import { SignalPnl } from '@/features/signal/SignalPnl'
 import { SignalOrderInstructions, SignalRecordList, signalResultLabel } from '@/features/signal/SignalRecordList'
-import { deleteAccount, getAccount, getAccountAssetSnapshots, getAccountTargetSnapshot, getNextRun, refreshAccountAssets, refreshAccountTargetSnapshot, runAccountSignal, updateAccount } from '@/lib/api/accounts'
+import { deleteAccount, getAccount, getAccountAssetSnapshots, getAccountTargetSnapshot, getNextRun, refreshSignalAssets, refreshAccountTargetSnapshot, runAccountSignal, updateAccount } from '@/lib/api/accounts'
 import { currentEquity } from '@/features/dashboard/performance'
 import { usePolling } from '@/lib/hooks/usePolling'
 import { useTargetSnapshot } from '@/lib/hooks/useTargetSnapshot'
@@ -81,7 +81,7 @@ export function SignalAccountDetail({ item }: { item: AccountDashboardItem }) {
     setError(null)
     try {
       if (action === 'assets') {
-        await refreshAccountAssets(id)
+        await refreshSignalAssets(id)
         await Promise.all([assets.refresh(), refreshAccounts()])
       } else if (action === 'signal') {
         const result = await runAccountSignal(id)

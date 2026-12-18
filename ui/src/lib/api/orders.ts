@@ -1,4 +1,4 @@
-import { apiGet, apiSend } from '@/lib/api/client'
+import { commands, decode } from '@/lib/api/runtime'
 
 export function channelFields(raw: unknown): Record<string, unknown> {
   if (typeof raw !== 'string' || !raw) return {}
@@ -64,20 +64,13 @@ export interface CurrentOrdersSnapshot {
   asset_refresh?: AccountAssetRefresh | null
 }
 
-export function getCurrentOrders(accountId: number, signal?: AbortSignal, refresh = false): Promise<CurrentOrdersSnapshot> {
-  return apiGet(`/account/${accountId}/orders${refresh ? '?refresh=true' : ''}`, signal)
+export async function verifyOrders(accountId: number): Promise<AccountAssetRefresh> {
+  return decode((await commands(accountId).verifyOrders({})).resultJson)
 }
 
-export async function getAccountReconciliation(accountId: number, identity: string, signal?: AbortSignal): Promise<AccountAssetRefresh> {
-  const result = await apiGet<CurrentOrdersSnapshot>(`/account/${accountId}/orders?reconciliation_id=${encodeURIComponent(identity)}`, signal)
-  if (!result.asset_refresh || result.asset_refresh.reconciliation_id !== identity) throw new Error('核对结果身份不符，请重新核对')
-  return result.asset_refresh
-}
-
-export function cancelCurrentOrder(accountId: number, order: CurrentOrder, requestId: string): Promise<CancelReceipt> {
-  return apiSend('POST', `/account/${accountId}/orders/cancel`, {
-    request_id: requestId, order_id: order.order_id, symbol: order.symbol,
-  })
+export async function cancelCurrentOrder(accountId: number, order: CurrentOrder, commandId: string, instanceId: string): Promise<CancelReceipt> {
+  const reply = await commands(accountId).cancelOrder({ commandId, instanceId, order: { orderId: order.order_id, symbol: order.symbol } })
+  return decode(reply.resultJson)
 }
 
 export interface AccountTrade {
@@ -184,9 +177,11 @@ function displayTrade(trade: AccountTrade): AccountTrade {
     is_maker: typeof fields.is_maker === 'boolean' ? fields.is_maker : null }
 }
 
-export async function getAccountActivity(accountId: number, symbol: string, limit: number, refresh: boolean, signal?: AbortSignal): Promise<AccountActivity> {
-  const params = new URLSearchParams({ limit: String(limit), refresh: String(refresh) })
-  if (symbol) params.set('symbol', symbol)
-  const result = await apiGet<AccountActivity>(`/account/${accountId}/orders/activity?${params}`, signal)
+export async function verifyActivity(accountId: number, symbol: string, limit: number): Promise<Pick<AccountActivity, 'asset_refresh' | 'errors'>> {
+  return decode((await commands(accountId).verifyActivity({ symbol, limit, refresh: true })).resultJson)
+}
+
+export function displayActivity(bytes: Uint8Array): AccountActivity {
+  const result = decode<AccountActivity>(bytes)
   return { ...result, orders: result.orders.map(displayOrder), ended_orders: result.ended_orders?.map(displayOrder), trades: result.trades.map(displayTrade) }
 }

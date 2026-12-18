@@ -10,7 +10,20 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file account.proto.
  */
 export const file_account: GenFile = /*@__PURE__*/
-  fileDesc("Cg1hY2NvdW50LnByb3RvEhBheGlsZS5hY2NvdW50LnYxIpACCgpDb25uZWN0aW9uEg4KBnN0YXR1cxgBIAEoCRITCgt0cmFkaW5nX2RheRgCIAEoCRINCgVyZWFkeRgDIAEoCBIdChVtYW51YWxseV9kaXNjb25uZWN0ZWQYBCABKAgSHAoUbmVlZHNfcmVjb25jaWxpYXRpb24YBSABKAgSEAoIc2VxdWVuY2UYBiABKAQSFQoNc2FtcGxlZF9hdF9tcxgIIAEoAxI0CgdzZXNzaW9uGAkgASgLMiMuYXhpbGUuYWNjb3VudC52MS5Db25uZWN0aW9uU2Vzc2lvbhIaCg1wcm9ncmVzc19qc29uGAogASgMSACIAQFCEAoOX3Byb2dyZXNzX2pzb25KBAgHEAgi5AEKEUNvbm5lY3Rpb25TZXNzaW9uEg4KBnN0YXR1cxgBIAEoCRITCgtvYnNlcnZlZF9hdBgCIAEoCRIUCgdtZXNzYWdlGAMgASgJSACIAQESEgoFbGFiZWwYBCABKAlIAYgBARIMCgRraW5kGAUgASgJEhcKCmVycm9yX2pzb24YBiABKAxIAogBARIeChFwcmVzZW50YXRpb25fanNvbhgHIAEoDEgDiAEBQgoKCF9tZXNzYWdlQggKBl9sYWJlbEINCgtfZXJyb3JfanNvbkIUChJfcHJlc2VudGF0aW9uX2pzb24i0AEKBk9yZGVycxITCgtpbnN0YW5jZV9pZBgBIAEoCRISCgpnZW5lcmF0aW9uGAIgASgEEg8KB3ZlcnNpb24YAyABKAQSEAoIY29tcGxldGUYBCABKAgSEgoFZXJyb3IYBSABKAlIAIgBARISCgpzYW1wbGVkX2F0GAYgASgJEhMKC2FjdGl2ZV9qc29uGAcgAygMEhUKDXJlc29sdmVkX2pzb24YCCADKAwSHAoUY2FuY2VsX2ZhaWx1cmVzX2pzb24YCSADKAxCCAoGX2Vycm9yIh4KDFdhdGNoUmVxdWVzdBIOCgZlcXVpdHkYASABKAgi9gEKCFByb2dyZXNzEhkKDGV4ZWN1dGlvbl9pZBgBIAEoCUgAiAEBEg0KBXBoYXNlGAIgASgJEhIKCmNoYW5nZWRfYXQYAyABKAkSFQoNc2FtcGxlZF9hdF9tcxgEIAEoAxIOCgZzdGF0dXMYBSABKAkSDAoEa2luZBgGIAEoCRIhChRwZW5kaW5nX2V4ZWN1dGlvbl9pZBgHIAEoCUgBiAEBEhkKDHBlbmRpbmdfa2luZBgIIAEoCUgCiAEBQg8KDV9leGVjdXRpb25faWRCFwoVX3BlbmRpbmdfZXhlY3V0aW9uX2lkQg8KDV9wZW5kaW5nX2tpbmQiigEKC09yZGVyVXBkYXRlEhUKDXNhbXBsZWRfYXRfbXMYASABKAMSEgoKZ2VuZXJhdGlvbhgCIAEoBBIPCgd2ZXJzaW9uGAMgASgEEioKCHNuYXBzaG90GAQgASgLMhguYXhpbGUuYWNjb3VudC52MS5PcmRlcnMSEwoLdW5hdmFpbGFibGUYBSABKAgiTQoGRXF1aXR5EhUKDXNhbXBsZWRfYXRfbXMYASABKAMSGgoNZXN0aW1hdGVfanNvbhgCIAEoDEgAiAEBQhAKDl9lc3RpbWF0ZV9qc29uIkoKBVF1b3RhEhUKDXNhbXBsZWRfYXRfbXMYASABKAMSGQoMY29udHJvbF9qc29uGAIgASgMSACIAQFCDwoNX2NvbnRyb2xfanNvbiKnAgoNQWNjb3VudFVwZGF0ZRITCgtpbnN0YW5jZV9pZBgBIAEoCRIQCghyZXZpc2lvbhgCIAEoBBINCgVyZXNldBgDIAEoCBIwCgpjb25uZWN0aW9uGAQgASgLMhwuYXhpbGUuYWNjb3VudC52MS5Db25uZWN0aW9uEi0KCWV4ZWN1dGlvbhgFIAEoCzIaLmF4aWxlLmFjY291bnQudjEuUHJvZ3Jlc3MSLQoGb3JkZXJzGAYgASgLMh0uYXhpbGUuYWNjb3VudC52MS5PcmRlclVwZGF0ZRIoCgZlcXVpdHkYByABKAsyGC5heGlsZS5hY2NvdW50LnYxLkVxdWl0eRImCgVxdW90YRgIIAEoCzIXLmF4aWxlLmFjY291bnQudjEuUXVvdGEyXAoOQWNjb3VudFNlcnZpY2USSgoFV2F0Y2gSHi5heGlsZS5hY2NvdW50LnYxLldhdGNoUmVxdWVzdBofLmF4aWxlLmFjY291bnQudjEuQWNjb3VudFVwZGF0ZTABYgZwcm90bzM");
+  fileDesc("Cg1hY2NvdW50LnByb3RvEhBheGlsZS5hY2NvdW50LnYxIgcKBUVtcHR5IpACCgpDb25uZWN0aW9uEg4KBnN0YXR1cxgBIAEoCRITCgt0cmFkaW5nX2RheRgCIAEoCRINCgVyZWFkeRgDIAEoCBIdChVtYW51YWxseV9kaXNjb25uZWN0ZWQYBCABKAgSHAoUbmVlZHNfcmVjb25jaWxpYXRpb24YBSABKAgSEAoIc2VxdWVuY2UYBiABKAQSFQoNc2FtcGxlZF9hdF9tcxgIIAEoAxI0CgdzZXNzaW9uGAkgASgLMiMuYXhpbGUuYWNjb3VudC52MS5Db25uZWN0aW9uU2Vzc2lvbhIaCg1wcm9ncmVzc19qc29uGAogASgMSACIAQFCEAoOX3Byb2dyZXNzX2pzb25KBAgHEAgi5AEKEUNvbm5lY3Rpb25TZXNzaW9uEg4KBnN0YXR1cxgBIAEoCRITCgtvYnNlcnZlZF9hdBgCIAEoCRIUCgdtZXNzYWdlGAMgASgJSACIAQESEgoFbGFiZWwYBCABKAlIAYgBARIMCgRraW5kGAUgASgJEhcKCmVycm9yX2pzb24YBiABKAxIAogBARIeChFwcmVzZW50YXRpb25fanNvbhgHIAEoDEgDiAEBQgoKCF9tZXNzYWdlQggKBl9sYWJlbEINCgtfZXJyb3JfanNvbkIUChJfcHJlc2VudGF0aW9uX2pzb24iLAoIT3JkZXJLZXkSDgoGc3ltYm9sGAEgASgJEhAKCG9yZGVyX2lkGAIgASgJItABCgZPcmRlcnMSEwoLaW5zdGFuY2VfaWQYASABKAkSEgoKZ2VuZXJhdGlvbhgCIAEoBBIPCgd2ZXJzaW9uGAMgASgEEhAKCGNvbXBsZXRlGAQgASgIEhIKBWVycm9yGAUgASgJSACIAQESEgoKc2FtcGxlZF9hdBgGIAEoCRITCgthY3RpdmVfanNvbhgHIAMoDBIVCg1yZXNvbHZlZF9qc29uGAggAygMEhwKFGNhbmNlbF9mYWlsdXJlc19qc29uGAkgAygMQggKBl9lcnJvciJjCg1DYW5jZWxSZXF1ZXN0EikKBW9yZGVyGAEgASgLMhouYXhpbGUuYWNjb3VudC52MS5PcmRlcktleRITCgtpbnN0YW5jZV9pZBgCIAEoCRISCgpjb21tYW5kX2lkGAMgASgJIlAKD0FjdGl2aXR5UmVxdWVzdBIOCgZzeW1ib2wYASABKAkSDwoHcmVmcmVzaBgCIAEoCBISCgVsaW1pdBgDIAEoDUgAiAEBQggKBl9saW1pdCJ4CgxXYXRjaFJlcXVlc3QSDgoGZXF1aXR5GAEgASgIEg4KBmFzc2V0cxgCIAEoCBIcCg9hY3Rpdml0eV9zeW1ib2wYAyABKAlIAIgBARIWCg5hY3Rpdml0eV9saW1pdBgEIAEoDUISChBfYWN0aXZpdHlfc3ltYm9sIiQKDUNvbW1hbmRSZXN1bHQSEwoLcmVzdWx0X2pzb24YASABKAwi9gEKCFByb2dyZXNzEhkKDGV4ZWN1dGlvbl9pZBgBIAEoCUgAiAEBEg0KBXBoYXNlGAIgASgJEhIKCmNoYW5nZWRfYXQYAyABKAkSFQoNc2FtcGxlZF9hdF9tcxgEIAEoAxIOCgZzdGF0dXMYBSABKAkSDAoEa2luZBgGIAEoCRIhChRwZW5kaW5nX2V4ZWN1dGlvbl9pZBgHIAEoCUgBiAEBEhkKDHBlbmRpbmdfa2luZBgIIAEoCUgCiAEBQg8KDV9leGVjdXRpb25faWRCFwoVX3BlbmRpbmdfZXhlY3V0aW9uX2lkQg8KDV9wZW5kaW5nX2tpbmQiigEKC09yZGVyVXBkYXRlEhUKDXNhbXBsZWRfYXRfbXMYASABKAMSEgoKZ2VuZXJhdGlvbhgCIAEoBBIPCgd2ZXJzaW9uGAMgASgEEioKCHNuYXBzaG90GAQgASgLMhguYXhpbGUuYWNjb3VudC52MS5PcmRlcnMSEwoLdW5hdmFpbGFibGUYBSABKAgiTQoGRXF1aXR5EhUKDXNhbXBsZWRfYXRfbXMYASABKAMSGgoNZXN0aW1hdGVfanNvbhgCIAEoDEgAiAEBQhAKDl9lc3RpbWF0ZV9qc29uIkoKBVF1b3RhEhUKDXNhbXBsZWRfYXRfbXMYASABKAMSGQoMY29udHJvbF9qc29uGAIgASgMSACIAQFCDwoNX2NvbnRyb2xfanNvbiL1AwoNQWNjb3VudFVwZGF0ZRITCgtpbnN0YW5jZV9pZBgBIAEoCRIQCghyZXZpc2lvbhgCIAEoBBINCgVyZXNldBgDIAEoCBIwCgpjb25uZWN0aW9uGAQgASgLMhwuYXhpbGUuYWNjb3VudC52MS5Db25uZWN0aW9uEi0KCWV4ZWN1dGlvbhgFIAEoCzIaLmF4aWxlLmFjY291bnQudjEuUHJvZ3Jlc3MSLQoGb3JkZXJzGAYgASgLMh0uYXhpbGUuYWNjb3VudC52MS5PcmRlclVwZGF0ZRIoCgZlcXVpdHkYByABKAsyGC5heGlsZS5hY2NvdW50LnYxLkVxdWl0eRImCgVxdW90YRgIIAEoCzIXLmF4aWxlLmFjY291bnQudjEuUXVvdGESGAoLYXNzZXRzX2pzb24YCSABKAxIAIgBARIaCg1hY3Rpdml0eV9qc29uGAogASgMSAGIAQESIAoTY3VycmVudF9vcmRlcnNfanNvbhgLIAEoDEgCiAEBEiEKFHJlY29uY2lsaWF0aW9uc19qc29uGAwgASgMSAOIAQFCDgoMX2Fzc2V0c19qc29uQhAKDl9hY3Rpdml0eV9qc29uQhYKFF9jdXJyZW50X29yZGVyc19qc29uQhcKFV9yZWNvbmNpbGlhdGlvbnNfanNvbjKXAwoNUHVibGljQWNjb3VudBJKCgVXYXRjaBIeLmF4aWxlLmFjY291bnQudjEuV2F0Y2hSZXF1ZXN0Gh8uYXhpbGUuYWNjb3VudC52MS5BY2NvdW50VXBkYXRlMAESSQoNUmVmcmVzaEFzc2V0cxIXLmF4aWxlLmFjY291bnQudjEuRW1wdHkaHy5heGlsZS5hY2NvdW50LnYxLkNvbW1hbmRSZXN1bHQSSAoMVmVyaWZ5T3JkZXJzEhcuYXhpbGUuYWNjb3VudC52MS5FbXB0eRofLmF4aWxlLmFjY291bnQudjEuQ29tbWFuZFJlc3VsdBJUCg5WZXJpZnlBY3Rpdml0eRIhLmF4aWxlLmFjY291bnQudjEuQWN0aXZpdHlSZXF1ZXN0Gh8uYXhpbGUuYWNjb3VudC52MS5Db21tYW5kUmVzdWx0Ek8KC0NhbmNlbE9yZGVyEh8uYXhpbGUuYWNjb3VudC52MS5DYW5jZWxSZXF1ZXN0Gh8uYXhpbGUuYWNjb3VudC52MS5Db21tYW5kUmVzdWx0YgZwcm90bzM");
+
+/**
+ * @generated from message axile.account.v1.Empty
+ */
+export type Empty = Message<"axile.account.v1.Empty"> & {
+};
+
+/**
+ * Describes the message axile.account.v1.Empty.
+ * Use `create(EmptySchema)` to create a new message.
+ */
+export const EmptySchema: GenMessage<Empty> = /*@__PURE__*/
+  messageDesc(file_account, 0);
 
 /**
  * @generated from message axile.account.v1.Connection
@@ -67,7 +80,7 @@ export type Connection = Message<"axile.account.v1.Connection"> & {
  * Use `create(ConnectionSchema)` to create a new message.
  */
 export const ConnectionSchema: GenMessage<Connection> = /*@__PURE__*/
-  messageDesc(file_account, 0);
+  messageDesc(file_account, 1);
 
 /**
  * @generated from message axile.account.v1.ConnectionSession
@@ -114,7 +127,29 @@ export type ConnectionSession = Message<"axile.account.v1.ConnectionSession"> & 
  * Use `create(ConnectionSessionSchema)` to create a new message.
  */
 export const ConnectionSessionSchema: GenMessage<ConnectionSession> = /*@__PURE__*/
-  messageDesc(file_account, 1);
+  messageDesc(file_account, 2);
+
+/**
+ * @generated from message axile.account.v1.OrderKey
+ */
+export type OrderKey = Message<"axile.account.v1.OrderKey"> & {
+  /**
+   * @generated from field: string symbol = 1;
+   */
+  symbol: string;
+
+  /**
+   * @generated from field: string order_id = 2;
+   */
+  orderId: string;
+};
+
+/**
+ * Describes the message axile.account.v1.OrderKey.
+ * Use `create(OrderKeySchema)` to create a new message.
+ */
+export const OrderKeySchema: GenMessage<OrderKey> = /*@__PURE__*/
+  messageDesc(file_account, 3);
 
 /**
  * @generated from message axile.account.v1.Orders
@@ -171,7 +206,61 @@ export type Orders = Message<"axile.account.v1.Orders"> & {
  * Use `create(OrdersSchema)` to create a new message.
  */
 export const OrdersSchema: GenMessage<Orders> = /*@__PURE__*/
-  messageDesc(file_account, 2);
+  messageDesc(file_account, 4);
+
+/**
+ * @generated from message axile.account.v1.CancelRequest
+ */
+export type CancelRequest = Message<"axile.account.v1.CancelRequest"> & {
+  /**
+   * @generated from field: axile.account.v1.OrderKey order = 1;
+   */
+  order?: OrderKey | undefined;
+
+  /**
+   * @generated from field: string instance_id = 2;
+   */
+  instanceId: string;
+
+  /**
+   * @generated from field: string command_id = 3;
+   */
+  commandId: string;
+};
+
+/**
+ * Describes the message axile.account.v1.CancelRequest.
+ * Use `create(CancelRequestSchema)` to create a new message.
+ */
+export const CancelRequestSchema: GenMessage<CancelRequest> = /*@__PURE__*/
+  messageDesc(file_account, 5);
+
+/**
+ * @generated from message axile.account.v1.ActivityRequest
+ */
+export type ActivityRequest = Message<"axile.account.v1.ActivityRequest"> & {
+  /**
+   * @generated from field: string symbol = 1;
+   */
+  symbol: string;
+
+  /**
+   * @generated from field: bool refresh = 2;
+   */
+  refresh: boolean;
+
+  /**
+   * @generated from field: optional uint32 limit = 3;
+   */
+  limit?: number | undefined;
+};
+
+/**
+ * Describes the message axile.account.v1.ActivityRequest.
+ * Use `create(ActivityRequestSchema)` to create a new message.
+ */
+export const ActivityRequestSchema: GenMessage<ActivityRequest> = /*@__PURE__*/
+  messageDesc(file_account, 6);
 
 /**
  * @generated from message axile.account.v1.WatchRequest
@@ -181,6 +270,21 @@ export type WatchRequest = Message<"axile.account.v1.WatchRequest"> & {
    * @generated from field: bool equity = 1;
    */
   equity: boolean;
+
+  /**
+   * @generated from field: bool assets = 2;
+   */
+  assets: boolean;
+
+  /**
+   * @generated from field: optional string activity_symbol = 3;
+   */
+  activitySymbol?: string | undefined;
+
+  /**
+   * @generated from field: uint32 activity_limit = 4;
+   */
+  activityLimit: number;
 };
 
 /**
@@ -188,7 +292,24 @@ export type WatchRequest = Message<"axile.account.v1.WatchRequest"> & {
  * Use `create(WatchRequestSchema)` to create a new message.
  */
 export const WatchRequestSchema: GenMessage<WatchRequest> = /*@__PURE__*/
-  messageDesc(file_account, 3);
+  messageDesc(file_account, 7);
+
+/**
+ * @generated from message axile.account.v1.CommandResult
+ */
+export type CommandResult = Message<"axile.account.v1.CommandResult"> & {
+  /**
+   * @generated from field: bytes result_json = 1;
+   */
+  resultJson: Uint8Array;
+};
+
+/**
+ * Describes the message axile.account.v1.CommandResult.
+ * Use `create(CommandResultSchema)` to create a new message.
+ */
+export const CommandResultSchema: GenMessage<CommandResult> = /*@__PURE__*/
+  messageDesc(file_account, 8);
 
 /**
  * @generated from message axile.account.v1.Progress
@@ -240,7 +361,7 @@ export type Progress = Message<"axile.account.v1.Progress"> & {
  * Use `create(ProgressSchema)` to create a new message.
  */
 export const ProgressSchema: GenMessage<Progress> = /*@__PURE__*/
-  messageDesc(file_account, 4);
+  messageDesc(file_account, 9);
 
 /**
  * @generated from message axile.account.v1.OrderUpdate
@@ -279,7 +400,7 @@ export type OrderUpdate = Message<"axile.account.v1.OrderUpdate"> & {
  * Use `create(OrderUpdateSchema)` to create a new message.
  */
 export const OrderUpdateSchema: GenMessage<OrderUpdate> = /*@__PURE__*/
-  messageDesc(file_account, 5);
+  messageDesc(file_account, 10);
 
 /**
  * @generated from message axile.account.v1.Equity
@@ -301,7 +422,7 @@ export type Equity = Message<"axile.account.v1.Equity"> & {
  * Use `create(EquitySchema)` to create a new message.
  */
 export const EquitySchema: GenMessage<Equity> = /*@__PURE__*/
-  messageDesc(file_account, 6);
+  messageDesc(file_account, 11);
 
 /**
  * @generated from message axile.account.v1.Quota
@@ -323,7 +444,7 @@ export type Quota = Message<"axile.account.v1.Quota"> & {
  * Use `create(QuotaSchema)` to create a new message.
  */
 export const QuotaSchema: GenMessage<Quota> = /*@__PURE__*/
-  messageDesc(file_account, 7);
+  messageDesc(file_account, 12);
 
 /**
  * @generated from message axile.account.v1.AccountUpdate
@@ -368,6 +489,26 @@ export type AccountUpdate = Message<"axile.account.v1.AccountUpdate"> & {
    * @generated from field: axile.account.v1.Quota quota = 8;
    */
   quota?: Quota | undefined;
+
+  /**
+   * @generated from field: optional bytes assets_json = 9;
+   */
+  assetsJson?: Uint8Array | undefined;
+
+  /**
+   * @generated from field: optional bytes activity_json = 10;
+   */
+  activityJson?: Uint8Array | undefined;
+
+  /**
+   * @generated from field: optional bytes current_orders_json = 11;
+   */
+  currentOrdersJson?: Uint8Array | undefined;
+
+  /**
+   * @generated from field: optional bytes reconciliations_json = 12;
+   */
+  reconciliationsJson?: Uint8Array | undefined;
 };
 
 /**
@@ -375,22 +516,53 @@ export type AccountUpdate = Message<"axile.account.v1.AccountUpdate"> & {
  * Use `create(AccountUpdateSchema)` to create a new message.
  */
 export const AccountUpdateSchema: GenMessage<AccountUpdate> = /*@__PURE__*/
-  messageDesc(file_account, 8);
+  messageDesc(file_account, 13);
 
 /**
- * Regenerate with grpcio-tools 1.62.3 in an isolated environment:
- * python -m grpc_tools.protoc -I. --python_out=. --pyi_out=. --grpc_python_out=. axile/server/account_runtime/account.proto
+ * Public commands coordinate persistence and trading locks with the supervisor.
  *
- * @generated from service axile.account.v1.AccountService
+ * @generated from service axile.account.v1.PublicAccount
  */
-export const AccountService: GenService<{
+export const PublicAccount: GenService<{
   /**
-   * @generated from rpc axile.account.v1.AccountService.Watch
+   * @generated from rpc axile.account.v1.PublicAccount.Watch
    */
   watch: {
     methodKind: "server_streaming";
     input: typeof WatchRequestSchema;
     output: typeof AccountUpdateSchema;
+  },
+  /**
+   * @generated from rpc axile.account.v1.PublicAccount.RefreshAssets
+   */
+  refreshAssets: {
+    methodKind: "unary";
+    input: typeof EmptySchema;
+    output: typeof CommandResultSchema;
+  },
+  /**
+   * @generated from rpc axile.account.v1.PublicAccount.VerifyOrders
+   */
+  verifyOrders: {
+    methodKind: "unary";
+    input: typeof EmptySchema;
+    output: typeof CommandResultSchema;
+  },
+  /**
+   * @generated from rpc axile.account.v1.PublicAccount.VerifyActivity
+   */
+  verifyActivity: {
+    methodKind: "unary";
+    input: typeof ActivityRequestSchema;
+    output: typeof CommandResultSchema;
+  },
+  /**
+   * @generated from rpc axile.account.v1.PublicAccount.CancelOrder
+   */
+  cancelOrder: {
+    methodKind: "unary";
+    input: typeof CancelRequestSchema;
+    output: typeof CommandResultSchema;
   },
 }> = /*@__PURE__*/
   serviceDesc(file_account, 0);

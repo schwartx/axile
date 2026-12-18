@@ -1,17 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { cancelCurrentOrder, getAccountReconciliation, getCurrentOrders, type AccountAssetRefresh, type CancelReceipt, type CurrentOrder } from '@/lib/api/orders'
+import { cancelCurrentOrder, verifyOrders, type AccountAssetRefresh, type CancelReceipt, type CurrentOrder } from '@/lib/api/orders'
 import { currentOrderKey, mergeReceipts, reconcileLocalReceipts, updateLocalReceipt } from '@/features/account/currentOrdersModel'
-import { useLiveOrders } from '@/stores/liveOrders'
-import { useAccountConnection } from '@/stores/liveConnection'
-import { usePolling } from '@/lib/hooks/usePolling'
+import type { Ledger, Scope } from '@/features/account/useEquityEstimate'
 
-export function useCurrentOrders(accountId: number, onAssetsUpdated?: () => void) {
+export function useCurrentOrders(accountId: number, ledger: Ledger | null, setScope: (scope: Scope) => void, onAssetsUpdated?: () => void) {
   const currentAccount = useRef(accountId)
   currentAccount.current = accountId
   const assetsUpdated = useRef(onAssetsUpdated)
   assetsUpdated.current = onAssetsUpdated
   const generation = useRef(0)
-  const [assetSnapshot, setAssetSnapshot] = useState({ accountId, id: 0 })
   const [assetResult, setAssetResult] = useState<{ accountId: number; result: AccountAssetRefresh | null; generation: number } | null>(null)
   const finishAssetRefresh = useCallback((result: AccountAssetRefresh | null | undefined, token: number) => {
     if (currentAccount.current !== accountId || generation.current !== token) return
@@ -24,28 +21,22 @@ export function useCurrentOrders(accountId: number, onAssetsUpdated?: () => void
     return (result: AccountAssetRefresh | null | undefined) => finishAssetRefresh(result, token)
   }, [accountId, finishAssetRefresh])
   useEffect(() => () => { generation.current++ }, [accountId])
-  const observeAssetSnapshot = useCallback((id: number) => {
-    if (currentAccount.current !== accountId) return
-    setAssetSnapshot(previous => previous.accountId === accountId && previous.id === id ? previous : { accountId, id })
-  }, [accountId])
   const result = assetResult?.accountId === accountId ? assetResult.result : null
   const identity = result?.reconciliation_id ?? ''
   const token = assetResult?.generation ?? 0
-  const reconciliation = usePolling(useCallback(async (signal: AbortSignal) => {
-    const result = await getAccountReconciliation(accountId, identity, signal)
-    if (!signal.aborted) finishAssetRefresh(result, token)
-    return result
-  }, [accountId, identity, token, finishAssetRefresh]), {
-    queryKey: `asset-reconciliation:${accountId}:${identity}:${token}`,
-    enabled: result?.status === 'pending' && !!identity, intervalMs: 5000,
-  })
-  const connectionReady = useAccountConnection(accountId).status === 'ready'
+  const reconciliation = ledger?.reconciliations?.[identity]
+  useEffect(() => {
+    if (result?.status === 'pending' && reconciliation && reconciliation.status !== 'pending') {
+      finishAssetRefresh(reconciliation, token)
+    }
+  }, [result, reconciliation, token, finishAssetRefresh])
+  const connectionReady = !!ledger?.ready
   const [openFor, setOpenFor] = useState<number | null>(null)
   const [local, setLocal] = useState<{ accountId: number; values: CancelReceipt[] }>({ accountId, values: [] })
   const [checking, setChecking] = useState<number | null>(null)
   const [failure, setFailure] = useState<{ accountId: number; error: Error } | null>(null)
-  const data = useLiveOrders(state => state.frames[accountId]) ?? null
-  const connected = useLiveOrders(state => state.connected)
+  const data = ledger?.orders ?? null
+  const connected = !!data
   const error = useMemo(() => data?.error ? new Error(data.error) : failure?.accountId === accountId ? failure.error : null, [accountId, data?.error, failure])
   const refresh = useCallback(async () => {
     if (!connectionReady) return
@@ -53,9 +44,7 @@ export function useCurrentOrders(accountId: number, onAssetsUpdated?: () => void
     setFailure(null)
     const finish = beginAssetRefresh()
     try {
-      const result = await getCurrentOrders(accountId, undefined, true)
-      useLiveOrders.getState().applyRead(accountId, result)
-      finish(result.asset_refresh)
+      finish(await verifyOrders(accountId))
     }
     catch (error) {
       setFailure({ accountId, error: error instanceof Error ? error : new Error(String(error)) })
@@ -66,12 +55,9 @@ export function useCurrentOrders(accountId: number, onAssetsUpdated?: () => void
   const pending = useRef(new Set<string>())
   const open = openFor === accountId
   const query = { data, error, refreshError: failure?.accountId === accountId ? failure.error : null, stale: !connected || !connectionReady || !!error,
-    loading: connectionReady && !data, refreshing: checking === accountId,
+    loading: false, refreshing: checking === accountId,
     updatedAt: data && (data.complete || data.data.length > 0 || data.count != null) ? Date.parse(data.sampled_at) : null, refresh }
   const snapshot = query.data
-  useEffect(() => {
-    if (snapshot && !snapshot.error) setFailure(null)
-  }, [accountId, snapshot])
   useEffect(() => {
     if (!snapshot?.cancellations.length) return
     setLocal(previous => {
@@ -85,7 +71,7 @@ export function useCurrentOrders(accountId: number, onAssetsUpdated?: () => void
     setOpenFor(accountId)
   }
   const cancel = async (order: CurrentOrder) => {
-    if (query.stale || !snapshot?.complete) return
+    if (query.stale || !snapshot?.complete || !snapshot.instance_id) return
     const key = `${accountId}:${currentOrderKey(order)}`
     if (pending.current.has(key)) return
     pending.current.add(key)
@@ -98,7 +84,7 @@ export function useCurrentOrders(accountId: number, onAssetsUpdated?: () => void
     }
     save(receipt)
     try {
-      save(await cancelCurrentOrder(accountId, order, requestId))
+      save(await cancelCurrentOrder(accountId, order, requestId, snapshot.instance_id))
     } catch {
       // HTTP 失败也可能发生在柜台收到请求之后；保留未知状态，等待回报或人工核对。
       save({ ...receipt, state: 'unknown', message: '撤单结果待确认，请刷新核对；未自动重试' })
@@ -106,13 +92,9 @@ export function useCurrentOrders(accountId: number, onAssetsUpdated?: () => void
       pending.current.delete(key)
     }
   }
-  const awaitingSnapshot = result?.status === 'updated' && result.snapshot_id != null
-    && (assetSnapshot.accountId !== accountId || assetSnapshot.id < result.snapshot_id)
   return { accountId, connectionReady, query, open, show, close: () => setOpenFor(null), refresh, cancel, receipts,
-    assetRefresh: awaitingSnapshot ? { status: 'pending' as const, message: '正在更新持仓显示' }
-      : result?.status === 'pending' && reconciliation.error ? { ...result, message: '核对结果暂不可用，持仓更新尚未确认' } : result,
-    beginAssetRefresh, observeAssetSnapshot }
+    ledger, setScope, assetRefresh: result?.status === 'pending' && identity && !reconciliation ? { ...result, message: '核对结果暂不可用，持仓更新尚未确认' } : result,
+    beginAssetRefresh }
 }
 
 export type OrdersState = ReturnType<typeof useCurrentOrders>
-

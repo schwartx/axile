@@ -3,7 +3,7 @@ import type { AccountAssetSnapshot, TradeChannel } from '@/types/api'
 import { refreshAccountAssets } from '@/lib/api/accounts'
 import { useAccountConnection } from '@/stores/liveConnection'
 
-const requests = new Map<number, Promise<AccountAssetSnapshot>>()
+const requests = new Map<number, Promise<Pick<AccountAssetSnapshot, 'id' | 'cash_flow_sync'>>>()
 
 /** 页面会话就绪后，自动刷新 CTP 以外的账户资产。 */
 export function useConnectedAssets(accountId: number, tradeChannel: TradeChannel | undefined, onSaved: () => void) {

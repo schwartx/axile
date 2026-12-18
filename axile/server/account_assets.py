@@ -41,9 +41,13 @@ async def _refresh_and_save(account: AccountContext) -> dict[str, Any]:
     """查询和校验成功后一次落库，失败保留旧快照并释放槽位。"""
     assert account.id is not None
     try:
-        assets = await query_account_assets(account)
-        payload = to_payload(assets, mode="json")
-        snapshot = await save_manual_asset_snapshot(account.id, payload)
+        if account.trade_channel == SIGNAL_CHANNEL:
+            payload = to_payload(await query_account_assets(account), mode="json")
+            snapshot = await save_manual_asset_snapshot(account.id, payload)
+        else:
+            response = await rpc(existing(account).stub.RefreshAssets, pb.Empty(), timeout=35)
+            snapshot = json.loads(response.result_json)
+            payload = snapshot["assets"]
         from axile.channels import get_channel
         from axile.server.account_cash_flows import sync_cash_flows
 

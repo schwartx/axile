@@ -8,8 +8,7 @@ import { algorithmScheduleSummary } from '@/features/account/algorithmSchedule'
 import { shanghaiLabel } from '@/features/history/costs'
 import { useAccountConnection } from '@/stores/liveConnection'
 import { Exposure } from '@/features/account/EstimatedHoldings'
-import { displayedEquity, useEquityEstimate } from '@/features/account/useEquityEstimate'
-import { useConnectedAssets } from '@/features/account/useConnectedAssets'
+import { displayedEquity, useEquityEstimate, type Scope } from '@/features/account/useEquityEstimate'
 import { RuntimeSyncStatus } from '@/features/account/RuntimeSyncStatus'
 import { AssetRefreshFeedback } from '@/features/account/AssetRefreshFeedback'
 import { AssetRefreshStatus } from '@/features/account/AssetRefreshStatus'
@@ -66,7 +65,6 @@ import {
 } from '@/features/account/configSummary'
 import {
   getAccount,
-  getAccountAssetSnapshots,
   getAccountActivity,
   getAccountRebalancePlan,
   getAccountTargetSnapshot,
@@ -133,8 +131,9 @@ export function AccountDetail({
   const channelDescriptor = useChannelDescriptor(item.trade_channel)
   const [holdingSelection, setHoldingSelection] = useState<{ accountId: number; symbol: string; keyboardOpened: boolean } | null>(null)
   const selectedSymbol = holdingSelection?.accountId === accountId ? holdingSelection.symbol : null
-  const currentOrders = useCurrentOrders(accountId, () => {
-    void refreshAssetSnapshots()
+  const [scope, setScope] = useState<Scope>({})
+  const { ledger, estimate, toggle, estimateEnabled } = useEquityEstimate(accountId, channelDescriptor, false, scope)
+  const currentOrders = useCurrentOrders(accountId, ledger, setScope, () => {
     void refreshComparison()
     onDashboardRefresh?.()
   })
@@ -164,16 +163,6 @@ export function AccountDetail({
     queryKey: `account:${accountId}:next-run`,
     intervalMs: 30000,
   })
-  const assetSnapshots = usePolling(
-    useCallback((s: AbortSignal) => getAccountAssetSnapshots(accountId, { limit: 1 }, s), [accountId]),
-    { queryKey: `account:${accountId}:asset-snapshots:1`, intervalMs: 10000 },
-  )
-  const assetSnapshotId = assetSnapshots.data?.data[0]?.id
-  const observeAssetSnapshot = currentOrders.observeAssetSnapshot
-  useEffect(() => {
-    if (assetSnapshotId != null) observeAssetSnapshot(assetSnapshotId)
-  }, [assetSnapshotId, observeAssetSnapshot])
-
   const portfolioId = account.data?.portfolio_id ?? item.portfolio_id ?? null
   // 目标改取账户级「执行器口径」权重（后端已叠加杠杆与精度），与含杠杆的真实持仓同尺。
   const weights = useTargetSnapshot(
@@ -190,19 +179,18 @@ export function AccountDetail({
   const refreshComparison = comparison.refresh
   const refreshAccount = account.refresh
   const refreshActivity = activity.refresh
-  const refreshAssetSnapshots = assetSnapshots.refresh
-  // 执行终态时记录与资产快照已落库：立刻重读观测面，避免目标单飞、权益/持仓停在上一帧。
+  // 终态只重读历史与目标；当前资产由 Watch 更新。
   const refreshObservedState = useCallback(() => {
     void refreshAccount()
     refreshActivity()
     void reloadTargetSnapshot()
-    void refreshAssetSnapshots()
     void refreshComparison()
     onDashboardRefresh?.()
-  }, [refreshAccount, refreshActivity, reloadTargetSnapshot, refreshAssetSnapshots, refreshComparison, onDashboardRefresh])
+  }, [refreshAccount, refreshActivity, reloadTargetSnapshot, refreshComparison, onDashboardRefresh])
   const runner = useExecutionRunner(accountId, refreshObservedState)
   // 服务端真源的在途执行（SSE/轮询汇入 liveExec store）：任何来源发起的执行都可见。
   const live = useRunning(accountId)
+  const progress = ledger?.execution?.executionId === live?.executionId ? ledger?.execution : undefined
   const previousLiveRef = useRef(live)
   useEffect(() => {
     if (executionJustSettled(previousLiveRef.current, live)) refreshObservedState()
@@ -212,14 +200,13 @@ export function AccountDetail({
   const runningExecId = live?.executionId ?? (runner.running ? runner.executionId : null)
 
   const recordList = activity.data?.data.flatMap((item) => item.kind === 'execution' ? [item.record] : []) ?? []
-  const latestAssets = assetSnapshots.data?.data[0]?.assets
-  const positionsObserved = Array.isArray(latestAssets?.positions)
-  const snapshotPositions = positionsOfAssets(latestAssets)
-  const positions = snapshotPositions
+  const latestAssets = ledger?.assets
+  const observedAt = typeof latestAssets?.update_time === 'string' ? latestAssets.update_time : null
+  const positionsObserved = latestAssets?.positions_known !== false && Array.isArray(latestAssets?.positions)
+  const positions = positionsObserved ? positionsOfAssets(latestAssets) : []
   const connection = useAccountConnection(accountId)
-  const { estimate, toggle, estimateEnabled, notice: estimateNotice } = useEquityEstimate(accountId, channelDescriptor, connection.status === 'ready', 'watch')
-  const { equity, pnl } = displayedEquity(item, estimate)
-  const holdingsCount = estimate ? estimate.positions.length : positionsObserved ? snapshotPositions.length : null
+  const { equity, pnl } = displayedEquity(item, estimate, latestAssets?.total_asset ?? null)
+  const holdingsCount = positionsObserved ? positions.length : null
   const comparisonLoading = comparison.data === null && comparison.loading
   const comparisonError = comparison.error
   const quantityComparison = comparison.data?.target_mode === 'quantity' ? comparison.data : null
@@ -236,8 +223,8 @@ export function AccountDetail({
   const closedTargetCount = weights.data?.portfolio_closed_symbols?.length ?? 0
   const closedComparison = closedComparisonText(comparison.data)
   const currentHoldings = holdingPreviewRows(
-    estimate?.positions ?? positions, estimate ? (estimate.equity ?? 0) : observedTotalAsset(latestAssets, item.total_asset),
-    weights.data, !!estimate || positionsObserved, quantityComparison?.rows, estimate?.projected,
+    positions, observedTotalAsset(latestAssets, null),
+    weights.data, positionsObserved, quantityComparison?.rows, false,
   )
   const state = stateVerdict({ ...item, is_started: isStarted }, false)
   const gate = gateOf({ ...item, is_started: isStarted })
@@ -365,7 +352,6 @@ export function AccountDetail({
     const request = assetRefreshRequest.current
     if (request.busy) return
     request.busy = true
-    connectedAssets.clearError()
     // 启停只使自己的请求失效；资产请求仅随账户切换或卸载失效。
     const generation = ++request.generation
     setRefreshingAssets(true)
@@ -373,7 +359,7 @@ export function AccountDetail({
     try {
       const refreshed = await refreshAccountAssets(accountId)
       if (generation !== request.generation) return
-      await Promise.all([refreshAssetSnapshots(), refreshComparison(), account.refresh()])
+      await Promise.all([refreshComparison(), account.refresh()])
       if (generation !== request.generation) return
       await onDashboardRefresh?.()
       if (generation !== request.generation) return
@@ -389,11 +375,6 @@ export function AccountDetail({
   }
 
   const remark = item.remark
-  const connectedAssets = useConnectedAssets(accountId, item.trade_channel, () => {
-    void refreshAssetSnapshots()
-    void refreshComparison()
-    void account.refresh()
-  })
   const targetSnapshotControl = (
     <TargetSnapshotControl
       evidence={accountEvidence}
@@ -403,8 +384,8 @@ export function AccountDetail({
       recalculating={weights.recalculating}
       error={weights.recalculateError}
       readError={weights.error}
-      disabled={connection.status !== 'ready' || isExecuting || portfolioId == null}
-      disabledReason={connection.status !== 'ready' ? '连接账户后可重新计算' : isExecuting ? '账户正在执行，结束后可重新计算' : portfolioId == null ? '账户未绑定组合' : undefined}
+      disabled={!ledger?.ready || isExecuting || portfolioId == null}
+      disabledReason={!ledger?.ready ? '连接账户后可重新计算' : isExecuting ? '账户正在执行，结束后可重新计算' : portfolioId == null ? '账户未绑定组合' : undefined}
       variant="compact"
       onRecalculate={() => weights.recalculate().then(() => Promise.all([refreshComparison(), account.refresh()]))}
     />
@@ -461,14 +442,14 @@ export function AccountDetail({
 
         <div className="mt-2 flex flex-wrap items-end gap-x-6 gap-y-2">
           <AccountOverviewEquity accountId={accountId} equity={equity} currency={item.currency}
-            availableCash={estimate?.available ?? item.available_cash ?? null}
-            observedAt={estimate?.observed_at ?? item.asset_observed_at}
+            availableCash={typeof latestAssets?.available_cash === 'number' ? latestAssets.available_cash : null}
+            observedAt={estimate?.observed_at ?? observedAt}
             estimateBase={estimate?.base}
             estimateToggle={toggle}
-            refreshing={refreshingAssets || connectedAssets.refreshing}
-            refreshDisabledReason={connection.status !== 'ready' ? '连接账户后可刷新资产' : undefined}
+            refreshing={refreshingAssets}
+            refreshDisabledReason={!ledger?.ready ? '连接账户后可刷新资产' : undefined}
             onRefresh={onRefreshAssets}
-            feedback={<AssetRefreshFeedback accountId={accountId} manualError={assetRefreshError} automaticError={connectedAssets.error} />}
+            feedback={<AssetRefreshFeedback accountId={accountId} manualError={assetRefreshError} automaticError={null} />}
             summary={<span className="inline-flex items-baseline whitespace-nowrap text-[14.5px] text-ink-2">
               <TodayPnl pnl={pnl} />
               {item.performance?.status !== 'ready' && <PerformanceStatus status={item.performance?.status} />}
@@ -545,7 +526,7 @@ export function AccountDetail({
               <span className="phase-grow">
                 <span className="phase-enter inline-flex min-w-0 items-center gap-1 overflow-hidden whitespace-nowrap text-[16px] font-medium text-ink-2">
                   <span aria-hidden>·</span>
-                  <InkRewrite text={phaseLabel(live?.phase)} tone="label" fluid />
+                  <InkRewrite text={phaseLabel(progress?.phase || live?.phase)} tone="label" fluid />
                 </span>
               </span>
             )}
@@ -635,7 +616,7 @@ export function AccountDetail({
             </>}
             summary={showComparisonPanel && <>
               <div className={`text-[23px] font-[640] ${STATUS_TEXT_CLASS[driftLevel]}`}>
-                {estimate?.projected ? '按账户回报估算' : driftHeadline}
+                {driftHeadline}
               </div>
               <div className="mt-1.5 text-[14px] text-ink-2">
                 当前 {!latestAssets ? '尚未查询' : holdingsCount == null ? '待刷新' : holdingsCount === 0 ? '空仓' : `${holdingsCount} 只`} · 目标 {targetCount > 0 || (weights.data?.calculated_at && !closedTargetCount) ? `${targetCount} 只` : '尚未计算'}
@@ -643,7 +624,7 @@ export function AccountDetail({
               </div>
               {estimate && <div className="mt-1"><Exposure estimate={estimate} /></div>}
               {closedComparison && <p className="mt-1 text-[13px] text-ink-2">{closedComparison}</p>}
-              {!estimate?.projected && plan.off > 0 && (
+              {latestAssets && plan.off > 0 && (
                 <>
                   <div className="mt-1 text-[14px] text-ink-2">
                     卖 {plan.sells} · 买 {plan.buys}{plan.flips > 0 ? ` · 翻向 ${plan.flips}` : ''}
@@ -663,7 +644,7 @@ export function AccountDetail({
             table={comparisonLoading || showComparisonPanel ? {
               holdings: comparisonLoading ? null : currentHoldings,
               onSelect: (symbol, keyboardOpened) => setHoldingSelection({ accountId, symbol, keyboardOpened }),
-              observed: !!estimate || positionsObserved,
+              observed: positionsObserved,
               estimate,
               estimateEnabled,
               showWeight: estimateEnabled && quantityTarget,
@@ -674,16 +655,15 @@ export function AccountDetail({
               quantityLabel: channelDescriptor?.units?.quantity_label,
             } : undefined}
           />
-          <CurrentOrdersDialog state={currentOrders} units={channelDescriptor?.units} channel={item.trade_channel} estimate={estimate} estimateNotice={estimateNotice} />
+          <CurrentOrdersDialog state={currentOrders} units={channelDescriptor?.units} channel={item.trade_channel} />
           <HoldingDetailDialog estimateEnabled={estimateEnabled} estimate={estimate} symbol={selectedSymbol} restoreFocus={!!holdingSelection?.keyboardOpened}
-            positions={estimate?.positions ?? positions} observed={!!estimate || positionsObserved}
-            observedAt={assetSnapshots.data?.data[0]?.created_at ?? null}
+            positions={positions} observed={positionsObserved}
+            observedAt={observedAt}
             target={weights.data} orders={currentOrders} currency={item.currency} units={channelDescriptor?.units}
-            refreshing={assetSnapshots.refreshing || weights.refreshing}
-            dataStale={assetSnapshots.stale || !!assetSnapshots.error || weights.stale || !!weights.error}
+            refreshing={weights.refreshing}
+            dataStale={!latestAssets || weights.stale || !!weights.error}
             onClose={() => setHoldingSelection(null)}
-            onRefresh={() => Promise.all([refreshAssetSnapshots(), reloadTargetSnapshot(), currentOrders.refresh()]).then(() => undefined)} />
-          <ErrorNotice accountId={accountId} intent="read" evidence={accountEvidence} title="资产快照读取失败" error={assetSnapshots.error} hasData={assetSnapshots.data != null} variant={assetSnapshots.data ? 'stale' : 'section'} updatedAt={assetSnapshots.updatedAt} onRetry={refreshAssetSnapshots} contextKey={accountId} />
+            onRefresh={() => Promise.all([reloadTargetSnapshot(), currentOrders.refresh()]).then(() => undefined)} />
           <ErrorNotice accountId={accountId} intent="read" evidence={accountEvidence} title="目标快照读取失败" error={weights.error} hasData={weights.data != null} variant={weights.data ? 'stale' : 'section'} updatedAt={weights.updatedAt} onRetry={reloadTargetSnapshot} contextKey={accountId} />
           <ErrorNotice accountId={accountId} intent="read" evidence={accountEvidence} contextKey={accountId}
             title="持仓与目标对照加载失败"

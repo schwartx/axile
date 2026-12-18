@@ -16,6 +16,7 @@ service AccountService {
   rpc Terminate(TerminateRequest) returns (Termination);
 
   rpc GetAssets(Empty) returns (Assets);
+  rpc RefreshAssets(Empty) returns (CommandResult);
   rpc GetCashFlows(Empty) returns (CashFlows);
   rpc GetIncomeStatement(StatementDate) returns (IncomeStatement);
   rpc GetOrders(OrdersRequest) returns (Orders);
@@ -237,7 +238,21 @@ message ReplayStatus {
   optional string error = 6;
   optional string reason = 7;
 }
-message WatchRequest { bool equity = 1; }
+message WatchRequest {
+  bool equity = 1;
+  bool assets = 2;
+  optional string activity_symbol = 3;
+  uint32 activity_limit = 4;
+}
+// Public commands coordinate persistence and trading locks with the supervisor.
+service PublicAccount {
+  rpc Watch(WatchRequest) returns (stream AccountUpdate);
+  rpc RefreshAssets(Empty) returns (CommandResult);
+  rpc VerifyOrders(Empty) returns (CommandResult);
+  rpc VerifyActivity(ActivityRequest) returns (CommandResult);
+  rpc CancelOrder(CancelRequest) returns (CommandResult);
+}
+message CommandResult { bytes result_json = 1; }
 message Progress {
   optional string execution_id = 1;
   string phase = 2;
@@ -267,6 +282,10 @@ message AccountUpdate {
   OrderUpdate orders = 6;
   Equity equity = 7;
   Quota quota = 8;
+  optional bytes assets_json = 9;
+  optional bytes activity_json = 10;
+  optional bytes current_orders_json = 11;
+  optional bytes reconciliations_json = 12;
 }
 
 // One outstanding acknowledgement per stream. The sequence is scoped to a stream epoch.

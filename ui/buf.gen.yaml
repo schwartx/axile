@@ -2,7 +2,7 @@ version: v2
 inputs:
   - directory: ../axile/server/account_runtime
     types:
-      - axile.account.v1.AccountService.Watch
+      - axile.account.v1.PublicAccount
 plugins:
   - local: protoc-gen-es
     out: src/lib/api/runtime

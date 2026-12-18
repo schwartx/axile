@@ -1,3 +1,4 @@
+import { commands, decode } from '@/lib/api/runtime'
 import type { GMSessions } from '@/features/setup/cron'
 /** 账户相关接口。 */
 import { apiGet, apiSend } from '@/lib/api/client'
@@ -185,7 +186,11 @@ export function runAccountSignal(id: number): Promise<Message & { event_id: stri
 }
 
 /** 从交易渠道主动查询并保存最新账户资产。 */
-export function refreshAccountAssets(id: number): Promise<AccountAssetSnapshot> {
+export async function refreshAccountAssets(id: number): Promise<Pick<AccountAssetSnapshot, 'id' | 'cash_flow_sync'>> {
+  return decode((await commands(id).refreshAssets({})).resultJson)
+}
+
+export function refreshSignalAssets(id: number): Promise<AccountAssetSnapshot> {
   return apiSend<AccountAssetSnapshot>('POST', `/account/${id}/assets/refresh`)
 }
 

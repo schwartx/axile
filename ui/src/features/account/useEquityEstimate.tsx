@@ -6,7 +6,9 @@ import { AccessibilitySwitch } from '@/components/ui/AccessibilitySwitch'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { currentEquity } from '@/features/dashboard/performance'
 import { shanghaiDay } from '@/features/history/costs'
-import { watchAccount } from '@/lib/api/runtime'
+import { displayActivity, displayOrder, type AccountActivity, type AccountAssetRefresh, type CurrentOrdersSnapshot } from '@/lib/api/orders'
+import type { AccountAssets } from '@/types/api'
+import { watchAccount, decode, type AccountUpdate } from '@/lib/api/runtime'
 import { useLiveConnection } from '@/stores/liveConnection'
 import type { AccountDashboardItem, ChannelCapability } from '@/types/api'
 
@@ -16,10 +18,17 @@ function initialPreference(accountId: number) {
   try { return localStorage.getItem(`axile:equity-estimate:${accountId}`) !== 'false' } catch { return true }
 }
 
-function watchEstimate(accountId: number, receive: (sample: Sample, ttl: number) => void, reset: () => void) {
+export type Scope = { activitySymbol?: string; activityLimit?: number }
+export type Ledger = {
+  accountId: number; ready: boolean; assets?: AccountAssets; orders: CurrentOrdersSnapshot | null
+  reconciliations?: Record<string, AccountAssetRefresh>
+  activity: AccountActivity | null; scope: Scope; execution?: AccountUpdate['execution']; quota?: AccountUpdate['quota']
+}
+
+function watchLedger(accountId: number, scope: Scope, equityEnabled: boolean, publish: (value: Ledger | null) => void, receive: (sample: Sample, ttl: number) => void, reset: () => void) {
   const controller = new AbortController()
   const { signal } = controller
-  const decoder = new TextDecoder()
+  let expiry: number | undefined
   let retry: number | undefined
   let delay = 1000
 
@@ -27,49 +36,67 @@ function watchEstimate(accountId: number, receive: (sample: Sample, ttl: number)
     let instance: string | undefined
     let revision = -1n
     try {
-      for await (const update of watchAccount(accountId, { equity: true }, signal)) {
+      for await (const update of watchAccount(accountId, { equity: equityEnabled, ...scope }, signal)) {
         if (signal.aborted) return
         if (update.reset || instance !== update.instanceId) {
           instance = update.instanceId
           reset()
         } else if (update.revision <= revision) continue
         revision = update.revision
+        window.clearTimeout(expiry)
+        const remaining = Math.min(5000, Number(update.connection?.sampledAtMs ?? 0) + 5000 - Date.now())
+        if (remaining <= 0) { publish(null); reset(); continue }
+        const ready = !!update.connection?.ready
+        const orders = ready && update.currentOrdersJson ? decode<CurrentOrdersSnapshot>(update.currentOrdersJson) : null
+        if (orders) orders.data = orders.data.map(displayOrder)
+        publish({ accountId, ready, scope, orders, execution: update.execution, quota: update.quota,
+          reconciliations: update.reconciliationsJson ? decode<Record<string, AccountAssetRefresh>>(update.reconciliationsJson) : undefined,
+          assets: ready && update.assetsJson ? decode<AccountAssets>(update.assetsJson) : undefined,
+          activity: ready && update.activityJson ? displayActivity(update.activityJson) : null })
+        expiry = window.setTimeout(() => { publish(null); reset() }, remaining)
+        delay = 1000
+        if (!ready) reset()
         const equity = update.equity
         if (!equity) continue
         const ttl = Math.min(3000, Number(equity.sampledAtMs) + 3000 - Date.now())
-        const sample = ttl > 0 && equity.estimateJson ? JSON.parse(decoder.decode(equity.estimateJson)) : null
-        receive(sample, ttl)
-        delay = 1000
+        const sample = ttl > 0 && equity.estimateJson ? decode<Sample>(equity.estimateJson) : null
+        if (ready) receive(sample, ttl)
       }
     } catch {
       // 流异常与正常结束都需要重新订阅。
     }
     if (signal.aborted) return
-    receive(null, 0)
+    window.clearTimeout(expiry)
+    publish(null)
+    reset()
     retry = window.setTimeout(connect, delay)
     delay = Math.min(delay * 2, 15000)
   }
 
   void connect()
-  return () => { controller.abort(); window.clearTimeout(retry) }
+  return () => { publish(null); reset(); controller.abort(); window.clearTimeout(expiry); window.clearTimeout(retry) }
 }
 
-export function useEquityEstimate(accountId: number, channel: ChannelCapability | null | undefined, ready: boolean, source: 'sse' | 'watch' = 'sse') {
+export function useEquityEstimate(accountId: number, channel: ChannelCapability | null | undefined, ready: boolean, scope?: Scope) {
   const supported = !!channel?.realtime_equity
   const help = channel?.equity_help
   const id = useId()
   const enabled = usePreferences(state => state[accountId] ?? (supported && initialPreference(accountId)))
   const connected = useLiveConnection(state => state.connected)
   const [frame, setFrame] = useState<{ accountId: number; estimate: Estimate | null; status: NonNullable<Sample>['status'] | null } | null>(null)
-  const display = supported && enabled && (ready || !connected)
+  const [ledger, publish] = useState<Ledger | null>(null)
+  const currentLedger = ledger?.accountId === accountId ? ledger : null
+  if (scope) ready = !!currentLedger?.ready
+  const display = supported && enabled && (!!scope || ready || !connected)
+  const subscribeReady = !!scope || ready
   useEffect(() => {
-    if (!display) {
+    if (!display && !scope) {
       setFrame(null)
       return
     }
     // 重连期间只保留同一账户的展示值，不沿用连接状态。
     const markStale = () => setFrame(last => last?.estimate ? { ...last, status: null } : null)
-    if (!ready) {
+    if (!subscribeReady) {
       markStale()
       return
     }
@@ -83,11 +110,11 @@ export function useEquityEstimate(accountId: number, channel: ChannelCapability 
       }))
       if (next) timer = window.setTimeout(markStale, ttl)
     }
-    const unsubscribe = source === 'watch'
-      ? watchEstimate(accountId, receive, () => setFrame(null))
+    const unsubscribe = scope
+      ? watchLedger(accountId, scope, display, publish, receive, () => setFrame(null))
       : subscribeEstimate(accountId, receive)
     return () => { window.clearTimeout(timer); unsubscribe() }
-  }, [display, ready, accountId, source])
+  }, [display, subscribeReady, accountId, scope])
 
   const current = display && frame?.accountId === accountId ? frame : null
   const estimate = current?.estimate?.price_basis && current.status !== 'ok' ? null : current?.estimate ?? null
@@ -113,11 +140,11 @@ export function useEquityEstimate(accountId: number, channel: ChannelCapability 
     </span>
     {notice && <span className={waiting ? 'opacity-85 motion-safe:animate-pulse' : undefined}>{reason}</span>}
   </>
-  return { estimate, toggle, notice, estimateEnabled: supported && enabled }
+  return { ledger: currentLedger, estimate, toggle, notice, estimateEnabled: supported && enabled }
 }
 
-export function displayedEquity(item: AccountDashboardItem, estimate: Estimate | null) {
-  const equity = estimate ? estimate.equity : currentEquity(item)
+export function displayedEquity(item: AccountDashboardItem, estimate: Estimate | null, confirmed?: number | null) {
+  const equity = estimate ? estimate.equity : confirmed === undefined ? currentEquity(item) : confirmed
   const daily = item.live_daily_pnl
   const today = shanghaiDay(new Date().toISOString())
   if (equity == null || !daily || !item.asset_observed_at || shanghaiDay(item.asset_observed_at) !== today
