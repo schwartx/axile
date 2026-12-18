@@ -376,14 +376,12 @@ def _read_channel_quotes(
         if source.kind == "tq":
             from datetime import datetime
 
-            from shinny_calendar import CalendarUtility
-
+            from axile.executor.trading_calendar import trading_day
             from axile.server.cron import SCHEDULER_TIMEZONE
 
-            calendar = CalendarUtility()
             for quote in rows.values():
                 local = datetime.fromtimestamp(quote.timestamp / 1000, SCHEDULER_TIMEZONE)
-                quote.extra["trading_day"] = calendar.trading_day(local.replace(tzinfo=None)).strftime("%Y%m%d")
+                quote.extra["trading_day"] = trading_day(local).strftime("%Y%m%d")
         if source.kind == "ctp":
             from axile.server.execution.worker_backend.manager import get_worker_backend_manager
 

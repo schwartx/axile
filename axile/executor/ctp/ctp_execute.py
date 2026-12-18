@@ -140,7 +140,7 @@ from axile.executor.quote_diagnostics import QuoteDiagnostics
 from axile.executor.replay import capture_command_receipt, capture_receipt
 from axile.executor.session_closed import COMMON_SESSION_CLOSED, SESSION_CLOSED_MESSAGE
 from axile.executor.termination_cleanup import cleanup_query_allowed
-from axile.executor.trading_calendar import CHINA_CALENDAR_ID, ShinnyTradingCalendar
+from axile.executor.trading_calendar import CHINA_CALENDAR_ID, ChinaTradingCalendar
 from axile.server._native import _core
 
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
@@ -440,7 +440,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         self._quote_time_logged = set()
         self._quote_rejections = {}
         self._quote_diagnostics = QuoteDiagnostics()
-        self._quote_calendar = ShinnyTradingCalendar()
+        self._quote_calendar = ChinaTradingCalendar()
         self._order_keys = {}
         self._option_actions = {}
         self._order_callbacks = []

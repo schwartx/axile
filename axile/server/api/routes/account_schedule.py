@@ -17,7 +17,7 @@ from axile.channels.schedule_settings import validate_schedule_options
 from axile.common.serialization import provided_fields
 from axile.common.trade_channel import TradeChannel
 from axile.executor.algorithms.utils.clock import clock_now
-from axile.executor.trading_calendar import SHINNY_COVERAGE_END, SHINNY_COVERAGE_START
+from axile.executor.trading_calendar import CHINA_COVERAGE_END, CHINA_COVERAGE_START
 from axile.server._native import _core
 from axile.server.api.inputs import json_body
 from axile.server.core.db import analysis_store
@@ -113,8 +113,8 @@ def _calendar_summary(channel: TradeChannel, current: datetime) -> dict[str, Any
         "unavailable_reason": decision.unavailable_reason,
         "calendar_id": declaration.calendar_id,
         "label": declaration.label,
-        "coverage_start": SHINNY_COVERAGE_START,
-        "coverage_end": SHINNY_COVERAGE_END,
+        "coverage_start": CHINA_COVERAGE_START,
+        "coverage_end": CHINA_COVERAGE_END,
     }
 
 
