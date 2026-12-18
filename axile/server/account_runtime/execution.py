@@ -169,7 +169,7 @@ async def _run(runtime, request, key):
     action = "清仓" if clear else "调仓"
     try:
         await asyncio.wait_for(runtime.quota.wait_ready(), 10)
-        await runtime.ensure_connected()
+        await runtime.connect()
         async with runtime.slot:
             account = await runtime.current()
             if not runtime.ready:

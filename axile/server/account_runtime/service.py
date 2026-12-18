@@ -41,11 +41,15 @@ class AccountService(AccountServiceServicer):
 
     async def Connect(self, request, context):
         """连接并确认交易事实。"""
-        return await self.runtime.connect(request)
+        await self.runtime.require_idle()
+        await self.runtime.connect(request.force, request.expected_trading_day, request.connect_account)
+        return self.runtime.state.connection(self.runtime)
 
     async def Disconnect(self, request, context):
         """断开柜台，不退出进程。"""
-        return await self.runtime.disconnect()
+        await self.runtime.require_idle()
+        await self.runtime.disconnect()
+        return self.runtime.state.connection(self.runtime)
 
     async def GetConnectionTable(self, request, context):
         """读取指定连接步骤的快照。"""
@@ -225,9 +229,12 @@ class AccountService(AccountServiceServicer):
 
         if not SYMBOL.fullmatch(request.activity_symbol) or request.activity_limit > 500:
             await context.abort(grpc.StatusCode.INVALID_ARGUMENT, "无效的记录范围")
-        async for frame in self.runtime.state.watch(
-            self.runtime, request, diagnostics=not is_web(context.invocation_metadata())
-        ):
+        web = is_web(context.invocation_metadata())
+        if web:
+            await self.runtime.current()
+        async for frame in self.runtime.state.watch(self.runtime, request, include_ledger=web):
+            if web:
+                _filter_quota(frame)
             yield frame
 
     async def Sync(self, request, context):
@@ -236,5 +243,18 @@ class AccountService(AccountServiceServicer):
 
     async def CancelOrder(self, request, context):
         """命令回执不包含渠道原始报文。"""
-        receipt = await self.runtime.cancel(request)
+        task = self.runtime.cancel_task(self.runtime.cancel(request))
+        receipt = await asyncio.shield(task)
         return pb.CommandResult(result_json=encode(display_fields(receipt)))
+
+
+def _filter_quota(frame):
+    if frame.HasField("quota"):
+        quota = json.loads(frame.quota.control_json or b"{}")
+        frame.quota.control_json = encode(
+            {
+                k: quota[k]
+                for k in ("status", "committed", "waiting_total", "incomplete", "risk_operations_blocked", "rules")
+                if k in quota
+            }
+        )

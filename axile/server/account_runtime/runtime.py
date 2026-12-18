@@ -91,7 +91,7 @@ class Account:
         self.order_lock = asyncio.Lock()
         self.receipts = {}
         self._commands = {}
-        self._inflight = {}
+        self._cancel_tasks = set()
         self.execution: Execution | None = None
         self.task: asyncio.Task | None = None
         self.terminating: asyncio.Task | None = None
@@ -162,54 +162,15 @@ class Account:
         self.catalog.enabled = account.is_started
         return account
 
-    def _background(self, coroutine, key=None):
-        """客户端断开不取消已受理的操作。"""
-        task = asyncio.create_task(coroutine)
-        if key is None:
-            key = task
-        self._inflight[key] = task
-
-        def completed(done):
-            if self._inflight.get(key) is done:
-                del self._inflight[key]
-            if not done.cancelled():
-                done.exception()
-
-        task.add_done_callback(completed)
-        return task
-
-    async def _once(self, key, operation, *args):
-        task = self._inflight.get(key)
-        if task is None or task.done():
-            task = self._background(operation(*args), key)
-        return await asyncio.shield(task)
-
     async def require_idle(self):
         """拒绝与在途执行或渠道操作争用账户。"""
         if await busy(self.account_id) or self.task or self.terminating or self.slot.locked():
             raise Busy("账户正在执行或查询")
 
-    async def connect(self, request):
-        """显式请求与后台恢复遵循同一连接契约。"""
-        if request.connect_account and not request.force:
-            raise ValueError("登录交易账户需要显式连接")
-        key = (request.force, request.expected_trading_day, request.connect_account)
-        return await self._once(key, self._change_connection, request)
-
-    async def disconnect(self):
-        """并发断开只执行一次。"""
-        return await self._once("disconnect", self._change_connection, None)
-
-    async def _change_connection(self, request):
-        await self.require_idle()
-        if request is None:
-            await self._disconnect()
-        else:
-            await self.ensure_connected(request.force, request.expected_trading_day, request.connect_account)
-        return self.state.connection(self, diagnostics=False)
-
-    async def ensure_connected(self, force=False, expected="", connect_account=False):
+    async def connect(self, force=False, expected="", connect_account=False):
         """只有显式连接可以解除主动断开，查询从不自动重连。"""
+        if connect_account and not force:
+            raise ValueError("登录交易账户需要显式连接")
         cooldown = self.next_connect_at
         async with self.slot:
             await self.current()
@@ -225,13 +186,12 @@ class Account:
             self.catalog.updated = self.catalog.loop.time()
             await bounded(connection.connect, self, force, expected, seconds=60, progress=lambda: self.catalog.updated)
 
-    async def _disconnect(self):
+    async def disconnect(self):
         """断开只释放本代柜台资源。"""
         async with self.slot:
-            if self.task or self.terminating:
-                raise Busy("执行期间无法断开账户")
             await self.current()
-            await bounded(connection.disconnect, self, seconds=60)
+            if not self.disconnected or self.broker is not None:
+                await bounded(connection.disconnect, self, seconds=60)
             value = await native_operation("account_get", {"account_id": self.account_id})
             if not (value.get("connection_state") or {}).get("manually_disconnected"):
                 raise AccountConnectionUnavailable("主动断开意愿未能保存")
@@ -401,7 +361,7 @@ class Account:
         merge_snapshot(order_snapshot(self.state.binding, reply), self.receipts)
 
     async def sync(self, request):
-        """相同范围的并发同步共用任务；客户端断开不取消上游操作。"""
+        """同步指定事实，不排队重复查询柜台。"""
         facts = frozenset(request.facts)
         symbol = request.symbol
         if (
@@ -410,30 +370,32 @@ class Account:
             or (symbol and (not facts <= {pb.ORDERS, pb.TRADES} or not SYMBOL.fullmatch(symbol)))
         ):
             raise ValueError("无效的同步范围")
-        return await self._once((facts, symbol), self._sync, facts, symbol or None)
-
-    async def _sync(self, facts, symbol):
+        orders = facts & {pb.OPEN_ORDERS, pb.ORDERS, pb.TRADES}
         result = pb.SyncResult()
-        if pb.ASSETS in facts:
-            result.cash_flow_sync = await self._once("assets", self._sync_balances, True)
-        elif pb.CASH_FLOWS in facts:
-            result.cash_flow_sync = await self._once("cash_flows", self._sync_balances, False)
-        if facts & {pb.OPEN_ORDERS, pb.ORDERS, pb.TRADES}:
+        if facts & {pb.ASSETS, pb.CASH_FLOWS}:
+            result.cash_flow_sync = await self._sync_balances(pb.ASSETS in facts)
+        if orders:
+            if self.order_lock.locked():
+                raise Busy("账户正在处理委托")
             async with self.order_lock:
                 if pb.OPEN_ORDERS in facts:
                     await self.verify_orders()
                 if facts & {pb.ORDERS, pb.TRADES}:
                     errors = await self.order_operation(
-                        await self.current(), lambda executor: sync_activity(executor, symbol, facts)
+                        await self.current(), lambda executor: sync_activity(executor, symbol or None, facts)
                     )
                     result.errors.extend(errors)
         return result
 
-    async def cancel(self, request):
-        """客户端断开不取消已发出的撤单及终态核实。"""
-        return await asyncio.shield(self._background(self._cancel(request)))
+    def cancel_task(self, coroutine):
+        """保留撤单及终态核实任务，直到完成。"""
+        task = asyncio.create_task(coroutine)
+        self._cancel_tasks.add(task)
+        task.add_done_callback(self._cancel_tasks.discard)
+        return task
 
-    async def _cancel(self, request):
+    async def cancel(self, request):
+        """登记回执后只发送一次，客户端重试复用回执。"""
         account = await self.current()
         payload = parse_input(
             OrderCancelRequest,
@@ -487,7 +449,7 @@ class Account:
                 if receipt["state"] not in {"terminal", "failed"}:
                     receipt.update(state="unknown", message="撤单结果待确认，未自动重发")
             if receipt["state"] in {"submitted", "unknown"}:
-                self._background(self._verify_cancel(receipt, request.instance_id))
+                self.cancel_task(self._verify_cancel(receipt, request.instance_id))
             ended = [k for k, v in receipts.items() if v["state"] in {"terminal", "failed"}]
             for old in ended[:-50]:
                 receipts.pop(old)
@@ -546,7 +508,7 @@ class Account:
                 if clock_monotonic() >= retry_at and await asyncio.to_thread(self._recovery_due):
                     retry_at = clock_monotonic() + 30
                     if not self.slot.locked() and not self.task:
-                        await self.ensure_connected()
+                        await self.connect()
             except connection.RestartRequired:
                 if not (self.task or self.terminating or self.retired or self.closing):
                     self.closing = True

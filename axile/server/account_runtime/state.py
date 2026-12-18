@@ -124,15 +124,15 @@ class AccountState:
                 return None
             return self._progress.get("tables", {}).get(step_id)
 
-    def connection(self, runtime, *, since=-1, diagnostics=True):
+    def connection(self, runtime):
         """单次访问成功不改变会话的核对结论。"""
         with self._lock:
             session = self._session
             sequence = self._sequence
-            progress = self._progress if not diagnostics or sequence > since else None
+            progress = self._progress
             if progress:
                 progress = {k: v for k, v in progress.items() if k != "tables"}
-        if progress and not diagnostics:
+        if progress:
             progress = _summary(progress)
             progress["steps"] = [_summary(step) for step in progress.get("steps", [])]
         status = "disconnected" if runtime.disconnected else session.status if session else "uninitialized"
@@ -151,10 +151,7 @@ class AccountState:
                     message=session.message,
                     label=session.label,
                     kind=session.kind,
-                    error_json=encode(session.error) if diagnostics and session.error is not None else None,
-                    presentation_json=encode(session.presentation)
-                    if session.presentation is not None
-                    else None,
+                    presentation_json=encode(session.presentation) if session.presentation is not None else None,
                 )
                 if session
                 else None,
@@ -242,10 +239,8 @@ class AccountState:
         """唤醒正在等下一版快照的读者。"""
         self._published.set()
 
-    async def watch(self, runtime, request, *, diagnostics):
+    async def watch(self, runtime, request, *, include_ledger):
         """首帧及跳过更新后的帧均携带最新状态，心跳只确认实际重采样的分区。"""
-        if not diagnostics:
-            await runtime.current()
         equity = request.equity
         if equity:
             self.equity_readers += 1
@@ -258,11 +253,11 @@ class AccountState:
                     continue
                 frame = pb.AccountUpdate(
                     account_id=self.binding.account_id,
-                    instance_id=self.binding.instance_id, revision=self.revision, reset=not revision
+                    instance_id=self.binding.instance_id,
+                    revision=self.revision,
+                    reset=not revision,
                 )
                 revision = self.revision
-                if not diagnostics:
-                    frame.connection.CopyFrom(self.connection(runtime, diagnostics=False))
                 frame.execution.CopyFrom(self._execution_frame())
                 if quota is not self.quota:
                     quota = self.quota
@@ -270,8 +265,8 @@ class AccountState:
                 if equity and estimate is not self.equity:
                     estimate = self.equity
                     frame.equity.CopyFrom(estimate)
-                if not diagnostics:
-                    _filter_quota(frame)
+                if include_ledger:
+                    frame.connection.CopyFrom(self.connection(runtime))
                     await self._attach_ledger(runtime, frame, request)
                 yield frame
         finally:
@@ -357,15 +352,3 @@ def _summary(item):
     if not (error := item.get("error")):
         return item
     return {**item, "error": {"reason_code": error.get("reason_code"), "message": "连接步骤失败"}}
-
-
-def _filter_quota(frame):
-    if frame.HasField("quota"):
-        quota = json.loads(frame.quota.control_json or b"{}")
-        frame.quota.control_json = encode(
-            {
-                k: quota[k]
-                for k in ("status", "committed", "waiting_total", "incomplete", "risk_operations_blocked", "rules")
-                if k in quota
-            }
-        )
