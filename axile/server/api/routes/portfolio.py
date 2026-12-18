@@ -16,7 +16,7 @@ from axile.server.api.inputs import json_body
 from axile.server.db.models import Portfolio, PortfolioCreate, PortfolioUpdate, ValidateCustomCalcRequest
 from axile.server.db.models.account import AccountContext, AccountSnapshot
 from axile.server.db.models.base import now_str
-from axile.server.db.models.portfolio import RunAndSavePortfolioRequest, SymbolControlPreviewRequest
+from axile.server.db.models.portfolio import SymbolControlPreviewRequest
 from axile.server.error_details import exception_details
 from axile.server.execution.rebalance import _normalize_rebalance_target
 from axile.server.execution.runtime_locks import (
@@ -346,41 +346,3 @@ async def validate_custom_calc(
         )
     finally:
         clear_account_asset_refresh(payload.account_id)
-
-
-@router.post("/{portfolio_id:int}/run_and_save", response_model=None)
-async def run_and_save_portfolio(
-    portfolio_id: int, payload: Annotated[RunAndSavePortfolioRequest, Depends(json_body(RunAndSavePortfolioRequest))]
-) -> dict[str, Any]:
-    """只执行一次草稿；通过后由 Rust 原子保存组合与原始快照。"""
-    update = PortfolioUpdate(name=payload.name, custom_calc_py_code=payload.custom_calc_py_code)
-    if not await try_register_target_refresh(portfolio_id, payload.account_id):
-        raise HTTPException(status_code=409, detail="组合或上下文账户正在执行或刷新，请稍后再试")
-    try:
-        context = await _portfolio_native(
-            "portfolio_operation", {"op": "context", "portfolio_id": portfolio_id, "account_id": payload.account_id}
-        )
-        account = from_payload(AccountSnapshot, context["account"]) if context["account"] is not None else None
-        if account is None:
-            raise HTTPException(status_code=422, detail="保存生效目标需要真实账户，请先绑定或选择账户")
-        result = await _run_custom_calc_validation(account, payload.custom_calc_py_code)
-        if result["valid"]:
-            now = now_str()
-            await _portfolio_native(
-                "portfolio_operation",
-                {
-                    "op": "save_trial",
-                    "portfolio_id": portfolio_id,
-                    "changes": to_payload(update, exclude_unset=True),
-                    "updated_at": now,
-                    "account_id": payload.account_id,
-                    "raw_weights": result["target"],
-                    "target_mode": result["target_mode"],
-                    "normalized_weights": None,
-                    "source": "manual",
-                    "calculated_at": now,
-                },
-            )
-        return result
-    finally:
-        clear_target_refresh(portfolio_id, payload.account_id)

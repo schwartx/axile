@@ -355,11 +355,6 @@ pub fn portfolio_operation(path: &str, request: &Value) -> Result<Value, Analysi
         "update" => public_portfolio(&connection, update_on(&connection, request)?),
         "delete" => delete_on(&connection, integer(request, "portfolio_id")?),
         "archive" | "restore" => archive_on(&connection, request, operation == "archive"),
-        "save_trial" => {
-            update_on(&connection, request)?;
-            target_ops::append_target_snapshot(&connection, request)?;
-            Ok(Value::Null)
-        }
         _ => Err(invalid("未知组合操作")),
     })
 }

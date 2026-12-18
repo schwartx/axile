@@ -14,7 +14,6 @@ import type {
   ExecuteRecordList,
   ExecutionSymbolSummary,
   Message,
-  PortfolioAccountList,
   PythonOutput,
   TargetWeightSnapshot,
 } from '@/types/api'
@@ -262,27 +261,6 @@ export function refreshAccountTargetSnapshot(id: number): Promise<TargetWeightSn
   return apiSend<TargetWeightSnapshot>('POST', `/account/${id}/target_snapshot/refresh`)
 }
 
-/**
- * 账户最近一页的轻量执行主记录缓存（limit=500，按 account 键）。
- *
- * 只缓存列表摘要，不缓存输入或结果明细；绩效图表使用独立的版本绑定接口。
- */
-const execRecordsCache = new Map<number, ExecuteRecordList>()
-const execRecordsInflight = new Map<number, Promise<ExecuteRecordList>>()
-
-/** 读取已缓存的执行主记录（无则 ``undefined``）。 */
-export function getCachedExecuteRecords(id: number): ExecuteRecordList | undefined {
-  return execRecordsCache.get(id)
-}
-
-/** 预取账户执行主记录（已缓存或在途则跳过，失败静默）。 */
-export function prefetchExecuteRecords(id: number): void {
-  if (execRecordsCache.has(id) || execRecordsInflight.has(id)) return
-  const p = getExecuteRecords(id, { limit: 500 })
-  execRecordsInflight.set(id, p)
-  p.finally(() => execRecordsInflight.delete(id)).catch(() => {})
-}
-
 /** 账户执行主记录（分页，默认最近 100 条）；不读取业务明细。 */
 export function getExecuteRecords(
   id: number,
@@ -296,9 +274,6 @@ export function getExecuteRecords(
   if (params.record_id != null) q.set('record_id', String(params.record_id))
   const qs = q.toString()
   const promise = apiGet<ExecuteRecordList>(`/account/execute_records/${id}${qs ? `?${qs}` : ''}`, signal)
-  if (params.limit === 500 && params.skip == null && params.execution_id == null && params.record_id == null) {
-    promise.then((r) => execRecordsCache.set(id, r)).catch(() => {})
-  }
   return promise
 }
 
@@ -309,14 +284,6 @@ export function getExecuteRecordDetail(
   signal?: AbortSignal,
 ): Promise<ExecuteRecord> {
   return apiGet<ExecuteRecord>(`/account/execute_records/${accountId}/${recordId}`, signal)
-}
-
-/** 账户组合更换记录。 */
-export function getPortfolioRecords(
-  id: number,
-  signal?: AbortSignal,
-): Promise<PortfolioAccountList> {
-  return apiGet<PortfolioAccountList>(`/account/portfolio_records/${id}`, signal)
 }
 
 /** 创建账户。 */

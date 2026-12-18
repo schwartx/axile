@@ -1,8 +1,6 @@
 import { displayCurrencyUnit } from '@/lib/format'
-import type { AccountActivityList } from '@/lib/api/accounts'
 import type { ExecuteRecord } from '@/types/api'
 import { dict, number, sideOf, shanghaiTime } from '@/features/account/executionValues'
-import { loadJournal, type TimeWindow } from '@/features/account/journalActivity'
 export { shanghaiTime } from '@/features/account/executionValues'
 
 const amountFormatter = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 })
@@ -17,14 +15,6 @@ export function feeText(summary: { fees: Record<string, number>; feeCovered: num
 }
 export const coverageText = (summary: CostSummary) => summary.coverage == null
   ? `${summary.covered}/${summary.count} 笔有效` : `${(summary.coverage * 100).toFixed(1)}% 成交额覆盖`
-
-/** 无快照游标的活动流，完整复读校验同数量原地更新；两遍一致才发布。 */
-export async function loadPerformanceActivity(accountId: number, window: TimeWindow, signal: AbortSignal, fetchPage?: (skip: number) => Promise<AccountActivityList>) {
-  const first = await loadJournal(accountId, window, signal, fetchPage, shanghaiTime)
-  const second = await loadJournal(accountId, window, signal, fetchPage, shanghaiTime)
-  if (JSON.stringify(first) !== JSON.stringify(second)) throw new Error('执行记录在加载期间发生变化，请刷新重试')
-  return second
-}
 
 export function shanghaiDay(value: string): string {
   return new Date(shanghaiTime(value) + 8 * 3600000).toISOString().slice(0, 10)
@@ -122,43 +112,6 @@ export function summarizeCosts(trades: CostTrade[]): CostSummary {
     lossBp: coveredValue > 0 ? valid.reduce((sum, t) => sum + t.lossBp! * t.value!, 0) / coveredValue : null,
     coverage: valued.length === trades.length && value > 0 ? coveredValue / value : null,
     coveredValue, estimated: trades.filter(t => t.timeEstimated).length, covered: valid.length, count: trades.length, amountComplete: valued.length === trades.length, fees, feeCovered }
-}
-
-export interface CostExecution {
-  key: string
-  record: ExecuteRecord
-  trades: CostTrade[]
-  summary: CostSummary
-  noop: boolean
-}
-
-export function executionsOnDay(executions: CostExecution[], day: string | null): CostExecution[] {
-  if (!day) return executions
-  return executions.flatMap(e => {
-    const trades = e.trades.filter(t => t.day === day)
-    return trades.length || shanghaiDay(e.record.created_at) === day ? [{ ...e, trades, summary: summarizeCosts(trades) }] : []
-  })
-}
-
-export function costExecutions(records: ExecuteRecord[]): CostExecution[] {
-  return records.map(record => {
-    const trades = costTrades(record)
-    const results = Object.values(dict(dict(record.result).symbol_results)).map(dict)
-    const hasOrderFill = results.some(r => (Array.isArray(r.orders) ? r.orders : []).some(o => (number(dict(o).filled_volume) ?? 0) > 0))
-    const noop = record.is_success === 1 && !trades.length && !hasOrderFill &&
-      (dict(record.result).status === 'NOOP' || (results.length > 0 && results.every(r => r.status === 'NOOP')))
-    return { key: String(record.id ?? record.execution_id), record, trades, summary: summarizeCosts(trades), noop }
-  })
-}
-
-export function dailyCosts(executions: CostExecution[]): Map<string, CostSummary> {
-  const groups = new Map<string, CostTrade[]>()
-  for (const execution of executions) for (const trade of execution.trades) {
-    const group = groups.get(trade.day) ?? []
-    group.push(trade)
-    groups.set(trade.day, group)
-  }
-  return new Map([...groups].map(([day, trades]) => [day, summarizeCosts(trades)]))
 }
 
 /** 完整执行耗时；缺失或非法值不显示为零。 */

@@ -1,6 +1,6 @@
 import type { AccountPerformance, PerformancePoint } from '@/types/api'
 import { chartTime } from '@/features/history/performance'
-import { executionsOnDay, shanghaiTime, summarizeCosts, type CostExecution } from '@/features/history/costs'
+import { shanghaiTime } from '@/features/history/costs'
 import type { AnalysisExecutionSummary } from '@/lib/api/performance'
 
 export function assetCoverage({ invalid_asset_count, uncollected_asset_count = 0 }: AccountPerformance) {
@@ -50,12 +50,6 @@ export function clampViewport(view: Viewport, times: number[]): Viewport {
   return { start, end: start + span }
 }
 
-export function zoomViewport(view: Viewport, factor: number, anchor: number, times: number[]): Viewport {
-  const fraction = Math.max(0, Math.min(1, (anchor - view.start) / (view.end - view.start)))
-  const span = (view.end - view.start) * factor
-  return clampViewport({ start: anchor - span * fraction, end: anchor + span * (1 - fraction) }, times)
-}
-
 export function intervalSelection(a: number, b: number): ChartSelection {
   return a === b ? null : { kind: 'interval', start: Math.min(a, b), end: Math.max(a, b) }
 }
@@ -93,16 +87,4 @@ export function inSelection(selection: ChartSelection, time: number, recordId?: 
   if (selection.kind === 'execution') return selection.recordId === recordId
   if (selection.kind === 'day') return timeLabel(time).startsWith(selection.day)
   return time > selection.start && time <= selection.end
-}
-
-export function selectedExecutions(executions: CostExecution[], selection: ChartSelection): CostExecution[] {
-  if (!selection) return executions
-  if (selection.kind === 'execution') return executions.filter(e => e.record.id === selection.recordId)
-  if (selection.kind === 'day') return executionsOnDay(executions, selection.day)
-  const inside = (time: number) => time > selection.start && time <= selection.end
-  return executions.flatMap(e => {
-    const trades = e.trades.filter(t => inside(t.time))
-    return trades.length || inside(shanghaiTime(e.record.created_at))
-      ? [{ ...e, trades, summary: summarizeCosts(trades) }] : []
-  })
 }
