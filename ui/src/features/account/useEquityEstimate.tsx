@@ -35,17 +35,24 @@ function watchLedger(accountId: number, scope: Scope, equityEnabled: boolean, pu
   async function connect() {
     let instance: string | undefined
     let revision = -1n
+    let progress: Uint8Array | undefined
     try {
       for await (const update of watchAccount(accountId, { equity: equityEnabled, ...scope }, signal)) {
         if (signal.aborted) return
         if (update.reset || instance !== update.instanceId) {
           instance = update.instanceId
+          progress = undefined
           reset()
         } else if (update.revision <= revision) continue
         revision = update.revision
         window.clearTimeout(expiry)
         const remaining = Math.min(5000, Number(update.connection?.sampledAtMs ?? 0) + 5000 - Date.now())
         if (remaining <= 0) { publish(null); reset(); continue }
+        const trading = update.connection?.trading
+        if (trading) {
+          progress = trading.progressJson ?? progress
+          trading.progressJson = progress
+        }
         const market = update.connection?.market
         if (market && Number(market.sampledAtMs) + 5000 <= Date.now()) market.status = 'unavailable'
         const ready = !!update.connection?.ready
@@ -85,14 +92,13 @@ export function useEquityEstimate(accountId: number, channel: ChannelCapability 
   const enabled = usePreferences(state => state[accountId] ?? (supported && initialPreference(accountId)))
   const connected = useLiveConnection(state => state.connected)
   const [frame, setFrame] = useState<{ accountId: number; estimate: Estimate | null; status: NonNullable<Sample>['status'] | null } | null>(null)
-  const alive = useLiveConnection(state => !!state.frames[accountId]?.worker_alive)
   const [ledger, publish] = useState<Ledger | null>(null)
   const currentLedger = ledger?.accountId === accountId ? ledger : null
   if (scope) ready = !!currentLedger?.ready
   const display = supported && enabled && (!!scope || ready || !connected)
   const subscribeReady = !!scope || ready
   useEffect(() => {
-    if (scope && !alive || !display && !scope) {
+    if (!display && !scope) {
       setFrame(null)
       return
     }
@@ -116,7 +122,7 @@ export function useEquityEstimate(accountId: number, channel: ChannelCapability 
       ? watchLedger(accountId, scope, display, publish, receive, () => setFrame(null))
       : subscribeEstimate(accountId, receive)
     return () => { window.clearTimeout(timer); unsubscribe() }
-  }, [display, subscribeReady, accountId, scope, alive])
+  }, [display, subscribeReady, accountId, scope])
 
   const current = display && frame?.accountId === accountId ? frame : null
   const estimate = current?.estimate?.price_basis && current.status !== 'ok' ? null : current?.estimate ?? null

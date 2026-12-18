@@ -54,7 +54,7 @@ def _create(runtime: Account) -> None:
     executor.resident_quota = runtime.risk
 
     def observe(observation):
-        if runtime.closing or runtime.disconnected:
+        if runtime.closing or runtime.disconnected or runtime.broker is not executor:
             return
         runtime.state.observe(observation)
         if observation.status == "error":
@@ -220,7 +220,7 @@ def require_ready(runtime: Account, account):
 
 
 class RestartRequired(ConnectionError):
-    """当前进程已用过唯一的 Broker。"""
+    """后台恢复需重建已失效的交易会话。"""
 
     reason_code = "ACCOUNT_RESTART_REQUIRED"
 
@@ -248,7 +248,9 @@ def connect(runtime: Account, force: bool, expected: str):
         try:
             connected = runtime.broker is not None and _connected(runtime.broker)
             if runtime.connection_attempted and not connected:
-                raise RestartRequired("交易会话已失效，需重建账户进程")
+                if not force:
+                    raise RestartRequired("交易会话已失效，需重建账户进程")
+                _release_session(runtime)
             with _progress(runtime, connected) as tracker:
                 _establish(runtime, connected)
                 tracker.step("ready", "running")
@@ -322,6 +324,19 @@ def _establish(runtime: Account, connected: bool):
         _observe(runtime, "ok")
 
 
+def _release_session(runtime: Account):
+    # 先交接未决委托和额度，再允许同一进程创建下一代 Broker。
+    try:
+        close(runtime, runtime.orders_path)
+    except BaseException:
+        runtime.retired = True
+        raise
+    runtime.connection_attempted = False
+    runtime.reconciled_revision = None
+    with runtime.replay_lock:
+        runtime.replay_resources = None
+
+
 def disconnect(runtime: Account):
     """主动断开保留用户意愿，只有显式连接可解除。"""
     with runtime.resource_lock:
@@ -330,5 +345,8 @@ def disconnect(runtime: Account):
         runtime.connection_error, runtime.next_connect_at = None, 0
         _observe(runtime, "disconnected", "账户连接已主动断开")
         logout = getattr(runtime.broker, "graceful_logout", None)
-        if callable(logout):
-            logout()
+        try:
+            if callable(logout):
+                logout()
+        finally:
+            _release_session(runtime)

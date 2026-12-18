@@ -2,6 +2,8 @@ import { ConnectionProgressBar } from '@/features/account/connectionProgress/Con
 import { useId } from 'react'
 import { Info } from 'lucide-react'
 import { InkRewrite } from '@/components/ui/InkRewrite'
+import { decode } from '@/lib/api/runtime'
+import type { ConnectionRun } from '@/lib/api/connectionProgress'
 import type { Connection } from '@/lib/api/runtime/account_pb'
 import type { AccountConnection } from '@/types/api'
 import { useConnectionAlerts } from '@/stores/connectionAlerts'
@@ -43,7 +45,7 @@ export function AccountConnectionStatus({ accountId, watched }: { accountId: num
   const warning = connection.status === 'unavailable' || feedback.error !== null
   const status = connection.status
   const connected = status === 'ready'
-  const progress = connection.progress
+  const progress = watched?.trading?.progressJson ? decode<ConnectionRun>(watched.trading.progressJson) : connection.progress
   const progressing = synced && !['unknown', 'disconnected', 'ready'].includes(status) && progress?.status === 'running'
   const currentStep = progressing ? progress.steps.find(step => step.status === 'running')?.label : null
   const busy = progressing || operation.pending !== null || (synced && (status === 'connecting' || status === 'recovering'))

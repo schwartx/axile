@@ -111,13 +111,22 @@ class AccountState:
             self.progress.changed_at = now_str()
             self.changed.set()
 
+    def connection_table(self, run_id: str, step_id: str) -> dict | None:
+        """只返回同一次连接已生成的步骤表，不触发柜台查询。"""
+        with self._lock:
+            if not self._progress or self._progress.get("run_id") != run_id:
+                return None
+            return self._progress.get("tables", {}).get(step_id)
+
     def connection(self, runtime, *, since=-1):
         """单次访问成功不改变会话的核对结论。"""
         with self._lock:
             session = self._session
             sequence = self._sequence
             progress = self._progress if sequence > since else None
-        status = "disconnected" if runtime.disconnected else session.status if session else "unknown"
+            if progress:
+                progress = {k: v for k, v in progress.items() if k != "tables"}
+        status = "disconnected" if runtime.disconnected else session.status if session else "uninitialized"
         generation, market = self._market
         if runtime.disconnected or runtime.broker is None or generation != runtime.generation:
             market = None

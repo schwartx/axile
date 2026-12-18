@@ -132,10 +132,10 @@ class AccountSupervisor:
     def _lock(self, account_id):
         return self._locks.setdefault(account_id, asyncio.Lock())
 
-    async def get(
-        self, account_id: int, *, for_execution: bool = False, replace: AccountProcess | None = None
-    ) -> AccountProcess:
+    async def get(self, account_id: int, *, for_execution: bool = False) -> AccountProcess:
         """按需创建，配置变更时先确认旧实例退出。"""
+        if account_id <= 0:
+            raise LookupError("账户不存在")
         async with self._lock(account_id):
             if self._closed:
                 raise RuntimeError("账户主管已关闭")
@@ -144,10 +144,10 @@ class AccountSupervisor:
             if account is None or account.archived_at:
                 await self._stop(account_id)
                 raise LookupError("账户不存在")
-            if for_execution and account.trade_channel == SIGNAL_CHANNEL:
-                raise ValueError("调仓信号账户不支持交易执行")
+            if account.trade_channel == SIGNAL_CHANNEL:
+                raise ValueError("调仓信号账户没有交易进程")
             key = connection_config_key(account.trade_channel, account.account_config)
-            if not current or current is replace or not current.alive() or key != current.binding.config_key:
+            if not current or not current.alive() or key != current.binding.config_key:
                 await self._stop(account_id)
                 current = await self._start(account_id, key)
             if for_execution:

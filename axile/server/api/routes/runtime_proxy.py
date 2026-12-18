@@ -4,9 +4,8 @@ import grpc
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
-from axile.server.account_runtime.supervisor import existing
+from axile.server.account_runtime.supervisor import get_supervisor
 from axile.server.connection_runtime import matches_session
-from axile.server.repositories import get_account_snapshot
 
 router = APIRouter()
 
@@ -29,25 +28,25 @@ async def _request(request: Request) -> bytes:
 async def _response(account_id: int, method: str, payload: bytes):
     code = grpc.StatusCode.OK
     try:
-        account = await get_account_snapshot(account_id)
-        if account is None or account.archived_at is not None:
-            code = grpc.StatusCode.NOT_FOUND
-        else:
-            process = existing(account)
-            if not matches_session(process.binding):
-                raise ConnectionError
-            # HTTP/2 的响应流同时兼容一元调用；传输来源由代理标记，不采信浏览器元数据。
-            call = process.channel.unary_stream(f"/axile.account.v1.AccountService/{method}")(
-                payload, metadata=(("x-axile-transport", "grpc-web"),)
-            )
-            try:
-                async for reply in call:
-                    if not matches_session(process.binding):
-                        code = grpc.StatusCode.UNAVAILABLE
-                        break
-                    yield _frame(0, reply)
-            finally:
-                call.cancel()
+        process = await get_supervisor().get(account_id)
+        if not matches_session(process.binding):
+            raise ConnectionError
+        # HTTP/2 的响应流同时兼容一元调用；传输来源由代理标记，不采信浏览器元数据。
+        call = process.channel.unary_stream(f"/axile.account.v1.AccountService/{method}")(
+            payload, metadata=(("x-axile-transport", "grpc-web"),)
+        )
+        try:
+            async for reply in call:
+                if not matches_session(process.binding):
+                    code = grpc.StatusCode.UNAVAILABLE
+                    break
+                yield _frame(0, reply)
+        finally:
+            call.cancel()
+    except LookupError:
+        code = grpc.StatusCode.NOT_FOUND
+    except ValueError:
+        code = grpc.StatusCode.FAILED_PRECONDITION
     except ConnectionError:
         code = grpc.StatusCode.UNAVAILABLE
     except grpc.aio.AioRpcError as exc:

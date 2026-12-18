@@ -63,6 +63,7 @@ class Account:
         self.resource_lock = threading.RLock()
         self.disconnected = binding.manually_disconnected
         self.connection_attempted = False
+        self.orders_path = None
         self.reconciled = False
         self.reconciled_revision = None
         self.connection_error: BaseException | None = None
@@ -166,21 +167,16 @@ class Account:
             return self.state.connection(self)
 
     async def disconnect(self):
-        """已受理交易必须先完成或终止。"""
-        if self.task:
-            raise Busy("执行期间无法断开账户")
-        async with self.slot, self.admission:
-            if self.task:
+        """调用方持有受理锁，断开只释放本代柜台资源。"""
+        async with self.slot:
+            if self.task or self.pending:
                 raise Busy("执行期间无法断开账户")
             await self.current()
-            try:
-                await native_call(connection.disconnect, self)
-                value = await native_operation("account_get", {"account_id": self.account_id})
-                if not (value.get("connection_state") or {}).get("manually_disconnected"):
-                    raise AccountConnectionUnavailable("主动断开意愿未能保存")
-                return self.state.connection(self)
-            finally:
-                self.retired = True
+            await bounded(connection.disconnect, self, seconds=60)
+            value = await native_operation("account_get", {"account_id": self.account_id})
+            if not (value.get("connection_state") or {}).get("manually_disconnected"):
+                raise AccountConnectionUnavailable("主动断开意愿未能保存")
+            return self.state.connection(self)
 
     @property
     def clearing(self):

@@ -1,6 +1,6 @@
 import type { AccountConnectionDetail } from '@/types/api'
 import { create } from 'zustand'
-import { operateAccountConnection } from '@/lib/api/accounts'
+import { commands } from '@/lib/api/runtime'
 import { useLiveConnection } from '@/stores/liveConnection'
 
 type Action = 'reconnect' | 'disconnect' | 'connect-account'
@@ -21,7 +21,9 @@ export const useConnectionOperations = create<State>((set, get) => ({
     const update = (operation: Operation) => set(state => ({ operations: { ...state.operations, [accountId]: operation } }))
     update({ pending: action, error: null })
     try {
-      await operateAccountConnection(accountId, action)
+      const client = commands(accountId)
+      if (action === 'disconnect') await client.disconnect({})
+      else await client.connect({ force: true, connectAccount: action === 'connect-account' })
       update(idle)
     } catch (error) {
       // 只展示本次错误，状态仍由 SSE 更新；不重放请求，也不另起只读查询。

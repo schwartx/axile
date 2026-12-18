@@ -654,17 +654,6 @@ async def account_info(account_id: int) -> Response:
     )
 
 
-@router.get("/{account_id}/connection", response_model=None)
-async def account_connection(account_id: int) -> Response:
-    """只读取最新连接结果及完整详情，不触发 SDK。"""
-    return Response(
-        content=await _account_operation(
-            "account_connection_json", _account_read_request() | {"account_id": account_id}
-        ),
-        media_type="application/json",
-    )
-
-
 @router.get(
     "/{account_id}/next_run_time",
     response_model=None,

@@ -153,18 +153,14 @@ def end_session(binding, message: str, *, failed: bool = False) -> bool:
                 ConnectionProgressTracker,
                 ConnectionRun,
                 ConnectionStepError,
-                ConnectionTable,
             )
 
             tracker = ConnectionProgressTracker("", run=from_payload(ConnectionRun, session.progress))
-            tracker.tables = {
-                key: from_payload(ConnectionTable, value) for key, value in session.progress.get("tables", {}).items()
-            }
             tracker.finish(
                 "failed" if failed else "cancelled",
                 ConnectionStepError(reason_code="CONNECTION.ENDED", message=message),
             )
-            session.progress = tracker.snapshot(tables=True)
+            session.progress = tracker.snapshot()
         if failed:
             session.retry_deadline = clock_monotonic() + 30
         session.connection = pb.Connection(
@@ -239,6 +235,8 @@ def _public_session(session: Latest) -> dict[str, Any]:
         message = observation.message if session.ended and observation else "账户执行器已退出，会话已结束"
     elif not fresh:
         status, message = "unknown", "执行器监控已过期，当前会话状态待确认"
+    elif session.connection.manually_disconnected:
+        status, message = "disconnected", "账户连接已主动断开"
     elif observation is None:
         status, message = "uninitialized", "执行器尚未建立账户会话"
     elif observation.status == "ok" and not session.connection.ready:
@@ -266,7 +264,7 @@ def _public_session(session: Latest) -> dict[str, Any]:
         "sampled_at": session.sampled_at,
         "last_success_at": None,
         "last_failure_at": None,
-        "manually_disconnected": False,
+        "manually_disconnected": session.connection.manually_disconnected,
         "retry_after_seconds": max(0, math.ceil(session.retry_deadline - clock_monotonic()))
         if status == "unavailable"
         else 0,
@@ -296,17 +294,3 @@ def matches_session(binding) -> bool:
             and session.config_key == binding.config_key
             and session.process.alive()
         )
-
-
-def connection_table(account_id: int, config_key: str, run_id: str, step_id: str) -> dict | None:
-    """读取当前实例已有的表格，不查询柜台；旧过程不能误读新过程记录。"""
-    with _lock:
-        session = accounts.get(account_id)
-        if session is None or session.config_key != config_key or not session.progress:
-            return None
-        if session.progress.get("run_id") != run_id:
-            return None
-        table = session.progress.get("tables", {}).get(step_id)
-        if table is None:
-            return None
-        return {key: table[key] for key in ("kind", "title", "summary", "description", "columns", "row_count", "rows")}

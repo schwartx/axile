@@ -1,3 +1,4 @@
+import { commands, decode } from '@/lib/api/runtime'
 import { apiGet } from '@/lib/api/client'
 
 export type ConnectionStepStatus = 'pending' | 'running' | 'passed' | 'failed' | 'skipped'
@@ -62,10 +63,14 @@ export type ConnectionProgressSource = { kind: 'validation'; validationId: strin
 export function connectionSourceKey(source: ConnectionProgressSource): string {
   return source.kind === 'validation' ? `validation/${source.validationId}` : `account/${source.accountId}/${source.runId}`
 }
-export function getConnectionTable(source: ConnectionProgressSource, stepId: string, signal?: AbortSignal): Promise<ConnectionTable> {
-  const prefix = source.kind === 'validation' ? `/channel-validations/${encodeURIComponent(source.validationId)}`
-    : `/account/${source.accountId}/connection/progress/${encodeURIComponent(source.runId)}`
-  return apiGet<ConnectionTable>(`${prefix}/steps/${encodeURIComponent(stepId)}/table`, signal)
+export async function getConnectionTable(source: ConnectionProgressSource, stepId: string, signal?: AbortSignal): Promise<ConnectionTable> {
+  if (source.kind === 'validation') {
+    return apiGet<ConnectionTable>(`/channel-validations/${encodeURIComponent(source.validationId)}/steps/${encodeURIComponent(stepId)}/table`, signal)
+  }
+  for await (const update of commands(source.accountId).watch({ runId: source.runId, stepId }, { signal })) {
+    if (update.connectionTableJson) return decode<ConnectionTable>(update.connectionTableJson)
+  }
+  throw new Error('连接过程记录不存在或已被替换')
 }
 
 /** 数值表示完成步骤，不估算耗时；会话核对完成前不显示 100%。 */

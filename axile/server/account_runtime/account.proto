@@ -12,8 +12,8 @@ extend google.protobuf.MethodOptions {
 // python -m grpc_tools.protoc -I. --python_out=. --pyi_out=. --grpc_python_out=. axile/server/account_runtime/account.proto
 service AccountService {
   rpc Identify(Empty) returns (Identity);
-  rpc Connect(ConnectRequest) returns (Connection);
-  rpc Disconnect(Empty) returns (Connection);
+  rpc Connect(ConnectRequest) returns (Connection) { option (grpc_web) = true; }
+  rpc Disconnect(Empty) returns (Connection) { option (grpc_web) = true; }
   rpc Shutdown(Empty) returns (Empty);
 
   rpc Execute(ExecuteRequest) returns (ExecutionAccepted);
@@ -249,6 +249,8 @@ message WatchRequest {
   bool assets = 2;
   optional string activity_symbol = 3;
   uint32 activity_limit = 4;
+  string run_id = 5;
+  string step_id = 6;
 }
 message CommandResult { bytes result_json = 1; }
 message Progress {
@@ -284,6 +286,7 @@ message AccountUpdate {
   optional bytes activity_json = 10;
   optional bytes current_orders_json = 11;
   reserved 12;
+  optional bytes connection_table_json = 13;
 }
 
 // One outstanding acknowledgement per stream. The sequence is scoped to a stream epoch.

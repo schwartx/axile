@@ -76,6 +76,7 @@ async def _serve(account_id, handshake, output, lost, register):
         runtime = Account(account, binding)
         # 同一数据库、账户和连接配置共用交接记录，读写均在账户独占锁内。
         orders = database.with_name(f".{database.name}.{account_id}.{binding.config_key}.orders")
+        runtime.orders_path = orders
         if orders.exists():
             runtime.unresolved_orders.update((symbol, key) for symbol, key in json.loads(orders.read_bytes()))
         service = AccountService(runtime)

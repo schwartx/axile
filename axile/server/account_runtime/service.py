@@ -65,6 +65,8 @@ class AccountService(AccountServiceServicer):
         self._asset_task = None
         self._commands = {}
         self._syncs = {}
+        self._connection_task = None
+        self._connection_action = None
 
     async def Identify(self, request, context):
         """返回版本、账户、连接实例和配置身份。"""
@@ -79,11 +81,38 @@ class AccountService(AccountServiceServicer):
 
     async def Connect(self, request, context):
         """连接并确认交易事实。"""
-        return await self.runtime.connect(request.force, request.expected_trading_day, request.connect_account)
+        if not is_web(context.invocation_metadata()):
+            return await self.runtime.connect(request.force, request.expected_trading_day, request.connect_account)
+        if request.expected_trading_day:
+            raise ValueError("手动连接不指定交易日")
+        return await self._connection("login" if request.connect_account else "connect")
 
     async def Disconnect(self, request, context):
-        """记录主动断开意愿。"""
-        return await self.runtime.disconnect()
+        """释放柜台资源，保留账户进程和订阅。"""
+        return await self._connection("disconnect")
+
+    async def _connection(self, action):
+        task = self._connection_task
+        if task is None or task.done():
+            self._connection_action = action
+            task = self._connection_task = _background(self._change_connection(action))
+        elif self._connection_action != action:
+            raise Busy("账户正在切换连接")
+        return await asyncio.shield(task)
+
+    async def _change_connection(self, action):
+        runtime = self.runtime
+        if runtime.task or runtime.slot.locked() or await busy(runtime.account_id):
+            raise Busy("账户有待执行或正在执行的任务")
+        async with runtime.admission:
+            if runtime.task or runtime.pending or runtime.slot.locked():
+                raise Busy("账户正在执行操作")
+            if action == "disconnect":
+                result = await runtime.disconnect()
+            else:
+                result = await runtime.connect(force=True, connect_account=action == "login")
+        _strip_connection(result)
+        return result
 
     async def Shutdown(self, request, context):
         """已受理执行保有槽位，不能直接销毁。"""
@@ -319,6 +348,14 @@ class AccountService(AccountServiceServicer):
             await context.abort(grpc.StatusCode.INVALID_ARGUMENT, "无效的记录范围")
         web = is_web(context.invocation_metadata())
         account = await self.runtime.current() if web else None
+        if request.run_id or request.step_id:
+            table = self.runtime.state.connection_table(request.run_id, request.step_id)
+            if table is None:
+                await context.abort(grpc.StatusCode.NOT_FOUND, "连接过程记录不存在或已被替换")
+            yield pb.AccountUpdate(
+                instance_id=self.runtime.state.binding.instance_id, connection_table_json=encode(table)
+            )
+            return
         async for frame in self.runtime.state.watch(self.runtime, request.equity):
             if web:
                 _strip_diagnostics(frame)
@@ -515,10 +552,20 @@ def _public(value):
     return result
 
 
+def _strip_connection(connection):
+    trading = connection.trading
+    trading.ClearField("session")
+    if trading.HasField("progress_json"):
+        progress = json.loads(trading.progress_json)
+        for step in [progress, *progress.get("steps", [])]:
+            if error := step.get("error"):
+                step["error"] = {"reason_code": error.get("reason_code"), "message": "连接步骤失败"}
+        trading.progress_json = encode(progress)
+
+
 def _strip_diagnostics(frame):
     frame.ClearField("orders")
-    frame.connection.trading.ClearField("session")
-    frame.connection.trading.ClearField("progress_json")
+    _strip_connection(frame.connection)
     frame.DiscardUnknownFields()
     if frame.HasField("quota"):
         quota = json.loads(frame.quota.control_json or b"{}")
