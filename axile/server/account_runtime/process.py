@@ -40,11 +40,14 @@ async def _serve(account_id, handshake, output, lost, register):
     import grpc
 
     from axile.executor.algorithms.utils.clock import clock_now_ms
-    from axile.server.account_runtime.account_pb2_grpc import add_AccountServiceServicer_to_server
+    from axile.server.account_runtime.account_pb2_grpc import (
+        add_AccountServiceServicer_to_server,
+        add_PublicAccountServicer_to_server,
+    )
     from axile.server.account_runtime.execution import terminate
     from axile.server.account_runtime.recovery import recover_interrupted
     from axile.server.account_runtime.runtime import AccountRuntime
-    from axile.server.account_runtime.service import AccountService
+    from axile.server.account_runtime.service import AccountService, PublicAccount
     from axile.server.account_runtime.transport import OPTIONS, Authorization
     from axile.server.connection_state import begin_connection_instance
     from axile.server.core.db import database_path
@@ -77,6 +80,7 @@ async def _serve(account_id, handshake, output, lost, register):
         service = AccountService(runtime)
         server = grpc.aio.server(interceptors=[Authorization(handshake["token"])], options=OPTIONS)
         add_AccountServiceServicer_to_server(service, server)
+        add_PublicAccountServicer_to_server(PublicAccount(service), server)
         if register is not None:
             register(server, runtime)
         socket = handshake.get("socket")

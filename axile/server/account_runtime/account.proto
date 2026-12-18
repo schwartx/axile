@@ -20,7 +20,6 @@ service AccountService {
   rpc GetCashFlows(Empty) returns (CashFlows);
   rpc GetIncomeStatement(StatementDate) returns (IncomeStatement);
   rpc GetOrders(OrdersRequest) returns (Orders);
-  rpc CancelOrder(CancelRequest) returns (Cancellation);
   rpc GetActivity(ActivityRequest) returns (Activity);
   rpc GetRepairTrades(Empty) returns (Trades);
   rpc CalculatePortfolio(PortfolioRequest) returns (Portfolio);
@@ -54,16 +53,24 @@ message ConnectRequest {
   bool connect_account = 3;
 }
 message Connection {
-  string status = 1;
   string trading_day = 2;
   bool ready = 3;
   bool manually_disconnected = 4;
   bool needs_reconciliation = 5;
   uint64 sequence = 6;
-  reserved 7;
+  reserved 1, 7, 9, 10;
   int64 sampled_at_ms = 8;
-  ConnectionSession session = 9;
-  optional bytes progress_json = 10;
+  TradingConnection trading = 11;
+  MarketConnection market = 12;
+}
+message TradingConnection {
+  string status = 1;
+  ConnectionSession session = 2;
+  optional bytes progress_json = 3;
+}
+message MarketConnection {
+  string status = 1;
+  int64 sampled_at_ms = 2;
 }
 message ConnectionSession {
   string status = 1;
@@ -244,7 +251,7 @@ message WatchRequest {
   optional string activity_symbol = 3;
   uint32 activity_limit = 4;
 }
-// Public commands coordinate persistence and trading locks with the supervisor.
+// Browser RPCs served by the account process on its authenticated channel.
 service PublicAccount {
   rpc Watch(WatchRequest) returns (stream AccountUpdate);
   rpc RefreshAssets(Empty) returns (CommandResult);

@@ -26,6 +26,7 @@ class AccountState:
         self.binding = binding
         self._lock = threading.RLock()
         self._sequence = 0
+        self._market: tuple[int, pb.MarketConnection | None] = (-1, None)
         self._latest: ConnectionObservation | None = None
         self._progress: dict[str, object] | None = None
         self._session: ConnectionObservation | None = None
@@ -117,25 +118,33 @@ class AccountState:
             sequence = self._sequence
             progress = self._progress if sequence > since else None
         status = "disconnected" if runtime.disconnected else session.status if session else "unknown"
+        generation, market = self._market
+        if runtime.disconnected or runtime.executor is None or generation != runtime.generation:
+            market = None
+        elif market and clock_now_ms() - market.sampled_at_ms > 5000:
+            market = None
         return pb.Connection(
-            status=status,
+            market=market,
+            trading=pb.TradingConnection(
+                status=status,
+                session=pb.ConnectionSession(
+                    status=session.status,
+                    observed_at=session.observed_at,
+                    message=session.message,
+                    label=session.label,
+                    kind=session.kind,
+                    error_json=encode(session.error) if session.error is not None else None,
+                    presentation_json=encode(session.presentation) if session.presentation is not None else None,
+                )
+                if session
+                else None,
+                progress_json=encode(progress) if progress is not None else None,
+            ),
             ready=runtime.ready,
             manually_disconnected=runtime.disconnected,
             needs_reconciliation=self.needs_reconciliation or bool(runtime.unresolved_orders),
             trading_day=str(getattr(runtime.executor, "_trading_day", "") or ""),
             sequence=sequence,
-            session=pb.ConnectionSession(
-                status=session.status,
-                observed_at=session.observed_at,
-                message=session.message,
-                label=session.label,
-                kind=session.kind,
-                error_json=encode(session.error) if session.error is not None else None,
-                presentation_json=encode(session.presentation) if session.presentation is not None else None,
-            )
-            if session
-            else None,
-            progress_json=encode(progress) if progress is not None else None,
             sampled_at_ms=clock_now_ms(),
         )
 
@@ -156,7 +165,19 @@ class AccountState:
         self.orders.sampled_at_ms = clock_now_ms()
         return self.orders
 
+    def _sample_market(self, runtime):
+        generation = runtime.generation
+        market = None
+        try:
+            read = getattr(runtime.executor, "market_data_status", None)
+            if read and not runtime.disconnected:
+                market = pb.MarketConnection(status=read(), sampled_at_ms=clock_now_ms())
+        except Exception:
+            market = pb.MarketConnection(status="unavailable", sampled_at_ms=clock_now_ms())
+        self._market = generation, market
+
     def _observations(self, runtime):
+        self._sample_market(runtime)
         try:
             quota = providers.snapshot(runtime.account_id)
             self.quota = pb.Quota(sampled_at_ms=clock_now_ms(), control_json=encode(quota) if quota else None)

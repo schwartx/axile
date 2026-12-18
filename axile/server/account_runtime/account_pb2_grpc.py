@@ -81,11 +81,6 @@ class AccountServiceStub(object):
                 request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.OrdersRequest.SerializeToString,
                 response_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Orders.FromString,
                 )
-        self.CancelOrder = channel.unary_unary(
-                '/axile.account.v1.AccountService/CancelOrder',
-                request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.CancelRequest.SerializeToString,
-                response_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Cancellation.FromString,
-                )
         self.GetActivity = channel.unary_unary(
                 '/axile.account.v1.AccountService/GetActivity',
                 request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.ActivityRequest.SerializeToString,
@@ -241,12 +236,6 @@ class AccountServiceServicer(object):
         raise NotImplementedError('Method not implemented!')
 
     def GetOrders(self, request, context):
-        """Missing associated documentation comment in .proto file."""
-        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
-        context.set_details('Method not implemented!')
-        raise NotImplementedError('Method not implemented!')
-
-    def CancelOrder(self, request, context):
         """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -409,11 +398,6 @@ def add_AccountServiceServicer_to_server(servicer, server):
                     servicer.GetOrders,
                     request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.OrdersRequest.FromString,
                     response_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Orders.SerializeToString,
-            ),
-            'CancelOrder': grpc.unary_unary_rpc_method_handler(
-                    servicer.CancelOrder,
-                    request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.CancelRequest.FromString,
-                    response_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Cancellation.SerializeToString,
             ),
             'GetActivity': grpc.unary_unary_rpc_method_handler(
                     servicer.GetActivity,
@@ -724,23 +708,6 @@ class AccountService(object):
             insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
 
     @staticmethod
-    def CancelOrder(request,
-            target,
-            options=(),
-            channel_credentials=None,
-            call_credentials=None,
-            insecure=False,
-            compression=None,
-            wait_for_ready=None,
-            timeout=None,
-            metadata=None):
-        return grpc.experimental.unary_unary(request, target, '/axile.account.v1.AccountService/CancelOrder',
-            axile_dot_server_dot_account__runtime_dot_account__pb2.CancelRequest.SerializeToString,
-            axile_dot_server_dot_account__runtime_dot_account__pb2.Cancellation.FromString,
-            options, channel_credentials,
-            insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
-
-    @staticmethod
     def GetActivity(request,
             target,
             options=(),
@@ -997,7 +964,7 @@ class AccountService(object):
 
 
 class PublicAccountStub(object):
-    """Public commands coordinate persistence and trading locks with the supervisor.
+    """Browser RPCs served by the account process on its authenticated channel.
     """
 
     def __init__(self, channel):
@@ -1034,7 +1001,7 @@ class PublicAccountStub(object):
 
 
 class PublicAccountServicer(object):
-    """Public commands coordinate persistence and trading locks with the supervisor.
+    """Browser RPCs served by the account process on its authenticated channel.
     """
 
     def Watch(self, request, context):
@@ -1103,7 +1070,7 @@ def add_PublicAccountServicer_to_server(servicer, server):
 
  # This class is part of an EXPERIMENTAL API.
 class PublicAccount(object):
-    """Public commands coordinate persistence and trading locks with the supervisor.
+    """Browser RPCs served by the account process on its authenticated channel.
     """
 
     @staticmethod

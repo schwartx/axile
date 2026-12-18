@@ -23,7 +23,7 @@ from axile.server.connection_state import AccountConnectionUnavailable
 from axile.server.db.models.account import AccountContext
 from axile.server.execution.runtime_locks import clear_account_asset_refresh, try_register_account_asset_refresh
 from axile.server.instrument_catalog import query_instruments
-from axile.server.market_data import market_data_status, read_market_data
+from axile.server.market_data import read_market_data
 
 router = APIRouter(prefix="/market-data", tags=["market-data"])
 
@@ -133,15 +133,3 @@ async def market_quotes(
     if account.trade_channel == "ctp":
         await _fill_ctp_contract_specs(account, rows, timeout=query.timeout_seconds)
     return {"data": to_payload(rows, mode="json")}
-
-
-@router.get("/accounts/{account_id}/status", response_model=None)
-async def market_status(account_id: int) -> dict[str, str]:
-    """只读取行情就绪状态。"""
-    account = await _get_account_snapshot_or_404(account_id)
-    ensure_account_current(account)
-    try:
-        state = market_data_status(str(account.trade_channel), account.account_config)
-    except (ImportError, KeyError, ValueError, MarketDataUnavailable):
-        state = "unavailable"
-    return {"status": state}

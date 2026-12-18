@@ -1,3 +1,4 @@
+import type { MarketDataStatus } from '@/types/api'
 import { useAccountSettingsLink } from '@/features/account/useAccountSettingsLink'
 import { ConnectionProgressView } from '@/features/account/connectionProgress/ConnectionProgressView'
 import { useLiveConnection } from '@/stores/liveConnection'
@@ -14,10 +15,7 @@ import { AccountConnectionActions } from '@/features/account/AccountConnectionAc
 import { ConnectionIcon } from '@/features/account/AccountConnectionStatus'
 
 import { useConnectionFeedback } from '@/features/account/useConnectionFeedback'
-import { independentMarketDataLabels, useIndependentMarketData } from '@/features/account/useIndependentMarketData'
 import { errorInfo } from '@/lib/errorInfo'
-import { useChannelDescriptor } from '@/stores/channels'
-import { useDomainStore } from '@/stores/domain'
 import { useConnectionOperation } from '@/stores/connectionOperations'
 
 export type ConnectionSelection = { accountId: number; requestId: number; detail: AccountConnectionDetail }
@@ -53,15 +51,21 @@ function ConnectionStatusRow({ label, value, icon, tone }: {
 }
 
 /** 展示共享实时状态；渠道提供内容，公共 UI 只解析通用导航意图。 */
+const marketLabels: Record<MarketDataStatus, string> = {
+  uninitialized: '未使用',
+  connecting: '连接中',
+  ready: '可用',
+  unavailable: '暂不可用',
+  disconnected: '已断开',
+}
+
 export function AccountConnectionDetailModal({ selection, onClose }: {
   selection: ConnectionSelection | null; onClose: () => void
 }) {
   const settingsLink = useAccountSettingsLink()
   const synced = useLiveConnection(state => state.connected)
-  const accountChannel = useDomainStore(state => state.accounts?.find(account => account.account_id === selection?.accountId)?.trade_channel)
-  const channel = useChannelDescriptor(accountChannel ?? selection?.detail.progress?.channel)
-  const independent = selection !== null && channel?.independent_market_data === true
-  const market = useIndependentMarketData(selection?.accountId ?? -1, independent)
+  const market = synced ? selection?.detail.market_status : null
+  const hasMarket = selection?.detail.market_status != null
   const { pending } = useConnectionOperation(selection?.accountId ?? -1)
   const feedback = useConnectionFeedback(selection?.accountId ?? -1)
   const view = selection ? connectionProblem(selection.accountId, selection.detail) : null
@@ -74,25 +78,25 @@ export function AccountConnectionDetailModal({ selection, onClose }: {
   const tradeBusy = trade === 'connecting' || trade === 'recovering' || pending === 'reconnect' || pending === 'connect-account'
   const tradeWarning = trade === 'unavailable'
   const liveProgress = progressActive && (progress?.status === 'running' || (tradeWarning && progress?.status === 'failed'))
-  const marketLabel = market ? independentMarketDataLabels[market] : '待确认'
+  const marketLabel = market ? marketLabels[market] : '待确认'
   const facts = view && <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-5 gap-y-2 text-ink-2">{view.facts.map(field => <div key={field.label} className="contents">
     <dt className="text-[12px] text-ink-3">{field.label}</dt><dd className="min-w-0 tabular-nums">{field.value}</dd>
   </div>)}</dl>
-  const progressView = selection && progress && <ConnectionProgressView key={progress.run_id} progress={progress} active={progressActive} compactSummary={independent}
+  const progressView = selection && progress && <ConnectionProgressView key={progress.run_id} progress={progress} active={progressActive} compactSummary={hasMarket}
     source={{ kind: 'account', accountId: selection.accountId, runId: progress.run_id }} />
-  const copy = [view?.copy, independent ? `行情：${marketLabel}` : null, operationInfo?.text].filter(Boolean).join('\n\n')
+  const copy = [view?.copy, hasMarket ? `行情：${marketLabel}` : null, operationInfo?.text].filter(Boolean).join('\n\n')
   const footerActions = <>
     {copy && <ErrorCopyButton text={copy} label="复制连接详情" variant="text" />}
     <button type="button" aria-label="关闭详情" onClick={onClose} className="cursor-pointer rounded-lg border border-line px-3 py-2 text-[13px] text-ink-2">关闭</button>
   </>
   return <CenteredModal open={selection !== null} title={selection?.detail.status === 'unavailable' ? '账户连接告警' : '账户连接详情'} onClose={onClose}
-    widthClassName={independent ? 'w-[440px]' : 'w-[640px]'}
+    widthClassName={hasMarket ? 'w-[440px]' : 'w-[640px]'}
     footer={selection
       ? <AccountConnectionActions key={selection.accountId} accountId={selection.accountId} detail={selection.detail}>{footerActions}</AccountConnectionActions>
       : <div className="flex flex-wrap items-center justify-end gap-2 border-t border-line px-[22px] py-3">{footerActions}</div>}>
-    <div className={`min-w-0 text-[13px] leading-relaxed [overflow-wrap:anywhere] ${independent ? 'space-y-1.5' : 'space-y-4'}`}>
+    <div className={`min-w-0 text-[13px] leading-relaxed [overflow-wrap:anywhere] ${hasMarket ? 'space-y-1.5' : 'space-y-4'}`}>
       {view && <>
-        {independent && selection && <dl aria-label="当前连接状态" className="divide-y divide-line">
+        {hasMarket && selection && <dl aria-label="当前连接状态" className="divide-y divide-line">
           <ConnectionStatusRow label="交易"
             value={tradeBusy && trade !== 'recovering' ? '连接中…' : tradeWarning ? '连接异常' : synced ? connectionLabel(selection.detail) : '待确认'}
             icon={<ConnectionIcon connected={trade === 'ready'} busy={tradeBusy} className="connection-link-detail"
@@ -103,8 +107,8 @@ export function AccountConnectionDetailModal({ selection, onClose }: {
             {market === 'connecting' && <Activity size={16} className="connection-market-sweep absolute inset-0 text-accent motion-reduce:hidden" />}
           </>} tone={market === 'ready' ? 'ready' : market === 'unavailable' ? 'warning' : undefined} />
         </dl>}
-        {(!independent || tradeWarning) && <p className="whitespace-pre-wrap text-[14px] text-ink-2">{messages.join('\n')}</p>}
-        {independent && progressView && (liveProgress ? <section className="border-t border-line pt-2">
+        {(!hasMarket || tradeWarning) && <p className="whitespace-pre-wrap text-[14px] text-ink-2">{messages.join('\n')}</p>}
+        {hasMarket && progressView && (liveProgress ? <section className="border-t border-line pt-2">
           <h3 className="font-medium text-ink-1">交易连接进度</h3>
           {progressView}
         </section> : <TechnicalDetails compact key={`trade:${selection?.requestId}:${progress?.run_id}`} label="上次交易连接"
@@ -114,7 +118,7 @@ export function AccountConnectionDetailModal({ selection, onClose }: {
             {progress?.status === 'failed' && <span className="text-warn">失败</span>}
             {progress?.status === 'cancelled' && <span>已取消</span>}
           </span>}>{progressView}</TechnicalDetails>)}
-        {!independent && <>{progressView}{facts}</>}
+        {!hasMarket && <>{progressView}{facts}</>}
         {view.sections.map((section, i) => <section key={i} className="space-y-2 border-t border-line pt-4">
           {section.title && <h3 className="font-medium text-ink-2">{section.title}</h3>}
           {section.text && <p className="whitespace-pre-wrap">{section.text}</p>}
@@ -126,18 +130,18 @@ export function AccountConnectionDetailModal({ selection, onClose }: {
         {!!view.actions.length && <div className="flex flex-wrap gap-3">{view.actions.filter(action => action.intent === 'open_connection_settings').map((action, i) =>
           <Link key={i} {...settingsLink(selection!.accountId, 'connection')} onClick={onClose}
             className="rounded-lg border border-line px-3 py-2 text-accent focus-visible:outline-2 focus-visible:outline-accent">{action.label}</Link>)}</div>}
-        {operationInfo && <TechnicalDetails compact={independent} label="连接操作结果"><ErrorDetailsContent info={operationInfo} /></TechnicalDetails>}
-        {view.history && <TechnicalDetails compact={independent} label="历史连接失败" preview={<><OverflowText className="min-w-0 flex-1 text-ink-3" text={view.history.message ?? ''} /><time className="ml-auto shrink-0 text-[12px] tabular-nums text-ink-3">{view.history.observed_at.replace('T', ' ').slice(5, 16)}</time></>}>
+        {operationInfo && <TechnicalDetails compact={hasMarket} label="连接操作结果"><ErrorDetailsContent info={operationInfo} /></TechnicalDetails>}
+        {view.history && <TechnicalDetails compact={hasMarket} label="历史连接失败" preview={<><OverflowText className="min-w-0 flex-1 text-ink-3" text={view.history.message ?? ''} /><time className="ml-auto shrink-0 text-[12px] tabular-nums text-ink-3">{view.history.observed_at.replace('T', ' ').slice(5, 16)}</time></>}>
           <p className="mb-2 text-ink-2">{view.history.observed_at.replace('T', ' ').replace(/(\d{2}:\d{2}:\d{2})\.\d+/, '$1')}</p>
           <p className="text-ink-3">这条记录保留用于排查，不代表当前会话仍在故障。</p>
           <p className="whitespace-pre-wrap">{view.history.message}</p>
          {view.history.technicalInfo && <TechnicalDetails><ConnectionTechnicalContent info={view.history.technicalInfo} /></TechnicalDetails>}
         </TechnicalDetails>}
-        {(independent || view.technicalInfo) && <TechnicalDetails compact={independent} key={selection!.requestId}>
-          {independent && facts}
+        {(hasMarket || view.technicalInfo) && <TechnicalDetails compact={hasMarket} key={selection!.requestId}>
+          {hasMarket && facts}
           {view.technicalInfo && <ConnectionTechnicalContent info={view.technicalInfo} />}
         </TechnicalDetails>}
-        {!independent && <p className="pb-2 text-[12px] text-ink-3">连接后会核对资产和委托，交易任务需另行执行。</p>}
+        {!hasMarket && <p className="pb-2 text-[12px] text-ink-3">连接后会核对资产和委托，交易任务需另行执行。</p>}
       </>}
     </div>
   </CenteredModal>

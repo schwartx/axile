@@ -6,6 +6,7 @@ import asyncio
 import json
 from typing import Any
 
+import grpc
 from loguru import logger
 
 from axile.channels.rebalance_signal import SIGNAL_CHANNEL
@@ -14,7 +15,7 @@ from axile.executor.algorithms.utils.clock import clock_async_sleep
 from axile.server._native._trading import AccountAssets
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime.supervisor import existing
-from axile.server.account_runtime.transport import rpc
+from axile.server.account_runtime.transport import AccountRPCError, rpc
 from axile.server.asset_snapshots import save_manual_asset_snapshot
 from axile.server.connection_state import connection_config_key
 from axile.server.db.models.account import AccountContext
@@ -45,21 +46,15 @@ async def _refresh_and_save(account: AccountContext) -> dict[str, Any]:
             payload = to_payload(await query_account_assets(account), mode="json")
             snapshot = await save_manual_asset_snapshot(account.id, payload)
         else:
-            response = await rpc(existing(account).stub.RefreshAssets, pb.Empty(), timeout=35)
+            try:
+                response = await rpc(existing(account).stub.RefreshAssets, pb.Empty(), timeout=65)
+            except AccountRPCError as exc:
+                if exc.status_code != grpc.StatusCode.ABORTED:
+                    raise
+                raise AccountAssetRefreshBusyError(str(exc)) from exc
             snapshot = json.loads(response.result_json)
             payload = snapshot["assets"]
-        from axile.channels import get_channel
-        from axile.server.account_cash_flows import sync_cash_flows
-
-        cash_flow_sync = "unsupported"
-        # shortcut: 目前随资产刷新同步；需要持续采集时再接渠道推送或独立调度。
-        if get_channel(str(account.trade_channel)).descriptor.cash_flow_sync:
-            try:
-                await sync_cash_flows(account)
-                cash_flow_sync = "updated"
-            except Exception:
-                logger.exception("资产已刷新，但账户流水同步失败 account_id={}", account.id)
-                cash_flow_sync = "failed"
+        cash_flow_sync = snapshot.get("cash_flow_sync", "unsupported")
         return {
             "cash_flow_sync": cash_flow_sync,
             "id": snapshot["id"],

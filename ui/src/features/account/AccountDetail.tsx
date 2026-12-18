@@ -403,7 +403,7 @@ export function AccountDetail({
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
           <AccountOverviewPortfolio portfolioId={portfolioId} portfolioName={portfolioName} accountId={accountId} />
           {gate.gate === 'paused' && <Chip>{gate.label}</Chip>}
-          <AccountConnectionStatus accountId={accountId} independentMarketData={channelDescriptor?.independent_market_data} />
+          <AccountConnectionStatus accountId={accountId} watched={ledger?.connection} />
           <AccountActions
             archiveAction={(className) => <ArchiveAction kind="account" id={accountId} name={item.name} className={className}
               onChanged={async () => { await onDashboardRefresh?.(); await account.refresh() }} />}

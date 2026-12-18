@@ -17,6 +17,11 @@ async def sync_cash_flows(account: AccountContext) -> dict:
     if not get_channel(str(account.trade_channel)).descriptor.cash_flow_sync:
         raise NotImplementedError("该渠道暂不支持流水同步，请手工录入")
     reply = await rpc(existing(account).stub.GetCashFlows, pb.Empty())
+    return await save_cash_flows(account, reply)
+
+
+async def save_cash_flows(account: AccountContext, reply: pb.CashFlows) -> dict:
+    """校验并去重保存同一账户配置的渠道流水。"""
     if len(reply.rows) > 10000:
         raise ValueError("渠道流水响应无效")
     rows = [

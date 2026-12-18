@@ -14,7 +14,7 @@ from axile.server.account_runtime import account_pb2 as pb
 from axile.server.connection_state import AccountConnectionUnavailable
 from axile.server.error_details import exception_details
 
-PROTOCOL_VERSION = 8
+PROTOCOL_VERSION = 9
 
 
 def encode(value) -> bytes:
@@ -30,6 +30,7 @@ class AccountRPCError(RuntimeError):
     """保留柜台的机器码、原始诊断和重试时间。"""
 
     def __init__(self, error):
+        self.status_code = error.code()
         self.execution_error = error.details()
         fields = json.loads(dict(error.trailing_metadata() or ()).get("axile-error-bin", b"{}"))
         self.reason_code = fields.get("code")

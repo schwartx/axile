@@ -10,12 +10,7 @@ from datetime import UTC
 from typing import Any
 from uuid import uuid4
 
-from loguru import logger
-
-from axile.common.serialization import to_payload
-from axile.common.trade_channel import TradeChannel
-from axile.executor.algorithms.utils.clock import clock_async_sleep, clock_now_iso
-from axile.executor.ctp_input_validation import validate_cancel_id
+from axile.executor.algorithms.utils.clock import clock_now_iso
 from axile.server.account_assets import reconcile_account_assets
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime.supervisor import existing
@@ -23,7 +18,6 @@ from axile.server.account_runtime.transport import rpc
 from axile.server.account_runtime.watch import order_snapshot
 from axile.server.connection_state import connection_config_key
 from axile.server.db.models.account import AccountContext
-from axile.server.db.models.account_order import OrderCancelRequest
 from axile.server.execution.receipts import busy
 from axile.server.native_store import native_operation
 
@@ -117,7 +111,7 @@ def _merge_snapshot(state: _OrdersState, result: dict[str, Any]) -> dict[str, An
         "instance_id": result.get("instance_id"),
         "version": result.get("version", 0),
         "error": result.get("error"),
-        "cancellations": list(state.receipts.values())[-50:],
+        "cancellations": result.get("cancellations", list(state.receipts.values())[-50:]),
         "asset_refresh": None,
     }
 
@@ -262,122 +256,3 @@ async def query_account_activity(
         return snapshot
 
     return await asyncio.shield(_background(query()))
-
-
-async def _cancel(
-    account: AccountContext, state: _OrdersState, payload: OrderCancelRequest, expected: str | None
-) -> dict[str, Any]:
-    from axile.server.orders_live import orders_hub, read_orders_snapshot
-
-    async with state.lock:
-        previous = state.receipts.get(payload.request_id)
-        if previous is not None:
-            if (previous["order_id"], previous["symbol"]) != (payload.order_id, payload.symbol):
-                raise ValueError("同一请求标识不能用于不同订单")
-            return deepcopy(previous)
-        pending = next(
-            (
-                r
-                for r in state.receipts.values()
-                if (r["order_id"], r["symbol"]) == (payload.order_id, payload.symbol)
-                and r["state"] in {"submitting", "submitted", "unknown"}
-            ),
-            None,
-        )
-        if pending is not None:
-            return deepcopy(pending)
-
-        snapshot = read_orders_snapshot(account)
-        if expected is not None and (not snapshot or snapshot["instance_id"] != expected or not snapshot["complete"]):
-            raise ValueError("委托会话已变化，请先核对当前委托")
-        last = next(
-            (
-                order
-                for order in (snapshot["data"] if snapshot else [])
-                if order["order_id"] == payload.order_id and order["symbol"] == payload.symbol
-            ),
-            None,
-        )
-        receipt = {
-            "state": "submitting",
-            "message": "正在提交撤单请求",
-            "requested_at": clock_now_iso(tz=UTC),
-            "order": last,
-            **to_payload(payload),
-        }
-        state.receipts[payload.request_id] = receipt
-        try:
-            handle = existing(account)
-            identity = snapshot["instance_id"] if snapshot else None
-            if not identity:
-                identity = (await _orders(account, pb.OrdersRequest.SNAPSHOT, []))["instance_id"]
-            request = pb.CancelRequest(
-                order=pb.OrderKey(symbol=payload.symbol, order_id=payload.order_id),
-                instance_id=identity,
-                command_id=payload.request_id,
-            )
-            result = await rpc(handle.stub.CancelOrder, request)
-            if receipt["state"] not in {"terminal", "failed"}:
-                receipt["state"], receipt["message"] = result.state, result.message
-                if result.HasField("order_json"):
-                    receipt["order"] = json.loads(result.order_json)
-        except Exception:
-            logger.exception("人工撤单结果未知 account_id={} order_id={}", account.id, payload.order_id)
-            # 发送后的通信故障可能已经到达柜台，保留幂等记录，绝不自动重试。
-            if receipt["state"] not in {"terminal", "failed"}:
-                receipt["state"], receipt["message"] = "unknown", "撤单结果待确认，请刷新核对；未自动重试"
-
-        orders_hub.changed(account.id)
-        if receipt["state"] in {"submitted", "unknown"}:
-            _background(_verify_cancel(account, state, payload.request_id))
-        # 已结束的回执保留最近 50 条；未确认请求不淘汰，避免再次提交同一撤单。
-        ended = [key for key, r in state.receipts.items() if r["state"] in {"terminal", "failed"}]
-        for key in ended[:-50]:
-            state.receipts.pop(key)
-        return deepcopy(receipt)
-
-
-async def _verify_cancel(account: AccountContext, state: _OrdersState, request_id: str) -> None:
-    """等待回报后只核实一次相关订单；未知结果由人工核对继续处理。"""
-    from axile.server.orders_live import orders_hub, read_orders_snapshot
-
-    assert account.id is not None
-    await clock_async_sleep(3)
-    async with state.lock:
-        if _states.get(account.id, (None, None))[1] is not state:
-            return
-        latest = read_orders_snapshot(account)
-        if latest is not None:
-            _merge_snapshot(state, latest)
-        receipt = state.receipts[request_id]
-        if receipt["state"] in {"terminal", "failed"}:
-            return
-        try:
-            result = await _orders(account, pb.OrdersRequest.VERIFY, [(receipt["symbol"], receipt["order_id"])])
-            _merge_snapshot(state, _latest_result(account, result))
-        except Exception:
-            logger.exception("撤单终态核实未完成 account_id={}", account.id)
-        if receipt["state"] not in {"terminal", "failed"}:
-            receipt["state"], receipt["message"] = "unknown", "撤单终态尚未确认，请核对委托；未自动重发"
-        orders_hub.changed(account.id)
-
-
-async def cancel_account_order(
-    account: AccountContext, payload: OrderCancelRequest, *, instance_id: str | None = None
-) -> dict[str, Any]:
-    """提交幂等单笔撤单，HTTP 请求重试不会重复报撤。"""
-    if account.trade_channel == TradeChannel("ctp"):
-        validate_cancel_id(payload.order_id)
-    state = _state(account)
-    task = _background(_cancel(account, state, payload, instance_id))
-    try:
-        return await asyncio.wait_for(asyncio.shield(task), timeout=35)
-    except TimeoutError:
-        previous = state.receipts.get(payload.request_id)
-        return {
-            "state": "unknown",
-            "message": "撤单结果待确认；未自动重试",
-            "requested_at": clock_now_iso(tz=UTC),
-            "order": previous["order"] if previous is not None else None,
-            **to_payload(payload),
-        }

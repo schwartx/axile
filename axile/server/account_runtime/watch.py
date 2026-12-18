@@ -15,10 +15,12 @@ from axile.server.execution.live import consume_progress
 from axile.server.orders_live import consume_orders_snapshot
 
 
-def _orders(binding, update):
+def _orders(binding, update, current):
     if not update.unavailable and clock_now_ms() - update.sampled_at_ms > 5000:
         return
     snapshot = order_snapshot(binding, update.snapshot) if update.HasField("snapshot") else None
+    if current and not update.unavailable:
+        snapshot = {**json.loads(current), "generation": update.generation, "worker_instance_id": binding.instance_id}
     consume_orders_snapshot(binding, snapshot, update)
 
 
@@ -61,7 +63,7 @@ async def receive(latest, frame):
     if frame.HasField("connection"):
         observe_session(latest, frame.connection)
     if frame.HasField("orders"):
-        _orders(binding, frame.orders)
+        _orders(binding, frame.orders, frame.current_orders_json)
     if frame.HasField("execution"):
         await _execution(latest, frame.execution, frame.reset)
     if frame.HasField("equity"):

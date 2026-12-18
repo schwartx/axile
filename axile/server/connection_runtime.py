@@ -104,16 +104,16 @@ def observe_session(session: Latest, connection: pb.Connection) -> None:
         previous = session.connection
         if accounts.get(account_id) is not session or session.ended or connection.sequence < previous.sequence:
             return
-        if connection.HasField("progress_json"):
-            session.progress = json.loads(connection.progress_json)
+        if connection.trading.HasField("progress_json"):
+            session.progress = json.loads(connection.trading.progress_json)
         if clock_now_ms() - connection.sampled_at_ms > _STALE_SECONDS * 1000:
             return
         now = clock_monotonic()
         recovered = now - session.sampled > _STALE_SECONDS
         changed = connection.sequence != previous.sequence or connection.ready != previous.ready
         session.sampled, session.sampled_at = now, clock_now_iso()
-        observation = connection.session
-        if observation != previous.session:
+        observation = connection.trading.session
+        if observation != previous.trading.session:
             session.updated_at = session.sampled_at
             error = json.loads(observation.error_json) if observation.HasField("error_json") else {}
             seconds = error.get("retry_after_seconds", 0)
@@ -122,8 +122,9 @@ def observe_session(session: Latest, connection: pb.Connection) -> None:
     from axile.server.connection_events import connection_hub
 
     connection_hub.sampled(account_id, _STALE_SECONDS + 0.01)
-    if recovered or changed:
+    if recovered or changed or connection.market.status != previous.market.status:
         connection_hub.changed(account_id)
+    if recovered or changed:
         from axile.server.orders_live import orders_hub
 
         orders_hub.changed(account_id)
@@ -167,8 +168,11 @@ def end_session(binding, message: str, *, failed: bool = False) -> bool:
         if failed:
             session.retry_deadline = clock_monotonic() + 30
         session.connection = pb.Connection(
-            session=pb.ConnectionSession(
-                status="error" if failed else "disconnected", observed_at=clock_now_iso(), message=message
+            trading=pb.TradingConnection(
+                status="error" if failed else "disconnected",
+                session=pb.ConnectionSession(
+                    status="error" if failed else "disconnected", observed_at=clock_now_iso(), message=message
+                ),
             )
         )
     from axile.server.connection_events import connection_hub
@@ -226,12 +230,14 @@ def current_session(account_id: int, config_key: str) -> dict[str, Any]:
 
 
 def _public_session(session: Latest) -> dict[str, Any]:
-    observation = session.connection.session if session.connection.HasField("session") else None
+    trading = session.connection.trading
+    observation = trading.session if trading.HasField("session") else None
     alive = not session.ended and session.process.alive()
+    fresh = clock_monotonic() - session.sampled <= _STALE_SECONDS
     if not alive:
         status = "unavailable" if observation and observation.status == "error" else "disconnected"
         message = observation.message if session.ended and observation else "账户执行器已退出，会话已结束"
-    elif clock_monotonic() - session.sampled > _STALE_SECONDS:
+    elif not fresh:
         status, message = "unknown", "执行器监控已过期，当前会话状态待确认"
     elif observation is None:
         status, message = "uninitialized", "执行器尚未建立账户会话"
@@ -255,6 +261,7 @@ def _public_session(session: Latest) -> dict[str, Any]:
         "label": observation.label
         if observation and observation.HasField("label") and status == "unavailable"
         else None,
+        "market_status": (session.connection.market.status or None) if alive and fresh else None,
         "worker_alive": alive,
         "sampled_at": session.sampled_at,
         "last_success_at": None,
