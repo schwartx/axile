@@ -25,11 +25,11 @@ spec = importlib.util.spec_from_file_location(name, sys.argv[1])
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 if name == '_trading':
-    if not all(callable(getattr(module, entry, None)) for entry in ('mark_contracts', 'settle_follow', 'AccountLedger', 'StandardOutput', 'ReplayCapture')):
+    if not all(callable(getattr(module, entry, None)) for entry in ('mark_contracts', 'settle_follow', 'AccountLedger', 'ReplayCapture')):
         raise RuntimeError('Missing trading functions')
     if not module.futures_close_presets(True) or not module.futures_close_presets(False):
         raise RuntimeError('Missing futures close presets')
-    if not all(callable(getattr(module.AccountLedger, method, None)) for method in ('bind_replay', 'control_baseline', 'open_control', 'control_snapshot', 'control_records', 'dispatch', 'start_engine', 'advance', 'respond', 'initial_execution', 'strategy_position', 'finish_execution', 'closed_output')):
+    if not all(callable(getattr(module.AccountLedger, method, None)) for method in ('bind_replay', 'control_baseline', 'open_control', 'control_snapshot', 'control_records', 'dispatch', 'start_engine', 'advance', 'respond', 'initial_execution', 'strategy_position', 'stage_execution', 'stage_closed', 'execution_symbols')):
         raise RuntimeError('Missing resident execution engine')
     if not all(callable(getattr(module.MarketFeed, method, None)) for method in ('quote', 'watch', 'request')):
         raise RuntimeError('Missing execution market feed')
@@ -44,6 +44,8 @@ if name == '_trading':
     if valuation["equity"] != 1 or session.settle({}, {})["equity"] != 1:
         raise RuntimeError('Incompatible contract simulation API')
     sys.exit(0)
+if not callable(getattr(module, 'stage_execution', None)):
+    raise RuntimeError('Missing execution staging')
 if getattr(module, 'ANALYSIS_FACT_SCHEMA', None) != 42:
     raise RuntimeError('Native extension requires analysis fact schema 42')
 if getattr(module, 'PUBLIC_HEAD', None) != '0049':

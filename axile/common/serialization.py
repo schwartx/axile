@@ -39,12 +39,10 @@ def _snapshot_from_payload(cls: type, value: Any) -> Any:
     """恢复原生快照的嵌套对象，忽略输出时附加的派生属性。"""
     from axile.executor.models.value_conversion import PriceValueConversion
     from axile.server._native._trading import (
-        AccountAssets,
         Position,
         PositionFee,
         PriceData,
         StandardInput,
-        StandardOutput,
     )
 
     raw = value if isinstance(value, Mapping) else vars(value)
@@ -63,12 +61,6 @@ def _snapshot_from_payload(cls: type, value: Any) -> Any:
             data["account_config"] = from_payload(config, data["account_config"])
         if "futures_close_policy" in data:
             data["futures_close_policy"] = from_payload(FuturesClosePolicy, data["futures_close_policy"])
-    elif cls is StandardOutput:
-        from axile.executor.models.execution_result import AlgorithmResult
-
-        data["account_assets"] = from_payload(AccountAssets, data["account_assets"])
-        data["inputs"] = from_payload(StandardInput, data.get("inputs"))
-        data["symbol_results"] = from_payload(dict[str, AlgorithmResult], data.get("symbol_results", {}))
     for name, target in (
         ("positions", list[Position]),
         ("closed_position_fees", list[PositionFee]),

@@ -44,9 +44,8 @@ from axile.executor.order_submission_context import (
 from axile.executor.pricing import Pricing
 from axile.executor.quota import Quota, dispatch, scoped_session
 from axile.executor.replay_actions import replay_operation
-from axile.executor.request import clear_input
 from axile.executor.termination import ExecutionTerminated, ExecutionTerminationController
-from axile.server._native._trading import AccountAssets, Order, PriceData, StandardInput, StandardOutput, Trade
+from axile.server._native._trading import AccountAssets, Order, PriceData, StandardInput, Trade
 
 if TYPE_CHECKING:
     from loguru import Logger
@@ -831,36 +830,6 @@ class Executor:
     def _get_operation_display(self, order: Order) -> str:
         """返回默认的订单操作显示文本."""
         return "买入" if order.direction == OrderDirection.BUY else "卖出"
-
-    def empty_positions(
-        self,
-        cleanup: bool = True,
-        *,
-        freeze: Callable[[StandardInput, AccountAssets], None] | None = None,
-        **kwargs: object,
-    ) -> StandardOutput:
-        """从本轮账本构造专用清仓请求，锁仓和冻结数量按渠道报单模型处理。"""
-        from axile.executor.execution import execute
-
-        try:
-            assets = self.initial_account_assets()
-            current, previous = self.ledger.clear_targets(
-                self.order_param_model in (OrderParamModel.OFFSET, OrderParamModel.POSITION_SIDE)
-            )
-            if not self.account_config:
-                if (
-                    current
-                    or kwargs.get("pending_order_terminals")
-                    or kwargs.get("pending_positions")
-                    or self.ledger.needs_recovery()
-                ):
-                    raise ValueError("账户配置不能为空，请确保在初始化时传入account_config")
-                return StandardOutput.empty_clear(assets, self.channel_type)
-            request = clear_input(self.channel_type, self.account_config, current, previous, kwargs)
-            return execute(self, request, cleanup=cleanup, freeze=freeze)
-        finally:
-            if self.controller is None and self.ledger.execution is not None:
-                self.ledger.end_execution()
 
 
 class AbstractExecutor(Executor, ABC):

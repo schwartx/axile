@@ -2,21 +2,12 @@
 
 from __future__ import annotations
 
-import json
-import queue
-import threading
 from typing import Protocol
 
-import loguru
-
-from axile.common.default_account_notification import DEFAULT_ACCOUNT_NOTIFICATION_CODE
-from axile.common.notification_function import NotificationFunctionResult, run_notification_function
 from axile.common.serialization import from_payload, to_payload
 from axile.executor.algorithms.utils import clock_now
 from axile.executor.asset_observations import is_degraded_snapshot_source
-from axile.server._native._trading import AccountAssets, Order, StandardOutput
-
-type ObjectDict = dict[str, object]
+from axile.server._native._trading import AccountAssets, Order
 
 
 class LoggerLike(Protocol):
@@ -41,11 +32,10 @@ class FeishuNotificationSource(Protocol):
 
 def _select_notification_assets(
     source: FeishuNotificationSource,
-    output: StandardOutput,
+    current: AccountAssets,
     notification_snapshot: dict[str, object] | None,
 ) -> AccountAssets | None:
     """优先使用本次可信资产，否则使用与账户页面同源的备用快照。"""
-    current = output.account_assets
     if not is_degraded_snapshot_source(current.source):
         unit_values = (notification_snapshot or {}).get("unit_values")
         if current.market_value is None and isinstance(unit_values, dict) and unit_values:
@@ -67,45 +57,14 @@ def _select_notification_assets(
     return assets
 
 
-def build_execute_results_feishu_card(
-    source: FeishuNotificationSource,
-    output: StandardOutput,
-    *,
-    template_id: str = "AAqRUQhyOM90g",
-    notification_snapshot: dict[str, object] | None = None,
-) -> ObjectDict:
-    """按账户配置构造可直接发送的执行结果卡片."""
-    context = build_execution_notification_context(source, output, notification_snapshot)
-    return {
-        "type": "template",
-        "data": {
-            "template_id": template_id,
-            "template_variable": context["default_feishu_variables"],
-        },
-    }
-
-
-def build_execution_notification_context(
-    source: FeishuNotificationSource,
-    output: StandardOutput,
-    notification_snapshot: dict[str, object] | None = None,
-    *,
-    is_test: bool = False,
-) -> dict[str, object]:
-    """为渠道无关的通知函数构造脱敏执行快照。"""
-    from axile.server._native import _core
-
-    assets = _select_notification_assets(source, output, notification_snapshot)
-    result = to_payload(
-        output,
-        mode="json",
-        exclude={
-            "memory": True,
-            "server_notification_context": True,
-            "replay_reference_quotes": True,
-            "worker_error": True,
-            "account_assets": True,
-            "inputs": {
+def notification_fields(source: FeishuNotificationSource, standard, snapshot, assets, symbols):
+    """向原生通知构造器提供脱敏输入和渠道特有的成交描述。"""
+    try:
+        current = _select_notification_assets(source, assets, snapshot) or assets
+        inputs = to_payload(
+            standard,
+            mode="json",
+            exclude={
                 "account_config",
                 "feishu_key",
                 "execution_notification_code",
@@ -117,117 +76,24 @@ def build_execution_notification_context(
                 "close_all_positions",
                 "require_portfolio_positions",
             },
-            "symbol_results": {
-                "__all__": {
-                    "memory": True,
-                    "orders": {"__all__": {"raw"}},
-                    "trades": {"__all__": {"raw"}},
-                }
-            },
-        },
-    )
-    result["account_assets"] = to_payload(
-        assets if assets is not None else output.account_assets,
-        mode="json",
-        exclude={"raw": True, "positions": {"__all__": {"raw"}}},
-    )
-    if output.inputs is not None:
-        if notification_snapshot and "last_target" in notification_snapshot:
-            result["inputs"]["last_target"] = notification_snapshot["last_target"]
-    lookup = {(order.symbol, order.order_id): order for order in output.orders}
-    operations = [
-        source._get_operation_display(order)
-        if (order := lookup.get((trade.symbol, trade.order_id))) is not None
-        else "-"
-        for trade in output.trades
-    ]
-    return _core.execution_notification_context(
-        json.dumps(
-            {
-                "result": result,
-                "execution": (notification_snapshot or {}).get("execution"),
-                "now": clock_now().isoformat(),
-                "account_mark": source._get_account_mark(),
-                "trade_operations": operations,
-                "is_test": is_test,
-            },
-            ensure_ascii=False,
         )
-    )
-
-
-def notify_execution(source, output, snapshot=None):
-    """独立运行沿用后台队列。托管交易只保存脱敏快照，由终态事务入队。"""
-    inputs = output.inputs
-    if inputs is None or not (inputs.server_notification or inputs.execution_notification_code):
-        return output
-    snapshot = {
-        **(snapshot or {}),
-        "execution": {
-            "execution_id": source.execution_context.get("execution_id"),
-            "trigger_source": source.execution_context.get("trigger_source"),
-            "execution_kind": "clear_positions" if inputs.close_all_positions else "rebalance",
-        },
-    }
-    if inputs.server_notification:
-        try:
-            context = build_execution_notification_context(source, output, snapshot)
-        except Exception as exc:
-            context = {}
-            source.logger.error(f"保存服务端通知快照失败: {exc}")
-        return output.with_context(server_notification_context=context)
-    _ensure_feishu_notify_workers_started()
-    try:
-        _notify_queue.put_nowait((source, output, inputs.feishu_key, inputs.execution_notification_code, snapshot))
-    except queue.Full:
-        loguru.logger.warning("执行通知队列已满（maxsize={}），丢弃本次通知", _notify_queue.maxsize)
-    return output
-
-
-def _send_standalone(source, output, feishu_key, code, notification_snapshot):
-    execution_id = notification_snapshot["execution"]["execution_id"]
-    context = build_execution_notification_context(source, output, notification_snapshot)
-    result = (
-        NotificationFunctionResult(False, "未配置飞书 Webhook，无法发送通知")
-        if code.strip() == DEFAULT_ACCOUNT_NOTIFICATION_CODE.strip() and not feishu_key
-        else run_notification_function(code, context, feishu_key=feishu_key)
-    )
-    if not result.ok:
-        source.logger.error(f"执行通知失败: {result.error}")
-    loguru.logger.info("执行通知完成 execution_id={} ok={} error={}", execution_id, result.ok, result.error)
-
-
-# 独立调用不使用 Server Outbox，保留原有的线程数和排队上限。
-_FEISHU_NOTIFY_WORKER_COUNT = 2
-_FeishuNotifyTask = tuple[FeishuNotificationSource, StandardOutput, str | None, str, dict]
-_notify_queue: queue.Queue[_FeishuNotifyTask] = queue.Queue(maxsize=64)
-_notify_workers_started = False
-_notify_workers_lock = threading.Lock()
-
-
-def _feishu_notify_worker_loop() -> None:
-    """后台 worker 主循环：串行消费队列并发送飞书通知，异常不退出。"""
-    while True:
-        try:
-            _send_standalone(*_notify_queue.get())
-        except Exception as exc:  # noqa: BLE001 - 通知任务异常不得拖垮 worker
-            loguru.logger.error(f"执行通知任务异常: {exc}")
-        finally:
-            _notify_queue.task_done()
-
-
-def _ensure_feishu_notify_workers_started() -> None:
-    """惰性启动后台通知 worker 线程（幂等、线程安全）。"""
-    global _notify_workers_started
-    if _notify_workers_started:
-        return
-    with _notify_workers_lock:
-        if _notify_workers_started:
-            return
-        for index in range(_FEISHU_NOTIFY_WORKER_COUNT):
-            threading.Thread(
-                target=_feishu_notify_worker_loop,
-                name=f"feishu-notify-{index}",
-                daemon=True,
-            ).start()
-        _notify_workers_started = True
+        if snapshot and "last_target" in snapshot:
+            inputs["last_target"] = snapshot["last_target"]
+        lookup = {(o.symbol, o.order_id): o for row in symbols.values() for o in row["orders"]}
+        operations = [
+            source._get_operation_display(order) if (order := lookup.get((t.symbol, t.order_id))) is not None else "-"
+            for row in symbols.values()
+            for t in row["trades"]
+        ]
+        return {
+            "inputs": inputs,
+            "assets": to_payload(current, mode="json", exclude={"raw": True, "positions": {"__all__": {"raw"}}}),
+            "execution": getattr(source, "execution_context", {})
+            | {"execution_kind": "clear_positions" if standard.close_all_positions else "rebalance"},
+            "now": clock_now().isoformat(),
+            "account_mark": source._get_account_mark(),
+            "trade_operations": operations,
+        }
+    except Exception as exc:
+        source.logger.error(f"保存服务端通知快照失败: {exc}")
+        return {}

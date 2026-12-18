@@ -14,7 +14,7 @@ from axile.server.account_runtime import account_pb2 as pb
 from axile.server.connection_state import AccountConnectionUnavailable
 from axile.server.error_details import exception_details
 
-PROTOCOL_VERSION = 6
+PROTOCOL_VERSION = 7
 
 
 def encode(value) -> bytes:

@@ -196,6 +196,17 @@ fn execution_result_view(py: Python<'_>, request_json: &str) -> PyResult<Py<PyAn
 }
 
 #[pyfunction]
+fn stage_execution(py: Python<'_>, path: &str, request_json: &str) -> PyResult<Py<PyAny>> {
+    let result = py
+        .detach(|| {
+            let request = business_request("persist_execution_state", request_json)?;
+            crate::execution_ops::stage_execution(path, request)
+        })
+        .map_err(raise)?;
+    json_to_py(py, &result)
+}
+
+#[pyfunction]
 fn execution_notification_context(py: Python<'_>, request_json: &str) -> PyResult<Py<PyAny>> {
     let result = py
         .detach(|| {
@@ -911,6 +922,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(account_target_view, m)?)?;
     m.add_function(wrap_pyfunction!(project_target_view, m)?)?;
     m.add_function(wrap_pyfunction!(execution_notification_context, m)?)?;
+    m.add_function(wrap_pyfunction!(stage_execution, m)?)?;
     m.add_function(wrap_pyfunction!(execution_result_view, m)?)?;
     m.add("NativeError", m.py().get_type::<NativeError>())?;
     Ok(())

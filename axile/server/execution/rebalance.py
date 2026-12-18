@@ -50,6 +50,8 @@ def admission_algorithm(account, request) -> str | None:
             context = context or gm_session_context(to_payload(sessions), now)
             check_gm_operation(now, context=context)
             request.session_json = encode(context)
+    if request.target_weights:
+        return json.loads(request.algorithm_json)["method"]
     if account.algorithm_schedule or account.product_algorithms:
         return None
     return str(account.algorithm.get("method", "SINGLE-MAKER"))
@@ -164,7 +166,12 @@ async def prepare_rebalance(
     account_id = account.id
     trigger_source = request.trigger_source
     snapshot = await get_execution_target_snapshot(execution_id)
-    if snapshot is not None:
+    if request.target_weights:
+        portfolio_id = closed_symbols = None
+        target_mode = "weight"
+        curr_target = dict(request.target_weights)
+        normalized_target = _normalize_rebalance_target(account, curr_target)
+    elif snapshot is not None:
         if (
             snapshot["account_id"] != account_id
             or snapshot["raw_weights"] is None
@@ -189,7 +196,7 @@ async def prepare_rebalance(
     is_supplement_step = bool(
         account.supplement and await native_operation("supplement_has_execution_steps", {"execution_id": execution_id})
     )
-    algorithm, products, algorithm_selection = select_rebalance_algorithm(account)
+    algorithm, products, algorithm_selection = select_rebalance_algorithm(account, request.algorithm_json)
     params = await account_inputs(account, supplement=is_supplement_step)
     if str(account.trade_channel) == "gm" and gm_session is None and trigger_source == "scheduler":
         sessions = GMSessionSettings.from_channel_options(account.channel_options) or GMSessionSettings()

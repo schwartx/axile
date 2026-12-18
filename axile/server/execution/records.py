@@ -30,24 +30,20 @@ def input_facts(trade: StandardInput | dict[str, Any], evidence: Mapping[str, ob
     return sanitized
 
 
-def _freeze(operation: str, row: Receipt, payload: Mapping[str, object], **fields) -> None:
-    request = {"account_id": row.account_id, "execution_id": row.execution_id, "payload": payload, **fields}
-    try:
-        native_operation_sync(operation, request)
-    except _core.NativeError as error:
-        raise ValueError(str(error.args[1]) if len(error.args) > 1 else str(error)) from None
-
-
 def freeze_input(row: Receipt, trade: StandardInput, evidence: Mapping[str, object], assets: dict) -> None:
     """下单前同步提交脱敏输入和账户快照。"""
-    _freeze(
-        "freeze_execution_input",
-        row,
-        input_facts(trade, evidence),
-        input_id=str(uuid4()),
-        created_at=now_str(),
-        before_assets=assets,
-    )
+    request = {
+        "account_id": row.account_id,
+        "execution_id": row.execution_id,
+        "payload": input_facts(trade, evidence),
+        "input_id": str(uuid4()),
+        "created_at": now_str(),
+        "before_assets": assets,
+    }
+    try:
+        native_operation_sync("freeze_execution_input", request)
+    except _core.NativeError as error:
+        raise ValueError(str(error.args[1]) if len(error.args) > 1 else str(error)) from None
 
 
 def _record(account_id, execution_id, result, success, created_at):
@@ -62,15 +58,23 @@ def _record(account_id, execution_id, result, success, created_at):
     }
 
 
-def stage_result(row: Receipt, result: dict[str, object], *, terminated: bool = False) -> None:
-    """先独立保存执行后资产。终止时仅暂存已有的部分结果。"""
-    if terminated:
-        result = {**result, "outcome": "terminated"}
-    else:
-        _freeze("freeze_execution_after_assets", row, result)
-    request = _record(row.account_id, row.execution_id, result, bool(result.get("success")), now_str())
+def stage_termination(row: Receipt, result: dict[str, object]) -> None:
+    """终止只保存已取得的部分事实，撤单反馈在最终事务提交。"""
+    request = _record(row.account_id, row.execution_id, {**result, "outcome": "terminated"}, False, now_str())
     request["stage_only"] = True
     native_operation_sync("persist_execution_state", request)
+
+
+async def finish_staged(row: Receipt, staged):
+    """只提交已暂存的记录身份，不重传交易明细。"""
+    return await _commit(
+        {
+            "account_id": row.account_id,
+            "execution_id": row.execution_id,
+            "staged_id": staged["record_id"],
+            "server_notification": staged["server_notification"],
+        }
+    )
 
 
 async def _commit(request: dict[str, Any]) -> dict[str, Any]:

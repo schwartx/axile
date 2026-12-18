@@ -51,7 +51,7 @@ def test_mixed_today_yesterday_close_before_crossing_zero(direction, sign):
     place = Mock(side_effect=lambda *args, offset_flag, **_: fill(book, next(counter), args, offset_flag))
     owner._place_order_impl = place
     request = StandardInput(channel_type="ctp", account_config=owner.account_config, curr_target={SELL: -sign * 0.2})
-    output = run_plan(e, request)
+    _, symbols = run_plan(e, request)
     assert [c.args[3] for c in place.call_args_list] == [2, 2, 1, 2]
     assert [c.kwargs["offset_flag"] for c in place.call_args_list] == [
         "close_yesterday",
@@ -59,7 +59,7 @@ def test_mixed_today_yesterday_close_before_crossing_zero(direction, sign):
         "close_today",
         "open",
     ]
-    assert output.symbol_results[SELL].success
+    assert symbols[SELL].success
 
 
 async def expire(ctx):
@@ -77,6 +77,6 @@ def test_stale_decision_cannot_send_after_admission_delay(monkeypatch):
     sent = Mock()
     monkeypatch.setattr("axile.executor.planning.resolve_algorithm", lambda *_: expire)
     e._place_order_impl = lambda *_: delayed_send(e, sent)
-    output = run_plan(e, inputs(e, buy=False))
-    assert not output.symbol_results[SELL].success
+    _, symbols = run_plan(e, inputs(e, buy=False))
+    assert not symbols[SELL].success
     sent.assert_not_called()

@@ -107,6 +107,38 @@ fn facts_row(
     )
 }
 
+/// 资产和交易证据独立提交。共用一次解码，后续失败不得回滚前一阶段。
+pub(crate) fn stage_execution(path: &str, mut request: Value) -> Result<Value, AnalysisError> {
+    if !request["raw_result"].is_object() || !request["raw_result"]["success"].is_boolean() {
+        return Err(facts_error("缺少暂存交易结果或成功标识"));
+    }
+    let mut result = request["raw_result"].take();
+    request["payload"] = result;
+    facts::freeze_execution_after_assets(path, &request)?;
+    result = request["payload"].take();
+    let mut notification = request["notification"].take();
+    if notification.is_object() {
+        result["inputs"] = notification["inputs"].take();
+        let assets =
+            std::mem::replace(&mut result["account_assets"], notification["assets"].take());
+        notification["result"] = result;
+        let context = crate::notification_context::build(&notification);
+        result = notification["result"].take();
+        result
+            .as_object_mut()
+            .expect("validated result")
+            .remove("inputs");
+        result["account_assets"] = assets;
+        result["server_notification_context"] = context.unwrap_or_else(|_| json!({}));
+    }
+    let notify = result["server_notification_context"].is_object();
+    request["is_success"] = json!(i64::from(result["success"] == true));
+    request["raw_result"] = result;
+    request["stage_only"] = json!(true);
+    let record = persist_execution_state(path, &request)?;
+    Ok(json!({"record_id": record["id"], "status":record["status"], "server_notification":notify}))
+}
+
 /// 首条执行结果、任务终态、补发结算与待发通知在同一事务提交。
 pub fn persist_execution_state(path: &str, request: &Value) -> Result<Value, AnalysisError> {
     let connection = crate::storage_connection::open_writer(Path::new(path), false)
@@ -116,11 +148,30 @@ pub fn persist_execution_state(path: &str, request: &Value) -> Result<Value, Ana
 }
 
 pub(crate) fn persist_in(connection: &Connection, request: &Value) -> Result<Value, AnalysisError> {
-    let record = persist_execute_record_in(connection, request)?;
+    let record = if let Some(id) = request.get("staged_id") {
+        let id = id.as_i64().ok_or_else(|| facts_error("无效暂存记录"))?;
+        let row = record_row(connection, id)?;
+        if row.get("execution_id") != request.get("execution_id")
+            || row.get("account_id") != request.get("account_id")
+        {
+            return Err(facts_error("暂存结果不属于本次账户执行"));
+        }
+        connection
+            .execute(
+                "UPDATE executerecord SET result_staged=0 WHERE id=?1 AND result_staged=1",
+                [id],
+            )
+            .map_err(sql)?;
+        Value::Object(row)
+    } else {
+        persist_execute_record_in(connection, request)?
+    };
     if request["stage_only"] == true {
         return Ok(record);
     }
-    finalize_staged_result(connection, &record, request)?;
+    if request.get("staged_id").is_none() {
+        finalize_staged_result(connection, &record, request)?;
+    }
     let record = Value::Object(record_row(connection, record["id"].as_i64().unwrap())?);
     if let Some(execution_id) = record["execution_id"].as_str() {
         let status = record["task_status"]
@@ -138,7 +189,7 @@ pub(crate) fn persist_in(connection: &Connection, request: &Value) -> Result<Val
             &json!({
                 "execution_id": execution_id, "account_id": record["account_id"],
                 "status": status, "error": record["display_error"], "finished_at": finished, "now": finished,
-                "server_notification": request["raw_result"]["server_notification_context"].is_object()
+                "server_notification": request["server_notification"] == true || request["raw_result"]["server_notification_context"].is_object()
                     || request["raw_result"]["extra"]["server_notification_context"].is_object(),
             }),
         )?;

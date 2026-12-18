@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 from typing import Annotated, Any, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
@@ -207,11 +208,49 @@ def _accepted_response(account_id: int, result: pb.ExecutionAccepted, *, clear: 
 @router.post("/execute/{account_id}", response_model=None)
 async def execute(account_id: int) -> dict[str, Any]:
     """异步触发立即执行，并返回可用于轮询的执行标识."""
+    return await _submit_rebalance(
+        account_id, pb.ExecuteRequest(execution_id=new_execution_id(), trigger_source="manual")
+    )
+
+
+@dataclass
+class TargetOrder:
+    """本轮完整目标，沿用账户交易规则，不修改绑定组合。"""
+
+    __forbid_unknown__ = True
+    weights: dict[str, float]
+    method: str
+    params: dict[str, Any]
+
+    def validate(self):
+        """拒绝空目标与无效权重。"""
+        if (
+            not self.method.strip()
+            or not self.weights
+            or any(
+                not symbol.strip() or symbol != symbol.strip() or not math.isfinite(value)
+                for symbol, value in self.weights.items()
+            )
+        ):
+            raise ValueError("请指定算法和完整的有限目标权重")
+
+
+@router.post("/execute_target/{account_id}", response_model=None)
+async def execute_target(account_id: int, target: Annotated[TargetOrder, Depends(json_body(TargetOrder))]):
+    """按本次提交的完整目标调仓，未列出的持仓按调仓规则处理。"""
+    request = pb.ExecuteRequest(
+        execution_id=new_execution_id(),
+        trigger_source="manual",
+        target_weights=target.weights,
+        algorithm_json=encode({"method": target.method.strip(), "params": target.params}),
+    )
+    return await _submit_rebalance(account_id, request)
+
+
+async def _submit_rebalance(account_id: int, request: pb.ExecuteRequest) -> dict[str, Any]:
     account = await _get_account_or_404(account_id)
     ensure_account_current(account)
     ensure_trading_account(account)
-
-    request = pb.ExecuteRequest(execution_id=new_execution_id(), trigger_source="manual")
     try:
         async with account_lock(account_id):
             handle = await get_supervisor().get(account_id, for_execution=True)

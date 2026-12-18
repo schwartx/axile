@@ -28,15 +28,17 @@ def _select_algorithm(
     }
 
 
-def select_rebalance_algorithm(account: AccountContext):
+def select_rebalance_algorithm(account: AccountContext, override: bytes):
     """按同一个时刻选择账户与品种算法，保留选择依据，不复制或改动账户。"""
     selected_at = clock_now(tz=SCHEDULER_TIMEZONE)
-    algorithm, period = _select_algorithm(account.algorithm, account.algorithm_schedule, selected_at)
     selection: dict[str, object] = {
         "selected_at": selected_at.isoformat(),
         "timezone": str(SCHEDULER_TIMEZONE),
-        **period,
     }
+    if override:
+        return json.loads(override), {}, {**selection, "start": None, "end": None}
+    algorithm, period = _select_algorithm(account.algorithm, account.algorithm_schedule, selected_at)
+    selection.update(period)
     products = {}
     product_selection = {}
     for key, profile in account.product_algorithms.items():

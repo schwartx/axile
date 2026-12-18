@@ -78,6 +78,8 @@ message ExecuteRequest {
   string trigger_source = 2;
   optional string supplement_step_id = 3;
   bytes session_json = 4;
+  map<string, double> target_weights = 5;
+  bytes algorithm_json = 6;
 }
 message ClearPositionsRequest {
   string execution_id = 1;

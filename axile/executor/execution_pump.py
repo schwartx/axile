@@ -19,10 +19,10 @@ from axile.executor.market_data_validation import MarketDataUnavailableError
 from axile.executor.models.execution_result import TargetSizingDecision
 from axile.executor.order_cancellation import CancelNotAllowedError
 from axile.executor.pricing import ConvertedPricing
-from axile.executor.quota import AccountControlBlockedError, Quota, account_control_scope, control_command
+from axile.executor.quota import AccountControlBlockedError, account_control_scope, control_command
 from axile.executor.termination import ExecutionTerminated
 from axile.server._native import _trading
-from axile.server._native._trading import PriceData, StandardOutput
+from axile.server._native._trading import PriceData
 
 type Failure = tuple[str, str, bool, float | None]
 
@@ -324,9 +324,11 @@ class ExecutionPump:
         if not self.delta:
             self.control.wake()
 
-    def run(self, *, deadline, persist, parallel=1) -> StandardOutput:
-        """用同一额度会话启动账本并运行策略，独立执行时创建临时会话。"""
-        self.control = self.owner.get_control_session() or Quota.standalone(self.owner, self.execution_id, self.clock)
+    def run(self, *, deadline, persist, parallel=1) -> None:
+        """驱动已绑定的账本，仿真与托管执行分别消费结算事实。"""
+        self.control = self.owner.get_control_session()
+        if self.control is None:
+            raise RuntimeError("交易执行必须绑定账户额度会话")
         with account_control_scope(self.owner, self.control):
             self.book.start_engine(
                 self.execution_id,
@@ -342,17 +344,6 @@ class ExecutionPump:
                 # 保留撤单证据，释放已退出的策略任务和行情引用。
                 traceback.clear_frames(exc.__traceback__)
                 raise
-
-        return self.book.finish_execution(
-            self.execution_id,
-            self.owner.channel_type,
-            self.clock.monotonic() if self.delta else self.owner.controller.elapsed_seconds(),
-            self.strategies,
-            self.reference_quotes,
-            self.snapshot,
-            None if self.delta else self.request,
-            self.owner.get_account_assets if self.delta else None,
-        )
 
     async def _dispatch(self) -> None:
         """消费账本命令和完成通知，直至账本完成执行。"""

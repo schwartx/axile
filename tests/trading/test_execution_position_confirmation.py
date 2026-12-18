@@ -62,12 +62,12 @@ def test_recovered_late_fill_blocks_until_account_position_catches_up(native_dat
     replacement = channel([assets(sell=900)] * 2)
     request = inputs(replacement, buy=False)
     request = copy_data(request, update={"pending_order_terminals": pending(native_database)})
-    assert run_plan(replacement, request).status == "BLOCKED"
+    assert run_plan(replacement, request)[0] == "BLOCKED"
     terminal = copy_data(late, update={"filled_volume": 0, "status": OrderStatus.CANCELED})
     replacement = channel([assets(sell=900)] * 2, "recovery")
     replacement.account_orders.apply(terminal, queried=True)
     replacement._reconcile_terminal_order_impl = lambda *_: terminal
-    assert run_plan(replacement, request).status == "BLOCKED"
+    assert run_plan(replacement, request)[0] == "BLOCKED"
 
     positions = pending(native_database, "pending_positions")
     assert positions == {SELL: 500}
@@ -75,11 +75,22 @@ def test_recovered_late_fill_blocks_until_account_position_catches_up(native_dat
     request = inputs(caught_up, buy=False)
     # 前次逐笔加减比柜台观测多一个浮点尾差，不能把它写回本轮起点。
     request = copy_data(request, update={"pending_positions": {SELL: positions[SELL] + 1e-13}})
-    confirmed = run_plan(caught_up, request)
-    assert confirmed.status == "NOOP"
-    assert confirmed.symbol_results[SELL].final_volume == 500
+    status, symbols = run_plan(caught_up, request)
+    assert status == "NOOP"
+    assert symbols[SELL].final_volume == 500
     persist_terminal(
-        native_database, "confirmed", to_payload(confirmed, mode="json"), created_at="2026-11-21T10:00:00+08:00"
+        native_database,
+        "confirmed",
+        to_payload(
+            {
+                "status": status,
+                "symbol_results": symbols,
+                "account_assets": symbols[SELL].account_assets,
+                "channel_type": caught_up.channel_type,
+            },
+            mode="json",
+        ),
+        created_at="2026-11-21T10:00:00+08:00",
     )
     assert pending(native_database, "pending_positions") == {}
 
@@ -104,9 +115,9 @@ def test_trade_fill_survives_zero_fill_order_snapshot(native_database, trade_fir
     e = retained_execution(monkeypatch, "trade", sell_order())
     strategy = partial(conflicting_fills, book=e.account_orders, trade_first=trade_first)
     monkeypatch.setattr("axile.executor.planning.resolve_algorithm", lambda *_: strategy)
-    output = run_plan(e, inputs(e, buy=False))
+    _, symbols = run_plan(e, inputs(e, buy=False))
     assert pending(native_database)[0]["orders"][0]["filled_volume"] == 40
-    result = output.symbol_results[SELL]
+    result = symbols[SELL]
     assert result.orders[0].filled_volume == 0
     assert result.expected_volume == 860
     assert result.position_confirmed is False
@@ -126,7 +137,7 @@ def test_timeout_cancels_known_order_and_blocks_next_submission(native_database,
     monkeypatch.setattr("axile.executor.planning.resolve_algorithm", lambda *_: replace_soon)
     if write_fails:
         monkeypatch.setattr("axile.executor.order_recovery.save_recovery", lambda **_: False)
-    result = run_plan(e, inputs(e, buy=False)).symbol_results[SELL]
+    result = run_plan(e, inputs(e, buy=False))[1][SELL]
     e.cancel_order.assert_called_once_with(SELL, SELL, _reservation=ANY)
     e._place_order_impl.assert_called_once()
     assert not result.success
@@ -160,7 +171,7 @@ def test_cancel_cannot_release_replacement_until_unique_trades_match(monkeypatch
 
     strategy = partial(replace_after_fill, book=book, second=second)
     monkeypatch.setattr("axile.executor.planning.resolve_algorithm", lambda *_: strategy)
-    result = run_plan(e, inputs(e, buy=False)).symbol_results[SELL]
+    result = run_plan(e, inputs(e, buy=False))[1][SELL]
     assert [order.volume for order in result.orders] == [400, 360]
     assert len(result.trades) == 2
     assert result.expected_volume == 860

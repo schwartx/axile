@@ -9,10 +9,11 @@ from axile.common.serialization import copy_data, to_payload
 from axile.common.trade_channel import TradeChannel
 from axile.executor.constants.order_status import OrderStatus
 from axile.executor.constants.trading import PositionDirection
-from axile.executor.execution import execute
+from axile.executor.execution_pump import ExecutionPump
 from axile.executor.models.execution_result import ExecutionStatus
 from axile.executor.order_submission_context import validate_order_submission
 from axile.executor.quota import Quota
+from axile.executor.termination import ExecutionTerminationController
 from axile.server._native._trading import LedgerCommandError, Order, StandardInput, Trade
 from tests.conftest import native_store_call
 from tests.support._business_facts_test_support import rows
@@ -67,8 +68,23 @@ def channel(snapshots, execution_id=None):
     return owner
 
 
-def run_plan(owner, request):
-    return execute(owner, request, clock=owner.clock, virtual=owner.clock is not None)
+def run_plan(owner, request, clock=None):
+    clock = clock or owner.clock
+    owner.controller = owner.controller or ExecutionTerminationController()
+    owner.controller.start(request.execution_timeout)
+    snapshot = owner.initial_account_assets(request)
+    pump = ExecutionPump(owner, request, snapshot=snapshot, clock=clock, virtual=clock is not None)
+    owner.set_control_session(Quota.standalone(owner, pump.execution_id, pump.clock))
+    try:
+        pump.run(
+            deadline=owner.controller.deadline,
+            parallel=owner._max_parallel_symbol_workers(),
+            persist=owner.execution_context.get("account_id") is not None,
+        )
+        return pump.book.execution_symbols(pump.execution_id, pump.strategies, pump.snapshot, request)
+    finally:
+        owner._release_execution()
+        owner.ledger.end_execution()
 
 
 def inputs(e, buy=True):
@@ -131,10 +147,10 @@ def test_unsettled_reduction_blocks_opening(monkeypatch, fault):
     order = sell_order(400, OrderStatus.FILLED)
     place = Mock(side_effect=lambda *_: execute_fill(e, order, "CLOSE", fault))
     e._place_order_impl = place
-    output = execute(e, inputs(e), clock=ClockStub(), virtual=True)
+    _, symbols = run_plan(e, inputs(e), ClockStub())
     place.assert_called_once()
-    assert output.symbol_results[SELL].status != ExecutionStatus.SUCCEEDED
-    assert output.symbol_results[BUY].status == ExecutionStatus.BLOCKED
+    assert symbols[SELL].status != ExecutionStatus.SUCCEEDED
+    assert symbols[BUY].status == ExecutionStatus.BLOCKED
 
 
 def test_missing_reduction_quote_blocks_opening():
@@ -142,10 +158,10 @@ def test_missing_reduction_quote_blocks_opening():
     e = channel([assets(sell=900)])
     quotes = e.get_market_data([BUY])
     e.get_market_data = Mock(return_value=quotes)
-    output = execute(e, inputs(e), clock=ClockStub(), virtual=True)
-    assert output.symbol_results[BUY].reason_code == "COMMON.POSITION.UNCONFIRMED"
-    assert output.symbol_results[SELL].reason_code == "COMMON.SIZING.MISSING_MARKET_DATA"
-    assert output.symbol_results[BUY].status == ExecutionStatus.BLOCKED
+    _, symbols = run_plan(e, inputs(e), ClockStub())
+    assert symbols[BUY].reason_code == "COMMON.POSITION.UNCONFIRMED"
+    assert symbols[SELL].reason_code == "COMMON.SIZING.MISSING_MARKET_DATA"
+    assert symbols[BUY].status == ExecutionStatus.BLOCKED
 
 
 def test_reverse_closes_before_replanning_with_new_equity(native_database, monkeypatch):
@@ -163,9 +179,9 @@ def test_reverse_closes_before_replanning_with_new_equity(native_database, monke
     place = Mock(side_effect=lambda *_: execute_fill(e, *next(orders)))
     e._place_order_impl = place
     request = StandardInput(channel_type="ctp", account_config=e.account_config, curr_target={SELL: -0.3})
-    output = execute(e, request)
+    _, symbols = run_plan(e, request)
     assert [call.args[3] for call in place.call_args_list] == [5, 6]
-    assert output.symbol_results[SELL].success
+    assert symbols[SELL].success
     pending = native_store_call(native_database, "execution_read", {"op": "pending_recovery", "account_id": 1})
     assert pending["pending_positions"] == {SELL: -6}
     assert not rows(native_database, "execution_event")

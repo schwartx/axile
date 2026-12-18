@@ -9,13 +9,14 @@ from functools import partial
 from loguru import logger
 
 from axile.channels.gm_sessions import GMSessionSettings
+from axile.common.order_param_model import OrderParamModel
 from axile.common.serialization import from_payload, to_payload
 from axile.domain.execution import ExecutionKind, ExecutionTerminateMode
 from axile.domain.execution import ExecutionTaskStatus as Status
 from axile.executor.algorithms.exceptions import execution_error_message
-from axile.executor.execution import execute
-from axile.executor.feishu_notifications import notify_execution
-from axile.executor.session_closed import session_closed_scope
+from axile.executor.execution_pump import ExecutionPump
+from axile.executor.feishu_notifications import notification_fields
+from axile.executor.request import clear_input
 from axile.executor.termination import (
     ExecutionTerminated,
     ExecutionTerminationController,
@@ -28,6 +29,7 @@ from axile.server.account_runtime.runtime import AccountRuntime, bounded
 from axile.server.account_runtime.transport import Busy
 from axile.server.channel_capabilities import missing_packages
 from axile.server.connection_state import AccountConnectionUnavailable
+from axile.server.core import db
 from axile.server.core.log_config import execution_log_context
 from axile.server.db.models import now_str
 from axile.server.error_details import exception_details
@@ -70,10 +72,9 @@ async def recover_executions_on_startup():
     from pathlib import Path
 
     from axile.server.account_runtime.process import _exclusive
-    from axile.server.core.db import database_path
 
     for key in {row.account_id for row in await receipts.open_receipts()}:
-        with _exclusive(Path(database_path()).resolve(), key):
+        with _exclusive(Path(db.database_path()).resolve(), key):
             await recover_interrupted(key)
 
 
@@ -171,6 +172,9 @@ async def accept(runtime: AccountRuntime, request):
             if queued and queued.kind == clear and kind != clear:
                 return pb.ExecutionAccepted(outcome=pb.ExecutionAccepted.BUSY)
             merge = queued is not None and queued.kind == kind
+            # 显式目标不能被合并到另一份目标，也不能吞掉排队的组合调仓。
+            if merge and kind != clear and (request.target_weights or waiting.target_weights):
+                return pb.ExecutionAccepted(outcome=pb.ExecutionAccepted.BUSY)
             try:
                 if await _save_acceptance(runtime, request, queued, merge):
                     break
@@ -261,39 +265,80 @@ def _end_execution(runtime, executor):
             executor.ledger.end_execution()
 
 
+def _clear_request(executor, options):
+    executor.initial_account_assets()
+    current, previous = executor.ledger.clear_targets(
+        executor.order_param_model in (OrderParamModel.OFFSET, OrderParamModel.POSITION_SIDE)
+    )
+    return clear_input(executor.channel_type, executor.account_config, current, previous, options)
+
+
+def _run_engine(executor, standard, initial, row, notification):
+    """只在账户受理并冻结输入后进入，交易线程返回暂存回执。"""
+    ledger = executor.ledger
+    controller = executor.controller
+    notify = partial(notification_fields, executor, standard, notification) if standard.server_notification else None
+    closed = not executor._check_trading_time()
+    if not closed:
+        if not standard.account_config:
+            raise ValueError("账户配置不能为空")
+        executor.handle_termination_checkpoint()
+        executor.report_progress("planning")
+        ledger.initial_execution(row.execution_id, standard.require_portfolio_positions)
+        pump = ExecutionPump(executor, standard, snapshot=initial)
+        pump.run(deadline=controller.deadline, parallel=executor._max_parallel_symbol_workers(), persist=True)
+        executor.report_progress("settling")
+    request = {
+        "database": str(db.database_path()),
+        "account_id": row.account_id,
+        "execution_id": row.execution_id,
+        "created_at": now_str(),
+        "raw_result": {
+            "execution_kind": row.kind.value,
+            "channel_type": executor.channel_type,
+            "execution_time": controller.elapsed_seconds(),
+            "memory": {},
+        },
+    }
+    if closed:
+        return ledger.stage_closed(standard, request, notify)
+    return ledger.stage_execution(
+        row.execution_id, request, standard, pump.strategies, pump.reference_quotes, pump.snapshot, notify
+    )
+
+
 def _trade_sync(runtime, row: receipts.Receipt, account, algorithm, trade, evidence, notification):
     execution_id = row.execution_id
     clear = row.kind == ExecutionKind.CLEAR_POSITIONS
     executor = trading_executor(runtime, account, execution_id, trigger_source=row.trigger_source, algorithm=algorithm)
     runtime.state.report(execution_id, "snapshot")
-
-    def freeze(standard, initial):
-        assets = to_payload(initial, mode="json")
-        symbols = tuple(row["symbol"] for row in assets["positions"]) if clear else tuple(standard.curr_target)
-        begin_replay_execution(runtime, execution_id, symbols)
-        records.freeze_input(row, standard, evidence, assets)
-
     reason = "failed"
     try:
-        if clear:
-            output = executor.empty_positions(freeze=freeze, **trade)
-        else:
-            output = execute(executor, trade, freeze=freeze)
-        if output.inputs is not None and output.inputs.server_notification:
-            output = notify_execution(executor, output, notification)
-        result = to_payload(output, mode="json", exclude={"inputs"})
-        reason = str(output.status)
-        if session_closed_scope(result) != "all":
-            runtime.state.report(execution_id, "settling")
-        records.stage_result(row, result)
-        return result, None if output.success else output.get_error_message() or "执行未成功完成"
+        standard = executor._normalize_standard_input(_clear_request(executor, trade) if clear else trade)
+        executor._ensure_connection()
+        executor.controller.start(standard.execution_timeout)
+        executor._prepare_instrument_catalog(standard)
+        standard = executor._normalize_connected_standard_input(standard)
+        initial = executor.initial_account_assets(standard)
+        assets = to_payload(initial, mode="json")
+        symbols = (
+            tuple(position["symbol"] for position in assets["positions"]) if clear else tuple(standard.curr_target)
+        )
+        begin_replay_execution(runtime, execution_id, symbols)
+        records.freeze_input(row, standard, evidence, assets)
+        staged = _run_engine(executor, standard, initial, row, notification)
+        reason = staged["status"]
+        return staged
     except ExecutionTerminated as exc:
         reason = "terminated"
         if exc.raw_result is not None:
-            records.stage_result(row, exc.raw_result, terminated=True)
+            records.stage_termination(row, exc.raw_result)
         raise
     finally:
-        end_replay_execution(runtime, reason)
+        try:
+            executor._release_execution()
+        finally:
+            end_replay_execution(runtime, reason)
 
 
 async def _record_failure(runtime, key, trade, evidence, action, exc):
@@ -367,7 +412,7 @@ async def _run(runtime, request):
                         timeout = trade.execution_timeout
                         algorithm = (
                             "按品种"
-                            if account.product_algorithms
+                            if account.product_algorithms and not request.target_weights
                             else str(trade.algorithm.get("method", "SINGLE-MAKER"))
                         )
                     notification = await load_notification_snapshot(account, evidence.get("last_target"))
@@ -375,13 +420,8 @@ async def _run(runtime, request):
                     if snapshot:
                         await append_target_weight_snapshot(**snapshot)
                     closed = None if clear else await rebalance.closed_session_result(account, trade)
-                    raw_input = asset_id = None
-                    if closed is not None:
-                        result, asset_id = closed
-                        raw_input = records.input_facts(trade, evidence)
-                        error = None
-                    else:
-                        result, error = await bounded(
+                    if closed is None:
+                        staged = await bounded(
                             _trade_sync,
                             runtime,
                             row,
@@ -402,10 +442,18 @@ async def _run(runtime, request):
                     current = await receipts.receipt(key) or row
                     await records.finish_termination(current, termination, account=account)
                     return
-                result["execution_kind"] = row.kind.value
-                record = await records.finish(
-                    row.account_id, key, result, error=error, raw_input=raw_input, asset_snapshot_id=asset_id
-                )
+                if closed is None:
+                    record = await records.finish_staged(row, staged)
+                else:
+                    result, asset_id = closed
+                    result["execution_kind"] = row.kind.value
+                    record = await records.finish(
+                        row.account_id,
+                        key,
+                        result,
+                        raw_input=records.input_facts(trade, evidence),
+                        asset_snapshot_id=asset_id,
+                    )
                 logger.info("{}完成 record_id={} success={}", action, record["record_id"], record["is_success"])
     except CancelledBeforeStart:
         return

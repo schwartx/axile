@@ -675,38 +675,65 @@ impl PyLedger {
     fn engine_deadline(&self, run: &str) -> PyResult<Option<f64>> {
         self.0.engine_deadline(run).map_err(error)
     }
-    #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature=(run, channel_type, elapsed, strategies, references, assets=None, inputs=None, simulation_assets=None))]
-    fn finish_execution(
+    #[pyo3(signature=(run, strategies, assets, inputs=None))]
+    fn execution_symbols(
         slf: &Bound<'_, Self>,
         run: &str,
-        channel_type: String,
-        elapsed: f64,
         strategies: &Bound<'_, PyDict>,
-        references: &Bound<'_, PyDict>,
-        assets: Option<Py<PyAssets>>,
+        assets: &Bound<'_, PyAny>,
         inputs: Option<Py<super::request::PyInput>>,
-        simulation_assets: Option<&Bound<'_, PyAny>>,
-    ) -> PyResult<super::output::PyOutput> {
+    ) -> PyResult<(&'static str, Py<PyDict>)> {
         let summary = slf.borrow().0.engine_results(run).map_err(error)?;
-        // 先归还账本，再进入虚拟交易所、渠道扩展和公共模型。
-        let assets = if let Some(read) = simulation_assets {
+        let status = summary.status;
+        let assets: Py<PyAssets> = if assets.is_callable() {
             if let Some(issue) = summary.refresh_error.as_deref().filter(|s| !s.is_empty()) {
                 return Err(PyRuntimeError::new_err(issue.to_owned()));
             }
-            read.call0()?.extract()?
+            assets.call0()?.extract()?
         } else {
-            assets.ok_or_else(|| PyValueError::new_err("缺少执行资产快照"))?
+            assets.extract()?
         };
-        super::output::PyOutput::from_execution(
-            summary,
-            channel_type,
-            elapsed,
-            strategies,
-            references,
-            assets,
-            inputs,
-        )
+        Ok((
+            status,
+            super::output::symbols(
+                summary,
+                strategies,
+                &mut Default::default(),
+                inputs.as_ref(),
+                Some(&assets),
+            )?,
+        ))
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn stage_execution(
+        slf: &Bound<'_, Self>,
+        run: &str,
+        request: &Bound<'_, PyDict>,
+        inputs: Py<super::request::PyInput>,
+        strategies: &Bound<'_, PyDict>,
+        references: &Bound<'_, PyDict>,
+        assets: Py<PyAssets>,
+        notification: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Py<PyAny>> {
+        let summary = slf.borrow().0.engine_results(run).map_err(error)?;
+        let head = request.as_any().get_item("raw_result")?;
+        head.set_item("status", summary.status)?;
+        head.set_item("error", &summary.error)?;
+        head.set_item("reason_code", &summary.reason_code)?;
+        head.set_item("outcome_reason", &summary.outcome_reason)?;
+        if summary.empty_clear && assets.get().empty() {
+            head.get_item("memory")?
+                .set_item("message", "当前账户无持仓，无需清仓")?;
+        }
+        let assets = if summary.unavailable {
+            Py::new(slf.py(), PyAssets::unavailable(slf.py())?)?
+        } else {
+            assets
+        };
+        let mut quotes = references.extract()?;
+        let results =
+            super::output::symbols(summary, strategies, &mut quotes, Some(&inputs), None)?;
+        super::output::stage(request, assets, results, quotes, notification)
     }
     fn strategy_position(&self, run: &str, leg: u64) -> PyResult<PyProgress> {
         self.0
@@ -1192,19 +1219,19 @@ impl PyLedger {
     fn needs_recovery(&self) -> bool {
         self.0.needs_recovery()
     }
-    fn closed_output(
+    fn stage_closed(
         slf: &Bound<'_, Self>,
         input: Py<super::request::PyInput>,
-        channel_type: String,
-        elapsed: f64,
-    ) -> PyResult<super::output::PyOutput> {
+        request: &Bound<'_, PyDict>,
+        notification: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Py<PyAny>> {
         let (orders, positions) = input.get().recovery_flags();
         let closed = slf
             .borrow()
             .0
             .closed_session(orders, positions)
             .map_err(error)?;
-        super::output::PyOutput::closed(slf.py(), closed, input, channel_type, elapsed)
+        super::output::stage_closed(slf.py(), closed, request, notification)
     }
     // A portfolio preview is one read of the resident ledger. It cannot start or alter a plan.
     fn preview_weights<'py>(

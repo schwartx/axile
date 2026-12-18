@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from copy import deepcopy
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal, NamedTuple
@@ -17,16 +18,16 @@ from axile.common.default_account_notification import (
     build_signal_feishu_context_card,
 )
 from axile.common.feishu import push_feishu_card
-from axile.common.serialization import provided_fields
+from axile.common.serialization import provided_fields, to_payload
 from axile.executor.algorithms.utils import clock_now
 from axile.executor.constants.trading import OrderDirection, OrderType
 from axile.executor.feishu_notifications import (
     LoggerLike,
-    build_execute_results_feishu_card,
+    notification_fields,
 )
 from axile.executor.models.execution_result import AlgorithmResult, ExecutionStatus
 from axile.server._native import _core
-from axile.server._native._trading import AccountAssets, Order, StandardInput, StandardOutput, Trade
+from axile.server._native._trading import AccountAssets, Order, StandardInput, Trade
 from axile.server.account_assets import query_account_assets
 from axile.server.api.inputs import json_body
 from axile.server.api.routes.account_support import _get_account_or_404
@@ -227,23 +228,39 @@ async def _load_sample_target_weights(account: AccountContext) -> dict[str, floa
     return dict(weights or {})
 
 
-async def _build_sample_output(
+async def _sample_card(
+    source: _TestNotificationSource,
     account: AccountContext,
     assets: AccountAssets,
-) -> StandardOutput:
+) -> dict[str, object]:
     """用真实资产叠加样例成交，构造接近真实执行版面的输出。"""
     legs = _sample_legs(assets)
     target_weights = await _load_sample_target_weights(account)
     curr_target = target_weights or _leg_target_weights(legs, assets)
     algorithm = str(account.algorithm.get("method", "Unknown")) if isinstance(account.algorithm, dict) else "Unknown"
-    return StandardOutput(
-        account_assets=assets,
-        inputs=_test_input(account, curr_target=curr_target, last_target=_holding_weights(assets)),
-        symbol_results=_sample_symbol_results(legs, algorithm),
-        status=ExecutionStatus.SUCCEEDED,
-        channel_type=account.trade_channel,
-        execution_time=1.0,
-    )
+    standard = _test_input(account, curr_target=curr_target, last_target=_holding_weights(assets))
+    symbols = _sample_symbol_results(legs, algorithm)
+    rows = {key: {"orders": value.orders, "trades": value.trades} for key, value in symbols.items()}
+    fields = notification_fields(source, standard, None, assets, rows)
+    fields["result"] = {
+        "inputs": fields.pop("inputs"),
+        "account_assets": fields.pop("assets"),
+        "symbol_results": to_payload(
+            symbols,
+            mode="json",
+            exclude={"__all__": {"memory": True, "orders": {"__all__": {"raw"}}, "trades": {"__all__": {"raw"}}}},
+        ),
+        "status": "SUCCEEDED",
+        "success": True,
+        "outcome": "completed",
+        "channel_type": account.trade_channel,
+        "execution_time": 1.0,
+    }
+    context = _core.execution_notification_context(json.dumps(fields, ensure_ascii=False))
+    return {
+        "type": "template",
+        "data": {"template_id": "AAqRUQhyOM90g", "template_variable": context["default_feishu_variables"]},
+    }
 
 
 async def _build_test_card(
@@ -287,8 +304,7 @@ async def _build_test_card(
     finally:
         clear_account_asset_refresh(account_id)
 
-    output = await _build_sample_output(account, assets)
-    return build_execute_results_feishu_card(source, output)
+    return await _sample_card(source, account, assets)
 
 
 @router.post("/{account_id}/feishu/test", response_model=None)

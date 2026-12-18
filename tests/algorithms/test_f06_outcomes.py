@@ -14,7 +14,7 @@ def test_algorithm_does_not_trade_when_start_snapshot_is_unknown(source):
     assets = AccountAssets(available_cash=1, total_asset=1, market_value=0, positions=[], source=source)
     e = channel([assets])
     e.get_market_data = Mock()
-    result = run_plan(e, inputs(e, buy=False))
-    assert result.status == ExecutionStatus.FAILED
+    status, symbols = run_plan(e, inputs(e, buy=False))
+    assert status == ExecutionStatus.FAILED
     e.get_market_data.assert_not_called()
-    assert not result.symbol_results["rb2610"].orders
+    assert not symbols["rb2610"].orders
