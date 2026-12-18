@@ -68,41 +68,4 @@ Rust 业务入口拥有连接和事务，内部辅助函数接收同一个 `&Con
 
 异步调用被取消后，桥接层会等待原生线程结束，再传播取消，调用方的锁也须保留到这一步。取消、回执丢失或调用进程退出都不能证明事务已回滚；恢复依据数据库已提交状态和本次操作身份，不能仅因缺少回执而重发。
 
-## 迁移与维护
-
-Rust 的迁移引擎负责空库直建最终 `0034`、已发布 `0033` 到 `0034` 的转换，以及符合条件时回退到 `0033`。`0001`—`0032` 在数据库变更前拒绝，提示先用 Axile `v0.23.1` 升至 `0033`。无版本的非空库、未知版本及开发期中间结构也拒绝转换。Axon 将私有规则作为数据一次传入，Rust 在同一事务中完成公共迁移和私有 `axon_0001` 迁移，全部成功后提交。继续使用 `alembic_version`、`axon_alembic_version`，不调用 Python Alembic 回调；`ANALYSIS_FACT_SCHEMA=40` 是分析事实版本，不是迁移修订号。`current` 和 `check` 只读，数据库不存在时保持不存在。降级保留证据可表示性和字段恢复冲突检查，不能为完成降级丢弃证据。
-迁移验收以真实标签 `v0.23.1` 生成的 `0033` 数据库为起点，验证升级、降级、重复升级和失败回滚；开发期 `0034`—`0039` 不作为兼容基线，新版 `0034` 还需核对最终结构。
-
-最终 0034 将账户主键改为 SQLite `AUTOINCREMENT`，新编号也避开旧库残留的账户编号；降级到 0033 恢复原主键规则。执行摘要从冻结事实按需计算，通知捕获保存当时的完整正文。绩效缓存从业务事实重算，线上读取只接受最终五表格式。
-
-跨入 0034 自动保存包含已提交 WAL 数据的一致备份。业务转换和公共/私有版本写入原子提交；失败回滚原库，成功降级重新生成 0033 业务文档，无法无损承接的待完成事实会阻止降级。操作边界和备份恢复见[升级与回退](../performance/business-facts.md#升级与回退)。
-
-测试 oracle、SQLite 夹具以及历史 Alembic/SQLAlchemy 对照留在开发测试侧，不进入生产存储路径。原生初始化与只读迁移检查见 `tests/contracts/test_native_storage_runtime.py`，桥接取消和真实事务契约分别见 `tests/contracts/test_native_store_bridge.py`、`tests/storage/test_native_storage_transactions.py`。维护目标是 Python 更薄、存储边界统一、行为容易核对；总行数可以随 Rust 实现和必要验证增加。
-
-入口代码见 [`native_store.py`](../../axile/server/native_store.py)、[`python.rs`](../../rust/storage/src/python.rs) 和 [`migrations.rs`](../../rust/storage/src/migrations.rs)。结构化事实的表结构与证据语义见[执行业务事实的结构化存储](../performance/business-facts.md)。
-
-## Crate 命名与拆分评估
-
-Rust 实现在 `rust/storage/`，Cargo 包名为 `axile-storage`。Python 导入入口仍是
-`axile.server._native._core`；构建脚本仍使用 `scripts/build_native_analysis.py`。
-crate 同时承担 SQLite 业务存储和分析，`analysis` 不再适合作为整个 crate 的名字。
-Rust 工具链固定为 1.99.1，由 Axile、Axon 各自根目录的 `rust-toolchain.toml` 声明。质量检查和发布工作流使用同一版本，不维护最低版本验证。
-
-当前保留单 crate。按现有源码依赖，拆分边界如下：
-
-| 候选 | 当前依赖与调用方 | 结论 |
-| --- | --- | --- |
-| `replay.rs` | 只依赖标准库和 `serde::Serialize`；`performance.rs` 消费账本，`fact_observation.rs` 构造 `Observation` | 可直接提取纯计算 crate；现有 14 个单元测试可随迁 |
-| `performance.rs` | 依赖 SQLite、事实扫描与完整性校验、数据库日历 | 不能直接作为纯计算 crate 提取；需先分离数据库读取和计算 |
-| `costs.rs` | SQL 聚合、成交事实类型、快照时间、迁移兼容逻辑和发布范围读取 | 暂留存储层；整体移入计算 crate 会反向引入存储依赖 |
-| `publication.rs` 与 `native_publication/` | 读取一致性快照、流式结果暂存、版本校验及原子发布 | 作为一个存储流程保留，避免跨 crate 分散事务职责 |
-| `python.rs` | 直接调用多个存储领域入口 | 技术上可独立绑定 crate，但目前会扩大存储 API 的公开面，收益不足 |
-
-若出现独立计算调用方，第一步仅提取 `replay.rs` 到 `axile-analytics`，依赖方向为
-`axile-storage -> axile-analytics -> serde`。账本的 `Observation`、`ReplayClose`、
-`ReplayLedger` 和引擎版本由计算 crate 持有，事实读取器继续留在存储层构造输入。
-先保持现有输入语义，不增加通用数据源接口或额外 DTO 转换。验收包括随迁账本测试、
-收益分析回归和发布集成测试。
-
-当前账本只有一个生产计算消费模块，也没有独立发布需求；因此本次只改名，
-不增加第二个 crate。这是一份源码依赖评估，尚未通过试拆编译验证。
+迁移目标及兼容检查见 [Rust 迁移入口](../../rust/storage/src/migrations.rs)，备份与恢复见[升级与回退](../performance/business-facts.md#升级与回退)。
