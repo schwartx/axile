@@ -8,11 +8,11 @@ from copy import deepcopy
 from datetime import UTC, datetime
 from threading import Event, RLock
 from typing import Any
+from uuid import uuid4
 
 from loguru import logger
 
 from axile.executor import order_recovery
-from axile.executor.account_activity import ActivityAdapter
 from axile.executor.algorithms.utils.clock import clock_now_iso
 from axile.server._native._trading import AccountAssets, Order, Trade
 
@@ -51,11 +51,25 @@ class LedgerAdapter:
         self.ledger = AccountLedger(clock_now_iso(tz=UTC))
         self.control_lock = RLock()
         self.control_signals: dict[int, Event] = {}
-        self.activity = ActivityAdapter(self.ledger)
         self._wake_execution = wake_execution
         self.on_change: Callable[[], None] | None = None
         self.on_reconciled: Callable[[Order], None] | None = None
         self.on_order_snapshot: Callable[[list[Order]], None] | None = None
+
+    def record_failure(
+        self,
+        operation: str,
+        symbol: str,
+        order_id: str | None,
+        message: str,
+        *,
+        event_id: str | None = None,
+        outcome: str = "unknown",
+    ) -> None:
+        """保存渠道操作失败的审计信息。"""
+        self.ledger.record_failure(
+            (event_id or uuid4().hex, operation, outcome, symbol, order_id, message, clock_now_iso(tz=UTC))
+        )
 
     @contextmanager
     def sending(self, symbol: str, reservation: int | None) -> Iterator[None]:

@@ -561,7 +561,7 @@ class CTPExecutor(CatalogExecutionMixin, Broker, CallbackClient):
             self._control_request_result(rid, "broker_rejected", {"error_id": detail[0], "error_msg": detail[1]})
             link = getattr(self, "_control_request_links", {}).get(rid)
             if link is not None:
-                self.account_orders.activity.record_failure(
+                self.account_orders.record_failure(
                     "cancel_order",
                     str(getattr(row, "InstrumentID", "")),
                     link[4],

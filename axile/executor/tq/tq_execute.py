@@ -680,7 +680,7 @@ class TQExecutor(CatalogExecutionMixin, Broker):
         elif kind == "notification":
             message = str(row.get("content") or "")
             if "撤单" in message and any(word in message for word in ("失败", "拒绝")):
-                self.account_orders.activity.record_failure(
+                self.account_orders.record_failure(
                     "cancel_order",
                     str(row.get("instrument_id") or ""),
                     str(row["order_id"]) if row.get("order_id") else None,

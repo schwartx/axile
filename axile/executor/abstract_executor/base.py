@@ -417,7 +417,7 @@ class Executor:
                         reservation,
                         getattr(exc, "return_code", None) is not None or getattr(exc, "order_rejected", False),
                     )
-                self.account_orders.activity.record_failure(
+                self.account_orders.record_failure(
                     "place_order",
                     normalized_symbol,
                     None,
@@ -656,7 +656,7 @@ class Executor:
         except Exception as exc:
             rejected = getattr(exc, "cancel_rejected", False)
             outcome = "blocked" if isinstance(exc, CancelNotAllowedError) else "unknown"
-            self.account_orders.activity.record_failure(
+            self.account_orders.record_failure(
                 "cancel_order",
                 normalized_symbol,
                 order_id,
@@ -669,7 +669,7 @@ class Executor:
         if canceled:
             self.ledger.expire_orders()
         else:
-            self.account_orders.activity.record_failure(
+            self.account_orders.record_failure(
                 "cancel_order", normalized_symbol, order_id, "撤单未提交成功或结果待确认", outcome="unknown"
             )
         return canceled

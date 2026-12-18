@@ -49,29 +49,24 @@ def _time(value: str | None) -> float:
 
 def sync_activity(executor: Any, symbol: str | None, facts: frozenset[int]) -> list[str]:
     """只补查指定事实，查询失败保留账本原有记录。"""
-    activity = executor.account_orders.activity
+    ledger = executor.ledger
     channel = str(executor.channel_type)
     queries = []
     if pb.ORDERS in facts:
-        queries.append(("委托", executor.query_recent_orders, activity.observe_order))
+        queries.append(("委托", executor.query_recent_orders, ledger.observe_order))
     if pb.TRADES in facts:
-        queries.append(("成交", executor.query_recent_trades, lambda row: activity.observe_trade(row, historical=True)))
+        queries.append(("成交", executor.query_recent_trades, lambda row: ledger.observe_trade(row, historical=True)))
     errors: list[str] = []
     labels = "、".join(row[0] for row in queries)
     if channel not in {"ctp", "tq", "gm"}:
         if symbol is None and _query_symbol(queries, None, errors, allow_unsupported=True):
-            activity.mark_query(
-                symbol,
-                scope=f"{labels}：渠道近期全账户记录，每类最多1000笔；时间范围由渠道提供；另含本次连接观测",
-                errors=errors,
-            )
+            scope = f"{labels}：渠道近期全账户记录，每类最多1000笔；时间范围由渠道提供；另含本次连接观测"
+            ledger.mark_query("", (scope, errors, clock_now_iso(tz=UTC)))
             return errors
-        symbols = [symbol] if symbol else activity.symbols()
+        symbols = [symbol] if symbol else ledger.activity_symbols()
         if not symbol:
             try:
-                symbols = sorted(
-                    set(symbols) | {p.symbol for p in executor.ledger.read_assets(None, execution=None).positions}
-                )
+                symbols = sorted(set(symbols) | {p.symbol for p in ledger.read_assets(None, execution=None).positions})
             except Exception:
                 errors.append("持仓品种读取失败，仅核对已观测品种")
         scope = "渠道近期指定品种记录，单品种最多1000笔；另含本次连接观测"
@@ -89,7 +84,7 @@ def sync_activity(executor: Any, symbol: str | None, facts: frozenset[int]) -> l
             errors.append("核对时间已达上限，剩余品种未核对")
             break
         _query_symbol(queries, item, errors)
-    activity.mark_query(symbol, scope=f"{labels}：{scope}", errors=errors)
+    ledger.mark_query(symbol or "", (f"{labels}：{scope}", errors, clock_now_iso(tz=UTC)))
     return errors
 
 
@@ -114,29 +109,34 @@ def _query_symbol(queries: list, symbol: str | None, errors: list[str], *, allow
 
 def read_activity(runtime, executor, symbol: str | None, limit: int) -> dict:
     """订阅只读取账本，不触发任何渠道请求。"""
-    activity = executor.account_orders.activity
-    snapshot = activity.snapshot(symbol)
+    ledger = executor.ledger
+    rows, trade_rows, failure_rows, started, capacity, dropped, query = ledger.activity_snapshot(symbol)
+    scope, errors, queried_at = query or ("本次连接观测记录，尚未核对渠道记录", [], None)
+    names = ("event_id", "operation", "outcome", "symbol", "order_id", "message", "time")
     orders = sorted(
-        [public_order(order) for order in snapshot["orders"]],
+        [public_order(order) for order in rows],
         key=lambda order: (_time(order["create_time"]), order["order_id"]),
         reverse=True,
     )
-    trades = sorted(snapshot["trades"], key=lambda trade: (_time(trade.trade_time), trade.trade_id), reverse=True)
+    trades = sorted(trade_rows, key=lambda trade: (_time(trade.trade_time), trade.trade_id), reverse=True)
     ended_orders = [order for order in orders if order["status"] in {"已撤销", "已拒绝", "已过期"}]
-    failures = sorted(snapshot["failures"], key=lambda row: (_time(row["time"]), row["event_id"]), reverse=True)
+    failures = sorted(
+        (dict(zip(names, row, strict=True)) for row in failure_rows),
+        key=lambda row: (_time(row["time"]), row["event_id"]),
+        reverse=True,
+    )
     return {
         "channel": str(executor.channel_type),
         "orders": orders[:limit],
         "ended_orders": ended_orders[:limit],
         "trades": [_trade(trade) for trade in trades[:limit]],
         "failures": failures[:limit],
-        "scope": snapshot["scope"],
-        "started_at": snapshot["started_at"],
+        "scope": scope,
+        "started_at": started,
         "sampled_at": clock_now_iso(tz=UTC),
-        "queried_at": snapshot["queried_at"],
-        "errors": snapshot["errors"]
-        + ([f"本次连接记录较多，每类仅保留最近{snapshot['capacity']}笔"] if snapshot["dropped"] else []),
-        "symbols": activity.symbols(),
+        "queried_at": queried_at,
+        "errors": errors + ([f"本次连接记录较多，每类仅保留最近{capacity}笔"] if dropped else []),
+        "symbols": ledger.activity_symbols(),
         "limit": limit,
         "truncated": any((len(rows) > limit for rows in (orders, ended_orders, trades, failures))),
         "generation": runtime.generation,
