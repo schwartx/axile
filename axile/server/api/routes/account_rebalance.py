@@ -1,4 +1,4 @@
-"""账户执行控制相关路由."""
+"""账户调仓计划、预览与目标快照。"""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import json
 import math
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Response
+from fastapi import APIRouter, HTTPException
 
 from axile.channels import get_channel
 from axile.channels.rebalance_signal import SIGNAL_CHANNEL
@@ -15,7 +15,6 @@ from axile.executor.models.portfolio_target import TargetMode
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime.supervisor import existing
 from axile.server.account_runtime.transport import AccountRPCError, rpc
-from axile.server.api.deps import HistoryPaginationDep
 from axile.server.api.routes.account_support import (
     _get_account_or_404,
     ensure_account_current,
@@ -24,10 +23,7 @@ from axile.server.api.routes.account_support import (
 from axile.server.api.routes.portfolio import refresh_target_snapshot
 from axile.server.asset_snapshots import latest_asset_snapshot
 from axile.server.db.models import Account
-from axile.server.execution.receipts import get_execution_status
-from axile.server.execution_trace import query as query_trace
 from axile.server.integrity import plan_executable_target
-from axile.server.native_store import native_operation
 from axile.server.repositories import get_latest_portfolio_id_by_account_id
 from axile.server.target_sizing import read_account_target as _account_target_public
 from axile.server.target_weight_snapshots import (
@@ -184,63 +180,3 @@ async def account_target_snapshot(account_id: int) -> dict[str, Any]:
 async def refresh_account_target_snapshot(account_id: int) -> dict[str, Any]:
     """按用户请求使用真实账户上下文重新计算并保存目标权重."""
     return await refresh_target_snapshot(account_id, by_account=True)
-
-
-@router.get("/executions/{execution_id}", response_model=None)
-async def execution_status(execution_id: str) -> dict[str, Any]:
-    """查询指定执行标识对应的任务状态."""
-    payload = await get_execution_status(execution_id)
-    if payload is None:
-        raise HTTPException(404, detail="执行不存在")
-    # 未落执行记录的受理凭据没有结果字段。
-    return {
-        "outcome": None,
-        "outcome_reason": None,
-        "outcome_symbols": [],
-        **payload,
-        "progress": None,
-    }
-
-
-@router.get("/executions/{execution_id}/detail", response_model=None)
-async def execution_detail(execution_id: str, account_id: int) -> dict[str, object] | None:
-    """按账户归属读取冻结事实，并临时计算执行详情。"""
-    record = await native_operation(
-        "execution_read", {"op": "detail", "execution_id": execution_id, "account_id": account_id}
-    )
-    if record is None:
-        return None
-    return record["view"]
-
-
-@router.get("/executions/{execution_id}/trace", response_model=None)
-def execution_trace(
-    execution_id: str, pagination: HistoryPaginationDep, symbol: str | None = None, order_id: str | None = None
-) -> dict[str, object]:
-    """按执行、品种、订单读取决策语义及原始路径。"""
-    return query_trace(execution_id, symbol=symbol, order_id=order_id, skip=pagination.skip, limit=pagination.limit)
-
-
-@router.get("/executions/{execution_id}/events", response_model=None)
-async def execution_events(
-    execution_id: str,
-    pagination: HistoryPaginationDep,
-) -> Response:
-    """查询指定执行标识对应的事件流."""
-    content = await native_operation(
-        "list_execution_events_json", {"execution_id": execution_id, "skip": pagination.skip, "limit": pagination.limit}
-    )
-    return Response(content=content, media_type="application/json")
-
-
-@router.get("/executions/{execution_id}/artifacts", response_model=None)
-async def execution_artifacts(
-    execution_id: str,
-    pagination: HistoryPaginationDep,
-) -> Response:
-    """查询指定执行标识对应的执行附件."""
-    content = await native_operation(
-        "list_execution_artifacts_json",
-        {"execution_id": execution_id, "skip": pagination.skip, "limit": pagination.limit},
-    )
-    return Response(content=content, media_type="application/json")
