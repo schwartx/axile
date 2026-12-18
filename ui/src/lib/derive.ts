@@ -6,7 +6,7 @@
  */
 import { SIGNAL_CHANNEL } from '@/features/signal/signalData'
 import { formatPlannedAt } from '@/lib/scheduleTime'
-import type { AccountAssets, AccountDashboardItem, AccountRebalancePlan, ExecuteRecord, LatestWeights, Position } from '@/types/api'
+import type { AccountAssets, AccountDashboardItem, AccountRebalancePlan, Position } from '@/types/api'
 
 /**
  * 规整后端返回的账户计价货币.
@@ -142,43 +142,12 @@ export function stateVerdict(item: AccountDashboardItem, showOffCount = true): S
   return { integrity, text: `${countText}将自动重试`, loud: false }
 }
 
-/** 敞口条分段颜色：按序渐隐的品牌蓝。 */
-export function barColor(i: number): string {
-  return `color-mix(in srgb, var(--color-distribution) ${(Math.max(0.22, 0.85 - i * 0.06) * 100).toFixed(0)}%, transparent)`
-}
-
 /** 金额格式化：按数量级选精度，保留千分位与等宽。 */
 export function formatMoney(v: number, digits = Math.abs(v) >= 1 ? 2 : 4): string {
   return v.toLocaleString('zh-CN', {
     minimumFractionDigits: digits,
     maximumFractionDigits: digits,
   })
-}
-
-/**
- * 持仓 vs 目标的收敛判定（原子详情用）。
- *
- * `positions` 取自最近执行记录快照，`target` 取自最近目标计算快照。仅当两边都
- * 拿得到时才给结论；否则返回 null（交给上层降级）。
- */
-/**
- * 从执行记录中「最近一条带账户资产快照」的记录取持仓列表。
- *
- * 回溯扫描而非只看 `records[0]`：最新一条执行可能是「终止/失败」且不带 `account_assets`
- * 快照，只看最新会把「实际持有仓位」误判为空仓，并据此给出「买入建仓」的错误调仓建议
- * （与后端 dashboard 的 `holdings_count` 相矛盾——后者同样回溯扫描最近若干条取第一条带快照的）。
- * 这里对齐该口径：跳过无快照的记录，取最近一条有快照者；全都没有时返回空数组，交由上层
- * 结合 `holdings_count` 降级为「持仓待刷新」而非坐实「空仓」。
- */
-export function positionsOf(records: ExecuteRecord[]): Position[] {
-  for (const rec of records) {
-    const result = rec.result
-    if (result == null || typeof result !== 'object' || Array.isArray(result)) continue
-    const assets = result.account_assets
-    const positions = assets?.positions
-    if (Array.isArray(positions)) return positions
-  }
-  return []
 }
 
 /** 从独立账户资产快照读取持仓；载荷不完整时返回空列表。 */
@@ -201,13 +170,6 @@ export function observedTotalAsset(
   if (typeof dashboardTotal === 'number' && Number.isFinite(dashboardTotal)) return dashboardTotal
   return 0
 }
-
-/**
- * 无 ``quantities`` 时的权重回退阈值（百分点）。
- * 有服务端目标数量时到位只比手数，不用这把尺子。
- */
-export const REBALANCE_THRESHOLD = 0.5
-const QTY_EPS = 1e-6
 
 /** 单只调仓动作分类。 */
 export type RebalanceAction =
@@ -246,126 +208,6 @@ export interface RebalancePlan {
   targetNet: number
 }
 
-/** 判断持仓方向是否为空头（容错中英文写法）。 */
-function isShort(direction: unknown): boolean {
-  return typeof direction === 'string' && (direction.includes('空') || direction.toLowerCase().includes('short'))
-}
-
-/** 由单只的当前/目标（带符号）派生动作分类。 */
-function classifyAction(cur: number, tgt: number, aligned: boolean): RebalanceAction {
-  if (aligned) return 'aligned'
-  if (Math.abs(cur) < 1e-6) return 'open'
-  if (Math.abs(tgt) < 1e-6) return 'close'
-  if (Math.sign(cur) !== Math.sign(tgt)) return 'flip'
-  return Math.abs(cur) < Math.abs(tgt) ? 'increase' : 'reduce'
-}
-
-function signedVolume(position: Position): number | null {
-  const extra = position.extra
-  if (extra && typeof extra === 'object' && extra !== null && 'net_position' in extra) {
-    const net = Number((extra as { net_position?: unknown }).net_position)
-    if (Number.isFinite(net)) return net
-  }
-  if (typeof position.volume !== 'number' || !Number.isFinite(position.volume)) return null
-  const mag = Math.abs(position.volume)
-  return isShort(position.direction) ? -mag : mag
-}
-
-/**
- * 合并当前持仓与目标权重为逐只调仓计划.
-
- * 与旧实现的本质区别（口径纠正）：当前权重按 ``direction`` 带上多空符号、并以
- * ``equity``（总权益）为分母，与目标（策略净权重）同口径；``delta = cur - tgt``
- * 即真实「要成交多少」，据此判定买/卖方向与动作类别（做空品种的方向不再算反）。
-
- * Parameters
- * ----------
- * positions : Position[]
- *     当前持仓（``market_value`` 为幅度，``direction`` 表方向）。
- * target : LatestWeights
- *     目标权重（分数，可为负=做空）。
- * equity : number
- *     账户总权益，作为归一分母；``<= 0`` 时当前权重按 0 处理。
- * quantities : LatestWeights | null | undefined
- *     服务端量化后的目标数量；缺省时回退权重阈值，不在前端写渠道公式。
-
- * Returns
- * -------
- * RebalancePlan
- *     逐只行（按 ``|delta|`` 降序）与账户级汇总。
- */
-export function rebalancePlan(
-  positions: Position[],
-  target: LatestWeights,
-  equity: number,
-  quantities?: LatestWeights | null,
-): RebalancePlan {
-  const curMv = new Map<string, number>()
-  const curQty = new Map<string, number>()
-  const notional = new Map<string, number>()
-  for (const p of positions) {
-    if (typeof p.symbol !== 'string') continue
-    const mag = Math.abs(Number(p.market_value) || 0)
-    const signed = isShort(p.direction) ? -mag : mag
-    curMv.set(p.symbol, (curMv.get(p.symbol) ?? 0) + signed)
-    const lots = signedVolume(p)
-    if (lots != null) curQty.set(p.symbol, (curQty.get(p.symbol) ?? 0) + lots)
-    const volume = Math.abs(Number(p.volume) || 0)
-    if (volume > 0 && mag > 0) notional.set(p.symbol, mag / volume)
-  }
-  const base = equity > 0 ? equity : 0
-  const useQty = quantities != null
-  const syms = new Set<string>([
-    ...curMv.keys(),
-    ...Object.keys(target),
-    ...(useQty ? Object.keys(quantities) : []),
-  ])
-  const rows: RebalanceRow[] = []
-  for (const s of syms) {
-    const cur = base > 0 ? ((curMv.get(s) ?? 0) / base) * 100 : 0
-    const tgt = (target[s] ?? 0) * 100
-    if (Math.abs(cur) < 1e-6 && Math.abs(tgt) < 1e-6 && !(useQty && s in quantities)) continue
-    let aligned: boolean
-    let amount: number
-    if (useQty) {
-      const currentLots = curQty.get(s) ?? 0
-      const knownLots = curQty.has(s)
-      if (s in quantities) {
-        const targetLots = quantities[s] ?? 0
-        aligned = knownLots || Math.abs(cur) < 1e-6
-          ? Math.abs(currentLots - targetLots) <= QTY_EPS
-          : false
-        const unit = notional.get(s)
-        amount = unit != null && base > 0
-          ? (Math.abs(currentLots - targetLots) * unit / base) * 100
-          : Math.abs(cur - tgt)
-      } else {
-        aligned = Math.abs(currentLots) <= QTY_EPS && Math.abs(tgt) < 1e-6
-        amount = Math.abs(cur - tgt)
-      }
-    } else {
-      const delta = +(cur - tgt).toFixed(2)
-      aligned = Math.abs(delta) <= REBALANCE_THRESHOLD
-      amount = Math.abs(delta)
-    }
-    const delta = +(cur - tgt).toFixed(2)
-    const action = classifyAction(cur, tgt, aligned)
-    const side = action === 'aligned' ? 'none' : delta < 0 ? 'buy' : 'sell'
-    rows.push({ symbol: s, cur, tgt, delta, amount, side, action })
-  }
-  rows.sort((a, b) => b.amount - a.amount)
-  return {
-    rows,
-    off: rows.filter((r) => r.action !== 'aligned').length,
-    buys: rows.filter((r) => r.side === 'buy').length,
-    sells: rows.filter((r) => r.side === 'sell').length,
-    flips: rows.filter((r) => r.action === 'flip').length,
-    netExposure: rows.reduce((sum, r) => sum + r.cur, 0),
-    grossExposure: rows.reduce((sum, r) => sum + Math.abs(r.cur), 0),
-    targetNet: rows.reduce((sum, r) => sum + r.tgt, 0),
-  }
-}
-
 /** 将服务端唯一真源的可执行计划适配为详情图表使用的百分比行。 */
 export function rebalancePlanOfServer(plan: AccountRebalancePlan | null): RebalancePlan {
   const rows: RebalanceRow[] = (plan?.rows ?? []).filter((row) => row.current_weight != null && row.target_weight != null).map((row) => {
@@ -391,20 +233,4 @@ export function rebalancePlanOfServer(plan: AccountRebalancePlan | null): Rebala
     grossExposure: rows.reduce((sum, row) => sum + Math.abs(row.cur), 0),
     targetNet: rows.reduce((sum, row) => sum + row.tgt, 0),
   }
-}
-
-/**
- * 账户「是否调仓到位」的一句话汇总（供仪表盘卡片用）.
-
- * 与持仓明细抽屉共用 :func:`rebalancePlan` 的幅度口径，两处数字始终一致。
- */
-export function convergence(
-  positions: Position[],
-  target: LatestWeights,
-  equity: number,
-): { level: StatusLevel; text: string; offCount: number } {
-  const plan = rebalancePlan(positions, target, equity)
-  if (plan.rows.length === 0) return { level: 'ok', text: '空仓 · 与目标一致', offCount: 0 }
-  if (plan.off === 0) return { level: 'ok', text: '已调仓到位', offCount: 0 }
-  return { level: 'warn', text: `${plan.off} 个品种与目标背离`, offCount: plan.off }
 }
