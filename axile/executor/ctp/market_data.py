@@ -11,7 +11,7 @@ from threading import Condition, Lock
 from openctp_ctp import thostmduserapi as md
 
 from axile.channels.market_data import MarketDataStatus, MarketDataUnavailable
-from axile.common.china_futures import PRODUCT_SESSIONS, get_product_sessions
+from axile.common.china_futures import contract_product, get_product_sessions, native_contract
 from axile.common.serialization import copy_data
 from axile.common.trading_calendar import is_trading_day
 from axile.executor.algorithms.utils.clock import clock_monotonic, get_default_clock
@@ -21,6 +21,14 @@ from axile.executor.ctp_input_validation import validate_instrument
 from axile.executor.ctp_market_data import CtpMarketDataConfig as CtpMarketDataConfig
 from axile.executor.instrument_catalog_records import EXCHANGES, normalize_catalog_symbol
 from axile.server._native._trading import PriceData
+
+
+def quote_request(raw: str) -> tuple[str, str]:
+    """参考行情和独立订阅使用相同的 CTP 合约代码，保留交易所供回报核对。"""
+    prefix, dot, code = raw.partition(".")
+    exchange = prefix.upper() if dot and prefix.upper() in EXCHANGES else ""
+    symbol = validate_instrument(code if exchange else raw)
+    return exchange, normalize_catalog_symbol(native_contract(symbol, exchange))
 
 
 class CtpMarketData(md.CThostFtdcMdSpi):
@@ -50,21 +58,7 @@ class CtpMarketData(md.CThostFtdcMdSpi):
 
     def snapshot(self, symbols: Sequence[str], *, timeout: float) -> dict[str, PriceData]:
         """在共享登录和订阅会话中读取指定合约。"""
-        requests = {}
-        for raw in symbols:
-            prefix, dot, code = raw.partition(".")
-            exchange = prefix.upper() if dot and prefix.upper() in EXCHANGES else ""
-            symbol = validate_instrument(code if exchange else raw)
-            product = symbol.rstrip("0123456789")
-            native_product = next(
-                (
-                    name
-                    for venue, name in PRODUCT_SESSIONS
-                    if name.lower() == product.lower() and (not exchange or venue == exchange)
-                ),
-                product,
-            )
-            requests[raw] = (exchange, normalize_catalog_symbol(native_product + symbol[len(product) :]))
+        requests = {raw: quote_request(raw) for raw in symbols}
         requested = {symbol for _, symbol in requests.values()}
         if not requested:
             return {}
@@ -265,12 +259,10 @@ class CtpMarketData(md.CThostFtdcMdSpi):
 
     def _normalize_quote(self, quote: PriceData) -> PriceData:
         exchange = quote.exchange_id
-        product = quote.symbol.rstrip("0123456789").lower()
-        if not exchange:
-            matches = {venue for venue, code in PRODUCT_SESSIONS if code.lower() == product}
-            if len(matches) == 1:
-                exchange = matches.pop()
-        sessions = get_product_sessions(exchange, product) or get_product_sessions(exchange, product.upper())
+        key = contract_product(quote.symbol, exchange or "")
+        if key:
+            exchange = key[0]
+        sessions = get_product_sessions(*key) if key else ()
         native_day = quote.trading_day
         trading_day = resolve_quote_trading_day(quote.update_time, native_day, sessions, is_trading_day)
         normalized, status, reason = resolve_quote_time(quote.update_time, trading_day, sessions, is_trading_day)

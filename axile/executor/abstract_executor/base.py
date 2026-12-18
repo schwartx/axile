@@ -677,7 +677,7 @@ class Executor:
     def query_recent_orders(self, symbol: str | None = None) -> list[Order]:
         """读取渠道可查询的近期委托，具体时间范围由渠道声明。"""
         normalized = None if symbol is None else self._normalize_symbol(symbol)
-        return dispatch(self, "query_order", lambda: self._query_recent_orders_impl(symbol), symbol=normalized)
+        return dispatch(self, "query_order", lambda: self._query_recent_orders_impl(normalized), symbol=normalized)
 
     def _query_recent_orders_impl(self, symbol: str | None = None) -> list[Order]:
         """外部渠道未实现历史查询时明确报告能力缺失。"""
@@ -686,7 +686,7 @@ class Executor:
     def query_recent_trades(self, symbol: str | None = None) -> list[Trade]:
         """读取账户近期逐笔成交，不按某一次 execution 过滤。"""
         normalized = None if symbol is None else self._normalize_symbol(symbol)
-        return dispatch(self, "query_trades", lambda: self._query_recent_trades_impl(symbol), symbol=normalized)
+        return dispatch(self, "query_trades", lambda: self._query_recent_trades_impl(normalized), symbol=normalized)
 
     def _query_recent_trades_impl(self, symbol: str | None = None) -> list[Trade]:
         """外部渠道未实现历史查询时明确报告能力缺失。"""

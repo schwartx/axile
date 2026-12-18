@@ -11,7 +11,7 @@ import re
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from axile.common.china_futures import PRODUCT_SESSIONS
+from axile.common.china_futures import FUTURES_PRODUCTS
 
 if TYPE_CHECKING:
     from axile.server._native._trading import PriceData
@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 # 期货 TA2701；期权 TA2701C5000（郑商所无 -C- 分隔符）。
 _CZCE_CONTRACT = re.compile(r"^(?:CZCE\.)?(?P<product>[A-Za-z]+)(?P<year>\d{2})(?P<month>\d{2})(?P<option>[CP]\d+)?$")
 _CZCE_NATIVE_OPTION = re.compile(r"^[A-Za-z]+\d{3}[CP]\d+$")
-_CZCE_PRODUCTS = frozenset(product for exchange, product in PRODUCT_SESSIONS if exchange == "CZCE")
+_CZCE_PRODUCTS = frozenset(product for exchange, product in FUTURES_PRODUCTS if exchange == "CZCE")
 
 
 def czce_is_option_instrument(symbol: str) -> bool:

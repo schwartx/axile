@@ -13,7 +13,7 @@ from msgspec import UNSET, Meta
 from starlette.concurrency import run_in_threadpool
 
 from axile.channels import get_channel, list_channels
-from axile.channels.algorithm_scopes import normalize_algorithm_scopes
+from axile.channels.algorithm_scopes import normalize_algorithm_scope
 from axile.channels.gm_sessions import GMSessionSettings
 from axile.channels.rebalance_signal import (
     SIGNAL_CHANNEL,
@@ -245,7 +245,7 @@ def _normalize_futures_controls(data: dict[str, Any], channel: str, previous: Ac
         normalized = []
         for code in data[field]:
             if code not in existing:
-                code = next(iter(normalize_algorithm_scopes(get_channel(channel), {code: None})))
+                code = normalize_algorithm_scope(get_channel(channel), code)
             if code not in normalized:
                 normalized.append(code)
         data[field] = normalized

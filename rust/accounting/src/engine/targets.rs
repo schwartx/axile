@@ -38,10 +38,7 @@ pub fn futures_scope(symbol: &str, products: &[(String, String)]) -> Option<Stri
     let (market, local) = symbol
         .split_once('.')
         .map_or((None, symbol), |(m, c)| (Some(m), c));
-    let name = local.trim_end_matches(|c: char| c.is_ascii_digit());
-    if !matches!(local.len() - name.len(), 0 | 3 | 4) {
-        return None;
-    }
+    let name = crate::futures::contract_prefix(local).unwrap_or(local);
     let mut hits = products.iter().filter(|(m, c)| {
         c.eq_ignore_ascii_case(name) && market.is_none_or(|s| s.eq_ignore_ascii_case(m))
     });
