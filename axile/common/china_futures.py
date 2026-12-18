@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from enum import StrEnum
 
-from axile.channels.schedule_clock import CN_FUTURES_WINDOWS, is_within_schedule_windows
+from axile.channels.schedule_clock import CN_FUTURES_WINDOWS, is_within_schedule_windows, window_contains
 
 
 @dataclass(frozen=True)
@@ -137,7 +137,7 @@ def decide_product_session(
         return SessionStatus.NO_SESSION_TABLE
 
     current_time = now.timetz().replace(tzinfo=None)
-    session = next((item for item in sessions if _contains(item, current_time)), None)
+    session = next((item for item in sessions if window_contains(item.time_begin, item.time_end, current_time)), None)
     if session is None:
         return SessionStatus.CLOSED
     try:
@@ -146,12 +146,6 @@ def decide_product_session(
         return _decision_from_calendar(calendar_is_open(now.date()))
     except Exception:  # noqa: BLE001 - 期货报单层对日历故障必须 fail-closed
         return SessionStatus.CALENDAR_UNAVAILABLE
-
-
-def _contains(session: ProductSession, current_time: time) -> bool:
-    if session.time_end > session.time_begin:
-        return session.time_begin <= current_time < session.time_end
-    return current_time >= session.time_begin or current_time < session.time_end
 
 
 def _is_night_session(session: ProductSession) -> bool:

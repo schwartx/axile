@@ -61,9 +61,8 @@ def build_error_card(
         info_sections.append("**🌐 外部IP:** **无法获取IP**")
 
     info_content = "  \n".join(info_sections)
-    error_lines = err.strip().split("\n")
-    error_preview = error_lines[0] if error_lines else "未知错误"
     full_error = err.strip()
+    error_preview = full_error.partition("\n")[0]
 
     return {
         "header": {
@@ -163,10 +162,9 @@ async def get_external_ip() -> str:
                     if match:
                         ip = match.group(1)
 
-                if ip and "." in ip and len(ip.split(".")) == 4:
-                    parts = ip.split(".")
-                    if all(part.isdigit() and 0 <= int(part) <= 255 for part in parts):
-                        return ip
+                parts = ip.split(".")
+                if len(parts) == 4 and all(part.isdigit() and 0 <= int(part) <= 255 for part in parts):
+                    return ip
         except asyncio.TimeoutError:
             loguru.logger.warning(f"获取外部IP超时: {service}")
         except Exception as exc:

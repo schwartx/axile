@@ -36,9 +36,9 @@ def merge_snapshot(result: dict[str, Any], receipts: dict | None = None) -> dict
             receipt["message"] = f"订单实际状态：{terminal['status']}"
         elif current is not None:
             receipt["order"] = current
-            if (receipt["symbol"], receipt["order_id"]) in failures:
+            if key in failures:
                 receipt["state"] = "failed"
-                receipt["message"] = failures[receipt["symbol"], receipt["order_id"]]
+                receipt["message"] = failures[key]
         else:
             # 挂单列表缺失只证明本次未查询到；保留最后已知数量，等待真实终态。
             complete = False

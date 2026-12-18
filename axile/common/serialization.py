@@ -221,11 +221,10 @@ def copy_data(value: Any, *, update: Mapping[str, Any] | None = None, deep: bool
 
 def provided_fields(value: Any) -> frozenset[str]:
     """区分请求中省略的字段与显式提供的空值。"""
-    return getattr(
-        value,
-        "_provided_fields",
-        frozenset(field.name for field in fields(value) if getattr(value, field.name) is not msgspec.UNSET),
-    )
+    provided = getattr(value, "_provided_fields", msgspec.UNSET)
+    if provided is not msgspec.UNSET:
+        return provided
+    return frozenset(field.name for field in fields(value) if getattr(value, field.name) is not msgspec.UNSET)
 
 
 def validate_input(value: Any) -> Any:
