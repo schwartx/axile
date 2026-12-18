@@ -10,8 +10,7 @@ from axile.executor.constants.trading import PositionDirection
 from axile.executor.futures_close_policy import FuturesClosePolicy
 from axile.executor.order_submission_context import validate_order_submission
 from axile.server._native._trading import Order, StandardInput, Trade
-from tests.trading.test_base_executor_symbol_dispatch import _assets
-from tests.trading.test_execution_phase_settlement import SELL, assets, channel, inputs, run_plan
+from tests.support.offline_trading import SELL, account_snapshot, assets, channel, inputs, run_plan
 
 
 def fill(book, number, args, offset):
@@ -38,7 +37,7 @@ def fill(book, number, args, offset):
 
 @pytest.mark.parametrize("direction,sign", [(PositionDirection.LONG, 1), (PositionDirection.SHORT, -1)])
 def test_mixed_today_yesterday_close_before_crossing_zero(direction, sign):
-    held = _assets(positions=[(SELL, 5, direction)], today=3)
+    held = account_snapshot(positions=[(SELL, 5, direction)], today=3)
     e = channel([held])
     owner = e
     owner.channel_type = TradeChannel("ctp")

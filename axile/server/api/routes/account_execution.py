@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
 from typing import Annotated, Any, cast
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from loguru import logger
 
 from axile.channels import get_channel
@@ -17,11 +16,10 @@ from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime.catalog import configure_source
 from axile.server.account_runtime.execution import cancel_receipt
 from axile.server.account_runtime.supervisor import get_supervisor
-from axile.server.account_runtime.transport import confirm_execution, encode, rpc
+from axile.server.account_runtime.transport import confirm_execution, rpc
 from axile.server.api.deps import HistoryPaginationDep, SchedDep
 from axile.server.api.inputs import json_body
 from axile.server.api.routes.account_support import (
-    _build_empty_positions_algorithm,
     _get_account_or_404,
     ensure_account_current,
     ensure_trading_account,
@@ -208,46 +206,7 @@ def _accepted_response(account_id: int, result: pb.ExecutionAccepted, *, clear: 
 @router.post("/execute/{account_id}", response_model=None)
 async def execute(account_id: int) -> dict[str, Any]:
     """异步触发立即执行，并返回可用于轮询的执行标识."""
-    return await _submit_rebalance(
-        account_id, pb.ExecuteRequest(execution_id=new_execution_id(), trigger_source="manual")
-    )
-
-
-@dataclass
-class TargetOrder:
-    """本轮完整目标，沿用账户交易规则，不修改绑定组合。"""
-
-    __forbid_unknown__ = True
-    weights: dict[str, float]
-    method: str
-    params: dict[str, Any]
-
-    def validate(self):
-        """拒绝空目标与无效权重。"""
-        if (
-            not self.method.strip()
-            or not self.weights
-            or any(
-                not symbol.strip() or symbol != symbol.strip() or not math.isfinite(value)
-                for symbol, value in self.weights.items()
-            )
-        ):
-            raise ValueError("请指定算法和完整的有限目标权重")
-
-
-@router.post("/execute_target/{account_id}", response_model=None)
-async def execute_target(account_id: int, target: Annotated[TargetOrder, Depends(json_body(TargetOrder))]):
-    """按本次提交的完整目标调仓，未列出的持仓按调仓规则处理。"""
-    request = pb.ExecuteRequest(
-        execution_id=new_execution_id(),
-        trigger_source="manual",
-        target_weights=target.weights,
-        algorithm_json=encode({"method": target.method.strip(), "params": target.params}),
-    )
-    return await _submit_rebalance(account_id, request)
-
-
-async def _submit_rebalance(account_id: int, request: pb.ExecuteRequest) -> dict[str, Any]:
+    request = pb.ExecuteRequest(execution_id=new_execution_id(), trigger_source="manual")
     account = await _get_account_or_404(account_id)
     ensure_account_current(account)
     ensure_trading_account(account)
@@ -408,24 +367,14 @@ async def execution_artifacts(
 async def empty_all_positions(
     sched: SchedDep,
     account_id: int,
-    algorithm_method: str | None = None,
-    algorithm_params: str | None = None,
+    http_request: Request,
 ) -> dict[str, Any]:
     """异步触发一键平仓，并返回可用于轮询的执行标识."""
+    if "algorithm_method" in http_request.query_params or "algorithm_params" in http_request.query_params:
+        raise HTTPException(status_code=422, detail="清仓不支持临时指定算法，请在账户中配置清仓算法")
     db_account = await _get_account_or_404(account_id)
     ensure_account_current(db_account)
     ensure_trading_account(db_account)
-
-    try:
-        algorithm = _build_empty_positions_algorithm(
-            algorithm_method=algorithm_method,
-            algorithm_params=algorithm_params,
-        )
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=str(exc),
-        ) from exc
 
     # 先停调度，再入队一次性清仓，避免 CRON 在人工清仓期间再次拉起执行。
     db_account = await stop_account_for_clear_positions(account_id)
@@ -433,9 +382,7 @@ async def empty_all_positions(
     if handle := get_supervisor().processes.get(account_id):
         configure_source(handle, db_account.is_started, "")
 
-    request = pb.ClearPositionsRequest(
-        execution_id=new_execution_id(), algorithm_json=encode(algorithm) if algorithm else b""
-    )
+    request = pb.ClearPositionsRequest(execution_id=new_execution_id())
     try:
         async with account_lock(account_id):
             handle = await get_supervisor().get(account_id, for_execution=True)

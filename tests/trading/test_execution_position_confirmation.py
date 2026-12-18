@@ -13,7 +13,7 @@ from tests.conftest import native_store_call
 from tests.support._business_facts_test_support import seed_account
 from tests.support._execution_test_support import create_account, seed_execution
 from tests.support._native_read_views import persist_terminal
-from tests.trading.test_execution_phase_settlement import (
+from tests.support.offline_trading import (
     SELL,
     assets,
     channel,
@@ -51,6 +51,19 @@ def pending(path, op="pending_order_terminals", account_id=1):
     return native_store_call(path, "execution_read", {"op": "pending_recovery", "account_id": account_id})[op]
 
 
+def terminal_payload(owner, status, symbols):
+    """还原原生持久化接口接收的 JSON 结果，保留持仓确认所需的账户快照。"""
+    return to_payload(
+        {
+            "status": status,
+            "symbol_results": symbols,
+            "account_assets": symbols[SELL].account_assets,
+            "channel_type": owner.channel_type,
+        },
+        mode="json",
+    )
+
+
 def test_recovered_late_fill_blocks_until_account_position_catches_up(native_database, monkeypatch):
     seed_account(native_database, 2)
     late = sell_order(300, OrderStatus.PARTIALLY_FILLED)
@@ -78,20 +91,8 @@ def test_recovered_late_fill_blocks_until_account_position_catches_up(native_dat
     status, symbols = run_plan(caught_up, request)
     assert status == "NOOP"
     assert symbols[SELL].final_volume == 500
-    persist_terminal(
-        native_database,
-        "confirmed",
-        to_payload(
-            {
-                "status": status,
-                "symbol_results": symbols,
-                "account_assets": symbols[SELL].account_assets,
-                "channel_type": caught_up.channel_type,
-            },
-            mode="json",
-        ),
-        created_at="2026-11-21T10:00:00+08:00",
-    )
+    result = terminal_payload(caught_up, status, symbols)
+    persist_terminal(native_database, "confirmed", result, created_at="2026-11-21T10:00:00+08:00")
     assert pending(native_database, "pending_positions") == {}
 
 

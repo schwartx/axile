@@ -27,7 +27,7 @@ from axile.server.native_store import native_operation
 from axile.server.repositories import get_account_snapshot
 from tests.support._business_facts_test_support import rows, sql
 from tests.support._execution_test_support import create_account, scheduled_account
-from tests.trading.test_base_executor_symbol_dispatch import _TestExecutor
+from tests.support.offline_trading import OfflineExecutor
 
 
 @pytest.fixture
@@ -39,7 +39,7 @@ async def runtime(native_database, monkeypatch):
     binding = begin_connection_instance(account)
     assert binding is not None
     runtime = AccountRuntime(account, binding)
-    executor = _TestExecutor()
+    executor = OfflineExecutor()
     executor.ledger.error = None
     runtime.executor = cast(AbstractExecutor, executor)
     runtime.reconciled = True

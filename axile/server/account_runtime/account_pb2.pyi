@@ -75,35 +75,22 @@ class ConnectionSession(_message.Message):
     def __init__(self, status: _Optional[str] = ..., observed_at: _Optional[str] = ..., message: _Optional[str] = ..., label: _Optional[str] = ..., kind: _Optional[str] = ..., error_json: _Optional[bytes] = ..., presentation_json: _Optional[bytes] = ...) -> None: ...
 
 class ExecuteRequest(_message.Message):
-    __slots__ = ("execution_id", "trigger_source", "supplement_step_id", "session_json", "target_weights", "algorithm_json")
-    class TargetWeightsEntry(_message.Message):
-        __slots__ = ("key", "value")
-        KEY_FIELD_NUMBER: _ClassVar[int]
-        VALUE_FIELD_NUMBER: _ClassVar[int]
-        key: str
-        value: float
-        def __init__(self, key: _Optional[str] = ..., value: _Optional[float] = ...) -> None: ...
+    __slots__ = ("execution_id", "trigger_source", "supplement_step_id", "session_json")
     EXECUTION_ID_FIELD_NUMBER: _ClassVar[int]
     TRIGGER_SOURCE_FIELD_NUMBER: _ClassVar[int]
     SUPPLEMENT_STEP_ID_FIELD_NUMBER: _ClassVar[int]
     SESSION_JSON_FIELD_NUMBER: _ClassVar[int]
-    TARGET_WEIGHTS_FIELD_NUMBER: _ClassVar[int]
-    ALGORITHM_JSON_FIELD_NUMBER: _ClassVar[int]
     execution_id: str
     trigger_source: str
     supplement_step_id: str
     session_json: bytes
-    target_weights: _containers.ScalarMap[str, float]
-    algorithm_json: bytes
-    def __init__(self, execution_id: _Optional[str] = ..., trigger_source: _Optional[str] = ..., supplement_step_id: _Optional[str] = ..., session_json: _Optional[bytes] = ..., target_weights: _Optional[_Mapping[str, float]] = ..., algorithm_json: _Optional[bytes] = ...) -> None: ...
+    def __init__(self, execution_id: _Optional[str] = ..., trigger_source: _Optional[str] = ..., supplement_step_id: _Optional[str] = ..., session_json: _Optional[bytes] = ...) -> None: ...
 
 class ClearPositionsRequest(_message.Message):
-    __slots__ = ("execution_id", "algorithm_json")
+    __slots__ = ("execution_id",)
     EXECUTION_ID_FIELD_NUMBER: _ClassVar[int]
-    ALGORITHM_JSON_FIELD_NUMBER: _ClassVar[int]
     execution_id: str
-    algorithm_json: bytes
-    def __init__(self, execution_id: _Optional[str] = ..., algorithm_json: _Optional[bytes] = ...) -> None: ...
+    def __init__(self, execution_id: _Optional[str] = ...) -> None: ...
 
 class ExecutionAccepted(_message.Message):
     __slots__ = ("execution_id", "outcome")

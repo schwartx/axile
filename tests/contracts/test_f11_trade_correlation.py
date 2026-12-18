@@ -12,7 +12,7 @@ from axile.executor.constants.trading import PositionDirection
 from axile.executor.ctp.accounting import turnover
 from axile.executor.ctp.ctp_execute import CTPExecutor, CtpRequestError
 from axile.server._native._trading import PositionFee
-from tests.trading.test_base_executor_symbol_dispatch import _assets, _price
+from tests.support.offline_trading import account_snapshot, market_quote
 
 
 @pytest.fixture
@@ -91,7 +91,7 @@ def test_ambiguous_mapping_cannot_overwrite_previous_identity(broker):
 def test_bad_quote_blocks_sizing_and_submission(broker, ages, day, last):
     executor = broker.executor
     executor._instruments["ag2612"] = SimpleNamespace(PriceTick=1, VolumeMultiple=15)
-    quote = _price("ag2612")
+    quote = market_quote("ag2612")
     now = quote.timestamp / 1000
     quote = quote.updated(trading_day="20260909", received_at=now, lower_limit_price=80, upper_limit_price=120)
     executor._quotes["ag2612"] = quote
@@ -102,7 +102,7 @@ def test_bad_quote_blocks_sizing_and_submission(broker, ages, day, last):
     )
     quote = copy_data(quote, update={"last_price": last})
     executor._quotes["ag2612"] = quote
-    assert executor.pricing("ag2612", 0.5, _assets(), quote, {}).status == "UNAVAILABLE"
+    assert executor.pricing("ag2612", 0.5, account_snapshot(), quote, {}).status == "UNAVAILABLE"
     with pytest.raises(CtpRequestError, match="行情不可用于新单"):
         executor._validate_order_quote("ag2612", 100, td.THOST_FTDC_OPT_LimitPrice)
 
@@ -117,7 +117,7 @@ def test_late_trade_already_in_account_snapshot_is_not_counted_twice(broker):
         OrderStatus=td.THOST_FTDC_OST_PartTradedQueueing,
     )
     trade = changed(broker.trade, Direction=td.THOST_FTDC_D_Buy, OffsetFlag=td.THOST_FTDC_OF_Open)
-    assets = _assets(positions=[("ag2612", 1, PositionDirection.LONG)], today=1)
+    assets = account_snapshot(positions=[("ag2612", 1, PositionDirection.LONG)], today=1)
     position = assets.positions[0]
     attrs = {"open_volume": 1, "close_volume": 0, "open_amount": 135000, "position_cost": 135000}
     fee = PositionFee(position.symbol, position.direction.value, 15, **attrs)

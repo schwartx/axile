@@ -7,7 +7,7 @@ import pytest
 from axile.executor.ctp.ctp_execute import CtpSessionRecoveryRequired
 from axile.executor.order_submission_context import validate_order_submission
 from axile.executor.termination import ExecutionTerminated, ExecutionTerminationController
-from tests.trading.test_execution_phase_settlement import SELL, assets, channel, inputs, run_plan, sell_order
+from tests.support.offline_trading import SELL, assets, channel, inputs, run_plan, sell_order
 
 
 def send(*args):

@@ -5,14 +5,14 @@ import pytest
 from axile.executor.algorithms.utils import clock
 from axile.executor.termination import ExecutionTerminated, ExecutionTerminationController
 from tests.support.algorithm_fakes import ClockStub
-from tests.trading.test_base_executor_symbol_dispatch import _TestExecutor
+from tests.support.offline_trading import OfflineExecutor
 
 
 @pytest.mark.parametrize("trigger", ["timeout", "operator"])
 def test_deadline_stops_execution_and_respects_operator_cancel(monkeypatch, trigger):
     now = ClockStub()
     monkeypatch.setattr(clock, "_default_clock", now)
-    executor = _TestExecutor()
+    executor = OfflineExecutor()
     controller = ExecutionTerminationController(mode="cancel_pending")
     executor.controller = controller
     controller.start(180)

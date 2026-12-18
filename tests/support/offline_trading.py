@@ -5,16 +5,24 @@ from __future__ import annotations
 from axile.common.trade_channel import TradeChannel
 from axile.executor.abstract_executor.base import Executor
 from axile.executor.algorithms.utils.clock import clock_now_ms
+from axile.executor.constants.order_status import OrderStatus
 from axile.executor.constants.trading import PositionDirection
+from axile.executor.execution_pump import ExecutionPump
 from axile.executor.models.account_config import BaseAccountConfig
-from axile.server._native._trading import AccountAssets, Position, PriceData
+from axile.executor.quota import Quota
+from axile.executor.termination import ExecutionTerminationController
+from axile.server._native._trading import AccountAssets, Order, Position, PriceData, StandardInput
+from tests.support.algorithm_fakes import ClockStub
+
+SELL = "rb2610"
+BUY = "ag2612"
 
 
-class _TestExecutor(Executor):
+class OfflineExecutor(Executor):
     def __init__(self, account_assets_snapshots=None):
         super().__init__(TradeChannel("ctp"))
         self._snapshots = iter(account_assets_snapshots or [])
-        self._assets = _assets()
+        self._assets = account_snapshot()
         self.price_callbacks = []
         self.account_config = BaseAccountConfig(channel_type=self.channel_type)
 
@@ -36,7 +44,7 @@ class _TestExecutor(Executor):
         return self.account_orders.remember_assets(self._assets, self.account_execution_id or "offline")
 
     def get_market_data(self, symbols: list[str]) -> dict[str, PriceData]:
-        return {symbol: _price(symbol) for symbol in symbols}
+        return {symbol: market_quote(symbol) for symbol in symbols}
 
     def initialize_websocket(self, symbols):
         self.symbols = symbols
@@ -51,7 +59,7 @@ class _TestExecutor(Executor):
         return []
 
 
-def _price(symbol: str) -> PriceData:
+def market_quote(symbol: str) -> PriceData:
     return PriceData(
         symbol=symbol,
         last_price=100.0,
@@ -64,7 +72,7 @@ def _price(symbol: str) -> PriceData:
     )
 
 
-def _assets(
+def account_snapshot(
     *,
     total_asset: float = 1000.0,
     positions: list[tuple[str, float, PositionDirection]] | None = None,
@@ -89,3 +97,50 @@ def _assets(
     return AccountAssets(
         available_cash=max(total_asset - value, 0), total_asset=total_asset, market_value=value, positions=holdings
     )
+
+
+def assets(sell=500):
+    return account_snapshot(total_asset=280000, positions=[(SELL, sell, PositionDirection.LONG)])
+
+
+def sell_order(filled=0, status=OrderStatus.PENDING, volume=400, order_id=SELL):
+    return Order.create(order_id, SELL, "SELL", "LIMIT", volume, 100, status=status, filled_volume=filled)
+
+
+def channel(snapshots, execution_id=None):
+    owner = OfflineExecutor(account_assets_snapshots=snapshots)
+    owner.channel_type = TradeChannel("gm")
+    owner._normalize_symbol = lambda symbol: symbol
+    owner._reconcile_terminal_order_impl = lambda *_: None
+    owner._query_trades_impl = lambda *_: []
+    owner.execution_context = dict(
+        execution_id=execution_id or "offline", account_id=1 if execution_id else None, algorithm="TEST"
+    )
+    owner.clock = ClockStub() if execution_id is None else None
+    return owner
+
+
+def run_plan(owner, request, clock=None):
+    clock = clock or owner.clock
+    owner.controller = owner.controller or ExecutionTerminationController()
+    owner.controller.start(request.execution_timeout)
+    snapshot = owner.initial_account_assets(request)
+    pump = ExecutionPump(owner, request, snapshot=snapshot, clock=clock, virtual=clock is not None)
+    owner.set_control_session(Quota.standalone(owner, pump.execution_id, pump.clock))
+    try:
+        pump.run(
+            deadline=owner.controller.deadline,
+            parallel=owner._max_parallel_symbol_workers(),
+            persist=owner.execution_context.get("account_id") is not None,
+        )
+        return pump.book.execution_symbols(pump.execution_id, pump.strategies, pump.snapshot, request)
+    finally:
+        owner._release_execution()
+        owner.ledger.end_execution()
+
+
+def inputs(e, buy=True):
+    targets = {SELL: 500 / 2800}
+    if buy:
+        targets[BUY] = 0.5
+    return StandardInput(channel_type="ctp", account_config=e.account_config, curr_target=targets)

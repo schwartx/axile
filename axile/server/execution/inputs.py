@@ -1,6 +1,5 @@
 """账户交易参数与算法选择。调仓计算目标，清仓从账本取仓位。"""
 
-import json
 from copy import deepcopy
 from datetime import datetime
 from typing import Any
@@ -28,15 +27,13 @@ def _select_algorithm(
     }
 
 
-def select_rebalance_algorithm(account: AccountContext, override: bytes):
+def select_rebalance_algorithm(account: AccountContext):
     """按同一个时刻选择账户与品种算法，保留选择依据，不复制或改动账户。"""
     selected_at = clock_now(tz=SCHEDULER_TIMEZONE)
     selection: dict[str, object] = {
         "selected_at": selected_at.isoformat(),
         "timezone": str(SCHEDULER_TIMEZONE),
     }
-    if override:
-        return json.loads(override), {}, {**selection, "start": None, "end": None}
     algorithm, period = _select_algorithm(account.algorithm, account.algorithm_schedule, selected_at)
     selection.update(period)
     products = {}
@@ -59,11 +56,8 @@ def resolve_account_leverages(account: AccountContext) -> tuple[float, float]:
     )
 
 
-def clear_algorithm(account: AccountContext, request) -> dict[str, object]:
-    """清仓优先采用本次指定的算法，其次取账户或渠道的清仓配置。"""
-    algorithm_override = json.loads(request.algorithm_json) if request.algorithm_json else None
-    if algorithm_override is not None:
-        return algorithm_override
+def clear_algorithm(account: AccountContext) -> dict[str, object]:
+    """清仓采用账户配置，未配置时使用渠道默认算法。"""
     if account.empty_positions_algorithm is not None:
         return dict(account.empty_positions_algorithm)
     default = get_channel(account.trade_channel).descriptor.defaults.empty_positions_algorithm

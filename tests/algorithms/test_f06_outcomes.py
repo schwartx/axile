@@ -6,7 +6,7 @@ import pytest
 
 from axile.executor.models.execution_result import ExecutionStatus
 from axile.server._native._trading import AccountAssets
-from tests.trading.test_execution_phase_settlement import channel, inputs, run_plan
+from tests.support.offline_trading import channel, inputs, run_plan
 
 
 @pytest.mark.parametrize("source", ["unavailable", "assumed", "error"])

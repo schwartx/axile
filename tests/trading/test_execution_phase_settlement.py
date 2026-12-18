@@ -6,31 +6,17 @@ from unittest.mock import Mock
 import pytest
 
 from axile.common.serialization import copy_data, to_payload
-from axile.common.trade_channel import TradeChannel
 from axile.executor.constants.order_status import OrderStatus
 from axile.executor.constants.trading import PositionDirection
-from axile.executor.execution_pump import ExecutionPump
 from axile.executor.models.execution_result import ExecutionStatus
 from axile.executor.order_submission_context import validate_order_submission
 from axile.executor.quota import Quota
-from axile.executor.termination import ExecutionTerminationController
-from axile.server._native._trading import LedgerCommandError, Order, StandardInput, Trade
+from axile.server._native._trading import LedgerCommandError, StandardInput, Trade
 from tests.conftest import native_store_call
 from tests.support._business_facts_test_support import rows
 from tests.support._execution_test_support import create_account, seed_execution
 from tests.support.algorithm_fakes import ClockStub
-from tests.trading.test_base_executor_symbol_dispatch import _assets, _TestExecutor
-
-SELL = "rb2610"
-BUY = "ag2612"
-
-
-def assets(sell=500):
-    return _assets(total_asset=280000, positions=[(SELL, sell, PositionDirection.LONG)])
-
-
-def sell_order(filled=0, status=OrderStatus.PENDING, volume=400, order_id=SELL):
-    return Order.create(order_id, SELL, "SELL", "LIMIT", volume, 100, status=status, filled_volume=filled)
+from tests.support.offline_trading import BUY, SELL, account_snapshot, assets, channel, inputs, run_plan, sell_order
 
 
 def reject_expired_commands(book, command):
@@ -53,45 +39,6 @@ def test_command_rejection_cannot_starve_broker_reports():
         assert all(map(book.apply, [order] * 500))
         rejection.result()
     assert book.ledger.terminal_order((SELL, SELL)).filled_volume == 400
-
-
-def channel(snapshots, execution_id=None):
-    owner = _TestExecutor(account_assets_snapshots=snapshots)
-    owner.channel_type = TradeChannel("gm")
-    owner._normalize_symbol = lambda symbol: symbol
-    owner._reconcile_terminal_order_impl = lambda *_: None
-    owner._query_trades_impl = lambda *_: []
-    owner.execution_context = dict(
-        execution_id=execution_id or "offline", account_id=1 if execution_id else None, algorithm="TEST"
-    )
-    owner.clock = ClockStub() if execution_id is None else None
-    return owner
-
-
-def run_plan(owner, request, clock=None):
-    clock = clock or owner.clock
-    owner.controller = owner.controller or ExecutionTerminationController()
-    owner.controller.start(request.execution_timeout)
-    snapshot = owner.initial_account_assets(request)
-    pump = ExecutionPump(owner, request, snapshot=snapshot, clock=clock, virtual=clock is not None)
-    owner.set_control_session(Quota.standalone(owner, pump.execution_id, pump.clock))
-    try:
-        pump.run(
-            deadline=owner.controller.deadline,
-            parallel=owner._max_parallel_symbol_workers(),
-            persist=owner.execution_context.get("account_id") is not None,
-        )
-        return pump.book.execution_symbols(pump.execution_id, pump.strategies, pump.snapshot, request)
-    finally:
-        owner._release_execution()
-        owner.ledger.end_execution()
-
-
-def inputs(e, buy=True):
-    targets = {SELL: 500 / 2800}
-    if buy:
-        targets[BUY] = 0.5
-    return StandardInput(channel_type="ctp", account_config=e.account_config, curr_target=targets)
 
 
 def test_portfolio_assets_are_reused_only_within_one_execution():
@@ -169,9 +116,9 @@ def test_reverse_closes_before_replanning_with_new_equity(native_database, monke
     monkeypatch.setattr("axile.server.core.db.database_path", lambda: str(native_database))
     create_account(native_database)
     seed_execution(native_database, "reverse", "2026-11-20T01:31:04.000000Z")
-    held = _assets(positions=[(SELL, 5, PositionDirection.LONG)])
-    flat = _assets(total_asset=2000)
-    short = _assets(total_asset=2000, positions=[(SELL, 6, PositionDirection.SHORT)])
+    held = account_snapshot(positions=[(SELL, 5, PositionDirection.LONG)])
+    flat = account_snapshot(total_asset=2000)
+    short = account_snapshot(total_asset=2000, positions=[(SELL, 6, PositionDirection.SHORT)])
     e = channel([held, flat, short], "reverse")
     close = sell_order(5, OrderStatus.FILLED, volume=5)
     reopen = sell_order(6, OrderStatus.FILLED, volume=6, order_id="open")

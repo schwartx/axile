@@ -126,7 +126,7 @@ async def _save_acceptance(runtime, request, queued, merge):
         data["merged_id"] = request.execution_id
     else:
         if clear:
-            data["algorithm"] = str(clear_algorithm(account, request).get("method", "SINGLE-MAKER"))
+            data["algorithm"] = str(clear_algorithm(account).get("method", "SINGLE-MAKER"))
         else:
             from axile.server.execution.rebalance import admission_algorithm
 
@@ -172,9 +172,6 @@ async def accept(runtime: AccountRuntime, request):
             if queued and queued.kind == clear and kind != clear:
                 return pb.ExecutionAccepted(outcome=pb.ExecutionAccepted.BUSY)
             merge = queued is not None and queued.kind == kind
-            # 显式目标不能被合并到另一份目标，也不能吞掉排队的组合调仓。
-            if merge and kind != clear and (request.target_weights or waiting.target_weights):
-                return pb.ExecutionAccepted(outcome=pb.ExecutionAccepted.BUSY)
             try:
                 if await _save_acceptance(runtime, request, queued, merge):
                     break
@@ -408,7 +405,7 @@ async def _run(runtime, request):
                     if missing_packages(account.trade_channel):
                         raise ValueError(f"请先安装 {str(account.trade_channel).upper()} 对应的依赖")
                     if clear:
-                        selected = clear_algorithm(account, request)
+                        selected = clear_algorithm(account)
                         trade = {"algorithm": selected, **await account_inputs(account)}
                         algorithm = str(selected.get("method", "SINGLE-MAKER"))
                         timeout = None
@@ -417,7 +414,7 @@ async def _run(runtime, request):
                         timeout = trade.execution_timeout
                         algorithm = (
                             "按品种"
-                            if account.product_algorithms and not request.target_weights
+                            if account.product_algorithms
                             else str(trade.algorithm.get("method", "SINGLE-MAKER"))
                         )
                     notification = await load_notification_snapshot(account, evidence.get("last_target"))

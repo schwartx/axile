@@ -13,7 +13,7 @@ from axile.executor.order_submission_context import order_submission_context, va
 from axile.executor.quota import AccountControlBlockedError, Quota
 from axile.server._native import _core
 from tests.support.algorithm_fakes import ClockStub
-from tests.trading.test_base_executor_symbol_dispatch import _TestExecutor
+from tests.support.offline_trading import OfflineExecutor
 
 
 def order_guard(limits, clock):
@@ -52,7 +52,7 @@ def test_submission_revalidates_consumed_quote_after_real_guard_wait(monkeypatch
     clock = ClockStub()
     clock.current = 1000.0
     monkeypatch.setattr(clock_module, "_default_clock", clock)
-    owner = _TestExecutor()
+    owner = OfflineExecutor()
     symbol = "rb2610"
     consumed = owner.get_market_data([symbol])[symbol]
     owner._place_order_impl = lambda *_: validate_order_submission()

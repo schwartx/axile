@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from typing import cast
 
 from fastapi import HTTPException, status
@@ -48,56 +47,6 @@ def ensure_account_current(account: AccountContext) -> None:
     """拒绝对归档账户发起新的运行操作，历史读取仍可使用原查询。"""
     if account.archived_at is not None:
         raise HTTPException(status_code=409, detail="账户已归档，请先恢复")
-
-
-def _build_empty_positions_algorithm(
-    algorithm_method: str | None = None,
-    algorithm_params: str | None = None,
-) -> dict[str, object] | None:
-    """
-    构造清仓接口使用的算法配置.
-
-    Parameters
-    ----------
-    algorithm_method : str | None, optional
-        清仓算法名称。
-    algorithm_params : str | None, optional
-        JSON 字符串形式的算法参数。
-
-    Returns
-    -------
-    dict[str, object] | None
-        标准化后的算法配置；未提供任何参数时返回 ``None``。
-
-    Raises
-    ------
-    ValueError
-        当参数 JSON 非法，或仅提供参数未提供算法名时抛出。
-    """
-    method = algorithm_method.strip() if algorithm_method else ""
-    params_raw = algorithm_params.strip() if algorithm_params else ""
-
-    if not method and not params_raw:
-        return None
-
-    if params_raw and not method:
-        raise ValueError("提供 algorithm_params 时必须同时提供 algorithm_method")
-
-    params: dict[str, object] = {}
-    if params_raw:
-        try:
-            parsed = json.loads(params_raw)
-        except json.JSONDecodeError as exc:
-            raise ValueError(f"algorithm_params 不是合法 JSON: {exc.msg}") from exc
-
-        if not isinstance(parsed, dict):
-            raise ValueError("algorithm_params 必须是 JSON object")
-        params = parsed
-
-    return {
-        "method": method,
-        "params": params,
-    }
 
 
 async def _apply_account_job(sched: SchedDep, account: AccountContext, latest_portfolio_id: int | None) -> None:
