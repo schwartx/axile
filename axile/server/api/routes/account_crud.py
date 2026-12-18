@@ -326,9 +326,6 @@ async def create_account(
             if sync["status"] != "synchronized":
                 response.status_code = status.HTTP_202_ACCEPTED
             return await _account_response(db_account, sync)
-        from axile.server.connection_events import connection_hub
-
-        connection_hub.changed(db_account["id"])
     except (AccountControlConfigError, ValueError) as exc:
         logger.exception(f"创建账户失败: {exc}")
         raise HTTPException(
@@ -393,9 +390,6 @@ async def copy_account(
                     "now": now_str(),
                 },
             )
-            from axile.server.connection_events import connection_hub
-
-            connection_hub.changed(copied["id"])
         except AccountControlConfigError as exc:
             raise HTTPException(status_code=422, detail=exc.details) from exc
         except ValueError as exc:
@@ -619,9 +613,6 @@ async def delete_account(sched: SchedDep, account_id: int) -> dict[str, Any]:
         await _account_operation("account_delete", {"account_id": account_id})
         delete_job(sched, account_id)
         await get_supervisor().stop_locked(account_id)
-        from axile.server.connection_events import connection_hub
-
-        connection_hub.changed(account_id)
     return {"message": "成功删除账户"}
 
 
@@ -806,10 +797,6 @@ async def update_account(
             },
         )
         db_account = saved["account"]
-        if saved["runtime_changed"]:
-            from axile.server.connection_events import connection_hub
-
-            connection_hub.changed(account_id)
     except (AccountControlConfigError, ValueError) as exc:
         raise HTTPException(
             status_code=422, detail=_account_input_error_detail(exc, account.account_control_override)

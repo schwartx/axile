@@ -528,35 +528,3 @@ pub fn connection_recover(database: &str, _request: &Value) -> Result<Value, Ana
         Ok(json!({"updated": changed}))
     })
 }
-
-pub fn connection_accounts(database: &str, request: &Value) -> Result<Value, AnalysisError> {
-    let ids = match request.get("account_ids") {
-        None | Some(Value::Null) => None,
-        Some(Value::Array(ids)) => Some(
-            ids.iter()
-                .map(|id| {
-                    id.as_i64()
-                        .filter(|id| *id > 0)
-                        .ok_or_else(|| invalid("invalid account id"))
-                })
-                .collect::<Result<BTreeSet<_>, _>>()?,
-        ),
-        _ => return Err(invalid("account_ids must be an array or null")),
-    };
-    crate::with_read_snapshot(Path::new(database), |connection| {
-        let mut accounts = match ids {
-            None => crate::accounts::list_on(connection)?
-                .into_iter()
-                .filter(|account| account["archived_at"].is_null())
-                .collect(),
-            Some(ids) => ids
-                .into_iter()
-                .filter_map(|id| crate::accounts::load_on(connection, id).transpose())
-                .collect::<Result<Vec<_>, _>>()?,
-        };
-        for account in &mut accounts {
-            account["connection"] = public_connection(account, &request["live_sessions"], true)?;
-        }
-        Ok(Value::Array(accounts))
-    })
-}

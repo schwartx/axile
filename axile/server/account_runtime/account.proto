@@ -271,6 +271,7 @@ message OrderUpdate {
 message Equity { int64 sampled_at_ms = 1; optional bytes estimate_json = 2; }
 message Quota { int64 sampled_at_ms = 1; optional bytes control_json = 2; }
 message AccountUpdate {
+  int64 account_id = 14;
   string instance_id = 1;
   uint64 revision = 2;
   bool reset = 3;

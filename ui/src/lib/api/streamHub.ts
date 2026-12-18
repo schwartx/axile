@@ -2,7 +2,7 @@ import { commands, type AccountUpdate } from '@/lib/api/runtime'
 import { apiSend } from '@/lib/api/client'
 import type { FeedEvent } from '@/features/notification/browserNotifications'
 
-export const topics = ['control', 'connection', 'time_check'] as const
+export const topics = ['control', 'time_check'] as const
 type Topic = typeof topics[number]
 export type PageRequest =
   | { type: 'equity'; ids: number[] }
@@ -13,6 +13,7 @@ export type HubEvent =
   | { type: 'frame'; name: string; data: unknown; stream: string }
   | { type: 'notification'; event: FeedEvent }
   | { type: 'disconnected' }
+  | { type: 'watchLost' }
   | { type: 'watch'; update: AccountUpdate }
 
 class Backoff {
@@ -60,19 +61,20 @@ function broadcast(message: HubEvent) {
   for (const port of pages.keys()) port.postMessage(message)
 }
 
-const instances = new Map<number, string>()
+let ready: AccountUpdate | undefined
 let selection = ''
 let controller: AbortController | undefined
 const watchRetry = new Backoff()
 
 function syncWatch() {
-  const ids = [...new Set([...pages.values()].flat())].filter(id => instances.has(id)).sort((a, b) => a - b)
-  const key = JSON.stringify([[...instances.values()].sort(), ids])
+  const ids = [...new Set([...pages.values()].flat())].sort((a, b) => a - b)
+  const key = pages.size ? JSON.stringify(ids) : ''
   if (key === selection) return
   selection = key
   controller?.abort()
+  ready = undefined
   watchRetry.reset()
-  if (!instances.size || !pages.size) return
+  if (!pages.size) return
   controller = new AbortController()
   const { signal } = controller
   async function connectWatch() {
@@ -81,12 +83,17 @@ function syncWatch() {
       for await (const update of commands(0).watch({}, { signal, headers })) {
         if (signal.aborted) return
         watchRetry.reset()
+        if (!update.accountId && update.reset) ready = update
         broadcast({ type: 'watch', update })
       }
     } catch {
       // 断流期间各账户按采样时间独立过期。
     }
-    if (!signal.aborted) watchRetry.schedule(connectWatch)
+    if (!signal.aborted) {
+      ready = undefined
+      broadcast({ type: 'watchLost' })
+      watchRetry.schedule(connectWatch)
+    }
   }
   void connectWatch()
 }
@@ -121,8 +128,6 @@ function disconnected() {
   stream = ''
   snapshots.clear()
   for (const topic of pending.keys()) restored(topic)
-  instances.clear()
-  syncWatch()
   broadcast({ type: 'disconnected' })
 }
 
@@ -140,15 +145,6 @@ function listenBusiness(source: EventSource) {
           broadcast({ type: 'frame', name: topic + '.error', data: { message: '实时事件格式无效' }, stream })
           requestSnapshot(topic)
           return
-        }
-        if (topic === 'connection' && kind !== 'error' && Array.isArray(data?.data)) {
-          if (kind === 'snapshot') instances.clear()
-          for (const id of data.removed ?? []) instances.delete(id)
-          for (const row of data.data) {
-            if (row.instance) instances.set(row.account_id, row.instance)
-            else instances.delete(row.account_id)
-          }
-          syncWatch()
         }
         const frame: HubEvent = { type: 'frame', name, data, stream }
         snapshots.set(topic, kind === 'snapshot' ? frame : null)
@@ -186,6 +182,8 @@ function syncNotifications(next: string) {
 let stopBusiness: (() => void) | undefined
 export function attachPage(port: MessagePort) {
   pages.set(port, [])
+  if (ready) port.postMessage({ type: 'watch', update: ready })
+  syncWatch()
   if (!stopBusiness) stopBusiness = connect('/api/v1/events/stream', listenBusiness, disconnected)
   for (const [topic, snapshot] of snapshots) {
     if (snapshot) port.postMessage(snapshot)
@@ -194,8 +192,8 @@ export function attachPage(port: MessagePort) {
   const leave = () => {
     if (!pages.delete(port)) return
     port.close()
-    if (pages.size) syncWatch()
-    else {
+    syncWatch()
+    if (!pages.size) {
       stopBusiness?.()
       stopBusiness = undefined
       disconnected()

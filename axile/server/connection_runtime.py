@@ -16,7 +16,6 @@ def public_session_views():
     return {
         str(key): {
             "config_key": process.binding.config_key,
-            "instance": process.instance_id,
             "connection": {"worker_alive": True, "status": "unknown"},
         }
         for key, process in get_supervisor().processes.items()

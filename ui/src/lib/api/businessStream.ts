@@ -7,7 +7,6 @@ import { useEffect } from 'react'
 import { useDomainStore } from '@/stores/domain'
 import { useLiveExecStore } from '@/stores/liveExec'
 import { useLiveControl, type ControlEnvelope } from '@/stores/liveControl'
-import { useLiveConnection, type ConnectionEnvelope } from '@/stores/liveConnection'
 import { createAccountWatch } from '@/lib/api/accountWatch'
 
 interface StreamCursor { stream_id: string; version: number }
@@ -33,22 +32,17 @@ export function startBusinessStream(): () => void {
   const send = (message: PageRequest) => port?.postMessage(message)
   const watch = createAccountWatch()
   const disconnect = () => {
-    controlReady = connectionReady = false
-    watch.disconnect()
+    controlReady = false
     useLiveControl.getState().disconnect()
-    useLiveConnection.getState().disconnect()
     useTimeCheck.getState().disconnect()
   }
   useLiveControl.getState().beginReconnect()
-  useLiveConnection.getState().disconnect()
   useTimeCheck.getState().disconnect()
   let controlReady = false
-  let connectionReady = false
 
   const fail = (topic: typeof topics[number], message: string) => {
     if (topic === 'time_check') { useTimeCheck.getState().disconnect(message) }
     else if (topic === 'control') { controlReady = false; useLiveControl.getState().disconnect(undefined, message) }
-    else { connectionReady = false; watch.disconnect() }
   }
   const handlers = new Map<string, (data: unknown) => void>()
   const listen = <T,>(name: string, receive: (data: T) => void) => {
@@ -63,27 +57,13 @@ export function startBusinessStream(): () => void {
   }
   listen<ControlEnvelope>('control.snapshot', (message) => control(message, true))
   listen<ControlEnvelope>('control.update', (message) => control(message, false))
-  const connection = (message: ConnectionEnvelope, snapshot: boolean) => {
-    cursor(message)
-    if (!Array.isArray(message.data) || message.kind !== (snapshot ? 'snapshot' : 'update')) throw new Error('连接状态帧无效')
-    for (const frame of message.data) {
-      if (!Number.isSafeInteger(frame.account_id) || !frame.connection
-        || !['uninitialized', 'unknown', 'ready', 'unavailable', 'connecting', 'recovering', 'disconnected'].includes(frame.connection.status)) {
-        throw new Error('连接状态缺少有效账户或会话状态')
-      }
-    }
-    if (!snapshot && !connectionReady) return
-    watch.directory(message)
-    connectionReady = useLiveConnection.getState().connected
-  }
-  listen<ConnectionEnvelope>('connection.snapshot', (message) => connection(message, true))
-  listen<ConnectionEnvelope>('connection.update', (message) => connection(message, false))
   listen<TimeCheckEnvelope>('time_check.snapshot', message => { cursor(message); useTimeCheck.getState().apply(message, true) })
   listen<TimeCheckEnvelope>('time_check.update', message => { cursor(message); useTimeCheck.getState().apply(message) })
   for (const topic of topics) {
     listen<{ message: string }>(`${topic}.error`, (message) => fail(topic, message.message))
   }
   function receive({ data }: MessageEvent<HubEvent>) {
+    if (data.type === 'watchLost') return watch.disconnect()
     if (data.type === 'watch') return watch.receive(data.update)
     if (data.type === 'disconnected') return disconnect()
     if (data.type === 'notification') {
@@ -115,6 +95,7 @@ export function startBusinessStream(): () => void {
     send({ type: 'leave' })
     port?.close()
     port = undefined
+    watch.disconnect()
     disconnect()
   }
   start()

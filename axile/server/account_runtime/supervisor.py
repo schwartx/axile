@@ -21,7 +21,6 @@ from axile.server.account_runtime.catalog import configure_source, share_catalog
 from axile.server.account_runtime.mirror import QuotaMirror
 from axile.server.account_runtime.transport import OPTIONS, PROTOCOL_VERSION, Busy
 from axile.server.account_runtime.watch import watch
-from axile.server.connection_events import connection_hub
 from axile.server.connection_state import (
     AccountConnectionUnavailable,
     ConnectionBinding,
@@ -63,7 +62,6 @@ class AccountProcess:
 
 async def _reap(handle):
     code = await handle.process.wait()
-    connection_hub.changed(handle.binding.account_id)
     for stream in handle.streams:
         stream.cancel()
     await asyncio.gather(*handle.streams, return_exceptions=True)
@@ -124,6 +122,7 @@ class AccountSupervisor:
 
     def __init__(self, *streams):
         self.processes: dict[int, AccountProcess] = {}
+        self.started = asyncio.Event()
         self._locks = {}
         self._streams = streams
         self._closed = False
@@ -198,7 +197,8 @@ class AccountSupervisor:
             raise
         handle.trace = TraceCollector(process.pid)
         self.processes[account_id] = handle
-        connection_hub.changed(account_id)
+        self.started.set()
+        self.started = asyncio.Event()
         handle.stopped = asyncio.create_task(_reap(handle))
         handle.recovery = asyncio.create_task(self._recover(handle))
         handle.streams.append(asyncio.create_task(handle.mirror.watch(handle)))

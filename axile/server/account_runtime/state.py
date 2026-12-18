@@ -153,7 +153,7 @@ class AccountState:
                     kind=session.kind,
                     error_json=encode(session.error) if diagnostics and session.error is not None else None,
                     presentation_json=encode(session.presentation)
-                    if diagnostics and session.presentation is not None
+                    if session.presentation is not None
                     else None,
                 )
                 if session
@@ -257,6 +257,7 @@ class AccountState:
                     await self._published.wait()
                     continue
                 frame = pb.AccountUpdate(
+                    account_id=self.binding.account_id,
                     instance_id=self.binding.instance_id, revision=self.revision, reset=not revision
                 )
                 revision = self.revision

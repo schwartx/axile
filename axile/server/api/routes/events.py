@@ -12,7 +12,7 @@ router = APIRouter(prefix="/events", tags=["events"])
 
 @router.get("/stream", response_model=None)
 async def events_stream(request: Request) -> StreamingResponse:
-    """合并账户目录、时间检查与流控，各域分别发送全量、增量和错误。"""
+    """合并时间检查与流控，各域分别发送全量、增量和错误。"""
     return stream_response(request)
 
 

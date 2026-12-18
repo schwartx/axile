@@ -26,7 +26,7 @@ export const useConnectionOperations = create<State>((set, get) => ({
       else await client.connect({ force: true, connectAccount: action === 'connect-account' })
       update(idle)
     } catch (error) {
-      // 只展示本次错误，状态仍由 SSE 更新；不重放请求，也不另起只读查询。
+      // 只展示本次错误，状态仍由 Watch 更新；不重放请求，也不另起只读查询。
       update({ pending: null, error, action, failedFrame: useLiveConnection.getState().frames[accountId] ?? null })
     }
   },

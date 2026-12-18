@@ -15,10 +15,9 @@ from fastapi import Request
 from fastapi.responses import StreamingResponse
 from loguru import logger
 
-from axile.server.connection_events import connection_frames, connection_hub
 from axile.server.quota_stream import monitor
 
-Topic = Literal["control", "connection", "time_check"]
+Topic = Literal["control", "time_check"]
 _QUEUE_SIZE = 32
 _CONTROL_TIMEOUT_SECONDS = 5.0
 
@@ -56,33 +55,6 @@ async def control_events() -> AsyncGenerator[StreamEvent, None]:
                 continue
             version = frame["version"]
             yield StreamEvent(f"control.{frame['kind']}", frame)
-
-
-async def _account_events(topic, hub, read) -> AsyncGenerator[StreamEvent, None]:
-    """发送账户目录和进程身份变更。"""
-    async with hub.subscribe() as queue:
-        version = hub.version
-        yield StreamEvent(
-            f"{topic}.snapshot",
-            {"stream_id": hub.stream_id, "version": version, "kind": "snapshot", "data": await read()},
-        )
-        while True:
-            incoming, ids = await queue.get()
-            if incoming <= version:
-                continue
-            frames = await read(ids)
-            version = incoming
-            kind = "snapshot" if ids is None else "update"
-            yield StreamEvent(
-                f"{topic}.{kind}",
-                {
-                    "stream_id": hub.stream_id,
-                    "version": version,
-                    "kind": kind,
-                    "data": frames,
-                    "removed": sorted(ids - {frame["account_id"] for frame in frames}) if ids is not None else [],
-                },
-            )
 
 
 async def time_check_events() -> AsyncGenerator[StreamEvent, None]:
@@ -126,14 +98,13 @@ def resubscribe(stream_id: str, topic: Topic) -> bool:
 
 
 async def merge_events(
-    topics: tuple[Topic, ...] = ("control", "connection", "time_check"),
+    topics: tuple[Topic, ...] = ("control", "time_check"),
     *,
     heartbeat_seconds: float = 15.0,
 ) -> AsyncGenerator[StreamEvent | None, None]:
     """并行转发各域；空闲返回心跳，退出时回收所有连接专属任务及订阅。"""
     sources = {
         "control": control_events,
-        "connection": lambda: _account_events("connection", connection_hub, connection_frames),
         "time_check": time_check_events,
     }
     stream_id = uuid4().hex

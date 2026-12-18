@@ -27,7 +27,6 @@ def ensure_native_capabilities() -> None:
         "instrument_specs_save",
         "instrument_catalog_list",
         "instrument_catalog_delete",
-        "connection_accounts",
         "execution_read",
         "supplement_has_execution_steps",
         "analysis_update",

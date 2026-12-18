@@ -63,33 +63,53 @@ async def _watch_active(equity: set[int]):
     """复用一条浏览器连接，仅转发已启动实例的公开 Watch 帧。"""
     queue = asyncio.Queue(maxsize=16)
 
-    async def forward(process):
-        watch = process.channel.unary_stream("/axile.account.v1.AccountService/Watch")
-        payload = pb.WatchRequest(equity=process.binding.account_id in equity).SerializeToString()
-        call = watch(payload, metadata=(("x-axile-transport", "grpc-web"),))
-        try:
-            async for update in call:
-                if not matches_session(process.binding):
-                    break
-                await queue.put(update)
-        except grpc.aio.AioRpcError:
-            pass
-        finally:
-            call.cancel()
-        await queue.put(None)
+    supervisor = get_supervisor()
+    readers = {}
 
-    tasks = [asyncio.create_task(forward(p)) for p in get_supervisor().processes.values() if p.alive()]
+    async def forward(process):
+        binding = process.binding
+        watch = process.channel.unary_stream("/axile.account.v1.AccountService/Watch")
+        payload = pb.WatchRequest(equity=binding.account_id in equity).SerializeToString()
+        while matches_session(binding):
+            call = watch(payload, metadata=(("x-axile-transport", "grpc-web"),))
+            try:
+                async for update in call:
+                    if not matches_session(binding):
+                        break
+                    await queue.put((binding, update))
+            except grpc.aio.AioRpcError:
+                pass
+            finally:
+                call.cancel()
+            if matches_session(binding):
+                await asyncio.sleep(1)
+        await queue.put((binding, None))
+
+    async def follow():
+        while True:
+            started = supervisor.started
+            for process in supervisor.processes.values():
+                if process.alive() and process.instance_id not in readers:
+                    readers[process.instance_id] = asyncio.create_task(forward(process))
+            await started.wait()
+
+    follower = asyncio.create_task(follow())
     try:
-        while tasks:
-            frame = await queue.get()
+        # 空首帧使没有运行账户的浏览器也能确认订阅已建立。
+        yield _frame(0, pb.AccountUpdate(reset=True).SerializeToString())
+        while True:
+            binding, frame = await queue.get()
             if frame is None:
-                break
+                readers.pop(binding.instance_id, None)
+                frame = pb.AccountUpdate(account_id=binding.account_id, instance_id=binding.instance_id).SerializeToString()
+            elif not matches_session(binding):
+                continue
             yield _frame(0, frame)
     finally:
+        tasks = [follower, *readers.values()]
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
-    yield _frame(0x80, b"grpc-status: 0\r\n")
 
 
 @router.post("/runtime/{account_id}/axile.account.v1.AccountService/{method}", response_class=StreamingResponse)

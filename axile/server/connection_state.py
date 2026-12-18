@@ -102,7 +102,7 @@ def record_connection_observation(
     if binding is None:
         return
     try:
-        result = native_operation_sync(
+        native_operation_sync(
             "connection_observe",
             {
                 "binding": asdict(binding),
@@ -112,10 +112,6 @@ def record_connection_observation(
                 "post_close_trader_disconnect": _post_close_trader_disconnect(observation),
             },
         )
-        if result["applied"]:
-            from axile.server.connection_events import connection_hub
-
-            connection_hub.changed(binding.account_id)
     except Exception:
         logger.exception("账户连接状态保存失败，不覆盖原始操作错误")
 
@@ -140,10 +136,6 @@ def end_connection_instance(
             if error is not None
             else None
         )
-        result = native_operation_sync("connection_end", {"binding": asdict(binding), "last_failure": failure})
-        if result["applied"]:
-            from axile.server.connection_events import connection_hub
-
-            connection_hub.changed(binding.account_id)
+        native_operation_sync("connection_end", {"binding": asdict(binding), "last_failure": failure})
     except Exception:
         logger.exception("账户会话结束状态保存失败 account_id={}", binding.account_id)
