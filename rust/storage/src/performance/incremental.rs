@@ -5,10 +5,17 @@ use crate::error::AnalysisError;
 fn error(e: impl ToString) -> AnalysisError {
     analysis::failure("ANALYSIS_COMPUTE", e.to_string())
 }
-fn request(account: i64, range: Option<&'static str>, fee: f64) -> PerformanceRequest {
+fn range(value: &str) -> &'static str {
+    match value {
+        "30" => "30",
+        "90" => "90",
+        _ => "all",
+    }
+}
+fn request(account: i64, key: &str, fee: f64) -> PerformanceRequest {
     PerformanceRequest {
         account_id: account,
-        range,
+        range: Some(range(key)),
         include_backtest: true,
         include_metadata: false,
         require_observation_facts: true,
@@ -109,7 +116,6 @@ fn hydrate(
         asset: s.baseline_asset,
     });
     let mut days = BTreeMap::new();
-    let mut fallback_days = BTreeSet::new();
     if let Some(day) = &s.current_day {
         let sample = analysis::rows(
             c,
@@ -120,9 +126,6 @@ fn hydrate(
         .map(point)
         .transpose()?
         .ok_or_else(|| error("missing current day"))?;
-        if sample.sizing_fallback {
-            fallback_days.insert(day.clone());
-        }
         let sample = Sample {
             time: sample.observed_at,
             id: sample.record_id,
@@ -145,21 +148,7 @@ fn hydrate(
             },
         );
     }
-    Ok(RangeState {
-        key: s.range_key.clone(),
-        start: s.start,
-        count: s.observations as usize,
-        invalid_assets: s.invalid_assets as usize,
-        end: s.last_time,
-        baseline,
-        days,
-        executable: participants(c, s, "executable")?,
-        target: participants(c, s, "target")?,
-        fallback_days,
-        fallback_count: s.fallback_count as usize,
-        fallback_ranges: Vec::new(),
-        in_fallback: false,
-    })
+    Ok(RangeState{key:s.range_key.clone(),start:s.start.clone(),count:s.observations as usize,invalid_assets:s.invalid_assets as usize,end:s.last_time.clone(),baseline,days,executable:participants(c,s,"executable")?,target:participants(c,s,"target")?,fallback_days:analysis::rows(c,"SELECT day FROM analysis_day WHERE account_id=?1 AND range_key=?2 AND day=?3 AND sizing_fallback=1",&[&s.account_id,&s.range_key,&s.current_day])?.iter().filter_map(|p|p["day"].as_str().map(str::to_owned)).collect(),fallback_count:s.fallback_count as usize,fallback_ranges:Vec::new(),in_fallback:false})
 }
 
 fn baseline_moves(c: &Connection, s: &State, last: i64) -> Result<bool, AnalysisError> {
@@ -205,11 +194,11 @@ pub(crate) fn compute(
     source: &Connection,
     stage: &Connection,
     account: i64,
+    key: &str,
     version: i64,
     now: i64,
-) -> Result<(Vec<&'static str>, usize), AnalysisError> {
-    let (channel, raw) =
-        analysis::account_settings::<String>(source, account).map_err(analysis::sql)?;
+) -> Result<(bool, usize), AnalysisError> {
+    let (channel,raw):(String,Option<String>)=source.query_row("SELECT a.trade_channel,s.backtest FROM account a LEFT JOIN account_settings s ON s.account_id=a.id WHERE a.id=?1",[account],|r|Ok((r.get(0)?,r.get(1)?))).map_err(analysis::sql)?;
     let settings: Value = raw
         .map(|v| serde_json::from_str(&v).map_err(error))
         .transpose()?
@@ -218,7 +207,14 @@ pub(crate) fn compute(
     if !fee.is_finite() || !(0.0..1.0).contains(&fee) {
         return Err(error("invalid fee rate"));
     }
-    let dirty = analysis::dirty_record(source, account).map_err(analysis::sql)?;
+    let old = analysis::state(source, account, key)?;
+    let dirty: Option<i64> = source
+        .query_row(
+            "SELECT dirty_record FROM account_analysis WHERE account_id=?1",
+            [account],
+            |r| r.get(0),
+        )
+        .map_err(analysis::sql)?;
     let maximum: i64 = source
         .query_row(
             "SELECT COALESCE(max(id),0) FROM executerecord WHERE account_id=?1 AND result_staged=0",
@@ -226,70 +222,19 @@ pub(crate) fn compute(
             |r| r.get(0),
         )
         .map_err(analysis::sql)?;
-    let persist = |mut runtime: RangeState, old: Option<State>| -> Result<usize, AnalysisError> {
-        let reset = old.is_none();
-        let mut saved = old.unwrap_or_default();
-        let processed = runtime.count - saved.observations as usize;
-        saved.account_id = account;
-        saved.range_key.clone_from(&runtime.key);
-        saved.version = version;
-        saved.logic_version = analysis::LOGIC_VERSION.into();
-        saved.engine_version = ENGINE_VERSION.into();
-        saved.computed_at = now;
-        saved.fee_rate = fee;
-        saved.trade_channel.clone_from(&channel);
-        saved.max_id = maximum;
-        save_runtime(stage, &runtime, &mut saved)?;
-        let key = saved.range_key.as_str();
-        let first = runtime.days.keys().next().cloned().unwrap_or_default();
-        let seed = if reset {
-            None
-        } else {
-            analysis::rows(source,"SELECT * FROM analysis_day WHERE account_id=?1 AND range_key=?2 AND day<?3 ORDER BY day DESC LIMIT 1",&[&account,&key,&first])?.pop().map(point).transpose()?
-        };
-        let (points, _, _) = runtime.finish_points(seed.as_ref()).map_err(error)?;
-        let points = points.get(1..).unwrap_or_default();
-        for p in points {
-            let mut row = serde_json::to_value(p).map_err(error)?;
-            let body = row.as_object_mut().unwrap();
-            let day = body.remove("date").unwrap();
-            body.insert("day".into(), day);
-            body.remove("observed_at");
-            body.insert("observed_at_us".into(), json!(p.observed_at));
-            body.insert("account_id".into(), json!(account));
-            body.insert("range_key".into(), json!(key));
-            analysis::put(stage, "analysis_day", &row)?;
-        }
-        crate::analysis::contribution::advance(source, stage, &mut saved, points, reset)?;
-        analysis::put(
-            stage,
-            "analysis_state",
-            &serde_json::to_value(saved).map_err(error)?,
-        )?;
-        Ok(processed)
-    };
-    let mut rebuilt = Vec::new();
-    let mut processed = 0;
-    for key in analysis::RANGES {
-        let Some(s) = analysis::state(source, account, key)? else {
-            rebuilt.push(key);
-            continue;
-        };
-        let pending = analysis::rows(
-            source,
-            "SELECT max(id) AS id,created_at_us AS time FROM executerecord
-             WHERE account_id=?1 AND result_staged=0 AND id>?2
-             GROUP BY created_at_us ORDER BY created_at_us",
-            &[&account, &s.max_id],
-        )?;
-        if needs_replay(source, &s, dirty, &pending, fee, &channel)? {
-            rebuilt.push(key);
-            continue;
-        }
-        crate::fact_integrity::validate_since(source, account, s.max_id).map_err(error)?;
+    let pending=analysis::rows(source,"SELECT max(id) AS id,created_at_us AS time FROM executerecord WHERE account_id=?1 AND result_staged=0 AND id>?2 GROUP BY created_at_us ORDER BY created_at_us",&[&account,&old.as_ref().map_or(0,|s|s.max_id)])?;
+    let reset = needs_replay(source, old.as_ref(), dirty, &pending, fee, &channel)?;
+    let runtime = if reset {
+        calculate_states(source, &request(account, key, fee))
+            .map_err(error)?
+            .0
+            .remove(0)
+    } else {
+        crate::fact_integrity::validate_since(source, account, old.as_ref().unwrap().max_id)
+            .map_err(error)?;
         let mut reader =
             crate::fact_observation::ObservationReader::new(source).map_err(analysis::sql)?;
-        let mut runtime = hydrate(source, &s, &mut reader)?;
+        let mut runtime = hydrate(source, old.as_ref().unwrap(), &mut reader)?;
         for p in &pending {
             let item = reader
                 .read(account, p["id"].as_i64().unwrap())
@@ -297,27 +242,67 @@ pub(crate) fn compute(
             runtime.push(&item, true).map_err(error)?;
         }
         runtime
-            .merge_assets(source, account, s.last_time.unwrap_or(i64::MIN))
+            .merge_assets(
+                source,
+                account,
+                old.as_ref().unwrap().last_time.unwrap_or(i64::MIN),
+            )
             .map_err(error)?;
-        processed += persist(runtime, Some(s))?;
-    }
-    // A full rebuild shares both observation passes across all three ledgers.
-    let mut rebuild = |range| -> Result<(), AnalysisError> {
-        let (states, _, _) =
-            calculate_states(source, &request(account, range, fee)).map_err(error)?;
-        for runtime in states {
-            processed += persist(runtime, None)?;
-        }
-        Ok(())
+        runtime
     };
-    if rebuilt.len() == analysis::RANGES.len() {
-        rebuild(None)?;
+    let processed = if reset {
+        runtime.count
     } else {
-        for &key in &rebuilt {
-            rebuild(Some(key))?;
-        }
+        runtime.count - old.as_ref().unwrap().observations as usize
+    };
+    let mut saved = if reset {
+        State::default()
+    } else {
+        old.unwrap()
+    };
+    saved.account_id = account;
+    saved.range_key = key.into();
+    saved.version = version;
+    saved.logic_version = analysis::LOGIC_VERSION.into();
+    saved.engine_version = ENGINE_VERSION.into();
+    saved.computed_at = now;
+    saved.fee_rate = fee;
+    saved.trade_channel = channel;
+    saved.max_id = maximum;
+    save_runtime(stage, &runtime, &mut saved)?;
+    let first = runtime.days.keys().next().cloned().unwrap_or_default();
+    let seed = if reset {
+        None
+    } else {
+        analysis::rows(source,"SELECT * FROM analysis_day WHERE account_id=?1 AND range_key=?2 AND day<?3 ORDER BY day DESC LIMIT 1",&[&account,&key,&first])?.pop().map(point).transpose()?
+    };
+    let result = runtime
+        .finish(
+            &json!({"backtest_weight_type":"cs","backtest_fee_rate":fee}),
+            0,
+            true,
+            seed.as_ref(),
+        )
+        .map_err(error)?;
+    let points = result.points.into_iter().skip(1).collect::<Vec<_>>();
+    for p in &points {
+        let mut body = serde_json::to_value(p).map_err(error)?;
+        let body = body.as_object_mut().unwrap();
+        let day = body.remove("date").unwrap();
+        body.insert("day".into(), day);
+        body.remove("observed_at");
+        body.insert("observed_at_us".into(), json!(p.observed_at));
+        body.insert("account_id".into(), json!(account));
+        body.insert("range_key".into(), json!(key));
+        analysis::put(stage, "analysis_day", &Value::Object(body.clone()))?;
     }
-    Ok((rebuilt, processed))
+    crate::analysis::contribution::advance(source, stage, &mut saved, &points, reset)?;
+    analysis::put(
+        stage,
+        "analysis_state",
+        &serde_json::to_value(saved).map_err(error)?,
+    )?;
+    Ok((reset, processed))
 }
 
 fn save_runtime(stage: &Connection, r: &RangeState, s: &mut State) -> Result<(), AnalysisError> {
@@ -397,14 +382,16 @@ fn save_runtime(stage: &Connection, r: &RangeState, s: &mut State) -> Result<(),
 
 fn needs_replay(
     source: &Connection,
-    s: &State,
+    old: Option<&State>,
     dirty: Option<i64>,
     pending: &[Value],
     fee: f64,
     channel: &str,
 ) -> Result<bool, AnalysisError> {
     // The first later broker snapshot can confirm the previous missing observation.
-    if channel == "ctp" && s.invalid_assets > 0 && s.last_asset.is_none() {
+    if let Some(s) =
+        old.filter(|s| channel == "ctp" && s.invalid_assets > 0 && s.last_asset.is_none())
+    {
         if let Some(id) = s.last_id {
             let item = crate::fact_observation::ObservationReader::new(source)
                 .map_err(analysis::sql)?
@@ -415,25 +402,28 @@ fn needs_replay(
             }
         }
     }
-    if s.logic_version != analysis::LOGIC_VERSION
-        || s.engine_version != ENGINE_VERSION
-        || s.fee_rate != fee
-        || s.trade_channel != channel
-        || dirty.is_some_and(|id| id <= s.max_id)
-        || pending.first().is_some_and(|p| {
-            s.last_time
-                .is_some_and(|t| p["time"].as_i64().unwrap() <= t)
-        })
-    {
-        return Ok(true);
+    let mut reset = old.is_none_or(|s| {
+        s.logic_version != analysis::LOGIC_VERSION
+            || s.engine_version != ENGINE_VERSION
+            || s.fee_rate != fee
+            || s.trade_channel != channel
+            || dirty.is_some_and(|id| id <= s.max_id)
+            || pending.first().is_some_and(|p| {
+                s.last_time
+                    .is_some_and(|t| p["time"].as_i64().unwrap() <= t)
+            })
+    });
+    if !reset {
+        if let Some(s) = old {
+            let last = if s.range_key == "all" {
+                pending.last().and_then(|v| v["time"].as_i64())
+            } else {
+                bounds(source, s.account_id).map_err(analysis::sql)?.1
+            };
+            if let Some(time) = last.filter(|t| Some(*t) > s.last_time) {
+                reset = baseline_moves(source, s, time)?;
+            }
+        }
     }
-    let last = if s.range_key == "all" {
-        pending.last().and_then(|v| v["time"].as_i64())
-    } else {
-        bounds(source, s.account_id).map_err(analysis::sql)?.1
-    };
-    match last.filter(|t| Some(*t) > s.last_time) {
-        Some(time) => baseline_moves(source, s, time),
-        None => Ok(false),
-    }
+    Ok(reset)
 }

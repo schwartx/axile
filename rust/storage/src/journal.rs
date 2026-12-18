@@ -100,8 +100,20 @@ pub fn page(
     };
     let args = [selected_page.as_str()];
 
-    let mut symbols =
-        crate::executions::page_symbols(connection, PAGE, args, "JOURNAL_READ_ERROR")?;
+    let mut symbols: HashMap<i64, Map<String, Value>> = HashMap::new();
+    let mut statement = connection.prepare(&format!("{PAGE}
+        SELECT s.record_id,s.map_key,s.node_kind,s.status,s.error,s.outcome,s.outcome_reason,s.reason_code
+        FROM execution_symbol_result s JOIN selected p ON p.id=s.record_id
+        ORDER BY s.record_id,s.map_key")).map_err(database)?;
+    let mut rows = statement.query(args).map_err(database)?;
+    while let Some(row) = rows.next().map_err(database)? {
+        let fields = crate::executions::symbol_from_row(row)
+            .map_err(|error| format!("JOURNAL_READ_ERROR: {error}"))?;
+        symbols
+            .entry(row.get(0).map_err(database)?)
+            .or_default()
+            .insert(row.get(1).map_err(database)?, Value::Object(fields));
+    }
 
     let mut summaries = HashMap::new();
     let mut ticks = crate::fact_ticks::TickReader::new(connection).map_err(database)?;
@@ -161,12 +173,14 @@ pub fn page(
         r.display_error,r.display_outcome,r.display_outcome_reason,r.reason_code,r.execution_kind,
         r.execution_time_us,
         EXISTS(SELECT 1 FROM execution_symbol_collection c WHERE c.record_id=r.id AND c.path='/symbol_results' AND c.node_kind='object'),
-        (SELECT count(*) FROM {trade_joins} WHERE t.record_id=r.id AND c.state='array'),
+        (SELECT count(*) FROM business_trade t JOIN business_trade_collection c
+          ON c.record_id=t.record_id AND c.path=t.collection_path
+          JOIN execution_symbol_result s ON s.record_id=c.record_id AND s.path=c.parent_path
+          WHERE t.record_id=r.id AND c.state='array'),
         p.kind,k.id,k.triggered_at_us,k.channel,k.calendar_id,k.calendar_day,k.calendar_label,k.reason_code
         FROM page p LEFT JOIN executerecord r ON p.kind=0 AND r.id=p.id
         LEFT JOIN schedule_skip k ON p.kind=1 AND k.id=p.id
-        ORDER BY p.occurred_at DESC,p.id DESC,p.kind",
-            trade_joins = crate::executions::TRADE_JOINS,
+        ORDER BY p.occurred_at DESC,p.id DESC,p.kind"
         ))
         .map_err(database)?;
     let mut rows = statement.query(args).map_err(database)?;

@@ -43,14 +43,8 @@ impl<'a> AttemptReader<'a> {
             } else {
                 None
             };
-            let mut error = String::new();
-            let object = crate::executions::read_symbol_fields(row, |name, value| {
-                if name == "error" {
-                    error = value;
-                }
-            })?;
-            let reason = if object { error.as_str() } else { "" };
-            output.push(serde_json::json!({"symbol":row.get::<_,String>(0).map_err(sql_error)?,"planned":finite(target_quantity.zip(before).map(|(t,b)|t-b)),"filled":finite(filled),"reason":reason.chars().take(200).collect::<String>()}));
+            let display = crate::executions::symbol_from_row(row)?;
+            output.push(serde_json::json!({"symbol":row.get::<_,String>(0).map_err(sql_error)?,"planned":finite(target_quantity.zip(before).map(|(t,b)|t-b)),"filled":finite(filled),"reason":display.get("error").and_then(serde_json::Value::as_str).unwrap_or_default().chars().take(200).collect::<String>()}));
         }
         Ok(output)
     }

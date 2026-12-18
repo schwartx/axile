@@ -24,14 +24,15 @@ async def query_account_assets(account: AccountContext) -> AccountAssets:
     return from_payload(AccountAssets, json.loads(response.assets_json))
 
 
-async def _save_signal(account: AccountContext, account_id: int) -> None:
+async def _save_signal(account: AccountContext) -> None:
     from axile.server.signal_service import calculate_signal
 
+    assert account.id is not None
     try:
         assets = (await calculate_signal(account, None)).assets
-        await save_manual_asset_snapshot(account_id, to_payload(assets, mode="json"))
+        await save_manual_asset_snapshot(account.id, to_payload(assets, mode="json"))
     finally:
-        clear_account_asset_refresh(account_id)
+        clear_account_asset_refresh(account.id)
 
 
 async def refresh_signal_assets(account: AccountContext) -> bool:
@@ -45,7 +46,7 @@ async def refresh_signal_assets(account: AccountContext) -> bool:
         return True
     if not await try_register_account_asset_refresh(account_id):
         return False
-    task = asyncio.create_task(_save_signal(account, account_id))
+    task = asyncio.create_task(_save_signal(account))
     _refreshes[account_id] = key, task
 
     def completed(done: asyncio.Task[None]) -> None:

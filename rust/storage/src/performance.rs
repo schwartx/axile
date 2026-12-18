@@ -417,14 +417,17 @@ impl RangeState {
         Ok(())
     }
 
-    fn finish_points(
-        &mut self,
+    fn finish(
+        self,
+        settings: &Value,
+        record_count: i64,
+        include_backtest: bool,
         previous: Option<&Point>,
-    ) -> Result<(Vec<Point>, Option<String>, Option<String>), String> {
+    ) -> Result<Range, String> {
         let executable_start = self.executable.start;
         let target_start = self.target.start;
-        let executable_daily = self.executable.ledger.take().map(ReplayLedger::finish);
-        let target_daily = self.target.ledger.take().map(ReplayLedger::finish);
+        let executable_daily = self.executable.ledger.map(ReplayLedger::finish);
+        let target_daily = self.target.ledger.map(ReplayLedger::finish);
         let points = merge_daily(
             self.baseline.as_ref(),
             &self.days,
@@ -439,24 +442,13 @@ impl RangeState {
             .first()
             .map(|point| display_time(point.observed_at))
             .transpose()?;
-        let end = self.end.map(display_time).transpose()?;
-        Ok((points, baseline, end))
-    }
-
-    fn finish(
-        mut self,
-        settings: &Value,
-        record_count: i64,
-        include_backtest: bool,
-    ) -> Result<Range, String> {
-        let (points, baseline, end) = self.finish_points(None)?;
         let header = json!({
             "settings": settings,
             "backtest_included": include_backtest,
             "engine_version": ENGINE_VERSION,
             "range": self.key,
             "baseline": baseline,
-            "end": end,
+            "end": self.end.map(display_time).transpose()?,
             "record_count": record_count,
             "observation_count": self.count,
             "used_record_count": if include_backtest { self.executable.used } else { 0 },
@@ -660,7 +652,7 @@ pub(crate) fn calculate(
     states
         .into_iter()
         .map(|state| {
-            let mut range = state.finish(&settings, count, request.include_backtest)?;
+            let mut range = state.finish(&settings, count, request.include_backtest, None)?;
             let mut points = serde_json::to_value(&range.points).map_err(|e| e.to_string())?;
             let adjustment = crate::cash_flows::adjust(
                 connection,

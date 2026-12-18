@@ -127,8 +127,6 @@ fn encode_object(
     if let Some(payload) = object {
         let (columns, evidence) = if specs == TICK_FIELDS {
             super::encode::store_facts(payload, specs, child_keys, super::encode::TICK_FACTS)
-        } else if specs.is_empty() {
-            super::encode::encode_columns(payload, specs, None)
         } else {
             store_columns(payload, specs, child_keys)
         }
@@ -162,6 +160,10 @@ pub(crate) fn encode_symbols(
             continue;
         };
         let path = join_pointer("", name);
+        let keys = collection
+            .as_object()
+            .map(|members| members.keys().map(String::as_str).collect::<Vec<_>>())
+            .unwrap_or_default();
         collections.push(encode_object(
             record_id,
             &path,
@@ -169,7 +171,7 @@ pub(crate) fn encode_symbols(
             None,
             collection,
             &[],
-            &[],
+            &keys,
         )?);
         let Some(members) = collection.as_object() else {
             continue;

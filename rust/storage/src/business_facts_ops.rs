@@ -252,7 +252,7 @@ pub(crate) fn matching_after_asset(
     input_id: &str,
     payload: &Map<String, Value>,
 ) -> Result<Option<String>, AnalysisError> {
-    let asset_id = encode::after_asset_id(input_id);
+    let asset_id = format!("input:{input_id}:/after_account_assets");
     let id = json!(asset_id.clone());
     let roots =
         crate::business_detail::load(connection, "business_asset_snapshot", "asset_id", &id)

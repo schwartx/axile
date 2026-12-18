@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import replace
-from functools import partial
 
 from axile.channels.algorithm_scopes import (
     FUTURES_SCOPE_PATTERN,
@@ -340,11 +339,18 @@ _TQ_STEPS = tuple(
 )
 
 
-def _validate_connection(channel: str, config: BaseAccountConfig, report: ConnectionProgress) -> None:
-    """延迟加载临时会话验证器。"""
+def _validate_gm_connection(config: BaseAccountConfig, report: ConnectionProgress) -> None:
+    """在临时会话中复用 GM 工厂及真实账户核对。"""
     from axile.executor.connection_validation import validate_channel_connection
 
-    validate_channel_connection(channel, config, report)
+    validate_channel_connection("gm", config, report)
+
+
+def _validate_tq_connection(config: BaseAccountConfig, report: ConnectionProgress) -> None:
+    """在临时会话中复用 TQ 工厂及真实账户核对。"""
+    from axile.executor.connection_validation import validate_channel_connection
+
+    validate_channel_connection("tq", config, report)
 
 
 def _create_ctp_executor(config: BaseAccountConfig):
@@ -536,7 +542,7 @@ def _gm_plugin() -> ChannelPlugin:
         algorithm_scope_key=gm_algorithm_scope,
         connect_account=_connect_gm_account,
         schedule_settings_model=GMSessionSettings,
-        validate_connection=partial(_validate_connection, "gm"),
+        validate_connection=_validate_gm_connection,
         descriptor=ChannelDescriptor(
             connection_steps=_GM_STEPS,
             connection_validation=ChannelConnectionValidation(steps=_GM_STEPS, notice=_CONNECTION_NOTICE),
@@ -648,7 +654,7 @@ def _tq_plugin() -> ChannelPlugin:
     sim = ChannelAccountFieldCondition(field="account_mode", equals="sim")
     return ChannelPlugin(
         algorithm_scope_key=futures_algorithm_scope,
-        validate_connection=partial(_validate_connection, "tq"),
+        validate_connection=_validate_tq_connection,
         descriptor=ChannelDescriptor(
             connection_steps=_TQ_STEPS,
             connection_validation=ChannelConnectionValidation(steps=_TQ_STEPS, notice=_CONNECTION_NOTICE),

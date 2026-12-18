@@ -205,10 +205,6 @@ impl Quota {
             .sum()
     }
 
-    fn outranks(best: Option<&Hit>, blocked: bool, wait: i64) -> bool {
-        best.is_none_or(|h| !h.2 .3 && (blocked || wait > h.2 .4))
-    }
-
     fn hit(&self, scope: &Scope<'_>, window: &Window) -> Option<Hit> {
         let (date, day, minute, now, wall) = window;
         let mut best = None;
@@ -250,7 +246,10 @@ impl Quota {
             if block || index == 0 {
                 return Some(hit);
             }
-            if Self::outranks(best.as_ref(), false, wait) {
+            if best
+                .as_ref()
+                .is_none_or(|(_, _, (_, _, _, _, w))| wait > *w)
+            {
                 best = Some(hit);
             }
         }
@@ -266,7 +265,10 @@ impl Quota {
             if hit.2 .3 {
                 return Some(hit);
             }
-            if Self::outranks(best.as_ref(), false, hit.2 .4) {
+            if best
+                .as_ref()
+                .is_none_or(|(_, _, (_, _, _, _, w))| hit.2 .4 > *w)
+            {
                 best = Some(hit);
             }
         }

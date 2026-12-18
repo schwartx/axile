@@ -92,12 +92,14 @@ pub(crate) fn execution_head_values(
 ) -> Result<Map<String, Value>, AnalysisError> {
     let empty = Map::new();
     let payload = payload.as_object().unwrap_or(&empty);
+    let children = payload.keys().map(String::as_str).collect::<Vec<_>>();
     let (mut values, evidence) =
-        super::encode::encode_columns(payload, HEAD_FIELDS, None).map_err(facts_error)?;
+        store_columns(payload, HEAD_FIELDS, &children).map_err(facts_error)?;
+    let normalized = payload;
     for name in ["status", "error", "outcome", "outcome_reason"] {
         values.insert(
             format!("display_{name}"),
-            payload
+            normalized
                 .get(name)
                 .filter(|value| value.is_string())
                 .cloned()

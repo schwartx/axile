@@ -48,10 +48,6 @@ def failure(exc: Exception) -> Failure:
     return "COMMON.EXECUTION.ERROR", execution_error_message(exc), False, None
 
 
-def _failure_reply(exc: Exception) -> tuple[Failure, None, None, list, None]:
-    return failure(exc), None, None, [], None
-
-
 @dataclass(slots=True)
 class Strategy:
     """策略配置与外部行情。目标量和执行状态保存在账本。"""
@@ -280,7 +276,7 @@ class ExecutionLoop:
             self.book.stop_engine(self.execution_id, exc.mode == "cancel_pending")
             if cmd.kind == "launch":
                 return
-            reply = _failure_reply(exc)
+            reply = (failure(exc), None, None, [], None)
         except Exception as exc:
             if (
                 isinstance(exc, MemoryError)
@@ -288,7 +284,7 @@ class ExecutionLoop:
                 or cmd.kind in {"launch", "plan", "check_orders", "query_orders", "subscribe", "stop"}
             ):
                 raise
-            reply = _failure_reply(exc)
+            reply = (failure(exc), None, None, [], None)
             if reply[0][0] in {"COMMON.ACCOUNT_CONTROL.REPLACE_DEFERRED", "COMMON.EXECUTION.CANCELLED"}:
                 self.owner.logger.info("执行操作 {} {} 未发送，{}", cmd.symbol, cmd.kind, reply[0][1])
             else:

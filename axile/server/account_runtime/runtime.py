@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
 import threading
@@ -422,7 +423,9 @@ class Account:
                     account, lambda executor: cancel_order(executor, request), cancel_instance=request.instance_id
                 )
                 if receipt["state"] not in FINAL_CANCEL_STATES:
-                    receipt.update(reply)
+                    receipt.update(state=reply.state, message=reply.message)
+                    if reply.HasField("order_json"):
+                        receipt["order"] = json.loads(reply.order_json)
             except (asyncio.CancelledError, Exception) as exc:
                 if receipt["state"] not in FINAL_CANCEL_STATES:
                     receipt.update(state="unknown", message="撤单结果待确认，未自动重发")

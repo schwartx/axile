@@ -248,8 +248,15 @@ pub(crate) fn update(path: &str, request: &Value) -> Result<Value, AnalysisError
         if current != version {
             return Ok(false);
         }
-        (rebuilt, processed) =
-            crate::performance::incremental::compute(source, &stage, account, version, now)?;
+        for range in RANGES {
+            let (rebuild, count) = crate::performance::incremental::compute(
+                source, &stage, account, range, version, now,
+            )?;
+            if rebuild {
+                rebuilt.push(range);
+            }
+            processed += count;
+        }
         Ok(true)
     })?;
     let writer = crate::storage_connection::open_writer(Path::new(path), false)?;

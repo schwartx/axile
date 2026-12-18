@@ -457,19 +457,12 @@ fn refresh_on(connection: &Connection, requests: &[Value]) -> Result<Value, Anal
             let end = integer(request, "end_ms")?;
             let day = text(request, "control_date")?;
             let timezone = text(request, "timezone")?;
-            let counts = crate::submissions::summary(connection, account_id, start, end)
-                .map_err(AnalysisError::from)?;
-            let monitor = crate::submissions::monitor_with_summary(
-                connection,
-                account_id,
-                day,
-                timezone,
-                now,
-                || Ok(counts.clone()),
-            )
-            .map_err(AnalysisError::from)?;
-            state["order_submissions"] = counts;
-            state["submission_monitor"] = monitor;
+            state["order_submissions"] =
+                crate::submissions::summary(connection, account_id, start, end)
+                    .map_err(AnalysisError::from)?;
+            state["submission_monitor"] =
+                crate::submissions::monitor(connection, account_id, day, timezone, start, end, now)
+                    .map_err(AnalysisError::from)?;
         }
         for source in request["warning_sources"].as_array().into_iter().flatten() {
             let Some(instance) = source["instance_id"].as_str() else {

@@ -381,43 +381,19 @@ pub fn monitor(
     end: i64,
     now: i64,
 ) -> Result<Value, String> {
-    monitor_with_summary(connection, account_id, day, timezone, now, || {
-        summary(connection, account_id, start, end)
-    })
-}
-
-pub(crate) fn monitor_with_summary(
-    connection: &Connection,
-    account_id: i64,
-    day: &str,
-    timezone: &str,
-    now: i64,
-    same_window: impl FnOnce() -> Result<Value, String>,
-) -> Result<Value, String> {
     let config = stored_settings(connection, account_id)?.unwrap_or_else(|| Settings {
         timezone: timezone.into(),
         ..Settings::default()
     });
-    let (day, counts) = if config.timezone != timezone {
-        let (day, start, end) = effective_window(now, &config.timezone)?;
-        (day, summary(connection, account_id, start, end)?)
+    let (day, start, end) = if config.timezone != timezone {
+        effective_window(now, &config.timezone)?
     } else {
-        (day.to_owned(), same_window()?)
+        (day.to_owned(), start, end)
     };
-    monitor_view(connection, account_id, &day, now, &config, &counts)
-}
-
-fn monitor_view(
-    connection: &Connection,
-    account_id: i64,
-    day: &str,
-    now: i64,
-    config: &Settings,
-    counts: &Value,
-) -> Result<Value, String> {
+    let counts = summary(connection, account_id, start, end)?;
     let unknown = counts["unknown"].as_i64().unwrap();
     let combined_unknown = unknown + counts["cancel_unknown"].as_i64().unwrap();
-    let [orders, combined] = call_limits(counts, config);
+    let [orders, combined] = call_limits(&counts, &config);
     let mut statement = connection
         .prepare(
             "SELECT data FROM order_submission_warning WHERE account_id=?1
@@ -530,19 +506,7 @@ fn record_warnings(
         }
     }
     let counts = summary(connection, account_id, start, end)?;
-    write_warnings(connection, account_id, &day, now, config, fact, &counts)
-}
-
-fn write_warnings(
-    connection: &Connection,
-    account_id: i64,
-    day: &str,
-    now: i64,
-    config: &Settings,
-    fact: Option<&Fact>,
-    counts: &Value,
-) -> Result<(), String> {
-    for (metric, value, limit) in call_limits(counts, config) {
+    for (metric, value, limit) in call_limits(&counts, config) {
         let Some(limit) = limit.filter(|limit| value >= *limit) else {
             continue;
         };
@@ -552,7 +516,7 @@ fn write_warnings(
             metric: metric.into(),
             value,
             limit,
-            control_date: day.to_owned(),
+            control_date: day.clone(),
             timezone: config.timezone.clone(),
             occurred_at_ms: now,
             revision: config.revision,
@@ -640,26 +604,23 @@ pub fn save_submission_monitor(path: &str, request: &Value) -> Result<Value, Ana
                     ],
                 )
                 .map_err(database)?;
-        }
-        let counts = summary(&connection, request.account_id, start, end)?;
-        if changed {
-            write_warnings(
+            record_warnings(
                 &connection,
                 request.account_id,
-                &day,
+                request.now_ms,
                 request.now_ms,
                 &current,
                 None,
-                &counts,
             )?;
         }
-        let view = monitor_view(
+        let view = monitor(
             &connection,
             request.account_id,
             &day,
+            &request.timezone,
+            start,
+            end,
             request.now_ms,
-            &current,
-            &counts,
         )?;
         Ok(json!({"changed":changed,"previous":previous,"current":current,"monitor":view}))
     })

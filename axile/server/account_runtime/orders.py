@@ -172,7 +172,7 @@ def query_orders(runtime, executor, tracked: list[tuple[str, str]]) -> pb.Orders
     return orders_message(runtime, snapshot, cancellation_failures(executor, tracked))
 
 
-def cancel_order(executor, request: pb.CancelRequest) -> dict[str, Any]:
+def cancel_order(executor, request: pb.CancelRequest) -> pb.Cancellation:
     """仅对已确认活跃的委托报撤，柜台受理不等于订单已撤销。"""
     key = request.order.symbol, request.order.order_id
     book = executor.account_orders
@@ -194,13 +194,12 @@ def cancel_order(executor, request: pb.CancelRequest) -> dict[str, Any]:
             _observe_cancellation(executor, *key)
         state = "submitted" if submitted else "failed"
         message = "撤单请求已提交，等待实际回报" if submitted else "撤单请求未提交成功"
-    result: dict[str, Any] = {"state": state, "message": message}
-    if order:
-        # 内部回执不再经过 JSON 往返，仍拒绝非有限数量和价格。
-        if not all(map(isfinite, (order.price, order.volume, order.filled_volume, order.remaining_volume))):
-            raise ValueError("Out of range float values are not JSON compliant")
-        result["order"] = public_order(order)
-    return result
+    return pb.Cancellation(
+        command_id=request.command_id,
+        state=state,
+        message=message,
+        order_json=encode(public_order(order)) if order else None,
+    )
 
 
 def order_snapshot(binding, value):

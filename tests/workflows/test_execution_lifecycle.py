@@ -86,7 +86,7 @@ async def test_not_ready_frame_revokes_trusted_orders_despite_sdk_login(runtime,
 @pytest.mark.anyio
 async def test_manual_cancel_reaches_current_account_once(runtime, monkeypatch):
     service = AccountService(runtime)
-    operation = AsyncMock(return_value={"state": "terminal", "message": "订单已结束，未提交撤单"})
+    operation = AsyncMock(return_value=pb.Cancellation(state="terminal", command_id="cancel"))
     monkeypatch.setattr(runtime, "order_operation", operation)
     request = pb.CancelRequest(
         instance_id=runtime.order_instance,

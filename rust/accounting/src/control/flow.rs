@@ -291,7 +291,7 @@ impl Quota {
             .get_key_value(op)
             .and_then(|(name, policy)| self.decide(usage.scopes(name, symbol, policy), w));
         let delay = self.cooldown(usage, op, w.3);
-        if delay > 0 && Self::outranks(hit.as_ref(), false, delay) {
+        if delay > 0 && hit.as_ref().is_none_or(|h| !h.2 .3 && h.2 .4 < delay) {
             return Some(("account", op.to_owned(), ("broker", delay, 0, false, delay)));
         }
         hit
@@ -396,7 +396,10 @@ impl Quota {
         // CTP 公开撤单及前置请求分别记账，先预判前置是否可发，避免提前占用撤单额度。
         if op == "cancel_order" && self.identity.as_ref().is_some_and(|id| id.1 == "ctp") {
             if let Some(native) = self.evaluate(usage, "cancel_order_ctp", symbol.as_deref(), w) {
-                if Self::outranks(hit.as_ref(), native.2 .3, native.2 .4) {
+                if hit
+                    .as_ref()
+                    .is_none_or(|h| !h.2 .3 && (native.2 .3 || native.2 .4 > h.2 .4))
+                {
                     hit = Some(native)
                 }
             }

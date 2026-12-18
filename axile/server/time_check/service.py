@@ -166,7 +166,7 @@ class TimeCheckService:
         """返回当前任务状态；关闭浏览器不取消后端任务。"""
         async with self.lock:
             if not self.task or self.task.done():
-                config = copy_data(self.settings)
+                config = copy_data(self.settings, deep=True)
                 self.state = {
                     **self.state,
                     "running": True,

@@ -41,7 +41,6 @@ async def _asset_operation(name: str, request: object) -> Any:
     try:
         return await native_operation(name, request)
     except _core.NativeError as error:
-        code, message = error.args
-        if code in {"BUSINESS_FACTS", "INVALID_DATA"}:
-            raise ValueError(message) from None
+        if error.args and error.args[0] in {"BUSINESS_FACTS", "INVALID_DATA"}:
+            raise ValueError(error.args[1]) from None
         raise

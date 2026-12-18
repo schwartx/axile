@@ -3,7 +3,6 @@
 use chrono::{Datelike, NaiveDate, NaiveDateTime, NaiveTime, TimeDelta, Timelike};
 use serde::Deserialize;
 use std::mem::MaybeUninit;
-use std::num::NonZeroU64;
 
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -25,7 +24,7 @@ enum Frequency {
 
 enum Schedule {
     Utc {
-        period_us: NonZeroU64,
+        period_us: u64,
         bucket: u64,
     },
     Local {
@@ -37,8 +36,12 @@ enum Schedule {
 pub struct Rotation(Schedule);
 
 impl Rotation {
-    pub fn new(rule: Option<&str>, period_us: NonZeroU64, base_us: u64) -> Result<Self, String> {
+    pub fn new(rule: Option<&str>, rotation_seconds: u64, base_us: u64) -> Result<Self, String> {
         let Some(rule) = rule else {
+            let period_us = rotation_seconds
+                .checked_mul(1_000_000)
+                .filter(|period| *period > 0)
+                .ok_or("invalid logging rotation interval")?;
             return Ok(Self(Schedule::Utc {
                 period_us,
                 bucket: base_us / period_us,
@@ -71,24 +74,25 @@ impl Rotation {
     }
 
     pub fn due(&mut self, now_us: u64) -> bool {
-        match &mut self.0 {
-            Schedule::Utc { period_us, bucket } => {
-                let now = now_us / *period_us;
-                let due = now != *bucket;
-                *bucket = now;
-                due
-            }
-            Schedule::Local { rule, next } => {
-                let (Some(now), Some(limit)) = (local_datetime(now_us), *next) else {
-                    return false;
-                };
-                if now < limit {
-                    return false;
-                }
-                *next = rule.after(limit, now);
-                true
-            }
+        if let Schedule::Utc { period_us, bucket } = &mut self.0 {
+            let now = now_us / *period_us;
+            let due = now != *bucket;
+            *bucket = now;
+            return due;
         }
+        local_datetime(now_us).is_some_and(|now| self.due_local(now))
+    }
+
+    fn due_local(&mut self, now: NaiveDateTime) -> bool {
+        let Schedule::Local { rule, next } = &mut self.0 else {
+            return false;
+        };
+        let Some(limit) = *next else { return false };
+        if now < limit {
+            return false;
+        }
+        *next = rule.after(limit, now);
+        true
     }
 }
 

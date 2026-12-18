@@ -25,26 +25,17 @@ CONNECTION_ERROR_SCOPE = "account_connection"
 type ConnectionStatus = Literal["ok", "error", "connecting", "recovering", "cooldown", "disconnected"]
 
 
-def _exception_chain(
-    error: BaseException | None, *, context: Literal["all", "visible", "none"]
-) -> Iterator[BaseException]:
-    seen: set[int] = set()
-    while error is not None and id(error) not in seen:
-        seen.add(id(error))
-        yield error
-        if context == "none":
-            error = error.__cause__
-        elif context == "visible" and error.__suppress_context__:
-            error = error.__cause__ or None
-        else:
-            error = error.__cause__ or error.__context__
-
-
 def connection_error_scope(error: BaseException) -> str | None:
-    """沿异常链保留归属，不解释异常文本。"""
-    for cause in _exception_chain(error, context="all"):
-        if getattr(cause, "error_scope", None) == CONNECTION_ERROR_SCOPE:
+    """沿显式异常链保留归属，不解释异常文本。"""
+    seen: set[int] = set()
+    while id(error) not in seen:
+        seen.add(id(error))
+        if getattr(error, "error_scope", None) == CONNECTION_ERROR_SCOPE:
             return CONNECTION_ERROR_SCOPE
+        cause = error.__cause__ or error.__context__
+        if cause is None:
+            break
+        error = cause
     return None
 
 
@@ -78,10 +69,15 @@ class ConnectionObservation:
 
 def _failure_observation(error: BaseException) -> ConnectionObservation | None:
     """只沿同一异常及显式 cause 查找，不继承 monitor 的历史结果。"""
-    for cause in _exception_chain(error, context="none"):
-        observation = getattr(cause, "_connection_observation", None)
+    seen: set[int] = set()
+    while id(error) not in seen:
+        seen.add(id(error))
+        observation = getattr(error, "_connection_observation", None)
         if isinstance(observation, ConnectionObservation):
             return observation
+        if error.__cause__ is None:
+            break
+        error = error.__cause__
     return None
 
 
@@ -106,7 +102,16 @@ def _with_propagation_traceback(observation: ConnectionObservation, error: BaseE
 
 def _has_exception_frames(error: BaseException) -> bool:
     """检查实际参与格式化的异常链，避免把异常摘要当成调用栈。"""
-    return any(cause.__traceback__ is not None for cause in _exception_chain(error, context="visible"))
+    seen: set[int] = set()
+    while id(error) not in seen:
+        seen.add(id(error))
+        if error.__traceback__ is not None:
+            return True
+        cause = error.__cause__ or (None if error.__suppress_context__ else error.__context__)
+        if cause is None:
+            break
+        error = cause
+    return False
 
 
 def _failure_evidence(error: BaseException, message: str, raw: str, trace: str | None) -> dict[str, object]:

@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use rusqlite::{params, Connection, OptionalExtension};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 use crate::error::AnalysisError;
 use crate::writer_scope::{immediate, open_writer};
@@ -12,15 +12,10 @@ fn database_error(error: rusqlite::Error) -> AnalysisError {
     AnalysisError::new("DATABASE_QUERY", error.to_string())
 }
 
-fn invalid_object(name: &str) -> AnalysisError {
-    AnalysisError::new("INVALID_REQUEST", format!("{name} must be an object"))
-}
-
-fn object(value: &Value, name: &str) -> Result<(), AnalysisError> {
+fn object<'a>(value: &'a Value, name: &str) -> Result<&'a Map<String, Value>, AnalysisError> {
     value
-        .is_object()
-        .then_some(())
-        .ok_or_else(|| invalid_object(name))
+        .as_object()
+        .ok_or_else(|| AnalysisError::new("INVALID_REQUEST", format!("{name} must be an object")))
 }
 
 fn decode_object(encoded: &str) -> Result<Value, AnalysisError> {
@@ -84,27 +79,21 @@ fn truthy(value: &Value) -> bool {
 }
 
 fn recover_state(mut state: Value, checked_at: &str) -> Result<Value, AnalysisError> {
-    let remove_system = |value: &mut Value, name: &str| -> Result<(), AnalysisError> {
-        value
-            .as_object_mut()
-            .ok_or_else(|| invalid_object(name))?
-            .remove("system");
-        Ok(())
-    };
-    if state.get("alerts").is_none() {
-        state["alerts"] = json!({});
-    }
-    remove_system(&mut state["alerts"], "stored time-check alerts")?;
+    let mut alerts = state.get("alerts").cloned().unwrap_or_else(|| json!({}));
+    object(&alerts, "stored time-check alerts")?;
+    alerts.as_object_mut().unwrap().remove("system");
     if let Some(result) = state.get_mut("result").filter(|value| truthy(value)) {
-        remove_system(result, "stored time-check result")?;
+        object(result, "stored time-check result")?;
+        result.as_object_mut().unwrap().remove("system");
     }
     if state.get("running").is_some_and(truthy) {
         state["running"] = json!(false);
-        state["alerts"]["interrupted"] = json!({
+        alerts["interrupted"] = json!({
             "message": "上次检查因服务退出而中断",
             "checked_at": checked_at,
         });
     }
+    state["alerts"] = alerts;
     Ok(state)
 }
 

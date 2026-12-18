@@ -340,14 +340,6 @@ pub(crate) fn store_columns(
     specs: &[(&str, &str)],
     child_keys: &[&str],
 ) -> StoreResult {
-    encode_columns(payload, specs, Some((child_keys, &[])))
-}
-
-pub(super) fn encode_columns(
-    payload: &Map<String, Value>,
-    specs: &[(&str, &str)],
-    excluded: Option<(&[&str], &[&str])>,
-) -> StoreResult {
     let mut columns = Map::new();
     let mut invalid_fields = Map::new();
     for (name, kind) in specs {
@@ -367,16 +359,10 @@ pub(super) fn encode_columns(
         }
     }
     let mut unknown = Map::new();
-    if let Some((child_keys, facts)) = excluded {
-        for (key, value) in payload {
-            let spec_name = specs.iter().any(|(name, _)| name == key);
-            if !spec_name
-                && !child_keys.contains(&key.as_str())
-                && !facts.contains(&key.as_str())
-                && key != "audit_evidence"
-            {
-                unknown.insert(key.clone(), audit_value(value));
-            }
+    for (key, value) in payload {
+        let spec_name = specs.iter().any(|(name, _)| name == key);
+        if !spec_name && !child_keys.contains(&key.as_str()) && key != "audit_evidence" {
+            unknown.insert(key.clone(), audit_value(value));
         }
     }
     let base = payload.get("audit_evidence").and_then(Value::as_object);
@@ -451,38 +437,27 @@ pub(crate) fn sanitize_payload(payload: &Value) -> Result<Value, String> {
 /// 字段别名归入业务角色,冲突值单独保留。
 pub(crate) fn normalize_targets(payload: &Value) -> Map<String, Value> {
     let mut result = payload.as_object().cloned().unwrap_or_default();
-    merge_aliases(
-        &mut result,
-        TARGET_ALIASES.iter().copied(),
-        "target_conflicts",
-    );
-    normalize_plan_input(&mut result);
-    result
-}
-
-fn merge_aliases<'a>(
-    result: &mut Map<String, Value>,
-    aliases: impl Iterator<Item = (&'a str, &'a str)>,
-    evidence_key: &str,
-) {
     let mut conflicts = Map::new();
-    for (alias, role) in aliases {
-        let Some(value) = result.remove(alias) else {
+    for (alias, role) in TARGET_ALIASES {
+        let Some(value) = result.get(*alias).cloned() else {
             continue;
         };
-        match result.get(role) {
+        result.remove(*alias);
+        match result.get(*role) {
             None => {
-                result.insert(role.into(), value);
+                result.insert((*role).into(), value);
             }
             Some(existing) if !py_eq(existing, &value) => {
-                conflicts.insert(alias.into(), value);
+                conflicts.insert((*alias).into(), value);
             }
             _ => {}
         }
     }
     if !conflicts.is_empty() {
-        result.insert(evidence_key.into(), Value::Object(conflicts));
+        result.insert("target_conflicts".into(), Value::Object(conflicts));
     }
+    normalize_plan_input(&mut result);
+    result
 }
 
 /// 历史附件按原字段名投影，别名值仍来自规范事实或已有冲突证据。
@@ -499,31 +474,51 @@ pub(crate) fn target_field<'a>(payload: &'a Map<String, Value>, key: &str) -> Op
 }
 
 fn normalize_plan_input(result: &mut Map<String, Value>) {
-    match result.remove("plan") {
-        Some(Value::Object(mut plan)) => {
-            let quantities = plan.shift_remove("quantities");
-            let units = plan.shift_remove("units");
-            plan.shift_remove("availability");
-            if !plan.is_empty() {
-                result.insert("plan_evidence".into(), Value::Object(plan));
-            }
-            if let Some(value) = quantities {
-                result.entry("quantities").or_insert(value);
-            }
-            if let Some(value) = units {
-                result.entry("target_units").or_insert(value);
+    let has_plan = result.contains_key("plan");
+    let plan = result.remove("plan");
+    let plan_object = plan.as_ref().is_some_and(|plan| plan.is_object());
+    if has_plan && !plan_object {
+        result.insert("plan_evidence".into(), plan.expect("checked"));
+    } else if let Some(plan_map) = plan.as_ref().and_then(Value::as_object) {
+        let mut remainder = Map::new();
+        for (key, value) in plan_map {
+            if !["quantities", "units", "availability"].contains(&key.as_str()) {
+                remainder.insert(key.clone(), value.clone());
             }
         }
-        Some(value) => {
-            result.insert("plan_evidence".into(), value);
+        if !remainder.is_empty() {
+            result.insert("plan_evidence".into(), Value::Object(remainder));
         }
-        None => {}
+        if let Some(quantities) = plan_map.get("quantities") {
+            result
+                .entry("quantities".to_owned())
+                .or_insert_with(|| quantities.clone());
+        }
+        if let Some(units) = plan_map.get("units") {
+            result
+                .entry("target_units".to_owned())
+                .or_insert_with(|| units.clone());
+        }
     }
-    merge_aliases(
-        result,
-        QUANTITY_ALIASES.iter().map(|&alias| (alias, "quantities")),
-        "quantity_conflicts",
-    );
+    let mut conflicts = Map::new();
+    for alias in QUANTITY_ALIASES {
+        let Some(value) = result.get(*alias).cloned() else {
+            continue;
+        };
+        result.remove(*alias);
+        match result.get("quantities") {
+            None => {
+                result.insert("quantities".into(), value);
+            }
+            Some(existing) if !py_eq(existing, &value) => {
+                conflicts.insert((*alias).into(), value);
+            }
+            _ => {}
+        }
+    }
+    if !conflicts.is_empty() {
+        result.insert("quantity_conflicts".into(), Value::Object(conflicts));
+    }
 }
 
 fn collection_state(body: &Map<String, Value>, key: &str, expects_object: bool) -> &'static str {
@@ -1012,7 +1007,7 @@ pub(crate) fn store_facts(
     children: &[&str],
     facts: &[&str],
 ) -> StoreResult {
-    let (mut columns, evidence) = encode_columns(payload, specs, Some((children, facts)))?;
+    let (mut columns, evidence) = store_columns(payload, specs, &[children, facts].concat())?;
     for &key in facts {
         if let Some(value) = payload.get(key).filter(|value| !value.is_null()) {
             if columns["extra"].is_null() {
@@ -1175,9 +1170,6 @@ pub(crate) fn encode_input_assets(input_id: &str, assets: &Value) -> Result<Obse
     )
 }
 
-pub(super) fn after_asset_id(input_id: &str) -> String {
-    format!("input:{input_id}:/after_account_assets")
-}
 /// 在 worker 返回前保存执行后观测,终态记录随后只绑定同一事实。
 pub(crate) fn encode_input_after_assets(
     input_id: &str,
@@ -1188,7 +1180,7 @@ pub(crate) fn encode_input_after_assets(
     };
     let observation = encode_observation(
         assets,
-        &after_asset_id(input_id),
+        &format!("input:{input_id}:/after_account_assets"),
         "/after_account_assets",
         "after_pending",
         Some(input_id),
