@@ -110,7 +110,65 @@ impl PyOrder {
     }
 }
 
-snapshot! { PyOrder {
+// 同一组字段同时定义 Python 查询视图和原生持久化证据。
+macro_rules! fact {
+    ($class:ident {
+        $($name:ident : $ty:ty = ($($index:tt),+),)*
+    } $($rest:tt)*) => {
+        snapshot! { $class { $($name: $ty = ($($index),+),)* } $($rest)* }
+        impl $class {
+            fn fields(&self) -> serde_json::Value {
+                serde_json::json!({$(stringify!($name): self.$name(),)*})
+            }
+        }
+    };
+}
+
+fn conversion_fields(value: &Conversion) -> serde_json::Value {
+    use serde_json::json;
+    let index = |v: &axile_accounting::assets::Index| {
+        json!({
+            "symbol":v.0,"index":v.1,"ask_rate":v.2,"time_ms":v.3,
+            "received_at":v.4,"source":v.5,"valuation_type":v.6,"assumed_at":v.7
+        })
+    };
+    let reference = value.3.as_ref().map_or_else(
+        || json!({}),
+        |(quote, base, generation)| {
+            json!({
+                "quote_index":index(quote),"base_index":index(base),"generation":generation
+            })
+        },
+    );
+    json!({"price_currency":value.0,"value_currency":value.1,"rate":value.2,"reference":reference})
+}
+
+impl PyOrder {
+    pub(super) fn record(&self) -> serde_json::Value {
+        use serde_json::json;
+        let mut row = self.fields();
+        row["direction"] = json!(self.row.1 .0);
+        row["order_type"] = json!(self.row.1 .1);
+        row["execution_id"] = json!(self.execution_id);
+        row["value_conversion"] = json!(self.row.2.conversion.as_ref().map(conversion_fields));
+        row["raw"] = json!(self.raw());
+        row["remaining_volume"] = json!(self.remaining_volume());
+        row["filled_ratio"] = json!(self.filled_ratio());
+        row
+    }
+}
+
+impl PyTrade {
+    pub(super) fn record(&self) -> serde_json::Value {
+        use serde_json::json;
+        let mut row = self.fields();
+        row["value_conversion"] = json!(self.row.2.conversion.as_ref().map(conversion_fields));
+        row["raw"] = json!(self.raw());
+        row
+    }
+}
+
+fact! { PyOrder {
     symbol: str = (0,0),
     account_id: Option<String> = (2,account_id),
     order_id: str = (0,1),
@@ -297,7 +355,7 @@ impl From<TradeRow> for PyTrade {
     }
 }
 
-snapshot! { PyTrade {
+fact! { PyTrade {
     symbol: str = (0,0),
     account_id: Option<String> = (2,account_id),
     trading_day: str = (0,1),

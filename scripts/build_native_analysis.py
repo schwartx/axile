@@ -40,6 +40,8 @@ def main() -> None:
     temporary_dir.mkdir()
     try:
         for crate, module in (("storage", "_core"), ("trading", "_trading")):
+            # Trading 依赖 Storage 的 rlib。两个独立锁文件不能共用同名产物。
+            output = target_dir / "trading" if crate == "trading" else target_dir
             if not args.no_build:
                 manifest = ROOT / "rust" / crate / "Cargo.toml"
                 command = [
@@ -49,7 +51,7 @@ def main() -> None:
                     "--manifest-path",
                     str(manifest),
                     "--target-dir",
-                    str(target_dir),
+                    str(output),
                 ]
                 if not args.debug:
                     command.append("--release")
@@ -59,7 +61,7 @@ def main() -> None:
                 sys.platform, f"libaxile_{crate}.so"
             )
             staged = temporary_dir / (module + (".pyd" if os.name == "nt" else ".abi3.so"))
-            shutil.copy2(target_dir / profile / library, staged)
+            shutil.copy2(output / profile / library, staged)
             verify(staged)
         for staged in temporary_dir.iterdir():
             staged.replace(native / staged.name)

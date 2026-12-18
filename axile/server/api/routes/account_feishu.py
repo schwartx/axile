@@ -84,9 +84,6 @@ class _TestNotificationSource:
     def _get_account_mark(self) -> str:
         return f"{self._account_mark}（样例）"
 
-    def _get_operation_display(self, order: Order) -> str:
-        return "买入" if order.direction == OrderDirection.BUY else "卖出"
-
 
 class _TestLogger:
     """把测试卡片构造日志接到服务端 Loguru."""
@@ -240,8 +237,7 @@ async def _sample_card(
     algorithm = str(account.algorithm.get("method", "Unknown")) if isinstance(account.algorithm, dict) else "Unknown"
     standard = _test_input(account, curr_target=curr_target, last_target=_holding_weights(assets))
     symbols = _sample_symbol_results(legs, algorithm)
-    rows = {key: {"orders": value.orders, "trades": value.trades} for key, value in symbols.items()}
-    fields = notification_fields(source, standard, None, assets, rows)
+    fields = notification_fields(source, standard, None, assets)
     fields["result"] = {
         "inputs": fields.pop("inputs"),
         "account_assets": fields.pop("assets"),

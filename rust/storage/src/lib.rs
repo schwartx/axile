@@ -32,6 +32,8 @@ pub(crate) mod evidence_ops;
 #[cfg(feature = "python")]
 mod evidence_zip;
 pub(crate) mod execution_ops;
+pub use execution_ops::stage_execution;
+pub use json_codec::number_value;
 pub(crate) mod execution_reads;
 #[cfg(feature = "python")]
 mod execution_replay_python;

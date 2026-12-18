@@ -44,8 +44,6 @@ if name == '_trading':
     if valuation["equity"] != 1 or session.settle({}, {})["equity"] != 1:
         raise RuntimeError('Incompatible contract simulation API')
     sys.exit(0)
-if not callable(getattr(module, 'stage_execution', None)):
-    raise RuntimeError('Missing execution staging')
 if getattr(module, 'ANALYSIS_FACT_SCHEMA', None) != 42:
     raise RuntimeError('Native extension requires analysis fact schema 42')
 if getattr(module, 'PUBLIC_HEAD', None) != '0049':

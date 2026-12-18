@@ -67,8 +67,6 @@ def perform(pump, cmd: Any) -> tuple:
 
 
 def _subscribe(pump, symbols):
-    if pump.delta:
-        return
     owner = pump.owner
     owner.report_progress("executing")
     owner.initialize_websocket(symbols)
@@ -78,10 +76,6 @@ def _subscribe(pump, symbols):
 
 
 def _refresh(pump):
-    if pump.delta:
-        assets = pump.owner.get_account_assets()
-        pump.book.cash = (assets.total_asset, assets.available_cash)
-        return
     pump.snapshot, issue = _read_result_assets(pump.owner)
     if issue:
         raise ExecutionError("COMMON.POSITION.UNCONFIRMED", issue, True)
@@ -150,11 +144,7 @@ def _submit(pump, cmd: Any) -> str:
 
     if (pricing := pump.strategies[symbol].pricing) is not None:
         kwargs["_conversion"] = pricing.conversion
-    context = (
-        {}
-        if pump.delta
-        else {**pump.owner.execution_context, "symbol": symbol, "algorithm": pump.strategies[symbol].name}
-    )
+    context = pump.order_context(symbol)
     with order_submission_context(context, validate=validate):
         order = pump.owner.place_order(symbol, direction, kind, quantity, price, _reservation=cmd.ticket, **kwargs)
     _submitted(pump, cmd, order, context, side, parent)
@@ -178,9 +168,6 @@ def _submitted(pump, cmd: Any, order: Any, context: dict, side: str | None, pare
 
 def _save(pump, cmd: Any) -> None:
     start, expected, rows = cmd.changes
-    if pump.delta:
-        pump.owner.confirm_orders(rows)
-        return
     keys = ("symbol", "order_id", "direction", "order_type", "volume", "price", "status", "filled_volume")
     details: dict[str, Any] = {"orders": [dict(zip(keys, row, strict=True)) for row in rows]}
     if start is not None:

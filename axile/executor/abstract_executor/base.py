@@ -827,10 +827,6 @@ class Executor:
         """外部渠道未实现历史查询时明确报告能力缺失。"""
         raise NotImplementedError("渠道尚未支持近期成交查询")
 
-    def _get_operation_display(self, order: Order) -> str:
-        """返回默认的订单操作显示文本."""
-        return "买入" if order.direction == OrderDirection.BUY else "卖出"
-
 
 class AbstractExecutor(Executor, ABC):
     """实盘渠道必须实现的连接、行情和订单接口。"""

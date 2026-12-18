@@ -93,20 +93,21 @@ class Feed:
     def volume(self) -> float:
         """只在本次执行腿存活期间消费行情增量。"""
         self._require_active()
-        if self.pump.delta:
-            total = self.pump.owner.market_volume(self)
-        else:
-            try:
-                total, incremental = self.state.volume(self.pump.book)
-            except ValueError as exc:
-                raise MarketDataUnavailableError(self.symbol, str(exc)) from exc
-            if incremental:
-                require = getattr(self.pump.owner, "require_market_trades", None)
-                if require is not None:
-                    require(self.symbol)
-                self.observe_quotes()
+        total = self._volume()
         if total is None:
             raise MarketDataUnavailableError(self.symbol, "市场成交量缺失或累计量已重置")
+        return total
+
+    def _volume(self):
+        try:
+            total, incremental = self.state.volume(self.pump.book)
+        except ValueError as exc:
+            raise MarketDataUnavailableError(self.symbol, str(exc)) from exc
+        if incremental:
+            require = getattr(self.pump.owner, "require_market_trades", None)
+            if require is not None:
+                require(self.symbol)
+            self.observe_quotes()
         return total
 
     async def watch(self, kind: str, index: int, deadline: float | None, stream: int | None = None) -> tuple:
@@ -158,8 +159,14 @@ class Feed:
 class ExecutionPump:
     """单账户单循环。注册 Future 和领取完成批次均发生在宿主循环内。"""
 
-    def __init__(self, owner, request, *, snapshot=None, clock=None, virtual=False, delta=None):
-        self.delta = delta
+    feed_type = Feed
+    perform = perform
+
+    def order_context(self, symbol):
+        """返回委托关联的托管执行信息。"""
+        return {**self.owner.execution_context, "symbol": symbol, "algorithm": self.strategies[symbol].name}
+
+    def __init__(self, owner, request, *, snapshot=None, clock=None, virtual=False):
         self.owner = owner
         self.request = request
         self.virtual = virtual
@@ -212,7 +219,7 @@ class ExecutionPump:
 
     async def _launch(self, cmd: Any) -> None:
         strategy = self.strategies[cmd.symbol]
-        feed = Feed(self, cmd.symbol, cmd.leg, strategy)
+        feed = self.feed_type(self, cmd.symbol, cmd.leg, strategy)
         self.feeds[cmd.leg] = feed
         issue = None
         try:
@@ -241,7 +248,7 @@ class ExecutionPump:
     def _perform(self, cmd: Any) -> tuple:
         token = control_command.set(cmd)
         try:
-            return perform(self, cmd)
+            return self.perform(cmd)
         finally:
             control_command.reset(token)
             self.control.discard(cmd.ticket)
@@ -321,8 +328,7 @@ class ExecutionPump:
             pass
 
     def _wake_calls(self):
-        if not self.delta:
-            self.control.wake()
+        self.control.wake()
 
     def run(self, *, deadline, persist, parallel=1) -> None:
         """驱动已绑定的账本，仿真与托管执行分别消费结算事实。"""

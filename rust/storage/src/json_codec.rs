@@ -10,7 +10,7 @@ fn error(message: impl Into<String>) -> String {
     message.into()
 }
 
-pub(crate) fn number_value(value: f64) -> Value {
+pub fn number_value(value: f64) -> Value {
     if value.is_finite() {
         return Value::from(value);
     }

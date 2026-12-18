@@ -107,8 +107,8 @@ fn facts_row(
     )
 }
 
-/// 资产和交易证据独立提交。共用一次解码，后续失败不得回滚前一阶段。
-pub(crate) fn stage_execution(path: &str, mut request: Value) -> Result<Value, AnalysisError> {
+/// 资产和交易证据独立提交。复用同一份原生结果，后续失败不得回滚前一阶段。
+pub fn stage_execution(path: &str, mut request: Value) -> Result<Value, AnalysisError> {
     if !request["raw_result"].is_object() || !request["raw_result"]["success"].is_boolean() {
         return Err(facts_error("缺少暂存交易结果或成功标识"));
     }

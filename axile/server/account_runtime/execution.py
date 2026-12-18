@@ -277,7 +277,12 @@ def _run_engine(executor, standard, initial, row, notification):
     """只在账户受理并冻结输入后进入，交易线程返回暂存回执。"""
     ledger = executor.ledger
     controller = executor.controller
-    notify = partial(notification_fields, executor, standard, notification) if standard.server_notification else None
+    notify = None
+    if standard.server_notification:
+        notify = (
+            partial(notification_fields, executor, standard, notification),
+            getattr(executor, "_get_operation_display", None),
+        )
     closed = not executor._check_trading_time()
     if not closed:
         if not standard.account_config:

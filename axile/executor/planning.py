@@ -21,8 +21,6 @@ type TradeRule = ObjectDict
 
 def plan(pump, cmd: Any) -> tuple:
     """提交渠道时段与合约规格，按账本的清单获取报价。"""
-    if pump.delta:
-        return pump.delta(pump)
     quantity = pump.request.target_mode == "quantity"
     candidates = cmd.planning_inputs(quantity and pump.owner.order_param_model == OrderParamModel.OFFSET)
     rules = pump.request.trade_rules

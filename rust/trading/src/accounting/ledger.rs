@@ -700,7 +700,7 @@ impl PyLedger {
                 strategies,
                 &mut Default::default(),
                 inputs.as_ref(),
-                Some(&assets),
+                &assets,
             )?,
         ))
     }
@@ -716,24 +716,15 @@ impl PyLedger {
         notification: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Py<PyAny>> {
         let summary = slf.borrow().0.engine_results(run).map_err(error)?;
-        let head = request.as_any().get_item("raw_result")?;
-        head.set_item("status", summary.status)?;
-        head.set_item("error", &summary.error)?;
-        head.set_item("reason_code", &summary.reason_code)?;
-        head.set_item("outcome_reason", &summary.outcome_reason)?;
-        if summary.empty_clear && assets.get().empty() {
-            head.get_item("memory")?
-                .set_item("message", "当前账户无持仓，无需清仓")?;
-        }
-        let assets = if summary.unavailable {
-            Py::new(slf.py(), PyAssets::unavailable(slf.py())?)?
-        } else {
-            assets
-        };
-        let mut quotes = references.extract()?;
-        let results =
-            super::output::symbols(summary, strategies, &mut quotes, Some(&inputs), None)?;
-        super::output::stage(request, assets, results, quotes, notification)
+        super::output::stage_summary(
+            request,
+            assets,
+            summary,
+            strategies,
+            references.extract()?,
+            &inputs,
+            notification,
+        )
     }
     fn strategy_position(&self, run: &str, leg: u64) -> PyResult<PyProgress> {
         self.0
