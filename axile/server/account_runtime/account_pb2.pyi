@@ -6,6 +6,19 @@ from typing import ClassVar as _ClassVar, Iterable as _Iterable, Mapping as _Map
 
 DESCRIPTOR: _descriptor.FileDescriptor
 
+class Fact(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+    __slots__ = ()
+    FACT_UNSPECIFIED: _ClassVar[Fact]
+    ASSETS: _ClassVar[Fact]
+    OPEN_ORDERS: _ClassVar[Fact]
+    ORDERS: _ClassVar[Fact]
+    TRADES: _ClassVar[Fact]
+FACT_UNSPECIFIED: Fact
+ASSETS: Fact
+OPEN_ORDERS: Fact
+ORDERS: Fact
+TRADES: Fact
+
 class Empty(_message.Message):
     __slots__ = ()
     def __init__(self) -> None: ...
@@ -292,13 +305,21 @@ class Cancellation(_message.Message):
     order_json: bytes
     def __init__(self, command_id: _Optional[str] = ..., state: _Optional[str] = ..., message: _Optional[str] = ..., order_json: _Optional[bytes] = ...) -> None: ...
 
-class ActivityRequest(_message.Message):
-    __slots__ = ("symbol", "limit")
+class SyncRequest(_message.Message):
+    __slots__ = ("facts", "symbol")
+    FACTS_FIELD_NUMBER: _ClassVar[int]
     SYMBOL_FIELD_NUMBER: _ClassVar[int]
-    LIMIT_FIELD_NUMBER: _ClassVar[int]
+    facts: _containers.RepeatedScalarFieldContainer[Fact]
     symbol: str
-    limit: int
-    def __init__(self, symbol: _Optional[str] = ..., limit: _Optional[int] = ...) -> None: ...
+    def __init__(self, facts: _Optional[_Iterable[_Union[Fact, str]]] = ..., symbol: _Optional[str] = ...) -> None: ...
+
+class SyncResult(_message.Message):
+    __slots__ = ("errors", "cash_flow_sync")
+    ERRORS_FIELD_NUMBER: _ClassVar[int]
+    CASH_FLOW_SYNC_FIELD_NUMBER: _ClassVar[int]
+    errors: _containers.RepeatedScalarFieldContainer[str]
+    cash_flow_sync: str
+    def __init__(self, errors: _Optional[_Iterable[str]] = ..., cash_flow_sync: _Optional[str] = ...) -> None: ...
 
 class Trades(_message.Message):
     __slots__ = ("trades_json",)
@@ -551,7 +572,7 @@ class Quota(_message.Message):
     def __init__(self, sampled_at_ms: _Optional[int] = ..., control_json: _Optional[bytes] = ...) -> None: ...
 
 class AccountUpdate(_message.Message):
-    __slots__ = ("instance_id", "revision", "reset", "connection", "execution", "orders", "equity", "quota", "assets_json", "activity_json", "current_orders_json", "reconciliations_json")
+    __slots__ = ("instance_id", "revision", "reset", "connection", "execution", "orders", "equity", "quota", "assets_json", "activity_json", "current_orders_json")
     INSTANCE_ID_FIELD_NUMBER: _ClassVar[int]
     REVISION_FIELD_NUMBER: _ClassVar[int]
     RESET_FIELD_NUMBER: _ClassVar[int]
@@ -563,7 +584,6 @@ class AccountUpdate(_message.Message):
     ASSETS_JSON_FIELD_NUMBER: _ClassVar[int]
     ACTIVITY_JSON_FIELD_NUMBER: _ClassVar[int]
     CURRENT_ORDERS_JSON_FIELD_NUMBER: _ClassVar[int]
-    RECONCILIATIONS_JSON_FIELD_NUMBER: _ClassVar[int]
     instance_id: str
     revision: int
     reset: bool
@@ -575,8 +595,7 @@ class AccountUpdate(_message.Message):
     assets_json: bytes
     activity_json: bytes
     current_orders_json: bytes
-    reconciliations_json: bytes
-    def __init__(self, instance_id: _Optional[str] = ..., revision: _Optional[int] = ..., reset: bool = ..., connection: _Optional[_Union[Connection, _Mapping]] = ..., execution: _Optional[_Union[Progress, _Mapping]] = ..., orders: _Optional[_Union[OrderUpdate, _Mapping]] = ..., equity: _Optional[_Union[Equity, _Mapping]] = ..., quota: _Optional[_Union[Quota, _Mapping]] = ..., assets_json: _Optional[bytes] = ..., activity_json: _Optional[bytes] = ..., current_orders_json: _Optional[bytes] = ..., reconciliations_json: _Optional[bytes] = ...) -> None: ...
+    def __init__(self, instance_id: _Optional[str] = ..., revision: _Optional[int] = ..., reset: bool = ..., connection: _Optional[_Union[Connection, _Mapping]] = ..., execution: _Optional[_Union[Progress, _Mapping]] = ..., orders: _Optional[_Union[OrderUpdate, _Mapping]] = ..., equity: _Optional[_Union[Equity, _Mapping]] = ..., quota: _Optional[_Union[Quota, _Mapping]] = ..., assets_json: _Optional[bytes] = ..., activity_json: _Optional[bytes] = ..., current_orders_json: _Optional[bytes] = ...) -> None: ...
 
 class QuotaAck(_message.Message):
     __slots__ = ("account_id", "instance_id", "session_id", "epoch", "sequence")

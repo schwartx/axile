@@ -6,7 +6,7 @@ import { AccessibilitySwitch } from '@/components/ui/AccessibilitySwitch'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { currentEquity } from '@/features/dashboard/performance'
 import { shanghaiDay } from '@/features/history/costs'
-import { displayActivity, displayOrder, type AccountActivity, type AccountAssetRefresh, type CurrentOrdersSnapshot } from '@/lib/api/orders'
+import { displayActivity, displayOrder, type AccountActivity, type CurrentOrdersSnapshot } from '@/lib/api/orders'
 import type { AccountAssets } from '@/types/api'
 import { watchAccount, decode, type AccountUpdate } from '@/lib/api/runtime'
 import { useLiveConnection } from '@/stores/liveConnection'
@@ -22,7 +22,6 @@ export type Scope = { activitySymbol?: string; activityLimit?: number }
 export type Ledger = {
   connection?: AccountUpdate['connection']
   accountId: number; ready: boolean; assets?: AccountAssets; orders: CurrentOrdersSnapshot | null
-  reconciliations?: Record<string, AccountAssetRefresh>
   activity: AccountActivity | null; scope: Scope; execution?: AccountUpdate['execution']; quota?: AccountUpdate['quota']
 }
 
@@ -53,7 +52,6 @@ function watchLedger(accountId: number, scope: Scope, equityEnabled: boolean, pu
         const orders = ready && update.currentOrdersJson ? decode<CurrentOrdersSnapshot>(update.currentOrdersJson) : null
         if (orders) orders.data = orders.data.map(displayOrder)
         publish({ accountId, connection: update.connection, ready, scope, orders, execution: update.execution, quota: update.quota,
-          reconciliations: update.reconciliationsJson ? decode<Record<string, AccountAssetRefresh>>(update.reconciliationsJson) : undefined,
           assets: ready && update.assetsJson ? decode<AccountAssets>(update.assetsJson) : undefined,
           activity: ready && update.activityJson ? displayActivity(update.activityJson) : null })
         expiry = window.setTimeout(() => { publish(null); reset() }, remaining)

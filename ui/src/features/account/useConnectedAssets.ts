@@ -1,9 +1,10 @@
+import { commands, Fact } from '@/lib/api/runtime'
+import type { SyncResult } from '@/lib/api/runtime/account_pb'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { AccountAssetSnapshot, TradeChannel } from '@/types/api'
-import { refreshAccountAssets } from '@/lib/api/accounts'
+import type { TradeChannel } from '@/types/api'
 import { useAccountConnection } from '@/stores/liveConnection'
 
-const requests = new Map<number, Promise<Pick<AccountAssetSnapshot, 'id' | 'cash_flow_sync'>>>()
+const requests = new Map<number, Promise<SyncResult>>()
 
 /** 页面会话就绪后，自动刷新 CTP 以外的账户资产。 */
 export function useConnectedAssets(accountId: number, tradeChannel: TradeChannel | undefined, onSaved: () => void) {
@@ -18,13 +19,13 @@ export function useConnectedAssets(accountId: number, tradeChannel: TradeChannel
     setState({ accountId, refreshing: true, error: null })
     let request = requests.get(accountId)
     if (!request) {
-      request = refreshAccountAssets(accountId).finally(() => { requests.delete(accountId) })
+      request = commands(accountId).sync({ facts: [Fact.ASSETS] }).finally(() => { requests.delete(accountId) })
       requests.set(accountId, request)
     }
     void request.then(result => {
       if (active) {
         saved.current()
-        if (result.cash_flow_sync === 'failed') setState({ accountId, refreshing: false, error: new Error('资产已刷新，出入金流水同步失败，请在出入金区域重试同步') })
+        if (result.cashFlowSync === 'failed') setState({ accountId, refreshing: false, error: new Error('资产已刷新，出入金流水同步失败，请在出入金区域重试同步') })
       }
     }).catch(error => {
       if (active) setState({ accountId, refreshing: false, error })

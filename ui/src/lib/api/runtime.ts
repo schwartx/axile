@@ -3,6 +3,7 @@ import { createGrpcWebTransport } from '@connectrpc/connect-web'
 import { PublicAccount, type AccountUpdate } from '@/lib/api/runtime/account_pb'
 
 export type { AccountUpdate }
+export { Fact } from '@/lib/api/runtime/account_pb'
 
 function transport(accountId: number) {
   return createGrpcWebTransport({

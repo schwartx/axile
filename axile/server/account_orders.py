@@ -56,7 +56,6 @@ def merge_snapshot(result: dict[str, Any], receipts: dict | None = None) -> dict
         "version": result.get("version", 0),
         "error": result.get("error"),
         "cancellations": result.get("cancellations", list(receipts.values())[-50:]),
-        "asset_refresh": None,
     }
 
 

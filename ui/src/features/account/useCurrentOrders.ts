@@ -1,5 +1,6 @@
+import { commands, Fact } from '@/lib/api/runtime'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { cancelCurrentOrder, verifyOrders, type AccountAssetRefresh, type CancelReceipt, type CurrentOrder } from '@/lib/api/orders'
+import { cancelCurrentOrder, type AccountAssetRefresh, type CancelReceipt, type CurrentOrder } from '@/lib/api/orders'
 import { currentOrderKey, mergeReceipts, reconcileLocalReceipts, updateLocalReceipt } from '@/features/account/currentOrdersModel'
 import type { Ledger, Scope } from '@/features/account/useEquityEstimate'
 
@@ -9,27 +10,19 @@ export function useCurrentOrders(accountId: number, ledger: Ledger | null, setSc
   const assetsUpdated = useRef(onAssetsUpdated)
   assetsUpdated.current = onAssetsUpdated
   const generation = useRef(0)
-  const [assetResult, setAssetResult] = useState<{ accountId: number; result: AccountAssetRefresh | null; generation: number } | null>(null)
+  const [assetResult, setAssetResult] = useState<{ accountId: number; result: AccountAssetRefresh | null } | null>(null)
   const finishAssetRefresh = useCallback((result: AccountAssetRefresh | null | undefined, token: number) => {
     if (currentAccount.current !== accountId || generation.current !== token) return
-    setAssetResult({ accountId, result: result ?? null, generation: token })
+    setAssetResult({ accountId, result: result ?? null })
     if (result?.status === 'updated') assetsUpdated.current?.()
   }, [accountId])
   const beginAssetRefresh = useCallback(() => {
     const token = ++generation.current
-    setAssetResult({ accountId, result: { status: 'pending', message: '正在核对持仓' }, generation: token })
+    setAssetResult({ accountId, result: { status: 'pending', message: '正在核对持仓' } })
     return (result: AccountAssetRefresh | null | undefined) => finishAssetRefresh(result, token)
   }, [accountId, finishAssetRefresh])
   useEffect(() => () => { generation.current++ }, [accountId])
   const result = assetResult?.accountId === accountId ? assetResult.result : null
-  const identity = result?.reconciliation_id ?? ''
-  const token = assetResult?.generation ?? 0
-  const reconciliation = ledger?.reconciliations?.[identity]
-  useEffect(() => {
-    if (result?.status === 'pending' && reconciliation && reconciliation.status !== 'pending') {
-      finishAssetRefresh(reconciliation, token)
-    }
-  }, [result, reconciliation, token, finishAssetRefresh])
   const connectionReady = !!ledger?.ready
   const [openFor, setOpenFor] = useState<number | null>(null)
   const [local, setLocal] = useState<{ accountId: number; values: CancelReceipt[] }>({ accountId, values: [] })
@@ -42,16 +35,14 @@ export function useCurrentOrders(accountId: number, ledger: Ledger | null, setSc
     if (!connectionReady) return
     setChecking(accountId)
     setFailure(null)
-    const finish = beginAssetRefresh()
     try {
-      finish(await verifyOrders(accountId))
+      await commands(accountId).sync({ facts: [Fact.OPEN_ORDERS] })
     }
     catch (error) {
       setFailure({ accountId, error: error instanceof Error ? error : new Error(String(error)) })
-      finish({ status: 'failed', message: '本次持仓核对结果待确认' })
     }
     finally { setChecking(current => current === accountId ? null : current) }
-  }, [accountId, connectionReady, beginAssetRefresh])
+  }, [accountId, connectionReady])
   const pending = useRef(new Set<string>())
   const open = openFor === accountId
   const query = { data, error, refreshError: failure?.accountId === accountId ? failure.error : null, stale: !connected || !connectionReady || !!error,
@@ -93,8 +84,7 @@ export function useCurrentOrders(accountId: number, ledger: Ledger | null, setSc
     }
   }
   return { accountId, connectionReady, query, open, show, close: () => setOpenFor(null), refresh, cancel, receipts,
-    ledger, setScope, assetRefresh: result?.status === 'pending' && identity && !reconciliation ? { ...result, message: '核对结果暂不可用，持仓更新尚未确认' } : result,
-    beginAssetRefresh }
+    ledger, setScope, assetRefresh: result, beginAssetRefresh }
 }
 
 export type OrdersState = ReturnType<typeof useCurrentOrders>

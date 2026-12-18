@@ -1,3 +1,4 @@
+import { commands, Fact } from '@/lib/api/runtime'
 import { AccountSymbolsPopover } from '@/features/account/AccountSymbolsDialog'
 import { AccountLeveragePopover } from '@/features/account/AccountLeveragePopover'
 import { useAccountSettingsLink, useOpenAccountSettings } from '@/features/account/useAccountSettingsLink'
@@ -70,7 +71,6 @@ import {
   getAccountTargetSnapshot,
   getNextRun,
   refreshAccountTargetSnapshot,
-  refreshAccountAssets,
   updateAccount,
   deleteAccount,
 } from '@/lib/api/accounts'
@@ -357,13 +357,13 @@ export function AccountDetail({
     setRefreshingAssets(true)
     setAssetRefreshError(null)
     try {
-      const refreshed = await refreshAccountAssets(accountId)
+      const refreshed = await commands(accountId).sync({ facts: [Fact.ASSETS] })
       if (generation !== request.generation) return
       await Promise.all([refreshComparison(), account.refresh()])
       if (generation !== request.generation) return
       await onDashboardRefresh?.()
       if (generation !== request.generation) return
-      toast(refreshed.cash_flow_sync === 'failed' ? '资产已刷新，出入金流水同步失败，请在出入金区域重试' : '账户资产已刷新')
+      toast(refreshed.cashFlowSync === 'failed' ? '资产已刷新，出入金流水同步失败，请在出入金区域重试' : '账户资产已刷新')
     } catch (e) {
       if (generation === request.generation) {
         setAssetRefreshError(e instanceof Error ? e : new Error(String(e)))

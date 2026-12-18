@@ -166,7 +166,21 @@ message Cancellation {
   string message = 3;
   optional bytes order_json = 4;
 }
-message ActivityRequest { string symbol = 1; reserved 2; optional uint32 limit = 3; }
+enum Fact {
+  FACT_UNSPECIFIED = 0;
+  ASSETS = 1;
+  OPEN_ORDERS = 2;
+  ORDERS = 3;
+  TRADES = 4;
+}
+message SyncRequest {
+  repeated Fact facts = 1; // Nonempty; explicitly select all four for a full sync.
+  string symbol = 2; // Only for ORDERS and TRADES.
+}
+message SyncResult {
+  repeated string errors = 1;
+  string cash_flow_sync = 2;
+}
 message Trades { repeated bytes trades_json = 1; }
 message PortfolioRequest {
   int64 portfolio_id = 1;
@@ -240,9 +254,7 @@ message WatchRequest {
 // Browser RPCs served by the account process on its authenticated channel.
 service PublicAccount {
   rpc Watch(WatchRequest) returns (stream AccountUpdate);
-  rpc RefreshAssets(Empty) returns (CommandResult);
-  rpc VerifyOrders(Empty) returns (CommandResult);
-  rpc VerifyActivity(ActivityRequest) returns (CommandResult);
+  rpc Sync(SyncRequest) returns (SyncResult);
   rpc CancelOrder(CancelRequest) returns (CommandResult);
 }
 message CommandResult { bytes result_json = 1; }
@@ -278,7 +290,7 @@ message AccountUpdate {
   optional bytes assets_json = 9;
   optional bytes activity_json = 10;
   optional bytes current_orders_json = 11;
-  optional bytes reconciliations_json = 12;
+  reserved 12;
 }
 
 // One outstanding acknowledgement per stream. The sequence is scoped to a stream epoch.

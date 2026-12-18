@@ -8,7 +8,6 @@ import re
 from dataclasses import dataclass, field
 from datetime import UTC
 from typing import Any
-from uuid import uuid4
 
 from loguru import logger
 
@@ -20,7 +19,7 @@ from axile.server.account_orders import link_executions, merge_snapshot
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime import replay
 from axile.server.account_runtime.account_pb2_grpc import AccountServiceServicer, PublicAccountServicer
-from axile.server.account_runtime.activity import query_activity
+from axile.server.account_runtime.activity import read_activity, sync_activity
 from axile.server.account_runtime.catalog import wire
 from axile.server.account_runtime.execution import accept, terminate
 from axile.server.account_runtime.orders import cancel_order, query_orders
@@ -37,8 +36,6 @@ from axile.server.portfolio_runner import calculate_portfolio
 class _OrdersState:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     receipts: dict[str, dict[str, Any]] = field(default_factory=dict)
-    refresh_task: asyncio.Task | None = None
-    reconciliations: dict[str, dict[str, object]] = field(default_factory=dict)
 
 
 _tasks: set[asyncio.Task] = set()
@@ -149,7 +146,7 @@ class AccountService(AccountServiceServicer):
                 runtime.read_sync, account, lambda executor: executor.get_account_assets(), seconds=30
             )
             data = to_payload(assets, mode="json")
-            snapshot = await save_manual_asset_snapshot(runtime.account_id, data)
+            await save_manual_asset_snapshot(runtime.account_id, data)
             runtime.state.changed.set()
             sync = "unsupported"
             if get_channel(str(account.trade_channel)).descriptor.cash_flow_sync:
@@ -163,7 +160,7 @@ class AccountService(AccountServiceServicer):
                 except Exception:
                     logger.exception("资产已刷新，但账户流水同步失败 account_id={}", account.id)
                     sync = "failed"
-            return {"id": snapshot["id"], "cash_flow_sync": sync}
+            return sync
 
     async def GetCashFlows(self, request, context):
         """读取渠道流水。"""
@@ -312,7 +309,7 @@ class AccountService(AccountServiceServicer):
         """共享分区快照，流量控制由 gRPC 负责。"""
         activity = None
         if request.HasField("activity_symbol"):
-            activity = pb.ActivityRequest(symbol=request.activity_symbol, limit=request.activity_limit or 100)
+            activity = (request.activity_symbol or None, request.activity_limit or 100)
         async for frame in self.runtime.state.watch(self.runtime, request.equity):
             if request.assets or activity is not None:
                 executor = self.runtime.executor
@@ -325,7 +322,7 @@ class AccountService(AccountServiceServicer):
                         else:
                             frame.assets_json = encode(to_payload(assets, mode="json"))
                     if activity is not None:
-                        frame.activity_json = encode(query_activity(self.runtime, executor, activity))
+                        frame.activity_json = encode(read_activity(self.runtime, executor, *activity))
             if self.orders.receipts or request.assets:
                 self._attach_orders(frame)
             yield frame
@@ -343,9 +340,7 @@ class AccountService(AccountServiceServicer):
         frame.current_orders_json = encode(merge_snapshot(snapshot, self.orders.receipts))
 
 
-def _scope(symbol, limit):
-    if not re.fullmatch(r"[A-Za-z0-9_.:/-]{0,100}", symbol) or not 1 <= limit <= 500:
-        raise ValueError("无效的记录范围")
+_SYMBOL = re.compile(r"[A-Za-z0-9_.:/-]{0,100}")
 
 
 # 渠道原始报文不出网，只保留表格使用的展示值。
@@ -385,7 +380,7 @@ def _public(value):
     return result
 
 
-async def _public_update(update, account, state):
+async def _public_update(update, account):
     public = pb.AccountUpdate(instance_id=update.instance_id, revision=update.revision, reset=update.reset)
     public.connection.CopyFrom(update.connection)
     public.connection.trading.ClearField("session")
@@ -409,8 +404,6 @@ async def _public_update(update, account, state):
         activity = json.loads(update.activity_json)
         await link_executions(account, activity["orders"] + activity["ended_orders"])
         public.activity_json = encode(_public(activity))
-    if state.reconciliations:
-        public.reconciliations_json = encode(state.reconciliations)
     if update.HasField("current_orders_json") and public.connection.ready:
         snapshot = json.loads(update.current_orders_json)
         await link_executions(account, snapshot["data"])
@@ -427,77 +420,53 @@ class PublicAccount(PublicAccountServicer):
         self.runtime = service.runtime
         self.state = service.orders
         self._commands = {}
+        self._syncs = {}
 
     async def Watch(self, request, context):
         """仅向浏览器发布可展示字段。"""
         import grpc
 
-        try:
-            _scope(request.activity_symbol, request.activity_limit or 100)
-        except ValueError:
+        if not _SYMBOL.fullmatch(request.activity_symbol) or request.activity_limit > 500:
             await context.abort(grpc.StatusCode.INVALID_ARGUMENT, "无效的记录范围")
         account = await self.runtime.current()
         async for update in self.service.Watch(request, context):
             if not request.assets and not update.HasField("current_orders_json"):
                 self.service._attach_orders(update)
-            yield await _public_update(update, account, self.state)
+            yield await _public_update(update, account)
 
-    async def RefreshAssets(self, request, context):
-        """只返回落库编号和流水同步结果。"""
-        return pb.CommandResult(result_json=encode(await self.service.refresh_assets()))
+    async def Sync(self, request, context):
+        """相同范围的并发同步共用任务；客户端断开不取消上游操作。"""
+        import grpc
 
-    async def _reconcile(self, identity):
-        # 核对之前已启动的资产查询不能证明最新成交已反映到持仓。
-        previous = self.service._asset_task
-        if previous and not previous.done():
-            await asyncio.gather(asyncio.shield(previous), return_exceptions=True)
-        try:
-            while not self.runtime.closing:
-                try:
-                    result = await self.service.refresh_assets()
-                    status = {"status": "updated", "snapshot_id": result["id"]}
-                    break
-                except Busy:
-                    await clock_async_sleep(1)
-            else:
-                return
-        except Exception:
-            logger.exception("联动持仓核对失败")
-            status = {"status": "failed", "message": "持仓核对失败"}
-        results = self.state.reconciliations
-        results[identity] = {**status, "reconciliation_id": identity}
-        ended = [key for key, value in results.items() if value["status"] != "pending"]
-        for key in ended[:-50]:
-            results.pop(key)
-        self.runtime.state.changed.set()
+        facts = frozenset(request.facts)
+        symbol = request.symbol
+        if (
+            not facts
+            or not facts <= {pb.ASSETS, pb.OPEN_ORDERS, pb.ORDERS, pb.TRADES}
+            or (symbol and (not facts <= {pb.ORDERS, pb.TRADES} or not _SYMBOL.fullmatch(symbol)))
+        ):
+            await context.abort(grpc.StatusCode.INVALID_ARGUMENT, "无效的同步范围")
+        key = facts, symbol
+        task = self._syncs.get(key)
+        if task is None or task.done():
+            task = self._syncs[key] = _background(self._sync(facts, symbol or None))
+            task.add_done_callback(lambda done: self._syncs.pop(key) if self._syncs.get(key) is done else None)
+        return await asyncio.shield(task)
 
-    async def _verify(self, activity=None):
-        async with self.state.lock:
-            data = {}
-            if activity is None:
-                await self.service.verify_orders()
-            else:
-                reply = await self.runtime.order_operation(
-                    await self.runtime.current(),
-                    lambda executor: query_activity(self.runtime, executor, activity, refresh=True),
-                )
-                data["errors"] = reply["errors"]
-        identity = uuid4().hex
-        pending = {"status": "pending", "reconciliation_id": identity, "message": "持仓仍在核对，完成后自动保存"}
-        self.state.reconciliations[identity] = pending
-        _background(self._reconcile(identity))
-        return pb.CommandResult(result_json=encode({**data, "asset_refresh": pending} if activity else pending))
-
-    async def VerifyOrders(self, request, context):
-        """并发核对共用同一任务。"""
-        if self.state.refresh_task is None or self.state.refresh_task.done():
-            self.state.refresh_task = _background(self._verify())
-        return await asyncio.shield(self.state.refresh_task)
-
-    async def VerifyActivity(self, request, context):
-        """显式核对记录后，资产结果随 Watch 交付。"""
-        _scope(request.symbol, request.limit)
-        return await asyncio.shield(_background(self._verify(request)))
+    async def _sync(self, facts, symbol):
+        result = pb.SyncResult()
+        if pb.ASSETS in facts:
+            result.cash_flow_sync = await self.service.refresh_assets()
+        if facts - {pb.ASSETS}:
+            async with self.state.lock:
+                if pb.OPEN_ORDERS in facts:
+                    await self.service.verify_orders()
+                if facts & {pb.ORDERS, pb.TRADES}:
+                    errors = await self.runtime.order_operation(
+                        await self.runtime.current(), lambda executor: sync_activity(executor, symbol, facts)
+                    )
+                    result.errors.extend(errors)
+        return result
 
     async def CancelOrder(self, request, context):
         """客户端断开不重复报撤，也不中止后续核实。"""

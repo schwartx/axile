@@ -47,8 +47,6 @@ export interface CancelReceipt {
 
 export interface AccountAssetRefresh {
   status: 'updated' | 'pending' | 'failed'
-  reconciliation_id?: string | null
-  snapshot_id?: number | null
   message?: string | null
 }
 
@@ -61,11 +59,6 @@ export interface CurrentOrdersSnapshot {
   version?: number
   error?: string | null
   cancellations: CancelReceipt[]
-  asset_refresh?: AccountAssetRefresh | null
-}
-
-export async function verifyOrders(accountId: number): Promise<AccountAssetRefresh> {
-  return decode((await commands(accountId).verifyOrders({})).resultJson)
 }
 
 export async function cancelCurrentOrder(accountId: number, order: CurrentOrder, commandId: string, instanceId: string): Promise<CancelReceipt> {
@@ -113,7 +106,6 @@ export interface OperationFailure {
 }
 
 export interface AccountActivity {
-  asset_refresh?: AccountAssetRefresh | null
   channel?: string
   orders: CurrentOrder[]
   ended_orders?: CurrentOrder[]
@@ -175,10 +167,6 @@ function displayTrade(trade: AccountTrade): AccountTrade {
   return { ...trade, attributes, exchange_trade_id: attributes.exchange_trade_id,
     amount: numeric(fields.amount), cost: numeric(fields.cost), realized_pnl: numeric(fields.realized_pnl),
     is_maker: typeof fields.is_maker === 'boolean' ? fields.is_maker : null }
-}
-
-export async function verifyActivity(accountId: number, symbol: string, limit: number): Promise<Pick<AccountActivity, 'asset_refresh' | 'errors'>> {
-  return decode((await commands(accountId).verifyActivity({ symbol, limit })).resultJson)
 }
 
 export function displayActivity(bytes: Uint8Array): AccountActivity {

@@ -47,20 +47,31 @@ def _time(value: str | None) -> float:
         return 0
 
 
-def _query(executor: Any, symbol: str | None) -> None:
+def sync_activity(executor: Any, symbol: str | None, facts: frozenset[int]) -> list[str]:
+    """只补查指定事实，查询失败保留账本原有记录。"""
     activity = executor.account_orders.activity
     channel = str(executor.channel_type)
+    queries = []
+    if pb.ORDERS in facts:
+        queries.append(("委托", executor.query_recent_orders, activity.observe_order))
+    if pb.TRADES in facts:
+        queries.append(("成交", executor.query_recent_trades, lambda row: activity.observe_trade(row, historical=True)))
     errors: list[str] = []
+    labels = "、".join(row[0] for row in queries)
     if channel not in {"ctp", "tq", "gm"}:
-        if symbol is None and _query_symbol(executor, None, errors, allow_unsupported=True):
+        if symbol is None and _query_symbol(queries, None, errors, allow_unsupported=True):
             activity.mark_query(
-                symbol, scope="渠道近期全账户记录，每类最多1000笔；时间范围由渠道提供；另含本次连接观测", errors=errors
+                symbol,
+                scope=f"{labels}：渠道近期全账户记录，每类最多1000笔；时间范围由渠道提供；另含本次连接观测",
+                errors=errors,
             )
-            return
+            return errors
         symbols = [symbol] if symbol else activity.symbols()
         if not symbol:
             try:
-                symbols = sorted(set(symbols) | {p.symbol for p in executor.get_account_assets().positions})
+                symbols = sorted(
+                    set(symbols) | {p.symbol for p in executor.ledger.read_assets(None, execution=None).positions}
+                )
             except Exception:
                 errors.append("持仓品种读取失败，仅核对已观测品种")
         scope = "渠道近期指定品种记录，单品种最多1000笔；另含本次连接观测"
@@ -77,18 +88,15 @@ def _query(executor: Any, symbol: str | None) -> None:
         if clock_monotonic() >= deadline:
             errors.append("核对时间已达上限，剩余品种未核对")
             break
-        _query_symbol(executor, item, errors)
-    activity.mark_query(symbol, scope=scope, errors=errors)
+        _query_symbol(queries, item, errors)
+    activity.mark_query(symbol, scope=f"{labels}：{scope}", errors=errors)
+    return errors
 
 
-def _query_symbol(executor: Any, symbol: str | None, errors: list[str], *, allow_unsupported: bool = False) -> bool:
+def _query_symbol(queries: list, symbol: str | None, errors: list[str], *, allow_unsupported: bool = False) -> bool:
     """可选账户查询只在明确不支持时回退，不把失败当作空的成功结果。"""
-    activity = executor.account_orders.activity
     supported = True
-    for label, query, observe in (
-        ("委托", executor.query_recent_orders, activity.observe_order),
-        ("成交", executor.query_recent_trades, lambda row: activity.observe_trade(row, historical=True)),
-    ):
+    for label, query, observe in queries:
         try:
             rows = query(symbol)
             for row in rows:
@@ -104,14 +112,10 @@ def _query_symbol(executor: Any, symbol: str | None, errors: list[str], *, allow
     return supported
 
 
-def query_activity(runtime, executor, request: pb.ActivityRequest, *, refresh: bool = False) -> dict:
-    """显式核对才访问渠道；分页及自动刷新只复制连接内记录。"""
-    symbol = request.symbol or None
-    if refresh:
-        _query(executor, symbol)
+def read_activity(runtime, executor, symbol: str | None, limit: int) -> dict:
+    """订阅只读取账本，不触发任何渠道请求。"""
     activity = executor.account_orders.activity
     snapshot = activity.snapshot(symbol)
-    limit = min(500, max(1, request.limit if request.HasField("limit") else 100))
     orders = sorted(
         [public_order(order) for order in snapshot["orders"]],
         key=lambda order: (_time(order["create_time"]), order["order_id"]),
@@ -135,7 +139,6 @@ def query_activity(runtime, executor, request: pb.ActivityRequest, *, refresh: b
         "symbols": activity.symbols(),
         "limit": limit,
         "truncated": any((len(rows) > limit for rows in (orders, ended_orders, trades, failures))),
-        "asset_refresh": None,
         "generation": runtime.generation,
         "instance_id": runtime.order_instance,
     }

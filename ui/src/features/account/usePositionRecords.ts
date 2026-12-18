@@ -1,6 +1,6 @@
+import { commands, Fact } from '@/lib/api/runtime'
 import { useRef, useState } from 'react'
 import { useReadWarningDelay } from '@/features/account/useReadWarningDelay'
-import { refreshAccountAssets } from '@/lib/api/accounts'
 import type { AccountAssets } from '@/types/api'
 import type { AccountAssetRefresh } from '@/lib/api/orders'
 
@@ -19,8 +19,8 @@ export function usePositionRecords(accountId: number, instanceId: string, assets
     setManual({ identity, refreshing: true, error: null })
     const finish = onReconcile?.()
     try {
-      const snapshot = await refreshAccountAssets(accountId)
-      finish?.({ status: 'updated', snapshot_id: snapshot.id })
+      await commands(accountId).sync({ facts: [Fact.ASSETS] })
+      finish?.({ status: 'updated' })
     } catch (error) {
       finish?.({ status: 'failed', message: '本次持仓核对未完成' })
       if (currentIdentity.current === identity) {

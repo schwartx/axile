@@ -1,3 +1,4 @@
+import { commands, Fact } from '@/lib/api/runtime'
 import { useEffect, useId, useState, type ReactNode } from 'react'
 import { CircleHelp, RefreshCw } from 'lucide-react'
 import { ContentSwap } from '@/components/ui/ContentSwap'
@@ -9,7 +10,7 @@ import { ActivityRecordsTable } from '@/features/account/ActivityRecordsTable'
 import { OperationFailuresTable } from '@/features/account/OperationFailuresTable'
 import { OrderRecordsTable } from '@/features/account/OrderRecordsTable'
 import type { OrdersState } from '@/features/account/useCurrentOrders'
-import { verifyActivity, type AccountActivity } from '@/lib/api/orders'
+import type { AccountActivity } from '@/lib/api/orders'
 import { shanghaiTime } from '@/features/account/executionValues'
 import type { ChannelCapability } from '@/types/api'
 import { activityView, rememberActivityView, activityPositionKey, type ActivityView } from '@/features/account/activityViewMemory'
@@ -60,13 +61,10 @@ export function AccountActivityContent({ state, units, channel, pendingContent }
   const reconcile = async () => {
     setChecking(true)
     setReconcileFailure(null)
-    const finish = beginAssetRefresh()
     try {
-      const result = await verifyActivity(state.accountId, symbol, limit)
-      finish(result.asset_refresh)
+      const result = await commands(state.accountId).sync({ facts: [Fact.ORDERS, Fact.TRADES], symbol })
       if (result.errors.length) setReconcileFailure({ key: `${key}:${limit}`, message: result.errors.join('；') })
     } catch {
-      finish({ status: 'failed', message: '本次持仓核对结果待确认' })
       setReconcileFailure({ key: `${key}:${limit}`, message: '记录核对未完成' })
     } finally { setChecking(false) }
   }
