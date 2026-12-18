@@ -10,17 +10,12 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file account.proto.
  */
 export const file_account: GenFile = /*@__PURE__*/
-  fileDesc("Cg1hY2NvdW50LnByb3RvEhBheGlsZS5hY2NvdW50LnYxIpACCgpDb25uZWN0aW9uEg4KBnN0YXR1cxgBIAEoCRITCgt0cmFkaW5nX2RheRgCIAEoCRINCgVyZWFkeRgDIAEoCBIdChVtYW51YWxseV9kaXNjb25uZWN0ZWQYBCABKAgSHAoUbmVlZHNfcmVjb25jaWxpYXRpb24YBSABKAgSEAoIc2VxdWVuY2UYBiABKAQSFQoNc2FtcGxlZF9hdF9tcxgIIAEoAxI0CgdzZXNzaW9uGAkgASgLMiMuYXhpbGUuYWNjb3VudC52MS5Db25uZWN0aW9uU2Vzc2lvbhIaCg1wcm9ncmVzc19qc29uGAogASgMSACIAQFCEAoOX3Byb2dyZXNzX2pzb25KBAgHEAgi5AEKEUNvbm5lY3Rpb25TZXNzaW9uEg4KBnN0YXR1cxgBIAEoCRITCgtvYnNlcnZlZF9hdBgCIAEoCRIUCgdtZXNzYWdlGAMgASgJSACIAQESEgoFbGFiZWwYBCABKAlIAYgBARIMCgRraW5kGAUgASgJEhcKCmVycm9yX2pzb24YBiABKAxIAogBARIeChFwcmVzZW50YXRpb25fanNvbhgHIAEoDEgDiAEBQgoKCF9tZXNzYWdlQggKBl9sYWJlbEINCgtfZXJyb3JfanNvbkIUChJfcHJlc2VudGF0aW9uX2pzb24i0AEKBk9yZGVycxITCgtpbnN0YW5jZV9pZBgBIAEoCRISCgpnZW5lcmF0aW9uGAIgASgEEg8KB3ZlcnNpb24YAyABKAQSEAoIY29tcGxldGUYBCABKAgSEgoFZXJyb3IYBSABKAlIAIgBARISCgpzYW1wbGVkX2F0GAYgASgJEhMKC2FjdGl2ZV9qc29uGAcgAygMEhUKDXJlc29sdmVkX2pzb24YCCADKAwSHAoUY2FuY2VsX2ZhaWx1cmVzX2pzb24YCSADKAxCCAoGX2Vycm9yIh4KDFdhdGNoUmVxdWVzdBIOCgZlcXVpdHkYASABKAgi9gEKCFByb2dyZXNzEhkKDGV4ZWN1dGlvbl9pZBgBIAEoCUgAiAEBEg0KBXBoYXNlGAIgASgJEhIKCmNoYW5nZWRfYXQYAyABKAkSFQoNc2FtcGxlZF9hdF9tcxgEIAEoAxIOCgZzdGF0dXMYBSABKAkSDAoEa2luZBgGIAEoCRIhChRwZW5kaW5nX2V4ZWN1dGlvbl9pZBgHIAEoCUgBiAEBEhkKDHBlbmRpbmdfa2luZBgIIAEoCUgCiAEBQg8KDV9leGVjdXRpb25faWRCFwoVX3BlbmRpbmdfZXhlY3V0aW9uX2lkQg8KDV9wZW5kaW5nX2tpbmQiigEKC09yZGVyVXBkYXRlEhUKDXNhbXBsZWRfYXRfbXMYASABKAMSEgoKZ2VuZXJhdGlvbhgCIAEoBBIPCgd2ZXJzaW9uGAMgASgEEioKCHNuYXBzaG90GAQgASgLMhguYXhpbGUuYWNjb3VudC52MS5PcmRlcnMSEwoLdW5hdmFpbGFibGUYBSABKAgiTQoGRXF1aXR5EhUKDXNhbXBsZWRfYXRfbXMYASABKAMSGgoNZXN0aW1hdGVfanNvbhgCIAEoDEgAiAEBQhAKDl9lc3RpbWF0ZV9qc29uIkoKBVF1b3RhEhUKDXNhbXBsZWRfYXRfbXMYASABKAMSGQoMY29udHJvbF9qc29uGAIgASgMSACIAQFCDwoNX2NvbnRyb2xfanNvbiKnAgoNQWNjb3VudFVwZGF0ZRITCgtpbnN0YW5jZV9pZBgBIAEoCRIQCghyZXZpc2lvbhgCIAEoBBINCgVyZXNldBgDIAEoCBIwCgpjb25uZWN0aW9uGAQgASgLMhwuYXhpbGUuYWNjb3VudC52MS5Db25uZWN0aW9uEi0KCWV4ZWN1dGlvbhgFIAEoCzIaLmF4aWxlLmFjY291bnQudjEuUHJvZ3Jlc3MSLQoGb3JkZXJzGAYgASgLMh0uYXhpbGUuYWNjb3VudC52MS5PcmRlclVwZGF0ZRIoCgZlcXVpdHkYByABKAsyGC5heGlsZS5hY2NvdW50LnYxLkVxdWl0eRImCgVxdW90YRgIIAEoCzIXLmF4aWxlLmFjY291bnQudjEuUXVvdGEyXAoOQWNjb3VudFNlcnZpY2USSgoFV2F0Y2gSHi5heGlsZS5hY2NvdW50LnYxLldhdGNoUmVxdWVzdBofLmF4aWxlLmFjY291bnQudjEuQWNjb3VudFVwZGF0ZTABYgZwcm90bzM");
+  fileDesc("Cg1hY2NvdW50LnByb3RvEhBheGlsZS5hY2NvdW50LnYxIpgCCgpDb25uZWN0aW9uEhMKC3RyYWRpbmdfZGF5GAIgASgJEg0KBXJlYWR5GAMgASgIEh0KFW1hbnVhbGx5X2Rpc2Nvbm5lY3RlZBgEIAEoCBIcChRuZWVkc19yZWNvbmNpbGlhdGlvbhgFIAEoCBIQCghzZXF1ZW5jZRgGIAEoBBIVCg1zYW1wbGVkX2F0X21zGAggASgDEjQKB3RyYWRpbmcYCyABKAsyIy5heGlsZS5hY2NvdW50LnYxLlRyYWRpbmdDb25uZWN0aW9uEjIKBm1hcmtldBgMIAEoCzIiLmF4aWxlLmFjY291bnQudjEuTWFya2V0Q29ubmVjdGlvbkoECAEQAkoECAcQCEoECAkQCkoECAoQCyKHAQoRVHJhZGluZ0Nvbm5lY3Rpb24SDgoGc3RhdHVzGAEgASgJEjQKB3Nlc3Npb24YAiABKAsyIy5heGlsZS5hY2NvdW50LnYxLkNvbm5lY3Rpb25TZXNzaW9uEhoKDXByb2dyZXNzX2pzb24YAyABKAxIAIgBAUIQCg5fcHJvZ3Jlc3NfanNvbiI5ChBNYXJrZXRDb25uZWN0aW9uEg4KBnN0YXR1cxgBIAEoCRIVCg1zYW1wbGVkX2F0X21zGAIgASgDIuQBChFDb25uZWN0aW9uU2Vzc2lvbhIOCgZzdGF0dXMYASABKAkSEwoLb2JzZXJ2ZWRfYXQYAiABKAkSFAoHbWVzc2FnZRgDIAEoCUgAiAEBEhIKBWxhYmVsGAQgASgJSAGIAQESDAoEa2luZBgFIAEoCRIXCgplcnJvcl9qc29uGAYgASgMSAKIAQESHgoRcHJlc2VudGF0aW9uX2pzb24YByABKAxIA4gBAUIKCghfbWVzc2FnZUIICgZfbGFiZWxCDQoLX2Vycm9yX2pzb25CFAoSX3ByZXNlbnRhdGlvbl9qc29uItABCgZPcmRlcnMSEwoLaW5zdGFuY2VfaWQYASABKAkSEgoKZ2VuZXJhdGlvbhgCIAEoBBIPCgd2ZXJzaW9uGAMgASgEEhAKCGNvbXBsZXRlGAQgASgIEhIKBWVycm9yGAUgASgJSACIAQESEgoKc2FtcGxlZF9hdBgGIAEoCRITCgthY3RpdmVfanNvbhgHIAMoDBIVCg1yZXNvbHZlZF9qc29uGAggAygMEhwKFGNhbmNlbF9mYWlsdXJlc19qc29uGAkgAygMQggKBl9lcnJvciIeCgxXYXRjaFJlcXVlc3QSDgoGZXF1aXR5GAEgASgIIvYBCghQcm9ncmVzcxIZCgxleGVjdXRpb25faWQYASABKAlIAIgBARINCgVwaGFzZRgCIAEoCRISCgpjaGFuZ2VkX2F0GAMgASgJEhUKDXNhbXBsZWRfYXRfbXMYBCABKAMSDgoGc3RhdHVzGAUgASgJEgwKBGtpbmQYBiABKAkSIQoUcGVuZGluZ19leGVjdXRpb25faWQYByABKAlIAYgBARIZCgxwZW5kaW5nX2tpbmQYCCABKAlIAogBAUIPCg1fZXhlY3V0aW9uX2lkQhcKFV9wZW5kaW5nX2V4ZWN1dGlvbl9pZEIPCg1fcGVuZGluZ19raW5kIooBCgtPcmRlclVwZGF0ZRIVCg1zYW1wbGVkX2F0X21zGAEgASgDEhIKCmdlbmVyYXRpb24YAiABKAQSDwoHdmVyc2lvbhgDIAEoBBIqCghzbmFwc2hvdBgEIAEoCzIYLmF4aWxlLmFjY291bnQudjEuT3JkZXJzEhMKC3VuYXZhaWxhYmxlGAUgASgIIk0KBkVxdWl0eRIVCg1zYW1wbGVkX2F0X21zGAEgASgDEhoKDWVzdGltYXRlX2pzb24YAiABKAxIAIgBAUIQCg5fZXN0aW1hdGVfanNvbiJKCgVRdW90YRIVCg1zYW1wbGVkX2F0X21zGAEgASgDEhkKDGNvbnRyb2xfanNvbhgCIAEoDEgAiAEBQg8KDV9jb250cm9sX2pzb24ipwIKDUFjY291bnRVcGRhdGUSEwoLaW5zdGFuY2VfaWQYASABKAkSEAoIcmV2aXNpb24YAiABKAQSDQoFcmVzZXQYAyABKAgSMAoKY29ubmVjdGlvbhgEIAEoCzIcLmF4aWxlLmFjY291bnQudjEuQ29ubmVjdGlvbhItCglleGVjdXRpb24YBSABKAsyGi5heGlsZS5hY2NvdW50LnYxLlByb2dyZXNzEi0KBm9yZGVycxgGIAEoCzIdLmF4aWxlLmFjY291bnQudjEuT3JkZXJVcGRhdGUSKAoGZXF1aXR5GAcgASgLMhguYXhpbGUuYWNjb3VudC52MS5FcXVpdHkSJgoFcXVvdGEYCCABKAsyFy5heGlsZS5hY2NvdW50LnYxLlF1b3RhMlwKDkFjY291bnRTZXJ2aWNlEkoKBVdhdGNoEh4uYXhpbGUuYWNjb3VudC52MS5XYXRjaFJlcXVlc3QaHy5heGlsZS5hY2NvdW50LnYxLkFjY291bnRVcGRhdGUwAWIGcHJvdG8z");
 
 /**
  * @generated from message axile.account.v1.Connection
  */
 export type Connection = Message<"axile.account.v1.Connection"> & {
-  /**
-   * @generated from field: string status = 1;
-   */
-  status: string;
-
   /**
    * @generated from field: string trading_day = 2;
    */
@@ -52,14 +47,14 @@ export type Connection = Message<"axile.account.v1.Connection"> & {
   sampledAtMs: bigint;
 
   /**
-   * @generated from field: axile.account.v1.ConnectionSession session = 9;
+   * @generated from field: axile.account.v1.TradingConnection trading = 11;
    */
-  session?: ConnectionSession | undefined;
+  trading?: TradingConnection | undefined;
 
   /**
-   * @generated from field: optional bytes progress_json = 10;
+   * @generated from field: axile.account.v1.MarketConnection market = 12;
    */
-  progressJson?: Uint8Array | undefined;
+  market?: MarketConnection | undefined;
 };
 
 /**
@@ -68,6 +63,55 @@ export type Connection = Message<"axile.account.v1.Connection"> & {
  */
 export const ConnectionSchema: GenMessage<Connection> = /*@__PURE__*/
   messageDesc(file_account, 0);
+
+/**
+ * @generated from message axile.account.v1.TradingConnection
+ */
+export type TradingConnection = Message<"axile.account.v1.TradingConnection"> & {
+  /**
+   * @generated from field: string status = 1;
+   */
+  status: string;
+
+  /**
+   * @generated from field: axile.account.v1.ConnectionSession session = 2;
+   */
+  session?: ConnectionSession | undefined;
+
+  /**
+   * @generated from field: optional bytes progress_json = 3;
+   */
+  progressJson?: Uint8Array | undefined;
+};
+
+/**
+ * Describes the message axile.account.v1.TradingConnection.
+ * Use `create(TradingConnectionSchema)` to create a new message.
+ */
+export const TradingConnectionSchema: GenMessage<TradingConnection> = /*@__PURE__*/
+  messageDesc(file_account, 1);
+
+/**
+ * @generated from message axile.account.v1.MarketConnection
+ */
+export type MarketConnection = Message<"axile.account.v1.MarketConnection"> & {
+  /**
+   * @generated from field: string status = 1;
+   */
+  status: string;
+
+  /**
+   * @generated from field: int64 sampled_at_ms = 2;
+   */
+  sampledAtMs: bigint;
+};
+
+/**
+ * Describes the message axile.account.v1.MarketConnection.
+ * Use `create(MarketConnectionSchema)` to create a new message.
+ */
+export const MarketConnectionSchema: GenMessage<MarketConnection> = /*@__PURE__*/
+  messageDesc(file_account, 2);
 
 /**
  * @generated from message axile.account.v1.ConnectionSession
@@ -114,7 +158,7 @@ export type ConnectionSession = Message<"axile.account.v1.ConnectionSession"> & 
  * Use `create(ConnectionSessionSchema)` to create a new message.
  */
 export const ConnectionSessionSchema: GenMessage<ConnectionSession> = /*@__PURE__*/
-  messageDesc(file_account, 1);
+  messageDesc(file_account, 3);
 
 /**
  * @generated from message axile.account.v1.Orders
@@ -171,7 +215,7 @@ export type Orders = Message<"axile.account.v1.Orders"> & {
  * Use `create(OrdersSchema)` to create a new message.
  */
 export const OrdersSchema: GenMessage<Orders> = /*@__PURE__*/
-  messageDesc(file_account, 2);
+  messageDesc(file_account, 4);
 
 /**
  * @generated from message axile.account.v1.WatchRequest
@@ -188,7 +232,7 @@ export type WatchRequest = Message<"axile.account.v1.WatchRequest"> & {
  * Use `create(WatchRequestSchema)` to create a new message.
  */
 export const WatchRequestSchema: GenMessage<WatchRequest> = /*@__PURE__*/
-  messageDesc(file_account, 3);
+  messageDesc(file_account, 5);
 
 /**
  * @generated from message axile.account.v1.Progress
@@ -240,7 +284,7 @@ export type Progress = Message<"axile.account.v1.Progress"> & {
  * Use `create(ProgressSchema)` to create a new message.
  */
 export const ProgressSchema: GenMessage<Progress> = /*@__PURE__*/
-  messageDesc(file_account, 4);
+  messageDesc(file_account, 6);
 
 /**
  * @generated from message axile.account.v1.OrderUpdate
@@ -279,7 +323,7 @@ export type OrderUpdate = Message<"axile.account.v1.OrderUpdate"> & {
  * Use `create(OrderUpdateSchema)` to create a new message.
  */
 export const OrderUpdateSchema: GenMessage<OrderUpdate> = /*@__PURE__*/
-  messageDesc(file_account, 5);
+  messageDesc(file_account, 7);
 
 /**
  * @generated from message axile.account.v1.Equity
@@ -301,7 +345,7 @@ export type Equity = Message<"axile.account.v1.Equity"> & {
  * Use `create(EquitySchema)` to create a new message.
  */
 export const EquitySchema: GenMessage<Equity> = /*@__PURE__*/
-  messageDesc(file_account, 6);
+  messageDesc(file_account, 8);
 
 /**
  * @generated from message axile.account.v1.Quota
@@ -323,7 +367,7 @@ export type Quota = Message<"axile.account.v1.Quota"> & {
  * Use `create(QuotaSchema)` to create a new message.
  */
 export const QuotaSchema: GenMessage<Quota> = /*@__PURE__*/
-  messageDesc(file_account, 7);
+  messageDesc(file_account, 9);
 
 /**
  * @generated from message axile.account.v1.AccountUpdate
@@ -375,7 +419,7 @@ export type AccountUpdate = Message<"axile.account.v1.AccountUpdate"> & {
  * Use `create(AccountUpdateSchema)` to create a new message.
  */
 export const AccountUpdateSchema: GenMessage<AccountUpdate> = /*@__PURE__*/
-  messageDesc(file_account, 8);
+  messageDesc(file_account, 10);
 
 /**
  * Regenerate with grpcio-tools 1.62.3 in an isolated environment:

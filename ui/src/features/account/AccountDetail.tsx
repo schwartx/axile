@@ -217,7 +217,7 @@ export function AccountDetail({
   const snapshotPositions = positionsOfAssets(latestAssets)
   const positions = snapshotPositions
   const connection = useAccountConnection(accountId)
-  const { estimate, toggle, estimateEnabled, notice: estimateNotice } = useEquityEstimate(accountId, channelDescriptor, connection.status === 'ready', 'watch')
+  const { watched, estimate, toggle, estimateEnabled, notice: estimateNotice } = useEquityEstimate(accountId, channelDescriptor, connection.status === 'ready', 'watch')
   const { equity, pnl } = displayedEquity(item, estimate)
   const holdingsCount = estimate ? estimate.positions.length : positionsObserved ? snapshotPositions.length : null
   const comparisonLoading = comparison.data === null && comparison.loading
@@ -422,7 +422,7 @@ export function AccountDetail({
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
           <AccountOverviewPortfolio portfolioId={portfolioId} portfolioName={portfolioName} accountId={accountId} />
           {gate.gate === 'paused' && <Chip>{gate.label}</Chip>}
-          <AccountConnectionStatus accountId={accountId} independentMarketData={channelDescriptor?.independent_market_data} />
+          <AccountConnectionStatus accountId={accountId} watched={watched} />
           <AccountActions
             archiveAction={(className) => <ArchiveAction kind="account" id={accountId} name={item.name} className={className}
               onChanged={async () => { await onDashboardRefresh?.(); await account.refresh() }} />}

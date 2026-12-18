@@ -2,7 +2,8 @@ import { ConnectionProgressBar } from '@/features/account/connectionProgress/Con
 import { useId } from 'react'
 import { Info } from 'lucide-react'
 import { InkRewrite } from '@/components/ui/InkRewrite'
-import { useIndependentMarketData } from '@/features/account/useIndependentMarketData'
+import type { Connection } from '@/lib/api/runtime/account_pb'
+import type { AccountConnection } from '@/types/api'
 import { useConnectionAlerts } from '@/stores/connectionAlerts'
 import { useConnectionFeedback } from '@/features/account/useConnectionFeedback'
 import { connectionLabel, connectionPresentation } from '@/features/account/connectionProblem'
@@ -22,13 +23,23 @@ export function ConnectionIcon({ connected, busy, phase, className = '' }: {
 }
 
 /** 连接开关与详情入口独立，共享 SSE 状态和在途操作。 */
-export function AccountConnectionStatus({ accountId, independentMarketData = false }: { accountId: number; independentMarketData?: boolean }) {
+function tradingStatus(connection: Connection): AccountConnection['status'] {
+  switch (connection.trading?.status) {
+    case 'ok': return connection.ready ? 'ready' : 'recovering'
+    case 'error': case 'cooldown': return 'unavailable'
+    case 'connecting': case 'recovering': case 'disconnected': return connection.trading.status
+    default: return 'uninitialized'
+  }
+}
+
+export function AccountConnectionStatus({ accountId, watched }: { accountId: number; watched?: Connection | null }) {
   const statusId = useId()
-  const connection = useAccountConnectionSnapshot(accountId)
+  const snapshot = useAccountConnectionSnapshot(accountId)
+  const connection = watched ? { ...snapshot, status: tradingStatus(watched) } : snapshot
   const operation = useConnectionOperation(accountId)
   const synced = useLiveConnection(state => state.connected)
   const feedback = useConnectionFeedback(accountId)
-  const market = useIndependentMarketData(accountId, independentMarketData)
+  const market = watched ? watched.market?.status : snapshot.market_status
   const warning = connection.status === 'unavailable' || feedback.error !== null
   const status = connection.status
   const connected = status === 'ready'
@@ -50,7 +61,7 @@ export function AccountConnectionStatus({ accountId, independentMarketData = fal
   return <div className="inline-flex min-w-0 max-w-full items-center gap-1" onClick={event => event.stopPropagation()}>
     <button type="button" role="switch" aria-checked={connected} aria-label="账户连接" aria-describedby={statusId} aria-busy={busy}
       data-tone={busy ? 'busy' : warning ? 'warning' : connected ? 'ready' : 'idle'}
-      title={busy ? switchLabel : !synced ? '连接状态待同步' : action} disabled={!synced || busy}
+      title={busy ? switchLabel : !synced ? '连接状态待同步' : action} disabled={!synced || busy || status !== snapshot.status}
       onClick={() => {
         if (status === 'unavailable' && connectionPresentation(connection.presentation).actions?.some(action => action.intent === 'connect_account')) useConnectionAlerts.getState().open(accountId)
         else void useConnectionOperations.getState().run(accountId, connected ? 'disconnect' : 'reconnect')

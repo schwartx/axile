@@ -9,7 +9,6 @@ from axile.channels import get_channel
 from axile.channels.market_data import (
     MarketDataConfiguration,
     MarketDataSource,
-    MarketDataStatus,
     MarketDataUnavailable,
 )
 from axile.server._native._trading import PriceData
@@ -41,14 +40,6 @@ def read_configured_market_data(
         if source is None:
             source = _sources[key] = key[1].open()
     return source.snapshot(symbols, timeout=timeout)
-
-
-def market_data_status(channel: str, values: Mapping[str, object]) -> MarketDataStatus:
-    """观察已存在的行情源，不创建会话。"""
-    key = _source_key(channel, values)
-    with _lock:
-        source = _sources.get(key)
-    return source.status() if source is not None else "uninitialized"
 
 
 def close_market_data() -> None:

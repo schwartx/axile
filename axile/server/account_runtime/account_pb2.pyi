@@ -35,26 +35,42 @@ class ConnectRequest(_message.Message):
     def __init__(self, force: bool = ..., expected_trading_day: _Optional[str] = ..., connect_account: bool = ...) -> None: ...
 
 class Connection(_message.Message):
-    __slots__ = ("status", "trading_day", "ready", "manually_disconnected", "needs_reconciliation", "sequence", "sampled_at_ms", "session", "progress_json")
-    STATUS_FIELD_NUMBER: _ClassVar[int]
+    __slots__ = ("trading_day", "ready", "manually_disconnected", "needs_reconciliation", "sequence", "sampled_at_ms", "trading", "market")
     TRADING_DAY_FIELD_NUMBER: _ClassVar[int]
     READY_FIELD_NUMBER: _ClassVar[int]
     MANUALLY_DISCONNECTED_FIELD_NUMBER: _ClassVar[int]
     NEEDS_RECONCILIATION_FIELD_NUMBER: _ClassVar[int]
     SEQUENCE_FIELD_NUMBER: _ClassVar[int]
     SAMPLED_AT_MS_FIELD_NUMBER: _ClassVar[int]
-    SESSION_FIELD_NUMBER: _ClassVar[int]
-    PROGRESS_JSON_FIELD_NUMBER: _ClassVar[int]
-    status: str
+    TRADING_FIELD_NUMBER: _ClassVar[int]
+    MARKET_FIELD_NUMBER: _ClassVar[int]
     trading_day: str
     ready: bool
     manually_disconnected: bool
     needs_reconciliation: bool
     sequence: int
     sampled_at_ms: int
+    trading: TradingConnection
+    market: MarketConnection
+    def __init__(self, trading_day: _Optional[str] = ..., ready: bool = ..., manually_disconnected: bool = ..., needs_reconciliation: bool = ..., sequence: _Optional[int] = ..., sampled_at_ms: _Optional[int] = ..., trading: _Optional[_Union[TradingConnection, _Mapping]] = ..., market: _Optional[_Union[MarketConnection, _Mapping]] = ...) -> None: ...
+
+class TradingConnection(_message.Message):
+    __slots__ = ("status", "session", "progress_json")
+    STATUS_FIELD_NUMBER: _ClassVar[int]
+    SESSION_FIELD_NUMBER: _ClassVar[int]
+    PROGRESS_JSON_FIELD_NUMBER: _ClassVar[int]
+    status: str
     session: ConnectionSession
     progress_json: bytes
-    def __init__(self, status: _Optional[str] = ..., trading_day: _Optional[str] = ..., ready: bool = ..., manually_disconnected: bool = ..., needs_reconciliation: bool = ..., sequence: _Optional[int] = ..., sampled_at_ms: _Optional[int] = ..., session: _Optional[_Union[ConnectionSession, _Mapping]] = ..., progress_json: _Optional[bytes] = ...) -> None: ...
+    def __init__(self, status: _Optional[str] = ..., session: _Optional[_Union[ConnectionSession, _Mapping]] = ..., progress_json: _Optional[bytes] = ...) -> None: ...
+
+class MarketConnection(_message.Message):
+    __slots__ = ("status", "sampled_at_ms")
+    STATUS_FIELD_NUMBER: _ClassVar[int]
+    SAMPLED_AT_MS_FIELD_NUMBER: _ClassVar[int]
+    status: str
+    sampled_at_ms: int
+    def __init__(self, status: _Optional[str] = ..., sampled_at_ms: _Optional[int] = ...) -> None: ...
 
 class ConnectionSession(_message.Message):
     __slots__ = ("status", "observed_at", "message", "label", "kind", "error_json", "presentation_json")

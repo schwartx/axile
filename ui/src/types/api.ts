@@ -246,7 +246,10 @@ export interface AccountConnectionFailure {
   presentation?: ConnectionPresentation | null
 }
 
+export type MarketDataStatus = 'uninitialized' | 'connecting' | 'ready' | 'unavailable' | 'disconnected'
+
 export interface AccountConnection {
+  market_status?: MarketDataStatus | null
   progress?: ConnectionRun | null
   status: 'uninitialized' | 'unknown' | 'ready' | 'unavailable' | 'connecting' | 'recovering' | 'disconnected'
   observed_at: string | null

@@ -36,8 +36,24 @@ async def _request(request: Request) -> pb.WatchRequest:
 
 
 def _public_update(update: pb.AccountUpdate) -> bytes:
-    # 详情页只订阅估值，不公开账户内部诊断、原始委托和额度数据。
+    # 只公开连接摘要和估值，不公开账户内部诊断、原始委托和额度数据。
     public = pb.AccountUpdate(instance_id=update.instance_id, revision=update.revision, reset=update.reset)
+    if update.HasField("connection"):
+        source = update.connection
+        public.connection.CopyFrom(
+            pb.Connection(
+                trading=pb.TradingConnection(status=source.trading.status),
+                ready=source.ready,
+                manually_disconnected=source.manually_disconnected,
+                needs_reconciliation=source.needs_reconciliation,
+                sequence=source.sequence,
+                sampled_at_ms=source.sampled_at_ms,
+            )
+        )
+        if source.HasField("market"):
+            public.connection.market.CopyFrom(
+                pb.MarketConnection(status=source.market.status, sampled_at_ms=source.market.sampled_at_ms)
+            )
     if update.HasField("equity"):
         public.equity.CopyFrom(update.equity)
         public.DiscardUnknownFields()

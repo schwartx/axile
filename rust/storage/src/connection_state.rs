@@ -181,7 +181,7 @@ pub fn public_connection(
     let key = config_key(text(account, "trade_channel")?, &account["account_config"])?;
     let mut current = json!({
         "progress":null,"status":"uninitialized","observed_at":null,"message":null,"label":null,
-        "worker_alive":false,"sampled_at":null,"last_success_at":null,"last_failure_at":null,
+        "market_status":null,"worker_alive":false,"sampled_at":null,"last_success_at":null,"last_failure_at":null,
         "manually_disconnected":false,"retry_after_seconds":0,
     });
     if let Some(live) = live_sessions
