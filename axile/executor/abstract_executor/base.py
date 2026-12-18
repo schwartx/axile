@@ -17,7 +17,7 @@ from axile.common.trade_channel import TradeChannel
 from axile.executor.account_orders import LedgerAdapter
 from axile.executor.algorithms.utils import clock_now
 from axile.executor.algorithms.utils.clock import get_default_clock
-from axile.executor.callbacks import OrderUpdateCallback, PriceDataCallback, TradeCallback
+from axile.executor.callbacks import OrderUpdateCallback, PriceDataCallback
 from axile.executor.connection_state import connection_monitor
 from axile.executor.constants.trading import OrderDirection, OrderType
 from axile.executor.market_data_validation import (
@@ -599,28 +599,6 @@ class Executor:
         if controller := self.controller:
             controller.checkpoint(self.ledger)
 
-    def register_order_callback_for_symbol(
-        self,
-        callback: OrderUpdateCallback,
-        symbol: str,
-    ) -> None:
-        """
-        按品种注册订单回调.
-
-        Parameters
-        ----------
-        callback : OrderUpdateCallback
-            订单回调函数。
-        symbol : str
-            目标品种代码。
-
-        Notes
-        -----
-        默认实现会回退到全局注册。
-        """
-        _ = symbol
-        self.register_order_callback(callback)
-
     def register_price_callback_for_symbol(
         self,
         callback: PriceDataCallback,
@@ -643,28 +621,6 @@ class Executor:
         _ = symbol
         self.register_price_callback(callback)
 
-    def unregister_order_callback_for_symbol(
-        self,
-        callback: OrderUpdateCallback,
-        symbol: str,
-    ) -> None:
-        """
-        按品种注销订单回调.
-
-        Parameters
-        ----------
-        callback : OrderUpdateCallback
-            订单回调函数。
-        symbol : str
-            目标品种代码。
-
-        Notes
-        -----
-        默认实现会回退到全局注销。
-        """
-        _ = symbol
-        self.unregister_order_callback(callback)
-
     def unregister_price_callback_for_symbol(
         self,
         callback: PriceDataCallback,
@@ -686,54 +642,6 @@ class Executor:
         """
         _ = symbol
         self.unregister_price_callback(callback)
-
-    def register_trade_callback_for_symbol(
-        self,
-        callback: TradeCallback,
-        symbol: str,
-    ) -> None:
-        """
-        按品种注册成交回调.
-
-        Parameters
-        ----------
-        callback : TradeCallback
-            成交回调函数。
-        symbol : str
-            目标品种代码。
-
-        Notes
-        -----
-        默认实现会回退到全局注册。
-        """
-        _ = symbol
-        register_trade_callback = getattr(self, "register_trade_callback", None)
-        if callable(register_trade_callback):
-            register_trade_callback(callback)
-
-    def unregister_trade_callback_for_symbol(
-        self,
-        callback: TradeCallback,
-        symbol: str,
-    ) -> None:
-        """
-        按品种注销成交回调.
-
-        Parameters
-        ----------
-        callback : TradeCallback
-            成交回调函数。
-        symbol : str
-            目标品种代码。
-
-        Notes
-        -----
-        默认实现会回退到全局注销。
-        """
-        _ = symbol
-        unregister_trade_callback = getattr(self, "unregister_trade_callback", None)
-        if callable(unregister_trade_callback):
-            unregister_trade_callback(callback)
 
     def get_tick_size(self, symbol: str) -> float | None:
         """获取交易品种的最小价格变动单位."""

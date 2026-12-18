@@ -21,7 +21,7 @@ class AccountRevisionChanged(RuntimeError):
     """查询期间账户已经更新，本次资金不能配给新持仓。"""
 
 
-def _save_terminal(order: Order, context: dict[str, Any], position_side: str | None = None) -> bool:
+def _save_terminal(order: Order, context: dict[str, Any]) -> bool:
     execution_id = context.get("execution_id")
     account_id = context.get("account_id")
     algorithm = context.get("algorithm")
@@ -35,7 +35,7 @@ def _save_terminal(order: Order, context: dict[str, Any], position_side: str | N
             symbol=order.symbol,
             order_id=order.order_id,
             kind="terminal",
-            details=order_recovery.order_terminal_details(order, position_side=position_side),
+            details=order_recovery.order_terminal_details(order, position_side=context.get("position_side")),
         )
     except Exception:
         logger.exception("订单终态恢复记录写入失败 order_id={}", order.order_id)
@@ -223,22 +223,6 @@ class LedgerAdapter:
             "version": version,
             "sampled_at": sampled,
         }
-
-    def recover_terminal(self, order: Order) -> None:
-        """REST 与用户流共享领取，失败可用最新成交证据重试。"""
-        claim = self.ledger.claim_terminal(order)
-        if claim is None:
-            return
-        execution, metadata, terminal = claim
-        committed = False
-        try:
-            if metadata is not None:
-                execution_id, _, _, side, (_, context) = metadata
-                committed = _save_terminal(terminal, {**context, "execution_id": execution_id}, side)
-        finally:
-            self.ledger.finish_terminal(
-                (terminal.symbol, terminal.order_id), execution, terminal.filled_volume, committed
-            )
 
     def remember_metadata(self, order_id: str, metadata: dict[str, Any]) -> Order | None:
         """按品种和委托号冻结执行归属，动态上下文不经过 JSON。"""

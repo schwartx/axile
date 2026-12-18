@@ -1,13 +1,6 @@
 """算法模块共享的异常处理辅助工具."""
 
 
-class SubMinQuantityError(ValueError):
-    """下单数量按交易所步长取整后 ``<= 0``（或不足最小下单量）时抛出.
-
-    渠道在提交前用此异常拦截不足最小下单量的碎量单。
-    """
-
-
 def execution_error_message(exc: BaseException, operation: str = "执行") -> str:
     """只回放渠道在错误发生处给出的说明，未知异常使用操作级中文。"""
     message = getattr(exc, "execution_error", None)

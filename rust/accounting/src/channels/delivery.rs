@@ -2,23 +2,20 @@ use crate::resident::{Key, Resident};
 use std::collections::HashMap;
 
 #[derive(Default)]
-pub struct Delivery {
+struct Delivery {
     pending: Vec<f64>,
     written: Option<f64>,
 }
 
 impl Delivery {
-    pub(crate) fn is_empty(&self) -> bool {
-        self.pending.is_empty() && self.written.is_none()
-    }
-    pub fn claim(&mut self, filled: f64) -> bool {
+    fn claim(&mut self, filled: f64) -> bool {
         if self.written.is_some_and(|q| q >= filled) || self.pending.iter().any(|q| *q >= filled) {
             return false;
         }
         self.pending.push(filled);
         true
     }
-    pub fn finish(&mut self, filled: f64, written: bool) {
+    fn finish(&mut self, filled: f64, written: bool) {
         self.pending.retain(|q| *q != filled);
         if written {
             self.written = Some(self.written.map_or(filled, |q| q.max(filled)));

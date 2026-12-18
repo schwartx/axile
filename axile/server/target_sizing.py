@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
 from typing import Any
 
 from axile.server._native import _core
@@ -17,15 +16,6 @@ def canonical_target_symbols(channel: str, symbols: list[str]) -> dict[str, str]
 
     canonicalize = get_channel(channel).canonicalize_symbol
     return {symbol: canonicalize(symbol) for symbol in symbols}
-
-
-def resolve_account_target(bundle: dict[str, Any], canonicalize: Callable[[str], str]) -> dict[str, Any]:
-    """投影显式提供的冻结证据，与数据库读取共用选择规则。"""
-    return _core.project_target_view(
-        json.dumps(bundle, ensure_ascii=False),
-        "",
-        lambda _channel, symbols: {symbol: canonicalize(symbol) for symbol in symbols},
-    )
 
 
 def resolve_signal_target(snapshot: dict[str, Any] | None) -> dict[str, Any]:

@@ -1,14 +1,9 @@
-"""原生资产事实操作与稳定观测身份。"""
+"""原生资产事实操作。"""
 
 from __future__ import annotations
 
 from collections.abc import Mapping
 from typing import Any
-
-
-def input_asset_fact_id(input_id: str) -> str:
-    """返回执行前资产观测标识，允许尚未产生终态记录。"""
-    return f"input:{input_id}:/before_account_assets"
 
 
 async def save_manual_asset_snapshot(

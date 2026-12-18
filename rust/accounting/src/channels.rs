@@ -5,7 +5,7 @@ mod fills;
 pub mod gm;
 mod wallet;
 
-pub use delivery::{Delivery, TerminalContext, TerminalDelivery};
+pub use delivery::{TerminalContext, TerminalDelivery};
 pub use fills::{confirmed, side, TotalsInput, Turnover};
 use std::collections::{HashMap, HashSet};
 pub use wallet::{BalanceUpdate, WalletDetail, WalletFunds, WalletSnapshot};

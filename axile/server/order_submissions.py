@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
@@ -63,23 +62,6 @@ def _save_fact(database: str, fact: OrderSubmissionFact) -> None:
     native_operation_sync(
         "save_order_submission", {"fact": to_payload(fact, mode="json"), "now_ms": clock_now_ms()}, database=database
     )
-
-
-@dataclass(slots=True, kw_only=True)
-class OrderSubmissionSummary:
-    """仅汇总已接入入口的调用事实；不保证覆盖柜台全部订单。"""
-
-    scope: str = "instrumented_ctp_calls"
-    recorded: int = 0
-    sync_accepted: int = 0
-    sync_rejected: int = 0
-    unknown: int = 0
-    broker_acknowledged: int = 0
-    broker_rejected: int = 0
-    cancel_recorded: int = 0
-    cancel_sync_accepted: int = 0
-    cancel_sync_rejected: int = 0
-    cancel_unknown: int = 0
 
 
 def submission_window(control_date: str, timezone: str) -> tuple[int, int]:

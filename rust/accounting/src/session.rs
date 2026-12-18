@@ -39,27 +39,9 @@ pub struct Execution {
     pub cancelling: HashMap<Key, f64>,
     pub sending: HashMap<String, usize>,
     pub unclaimed: HashSet<Key>,
-    pub(crate) terminal_deliveries: HashMap<Key, crate::channels::Delivery>,
 }
 
 impl Execution {
-    pub fn finish_terminal(
-        &mut self,
-        key: Key,
-        execution: Option<String>,
-        filled: f64,
-        written: bool,
-    ) {
-        if self.id == execution {
-            if let Some(delivery) = self.terminal_deliveries.get_mut(&key) {
-                delivery.finish(filled, written);
-                if delivery.is_empty() {
-                    self.terminal_deliveries.remove(&key);
-                }
-            }
-        }
-    }
-
     pub fn external(&mut self, key: Key) -> bool {
         if self.id.is_none()
             || self.interruption.is_some()
@@ -107,35 +89,6 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn claim_terminal(
-        &mut self,
-        report: &OrderRow,
-    ) -> Option<(Option<String>, Option<&OrderMetadata>, OrderRow)> {
-        if !crate::activity::terminal(&report.1 .4) {
-            return None;
-        }
-        let key = report.0.clone();
-        let terminal = match self.get(&key) {
-            Some(o) if o.terminal() => o.terminal_row(&key, o.effective()),
-            Some(_) => return None,
-            None => report.clone(),
-        };
-        let run = &mut self.execution;
-        let metadata = self.metadata.get(&key);
-        // 用户流可早于发送回执。先入账，待委托与执行意图关联后再领取这次终态。
-        if run.driver.is_some()
-            && metadata.is_none()
-            && (run.sending.contains_key(&key.0) || run.owned.contains_key(&key))
-        {
-            return None;
-        }
-        run.terminal_deliveries
-            .entry(key)
-            .or_default()
-            .claim(terminal.1 .5)
-            .then(|| (run.id.clone(), metadata, terminal))
-    }
-
     pub fn new(version: u64, error: Option<String>) -> Self {
         Self {
             version,

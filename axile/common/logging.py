@@ -44,15 +44,6 @@ class LogComponent(StrEnum):
     EXTERNAL = "外部"
 
 
-def bind_log_context(logger: Any, *, component: LogComponent | None = None, **context: object) -> Any:
-    """为 Loguru logger 绑定业务上下文，并兼容测试中的轻量 logger."""
-    values = {key: value for key, value in context.items() if value is not None}
-    if component is not None:
-        values["component"] = component.value
-    bind = getattr(logger, "bind", None)
-    return bind(**values) if callable(bind) else logger
-
-
 def current_log_context() -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """快照当前协程的日志上下文与祖先过程，不修改业务状态。"""
     context, spans = _scope.get()

@@ -178,13 +178,3 @@ def get_registered_channel_entry_point(channel: str) -> metadata.EntryPoint | No
     """查找已注册渠道的入口点，供执行环境归属核验。"""
     with _lock:
         return _registered_entry_points.get(channel.strip().lower())
-
-
-def _reset_registry_for_tests() -> None:
-    """清空注册状态，供隔离入口点加载测试使用."""
-    global _builtins_loaded, _entry_points_loaded
-    with _lock:
-        _registry.clear()
-        _registered_entry_points.clear()
-        _builtins_loaded = False
-        _entry_points_loaded = False

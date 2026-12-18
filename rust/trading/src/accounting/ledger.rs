@@ -1443,28 +1443,6 @@ impl PyLedger {
             })
             .collect()
     }
-    fn claim_terminal(
-        &mut self,
-        py: Python<'_>,
-        order: &PyOrder,
-    ) -> Option<(Option<String>, Option<PyOrderMetadata>, PyOrder)> {
-        self.0
-            .session
-            .claim_terminal(&order.row)
-            .map(|(run, row, terminal)| {
-                (
-                    run,
-                    row.map(|m| order_metadata(py, m)),
-                    PyOrder::from(terminal),
-                )
-            })
-    }
-    fn finish_terminal(&mut self, key: Key, execution: Option<String>, filled: f64, written: bool) {
-        self.0
-            .session
-            .execution
-            .finish_terminal(key, execution, filled, written);
-    }
     #[allow(clippy::too_many_arguments)]
     fn estimate_ctp(
         &mut self,
