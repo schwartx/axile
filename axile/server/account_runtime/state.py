@@ -257,8 +257,16 @@ class AccountState:
 
     def summary(self, runtime, first):
         """总览不展开委托、不查询执行关联，也不启动估值。"""
-        snapshot = self._fresh_orders(runtime) if runtime.ready else None
-        count = len(snapshot.active_json) if snapshot is not None and snapshot.complete else None
+        orders = self.orders
+        count = None
+        if (
+            runtime.ready
+            and not orders.unavailable
+            and orders.generation == runtime.generation
+            and orders.snapshot.complete
+            and clock_now_ms() - orders.sampled_at_ms <= 5000
+        ):
+            count = len(orders.snapshot.active_json)
         return pb.AccountSummary(
             account_id=self.binding.account_id,
             instance_id=self.binding.instance_id,
@@ -310,7 +318,7 @@ class AccountState:
                 snapshot = display_fields(snapshot)
                 frame.current_orders_json = encode(snapshot)
 
-    def _fresh_orders(self, runtime):
+    def _current_orders(self, runtime):
         part = self.orders
         if (
             not part.HasField("snapshot")
@@ -319,12 +327,8 @@ class AccountState:
             or clock_now_ms() - part.sampled_at_ms > 5000
         ):
             return
-        return part.snapshot
-
-    def _current_orders(self, runtime):
-        snapshot = self._fresh_orders(runtime)
-        if snapshot is not None:
-            return merge_snapshot(order_snapshot(self.binding, snapshot), runtime.receipts)
+        snapshot = order_snapshot(self.binding, part.snapshot)
+        return merge_snapshot(snapshot, runtime.receipts)
 
 
 # 渠道原始报文不出网，只保留表格使用的展示值。

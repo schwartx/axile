@@ -1,7 +1,4 @@
-use crate::{
-    market::{sweep, MAX_SAFE_INTEGER},
-    Quote, Side, SCALE,
-};
+use crate::{market::sweep, Quote, Side, SCALE};
 use anyhow::{ensure, Context, Result};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -59,7 +56,7 @@ impl Exchange {
         ensure!(
             [tick, step, cash, position]
                 .into_iter()
-                .all(|v| v <= MAX_SAFE_INTEGER),
+                .all(|v| v <= 9_007_199_254_740_991),
             "配置数值超出安全整数范围"
         );
         Ok(Self {
@@ -122,7 +119,7 @@ impl Exchange {
             "委托数量不符合步长"
         );
         ensure!(
-            price > 0 && price <= MAX_SAFE_INTEGER && price % self.tick == 0,
+            price > 0 && price <= 9_007_199_254_740_991 && price % self.tick == 0,
             "委托价格不符合精度或范围"
         );
         self.next_order += 1;
@@ -221,8 +218,8 @@ impl Exchange {
                 ensure!(
                     self.cash >= 0
                         && self.position >= 0
-                        && self.cash <= MAX_SAFE_INTEGER
-                        && self.position <= MAX_SAFE_INTEGER,
+                        && self.cash <= 9_007_199_254_740_991
+                        && self.position <= 9_007_199_254_740_991,
                     "现金账户或安全整数约束失败"
                 );
                 level[1] -= quantity;

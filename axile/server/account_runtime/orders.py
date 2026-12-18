@@ -99,18 +99,12 @@ def cancellation_failures(executor: Any, tracked: list, *, persist: bool = True)
     """仅读取本轮跟踪订单的失败回报，显式核对时更新持久化结果。"""
     observations = getattr(executor, "_manual_cancel_observations", {})
     events, failures = [], []
-    by_guard: dict[int, dict[str, dict]] = {}
     for symbol, order_id in tracked:
         observation = observations.get((symbol, order_id))
         if observation is None:
             continue
         guard, uid = observation
-        # 一轮按额度会话读取一次；同一事件沿用快照中首次出现的记录。
-        if id(guard) not in by_guard:
-            records = by_guard[id(guard)] = {}
-            for row in guard.monitor_snapshot()["records"]:
-                records.setdefault(row["event_uid"], row)
-        event = by_guard[id(guard)].get(uid)
+        event = next((event for event in guard.monitor_snapshot()["records"] if event["event_uid"] == uid), None)
         if event is None or event["outcome"] not in {
             "broker_rejected",
             "broker_sync_rejected",
