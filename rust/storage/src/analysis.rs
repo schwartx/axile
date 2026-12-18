@@ -20,9 +20,6 @@ pub(crate) const TABLES: [&str; 5] = [
     "analysis_day",
     "analysis_contribution_day",
 ];
-pub(crate) fn finite(v: Option<f64>) -> Option<f64> {
-    v.filter(|v| v.is_finite())
-}
 pub(crate) fn sql(e: rusqlite::Error) -> AnalysisError {
     AnalysisError::caused_by("ANALYSIS_DATABASE", e)
 }

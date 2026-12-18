@@ -1,8 +1,11 @@
 //! Final symbol/side transaction rows derived from this execution's fills.
 
-use crate::analysis::{finite, sql as sql_error};
+use crate::analysis::sql as sql_error;
 use crate::error::AnalysisError;
 use crate::fact_trades::Trade;
+fn finite(v: Option<f64>) -> Option<f64> {
+    v.filter(|v| v.is_finite())
+}
 use rusqlite::{Connection, Statement};
 use std::collections::BTreeMap;
 
