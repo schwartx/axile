@@ -21,7 +21,7 @@ from axile.server.account_runtime.catalog import configure_source, share_catalog
 from axile.server.account_runtime.mirror import QuotaMirror
 from axile.server.account_runtime.transport import OPTIONS, PROTOCOL_VERSION, Busy
 from axile.server.account_runtime.watch import watch
-from axile.server.connection_runtime import Latest, register_session
+from axile.server.connection_events import connection_hub
 from axile.server.connection_state import (
     AccountConnectionUnavailable,
     ConnectionBinding,
@@ -45,7 +45,7 @@ class AccountProcess:
     mirror: QuotaMirror
     streams: list[asyncio.Task] = field(default_factory=list)
     stopped: asyncio.Task = field(init=False)
-    latest: Latest = field(init=False, repr=False)
+    quota_sample: tuple | None = None
     trace: TraceCollector = field(init=False)
     stopping: bool = False
     recovery: asyncio.Task | None = None
@@ -63,6 +63,7 @@ class AccountProcess:
 
 async def _reap(handle):
     code = await handle.process.wait()
+    connection_hub.changed(handle.binding.account_id)
     for stream in handle.streams:
         stream.cancel()
     await asyncio.gather(*handle.streams, return_exceptions=True)
@@ -74,10 +75,8 @@ async def _reap(handle):
     except Exception:
         logger.exception("额度恢复未完成，阻止账户重建 account_id={}", handle.binding.account_id)
     from axile.server.account_runtime.recovery import recover_interrupted
-    from axile.server.execution.receipts import sync_account_live
 
     await recover_interrupted(handle.binding.account_id)
-    await sync_account_live(handle.binding.account_id)
     error = ChildProcessError(f"账户进程异常退出 ({code})") if code not in (0, 75) else None
     await asyncio.to_thread(end_connection_instance, handle.binding, str(error or "账户进程已停止"), error)
 
@@ -198,9 +197,8 @@ class AccountSupervisor:
             await process.wait()
             raise
         handle.trace = TraceCollector(process.pid)
-        handle.latest = Latest(handle)
-        register_session(handle.latest)
         self.processes[account_id] = handle
+        connection_hub.changed(account_id)
         handle.stopped = asyncio.create_task(_reap(handle))
         handle.recovery = asyncio.create_task(self._recover(handle))
         handle.streams.append(asyncio.create_task(handle.mirror.watch(handle)))

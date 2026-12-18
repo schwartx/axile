@@ -1,19 +1,16 @@
 import { attachPage, topics, type HubEvent, type PageRequest } from '@/lib/api/streamHub'
-import { applyEquityFrame, bindEquityStream } from '@/features/account/equityStream'
+import { bindEquityStream } from '@/features/account/equityStream'
 import { displayAccountNotification, startAccountNotifications, startAlertNotifications } from '@/features/notification/browserNotifications'
 import { useTimeCheck } from '@/stores/timeCheck'
 import type { TimeCheckEnvelope } from '@/lib/api/timeCheck'
 import { useEffect } from 'react'
 import { useDomainStore } from '@/stores/domain'
-import { useLiveExecStore, type RunFrame } from '@/stores/liveExec'
+import { useLiveExecStore } from '@/stores/liveExec'
 import { useLiveControl, type ControlEnvelope } from '@/stores/liveControl'
 import { useLiveConnection, type ConnectionEnvelope } from '@/stores/liveConnection'
-import { useLiveOrders, type OrdersEnvelope } from '@/stores/liveOrders'
+import { createAccountWatch } from '@/lib/api/accountWatch'
 
 interface StreamCursor { stream_id: string; version: number }
-export interface ExecutionSnapshot extends StreamCursor { data: RunFrame[] }
-export interface ExecutionUpdate extends StreamCursor, RunFrame {}
-
 function cursor(value: StreamCursor): StreamCursor {
   if (!value || typeof value.stream_id !== 'string' || !Number.isSafeInteger(value.version) || value.version < 0) {
     throw new Error('实时事件缺少有效的流会话或版本')
@@ -34,53 +31,29 @@ export function startBusinessStream(): () => void {
   let port: MessagePort | undefined
   let stopNotifications: (() => void) | undefined
   const send = (message: PageRequest) => port?.postMessage(message)
+  const watch = createAccountWatch()
   const disconnect = () => {
-    executionReady = controlReady = connectionReady = ordersReady = false
-    applyEquityFrame({ data: {} })
-    useLiveExecStore.getState().disconnect()
+    controlReady = connectionReady = false
+    watch.disconnect()
     useLiveControl.getState().disconnect()
     useLiveConnection.getState().disconnect()
-    useLiveOrders.getState().disconnect()
     useTimeCheck.getState().disconnect()
   }
-  useLiveExecStore.getState().beginReconnect()
   useLiveControl.getState().beginReconnect()
   useLiveConnection.getState().disconnect()
-  useLiveOrders.getState().disconnect()
   useTimeCheck.getState().disconnect()
-  let executionCursor: StreamCursor | null = null
-  let executionReady = false
   let controlReady = false
   let connectionReady = false
-  let ordersReady = false
 
   const fail = (topic: typeof topics[number], message: string) => {
     if (topic === 'time_check') { useTimeCheck.getState().disconnect(message) }
-    else if (topic === 'execution') { executionReady = false; useLiveExecStore.getState().disconnect(message) }
     else if (topic === 'control') { controlReady = false; useLiveControl.getState().disconnect(undefined, message) }
-    else if (topic === 'orders') { ordersReady = false; useLiveOrders.getState().disconnect() }
-    else { connectionReady = false; useLiveConnection.getState().disconnect() }
+    else { connectionReady = false; watch.disconnect() }
   }
   const handlers = new Map<string, (data: unknown) => void>()
   const listen = <T,>(name: string, receive: (data: T) => void) => {
     handlers.set(name, data => receive(data as T))
   }
-  listen('equity.update', applyEquityFrame)
-  listen('equity.error', () => applyEquityFrame({ data: {} }))
-  listen<ExecutionSnapshot>('execution.snapshot', (message) => {
-    const incoming = cursor(message)
-    if (!Array.isArray(message.data)) throw new Error('执行快照缺少账户列表')
-    if (executionCursor?.stream_id === incoming.stream_id && (incoming.version < executionCursor.version || (executionReady && incoming.version === executionCursor.version))) return
-    useLiveExecStore.getState().applySnapshot(message.data)
-    executionCursor = incoming
-    executionReady = true
-  })
-  listen<ExecutionUpdate>('execution.event', (message) => {
-    const incoming = cursor(message)
-    if (!executionReady || incoming.stream_id !== executionCursor?.stream_id || incoming.version <= executionCursor.version) return
-    useLiveExecStore.getState().applyEvent(message)
-    executionCursor = incoming
-  })
   const control = (message: ControlEnvelope, snapshot: boolean) => {
     cursor(message)
     if (!Array.isArray(message.data) || message.kind !== (snapshot ? 'snapshot' : 'update')) throw new Error('流控事件类型或账户列表无效')
@@ -100,30 +73,18 @@ export function startBusinessStream(): () => void {
       }
     }
     if (!snapshot && !connectionReady) return
-    useLiveConnection.getState().apply(message)
+    watch.directory(message)
     connectionReady = useLiveConnection.getState().connected
   }
   listen<ConnectionEnvelope>('connection.snapshot', (message) => connection(message, true))
   listen<ConnectionEnvelope>('connection.update', (message) => connection(message, false))
-  const orders = (message: OrdersEnvelope, snapshot: boolean) => {
-    cursor(message)
-    if (!Array.isArray(message.data) || message.kind !== (snapshot ? 'snapshot' : 'update')) throw new Error('委托快照无效')
-    for (const frame of message.data) {
-      if (!Number.isSafeInteger(frame.account_id) || !frame.snapshot || !Array.isArray(frame.snapshot.data)
-        || typeof frame.snapshot.complete !== 'boolean') throw new Error('账户委托数据无效')
-    }
-    if (!snapshot && !ordersReady) return
-    useLiveOrders.getState().apply(message)
-    ordersReady = useLiveOrders.getState().connected
-  }
-  listen<OrdersEnvelope>('orders.snapshot', message => orders(message, true))
-  listen<OrdersEnvelope>('orders.update', message => orders(message, false))
   listen<TimeCheckEnvelope>('time_check.snapshot', message => { cursor(message); useTimeCheck.getState().apply(message, true) })
   listen<TimeCheckEnvelope>('time_check.update', message => { cursor(message); useTimeCheck.getState().apply(message) })
   for (const topic of topics) {
     listen<{ message: string }>(`${topic}.error`, (message) => fail(topic, message.message))
   }
   function receive({ data }: MessageEvent<HubEvent>) {
+    if (data.type === 'watch') return watch.receive(data.update)
     if (data.type === 'disconnected') return disconnect()
     if (data.type === 'notification') {
       void displayAccountNotification(data.event).catch(console.error)
@@ -135,9 +96,10 @@ export function startBusinessStream(): () => void {
       handlers.get(name)?.(data.data)
       if (topic && name.endsWith('.snapshot')) send({ type: 'snapshot', topic, stream })
     } catch (error) {
-      if (topic) fail(topic, error instanceof Error ? error.message : String(error))
-      else applyEquityFrame({ data: {} })
-      send({ type: 'retry', topic: topic ?? 'equity', stream })
+      if (topic) {
+        fail(topic, error instanceof Error ? error.message : String(error))
+        send({ type: 'retry', topic, stream })
+      }
     }
   }
   function start() {

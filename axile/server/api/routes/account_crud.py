@@ -40,7 +40,6 @@ from axile.server.db.models.account_validation import _check_algorithm_channel_c
 from axile.server.db.models.base import now_str
 from axile.server.execution import receipts
 from axile.server.execution.account_runtime_sync import reconcile_account_runtime
-from axile.server.execution.live import progress_for
 from axile.server.execution.runtime_locks import (
     clear_account_asset_refresh,
     try_register_account_asset_refresh,
@@ -345,9 +344,7 @@ async def create_account(
         ) from exc
 
     from axile.server.execution.notification_outbox import wake_notifications
-    from axile.server.execution.receipts import sync_account_live
 
-    await sync_account_live(db_account["id"])
     wake_notifications(db_account["id"])
     sync = await _reconcile_committed_runtime(sched, db_account["id"])
     if sync["status"] != "synchronized":
@@ -493,10 +490,7 @@ async def account_dashboard(sched: SchedDep, archived: bool = False, include_arc
         running_execution_id = current.execution_id if current else None
         running_kind = current.kind.value if current else None
         running_status = current.status.value.lower() if current else None
-        progress = progress_for(account_id)
         running_phase = None
-        if current and progress and progress.get("execution_id") == running_execution_id:
-            running_phase = progress.get("phase")
 
         last_output_status = None if latest is None else latest["display_status"]
         performance = persisted["performance"]
@@ -625,9 +619,9 @@ async def delete_account(sched: SchedDep, account_id: int) -> dict[str, Any]:
         await _account_operation("account_delete", {"account_id": account_id})
         delete_job(sched, account_id)
         await get_supervisor().stop_locked(account_id)
-        from axile.server.connection_runtime import forget_session
+        from axile.server.connection_events import connection_hub
 
-        forget_session(account_id)
+        connection_hub.changed(account_id)
     return {"message": "成功删除账户"}
 
 
@@ -829,7 +823,6 @@ async def update_account(
         ) from exc
 
     from axile.server.execution.notification_outbox import wake_notifications
-    from axile.server.execution.receipts import sync_account_live
 
     if set(data) == {"replay_recording_enabled"}:
         # 录制配置不进入普通运行态对齐，避免已连接账户被 prepare 或修改调度。
@@ -850,7 +843,6 @@ async def update_account(
             )
         return await _account_response(db_account, sync)
 
-    await sync_account_live(db_account["id"])
     wake_notifications(db_account["id"])
     sync = await _reconcile_committed_runtime(sched, db_account["id"])
     if "replay_recording_enabled" in data:

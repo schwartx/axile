@@ -57,10 +57,8 @@ export function bindEquityStream(send?: (ids: number[]) => void) {
   sync()
 }
 
-export function applyEquityFrame(frame: { data: Record<number, Sample> }) {
-  for (const [id, group] of listeners) {
-    group.forEach(receive => receive(frame.data[id] ?? null))
-  }
+export function applyEquitySample(id: number, sample: Sample) {
+  listeners.get(id)?.forEach(receive => receive(sample))
 }
 
 export function subscribeEstimate(accountId: number, receive: Listener) {

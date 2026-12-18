@@ -6,8 +6,6 @@ from dataclasses import dataclass
 
 from axile.common.serialization import from_payload
 from axile.domain.execution import ExecutionKind, ExecutionTaskStatus, ExecutionTerminateMode
-from axile.server.connection_runtime import accounts
-from axile.server.execution.live import publish_execution
 from axile.server.native_store import native_operation
 
 
@@ -46,14 +44,3 @@ async def get_execution_status(execution_id: str):
 async def busy(account_id: int) -> bool:
     """包含准备中与终止中的执行。"""
     return bool(await open_receipts(account_id))
-
-
-async def sync_account_live(account_id: int):
-    """串行读取受理凭据，避免旧查询覆盖后续取消。"""
-    latest = accounts.get(account_id)
-    if latest is None:
-        return
-    async with latest.slot_lock:
-        rows = await open_receipts(account_id)
-        if latest is accounts.get(account_id):
-            publish_execution(latest, rows[0] if rows else None)

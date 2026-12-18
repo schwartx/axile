@@ -122,9 +122,6 @@ def record_connection_observation(
 
 async def recover_connection_sessions() -> None:
     """服务重启撤销旧实例的写回权限，保留历史和主动断开意愿。"""
-    from axile.server.connection_runtime import clear_sessions
-
-    clear_sessions()
     await native_operation("connection_recover", {})
 
 
@@ -135,10 +132,8 @@ def end_connection_instance(
     if binding is None:
         return
     from axile.executor.algorithms.utils.clock import clock_now_iso
-    from axile.server.connection_runtime import end_session
     from axile.server.error_details import exception_details
 
-    end_session(binding, message, failed=error is not None)
     try:
         failure = (
             {"observed_at": clock_now_iso(), "message": message, "error": exception_details(error)}

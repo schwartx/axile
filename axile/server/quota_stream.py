@@ -13,7 +13,6 @@ from loguru import logger
 from axile.executor.algorithms.utils.clock import clock_now_iso, clock_now_ms
 from axile.server._native import _core, _trading
 from axile.server.account_runtime import providers
-from axile.server.connection_runtime import accounts
 from axile.server.core.db import database_path
 from axile.server.execution.notification_outbox import wake_notifications
 from axile.server.native_store import native_call, native_operation
@@ -103,10 +102,11 @@ class AccountControlMonitor:
 
     async def _refresh(self, *, requested: bool = False) -> None:
         display = requested or bool(self.subscribers)
-        account_ids = accounts.keys() | set(providers.account_ids())
-        sources = await asyncio.gather(*(self._read_source(key, display) for key in account_ids))
         from axile.server.account_runtime.supervisor import get_supervisor
 
+        processes = get_supervisor().processes
+        account_ids = processes.keys() | set(providers.account_ids())
+        sources = await asyncio.gather(*(self._read_source(key, display, processes.get(key)) for key in account_ids))
         sessions = {
             str(account_id): process.mirror.active_sessions()
             for account_id, process in get_supervisor().processes.items()
@@ -133,11 +133,10 @@ class AccountControlMonitor:
         self.frames = frames
         self._publish(changed, removed)
 
-    async def _read_source(self, account_id: int, display: bool) -> list[tuple[Any, int, bool]]:
+    async def _read_source(self, account_id: int, display: bool, process) -> list[tuple[Any, int, bool]]:
         sources = []
-        view = accounts.get(account_id)
-        if view is not None and view.quota is not None:
-            sources.append((*view.quota, not view.process.alive()))
+        if process and process.quota_sample:
+            sources.append((*process.quota_sample, not process.alive()))
         if account_id in providers.account_ids():
             task = self._local_tasks.get(account_id)
             if task is None:

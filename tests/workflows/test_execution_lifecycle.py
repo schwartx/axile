@@ -2,7 +2,7 @@
 
 import asyncio
 import json
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException
@@ -10,13 +10,11 @@ from fastapi import HTTPException
 from axile.common.config import settings
 from axile.executor.connection_state import ConnectionObservation
 from axile.executor.termination import TERMINATION_TRIGGER_TIMEOUT, ExecutionTerminated
-from axile.server import orders_live
 from axile.server.account_runtime import account_pb2 as pb
-from axile.server.account_runtime import execution, watch
+from axile.server.account_runtime import execution
 from axile.server.account_runtime.runtime import Account
 from axile.server.account_runtime.service import AccountService
 from axile.server.api.routes.portfolio import refresh_portfolio_target_snapshot
-from axile.server.connection_runtime import Latest, accounts
 from axile.server.connection_state import begin_connection_instance
 from axile.server.core import db
 from axile.server.db.models import now_str
@@ -70,21 +68,17 @@ async def test_target_refresh_rejects_changed_account_binding(native_database, m
 
 @pytest.mark.anyio
 async def test_not_ready_frame_revokes_trusted_orders_despite_sdk_login(runtime, monkeypatch):
-    binding = runtime.state.binding
-    latest = Latest(Mock(binding=binding, alive=lambda: True))
-    monkeypatch.setitem(accounts, binding.account_id, latest)
     runtime.state.observe(ConnectionObservation("ok", now_str(), kind="session"))
-    frame = pb.AccountUpdate(instance_id=binding.instance_id, revision=1, connection=runtime.state.connection(runtime))
-    await watch.receive(latest, frame)
-    orders_live.consume_orders_snapshot(binding, {"complete": True})
-    assert orders_live.read_orders_snapshot(runtime.config) == {"complete": True}
+    monkeypatch.setattr(runtime.state, "_current_orders", lambda _: {"complete": True, "data": []})
+    request = pb.WatchRequest()
+    frame = pb.AccountUpdate(connection=runtime.state.connection(runtime))
+    await runtime.state._attach_ledger(runtime, frame, request)
+    assert json.loads(frame.current_orders_json)["complete"]
 
     runtime.reconciled = False
-    frame = pb.AccountUpdate(instance_id=binding.instance_id, revision=2, connection=runtime.state.connection(runtime))
-    await watch.receive(latest, frame)
-
-    snapshot = orders_live.read_orders_snapshot(runtime.config)
-    assert snapshot is not None and not snapshot["complete"]
+    frame = pb.AccountUpdate(connection=runtime.state.connection(runtime))
+    await runtime.state._attach_ledger(runtime, frame, request)
+    assert not frame.HasField("current_orders_json")
 
 
 @pytest.mark.anyio

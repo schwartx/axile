@@ -4,16 +4,15 @@ from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
-from pydantic import PositiveInt
 
-from axile.server.event_stream import Topic, resubscribe, stream_response, subscribe_equity
+from axile.server.event_stream import Topic, resubscribe, stream_response
 
 router = APIRouter(prefix="/events", tags=["events"])
 
 
 @router.get("/stream", response_model=None)
 async def events_stream(request: Request) -> StreamingResponse:
-    """合并执行态与账户流控，各域分别发送全量、增量和错误。"""
+    """合并账户目录、时间检查与流控，各域分别发送全量、增量和错误。"""
     return stream_response(request)
 
 
@@ -34,12 +33,6 @@ async def browser_notifications(
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
-
-
-@router.put("/stream/{stream_id}/equity", status_code=204)
-async def select_equity(stream_id: str, version: PositiveInt, account_ids: set[PositiveInt]) -> None:
-    """仅更新当前业务流的估值订阅。"""
-    subscribe_equity(stream_id, version, account_ids)
 
 
 @router.post("/stream/{stream_id}/resubscribe/{topic}", status_code=204)

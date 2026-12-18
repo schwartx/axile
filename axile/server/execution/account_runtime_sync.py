@@ -103,7 +103,7 @@ async def _prepare_runtime_target(
     mode: Literal["startup", "day", "night"] | None,
 ) -> tuple[Literal["pending", "synchronized", "failed"], str | None]:
     """仅在渠道准备边界识别明确的柜台未初始化；scheduler 错误不能降级。"""
-    from axile.server.connection_runtime import forget_session
+    from axile.server.connection_events import connection_hub
 
     account = target.account
     supervisor = get_supervisor()
@@ -111,7 +111,7 @@ async def _prepare_runtime_target(
     assert key is not None
     if account.archived_at is not None or account.trade_channel == SIGNAL_CHANNEL:
         await supervisor.stop_locked(key)
-        forget_session(key)
+        connection_hub.changed(key)
         return "synchronized", None
     if target.reset_worker or mode in {"day", "night"}:
         try:

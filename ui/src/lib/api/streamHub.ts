@@ -1,8 +1,9 @@
+import { commands, type AccountUpdate } from '@/lib/api/runtime'
 import { apiSend } from '@/lib/api/client'
 import type { FeedEvent } from '@/features/notification/browserNotifications'
 
-export const topics = ['execution', 'control', 'connection', 'orders', 'time_check'] as const
-type Topic = typeof topics[number] | 'equity'
+export const topics = ['control', 'connection', 'time_check'] as const
+type Topic = typeof topics[number]
 export type PageRequest =
   | { type: 'equity'; ids: number[] }
   | { type: 'notifications'; query: string }
@@ -12,6 +13,7 @@ export type HubEvent =
   | { type: 'frame'; name: string; data: unknown; stream: string }
   | { type: 'notification'; event: FeedEvent }
   | { type: 'disconnected' }
+  | { type: 'watch'; update: AccountUpdate }
 
 class Backoff {
   private timer?: number
@@ -58,32 +60,35 @@ function broadcast(message: HubEvent) {
   for (const port of pages.keys()) port.postMessage(message)
 }
 
-let equityId = ''
-let revision = 0
+const instances = new Map<number, string>()
 let selection = ''
-const equityRetry = new Backoff()
-function syncEquity() {
-  if (!equityId) return
-  const ids = [...new Set([...pages.values()].flat())].sort((a, b) => a - b)
-  if (selection === ids.join(',')) return
-  selection = ids.join(',')
-  equityRetry.reset()
-  const id = equityId
-  const version = ++revision
-  const send = () => {
-    void apiSend('PUT', `/events/stream/${id}/equity?version=${version}`, ids).catch(() => {
-      if (id === equityId && version === revision) equityRetry.schedule(send)
-    })
-  }
-  send()
-}
+let controller: AbortController | undefined
+const watchRetry = new Backoff()
 
-function bindEquity(id: string) {
-  equityRetry.reset()
-  equityId = id
-  selection = ''
-  revision = 0
-  syncEquity()
+function syncWatch() {
+  const ids = [...new Set([...pages.values()].flat())].filter(id => instances.has(id)).sort((a, b) => a - b)
+  const key = JSON.stringify([[...instances.values()].sort(), ids])
+  if (key === selection) return
+  selection = key
+  controller?.abort()
+  watchRetry.reset()
+  if (!instances.size || !pages.size) return
+  controller = new AbortController()
+  const { signal } = controller
+  async function connectWatch() {
+    try {
+      const headers = { 'x-equity-accounts': ids.join(',') }
+      for await (const update of commands(0).watch({}, { signal, headers })) {
+        if (signal.aborted) return
+        watchRetry.reset()
+        broadcast({ type: 'watch', update })
+      }
+    } catch {
+      // 断流期间各账户按采样时间独立过期。
+    }
+    if (!signal.aborted) watchRetry.schedule(connectWatch)
+  }
+  void connectWatch()
 }
 
 let stream = ''
@@ -116,18 +121,19 @@ function disconnected() {
   stream = ''
   snapshots.clear()
   for (const topic of pending.keys()) restored(topic)
-  bindEquity('')
+  instances.clear()
+  syncWatch()
   broadcast({ type: 'disconnected' })
 }
 
 function listenBusiness(source: EventSource) {
   source.addEventListener('stream.ready', e => { stream = JSON.parse(e.data) })
-  for (const topic of [...topics, 'equity'] as const) {
-    const events = topic === 'equity' ? ['ready', 'update', 'error'] : ['snapshot', topic === 'execution' ? 'event' : 'update', 'error']
+  for (const topic of topics) {
+    const events = ['snapshot', 'update', 'error']
     for (const kind of events) {
       const name = topic + '.' + kind
       source.addEventListener(name, e => {
-        if (kind === 'snapshot' || kind === 'ready') awaiting.delete(topic)
+        if (kind === 'snapshot') awaiting.delete(topic)
         let data
         try { data = JSON.parse((e as MessageEvent<string>).data) }
         catch {
@@ -135,17 +141,17 @@ function listenBusiness(source: EventSource) {
           requestSnapshot(topic)
           return
         }
-        if (topic === 'equity') {
-          if (kind === 'ready') {
-            bindEquity(data)
-            restored(topic)
-            return
+        if (topic === 'connection' && kind !== 'error' && Array.isArray(data?.data)) {
+          if (kind === 'snapshot') instances.clear()
+          for (const id of data.removed ?? []) instances.delete(id)
+          for (const row of data.data) {
+            if (row.instance) instances.set(row.account_id, row.instance)
+            else instances.delete(row.account_id)
           }
-          if (kind === 'error') bindEquity('')
-          if (kind === 'update' && (!equityId || data?.version !== revision)) return
+          syncWatch()
         }
         const frame: HubEvent = { type: 'frame', name, data, stream }
-        if (topic !== 'equity') snapshots.set(topic, kind === 'snapshot' ? frame : null)
+        snapshots.set(topic, kind === 'snapshot' ? frame : null)
         broadcast(frame)
       })
     }
@@ -188,7 +194,7 @@ export function attachPage(port: MessagePort) {
   const leave = () => {
     if (!pages.delete(port)) return
     port.close()
-    if (pages.size) syncEquity()
+    if (pages.size) syncWatch()
     else {
       stopBusiness?.()
       stopBusiness = undefined
@@ -199,7 +205,7 @@ export function attachPage(port: MessagePort) {
   port.addEventListener('close', leave)
   port.onmessage = ({ data }: MessageEvent<PageRequest>) => {
     if (data.type === 'leave') leave()
-    else if (data.type === 'equity') { pages.set(port, data.ids); syncEquity() }
+    else if (data.type === 'equity') { pages.set(port, data.ids); syncWatch() }
     else if (data.type === 'notifications') syncNotifications(data.query)
     else if (data.stream === stream) {
       if (data.type === 'snapshot' && !awaiting.has(data.topic)) restored(data.topic)

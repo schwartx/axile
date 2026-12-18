@@ -15,14 +15,10 @@ from fastapi import Request
 from fastapi.responses import StreamingResponse
 from loguru import logger
 
-from axile.server.account_runtime.watch import equity_subscriptions, sync_equity_accounts
 from axile.server.connection_events import connection_frames, connection_hub
-from axile.server.connection_runtime import accounts
-from axile.server.execution.live import execution_frame, execution_hub
-from axile.server.orders_live import orders_frames, orders_hub
 from axile.server.quota_stream import monitor
 
-Topic = Literal["execution", "control", "connection", "orders", "time_check", "equity"]
+Topic = Literal["control", "connection", "time_check"]
 _QUEUE_SIZE = 32
 _CONTROL_TIMEOUT_SECONDS = 5.0
 
@@ -33,20 +29,6 @@ class StreamEvent:
 
     name: str
     data: object
-
-
-async def execution_events() -> AsyncGenerator[StreamEvent, None]:
-    """先注册订阅再读取原子快照，跳过快照水位之前的延迟广播。"""
-    async with execution_hub.subscribe() as queue:
-        version = execution_hub.version
-        yield StreamEvent("execution.snapshot", execution_frame(version))
-        while True:
-            incoming, ids = await queue.get()
-            if incoming <= version:
-                continue
-            frame = execution_frame(incoming, ids if incoming == version + 1 else None)
-            version = incoming
-            yield StreamEvent(f"execution.{frame['type']}", frame)
 
 
 async def control_events() -> AsyncGenerator[StreamEvent, None]:
@@ -77,7 +59,7 @@ async def control_events() -> AsyncGenerator[StreamEvent, None]:
 
 
 async def _account_events(topic, hub, read) -> AsyncGenerator[StreamEvent, None]:
-    """连接与委托共用增量协议，各自维护水位和过期时间。"""
+    """发送账户目录和进程身份变更。"""
     async with hub.subscribe() as queue:
         version = hub.version
         yield StreamEvent(
@@ -114,31 +96,6 @@ async def time_check_events() -> AsyncGenerator[StreamEvent, None]:
             first = False
 
 
-def subscribe_equity(stream_id: str, version: int, account_ids: set[int]) -> None:
-    """只接受当前连接较新的选择，防止开关快速切换时旧请求覆盖新请求。"""
-    current = equity_subscriptions.get(stream_id)
-    if current is not None and version > current[0]:
-        equity_subscriptions[stream_id] = version, account_ids
-        sync_equity_accounts(current[1] ^ account_ids)
-
-
-async def equity_events() -> AsyncGenerator[StreamEvent, None]:
-    """按页面选择推送估值，切换账户无需重连执行与委托流。"""
-    stream_id = uuid4().hex
-    equity_subscriptions[stream_id] = 0, set()
-    try:
-        yield StreamEvent("equity.ready", stream_id)
-        while True:
-            await asyncio.sleep(1)
-            version, ids = equity_subscriptions[stream_id]
-            if ids:
-                data = {key: accounts[key].estimate() if key in accounts else None for key in ids}
-                yield StreamEvent("equity.update", {"version": version, "data": data})
-    finally:
-        _, removed = equity_subscriptions.pop(stream_id)
-        sync_equity_accounts(removed)
-
-
 async def _forward(
     topic: Topic,
     source: Callable[[], AsyncGenerator[StreamEvent, None]],
@@ -149,9 +106,6 @@ async def _forward(
         try:
             async with aclosing(source()) as events:
                 async for event in events:
-                    # 估值只展示最新一帧，积压时给执行和委托事件让路。
-                    if event.name == "equity.update" and not queue.empty():
-                        continue
                     await queue.put(event)
         except Exception as exc:
             logger.exception("{} 实时订阅失败", topic)
@@ -172,18 +126,15 @@ def resubscribe(stream_id: str, topic: Topic) -> bool:
 
 
 async def merge_events(
-    topics: tuple[Topic, ...] = ("execution", "control", "connection", "orders", "time_check", "equity"),
+    topics: tuple[Topic, ...] = ("control", "connection", "time_check"),
     *,
     heartbeat_seconds: float = 15.0,
 ) -> AsyncGenerator[StreamEvent | None, None]:
     """并行转发各域；空闲返回心跳，退出时回收所有连接专属任务及订阅。"""
     sources = {
-        "execution": execution_events,
         "control": control_events,
         "connection": lambda: _account_events("connection", connection_hub, connection_frames),
-        "orders": lambda: _account_events("orders", orders_hub, orders_frames),
         "time_check": time_check_events,
-        "equity": equity_events,
     }
     stream_id = uuid4().hex
     queue: asyncio.Queue[StreamEvent | Topic] = asyncio.Queue(maxsize=_QUEUE_SIZE)

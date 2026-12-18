@@ -3,6 +3,7 @@ import { create } from 'zustand'
 import type { AccountConnectionDetail } from '@/types/api'
 
 export interface ConnectionFrame {
+  instance?: string | null
   account_id: number
   connection: AccountConnectionDetail
 }

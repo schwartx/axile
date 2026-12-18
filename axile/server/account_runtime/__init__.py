@@ -11,7 +11,6 @@ async def account_services():
     """HTTP 和命令行共享启动、恢复及关闭顺序。"""
     from axile.server.account_runtime.catalog import close_catalog
     from axile.server.account_runtime.supervisor import get_supervisor
-    from axile.server.connection_runtime import accounts
     from axile.server.execution.catalog_preheat import arm_catalog_preheat
     from axile.server.instrument_catalog import restore_signal_specs
     from axile.server.native_store import native_call
@@ -32,7 +31,6 @@ async def account_services():
         await monitor.close()
         await close_catalog()
         get_supervisor.cache_clear()
-        accounts.clear()
 
 
 async def _maintain():

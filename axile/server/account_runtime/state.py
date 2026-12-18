@@ -21,7 +21,8 @@ from axile.server.account_runtime.transport import encode
 from axile.server.account_runtime.watch import order_snapshot
 from axile.server.connection_state import ConnectionBinding, record_connection_observation
 from axile.server.db.models import now_str
-from axile.server.execution.live import PHASE_ORDER
+
+PHASE_ORDER = ("triggered", "snapshot", "planning", "executing", "settling")
 
 
 class AccountState:
@@ -150,10 +151,12 @@ class AccountState:
                     message=session.message,
                     label=session.label,
                     kind=session.kind,
-                    error_json=encode(session.error) if session.error is not None else None,
-                    presentation_json=encode(session.presentation) if session.presentation is not None else None,
+                    error_json=encode(session.error) if diagnostics and session.error is not None else None,
+                    presentation_json=encode(session.presentation)
+                    if diagnostics and session.presentation is not None
+                    else None,
                 )
-                if diagnostics and session
+                if session
                 else None,
                 progress_json=encode(progress) if progress is not None else None,
             ),
@@ -247,8 +250,7 @@ class AccountState:
         if equity:
             self.equity_readers += 1
         revision = 0
-        sequence = -1
-        orders = quota = estimate = None
+        quota = estimate = None
         try:
             while not runtime.closing:
                 if revision == self.revision:
@@ -258,18 +260,9 @@ class AccountState:
                     instance_id=self.binding.instance_id, revision=self.revision, reset=not revision
                 )
                 revision = self.revision
-                frame.connection.CopyFrom(self.connection(runtime, since=sequence, diagnostics=diagnostics))
-                sequence = frame.connection.sequence
+                if not diagnostics:
+                    frame.connection.CopyFrom(self.connection(runtime, diagnostics=False))
                 frame.execution.CopyFrom(self._execution_frame())
-                if diagnostics:
-                    if orders is not self.orders:
-                        orders = self.orders
-                        frame.orders.CopyFrom(orders)
-                    else:
-                        frame.orders.sampled_at_ms = self.orders.sampled_at_ms
-                        frame.orders.generation = self.orders.generation
-                        frame.orders.version = self.orders.version
-                        frame.orders.unavailable = self.orders.unavailable
                 if quota is not self.quota:
                     quota = self.quota
                     frame.quota.CopyFrom(quota)
@@ -278,13 +271,13 @@ class AccountState:
                     frame.equity.CopyFrom(estimate)
                 if not diagnostics:
                     _filter_quota(frame)
-                await self._attach_ledger(runtime, frame, request, diagnostics)
+                    await self._attach_ledger(runtime, frame, request)
                 yield frame
         finally:
             if equity:
                 self.equity_readers -= 1
 
-    async def _attach_ledger(self, runtime, frame, request, diagnostics):
+    async def _attach_ledger(self, runtime, frame, request):
         broker = runtime.broker
         if broker is not None and frame.connection.ready:
             if request.assets:
@@ -298,17 +291,14 @@ class AccountState:
                 activity = read_activity(
                     runtime, broker, request.activity_symbol or None, request.activity_limit or 100
                 )
-                if not diagnostics:
-                    await link_executions(runtime.config, activity["orders"] + activity["ended_orders"])
+                await link_executions(runtime.config, activity["orders"] + activity["ended_orders"])
                 frame.activity_json = encode(display_fields(activity))
 
-        include_orders = bool(runtime.receipts) if diagnostics else frame.connection.ready
-        if include_orders:
+        if frame.connection.ready:
             snapshot = self._current_orders(runtime)
             if snapshot is not None:
-                if not diagnostics:
-                    await link_executions(runtime.config, snapshot["data"])
-                    snapshot = display_fields(snapshot)
+                await link_executions(runtime.config, snapshot["data"])
+                snapshot = display_fields(snapshot)
                 frame.current_orders_json = encode(snapshot)
 
     def _current_orders(self, runtime):

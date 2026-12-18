@@ -209,8 +209,6 @@ async def refresh_account_target_snapshot(account_id: int) -> dict[str, Any]:
 @router.get("/executions/{execution_id}", response_model=None)
 async def execution_status(execution_id: str) -> dict[str, Any]:
     """查询指定执行标识对应的任务状态."""
-    from axile.server.execution.live import execution_progress
-
     payload = await get_execution_status(execution_id)
     if payload is None:
         raise HTTPException(404, detail="执行不存在")
@@ -220,7 +218,7 @@ async def execution_status(execution_id: str) -> dict[str, Any]:
         "outcome_reason": None,
         "outcome_symbols": [],
         **payload,
-        "progress": execution_progress(payload["account_id"], execution_id),
+        "progress": None,
     }
 
 

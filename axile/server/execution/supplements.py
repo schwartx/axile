@@ -198,9 +198,7 @@ async def cancel_groups(account_id: int, reason: str, *, pending_step: str | Non
 async def _after_cancel(account_id: int) -> None:
     """持久化提交成功后才允许消费通知与更新执行投影。"""
     from axile.server.execution.notification_outbox import wake_notifications
-    from axile.server.execution.receipts import sync_account_live
 
-    await sync_account_live(account_id)
     wake_notifications(account_id)
 
 
