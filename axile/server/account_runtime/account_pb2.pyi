@@ -14,11 +14,13 @@ class Fact(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     OPEN_ORDERS: _ClassVar[Fact]
     ORDERS: _ClassVar[Fact]
     TRADES: _ClassVar[Fact]
+    CASH_FLOWS: _ClassVar[Fact]
 FACT_UNSPECIFIED: Fact
 ASSETS: Fact
 OPEN_ORDERS: Fact
 ORDERS: Fact
 TRADES: Fact
+CASH_FLOWS: Fact
 GRPC_WEB_FIELD_NUMBER: _ClassVar[int]
 grpc_web: _descriptor.FieldDescriptor
 
@@ -207,28 +209,6 @@ class StatementDate(_message.Message):
     DAY_FIELD_NUMBER: _ClassVar[int]
     day: str
     def __init__(self, day: _Optional[str] = ...) -> None: ...
-
-class CashFlow(_message.Message):
-    __slots__ = ("external_id", "direction", "amount", "occurred_at", "note", "cancelled")
-    EXTERNAL_ID_FIELD_NUMBER: _ClassVar[int]
-    DIRECTION_FIELD_NUMBER: _ClassVar[int]
-    AMOUNT_FIELD_NUMBER: _ClassVar[int]
-    OCCURRED_AT_FIELD_NUMBER: _ClassVar[int]
-    NOTE_FIELD_NUMBER: _ClassVar[int]
-    CANCELLED_FIELD_NUMBER: _ClassVar[int]
-    external_id: str
-    direction: str
-    amount: float
-    occurred_at: str
-    note: str
-    cancelled: bool
-    def __init__(self, external_id: _Optional[str] = ..., direction: _Optional[str] = ..., amount: _Optional[float] = ..., occurred_at: _Optional[str] = ..., note: _Optional[str] = ..., cancelled: bool = ...) -> None: ...
-
-class CashFlows(_message.Message):
-    __slots__ = ("rows",)
-    ROWS_FIELD_NUMBER: _ClassVar[int]
-    rows: _containers.RepeatedCompositeFieldContainer[CashFlow]
-    def __init__(self, rows: _Optional[_Iterable[_Union[CashFlow, _Mapping]]] = ...) -> None: ...
 
 class Income(_message.Message):
     __slots__ = ("external_id", "kind", "category", "amount", "currency", "occurred_at", "symbol", "trade_id")

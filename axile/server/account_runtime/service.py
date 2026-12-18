@@ -129,45 +129,45 @@ class AccountService(AccountServiceServicer):
             assets_json=encode(data),
         )
 
+    async def _require_idle(self):
+        if await busy(self.runtime.account_id) or self.runtime.slot.locked() or self.runtime.task:
+            raise Busy("账户正在执行或查询")
+
     async def refresh_assets(self):
         """账户进程持有查询槽直到可信观测落库。"""
         if self._asset_task is None or self._asset_task.done():
-            self._asset_task = _background(self._refresh_assets())
+            self._asset_task = _background(self._sync_balances(assets=True))
         return await asyncio.shield(self._asset_task)
 
-    async def _refresh_assets(self):
+    async def _sync_balances(self, *, assets: bool):
         from axile.server.account_cash_flows import save_cash_flows
         from axile.server.asset_snapshots import save_manual_asset_snapshot
 
         runtime = self.runtime
-        if await busy(runtime.account_id) or runtime.slot.locked() or runtime.task:
-            raise Busy("账户正在执行或刷新资产")
+        await self._require_idle()
         async with runtime.slot:
             account = await runtime.current()
-            assets = await bounded(
-                runtime.read_sync, account, lambda executor: executor.get_account_assets(), seconds=30
-            )
-            data = to_payload(assets, mode="json")
-            await save_manual_asset_snapshot(runtime.account_id, data)
-            runtime.state.changed.set()
-            sync = "unsupported"
-            if get_channel(str(account.trade_channel)).descriptor.cash_flow_sync:
-                try:
-                    rows = await bounded(
-                        runtime.read_sync, account, lambda executor: executor.get_account_cash_flows(), seconds=30
-                    )
-                    reply = pb.CashFlows(rows=[pb.CashFlow(**to_payload(row, mode="json")) for row in rows])
-                    await save_cash_flows(account, reply)
-                    sync = "updated"
-                except Exception:
-                    logger.exception("资产已刷新，但账户流水同步失败 account_id={}", account.id)
-                    sync = "failed"
-            return sync
-
-    async def GetCashFlows(self, request, context):
-        """读取渠道流水。"""
-        rows = await self.runtime.read(lambda executor: executor.get_account_cash_flows())
-        return pb.CashFlows(rows=[pb.CashFlow(**to_payload(row, mode="json")) for row in rows])
+            if assets:
+                observation = await bounded(
+                    runtime.read_sync, account, lambda broker: broker.get_account_assets(), seconds=30
+                )
+                await save_manual_asset_snapshot(runtime.account_id, to_payload(observation, mode="json"))
+                runtime.state.changed.set()
+            if not get_channel(str(account.trade_channel)).descriptor.cash_flow_sync:
+                if not assets:
+                    raise NotImplementedError("该渠道暂不支持流水同步，请手工录入")
+                return "unsupported"
+            try:
+                rows = await bounded(
+                    runtime.read_sync, account, lambda broker: broker.get_account_cash_flows(), seconds=30
+                )
+                await save_cash_flows(account, rows)
+                return "updated"
+            except Exception:
+                if not assets:
+                    raise
+                logger.exception("资产已刷新，但账户流水同步失败 account_id={}", account.id)
+                return "failed"
 
     async def GetIncomeStatement(self, request, context):
         """读取指定日期的收益明细。"""
@@ -250,10 +250,15 @@ class AccountService(AccountServiceServicer):
             raise NotImplementedError("此账户不支持该查询")
         return await self.runtime.read(query)
 
+    async def _contract_rates(self, symbol, query):
+        if len(symbol) > 32 or not re.fullmatch(r"[A-Za-z]+[0-9]{3,4}", symbol):
+            raise ValueError("无效的期货合约")
+        await self._require_idle()
+        return pb.Rates(rates_json=encode(await self._ctp(query)))
+
     async def GetMarginRates(self, request, context):
         """查询保证金率。"""
-        data = await self._ctp(lambda executor: executor.query_margin_rates(request.symbol))
-        return pb.Rates(rates_json=encode(data))
+        return await self._contract_rates(request.symbol, lambda broker: broker.query_margin_rates(request.symbol))
 
     async def GetSignalRates(self, request, context):
         """查询信号账户使用的费率。"""
@@ -262,8 +267,7 @@ class AccountService(AccountServiceServicer):
 
     async def GetCommissionRates(self, request, context):
         """查询手续费率。"""
-        data = await self._ctp(lambda executor: executor.query_commission_rates(request.symbol))
-        return pb.Rates(rates_json=encode(data))
+        return await self._contract_rates(request.symbol, lambda broker: broker.query_commission_rates(request.symbol))
 
     async def GetSettlementInfo(self, request, context):
         """读取并归档结算单。"""
@@ -363,7 +367,7 @@ class AccountService(AccountServiceServicer):
         symbol = request.symbol
         if (
             not facts
-            or not facts <= {pb.ASSETS, pb.OPEN_ORDERS, pb.ORDERS, pb.TRADES}
+            or not facts <= {pb.ASSETS, pb.OPEN_ORDERS, pb.ORDERS, pb.TRADES, pb.CASH_FLOWS}
             or (symbol and (not facts <= {pb.ORDERS, pb.TRADES} or not _SYMBOL.fullmatch(symbol)))
         ):
             raise ValueError("无效的同步范围")
@@ -378,7 +382,9 @@ class AccountService(AccountServiceServicer):
         result = pb.SyncResult()
         if pb.ASSETS in facts:
             result.cash_flow_sync = await self.refresh_assets()
-        if facts - {pb.ASSETS}:
+        elif pb.CASH_FLOWS in facts:
+            result.cash_flow_sync = await self._sync_balances(assets=False)
+        if facts & {pb.OPEN_ORDERS, pb.ORDERS, pb.TRADES}:
             async with self.orders.lock:
                 if pb.OPEN_ORDERS in facts:
                     await self.verify_orders()

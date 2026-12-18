@@ -61,11 +61,6 @@ class AccountServiceStub(object):
                 request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.SerializeToString,
                 response_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Assets.FromString,
                 )
-        self.GetCashFlows = channel.unary_unary(
-                '/axile.account.v1.AccountService/GetCashFlows',
-                request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.SerializeToString,
-                response_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.CashFlows.FromString,
-                )
         self.GetIncomeStatement = channel.unary_unary(
                 '/axile.account.v1.AccountService/GetIncomeStatement',
                 request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.StatementDate.SerializeToString,
@@ -207,12 +202,6 @@ class AccountServiceServicer(object):
         raise NotImplementedError('Method not implemented!')
 
     def GetAssets(self, request, context):
-        """Missing associated documentation comment in .proto file."""
-        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
-        context.set_details('Method not implemented!')
-        raise NotImplementedError('Method not implemented!')
-
-    def GetCashFlows(self, request, context):
         """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -367,11 +356,6 @@ def add_AccountServiceServicer_to_server(servicer, server):
                     servicer.GetAssets,
                     request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.FromString,
                     response_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Assets.SerializeToString,
-            ),
-            'GetCashFlows': grpc.unary_unary_rpc_method_handler(
-                    servicer.GetCashFlows,
-                    request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.FromString,
-                    response_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.CashFlows.SerializeToString,
             ),
             'GetIncomeStatement': grpc.unary_unary_rpc_method_handler(
                     servicer.GetIncomeStatement,
@@ -620,23 +604,6 @@ class AccountService(object):
         return grpc.experimental.unary_unary(request, target, '/axile.account.v1.AccountService/GetAssets',
             axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.SerializeToString,
             axile_dot_server_dot_account__runtime_dot_account__pb2.Assets.FromString,
-            options, channel_credentials,
-            insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
-
-    @staticmethod
-    def GetCashFlows(request,
-            target,
-            options=(),
-            channel_credentials=None,
-            call_credentials=None,
-            insecure=False,
-            compression=None,
-            wait_for_ready=None,
-            timeout=None,
-            metadata=None):
-        return grpc.experimental.unary_unary(request, target, '/axile.account.v1.AccountService/GetCashFlows',
-            axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.SerializeToString,
-            axile_dot_server_dot_account__runtime_dot_account__pb2.CashFlows.FromString,
             options, channel_credentials,
             insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
 

@@ -1,3 +1,4 @@
+import { commands, Fact } from '@/lib/api/runtime'
 import { apiGet, apiSend } from '@/lib/api/client'
 
 export interface CashFlowDraft {
@@ -27,4 +28,4 @@ export const saveCashFlow = (id: number, draft: CashFlowDraft, existing: CashFlo
   : apiSend('POST', `/account/${id}/cash-flows`, draft)
 export const resolveCashFlow = (id: number, flow: CashFlow, action: 'void' | 'confirm' | 'link', manual?: { id: number; revision: number }) =>
   apiSend('POST', `/account/${id}/cash-flows/${flow.id}/${action}`, { revision: flow.revision, ...(manual ? { manual_id: manual.id, manual_revision: manual.revision } : {}) })
-export const syncCashFlows = (id: number) => apiSend<{ changed: number }>('POST', `/account/${id}/cash-flows/sync`)
+export const syncCashFlows = (id: number) => commands(id).sync({ facts: [Fact.CASH_FLOWS] })

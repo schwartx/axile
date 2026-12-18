@@ -1,4 +1,4 @@
-"""账户出入金流水：手工录入、修订、核对与渠道同步。"""
+"""账户出入金流水：手工录入、修订、核对与查询。"""
 
 from dataclasses import dataclass, field
 from typing import Annotated
@@ -12,12 +12,9 @@ from axile.common.serialization import to_payload
 from axile.executor.algorithms.utils.clock import clock_now_iso
 from axile.executor.models.cash_flow import CashFlowInput
 from axile.server._native import _core
-from axile.server.account_cash_flows import sync_cash_flows
 from axile.server.api.inputs import json_body
-from axile.server.api.routes.account_support import _get_account_or_404, ensure_account_current
+from axile.server.api.routes.account_support import _get_account_or_404
 from axile.server.asset_snapshots import latest_asset_snapshot
-from axile.server.connection_state import AccountConnectionUnavailable
-from axile.server.execution.runtime_locks import clear_account_asset_refresh, try_register_account_asset_refresh
 from axile.server.native_store import native_operation
 
 router = APIRouter()
@@ -103,22 +100,3 @@ async def resolve_cash_flow(
     if action not in {"void", "confirm", "link"}:
         raise HTTPException(404, detail="操作不存在")
     return await operation(account_id, action, id=flow_id, **to_payload(body, mode="json"))
-
-
-@router.post("/{account_id}/cash-flows/sync", response_model=None)
-async def sync_account_cash_flows(account_id: AccountId):
-    """查询渠道流水；与执行、资产刷新及目标计算互斥。"""
-    account = await _get_account_or_404(account_id)
-    ensure_account_current(account)
-    if not await try_register_account_asset_refresh(account_id):
-        raise HTTPException(409, detail="账户正在执行或查询，请稍后重试")
-    try:
-        return await sync_cash_flows(account)
-    except NotImplementedError as error:
-        raise HTTPException(422, detail=str(error)) from error
-    except AccountConnectionUnavailable as error:
-        raise HTTPException(503, detail="请先连接账户，再同步流水") from error
-    except Exception as error:
-        raise HTTPException(502, detail="流水同步失败，已存流水保持不变") from error
-    finally:
-        clear_account_asset_refresh(account_id)

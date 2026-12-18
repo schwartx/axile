@@ -22,16 +22,15 @@ service AccountService {
   rpc Terminate(TerminateRequest) returns (Termination);
 
   rpc GetAssets(Empty) returns (Assets);
-  rpc GetCashFlows(Empty) returns (CashFlows);
   rpc GetIncomeStatement(StatementDate) returns (IncomeStatement);
   rpc GetRepairTrades(Empty) returns (Trades);
   rpc CalculatePortfolio(PortfolioRequest) returns (Portfolio);
   rpc GetInstruments(InstrumentsRequest) returns (Instruments);
   rpc ShareCatalog(stream CatalogReply) returns (stream CatalogDemand);
 
-  rpc GetMarginRates(Symbol) returns (Rates);
+  rpc GetMarginRates(Symbol) returns (Rates) { option (grpc_web) = true; }
   rpc GetSignalRates(Symbol) returns (Rates);
-  rpc GetCommissionRates(Symbol) returns (Rates);
+  rpc GetCommissionRates(Symbol) returns (Rates) { option (grpc_web) = true; }
   rpc GetSettlementInfo(StatementDate) returns (Settlement);
   rpc GetValuationQuotes(Symbols) returns (Quotes);
   rpc GetProductInstruments(Symbols) returns (Instruments);
@@ -131,15 +130,6 @@ message Assets {
   bytes assets_json = 7;
 }
 message StatementDate { string day = 1; }
-message CashFlow {
-  string external_id = 1;
-  string direction = 2;
-  double amount = 3;
-  string occurred_at = 4;
-  string note = 5;
-  bool cancelled = 6;
-}
-message CashFlows { repeated CashFlow rows = 1; }
 message Income {
   string external_id = 1;
   string kind = 2;
@@ -180,9 +170,10 @@ enum Fact {
   OPEN_ORDERS = 2;
   ORDERS = 3;
   TRADES = 4;
+  CASH_FLOWS = 5;
 }
 message SyncRequest {
-  repeated Fact facts = 1; // Nonempty; explicitly select all four for a full sync.
+  repeated Fact facts = 1; // Nonempty; explicitly select all supported facts for a full sync.
   string symbol = 2; // Only for ORDERS and TRADES.
 }
 message SyncResult {
