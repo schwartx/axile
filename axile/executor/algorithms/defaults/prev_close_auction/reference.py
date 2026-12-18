@@ -7,7 +7,7 @@ from datetime import date, datetime
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal, InvalidOperation
 from typing import Any
 
-from axile.channels.gm_sessions import SHANGHAI
+from axile.common.china_stock import SHANGHAI
 from axile.common.gm_symbols import GM_SYMBOL_RESOLVER
 
 

@@ -24,7 +24,6 @@ from axile.executor.connection_state import (
     connection_observer_scope,
 )
 from axile.executor.models.order_channel_health import OrderChannelHealth
-from axile.executor.trading_calendar import ShinnyTradingCalendar
 from axile.server.account_runtime import replay
 from axile.server.account_runtime.orders import terminal_order
 from axile.server.account_runtime.quota import ResidentQuota, close_session
@@ -69,9 +68,6 @@ def _create(runtime: AccountRuntime) -> None:
                 create_order_submission_recorder(runtime.account_id, source="main_program"),
             )
         setattr(executor, "_requires_connection_initialization", plugin.requires_pre_connect_guard)
-        executor.set_trading_calendar(ShinnyTradingCalendar())
-        calendar = plugin.descriptor.calendar
-        executor.set_channel_calendar(calendar.calendar_id if calendar is not None else None)
         provider = getattr(executor, "set_instrument_catalog_provider", None)
         if provider:
             provider(runtime.catalog)

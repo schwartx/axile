@@ -13,7 +13,6 @@ from axile.executor.ctp.ctp_execute import CTPExecutor, CtpRequestError
 from axile.executor.instrument_catalog_records import InstrumentRecord
 from axile.executor.models.account_config import BaseAccountConfig, CTPAccountConfig
 from axile.executor.quota import Quota
-from axile.executor.trading_calendar import ShinnyTradingCalendar
 from axile.server._native import _core
 
 
@@ -44,8 +43,6 @@ def validate_connection(config: BaseAccountConfig, report: ConnectionProgress) -
         executor.account_config = config
 
         executor._validation_catalog = lambda: _load_sample(executor)
-        executor.set_trading_calendar(ShinnyTradingCalendar())
-        executor.set_channel_calendar("china")
         # 验证尚无持久化账户，但 guard 需要完整身份才会启用。
         # 每次会话使用独立的内存身份；不查询数据库，也不持久化其控制记录。
         validation_identity = uuid4()

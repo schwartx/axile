@@ -7,13 +7,13 @@ from collections import OrderedDict
 from collections.abc import Mapping
 from datetime import UTC, datetime
 
+from axile.common.china_futures import get_product_sessions
+from axile.common.trading_calendar import is_trading_day
 from axile.executor import replay as recording
 from axile.executor.ctp.converters import _time, stable_order_id
 from axile.executor.ctp.quote_time import resolve_quote_time, resolve_quote_trading_day
-from axile.executor.ctp_product_sessions import get_ctp_product_sessions
 from axile.executor.market_data_validation import DEFAULT_QUOTE_MAX_AGE_SECONDS
 from axile.executor.quote_quality import quote_observation
-from axile.executor.trading_calendar import CHINA_CALENDAR_ID
 
 _DIRECTION = {"0": "BUY", "1": "SELL"}
 _OFFSET = {
@@ -159,12 +159,7 @@ def _quote_time(owner: object, f: Fields) -> dict[str, object]:
     instrument = getattr(owner, "_instruments", {}).get(symbol)
     sessions = ()
     if getattr(instrument, "ProductClass", None) == "1":
-        sessions = get_ctp_product_sessions(getattr(instrument, "ExchangeID", ""), getattr(instrument, "ProductID", ""))
-    calendar = getattr(owner, "_trading_calendar", None)
-    calendar_id = getattr(owner, "_channel_calendar_id", None) or CHINA_CALENDAR_ID
-    if calendar is None:
-        calendar = getattr(owner, "_quote_calendar", None)
-        calendar_id = CHINA_CALENDAR_ID
+        sessions = get_product_sessions(getattr(instrument, "ExchangeID", ""), getattr(instrument, "ProductID", ""))
     native = result["source_times"]
     value = _time(
         native["date"] or "",
@@ -175,13 +170,13 @@ def _quote_time(owner: object, f: Fields) -> dict[str, object]:
         value,
         f.text("TradingDay") or "",
         sessions,
-        lambda day: calendar.is_open(calendar_id, day) if calendar is not None else None,
+        is_trading_day,
     )
     value, status, reason = resolve_quote_time(
         value,
         trading_day,
         sessions,
-        lambda day: calendar.is_open(calendar_id, day) if calendar is not None else None,
+        is_trading_day,
     )
     result.update(source_time_us=_unix_us(value), source_time_quality=status)
     result["source_times"] = {**native, "resolved_time": value or None, "resolution": reason or status}

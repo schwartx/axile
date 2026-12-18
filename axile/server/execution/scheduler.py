@@ -7,8 +7,9 @@ import loguru
 from apscheduler.job import Job  # type: ignore[import-not-found]
 from apscheduler.triggers.cron import CronTrigger  # type: ignore[import-not-found]
 
-from axile.channels.gm_sessions import GMSessionSettings, gm_phase, gm_session_context
+from axile.channels.gm_sessions import GMSessionSettings, gm_session_context
 from axile.channels.rebalance_signal import SIGNAL_CHANNEL, signal_market_descriptor
+from axile.common.china_stock import stock_phase
 from axile.common.serialization import copy_data, to_payload
 from axile.executor.algorithms.utils.clock import clock_now
 from axile.server.core.log_config import execution_log_context
@@ -70,7 +71,7 @@ async def execute_scheduled_rebalance(account_id: int, scheduled_at: str | None 
         and decision.status == CalendarDecisionStatus.AVAILABLE_OPEN
     ):
         now = clock_now(tz=SCHEDULER_TIMEZONE)
-        if now.date() != triggered_at.date() or gm_phase(now) != gm_phase(triggered_at):
+        if now.date() != triggered_at.date() or stock_phase(now) != stock_phase(triggered_at):
             decision = copy_data(
                 decision,
                 update={"status": CalendarDecisionStatus.AVAILABLE_CLOSED, "reason_code": "CALENDAR.SESSION_CLOSED"},

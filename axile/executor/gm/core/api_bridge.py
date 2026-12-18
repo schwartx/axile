@@ -14,7 +14,8 @@ from gm.api import (
     order_volume,
 )
 
-from axile.channels.gm_sessions import SHANGHAI, check_gm_operation
+from axile.channels.gm_sessions import check_gm_operation
+from axile.common.china_stock import SHANGHAI
 from axile.executor.algorithms.utils.clock import clock_now
 
 GMSdkOperation: TypeAlias = Literal[

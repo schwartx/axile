@@ -22,7 +22,15 @@ from openctp_ctp import thosttraderapi as td
 
 from axile.channels.cn_futures import canonicalize_cn_futures_symbol, czce_is_option_instrument
 from axile.channels.market_data import MarketDataStatus
+from axile.common.china_futures import (
+    PRODUCT_SESSIONS,
+    SessionStatus,
+    decide_product_session,
+    get_product_sessions,
+    is_within_possible_china_futures_session,
+)
 from axile.common.trade_channel import TradeChannel
+from axile.common.trading_calendar import is_trading_day
 from axile.executor.abstract_executor.base import AbstractExecutor
 from axile.executor.account_orders import AccountRevisionChanged
 from axile.executor.algorithms.utils.clock import (
@@ -35,7 +43,6 @@ from axile.executor.algorithms.utils.clock import (
 from axile.executor.asset_observations import is_degraded_snapshot_source
 from axile.executor.callbacks import CallbackClient
 from axile.executor.catalog_execution import CatalogExecutionMixin, normalize_catalog_input
-from axile.executor.china_futures_session import is_within_possible_china_futures_session
 from axile.executor.connection_presentation import connection_problem
 from axile.executor.connection_state import connection_error_scope, connection_monitor, preserve_connection_failure
 from axile.executor.constants.order_status import OrderStatus
@@ -96,11 +103,6 @@ from axile.executor.ctp_input_validation import (
     validate_config,
     validate_instrument,
 )
-from axile.executor.ctp_product_sessions import (
-    CTP_PRODUCT_SESSIONS,
-    decide_ctp_product_session,
-    get_ctp_product_sessions,
-)
 from axile.executor.ctp_query_wait import QueryIdleClock
 from axile.executor.futures_order_intent import is_close_intent
 from axile.executor.instrument_catalog import catalog_deadline, catalog_remaining
@@ -133,12 +135,11 @@ from axile.executor.quote_diagnostics import QuoteDiagnostics
 from axile.executor.replay import capture_command_receipt, capture_receipt, capture_transport
 from axile.executor.session_closed import COMMON_SESSION_CLOSED, SESSION_CLOSED_MESSAGE
 from axile.executor.termination_cleanup import cleanup_query_allowed, cleanup_timeout
-from axile.executor.trading_calendar import CHINA_CALENDAR_ID, ShinnyTradingCalendar
 from axile.server._native import _core
 from axile.server._native._trading import AccountAssets, Order, PriceData, StandardInput, Trade
 
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
-_RATE_QUERY_PRODUCTS = {product.upper(): product for _, product in CTP_PRODUCT_SESSIONS}
+_RATE_QUERY_PRODUCTS = {product.upper(): product for _, product in PRODUCT_SESSIONS}
 
 
 class CtpRequestError(RuntimeError):
@@ -261,7 +262,6 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
         self._quote_time_logged = set()
         self._quote_rejections = {}
         self._quote_diagnostics = QuoteDiagnostics()
-        self._quote_calendar = ShinnyTradingCalendar()
         self._option_actions = {}
         self._order_callbacks = []
         self._trade_callbacks = []
@@ -1599,19 +1599,11 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
             return "CTP.SESSION.NO_METADATA"
         if getattr(instrument, "ProductClass", None) != td.THOST_FTDC_PC_Futures:
             return "CTP.SESSION.NO_SESSION_TABLE"
-        sessions = get_ctp_product_sessions(exchange_id, product_id)
+        sessions = get_product_sessions(exchange_id, product_id)
         if not sessions:
             return "CTP.SESSION.NO_SESSION_TABLE"
-        now = clock_now(tz=_SHANGHAI)
-        calendar = getattr(self, "_trading_calendar", None)
-        calendar_id = getattr(self, "_channel_calendar_id", None)
-        if calendar is None or calendar_id is None:
-            return "CTP.SESSION.CALENDAR_UNAVAILABLE"
-        return decide_ctp_product_session(
-            sessions,
-            now=now,
-            calendar_is_open=lambda day: calendar.is_open(calendar_id, day),
-        ).reason_code
+        status = decide_product_session(sessions, now=clock_now(tz=_SHANGHAI), calendar_is_open=is_trading_day)
+        return None if status is SessionStatus.OPEN else f"CTP.SESSION.{status.value}"
 
     def closed_portfolio_symbol(self, symbol: str) -> str | None:
         """用合约目录确认组合标的休市，不订阅行情。"""
@@ -1916,8 +1908,6 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
             cache,
             self._fresh_valuation_quote_error,
             self._market_status == "ready",
-            self._trading_calendar or self._quote_calendar,
-            self._channel_calendar_id or CHINA_CALENDAR_ID,
         )
         if not self._trader_ready() or cache is not self._valuation_quotes:
             return {"status": "quotes"}
@@ -2555,10 +2545,8 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
             exchange = trade.exchange_id
             trade_id = trade.trade_id.strip()
             instrument = self._instruments[symbol]
-            sessions = get_ctp_product_sessions(exchange, instrument.ProductID)
-            at, _, _ = resolve_quote_time(
-                trade.trade_time, day, sessions, lambda date: self._quote_calendar.is_open(CHINA_CALENDAR_ID, date)
-            )
+            sessions = get_product_sessions(exchange, instrument.ProductID)
+            at, _, _ = resolve_quote_time(trade.trade_time, day, sessions, is_trading_day)
             multiple = self._resolve_volume_multiple(symbol, {})
             direction = trade.direction or None
             if (
@@ -2739,23 +2727,12 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
         instrument = self._instruments.get(quote.symbol)
         sessions = ()
         if getattr(instrument, "ProductClass", None) == td.THOST_FTDC_PC_Futures:
-            sessions = get_ctp_product_sessions(
-                getattr(instrument, "ExchangeID", ""), getattr(instrument, "ProductID", "")
-            )
-        calendar = getattr(self, "_trading_calendar", None)
-        calendar_id = getattr(self, "_channel_calendar_id", None) or CHINA_CALENDAR_ID
-        if calendar is None:
-            calendar = self._quote_calendar
-            calendar_id = CHINA_CALENDAR_ID
+            sessions = get_product_sessions(getattr(instrument, "ExchangeID", ""), getattr(instrument, "ProductID", ""))
         native_day = quote.trading_day
-        trading_day = resolve_quote_trading_day(
-            quote.update_time, native_day, sessions, lambda day: calendar.is_open(calendar_id, day)
-        )
+        trading_day = resolve_quote_trading_day(quote.update_time, native_day, sessions, is_trading_day)
         if trading_day != native_day:
             quote = quote.updated(raw_trading_day=native_day, trading_day=trading_day)
-        value, status, reason = resolve_quote_time(
-            quote.update_time, trading_day, sessions, lambda day: calendar.is_open(calendar_id, day)
-        )
+        value, status, reason = resolve_quote_time(quote.update_time, trading_day, sessions, is_trading_day)
         quote = quote.updated(
             update_time=value,
             timestamp=int(datetime.fromisoformat(value).timestamp() * 1000) if value else 0,

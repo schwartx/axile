@@ -12,12 +12,13 @@ from msgspec import Meta
 from starlette.concurrency import run_in_threadpool
 
 from axile.channels import get_channel
-from axile.channels.gm_sessions import GM_SPECIAL_WINDOWS, GMSessionSettings, gm_phase
+from axile.channels.gm_sessions import GMSessionSettings
 from axile.channels.schedule_settings import validate_schedule_options
+from axile.common.china_stock import STOCK_SPECIAL_WINDOWS, stock_phase
 from axile.common.serialization import provided_fields
 from axile.common.trade_channel import TradeChannel
+from axile.common.trading_calendar import SHINNY_COVERAGE_END, SHINNY_COVERAGE_START
 from axile.executor.algorithms.utils.clock import clock_now
-from axile.executor.trading_calendar import SHINNY_COVERAGE_END, SHINNY_COVERAGE_START
 from axile.server._native import _core
 from axile.server.api.inputs import json_body
 from axile.server.core.db import analysis_store
@@ -121,8 +122,8 @@ def _calendar_summary(channel: TradeChannel, current: datetime) -> dict[str, Any
 def _phase_label(channel: TradeChannel, moment: datetime) -> str | None:
     if str(channel) != "gm":
         return None
-    phase = gm_phase(moment)
-    return GM_SPECIAL_WINDOWS[phase][2] if phase in GM_SPECIAL_WINDOWS else None
+    phase = stock_phase(moment)
+    return STOCK_SPECIAL_WINDOWS[phase][2] if phase in STOCK_SPECIAL_WINDOWS else None
 
 
 def _selected_base_preview(payload: SchedulePreviewRequest, base: datetime) -> dict[str, Any]:

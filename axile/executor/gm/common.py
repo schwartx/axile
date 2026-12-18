@@ -17,7 +17,7 @@ from gm.api import (  # type: ignore  # pyright: ignore[reportUnknownVariableTyp
 )
 from loguru import logger
 
-from axile.channels.gm_sessions import AUCTION_PHASES, SHANGHAI, gm_phase
+from axile.common.china_stock import AUCTION_PHASES, SHANGHAI, stock_phase
 from axile.common.gm_symbols import GM_SYMBOL_RESOLVER
 from axile.executor.constants.order_status import OrderStatus
 from axile.executor.constants.trading import OrderDirection, OrderType
@@ -37,7 +37,10 @@ def from_gm_price(tick: dict[str, Any]) -> PriceData:
     last_trade_price = None
     volume = native_number(tick.get("volume"))
     last_price = float(tick["price"])
-    if tick["timestamp"] > 0 and gm_phase(datetime.fromtimestamp(tick["timestamp"] / 1000, SHANGHAI)) in AUCTION_PHASES:
+    if (
+        tick["timestamp"] > 0
+        and stock_phase(datetime.fromtimestamp(tick["timestamp"] / 1000, SHANGHAI)) in AUCTION_PHASES
+    ):
         bid = float(bid_prices[0]) if bid_prices else 0.0
         ask = float(ask_prices[0]) if ask_prices else 0.0
         last_trade_price = last_price

@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, TypeVar
 
-from axile.executor.ctp_product_sessions import CTP_PRODUCT_SESSIONS
+from axile.common.china_futures import PRODUCT_SESSIONS
 
 if TYPE_CHECKING:
     from axile.channels.contracts import ChannelPlugin
@@ -19,7 +19,7 @@ def futures_algorithm_scope(symbol: str) -> str:
     """将期货品种或月份合约归入交易所限定的品种，排除期权和组合。"""
     from axile.server._native import _trading
 
-    key = _trading.AccountLedger.futures_scope(symbol, list(CTP_PRODUCT_SESSIONS))
+    key = _trading.AccountLedger.futures_scope(symbol, list(PRODUCT_SESSIONS))
     if key is None:
         raise ValueError(f"期货品种未知或交易所不明确: {symbol}")
     return key
@@ -28,7 +28,7 @@ def futures_algorithm_scope(symbol: str) -> str:
 def is_futures_product_scope(code: str) -> bool:
     """识别分品种校验返回的规范键，旧月份代码仍按合约处理。"""
     exchange, _, product = code.partition(".")
-    return (exchange, product) in CTP_PRODUCT_SESSIONS
+    return (exchange, product) in PRODUCT_SESSIONS
 
 
 def gm_algorithm_scope(symbol: str) -> str:

@@ -6,8 +6,7 @@ import math
 import os
 from abc import ABC, abstractmethod
 from collections.abc import Callable
-from datetime import date
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal
 
 from loguru import logger
 
@@ -15,7 +14,6 @@ from axile.channels import get_channel
 from axile.common.order_param_model import OrderParamModel
 from axile.common.trade_channel import TradeChannel
 from axile.executor.account_orders import LedgerAdapter
-from axile.executor.algorithms.utils import clock_now
 from axile.executor.algorithms.utils.clock import get_default_clock
 from axile.executor.callbacks import OrderUpdateCallback, PriceDataCallback
 from axile.executor.connection_state import connection_monitor
@@ -50,7 +48,6 @@ from axile.server._native._trading import AccountAssets, Order, PriceData, Stand
 if TYPE_CHECKING:
     from loguru import Logger
 
-    from axile.executor.trading_calendar import TradingCalendar
     from axile.server._native._trading import AccountLedger
     from axile.server.account_runtime.quota import ResidentQuota
 
@@ -85,8 +82,6 @@ class Executor:
     controller: ExecutionTerminationController | None = None
     primary_quota: Quota | None = None
     progress_observer: Callable[[str], None] | None = None
-    _trading_calendar: TradingCalendar | None
-    _channel_calendar_id: str | None
 
     # 回放只提供实际调用的渠道方法，实盘完整契约由 AbstractExecutor 强制。
     if TYPE_CHECKING:
@@ -144,8 +139,6 @@ class Executor:
                 controller.cancel_event.set()
 
         self.account_orders = LedgerAdapter(wake_execution)
-        self._trading_calendar = None
-        self._channel_calendar_id = None
         connection_monitor(self)
         if account_config is not None:
             self._initialize_connection(account_config)
@@ -161,33 +154,6 @@ class Executor:
         """资金链、预执行和规划共用的执行编号。"""
         value = self.execution_context.get("execution_id")
         return str(value) if value else None
-
-    def set_trading_calendar(self, calendar: TradingCalendar | None) -> None:
-        """绑定执行器使用的轻量交易日历。"""
-        self._trading_calendar = calendar
-
-    def set_channel_calendar(self, calendar_id: str | None) -> None:
-        """绑定当前渠道声明的共享交易日历。"""
-        self._channel_calendar_id = calendar_id
-
-    def _is_channel_calendar_open(self, day: date | None = None) -> bool:
-        """查询渠道日历；未覆盖或读取失败时沿用旧版 fail-open。"""
-        calendar_id = cast("str | None", getattr(self, "_channel_calendar_id", None))
-        if calendar_id is None:
-            return True
-        current = day or clock_now().date()
-        calendar = cast("TradingCalendar | None", getattr(self, "_trading_calendar", None))
-        if calendar is not None:
-            try:
-                is_open = calendar.is_open(calendar_id, current)
-                if is_open is not None:
-                    return is_open
-                self.logger.warning("{} {} 缺少有效交易日历，继续放行", calendar_id, current)
-            except Exception as exc:  # noqa: BLE001 - 日历故障沿用兼容口径放行
-                self.logger.warning("读取 {} {} 交易日历失败，继续放行: {}", calendar_id, current, exc)
-        else:
-            self.logger.warning("未绑定本地交易日历，{} {} 继续放行", calendar_id, current)
-        return True
 
     def _ensure_connection(self) -> None:
         """确保连接有效，连接断开时抛出异常。"""

@@ -7,17 +7,11 @@ from typing import Any, cast
 
 import loguru
 
-from axile.channels.gm_sessions import (
-    AUCTION_PHASES,
-    SHANGHAI,
-    GMSessionSettings,
-    check_gm_operation,
-    gm_phase,
-    gm_session_context,
-)
+from axile.channels.gm_sessions import GMSessionSettings, check_gm_operation, gm_session_context
+from axile.common.china_futures import SessionStatus, decide_product_session, get_product_sessions
+from axile.common.china_stock import AUCTION_PHASES, SHANGHAI, stock_phase
 from axile.common.serialization import to_payload
 from axile.executor.algorithms.utils.clock import clock_now
-from axile.executor.ctp_product_sessions import decide_ctp_product_session, get_ctp_product_sessions
 from axile.executor.models.portfolio_target import TargetMode, normalize_target_weights
 from axile.executor.session_closed import COMMON_SESSION_CLOSED
 from axile.server._native._trading import StandardInput
@@ -41,7 +35,7 @@ def admission_algorithm(account, request) -> str | None:
         sessions = GMSessionSettings.from_channel_options(account.channel_options) or GMSessionSettings()
         now = clock_now(tz=SHANGHAI)
         context = json.loads(request.session_json) if request.session_json else None
-        phase = gm_phase(now)
+        phase = stock_phase(now)
         if (
             context is not None
             or request.trigger_source == "scheduler"
@@ -129,11 +123,8 @@ def _outside_ctp_hours(symbol: str, now: datetime) -> bool:
     product = PRODUCTS.get(match[1].lower()) if match else None
     if not product:
         return False
-    sessions = get_ctp_product_sessions(product[0], product[1])
-    return (
-        decide_ctp_product_session(sessions, now=now, calendar_is_open=lambda _: None).reason_code
-        == "CTP.SESSION.CLOSED"
-    )
+    sessions = get_product_sessions(product[0], product[1])
+    return decide_product_session(sessions, now=now, calendar_is_open=lambda _: None) is SessionStatus.CLOSED
 
 
 async def closed_session_result(account: AccountContext, standard: StandardInput) -> tuple[dict[str, Any], int] | None:

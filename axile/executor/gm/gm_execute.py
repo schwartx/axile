@@ -34,10 +34,12 @@ from gm.api import (  # type: ignore
 )
 from loguru import logger
 
-from axile.channels.gm_sessions import SHANGHAI, check_gm_operation, gm_phase
+from axile.channels.gm_sessions import check_gm_operation
 from axile.channels.market_data import MarketDataStatus
+from axile.common.china_stock import SHANGHAI, stock_phase
 from axile.common.gm_symbols import GM_SYMBOL_RESOLVER, normalize_gm_standard_input
 from axile.common.trade_channel import TradeChannel
+from axile.common.trading_calendar import is_trading_day
 from axile.executor import replay as recording
 from axile.executor.abstract_executor.base import AbstractExecutor
 from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now, clock_now_iso
@@ -238,11 +240,19 @@ class GMExecutor(AbstractExecutor, CallbackClient):
 
     def _check_trading_time(self) -> bool:
         """检查当前是否处于 A 股可报单窗且自然日开市。"""
+        now = clock_now(tz=SHANGHAI)
         try:
-            check_gm_operation(clock_now(tz=SHANGHAI), context=getattr(self, "_gm_session", None))
+            check_gm_operation(now, context=getattr(self, "_gm_session", None))
         except ValueError:
             return False
-        return self._is_channel_calendar_open()
+        try:
+            state = is_trading_day(now.date())
+        except Exception as exc:  # noqa: BLE001 - GM 保留原有日历失败放行策略
+            self.logger.warning("读取中国交易日历失败，继续放行: {}", exc)
+            return True
+        if state is None:
+            self.logger.warning("{} 缺少有效交易日历，继续放行", now.date())
+        return state is not False
 
     # ==================== 回调模式方法 ====================
 
@@ -705,8 +715,8 @@ class GMExecutor(AbstractExecutor, CallbackClient):
         quoted = datetime.fromtimestamp(quote.timestamp / 1000, SHANGHAI)
         if quoted.date() != current.date():
             return "行情不属于当前交易日"
-        if gm_phase(current) in {"opening_cancelable", "opening_locked", "closing_auction"}:
-            if gm_phase(quoted) != gm_phase(current):
+        if stock_phase(current) in {"opening_cancelable", "opening_locked", "closing_auction"}:
+            if stock_phase(quoted) != stock_phase(current):
                 return "行情不属于当前竞价阶段"
         return None
 

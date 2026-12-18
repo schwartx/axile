@@ -5,21 +5,27 @@ from __future__ import annotations
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
 from enum import StrEnum
 from typing import Any, Literal, cast, override
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from axile.channels.market_data import MarketDataStatus
+from axile.common.china_futures import (
+    ProductSession,
+    SessionStatus,
+    decide_product_session,
+    get_product_sessions,
+    is_within_possible_china_futures_session,
+)
 from axile.common.trade_channel import TradeChannel
+from axile.common.trading_calendar import is_trading_day
 from axile.executor import replay as recording
 from axile.executor.abstract_executor.base import AbstractExecutor
 from axile.executor.account_estimate import estimate_last
 from axile.executor.algorithms.utils.clock import clock_now
 from axile.executor.callbacks import OrderUpdateCallback, PriceDataCallback, TradeCallback
 from axile.executor.catalog_execution import CatalogExecutionMixin
-from axile.executor.china_futures_session import is_within_possible_china_futures_session
 from axile.executor.connection_state import connection_monitor
 from axile.executor.constants.trading import OrderDirection, OrderType
 from axile.executor.futures_order_intent import is_close_intent
@@ -56,72 +62,8 @@ _OFFSET_MAP = {
 }
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
 
-_DAY = ((9 * 3600, 10 * 3600 + 15 * 60), (10 * 3600 + 30 * 60, 11 * 3600 + 30 * 60), (13 * 3600 + 30 * 60, 15 * 3600))
-_INDEX_DAY = ((9 * 3600 + 30 * 60, 11 * 3600 + 30 * 60), (13 * 3600, 15 * 3600))
-_BOND_DAY = ((9 * 3600 + 30 * 60, 11 * 3600 + 30 * 60), (13 * 3600, 15 * 3600 + 15 * 60))
-_NIGHT_23 = ((21 * 3600, 23 * 3600),)
-_NIGHT_01 = ((21 * 3600, 25 * 3600),)
-_NIGHT_0230 = ((21 * 3600, 26 * 3600 + 30 * 60),)
-
-# 静态快照，最后核对：2026-08-25。
-# 官方交易时间来源：
-# - SHFE: https://www.shfe.com.cn/services/standard/
-# - INE: https://www.ine.cn/rule/
-# - DCE: https://www.dce.com.cn/dalianshangpin/ywfw/jygl/jysj/index.html
-# - CZCE: https://www.czce.com.cn/cn/jysj/
-# - GFEX: https://www.gfex.com.cn/gfex/jysj/index.html
-# - CFFEX: https://www.cffex.com.cn/jygl/
-# 仅覆盖下表列出的期货品种；期权、组合及表外品种一律拒绝新单。GFEX 的 pd、pt
-# 目前有意排除。交易所调整交易时段时，必须手动更新此表和上述核对日期；这不是对
-# “当前可交易”的承诺。本表数据与 CTP 渠道完全独立，不读取 CTP 的时段数据或连接
-# 状态。
-_TQ_TRADING_SESSIONS = {
-    **{("SHFE", product): (_DAY, _NIGHT_23) for product in ("rb", "hc", "fu", "bu", "ru", "br", "sp", "op")},
-    **{("SHFE", product): (_DAY, _NIGHT_01) for product in ("cu", "al", "ao", "ad", "zn", "pb", "ni", "sn", "ss")},
-    **{("SHFE", product): (_DAY, _NIGHT_0230) for product in ("au", "ag")},
-    ("SHFE", "wr"): (_DAY, ()),
-    **{("INE", product): (_DAY, _NIGHT_23) for product in ("nr", "lu")},
-    ("INE", "bc"): (_DAY, _NIGHT_01),
-    ("INE", "sc"): (_DAY, _NIGHT_0230),
-    ("INE", "ec"): (_DAY, ()),
-    **{
-        ("DCE", product): (_DAY, _NIGHT_23)
-        for product in (
-            "a",
-            "b",
-            "m",
-            "y",
-            "p",
-            "c",
-            "cs",
-            "rr",
-            "jm",
-            "j",
-            "i",
-            "pg",
-            "l",
-            "v",
-            "eg",
-            "pp",
-            "l_f",
-            "pp_f",
-            "eb",
-            "bz",
-        )
-    },
-    **{("DCE", product): (_DAY, ()) for product in ("jd", "lh", "lg", "fb", "bb", "v_f")},
-    **{
-        ("CZCE", product): (_DAY, _NIGHT_23)
-        for product in ("FG", "TA", "PR", "PX", "PL", "MA", "SA", "SH", "SR", "CF", "CY", "OI", "RM", "PF", "ZC")
-    },
-    **{
-        ("CZCE", product): (_DAY, ())
-        for product in ("UR", "SF", "SM", "AP", "CJ", "PK", "WH", "PM", "RI", "LR", "JR", "RS")
-    },
-    **{("GFEX", product): (_DAY, ()) for product in ("si", "lc", "ps")},
-    **{("CFFEX", product): (_INDEX_DAY, ()) for product in ("IF", "IH", "IC", "IM")},
-    **{("CFFEX", product): (_BOND_DAY, ()) for product in ("T", "TF", "TS", "TL")},
-}
+# 天勤尚未开放这两个广期所品种；市场时段表不决定渠道权限。
+_UNSUPPORTED_PRODUCTS = {("GFEX", "pd"), ("GFEX", "pt")}
 
 
 class TQTradingTimeStatus(StrEnum):
@@ -277,128 +219,19 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
         # 日夜盘缝用钟整市场判断；盘中混合持仓仍按品种拦。
         return is_within_possible_china_futures_session(clock_now(tz=_SHANGHAI))
 
-    @staticmethod
-    def _matched_trading_session(
-        day_ranges: tuple[tuple[int, int], ...],
-        night_ranges: tuple[tuple[int, int], ...],
-        now: datetime,
-    ) -> tuple[date, bool] | None:
-        seconds = now.hour * 3600 + now.minute * 60 + now.second
-        if any(begin <= seconds < end for begin, end in day_ranges):
-            return now.date(), False
-        if any(begin <= seconds < end for begin, end in night_ranges):
-            return now.date(), True
-        if any(begin <= seconds + 24 * 3600 < end for begin, end in night_ranges):
-            return now.date() - timedelta(days=1), True
-        return None
-
-    @staticmethod
-    def _calendar_trading_dates(calendar: object) -> dict[date, bool]:
-        rows = getattr(calendar, "to_dict")("records")
-        if not isinstance(rows, list):
-            raise ValueError("交易日历不可读取")
-        trading_dates: dict[date, bool] = {}
-        for row in rows:
-            if not isinstance(row, dict) or not isinstance(row.get("trading"), bool):
-                raise ValueError("交易日历缺少有效字段")
-            raw_date = row.get("date")
-            if isinstance(raw_date, datetime):
-                calendar_date = raw_date.date()
-            elif isinstance(raw_date, date):
-                calendar_date = raw_date
-            elif isinstance(raw_date, str):
-                calendar_date = date.fromisoformat(raw_date[:10])
-            else:
-                raise ValueError("交易日历日期无效")
-            trading_dates[calendar_date] = row["trading"]
-        return trading_dates
-
-    def _trading_sessions(
-        self, tq_symbol: str
-    ) -> tuple[tuple[tuple[int, int], ...], tuple[tuple[int, int], ...]] | None:
+    def _trading_sessions(self, tq_symbol: str) -> tuple[ProductSession, ...]:
         instrument = self._require_runtime().resolver.instrument(tq_symbol)
         if instrument is None or instrument.ins_class != "FUTURE":
-            return None
-        product = instrument.instrument_id.rstrip("0123456789")
-        return _TQ_TRADING_SESSIONS.get((instrument.exchange_id, product)) if product else None
+            return ()
+        key = (instrument.exchange_id, instrument.instrument_id.rstrip("0123456789"))
+        return () if key in _UNSUPPORTED_PRODUCTS else get_product_sessions(*key)
 
     @staticmethod
-    def _night_session_check(calendar: dict[date, bool], session_day: date) -> TQTradingTimeCheck:
-        if not calendar.get(session_day):
-            return TQTradingTimeCheck(
-                TQTradingTimeStatus.CLOSED if session_day in calendar else TQTradingTimeStatus.CALENDAR_UNAVAILABLE
-            )
-        for offset in range(1, 15):
-            candidate = session_day + timedelta(days=offset)
-            if candidate not in calendar:
-                return TQTradingTimeCheck(TQTradingTimeStatus.CALENDAR_UNAVAILABLE)
-            if calendar[candidate]:
-                return TQTradingTimeCheck(
-                    TQTradingTimeStatus.OPEN
-                    if all((session_day + timedelta(days=day_offset)).weekday() >= 5 for day_offset in range(1, offset))
-                    else TQTradingTimeStatus.CLOSED
-                )
-        return TQTradingTimeCheck(TQTradingTimeStatus.CALENDAR_UNAVAILABLE)
-
-    def _check_tq_symbol_trading_time(
-        self,
-        api: object,
-        sessions: tuple[tuple[tuple[int, int], ...], tuple[tuple[int, int], ...]] | None,
-        now: datetime,
-    ) -> TQTradingTimeCheck:
-        if sessions is None:
+    def _check_session(sessions: tuple[ProductSession, ...]) -> TQTradingTimeCheck:
+        status = decide_product_session(sessions, now=clock_now(tz=_SHANGHAI), calendar_is_open=is_trading_day)
+        if status is SessionStatus.NO_SESSION_TABLE:
             return TQTradingTimeCheck(TQTradingTimeStatus.QUOTE_TRADING_TIME_UNAVAILABLE)
-        session = self._matched_trading_session(*sessions, now)
-        if session is None:
-            return TQTradingTimeCheck(TQTradingTimeStatus.CLOSED)
-        session_day, is_night = session
-        try:
-            calendar = self._calendar_trading_dates(
-                getattr(api, "get_trading_calendar")(session_day, session_day + timedelta(days=14 if is_night else 0))
-            )
-        except (AttributeError, TypeError, ValueError, RuntimeError):
-            return TQTradingTimeCheck(TQTradingTimeStatus.CALENDAR_UNAVAILABLE)
-        if not is_night:
-            if session_day not in calendar:
-                return TQTradingTimeCheck(TQTradingTimeStatus.CALENDAR_UNAVAILABLE)
-            return TQTradingTimeCheck(TQTradingTimeStatus.OPEN if calendar[session_day] else TQTradingTimeStatus.CLOSED)
-        return self._night_session_check(calendar, session_day)
-
-    def _check_symbol_trading_times(
-        self,
-        symbols: list[str],
-        now: datetime,
-    ) -> dict[str, TQTradingTimeCheck]:
-        runtime = self._require_runtime()
-        pending: dict[str, tuple[tuple[tuple[int, int], ...], tuple[tuple[int, int], ...]] | None] = {}
-        results: dict[str, TQTradingTimeCheck] = {}
-        for symbol in dict.fromkeys(symbols):
-            try:
-                tq_symbol = runtime.resolver.to_tq(symbol, for_trade=True)
-            except (ValueError, RuntimeError, TimeoutError):
-                results[symbol] = TQTradingTimeCheck(TQTradingTimeStatus.QUOTE_TRADING_TIME_UNAVAILABLE)
-            else:
-                pending[symbol] = self._trading_sessions(tq_symbol)
-        if not pending:
-            return results
-        try:
-            results.update(
-                runtime.call(
-                    lambda api: {
-                        symbol: self._check_tq_symbol_trading_time(api, sessions, now)
-                        for symbol, sessions in pending.items()
-                    }
-                )
-            )
-        except (RuntimeError, TimeoutError):
-            results.update({symbol: TQTradingTimeCheck(TQTradingTimeStatus.CALENDAR_UNAVAILABLE) for symbol in pending})
-        return results
-
-    def _check_symbol_trading_time(self, symbol: str, now: datetime | None = None) -> TQTradingTimeCheck:
-        local_now = now or clock_now(tz=_SHANGHAI)
-        if local_now.tzinfo is None:
-            local_now = local_now.replace(tzinfo=_SHANGHAI)
-        return self._check_symbol_trading_times([symbol], local_now.astimezone(_SHANGHAI))[symbol]
+        return TQTradingTimeCheck(TQTradingTimeStatus(status.value))
 
     @override
     def _normalize_connected_standard_input(self, standard_input: StandardInput) -> StandardInput:
@@ -406,7 +239,13 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
         return self._require_runtime().resolver.normalize_input(standard_input)
 
     def _symbol_session_block(self, symbol: str) -> tuple[str, str] | None:
-        check = self._check_symbol_trading_time(symbol)
+        resolver = self._require_runtime().resolver
+        try:
+            tq_symbol = resolver.to_tq(symbol, for_trade=True)
+        except (ValueError, RuntimeError, TimeoutError):
+            check = TQTradingTimeCheck(TQTradingTimeStatus.QUOTE_TRADING_TIME_UNAVAILABLE)
+        else:
+            check = self._check_session(self._trading_sessions(tq_symbol))
         if check.status is TQTradingTimeStatus.CLOSED:
             return COMMON_SESSION_CLOSED, SESSION_CLOSED_MESSAGE
         if check.error is None:
@@ -584,7 +423,7 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
 
         def submit(api: object) -> TQTradingTimeCheck | dict[str, object]:
             self._require_order_transport(symbol, runtime)
-            check = self._check_tq_symbol_trading_time(api, sessions, clock_now(tz=_SHANGHAI))
+            check = self._check_session(sessions)
             if check.error is not None:
                 return check
             insert_order = getattr(api, "insert_order")

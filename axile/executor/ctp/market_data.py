@@ -11,15 +11,15 @@ from threading import Condition, Lock
 from openctp_ctp import thostmduserapi as md
 
 from axile.channels.market_data import MarketDataStatus, MarketDataUnavailable
+from axile.common.china_futures import PRODUCT_SESSIONS, get_product_sessions
 from axile.common.serialization import copy_data
+from axile.common.trading_calendar import is_trading_day
 from axile.executor.algorithms.utils.clock import clock_monotonic, get_default_clock
 from axile.executor.ctp.converters import to_price_data
 from axile.executor.ctp.quote_time import resolve_quote_time, resolve_quote_trading_day
 from axile.executor.ctp_input_validation import validate_instrument
 from axile.executor.ctp_market_data import CtpMarketDataConfig as CtpMarketDataConfig
-from axile.executor.ctp_product_sessions import CTP_PRODUCT_SESSIONS, get_ctp_product_sessions
 from axile.executor.instrument_catalog_records import EXCHANGES, normalize_catalog_symbol
-from axile.executor.trading_calendar import CHINA_CALENDAR_ID, ShinnyTradingCalendar
 from axile.server._native._trading import PriceData
 
 
@@ -42,7 +42,6 @@ class CtpMarketData(md.CThostFtdcMdSpi):
         self._confirmed: set[str] = set()
         self._errors: dict[str, int] = {}
         self._quotes: dict[str, PriceData] = {}
-        self._calendar = ShinnyTradingCalendar()
 
     def status(self) -> MarketDataStatus:
         """返回行情状态，不发起连接。"""
@@ -60,7 +59,7 @@ class CtpMarketData(md.CThostFtdcMdSpi):
             native_product = next(
                 (
                     name
-                    for venue, name in CTP_PRODUCT_SESSIONS
+                    for venue, name in PRODUCT_SESSIONS
                     if name.lower() == product.lower() and (not exchange or venue == exchange)
                 ),
                 product,
@@ -268,18 +267,13 @@ class CtpMarketData(md.CThostFtdcMdSpi):
         exchange = quote.exchange_id
         product = quote.symbol.rstrip("0123456789").lower()
         if not exchange:
-            matches = {venue for venue, code in CTP_PRODUCT_SESSIONS if code.lower() == product}
+            matches = {venue for venue, code in PRODUCT_SESSIONS if code.lower() == product}
             if len(matches) == 1:
                 exchange = matches.pop()
-        sessions = get_ctp_product_sessions(exchange, product) or get_ctp_product_sessions(exchange, product.upper())
-        calendar = self._calendar
-
-        def is_open(day) -> bool | None:
-            return calendar.is_open(CHINA_CALENDAR_ID, day)
-
+        sessions = get_product_sessions(exchange, product) or get_product_sessions(exchange, product.upper())
         native_day = quote.trading_day
-        trading_day = resolve_quote_trading_day(quote.update_time, native_day, sessions, is_open)
-        normalized, status, reason = resolve_quote_time(quote.update_time, trading_day, sessions, is_open)
+        trading_day = resolve_quote_trading_day(quote.update_time, native_day, sessions, is_trading_day)
+        normalized, status, reason = resolve_quote_time(quote.update_time, trading_day, sessions, is_trading_day)
         return quote.updated(
             update_time=normalized,
             timestamp=int(datetime.fromisoformat(normalized).timestamp() * 1000) if normalized else 0,

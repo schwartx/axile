@@ -3,14 +3,13 @@
 from collections.abc import Callable, Sequence
 from datetime import date, datetime, time, timedelta
 
-from axile.executor.china_futures_session import is_regular_night_session_transition
-from axile.executor.ctp_product_sessions import CtpProductSession
+from axile.common.china_futures import ProductSession, is_regular_night_session_transition
 
 
 def resolve_quote_trading_day(
     native_time: str,
     trading_day: str,
-    sessions: Sequence[CtpProductSession],
+    sessions: Sequence[ProductSession],
     calendar_is_open: Callable[[date], bool | None],
 ) -> str:
     """将郑商所晚盘的自然日字段转换为交易日；无法确认时返回空值。"""
@@ -31,7 +30,7 @@ def resolve_quote_trading_day(
 def resolve_quote_time(
     native_time: str,
     trading_day: str,
-    sessions: Sequence[CtpProductSession],
+    sessions: Sequence[ProductSession],
     calendar_is_open: Callable[[date], bool | None],
 ) -> tuple[str, str, str]:
     """返回 ISO 时间、状态和原因；不确定的异常夜盘日期返回空时间。"""

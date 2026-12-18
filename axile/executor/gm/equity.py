@@ -2,13 +2,13 @@
 
 from gm.api import subscribe, unsubscribe
 
-from axile.channels.gm_sessions import SHANGHAI, gm_phase
+from axile.common.china_stock import SHANGHAI, stock_phase
 from axile.common.gm_symbols import GM_SYMBOL_RESOLVER
+from axile.common.trading_calendar import is_trading_day
 from axile.executor.account_estimate import estimate_last
 from axile.executor.account_orders import LedgerAdapter
 from axile.executor.algorithms.utils.clock import clock_now
 from axile.executor.position_attributes import native_number
-from axile.executor.trading_calendar import CHINA_CALENDAR_ID, ShinnyTradingCalendar
 from axile.server._native._trading import PriceData
 
 
@@ -21,7 +21,6 @@ class GMEquity:
         self.symbols: set[str] = set()
         self.monitoring = False
         self.book: LedgerAdapter | None = None
-        self.calendar = ShinnyTradingCalendar()
 
     def sample(self, subscribed: bool, book: LedgerAdapter) -> dict[str, object] | None:
         """取走上一帧，避免策略线程停止后反复展示旧值。"""
@@ -68,8 +67,5 @@ class GMEquity:
             self.clear_quotes()
         self._subscribe(set(book.ledger.symbols), trading)
         now = clock_now(tz=SHANGHAI)
-        closed = (
-            gm_phase(now) in {"closed", "opening_wait", "after_hours"}
-            or self.calendar.is_open(CHINA_CALENDAR_ID, now.date()) is False
-        )
+        closed = stock_phase(now) in {"closed", "opening_wait", "after_hours"} or is_trading_day(now.date()) is False
         self.frame = estimate_last(book, {}, stock=True, closed=closed)

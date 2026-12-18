@@ -9,14 +9,14 @@ from zoneinfo import ZoneInfo
 
 from openctp_ctp import thosttraderapi as td
 
+from axile.common.china_futures import get_product_sessions, valuation_session
+from axile.common.trading_calendar import is_trading_day
 from axile.executor.account_orders import LedgerAdapter
 from axile.executor.algorithms.utils import clock_now
 from axile.executor.constants.trading import PositionDirection
 from axile.executor.ctp.quote_validation import valuation_quote_error
-from axile.executor.ctp_product_sessions import ctp_valuation_session, get_ctp_product_sessions
 from axile.executor.instrument_catalog_records import InstrumentRecord
 from axile.executor.position_attributes import native_number
-from axile.executor.trading_calendar import TradingCalendar
 from axile.server._native._trading import AccountAssets, Trade, Turnover
 
 _LONG = PositionDirection.LONG.value
@@ -83,8 +83,6 @@ class EquityBasis:
         quotes: dict,
         quote_error: Callable,
         ready: bool,
-        calendar: TradingCalendar,
-        calendar_id: str,
     ) -> dict[str, Any] | None:
         """只在订阅时按变化行情估值。"""
         if not subscribed:
@@ -99,18 +97,13 @@ class EquityBasis:
         trading_day = date.fromisoformat(day)
         updates = {}
 
-        def is_open(d: date) -> bool | None:
-            return calendar.is_open(calendar_id, d)
-
         for symbol in set(ledger.symbols):
             instrument = instruments.get(symbol)
             if instrument and getattr(instrument, "ProductClass", None) != td.THOST_FTDC_PC_Futures:
                 return {"status": "refresh"}
             multiple = native_number(getattr(instrument, "VolumeMultiple", None))
-            sessions = get_ctp_product_sessions(
-                getattr(instrument, "ExchangeID", ""), getattr(instrument, "ProductID", "")
-            )
-            state = ctp_valuation_session(sessions, now, trading_day, is_open)
+            sessions = get_product_sessions(getattr(instrument, "ExchangeID", ""), getattr(instrument, "ProductID", ""))
+            state = valuation_session(sessions, now, trading_day, is_trading_day)
             valid_day = state != "expired"
             closed = state == "closed" and valid_day
             quote = quotes.get(symbol)
