@@ -184,8 +184,8 @@ export async function refreshAccountAssets(id: number): Promise<Pick<AccountAsse
   return decode((await commands(id).refreshAssets({})).resultJson)
 }
 
-export function refreshSignalAssets(id: number): Promise<AccountAssetSnapshot> {
-  return apiSend<AccountAssetSnapshot>('POST', `/account/${id}/assets/refresh`)
+export function refreshSignalAssets(id: number): Promise<void> {
+  return apiSend<void>('POST', `/account/${id}/signal/assets/refresh`)
 }
 
 /** 账户资产观测历史（最新在前）。 */

@@ -248,22 +248,6 @@ class OrderKey(_message.Message):
     order_id: str
     def __init__(self, symbol: _Optional[str] = ..., order_id: _Optional[str] = ...) -> None: ...
 
-class OrdersRequest(_message.Message):
-    __slots__ = ("read", "tracked")
-    class Read(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
-        __slots__ = ()
-        REFRESH: _ClassVar[OrdersRequest.Read]
-        VERIFY: _ClassVar[OrdersRequest.Read]
-        SNAPSHOT: _ClassVar[OrdersRequest.Read]
-    REFRESH: OrdersRequest.Read
-    VERIFY: OrdersRequest.Read
-    SNAPSHOT: OrdersRequest.Read
-    READ_FIELD_NUMBER: _ClassVar[int]
-    TRACKED_FIELD_NUMBER: _ClassVar[int]
-    read: OrdersRequest.Read
-    tracked: _containers.RepeatedCompositeFieldContainer[OrderKey]
-    def __init__(self, read: _Optional[_Union[OrdersRequest.Read, str]] = ..., tracked: _Optional[_Iterable[_Union[OrderKey, _Mapping]]] = ...) -> None: ...
-
 class Orders(_message.Message):
     __slots__ = ("instance_id", "generation", "version", "complete", "error", "sampled_at", "active_json", "resolved_json", "cancel_failures_json")
     INSTANCE_ID_FIELD_NUMBER: _ClassVar[int]
@@ -309,26 +293,12 @@ class Cancellation(_message.Message):
     def __init__(self, command_id: _Optional[str] = ..., state: _Optional[str] = ..., message: _Optional[str] = ..., order_json: _Optional[bytes] = ...) -> None: ...
 
 class ActivityRequest(_message.Message):
-    __slots__ = ("symbol", "refresh", "limit")
+    __slots__ = ("symbol", "limit")
     SYMBOL_FIELD_NUMBER: _ClassVar[int]
-    REFRESH_FIELD_NUMBER: _ClassVar[int]
     LIMIT_FIELD_NUMBER: _ClassVar[int]
     symbol: str
-    refresh: bool
     limit: int
-    def __init__(self, symbol: _Optional[str] = ..., refresh: bool = ..., limit: _Optional[int] = ...) -> None: ...
-
-class Activity(_message.Message):
-    __slots__ = ("channel", "sampled_at", "truncated", "activity_json")
-    CHANNEL_FIELD_NUMBER: _ClassVar[int]
-    SAMPLED_AT_FIELD_NUMBER: _ClassVar[int]
-    TRUNCATED_FIELD_NUMBER: _ClassVar[int]
-    ACTIVITY_JSON_FIELD_NUMBER: _ClassVar[int]
-    channel: str
-    sampled_at: str
-    truncated: bool
-    activity_json: bytes
-    def __init__(self, channel: _Optional[str] = ..., sampled_at: _Optional[str] = ..., truncated: bool = ..., activity_json: _Optional[bytes] = ...) -> None: ...
+    def __init__(self, symbol: _Optional[str] = ..., limit: _Optional[int] = ...) -> None: ...
 
 class Trades(_message.Message):
     __slots__ = ("trades_json",)

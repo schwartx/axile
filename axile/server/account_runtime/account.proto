@@ -16,11 +16,8 @@ service AccountService {
   rpc Terminate(TerminateRequest) returns (Termination);
 
   rpc GetAssets(Empty) returns (Assets);
-  rpc RefreshAssets(Empty) returns (CommandResult);
   rpc GetCashFlows(Empty) returns (CashFlows);
   rpc GetIncomeStatement(StatementDate) returns (IncomeStatement);
-  rpc GetOrders(OrdersRequest) returns (Orders);
-  rpc GetActivity(ActivityRequest) returns (Activity);
   rpc GetRepairTrades(Empty) returns (Trades);
   rpc CalculatePortfolio(PortfolioRequest) returns (Portfolio);
   rpc GetInstruments(InstrumentsRequest) returns (Instruments);
@@ -147,11 +144,6 @@ message Income {
 }
 message IncomeStatement { repeated Income rows = 1; }
 message OrderKey { string symbol = 1; string order_id = 2; }
-message OrdersRequest {
-  enum Read { REFRESH = 0; VERIFY = 1; SNAPSHOT = 2; }
-  Read read = 1;
-  repeated OrderKey tracked = 2;
-}
 message Orders {
   string instance_id = 1;
   uint64 generation = 2;
@@ -174,13 +166,7 @@ message Cancellation {
   string message = 3;
   optional bytes order_json = 4;
 }
-message ActivityRequest { string symbol = 1; bool refresh = 2; optional uint32 limit = 3; }
-message Activity {
-  string channel = 1;
-  string sampled_at = 2;
-  bool truncated = 3;
-  bytes activity_json = 4;
-}
+message ActivityRequest { string symbol = 1; reserved 2; optional uint32 limit = 3; }
 message Trades { repeated bytes trades_json = 1; }
 message PortfolioRequest {
   int64 portfolio_id = 1;

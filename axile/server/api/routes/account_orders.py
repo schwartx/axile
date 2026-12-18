@@ -1,23 +1,19 @@
-"""账户当前委托查询及逐笔撤单接口。"""
+"""CTP 报撤监测和历史提交记录。"""
 
-from contextlib import contextmanager
 from datetime import date, datetime
-from typing import Annotated, Any
+from typing import Annotated
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from loguru import logger
 from starlette.concurrency import run_in_threadpool
 
 from axile.executor.algorithms.utils.clock import clock_now_ms
 from axile.server._native import _core
-from axile.server.account_orders import query_account_activity, query_account_orders
 from axile.server.api.inputs import json_body
 from axile.server.api.routes.account_support import (
     _get_account_or_404,
     _get_account_snapshot_or_404,
 )
-from axile.server.connection_state import AccountConnectionUnavailable
 from axile.server.core.db import analysis_store
 from axile.server.order_submissions import submission_window
 from axile.server.submission_monitor import (
@@ -73,41 +69,3 @@ async def order_submissions(
         _core.order_submissions, analysis_store(), account_id, day, policy.timezone, start, end, limit
     )
     return Response(content=content, media_type="application/json")
-
-
-@contextmanager
-def _order_query(account_id: int, label: str, timeout_hint: str, failure_hint: str):
-    try:
-        yield
-    except AccountConnectionUnavailable as exc:
-        headers = {"Retry-After": str(exc.retry_after)} if exc.retry_after else None
-        raise HTTPException(503, detail=exc.execution_error, headers=headers) from exc
-    except TimeoutError as exc:
-        raise HTTPException(504, detail=f"{label}查询超时，{timeout_hint}") from exc
-    except Exception as exc:
-        logger.exception("{}查询失败 account_id={}", label, account_id)
-        raise HTTPException(502, detail=f"{label}查询失败，{failure_hint}") from exc
-
-
-@router.get("/{account_id}/orders/activity", response_model=None)
-async def recent_activity(
-    account_id: int,
-    refresh: bool = Query(False),
-    symbol: str | None = Query(None, min_length=1, max_length=100, pattern=r"^[A-Za-z0-9_.:/-]+$"),
-    limit: int = Query(100, ge=1, le=500),
-) -> dict[str, Any]:
-    """读取账户近期委托与成交，查询范围及失败独立返回。"""
-    account = await _get_account_snapshot_or_404(account_id)
-    with _order_query(account_id, "近期交易记录", "请稍后核对", "请稍后核对"):
-        return await query_account_activity(account, refresh=refresh, symbol=symbol, limit=limit)
-
-
-@router.get("/{account_id}/orders", response_model=None)
-async def current_orders(
-    account_id: int,
-    refresh: bool = Query(False),
-) -> dict[str, Any]:
-    """读取整个账户的未完成委托；读取失败不能作为零挂单证明。"""
-    account = await _get_account_snapshot_or_404(account_id)
-    with _order_query(account_id, "当前委托", "状态待确认", "请稍后刷新"):
-        return await query_account_orders(account, refresh=refresh)

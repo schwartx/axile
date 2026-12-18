@@ -10,7 +10,6 @@ from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now_iso
 from axile.server._native._trading import Trade
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime.orders import public_order
-from axile.server.account_runtime.transport import encode
 
 
 def _trade(trade: Trade) -> dict[str, Any]:
@@ -105,10 +104,10 @@ def _query_symbol(executor: Any, symbol: str | None, errors: list[str], *, allow
     return supported
 
 
-def query_activity(runtime, executor, request: pb.ActivityRequest) -> pb.Activity:
+def query_activity(runtime, executor, request: pb.ActivityRequest, *, refresh: bool = False) -> dict:
     """显式核对才访问渠道；分页及自动刷新只复制连接内记录。"""
     symbol = request.symbol or None
-    if request.refresh:
+    if refresh:
         _query(executor, symbol)
     activity = executor.account_orders.activity
     snapshot = activity.snapshot(symbol)
@@ -121,7 +120,7 @@ def query_activity(runtime, executor, request: pb.ActivityRequest) -> pb.Activit
     trades = sorted(snapshot["trades"], key=lambda trade: (_time(trade.trade_time), trade.trade_id), reverse=True)
     ended_orders = [order for order in orders if order["status"] in {"已撤销", "已拒绝", "已过期"}]
     failures = sorted(snapshot["failures"], key=lambda row: (_time(row["time"]), row["event_id"]), reverse=True)
-    result = {
+    return {
         "channel": str(executor.channel_type),
         "orders": orders[:limit],
         "ended_orders": ended_orders[:limit],
@@ -140,9 +139,3 @@ def query_activity(runtime, executor, request: pb.ActivityRequest) -> pb.Activit
         "generation": runtime.generation,
         "instance_id": runtime.order_instance,
     }
-    return pb.Activity(
-        channel=result["channel"],
-        sampled_at=result["sampled_at"],
-        truncated=result["truncated"],
-        activity_json=encode(result),
-    )

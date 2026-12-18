@@ -24,6 +24,7 @@ from axile.common.serialization import parse_input, to_payload
 from axile.executor.algorithms.utils.clock import clock_now, clock_now_iso
 from axile.server._native import _core
 from axile.server._native._trading import PriceData
+from axile.server.account_assets import refresh_signal_assets
 from axile.server.api.inputs import json_body
 from axile.server.api.routes.account_support import _get_account_or_404, ensure_account_current
 from axile.server.error_details import exception_details
@@ -201,6 +202,24 @@ async def signal_config(account_id: int) -> dict[str, Any]:
         raise HTTPException(404, detail="该账户不是调仓信号账户")
     config = parse_input(SignalAccountConfig, account.account_config)
     return {"account_config": to_payload(config, mode="json", exclude={"channel_type"})}
+
+
+@router.post("/{account_id}/signal/assets/refresh", status_code=204)
+async def refresh_signal_snapshot(account_id: int) -> None:
+    """仅重新计算并保存信号账户快照，不触发交易账户查询。"""
+    account = await _get_account_or_404(account_id)
+    ensure_account_current(account)
+    if account.trade_channel != SIGNAL_CHANNEL:
+        raise HTTPException(409, detail="该账户不支持调仓信号")
+    try:
+        if not await refresh_signal_assets(account):
+            raise HTTPException(409, detail="账户正在计算或刷新")
+    except TimeoutError as exc:
+        raise HTTPException(504, detail=exception_details(exc, "信号资产计算超时")) from exc
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(502, detail=exception_details(exc, "信号资产刷新失败")) from exc
 
 
 @router.post("/{account_id}/signal/run", response_model=None)

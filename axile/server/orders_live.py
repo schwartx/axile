@@ -64,34 +64,34 @@ def read_orders_snapshot(account: Any) -> dict[str, Any] | None:
 
 
 async def orders_frames(account_ids: set[int] | None = None) -> list[dict[str, Any]]:
-    """组装 REST 与 SSE 共用的公开快照，不触发任何渠道请求。"""
-    from axile.server.account_orders import query_account_orders
+    """组装 多账户 SSE 快照，不触发任何渠道请求。"""
+    from datetime import UTC
+
+    from axile.executor.algorithms.utils.clock import clock_now_iso
+    from axile.server.account_orders import link_executions, merge_snapshot
     from axile.server.db.models.account import AccountSnapshot
     from axile.server.native_store import native_operation
 
     accounts = await native_operation(
         "connection_accounts", {"account_ids": sorted(account_ids) if account_ids is not None else None}
     )
-    return [
-        {
-            "account_id": value["id"],
-            "snapshot": await query_account_orders(from_payload(AccountSnapshot, value)),
-        }
-        for value in accounts
-    ]
+    frames = []
+    for value in accounts:
+        account = from_payload(AccountSnapshot, value)
+        result = read_orders_snapshot(account)
+        if result is None:
+            result = {"data": [], "complete": False, "sampled_at": clock_now_iso(tz=UTC), "error": "账户委托尚未同步"}
+        snapshot = merge_snapshot(result)
+        await link_executions(account, snapshot["data"])
+        frames.append({"account_id": account.id, "snapshot": snapshot})
+    return frames
 
 
 def forget_orders(account_id: int) -> None:
-    """账户删除时清理镜像和回执，避免 ID 复用继承旧状态。"""
-    from axile.server.account_orders import _states
-
-    _states.pop(account_id, None)
+    """通知订阅者移除已删除的账户。"""
     orders_hub.changed(account_id)
 
 
 def reset_orders() -> None:
-    """服务会话重置时丢弃旧进程镜像，重新等待真实基线。"""
-    from axile.server.account_orders import _states
-
-    _states.clear()
+    """服务会话重置时通知订阅者重新读取。"""
     orders_hub.changed()

@@ -178,7 +178,7 @@ function displayTrade(trade: AccountTrade): AccountTrade {
 }
 
 export async function verifyActivity(accountId: number, symbol: string, limit: number): Promise<Pick<AccountActivity, 'asset_refresh' | 'errors'>> {
-  return decode((await commands(accountId).verifyActivity({ symbol, limit, refresh: true })).resultJson)
+  return decode((await commands(accountId).verifyActivity({ symbol, limit })).resultJson)
 }
 
 export function displayActivity(bytes: Uint8Array): AccountActivity {
