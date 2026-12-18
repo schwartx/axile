@@ -1,10 +1,7 @@
 //! Frozen attempted quantities from canonical sizing and order collections.
 
-use crate::analysis::sql as sql_error;
+use crate::analysis::{finite, sql as sql_error};
 use crate::error::AnalysisError;
-fn finite(v: Option<f64>) -> Option<f64> {
-    v.filter(|v| v.is_finite())
-}
 use rusqlite::{Connection, Statement};
 
 pub(crate) struct AttemptReader<'a> {
@@ -18,7 +15,7 @@ impl<'a> AttemptReader<'a> {
              (SELECT COUNT(*) FROM execution_order o WHERE o.record_id=s.record_id AND o.path=s.path || '/orders'),
              (SELECT COUNT(*) FROM execution_order o WHERE o.record_id=s.record_id AND o.path=s.path || '/orders' AND (o.filled_volume IS NULL OR lower(o.direction) NOT IN ('buy','sell') OR o.direction IS NULL)),
              (SELECT COALESCE(SUM(o.filled_volume*CASE lower(o.direction) WHEN 'buy' THEN 1 ELSE -1 END),0) FROM execution_order o WHERE o.record_id=s.record_id AND o.path=s.path || '/orders'),
-             s.node_kind,s.status,s.outcome,s.outcome_reason,s.reason_code,s.memory
+             s.node_kind,s.status,s.outcome,s.outcome_reason,s.reason_code
              FROM execution_symbol_result s JOIN executerecord e ON e.id=s.record_id
              LEFT JOIN execution_symbol_sizing z ON z.record_id=s.record_id AND z.path=s.path || '/sizing'
              LEFT JOIN execution_order_collection c ON c.record_id=s.record_id AND c.path=s.path || '/orders'

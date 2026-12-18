@@ -117,6 +117,12 @@ def _union_payload(types: tuple[Any, ...], value: Any) -> Any:
     return value
 
 
+def _omitted_keys(exclude: Any) -> set[Any]:
+    if isinstance(exclude, dict):
+        return {key for key in exclude if exclude[key] is True or exclude[key] is Ellipsis}
+    return set() if exclude is None else set(exclude)
+
+
 def to_payload(
     value: Any, *, mode: str = "python", include=None, exclude=None, exclude_none=False, exclude_unset=False
 ) -> Any:
@@ -127,15 +133,7 @@ def to_payload(
         return None if mode == "json" and not isfinite(value) else value
     if hasattr(type(value), "__snapshot_fields__") or (is_dataclass(value) and not isinstance(value, type)):
         selected = None if include is None else set(include)
-        omitted = (
-            set()
-            if exclude is None
-            else {
-                key
-                for key in exclude
-                if not isinstance(exclude, dict) or exclude[key] is True or exclude[key] is Ellipsis
-            }
-        )
+        omitted = _omitted_keys(exclude)
         provided = provided_fields(value) if exclude_unset and is_dataclass(value) else None
         result = {}
         for name in _export_fields(type(value)):
@@ -159,15 +157,7 @@ def to_payload(
             )
         return result
     if isinstance(value, dict):
-        omitted = (
-            set()
-            if exclude is None
-            else {
-                key
-                for key in exclude
-                if not isinstance(exclude, dict) or exclude[key] is True or exclude[key] is Ellipsis
-            }
-        )
+        omitted = _omitted_keys(exclude)
         return {
             key: to_payload(
                 item,

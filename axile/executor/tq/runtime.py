@@ -597,12 +597,9 @@ class TQRuntime:
                             command.finish(error=exc)
                         else:
                             command.finish(result=result)
-                try:
-                    wait_update = getattr(api, "wait_update")
-                    wait_update(deadline=time.time() + 0.05)
-                    self._pump_changes(api)
-                except BaseException:  # noqa: BLE001 - 终止失效事件泵并让后续调用看到异常
-                    raise
+                wait_update = getattr(api, "wait_update")
+                wait_update(deadline=time.time() + 0.05)
+                self._pump_changes(api)
         except BaseException as exc:  # noqa: BLE001 - 保存事件泵异常供同步调用方读取
             self._runtime_error = exc
             self.synchronized = False

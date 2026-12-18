@@ -82,7 +82,7 @@ class SimulationAccount:
             raise ValueError("模拟持仓标的不能为空或包含首尾空白")
         if position.direction not in tuple(PositionDirection):
             raise ValueError(f"模拟持仓方向无效: {position.symbol}")
-        if position.volume < 0 or not 0 <= position.available_volume <= position.volume:
+        if not 0 <= position.available_volume <= position.volume:
             raise ValueError(f"模拟持仓数量需非负，可用量不能超过持仓量: {position.symbol}")
         if position.avg_price is not None and position.avg_price < 0:
             raise ValueError(f"模拟持仓成本价不能为负数: {position.symbol}")

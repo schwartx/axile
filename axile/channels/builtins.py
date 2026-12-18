@@ -310,6 +310,26 @@ _CHINA_FUTURES_NIGHT = ChannelNightSchedule(
 )
 
 
+_FUTURES_SCOPE = ChannelAlgorithmScope(
+    pattern=FUTURES_SCOPE_PATTERN,
+    example="ag",
+    description="只需品种代码，如 ag；自动识别交易所，适用于所有月份期货合约。",
+)
+_FUTURES_SCHEDULE = ChannelSchedule(
+    kind="cn_futures",
+    night=_CHINA_FUTURES_NIGHT,
+    windows=_CN_FUTURES_SESSION_WINDOWS,
+)
+_FUTURES_UNITS = ChannelUnits(
+    quantity_kind="contract",
+    quantity_label="手",
+    quantity_max_decimals=0,
+)
+_FUTURES_PORTFOLIO = ChannelPortfolioPreset(market_label="期货", example_symbols=("rb2610", "ag2612"))
+_CONNECTION_NOTICE = "使用当前配置建立临时会话并核对账户；不保存配置、不下单。"
+_CTP_FRONT_CONSTRAINTS = ChannelAccountFieldConstraints(
+    endpoint=ChannelEndpointConstraints(scheme="required", allowed_schemes=("tcp",))
+)
 _CTP_STEPS = tuple(
     ConnectionStepDefinition(id=key, label=label)
     for key, label in (
@@ -427,27 +447,15 @@ def _ctp_plugin() -> ChannelPlugin:
                 "执行期间继续更新，估值仅供展示。"
             ),
             cash_flow_sync=True,
-            algorithm_scope=ChannelAlgorithmScope(
-                pattern=FUTURES_SCOPE_PATTERN,
-                example="ag",
-                description="只需品种代码，如 ag；自动识别交易所，适用于所有月份期货合约。",
-            ),
+            algorithm_scope=_FUTURES_SCOPE,
             futures_close=close_capability(),
             label="CTP",
             description="通过期货公司柜台连接国内期货市场",
             icon="chart-candlestick",
             market="ctp",
-            schedule=ChannelSchedule(
-                kind="cn_futures",
-                night=_CHINA_FUTURES_NIGHT,
-                windows=_CN_FUTURES_SESSION_WINDOWS,
-            ),
+            schedule=_FUTURES_SCHEDULE,
             currency="CNY",
-            units=ChannelUnits(
-                quantity_kind="contract",
-                quantity_label="手",
-                quantity_max_decimals=0,
-            ),
+            units=_FUTURES_UNITS,
             ui=ChannelUi(
                 position_value_label="货值",
                 account_connect_lead="填写凭据后可验证账户连接；验证通过仅代表本次接入成功。",
@@ -482,7 +490,7 @@ def _ctp_plugin() -> ChannelPlugin:
                 empty_positions_algorithm=AlgorithmReference(method="SINGLE-MAKER", params={"max_wait_seconds": 10}),
             ),
             leverage=_LEVERAGE,
-            portfolio=ChannelPortfolioPreset(market_label="期货", example_symbols=("rb2610", "ag2612")),
+            portfolio=_FUTURES_PORTFOLIO,
             account_form=ChannelAccountForm(
                 fields=(
                     ChannelAccountField(
@@ -501,11 +509,7 @@ def _ctp_plugin() -> ChannelPlugin:
                         kind="endpoint",
                         width="full",
                         placeholder="tcp://...",
-                        constraints=ChannelAccountFieldConstraints(
-                            endpoint=ChannelEndpointConstraints(
-                                scheme="required", allowed_schemes=("tcp",), port="required"
-                            )
-                        ),
+                        constraints=_CTP_FRONT_CONSTRAINTS,
                         clipboard=ChannelAccountFieldClipboard(role="trading", group="ctp-fronts"),
                     ),
                     ChannelAccountField(
@@ -514,11 +518,7 @@ def _ctp_plugin() -> ChannelPlugin:
                         kind="endpoint",
                         width="full",
                         placeholder="tcp://...",
-                        constraints=ChannelAccountFieldConstraints(
-                            endpoint=ChannelEndpointConstraints(
-                                scheme="required", allowed_schemes=("tcp",), port="required"
-                            )
-                        ),
+                        constraints=_CTP_FRONT_CONSTRAINTS,
                         clipboard=ChannelAccountFieldClipboard(role="market-data", group="ctp-fronts"),
                     ),
                     ChannelAccountField(name="app_id", label="应用 ID", kind="identifier", width="half"),
@@ -559,9 +559,7 @@ def _gm_plugin() -> ChannelPlugin:
         validate_connection=_validate_gm_connection,
         descriptor=ChannelDescriptor(
             connection_steps=_GM_STEPS,
-            connection_validation=ChannelConnectionValidation(
-                steps=_GM_STEPS, notice="使用当前配置建立临时会话并核对账户；不保存配置、不下单。"
-            ),
+            connection_validation=ChannelConnectionValidation(steps=_GM_STEPS, notice=_CONNECTION_NOTICE),
             channel="gm",
             algorithm_scope=ChannelAlgorithmScope(
                 pattern=GM_SCOPE_PATTERN,
@@ -681,37 +679,23 @@ def _tq_plugin() -> ChannelPlugin:
         validate_connection=_validate_tq_connection,
         descriptor=ChannelDescriptor(
             connection_steps=_TQ_STEPS,
-            connection_validation=ChannelConnectionValidation(
-                steps=_TQ_STEPS, notice="使用当前配置建立临时会话并核对账户；不保存配置、不下单。"
-            ),
+            connection_validation=ChannelConnectionValidation(steps=_TQ_STEPS, notice=_CONNECTION_NOTICE),
             channel="tq",
             realtime_equity=True,
             equity_help=(
                 "按天勤账户快照、逐笔成交和已订阅的最新价估算持仓与权益。"
                 "缺少行情时沿用快照价格，可用资金沿用查询值。执行期间继续更新，估值仅供展示。"
             ),
-            algorithm_scope=ChannelAlgorithmScope(
-                pattern=FUTURES_SCOPE_PATTERN,
-                example="ag",
-                description="只需品种代码，如 ag；自动识别交易所，适用于所有月份期货合约。",
-            ),
+            algorithm_scope=_FUTURES_SCOPE,
             replay=_tq_replay_capability(),
             futures_close=close_capability(),
             label="天勤",
             description="通过天勤连接国内期货、期权与组合市场",
             icon="radio-tower",
             market="ctp",
-            schedule=ChannelSchedule(
-                kind="cn_futures",
-                night=_CHINA_FUTURES_NIGHT,
-                windows=_CN_FUTURES_SESSION_WINDOWS,
-            ),
+            schedule=_FUTURES_SCHEDULE,
             currency="CNY",
-            units=ChannelUnits(
-                quantity_kind="contract",
-                quantity_label="手",
-                quantity_max_decimals=0,
-            ),
+            units=_FUTURES_UNITS,
             ui=ChannelUi(
                 account_connect_lead="选择账户模式后填写对应凭据。",
                 position_value_label="货值",
@@ -725,7 +709,7 @@ def _tq_plugin() -> ChannelPlugin:
                 empty_positions_algorithm=_SINGLE_MAKER,
             ),
             leverage=_LEVERAGE,
-            portfolio=ChannelPortfolioPreset(market_label="期货", example_symbols=("rb2610", "ag2612")),
+            portfolio=_FUTURES_PORTFOLIO,
             account_form=ChannelAccountForm(
                 fields=(
                     ChannelAccountField(

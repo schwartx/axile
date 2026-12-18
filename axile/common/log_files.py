@@ -336,7 +336,7 @@ def iter_file(path: Path, definitions: dict[tuple, object] | None = None) -> Ite
                     record = decoder.feed(decode_json(line))
                     if record is not None:
                         yield record
-                except (ValueError, TypeError, UnicodeDecodeError) as error:
+                except (ValueError, TypeError) as error:
                     raise LogDecodeError(f"{path.name}:{number}: {error}") from error
     except (OSError, EOFError, zlib.error) as error:
         raise LogDecodeError(f"{path.name}: {error}") from error

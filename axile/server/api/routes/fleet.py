@@ -11,7 +11,7 @@ from loguru import logger
 
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime.supervisor import get_supervisor
-from axile.server.api.routes.runtime_proxy import _frame, _request
+from axile.server.api.routes.runtime_proxy import _frame, _grpc_web_media, _request
 from axile.server.connection_runtime import matches_session
 
 router = APIRouter(prefix="/fleet/axile.account.v1.FleetService")
@@ -27,9 +27,7 @@ _FATAL = {
 
 
 async def _query(request, message):
-    media = request.headers.get("content-type", "").partition(";")[0].strip().lower()
-    if media not in {"application/grpc-web", "application/grpc-web+proto"}:
-        raise HTTPException(415)
+    media = _grpc_web_media(request)
     try:
         return media, message.FromString(await _request(request, 65536))
     except DecodeError as exc:

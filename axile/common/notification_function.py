@@ -137,7 +137,7 @@ def run_notification_function(
         return NotificationFunctionResult(
             False, str(exc), getattr(exc, "lineno", None), "".join(traceback.format_exception(exc))
         )
-    except (OSError, json.JSONDecodeError) as exc:
+    except OSError as exc:
         return NotificationFunctionResult(
             False, f"通知函数进程失败: {exc}", traceback="".join(traceback.format_exception(exc))
         )

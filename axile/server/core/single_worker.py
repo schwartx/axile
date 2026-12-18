@@ -84,7 +84,7 @@ def detect_configured_workers() -> int | None:
     """
     for frame_info in inspect.stack():
         config = frame_info.frame.f_locals.get("config")
-        if config is None or type(config).__name__ != "Config":
+        if type(config).__name__ != "Config":
             continue
         workers = getattr(config, "workers", None)
         if isinstance(workers, int):

@@ -22,12 +22,18 @@ def discover_directory(directory: Path) -> dict[str, Any]:
     return preview
 
 
+def check_discovery_issues(preview: dict[str, Any], directory: Path | None = None) -> None:
+    """报告首个扫描错误，空目录由各入口分别处理。"""
+    if issues := preview["discovery"]["issues"]:
+        first = issues[0]
+        location = directory if directory is not None else f"算法目录 {preview['path']}"
+        raise ValueError(f"{location} / {first['file']}：{first['message']}")
+
+
 def require_algorithm_directory(directory: Path) -> dict[str, Any]:
     """保存或加载前重新检查，拒绝空目录及不完整扫描结果。"""
     preview = discover_directory(directory)
-    if preview["discovery"]["issues"]:
-        first = preview["discovery"]["issues"][0]
-        raise ValueError(f"{directory} / {first['file']}：{first['message']}")
+    check_discovery_issues(preview, directory)
     if not preview["discovery"]["can_use"]:
         raise ValueError(f"{directory} 当前层没有发现算法，请进入存放算法脚本的子目录")
     return preview

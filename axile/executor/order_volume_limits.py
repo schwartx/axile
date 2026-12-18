@@ -16,7 +16,7 @@ def _as_positive_int(value: object, *, field: str) -> int | None:
         return None
     if isinstance(value, bool):
         raise ValueError(f"{field}: 数量限制不能是布尔值")
-    if isinstance(value, float) and (not value.is_integer() or value != value):  # noqa: PLR0124
+    if isinstance(value, float) and not value.is_integer():
         raise ValueError(f"{field}: 数量限制必须是正整数")
     try:
         number = int(value)  # type: ignore[arg-type]

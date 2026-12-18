@@ -55,10 +55,6 @@ class Portfolio(PortfolioBase):
     updated_at: str = field(default_factory=now_str)
     created_at: str = field(default_factory=now_str)
 
-    def validate(self) -> None:
-        """在输入入口检查本对象的业务约束。"""
-        super().validate()
-
 
 @dataclass(kw_only=True)
 class PortfolioUpdate:
@@ -106,10 +102,6 @@ class PortfolioCreate(PortfolioBase):
     """创建组合时使用的载荷."""
 
     __forbid_unknown__ = True
-
-    def validate(self) -> None:
-        """在输入入口检查本对象的业务约束。"""
-        super().validate()
 
 
 @dataclass(kw_only=True)

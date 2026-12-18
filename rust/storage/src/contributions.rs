@@ -1,9 +1,6 @@
 //! Frozen cash-flow P&L at the same observations as the account curve.
-use crate::analysis::sql as sql_error;
+use crate::analysis::{finite, sql as sql_error};
 use crate::error::AnalysisError;
-fn finite(v: Option<f64>) -> Option<f64> {
-    v.filter(|v| v.is_finite())
-}
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::Value;
 use std::collections::BTreeMap;
