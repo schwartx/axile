@@ -1,8 +1,8 @@
 """按绩效观察时点读取渠道历史数据，不创建交易会话或改写执行事实。"""
 
 import asyncio
+import json
 from collections import defaultdict
-from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from math import isfinite
@@ -11,8 +11,13 @@ from fastapi import HTTPException
 
 from axile.channels import get_channel
 from axile.channels.contracts import HistoryAdvance
+from axile.server.account_runtime import account_pb2 as pb
+from axile.server.account_runtime.supervisor import existing
+from axile.server.account_runtime.transport import encode, rpc
+from axile.server.connection_state import AccountConnectionUnavailable
 from axile.server.db.models.account import AccountContext
 from axile.server.execution.receipts import busy
+from axile.server.market_data import market_config
 
 
 @dataclass
@@ -43,7 +48,7 @@ async def _prices(
     if not plugin.history_prices or not plugin.configure_market_data:
         raise HTTPException(422, detail="该渠道不支持历史行情")
     try:
-        market = plugin.configure_market_data(account.account_config)
+        market = market_config(account.trade_channel, account.account_config)
         prices = await asyncio.to_thread(plugin.history_prices, market, symbol, sorted(closes), currency, advance)
         return {at: p for at, p in prices.items() if at in closes and isfinite(p) and p > 0}
     except Exception:
@@ -65,26 +70,27 @@ async def fetch_quotes(account: AccountContext, gaps: list[dict], progress: Hist
     return result
 
 
-async def read_history[T, A](account: AccountContext, provider: Callable[[dict, A], T], argument: A) -> T:
-    """独立只读请求在执行时让路，不占用账户执行槽。"""
-    assert account.id is not None
-    if await busy(account.id):
-        raise HTTPException(409, detail="账户正在执行，请稍后重试")
-    try:
-        return await asyncio.to_thread(provider, account.account_config, argument)
-    except Exception:
-        raise HTTPException(502, detail="历史数据查询失败，请检查账户读取权限或稍后重试") from None
-
-
 async def fetch_trades(account: AccountContext, orders: list[dict], progress: HistoryProgress) -> list[dict]:
-    """仅接受能与缺失委托逐笔关联的渠道返回值。"""
-    provider = get_channel(account.trade_channel).history_trades
-    if provider is None:
+    """按合约和委托小时分批，逐批释放账户槽并更新进度。"""
+    if get_channel(account.trade_channel).history_trades is None:
         raise HTTPException(422, detail="该渠道不支持历史成交")
-    if not orders:
-        return []
     progress.total = len(orders)
-    return await read_history(account, lambda config, rows: provider(config, rows, progress.advance), orders)
+    groups = defaultdict(list)
+    for order in orders:
+        groups[order["symbol"], order["created_at_us"] // 3_600_000_000].append(encode(order))
+    result = []
+    for batch in groups.values():
+        if await busy(account.id):
+            raise HTTPException(409, detail="账户正在执行，请稍后重试")
+        try:
+            reply = await rpc(existing(account).stub.GetHistoryTrades, pb.HistoryOrders(orders_json=batch))
+        except AccountConnectionUnavailable as exc:
+            raise HTTPException(503, detail="请先连接账户，再查询历史成交") from exc
+        except (RuntimeError, TimeoutError) as exc:
+            raise HTTPException(502, detail="历史成交查询失败，请稍后重试") from exc
+        result.extend(json.loads(row) for row in reply.trades_json)
+        progress.advance(len(batch))
+    return result
 
 
 async def supplement_rates(account: AccountContext, items: list[dict], currency: str) -> None:

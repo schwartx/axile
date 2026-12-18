@@ -7,7 +7,7 @@ import { isDegradedSnapshotSource } from '@/features/account/accountSnapshot'
 import { lossClass } from '@/features/history/costs'
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { executionEventPhase, isActiveExecution, laterPhase, phaseIndex, phaseLabel } from '@/features/dashboard/execProgress'
-import { subscribeOrders, useLiveOrders } from '@/stores/liveOrders'
+import { useExecutionOrders } from '@/features/account/useEquityEstimate'
 import { useLocation, useParams } from 'react-router'
 import { ActionChip, ExecutionActionsTable } from '@/features/history/ExecutionEvidence'
 import { Card } from '@/components/ui/Card'
@@ -611,9 +611,7 @@ export function ExecutionDetailPage() {
   const loading = status.loading && events.loading && artifacts.loading
   const rawEvents = events.data?.data ?? []
   const hasAnyData = status.data != null || events.data != null || artifacts.data != null
-  useEffect(() => active && accountId > 0 ? subscribeOrders(accountId) : undefined, [active, accountId])
-  const orderSnapshot = useLiveOrders(s => s.frames[accountId])
-  const orderStreamConnected = useLiveOrders(s => s.connected)
+  const orderSnapshot = useExecutionOrders(accountId, active && isLive)
   const liveOrders = orderSnapshot?.data.filter(order => order.execution_id === executionId) ?? []
   const model = hasAnyData ? buildExecutionDetail(rawEvents, artifacts.data?.data ?? [], status.data, detail.data, liveOrders) : null
   const sessionClosed = model?.conclusion.sessionScope === 'all'
@@ -674,7 +672,7 @@ export function ExecutionDetailPage() {
       {model ? <Header m={model} currency={currency} assetLabel={assetTerms.shortLabel} positionValueLabel={positionValueLabel} identity={identity} errorDetails={errorDetails} />
         : <><div className="mt-3 flex justify-end">{identity}</div>{errorDetails}</>}
 
-      {active && liveOrders.length > 0 && (!orderStreamConnected || !orderSnapshot?.complete) &&
+      {active && liveOrders.length > 0 && !orderSnapshot?.complete &&
         <p role="status" className="mt-2 text-[13px] text-ink-3">委托更新中断，显示最后确认的委托。</p>}
 
       {model && (

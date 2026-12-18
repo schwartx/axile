@@ -142,17 +142,16 @@ def orders_message(runtime, snapshot, failures) -> pb.Orders:
     )
 
 
-def query_orders(runtime, executor, tracked: list[tuple[str, str]], *, refresh: bool) -> pb.Orders:
-    """显式刷新才查全量，核实时只查询指定订单。"""
-    if refresh:
-        executor.get_pending_orders(None)
+def query_orders(runtime, executor, tracked: list[tuple[str, str]]) -> pb.Orders:
+    """刷新挂单，核实不在挂单中的待确认委托。"""
+    executor.get_pending_orders(None)
     book = executor.account_orders
     snapshot = book.snapshot()
     if tracked:
         active = {(o.symbol, o.order_id) for o in snapshot["data"] if not o.is_completed()}
         resolved = {}
         for key in tracked:
-            if refresh and key in active:
+            if key in active:
                 continue
             try:
                 terminal = terminal_order(executor, *key)

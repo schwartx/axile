@@ -291,10 +291,10 @@ class Account:
         with self.risk.operation(account, "account_assets"):
             return query(executor)
 
-    async def read(self, query):
+    async def read(self, query, *, seconds=30):
         """普通查询与执行互斥，gRPC 取消后仍等同步操作收尾。"""
         async with self.slot:
-            return await bounded(self.read_sync, await self.current(), query, seconds=30)
+            return await bounded(self.read_sync, await self.current(), query, seconds=seconds)
 
     async def order_operation(self, account, operation, *, cancel_instance: str | None = None):
         """人工操作可与交易并行，借用期间禁止结束额度会话。"""
@@ -312,23 +312,23 @@ class Account:
         finally:
             self.state.changed.set()
 
-    async def _sync_balances(self, assets: bool):
+    async def _sync_balances(self, facts):
         from axile.server.account_cash_flows import save_cash_flows
         from axile.server.asset_snapshots import save_manual_asset_snapshot
 
         await self.require_idle()
         async with self.slot:
             account = await self.current()
-            if assets:
+            if pb.CASH_FLOWS in facts and not get_channel(str(account.trade_channel)).descriptor.cash_flow_sync:
+                raise NotImplementedError("该渠道暂不支持流水同步，请手工录入")
+            if pb.ASSETS in facts:
                 observation = await bounded(
                     self.read_sync, account, lambda broker: broker.get_account_assets(), seconds=30
                 )
                 await save_manual_asset_snapshot(self.account_id, to_payload(observation, mode="json"))
                 self.state.changed.set()
-            if not get_channel(str(account.trade_channel)).descriptor.cash_flow_sync:
-                if not assets:
-                    raise NotImplementedError("该渠道暂不支持流水同步，请手工录入")
-                return "unsupported"
+            if pb.CASH_FLOWS not in facts:
+                return ""
             try:
                 rows = await bounded(
                     self.read_sync, account, lambda broker: broker.get_account_cash_flows(), seconds=30
@@ -336,26 +336,24 @@ class Account:
                 await save_cash_flows(account, rows)
                 return "updated"
             except Exception:
-                if not assets:
+                if pb.ASSETS not in facts:
                     raise
                 logger.exception("资产已刷新，但账户流水同步失败 account_id={}", account.id)
                 return "failed"
 
-    async def verify_orders(self, tracked=None):
-        """全量核对追踪未确认回执；撤单后只核实到期委托。"""
-        refresh = tracked is None
-        if refresh:
-            tracked = [
-                (item["symbol"], item["order_id"])
-                for item in self.receipts.values()
-                if item["state"] not in {"terminal", "failed"}
-            ]
+    async def verify_orders(self):
+        """显式同步挂单时核对未确认回执。"""
+        tracked = [
+            (item["symbol"], item["order_id"])
+            for item in self.receipts.values()
+            if item["state"] not in {"terminal", "failed"}
+        ]
         instance = self.order_instance
 
         def query(executor):
             if instance != self.order_instance:
                 raise ValueError("委托会话已变化")
-            return query_orders(self, executor, tracked, refresh=refresh)
+            return query_orders(self, executor, tracked)
 
         reply = await self.order_operation(await self.current(), query)
         if instance != self.order_instance:
@@ -375,7 +373,7 @@ class Account:
         orders = facts & {pb.OPEN_ORDERS, pb.ORDERS, pb.TRADES}
         result = pb.SyncResult()
         if facts & {pb.ASSETS, pb.CASH_FLOWS}:
-            result.cash_flow_sync = await self._sync_balances(pb.ASSETS in facts)
+            result.cash_flow_sync = await self._sync_balances(facts)
         if orders:
             if self.order_lock.locked():
                 raise Busy("账户正在处理委托")
@@ -410,7 +408,7 @@ class Account:
             key = request.command_id
             previous = self._commands.get(key)
             if previous:
-                original, receipt, _ = previous
+                original, receipt = previous
                 if original != request:
                     raise ValueError("同一请求标识不能用于不同订单或代际")
                 return receipt
@@ -419,7 +417,7 @@ class Account:
                 if (receipt["symbol"], receipt["order_id"]) == (payload.symbol, payload.order_id) and receipt[
                     "state"
                 ] not in {"terminal", "failed"}:
-                    self._commands[key] = request, receipt, None
+                    self._commands[key] = request, receipt
                     return receipt
             receipt = {
                 **to_payload(payload),
@@ -429,7 +427,7 @@ class Account:
                 "order": None,
             }
             # 在 SDK 调用前占用命令标识；请求断开、发送超时都不能导致重发。
-            self._commands[key] = request, receipt, None
+            self._commands[key] = request, receipt
             receipts[key] = receipt
             try:
                 reply = await self.order_operation(
@@ -446,37 +444,11 @@ class Account:
                     raise
                 logger.exception("撤单结果待确认，未自动重发")
             finally:
-                if receipt["state"] in {"submitted", "unknown"}:
-                    self._commands[key] = request, receipt, clock_monotonic() + 3
                 self.state.changed.set()
             ended = [k for k, v in receipts.items() if v["state"] in {"terminal", "failed"}]
             for old in ended[:-50]:
                 receipts.pop(old)
             return receipt
-
-    async def _verify_cancels(self):
-        if not self.receipts or self.order_lock.locked():
-            return
-        async with self.order_lock:
-            now = clock_monotonic()
-            due = []
-            for key, receipt in self.receipts.items():
-                request, _, deadline = self._commands[key]
-                if deadline is None or now < deadline:
-                    continue
-                self._commands[key] = request, receipt, None
-                if request.instance_id == self.order_instance and receipt["state"] in {"submitted", "unknown"}:
-                    due.append(receipt)
-            if not due:
-                return
-            try:
-                await self.verify_orders([(item["symbol"], item["order_id"]) for item in due])
-            except Exception:
-                logger.exception("撤单终态核实未完成")
-            for receipt in due:
-                if receipt["state"] not in {"terminal", "failed"}:
-                    receipt.update(state="unknown", message="撤单终态尚未确认，请核对委托；未自动重发")
-            self.state.changed.set()
 
     def _recovery_due(self):
         executor = self.broker
@@ -524,7 +496,6 @@ class Account:
             if self.disconnected or not self.connection_attempted or self.retired or self.closing:
                 continue
             try:
-                await self._verify_cancels()
                 if clock_monotonic() >= retry_at and await asyncio.to_thread(self._recovery_due):
                     retry_at = clock_monotonic() + 30
                     if not self.slot.locked() and not self.task:

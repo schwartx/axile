@@ -61,6 +61,16 @@ class AccountServiceStub(object):
                 request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.StatementDate.SerializeToString,
                 response_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.IncomeStatement.FromString,
                 )
+        self.GetHistoryTrades = channel.unary_unary(
+                '/axile.account.v1.AccountService/GetHistoryTrades',
+                request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.HistoryOrders.SerializeToString,
+                response_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Trades.FromString,
+                )
+        self.GetSignalParameters = channel.unary_unary(
+                '/axile.account.v1.AccountService/GetSignalParameters',
+                request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Symbols.SerializeToString,
+                response_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.SignalParameters.FromString,
+                )
         self.GetRepairTrades = channel.unary_unary(
                 '/axile.account.v1.AccountService/GetRepairTrades',
                 request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.SerializeToString,
@@ -136,6 +146,16 @@ class AccountServiceStub(object):
                 request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.ConnectionStep.SerializeToString,
                 response_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.ConnectionTable.FromString,
                 )
+        self.WatchSummary = channel.unary_stream(
+                '/axile.account.v1.AccountService/WatchSummary',
+                request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.SerializeToString,
+                response_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.AccountSummary.FromString,
+                )
+        self.WatchEquity = channel.unary_stream(
+                '/axile.account.v1.AccountService/WatchEquity',
+                request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.SerializeToString,
+                response_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.EquitySample.FromString,
+                )
         self.Watch = channel.unary_stream(
                 '/axile.account.v1.AccountService/Watch',
                 request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.WatchRequest.SerializeToString,
@@ -207,6 +227,18 @@ class AccountServiceServicer(object):
         raise NotImplementedError('Method not implemented!')
 
     def GetIncomeStatement(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def GetHistoryTrades(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def GetSignalParameters(self, request, context):
         """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -302,6 +334,18 @@ class AccountServiceServicer(object):
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def WatchSummary(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def WatchEquity(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
     def Watch(self, request, context):
         """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
@@ -367,6 +411,16 @@ def add_AccountServiceServicer_to_server(servicer, server):
                     servicer.GetIncomeStatement,
                     request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.StatementDate.FromString,
                     response_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.IncomeStatement.SerializeToString,
+            ),
+            'GetHistoryTrades': grpc.unary_unary_rpc_method_handler(
+                    servicer.GetHistoryTrades,
+                    request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.HistoryOrders.FromString,
+                    response_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Trades.SerializeToString,
+            ),
+            'GetSignalParameters': grpc.unary_unary_rpc_method_handler(
+                    servicer.GetSignalParameters,
+                    request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Symbols.FromString,
+                    response_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.SignalParameters.SerializeToString,
             ),
             'GetRepairTrades': grpc.unary_unary_rpc_method_handler(
                     servicer.GetRepairTrades,
@@ -442,6 +496,16 @@ def add_AccountServiceServicer_to_server(servicer, server):
                     servicer.GetConnectionTable,
                     request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.ConnectionStep.FromString,
                     response_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.ConnectionTable.SerializeToString,
+            ),
+            'WatchSummary': grpc.unary_stream_rpc_method_handler(
+                    servicer.WatchSummary,
+                    request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.FromString,
+                    response_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.AccountSummary.SerializeToString,
+            ),
+            'WatchEquity': grpc.unary_stream_rpc_method_handler(
+                    servicer.WatchEquity,
+                    request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.FromString,
+                    response_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.EquitySample.SerializeToString,
             ),
             'Watch': grpc.unary_stream_rpc_method_handler(
                     servicer.Watch,
@@ -620,6 +684,40 @@ class AccountService(object):
         return grpc.experimental.unary_unary(request, target, '/axile.account.v1.AccountService/GetIncomeStatement',
             axile_dot_server_dot_account__runtime_dot_account__pb2.StatementDate.SerializeToString,
             axile_dot_server_dot_account__runtime_dot_account__pb2.IncomeStatement.FromString,
+            options, channel_credentials,
+            insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
+
+    @staticmethod
+    def GetHistoryTrades(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(request, target, '/axile.account.v1.AccountService/GetHistoryTrades',
+            axile_dot_server_dot_account__runtime_dot_account__pb2.HistoryOrders.SerializeToString,
+            axile_dot_server_dot_account__runtime_dot_account__pb2.Trades.FromString,
+            options, channel_credentials,
+            insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
+
+    @staticmethod
+    def GetSignalParameters(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(request, target, '/axile.account.v1.AccountService/GetSignalParameters',
+            axile_dot_server_dot_account__runtime_dot_account__pb2.Symbols.SerializeToString,
+            axile_dot_server_dot_account__runtime_dot_account__pb2.SignalParameters.FromString,
             options, channel_credentials,
             insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
 
@@ -879,6 +977,40 @@ class AccountService(object):
             insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
 
     @staticmethod
+    def WatchSummary(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_stream(request, target, '/axile.account.v1.AccountService/WatchSummary',
+            axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.SerializeToString,
+            axile_dot_server_dot_account__runtime_dot_account__pb2.AccountSummary.FromString,
+            options, channel_credentials,
+            insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
+
+    @staticmethod
+    def WatchEquity(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_stream(request, target, '/axile.account.v1.AccountService/WatchEquity',
+            axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.SerializeToString,
+            axile_dot_server_dot_account__runtime_dot_account__pb2.EquitySample.FromString,
+            options, channel_credentials,
+            insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
+
+    @staticmethod
     def Watch(request,
             target,
             options=(),
@@ -942,13 +1074,13 @@ class FleetServiceStub(object):
         """
         self.Watch = channel.unary_stream(
                 '/axile.account.v1.FleetService/Watch',
-                request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.FleetRequest.SerializeToString,
-                response_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.AccountUpdate.FromString,
+                request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.SerializeToString,
+                response_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.AccountSummary.FromString,
                 )
-        self.Select = channel.unary_unary(
-                '/axile.account.v1.FleetService/Select',
-                request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.FleetRequest.SerializeToString,
-                response_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.FromString,
+        self.WatchEquity = channel.unary_stream(
+                '/axile.account.v1.FleetService/WatchEquity',
+                request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.EquityAccounts.SerializeToString,
+                response_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.EquitySample.FromString,
                 )
 
 
@@ -962,7 +1094,7 @@ class FleetServiceServicer(object):
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
-    def Select(self, request, context):
+    def WatchEquity(self, request, context):
         """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -973,13 +1105,13 @@ def add_FleetServiceServicer_to_server(servicer, server):
     rpc_method_handlers = {
             'Watch': grpc.unary_stream_rpc_method_handler(
                     servicer.Watch,
-                    request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.FleetRequest.FromString,
-                    response_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.AccountUpdate.SerializeToString,
+                    request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.FromString,
+                    response_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.AccountSummary.SerializeToString,
             ),
-            'Select': grpc.unary_unary_rpc_method_handler(
-                    servicer.Select,
-                    request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.FleetRequest.FromString,
-                    response_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.SerializeToString,
+            'WatchEquity': grpc.unary_stream_rpc_method_handler(
+                    servicer.WatchEquity,
+                    request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.EquityAccounts.FromString,
+                    response_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.EquitySample.SerializeToString,
             ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
@@ -1004,13 +1136,13 @@ class FleetService(object):
             timeout=None,
             metadata=None):
         return grpc.experimental.unary_stream(request, target, '/axile.account.v1.FleetService/Watch',
-            axile_dot_server_dot_account__runtime_dot_account__pb2.FleetRequest.SerializeToString,
-            axile_dot_server_dot_account__runtime_dot_account__pb2.AccountUpdate.FromString,
+            axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.SerializeToString,
+            axile_dot_server_dot_account__runtime_dot_account__pb2.AccountSummary.FromString,
             options, channel_credentials,
             insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
 
     @staticmethod
-    def Select(request,
+    def WatchEquity(request,
             target,
             options=(),
             channel_credentials=None,
@@ -1020,8 +1152,8 @@ class FleetService(object):
             wait_for_ready=None,
             timeout=None,
             metadata=None):
-        return grpc.experimental.unary_unary(request, target, '/axile.account.v1.FleetService/Select',
-            axile_dot_server_dot_account__runtime_dot_account__pb2.FleetRequest.SerializeToString,
-            axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.FromString,
+        return grpc.experimental.unary_stream(request, target, '/axile.account.v1.FleetService/WatchEquity',
+            axile_dot_server_dot_account__runtime_dot_account__pb2.EquityAccounts.SerializeToString,
+            axile_dot_server_dot_account__runtime_dot_account__pb2.EquitySample.FromString,
             options, channel_credentials,
             insecure, call_credentials, compression, wait_for_ready, timeout, metadata)

@@ -22,11 +22,8 @@ export function useConnectedAssets(accountId: number, tradeChannel: TradeChannel
       request = commands(accountId).sync({ facts: [Fact.ASSETS] }).finally(() => { requests.delete(accountId) })
       requests.set(accountId, request)
     }
-    void request.then(result => {
-      if (active) {
-        saved.current()
-        if (result.cashFlowSync === 'failed') setState({ accountId, refreshing: false, error: new Error('资产已刷新，出入金流水同步失败，请在出入金区域重试同步') })
-      }
+    void request.then(() => {
+      if (active) saved.current()
     }).catch(error => {
       if (active) setState({ accountId, refreshing: false, error })
     }).finally(() => {

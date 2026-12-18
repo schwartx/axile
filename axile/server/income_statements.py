@@ -9,9 +9,7 @@ from zoneinfo import ZoneInfo
 from fastapi import HTTPException
 
 from axile.channels import get_channel
-from axile.common.serialization import from_payload, to_payload
 from axile.executor.algorithms.utils.clock import clock_now_iso
-from axile.executor.models.cash_flow import IncomeEntry
 from axile.server._native import _core
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime.supervisor import existing
@@ -19,36 +17,20 @@ from axile.server.account_runtime.transport import rpc
 from axile.server.api.routes.account_support import ensure_account_current
 from axile.server.connection_state import AccountConnectionUnavailable
 from axile.server.db.models.account import AccountContext
-from axile.server.execution.runtime_locks import clear_account_asset_refresh, try_register_account_asset_refresh
-from axile.server.history_repair import read_history, supplement_rates
+from axile.server.history_repair import supplement_rates
 from axile.server.native_store import native_operation
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 
 
-async def _download(account: AccountContext, day: str, automatic: bool) -> list[dict]:
+async def _download(account: AccountContext, day: str) -> list[dict]:
     ensure_account_current(account)
     assert account.id is not None
-    provider = get_channel(account.trade_channel).history_income if automatic else None
-    if not provider and not await try_register_account_asset_refresh(account.id):
-        raise HTTPException(409, detail="账户正在执行或查询，请稍后重试")
     try:
-        if provider:
-            entries = await read_history(account, provider, day)
-            rows = [to_payload(entry, mode="json") for entry in entries]
-        else:
-            reply = await rpc(existing(account).stub.GetIncomeStatement, pb.StatementDate(day=day))
-            if len(reply.rows) > 10000:
-                raise ValueError("渠道流水响应无效")
-            rows = [
-                to_payload(
-                    from_payload(
-                        IncomeEntry, {field.name: getattr(row, field.name) for field in row.DESCRIPTOR.fields}
-                    ),
-                    mode="json",
-                )
-                for row in reply.rows
-            ]
+        reply = await rpc(existing(account).stub.GetIncomeStatement, pb.StatementDate(day=day))
+        if len(reply.rows) > 10000:
+            raise ValueError("渠道流水响应无效")
+        rows = [{field.name: getattr(row, field.name) for field in row.DESCRIPTOR.fields} for row in reply.rows]
         ids = set()
         for row in rows:
             date = datetime.fromisoformat(row["occurred_at"]).astimezone(SHANGHAI).date()
@@ -56,15 +38,10 @@ async def _download(account: AccountContext, day: str, automatic: bool) -> list[
                 raise ValueError("日期、金额或流水号无效")
             ids.add(row["external_id"])
         return rows
-    except HTTPException:
-        raise
     except AccountConnectionUnavailable as error:
         raise HTTPException(503, detail="请先连接账户，再查询损益流水") from error
     except Exception as error:
         raise HTTPException(502, detail="未能取得完整的当日损益流水，原归档已保留") from error
-    finally:
-        if not provider:
-            clear_account_asset_refresh(account.id)
 
 
 async def income_operation(account_id: int, config_key: str, op: str, **fields):
@@ -96,7 +73,7 @@ async def preview_income(
     query = dict(day=day, version=version, range=range_key)
     data = None if refresh else await income_operation(account.id, config_key, "read", **query)
     if data is None:
-        entries = await _download(account, day, automatic)
+        entries = await _download(account, day)
         if not entries:
             if refresh:
                 raise HTTPException(409, detail="当日无流水，保留原归档")

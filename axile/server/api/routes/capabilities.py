@@ -103,7 +103,7 @@ def list_channel_capabilities() -> list[dict[str, Any]]:
             for kind, provider in (
                 ("quotes", plugin.history_prices),
                 ("trades", plugin.history_trades),
-                ("income", plugin.history_income),
+                ("income", plugin.income_history_start),
             )
             if provider is not None
         ]

@@ -18,7 +18,7 @@ function initialPreference(accountId: number) {
   try { return localStorage.getItem(`axile:equity-estimate:${accountId}`) !== 'false' } catch { return true }
 }
 
-export type Scope = { activitySymbol?: string; activityLimit?: number }
+export type Scope = { assets?: boolean; activitySymbol?: string; activityLimit?: number }
 export type Ledger = {
   connection?: AccountUpdate['connection']
   accountId: number; ready: boolean; assets?: AccountAssets; orders: CurrentOrdersSnapshot | null
@@ -35,11 +35,13 @@ function watchLedger(accountId: number, scope: Scope, equityEnabled: boolean, pu
   async function connect() {
     let instance: string | undefined
     let revision = -1n
+    let previousOrders: CurrentOrdersSnapshot | null = null
     try {
       for await (const update of watchAccount(accountId, { equity: equityEnabled, ...scope }, signal)) {
         if (signal.aborted) return
         if (update.reset || instance !== update.instanceId) {
           instance = update.instanceId
+          previousOrders = null
           reset()
         } else if (update.revision <= revision) continue
         revision = update.revision
@@ -49,8 +51,11 @@ function watchLedger(accountId: number, scope: Scope, equityEnabled: boolean, pu
         const market = update.connection?.market
         if (market && Number(market.sampledAtMs) + 5000 <= Date.now()) market.status = 'unavailable'
         const ready = !!update.connection?.ready
-        const orders = ready && update.currentOrdersJson ? decode<CurrentOrdersSnapshot>(update.currentOrdersJson) : null
-        if (orders) orders.data = orders.data.map(displayOrder)
+        let orders = ready && update.currentOrdersJson ? decode<CurrentOrdersSnapshot>(update.currentOrdersJson) : null
+        if (orders && previousOrders && orders.instance_id === previousOrders.instance_id
+          && (orders.version ?? 0) < (previousOrders.version ?? 0)) orders = previousOrders
+        else if (orders) orders.data = orders.data.map(displayOrder)
+        previousOrders = orders
         publish({ accountId, connection: update.connection, ready, scope, orders, execution: update.execution, quota: update.quota,
           assets: ready && update.assetsJson ? decode<AccountAssets>(update.assetsJson) : undefined,
           activity: ready && update.activityJson ? displayActivity(update.activityJson) : null })
@@ -76,6 +81,15 @@ function watchLedger(accountId: number, scope: Scope, equityEnabled: boolean, pu
 
   void connect()
   return () => { publish(null); reset(); controller.abort(); window.clearTimeout(expiry); window.clearTimeout(retry) }
+}
+
+export function useExecutionOrders(accountId: number, active: boolean) {
+  const [ledger, publish] = useState<Ledger | null>(null)
+  useEffect(() => {
+    if (!active || accountId <= 0) return
+    return watchLedger(accountId, { assets: false }, false, publish, () => {}, () => {})
+  }, [accountId, active])
+  return active && ledger?.accountId === accountId ? ledger.orders : null
 }
 
 export function useEquityEstimate(accountId: number, channel: ChannelCapability | null | undefined, ready: boolean, scope?: Scope) {

@@ -353,13 +353,13 @@ export function AccountDetail({
     setRefreshingAssets(true)
     setAssetRefreshError(null)
     try {
-      const refreshed = await commands(accountId).sync({ facts: [Fact.ASSETS] })
+      await commands(accountId).sync({ facts: [Fact.ASSETS] })
       if (generation !== request.generation) return
       await Promise.all([refreshComparison(), account.refresh()])
       if (generation !== request.generation) return
       await onDashboardRefresh?.()
       if (generation !== request.generation) return
-      toast(refreshed.cashFlowSync === 'failed' ? '资产已刷新，出入金流水同步失败，请在出入金区域重试' : '账户资产已刷新')
+      toast('账户资产已刷新')
     } catch (e) {
       if (generation === request.generation) {
         setAssetRefreshError(e instanceof Error ? e : new Error(String(e)))

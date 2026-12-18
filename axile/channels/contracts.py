@@ -19,7 +19,6 @@ from axile.executor.models.account_config import BaseAccountConfig
 if TYPE_CHECKING:
     from axile.channels.market_data import MarketDataConfiguration
     from axile.executor.abstract_executor.base import Broker
-    from axile.executor.models.cash_flow import IncomeEntry
     from axile.server._native._trading import PriceData
 
 type ChannelId = str
@@ -529,7 +528,7 @@ class ChannelPlugin:
     signal_quotes: (
         Callable[[list[str], MarketDataConfiguration | None, dict[str, int]], dict[str, PriceData]] | None
     ) = None
-    signal_parameters: Callable[[dict, list[str]], dict[str, dict]] | None = None
+    signal_parameters: Callable[[Broker, list[str]], dict[str, dict]] | None = None
     requires_pre_connect_guard: bool = False
     connect_account: Callable[[BaseAccountConfig], None] | None = None
     validate_connection: ConnectionValidator | None = None
@@ -541,8 +540,7 @@ class ChannelPlugin:
     history_prices: (
         Callable[[MarketDataConfiguration, str, list[int], str | None, HistoryAdvance | None], dict[int, float]] | None
     ) = None
-    history_trades: Callable[[dict, list[dict], HistoryAdvance], list[dict]] | None = None
-    history_income: Callable[[dict, str], list[IncomeEntry]] | None = None
+    history_trades: Callable[[Broker, list[dict]], list[dict]] | None = None
 
     def __post_init__(self) -> None:
         """校验插件运行时契约中的基本不变量."""

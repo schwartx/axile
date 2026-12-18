@@ -1,4 +1,4 @@
-import { fleet, type AccountUpdate } from '@/lib/api/runtime'
+import { fleet, type AccountSummary, type EquitySample } from '@/lib/api/runtime'
 import { apiSend } from '@/lib/api/client'
 import type { FeedEvent } from '@/features/notification/browserNotifications'
 
@@ -6,7 +6,6 @@ export const topics = ['control', 'time_check'] as const
 type Topic = typeof topics[number]
 export type PageRequest =
   | { type: 'equity'; ids: number[] }
-  | { type: 'orders'; ids: number[] }
   | { type: 'notifications'; query: string }
   | { type: 'retry' | 'snapshot'; topic: Topic; stream: string }
   | { type: 'leave' }
@@ -15,7 +14,8 @@ export type HubEvent =
   | { type: 'notification'; event: FeedEvent }
   | { type: 'disconnected' }
   | { type: 'watchLost' }
-  | { type: 'watch'; update: AccountUpdate }
+  | { type: 'watch'; update: AccountSummary }
+  | { type: 'equity'; update: EquitySample }
 
 class Backoff {
   private timer?: number
@@ -57,87 +57,53 @@ function connect(path: string, listen: (source: EventSource) => void, lost?: () 
   }
 }
 
-const pages = new Map<MessagePort, { equity: number[]; orders: number[] }>()
+const pages = new Map<MessagePort, number[]>()
 function broadcast(message: HubEvent) {
   for (const port of pages.keys()) port.postMessage(message)
 }
 
-let ready: AccountUpdate | undefined
-let controller: AbortController | undefined
-const watchRetry = new Backoff()
-let desired = { equityAccounts: [] as bigint[], orderAccounts: [] as bigint[] }
-let applied = desired
-let selecting = false
+let ready: AccountSummary | undefined
+let stopWatch: (() => void) | undefined
+let stopEquity: (() => void) | undefined
+let equityKey = ''
 let timer: number | undefined
 
-async function select() {
-  if (selecting) return
-  selecting = true
-  try {
-    while (ready?.subscription && desired !== applied) {
-      const target = desired
-      const current = ready
-      try {
-        await fleet.select({ ...target, subscription: current.subscription }, { signal: controller?.signal, timeoutMs: 5000 })
-      } catch {
-        if (ready === current) {
-          controller?.abort()
-          reconnect()
-          return
-        }
-        continue
-      }
-      if (ready === current) applied = target
-    }
-  } finally { selecting = false }
-}
-
-function reconnect() {
-  ready = undefined
-  broadcast({ type: 'watchLost' })
-  watchRetry.schedule(connectWatch)
-}
-
-async function connectWatch() {
-  if (!pages.size) return
-  controller = new AbortController()
+function subscribe<T>(open: (signal: AbortSignal) => AsyncIterable<T>, receive: (update: T) => void, lost?: () => void) {
+  const controller = new AbortController()
   const { signal } = controller
-  applied = desired
-  try {
-    for await (const update of fleet.watch(applied, { signal })) {
-      if (signal.aborted) return
-      if (!update.accountId && update.reset) {
-        ready = { ...update }
-        update.subscription = ''
-        void select()
-      } else {
-        watchRetry.reset()
-        if (!update.accountId) continue
+  const retry = new Backoff()
+  async function run() {
+    try {
+      for await (const update of open(signal)) {
+        if (signal.aborted) return
+        receive(update)
+        retry.reset()
       }
-      broadcast({ type: 'watch', update })
+    } catch {
+      // 各分区按原始采样时间独立过期。
     }
-  } catch {
-    // 断流期间各账户按采样时间独立过期。
+    if (!signal.aborted) {
+      lost?.()
+      retry.schedule(run)
+    }
   }
-  if (!signal.aborted) reconnect()
+  void run()
+  return () => { controller.abort(); retry.reset() }
 }
 
-function syncWatch() {
+function syncEquity() {
   clearTimeout(timer)
-  if (!pages.size) {
-    controller?.abort()
-    controller = ready = undefined
-    watchRetry.reset()
-    return
-  }
   timer = setTimeout(() => {
-    const ids = (key: 'equity' | 'orders') => [...new Set([...pages.values()].flatMap(page => page[key]))].sort((a, b) => a - b).map(BigInt)
-    const equityAccounts = ids('equity')
-    const orderAccounts = ids('orders')
-    if (controller && String(equityAccounts) === String(desired.equityAccounts) && String(orderAccounts) === String(desired.orderAccounts)) return
-    desired = { equityAccounts, orderAccounts }
-    if (!controller) void connectWatch()
-    else void select()
+    const ids = [...new Set([...pages.values()].flat())].sort((a, b) => a - b)
+    if (ids.join(',') === equityKey) return
+    equityKey = ids.join(',')
+    stopEquity?.()
+    stopEquity = ids.length ? subscribe(signal => fleet.watchEquity({ ids: ids.map(BigInt) }, { signal }), update => {
+      if (!update.accountId) return
+      for (const [port, selected] of pages) {
+        if (selected.includes(Number(update.accountId))) port.postMessage({ type: 'equity', update })
+      }
+    }) : undefined
   }, 75)
 }
 
@@ -224,9 +190,12 @@ function syncNotifications(next: string) {
 
 let stopBusiness: (() => void) | undefined
 export function attachPage(port: MessagePort) {
-  pages.set(port, { equity: [], orders: [] })
-  if (ready) port.postMessage({ type: 'watch', update: { ...ready, subscription: '' } })
-  syncWatch()
+  pages.set(port, [])
+  if (ready) port.postMessage({ type: 'watch', update: ready })
+  stopWatch ??= subscribe(signal => fleet.watch({}, { signal }), update => {
+    if (!update.accountId && update.reset) ready = update
+    if (update.accountId || update.reset) broadcast({ type: 'watch', update })
+  }, () => { ready = undefined; broadcast({ type: 'watchLost' }) })
   if (!stopBusiness) stopBusiness = connect('/api/v1/events/stream', listenBusiness, disconnected)
   for (const [topic, snapshot] of snapshots) {
     if (snapshot) port.postMessage(snapshot)
@@ -235,8 +204,10 @@ export function attachPage(port: MessagePort) {
   const leave = () => {
     if (!pages.delete(port)) return
     port.close()
-    syncWatch()
+    syncEquity()
     if (!pages.size) {
+      stopWatch?.()
+      stopWatch = ready = undefined
       stopBusiness?.()
       stopBusiness = undefined
       disconnected()
@@ -246,9 +217,10 @@ export function attachPage(port: MessagePort) {
   port.addEventListener('close', leave)
   port.onmessage = ({ data }: MessageEvent<PageRequest>) => {
     if (data.type === 'leave') leave()
-    else if (data.type === 'equity' || data.type === 'orders') {
-      const page = pages.get(port)
-      if (page) { page[data.type] = data.ids; syncWatch() }
+    else if (data.type === 'equity') {
+      if (!pages.has(port)) return
+      pages.set(port, data.ids)
+      syncEquity()
     }
     else if (data.type === 'notifications') syncNotifications(data.query)
     else if (data.stream === stream) {

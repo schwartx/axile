@@ -238,9 +238,8 @@ class AccountState:
         """唤醒正在等下一版快照的读者。"""
         self._published.set()
 
-    async def watch(self, runtime, request, *, include_ledger):
-        """首帧及跳过更新后的帧均携带最新状态，心跳只确认实际重采样的分区。"""
-        equity = request.equity
+    async def revisions(self, runtime, *, equity=False):
+        """慢读者只读取最新版本；只有显式估值订阅占用行情资源。"""
         if equity:
             self.equity_readers += 1
         revision = 0
@@ -249,27 +248,51 @@ class AccountState:
                 if revision == self.revision:
                     await self._published.wait()
                     continue
-                frame = pb.AccountUpdate(
-                    account_id=self.binding.account_id,
-                    instance_id=self.binding.instance_id,
-                    revision=self.revision,
-                    reset=not revision,
-                )
+                first = not revision
                 revision = self.revision
-                frame.execution.CopyFrom(self._execution_frame())
-                # 每帧自包含，慢订阅者可安全跳过中间版本。
-                if not request.summary:
-                    frame.quota.CopyFrom(self.quota)
-                if equity:
-                    frame.equity.CopyFrom(self.equity)
-                if include_ledger:
-                    frame.connection.CopyFrom(self.connection(runtime))
-                    if not request.summary or request.orders:
-                        await self._attach_ledger(runtime, frame, request)
-                yield frame
+                yield first
         finally:
             if equity:
                 self.equity_readers -= 1
+
+    def summary(self, runtime, first):
+        """总览不展开委托、不查询执行关联，也不启动估值。"""
+        orders = self.orders
+        count = None
+        if (
+            runtime.ready
+            and not orders.unavailable
+            and orders.generation == runtime.generation
+            and orders.snapshot.complete
+            and clock_now_ms() - orders.sampled_at_ms <= 5000
+        ):
+            count = len(orders.snapshot.active_json)
+        return pb.AccountSummary(
+            account_id=self.binding.account_id,
+            instance_id=self.binding.instance_id,
+            revision=self.revision,
+            reset=first,
+            connection=self.connection(runtime),
+            execution=self._execution_frame(),
+            open_orders=count,
+        )
+
+    async def watch(self, runtime, request, *, include_ledger):
+        """单账户详情按需附带资产、活动和实时估值。"""
+        async for first in self.revisions(runtime, equity=request.equity):
+            frame = pb.AccountUpdate(
+                account_id=self.binding.account_id,
+                instance_id=self.binding.instance_id,
+                revision=self.revision,
+                reset=first,
+                execution=self._execution_frame(),
+                quota=self.quota,
+                equity=self.equity if request.equity else None,
+            )
+            if include_ledger:
+                frame.connection.CopyFrom(self.connection(runtime))
+                await self._attach_ledger(runtime, frame, request)
+            yield frame
 
     async def _attach_ledger(self, runtime, frame, request):
         broker = runtime.broker

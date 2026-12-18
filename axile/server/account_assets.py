@@ -1,4 +1,4 @@
-"""账户资产主动查询服务."""
+"""交易账户账本读取与信号资产计算。"""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ _refreshes: dict[int, tuple[str, asyncio.Task[None]]] = {}
 
 
 async def query_account_assets(account: AccountContext) -> AccountAssets:
-    """查询最新账户资产。"""
+    """只读当前账本，不触发柜台查询。"""
     response = await rpc(existing(account).stub.GetAssets, pb.Empty())
     return from_payload(AccountAssets, json.loads(response.assets_json))
 

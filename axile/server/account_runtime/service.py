@@ -6,6 +6,7 @@ import asyncio
 import json
 import re
 
+from axile.channels import get_channel
 from axile.common.serialization import to_payload
 from axile.executor.algorithms.utils.clock import clock_monotonic
 from axile.executor.instrument_catalog import CatalogError
@@ -86,14 +87,38 @@ class AccountService(AccountServiceServicer):
 
     async def GetAssets(self, request, context):
         """读取已核对会话的资产。"""
-        assets = await self.runtime.read(lambda executor: executor.get_account_assets())
+        await self.runtime.current()
+        if not self.runtime.ready:
+            raise ConnectionError("账户账本尚未就绪")
+        assets = self.runtime.ledger.read_assets(None, execution=None)
         data = to_payload(assets, mode="json")
         return pb.Assets(assets_json=encode(data))
 
     async def GetIncomeStatement(self, request, context):
         """读取指定日期的收益明细。"""
+        await self.runtime.require_idle()
         rows = await self.runtime.read(lambda executor: executor.get_income_statement(request.day))
         return pb.IncomeStatement(rows=[pb.Income(**to_payload(row, mode="json")) for row in rows])
+
+    async def GetHistoryTrades(self, request, context):
+        """用当前会话核对有本地委托证据的历史成交。"""
+        provider = get_channel(self.runtime.config.trade_channel).history_trades
+        if provider is None:
+            raise NotImplementedError("渠道不支持历史成交")
+        await self.runtime.require_idle()
+        orders = [json.loads(row) for row in request.orders_json]
+        trades = await self.runtime.read(lambda broker: provider(broker, orders))
+        return pb.Trades(trades_json=[encode(row) for row in trades])
+
+    async def GetSignalParameters(self, request, context):
+        """来源账户只返回计算所需的合约参数。"""
+        provider = get_channel(self.runtime.config.trade_channel).signal_parameters
+        if provider is None:
+            raise NotImplementedError("渠道不支持合约参数")
+        await self.runtime.require_idle()
+        # 费率可能按合约逐笔查询，不与单次 SDK 调用共用一个硬超时。
+        values = await self.runtime.read(lambda broker: provider(broker, list(request.symbols)), seconds=60)
+        return pb.SignalParameters(parameters_json=encode(values))
 
     async def GetRepairTrades(self, request, context):
         """用户发起的成交核对。"""
@@ -187,6 +212,10 @@ class AccountService(AccountServiceServicer):
 
     async def GetValuationQuotes(self, request, context):
         """在 RPC 剩余预算内获取可用的估值行情。"""
+        try:
+            await self.runtime.require_idle()
+        except Busy:
+            return pb.Quotes()
         deadline = clock_monotonic() + (context.time_remaining() or 5)
 
         def quotes(executor):
@@ -218,6 +247,28 @@ class AccountService(AccountServiceServicer):
     async def GetReplayStatus(self, request, context):
         """只观察当前录制器，不连接渠道。"""
         return replay.replay_status(self.runtime)
+
+    async def WatchSummary(self, request, context):
+        """仅发布固定账户概览。"""
+        await self.runtime.current()
+        state = self.runtime.state
+        async for first in state.revisions(self.runtime):
+            yield state.summary(self.runtime, first)
+
+    async def WatchEquity(self, request, context):
+        """只发送发生采样的估值，避免执行进度变化触发重复传输。"""
+        await self.runtime.current()
+        state = self.runtime.state
+        previous = None
+        async for _ in state.revisions(self.runtime, equity=True):
+            sample = state.equity
+            if sample is not previous:
+                previous = sample
+                yield pb.EquitySample(
+                    account_id=state.binding.account_id,
+                    instance_id=state.binding.instance_id,
+                    equity=sample if self.runtime.ready else None,
+                )
 
     async def Watch(self, request, context):
         """同一份账本订阅，诊断字段只在本机进程间传输。"""

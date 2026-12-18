@@ -1,12 +1,17 @@
-"""信号服务按需读取合约参数。来源账户、凭据和柜台会话仅留在主服务。"""
+"""信号服务按需读取合约参数。私有参数只通过来源账户进程查询。"""
 
 import asyncio
+import json
 
 from axile.channels import get_channel
-from axile.channels.market_data import MarketDataConfiguration
+from axile.channels.market_data import MarketDataConfiguration, MarketDataUnavailable
 from axile.channels.rebalance_signal import SignalAccountConfig, SignalQuoteSource, signal_market_descriptor
 from axile.server import product_rules
+from axile.server.account_runtime import account_pb2 as pb
+from axile.server.account_runtime.supervisor import existing
+from axile.server.account_runtime.transport import rpc
 from axile.server.db.models.account import AccountSnapshot
+from axile.server.market_data import market_config
 from axile.server.portfolio_runner import ContractReader
 from axile.server.repositories import get_account_snapshot
 
@@ -53,19 +58,17 @@ async def signal_market_config(
     if account_id is None:
         return None
     account = await _source(account_id, channel)
-    configure = get_channel(channel).configure_market_data
-    if configure is None:
-        raise ValueError("当前服务不支持该渠道的账户行情")
     try:
-        return configure(account.account_config)
+        return market_config(channel, account.account_config)
+    except MarketDataUnavailable as exc:
+        raise ValueError(str(exc)) from exc
     except ImportError as exc:
         raise ValueError("当前服务未安装所选渠道的行情依赖") from exc
 
 
 async def _parameters(account: AccountSnapshot, symbols: list[str]) -> dict[str, dict]:
-    provider = get_channel(account.trade_channel).signal_parameters
-    assert provider is not None
-    return await asyncio.to_thread(provider, account.account_config, symbols)
+    reply = await rpc(existing(account).stub.GetSignalParameters, pb.Symbols(symbols=symbols))
+    return json.loads(reply.parameters_json)
 
 
 async def signal_contract_reader(config: SignalAccountConfig, market: str) -> ContractReader | None:

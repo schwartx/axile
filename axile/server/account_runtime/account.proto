@@ -22,6 +22,8 @@ service AccountService {
 
   rpc GetAssets(Empty) returns (Assets);
   rpc GetIncomeStatement(StatementDate) returns (IncomeStatement);
+  rpc GetHistoryTrades(HistoryOrders) returns (Trades);
+  rpc GetSignalParameters(Symbols) returns (SignalParameters);
   rpc GetRepairTrades(Empty) returns (Trades);
   rpc CalculatePortfolio(PortfolioRequest) returns (Portfolio);
   rpc GetInstruments(InstrumentsRequest) returns (Instruments);
@@ -39,6 +41,8 @@ service AccountService {
   rpc GetQuota(Empty) returns (Quota);
   rpc MirrorQuota(stream QuotaAck) returns (stream QuotaMessage);
   rpc GetConnectionTable(ConnectionStep) returns (ConnectionTable) { option (grpc_web) = true; }
+  rpc WatchSummary(Empty) returns (stream AccountSummary) { option (grpc_web) = true; }
+  rpc WatchEquity(Empty) returns (stream EquitySample) { option (grpc_web) = true; }
   rpc Watch(WatchRequest) returns (stream AccountUpdate) { option (grpc_web) = true; }
   rpc Sync(SyncRequest) returns (SyncResult) { option (grpc_web) = true; }
   rpc CancelOrder(CancelRequest) returns (CommandResult) { option (grpc_web) = true; }
@@ -173,6 +177,8 @@ message SyncResult {
   repeated string errors = 1;
   string cash_flow_sync = 2;
 }
+message HistoryOrders { repeated bytes orders_json = 1; }
+message SignalParameters { bytes parameters_json = 1; }
 message Trades { repeated bytes trades_json = 1; }
 message PortfolioRequest {
   int64 portfolio_id = 1;
@@ -244,9 +250,7 @@ message WatchRequest {
   bool assets = 2;
   optional string activity_symbol = 3;
   uint32 activity_limit = 4;
-  reserved 5, 6;
-  bool summary = 7;
-  bool orders = 8;
+  reserved 5, 6, 7, 8;
 }
 message CommandResult { bytes result_json = 1; }
 message Progress {
@@ -270,8 +274,7 @@ message Equity { int64 sampled_at_ms = 1; optional bytes estimate_json = 2; }
 message Quota { int64 sampled_at_ms = 1; optional bytes control_json = 2; }
 message AccountUpdate {
   int64 account_id = 14;
-  string subscription = 15;
-  bool watch_unavailable = 16;
+  reserved 15, 16;
   string instance_id = 1;
   uint64 revision = 2;
   bool reset = 3;
@@ -326,15 +329,25 @@ message QuotaMessage {
   bool closed = 6;
 }
 
+message AccountSummary {
+  int64 account_id = 1;
+  string instance_id = 2;
+  uint64 revision = 3;
+  bool reset = 4;
+  Connection connection = 5;
+  Progress execution = 6;
+  optional uint32 open_orders = 7;
+  bool watch_unavailable = 8;
+}
+message EquitySample {
+  int64 account_id = 1;
+  string instance_id = 2;
+  Equity equity = 3;
+}
+message EquityAccounts { repeated int64 ids = 1; }
+
 // Browser fan-in only. Never registered on an account process.
 service FleetService {
-  rpc Watch(FleetRequest) returns (stream AccountUpdate);
-  rpc Select(FleetRequest) returns (Empty);
-}
-message FleetRequest {
-  repeated int64 equity_accounts = 1;
-  repeated int64 order_accounts = 2;
-  string subscription = 3;
-  // Empty means all active accounts (global connection alerts).
-  repeated int64 accounts = 4;
+  rpc Watch(Empty) returns (stream AccountSummary);
+  rpc WatchEquity(EquityAccounts) returns (stream EquitySample);
 }

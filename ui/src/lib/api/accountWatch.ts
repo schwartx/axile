@@ -1,9 +1,7 @@
 import { applyEquitySample, type Sample } from '@/features/account/equityStream'
-import type { CurrentOrdersSnapshot } from '@/lib/api/orders'
-import { decode, type AccountUpdate } from '@/lib/api/runtime'
+import { decode, type AccountSummary, type EquitySample } from '@/lib/api/runtime'
 import { useLiveConnection } from '@/stores/liveConnection'
 import { useLiveExecStore } from '@/stores/liveExec'
-import { useLiveOrders } from '@/stores/liveOrders'
 import type { AccountConnectionDetail, MarketDataStatus } from '@/types/api'
 
 const statuses: Record<string, AccountConnectionDetail['status']> = {
@@ -11,7 +9,7 @@ const statuses: Record<string, AccountConnectionDetail['status']> = {
   recovering: 'recovering', disconnected: 'disconnected', uninitialized: 'uninitialized',
 }
 
-function detail(value: NonNullable<AccountUpdate['connection']>): AccountConnectionDetail {
+function detail(value: NonNullable<AccountSummary['connection']>): AccountConnectionDetail {
   const trading = value.trading
   const session = trading?.session
   const status = value.manuallyDisconnected ? 'disconnected'
@@ -33,28 +31,27 @@ export function createAccountWatch() {
   const active = new Map<number, string>()
   const expiry = new Map<number, number>()
   const revisions = new Map<number, bigint>()
-  let version = 0
-  const stream_id = String(performance.now())
-  function orders(id: number, snapshot?: CurrentOrdersSnapshot) {
-    useLiveOrders.getState().apply({ kind: 'update', stream_id, version: ++version,
-      data: snapshot ? [{ account_id: id, snapshot }] : [], removed: snapshot ? [] : [id] })
+  function equity(update: EquitySample) {
+    const id = Number(update.accountId)
+    if (active.get(id) !== update.instanceId || useLiveConnection.getState().frames[id]?.status !== 'ready') return
+    const sample = update.equity
+    applyEquitySample(id, sample?.estimateJson && Number(sample.sampledAtMs) + 3000 > Date.now()
+      ? decode<Sample>(sample.estimateJson) : null)
   }
   function clear(id: number) {
     window.clearTimeout(expiry.get(id))
     expiry.delete(id)
     revisions.delete(id)
     applyEquitySample(id, null)
-    orders(id)
     const run = useLiveExecStore.getState().running.get(id)
     if (run) useLiveExecStore.getState().applyEvent({ account_id: id, execution_id: run.executionId,
       kind: run.kind, phase: run.phase, status: run.status, progress_stale: true })
   }
-  function receive(update: AccountUpdate) {
+  function receive(update: AccountSummary) {
     const id = Number(update.accountId)
     if (!id && update.reset) {
       if (useLiveConnection.getState().connected) return
       useLiveConnection.setState({ connected: true, frames: {} })
-      useLiveOrders.getState().apply({ kind: 'snapshot', stream_id, version: ++version, data: [] })
       useLiveExecStore.setState({ connected: true, error: null })
       return
     }
@@ -91,10 +88,7 @@ export function createAccountWatch() {
     }, ttl))
     const connection = detail(value)
     useLiveConnection.setState(s => ({ frames: { ...s.frames, [id]: connection } }))
-    orders(id, value.ready && update.currentOrdersJson ? decode<CurrentOrdersSnapshot>(update.currentOrdersJson) : undefined)
-    const equity = update.equity
-    if (!value.ready || equity) applyEquitySample(id, value.ready && equity?.estimateJson && Number(equity.sampledAtMs) + 3000 > Date.now()
-      ? decode<Sample>(equity.estimateJson) : null)
+    if (!value.ready) applyEquitySample(id, null)
     const progress = update.execution
     const exec = useLiveExecStore.getState()
     const previous = exec.running.get(id)
@@ -110,7 +104,6 @@ export function createAccountWatch() {
     active.clear()
     useLiveConnection.setState({ connected: false })
     useLiveExecStore.getState().disconnect()
-    useLiveOrders.getState().disconnect()
   }
-  return { receive, disconnect }
+  return { receive, equity, disconnect }
 }

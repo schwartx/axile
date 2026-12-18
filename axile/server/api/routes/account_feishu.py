@@ -37,7 +37,6 @@ from axile.server.error_details import exception_details
 from axile.server.execution.inputs import execution_policy
 from axile.server.execution.notification_data import run_account_notification
 from axile.server.execution.records import input_facts
-from axile.server.execution.runtime_locks import clear_account_asset_refresh, try_register_account_asset_refresh
 from axile.server.native_store import native_operation
 from axile.server.target_sizing import read_account_target
 from axile.server.target_weight_snapshots import get_latest_account_target_snapshot
@@ -264,8 +263,6 @@ async def _build_test_card(
             at=target["calculated_at"],
             is_test=True,
         )
-    if not await try_register_account_asset_refresh(account_id):
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="账户正在执行或刷新资产，请稍后再试")
     try:
         assets = await query_account_assets(account)
     except TimeoutError as exc:
@@ -273,8 +270,6 @@ async def _build_test_card(
     except Exception as exc:
         logger.warning(f"账户飞书测试读取权益失败: account_id={account.id}, error={exc}")
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="账户权益查询失败，请检查渠道连接") from exc
-    finally:
-        clear_account_asset_refresh(account_id)
 
     return await _sample_card(source, account, assets)
 

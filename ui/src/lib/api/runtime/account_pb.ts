@@ -12,7 +12,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file account.proto.
  */
 export const file_account: GenFile = /*@__PURE__*/
-  fileDesc("Cg1hY2NvdW50LnByb3RvEhBheGlsZS5hY2NvdW50LnYxIgcKBUVtcHR5IngKCElkZW50aXR5EhAKCHByb3RvY29sGAEgASgNEhIKCmFjY291bnRfaWQYAiABKAMSEwoLaW5zdGFuY2VfaWQYAyABKAkSEgoKY29uZmlnX2tleRgEIAEoCRIdChVtYW51YWxseV9kaXNjb25uZWN0ZWQYBSABKAgiVgoOQ29ubmVjdFJlcXVlc3QSDQoFZm9yY2UYASABKAgSHAoUZXhwZWN0ZWRfdHJhZGluZ19kYXkYAiABKAkSFwoPY29ubmVjdF9hY2NvdW50GAMgASgIIpgCCgpDb25uZWN0aW9uEhMKC3RyYWRpbmdfZGF5GAIgASgJEg0KBXJlYWR5GAMgASgIEh0KFW1hbnVhbGx5X2Rpc2Nvbm5lY3RlZBgEIAEoCBIcChRuZWVkc19yZWNvbmNpbGlhdGlvbhgFIAEoCBIQCghzZXF1ZW5jZRgGIAEoBBIVCg1zYW1wbGVkX2F0X21zGAggASgDEjQKB3RyYWRpbmcYCyABKAsyIy5heGlsZS5hY2NvdW50LnYxLlRyYWRpbmdDb25uZWN0aW9uEjIKBm1hcmtldBgMIAEoCzIiLmF4aWxlLmFjY291bnQudjEuTWFya2V0Q29ubmVjdGlvbkoECAEQAkoECAcQCEoECAkQCkoECAoQCyKHAQoRVHJhZGluZ0Nvbm5lY3Rpb24SDgoGc3RhdHVzGAEgASgJEjQKB3Nlc3Npb24YAiABKAsyIy5heGlsZS5hY2NvdW50LnYxLkNvbm5lY3Rpb25TZXNzaW9uEhoKDXByb2dyZXNzX2pzb24YAyABKAxIAIgBAUIQCg5fcHJvZ3Jlc3NfanNvbiI5ChBNYXJrZXRDb25uZWN0aW9uEg4KBnN0YXR1cxgBIAEoCRIVCg1zYW1wbGVkX2F0X21zGAIgASgDIuQBChFDb25uZWN0aW9uU2Vzc2lvbhIOCgZzdGF0dXMYASABKAkSEwoLb2JzZXJ2ZWRfYXQYAiABKAkSFAoHbWVzc2FnZRgDIAEoCUgAiAEBEhIKBWxhYmVsGAQgASgJSAGIAQESDAoEa2luZBgFIAEoCRIXCgplcnJvcl9qc29uGAYgASgMSAKIAQESHgoRcHJlc2VudGF0aW9uX2pzb24YByABKAxIA4gBAUIKCghfbWVzc2FnZUIICgZfbGFiZWxCDQoLX2Vycm9yX2pzb25CFAoSX3ByZXNlbnRhdGlvbl9qc29uIo4CCg5FeGVjdXRlUmVxdWVzdBIWCg50cmlnZ2VyX3NvdXJjZRgCIAEoCRIfChJzdXBwbGVtZW50X3N0ZXBfaWQYAyABKAlIAIgBARIUCgxzZXNzaW9uX2pzb24YBCABKAwSMwoEa2luZBgHIAEoDjIlLmF4aWxlLmFjY291bnQudjEuRXhlY3V0ZVJlcXVlc3QuS2luZBISCgpjb21tYW5kX2lkGAggASgJIjsKBEtpbmQSDwoLVU5TUEVDSUZJRUQQABINCglSRUJBTEFOQ0UQARITCg9DTEVBUl9QT1NJVElPTlMQAkIVChNfc3VwcGxlbWVudF9zdGVwX2lkSgQIARACSgQIBRAGSgQIBhAHIi8KEUV4ZWN1dGlvbkFjY2VwdGVkEhQKDGV4ZWN1dGlvbl9pZBgBIAEoCUoECAIQAyImCg5FeGVjdXRpb25RdWVyeRIUCgxleGVjdXRpb25faWQYASABKAkiRQoPRXhlY3V0aW9uU3RhdHVzEhQKDGV4ZWN1dGlvbl9pZBgBIAEoCRIOCgZzdGF0dXMYAiABKAkSDAoEa2luZBgDIAEoCSK/AQoQVGVybWluYXRlUmVxdWVzdBI1CgRtb2RlGAEgASgOMicuYXhpbGUuYWNjb3VudC52MS5UZXJtaW5hdGVSZXF1ZXN0Lk1vZGUSEwoGcmVhc29uGAIgASgJSACIAQESGQoMZXhlY3V0aW9uX2lkGAMgASgJSAGIAQEiKAoETW9kZRIMCghHUkFDRUZVTBAAEhIKDkNBTkNFTF9QRU5ESU5HEAFCCQoHX3JlYXNvbkIPCg1fZXhlY3V0aW9uX2lkIngKC1Rlcm1pbmF0aW9uEhkKDGV4ZWN1dGlvbl9pZBgBIAEoCUgAiAEBEhMKBnN0YXR1cxgCIAEoCUgBiAEBEh0KFXN1cHBsZW1lbnRzX2NhbmNlbGxlZBgDIAEoCEIPCg1fZXhlY3V0aW9uX2lkQgkKB19zdGF0dXMiIwoGQXNzZXRzEhMKC2Fzc2V0c19qc29uGAcgASgMSgQIARAHIhwKDVN0YXRlbWVudERhdGUSCwoDZGF5GAEgASgJIpYBCgZJbmNvbWUSEwoLZXh0ZXJuYWxfaWQYASABKAkSDAoEa2luZBgCIAEoCRIQCghjYXRlZ29yeRgDIAEoCRIOCgZhbW91bnQYBCABKAESEAoIY3VycmVuY3kYBSABKAkSEwoLb2NjdXJyZWRfYXQYBiABKAkSDgoGc3ltYm9sGAcgASgJEhAKCHRyYWRlX2lkGAggASgJIjkKD0luY29tZVN0YXRlbWVudBImCgRyb3dzGAEgAygLMhguYXhpbGUuYWNjb3VudC52MS5JbmNvbWUiLAoIT3JkZXJLZXkSDgoGc3ltYm9sGAEgASgJEhAKCG9yZGVyX2lkGAIgASgJItABCgZPcmRlcnMSEwoLaW5zdGFuY2VfaWQYASABKAkSEgoKZ2VuZXJhdGlvbhgCIAEoBBIPCgd2ZXJzaW9uGAMgASgEEhAKCGNvbXBsZXRlGAQgASgIEhIKBWVycm9yGAUgASgJSACIAQESEgoKc2FtcGxlZF9hdBgGIAEoCRITCgthY3RpdmVfanNvbhgHIAMoDBIVCg1yZXNvbHZlZF9qc29uGAggAygMEhwKFGNhbmNlbF9mYWlsdXJlc19qc29uGAkgAygMQggKBl9lcnJvciJjCg1DYW5jZWxSZXF1ZXN0EikKBW9yZGVyGAEgASgLMhouYXhpbGUuYWNjb3VudC52MS5PcmRlcktleRITCgtpbnN0YW5jZV9pZBgCIAEoCRISCgpjb21tYW5kX2lkGAMgASgJIkQKC1N5bmNSZXF1ZXN0EiUKBWZhY3RzGAEgAygOMhYuYXhpbGUuYWNjb3VudC52MS5GYWN0Eg4KBnN5bWJvbBgCIAEoCSI0CgpTeW5jUmVzdWx0Eg4KBmVycm9ycxgBIAMoCRIWCg5jYXNoX2Zsb3dfc3luYxgCIAEoCSIdCgZUcmFkZXMSEwoLdHJhZGVzX2pzb24YASADKAwi2QEKEFBvcnRmb2xpb1JlcXVlc3QSFAoMcG9ydGZvbGlvX2lkGAEgASgDEhoKDWxvbmdfbGV2ZXJhZ2UYAiABKAFIAIgBARIbCg5zaG9ydF9sZXZlcmFnZRgDIAEoAUgBiAEBEg0KBXRyaWFsGAQgASgIEhYKDmNhcHR1cmVfb3V0cHV0GAUgASgIEhkKDGRyYWZ0X3NvdXJjZRgGIAEoCUgCiAEBQhAKDl9sb25nX2xldmVyYWdlQhEKD19zaG9ydF9sZXZlcmFnZUIPCg1fZHJhZnRfc291cmNlIuECCglQb3J0Zm9saW8SDAoEbW9kZRgBIAEoCRI5Cgd0YXJnZXRzGAIgAygLMiguYXhpbGUuYWNjb3VudC52MS5Qb3J0Zm9saW8uVGFyZ2V0c0VudHJ5EhYKDmNsb3NlZF9zeW1ib2xzGAMgAygJEh0KFXJlZmVyZW5jZV9xdW90ZXNfanNvbhgEIAEoDBI3CgZvdXRwdXQYBSADKAsyJy5heGlsZS5hY2NvdW50LnYxLlBvcnRmb2xpby5PdXRwdXRFbnRyeRIiChV2YWxpZGF0aW9uX2Vycm9yX2pzb24YBiABKAxIAIgBARouCgxUYXJnZXRzRW50cnkSCwoDa2V5GAEgASgJEg0KBXZhbHVlGAIgASgBOgI4ARotCgtPdXRwdXRFbnRyeRILCgNrZXkYASABKAkSDQoFdmFsdWUYAiABKAk6AjgBQhgKFl92YWxpZGF0aW9uX2Vycm9yX2pzb24iGAoGU3ltYm9sEg4KBnN5bWJvbBgBIAEoCSIaCgdTeW1ib2xzEg8KB3N5bWJvbHMYASADKAkiGwoFUmF0ZXMSEgoKcmF0ZXNfanNvbhgBIAEoDCIkCgpTZXR0bGVtZW50EhYKDnN0YXRlbWVudF9qc29uGAEgASgMInoKBlF1b3RlcxI9CgtxdW90ZXNfanNvbhgBIAMoCzIoLmF4aWxlLmFjY291bnQudjEuUXVvdGVzLlF1b3Rlc0pzb25FbnRyeRoxCg9RdW90ZXNKc29uRW50cnkSCwoDa2V5GAEgASgJEg0KBXZhbHVlGAIgASgMOgI4ASKkAQoKSW5zdHJ1bWVudBIQCghleGNoYW5nZRgBIAEoCRIOCgZzeW1ib2wYAiABKAkSDAoEa2luZBgDIAEoCRIXCgptdWx0aXBsaWVyGAQgASgBSACIAQESEQoEdGljaxgFIAEoAUgBiAEBEg4KBmV4cGlyeRgGIAEoCRISCgpleHRyYV9qc29uGAcgASgMQg0KC19tdWx0aXBsaWVyQgcKBV90aWNrIkkKEkluc3RydW1lbnRzUmVxdWVzdBIUCgxzb3VyY2VfZXBvY2gYASABKAkSDwoHc3ltYm9scxgCIAMoCRIMCgRmdWxsGAMgASgIIjkKC0luc3RydW1lbnRzEioKBHJvd3MYASADKAsyHC5heGlsZS5hY2NvdW50LnYxLkluc3RydW1lbnQivQEKDUNhdGFsb2dEZW1hbmQSFAoMc291cmNlX2Vwb2NoGAEgASgJEg8KB2NoYW5uZWwYAiABKAkSDwoHZW5hYmxlZBgDIAEoCBIWCg5sYXN0X2V4ZWN1dGlvbhgEIAEoCRIPCgdzeW1ib2xzGAUgAygJEhUKDXJlcXVpcmVfc3BlY3MYBiABKAgSEgoKY2FjaGVfb25seRgHIAEoCBIUCgd0aW1lb3V0GAggASgBSACIAQFCCgoIX3RpbWVvdXQi4wEKDENhdGFsb2dSZXBseRI2CgRyb3dzGAEgAygLMiguYXhpbGUuYWNjb3VudC52MS5DYXRhbG9nUmVwbHkuUm93c0VudHJ5EhcKD3dhaXRlZF9mb3JfZmlsbBgCIAEoCBINCgVlcnJvchgDIAEoCRITCgtyZWFzb25fY29kZRgEIAEoCRITCgtjYXVzZXNfanNvbhgFIAEoDBpJCglSb3dzRW50cnkSCwoDa2V5GAEgASgJEisKBXZhbHVlGAIgASgLMhwuYXhpbGUuYWNjb3VudC52MS5JbnN0cnVtZW50OgI4ASLmAQoMUmVwbGF5U3RhdHVzEg8KB2Rlc2lyZWQYASABKAgSDQoFc3RhdGUYAiABKAkSFgoOY29uZmlnX3ZlcnNpb24YAyABKAMSHgoRZWZmZWN0aXZlX3ZlcnNpb24YBCABKANIAIgBARIZCgxyZWNvcmRpbmdfaWQYBSABKAlIAYgBARISCgVlcnJvchgGIAEoCUgCiAEBEhMKBnJlYXNvbhgHIAEoCUgDiAEBQhQKEl9lZmZlY3RpdmVfdmVyc2lvbkIPCg1fcmVjb3JkaW5nX2lkQggKBl9lcnJvckIJCgdfcmVhc29uIjEKDkNvbm5lY3Rpb25TdGVwEg4KBnJ1bl9pZBgBIAEoCRIPCgdzdGVwX2lkGAIgASgJIiUKD0Nvbm5lY3Rpb25UYWJsZRISCgp0YWJsZV9qc29uGAEgASgMIqUBCgxXYXRjaFJlcXVlc3QSDgoGZXF1aXR5GAEgASgIEg4KBmFzc2V0cxgCIAEoCBIcCg9hY3Rpdml0eV9zeW1ib2wYAyABKAlIAIgBARIWCg5hY3Rpdml0eV9saW1pdBgEIAEoDRIPCgdzdW1tYXJ5GAcgASgIEg4KBm9yZGVycxgIIAEoCEISChBfYWN0aXZpdHlfc3ltYm9sSgQIBRAGSgQIBhAHIiQKDUNvbW1hbmRSZXN1bHQSEwoLcmVzdWx0X2pzb24YASABKAwimgEKCFByb2dyZXNzEhkKDGV4ZWN1dGlvbl9pZBgBIAEoCUgAiAEBEg0KBXBoYXNlGAIgASgJEhIKCmNoYW5nZWRfYXQYAyABKAkSFQoNc2FtcGxlZF9hdF9tcxgEIAEoAxIOCgZzdGF0dXMYBSABKAkSDAoEa2luZBgGIAEoCUIPCg1fZXhlY3V0aW9uX2lkSgQIBxAISgQICBAJIooBCgtPcmRlclVwZGF0ZRIVCg1zYW1wbGVkX2F0X21zGAEgASgDEhIKCmdlbmVyYXRpb24YAiABKAQSDwoHdmVyc2lvbhgDIAEoBBIqCghzbmFwc2hvdBgEIAEoCzIYLmF4aWxlLmFjY291bnQudjEuT3JkZXJzEhMKC3VuYXZhaWxhYmxlGAUgASgIIk0KBkVxdWl0eRIVCg1zYW1wbGVkX2F0X21zGAEgASgDEhoKDWVzdGltYXRlX2pzb24YAiABKAxIAIgBAUIQCg5fZXN0aW1hdGVfanNvbiJKCgVRdW90YRIVCg1zYW1wbGVkX2F0X21zGAEgASgDEhkKDGNvbnRyb2xfanNvbhgCIAEoDEgAiAEBQg8KDV9jb250cm9sX2pzb24iigQKDUFjY291bnRVcGRhdGUSEgoKYWNjb3VudF9pZBgOIAEoAxIUCgxzdWJzY3JpcHRpb24YDyABKAkSGQoRd2F0Y2hfdW5hdmFpbGFibGUYECABKAgSEwoLaW5zdGFuY2VfaWQYASABKAkSEAoIcmV2aXNpb24YAiABKAQSDQoFcmVzZXQYAyABKAgSMAoKY29ubmVjdGlvbhgEIAEoCzIcLmF4aWxlLmFjY291bnQudjEuQ29ubmVjdGlvbhItCglleGVjdXRpb24YBSABKAsyGi5heGlsZS5hY2NvdW50LnYxLlByb2dyZXNzEi0KBm9yZGVycxgGIAEoCzIdLmF4aWxlLmFjY291bnQudjEuT3JkZXJVcGRhdGUSKAoGZXF1aXR5GAcgASgLMhguYXhpbGUuYWNjb3VudC52MS5FcXVpdHkSJgoFcXVvdGEYCCABKAsyFy5heGlsZS5hY2NvdW50LnYxLlF1b3RhEhgKC2Fzc2V0c19qc29uGAkgASgMSACIAQESGgoNYWN0aXZpdHlfanNvbhgKIAEoDEgBiAEBEiAKE2N1cnJlbnRfb3JkZXJzX2pzb24YCyABKAxIAogBAUIOCgxfYXNzZXRzX2pzb25CEAoOX2FjdGl2aXR5X2pzb25CFgoUX2N1cnJlbnRfb3JkZXJzX2pzb25KBAgMEA1KBAgNEA4iaAoIUXVvdGFBY2sSEgoKYWNjb3VudF9pZBgBIAEoAxITCgtpbnN0YW5jZV9pZBgCIAEoCRISCgpzZXNzaW9uX2lkGAMgASgJEg0KBWVwb2NoGAQgASgJEhAKCHNlcXVlbmNlGAUgASgEIqUCCgpRdW90YURlbHRhEhIKCmFjY291bnRfaWQYASABKAMSFAoMZXhlY3V0aW9uX2lkGAIgASgJEhQKDGNvbnRleHRfa2luZBgDIAEoCRIOCgZzb3VyY2UYBCABKAkSFAoMY29udHJvbF9kYXRlGAUgASgJEhMKC2J1Y2tldF90eXBlGAYgASgJEhQKDGJ1Y2tldF9zdGFydBgHIAEoCRISCgpzY29wZV90eXBlGAggASgJEhMKBnN5bWJvbBgJIAEoCUgAiAEBEhEKCW9wZXJhdGlvbhgKIAEoCRITCgtkZWx0YV9jb3VudBgLIAEoAxIXCg9sYXN0X2FsbG93ZWRfbXMYDCABKAMSEQoJZGVsdGFfdWlkGA0gASgJQgkKB19zeW1ib2wicwoMUXVvdGFTZXNzaW9uEhQKDGV4ZWN1dGlvbl9pZBgBIAEoCRIUCgxjb250ZXh0X2tpbmQYAiABKAkSDgoGc291cmNlGAMgASgJEhAKCHRpbWV6b25lGAQgASgJEhUKDXN0YXJ0ZWRfYXRfbXMYBSABKAMi1gIKDFF1b3RhTWVzc2FnZRIsCghpZGVudGl0eRgBIAEoCzIaLmF4aWxlLmFjY291bnQudjEuUXVvdGFBY2sSLAoGZGVsdGFzGAIgAygLMhwuYXhpbGUuYWNjb3VudC52MS5RdW90YURlbHRhEkAKCWNvbW1pdHRlZBgDIAMoCzItLmF4aWxlLmFjY291bnQudjEuUXVvdGFNZXNzYWdlLkNvbW1pdHRlZEVudHJ5Eh8KEndhcm5pbmdfZXZlbnRfanNvbhgEIAEoDEgAiAEBEi4KBm9wZW5lZBgFIAEoCzIeLmF4aWxlLmFjY291bnQudjEuUXVvdGFTZXNzaW9uEg4KBmNsb3NlZBgGIAEoCBowCg5Db21taXR0ZWRFbnRyeRILCgNrZXkYASABKAkSDQoFdmFsdWUYAiABKAM6AjgBQhUKE193YXJuaW5nX2V2ZW50X2pzb24iZwoMRmxlZXRSZXF1ZXN0EhcKD2VxdWl0eV9hY2NvdW50cxgBIAMoAxIWCg5vcmRlcl9hY2NvdW50cxgCIAMoAxIUCgxzdWJzY3JpcHRpb24YAyABKAkSEAoIYWNjb3VudHMYBCADKAMqYQoERmFjdBIUChBGQUNUX1VOU1BFQ0lGSUVEEAASCgoGQVNTRVRTEAESDwoLT1BFTl9PUkRFUlMQAhIKCgZPUkRFUlMQAxIKCgZUUkFERVMQBBIOCgpDQVNIX0ZMT1dTEAUy0BAKDkFjY291bnRTZXJ2aWNlEj8KCElkZW50aWZ5EhcuYXhpbGUuYWNjb3VudC52MS5FbXB0eRoaLmF4aWxlLmFjY291bnQudjEuSWRlbnRpdHkSTwoHQ29ubmVjdBIgLmF4aWxlLmFjY291bnQudjEuQ29ubmVjdFJlcXVlc3QaHC5heGlsZS5hY2NvdW50LnYxLkNvbm5lY3Rpb24iBMjzGAESSQoKRGlzY29ubmVjdBIXLmF4aWxlLmFjY291bnQudjEuRW1wdHkaHC5heGlsZS5hY2NvdW50LnYxLkNvbm5lY3Rpb24iBMjzGAESPAoIU2h1dGRvd24SFy5heGlsZS5hY2NvdW50LnYxLkVtcHR5GhcuYXhpbGUuYWNjb3VudC52MS5FbXB0eRJQCgdFeGVjdXRlEiAuYXhpbGUuYWNjb3VudC52MS5FeGVjdXRlUmVxdWVzdBojLmF4aWxlLmFjY291bnQudjEuRXhlY3V0aW9uQWNjZXB0ZWQSUwoMR2V0RXhlY3V0aW9uEiAuYXhpbGUuYWNjb3VudC52MS5FeGVjdXRpb25RdWVyeRohLmF4aWxlLmFjY291bnQudjEuRXhlY3V0aW9uU3RhdHVzEk4KCVRlcm1pbmF0ZRIiLmF4aWxlLmFjY291bnQudjEuVGVybWluYXRlUmVxdWVzdBodLmF4aWxlLmFjY291bnQudjEuVGVybWluYXRpb24SPgoJR2V0QXNzZXRzEhcuYXhpbGUuYWNjb3VudC52MS5FbXB0eRoYLmF4aWxlLmFjY291bnQudjEuQXNzZXRzElgKEkdldEluY29tZVN0YXRlbWVudBIfLmF4aWxlLmFjY291bnQudjEuU3RhdGVtZW50RGF0ZRohLmF4aWxlLmFjY291bnQudjEuSW5jb21lU3RhdGVtZW50EkQKD0dldFJlcGFpclRyYWRlcxIXLmF4aWxlLmFjY291bnQudjEuRW1wdHkaGC5heGlsZS5hY2NvdW50LnYxLlRyYWRlcxJVChJDYWxjdWxhdGVQb3J0Zm9saW8SIi5heGlsZS5hY2NvdW50LnYxLlBvcnRmb2xpb1JlcXVlc3QaGy5heGlsZS5hY2NvdW50LnYxLlBvcnRmb2xpbxJVCg5HZXRJbnN0cnVtZW50cxIkLmF4aWxlLmFjY291bnQudjEuSW5zdHJ1bWVudHNSZXF1ZXN0Gh0uYXhpbGUuYWNjb3VudC52MS5JbnN0cnVtZW50cxJTCgxTaGFyZUNhdGFsb2cSHi5heGlsZS5hY2NvdW50LnYxLkNhdGFsb2dSZXBseRofLmF4aWxlLmFjY291bnQudjEuQ2F0YWxvZ0RlbWFuZCgBMAESSQoOR2V0TWFyZ2luUmF0ZXMSGC5heGlsZS5hY2NvdW50LnYxLlN5bWJvbBoXLmF4aWxlLmFjY291bnQudjEuUmF0ZXMiBMjzGAESQwoOR2V0U2lnbmFsUmF0ZXMSGC5heGlsZS5hY2NvdW50LnYxLlN5bWJvbBoXLmF4aWxlLmFjY291bnQudjEuUmF0ZXMSTQoSR2V0Q29tbWlzc2lvblJhdGVzEhguYXhpbGUuYWNjb3VudC52MS5TeW1ib2waFy5heGlsZS5hY2NvdW50LnYxLlJhdGVzIgTI8xgBElIKEUdldFNldHRsZW1lbnRJbmZvEh8uYXhpbGUuYWNjb3VudC52MS5TdGF0ZW1lbnREYXRlGhwuYXhpbGUuYWNjb3VudC52MS5TZXR0bGVtZW50EkkKEkdldFZhbHVhdGlvblF1b3RlcxIZLmF4aWxlLmFjY291bnQudjEuU3ltYm9scxoYLmF4aWxlLmFjY291bnQudjEuUXVvdGVzElEKFUdldFByb2R1Y3RJbnN0cnVtZW50cxIZLmF4aWxlLmFjY291bnQudjEuU3ltYm9scxodLmF4aWxlLmFjY291bnQudjEuSW5zdHJ1bWVudHMSSgoPQ29uZmlndXJlUmVwbGF5EhcuYXhpbGUuYWNjb3VudC52MS5FbXB0eRoeLmF4aWxlLmFjY291bnQudjEuUmVwbGF5U3RhdHVzEkoKD0dldFJlcGxheVN0YXR1cxIXLmF4aWxlLmFjY291bnQudjEuRW1wdHkaHi5heGlsZS5hY2NvdW50LnYxLlJlcGxheVN0YXR1cxI8CghHZXRRdW90YRIXLmF4aWxlLmFjY291bnQudjEuRW1wdHkaFy5heGlsZS5hY2NvdW50LnYxLlF1b3RhEk0KC01pcnJvclF1b3RhEhouYXhpbGUuYWNjb3VudC52MS5RdW90YUFjaxoeLmF4aWxlLmFjY291bnQudjEuUXVvdGFNZXNzYWdlKAEwARJfChJHZXRDb25uZWN0aW9uVGFibGUSIC5heGlsZS5hY2NvdW50LnYxLkNvbm5lY3Rpb25TdGVwGiEuYXhpbGUuYWNjb3VudC52MS5Db25uZWN0aW9uVGFibGUiBMjzGAESUAoFV2F0Y2gSHi5heGlsZS5hY2NvdW50LnYxLldhdGNoUmVxdWVzdBofLmF4aWxlLmFjY291bnQudjEuQWNjb3VudFVwZGF0ZSIEyPMYATABEkkKBFN5bmMSHS5heGlsZS5hY2NvdW50LnYxLlN5bmNSZXF1ZXN0GhwuYXhpbGUuYWNjb3VudC52MS5TeW5jUmVzdWx0IgTI8xgBElUKC0NhbmNlbE9yZGVyEh8uYXhpbGUuYWNjb3VudC52MS5DYW5jZWxSZXF1ZXN0Gh8uYXhpbGUuYWNjb3VudC52MS5Db21tYW5kUmVzdWx0IgTI8xgBMp0BCgxGbGVldFNlcnZpY2USSgoFV2F0Y2gSHi5heGlsZS5hY2NvdW50LnYxLkZsZWV0UmVxdWVzdBofLmF4aWxlLmFjY291bnQudjEuQWNjb3VudFVwZGF0ZTABEkEKBlNlbGVjdBIeLmF4aWxlLmFjY291bnQudjEuRmxlZXRSZXF1ZXN0GhcuYXhpbGUuYWNjb3VudC52MS5FbXB0eTo7CghncnBjX3dlYhIeLmdvb2dsZS5wcm90b2J1Zi5NZXRob2RPcHRpb25zGLmOAyABKAhSB2dycGNXZWJiBnByb3RvMw", [file_google_protobuf_descriptor]);
+  fileDesc("Cg1hY2NvdW50LnByb3RvEhBheGlsZS5hY2NvdW50LnYxIgcKBUVtcHR5IngKCElkZW50aXR5EhAKCHByb3RvY29sGAEgASgNEhIKCmFjY291bnRfaWQYAiABKAMSEwoLaW5zdGFuY2VfaWQYAyABKAkSEgoKY29uZmlnX2tleRgEIAEoCRIdChVtYW51YWxseV9kaXNjb25uZWN0ZWQYBSABKAgiVgoOQ29ubmVjdFJlcXVlc3QSDQoFZm9yY2UYASABKAgSHAoUZXhwZWN0ZWRfdHJhZGluZ19kYXkYAiABKAkSFwoPY29ubmVjdF9hY2NvdW50GAMgASgIIpgCCgpDb25uZWN0aW9uEhMKC3RyYWRpbmdfZGF5GAIgASgJEg0KBXJlYWR5GAMgASgIEh0KFW1hbnVhbGx5X2Rpc2Nvbm5lY3RlZBgEIAEoCBIcChRuZWVkc19yZWNvbmNpbGlhdGlvbhgFIAEoCBIQCghzZXF1ZW5jZRgGIAEoBBIVCg1zYW1wbGVkX2F0X21zGAggASgDEjQKB3RyYWRpbmcYCyABKAsyIy5heGlsZS5hY2NvdW50LnYxLlRyYWRpbmdDb25uZWN0aW9uEjIKBm1hcmtldBgMIAEoCzIiLmF4aWxlLmFjY291bnQudjEuTWFya2V0Q29ubmVjdGlvbkoECAEQAkoECAcQCEoECAkQCkoECAoQCyKHAQoRVHJhZGluZ0Nvbm5lY3Rpb24SDgoGc3RhdHVzGAEgASgJEjQKB3Nlc3Npb24YAiABKAsyIy5heGlsZS5hY2NvdW50LnYxLkNvbm5lY3Rpb25TZXNzaW9uEhoKDXByb2dyZXNzX2pzb24YAyABKAxIAIgBAUIQCg5fcHJvZ3Jlc3NfanNvbiI5ChBNYXJrZXRDb25uZWN0aW9uEg4KBnN0YXR1cxgBIAEoCRIVCg1zYW1wbGVkX2F0X21zGAIgASgDIuQBChFDb25uZWN0aW9uU2Vzc2lvbhIOCgZzdGF0dXMYASABKAkSEwoLb2JzZXJ2ZWRfYXQYAiABKAkSFAoHbWVzc2FnZRgDIAEoCUgAiAEBEhIKBWxhYmVsGAQgASgJSAGIAQESDAoEa2luZBgFIAEoCRIXCgplcnJvcl9qc29uGAYgASgMSAKIAQESHgoRcHJlc2VudGF0aW9uX2pzb24YByABKAxIA4gBAUIKCghfbWVzc2FnZUIICgZfbGFiZWxCDQoLX2Vycm9yX2pzb25CFAoSX3ByZXNlbnRhdGlvbl9qc29uIo4CCg5FeGVjdXRlUmVxdWVzdBIWCg50cmlnZ2VyX3NvdXJjZRgCIAEoCRIfChJzdXBwbGVtZW50X3N0ZXBfaWQYAyABKAlIAIgBARIUCgxzZXNzaW9uX2pzb24YBCABKAwSMwoEa2luZBgHIAEoDjIlLmF4aWxlLmFjY291bnQudjEuRXhlY3V0ZVJlcXVlc3QuS2luZBISCgpjb21tYW5kX2lkGAggASgJIjsKBEtpbmQSDwoLVU5TUEVDSUZJRUQQABINCglSRUJBTEFOQ0UQARITCg9DTEVBUl9QT1NJVElPTlMQAkIVChNfc3VwcGxlbWVudF9zdGVwX2lkSgQIARACSgQIBRAGSgQIBhAHIi8KEUV4ZWN1dGlvbkFjY2VwdGVkEhQKDGV4ZWN1dGlvbl9pZBgBIAEoCUoECAIQAyImCg5FeGVjdXRpb25RdWVyeRIUCgxleGVjdXRpb25faWQYASABKAkiRQoPRXhlY3V0aW9uU3RhdHVzEhQKDGV4ZWN1dGlvbl9pZBgBIAEoCRIOCgZzdGF0dXMYAiABKAkSDAoEa2luZBgDIAEoCSK/AQoQVGVybWluYXRlUmVxdWVzdBI1CgRtb2RlGAEgASgOMicuYXhpbGUuYWNjb3VudC52MS5UZXJtaW5hdGVSZXF1ZXN0Lk1vZGUSEwoGcmVhc29uGAIgASgJSACIAQESGQoMZXhlY3V0aW9uX2lkGAMgASgJSAGIAQEiKAoETW9kZRIMCghHUkFDRUZVTBAAEhIKDkNBTkNFTF9QRU5ESU5HEAFCCQoHX3JlYXNvbkIPCg1fZXhlY3V0aW9uX2lkIngKC1Rlcm1pbmF0aW9uEhkKDGV4ZWN1dGlvbl9pZBgBIAEoCUgAiAEBEhMKBnN0YXR1cxgCIAEoCUgBiAEBEh0KFXN1cHBsZW1lbnRzX2NhbmNlbGxlZBgDIAEoCEIPCg1fZXhlY3V0aW9uX2lkQgkKB19zdGF0dXMiIwoGQXNzZXRzEhMKC2Fzc2V0c19qc29uGAcgASgMSgQIARAHIhwKDVN0YXRlbWVudERhdGUSCwoDZGF5GAEgASgJIpYBCgZJbmNvbWUSEwoLZXh0ZXJuYWxfaWQYASABKAkSDAoEa2luZBgCIAEoCRIQCghjYXRlZ29yeRgDIAEoCRIOCgZhbW91bnQYBCABKAESEAoIY3VycmVuY3kYBSABKAkSEwoLb2NjdXJyZWRfYXQYBiABKAkSDgoGc3ltYm9sGAcgASgJEhAKCHRyYWRlX2lkGAggASgJIjkKD0luY29tZVN0YXRlbWVudBImCgRyb3dzGAEgAygLMhguYXhpbGUuYWNjb3VudC52MS5JbmNvbWUiLAoIT3JkZXJLZXkSDgoGc3ltYm9sGAEgASgJEhAKCG9yZGVyX2lkGAIgASgJItABCgZPcmRlcnMSEwoLaW5zdGFuY2VfaWQYASABKAkSEgoKZ2VuZXJhdGlvbhgCIAEoBBIPCgd2ZXJzaW9uGAMgASgEEhAKCGNvbXBsZXRlGAQgASgIEhIKBWVycm9yGAUgASgJSACIAQESEgoKc2FtcGxlZF9hdBgGIAEoCRITCgthY3RpdmVfanNvbhgHIAMoDBIVCg1yZXNvbHZlZF9qc29uGAggAygMEhwKFGNhbmNlbF9mYWlsdXJlc19qc29uGAkgAygMQggKBl9lcnJvciJjCg1DYW5jZWxSZXF1ZXN0EikKBW9yZGVyGAEgASgLMhouYXhpbGUuYWNjb3VudC52MS5PcmRlcktleRITCgtpbnN0YW5jZV9pZBgCIAEoCRISCgpjb21tYW5kX2lkGAMgASgJIkQKC1N5bmNSZXF1ZXN0EiUKBWZhY3RzGAEgAygOMhYuYXhpbGUuYWNjb3VudC52MS5GYWN0Eg4KBnN5bWJvbBgCIAEoCSI0CgpTeW5jUmVzdWx0Eg4KBmVycm9ycxgBIAMoCRIWCg5jYXNoX2Zsb3dfc3luYxgCIAEoCSIkCg1IaXN0b3J5T3JkZXJzEhMKC29yZGVyc19qc29uGAEgAygMIisKEFNpZ25hbFBhcmFtZXRlcnMSFwoPcGFyYW1ldGVyc19qc29uGAEgASgMIh0KBlRyYWRlcxITCgt0cmFkZXNfanNvbhgBIAMoDCLZAQoQUG9ydGZvbGlvUmVxdWVzdBIUCgxwb3J0Zm9saW9faWQYASABKAMSGgoNbG9uZ19sZXZlcmFnZRgCIAEoAUgAiAEBEhsKDnNob3J0X2xldmVyYWdlGAMgASgBSAGIAQESDQoFdHJpYWwYBCABKAgSFgoOY2FwdHVyZV9vdXRwdXQYBSABKAgSGQoMZHJhZnRfc291cmNlGAYgASgJSAKIAQFCEAoOX2xvbmdfbGV2ZXJhZ2VCEQoPX3Nob3J0X2xldmVyYWdlQg8KDV9kcmFmdF9zb3VyY2Ui4QIKCVBvcnRmb2xpbxIMCgRtb2RlGAEgASgJEjkKB3RhcmdldHMYAiADKAsyKC5heGlsZS5hY2NvdW50LnYxLlBvcnRmb2xpby5UYXJnZXRzRW50cnkSFgoOY2xvc2VkX3N5bWJvbHMYAyADKAkSHQoVcmVmZXJlbmNlX3F1b3Rlc19qc29uGAQgASgMEjcKBm91dHB1dBgFIAMoCzInLmF4aWxlLmFjY291bnQudjEuUG9ydGZvbGlvLk91dHB1dEVudHJ5EiIKFXZhbGlkYXRpb25fZXJyb3JfanNvbhgGIAEoDEgAiAEBGi4KDFRhcmdldHNFbnRyeRILCgNrZXkYASABKAkSDQoFdmFsdWUYAiABKAE6AjgBGi0KC091dHB1dEVudHJ5EgsKA2tleRgBIAEoCRINCgV2YWx1ZRgCIAEoCToCOAFCGAoWX3ZhbGlkYXRpb25fZXJyb3JfanNvbiIYCgZTeW1ib2wSDgoGc3ltYm9sGAEgASgJIhoKB1N5bWJvbHMSDwoHc3ltYm9scxgBIAMoCSIbCgVSYXRlcxISCgpyYXRlc19qc29uGAEgASgMIiQKClNldHRsZW1lbnQSFgoOc3RhdGVtZW50X2pzb24YASABKAwiegoGUXVvdGVzEj0KC3F1b3Rlc19qc29uGAEgAygLMiguYXhpbGUuYWNjb3VudC52MS5RdW90ZXMuUXVvdGVzSnNvbkVudHJ5GjEKD1F1b3Rlc0pzb25FbnRyeRILCgNrZXkYASABKAkSDQoFdmFsdWUYAiABKAw6AjgBIqQBCgpJbnN0cnVtZW50EhAKCGV4Y2hhbmdlGAEgASgJEg4KBnN5bWJvbBgCIAEoCRIMCgRraW5kGAMgASgJEhcKCm11bHRpcGxpZXIYBCABKAFIAIgBARIRCgR0aWNrGAUgASgBSAGIAQESDgoGZXhwaXJ5GAYgASgJEhIKCmV4dHJhX2pzb24YByABKAxCDQoLX211bHRpcGxpZXJCBwoFX3RpY2siSQoSSW5zdHJ1bWVudHNSZXF1ZXN0EhQKDHNvdXJjZV9lcG9jaBgBIAEoCRIPCgdzeW1ib2xzGAIgAygJEgwKBGZ1bGwYAyABKAgiOQoLSW5zdHJ1bWVudHMSKgoEcm93cxgBIAMoCzIcLmF4aWxlLmFjY291bnQudjEuSW5zdHJ1bWVudCK9AQoNQ2F0YWxvZ0RlbWFuZBIUCgxzb3VyY2VfZXBvY2gYASABKAkSDwoHY2hhbm5lbBgCIAEoCRIPCgdlbmFibGVkGAMgASgIEhYKDmxhc3RfZXhlY3V0aW9uGAQgASgJEg8KB3N5bWJvbHMYBSADKAkSFQoNcmVxdWlyZV9zcGVjcxgGIAEoCBISCgpjYWNoZV9vbmx5GAcgASgIEhQKB3RpbWVvdXQYCCABKAFIAIgBAUIKCghfdGltZW91dCLjAQoMQ2F0YWxvZ1JlcGx5EjYKBHJvd3MYASADKAsyKC5heGlsZS5hY2NvdW50LnYxLkNhdGFsb2dSZXBseS5Sb3dzRW50cnkSFwoPd2FpdGVkX2Zvcl9maWxsGAIgASgIEg0KBWVycm9yGAMgASgJEhMKC3JlYXNvbl9jb2RlGAQgASgJEhMKC2NhdXNlc19qc29uGAUgASgMGkkKCVJvd3NFbnRyeRILCgNrZXkYASABKAkSKwoFdmFsdWUYAiABKAsyHC5heGlsZS5hY2NvdW50LnYxLkluc3RydW1lbnQ6AjgBIuYBCgxSZXBsYXlTdGF0dXMSDwoHZGVzaXJlZBgBIAEoCBINCgVzdGF0ZRgCIAEoCRIWCg5jb25maWdfdmVyc2lvbhgDIAEoAxIeChFlZmZlY3RpdmVfdmVyc2lvbhgEIAEoA0gAiAEBEhkKDHJlY29yZGluZ19pZBgFIAEoCUgBiAEBEhIKBWVycm9yGAYgASgJSAKIAQESEwoGcmVhc29uGAcgASgJSAOIAQFCFAoSX2VmZmVjdGl2ZV92ZXJzaW9uQg8KDV9yZWNvcmRpbmdfaWRCCAoGX2Vycm9yQgkKB19yZWFzb24iMQoOQ29ubmVjdGlvblN0ZXASDgoGcnVuX2lkGAEgASgJEg8KB3N0ZXBfaWQYAiABKAkiJQoPQ29ubmVjdGlvblRhYmxlEhIKCnRhYmxlX2pzb24YASABKAwikAEKDFdhdGNoUmVxdWVzdBIOCgZlcXVpdHkYASABKAgSDgoGYXNzZXRzGAIgASgIEhwKD2FjdGl2aXR5X3N5bWJvbBgDIAEoCUgAiAEBEhYKDmFjdGl2aXR5X2xpbWl0GAQgASgNQhIKEF9hY3Rpdml0eV9zeW1ib2xKBAgFEAZKBAgGEAdKBAgHEAhKBAgIEAkiJAoNQ29tbWFuZFJlc3VsdBITCgtyZXN1bHRfanNvbhgBIAEoDCKaAQoIUHJvZ3Jlc3MSGQoMZXhlY3V0aW9uX2lkGAEgASgJSACIAQESDQoFcGhhc2UYAiABKAkSEgoKY2hhbmdlZF9hdBgDIAEoCRIVCg1zYW1wbGVkX2F0X21zGAQgASgDEg4KBnN0YXR1cxgFIAEoCRIMCgRraW5kGAYgASgJQg8KDV9leGVjdXRpb25faWRKBAgHEAhKBAgIEAkiigEKC09yZGVyVXBkYXRlEhUKDXNhbXBsZWRfYXRfbXMYASABKAMSEgoKZ2VuZXJhdGlvbhgCIAEoBBIPCgd2ZXJzaW9uGAMgASgEEioKCHNuYXBzaG90GAQgASgLMhguYXhpbGUuYWNjb3VudC52MS5PcmRlcnMSEwoLdW5hdmFpbGFibGUYBSABKAgiTQoGRXF1aXR5EhUKDXNhbXBsZWRfYXRfbXMYASABKAMSGgoNZXN0aW1hdGVfanNvbhgCIAEoDEgAiAEBQhAKDl9lc3RpbWF0ZV9qc29uIkoKBVF1b3RhEhUKDXNhbXBsZWRfYXRfbXMYASABKAMSGQoMY29udHJvbF9qc29uGAIgASgMSACIAQFCDwoNX2NvbnRyb2xfanNvbiLlAwoNQWNjb3VudFVwZGF0ZRISCgphY2NvdW50X2lkGA4gASgDEhMKC2luc3RhbmNlX2lkGAEgASgJEhAKCHJldmlzaW9uGAIgASgEEg0KBXJlc2V0GAMgASgIEjAKCmNvbm5lY3Rpb24YBCABKAsyHC5heGlsZS5hY2NvdW50LnYxLkNvbm5lY3Rpb24SLQoJZXhlY3V0aW9uGAUgASgLMhouYXhpbGUuYWNjb3VudC52MS5Qcm9ncmVzcxItCgZvcmRlcnMYBiABKAsyHS5heGlsZS5hY2NvdW50LnYxLk9yZGVyVXBkYXRlEigKBmVxdWl0eRgHIAEoCzIYLmF4aWxlLmFjY291bnQudjEuRXF1aXR5EiYKBXF1b3RhGAggASgLMhcuYXhpbGUuYWNjb3VudC52MS5RdW90YRIYCgthc3NldHNfanNvbhgJIAEoDEgAiAEBEhoKDWFjdGl2aXR5X2pzb24YCiABKAxIAYgBARIgChNjdXJyZW50X29yZGVyc19qc29uGAsgASgMSAKIAQFCDgoMX2Fzc2V0c19qc29uQhAKDl9hY3Rpdml0eV9qc29uQhYKFF9jdXJyZW50X29yZGVyc19qc29uSgQIDxAQSgQIEBARSgQIDBANSgQIDRAOImgKCFF1b3RhQWNrEhIKCmFjY291bnRfaWQYASABKAMSEwoLaW5zdGFuY2VfaWQYAiABKAkSEgoKc2Vzc2lvbl9pZBgDIAEoCRINCgVlcG9jaBgEIAEoCRIQCghzZXF1ZW5jZRgFIAEoBCKlAgoKUXVvdGFEZWx0YRISCgphY2NvdW50X2lkGAEgASgDEhQKDGV4ZWN1dGlvbl9pZBgCIAEoCRIUCgxjb250ZXh0X2tpbmQYAyABKAkSDgoGc291cmNlGAQgASgJEhQKDGNvbnRyb2xfZGF0ZRgFIAEoCRITCgtidWNrZXRfdHlwZRgGIAEoCRIUCgxidWNrZXRfc3RhcnQYByABKAkSEgoKc2NvcGVfdHlwZRgIIAEoCRITCgZzeW1ib2wYCSABKAlIAIgBARIRCglvcGVyYXRpb24YCiABKAkSEwoLZGVsdGFfY291bnQYCyABKAMSFwoPbGFzdF9hbGxvd2VkX21zGAwgASgDEhEKCWRlbHRhX3VpZBgNIAEoCUIJCgdfc3ltYm9sInMKDFF1b3RhU2Vzc2lvbhIUCgxleGVjdXRpb25faWQYASABKAkSFAoMY29udGV4dF9raW5kGAIgASgJEg4KBnNvdXJjZRgDIAEoCRIQCgh0aW1lem9uZRgEIAEoCRIVCg1zdGFydGVkX2F0X21zGAUgASgDItYCCgxRdW90YU1lc3NhZ2USLAoIaWRlbnRpdHkYASABKAsyGi5heGlsZS5hY2NvdW50LnYxLlF1b3RhQWNrEiwKBmRlbHRhcxgCIAMoCzIcLmF4aWxlLmFjY291bnQudjEuUXVvdGFEZWx0YRJACgljb21taXR0ZWQYAyADKAsyLS5heGlsZS5hY2NvdW50LnYxLlF1b3RhTWVzc2FnZS5Db21taXR0ZWRFbnRyeRIfChJ3YXJuaW5nX2V2ZW50X2pzb24YBCABKAxIAIgBARIuCgZvcGVuZWQYBSABKAsyHi5heGlsZS5hY2NvdW50LnYxLlF1b3RhU2Vzc2lvbhIOCgZjbG9zZWQYBiABKAgaMAoOQ29tbWl0dGVkRW50cnkSCwoDa2V5GAEgASgJEg0KBXZhbHVlGAIgASgDOgI4AUIVChNfd2FybmluZ19ldmVudF9qc29uIoACCg5BY2NvdW50U3VtbWFyeRISCgphY2NvdW50X2lkGAEgASgDEhMKC2luc3RhbmNlX2lkGAIgASgJEhAKCHJldmlzaW9uGAMgASgEEg0KBXJlc2V0GAQgASgIEjAKCmNvbm5lY3Rpb24YBSABKAsyHC5heGlsZS5hY2NvdW50LnYxLkNvbm5lY3Rpb24SLQoJZXhlY3V0aW9uGAYgASgLMhouYXhpbGUuYWNjb3VudC52MS5Qcm9ncmVzcxIYCgtvcGVuX29yZGVycxgHIAEoDUgAiAEBEhkKEXdhdGNoX3VuYXZhaWxhYmxlGAggASgIQg4KDF9vcGVuX29yZGVycyJhCgxFcXVpdHlTYW1wbGUSEgoKYWNjb3VudF9pZBgBIAEoAxITCgtpbnN0YW5jZV9pZBgCIAEoCRIoCgZlcXVpdHkYAyABKAsyGC5heGlsZS5hY2NvdW50LnYxLkVxdWl0eSIdCg5FcXVpdHlBY2NvdW50cxILCgNpZHMYASADKAMqYQoERmFjdBIUChBGQUNUX1VOU1BFQ0lGSUVEEAASCgoGQVNTRVRTEAESDwoLT1BFTl9PUkRFUlMQAhIKCgZPUkRFUlMQAxIKCgZUUkFERVMQBBIOCgpDQVNIX0ZMT1dTEAUymBMKDkFjY291bnRTZXJ2aWNlEj8KCElkZW50aWZ5EhcuYXhpbGUuYWNjb3VudC52MS5FbXB0eRoaLmF4aWxlLmFjY291bnQudjEuSWRlbnRpdHkSTwoHQ29ubmVjdBIgLmF4aWxlLmFjY291bnQudjEuQ29ubmVjdFJlcXVlc3QaHC5heGlsZS5hY2NvdW50LnYxLkNvbm5lY3Rpb24iBMjzGAESSQoKRGlzY29ubmVjdBIXLmF4aWxlLmFjY291bnQudjEuRW1wdHkaHC5heGlsZS5hY2NvdW50LnYxLkNvbm5lY3Rpb24iBMjzGAESPAoIU2h1dGRvd24SFy5heGlsZS5hY2NvdW50LnYxLkVtcHR5GhcuYXhpbGUuYWNjb3VudC52MS5FbXB0eRJQCgdFeGVjdXRlEiAuYXhpbGUuYWNjb3VudC52MS5FeGVjdXRlUmVxdWVzdBojLmF4aWxlLmFjY291bnQudjEuRXhlY3V0aW9uQWNjZXB0ZWQSUwoMR2V0RXhlY3V0aW9uEiAuYXhpbGUuYWNjb3VudC52MS5FeGVjdXRpb25RdWVyeRohLmF4aWxlLmFjY291bnQudjEuRXhlY3V0aW9uU3RhdHVzEk4KCVRlcm1pbmF0ZRIiLmF4aWxlLmFjY291bnQudjEuVGVybWluYXRlUmVxdWVzdBodLmF4aWxlLmFjY291bnQudjEuVGVybWluYXRpb24SPgoJR2V0QXNzZXRzEhcuYXhpbGUuYWNjb3VudC52MS5FbXB0eRoYLmF4aWxlLmFjY291bnQudjEuQXNzZXRzElgKEkdldEluY29tZVN0YXRlbWVudBIfLmF4aWxlLmFjY291bnQudjEuU3RhdGVtZW50RGF0ZRohLmF4aWxlLmFjY291bnQudjEuSW5jb21lU3RhdGVtZW50Ek0KEEdldEhpc3RvcnlUcmFkZXMSHy5heGlsZS5hY2NvdW50LnYxLkhpc3RvcnlPcmRlcnMaGC5heGlsZS5hY2NvdW50LnYxLlRyYWRlcxJUChNHZXRTaWduYWxQYXJhbWV0ZXJzEhkuYXhpbGUuYWNjb3VudC52MS5TeW1ib2xzGiIuYXhpbGUuYWNjb3VudC52MS5TaWduYWxQYXJhbWV0ZXJzEkQKD0dldFJlcGFpclRyYWRlcxIXLmF4aWxlLmFjY291bnQudjEuRW1wdHkaGC5heGlsZS5hY2NvdW50LnYxLlRyYWRlcxJVChJDYWxjdWxhdGVQb3J0Zm9saW8SIi5heGlsZS5hY2NvdW50LnYxLlBvcnRmb2xpb1JlcXVlc3QaGy5heGlsZS5hY2NvdW50LnYxLlBvcnRmb2xpbxJVCg5HZXRJbnN0cnVtZW50cxIkLmF4aWxlLmFjY291bnQudjEuSW5zdHJ1bWVudHNSZXF1ZXN0Gh0uYXhpbGUuYWNjb3VudC52MS5JbnN0cnVtZW50cxJTCgxTaGFyZUNhdGFsb2cSHi5heGlsZS5hY2NvdW50LnYxLkNhdGFsb2dSZXBseRofLmF4aWxlLmFjY291bnQudjEuQ2F0YWxvZ0RlbWFuZCgBMAESSQoOR2V0TWFyZ2luUmF0ZXMSGC5heGlsZS5hY2NvdW50LnYxLlN5bWJvbBoXLmF4aWxlLmFjY291bnQudjEuUmF0ZXMiBMjzGAESQwoOR2V0U2lnbmFsUmF0ZXMSGC5heGlsZS5hY2NvdW50LnYxLlN5bWJvbBoXLmF4aWxlLmFjY291bnQudjEuUmF0ZXMSTQoSR2V0Q29tbWlzc2lvblJhdGVzEhguYXhpbGUuYWNjb3VudC52MS5TeW1ib2waFy5heGlsZS5hY2NvdW50LnYxLlJhdGVzIgTI8xgBElIKEUdldFNldHRsZW1lbnRJbmZvEh8uYXhpbGUuYWNjb3VudC52MS5TdGF0ZW1lbnREYXRlGhwuYXhpbGUuYWNjb3VudC52MS5TZXR0bGVtZW50EkkKEkdldFZhbHVhdGlvblF1b3RlcxIZLmF4aWxlLmFjY291bnQudjEuU3ltYm9scxoYLmF4aWxlLmFjY291bnQudjEuUXVvdGVzElEKFUdldFByb2R1Y3RJbnN0cnVtZW50cxIZLmF4aWxlLmFjY291bnQudjEuU3ltYm9scxodLmF4aWxlLmFjY291bnQudjEuSW5zdHJ1bWVudHMSSgoPQ29uZmlndXJlUmVwbGF5EhcuYXhpbGUuYWNjb3VudC52MS5FbXB0eRoeLmF4aWxlLmFjY291bnQudjEuUmVwbGF5U3RhdHVzEkoKD0dldFJlcGxheVN0YXR1cxIXLmF4aWxlLmFjY291bnQudjEuRW1wdHkaHi5heGlsZS5hY2NvdW50LnYxLlJlcGxheVN0YXR1cxI8CghHZXRRdW90YRIXLmF4aWxlLmFjY291bnQudjEuRW1wdHkaFy5heGlsZS5hY2NvdW50LnYxLlF1b3RhEk0KC01pcnJvclF1b3RhEhouYXhpbGUuYWNjb3VudC52MS5RdW90YUFjaxoeLmF4aWxlLmFjY291bnQudjEuUXVvdGFNZXNzYWdlKAEwARJfChJHZXRDb25uZWN0aW9uVGFibGUSIC5heGlsZS5hY2NvdW50LnYxLkNvbm5lY3Rpb25TdGVwGiEuYXhpbGUuYWNjb3VudC52MS5Db25uZWN0aW9uVGFibGUiBMjzGAESUQoMV2F0Y2hTdW1tYXJ5EhcuYXhpbGUuYWNjb3VudC52MS5FbXB0eRogLmF4aWxlLmFjY291bnQudjEuQWNjb3VudFN1bW1hcnkiBMjzGAEwARJOCgtXYXRjaEVxdWl0eRIXLmF4aWxlLmFjY291bnQudjEuRW1wdHkaHi5heGlsZS5hY2NvdW50LnYxLkVxdWl0eVNhbXBsZSIEyPMYATABElAKBVdhdGNoEh4uYXhpbGUuYWNjb3VudC52MS5XYXRjaFJlcXVlc3QaHy5heGlsZS5hY2NvdW50LnYxLkFjY291bnRVcGRhdGUiBMjzGAEwARJJCgRTeW5jEh0uYXhpbGUuYWNjb3VudC52MS5TeW5jUmVxdWVzdBocLmF4aWxlLmFjY291bnQudjEuU3luY1Jlc3VsdCIEyPMYARJVCgtDYW5jZWxPcmRlchIfLmF4aWxlLmFjY291bnQudjEuQ2FuY2VsUmVxdWVzdBofLmF4aWxlLmFjY291bnQudjEuQ29tbWFuZFJlc3VsdCIEyPMYATKnAQoMRmxlZXRTZXJ2aWNlEkQKBVdhdGNoEhcuYXhpbGUuYWNjb3VudC52MS5FbXB0eRogLmF4aWxlLmFjY291bnQudjEuQWNjb3VudFN1bW1hcnkwARJRCgtXYXRjaEVxdWl0eRIgLmF4aWxlLmFjY291bnQudjEuRXF1aXR5QWNjb3VudHMaHi5heGlsZS5hY2NvdW50LnYxLkVxdWl0eVNhbXBsZTABOjsKCGdycGNfd2ViEh4uZ29vZ2xlLnByb3RvYnVmLk1ldGhvZE9wdGlvbnMYuY4DIAEoCFIHZ3JwY1dlYmIGcHJvdG8z", [file_google_protobuf_descriptor]);
 
 /**
  * @generated from message axile.account.v1.Empty
@@ -702,6 +702,40 @@ export const SyncResultSchema: GenMessage<SyncResult> = /*@__PURE__*/
   messageDesc(file_account, 21);
 
 /**
+ * @generated from message axile.account.v1.HistoryOrders
+ */
+export type HistoryOrders = Message<"axile.account.v1.HistoryOrders"> & {
+  /**
+   * @generated from field: repeated bytes orders_json = 1;
+   */
+  ordersJson: Uint8Array[];
+};
+
+/**
+ * Describes the message axile.account.v1.HistoryOrders.
+ * Use `create(HistoryOrdersSchema)` to create a new message.
+ */
+export const HistoryOrdersSchema: GenMessage<HistoryOrders> = /*@__PURE__*/
+  messageDesc(file_account, 22);
+
+/**
+ * @generated from message axile.account.v1.SignalParameters
+ */
+export type SignalParameters = Message<"axile.account.v1.SignalParameters"> & {
+  /**
+   * @generated from field: bytes parameters_json = 1;
+   */
+  parametersJson: Uint8Array;
+};
+
+/**
+ * Describes the message axile.account.v1.SignalParameters.
+ * Use `create(SignalParametersSchema)` to create a new message.
+ */
+export const SignalParametersSchema: GenMessage<SignalParameters> = /*@__PURE__*/
+  messageDesc(file_account, 23);
+
+/**
  * @generated from message axile.account.v1.Trades
  */
 export type Trades = Message<"axile.account.v1.Trades"> & {
@@ -716,7 +750,7 @@ export type Trades = Message<"axile.account.v1.Trades"> & {
  * Use `create(TradesSchema)` to create a new message.
  */
 export const TradesSchema: GenMessage<Trades> = /*@__PURE__*/
-  messageDesc(file_account, 22);
+  messageDesc(file_account, 24);
 
 /**
  * @generated from message axile.account.v1.PortfolioRequest
@@ -758,7 +792,7 @@ export type PortfolioRequest = Message<"axile.account.v1.PortfolioRequest"> & {
  * Use `create(PortfolioRequestSchema)` to create a new message.
  */
 export const PortfolioRequestSchema: GenMessage<PortfolioRequest> = /*@__PURE__*/
-  messageDesc(file_account, 23);
+  messageDesc(file_account, 25);
 
 /**
  * @generated from message axile.account.v1.Portfolio
@@ -800,7 +834,7 @@ export type Portfolio = Message<"axile.account.v1.Portfolio"> & {
  * Use `create(PortfolioSchema)` to create a new message.
  */
 export const PortfolioSchema: GenMessage<Portfolio> = /*@__PURE__*/
-  messageDesc(file_account, 24);
+  messageDesc(file_account, 26);
 
 /**
  * @generated from message axile.account.v1.Symbol
@@ -817,7 +851,7 @@ export type Symbol = Message<"axile.account.v1.Symbol"> & {
  * Use `create(SymbolSchema)` to create a new message.
  */
 export const SymbolSchema: GenMessage<Symbol> = /*@__PURE__*/
-  messageDesc(file_account, 25);
+  messageDesc(file_account, 27);
 
 /**
  * @generated from message axile.account.v1.Symbols
@@ -834,7 +868,7 @@ export type Symbols = Message<"axile.account.v1.Symbols"> & {
  * Use `create(SymbolsSchema)` to create a new message.
  */
 export const SymbolsSchema: GenMessage<Symbols> = /*@__PURE__*/
-  messageDesc(file_account, 26);
+  messageDesc(file_account, 28);
 
 /**
  * @generated from message axile.account.v1.Rates
@@ -851,7 +885,7 @@ export type Rates = Message<"axile.account.v1.Rates"> & {
  * Use `create(RatesSchema)` to create a new message.
  */
 export const RatesSchema: GenMessage<Rates> = /*@__PURE__*/
-  messageDesc(file_account, 27);
+  messageDesc(file_account, 29);
 
 /**
  * @generated from message axile.account.v1.Settlement
@@ -868,7 +902,7 @@ export type Settlement = Message<"axile.account.v1.Settlement"> & {
  * Use `create(SettlementSchema)` to create a new message.
  */
 export const SettlementSchema: GenMessage<Settlement> = /*@__PURE__*/
-  messageDesc(file_account, 28);
+  messageDesc(file_account, 30);
 
 /**
  * @generated from message axile.account.v1.Quotes
@@ -885,7 +919,7 @@ export type Quotes = Message<"axile.account.v1.Quotes"> & {
  * Use `create(QuotesSchema)` to create a new message.
  */
 export const QuotesSchema: GenMessage<Quotes> = /*@__PURE__*/
-  messageDesc(file_account, 29);
+  messageDesc(file_account, 31);
 
 /**
  * @generated from message axile.account.v1.Instrument
@@ -932,7 +966,7 @@ export type Instrument = Message<"axile.account.v1.Instrument"> & {
  * Use `create(InstrumentSchema)` to create a new message.
  */
 export const InstrumentSchema: GenMessage<Instrument> = /*@__PURE__*/
-  messageDesc(file_account, 30);
+  messageDesc(file_account, 32);
 
 /**
  * @generated from message axile.account.v1.InstrumentsRequest
@@ -959,7 +993,7 @@ export type InstrumentsRequest = Message<"axile.account.v1.InstrumentsRequest"> 
  * Use `create(InstrumentsRequestSchema)` to create a new message.
  */
 export const InstrumentsRequestSchema: GenMessage<InstrumentsRequest> = /*@__PURE__*/
-  messageDesc(file_account, 31);
+  messageDesc(file_account, 33);
 
 /**
  * @generated from message axile.account.v1.Instruments
@@ -976,7 +1010,7 @@ export type Instruments = Message<"axile.account.v1.Instruments"> & {
  * Use `create(InstrumentsSchema)` to create a new message.
  */
 export const InstrumentsSchema: GenMessage<Instruments> = /*@__PURE__*/
-  messageDesc(file_account, 32);
+  messageDesc(file_account, 34);
 
 /**
  * One outstanding demand per stream. Native unary GetInstruments remains independent.
@@ -1030,7 +1064,7 @@ export type CatalogDemand = Message<"axile.account.v1.CatalogDemand"> & {
  * Use `create(CatalogDemandSchema)` to create a new message.
  */
 export const CatalogDemandSchema: GenMessage<CatalogDemand> = /*@__PURE__*/
-  messageDesc(file_account, 33);
+  messageDesc(file_account, 35);
 
 /**
  * @generated from message axile.account.v1.CatalogReply
@@ -1067,7 +1101,7 @@ export type CatalogReply = Message<"axile.account.v1.CatalogReply"> & {
  * Use `create(CatalogReplySchema)` to create a new message.
  */
 export const CatalogReplySchema: GenMessage<CatalogReply> = /*@__PURE__*/
-  messageDesc(file_account, 34);
+  messageDesc(file_account, 36);
 
 /**
  * @generated from message axile.account.v1.ReplayStatus
@@ -1114,7 +1148,7 @@ export type ReplayStatus = Message<"axile.account.v1.ReplayStatus"> & {
  * Use `create(ReplayStatusSchema)` to create a new message.
  */
 export const ReplayStatusSchema: GenMessage<ReplayStatus> = /*@__PURE__*/
-  messageDesc(file_account, 35);
+  messageDesc(file_account, 37);
 
 /**
  * @generated from message axile.account.v1.ConnectionStep
@@ -1136,7 +1170,7 @@ export type ConnectionStep = Message<"axile.account.v1.ConnectionStep"> & {
  * Use `create(ConnectionStepSchema)` to create a new message.
  */
 export const ConnectionStepSchema: GenMessage<ConnectionStep> = /*@__PURE__*/
-  messageDesc(file_account, 36);
+  messageDesc(file_account, 38);
 
 /**
  * @generated from message axile.account.v1.ConnectionTable
@@ -1153,7 +1187,7 @@ export type ConnectionTable = Message<"axile.account.v1.ConnectionTable"> & {
  * Use `create(ConnectionTableSchema)` to create a new message.
  */
 export const ConnectionTableSchema: GenMessage<ConnectionTable> = /*@__PURE__*/
-  messageDesc(file_account, 37);
+  messageDesc(file_account, 39);
 
 /**
  * @generated from message axile.account.v1.WatchRequest
@@ -1178,16 +1212,6 @@ export type WatchRequest = Message<"axile.account.v1.WatchRequest"> & {
    * @generated from field: uint32 activity_limit = 4;
    */
   activityLimit: number;
-
-  /**
-   * @generated from field: bool summary = 7;
-   */
-  summary: boolean;
-
-  /**
-   * @generated from field: bool orders = 8;
-   */
-  orders: boolean;
 };
 
 /**
@@ -1195,7 +1219,7 @@ export type WatchRequest = Message<"axile.account.v1.WatchRequest"> & {
  * Use `create(WatchRequestSchema)` to create a new message.
  */
 export const WatchRequestSchema: GenMessage<WatchRequest> = /*@__PURE__*/
-  messageDesc(file_account, 38);
+  messageDesc(file_account, 40);
 
 /**
  * @generated from message axile.account.v1.CommandResult
@@ -1212,7 +1236,7 @@ export type CommandResult = Message<"axile.account.v1.CommandResult"> & {
  * Use `create(CommandResultSchema)` to create a new message.
  */
 export const CommandResultSchema: GenMessage<CommandResult> = /*@__PURE__*/
-  messageDesc(file_account, 39);
+  messageDesc(file_account, 41);
 
 /**
  * @generated from message axile.account.v1.Progress
@@ -1254,7 +1278,7 @@ export type Progress = Message<"axile.account.v1.Progress"> & {
  * Use `create(ProgressSchema)` to create a new message.
  */
 export const ProgressSchema: GenMessage<Progress> = /*@__PURE__*/
-  messageDesc(file_account, 40);
+  messageDesc(file_account, 42);
 
 /**
  * @generated from message axile.account.v1.OrderUpdate
@@ -1293,7 +1317,7 @@ export type OrderUpdate = Message<"axile.account.v1.OrderUpdate"> & {
  * Use `create(OrderUpdateSchema)` to create a new message.
  */
 export const OrderUpdateSchema: GenMessage<OrderUpdate> = /*@__PURE__*/
-  messageDesc(file_account, 41);
+  messageDesc(file_account, 43);
 
 /**
  * @generated from message axile.account.v1.Equity
@@ -1315,7 +1339,7 @@ export type Equity = Message<"axile.account.v1.Equity"> & {
  * Use `create(EquitySchema)` to create a new message.
  */
 export const EquitySchema: GenMessage<Equity> = /*@__PURE__*/
-  messageDesc(file_account, 42);
+  messageDesc(file_account, 44);
 
 /**
  * @generated from message axile.account.v1.Quota
@@ -1337,7 +1361,7 @@ export type Quota = Message<"axile.account.v1.Quota"> & {
  * Use `create(QuotaSchema)` to create a new message.
  */
 export const QuotaSchema: GenMessage<Quota> = /*@__PURE__*/
-  messageDesc(file_account, 43);
+  messageDesc(file_account, 45);
 
 /**
  * @generated from message axile.account.v1.AccountUpdate
@@ -1347,16 +1371,6 @@ export type AccountUpdate = Message<"axile.account.v1.AccountUpdate"> & {
    * @generated from field: int64 account_id = 14;
    */
   accountId: bigint;
-
-  /**
-   * @generated from field: string subscription = 15;
-   */
-  subscription: string;
-
-  /**
-   * @generated from field: bool watch_unavailable = 16;
-   */
-  watchUnavailable: boolean;
 
   /**
    * @generated from field: string instance_id = 1;
@@ -1419,7 +1433,7 @@ export type AccountUpdate = Message<"axile.account.v1.AccountUpdate"> & {
  * Use `create(AccountUpdateSchema)` to create a new message.
  */
 export const AccountUpdateSchema: GenMessage<AccountUpdate> = /*@__PURE__*/
-  messageDesc(file_account, 44);
+  messageDesc(file_account, 46);
 
 /**
  * One outstanding acknowledgement per stream. The sequence is scoped to a stream epoch.
@@ -1458,7 +1472,7 @@ export type QuotaAck = Message<"axile.account.v1.QuotaAck"> & {
  * Use `create(QuotaAckSchema)` to create a new message.
  */
 export const QuotaAckSchema: GenMessage<QuotaAck> = /*@__PURE__*/
-  messageDesc(file_account, 45);
+  messageDesc(file_account, 47);
 
 /**
  * @generated from message axile.account.v1.QuotaDelta
@@ -1535,7 +1549,7 @@ export type QuotaDelta = Message<"axile.account.v1.QuotaDelta"> & {
  * Use `create(QuotaDeltaSchema)` to create a new message.
  */
 export const QuotaDeltaSchema: GenMessage<QuotaDelta> = /*@__PURE__*/
-  messageDesc(file_account, 46);
+  messageDesc(file_account, 48);
 
 /**
  * @generated from message axile.account.v1.QuotaSession
@@ -1572,7 +1586,7 @@ export type QuotaSession = Message<"axile.account.v1.QuotaSession"> & {
  * Use `create(QuotaSessionSchema)` to create a new message.
  */
 export const QuotaSessionSchema: GenMessage<QuotaSession> = /*@__PURE__*/
-  messageDesc(file_account, 47);
+  messageDesc(file_account, 49);
 
 /**
  * @generated from message axile.account.v1.QuotaMessage
@@ -1616,41 +1630,103 @@ export type QuotaMessage = Message<"axile.account.v1.QuotaMessage"> & {
  * Use `create(QuotaMessageSchema)` to create a new message.
  */
 export const QuotaMessageSchema: GenMessage<QuotaMessage> = /*@__PURE__*/
-  messageDesc(file_account, 48);
+  messageDesc(file_account, 50);
 
 /**
- * @generated from message axile.account.v1.FleetRequest
+ * @generated from message axile.account.v1.AccountSummary
  */
-export type FleetRequest = Message<"axile.account.v1.FleetRequest"> & {
+export type AccountSummary = Message<"axile.account.v1.AccountSummary"> & {
   /**
-   * @generated from field: repeated int64 equity_accounts = 1;
+   * @generated from field: int64 account_id = 1;
    */
-  equityAccounts: bigint[];
+  accountId: bigint;
 
   /**
-   * @generated from field: repeated int64 order_accounts = 2;
+   * @generated from field: string instance_id = 2;
    */
-  orderAccounts: bigint[];
+  instanceId: string;
 
   /**
-   * @generated from field: string subscription = 3;
+   * @generated from field: uint64 revision = 3;
    */
-  subscription: string;
+  revision: bigint;
 
   /**
-   * Empty means all active accounts (global connection alerts).
-   *
-   * @generated from field: repeated int64 accounts = 4;
+   * @generated from field: bool reset = 4;
    */
-  accounts: bigint[];
+  reset: boolean;
+
+  /**
+   * @generated from field: axile.account.v1.Connection connection = 5;
+   */
+  connection?: Connection | undefined;
+
+  /**
+   * @generated from field: axile.account.v1.Progress execution = 6;
+   */
+  execution?: Progress | undefined;
+
+  /**
+   * @generated from field: optional uint32 open_orders = 7;
+   */
+  openOrders?: number | undefined;
+
+  /**
+   * @generated from field: bool watch_unavailable = 8;
+   */
+  watchUnavailable: boolean;
 };
 
 /**
- * Describes the message axile.account.v1.FleetRequest.
- * Use `create(FleetRequestSchema)` to create a new message.
+ * Describes the message axile.account.v1.AccountSummary.
+ * Use `create(AccountSummarySchema)` to create a new message.
  */
-export const FleetRequestSchema: GenMessage<FleetRequest> = /*@__PURE__*/
-  messageDesc(file_account, 49);
+export const AccountSummarySchema: GenMessage<AccountSummary> = /*@__PURE__*/
+  messageDesc(file_account, 51);
+
+/**
+ * @generated from message axile.account.v1.EquitySample
+ */
+export type EquitySample = Message<"axile.account.v1.EquitySample"> & {
+  /**
+   * @generated from field: int64 account_id = 1;
+   */
+  accountId: bigint;
+
+  /**
+   * @generated from field: string instance_id = 2;
+   */
+  instanceId: string;
+
+  /**
+   * @generated from field: axile.account.v1.Equity equity = 3;
+   */
+  equity?: Equity | undefined;
+};
+
+/**
+ * Describes the message axile.account.v1.EquitySample.
+ * Use `create(EquitySampleSchema)` to create a new message.
+ */
+export const EquitySampleSchema: GenMessage<EquitySample> = /*@__PURE__*/
+  messageDesc(file_account, 52);
+
+/**
+ * @generated from message axile.account.v1.EquityAccounts
+ */
+export type EquityAccounts = Message<"axile.account.v1.EquityAccounts"> & {
+  /**
+   * @generated from field: repeated int64 ids = 1;
+   */
+  ids: bigint[];
+};
+
+/**
+ * Describes the message axile.account.v1.EquityAccounts.
+ * Use `create(EquityAccountsSchema)` to create a new message.
+ */
+export const EquityAccountsSchema: GenMessage<EquityAccounts> = /*@__PURE__*/
+  messageDesc(file_account, 53);
 
 /**
  * @generated from enum axile.account.v1.Fact
@@ -1773,6 +1849,22 @@ export const AccountService: GenService<{
     output: typeof IncomeStatementSchema;
   },
   /**
+   * @generated from rpc axile.account.v1.AccountService.GetHistoryTrades
+   */
+  getHistoryTrades: {
+    methodKind: "unary";
+    input: typeof HistoryOrdersSchema;
+    output: typeof TradesSchema;
+  },
+  /**
+   * @generated from rpc axile.account.v1.AccountService.GetSignalParameters
+   */
+  getSignalParameters: {
+    methodKind: "unary";
+    input: typeof SymbolsSchema;
+    output: typeof SignalParametersSchema;
+  },
+  /**
    * @generated from rpc axile.account.v1.AccountService.GetRepairTrades
    */
   getRepairTrades: {
@@ -1893,6 +1985,22 @@ export const AccountService: GenService<{
     output: typeof ConnectionTableSchema;
   },
   /**
+   * @generated from rpc axile.account.v1.AccountService.WatchSummary
+   */
+  watchSummary: {
+    methodKind: "server_streaming";
+    input: typeof EmptySchema;
+    output: typeof AccountSummarySchema;
+  },
+  /**
+   * @generated from rpc axile.account.v1.AccountService.WatchEquity
+   */
+  watchEquity: {
+    methodKind: "server_streaming";
+    input: typeof EmptySchema;
+    output: typeof EquitySampleSchema;
+  },
+  /**
    * @generated from rpc axile.account.v1.AccountService.Watch
    */
   watch: {
@@ -1930,16 +2038,16 @@ export const FleetService: GenService<{
    */
   watch: {
     methodKind: "server_streaming";
-    input: typeof FleetRequestSchema;
-    output: typeof AccountUpdateSchema;
+    input: typeof EmptySchema;
+    output: typeof AccountSummarySchema;
   },
   /**
-   * @generated from rpc axile.account.v1.FleetService.Select
+   * @generated from rpc axile.account.v1.FleetService.WatchEquity
    */
-  select: {
-    methodKind: "unary";
-    input: typeof FleetRequestSchema;
-    output: typeof EmptySchema;
+  watchEquity: {
+    methodKind: "server_streaming";
+    input: typeof EquityAccountsSchema;
+    output: typeof EquitySampleSchema;
   },
 }> = /*@__PURE__*/
   serviceDesc(file_account, 1);
