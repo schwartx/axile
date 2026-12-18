@@ -210,12 +210,16 @@ impl FuturesPosition {
     }
 }
 
+/// 月份合约的品种前缀。保留原生大小写；品种归属由调用方的目录决定。
+pub fn contract_prefix(local: &str) -> Option<&str> {
+    let prefix = local.trim_end_matches(|c: char| c.is_ascii_digit());
+    (!prefix.is_empty() && matches!(local.len() - prefix.len(), 3 | 4)).then_some(prefix)
+}
+
 pub fn product(symbol: &str) -> Option<String> {
-    let local = symbol.rsplit('.').next()?;
-    let split = local.bytes().position(|b| !b.is_ascii_alphabetic())?;
-    let (code, month) = local.split_at(split);
-    (!code.is_empty() && matches!(month.len(), 3 | 4) && month.bytes().all(|b| b.is_ascii_digit()))
-        .then(|| code.to_ascii_uppercase())
+    contract_prefix(symbol.rsplit('.').next()?)
+        .filter(|code| code.bytes().all(|b| b.is_ascii_alphabetic()))
+        .map(str::to_ascii_uppercase)
 }
 
 pub struct Policy {

@@ -21,6 +21,10 @@ impl GMSymbolResolver {
         Ok(required(symbol)?.gm())
     }
 
+    fn normalize(&self, symbol: &str) -> PyResult<String> {
+        Ok(required(symbol)?.axile())
+    }
+
     fn to_axile(&self, symbol: &str) -> String {
         Symbol::parse(symbol).map_or_else(|| symbol.to_owned(), |s| s.axile())
     }

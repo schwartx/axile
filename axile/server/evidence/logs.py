@@ -115,7 +115,7 @@ class _LogCollector:
                 continue
             try:
                 value = decode_json(line)
-            except (ValueError, UnicodeDecodeError):
+            except ValueError:
                 self.report["issues"].append("log_invalid_json")
                 continue
             try:

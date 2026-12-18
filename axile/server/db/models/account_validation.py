@@ -74,7 +74,7 @@ def _validate_cron_expr(value: Optional[str]) -> Optional[str]:
     """
     from axile.server.cron import is_blank_cron_expr, parse_cron_expr
 
-    if value is None or is_blank_cron_expr(value):
+    if is_blank_cron_expr(value):
         return value
     parse_cron_expr(value)  # 无法解析会抛 ValueError
     return value

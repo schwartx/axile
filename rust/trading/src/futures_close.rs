@@ -16,6 +16,11 @@ fn futures_close_presets(compressed: bool) -> &'static [u8] {
 }
 
 #[pyfunction]
+fn contract_prefix(symbol: &str) -> Option<&str> {
+    axile_accounting::futures::contract_prefix(symbol)
+}
+
+#[pyfunction]
 fn futures_product(symbol: &str) -> Option<String> {
     axile_accounting::futures::product(symbol)
 }
@@ -55,6 +60,7 @@ pub(crate) fn policy(
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(futures_close_presets, m)?)?;
+    m.add_function(wrap_pyfunction!(contract_prefix, m)?)?;
     m.add_function(wrap_pyfunction!(futures_product, m)?)?;
     m.add(
         "PRESET_VERSION",

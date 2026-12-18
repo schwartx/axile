@@ -334,9 +334,6 @@ class TQRuntime:
         return TQSymbolResolver([], loader=self._load_symbol)
 
     def _load_symbol(self, symbol: str) -> list[TQInstrument]:
-        if "." in symbol and symbol.split(".", 1)[0] not in EXCHANGES:
-            exchange, local = symbol.split(".", 1)
-            return [TQInstrument(symbol, local, exchange, "QUOTE_ONLY")]
         rows = self.query_catalog([symbol], 5.0)
         return [TQInstrument(r.key, r.symbol, r.exchange, r.kind) for r in rows]
 
@@ -597,12 +594,9 @@ class TQRuntime:
                             command.finish(error=exc)
                         else:
                             command.finish(result=result)
-                try:
-                    wait_update = getattr(api, "wait_update")
-                    wait_update(deadline=time.time() + 0.05)
-                    self._pump_changes(api)
-                except BaseException:  # noqa: BLE001 - 终止失效事件泵并让后续调用看到异常
-                    raise
+                wait_update = getattr(api, "wait_update")
+                wait_update(deadline=time.time() + 0.05)
+                self._pump_changes(api)
         except BaseException as exc:  # noqa: BLE001 - 保存事件泵异常供同步调用方读取
             self._runtime_error = exc
             self.synchronized = False

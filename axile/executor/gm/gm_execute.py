@@ -179,7 +179,7 @@ class GMExecutor(Broker, CallbackClient):
 
     def _normalize_symbol(self, symbol: str) -> str:
         """将 GM 或 Tushare A 股代码统一为 Tushare 格式."""
-        return GM_SYMBOL_RESOLVER.to_axile(GM_SYMBOL_RESOLVER.to_gm(symbol))
+        return GM_SYMBOL_RESOLVER.normalize(symbol)
 
     def _release_execution(self) -> None:
         self._gm_session = None
@@ -302,7 +302,6 @@ class GMExecutor(Broker, CallbackClient):
         -----
         如果回调监控已经启动，会尝试通过当前 bridge 动态补订阅新增标的。
         """
-        self._subscribe_symbols = [self._normalize_symbol(symbol) for symbol in self._subscribe_symbols]
         normalized_symbols = [self._normalize_symbol(symbol) for symbol in symbols if symbol]
         new_symbols = [symbol for symbol in normalized_symbols if symbol not in self._subscribe_symbols]
         self._subscribe_symbols = list(dict.fromkeys(self._subscribe_symbols + normalized_symbols))
@@ -354,7 +353,6 @@ class GMExecutor(Broker, CallbackClient):
 
     def _start_strategy_bridge(self, *, timeout: float, subscribe_symbols: list[str] | None) -> GMStrategyBridge:
         """在连接锁内复用或启动一个 bridge。"""
-        self._subscribe_symbols = [self._normalize_symbol(symbol) for symbol in self._subscribe_symbols]
         all_symbols = list(
             dict.fromkeys(
                 self._subscribe_symbols
@@ -721,9 +719,8 @@ class GMExecutor(Broker, CallbackClient):
 
     def get_market_data(self, symbols: list[str]) -> dict[str, PriceData]:
         """获取市场数据."""
-        normalized_symbols = [self._normalize_symbol(symbol) for symbol in symbols]
-        gm_symbols = [GM_SYMBOL_RESOLVER.to_gm(symbol) for symbol in normalized_symbols]
-        logger.info(f"开始获取以下标的的实时行情快照: {normalized_symbols}")
+        gm_symbols = [GM_SYMBOL_RESOLVER.to_gm(symbol) for symbol in symbols]
+        logger.info(f"开始获取以下标的的实时行情快照: {symbols}")
 
         market_data: dict[str, PriceData] = {}
         try:
@@ -835,7 +832,6 @@ class GMExecutor(Broker, CallbackClient):
         bool
             撤销请求提交成功时返回 ``True``，否则返回 ``False``。
         """
-        symbol = self._normalize_symbol(symbol)
         if not self.account_id:
             logger.warning("无法撤销订单：账户ID未设置")
             return False
@@ -855,7 +851,6 @@ class GMExecutor(Broker, CallbackClient):
     @override
     def _query_trades_impl(self, symbol: str, order_id: str) -> list[Trade]:
         """获取指定订单的成交明细."""
-        symbol = self._normalize_symbol(symbol)
         rows = self._query_trade_records()
         canonical = self.ledger.client_order_id(symbol, "", order_id)
         return [trade for trade in rows if trade.symbol == symbol and trade.order_id == canonical]
@@ -880,7 +875,6 @@ class GMExecutor(Broker, CallbackClient):
         check_gm_operation(clock_now(tz=SHANGHAI), limit=order_type == OrderType.LIMIT, context=context)
         if order_type == OrderType.LIMIT and (not math.isfinite(price) or price <= 0):
             raise ValueError("限价委托需要有效的正数报价")
-        symbol = self._normalize_symbol(symbol)
         if not self.account_id:
             raise ValueError("账户ID未初始化")
 
@@ -940,7 +934,6 @@ class GMExecutor(Broker, CallbackClient):
 
     def _get_available_long_volume(self, symbol: str) -> float:
         """获取指定标的当前可平的多头数量."""
-        symbol = self._normalize_symbol(symbol)
         if not self.account_id:
             return 0.0
 
@@ -966,8 +959,6 @@ class GMExecutor(Broker, CallbackClient):
 
     def _get_pending_orders_impl(self, symbol: str | None = None) -> list[Order]:
         """获取未完成订单."""
-        if symbol is not None:
-            symbol = self._normalize_symbol(symbol)
         return [order for order in self._query_unfinished_order_records() if symbol is None or order.symbol == symbol]
 
     @override

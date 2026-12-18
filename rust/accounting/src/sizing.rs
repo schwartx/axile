@@ -219,7 +219,7 @@ impl PlanPosition {
         if futures && mode == "quantity" && weight.fract() != 0. {
             return Err(invalid(format!("{symbol} 的目标手数必须为整数: {weight}")));
         }
-        if !fixed && weight != 0. && equity < 0. {
+        if !fixed && equity < 0. {
             if kind == "linear" {
                 return Err(invalid("负账户净权益不能换算非零目标权重"));
             }

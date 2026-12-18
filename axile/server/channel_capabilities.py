@@ -26,7 +26,7 @@ def missing_packages(channel: str) -> list[str]:
     for package in plugin.required_modules:
         try:
             found = importlib.util.find_spec(package) is not None
-        except (ImportError, ModuleNotFoundError, ValueError):
+        except (ImportError, ValueError):
             found = False
         if not found:
             missing.append(package)

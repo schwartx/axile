@@ -36,9 +36,8 @@ def validation_worker(connection: Connection) -> None:
         with lock:
             connection.send(event)
 
-    request: dict[str, object] = {}
     try:
-        request = connection.recv()
+        request: dict[str, object] = connection.recv()
         tempfile.tempdir = request["temp_dir"]
         from axile.channels import get_channel
 

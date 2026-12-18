@@ -98,10 +98,7 @@ class EvidenceWindow:
                 ZoneInfo(self.legacy_timezone)
         except (ValueError, KeyError) as exc:
             raise EvidenceError("无效的 IANA 时区", code="EVIDENCE_INVALID_TIMEZONE") from exc
-        try:
-            end_day = self.end_date + timedelta(days=1)
-        except OverflowError as exc:
-            raise EvidenceError("结束日期超出支持范围", code="EVIDENCE_INVALID_RANGE") from exc
+        end_day = self.end_date + timedelta(days=1)
         object.__setattr__(self, "start", datetime.combine(self.start_date, datetime.min.time(), zone).astimezone(UTC))
         object.__setattr__(self, "end", datetime.combine(end_day, datetime.min.time(), zone).astimezone(UTC))
 

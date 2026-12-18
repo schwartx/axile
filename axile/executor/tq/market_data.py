@@ -8,7 +8,6 @@ from threading import Lock
 
 from axile.channels.market_data import MarketDataStatus, MarketDataUnavailable
 from axile.executor.algorithms.utils.clock import clock_monotonic
-from axile.executor.instrument_catalog_records import normalize_catalog_symbol
 from axile.executor.models.account_config import TQAccountConfig
 from axile.executor.tq.converters import to_price_data
 from axile.executor.tq.runtime import TQRuntime
@@ -88,14 +87,11 @@ class TQMarketData:
         return self._runtime
 
     def _read(self, runtime: TQRuntime, symbols: Sequence[str], deadline: float) -> dict[str, PriceData]:
-        bare = [symbol for symbol in symbols if not symbol.partition(".")[0].isalpha() or "." not in symbol]
+        bare = [symbol for symbol in symbols if "." not in symbol]
         try:
             records = runtime.query_catalog(bare, self._remaining(deadline)) if bare else []
             resolver = TQSymbolResolver([TQInstrument(row.key, row.symbol, row.exchange, row.kind) for row in records])
-            native = {
-                symbol: resolver.to_tq(symbol) if symbol in bare else normalize_catalog_symbol(symbol)
-                for symbol in symbols
-            }
+            native = {symbol: resolver.quote_symbol(symbol) for symbol in symbols}
             rows = runtime.quote_snapshots(list(native.values()), timeout=self._remaining(deadline))
         except RuntimeError:
             raise MarketDataUnavailable("天勤行情查询失败") from None

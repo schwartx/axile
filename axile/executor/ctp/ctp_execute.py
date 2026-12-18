@@ -23,11 +23,11 @@ from openctp_ctp import thosttraderapi as td
 from axile.channels.cn_futures import canonicalize_cn_futures_symbol, czce_is_option_instrument
 from axile.channels.market_data import MarketDataStatus
 from axile.common.china_futures import (
-    PRODUCT_SESSIONS,
     SessionStatus,
     decide_product_session,
     get_product_sessions,
     is_within_possible_china_futures_session,
+    native_contract,
 )
 from axile.common.trade_channel import TradeChannel
 from axile.common.trading_calendar import is_trading_day
@@ -62,6 +62,7 @@ from axile.executor.ctp.converters import (
     value_positions,
 )
 from axile.executor.ctp.equity import EquityBasis
+from axile.executor.ctp.market_data import quote_request
 from axile.executor.ctp.options import (
     OptionActionRecord,
     OptionActionStatus,
@@ -106,7 +107,7 @@ from axile.executor.ctp_input_validation import (
 from axile.executor.ctp_query_wait import QueryIdleClock
 from axile.executor.futures_order_intent import is_close_intent
 from axile.executor.instrument_catalog import catalog_deadline, catalog_remaining
-from axile.executor.instrument_catalog_records import EXCHANGES, Instrument, InstrumentRecord, from_ctp
+from axile.executor.instrument_catalog_records import Instrument, InstrumentRecord, from_ctp
 from axile.executor.ledger_codec import encode_fields
 from axile.executor.market_data_validation import (
     DEFAULT_QUOTE_MAX_AGE_SECONDS,
@@ -135,11 +136,10 @@ from axile.executor.quote_diagnostics import QuoteDiagnostics
 from axile.executor.replay import capture_command_receipt, capture_receipt, capture_transport
 from axile.executor.session_closed import COMMON_SESSION_CLOSED, SESSION_CLOSED_MESSAGE
 from axile.executor.termination_cleanup import cleanup_query_allowed, cleanup_timeout
-from axile.server._native import _core
+from axile.server._native import _core, _trading
 from axile.server._native._trading import AccountAssets, Order, PriceData, Trade
 
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
-_RATE_QUERY_PRODUCTS = {product.upper(): product for _, product in PRODUCT_SESSIONS}
 
 
 class CtpRequestError(RuntimeError):
@@ -1619,9 +1619,7 @@ class CTPExecutor(CatalogExecutionMixin, Broker, CallbackClient):
     def _normalize_ctp_symbol(self, symbol: str, *, rate_query: bool = False) -> str:
         """还原 CTP 合约代码，费率查询无需预先加载合约资料。"""
         if rate_query:
-            product = symbol.rstrip("0123456789")
-            native_product = _RATE_QUERY_PRODUCTS.get(product.upper(), product)
-            symbol = native_product + symbol[len(product) :]
+            symbol = native_contract(symbol)
         if "." in symbol:
             record = self._catalog_record(symbol)
             if record is not None:
@@ -1728,7 +1726,7 @@ class CTPExecutor(CatalogExecutionMixin, Broker, CallbackClient):
             rows = self._query("ReqQryInstrumentCommissionRate", req, symbol=symbol, timeout=timeout)
         finally:
             state.fee_deadline = previous
-        product = "".join(c for c in symbol if c.isalpha()).upper()
+        product = _trading.futures_product(symbol) if "." not in symbol else None
         candidates = [row for row in rows if str(getattr(row, "InstrumentID", "")).upper() in {symbol.upper(), product}]
         exact = [row for row in candidates if str(row.InstrumentID).upper() == symbol.upper()]
         selected = exact or candidates
@@ -1984,11 +1982,7 @@ class CTPExecutor(CatalogExecutionMixin, Broker, CallbackClient):
 
     def get_valuation_quote(self, symbol: str) -> PriceData:
         """读取最近有效的参考价格，缓存缺价时限时查询柜台快照。"""
-        prefix, dot, code = symbol.partition(".")
-        exchange = prefix.upper() if dot and prefix.upper() in EXCHANGES else ""
-        if exchange:
-            symbol = code
-        validate_instrument(symbol)
+        exchange, symbol = quote_request(symbol)
         with self._lock:
             self._require_session_ready()
             quote = self._valuation_quotes.get(symbol)
