@@ -123,11 +123,8 @@ fn products(py: Python<'_>, channel: &str, controlled: bool) -> PyResult<Vec<(St
     if !controlled || !matches!(channel, "ctp" | "tq") {
         return Ok(vec![]);
     }
-    let module = py.import("axile.executor.ctp_product_sessions")?;
-    module
-        .getattr("CTP_PRODUCT_SESSIONS")?
-        .cast::<PyDict>()?
-        .keys()
+    py.import("axile.common.china_futures")?
+        .getattr("FUTURES_PRODUCTS")?
         .extract()
 }
 

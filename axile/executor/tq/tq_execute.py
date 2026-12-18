@@ -14,6 +14,7 @@ from axile.channels.market_data import MarketDataStatus
 from axile.common.china_futures import (
     ProductSession,
     SessionStatus,
+    contract_product,
     decide_product_session,
     get_product_sessions,
     is_within_possible_china_futures_session,
@@ -154,11 +155,6 @@ class TQExecutor(CatalogExecutionMixin, Broker):
         return dispatch(self, "query_instruments", lambda: self._require_runtime().query_catalog(symbols, timeout))
 
     def _resolve_catalog_symbol(self, symbol: str) -> list[TQInstrument]:
-        from axile.executor.instrument_catalog_records import EXCHANGES
-
-        if "." in symbol and symbol.split(".", 1)[0] not in EXCHANGES:
-            exchange, local = symbol.split(".", 1)
-            return [TQInstrument(symbol, local, exchange, "QUOTE_ONLY")]
         self._ensure_instrument_symbols([symbol])
         row = self._catalog_record(symbol)
         if row is None:
@@ -223,8 +219,8 @@ class TQExecutor(CatalogExecutionMixin, Broker):
         instrument = self._require_runtime().resolver.instrument(tq_symbol)
         if instrument is None or instrument.ins_class != "FUTURE":
             return ()
-        key = (instrument.exchange_id, instrument.instrument_id.rstrip("0123456789"))
-        return () if key in _UNSUPPORTED_PRODUCTS else get_product_sessions(*key)
+        key = contract_product(instrument.instrument_id, instrument.exchange_id)
+        return () if not key or key in _UNSUPPORTED_PRODUCTS else get_product_sessions(*key)
 
     @staticmethod
     def _check_session(sessions: tuple[ProductSession, ...]) -> TQTradingTimeCheck:
@@ -329,7 +325,7 @@ class TQExecutor(CatalogExecutionMixin, Broker):
 
     def _quote_snapshot(self, symbol: str) -> dict[str, object]:
         runtime = self._require_runtime()
-        tq_symbol = normalize_catalog_symbol(symbol) if "." in symbol else runtime.resolver.to_tq(symbol)
+        tq_symbol = runtime.resolver.quote_symbol(symbol)
         return runtime.quote_snapshot(tq_symbol)
 
     @override
@@ -364,9 +360,7 @@ class TQExecutor(CatalogExecutionMixin, Broker):
     def get_market_data(self, symbols: list[str]) -> dict[str, PriceData]:
         """按需读取当前虚拟盘口。"""
         runtime = self._require_runtime()
-        tq_symbols = [
-            normalize_catalog_symbol(symbol) if "." in symbol else runtime.resolver.to_tq(symbol) for symbol in symbols
-        ]
+        tq_symbols = [runtime.resolver.quote_symbol(symbol) for symbol in symbols]
         rows = runtime.quote_snapshots(tq_symbols)
         result: dict[str, PriceData] = {}
         for row in rows.values():
@@ -553,7 +547,7 @@ class TQExecutor(CatalogExecutionMixin, Broker):
     @override
     def _query_trades_impl(self, symbol: str, order_id: str) -> list[Trade]:
         runtime = self._require_runtime()
-        runtime.resolver.to_tq(symbol)
+        symbol = self._resolve_trade_symbol(symbol)
         rows = self._query_trade_rows()
         trades = [to_trade(row, runtime.resolver) for row in rows]
         return [trade for trade in trades if trade.order_id == order_id and trade.symbol == symbol]
@@ -617,12 +611,7 @@ class TQExecutor(CatalogExecutionMixin, Broker):
     def initialize_websocket(self, symbols: list[str] | None = None) -> None:
         if symbols:
             runtime = self._require_runtime()
-            runtime.subscribe(
-                [
-                    normalize_catalog_symbol(symbol) if "." in symbol else runtime.resolver.to_tq(symbol)
-                    for symbol in symbols
-                ]
-            )
+            runtime.subscribe([runtime.resolver.quote_symbol(symbol) for symbol in symbols])
             self._monitoring = True
 
     @override

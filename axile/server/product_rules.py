@@ -1,11 +1,11 @@
 """国内期货模拟按交易所和品种共享本地规则。"""
 
 import json
-import re
 from math import isfinite
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
+from axile.common.china_futures import contract_product
 from axile.executor.algorithms.utils.clock import clock_now_iso
 from axile.server.core.db import database_path
 from axile.server.futures_products import PRODUCTS
@@ -54,11 +54,10 @@ def reader():
         result = {}
         for symbol in symbols:
             exchange, _, contract = symbol.rpartition(".")
-            match = re.fullmatch(r"([a-zA-Z]+)[0-9]{3,4}", contract)
-            product = PRODUCTS.get(match[1].lower()) if match else None
-            if not product or (exchange and exchange.upper() != product[0]):
+            product = contract_product(contract, exchange.upper())
+            if not product or not product[1].isalpha():
                 raise ValueError(f"无法识别期货品种：{symbol}")
-            key = ".".join(product[:2])
+            key = ".".join(product)
             if key not in snapshot:
                 raise ValueError(f"{key} 缺少本地模拟参数，请先下载或手工填写")
             result[symbol] = {**snapshot[key]["values"], "instrument_id": contract}

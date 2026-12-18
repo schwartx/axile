@@ -90,6 +90,33 @@ PRODUCT_SESSIONS = {
     for product in products.split()
 }
 
+FUTURES_PRODUCTS = tuple(PRODUCT_SESSIONS)
+
+# 未限定交易所的同名品种不能按插入顺序任选一个。
+_PRODUCT_KEYS: dict[tuple[str, str], tuple[str, str] | None] = {}
+for _venue, _code in FUTURES_PRODUCTS:
+    _name = _code.upper()
+    _PRODUCT_KEYS[_venue, _name] = (_venue, _code)
+    _PRODUCT_KEYS["", _name] = None if ("", _name) in _PRODUCT_KEYS else (_venue, _code)
+
+
+def contract_product(symbol: str, exchange: str = "") -> tuple[str, str] | None:
+    """从本地月份合约取唯一品种；不将期权、组合或未知代码猜成期货。"""
+    from axile.server._native import _trading
+
+    if "." in symbol:
+        return None
+    code = _trading.contract_prefix(symbol)
+    return _PRODUCT_KEYS.get((exchange, code.upper())) if code else None
+
+
+def native_contract(symbol: str, exchange: str = "") -> str:
+    """CTP 行情与费率查询共用交易所原生品种大小写。"""
+    key = _PRODUCT_KEYS.get((exchange, symbol.upper())) or contract_product(symbol, exchange)
+    if key is None:
+        return symbol
+    return key[1] + symbol[len(key[1]) :]
+
 
 def get_product_sessions(
     exchange_id: str,

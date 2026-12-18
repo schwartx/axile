@@ -334,9 +334,6 @@ class TQRuntime:
         return TQSymbolResolver([], loader=self._load_symbol)
 
     def _load_symbol(self, symbol: str) -> list[TQInstrument]:
-        if "." in symbol and symbol.split(".", 1)[0] not in EXCHANGES:
-            exchange, local = symbol.split(".", 1)
-            return [TQInstrument(symbol, local, exchange, "QUOTE_ONLY")]
         rows = self.query_catalog([symbol], 5.0)
         return [TQInstrument(r.key, r.symbol, r.exchange, r.kind) for r in rows]
 

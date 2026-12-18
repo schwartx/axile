@@ -12,7 +12,6 @@ from axile.executor.channel_fields import field_float as _float
 from axile.executor.channel_fields import field_value as _value
 from axile.executor.constants.order_status import OrderStatus
 from axile.executor.constants.trading import OrderDirection, OrderType, PositionDirection
-from axile.executor.instrument_catalog_records import EXCHANGES, normalize_catalog_symbol
 from axile.executor.ledger_codec import encode_fields
 from axile.executor.position_attributes import native_number, native_position_attributes
 from axile.executor.tq.symbols import TQSymbolResolver
@@ -44,11 +43,15 @@ def _quote_time(value: object) -> tuple[str, int]:
         return "", 0
 
 
+def _native_code(row: object) -> tuple[str, str]:
+    exchange = str(_value(row, "exchange_id", "") or "")
+    local = str(_value(row, "instrument_id", "") or _value(row, "symbol", "") or "")
+    return exchange, f"{exchange}.{local}" if exchange and "." not in local else local
+
+
 def to_price_data(row: object, resolver: TQSymbolResolver) -> PriceData:
     """转换天勤行情快照."""
-    local = str(_value(row, "instrument_id", "") or _value(row, "symbol", ""))
-    exchange = str(_value(row, "exchange_id", "") or "")
-    full_symbol = f"{exchange}.{local}" if exchange and "." not in local else local
+    exchange, full_symbol = _native_code(row)
     timestamp_nano = _value(row, "datetime", 0)
     update_time, timestamp = _quote_time(timestamp_nano)
     last = _float(row, "last_price")
@@ -73,7 +76,7 @@ def to_price_data(row: object, resolver: TQSymbolResolver) -> PriceData:
         volume_is_cumulative=True,
         volume_known=volume is not None,
         native_symbol=full_symbol,
-        exchange_id=str(_value(row, "exchange_id", "") or ""),
+        exchange_id=exchange,
         price_tick=_float(row, "price_tick"),
         volume_multiple=_float(row, "volume_multiple"),
     )
@@ -98,26 +101,14 @@ def _order_status(row: object) -> str:
     return OrderStatus.CANCELED
 
 
-def _trade_symbol(exchange: str, full_symbol: str, resolver: TQSymbolResolver) -> str:
-    """首份合约目录加载前收到的成交，也必须与委托使用相同代码。"""
-    return (
-        normalize_catalog_symbol(full_symbol).split(".", 1)[-1]
-        if exchange in EXCHANGES
-        else resolver.to_axile(full_symbol)
-    )
-
-
 def to_order(row: object, resolver: TQSymbolResolver) -> Order:
     """转换天勤订单快照."""
-    exchange = str(_value(row, "exchange_id", "") or "")
-    local = str(_value(row, "instrument_id", "") or "")
-    full_symbol = f"{exchange}.{local}" if exchange and "." not in local else local
-    symbol = _trade_symbol(exchange, full_symbol, resolver)
+    exchange, full_symbol = _native_code(row)
     volume = _float(row, "volume_orign")
     left = _float(row, "volume_left")
     return Order(
         order_id=str(_value(row, "order_id", "") or ""),
-        symbol=symbol,
+        symbol=resolver.to_axile(full_symbol),
         direction=OrderDirection.BUY.value if _value(row, "direction") == "BUY" else OrderDirection.SELL.value,
         order_type=OrderType.MARKET.value if _value(row, "price_type") == "ANY" else OrderType.LIMIT.value,
         volume=volume,
@@ -142,12 +133,10 @@ def to_order(row: object, resolver: TQSymbolResolver) -> Order:
 
 def to_trade(row: object, resolver: TQSymbolResolver) -> Trade:
     """转换天勤成交快照."""
-    exchange = str(_value(row, "exchange_id", "") or "")
-    local = str(_value(row, "instrument_id", "") or "")
-    full_symbol = f"{exchange}.{local}" if exchange and "." not in local else local
+    exchange, full_symbol = _native_code(row)
     return Trade(
         trade_id=str(_value(row, "trade_id", "") or _value(row, "exchange_trade_id", "")),
-        symbol=_trade_symbol(exchange, full_symbol, resolver),
+        symbol=resolver.to_axile(full_symbol),
         order_id=str(_value(row, "order_id", "") or ""),
         trade_time=_iso_from_nano(_value(row, "trade_date_time", 0)),
         trade_volume=_float(row, "volume"),

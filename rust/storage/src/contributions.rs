@@ -35,16 +35,11 @@ pub(crate) fn product(channel: &str, symbol: &str, extra: &Value) -> String {
     } else {
         exchange
     };
-    let prefix = contract.trim_end_matches(|c: char| c.is_ascii_digit());
-    let suffix = &contract[prefix.len()..];
-    if !exchange.is_empty()
-        && prefix.chars().all(|c| c.is_ascii_alphabetic())
-        && !prefix.is_empty()
-        && matches!(suffix.len(), 3 | 4)
-    {
-        format!("{exchange}.{prefix}")
-    } else {
-        symbol.into()
+    match axile_accounting::futures::contract_prefix(contract) {
+        Some(code) if !exchange.is_empty() && code.bytes().all(|c| c.is_ascii_alphabetic()) => {
+            format!("{exchange}.{code}")
+        }
+        _ => symbol.into(),
     }
 }
 

@@ -1,6 +1,6 @@
 """面向合约资料搜索的品种名称；代码及归属沿用期货时段表。"""
 
-from axile.common.china_futures import PRODUCT_SESSIONS
+from axile.common.china_futures import FUTURES_PRODUCTS
 
 _NAMES = dict(
     item.split(":", 1)
@@ -20,6 +20,6 @@ _NAMES = dict(
 
 PRODUCTS = {
     code.lower(): (exchange, code, _NAMES.get(code.lower(), code))
-    for exchange, code in sorted(PRODUCT_SESSIONS)
+    for exchange, code in sorted(FUTURES_PRODUCTS)
     if code.isalpha()
 }

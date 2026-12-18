@@ -7,6 +7,7 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from msgspec import Meta
 
+from axile.common.china_futures import contract_product
 from axile.common.serialization import provided_fields
 from axile.executor.instrument_catalog import CatalogError
 from axile.executor.instrument_catalog_records import EXCHANGES, Instrument
@@ -182,7 +183,7 @@ def search_saved_futures(
     product = PRODUCTS.get(code)
     rows = get_catalog().search_saved_futures(code)
     if product is not None:
-        rows = [row for row in rows if row.symbol.rstrip("0123456789").lower() == code]
+        rows = [row for row in rows if contract_product(row.symbol, row.exchange) == product[:2]]
     matches = sorted(
         rows,
         key=lambda row: (row.symbol.casefold(), row.exchange),
