@@ -5,10 +5,9 @@ from datetime import datetime
 from typing import Any
 
 from axile.channels import get_channel
-from axile.channels.schedule_clock import is_within_schedule_windows
+from axile.channels.schedule_clock import SCHEDULER_TIMEZONE, is_within_schedule_windows
 from axile.common.serialization import to_payload
 from axile.executor.algorithms.utils.clock import clock_now
-from axile.server.cron import SCHEDULER_TIMEZONE
 from axile.server.db.models.account import AccountContext
 from axile.server.db.models.algorithm_schedule import AlgorithmSchedule
 from axile.server.native_store import native_operation

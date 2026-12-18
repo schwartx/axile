@@ -8,15 +8,13 @@ from typing import Any
 
 from axile.channels.gm_sessions import GMSessionSettings
 from axile.channels.rebalance_signal import SIGNAL_CHANNEL, signal_market_descriptor
+from axile.channels.schedule_clock import SCHEDULER_TIMEZONE
 from axile.common.serialization import to_payload
 from axile.executor.algorithms.utils.clock import clock_now
-from axile.server.core.scheduler import scheduler
-from axile.server.cron import SCHEDULER_TIMEZONE, combine_cron_triggers, effective_triggers, is_blank_cron_expr
 from axile.server.db.models import AccountSnapshot
 from axile.server.db.models.base import new_execution_id
 from axile.server.native_store import native_operation
 from axile.server.repositories import get_account_snapshot
-from axile.server.supplement_plan import plan_supplements
 from axile.server.trading_calendar import CalendarDecisionStatus, evaluate_channel_calendar_moment, schedule_windows
 
 _locks: dict[int, asyncio.Lock] = {}
@@ -52,6 +50,9 @@ def calendar_context(channel: str | None, gm_sessions: GMSessionSettings | None 
 
 async def create_group(account_id: int, base: datetime) -> None:
     """规划在事务外完成，原生保存时重验配置并去重。"""
+    from axile.server.cron import combine_cron_triggers, effective_triggers, is_blank_cron_expr
+    from axile.server.supplement_plan import plan_supplements
+
     async with account_lock(account_id):
         account = await get_account_snapshot(account_id)
         if account is None or not account.is_started or not account.supplement or not account.portfolio_id:
@@ -96,6 +97,8 @@ async def create_group(account_id: int, base: datetime) -> None:
 
 def schedule_expiration(group: dict[str, Any]) -> None:
     """到期检查遗漏唤醒；已开跑执行继续按原有语义收尾。"""
+    from axile.server.core.scheduler import scheduler
+
     scheduler.add_job(
         expire_group,
         trigger="date",
@@ -116,6 +119,8 @@ async def expire_group(group_id: str) -> None:
 
 def schedule_step(step: dict[str, Any]) -> None:
     """调度器只保存唤醒信号，持久化步骤才是执行依据。"""
+    from axile.server.core.scheduler import scheduler
+
     scheduler.add_job(
         fire_step,
         trigger="date",

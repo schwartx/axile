@@ -126,7 +126,7 @@ def _plan_request(plan: TransferPlan) -> dict:
 
 def _algorithm_directories() -> list[str]:
     """读取应用实际加载的算法目录。"""
-    from axile.server.app import get_algorithm_directories
+    from axile.server.algorithm_loading import get_algorithm_directories
 
     return [str(path.expanduser().resolve()) for path in get_algorithm_directories()]
 

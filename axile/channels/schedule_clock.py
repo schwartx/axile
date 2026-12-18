@@ -12,7 +12,7 @@ from collections.abc import Sequence
 from datetime import datetime, time
 from zoneinfo import ZoneInfo
 
-_SHANGHAI = ZoneInfo("Asia/Shanghai")
+SCHEDULER_TIMEZONE = ZoneInfo("Asia/Shanghai")
 
 type ClockWindow = tuple[str, str]
 
@@ -74,7 +74,7 @@ def is_within_schedule_windows(now: datetime, windows: Sequence[ClockWindow]) ->
     """
     if not windows:
         return True
-    local = now.astimezone(_SHANGHAI) if now.tzinfo is not None else now.replace(tzinfo=_SHANGHAI)
+    local = now.astimezone(SCHEDULER_TIMEZONE) if now.tzinfo is not None else now.replace(tzinfo=SCHEDULER_TIMEZONE)
     clock = local.time()
     return any(window_contains(parse_hhmm(start), parse_hhmm(end), clock) for start, end in windows)
 

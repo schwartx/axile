@@ -3,14 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from zoneinfo import ZoneInfo
 
 from apscheduler.triggers.combining import OrTrigger  # type: ignore[import-not-found]
 from apscheduler.triggers.cron import CronTrigger  # type: ignore[import-not-found]
 
+from axile.channels.schedule_clock import SCHEDULER_TIMEZONE
 from axile.common.serialization import to_payload
-
-SCHEDULER_TIMEZONE = ZoneInfo("Asia/Shanghai")
 
 
 class CompactOrTrigger(OrTrigger):

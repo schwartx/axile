@@ -92,7 +92,7 @@ def load_algorithm_file(
     import sys
 
     from axile.executor.algorithms.core.loader import load_algorithm_modules
-    from axile.server.app import _directory_modules
+    from axile.server.algorithm_loading import directory_modules
 
     try:
         preview = discover_directory(Path(request.directory))
@@ -107,7 +107,7 @@ def load_algorithm_file(
     ]
     preview["discovery"]["can_use"] = not preview["discovery"]["issues"]
     try:
-        modules = _directory_modules(preview)
+        modules = directory_modules(preview)
         list_algorithms_metadata()
         load_algorithm_modules(modules)
         expected = (Path(preview["path"]) / request.file).resolve()

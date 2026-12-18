@@ -70,11 +70,11 @@ def _post_close_trader_disconnect(observation: ConnectionObservation) -> bool:
     from axile.channels.schedule_clock import (
         CN_FUTURES_DAY_PREPARE,
         CN_FUTURES_NIGHT_PREPARE,
+        SCHEDULER_TIMEZONE,
         day_windows,
         overnight_windows,
         parse_hhmm,
     )
-    from axile.server.cron import SCHEDULER_TIMEZONE
     from axile.server.trading_calendar import CalendarDecisionStatus, evaluate_channel_calendar_day, schedule_windows
 
     local = datetime.fromisoformat(observation.observed_at).astimezone(SCHEDULER_TIMEZONE)

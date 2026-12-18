@@ -59,10 +59,13 @@ async def _serve(account_id, handshake, output, lost, register):
         raise RuntimeError("主进程和账户数据库不一致")
     with _exclusive(database, account_id):
         setup_logging()
-        from axile.server.app import _load_configured_algorithm_directories, _load_configured_algorithm_modules
+        from axile.server.algorithm_loading import (
+            load_configured_algorithm_directories,
+            load_configured_algorithm_modules,
+        )
 
-        _load_configured_algorithm_directories()
-        _load_configured_algorithm_modules()
+        load_configured_algorithm_directories()
+        load_configured_algorithm_modules()
         account = await get_account_snapshot(account_id)
         binding = begin_connection_instance(account) if account else None
         if binding is None:

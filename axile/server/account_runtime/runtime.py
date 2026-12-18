@@ -10,6 +10,7 @@ from loguru import logger
 
 from axile.channels import get_channel
 from axile.channels.gm_sessions import GMSessionSettings
+from axile.channels.schedule_clock import SCHEDULER_TIMEZONE
 from axile.common.serialization import from_payload
 from axile.executor.abstract_executor.base import AbstractExecutor
 from axile.executor.algorithms.utils.clock import clock_async_sleep, clock_monotonic, clock_now
@@ -20,7 +21,6 @@ from axile.server.account_runtime.mirror import QuotaStream
 from axile.server.account_runtime.state import AccountState
 from axile.server.account_runtime.transport import Busy
 from axile.server.connection_state import AccountConnectionUnavailable, connection_config_key
-from axile.server.cron import SCHEDULER_TIMEZONE
 from axile.server.db.models import AccountSnapshot
 from axile.server.native_store import native_call, native_operation
 from axile.server.trading_calendar import CalendarDecisionStatus, evaluate_channel_calendar_moment, schedule_windows
