@@ -7,18 +7,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from axile.server.db.models.base import now_str
-from axile.server.native_store import native_operation, native_operation_sync
-
-
-async def load_pending_positions(account_id: int | None, channel: str) -> dict[str, object]:
-    """仅 CTP 需要核对持仓证据的来源，不能按品种误删当日记录。"""
-    request: dict[str, object] = {"op": "pending_positions", "account_id": account_id}
-    if channel == "ctp":
-        request["with_origins"] = True
-    result = await native_operation("execution_read", request)
-    if channel == "ctp" and isinstance(result.get("pending_positions"), dict):
-        return result
-    return {"pending_positions": result}
+from axile.server.native_store import native_operation_sync
 
 
 def sanitize_execution_input(payload: Mapping[str, object]) -> dict[str, object]:

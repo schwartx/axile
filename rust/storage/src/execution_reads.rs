@@ -471,18 +471,18 @@ fn read_on(connection: &Connection, request: &Value) -> Result<Value, AnalysisEr
                     SELECT s.map_key AS symbol,
                            json_extract(s.audit_evidence,'$.unrecognized_fields.expected_volume') AS expected,
                            json_extract(s.audit_evidence,'$.unrecognized_fields.position_confirmed') AS confirmed,
-                           r.created_at_us AS observed_at,r.id AS record_id,r.execution_id
+                           r.created_at_us AS observed_at,r.id AS record_id
                     FROM executerecord r JOIN execution_symbol_result s ON s.record_id=r.id
                     WHERE r.account_id=?1 AND s.node_kind='object'
                       AND json_type(s.audit_evidence,'$.unrecognized_fields.expected_volume') IN ('integer','real')
                     UNION ALL
-                    SELECT p.key,p.value,0,a.created_at_us,0,i.execution_id
+                    SELECT p.key,p.value,0,a.created_at_us,0
                     FROM execution_intent i JOIN execution_artifact a ON a.execution_id=i.execution_id
                     JOIN json_each(a.content,'$.positions') p
                     WHERE i.account_id=?1 AND a.artifact_type='POSITION_CONFIRMATION'
                       AND p.type IN ('integer','real')
                     UNION ALL
-                    SELECT symbol,json_extract(details,'$.expected_volume'),0,ts_persisted_us,0,execution_id
+                    SELECT symbol,json_extract(details,'$.expected_volume'),0,ts_persisted_us,0
                     FROM execution_event WHERE account_id=?1
                       AND event_type IN ('POSITION_CHECKPOINT','ORDER_POSITION_RECONCILED')
                       AND json_type(details,'$.expected_volume') IN ('integer','real')
@@ -490,23 +490,15 @@ fn read_on(connection: &Connection, request: &Value) -> Result<Value, AnalysisEr
                     SELECT *,row_number() OVER (
                         PARTITION BY symbol ORDER BY observed_at DESC,record_id DESC
                     ) AS rank FROM evidence
-                ) SELECT symbol,expected,execution_id FROM latest WHERE rank=1 AND confirmed=0"
+                ) SELECT symbol,expected FROM latest WHERE rank=1 AND confirmed=0"
             ).map_err(sql)?;
-            let mut origins = Map::new();
             let rows = statement
                 .query_map([integer(request, "account_id")?], |row| {
-                    let symbol: String = row.get(0)?;
-                    if request["with_origins"] == true {
-                        origins.insert(symbol.clone(), json!(row.get::<_, Option<String>>(2)?));
-                    }
-                    Ok((symbol, json!(row.get::<_, f64>(1)?)))
+                    Ok((row.get::<_, String>(0)?, json!(row.get::<_, f64>(1)?)))
                 })
                 .map_err(sql)?
                 .collect::<Result<Map<_, _>, _>>()
                 .map_err(sql)?;
-            if request["with_origins"] == true {
-                return Ok(json!({"pending_positions": rows, "position_origins": origins}));
-            }
             Ok(Value::Object(rows))
         }
         "pending_order_terminals" => {

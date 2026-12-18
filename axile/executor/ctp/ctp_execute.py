@@ -252,6 +252,8 @@ def _session_block_message(reason_code: str) -> str:
 
 def _prior_gfd_group(group: dict[str, Any], day: str) -> bool:
     # build_order_insert 只发 GFD；仅提交记录也使用柜台交易日生成的稳定 ID。
+    if not re.fullmatch(r"[0-9]{8}", day or ""):
+        return False
     ids = set(group["pending"])
     for source in (group, group.get("recorded_position") or {}):
         for order in source.get("orders") or []:
@@ -268,25 +270,6 @@ def _prior_gfd_group(group: dict[str, Any], day: str) -> bool:
         except ValueError:
             return False
     return bool(ids)
-
-
-def _current_recovery(extra: dict[str, Any], day: str) -> dict[str, Any]:
-    groups = extra.get("pending_order_terminals") or []
-    if not groups or not re.fullmatch(r"[0-9]{8}", day or ""):
-        return extra
-    current = [group for group in groups if not _prior_gfd_group(group, day)]
-    if len(current) == len(groups):
-        return extra
-    expired = {(g["symbol"], g["execution_id"]) for g in groups if g.get("execution_id")}
-    expired.difference_update((g["symbol"], g["execution_id"]) for g in current)
-    result = {**extra, "pending_order_terminals": current}
-    origins = extra.get("position_origins", {})
-    result["pending_positions"] = {
-        symbol: volume
-        for symbol, volume in extra.get("pending_positions", {}).items()
-        if (symbol, origins.get(symbol)) not in expired
-    }
-    return result
 
 
 class CtpExecutionEngine(ExecutionEngine):
@@ -337,10 +320,12 @@ class CtpExecutionEngine(ExecutionEngine):
     def _run_symbol_algorithms(self, standard_input):
         try:
             if isinstance(self._owner, CTPExecutor):
-                extra = _current_recovery(standard_input.extra, self._owner._trading_day)
-                self._refresh_after_rollover = extra is not standard_input.extra
+                groups = standard_input.extra.get("pending_order_terminals") or []
+                day = self._owner._trading_day
+                current = [group for group in groups if not _prior_gfd_group(group, day)]
+                self._refresh_after_rollover = len(current) != len(groups)
                 if self._refresh_after_rollover:
-                    self._owner._last_observation = None
+                    extra = {**standard_input.extra, "pending_order_terminals": current}
                     standard_input = copy_data(standard_input, update={"extra": extra})
             return super()._run_symbol_algorithms(standard_input)
         finally:
@@ -393,6 +378,8 @@ class CtpExecutionEngine(ExecutionEngine):
                 self._unconfirmed_at_planning = tuple(sorted(owner._awaiting_order_returns))
         version = owner._idle_position_version() if initial else None
         assets = owner._take_portfolio_observation() if initial else None
+        if self._refresh_after_rollover:
+            assets = None
         if assets is not None and owner._extend_execution_catalog(
             [p.symbol for p in assets.positions], cache_only=False
         ):
