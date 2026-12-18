@@ -15,7 +15,7 @@ from axile.executor.algorithms.utils.clock import clock_now
 from axile.executor.market_data_validation import DEFAULT_QUOTE_MAX_AGE_SECONDS, quote_time_error
 from axile.executor.models.unified_price import UnifiedPriceData
 from axile.executor.position_attributes import native_number, native_position_attributes, native_value
-from axile.executor.trading_calendar import CHINA_CALENDAR_ID, ShinnyTradingCalendar
+from axile.executor.trading_calendar import CHINA_CALENDAR_ID, ChinaTradingCalendar
 
 
 class _Snapshot(NamedTuple):
@@ -38,7 +38,7 @@ class GMEquity:
         self.symbols: set[str] = set()
         self.quotes: dict[str, UnifiedPriceData | None] = {}
         self.snapshot: _Snapshot | None = None
-        self.calendar = ShinnyTradingCalendar()
+        self.calendar = ChinaTradingCalendar()
 
     def observe(self, cash: object, positions: list[dict], *, projected: bool = False) -> _Snapshot:
         """资金 updated_at 是上次变动时间，估值基准使用本次实际观测时间。"""

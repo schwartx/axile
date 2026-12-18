@@ -176,9 +176,9 @@ class ContractSimulation:
         if events is not None:
             c["events"] = events
         elif leg.get("day") and leg["day"] != c.get("day") and extra.get("pre_settlement_price"):
-            from shinny_calendar import CalendarUtility
+            from axile.executor.trading_calendar import trading_day
 
-            next_day = CalendarUtility().trading_day(datetime.strptime(leg["day"], "%Y%m%d") + timedelta(days=1))
+            next_day = trading_day(datetime.strptime(leg["day"], "%Y%m%d") + timedelta(days=1))
             if next_day.strftime("%Y%m%d") != c["day"]:
                 raise ValueError(f"{symbol} 缺少中间交易日的结算记录，请补充 follow_events")
             c["events"] = [{"time": c["time"], "mark": extra["pre_settlement_price"], "settlement": True}]

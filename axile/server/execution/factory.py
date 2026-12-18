@@ -3,7 +3,7 @@
 from axile.channels import get_channel
 from axile.common.serialization import parse_input
 from axile.executor.abstract_executor.base import AbstractExecutor
-from axile.executor.trading_calendar import ShinnyTradingCalendar
+from axile.executor.trading_calendar import ChinaTradingCalendar
 from axile.server.connection_state import report_connection_for_account
 from axile.server.db.models.account import AccountContext
 from axile.server.execution.notification_state import record_notification_result
@@ -59,7 +59,7 @@ def create_executor_instance(account: AccountContext, *, initialize: bool = True
         setattr(executor, "_requires_connection_initialization", plugin.requires_pre_connect_guard and not initialize)
         set_trading_calendar = getattr(executor, "set_trading_calendar", None)
         if callable(set_trading_calendar):
-            set_trading_calendar(ShinnyTradingCalendar())
+            set_trading_calendar(ChinaTradingCalendar())
         declaration = plugin.descriptor.calendar
         set_channel_calendar = getattr(executor, "set_channel_calendar", None)
         if callable(set_channel_calendar):

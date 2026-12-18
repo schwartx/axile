@@ -13,7 +13,7 @@ from axile.channels.schedule_clock import ClockWindow, is_within_schedule_window
 from axile.common.serialization import copy_data
 from axile.common.trade_channel import TradeChannel
 from axile.executor.china_futures_session import is_regular_night_session_transition
-from axile.executor.trading_calendar import ShinnyTradingCalendar, TradingCalendar
+from axile.executor.trading_calendar import ChinaTradingCalendar, TradingCalendar
 
 
 def schedule_windows(channel: TradeChannel | str, sessions: GMSessionSettings | None = None) -> tuple[ClockWindow, ...]:
@@ -64,7 +64,7 @@ class CalendarDayDecision:
     reason_code: CalendarSkipReason | None = None
 
 
-_DEFAULT_CALENDAR = ShinnyTradingCalendar()
+_DEFAULT_CALENDAR = ChinaTradingCalendar()
 
 
 def evaluate_channel_calendar_day(

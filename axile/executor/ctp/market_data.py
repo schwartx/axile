@@ -20,7 +20,7 @@ from axile.executor.ctp_market_data import CtpMarketDataConfig as CtpMarketDataC
 from axile.executor.ctp_product_sessions import CTP_PRODUCT_SESSIONS, get_ctp_product_sessions
 from axile.executor.instrument_catalog_records import EXCHANGES, normalize_catalog_symbol
 from axile.executor.models.unified_price import UnifiedPriceData
-from axile.executor.trading_calendar import CHINA_CALENDAR_ID, ShinnyTradingCalendar
+from axile.executor.trading_calendar import CHINA_CALENDAR_ID, ChinaTradingCalendar
 
 
 class CtpMarketData(md.CThostFtdcMdSpi):
@@ -42,7 +42,7 @@ class CtpMarketData(md.CThostFtdcMdSpi):
         self._confirmed: set[str] = set()
         self._errors: dict[str, int] = {}
         self._quotes: dict[str, UnifiedPriceData] = {}
-        self._calendar = ShinnyTradingCalendar()
+        self._calendar = ChinaTradingCalendar()
 
     def status(self) -> MarketDataStatus:
         """返回行情状态，不发起连接。"""
