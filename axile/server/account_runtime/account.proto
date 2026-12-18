@@ -38,6 +38,7 @@ service AccountService {
   rpc ConfigureReplay(Empty) returns (ReplayStatus);
   rpc GetReplayStatus(Empty) returns (ReplayStatus);
   rpc MirrorQuota(stream QuotaAck) returns (stream QuotaMessage);
+  rpc GetConnectionTable(ConnectionStep) returns (ConnectionTable) { option (grpc_web) = true; }
   rpc Watch(WatchRequest) returns (stream AccountUpdate) { option (grpc_web) = true; }
   rpc Sync(SyncRequest) returns (SyncResult) { option (grpc_web) = true; }
   rpc CancelOrder(CancelRequest) returns (CommandResult) { option (grpc_web) = true; }
@@ -244,13 +245,14 @@ message ReplayStatus {
   optional string error = 6;
   optional string reason = 7;
 }
+message ConnectionStep { string run_id = 1; string step_id = 2; }
+message ConnectionTable { bytes table_json = 1; }
 message WatchRequest {
   bool equity = 1;
   bool assets = 2;
   optional string activity_symbol = 3;
   uint32 activity_limit = 4;
-  string run_id = 5;
-  string step_id = 6;
+  reserved 5, 6;
 }
 message CommandResult { bytes result_json = 1; }
 message Progress {
@@ -285,8 +287,7 @@ message AccountUpdate {
   optional bytes assets_json = 9;
   optional bytes activity_json = 10;
   optional bytes current_orders_json = 11;
-  reserved 12;
-  optional bytes connection_table_json = 13;
+  reserved 12, 13;
 }
 
 // One outstanding acknowledgement per stream. The sequence is scoped to a stream epoch.

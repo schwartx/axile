@@ -35,24 +35,17 @@ function watchLedger(accountId: number, scope: Scope, equityEnabled: boolean, pu
   async function connect() {
     let instance: string | undefined
     let revision = -1n
-    let progress: Uint8Array | undefined
     try {
       for await (const update of watchAccount(accountId, { equity: equityEnabled, ...scope }, signal)) {
         if (signal.aborted) return
         if (update.reset || instance !== update.instanceId) {
           instance = update.instanceId
-          progress = undefined
           reset()
         } else if (update.revision <= revision) continue
         revision = update.revision
         window.clearTimeout(expiry)
         const remaining = Math.min(5000, Number(update.connection?.sampledAtMs ?? 0) + 5000 - Date.now())
         if (remaining <= 0) { publish(null); reset(); continue }
-        const trading = update.connection?.trading
-        if (trading) {
-          progress = trading.progressJson ?? progress
-          trading.progressJson = progress
-        }
         const market = update.connection?.market
         if (market && Number(market.sampledAtMs) + 5000 <= Date.now()) market.status = 'unavailable'
         const ready = !!update.connection?.ready

@@ -3,17 +3,22 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import threading
 from dataclasses import asdict
 
 from loguru import logger
 
+from axile.common.serialization import to_payload
 from axile.executor.algorithms.utils.clock import clock_now_ms
 from axile.executor.connection_state import ConnectionObservation
+from axile.server.account_orders import link_executions, merge_snapshot
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime import providers
+from axile.server.account_runtime.activity import read_activity
 from axile.server.account_runtime.orders import cancellation_failures, orders_message
 from axile.server.account_runtime.transport import encode
+from axile.server.account_runtime.watch import order_snapshot
 from axile.server.connection_state import ConnectionBinding, record_connection_observation
 from axile.server.db.models import now_str
 from axile.server.execution.live import PHASE_ORDER
@@ -118,14 +123,17 @@ class AccountState:
                 return None
             return self._progress.get("tables", {}).get(step_id)
 
-    def connection(self, runtime, *, since=-1):
+    def connection(self, runtime, *, since=-1, diagnostics=True):
         """单次访问成功不改变会话的核对结论。"""
         with self._lock:
             session = self._session
             sequence = self._sequence
-            progress = self._progress if sequence > since else None
+            progress = self._progress if not diagnostics or sequence > since else None
             if progress:
                 progress = {k: v for k, v in progress.items() if k != "tables"}
+        if progress and not diagnostics:
+            progress = _summary(progress)
+            progress["steps"] = [_summary(step) for step in progress.get("steps", [])]
         status = "disconnected" if runtime.disconnected else session.status if session else "uninitialized"
         generation, market = self._market
         if runtime.disconnected or runtime.broker is None or generation != runtime.generation:
@@ -145,7 +153,7 @@ class AccountState:
                     error_json=encode(session.error) if session.error is not None else None,
                     presentation_json=encode(session.presentation) if session.presentation is not None else None,
                 )
-                if session
+                if diagnostics and session
                 else None,
                 progress_json=encode(progress) if progress is not None else None,
             ),
@@ -236,8 +244,11 @@ class AccountState:
         """唤醒正在等下一版快照的读者。"""
         self._published.set()
 
-    async def watch(self, runtime, equity):
+    async def watch(self, runtime, request, *, diagnostics):
         """首帧及跳过更新后的帧均携带最新状态，心跳只确认实际重采样的分区。"""
+        if not diagnostics:
+            await runtime.current()
+        equity = request.equity
         if equity:
             self.equity_readers += 1
         revision = 0
@@ -252,24 +263,123 @@ class AccountState:
                     instance_id=self.binding.instance_id, revision=self.revision, reset=not revision
                 )
                 revision = self.revision
-                frame.connection.CopyFrom(self.connection(runtime, since=sequence))
+                frame.connection.CopyFrom(self.connection(runtime, since=sequence, diagnostics=diagnostics))
                 sequence = frame.connection.sequence
                 frame.execution.CopyFrom(self._execution_frame(runtime))
-                if orders is not self.orders:
-                    orders = self.orders
-                    frame.orders.CopyFrom(orders)
-                else:
-                    frame.orders.sampled_at_ms = self.orders.sampled_at_ms
-                    frame.orders.generation = self.orders.generation
-                    frame.orders.version = self.orders.version
-                    frame.orders.unavailable = self.orders.unavailable
+                if diagnostics:
+                    if orders is not self.orders:
+                        orders = self.orders
+                        frame.orders.CopyFrom(orders)
+                    else:
+                        frame.orders.sampled_at_ms = self.orders.sampled_at_ms
+                        frame.orders.generation = self.orders.generation
+                        frame.orders.version = self.orders.version
+                        frame.orders.unavailable = self.orders.unavailable
                 if quota is not self.quota:
                     quota = self.quota
                     frame.quota.CopyFrom(quota)
                 if equity and estimate is not self.equity:
                     estimate = self.equity
                     frame.equity.CopyFrom(estimate)
+                if not diagnostics:
+                    _filter_quota(frame)
+                await self._attach_ledger(runtime, frame, request, diagnostics)
                 yield frame
         finally:
             if equity:
                 self.equity_readers -= 1
+
+    async def _attach_ledger(self, runtime, frame, request, diagnostics):
+        broker = runtime.broker
+        if broker is not None and frame.connection.ready:
+            if request.assets:
+                try:
+                    assets = broker.ledger.read_assets(None, execution=None)
+                except RuntimeError:
+                    pass  # 未核清不能用旧快照补齐。
+                else:
+                    frame.assets_json = encode(display_fields(to_payload(assets, mode="json")))
+            if request.HasField("activity_symbol"):
+                activity = read_activity(
+                    runtime, broker, request.activity_symbol or None, request.activity_limit or 100
+                )
+                if not diagnostics:
+                    await link_executions(runtime.config, activity["orders"] + activity["ended_orders"])
+                frame.activity_json = encode(display_fields(activity))
+
+        include_orders = bool(runtime.receipts) if diagnostics else frame.connection.ready
+        if include_orders:
+            snapshot = self._current_orders(runtime)
+            if snapshot is not None:
+                if not diagnostics:
+                    await link_executions(runtime.config, snapshot["data"])
+                    snapshot = display_fields(snapshot)
+                frame.current_orders_json = encode(snapshot)
+
+    def _current_orders(self, runtime):
+        part = self.orders
+        if (
+            not part.HasField("snapshot")
+            or part.unavailable
+            or part.generation != runtime.generation
+            or clock_now_ms() - part.sampled_at_ms > 5000
+        ):
+            return
+        snapshot = order_snapshot(self.binding, part.snapshot)
+        return merge_snapshot(snapshot, runtime.receipts)
+
+
+# 渠道原始报文不出网，只保留表格使用的展示值。
+_DISPLAY = set(
+    """min_volume stop_price filled_amount value percent target_volume target_value target_percent
+cum_quote activate_price price_rate error_msg ord_rej_reason_detail cancel_reason status_msg exchange_trade_id
+amount cost realized_pnl is_maker time_in_force reduce_only position_side price_type volume_condition time_condition
+position_price position_profit margin open_cost position_cost frozen close_profit commission open_price float_profit
+last_price today_volume yesterday_volume diluted_price diluted_profit open_profit unrealized_pnl liquidation_price
+mark_price break_even_price initial_margin maintenance_margin isolated_margin isolated_wallet adl margin_asset
+short_frozen long_frozen available_now long_yd short_yd quote_asset""".split()
+)
+
+
+def _fields(data):
+    if not isinstance(data, dict):
+        return {}
+    return {k: v for k, v in data.items() if k in _DISPLAY and isinstance(v, (str, bool, int, float))}
+
+
+def display_fields(value):
+    """只保留可展示的渠道字段。"""
+    if isinstance(value, list):
+        return [display_fields(item) for item in value]
+    if not isinstance(value, dict):
+        return value
+    result = {k: display_fields(v) for k, v in value.items() if k != "raw"}
+    if value.get("raw") and isinstance(value["raw"], str):
+        try:
+            raw = json.loads(value["raw"])
+        except ValueError:
+            return result
+        fields = _fields(raw)
+        if isinstance(raw, dict) and "position_attributes" in raw:
+            fields["position_attributes"] = _fields(raw["position_attributes"])
+        if fields:
+            result["raw"] = json.dumps(fields, ensure_ascii=False)
+    return result
+
+
+def _summary(item):
+    if not (error := item.get("error")):
+        return item
+    return {**item, "error": {"reason_code": error.get("reason_code"), "message": "连接步骤失败"}}
+
+
+def _filter_quota(frame):
+    if frame.HasField("quota"):
+        quota = json.loads(frame.quota.control_json or b"{}")
+        frame.quota.control_json = encode(
+            {
+                k: quota[k]
+                for k in ("status", "committed", "waiting_total", "incomplete", "risk_operations_blocked", "rules")
+                if k in quota
+            }
+        )

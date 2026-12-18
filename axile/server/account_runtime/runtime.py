@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
+import re
 import threading
+from datetime import UTC
 from functools import partial
 
 from loguru import logger
@@ -12,24 +15,31 @@ from loguru import logger
 from axile.channels import get_channel
 from axile.channels.gm_sessions import GMSessionSettings
 from axile.channels.schedule_clock import SCHEDULER_TIMEZONE
-from axile.common.serialization import from_payload, to_payload
+from axile.common.serialization import from_payload, parse_input, to_payload
 from axile.domain.execution import ExecutionKind
 from axile.executor.abstract_executor.base import Broker
-from axile.executor.algorithms.utils.clock import clock_async_sleep, clock_monotonic, clock_now
+from axile.executor.algorithms.utils.clock import clock_async_sleep, clock_monotonic, clock_now, clock_now_iso
 from axile.executor.execution_pump import Execution
 from axile.executor.feishu_notifications import notification_fields
 from axile.executor.models.portfolio_target import PortfolioTarget
 from axile.executor.request import ExecutionPolicy
 from axile.executor.termination import ExecutionTerminated, ExecutionTerminationController
+from axile.server.account_orders import merge_snapshot
+from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime import connection, replay
+from axile.server.account_runtime.activity import sync_activity
 from axile.server.account_runtime.catalog import CatalogProvider
 from axile.server.account_runtime.mirror import QuotaStream
+from axile.server.account_runtime.orders import cancel_order, query_orders
 from axile.server.account_runtime.quota import Risk
 from axile.server.account_runtime.state import AccountState
 from axile.server.account_runtime.transport import Busy
+from axile.server.account_runtime.watch import order_snapshot
 from axile.server.connection_state import AccountConnectionUnavailable, connection_config_key
 from axile.server.core import db
 from axile.server.db.models import AccountSnapshot, now_str
+from axile.server.db.models.account_order import OrderCancelRequest
+from axile.server.execution.receipts import busy
 from axile.server.native_store import native_call, native_operation
 from axile.server.trading_calendar import CalendarDecisionStatus, evaluate_channel_calendar_moment, schedule_windows
 
@@ -51,6 +61,9 @@ async def bounded(call, *args, seconds, progress=None):
         return await native_call(call, *args)
     finally:
         alarm.cancel()
+
+
+SYMBOL = re.compile(r"[A-Za-z0-9_.:/-]{0,100}")
 
 
 class Account:
@@ -75,6 +88,10 @@ class Account:
         self.generation = 0
         self.unresolved_orders: set[tuple[str, str]] = set()
         self.slot = asyncio.Lock()
+        self.order_lock = asyncio.Lock()
+        self.receipts = {}
+        self._commands = {}
+        self._inflight = {}
         self.execution: Execution | None = None
         self.task: asyncio.Task[None] | None = None
         self.admission = asyncio.Lock()
@@ -147,7 +164,56 @@ class Account:
         self.catalog.enabled = account.is_started
         return account
 
-    async def connect(self, force=False, expected="", connect_account=False):
+    def _background(self, coroutine, key=None):
+        """客户端断开不取消已受理的操作。"""
+        task = asyncio.create_task(coroutine)
+        if key is None:
+            key = task
+        self._inflight[key] = task
+
+        def completed(done):
+            if self._inflight.get(key) is done:
+                del self._inflight[key]
+            if not done.cancelled():
+                done.exception()
+
+        task.add_done_callback(completed)
+        return task
+
+    async def _once(self, key, operation, *args):
+        task = self._inflight.get(key)
+        if task is None or task.done():
+            task = self._background(operation(*args), key)
+        return await asyncio.shield(task)
+
+    async def require_idle(self):
+        """拒绝与在途执行或渠道操作争用账户。"""
+        if self.task or self.pending or self.slot.locked() or await busy(self.account_id):
+            raise Busy("账户正在执行或查询")
+
+    async def connect(self, request):
+        """显式请求与后台恢复遵循同一连接契约。"""
+        if request.connect_account and not request.force:
+            raise ValueError("登录交易账户需要显式连接")
+        key = (request.force, request.expected_trading_day, request.connect_account)
+        return await self._once(key, self._change_connection, request)
+
+    async def disconnect(self):
+        """并发断开只执行一次。"""
+        return await self._once("disconnect", self._change_connection, None)
+
+    async def _change_connection(self, request):
+        if self.admission.locked():
+            raise Busy("账户正在切换连接或受理执行")
+        async with self.admission:
+            await self.require_idle()
+            if request is None:
+                await self._disconnect()
+            else:
+                await self.ensure_connected(request.force, request.expected_trading_day, request.connect_account)
+            return self.state.connection(self, diagnostics=False)
+
+    async def ensure_connected(self, force=False, expected="", connect_account=False):
         """只有显式连接可以解除主动断开，查询从不自动重连。"""
         cooldown = self.next_connect_at
         async with self.slot:
@@ -163,9 +229,8 @@ class Account:
                 await bounded(plugin.connect_account, config, seconds=60)
             self.catalog.updated = self.catalog.loop.time()
             await bounded(connection.connect, self, force, expected, seconds=60, progress=lambda: self.catalog.updated)
-            return self.state.connection(self)
 
-    async def disconnect(self):
+    async def _disconnect(self):
         """调用方持有受理锁，断开只释放本代柜台资源。"""
         async with self.slot:
             if self.task or self.pending:
@@ -175,7 +240,6 @@ class Account:
             value = await native_operation("account_get", {"account_id": self.account_id})
             if not (value.get("connection_state") or {}).get("manually_disconnected"):
                 raise AccountConnectionUnavailable("主动断开意愿未能保存")
-            return self.state.connection(self)
 
     @property
     def clearing(self):
@@ -296,6 +360,159 @@ class Account:
         finally:
             self.state.changed.set()
 
+    async def _sync_balances(self, assets: bool):
+        from axile.server.account_cash_flows import save_cash_flows
+        from axile.server.asset_snapshots import save_manual_asset_snapshot
+
+        await self.require_idle()
+        async with self.slot:
+            account = await self.current()
+            if assets:
+                observation = await bounded(
+                    self.read_sync, account, lambda broker: broker.get_account_assets(), seconds=30
+                )
+                await save_manual_asset_snapshot(self.account_id, to_payload(observation, mode="json"))
+                self.state.changed.set()
+            if not get_channel(str(account.trade_channel)).descriptor.cash_flow_sync:
+                if not assets:
+                    raise NotImplementedError("该渠道暂不支持流水同步，请手工录入")
+                return "unsupported"
+            try:
+                rows = await bounded(
+                    self.read_sync, account, lambda broker: broker.get_account_cash_flows(), seconds=30
+                )
+                await save_cash_flows(account, rows)
+                return "updated"
+            except Exception:
+                if not assets:
+                    raise
+                logger.exception("资产已刷新，但账户流水同步失败 account_id={}", account.id)
+                return "failed"
+
+    async def verify_orders(self, order=None):
+        """全量核对追踪未确认回执；撤单后只核实指定委托。"""
+        tracked = (
+            [order]
+            if order
+            else [
+                (item["symbol"], item["order_id"])
+                for item in self.receipts.values()
+                if item["state"] not in {"terminal", "failed"}
+            ]
+        )
+        reply = await self.order_operation(
+            await self.current(),
+            lambda executor: query_orders(self, executor, tracked, refresh=order is None),
+        )
+        merge_snapshot(order_snapshot(self.state.binding, reply), self.receipts)
+
+    async def sync(self, request):
+        """相同范围的并发同步共用任务；客户端断开不取消上游操作。"""
+        facts = frozenset(request.facts)
+        symbol = request.symbol
+        if (
+            not facts
+            or not facts <= {pb.ASSETS, pb.OPEN_ORDERS, pb.ORDERS, pb.TRADES, pb.CASH_FLOWS}
+            or (symbol and (not facts <= {pb.ORDERS, pb.TRADES} or not SYMBOL.fullmatch(symbol)))
+        ):
+            raise ValueError("无效的同步范围")
+        return await self._once((facts, symbol), self._sync, facts, symbol or None)
+
+    async def _sync(self, facts, symbol):
+        result = pb.SyncResult()
+        if pb.ASSETS in facts:
+            result.cash_flow_sync = await self._once("assets", self._sync_balances, True)
+        elif pb.CASH_FLOWS in facts:
+            result.cash_flow_sync = await self._once("cash_flows", self._sync_balances, False)
+        if facts & {pb.OPEN_ORDERS, pb.ORDERS, pb.TRADES}:
+            async with self.order_lock:
+                if pb.OPEN_ORDERS in facts:
+                    await self.verify_orders()
+                if facts & {pb.ORDERS, pb.TRADES}:
+                    errors = await self.order_operation(
+                        await self.current(), lambda executor: sync_activity(executor, symbol, facts)
+                    )
+                    result.errors.extend(errors)
+        return result
+
+    async def cancel(self, request):
+        """客户端断开不取消已发出的撤单及终态核实。"""
+        return await asyncio.shield(self._background(self._cancel(request)))
+
+    async def _cancel(self, request):
+        account = await self.current()
+        payload = parse_input(
+            OrderCancelRequest,
+            {
+                "request_id": request.command_id,
+                "symbol": request.order.symbol,
+                "order_id": request.order.order_id,
+            },
+        )
+        if account.trade_channel == "ctp":
+            from axile.executor.ctp_input_validation import validate_cancel_id
+
+            validate_cancel_id(payload.order_id)
+        async with self.order_lock:
+            if request.instance_id != self.order_instance:
+                raise ValueError("委托会话已变化")
+            key = request.command_id
+            previous = self._commands.get(key)
+            if previous:
+                original, receipt = previous
+                if original != request:
+                    raise ValueError("同一请求标识不能用于不同订单或代际")
+                return receipt
+            receipts = self.receipts
+            for receipt in receipts.values():
+                if (receipt["symbol"], receipt["order_id"]) == (payload.symbol, payload.order_id) and receipt[
+                    "state"
+                ] not in {"terminal", "failed"}:
+                    self._commands[key] = request, receipt
+                    return receipt
+            receipt = {
+                **to_payload(payload),
+                "requested_at": clock_now_iso(tz=UTC),
+                "state": "submitting",
+                "message": "正在提交撤单请求",
+                "order": None,
+            }
+            # 在 SDK 调用前占用命令标识；请求断开、发送超时都不能导致重发。
+            self._commands[key] = request, receipt
+            receipts[key] = receipt
+            try:
+                reply = await self.order_operation(
+                    account, lambda executor: cancel_order(executor, request), cancel_instance=request.instance_id
+                )
+                if receipt["state"] not in {"terminal", "failed"}:
+                    receipt.update(state=reply.state, message=reply.message)
+                    if reply.HasField("order_json"):
+                        receipt["order"] = json.loads(reply.order_json)
+            except Exception:
+                logger.exception("撤单结果待确认，未自动重发")
+                if receipt["state"] not in {"terminal", "failed"}:
+                    receipt.update(state="unknown", message="撤单结果待确认，未自动重发")
+            if receipt["state"] in {"submitted", "unknown"}:
+                self._background(self._verify_cancel(receipt, request.instance_id))
+            ended = [k for k, v in receipts.items() if v["state"] in {"terminal", "failed"}]
+            for old in ended[:-50]:
+                receipts.pop(old)
+            self.state.changed.set()
+            return receipt
+
+    async def _verify_cancel(self, receipt, instance):
+        await clock_async_sleep(3)
+        async with self.order_lock:
+            if receipt["state"] in {"terminal", "failed"} or instance != self.order_instance:
+                return
+            try:
+                await self.verify_orders((receipt["symbol"], receipt["order_id"]))
+            except Exception:
+                logger.exception("撤单终态核实未完成")
+            if receipt["state"] not in {"terminal", "failed"}:
+                receipt.update(state="unknown", message="撤单终态尚未确认，请核对委托；未自动重发")
+            self.state.changed.set()
+
     def _recovery_due(self):
         executor = self.broker
         if executor:
@@ -335,7 +552,7 @@ class Account:
                 if clock_monotonic() >= retry_at and await asyncio.to_thread(self._recovery_due):
                     retry_at = clock_monotonic() + 30
                     if not self.slot.locked() and not self.task:
-                        await self.connect()
+                        await self.ensure_connected()
             except connection.RestartRequired:
                 if not (self.task or self.admission.locked() or self.retired or self.closing):
                     self.closing = True
