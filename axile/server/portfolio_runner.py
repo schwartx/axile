@@ -272,7 +272,15 @@ def run_portfolio_child(
 
 
 async def calculate_portfolio(
-    runtime: Account, account, code, *, execution_id=None, leverage_overrides=None, trial=False, output=None
+    runtime: Account,
+    account,
+    code,
+    *,
+    execution_id=None,
+    leverage_overrides=None,
+    trial=False,
+    output=None,
+    preview=False,
 ):
     """复用同一轮的起始资产，离线试跑只提供独立行情。"""
     from axile.server.account_runtime.runtime import bounded
@@ -307,12 +315,17 @@ async def calculate_portfolio(
     def calculate(executor):
         ctp = cast("CTPExecutor", executor) if str(account.trade_channel) == "ctp" else None
         reference = ctp.get_valuation_quote if ctp is not None and not execution_id else None
-        context = Context(
+        context_type = Context
+        if preview:
+            from axile.server.rebalance_preview import PreviewContext
+
+            context_type = PreviewContext
+        context = context_type(
             cast(PortfolioExecutor, executor),
             settings=settings,
             reference_quote_reader=reference,
-            use_reference_quotes=reference is not None and not trial,
-            session_closed_symbol=ctp.closed_portfolio_symbol if ctp is not None and execution_id else None,
+            use_reference_quotes=reference is not None and not trial and not preview,
+            session_closed_symbol=ctp.closed_portfolio_symbol if ctp is not None and (execution_id or preview) else None,
         )
         if execution_id:
             _ = context.account

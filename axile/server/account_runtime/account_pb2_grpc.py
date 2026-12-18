@@ -81,6 +81,11 @@ class AccountServiceStub(object):
                 request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.PortfolioRequest.SerializeToString,
                 response_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Portfolio.FromString,
                 )
+        self.PlanRebalance = channel.unary_unary(
+                '/axile.account.v1.AccountService/PlanRebalance',
+                request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.PortfolioRequest.SerializeToString,
+                response_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.RebalancePlan.FromString,
+                )
         self.GetInstruments = channel.unary_unary(
                 '/axile.account.v1.AccountService/GetInstruments',
                 request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.InstrumentsRequest.SerializeToString,
@@ -251,6 +256,12 @@ class AccountServiceServicer(object):
         raise NotImplementedError('Method not implemented!')
 
     def CalculatePortfolio(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def PlanRebalance(self, request, context):
         """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -431,6 +442,11 @@ def add_AccountServiceServicer_to_server(servicer, server):
                     servicer.CalculatePortfolio,
                     request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.PortfolioRequest.FromString,
                     response_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Portfolio.SerializeToString,
+            ),
+            'PlanRebalance': grpc.unary_unary_rpc_method_handler(
+                    servicer.PlanRebalance,
+                    request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.PortfolioRequest.FromString,
+                    response_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.RebalancePlan.SerializeToString,
             ),
             'GetInstruments': grpc.unary_unary_rpc_method_handler(
                     servicer.GetInstruments,
@@ -752,6 +768,23 @@ class AccountService(object):
         return grpc.experimental.unary_unary(request, target, '/axile.account.v1.AccountService/CalculatePortfolio',
             axile_dot_server_dot_account__runtime_dot_account__pb2.PortfolioRequest.SerializeToString,
             axile_dot_server_dot_account__runtime_dot_account__pb2.Portfolio.FromString,
+            options, channel_credentials,
+            insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
+
+    @staticmethod
+    def PlanRebalance(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(request, target, '/axile.account.v1.AccountService/PlanRebalance',
+            axile_dot_server_dot_account__runtime_dot_account__pb2.PortfolioRequest.SerializeToString,
+            axile_dot_server_dot_account__runtime_dot_account__pb2.RebalancePlan.FromString,
             options, channel_credentials,
             insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
 

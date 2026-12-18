@@ -318,6 +318,16 @@ class PortfolioRequest(_message.Message):
     draft_source: str
     def __init__(self, portfolio_id: _Optional[int] = ..., long_leverage: _Optional[float] = ..., short_leverage: _Optional[float] = ..., trial: bool = ..., capture_output: bool = ..., draft_source: _Optional[str] = ...) -> None: ...
 
+class RebalancePlan(_message.Message):
+    __slots__ = ("portfolio", "rows_json", "planning_error")
+    PORTFOLIO_FIELD_NUMBER: _ClassVar[int]
+    ROWS_JSON_FIELD_NUMBER: _ClassVar[int]
+    PLANNING_ERROR_FIELD_NUMBER: _ClassVar[int]
+    portfolio: Portfolio
+    rows_json: bytes
+    planning_error: str
+    def __init__(self, portfolio: _Optional[_Union[Portfolio, _Mapping]] = ..., rows_json: _Optional[bytes] = ..., planning_error: _Optional[str] = ...) -> None: ...
+
 class Portfolio(_message.Message):
     __slots__ = ("mode", "targets", "closed_symbols", "reference_quotes_json", "output", "validation_error_json")
     class TargetsEntry(_message.Message):

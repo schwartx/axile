@@ -7,6 +7,7 @@ import type {
   AccountRuntimeSync,
   AccountDashboard,
   AccountRebalancePlan,
+  RebalancePreview,
   AccountNextRun,
   AccountControlPolicyEditorModel,
   AccountAssetSnapshotList,
@@ -356,4 +357,9 @@ export async function getAccountRuntimeSync(id: number, signal?: AbortSignal): P
 
 export async function retryAccountRuntimeSync(id: number, signal?: AbortSignal): Promise<AccountRuntimeSync | null> {
   return parseAccountRuntimeSync(await apiSend<unknown>('POST', `/account/${id}/runtime-sync/retry`, undefined, signal))
+}
+
+/** 单次实时试算，不复用快照对比的轮询。 */
+export function previewRebalance(id: number) {
+  return apiSend<RebalancePreview>('POST', `/account/${id}/rebalance_preview`)
 }

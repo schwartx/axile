@@ -1,3 +1,4 @@
+import { AccountPreview } from '@/features/account/RebalancePreview'
 import { EstimatedHoldings } from '@/features/account/EstimatedHoldings'
 import { useEquityEstimate } from '@/features/account/useEquityEstimate'
 import { useAccountConnection } from '@/stores/liveConnection'
@@ -119,6 +120,8 @@ function ActiveHoldings({ accountId }: { accountId: number }) {
         {toggle && <div className="flex items-center gap-1 text-xs text-ink-3">{toggle}</div>}
       </div>
 
+      <AccountPreview key={`${accountId}:${portfolioId}:${connection.status}`} accountId={accountId}
+        disabled={connection.status !== 'ready' || isExecutingStatus(running?.status) || portfolioId == null} />
       {estimateEnabled && <EstimatedHoldings estimate={estimate} currency={currencyOf(item?.currency)} />}
       <div className="mt-3 min-w-0">
         {estimateEnabled && <h4 className="mb-2 text-sm font-semibold">持仓与目标 · 按上次快照</h4>}

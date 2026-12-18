@@ -26,6 +26,7 @@ service AccountService {
   rpc GetSignalParameters(Symbols) returns (SignalParameters);
   rpc GetRepairTrades(Empty) returns (Trades);
   rpc CalculatePortfolio(PortfolioRequest) returns (Portfolio);
+  rpc PlanRebalance(PortfolioRequest) returns (RebalancePlan);
   rpc GetInstruments(InstrumentsRequest) returns (Instruments);
   rpc ShareCatalog(stream CatalogReply) returns (stream CatalogDemand);
 
@@ -187,6 +188,11 @@ message PortfolioRequest {
   bool trial = 4;
   bool capture_output = 5;
   optional string draft_source = 6;
+}
+message RebalancePlan {
+  Portfolio portfolio = 1;
+  bytes rows_json = 2;
+  string planning_error = 3;
 }
 message Portfolio {
   string mode = 1;

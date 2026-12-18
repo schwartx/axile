@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 from typing import Annotated, Any
 
@@ -14,7 +15,8 @@ from axile.common.serialization import to_payload
 from axile.domain.execution import ExecutionTaskStatus
 from axile.executor.models.portfolio_target import TargetMode
 from axile.server.account_runtime import account_pb2 as pb
-from axile.server.account_runtime.transport import Busy
+from axile.server.account_runtime.supervisor import existing
+from axile.server.account_runtime.transport import AccountRPCError, Busy, rpc
 from axile.server.api.deps import HistoryPaginationDep
 from axile.server.api.inputs import json_body
 from axile.server.api.routes.account_support import (
@@ -181,6 +183,21 @@ async def _submit(account_id: int, kind: int) -> dict[str, Any]:
         "account_id": account_id,
         "accepted": "created",
     }
+
+
+@router.post("/{account_id}/rebalance_preview", response_model=None)
+async def preview_rebalance(account_id: int) -> dict[str, Any]:
+    """按当前绑定实时试算，不替换目标快照或历史持仓对照。"""
+    account = await _get_account_or_404(account_id)
+    ensure_account_current(account)
+    ensure_trading_account(account)
+    try:
+        result = await rpc(existing(account).stub.PlanRebalance, pb.PortfolioRequest(), timeout=65)
+    except (AccountRPCError, ConnectionError, TimeoutError) as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
+    if result.portfolio.HasField("validation_error_json"):
+        raise HTTPException(422, detail=json.loads(result.portfolio.validation_error_json)["message"])
+    return {"rows": json.loads(result.rows_json or b"[]"), "error": result.planning_error or None}
 
 
 @router.post("/execute/{account_id}", response_model=None)

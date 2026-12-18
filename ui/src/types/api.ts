@@ -697,6 +697,7 @@ export interface TargetWeightSnapshot {
 
 /** 自定义组合脚本校验结果，对应后端 `ValidateCustomCalcResponse`。 */
 export interface ValidateCustomCalcResult {
+  preview?: RebalancePreview | null
   output?: PythonOutput | null
   target_mode?: TargetMode
   /** 脚本是否成功执行并返回合法权重。 */
@@ -1132,4 +1133,16 @@ export interface ExecutionArtifactList {
 /** 变更类接口的简单消息封装，对应 `Message`。 */
 export interface Message {
   message: string
+}
+
+export interface RebalancePreview {
+  error: string | null
+  rows: Array<{
+    symbol: string
+    current_quantity?: number | null
+    target_quantity?: number | null
+    delta: number | null
+    reason_code?: string
+    error?: string
+  }>
 }
