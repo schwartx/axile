@@ -1,6 +1,6 @@
 import { createClient } from '@connectrpc/connect'
 import { createGrpcWebTransport } from '@connectrpc/connect-web'
-import { PublicAccount, type AccountUpdate } from '@/lib/api/runtime/account_pb'
+import { AccountService, type AccountUpdate } from '@/lib/api/runtime/account_pb'
 
 export type { AccountUpdate }
 export { Fact } from '@/lib/api/runtime/account_pb'
@@ -12,7 +12,7 @@ function transport(accountId: number) {
   })
 }
 
-export const commands = (id: number) => createClient(PublicAccount, transport(id))
+export const commands = (id: number) => createClient(AccountService, transport(id))
 export const decode = <T>(bytes: Uint8Array): T => JSON.parse(new TextDecoder().decode(bytes))
 
 export function watchAccount(accountId: number, options: { equity: boolean; activitySymbol?: string; activityLimit?: number }, signal: AbortSignal) {

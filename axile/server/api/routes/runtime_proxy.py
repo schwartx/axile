@@ -36,8 +36,10 @@ async def _response(account_id: int, method: str, payload: bytes):
             process = existing(account)
             if not matches_session(process.binding):
                 raise ConnectionError
-            # HTTP/2 的响应流同时兼容一元调用；路径固定在公开服务内。
-            call = process.channel.unary_stream(f"/axile.account.v1.PublicAccount/{method}")(payload)
+            # HTTP/2 的响应流同时兼容一元调用；传输来源由代理标记，不采信浏览器元数据。
+            call = process.channel.unary_stream(f"/axile.account.v1.AccountService/{method}")(
+                payload, metadata=(("x-axile-transport", "grpc-web"),)
+            )
             try:
                 async for reply in call:
                     if not matches_session(process.binding):
@@ -55,7 +57,7 @@ async def _response(account_id: int, method: str, payload: bytes):
     yield _frame(0x80, f"grpc-status: {code.value[0]}\r\n".encode("ascii"))
 
 
-@router.post("/runtime/{account_id}/axile.account.v1.PublicAccount/{method}", response_class=StreamingResponse)
+@router.post("/runtime/{account_id}/axile.account.v1.AccountService/{method}", response_class=StreamingResponse)
 async def proxy(account_id: int, method: str, request: Request) -> StreamingResponse:
     """只接收单帧未压缩请求，不转发浏览器元数据。"""
     if not method.isascii() or not method.isidentifier():

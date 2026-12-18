@@ -14,7 +14,7 @@ from axile.server import orders_live
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime import execution, watch
 from axile.server.account_runtime.runtime import Account
-from axile.server.account_runtime.service import AccountService, PublicAccount
+from axile.server.account_runtime.service import AccountService
 from axile.server.api.routes.portfolio import refresh_portfolio_target_snapshot
 from axile.server.connection_runtime import Latest, accounts
 from axile.server.connection_state import begin_connection_instance
@@ -89,7 +89,7 @@ async def test_not_ready_frame_revokes_trusted_orders_despite_sdk_login(runtime,
 
 @pytest.mark.anyio
 async def test_manual_cancel_reaches_current_account_once(runtime, monkeypatch):
-    service = PublicAccount(AccountService(runtime))
+    service = AccountService(runtime)
     operation = AsyncMock(return_value=pb.Cancellation(state="terminal", command_id="cancel"))
     monkeypatch.setattr(runtime, "order_operation", operation)
     request = pb.CancelRequest(

@@ -141,6 +141,16 @@ class AccountServiceStub(object):
                 request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.WatchRequest.SerializeToString,
                 response_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.AccountUpdate.FromString,
                 )
+        self.Sync = channel.unary_unary(
+                '/axile.account.v1.AccountService/Sync',
+                request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.SyncRequest.SerializeToString,
+                response_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.SyncResult.FromString,
+                )
+        self.CancelOrder = channel.unary_unary(
+                '/axile.account.v1.AccountService/CancelOrder',
+                request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.CancelRequest.SerializeToString,
+                response_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.CommandResult.FromString,
+                )
 
 
 class AccountServiceServicer(object):
@@ -298,6 +308,18 @@ class AccountServiceServicer(object):
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def Sync(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def CancelOrder(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
 
 def add_AccountServiceServicer_to_server(servicer, server):
     rpc_method_handlers = {
@@ -425,6 +447,16 @@ def add_AccountServiceServicer_to_server(servicer, server):
                     servicer.Watch,
                     request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.WatchRequest.FromString,
                     response_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.AccountUpdate.SerializeToString,
+            ),
+            'Sync': grpc.unary_unary_rpc_method_handler(
+                    servicer.Sync,
+                    request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.SyncRequest.FromString,
+                    response_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.SyncResult.SerializeToString,
+            ),
+            'CancelOrder': grpc.unary_unary_rpc_method_handler(
+                    servicer.CancelOrder,
+                    request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.CancelRequest.FromString,
+                    response_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.CommandResult.SerializeToString,
             ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
@@ -863,102 +895,6 @@ class AccountService(object):
             options, channel_credentials,
             insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
 
-
-class PublicAccountStub(object):
-    """Browser RPCs served by the account process on its authenticated channel.
-    """
-
-    def __init__(self, channel):
-        """Constructor.
-
-        Args:
-            channel: A grpc.Channel.
-        """
-        self.Watch = channel.unary_stream(
-                '/axile.account.v1.PublicAccount/Watch',
-                request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.WatchRequest.SerializeToString,
-                response_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.AccountUpdate.FromString,
-                )
-        self.Sync = channel.unary_unary(
-                '/axile.account.v1.PublicAccount/Sync',
-                request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.SyncRequest.SerializeToString,
-                response_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.SyncResult.FromString,
-                )
-        self.CancelOrder = channel.unary_unary(
-                '/axile.account.v1.PublicAccount/CancelOrder',
-                request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.CancelRequest.SerializeToString,
-                response_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.CommandResult.FromString,
-                )
-
-
-class PublicAccountServicer(object):
-    """Browser RPCs served by the account process on its authenticated channel.
-    """
-
-    def Watch(self, request, context):
-        """Missing associated documentation comment in .proto file."""
-        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
-        context.set_details('Method not implemented!')
-        raise NotImplementedError('Method not implemented!')
-
-    def Sync(self, request, context):
-        """Missing associated documentation comment in .proto file."""
-        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
-        context.set_details('Method not implemented!')
-        raise NotImplementedError('Method not implemented!')
-
-    def CancelOrder(self, request, context):
-        """Missing associated documentation comment in .proto file."""
-        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
-        context.set_details('Method not implemented!')
-        raise NotImplementedError('Method not implemented!')
-
-
-def add_PublicAccountServicer_to_server(servicer, server):
-    rpc_method_handlers = {
-            'Watch': grpc.unary_stream_rpc_method_handler(
-                    servicer.Watch,
-                    request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.WatchRequest.FromString,
-                    response_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.AccountUpdate.SerializeToString,
-            ),
-            'Sync': grpc.unary_unary_rpc_method_handler(
-                    servicer.Sync,
-                    request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.SyncRequest.FromString,
-                    response_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.SyncResult.SerializeToString,
-            ),
-            'CancelOrder': grpc.unary_unary_rpc_method_handler(
-                    servicer.CancelOrder,
-                    request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.CancelRequest.FromString,
-                    response_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.CommandResult.SerializeToString,
-            ),
-    }
-    generic_handler = grpc.method_handlers_generic_handler(
-            'axile.account.v1.PublicAccount', rpc_method_handlers)
-    server.add_generic_rpc_handlers((generic_handler,))
-
-
- # This class is part of an EXPERIMENTAL API.
-class PublicAccount(object):
-    """Browser RPCs served by the account process on its authenticated channel.
-    """
-
-    @staticmethod
-    def Watch(request,
-            target,
-            options=(),
-            channel_credentials=None,
-            call_credentials=None,
-            insecure=False,
-            compression=None,
-            wait_for_ready=None,
-            timeout=None,
-            metadata=None):
-        return grpc.experimental.unary_stream(request, target, '/axile.account.v1.PublicAccount/Watch',
-            axile_dot_server_dot_account__runtime_dot_account__pb2.WatchRequest.SerializeToString,
-            axile_dot_server_dot_account__runtime_dot_account__pb2.AccountUpdate.FromString,
-            options, channel_credentials,
-            insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
-
     @staticmethod
     def Sync(request,
             target,
@@ -970,7 +906,7 @@ class PublicAccount(object):
             wait_for_ready=None,
             timeout=None,
             metadata=None):
-        return grpc.experimental.unary_unary(request, target, '/axile.account.v1.PublicAccount/Sync',
+        return grpc.experimental.unary_unary(request, target, '/axile.account.v1.AccountService/Sync',
             axile_dot_server_dot_account__runtime_dot_account__pb2.SyncRequest.SerializeToString,
             axile_dot_server_dot_account__runtime_dot_account__pb2.SyncResult.FromString,
             options, channel_credentials,
@@ -987,7 +923,7 @@ class PublicAccount(object):
             wait_for_ready=None,
             timeout=None,
             metadata=None):
-        return grpc.experimental.unary_unary(request, target, '/axile.account.v1.PublicAccount/CancelOrder',
+        return grpc.experimental.unary_unary(request, target, '/axile.account.v1.AccountService/CancelOrder',
             axile_dot_server_dot_account__runtime_dot_account__pb2.CancelRequest.SerializeToString,
             axile_dot_server_dot_account__runtime_dot_account__pb2.CommandResult.FromString,
             options, channel_credentials,

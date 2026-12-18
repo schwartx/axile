@@ -18,13 +18,13 @@ from axile.executor.instrument_catalog import CatalogError
 from axile.server.account_orders import link_executions, merge_snapshot
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime import replay
-from axile.server.account_runtime.account_pb2_grpc import AccountServiceServicer, PublicAccountServicer
+from axile.server.account_runtime.account_pb2_grpc import AccountServiceServicer
 from axile.server.account_runtime.activity import read_activity, sync_activity
 from axile.server.account_runtime.catalog import wire
 from axile.server.account_runtime.execution import accept, terminate
 from axile.server.account_runtime.orders import cancel_order, query_orders
 from axile.server.account_runtime.runtime import Account, bounded
-from axile.server.account_runtime.transport import PROTOCOL_VERSION, Busy, encode
+from axile.server.account_runtime.transport import PROTOCOL_VERSION, Busy, encode, is_web
 from axile.server.account_runtime.watch import order_snapshot
 from axile.server.db.models.account_order import OrderCancelRequest
 from axile.server.execution.receipts import busy
@@ -63,6 +63,8 @@ class AccountService(AccountServiceServicer):
         self.shutdown = asyncio.Event()
         self.orders = _OrdersState()
         self._asset_task = None
+        self._commands = {}
+        self._syncs = {}
 
     async def Identify(self, request, context):
         """返回版本、账户、连接实例和配置身份。"""
@@ -306,28 +308,44 @@ class AccountService(AccountServiceServicer):
         return replay.replay_status(self.runtime)
 
     async def Watch(self, request, context):
-        """共享分区快照，流量控制由 gRPC 负责。"""
-        activity = None
-        if request.HasField("activity_symbol"):
-            activity = (request.activity_symbol or None, request.activity_limit or 100)
+        """同一份账本订阅，诊断字段只在本机进程间传输。"""
+        import grpc
+
+        if not _SYMBOL.fullmatch(request.activity_symbol) or request.activity_limit > 500:
+            await context.abort(grpc.StatusCode.INVALID_ARGUMENT, "无效的记录范围")
+        web = is_web(context.invocation_metadata())
+        account = await self.runtime.current() if web else None
         async for frame in self.runtime.state.watch(self.runtime, request.equity):
-            if request.assets or activity is not None:
-                executor = self.runtime.broker
-                if executor is not None and frame.connection.ready:
-                    if request.assets:
-                        try:
-                            assets = executor.ledger.read_assets(None, execution=None)
-                        except RuntimeError:
-                            pass  # 未核清不能用旧快照补齐。
-                        else:
-                            frame.assets_json = encode(to_payload(assets, mode="json"))
-                    if activity is not None:
-                        frame.activity_json = encode(read_activity(self.runtime, executor, *activity))
-            if self.orders.receipts or request.assets:
-                self._attach_orders(frame)
+            if web:
+                _strip_diagnostics(frame)
+            await self._attach_ledger(frame, request, account)
+            if (web and frame.connection.ready) or (not web and self.orders.receipts):
+                snapshot = self._current_orders()
+                if snapshot is not None:
+                    if web:
+                        await link_executions(account, snapshot["data"])
+                    frame.current_orders_json = encode(_public(snapshot) if web else snapshot)
             yield frame
 
-    def _attach_orders(self, frame):
+    async def _attach_ledger(self, frame, request, account):
+        broker = self.runtime.broker
+        if broker is not None and frame.connection.ready:
+            if request.assets:
+                try:
+                    assets = broker.ledger.read_assets(None, execution=None)
+                except RuntimeError:
+                    pass  # 未核清不能用旧快照补齐。
+                else:
+                    frame.assets_json = encode(_public(to_payload(assets, mode="json")))
+            if request.HasField("activity_symbol"):
+                activity = read_activity(
+                    self.runtime, broker, request.activity_symbol or None, request.activity_limit or 100
+                )
+                if account is not None:
+                    await link_executions(account, activity["orders"] + activity["ended_orders"])
+                frame.activity_json = encode(_public(activity))
+
+    def _current_orders(self):
         part = self.runtime.state.orders
         if (
             not part.HasField("snapshot")
@@ -337,7 +355,118 @@ class AccountService(AccountServiceServicer):
         ):
             return
         snapshot = order_snapshot(self.runtime.state.binding, part.snapshot)
-        frame.current_orders_json = encode(merge_snapshot(snapshot, self.orders.receipts))
+        return merge_snapshot(snapshot, self.orders.receipts)
+
+    async def Sync(self, request, context):
+        """相同范围的并发同步共用任务；客户端断开不取消上游操作。"""
+        facts = frozenset(request.facts)
+        symbol = request.symbol
+        if (
+            not facts
+            or not facts <= {pb.ASSETS, pb.OPEN_ORDERS, pb.ORDERS, pb.TRADES}
+            or (symbol and (not facts <= {pb.ORDERS, pb.TRADES} or not _SYMBOL.fullmatch(symbol)))
+        ):
+            raise ValueError("无效的同步范围")
+        key = facts, symbol
+        task = self._syncs.get(key)
+        if task is None or task.done():
+            task = self._syncs[key] = _background(self._sync(facts, symbol or None))
+            task.add_done_callback(lambda done: self._syncs.pop(key) if self._syncs.get(key) is done else None)
+        return await asyncio.shield(task)
+
+    async def _sync(self, facts, symbol):
+        result = pb.SyncResult()
+        if pb.ASSETS in facts:
+            result.cash_flow_sync = await self.refresh_assets()
+        if facts - {pb.ASSETS}:
+            async with self.orders.lock:
+                if pb.OPEN_ORDERS in facts:
+                    await self.verify_orders()
+                if facts & {pb.ORDERS, pb.TRADES}:
+                    errors = await self.runtime.order_operation(
+                        await self.runtime.current(), lambda executor: sync_activity(executor, symbol, facts)
+                    )
+                    result.errors.extend(errors)
+        return result
+
+    async def CancelOrder(self, request, context):
+        """客户端断开不重复报撤，也不中止后续核实。"""
+        receipt = await asyncio.shield(_background(self._cancel(request)))
+        return pb.CommandResult(result_json=encode(_public(receipt)))
+
+    async def _cancel(self, request):
+        account = await self.runtime.current()
+        payload = parse_input(
+            OrderCancelRequest,
+            {
+                "request_id": request.command_id,
+                "symbol": request.order.symbol,
+                "order_id": request.order.order_id,
+            },
+        )
+        if account.trade_channel == "ctp":
+            from axile.executor.ctp_input_validation import validate_cancel_id
+
+            validate_cancel_id(payload.order_id)
+        async with self.orders.lock:
+            if request.instance_id != self.runtime.order_instance:
+                raise ValueError("委托会话已变化")
+            key = request.command_id
+            previous = self._commands.get(key)
+            if previous:
+                original, receipt = previous
+                if original != request:
+                    raise ValueError("同一请求标识不能用于不同订单或代际")
+                return receipt
+            receipts = self.orders.receipts
+            for receipt in receipts.values():
+                if (receipt["symbol"], receipt["order_id"]) == (payload.symbol, payload.order_id) and receipt[
+                    "state"
+                ] not in {"terminal", "failed"}:
+                    self._commands[key] = request, receipt
+                    return receipt
+            receipt = {
+                **to_payload(payload),
+                "requested_at": clock_now_iso(tz=UTC),
+                "state": "submitting",
+                "message": "正在提交撤单请求",
+                "order": None,
+            }
+            # 在 SDK 调用前占用命令标识；请求断开、发送超时都不能导致重发。
+            self._commands[key] = request, receipt
+            receipts[key] = receipt
+            try:
+                reply = await self.runtime.order_operation(
+                    account, lambda executor: cancel_order(executor, request), cancel_instance=request.instance_id
+                )
+                if receipt["state"] not in {"terminal", "failed"}:
+                    receipt.update(state=reply.state, message=reply.message)
+                    if reply.HasField("order_json"):
+                        receipt["order"] = json.loads(reply.order_json)
+            except Exception:
+                logger.exception("撤单结果待确认，未自动重发")
+                if receipt["state"] not in {"terminal", "failed"}:
+                    receipt.update(state="unknown", message="撤单结果待确认，未自动重发")
+            if receipt["state"] in {"submitted", "unknown"}:
+                _background(self._verify_cancel(receipt, request.instance_id))
+            ended = [k for k, v in receipts.items() if v["state"] in {"terminal", "failed"}]
+            for old in ended[:-50]:
+                receipts.pop(old)
+            self.runtime.state.changed.set()
+            return receipt
+
+    async def _verify_cancel(self, receipt, instance):
+        await clock_async_sleep(3)
+        async with self.orders.lock:
+            if receipt["state"] in {"terminal", "failed"} or instance != self.runtime.order_instance:
+                return
+            try:
+                await self.verify_orders((receipt["symbol"], receipt["order_id"]))
+            except Exception:
+                logger.exception("撤单终态核实未完成")
+            if receipt["state"] not in {"terminal", "failed"}:
+                receipt.update(state="unknown", message="撤单终态尚未确认，请核对委托；未自动重发")
+            self.runtime.state.changed.set()
 
 
 _SYMBOL = re.compile(r"[A-Za-z0-9_.:/-]{0,100}")
@@ -380,169 +509,17 @@ def _public(value):
     return result
 
 
-async def _public_update(update, account):
-    public = pb.AccountUpdate(instance_id=update.instance_id, revision=update.revision, reset=update.reset)
-    public.connection.CopyFrom(update.connection)
-    public.connection.trading.ClearField("session")
-    public.connection.trading.ClearField("progress_json")
-    public.execution.CopyFrom(update.execution)
-    if update.HasField("equity"):
-        public.equity.CopyFrom(update.equity)
-    if update.HasField("quota"):
-        quota = json.loads(update.quota.control_json or b"{}")
-        public.quota.sampled_at_ms = update.quota.sampled_at_ms
-        public.quota.control_json = encode(
+def _strip_diagnostics(frame):
+    frame.ClearField("orders")
+    frame.connection.trading.ClearField("session")
+    frame.connection.trading.ClearField("progress_json")
+    frame.DiscardUnknownFields()
+    if frame.HasField("quota"):
+        quota = json.loads(frame.quota.control_json or b"{}")
+        frame.quota.control_json = encode(
             {
                 k: quota[k]
                 for k in ("status", "committed", "waiting_total", "incomplete", "risk_operations_blocked", "rules")
                 if k in quota
             }
         )
-    if update.HasField("assets_json"):
-        public.assets_json = encode(_public(json.loads(update.assets_json)))
-    if update.HasField("activity_json"):
-        activity = json.loads(update.activity_json)
-        await link_executions(account, activity["orders"] + activity["ended_orders"])
-        public.activity_json = encode(_public(activity))
-    if update.HasField("current_orders_json") and public.connection.ready:
-        snapshot = json.loads(update.current_orders_json)
-        await link_executions(account, snapshot["data"])
-        public.current_orders_json = encode(_public(snapshot))
-    public.DiscardUnknownFields()
-    return public
-
-
-class PublicAccount(PublicAccountServicer):
-    """只注册在账户子进程；与内部服务共享同一个执行器、槽位和回执。"""
-
-    def __init__(self, service: AccountService):
-        self.service = service
-        self.runtime = service.runtime
-        self.state = service.orders
-        self._commands = {}
-        self._syncs = {}
-
-    async def Watch(self, request, context):
-        """仅向浏览器发布可展示字段。"""
-        import grpc
-
-        if not _SYMBOL.fullmatch(request.activity_symbol) or request.activity_limit > 500:
-            await context.abort(grpc.StatusCode.INVALID_ARGUMENT, "无效的记录范围")
-        account = await self.runtime.current()
-        async for update in self.service.Watch(request, context):
-            if not request.assets and not update.HasField("current_orders_json"):
-                self.service._attach_orders(update)
-            yield await _public_update(update, account)
-
-    async def Sync(self, request, context):
-        """相同范围的并发同步共用任务；客户端断开不取消上游操作。"""
-        import grpc
-
-        facts = frozenset(request.facts)
-        symbol = request.symbol
-        if (
-            not facts
-            or not facts <= {pb.ASSETS, pb.OPEN_ORDERS, pb.ORDERS, pb.TRADES}
-            or (symbol and (not facts <= {pb.ORDERS, pb.TRADES} or not _SYMBOL.fullmatch(symbol)))
-        ):
-            await context.abort(grpc.StatusCode.INVALID_ARGUMENT, "无效的同步范围")
-        key = facts, symbol
-        task = self._syncs.get(key)
-        if task is None or task.done():
-            task = self._syncs[key] = _background(self._sync(facts, symbol or None))
-            task.add_done_callback(lambda done: self._syncs.pop(key) if self._syncs.get(key) is done else None)
-        return await asyncio.shield(task)
-
-    async def _sync(self, facts, symbol):
-        result = pb.SyncResult()
-        if pb.ASSETS in facts:
-            result.cash_flow_sync = await self.service.refresh_assets()
-        if facts - {pb.ASSETS}:
-            async with self.state.lock:
-                if pb.OPEN_ORDERS in facts:
-                    await self.service.verify_orders()
-                if facts & {pb.ORDERS, pb.TRADES}:
-                    errors = await self.runtime.order_operation(
-                        await self.runtime.current(), lambda executor: sync_activity(executor, symbol, facts)
-                    )
-                    result.errors.extend(errors)
-        return result
-
-    async def CancelOrder(self, request, context):
-        """客户端断开不重复报撤，也不中止后续核实。"""
-        receipt = await asyncio.shield(_background(self._cancel(request)))
-        return pb.CommandResult(result_json=encode(_public(receipt)))
-
-    async def _cancel(self, request):
-        account = await self.runtime.current()
-        payload = parse_input(
-            OrderCancelRequest,
-            {
-                "request_id": request.command_id,
-                "symbol": request.order.symbol,
-                "order_id": request.order.order_id,
-            },
-        )
-        if account.trade_channel == "ctp":
-            from axile.executor.ctp_input_validation import validate_cancel_id
-
-            validate_cancel_id(payload.order_id)
-        async with self.state.lock:
-            if request.instance_id != self.runtime.order_instance:
-                raise ValueError("委托会话已变化")
-            key = request.command_id
-            previous = self._commands.get(key)
-            if previous:
-                original, receipt = previous
-                if original != request:
-                    raise ValueError("同一请求标识不能用于不同订单或代际")
-                return receipt
-            receipts = self.state.receipts
-            for receipt in receipts.values():
-                if (receipt["symbol"], receipt["order_id"]) == (payload.symbol, payload.order_id) and receipt[
-                    "state"
-                ] not in {"terminal", "failed"}:
-                    self._commands[key] = request, receipt
-                    return receipt
-            receipt = {
-                **to_payload(payload),
-                "requested_at": clock_now_iso(tz=UTC),
-                "state": "submitting",
-                "message": "正在提交撤单请求",
-                "order": None,
-            }
-            # 在 SDK 调用前占用命令标识；请求断开、发送超时都不能导致重发。
-            self._commands[key] = request, receipt
-            receipts[key] = receipt
-            try:
-                reply = await self.runtime.order_operation(
-                    account, lambda executor: cancel_order(executor, request), cancel_instance=request.instance_id
-                )
-                if receipt["state"] not in {"terminal", "failed"}:
-                    receipt.update(state=reply.state, message=reply.message)
-                    if reply.HasField("order_json"):
-                        receipt["order"] = json.loads(reply.order_json)
-            except Exception:
-                logger.exception("撤单结果待确认，未自动重发")
-                if receipt["state"] not in {"terminal", "failed"}:
-                    receipt.update(state="unknown", message="撤单结果待确认，未自动重发")
-            if receipt["state"] in {"submitted", "unknown"}:
-                _background(self._verify_cancel(receipt, request.instance_id))
-            ended = [k for k, v in receipts.items() if v["state"] in {"terminal", "failed"}]
-            for old in ended[:-50]:
-                receipts.pop(old)
-            self.runtime.state.changed.set()
-            return receipt
-
-    async def _verify_cancel(self, receipt, instance):
-        await clock_async_sleep(3)
-        async with self.state.lock:
-            if receipt["state"] in {"terminal", "failed"} or instance != self.runtime.order_instance:
-                return
-            try:
-                await self.service.verify_orders((receipt["symbol"], receipt["order_id"]))
-            except Exception:
-                logger.exception("撤单终态核实未完成")
-            if receipt["state"] not in {"terminal", "failed"}:
-                receipt.update(state="unknown", message="撤单终态尚未确认，请核对委托；未自动重发")
-            self.runtime.state.changed.set()

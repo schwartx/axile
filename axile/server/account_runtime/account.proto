@@ -2,6 +2,12 @@ syntax = "proto3";
 
 package axile.account.v1;
 
+import "google/protobuf/descriptor.proto";
+
+extend google.protobuf.MethodOptions {
+  bool grpc_web = 51001;
+}
+
 // Regenerate with grpcio-tools 1.62.3 in an isolated environment:
 // python -m grpc_tools.protoc -I. --python_out=. --pyi_out=. --grpc_python_out=. axile/server/account_runtime/account.proto
 service AccountService {
@@ -33,7 +39,9 @@ service AccountService {
   rpc ConfigureReplay(Empty) returns (ReplayStatus);
   rpc GetReplayStatus(Empty) returns (ReplayStatus);
   rpc MirrorQuota(stream QuotaAck) returns (stream QuotaMessage);
-  rpc Watch(WatchRequest) returns (stream AccountUpdate);
+  rpc Watch(WatchRequest) returns (stream AccountUpdate) { option (grpc_web) = true; }
+  rpc Sync(SyncRequest) returns (SyncResult) { option (grpc_web) = true; }
+  rpc CancelOrder(CancelRequest) returns (CommandResult) { option (grpc_web) = true; }
 }
 
 message Empty {}
@@ -250,12 +258,6 @@ message WatchRequest {
   bool assets = 2;
   optional string activity_symbol = 3;
   uint32 activity_limit = 4;
-}
-// Browser RPCs served by the account process on its authenticated channel.
-service PublicAccount {
-  rpc Watch(WatchRequest) returns (stream AccountUpdate);
-  rpc Sync(SyncRequest) returns (SyncResult);
-  rpc CancelOrder(CancelRequest) returns (CommandResult);
 }
 message CommandResult { bytes result_json = 1; }
 message Progress {
