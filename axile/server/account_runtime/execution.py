@@ -100,6 +100,9 @@ async def accept(runtime: Account, request: pb.ExecuteRequest):
                 raise Busy("调度请求已失效") from exc
             raise
         runtime.state.begin(key, kind)
+        runtime.catalog.last_execution = runtime.state.progress.changed_at
+        if kind == ExecutionKind.CLEAR_POSITIONS:
+            runtime.catalog.enabled = False
         runtime.task = asyncio.create_task(_run(runtime, request, key))
         return pb.ExecutionAccepted(execution_id=key)
     finally:

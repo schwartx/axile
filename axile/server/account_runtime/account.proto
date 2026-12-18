@@ -36,6 +36,7 @@ service AccountService {
 
   rpc ConfigureReplay(Empty) returns (ReplayStatus);
   rpc GetReplayStatus(Empty) returns (ReplayStatus);
+  rpc GetQuota(Empty) returns (Quota);
   rpc MirrorQuota(stream QuotaAck) returns (stream QuotaMessage);
   rpc GetConnectionTable(ConnectionStep) returns (ConnectionTable) { option (grpc_web) = true; }
   rpc Watch(WatchRequest) returns (stream AccountUpdate) { option (grpc_web) = true; }
@@ -320,3 +321,9 @@ message QuotaMessage {
   QuotaSession opened = 5;
   bool closed = 6;
 }
+
+// Browser fan-in only. Never registered on an account process.
+service FleetService {
+  rpc Watch(FleetRequest) returns (stream AccountUpdate);
+}
+message FleetRequest { repeated int64 equity_accounts = 1; }

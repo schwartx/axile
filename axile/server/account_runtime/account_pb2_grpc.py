@@ -121,6 +121,11 @@ class AccountServiceStub(object):
                 request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.SerializeToString,
                 response_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.ReplayStatus.FromString,
                 )
+        self.GetQuota = channel.unary_unary(
+                '/axile.account.v1.AccountService/GetQuota',
+                request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.SerializeToString,
+                response_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Quota.FromString,
+                )
         self.MirrorQuota = channel.stream_stream(
                 '/axile.account.v1.AccountService/MirrorQuota',
                 request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.QuotaAck.SerializeToString,
@@ -279,6 +284,12 @@ class AccountServiceServicer(object):
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def GetQuota(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
     def MirrorQuota(self, request_iterator, context):
         """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
@@ -416,6 +427,11 @@ def add_AccountServiceServicer_to_server(servicer, server):
                     servicer.GetReplayStatus,
                     request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.FromString,
                     response_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.ReplayStatus.SerializeToString,
+            ),
+            'GetQuota': grpc.unary_unary_rpc_method_handler(
+                    servicer.GetQuota,
+                    request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.FromString,
+                    response_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Quota.SerializeToString,
             ),
             'MirrorQuota': grpc.stream_stream_rpc_method_handler(
                     servicer.MirrorQuota,
@@ -812,6 +828,23 @@ class AccountService(object):
             insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
 
     @staticmethod
+    def GetQuota(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(request, target, '/axile.account.v1.AccountService/GetQuota',
+            axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.SerializeToString,
+            axile_dot_server_dot_account__runtime_dot_account__pb2.Quota.FromString,
+            options, channel_credentials,
+            insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
+
+    @staticmethod
     def MirrorQuota(request_iterator,
             target,
             options=(),
@@ -893,5 +926,69 @@ class AccountService(object):
         return grpc.experimental.unary_unary(request, target, '/axile.account.v1.AccountService/CancelOrder',
             axile_dot_server_dot_account__runtime_dot_account__pb2.CancelRequest.SerializeToString,
             axile_dot_server_dot_account__runtime_dot_account__pb2.CommandResult.FromString,
+            options, channel_credentials,
+            insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
+
+
+class FleetServiceStub(object):
+    """Browser fan-in only. Never registered on an account process.
+    """
+
+    def __init__(self, channel):
+        """Constructor.
+
+        Args:
+            channel: A grpc.Channel.
+        """
+        self.Watch = channel.unary_stream(
+                '/axile.account.v1.FleetService/Watch',
+                request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.FleetRequest.SerializeToString,
+                response_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.AccountUpdate.FromString,
+                )
+
+
+class FleetServiceServicer(object):
+    """Browser fan-in only. Never registered on an account process.
+    """
+
+    def Watch(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+
+def add_FleetServiceServicer_to_server(servicer, server):
+    rpc_method_handlers = {
+            'Watch': grpc.unary_stream_rpc_method_handler(
+                    servicer.Watch,
+                    request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.FleetRequest.FromString,
+                    response_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.AccountUpdate.SerializeToString,
+            ),
+    }
+    generic_handler = grpc.method_handlers_generic_handler(
+            'axile.account.v1.FleetService', rpc_method_handlers)
+    server.add_generic_rpc_handlers((generic_handler,))
+
+
+ # This class is part of an EXPERIMENTAL API.
+class FleetService(object):
+    """Browser fan-in only. Never registered on an account process.
+    """
+
+    @staticmethod
+    def Watch(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_stream(request, target, '/axile.account.v1.FleetService/Watch',
+            axile_dot_server_dot_account__runtime_dot_account__pb2.FleetRequest.SerializeToString,
+            axile_dot_server_dot_account__runtime_dot_account__pb2.AccountUpdate.FromString,
             options, channel_credentials,
             insecure, call_credentials, compression, wait_for_ready, timeout, metadata)

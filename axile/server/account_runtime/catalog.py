@@ -78,6 +78,16 @@ class CatalogProvider:
             self._connected.clear()
             self._stream = None
 
+    async def update_priority(self) -> None:
+        """复用已建立的目录流更新来源优先级，未连接时由下一次注册携带。"""
+        if not self.epoch or not self._connected.is_set():
+            return
+        try:
+            async with asyncio.timeout(2):
+                await self._exchange(pb.CatalogDemand())
+        except Exception:
+            logger.exception("目录优先级更新失败，等待下一次资料请求")
+
     def end_stream(self) -> None:
         """账户资源释放后让当前 RPC 正常返回。"""
         if self._stream is not None:
@@ -216,7 +226,10 @@ async def _share(process):
     registered = None
     try:
         async for demand in stream:
-            enabled, recent = _priorities.get(process.binding.account_id, (demand.enabled, demand.last_execution))
+            key = process.binding.account_id
+            enabled, recent = _priorities.get(key, (demand.enabled, ""))
+            if demand.last_execution > recent:
+                enabled, recent = _priorities[key] = demand.enabled, demand.last_execution
             current = demand.source_epoch, enabled, recent
             if current != registered:
                 if source:

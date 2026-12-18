@@ -30,11 +30,10 @@ from axile.server.account_runtime import connection, replay
 from axile.server.account_runtime.activity import sync_activity
 from axile.server.account_runtime.catalog import CatalogProvider
 from axile.server.account_runtime.mirror import QuotaStream
-from axile.server.account_runtime.orders import cancel_order, query_orders
+from axile.server.account_runtime.orders import cancel_order, order_snapshot, query_orders
 from axile.server.account_runtime.quota import Risk
 from axile.server.account_runtime.state import AccountState
 from axile.server.account_runtime.transport import Busy
-from axile.server.account_runtime.watch import order_snapshot
 from axile.server.connection_state import AccountConnectionUnavailable, connection_config_key
 from axile.server.core import db
 from axile.server.db.models import AccountSnapshot, now_str
@@ -491,9 +490,19 @@ class Account:
 
     async def maintain(self):
         """独立于所有 Watch 订阅检查回报通道，单一协程串行恢复。"""
+        from axile.server.execution_trace import collect_process
+
         retry_at = 0
+        collected = priority = ""
         while True:
             await clock_async_sleep(1, background=True)
+            progress = self.state.progress
+            if progress.execution_id or progress.changed_at != collected:
+                collected = progress.changed_at
+                await asyncio.to_thread(collect_process, os.getpid())
+            if self.catalog.last_execution != priority:
+                priority = self.catalog.last_execution
+                await self.catalog.update_priority()
             if self.broker and not self.slot.locked():
                 try:
                     await native_call(self.risk.flush_idle)

@@ -16,9 +16,8 @@ from axile.server.account_orders import link_executions, merge_snapshot
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime import providers
 from axile.server.account_runtime.activity import read_activity
-from axile.server.account_runtime.orders import cancellation_failures, orders_message
+from axile.server.account_runtime.orders import cancellation_failures, order_snapshot, orders_message
 from axile.server.account_runtime.transport import encode
-from axile.server.account_runtime.watch import order_snapshot
 from axile.server.connection_state import ConnectionBinding, record_connection_observation
 from axile.server.db.models import now_str
 

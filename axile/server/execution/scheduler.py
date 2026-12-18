@@ -47,6 +47,21 @@ async def _record_schedule_skip(
     )
 
 
+async def reconcile_stopped_job(account_id: int) -> None:
+    """清仓事务可能已停调度。只清理旧任务，失败时触发入口仍复核真源。"""
+    from axile.server.core.scheduler import scheduler
+
+    try:
+        job = scheduler.get_job(str(account_id))
+        if job is None:
+            return
+        account = await native_operation("runtime_sync_scheduler_account", {"account_id": account_id})
+        if (not account or not account["is_started"]) and scheduler.get_job(str(account_id)) is job:
+            job.remove()
+    except Exception:
+        loguru.logger.exception("清理已停调度失败 account_id={}", account_id)
+
+
 async def execute_scheduled_rebalance(account_id: int, scheduled_at: str | None = None) -> None:
     """在进入执行链路前按北京时间和渠道日历判断 Cron 触发。"""
     triggered_at = datetime.fromisoformat(scheduled_at) if scheduled_at else clock_now(tz=SCHEDULER_TIMEZONE)

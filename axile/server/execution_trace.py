@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import asyncio
 import json
 import os
 import sqlite3
@@ -131,47 +130,12 @@ def collect(pid: int | None = None) -> None:
                 logger.exception("Trace 流不可读: {}", path.parent.name)
 
 
-class TraceCollector:
-    """活跃执行每秒采集，状态变化和进程结束时立即补采。"""
-
-    def __init__(self, pid: int):
-        self.pid = pid
-        self.execution_id = ""
-        self.finished_at = ""
-        self.changed = asyncio.Event()
-        self.closed = False
-        self.task = asyncio.create_task(self._run())
-
-    def observe(self, execution_id: str, changed_at: str) -> None:
-        """执行标识变化时唤醒采集器，空闲心跳保持静默。"""
-        # 空闲帧保留结束时间，即使整个执行发生在两次 Watch 之间也能补采。
-        finished_at = changed_at if not execution_id else self.finished_at
-        if (execution_id, finished_at) != (self.execution_id, self.finished_at):
-            self.execution_id, self.finished_at = execution_id, finished_at
-            self.changed.set()
-
-    async def _run(self) -> None:
-        while True:
-            if not self.execution_id:
-                await self.changed.wait()
-            else:
-                try:
-                    await asyncio.wait_for(self.changed.wait(), timeout=1)
-                except TimeoutError:
-                    pass
-            self.changed.clear()
-            try:
-                await asyncio.to_thread(collect, self.pid)
-            except Exception:
-                logger.exception("Trace 采集失败 pid={}", self.pid)
-            if self.closed and not self.changed.is_set():
-                return
-
-    async def close(self) -> None:
-        """确认生产进程退出后排空剩余已发布记录。"""
-        self.closed = True
-        self.changed.set()
-        await self.task
+def collect_process(pid: int) -> None:
+    """执行中和进程退出后增量采集；诊断失败不能影响交易和退出。"""
+    try:
+        collect(pid)
+    except Exception:
+        logger.exception("Trace 采集失败 pid={}", pid)
 
 
 def _meaning(row: list[Event]) -> dict[str, object]:

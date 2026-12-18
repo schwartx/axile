@@ -26,6 +26,12 @@ async def submit_execution(account_id: int, request: pb.ExecuteRequest) -> pb.Ex
             logger.error("执行受理未确认，禁止自动重发 account_id={} command_id={}", account_id, key)
             raise RuntimeError(f"执行受理未确认，请核对请求 {key}，请勿重复提交") from error
         return pb.ExecutionAccepted(execution_id=known.execution_id)
+    finally:
+        # 即使回包丢失也只按已提交的配置对齐，不从命令推断清仓成功。
+        if request.kind == pb.ExecuteRequest.CLEAR_POSITIONS:
+            from axile.server.execution.scheduler import reconcile_stopped_job
+
+            await reconcile_stopped_job(account_id)
 
 
 async def terminate_account(account, request: pb.TerminateRequest) -> pb.Termination:

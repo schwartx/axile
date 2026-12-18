@@ -652,3 +652,9 @@ class QuotaMessage(_message.Message):
     opened: QuotaSession
     closed: bool
     def __init__(self, identity: _Optional[_Union[QuotaAck, _Mapping]] = ..., deltas: _Optional[_Iterable[_Union[QuotaDelta, _Mapping]]] = ..., committed: _Optional[_Mapping[str, int]] = ..., warning_event_json: _Optional[bytes] = ..., opened: _Optional[_Union[QuotaSession, _Mapping]] = ..., closed: bool = ...) -> None: ...
+
+class FleetRequest(_message.Message):
+    __slots__ = ("equity_accounts",)
+    EQUITY_ACCOUNTS_FIELD_NUMBER: _ClassVar[int]
+    equity_accounts: _containers.RepeatedScalarFieldContainer[int]
+    def __init__(self, equity_accounts: _Optional[_Iterable[int]] = ...) -> None: ...

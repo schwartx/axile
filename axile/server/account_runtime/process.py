@@ -39,6 +39,7 @@ def _parent_eof(loop, lost, done):
 async def _serve(account_id, handshake, output, lost, register):
     import grpc
 
+    from axile.channels.rebalance_signal import SIGNAL_CHANNEL
     from axile.executor.algorithms.utils.clock import clock_now_ms
     from axile.server.account_runtime.account_pb2_grpc import add_AccountServiceServicer_to_server
     from axile.server.account_runtime.execution import terminate
@@ -46,7 +47,7 @@ async def _serve(account_id, handshake, output, lost, register):
     from axile.server.account_runtime.runtime import Account
     from axile.server.account_runtime.service import AccountService
     from axile.server.account_runtime.transport import OPTIONS, Authorization
-    from axile.server.connection_state import begin_connection_instance
+    from axile.server.connection_state import begin_connection_instance, connection_config_key
     from axile.server.core.db import database_path
     from axile.server.core.log_config import setup_logging
     from axile.server.execution import notification_outbox
@@ -68,7 +69,19 @@ async def _serve(account_id, handshake, output, lost, register):
         load_configured_algorithm_directories()
         load_configured_algorithm_modules()
         account = await get_account_snapshot(account_id)
-        binding = begin_connection_instance(account) if account else None
+        if not account or account.archived_at:
+            output.write("missing\n")
+            return False
+        if account.trade_channel == SIGNAL_CHANNEL:
+            output.write("signal\n")
+            return False
+        if restart_key := handshake.get("restart_key"):
+            if not account.is_started or restart_key != connection_config_key(
+                account.trade_channel, account.account_config
+            ):
+                output.write("retired\n")
+                return False
+        binding = begin_connection_instance(account)
         if binding is None:
             raise RuntimeError("无法注册账户实例")
         await native_operation("control_monitor_recover", {"account_id": account_id, "now_ms": clock_now_ms()})
@@ -89,7 +102,7 @@ async def _serve(account_id, handshake, output, lost, register):
         tasks = []
         try:
             await server.start()
-            output.write(f"{port} {binding.instance_id}\n")
+            output.write(f"{port} {binding.instance_id} {binding.config_key}\n")
             output.close()
             tasks = [
                 asyncio.create_task(runtime.maintain()),

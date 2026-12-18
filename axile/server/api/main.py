@@ -9,6 +9,7 @@ from axile.server.api.routes import (
     connection_validation,
     editor,
     events,
+    fleet,
     init,
     instrument_catalog,
     market_data,
@@ -31,6 +32,7 @@ api_router.include_router(instrument_catalog.router)
 api_router.include_router(market_data.router)
 api_router.include_router(account.router)
 api_router.include_router(runtime_proxy.router)
+api_router.include_router(fleet.router)
 api_router.include_router(portfolio.router)
 api_router.include_router(editor.router)
 api_router.include_router(events.router)

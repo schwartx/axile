@@ -137,6 +137,10 @@ class AccountService(AccountServiceServicer):
             output=output,
         )
 
+    async def GetQuota(self, request, context):
+        """仅本机额度监控读取最近一次采样，不访问柜台。"""
+        return self.runtime.state.quota
+
     async def MirrorQuota(self, request_iterator, context):
         """同步保管 Rust 额度水位，独立于展示快照。"""
         await self.runtime.quota.serve(context)

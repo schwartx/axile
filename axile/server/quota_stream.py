@@ -4,14 +4,17 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 from collections.abc import AsyncIterator
 from typing import Any
 from uuid import uuid4
 
+import grpc
 from loguru import logger
 
 from axile.executor.algorithms.utils.clock import clock_now_iso, clock_now_ms
 from axile.server._native import _core, _trading
+from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime import providers
 from axile.server.core.db import database_path
 from axile.server.execution.notification_outbox import wake_notifications
@@ -135,8 +138,14 @@ class AccountControlMonitor:
 
     async def _read_source(self, account_id: int, display: bool, process) -> list[tuple[Any, int, bool]]:
         sources = []
-        if process and process.quota_sample:
-            sources.append((*process.quota_sample, not process.alive()))
+        if process and process.alive():
+            try:
+                sample = await process.stub.GetQuota(pb.Empty(), timeout=0.5)
+            except grpc.aio.AioRpcError:
+                pass  # 缺样由监控器按陈旧数据处理，不能冒充零用量。
+            else:
+                data = json.loads(sample.control_json) if sample.control_json else None
+                sources.append((data, sample.sampled_at_ms, not process.alive()))
         if account_id in providers.account_ids():
             task = self._local_tasks.get(account_id)
             if task is None:

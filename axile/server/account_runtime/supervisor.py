@@ -14,13 +14,11 @@ from pathlib import Path
 import grpc
 from loguru import logger
 
-from axile.channels.rebalance_signal import SIGNAL_CHANNEL
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime.account_pb2_grpc import AccountServiceStub
-from axile.server.account_runtime.catalog import configure_source, share_catalog
+from axile.server.account_runtime.catalog import share_catalog
 from axile.server.account_runtime.mirror import QuotaMirror
 from axile.server.account_runtime.transport import OPTIONS, PROTOCOL_VERSION, Busy
-from axile.server.account_runtime.watch import watch
 from axile.server.connection_state import (
     AccountConnectionUnavailable,
     ConnectionBinding,
@@ -28,9 +26,7 @@ from axile.server.connection_state import (
     end_connection_instance,
 )
 from axile.server.core.db import database_path
-from axile.server.db.models.base import now_str
-from axile.server.execution_trace import TraceCollector, trace_environment
-from axile.server.repositories import get_account_snapshot
+from axile.server.execution_trace import collect_process, trace_environment
 
 
 @dataclass
@@ -44,8 +40,6 @@ class AccountProcess:
     mirror: QuotaMirror
     streams: list[asyncio.Task] = field(default_factory=list)
     stopped: asyncio.Task = field(init=False)
-    quota_sample: tuple | None = None
-    trace: TraceCollector = field(init=False)
     stopping: bool = False
     recovery: asyncio.Task | None = None
     source: tuple[str, str, str] | None = None
@@ -65,7 +59,7 @@ async def _reap(handle):
     for stream in handle.streams:
         stream.cancel()
     await asyncio.gather(*handle.streams, return_exceptions=True)
-    await handle.trace.close()
+    await asyncio.to_thread(collect_process, handle.process.pid)
     await handle.channel.close()
     handle.process.stdin.close()
     try:
@@ -79,9 +73,11 @@ async def _reap(handle):
     await asyncio.to_thread(end_connection_instance, handle.binding, str(error or "账户进程已停止"), error)
 
 
-async def _bootstrap(account_id, config_key, process, unix_socket):
+async def _bootstrap(account_id, process, unix_socket, restart_key):
     token = secrets.token_urlsafe(32)
     hello = {"token": token, "database": str(Path(database_path()).resolve(strict=True))}
+    if restart_key:
+        hello["restart_key"] = restart_key
     if unix_socket:
         hello["socket"] = "unix:" + str(Path.cwd() / f"account-{process.pid}.sock")
     process.stdin.write(json.dumps(hello).encode() + b"\n")
@@ -89,7 +85,13 @@ async def _bootstrap(account_id, config_key, process, unix_socket):
     line = await process.stdout.readline()
     if not line:
         raise ChildProcessError("账户进程启动失败，请检查数据库、插件或账户占用")
-    port, instance = line.decode("ascii").split()
+    if line == b"missing\n":
+        raise LookupError("账户不存在或已归档")
+    if line == b"signal\n":
+        raise ValueError("调仓信号账户没有交易进程")
+    if line == b"retired\n":
+        raise LookupError("账户不再需要恢复")
+    port, instance, config_key = line.decode("ascii").split()
     credentials = grpc.composite_channel_credentials(
         grpc.local_channel_credentials(
             grpc.LocalConnectionType.UDS if unix_socket else grpc.LocalConnectionType.LOCAL_TCP
@@ -132,48 +134,34 @@ class AccountSupervisor:
         return self._locks.setdefault(account_id, asyncio.Lock())
 
     async def get(self, account_id: int, *, wait: bool = True) -> AccountProcess:
-        """按需创建，配置变更时先确认旧实例退出。"""
+        """按需创建，存活实例直接复用。"""
         if account_id <= 0:
             raise LookupError("账户不存在")
         if self._closed:
             raise RuntimeError("账户主管已关闭")
-        if account_id in self.processes:
-            account = await get_account_snapshot(account_id)
-            if current := self.current(account):
-                return current
+        if current := self.current(account_id):
+            return current
         lock = self.lifecycle(account_id)
         if not wait and lock.locked():
             raise Busy("账户进程正在启动或切换")
         async with lock:
             return await self.get_locked(account_id)
 
-    def current(self, account) -> AccountProcess | None:
-        """只复用仍存活且与当前配置一致的实例，不等待配置对齐。"""
-        if self._closed or not account or account.archived_at or account.trade_channel == SIGNAL_CHANNEL:
-            return None
-        process = self.processes.get(account.id)
-        if not process or process.stopping or not process.alive():
-            return None
-        key = connection_config_key(account.trade_channel, account.account_config)
-        return process if process.binding.config_key == key else None
+    def current(self, account_id: int) -> AccountProcess | None:
+        """仅检查进程寿命；账户进程自行核对配置和实例身份。"""
+        process = self.processes.get(account_id)
+        return process if not self._closed and process and process.alive() and not process.stopping else None
 
     async def get_locked(self, account_id: int) -> AccountProcess:
         """复用调用方持有的生命周期锁。"""
         if self._closed:
             raise RuntimeError("账户主管已关闭")
-        account = await get_account_snapshot(account_id)
-        if current := self.current(account):
+        if current := self.current(account_id):
             return current
-        if account is None or account.archived_at:
-            await self.stop_locked(account_id)
-            raise LookupError("账户不存在")
-        if account.trade_channel == SIGNAL_CHANNEL:
-            raise ValueError("调仓信号账户没有交易进程")
-        key = connection_config_key(account.trade_channel, account.account_config)
         await self.stop_locked(account_id)
-        return await self._start(account_id, key)
+        return await self._start(account_id)
 
-    async def _start(self, account_id, key):
+    async def _start(self, account_id, restart_key=None):
         process = await asyncio.create_subprocess_exec(
             sys.executable,
             "-m",
@@ -186,7 +174,7 @@ class AccountSupervisor:
         )
         try:
             async with asyncio.timeout(15):
-                handle = await _bootstrap(account_id, key, process, self.unix_socket)
+                handle = await _bootstrap(account_id, process, self.unix_socket, restart_key)
         except BaseException:
             assert process.stdin is not None
             process.stdin.close()
@@ -195,7 +183,6 @@ class AccountSupervisor:
                     process.kill()
             await process.wait()
             raise
-        handle.trace = TraceCollector(process.pid)
         self.processes[account_id] = handle
         self.started.set()
         self.started = asyncio.Event()
@@ -214,15 +201,11 @@ class AccountSupervisor:
             async with self.lifecycle(account_id):
                 if self._closed or self.processes.get(account_id) is not old:
                     return
-                account = await get_account_snapshot(account_id)
-                if not account or account.archived_at or not account.is_started:
-                    return
-                key = connection_config_key(account.trade_channel, account.account_config)
-                if key != old.binding.config_key:
-                    return
                 await self.stop_locked(account_id)
-                handle = await self._start(account_id, key)
-                configure_source(handle, True, now_str())
+                try:
+                    handle = await self._start(account_id, old.binding.config_key)
+                except LookupError:
+                    return
             if not handle.binding.manually_disconnected:
                 await handle.stub.Connect(pb.ConnectRequest(), timeout=None)
         except Exception:
@@ -273,12 +256,14 @@ class AccountSupervisor:
 @cache
 def get_supervisor() -> AccountSupervisor:
     """HTTP 与调度器共用同一个进程主管。"""
-    return AccountSupervisor(watch, share_catalog)
+    return AccountSupervisor(share_catalog)
 
 
 def existing(account) -> AccountProcess:
     """读操作只复用当前配置对应的进程。SDK 就绪性由账户在调用前核验。"""
-    process = get_supervisor().current(account)
-    if not process:
+    process = get_supervisor().current(account.id)
+    if not process or process.binding.config_key != connection_config_key(
+        account.trade_channel, account.account_config
+    ):
         raise AccountConnectionUnavailable("账户尚未连接或会话未就绪，请先连接账户")
     return process

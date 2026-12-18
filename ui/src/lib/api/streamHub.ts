@@ -1,4 +1,4 @@
-import { commands, type AccountUpdate } from '@/lib/api/runtime'
+import { fleet, type AccountUpdate } from '@/lib/api/runtime'
 import { apiSend } from '@/lib/api/client'
 import type { FeedEvent } from '@/features/notification/browserNotifications'
 
@@ -79,8 +79,7 @@ function syncWatch() {
   const { signal } = controller
   async function connectWatch() {
     try {
-      const headers = { 'x-equity-accounts': ids.join(',') }
-      for await (const update of commands(0).watch({}, { signal, headers })) {
+      for await (const update of fleet.watch({ equityAccounts: ids.map(BigInt) }, { signal })) {
         if (signal.aborted) return
         watchRetry.reset()
         if (!update.accountId && update.reset) ready = update

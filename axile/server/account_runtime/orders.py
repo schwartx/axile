@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections import OrderedDict
 from datetime import UTC
 from math import isfinite
@@ -196,3 +197,19 @@ def cancel_order(executor, request: pb.CancelRequest) -> pb.Cancellation:
         message=message,
         order_json=encode(public_order(order)) if order else None,
     )
+
+
+def order_snapshot(binding, value):
+    """显式查询与订阅使用相同的委托字段及代际。"""
+    return {
+        "version": value.version,
+        "instance_id": value.instance_id,
+        "generation": value.generation,
+        "worker_instance_id": binding.instance_id,
+        "sampled_at": value.sampled_at,
+        "complete": value.complete,
+        "error": value.error if value.HasField("error") else None,
+        "data": [json.loads(row) for row in value.active_json],
+        "resolved": [json.loads(row) for row in value.resolved_json],
+        "cancel_failures": [json.loads(row) for row in value.cancel_failures_json],
+    }
