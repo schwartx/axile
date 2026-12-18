@@ -11,6 +11,7 @@ from loguru import logger
 
 from axile.executor.instrument_catalog import CatalogError
 from axile.server.account_runtime import account_pb2 as pb
+from axile.server.account_runtime.timeouts import wait_for_reply
 from axile.server.connection_state import AccountConnectionUnavailable
 from axile.server.error_details import exception_details
 
@@ -108,7 +109,7 @@ class Authorization(grpc.aio.ServerInterceptor):
 
         async def invoke(request, context):
             try:
-                return await method(request, context)
+                return await wait_for_reply(method(request, context))
             except Exception as exc:
                 details = exception_details(exc)
                 details["retry_after"] = getattr(exc, "retry_after", 0)

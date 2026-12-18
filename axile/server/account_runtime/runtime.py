@@ -33,6 +33,7 @@ from axile.server.account_runtime.mirror import QuotaStream
 from axile.server.account_runtime.orders import cancel_order, order_snapshot, query_orders
 from axile.server.account_runtime.quota import Risk
 from axile.server.account_runtime.state import AccountState
+from axile.server.account_runtime.timeouts import watch_deadline
 from axile.server.account_runtime.transport import Busy
 from axile.server.connection_state import AccountConnectionUnavailable, connection_config_key
 from axile.server.core import db
@@ -44,22 +45,9 @@ from axile.server.trading_calendar import CalendarDecisionStatus, evaluate_chann
 
 
 async def bounded(call, *args, seconds, progress=None):
-    """RPC 等待不拥有 SDK 生命周期。仅无进展的同步任务触发账户进程硬上限。"""
-    loop = asyncio.get_running_loop()
-
-    def expire():
-        nonlocal alarm
-        left = progress() + seconds - loop.time() if progress else 0
-        if left > 0:
-            alarm = loop.call_later(left, expire)
-        else:
-            os._exit(124)
-
-    alarm = loop.call_later(seconds, expire)
-    try:
+    """同步调用持有账户槽直到线程收尾；软超时只结束 RPC 等待。"""
+    with watch_deadline(seconds, progress):
         return await native_call(call, *args)
-    finally:
-        alarm.cancel()
 
 
 SYMBOL = re.compile(r"[A-Za-z0-9_.:/-]{0,100}")
