@@ -48,6 +48,7 @@ class AccountProcess:
     latest: Latest = field(init=False, repr=False)
     trace: TraceCollector = field(init=False)
     stopping: bool = False
+    recovery: asyncio.Task | None = None
     source: tuple[str, str, str] | None = None
 
     @property
@@ -77,7 +78,7 @@ async def _reap(handle):
 
     await recover_interrupted(handle.binding.account_id)
     await sync_account_live(handle.binding.account_id)
-    error = ChildProcessError(f"账户进程异常退出 ({code})") if code else None
+    error = ChildProcessError(f"账户进程异常退出 ({code})") if code not in (0, 75) else None
     await asyncio.to_thread(end_connection_instance, handle.binding, str(error or "账户进程已停止"), error)
 
 
@@ -131,20 +132,22 @@ class AccountSupervisor:
     def _lock(self, account_id):
         return self._locks.setdefault(account_id, asyncio.Lock())
 
-    async def get(self, account_id: int, *, for_execution: bool = False) -> AccountProcess:
+    async def get(
+        self, account_id: int, *, for_execution: bool = False, replace: AccountProcess | None = None
+    ) -> AccountProcess:
         """按需创建，配置变更时先确认旧实例退出。"""
         async with self._lock(account_id):
             if self._closed:
                 raise RuntimeError("账户主管已关闭")
             account = await get_account_snapshot(account_id)
             current = self.processes.get(account_id)
-            if account is None:
+            if account is None or account.archived_at:
                 await self._stop(account_id)
                 raise LookupError("账户不存在")
             if for_execution and account.trade_channel == SIGNAL_CHANNEL:
                 raise ValueError("调仓信号账户不支持交易执行")
             key = connection_config_key(account.trade_channel, account.account_config)
-            if not current or not current.alive() or key != current.binding.config_key:
+            if not current or current is replace or not current.alive() or key != current.binding.config_key:
                 await self._stop(account_id)
                 current = await self._start(account_id, key)
             if for_execution:
@@ -178,9 +181,33 @@ class AccountSupervisor:
         register_session(handle.latest)
         self.processes[account_id] = handle
         handle.stopped = asyncio.create_task(_reap(handle))
+        handle.recovery = asyncio.create_task(self._recover(handle))
         handle.streams.append(asyncio.create_task(handle.mirror.watch(handle)))
         handle.streams.extend(asyncio.create_task(stream(handle)) for stream in self._streams)
         return handle
+
+    async def _recover(self, old):
+        account_id = old.binding.account_id
+        try:
+            await asyncio.shield(old.stopped)
+            if old.process.returncode != 75:
+                return
+            async with self._lock(account_id):
+                if self._closed or self.processes.get(account_id) is not old:
+                    return
+                account = await get_account_snapshot(account_id)
+                if not account or account.archived_at or not account.is_started:
+                    return
+                key = connection_config_key(account.trade_channel, account.account_config)
+                if key != old.binding.config_key:
+                    return
+                await self._stop(account_id)
+                handle = await self._start(account_id, key)
+                configure_source(handle, True, now_str())
+            if not handle.binding.manually_disconnected:
+                await handle.stub.Connect(pb.ConnectRequest(), timeout=None)
+        except Exception:
+            logger.exception("账户进程恢复失败 account_id={}", account_id)
 
     async def stop(self, account_id: int):
         """有在途任务时由账户拒绝主动关闭。"""
@@ -208,11 +235,6 @@ class AccountSupervisor:
             await asyncio.shield(handle.stopped)
         await handle.mirror.recover(handle.process)
         del self.processes[account_id]
-
-    async def restart(self, account_id: int) -> AccountProcess:
-        """确认回收完成后才能取得新的交易实例。"""
-        await self.stop(account_id)
-        return await self.get(account_id)
 
     async def shutdown(self):
         """停止受理，等待所有正在创建或退出的账户回收。"""

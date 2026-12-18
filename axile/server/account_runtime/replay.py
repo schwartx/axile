@@ -111,7 +111,7 @@ def sync_replay_connection(state: Any, ready: bool | None = None) -> None:
                 state.replay_config.supported,
             )
             state.replay_recorder.attach(
-                owner if connected and owner is state.executor else None,
+                owner if connected and owner is state.broker else None,
                 context,
                 supported=supported,
             )

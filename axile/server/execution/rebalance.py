@@ -12,14 +12,13 @@ from axile.common.china_futures import SessionStatus, decide_product_session, ge
 from axile.common.china_stock import AUCTION_PHASES, SHANGHAI, stock_phase
 from axile.common.serialization import to_payload
 from axile.executor.algorithms.utils.clock import clock_now
-from axile.executor.models.portfolio_target import TargetMode, normalize_target_weights
+from axile.executor.models.portfolio_target import PortfolioTarget, TargetMode, normalize_target_weights
 from axile.executor.session_closed import COMMON_SESSION_CLOSED
-from axile.server._native._trading import StandardInput
 from axile.server.account_runtime.transport import encode
 from axile.server.asset_snapshots import latest_asset_snapshot
 from axile.server.db.models.account import AccountContext
 from axile.server.execution.inputs import (
-    account_inputs,
+    execution_policy,
     resolve_account_leverages,
     select_rebalance_algorithm,
 )
@@ -125,11 +124,11 @@ def _outside_ctp_hours(symbol: str, now: datetime) -> bool:
     return decide_product_session(sessions, now=now, calendar_is_open=lambda _: None) is SessionStatus.CLOSED
 
 
-async def closed_session_result(account: AccountContext, standard: StandardInput) -> tuple[dict[str, Any], int] | None:
+async def closed_session_result(account: AccountContext, target: PortfolioTarget) -> tuple[dict[str, Any], int] | None:
     """全休市时复用历史资产 ID，保留逐合约休市证据，不派发交易。"""
-    if str(account.trade_channel) != "ctp" or standard.require_portfolio_positions:
+    if str(account.trade_channel) != "ctp":
         return None
-    symbols = set(standard.curr_target) | set(standard.portfolio_closed_symbols)
+    symbols = set(target.targets) | set(target.closed_symbols)
     now = clock_now(tz=SHANGHAI)
     if not symbols or not all(_outside_ctp_hours(symbol, now) for symbol in symbols):
         return None
@@ -147,13 +146,9 @@ async def closed_session_result(account: AccountContext, standard: StandardInput
     }, snapshot["id"]
 
 
-async def prepare_rebalance(
-    runtime, account: AccountContext, request
-) -> tuple[StandardInput, dict[str, Any], dict[str, Any] | None]:
-    """优先复用冻结目标，计算结束后再选择实际执行算法。"""
-    execution_id = request.execution_id
+async def calculate_target(runtime, account: AccountContext, execution_id):
+    """单独计算账户目标，不选算法、不下单。已冻结的执行不重复运行组合。"""
     account_id = account.id
-    trigger_source = request.trigger_source
     snapshot = await get_execution_target_snapshot(execution_id)
     if snapshot is not None:
         if (
@@ -173,47 +168,9 @@ async def prepare_rebalance(
         target_mode = target.mode
         normalized_target = _normalize_rebalance_target(account, curr_target, target_mode=target_mode)
         closed_symbols = target.closed_symbols or None
-    last_target = await _load_last_target_snapshot(account) or {}
-    gm_session = (
-        json.loads(request.session_json) if str(account.trade_channel) == "gm" and request.session_json else None
+    target = PortfolioTarget.from_result(
+        PortfolioTarget(mode=target_mode, targets=normalized_target, closed_symbols=closed_symbols or [])
     )
-    is_supplement_step = bool(
-        account.supplement and await native_operation("supplement_has_execution_steps", {"execution_id": execution_id})
-    )
-    algorithm, products, algorithm_selection = select_rebalance_algorithm(account)
-    params = await account_inputs(account, supplement=is_supplement_step)
-    if str(account.trade_channel) == "gm" and gm_session is None and trigger_source == "scheduler":
-        sessions = GMSessionSettings.from_channel_options(account.channel_options) or GMSessionSettings()
-        gm_session = gm_session_context(to_payload(sessions), clock_now(tz=SHANGHAI))
-    standard_input = StandardInput.from_dict(
-        {
-            **params,
-            "channel_type": str(account.trade_channel),
-            "account_config": account.account_config,
-            "curr_target": normalized_target,
-            "target_mode": target_mode,
-            "algorithm": algorithm,
-            "product_algorithms": products,
-            "forbidden_symbols": account.forbidden_symbols,
-            "risk_symbols": account.risk_symbols,
-            "execution_timeout": account.execution_timeout,
-            "require_portfolio_positions": portfolio_id is not None,
-            "portfolio_closed_symbols": closed_symbols,
-            "gm_session": gm_session,
-        }
-    )
-    long_leverage, short_leverage = resolve_account_leverages(account)
-    # 历史目标供记录和通知对比，旧合约不参与渠道解析。
-    evidence = {
-        "last_target": last_target,
-        "algorithm_selection": algorithm_selection,
-        "strategy_target": curr_target,
-        "sizing_context": {
-            "long_leverage": long_leverage,
-            "short_leverage": short_leverage,
-            "weight_precision": account.weight_precision,
-        },
-    }
     snapshot_data = None
     if portfolio_id is not None:
         snapshot_data = dict(
@@ -226,4 +183,39 @@ async def prepare_rebalance(
             execution_id=execution_id,
             portfolio_closed_symbols=closed_symbols,
         )
-    return standard_input, evidence, snapshot_data
+    return target, snapshot_data, curr_target
+
+
+async def prepare_rebalance(account: AccountContext, request, curr_target):
+    """按实际交易时刻选择策略与通知依据，不重新计算目标。"""
+    execution_id = request.execution_id
+    trigger_source = request.trigger_source
+    last_target = await _load_last_target_snapshot(account) or {}
+    gm_session = (
+        json.loads(request.session_json) if str(account.trade_channel) == "gm" and request.session_json else None
+    )
+    is_supplement_step = bool(
+        account.supplement and await native_operation("supplement_has_execution_steps", {"execution_id": execution_id})
+    )
+    algorithm, products, algorithm_selection = select_rebalance_algorithm(account)
+    if str(account.trade_channel) == "gm" and gm_session is None and trigger_source == "scheduler":
+        sessions = GMSessionSettings.from_channel_options(account.channel_options) or GMSessionSettings()
+        gm_session = gm_session_context(to_payload(sessions), clock_now(tz=SHANGHAI))
+    policy = execution_policy(account, algorithm, products)
+    long_leverage, short_leverage = resolve_account_leverages(account)
+    # 历史目标供记录和通知对比，旧合约不参与渠道解析。
+    evidence = {
+        "last_target": last_target,
+        "algorithm_selection": algorithm_selection,
+        "strategy_target": curr_target,
+        "sizing_context": {
+            "long_leverage": long_leverage,
+            "short_leverage": short_leverage,
+            "weight_precision": account.weight_precision,
+        },
+    }
+    if gm_session is not None:
+        evidence["gm_session"] = gm_session
+    if is_supplement_step or account.execution_notification_code:
+        evidence["server_notification"] = True
+    return policy, evidence

@@ -31,7 +31,7 @@ from axile.common.china_futures import (
 )
 from axile.common.trade_channel import TradeChannel
 from axile.common.trading_calendar import is_trading_day
-from axile.executor.abstract_executor.base import AbstractExecutor
+from axile.executor.abstract_executor.base import Broker
 from axile.executor.account_orders import AccountRevisionChanged
 from axile.executor.algorithms.utils.clock import (
     clock_monotonic,
@@ -42,7 +42,7 @@ from axile.executor.algorithms.utils.clock import (
 )
 from axile.executor.asset_observations import is_degraded_snapshot_source
 from axile.executor.callbacks import CallbackClient
-from axile.executor.catalog_execution import CatalogExecutionMixin, normalize_catalog_input
+from axile.executor.catalog_execution import CatalogExecutionMixin
 from axile.executor.connection_presentation import connection_problem
 from axile.executor.connection_state import connection_error_scope, connection_monitor, preserve_connection_failure
 from axile.executor.constants.order_status import OrderStatus
@@ -136,7 +136,7 @@ from axile.executor.replay import capture_command_receipt, capture_receipt, capt
 from axile.executor.session_closed import COMMON_SESSION_CLOSED, SESSION_CLOSED_MESSAGE
 from axile.executor.termination_cleanup import cleanup_query_allowed, cleanup_timeout
 from axile.server._native import _core
-from axile.server._native._trading import AccountAssets, Order, PriceData, StandardInput, Trade
+from axile.server._native._trading import AccountAssets, Order, PriceData, Trade
 
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
 _RATE_QUERY_PRODUCTS = {product.upper(): product for _, product in PRODUCT_SESSIONS}
@@ -242,7 +242,7 @@ def _session_block_message(reason_code: str) -> str:
     }.get(reason_code, "交易时段尚未确认")
 
 
-class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
+class CTPExecutor(CatalogExecutionMixin, Broker, CallbackClient):
     """直接持有 OpenCTP API 的统一执行器。"""
 
     _catalog_requires_specs = True
@@ -1613,10 +1613,8 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
             normalized = self._normalize_ctp_symbol(symbol)
         return normalized if self._get_ctp_session_block_reason(normalized) == "CTP.SESSION.CLOSED" else None
 
-    @override
-    def _normalize_connected_standard_input(self, standard_input: StandardInput) -> StandardInput:
-        """使用 CTP 合约目录规范化郑商所四位年份期货/期权代码。"""
-        return normalize_catalog_input(standard_input, "CTP", self._normalize_ctp_symbol)
+    def _resolve_trade_symbol(self, symbol):
+        return self._normalize_ctp_symbol(symbol)
 
     def _normalize_ctp_symbol(self, symbol: str, *, rate_query: bool = False) -> str:
         """还原 CTP 合约代码，费率查询无需预先加载合约资料。"""
@@ -1781,17 +1779,17 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, CallbackClient):
         return self._sync_account()
 
     @override
-    def initial_account_assets(self, standard_input: StandardInput | None = None) -> AccountAssets:
+    def initial_account_assets(self, *, require_positions=False, quantity=False) -> AccountAssets:
         """资金链、独立清仓和规划共用本轮唯一一次柜台持仓查询。"""
         self._require_session_ready()
         try:
-            return super().initial_account_assets(standard_input)
+            return super().initial_account_assets(require_positions=require_positions, quantity=quantity)
         except RuntimeError as exc:
-            if standard_input and standard_input.require_portfolio_positions and not isinstance(exc, CtpRequestError):
+            if require_positions and not isinstance(exc, CtpRequestError):
                 raise CtpRequestError(str(exc)) from exc
             raise
 
-    def _load_initial_assets(self, standard_input: StandardInput | None) -> AccountAssets:
+    def _load_initial_assets(self, quantity: bool) -> AccountAssets:
         execution = self.account_execution_id or uuid4().hex
         version = self._idle_position_version(reconciling=True)
         if version is None:

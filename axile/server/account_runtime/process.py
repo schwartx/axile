@@ -46,7 +46,7 @@ async def _serve(account_id, handshake, output, lost, register):
     )
     from axile.server.account_runtime.execution import terminate
     from axile.server.account_runtime.recovery import recover_interrupted
-    from axile.server.account_runtime.runtime import AccountRuntime
+    from axile.server.account_runtime.runtime import Account
     from axile.server.account_runtime.service import AccountService, PublicAccount
     from axile.server.account_runtime.transport import OPTIONS, Authorization
     from axile.server.connection_state import begin_connection_instance
@@ -76,7 +76,11 @@ async def _serve(account_id, handshake, output, lost, register):
             raise RuntimeError("无法注册账户实例")
         await native_operation("control_monitor_recover", {"account_id": account_id, "now_ms": clock_now_ms()})
         await recover_interrupted(account_id)
-        runtime = AccountRuntime(account, binding)
+        runtime = Account(account, binding)
+        # 同一数据库、账户和连接配置共用交接记录，读写均在账户独占锁内。
+        orders = database.with_name(f".{database.name}.{account_id}.{binding.config_key}.orders")
+        if orders.exists():
+            runtime.unresolved_orders.update((symbol, key) for symbol, key in json.loads(orders.read_bytes()))
         service = AccountService(runtime)
         server = grpc.aio.server(interceptors=[Authorization(handshake["token"])], options=OPTIONS)
         add_AccountServiceServicer_to_server(service, server)
@@ -100,8 +104,9 @@ async def _serve(account_id, handshake, output, lost, register):
             completed, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             for task in completed:
                 task.result()
+            restart = tasks[0] in completed and tasks[0].result()
             runtime.closing = True
-            if lost.is_set() and runtime.execution and runtime.state.progress.execution_id:
+            if lost.is_set() and runtime.task and runtime.state.progress.execution_id:
                 from axile.server.account_runtime import account_pb2 as pb
 
                 await terminate(
@@ -112,21 +117,22 @@ async def _serve(account_id, handshake, output, lost, register):
                         mode=pb.TerminateRequest.CANCEL_PENDING,
                     ),
                 )
-                if runtime.execution:
-                    await runtime.execution
+                if runtime.task:
+                    await runtime.task
         finally:
             runtime.closing = True
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
             try:
-                await native_call(runtime.close)
+                await native_call(runtime.close, orders)
             finally:
                 # 目录注销和最后一批额度确认必须先完成，再结束常驻流。
                 runtime.catalog.end_stream()
                 runtime.quota.end_stream()
                 runtime.state.end_stream()
                 await server.stop(0.2)
+        return restart
 
 
 async def _start(account_id, output, register):
@@ -140,7 +146,7 @@ async def _start(account_id, output, register):
         daemon=True,
     ).start()
     try:
-        await _serve(account_id, handshake, output, lost, register)
+        return await _serve(account_id, handshake, output, lost, register)
     finally:
         done.set()
 
@@ -152,7 +158,8 @@ def main(*, register=None):
     args = parser.parse_args()
     with os.fdopen(os.dup(1), "w", encoding="ascii") as output:
         os.dup2(2, 1)
-        asyncio.run(_start(args.account_id, output, register))
+        if asyncio.run(_start(args.account_id, output, register)):
+            raise SystemExit(75)
 
 
 if __name__ == "__main__":

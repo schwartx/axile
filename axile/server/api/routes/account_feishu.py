@@ -26,14 +26,17 @@ from axile.executor.feishu_notifications import (
     notification_fields,
 )
 from axile.executor.models.execution_result import AlgorithmResult, ExecutionStatus
+from axile.executor.models.portfolio_target import PortfolioTarget
 from axile.server._native import _core
-from axile.server._native._trading import AccountAssets, Order, StandardInput, Trade
+from axile.server._native._trading import AccountAssets, Order, Trade
 from axile.server.account_assets import query_account_assets
 from axile.server.api.inputs import json_body
 from axile.server.api.routes.account_support import _get_account_or_404
 from axile.server.db.models.account import AccountContext
 from axile.server.error_details import exception_details
+from axile.server.execution.inputs import execution_policy
 from axile.server.execution.notification_data import run_account_notification
+from axile.server.execution.records import input_facts
 from axile.server.execution.runtime_locks import clear_account_asset_refresh, try_register_account_asset_refresh
 from axile.server.native_store import native_operation
 from axile.server.target_sizing import read_account_target
@@ -93,38 +96,6 @@ class _TestLogger:
 
     def error(self, message: object, *args: object, **kwargs: object) -> None:
         logger.error(str(message), *args, **kwargs)
-
-
-def _test_input(
-    account: AccountContext,
-    curr_target: dict[str, float],
-    last_target: dict[str, float],
-) -> StandardInput:
-    """用账户公开配置与样例目标构造测试输入；成交事实由样例输出承载。"""
-    return StandardInput.from_dict(
-        {
-            "channel_type": str(account.trade_channel),
-            "account_config": account.account_config,
-            "curr_target": curr_target,
-            "last_target": last_target,
-            "algorithm": account.algorithm,
-            "trade_rules": account.trade_rules or {},
-            "forbidden_symbols": account.forbidden_symbols or [],
-            "risk_symbols": account.risk_symbols or [],
-            "feishu_account": {
-                "id": account.id,
-                "name": account.name,
-                "market": account.market,
-                "trade_channel": str(account.trade_channel),
-                "brokerage": account.brokerage,
-                "remark": account.remark,
-                "portfolio_id": account.portfolio_id,
-                "weight_precision": account.weight_precision,
-                "long_leverage": account.long_leverage,
-                "short_leverage": account.short_leverage,
-            },
-        }
-    )
 
 
 class _SampleLeg(NamedTuple):
@@ -235,9 +206,14 @@ async def _sample_card(
     target_weights = await _load_sample_target_weights(account)
     curr_target = target_weights or _leg_target_weights(legs, assets)
     algorithm = str(account.algorithm.get("method", "Unknown")) if isinstance(account.algorithm, dict) else "Unknown"
-    standard = _test_input(account, curr_target=curr_target, last_target=_holding_weights(assets))
+    facts = input_facts(
+        PortfolioTarget(targets=curr_target),
+        execution_policy(account, account.algorithm),
+        _holding_weights(assets),
+        account,
+    )
     symbols = _sample_symbol_results(legs, algorithm)
-    fields = notification_fields(source, standard, None, assets)
+    fields = notification_fields(source, facts, None, assets)
     fields["result"] = {
         "inputs": fields.pop("inputs"),
         "account_assets": fields.pop("assets"),

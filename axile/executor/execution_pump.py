@@ -10,13 +10,16 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
+from axile.common.order_param_model import OrderParamModel
 from axile.executor.algorithms.core.base import AlgorithmFunc
 from axile.executor.algorithms.core.context import AlgorithmContext, ExecutionError, MarketTrade
 from axile.executor.algorithms.exceptions import execution_error_message
 from axile.executor.algorithms.utils.clock import get_default_clock
+from axile.executor.catalog_execution import resolve_symbols
 from axile.executor.commands import perform, validate_quote
 from axile.executor.market_data_validation import MarketDataUnavailableError
 from axile.executor.models.execution_result import TargetSizingDecision
+from axile.executor.models.portfolio_target import PortfolioTarget
 from axile.executor.order_cancellation import CancelNotAllowedError
 from axile.executor.pricing import ConvertedPricing
 from axile.executor.quota import AccountControlBlockedError, account_control_scope, control_command
@@ -62,7 +65,7 @@ class Strategy:
 class Feed:
     """一次算法调用订阅的原始行情。仅逐帧接口排队，最新盘口只保留引用。"""
 
-    def __init__(self, pump: ExecutionPump, symbol: str, leg: int, strategy: Strategy):
+    def __init__(self, pump: ExecutionLoop, symbol: str, leg: int, strategy: Strategy):
         self.pump = pump
         self.symbol = symbol
         self.leg = leg
@@ -156,7 +159,7 @@ class Feed:
             self.pump.owner.unregister_market_trade_callback_for_symbol(self._trade, self.symbol)
 
 
-class ExecutionPump:
+class ExecutionLoop:
     """单账户单循环。注册 Future 和领取完成批次均发生在宿主循环内。"""
 
     feed_type = Feed
@@ -166,16 +169,15 @@ class ExecutionPump:
         """返回委托关联的托管执行信息。"""
         return {**self.owner.execution_context, "symbol": symbol, "algorithm": self.strategies[symbol].name}
 
-    def __init__(self, owner, request, *, snapshot=None, clock=None, virtual=False):
+    virtual = False
+
+    def __init__(self, owner):
         self.owner = owner
-        self.request = request
-        self.virtual = virtual
-        self.clock = clock or get_default_clock()
+        self.clock = get_default_clock()
         self.book = owner.ledger
         self.execution_id = self.book.execution
         if not self.execution_id:
             raise RuntimeError("当前执行未绑定账户")
-        self.snapshot = snapshot
         self.reference_quotes = {}
         self.strategies: dict[str, Strategy] = {}
         self.feeds: dict[int, Feed] = {}
@@ -341,7 +343,7 @@ class ExecutionPump:
                 deadline,
                 (getattr(self.owner, "orders_prechecked", False), persist),
                 parallel,
-                self.request,
+                self.target if self.virtual else self,
                 self.control.instance_id,
             )
             try:
@@ -399,3 +401,37 @@ class ExecutionPump:
                 for task in tasks:
                     task.cancel()
                 await asyncio.gather(*tasks, return_exceptions=True)
+
+
+class Execution(ExecutionLoop):
+    """绑定一次执行的账户决策，渠道解析只修改本轮副本。"""
+
+    def __init__(self, account):
+        super().__init__(account.broker)
+        self.target = account.target
+        self.policy = account.policy
+        self.close_all_positions = account.clearing
+        self.forbidden_symbols, self.risk_symbols = account.risk.symbols(self.close_all_positions)
+
+    def prepare(self, evidence):
+        """恢复证据不包含历史目标；仅清仓使用本次账本中的原仓位。"""
+        self.pending_positions = evidence.get("pending_positions", {})
+        self.pending_order_terminals = evidence.get("pending_order_terminals", [])
+        self.gm_session = evidence.get("gm_session")
+        self.last_target = {}
+        if self.close_all_positions:
+            self.owner.initial_account_assets()
+            current, self.last_target = self.book.clear_targets(
+                self.owner.order_param_model in (OrderParamModel.OFFSET, OrderParamModel.POSITION_SIDE)
+            )
+            self.target = PortfolioTarget(targets=current)
+        if self.target is None or self.policy is None:
+            raise ValueError("账户尚未设置目标或执行策略")
+        self.owner._ensure_connection()
+        if not self.owner.account_config:
+            raise ValueError("账户配置不能为空")
+        self.owner.controller.start(self.policy.execution_timeout)
+        resolve_symbols(self)
+        self.snapshot = self.owner.initial_account_assets(
+            require_positions=bool(evidence.get("require_portfolio_positions")), quantity=self.target.mode == "quantity"
+        )

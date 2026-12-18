@@ -8,6 +8,7 @@ from axile.channels import get_channel
 from axile.channels.schedule_clock import SCHEDULER_TIMEZONE, is_within_schedule_windows
 from axile.common.serialization import to_payload
 from axile.executor.algorithms.utils.clock import clock_now
+from axile.executor.request import DEFAULT_EXECUTION_TIMEOUT_SECONDS, ExecutionPolicy
 from axile.server.db.models.account import AccountContext
 from axile.server.db.models.algorithm_schedule import AlgorithmSchedule
 from axile.server.native_store import native_operation
@@ -65,26 +66,36 @@ def clear_algorithm(account: AccountContext) -> dict[str, object]:
     return dict(to_payload(default, mode="python"))
 
 
-async def account_inputs(account: AccountContext, *, supplement=False) -> dict[str, Any]:
-    """CTP 登录时已核清未回报的报单，其他渠道读取未结恢复事实。"""
-    recovery = {}
-    if str(account.trade_channel) != "ctp":
-        recovery = await native_operation("execution_read", {"op": "pending_recovery", "account_id": account.id})
+def execution_policy(account, algorithm, products=None, *, clear=False):
+    """选用已校验的账户规则。清仓沿用独立超时，不套用调仓限制。"""
+    return ExecutionPolicy(
+        channel_type=str(account.trade_channel),
+        algorithm=algorithm,
+        product_algorithms=products or {},
+        trade_rules=account.trade_rules or {},
+        futures_close_policy=account.futures_close_policy,
+        execution_timeout=10 * DEFAULT_EXECUTION_TIMEOUT_SECONDS if clear else account.execution_timeout,
+    )
+
+
+async def recovery_facts(account):
+    """CTP 登录已核对；其他渠道保留待确认的订单和持仓。"""
+    if str(account.trade_channel) == "ctp":
+        return {}
+    return await native_operation("execution_read", {"op": "pending_recovery", "account_id": account.id})
+
+
+def public_account(account):
+    """通知与执行审计共用的公开账户字段。"""
     return {
-        "trade_rules": account.trade_rules,
-        "futures_close_policy": to_payload(account.futures_close_policy),
-        "server_notification": supplement or bool(account.execution_notification_code),
-        "feishu_account": {
-            "id": account.id,
-            "name": account.name,
-            "market": account.market,
-            "trade_channel": str(account.trade_channel),
-            "brokerage": account.brokerage,
-            "remark": account.remark,
-            "portfolio_id": account.portfolio_id,
-            "weight_precision": account.weight_precision,
-            "long_leverage": account.long_leverage,
-            "short_leverage": account.short_leverage,
-        },
-        **recovery,
+        "id": account.id,
+        "name": account.name,
+        "market": account.market,
+        "trade_channel": str(account.trade_channel),
+        "brokerage": account.brokerage,
+        "remark": account.remark,
+        "portfolio_id": account.portfolio_id,
+        "weight_precision": account.weight_precision,
+        "long_leverage": account.long_leverage,
+        "short_leverage": account.short_leverage,
     }

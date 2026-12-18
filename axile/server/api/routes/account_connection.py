@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException, Response
 from axile.channels import get_channel
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime.supervisor import get_supervisor
-from axile.server.account_runtime.transport import rpc
+from axile.server.account_runtime.transport import AccountRPCError, rpc
 from axile.server.api.routes.account_crud import account_connection
 from axile.server.api.routes.account_support import (
     _get_account_or_404,
@@ -36,9 +36,16 @@ async def _connection_operation(account_id: int, *, reconnect: bool, connect_acc
             handle = await get_supervisor().get(account_id)
             if reconnect:
                 request = pb.ConnectRequest(force=True, connect_account=connect_account)
-                await rpc(handle.stub.Connect, request, timeout=None)
+                try:
+                    await rpc(handle.stub.Connect, request, timeout=None)
+                except AccountRPCError as exc:
+                    if exc.reason_code != "ACCOUNT_RESTART_REQUIRED":
+                        raise
+                    handle = await get_supervisor().get(account_id, replace=handle)
+                    await rpc(handle.stub.Connect, pb.ConnectRequest(force=True), timeout=None)
             else:
                 await rpc(handle.stub.Disconnect, pb.Empty(), timeout=15)
+                await asyncio.wait_for(asyncio.shield(handle.stopped), timeout=20)
         except HTTPException:
             raise
         except Exception as exc:

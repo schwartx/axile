@@ -18,7 +18,7 @@ from axile.executor.models.account_config import BaseAccountConfig
 
 if TYPE_CHECKING:
     from axile.channels.market_data import MarketDataConfiguration
-    from axile.executor.abstract_executor.base import AbstractExecutor
+    from axile.executor.abstract_executor.base import Broker
     from axile.executor.models.cash_flow import IncomeEntry
     from axile.server._native._trading import PriceData
 
@@ -40,7 +40,7 @@ class ConnectionProgress(Protocol):
 
 
 type ConnectionValidator = Callable[[BaseAccountConfig, ConnectionProgress], None]
-type ExecutorFactory = Callable[[BaseAccountConfig], "AbstractExecutor"]
+type ExecutorFactory = Callable[[BaseAccountConfig], "Broker"]
 type CanonicalizeSymbol = Callable[[str], str]
 type QuantizeTargetQuantity = Callable[[float, float, float], float]
 

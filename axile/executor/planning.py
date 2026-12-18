@@ -12,6 +12,7 @@ from axile.executor.execution_pump import Strategy
 from axile.executor.models.execution_result import TargetSizingDecision
 from axile.executor.order_volume_limits import user_max_single_order_size
 from axile.executor.pricing import ConvertedPricing, Pricing
+from axile.executor.request import resolve_params
 from axile.server._native import _trading
 from axile.server._native._trading import PriceData
 
@@ -21,9 +22,9 @@ type TradeRule = ObjectDict
 
 def plan(pump, cmd: Any) -> tuple:
     """提交渠道时段与合约规格，按账本的清单获取报价。"""
-    quantity = pump.request.target_mode == "quantity"
+    quantity = pump.target.mode == "quantity"
     candidates = cmd.planning_inputs(quantity and pump.owner.order_param_model == OrderParamModel.OFFSET)
-    rules = pump.request.trade_rules
+    rules = {symbol: dict(rule) for symbol, rule in pump.policy.trade_rules.items()}
     sessions = {}
     facts = {}
     for symbol, weight, probe in candidates:
@@ -48,10 +49,10 @@ def plan(pump, cmd: Any) -> tuple:
             spec = pump.owner.pricing(symbol, weight, pump.snapshot, quote, rule)
         session = sessions[symbol]
         active = session is None and isinstance(spec, Pricing)
-        config = (
-            pump.request.get_resolved_symbol_algorithm(symbol) if active else pump.request.get_symbol_algorithm(symbol)
-        )
-        name = str(config.get("method") or pump.request.algorithm.get("method", "SINGLE-MAKER"))
+        config = pump.policy.for_symbol(symbol)
+        if active:
+            config = resolve_params(config)
+        name = str(config.get("method") or pump.policy.algorithm.get("method", "SINGLE-MAKER"))
         strategy = pump.strategies.get(symbol)
         if strategy is None:
             strategy = pump.strategies[symbol] = Strategy(name)
@@ -80,7 +81,7 @@ def _strategy(
     model = pump.owner.order_param_model
     offset = model == OrderParamModel.OFFSET
     dual = model == OrderParamModel.POSITION_SIDE
-    settings = pump.request.futures_close_policy
+    settings = pump.policy.futures_close_policy
     protect = offset and _trading.futures_product(symbol) in settings.avoid_close_today
     strategy = pump.strategies[symbol]
     name = strategy.name
@@ -89,7 +90,7 @@ def _strategy(
     limit = market = (None, None)
     policy = None
     if session is None:
-        if (session_context := pump.request.gm_session) is not None:
+        if (session_context := pump.gm_session) is not None:
             rule["gm_session"] = session_context
         tick = strategy.tick = pump.owner.get_tick_size(symbol)
         strategy.function = resolve_algorithm(name, pump.owner.channel_type, model)

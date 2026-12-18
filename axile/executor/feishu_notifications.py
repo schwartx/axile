@@ -55,33 +55,36 @@ def _select_notification_assets(
     return assets
 
 
-def notification_fields(source: FeishuNotificationSource, standard, snapshot, assets):
+def notification_fields(source: FeishuNotificationSource, facts, snapshot, assets):
     """向原生通知构造器提供脱敏输入和备用资产。"""
     try:
         current = _select_notification_assets(source, assets, snapshot) or assets
-        inputs = to_payload(
-            standard,
-            mode="json",
-            exclude={
-                "account_config",
-                "feishu_key",
-                "execution_notification_code",
-                "gm_session",
-                "pending_positions",
-                "pending_order_terminals",
-                "server_notification",
-                "portfolio_closed_symbols",
-                "close_all_positions",
-                "require_portfolio_positions",
-            },
-        )
+        inputs = {
+            key: facts[key]
+            for key in (
+                "channel_type",
+                "curr_target",
+                "target_mode",
+                "last_target",
+                "algorithm",
+                "symbol_algorithms",
+                "product_algorithms",
+                "trade_rules",
+                "futures_close_policy",
+                "forbidden_symbols",
+                "risk_symbols",
+                "execution_timeout",
+                "feishu_account",
+            )
+            if key in facts
+        }
         if snapshot and "last_target" in snapshot:
             inputs["last_target"] = snapshot["last_target"]
         return {
             "inputs": inputs,
             "assets": to_payload(current, mode="json", exclude={"raw": True, "positions": {"__all__": {"raw"}}}),
             "execution": getattr(source, "execution_context", {})
-            | {"execution_kind": "clear_positions" if standard.close_all_positions else "rebalance"},
+            | {"execution_kind": "clear_positions" if facts.get("close_all_positions") else "rebalance"},
             "now": clock_now().isoformat(),
             "account_mark": source._get_account_mark(),
         }

@@ -35,7 +35,7 @@ from axile.executor.constants.trading import OrderDirection, OrderType, Position
 from axile.executor.models.execution_result import AlgorithmResult
 
 # 统一模型
-from axile.server._native._trading import AccountAssets, Order, Position, PriceData, StandardInput, Trade
+from axile.server._native._trading import AccountAssets, Order, Position, PriceData, Trade
 
 # 友好别名
 load_algorithms = load_algorithm_modules
@@ -44,7 +44,6 @@ __all__ = [
     # 交易渠道
     "TradeChannel",
     # 统一模型
-    "StandardInput",
     "AccountAssets",
     "Order",
     "Trade",

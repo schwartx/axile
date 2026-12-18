@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, Self
 from axile.server._native._trading import OrderState, PositionQuantities, PriceData, Progress, Trade
 
 if TYPE_CHECKING:
-    from axile.executor.execution_pump import ExecutionPump, Feed
+    from axile.executor.execution_pump import Execution, Feed
 
 
 # 模型和 SDK 分开排队。取消策略时，未完成的同步推理不阻塞账户循环关闭。
@@ -152,7 +152,7 @@ class OrderHandle:
 class AlgorithmContext:
     """一条执行腿的策略接口。时间使用实盘或仿真的单调秒数。"""
 
-    def __init__(self, pump: ExecutionPump, feed: Feed, params: Any, memory: dict[str, Any]):
+    def __init__(self, pump: Execution, feed: Feed, params: Any, memory: dict[str, Any]):
         self._pump = pump
         self._feed = feed
         self._leg = feed.leg

@@ -42,7 +42,6 @@ def _snapshot_from_payload(cls: type, value: Any) -> Any:
         Position,
         PositionFee,
         PriceData,
-        StandardInput,
     )
 
     raw = value if isinstance(value, Mapping) else vars(value)
@@ -52,15 +51,6 @@ def _snapshot_from_payload(cls: type, value: Any) -> Any:
             data[side] = [tuple(level) for level in data[side]]
         if data.get("follow_events") is not None:
             data["follow_events"] = [tuple(event) for event in data["follow_events"]]
-    elif cls is StandardInput:
-        from axile.channels import get_channel
-        from axile.executor.futures_close_policy import FuturesClosePolicy
-
-        if isinstance(data["account_config"], Mapping):
-            config = get_channel(data["channel_type"]).account_config_model
-            data["account_config"] = from_payload(config, data["account_config"])
-        if "futures_close_policy" in data:
-            data["futures_close_policy"] = from_payload(FuturesClosePolicy, data["futures_close_policy"])
     for name, target in (
         ("positions", list[Position]),
         ("closed_position_fees", list[PositionFee]),
@@ -265,10 +255,6 @@ def parse_input(cls: type, value: Any, *, strict: bool = True) -> Any:
 
     def decode(target: type, item: Any) -> Any:
         if hasattr(target, "__snapshot_fields__"):
-            from axile.server._native._trading import StandardInput
-
-            if target is StandardInput:
-                return target.from_dict(item)
             return _snapshot_from_payload(target, item)
         return target(item)
 

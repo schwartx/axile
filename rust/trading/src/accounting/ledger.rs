@@ -378,16 +378,22 @@ impl PyLedger {
     #[pyo3(signature=(run,deadline,flags,parallel,request,control))]
     fn start_engine(
         &mut self,
-        py: Python<'_>,
         run: &str,
         deadline: Option<f64>,
         flags: (bool, bool),
         parallel: usize,
-        request: super::request::StartRequest,
+        request: &Bound<'_, PyAny>,
         control: String,
     ) -> PyResult<()> {
         self.0
-            .start_engine(run, deadline, flags, parallel, request.start(py)?, control)
+            .start_engine(
+                run,
+                deadline,
+                flags,
+                parallel,
+                super::request::start(request)?,
+                control,
+            )
             .map_err(error)
     }
     fn control_baseline(&self, day: &str, zone: &str) -> Option<bool> {
@@ -681,7 +687,7 @@ impl PyLedger {
         run: &str,
         strategies: &Bound<'_, PyDict>,
         assets: &Bound<'_, PyAny>,
-        inputs: Option<Py<super::request::PyInput>>,
+        inputs: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<(&'static str, Py<PyDict>)> {
         let summary = slf.borrow().0.engine_results(run).map_err(error)?;
         let status = summary.status;
@@ -699,7 +705,7 @@ impl PyLedger {
                 summary,
                 strategies,
                 &mut Default::default(),
-                inputs.as_ref(),
+                inputs,
                 &assets,
             )?,
         ))
@@ -709,7 +715,7 @@ impl PyLedger {
         slf: &Bound<'_, Self>,
         run: &str,
         request: &Bound<'_, PyDict>,
-        inputs: Py<super::request::PyInput>,
+        inputs: &Bound<'_, PyAny>,
         strategies: &Bound<'_, PyDict>,
         references: &Bound<'_, PyDict>,
         assets: Py<PyAssets>,
@@ -722,7 +728,7 @@ impl PyLedger {
             summary,
             strategies,
             references.extract()?,
-            &inputs,
+            inputs,
             notification,
         )
     }
@@ -1212,11 +1218,11 @@ impl PyLedger {
     }
     fn stage_closed(
         slf: &Bound<'_, Self>,
-        input: Py<super::request::PyInput>,
+        orders: bool,
+        positions: bool,
         request: &Bound<'_, PyDict>,
         notification: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Py<PyAny>> {
-        let (orders, positions) = input.get().recovery_flags();
         let closed = slf
             .borrow()
             .0

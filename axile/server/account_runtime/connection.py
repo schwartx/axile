@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 import traceback
 from contextlib import contextmanager
@@ -26,19 +27,19 @@ from axile.executor.connection_state import (
 from axile.executor.models.order_channel_health import OrderChannelHealth
 from axile.server.account_runtime import replay
 from axile.server.account_runtime.orders import terminal_order
-from axile.server.account_runtime.quota import ResidentQuota, close_session
+from axile.server.account_runtime.quota import close_session
 from axile.server.connection_state import AccountConnectionUnavailable, connection_config_key
 from axile.server.order_submissions import create_order_submission_recorder
 
 if TYPE_CHECKING:
-    from axile.executor.abstract_executor.base import AbstractExecutor
-    from axile.server.account_runtime.runtime import AccountRuntime
+    from axile.executor.abstract_executor.base import Broker
+    from axile.server.account_runtime.runtime import Account
 
 _RECONNECT_COOLDOWN_SECONDS = 30.0
 
 
-def _create(runtime: AccountRuntime) -> None:
-    account = runtime.account
+def _create(runtime: Account) -> None:
+    account = runtime.config
     try:
         plugin = get_channel(account.trade_channel)
     except KeyError as exc:
@@ -49,10 +50,11 @@ def _create(runtime: AccountRuntime) -> None:
     # 部分渠道在工厂返回之前已登录并上报 SDK 观察。
     with connection_observer_scope(runtime.state.observe):
         executor = plugin.create_executor(config)
-    executor.resident_quota = ResidentQuota(runtime, executor)
+    runtime.broker = executor
+    executor.resident_quota = runtime.risk
 
     def observe(observation):
-        if runtime.executor is not executor:
+        if runtime.closing or runtime.disconnected:
             return
         runtime.state.observe(observation)
         if observation.status == "error":
@@ -71,15 +73,14 @@ def _create(runtime: AccountRuntime) -> None:
         provider = getattr(executor, "set_instrument_catalog_provider", None)
         if provider:
             provider(runtime.catalog)
-        runtime.executor = executor
         connection_monitor(executor).bind(observe)
         runtime.generation += 1
     except BaseException:
-        runtime.executor = None
         try:
             _release(executor)
         except Exception:
             logger.exception("初始化失败后释放渠道资源失败")
+        runtime.broker = None
         raise
 
 
@@ -97,18 +98,29 @@ def _release(executor):
             release()
 
 
-def close(runtime: AccountRuntime):
+def close(runtime: Account, orders):
     """保留尚未核清的订单身份，旧代回调不能更新新连接。"""
-    executor = runtime.executor
+    executor = runtime.broker
     if executor is None:
         return
-    runtime.unresolved_orders.update((row.symbol, row.order_id) for row in executor.account_orders.snapshot()["data"])
-    replay.sync_replay_connection(runtime, False)
-    runtime.executor = None
     try:
+        runtime.unresolved_orders.update(
+            (row.symbol, row.order_id) for row in executor.account_orders.snapshot()["data"]
+        )
+        if orders is not None:
+            if runtime.unresolved_orders:
+                temporary = orders.with_suffix(".tmp")
+                temporary.write_text(json.dumps(sorted(runtime.unresolved_orders)), encoding="ascii")
+                temporary.replace(orders)
+            else:
+                orders.unlink(missing_ok=True)
+        replay.sync_replay_connection(runtime, False)
         runtime.catalog.close()
     finally:
-        _release(executor)
+        try:
+            _release(executor)
+        finally:
+            runtime.broker = None
 
 
 def _reconcile(runtime, executor):
@@ -134,7 +146,7 @@ def unhealthy(executor):
     return health and health() in (OrderChannelHealth.DOWN, OrderChannelHealth.DEGRADED)
 
 
-def _observe(runtime: AccountRuntime, status: ConnectionStatus, message: str | None = None) -> None:
+def _observe(runtime: Account, status: ConnectionStatus, message: str | None = None) -> None:
     try:
         replay.sync_replay_connection(runtime, status == "ok")
     except Exception:
@@ -163,7 +175,7 @@ def _observe(runtime: AccountRuntime, status: ConnectionStatus, message: str | N
     )
 
 
-def unavailable(runtime: AccountRuntime) -> AccountConnectionUnavailable:
+def unavailable(runtime: Account) -> AccountConnectionUnavailable:
     """保留原始失败证据和剩余冷却时间。"""
     remaining = max(0, runtime.next_connect_at - clock_monotonic())
     if runtime.disconnected:
@@ -175,22 +187,21 @@ def unavailable(runtime: AccountRuntime) -> AccountConnectionUnavailable:
     return AccountConnectionUnavailable(message, cause=runtime.connection_error, retry_after=remaining)
 
 
-def _failed(runtime: AccountRuntime, error: BaseException) -> None:
-    runtime.connection_attempted = True
+def _failed(runtime: Account, error: BaseException) -> None:
     runtime.connection_error = error
     runtime.next_connect_at = clock_monotonic() + _RECONNECT_COOLDOWN_SECONDS
     _observe(runtime, "cooldown", str(getattr(error, "execution_error", None) or "账户连接准备失败"))
 
 
-def _connected(executor: AbstractExecutor) -> bool:
+def _connected(executor: Broker) -> bool:
     if getattr(executor, "_requires_connection_initialization", False):
         return False
     return bool(executor._verify_connection())
 
 
-def require_ready(runtime: AccountRuntime, account):
+def require_ready(runtime: Account, account):
     """调用方持有资源锁；只读请求不得创建、登录或恢复执行器。"""
-    executor = runtime.executor
+    executor = runtime.broker
     if executor is None or not runtime.ready or unhealthy(executor):
         raise AccountConnectionUnavailable("账户尚未完成核对")
     if (
@@ -208,14 +219,20 @@ def require_ready(runtime: AccountRuntime, account):
     raise unavailable(runtime) from runtime.connection_error
 
 
-def connect(runtime: AccountRuntime, force: bool, expected: str):
+class RestartRequired(ConnectionError):
+    """当前进程已用过唯一的 Broker。"""
+
+    reason_code = "ACCOUNT_RESTART_REQUIRED"
+
+
+def connect(runtime: Account, force: bool, expected: str):
     """账户槽已串行化连接尝试；资源锁隔离同步 SDK 和人工委托操作。"""
     with runtime.resource_lock:
         if runtime.disconnected and not force:
             raise AccountConnectionUnavailable("账户已主动断开，请显式连接")
-        if runtime.ready and not unhealthy(runtime.executor):
+        if runtime.ready and not unhealthy(runtime.broker):
             try:
-                executor = require_ready(runtime, runtime.account)
+                executor = require_ready(runtime, runtime.config)
             except AccountConnectionUnavailable:
                 if not force:
                     raise
@@ -226,30 +243,36 @@ def connect(runtime: AccountRuntime, force: bool, expected: str):
             raise unavailable(runtime) from runtime.connection_error
 
         runtime.reconciled = False
+        if getattr(runtime.broker, "connection_recovery_in_progress", False):
+            raise AccountConnectionUnavailable("渠道正在恢复连接")
         try:
-            connected = runtime.executor is not None and _connected(runtime.executor)
+            connected = runtime.broker is not None and _connected(runtime.broker)
+            if runtime.connection_attempted and not connected:
+                raise RestartRequired("交易会话已失效，需重建账户进程")
             with _progress(runtime, connected) as tracker:
                 _establish(runtime, connected)
                 tracker.step("ready", "running")
                 tracker.step("ready", "passed")
+        except RestartRequired:
+            raise
         except Exception as exc:
             _failed(runtime, exc)
             raise
-        _check_day(runtime, runtime.executor, expected)
+        _check_day(runtime, runtime.broker, expected)
 
 
 def _check_day(runtime, executor, expected):
-    if expected and str(runtime.account.trade_channel) == "ctp" and executor._trading_day != expected:
+    if expected and str(runtime.config.trade_channel) == "ctp" and executor._trading_day != expected:
         raise AccountConnectionUnavailable("柜台交易日与预期不符")
 
 
 @contextmanager
 def _progress(runtime, connected):
-    monitor = getattr(runtime.executor, "_connection_monitor", None)
+    monitor = getattr(runtime.broker, "_connection_monitor", None)
     tracker = getattr(monitor, "progress", None)
     if not connected or tracker is None or tracker.run.status != "running":
         tracker = ConnectionProgressTracker(
-            str(runtime.account.trade_channel),
+            str(runtime.config.trade_channel),
             "recovery" if connected else "connect",
             observer=lambda data: runtime.state.observe(
                 ConnectionObservation("connecting", clock_now_iso(), kind="progress", progress=data)
@@ -267,20 +290,18 @@ def _progress(runtime, connected):
             raise
 
 
-def _establish(runtime: AccountRuntime, connected: bool):
-    previous = runtime.executor
+def _establish(runtime: Account, connected: bool):
     if not connected:
-        _observe(runtime, "recovering" if runtime.connection_attempted else "connecting")
-        close(runtime)
+        _observe(runtime, "connecting")
+        runtime.connection_attempted = True
         runtime.disconnected = False
         runtime.reconciled_revision = None
         _create(runtime)
 
-    executor = runtime.executor
+    executor = runtime.broker
     assert executor is not None
-    runtime.connection_attempted = True
-    replay.bind_replay_resources(runtime, runtime.account, executor)
-    with executor.resident_quota.operation(runtime.account, "connection_prepare"):
+    replay.bind_replay_resources(runtime, runtime.config, executor)
+    with runtime.risk.operation(runtime.config, "connection_prepare"):
         if not connected and not _connected(executor):
             if executor.account_config is None:
                 raise RuntimeError("执行器缺少账户配置")
@@ -292,7 +313,7 @@ def _establish(runtime: AccountRuntime, connected: bool):
         _reconcile(runtime, executor)
         if revision != getattr(executor, "connection_revision", None):
             raise AccountConnectionUnavailable("核对期间连接已变化，请重新核对")
-        if executor is previous and revision != runtime.reconciled_revision:
+        if connected and revision != runtime.reconciled_revision:
             runtime.generation += 1
         runtime.reconciled_revision = revision
         runtime.reconciled = True
@@ -301,24 +322,13 @@ def _establish(runtime: AccountRuntime, connected: bool):
         _observe(runtime, "ok")
 
 
-def disconnect(runtime: AccountRuntime):
+def disconnect(runtime: Account):
     """主动断开保留用户意愿，只有显式连接可解除。"""
     with runtime.resource_lock:
         runtime.disconnected = True
-        executor = runtime.executor
-        if executor is not None:
-            try:
-                try:
-                    logout = getattr(executor, "graceful_logout", None)
-                    if callable(logout):
-                        logout()
-                finally:
-                    close(runtime)
-            except Exception as exc:
-                _failed(runtime, exc)
-                raise
         runtime.reconciled = False
-        runtime.reconciled_revision = None
-        runtime.connection_attempted = True
         runtime.connection_error, runtime.next_connect_at = None, 0
         _observe(runtime, "disconnected", "账户连接已主动断开")
+        logout = getattr(runtime.broker, "graceful_logout", None)
+        if callable(logout):
+            logout()

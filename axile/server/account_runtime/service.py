@@ -23,7 +23,7 @@ from axile.server.account_runtime.activity import read_activity, sync_activity
 from axile.server.account_runtime.catalog import wire
 from axile.server.account_runtime.execution import accept, terminate
 from axile.server.account_runtime.orders import cancel_order, query_orders
-from axile.server.account_runtime.runtime import AccountRuntime, bounded
+from axile.server.account_runtime.runtime import Account, bounded
 from axile.server.account_runtime.transport import PROTOCOL_VERSION, Busy, encode
 from axile.server.account_runtime.watch import order_snapshot
 from axile.server.db.models.account_order import OrderCancelRequest
@@ -58,7 +58,7 @@ def _background(coroutine) -> asyncio.Task:
 class AccountService(AccountServiceServicer):
     """每个本地端点只服务一个已验证的账户。"""
 
-    def __init__(self, runtime: AccountRuntime):
+    def __init__(self, runtime: Account):
         self.runtime = runtime
         self.shutdown = asyncio.Event()
         self.orders = _OrdersState()
@@ -85,7 +85,7 @@ class AccountService(AccountServiceServicer):
 
     async def Shutdown(self, request, context):
         """已受理执行保有槽位，不能直接销毁。"""
-        if self.runtime.execution or self.runtime.slot.locked() or self.runtime.admission.locked():
+        if self.runtime.task or self.runtime.slot.locked() or self.runtime.admission.locked():
             raise Busy("账户正在执行操作")
         self.runtime.closing = True
         context.add_done_callback(lambda _: self.shutdown.set())
@@ -138,7 +138,7 @@ class AccountService(AccountServiceServicer):
         from axile.server.asset_snapshots import save_manual_asset_snapshot
 
         runtime = self.runtime
-        if await busy(runtime.account_id) or runtime.slot.locked() or runtime.execution:
+        if await busy(runtime.account_id) or runtime.slot.locked() or runtime.task:
             raise Busy("账户正在执行或刷新资产")
         async with runtime.slot:
             account = await runtime.current()
@@ -244,7 +244,7 @@ class AccountService(AccountServiceServicer):
         return await native_call(self.runtime.catalog.fetch, request, context.time_remaining())
 
     async def _ctp(self, query):
-        if str(self.runtime.account.trade_channel) != "ctp":
+        if str(self.runtime.config.trade_channel) != "ctp":
             raise NotImplementedError("此账户不支持该查询")
         return await self.runtime.read(query)
 
@@ -268,7 +268,7 @@ class AccountService(AccountServiceServicer):
         from axile.server.ctp_statements import archive_statements
 
         data = await self._ctp(lambda executor: executor.query_settlement_info(request.day))
-        await archive_statements(self.runtime.account, data)
+        await archive_statements(self.runtime.config, data)
         return pb.Settlement(statement_json=encode(data))
 
     async def GetValuationQuotes(self, request, context):
@@ -312,7 +312,7 @@ class AccountService(AccountServiceServicer):
             activity = (request.activity_symbol or None, request.activity_limit or 100)
         async for frame in self.runtime.state.watch(self.runtime, request.equity):
             if request.assets or activity is not None:
-                executor = self.runtime.executor
+                executor = self.runtime.broker
                 if executor is not None and frame.connection.ready:
                     if request.assets:
                         try:

@@ -30,7 +30,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<price::PyFeed>()?;
     m.add_function(wrap_pyfunction!(request::position_targets, m)?)?;
     m.add_function(wrap_pyfunction!(request::matches_symbol_control, m)?)?;
-    m.add_class::<request::PyInput>()?;
     m.add_class::<gm::GMSymbolResolver>()?;
     m.add_class::<facts::PyOrder>()?;
     m.add_class::<facts::PyTrade>()?;
@@ -75,14 +74,4 @@ fn copy_fields(py: Python<'_>, fields: Option<&Bound<'_, PyDict>>) -> PyResult<P
         .call_method1("deepcopy", (fields,))?
         .extract()
         .map_err(Into::into)
-}
-
-// 嵌套插件与审计数据在快照边界隔离。未提供的字段不创建空字典。
-fn optional_fields(
-    py: Python<'_>,
-    fields: Option<&Bound<'_, PyDict>>,
-) -> PyResult<Option<Py<PyDict>>> {
-    fields
-        .map(|fields| copy_fields(py, Some(fields)))
-        .transpose()
 }

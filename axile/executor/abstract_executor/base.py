@@ -43,13 +43,13 @@ from axile.executor.pricing import Pricing
 from axile.executor.quota import Quota, dispatch, scoped_session
 from axile.executor.replay_actions import replay_operation
 from axile.executor.termination import ExecutionTerminated, ExecutionTerminationController
-from axile.server._native._trading import AccountAssets, Order, PriceData, StandardInput, Trade
+from axile.server._native._trading import AccountAssets, Order, PriceData, Trade
 
 if TYPE_CHECKING:
     from loguru import Logger
 
     from axile.server._native._trading import AccountLedger
-    from axile.server.account_runtime.quota import ResidentQuota
+    from axile.server.account_runtime.quota import Risk
 
 type ObjectDict = dict[str, object]
 type TargetVolumeValue = int | float
@@ -83,7 +83,7 @@ class Executor:
     primary_quota: Quota | None = None
     progress_observer: Callable[[str], None] | None = None
 
-    # 回放只提供实际调用的渠道方法，实盘完整契约由 AbstractExecutor 强制。
+    # 回放只提供实际调用的渠道方法，实盘完整契约由 Broker 强制。
     if TYPE_CHECKING:
 
         def _initialize_connection(self, account_config: AccountConfig) -> None: ...
@@ -222,16 +222,14 @@ class Executor:
             raise RuntimeError("当前执行未绑定账户")
         return self.ledger.read_assets(symbol, execution=execution)
 
-    def initial_account_assets(self, standard_input: StandardInput | None = None) -> AccountAssets:
+    def initial_account_assets(self, *, require_positions=False, quantity=False) -> AccountAssets:
         """资金链、清仓和规划复用同一轮起始观测，禁止从新连接续跑旧资金链。"""
-        execution = self.ledger.initial_execution(
-            self.account_execution_id, bool(standard_input and standard_input.require_portfolio_positions)
-        )
+        execution = self.ledger.initial_execution(self.account_execution_id, require_positions)
         if execution is not None:
             return self.read_execution_assets(execution)
-        return self._load_initial_assets(standard_input)
+        return self._load_initial_assets(quantity)
 
-    def _load_initial_assets(self, standard_input: StandardInput | None) -> AccountAssets:
+    def _load_initial_assets(self, quantity: bool) -> AccountAssets:
         return self.get_account_assets()
 
     def market_data_error(
@@ -277,16 +275,9 @@ class Executor:
         """检查报价是否属于公开下单品种。"""
         return quote.symbol == self._market_data_order_symbols(symbol)[1]
 
-    def _normalize_standard_input(self, standard_input: StandardInput) -> StandardInput:
-        """返回当前渠道在 planning 前使用的标准输入."""
-        return standard_input
-
-    def _normalize_connected_standard_input(self, standard_input: StandardInput) -> StandardInput:
-        """在渠道连接及其运行时目录就绪后规范化标准输入."""
-        return standard_input
-
-    def _prepare_instrument_catalog(self, standard_input: StandardInput) -> None:
-        """渠道可在 planning 前准备本次所需合约资料。"""
+    def prepare_symbols(self, symbols, close_policy, session):
+        """渠道按需加载合约并返回代码解析函数。"""
+        return None
 
     def _release_execution(self) -> None:
         """释放本轮固定的渠道资料或阶段权限。"""
@@ -702,10 +693,10 @@ class Executor:
         raise NotImplementedError("渠道尚未支持近期成交查询")
 
 
-class AbstractExecutor(Executor, ABC):
+class Broker(Executor, ABC):
     """实盘渠道必须实现的连接、行情和订单接口。"""
 
-    resident_quota: ResidentQuota
+    resident_quota: Risk
 
     @abstractmethod
     def _initialize_connection(self, account_config: AccountConfig) -> None:

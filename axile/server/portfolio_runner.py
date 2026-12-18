@@ -24,7 +24,7 @@ from axile.server.portfolio_function import (
 
 if TYPE_CHECKING:
     from axile.executor.ctp.ctp_execute import CTPExecutor
-    from axile.server.account_runtime.runtime import AccountRuntime
+    from axile.server.account_runtime.runtime import Account
 
 PORTFOLIO_FUNCTION_TIMEOUT_SECONDS = 30.0
 """单次组合函数允许占用的最大墙钟时间."""
@@ -272,7 +272,7 @@ def run_portfolio_child(
 
 
 async def calculate_portfolio(
-    runtime: AccountRuntime, account, code, *, execution_id=None, leverage_overrides=None, trial=False, output=None
+    runtime: Account, account, code, *, execution_id=None, leverage_overrides=None, trial=False, output=None
 ):
     """复用同一轮的起始资产，离线试跑只提供独立行情。"""
     from axile.server.account_runtime.runtime import bounded
@@ -326,9 +326,7 @@ async def calculate_portfolio(
         return await bounded(runtime.read_sync, account, calculate, seconds=PORTFOLIO_FUNCTION_TIMEOUT_SECONDS)
 
     def run():
-        from axile.server.account_runtime.execution import trading_executor
-
-        return calculate(trading_executor(runtime, account, execution_id, trigger_source="portfolio_calculation"))
+        return calculate(runtime.bind_execution(account, execution_id, trigger_source="portfolio_calculation"))
 
     return await bounded(run, seconds=PORTFOLIO_FUNCTION_TIMEOUT_SECONDS)
 

@@ -21,7 +21,7 @@ from axile.common.china_futures import (
 from axile.common.trade_channel import TradeChannel
 from axile.common.trading_calendar import is_trading_day
 from axile.executor import replay as recording
-from axile.executor.abstract_executor.base import AbstractExecutor
+from axile.executor.abstract_executor.base import Broker
 from axile.executor.account_estimate import estimate_last
 from axile.executor.algorithms.utils.clock import clock_now
 from axile.executor.callbacks import OrderUpdateCallback, PriceDataCallback, TradeCallback
@@ -47,7 +47,7 @@ from axile.executor.tq import replay
 from axile.executor.tq.converters import to_account_assets, to_order, to_price_data, to_trade
 from axile.executor.tq.runtime import TQRuntime, snapshot_entity
 from axile.executor.tq.symbols import TQInstrument
-from axile.server._native._trading import AccountAssets, Order, PriceData, StandardInput, Trade
+from axile.server._native._trading import AccountAssets, Order, PriceData, Trade
 
 # TqSdk 数值标志 + CTP 风格语义标志（算法层统一按 CTP 语义传递）。
 _OFFSET_MAP = {
@@ -92,7 +92,7 @@ class TQTradingTimeCheck:
         }[self.status]
 
 
-class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
+class TQExecutor(CatalogExecutionMixin, Broker):
     """将 TqSdk 原语适配到 Axile 通用执行器契约."""
 
     def __init__(self, account_config: TQAccountConfig) -> None:
@@ -233,10 +233,9 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
             return TQTradingTimeCheck(TQTradingTimeStatus.QUOTE_TRADING_TIME_UNAVAILABLE)
         return TQTradingTimeCheck(TQTradingTimeStatus(status.value))
 
-    @override
-    def _normalize_connected_standard_input(self, standard_input: StandardInput) -> StandardInput:
-        """使用 TqSdk 合约目录将输入代码统一为 Axile 合约代码."""
-        return self._require_runtime().resolver.normalize_input(standard_input)
+    def _resolve_trade_symbol(self, symbol):
+        resolver = self._require_runtime().resolver
+        return resolver.to_axile(resolver.to_tq(symbol))
 
     def _symbol_session_block(self, symbol: str) -> tuple[str, str] | None:
         resolver = self._require_runtime().resolver
@@ -276,8 +275,8 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
         return self.account_orders.refresh_cash(revision, cash.total_asset, cash.available_cash)
 
     @override
-    def _load_initial_assets(self, standard_input: StandardInput | None) -> AccountAssets:
-        if standard_input and standard_input.target_mode == "quantity":
+    def _load_initial_assets(self, quantity: bool) -> AccountAssets:
+        if quantity:
             return self._get_account_assets(valuation_cache_only=True)
         return self.get_account_assets()
 

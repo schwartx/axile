@@ -1,7 +1,7 @@
 """
 GM（掘金）交易执行器，全面使用回调模式.
 
-基于 ``AbstractExecutor`` 架构实现统一下单、查询和回调注册能力，并接入单账户 bridge 运行时。
+基于 ``Broker`` 架构实现统一下单、查询和回调注册能力，并接入单账户 bridge 运行时。
 
 Examples
 --------
@@ -37,11 +37,11 @@ from loguru import logger
 from axile.channels.gm_sessions import check_gm_operation
 from axile.channels.market_data import MarketDataStatus
 from axile.common.china_stock import SHANGHAI, stock_phase
-from axile.common.gm_symbols import GM_SYMBOL_RESOLVER, normalize_gm_standard_input
+from axile.common.gm_symbols import GM_SYMBOL_RESOLVER
 from axile.common.trade_channel import TradeChannel
 from axile.common.trading_calendar import is_trading_day
 from axile.executor import replay as recording
-from axile.executor.abstract_executor.base import AbstractExecutor
+from axile.executor.abstract_executor.base import Broker
 from axile.executor.algorithms.utils.clock import clock_monotonic, clock_now, clock_now_iso
 from axile.executor.callbacks import CallbackClient, OrderUpdateCallback, PriceDataCallback, TradeCallback
 from axile.executor.connection_state import connection_monitor, preserve_connection_failure
@@ -74,7 +74,6 @@ from axile.server._native._trading import (
     Order,
     Position,
     PriceData,
-    StandardInput,
     Trade,
 )
 
@@ -139,11 +138,11 @@ def _gm_cash_snapshot(raw_cash: Any) -> tuple[float, float, dict[str, Any]]:
 # ==================== GM 执行器 ====================
 
 
-class GMExecutor(AbstractExecutor, CallbackClient):
+class GMExecutor(Broker, CallbackClient):
     """
     GM（掘金）交易执行器，全面使用回调模式.
 
-    继承自 ``AbstractExecutor`` 并实现 ``CallbackClient``，通过单账户 bridge
+    继承自 ``Broker`` 并实现 ``CallbackClient``，通过单账户 bridge
     接收订单状态、成交回报和可用的行情回调。
 
     Notes
@@ -185,10 +184,10 @@ class GMExecutor(AbstractExecutor, CallbackClient):
     def _release_execution(self) -> None:
         self._gm_session = None
 
-    def _normalize_standard_input(self, standard_input: StandardInput) -> StandardInput:
-        """在 planning 前统一标准输入中的 A 股代码."""
-        self._gm_session = standard_input.gm_session
-        return normalize_gm_standard_input(standard_input)
+    def prepare_symbols(self, symbols, close_policy, session):
+        """绑定本轮交易时段，并提供 A 股代码解析。"""
+        self._gm_session = session
+        return self._normalize_symbol
 
     # ==================== 连接管理方法 ====================
 

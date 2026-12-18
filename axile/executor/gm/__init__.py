@@ -4,7 +4,7 @@ GM (掘金) 交易执行器模块.
 提供 GM 交易渠道的执行器实现，支持回调模式。
 
 主要组件：
-- GMExecutor: GM 交易执行器，继承 AbstractExecutor 并实现 CallbackClient 接口
+- GMExecutor: GM 交易执行器，继承 Broker 并实现 CallbackClient 接口
 - GMCallbackDispatcher: 回调分发器
 
 使用示例：

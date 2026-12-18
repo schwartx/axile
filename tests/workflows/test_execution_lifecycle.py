@@ -13,7 +13,7 @@ from axile.executor.termination import TERMINATION_TRIGGER_TIMEOUT, ExecutionTer
 from axile.server import orders_live
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime import execution, watch
-from axile.server.account_runtime.runtime import AccountRuntime
+from axile.server.account_runtime.runtime import Account
 from axile.server.account_runtime.service import AccountService, PublicAccount
 from axile.server.api.routes.portfolio import refresh_portfolio_target_snapshot
 from axile.server.connection_runtime import Latest, accounts
@@ -35,8 +35,8 @@ async def runtime(native_database, monkeypatch):
     monkeypatch.setattr(execution, "_run", AsyncMock())
     binding = begin_connection_instance(account)
     assert binding is not None
-    monkeypatch.setattr(AccountRuntime, "ready", property(lambda runtime: runtime.reconciled))
-    runtime = AccountRuntime(account, binding)
+    monkeypatch.setattr(Account, "ready", property(lambda runtime: runtime.reconciled))
+    runtime = Account(account, binding)
     runtime.reconciled = True
     return runtime
 
@@ -77,13 +77,13 @@ async def test_not_ready_frame_revokes_trusted_orders_despite_sdk_login(runtime,
     frame = pb.AccountUpdate(instance_id=binding.instance_id, revision=1, connection=runtime.state.connection(runtime))
     await watch.receive(latest, frame)
     orders_live.consume_orders_snapshot(binding, {"complete": True})
-    assert orders_live.read_orders_snapshot(runtime.account) == {"complete": True}
+    assert orders_live.read_orders_snapshot(runtime.config) == {"complete": True}
 
     runtime.reconciled = False
     frame = pb.AccountUpdate(instance_id=binding.instance_id, revision=2, connection=runtime.state.connection(runtime))
     await watch.receive(latest, frame)
 
-    snapshot = orders_live.read_orders_snapshot(runtime.account)
+    snapshot = orders_live.read_orders_snapshot(runtime.config)
     assert snapshot is not None and not snapshot["complete"]
 
 
@@ -114,8 +114,8 @@ async def test_timeout_alert_recovers_as_unknown_without_repeating(runtime, nati
     assert row is not None
     timeout = ExecutionTerminated(reason="超时", mode="graceful", trigger=TERMINATION_TRIGGER_TIMEOUT)
 
-    await records.finish_termination(row, timeout, account=runtime.account)
-    await records.finish_termination(row, timeout, account=runtime.account)
+    await records.finish_termination(row, timeout, account=runtime.config)
+    await records.finish_termination(row, timeout, account=runtime.config)
     await native_operation("notifications_claim", {"account_id": 1})
     await native_operation("notifications_recover", {"finished_at": now_str()})
 

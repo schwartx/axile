@@ -2,41 +2,52 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
+from dataclasses import replace
 
 from axile.channels.algorithm_scopes import is_futures_product_scope
-from axile.common.serialization import copy_data
 from axile.executor.algorithms.utils.clock import clock_monotonic
 from axile.executor.futures_close_policy import FuturesClosePolicy
 from axile.executor.futures_combination import parse_combination_legs
 from axile.executor.instrument_catalog import CatalogError, InstrumentCatalogProvider, LocalInstrumentCatalogProvider
 from axile.executor.instrument_catalog_records import Instrument, normalize_catalog_symbol
-from axile.server._native._trading import StandardInput
 
 
-def normalize_catalog_input(standard: StandardInput, channel: str, resolve: Callable[[str], str]) -> StandardInput:
-    """解析合约别名，同一合约的配置冲突必须阻断执行。品种范围保留交易所前缀。"""
-    updates: dict[str, object] = {}
-    for field in ("curr_target", "last_target", "symbol_algorithms", "trade_rules"):
-        values = getattr(standard, field)
+def resolve_symbols(execution):
+    """按渠道解析目标与限制，冲突时拒绝下单。不改动账户原始配置。"""
+    target, policy, previous = execution.target, execution.policy, execution.last_target
+    futures = policy.channel_type in ("ctp", "tq")
+
+    def scope(code):
+        return futures and is_futures_product_scope(code)
+
+    symbols = [*target.targets, *previous, *policy.symbol_algorithms, *policy.trade_rules]
+    symbols.extend(code for code in (*execution.forbidden_symbols, *execution.risk_symbols) if not scope(code))
+    resolve = execution.owner.prepare_symbols(symbols, policy.futures_close_policy, execution.gm_session)
+    if not resolve:
+        return
+
+    def mapping(values):
         normalized = {}
         sources = {}
         for raw, value in values.items():
             symbol = resolve(raw)
             if symbol in normalized and normalized[symbol] != value:
-                raise ValueError(
-                    f"{channel} 输入字段 {field} 中的代码 {sources[symbol]} 与 {raw} 都对应 {symbol}，但配置不一致"
-                )
+                raise ValueError(f"{policy.channel_type} 代码 {sources[symbol]} 与 {raw} 都对应 {symbol}，但配置不一致")
             normalized[symbol] = value
             sources.setdefault(symbol, raw)
-        if normalized != values:
-            updates[field] = normalized
-    for field in ("forbidden_symbols", "risk_symbols"):
-        codes = getattr(standard, field)
-        symbols = list(dict.fromkeys(code if is_futures_product_scope(code) else resolve(code) for code in codes))
-        if symbols != codes:
-            updates[field] = symbols
-    return copy_data(standard, update=updates) if updates else standard
+        return normalized
+
+    def codes(values):
+        return list(dict.fromkeys(code if scope(code) else resolve(code) for code in values))
+
+    execution.target = replace(target, targets=mapping(target.targets))
+    execution.policy = replace(
+        policy, trade_rules=mapping(policy.trade_rules), symbol_algorithms=mapping(policy.symbol_algorithms)
+    )
+    execution.forbidden_symbols = codes(execution.forbidden_symbols)
+    execution.risk_symbols = codes(execution.risk_symbols)
+    execution.last_target = mapping(previous)
 
 
 class CatalogExecutionMixin:
@@ -125,24 +136,11 @@ class CatalogExecutionMixin:
             raise CatalogError(f"合约已下市: {symbol}", "CATALOG.EXPIRED")
         return matches[0] if matches else None
 
-    def _prepare_instrument_catalog(self, standard_input: StandardInput) -> None:
-        """所有必要资料齐全后才允许 planning；取消及失败不发送订单。"""
-        self._futures_close_policy = copy_data(standard_input.futures_close_policy, deep=True)
+    def prepare_symbols(self, symbols, close_policy, session):
+        """交易前一次加载所需合约资料。"""
+        self._futures_close_policy = close_policy
         self._catalog_frozen = False
         self._catalog_records = {}
-        symbols = []
-        for values in (
-            standard_input.curr_target,
-            standard_input.last_target,
-            standard_input.trade_rules,
-            standard_input.symbol_algorithms,
-        ):
-            symbols.extend(values)
-        symbols.extend(
-            code
-            for code in (*standard_input.forbidden_symbols, *standard_input.risk_symbols)
-            if not is_futures_product_scope(code)
-        )
         started = clock_monotonic()
         self._catalog_prepare_deadline = None if self._catalog_requires_specs else started + 15.0
         try:
@@ -157,6 +155,7 @@ class CatalogExecutionMixin:
             self._catalog_frozen = True
         finally:
             self._catalog_prepare_deadline = None
+        return self._resolve_trade_symbol
 
     def _release_execution(self) -> None:
         """执行结束后解除固定资料，不清空主服务缓存。"""

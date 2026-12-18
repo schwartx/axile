@@ -7,8 +7,6 @@ from dataclasses import dataclass
 
 from axile.channels.cn_futures import canonicalize_cn_futures_symbol, czce_is_option_instrument
 from axile.executor.algorithms.utils.clock import clock_now
-from axile.executor.catalog_execution import normalize_catalog_input
-from axile.server._native._trading import StandardInput
 
 _TRADE_CLASSES = frozenset({"FUTURE", "OPTION", "COMBINE"})
 _TRADE_EXCHANGES = frozenset({"CFFEX", "SHFE", "DCE", "CZCE", "INE", "GFEX"})
@@ -121,10 +119,6 @@ class TQSymbolResolver:
             return self._by_full.get(tq_symbol)
         except ValueError:
             return None
-
-    def normalize_input(self, standard_input: StandardInput) -> StandardInput:
-        """通过当前天勤目录规范化执行输入。"""
-        return normalize_catalog_input(standard_input, "TQ", lambda code: self.to_axile(self.to_tq(code)))
 
 
 __all__ = ["TQInstrument", "TQSymbolResolver"]

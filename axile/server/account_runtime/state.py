@@ -119,7 +119,7 @@ class AccountState:
             progress = self._progress if sequence > since else None
         status = "disconnected" if runtime.disconnected else session.status if session else "unknown"
         generation, market = self._market
-        if runtime.disconnected or runtime.executor is None or generation != runtime.generation:
+        if runtime.disconnected or runtime.broker is None or generation != runtime.generation:
             market = None
         elif market and clock_now_ms() - market.sampled_at_ms > 5000:
             market = None
@@ -143,13 +143,13 @@ class AccountState:
             ready=runtime.ready,
             manually_disconnected=runtime.disconnected,
             needs_reconciliation=self.needs_reconciliation or bool(runtime.unresolved_orders),
-            trading_day=str(getattr(runtime.executor, "_trading_day", "") or ""),
+            trading_day=str(getattr(runtime.broker, "_trading_day", "") or ""),
             sequence=sequence,
             sampled_at_ms=clock_now_ms(),
         )
 
     def _orders(self, runtime):
-        executor = runtime.executor
+        executor = runtime.broker
         if executor is None or runtime.disconnected:
             self.order_key = None
             return pb.OrderUpdate(sampled_at_ms=clock_now_ms(), unavailable=True, generation=runtime.generation)
@@ -169,7 +169,7 @@ class AccountState:
         generation = runtime.generation
         market = None
         try:
-            read = getattr(runtime.executor, "market_data_status", None)
+            read = getattr(runtime.broker, "market_data_status", None)
             if read and not runtime.disconnected:
                 market = pb.MarketConnection(status=read(), sampled_at_ms=clock_now_ms())
         except Exception:
@@ -184,7 +184,7 @@ class AccountState:
         except Exception:
             logger.exception("账户额度采样失败")
         try:
-            estimate = getattr(runtime.executor, "estimate_equity", None)
+            estimate = getattr(runtime.broker, "estimate_equity", None)
             equity = estimate(subscribed=bool(self.equity_readers)) if estimate and runtime.ready else None
             self.equity = pb.Equity(sampled_at_ms=clock_now_ms(), estimate_json=encode(equity) if equity else None)
         except Exception:

@@ -1,4 +1,4 @@
-"""复用当前 Executor 的 Rust Quota，业务会话只拥有本次审计增量。"""
+"""账户风控：品种限制与共享账本上的渠道额度。"""
 
 from __future__ import annotations
 
@@ -16,19 +16,24 @@ from axile.server.account_runtime import providers
 from axile.server.core.db import database_path
 
 
-class ResidentQuota:
+class Risk:
     """执行、目录、人工操作和后台维护共享一个原生账本。"""
 
-    def __init__(self, runtime, executor):
+    def __init__(self, runtime):
         self.runtime = runtime
-        self.executor = executor
         self._lock = threading.RLock()
         self._idle = None
         self._users = 0
         self._due = 0
 
+    def symbols(self, clear):
+        """清仓只解除调仓品种限制，仍然受额度与下单检查约束。"""
+        config = self.runtime.config
+        return ([], []) if clear else (list(config.forbidden_symbols or ()), list(config.risk_symbols or ()))
+
     def open(self, account, execution_id, *, operation=None, primary=True):
         """仅在首次装入或额度窗口切换时从存储恢复历史。"""
+        broker = self.runtime.broker
         guard = Quota(
             account_id=account.id,
             execution_id=execution_id,
@@ -36,17 +41,21 @@ class ResidentQuota:
             policy=_core.resolve_control_policy(account.account_control_preset, account.account_control_override),
             context_kind="execution" if operation is None else "account_operation",
             source=operation or "algorithm",
-            termination_checkpoint=self.executor.handle_termination_checkpoint if primary else None,
+            termination_checkpoint=broker.handle_termination_checkpoint if primary else None,
             counter_mirror=self.runtime.quota,
         )
         with self._lock:
-            active = self.executor.primary_quota
+            active = broker.primary_quota
             if primary and active is not None:
                 raise RuntimeError("上一额度会话尚未提交")
             _core.control_open(
-                database_path(), guard, clock_now_ms(), self.executor.ledger, active.instance_id if active else None
+                database_path(),
+                guard,
+                clock_now_ms(),
+                broker.ledger,
+                active.instance_id if active else None,
             )
-            guard.bind(self.executor.account_orders)
+            guard.bind(broker.account_orders)
             try:
                 guard.counter_mirror(
                     guard.instance_id,
@@ -63,7 +72,7 @@ class ResidentQuota:
                 self.runtime.retired = True
                 raise
             if primary:
-                self.executor.primary_quota = guard
+                broker.primary_quota = guard
             providers.register(guard, primary=primary)
         return guard
 
@@ -81,12 +90,12 @@ class ResidentQuota:
     def finish(self):
         """调用方持有资源锁。提交失败时保留交易结果，禁止继续复用本实例。"""
         try:
-            close_session(self.executor.primary_quota)
+            close_session(self.runtime.broker.primary_quota)
         except Exception:
             self.runtime.retired = True
             logger.exception("账户会话提交失败，暂停新请求并保留原交易结果")
         finally:
-            self.executor.primary_quota = None
+            self.runtime.broker.primary_quota = None
             state = self.runtime.state
             state.loop.call_soon_threadsafe(state.changed.set)
 
@@ -94,10 +103,13 @@ class ResidentQuota:
     def orders(self, account, *, cancel: bool):
         """调用者持有账户资源锁，与交易收尾互斥。借用会话只刷诊断，不结束交易。"""
         source = "manual_cancel" if cancel else "order_query"
-        active = self.executor.primary_quota
+        active = self.runtime.broker.primary_quota
         guard = active or self.open(account, f"orders-{uuid4().hex}", operation=source, primary=False)
         try:
-            with account_control_scope(self.executor, guard, source=source), quota_wait_budget(clock_monotonic() + 20):
+            with (
+                account_control_scope(self.runtime.broker, guard, source=source),
+                quota_wait_budget(clock_monotonic() + 20),
+            ):
                 yield
         finally:
             if active is None:
@@ -109,14 +121,14 @@ class ResidentQuota:
     def catalog(self, checkpoint):
         """目录查询独立审计和提交，不切换交易线程的额度会话。"""
         guard = self.open(
-            self.runtime.account,
+            self.runtime.config,
             f"catalog-{uuid4().hex}",
             operation="instrument_catalog",
             primary=False,
         )
         guard.termination_checkpoint = lambda _symbol: checkpoint()
         try:
-            with account_control_scope(self.executor, guard):
+            with account_control_scope(self.runtime.broker, guard):
                 yield
         finally:
             close_session(guard)
@@ -127,7 +139,7 @@ class ResidentQuota:
         with self._lock:
             if self._idle is None:
                 self._idle = self.open(
-                    self.runtime.account,
+                    self.runtime.config,
                     uuid4().hex,
                     operation="resident",
                     primary=False,

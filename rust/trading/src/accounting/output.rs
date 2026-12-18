@@ -3,7 +3,6 @@ use super::{
     assets::PyAssets,
     facts::{PyOrder, PyTrade},
     price::PyPrice,
-    request::PyInput,
 };
 use axile_accounting::conclusion::{self, Evidence, CLOSED};
 use pyo3::{
@@ -95,7 +94,7 @@ pub(super) fn symbols(
     summary: axile_accounting::engine::Summary,
     strategies: &Bound<'_, PyDict>,
     quotes: &mut Quotes,
-    inputs: Option<&Py<PyInput>>,
+    inputs: Option<&Bound<'_, PyAny>>,
     assets: &Py<PyAssets>,
 ) -> PyResult<Py<PyDict>> {
     let py = strategies.py();
@@ -165,7 +164,7 @@ fn strategy_fields(
     symbol: &str,
     strategies: &Bound<'_, PyDict>,
     quotes: &mut Quotes,
-    inputs: Option<&Py<PyInput>>,
+    inputs: Option<&Bound<'_, PyAny>>,
     confirmation: bool,
     sizing: Option<&axile_accounting::sizing::Sizing>,
 ) -> PyResult<()> {
@@ -181,16 +180,7 @@ fn strategy_fields(
     } else if let Some(s) = &strategy {
         fields.set_item("algorithm", s.getattr("name")?)?;
     } else if let Some(input) = inputs {
-        let config = input.get().get_symbol_algorithm(py, symbol)?;
-        let method = match config.bind(py).get_item("method")? {
-            Some(m) if m.is_truthy()? => Some(m),
-            _ => input.get().algorithm(py)?.bind(py).get_item("method")?,
-        };
-        if let Some(method) = method {
-            fields.set_item("algorithm", method.str()?)?;
-        } else {
-            fields.set_item("algorithm", "SINGLE-MAKER")?;
-        }
+        fields.set_item("algorithm", input.call1((symbol,))?)?;
     }
     if let Some(s) = strategy {
         let tick = s.getattr("initial")?;
@@ -276,7 +266,7 @@ pub(super) fn stage_summary(
     summary: axile_accounting::engine::Summary,
     strategies: &Bound<'_, PyDict>,
     mut quotes: Quotes,
-    inputs: &Py<PyInput>,
+    inputs: &Bound<'_, PyAny>,
     notification: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<Py<PyAny>> {
     let mut data = payload(request)?;

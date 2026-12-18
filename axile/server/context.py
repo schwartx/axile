@@ -141,10 +141,10 @@ class Context:
 
     def size_weights(self, weights: dict[str, float]) -> dict[str, TargetSizingDecision]:
         """在一次只读账本访问中换算账户权重，不应用杠杆或权重精度，不更改执行计划。"""
-        from axile.executor.abstract_executor.base import AbstractExecutor
+        from axile.executor.abstract_executor.base import Broker
 
         owner = self.executor
-        if not isinstance(owner, AbstractExecutor):
+        if not isinstance(owner, Broker):
             raise ValueError("按账户权重换算数量需要已连接的交易账户")
         weights = PortfolioTarget.validate_targets(weights)
         assets = self.account

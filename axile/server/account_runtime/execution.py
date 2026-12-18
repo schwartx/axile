@@ -4,37 +4,29 @@ from __future__ import annotations
 
 import asyncio
 import os
-from functools import partial
 
 from loguru import logger
 
 from axile.channels.gm_sessions import GMSessionSettings
-from axile.common.order_param_model import OrderParamModel
 from axile.common.serialization import to_payload
 from axile.domain.execution import ExecutionKind, ExecutionTerminateMode
 from axile.domain.execution import ExecutionTaskStatus as Status
 from axile.executor.algorithms.exceptions import execution_error_message
-from axile.executor.execution_pump import ExecutionPump
-from axile.executor.feishu_notifications import notification_fields
-from axile.executor.request import clear_input
 from axile.executor.termination import (
     ExecutionTerminated,
     ExecutionTerminationController,
 )
 from axile.server._native import _core
 from axile.server.account_runtime import account_pb2 as pb
-from axile.server.account_runtime.connection import require_ready
-from axile.server.account_runtime.replay import begin_replay_execution, end_replay_execution
-from axile.server.account_runtime.runtime import AccountRuntime, bounded
+from axile.server.account_runtime.runtime import Account, bounded
 from axile.server.account_runtime.transport import Busy
 from axile.server.channel_capabilities import missing_packages
 from axile.server.connection_state import AccountConnectionUnavailable
-from axile.server.core import db
 from axile.server.core.log_config import execution_log_context
 from axile.server.db.models import now_str
 from axile.server.error_details import exception_details
 from axile.server.execution import receipts, records, supplements
-from axile.server.execution.inputs import account_inputs, clear_algorithm
+from axile.server.execution.inputs import clear_algorithm, execution_policy, recovery_facts
 from axile.server.execution.notification_data import load_notification_snapshot
 from axile.server.native_store import native_call, native_operation
 from axile.server.target_weight_snapshots import append_target_weight_snapshot
@@ -52,7 +44,7 @@ def request_kind(request):
 async def _save_acceptance(runtime, request, queued, merge):
     clear = isinstance(request, pb.ClearPositionsRequest)
     step = None if clear else request.supplement_step_id or None
-    account = runtime.account
+    account = runtime.config
     now = now_str()
     data = {
         "account_id": runtime.account_id,
@@ -89,10 +81,10 @@ async def _save_acceptance(runtime, request, queued, merge):
 def _launch(runtime, request):
     runtime.command = request
     runtime.state.begin(request.execution_id, request_kind(request))
-    runtime.execution = asyncio.create_task(_run(runtime, request))
+    runtime.task = asyncio.create_task(_run(runtime, request))
 
 
-async def accept(runtime: AccountRuntime, request):
+async def accept(runtime: Account, request):
     """账户内决定冲突和合并。受理证据提交后才返回，等待任务只保留原始请求。"""
     async with runtime.admission:
         if runtime.closing or runtime.retired:
@@ -130,7 +122,7 @@ async def accept(runtime: AccountRuntime, request):
             # 仅补发任务可能在受理事务前被主进程撤销，重新核实后决定。
         if merge and queued is not None:
             return pb.ExecutionAccepted(execution_id=queued.execution_id, outcome=pb.ExecutionAccepted.COALESCED)
-        if runtime.execution:
+        if runtime.task:
             runtime.pending = request
             runtime.state.changed.set()
         else:
@@ -156,10 +148,10 @@ async def begin(runtime, execution_id, *, algorithm=None):
             raise AccountConnectionUnavailable("账户未就绪")
         context = (
             supplements.calendar_context(
-                str(runtime.account.trade_channel),
-                GMSessionSettings.from_channel_options(runtime.account.channel_options),
+                str(runtime.config.trade_channel),
+                GMSessionSettings.from_channel_options(runtime.config.channel_options),
             )
-            if runtime.account.supplement
+            if runtime.config.supplement
             else supplements.calendar_context(None)
         )
         if not await native_operation(
@@ -178,120 +170,7 @@ async def begin(runtime, execution_id, *, algorithm=None):
         runtime.state.changed.set()
 
 
-def trading_executor(runtime, account, execution_id, *, trigger_source, algorithm=None):
-    """首次访问柜台时绑定本轮交易。组合计算后复核连接，只补齐实际下单信息。"""
-    with runtime.resource_lock:
-        executor = require_ready(runtime, account)
-        guard = executor.primary_quota
-        if guard is not None:
-            if guard.execution_id != execution_id or executor.account_execution_id != execution_id:
-                raise RuntimeError("上一额度会话尚未提交")
-            executor.execution_context.update(algorithm=algorithm, trigger_source=trigger_source)
-            return executor
-
-        executor.ledger.prepare_execution(execution_id)
-        executor.execution_context = dict(
-            execution_id=execution_id, account_id=account.id, algorithm=algorithm, trigger_source=trigger_source
-        )
-        executor.controller = runtime.controller
-        executor.progress_observer = partial(runtime.state.report, execution_id)
-        executor.resident_quota.open(account, execution_id)
-        return executor
-
-
-def _end_execution(runtime, executor):
-    with runtime.resource_lock:
-        try:
-            executor.resident_quota.finish()
-        finally:
-            executor.progress_observer = None
-            executor.controller = None
-            executor.execution_context = {}
-            executor.ledger.end_execution()
-
-
-def _clear_request(executor, options):
-    executor.initial_account_assets()
-    current, previous = executor.ledger.clear_targets(
-        executor.order_param_model in (OrderParamModel.OFFSET, OrderParamModel.POSITION_SIDE)
-    )
-    return clear_input(executor.channel_type, executor.account_config, current, previous, options)
-
-
-def _run_engine(executor, standard, initial, row, notification):
-    """只在账户受理并冻结输入后进入，交易线程返回暂存回执。"""
-    ledger = executor.ledger
-    controller = executor.controller
-    notify = None
-    if standard.server_notification:
-        notify = (
-            partial(notification_fields, executor, standard, notification),
-            getattr(executor, "_get_operation_display", None),
-        )
-    closed = not executor._check_trading_time()
-    if not closed:
-        if not standard.account_config:
-            raise ValueError("账户配置不能为空")
-        executor.handle_termination_checkpoint()
-        executor.report_progress("planning")
-        ledger.initial_execution(row.execution_id, standard.require_portfolio_positions)
-        pump = ExecutionPump(executor, standard, snapshot=initial)
-        pump.run(deadline=controller.deadline, parallel=executor._max_parallel_symbol_workers(), persist=True)
-        executor.report_progress("settling")
-    request = {
-        "database": str(db.database_path()),
-        "account_id": row.account_id,
-        "execution_id": row.execution_id,
-        "created_at": now_str(),
-        "raw_result": {
-            "execution_kind": row.kind.value,
-            "channel_type": executor.channel_type,
-            "execution_time": controller.elapsed_seconds(),
-            "memory": {},
-        },
-    }
-    if closed:
-        return ledger.stage_closed(standard, request, notify)
-    return ledger.stage_execution(
-        row.execution_id, request, standard, pump.strategies, pump.reference_quotes, pump.snapshot, notify
-    )
-
-
-def _trade_sync(runtime, row: receipts.Receipt, account, algorithm, trade, evidence, notification):
-    execution_id = row.execution_id
-    clear = row.kind == ExecutionKind.CLEAR_POSITIONS
-    executor = trading_executor(runtime, account, execution_id, trigger_source=row.trigger_source, algorithm=algorithm)
-    runtime.state.report(execution_id, "snapshot")
-    reason = "failed"
-    try:
-        standard = executor._normalize_standard_input(_clear_request(executor, trade) if clear else trade)
-        executor._ensure_connection()
-        executor.controller.start(standard.execution_timeout)
-        executor._prepare_instrument_catalog(standard)
-        standard = executor._normalize_connected_standard_input(standard)
-        initial = executor.initial_account_assets(standard)
-        assets = to_payload(initial, mode="json")
-        symbols = (
-            tuple(position["symbol"] for position in assets["positions"]) if clear else tuple(standard.curr_target)
-        )
-        begin_replay_execution(runtime, execution_id, symbols)
-        records.freeze_input(row, standard, evidence, assets)
-        staged = _run_engine(executor, standard, initial, row, notification)
-        reason = staged["status"]
-        return staged
-    except ExecutionTerminated as exc:
-        reason = "terminated"
-        if exc.raw_result is not None:
-            records.stage_termination(row, exc.raw_result)
-        raise
-    finally:
-        try:
-            executor._release_execution()
-        finally:
-            end_replay_execution(runtime, reason)
-
-
-async def _record_failure(runtime, key, trade, evidence, action, exc):
+async def _record_failure(runtime, key, facts, action, exc):
     from axile.server.execution.rebalance import PortfolioCalculationError
 
     try:
@@ -303,14 +182,14 @@ async def _record_failure(runtime, key, trade, evidence, action, exc):
             if isinstance(exc, PortfolioCalculationError) and isinstance(exc.__cause__, Exception)
             else exc
         )
-        msg = execution_error_message(exc, action + "执行") if trade is not None else str(exc)
+        msg = execution_error_message(exc, action + "执行") if facts is not None else str(exc)
         logger.opt(exception=exc).error("账户 {} 执行 {} 失败 {}", runtime.account_id, key, msg)
         await records.finish(
             runtime.account_id,
             key,
             exception_details(original),
             error=msg,
-            raw_input=records.input_facts(trade, evidence) if trade is not None else None,
+            raw_input=facts,
         )
     except Exception:
         runtime.retired = True
@@ -321,7 +200,7 @@ async def _run(runtime, request):
     from axile.server.execution import rebalance
 
     key = request.execution_id
-    trade = None
+    facts = None
     evidence = {}
     snapshot = None
     clear = isinstance(request, pb.ClearPositionsRequest)
@@ -338,7 +217,7 @@ async def _run(runtime, request):
                 raise RuntimeError("找不到已受理的执行")
             if row.status != Status.QUEUED:
                 return
-            executor = runtime.executor
+            executor = runtime.broker
             runtime.controller = ExecutionTerminationController()
             log_context = execution_log_context(
                 account_id=runtime.account_id,
@@ -353,31 +232,30 @@ async def _run(runtime, request):
                     if missing_packages(account.trade_channel):
                         raise ValueError(f"请先安装 {str(account.trade_channel).upper()} 对应的依赖")
                     if clear:
-                        selected = clear_algorithm(account)
-                        trade = {"algorithm": selected, **await account_inputs(account)}
-                        algorithm = str(selected.get("method", "SINGLE-MAKER"))
-                        timeout = None
+                        policy = execution_policy(account, clear_algorithm(account), clear=True)
+                        target = None
+                        if account.execution_notification_code:
+                            evidence["server_notification"] = True
                     else:
-                        trade, evidence, snapshot = await rebalance.prepare_rebalance(runtime, account, request)
-                        timeout = trade.execution_timeout
-                        algorithm = (
-                            "按品种"
-                            if account.product_algorithms
-                            else str(trade.algorithm.get("method", "SINGLE-MAKER"))
-                        )
+                        target, snapshot, raw = await rebalance.calculate_target(runtime, account, key)
+                        policy, evidence = await rebalance.prepare_rebalance(account, request, raw)
+                        if snapshot:
+                            evidence["require_portfolio_positions"] = True
+                    evidence.update({k: v for k, v in (await recovery_facts(account)).items() if v})
+                    facts = evidence
+                    timeout = None if clear else policy.execution_timeout
                     notification = await load_notification_snapshot(account, evidence.get("last_target"))
-                    await begin(runtime, key, algorithm=algorithm)
+                    await begin(runtime, key, algorithm=policy.method_label)
                     if snapshot:
                         await append_target_weight_snapshot(**snapshot)
-                    closed = None if clear else await rebalance.closed_session_result(account, trade)
+                    if target is not None:
+                        runtime.update_target(target)
+                    runtime.policy = policy
+                    closed = None if clear or snapshot else await rebalance.closed_session_result(account, target)
                     if closed is None:
                         staged = await bounded(
-                            _trade_sync,
-                            runtime,
+                            runtime.execute,
                             row,
-                            account,
-                            algorithm,
-                            trade,
                             evidence,
                             notification,
                             seconds=timeout + 60 if timeout and timeout > 0 else 600,
@@ -386,7 +264,7 @@ async def _run(runtime, request):
                     termination = exc
                 finally:
                     if executor.account_execution_id == key:
-                        await native_call(_end_execution, runtime, executor)
+                        await native_call(runtime.end_execution, executor)
 
                 if termination is not None:
                     current = await receipts.receipt(key) or row
@@ -401,14 +279,18 @@ async def _run(runtime, request):
                         row.account_id,
                         key,
                         result,
-                        raw_input=records.input_facts(trade, evidence),
+                        raw_input=records.input_facts(target, policy, {}, account) | facts,
                         asset_snapshot_id=asset_id,
                     )
                 logger.info("{}完成 record_id={} success={}", action, record["record_id"], record["is_success"])
     except CancelledBeforeStart:
         return
     except Exception as exc:
-        await _record_failure(runtime, key, trade, evidence, action, exc)
+        if facts is not None:
+            facts = (
+                records.input_facts(target, policy, {}, account) if target else to_payload(policy, mode="json")
+            ) | facts
+        await _record_failure(runtime, key, facts, action, exc)
     finally:
         await _release(runtime, key)
 
@@ -420,14 +302,14 @@ async def _release(runtime, key):
             runtime.termination_timer.cancel()
             runtime.termination_timer = None
         runtime.controller = None
-        runtime.command = runtime.execution = None
+        runtime.command = runtime.task = None
         runtime.state.finish(key)
         if runtime.pending and not runtime.retired and not runtime.closing:
             pending, runtime.pending = runtime.pending, None
             _launch(runtime, pending)
 
 
-async def terminate(runtime: AccountRuntime, request):
+async def terminate(runtime: Account, request):
     """先提交终止请求再触发同步交易线程。"""
     mode = ExecutionTerminateMode(pb.TerminateRequest.Mode.Name(request.mode).lower())
     reason = request.reason if request.HasField("reason") else None
@@ -459,7 +341,7 @@ async def terminate(runtime: AccountRuntime, request):
     )
 
 
-def _interrupt(runtime: AccountRuntime, row):
+def _interrupt(runtime: Account, row):
     if runtime.state.progress.execution_id != row.execution_id or runtime.termination_timer:
         return
     controller = runtime.controller
