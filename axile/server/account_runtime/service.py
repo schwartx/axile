@@ -6,15 +6,25 @@ import asyncio
 import json
 import re
 
+from fastapi import HTTPException
+
 from axile.channels import get_channel
-from axile.common.serialization import to_payload
+from axile.common.serialization import parse_input, to_payload
 from axile.executor.algorithms.utils.clock import clock_monotonic
 from axile.executor.instrument_catalog import CatalogError
+from axile.server._native import _core
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime import replay
 from axile.server.account_runtime.account_pb2_grpc import AccountServiceServicer
 from axile.server.account_runtime.catalog import wire
 from axile.server.account_runtime.execution import accept, terminate
+from axile.server.account_runtime.history_repair import (
+    Corrections,
+    HistoryProgress,
+    HistoryRepair,
+    ManualQuotes,
+    repair,
+)
 from axile.server.account_runtime.runtime import SYMBOL, Account
 from axile.server.account_runtime.state import display_fields
 from axile.server.account_runtime.transport import PROTOCOL_VERSION, Busy, encode, is_web
@@ -28,6 +38,8 @@ class AccountService(AccountServiceServicer):
     def __init__(self, runtime: Account):
         self.runtime = runtime
         self.shutdown = asyncio.Event()
+        self.corrections = Corrections()
+        self.repairs: dict[str, HistoryProgress] = {}
 
     async def Identify(self, request, context):
         """返回版本、账户、连接实例和配置身份。"""
@@ -114,15 +126,50 @@ class AccountService(AccountServiceServicer):
         rows = await self.runtime.read(lambda executor: executor.get_income_statement(request.day))
         return pb.IncomeStatement(rows=[pb.Income(**to_payload(row, mode="json")) for row in rows])
 
-    async def GetHistoryTrades(self, request, context):
-        """用当前会话核对有本地委托证据的历史成交。"""
-        provider = get_channel(self.runtime.config.trade_channel).history_trades
-        if provider is None:
-            raise NotImplementedError("渠道不支持历史成交")
+    async def StageCorrections(self, request, context):
+        """仅主进程可提供已核对的成交和结算单预览。"""
+        self.corrections.stage(json.loads(request.data_json))
+        return pb.Empty()
+
+    async def RepairProgress(self, request, context):
+        """仅在原始请求存活时提供批次进度。"""
+        return pb.CommandResult(result_json=encode(to_payload(self.repairs.get(request.progress_id))))
+
+    async def RepairHistory(self, request, context):
+        """自动补齐选区内的缺失数据。"""
+        return await self._correct(request, automatic=True)
+
+    async def SaveCorrections(self, request, context):
+        """手动保存或撤销已预览的修正。"""
+        return await self._correct(request, automatic=False)
+
+    async def _correct(self, request, *, automatic):
+        account = await self.runtime.current()
         await self.runtime.require_idle()
-        orders = [json.loads(row) for row in request.orders_json]
-        trades = await self.runtime.read(lambda broker: provider(broker, orders))
-        return pb.Trades(trades_json=[encode(row) for row in trades])
+        if self.repairs:
+            raise Busy("账户正在修复历史数据")
+        progress = self.repairs[request.progress_id] = HistoryProgress()
+        try:
+            data = json.loads(request.data_json)
+            if automatic:
+                result = await repair(self.runtime, account, parse_input(HistoryRepair, data), progress)
+            else:
+                result = await self.corrections.apply(account.id, parse_input(ManualQuotes, data))
+            return pb.CommandResult(result_json=encode(result))
+        except HTTPException as exc:
+            return pb.CommandResult(result_json=encode({"error": exc.detail}))
+        except _core.NativeError as exc:
+            if exc.args[0] not in {
+                "ANALYSIS_VERSION_CHANGED",
+                "ACCOUNT_CONFLICT",
+                "ANALYSIS_PENDING",
+                "INVALID_REQUEST",
+                "ANALYSIS_INPUT_LIMIT",
+            }:
+                raise
+            return pb.CommandResult(result_json=encode({"error": exc.args[1]}))
+        finally:
+            self.repairs.pop(request.progress_id)
 
     async def GetSignalParameters(self, request, context):
         """来源账户只返回计算所需的合约参数。"""

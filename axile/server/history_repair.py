@@ -1,7 +1,6 @@
 """按绩效观察时点读取渠道历史数据，不创建交易会话或改写执行事实。"""
 
 import asyncio
-import json
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime
@@ -11,12 +10,7 @@ from fastapi import HTTPException
 
 from axile.channels import get_channel
 from axile.channels.contracts import HistoryAdvance
-from axile.server.account_runtime import account_pb2 as pb
-from axile.server.account_runtime.supervisor import existing
-from axile.server.account_runtime.transport import encode, rpc
-from axile.server.connection_state import AccountConnectionUnavailable
 from axile.server.db.models.account import AccountContext
-from axile.server.execution.receipts import busy
 from axile.server.market_data import market_config
 
 
@@ -67,29 +61,6 @@ async def fetch_quotes(account: AccountContext, gaps: list[dict], progress: Hist
         prices = await _prices(account, symbol, set(minutes), advance=progress.advance)
         for at, price in prices.items():
             result.extend({"symbol": symbol, "time": time, "price": price} for time in minutes[at])
-    return result
-
-
-async def fetch_trades(account: AccountContext, orders: list[dict], progress: HistoryProgress) -> list[dict]:
-    """按合约和委托小时分批，逐批释放账户槽并更新进度。"""
-    if get_channel(account.trade_channel).history_trades is None:
-        raise HTTPException(422, detail="该渠道不支持历史成交")
-    progress.total = len(orders)
-    groups = defaultdict(list)
-    for order in orders:
-        groups[order["symbol"], order["created_at_us"] // 3_600_000_000].append(encode(order))
-    result = []
-    for batch in groups.values():
-        if await busy(account.id):
-            raise HTTPException(409, detail="账户正在执行，请稍后重试")
-        try:
-            reply = await rpc(existing(account).stub.GetHistoryTrades, pb.HistoryOrders(orders_json=batch))
-        except AccountConnectionUnavailable as exc:
-            raise HTTPException(503, detail="请先连接账户，再查询历史成交") from exc
-        except (RuntimeError, TimeoutError) as exc:
-            raise HTTPException(502, detail="历史成交查询失败，请稍后重试") from exc
-        result.extend(json.loads(row) for row in reply.trades_json)
-        progress.advance(len(batch))
     return result
 
 

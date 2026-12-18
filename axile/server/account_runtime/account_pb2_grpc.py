@@ -61,10 +61,25 @@ class AccountServiceStub(object):
                 request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.StatementDate.SerializeToString,
                 response_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.IncomeStatement.FromString,
                 )
-        self.GetHistoryTrades = channel.unary_unary(
-                '/axile.account.v1.AccountService/GetHistoryTrades',
-                request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.HistoryOrders.SerializeToString,
-                response_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Trades.FromString,
+        self.RepairHistory = channel.unary_unary(
+                '/axile.account.v1.AccountService/RepairHistory',
+                request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.HistoryRequest.SerializeToString,
+                response_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.CommandResult.FromString,
+                )
+        self.RepairProgress = channel.unary_unary(
+                '/axile.account.v1.AccountService/RepairProgress',
+                request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.HistoryRequest.SerializeToString,
+                response_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.CommandResult.FromString,
+                )
+        self.SaveCorrections = channel.unary_unary(
+                '/axile.account.v1.AccountService/SaveCorrections',
+                request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.HistoryRequest.SerializeToString,
+                response_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.CommandResult.FromString,
+                )
+        self.StageCorrections = channel.unary_unary(
+                '/axile.account.v1.AccountService/StageCorrections',
+                request_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.HistoryRequest.SerializeToString,
+                response_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.FromString,
                 )
         self.GetSignalParameters = channel.unary_unary(
                 '/axile.account.v1.AccountService/GetSignalParameters',
@@ -237,7 +252,25 @@ class AccountServiceServicer(object):
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
-    def GetHistoryTrades(self, request, context):
+    def RepairHistory(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def RepairProgress(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def SaveCorrections(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def StageCorrections(self, request, context):
         """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -423,10 +456,25 @@ def add_AccountServiceServicer_to_server(servicer, server):
                     request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.StatementDate.FromString,
                     response_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.IncomeStatement.SerializeToString,
             ),
-            'GetHistoryTrades': grpc.unary_unary_rpc_method_handler(
-                    servicer.GetHistoryTrades,
-                    request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.HistoryOrders.FromString,
-                    response_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Trades.SerializeToString,
+            'RepairHistory': grpc.unary_unary_rpc_method_handler(
+                    servicer.RepairHistory,
+                    request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.HistoryRequest.FromString,
+                    response_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.CommandResult.SerializeToString,
+            ),
+            'RepairProgress': grpc.unary_unary_rpc_method_handler(
+                    servicer.RepairProgress,
+                    request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.HistoryRequest.FromString,
+                    response_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.CommandResult.SerializeToString,
+            ),
+            'SaveCorrections': grpc.unary_unary_rpc_method_handler(
+                    servicer.SaveCorrections,
+                    request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.HistoryRequest.FromString,
+                    response_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.CommandResult.SerializeToString,
+            ),
+            'StageCorrections': grpc.unary_unary_rpc_method_handler(
+                    servicer.StageCorrections,
+                    request_deserializer=axile_dot_server_dot_account__runtime_dot_account__pb2.HistoryRequest.FromString,
+                    response_serializer=axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.SerializeToString,
             ),
             'GetSignalParameters': grpc.unary_unary_rpc_method_handler(
                     servicer.GetSignalParameters,
@@ -704,7 +752,7 @@ class AccountService(object):
             insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
 
     @staticmethod
-    def GetHistoryTrades(request,
+    def RepairHistory(request,
             target,
             options=(),
             channel_credentials=None,
@@ -714,9 +762,60 @@ class AccountService(object):
             wait_for_ready=None,
             timeout=None,
             metadata=None):
-        return grpc.experimental.unary_unary(request, target, '/axile.account.v1.AccountService/GetHistoryTrades',
-            axile_dot_server_dot_account__runtime_dot_account__pb2.HistoryOrders.SerializeToString,
-            axile_dot_server_dot_account__runtime_dot_account__pb2.Trades.FromString,
+        return grpc.experimental.unary_unary(request, target, '/axile.account.v1.AccountService/RepairHistory',
+            axile_dot_server_dot_account__runtime_dot_account__pb2.HistoryRequest.SerializeToString,
+            axile_dot_server_dot_account__runtime_dot_account__pb2.CommandResult.FromString,
+            options, channel_credentials,
+            insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
+
+    @staticmethod
+    def RepairProgress(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(request, target, '/axile.account.v1.AccountService/RepairProgress',
+            axile_dot_server_dot_account__runtime_dot_account__pb2.HistoryRequest.SerializeToString,
+            axile_dot_server_dot_account__runtime_dot_account__pb2.CommandResult.FromString,
+            options, channel_credentials,
+            insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
+
+    @staticmethod
+    def SaveCorrections(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(request, target, '/axile.account.v1.AccountService/SaveCorrections',
+            axile_dot_server_dot_account__runtime_dot_account__pb2.HistoryRequest.SerializeToString,
+            axile_dot_server_dot_account__runtime_dot_account__pb2.CommandResult.FromString,
+            options, channel_credentials,
+            insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
+
+    @staticmethod
+    def StageCorrections(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(request, target, '/axile.account.v1.AccountService/StageCorrections',
+            axile_dot_server_dot_account__runtime_dot_account__pb2.HistoryRequest.SerializeToString,
+            axile_dot_server_dot_account__runtime_dot_account__pb2.Empty.FromString,
             options, channel_credentials,
             insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
 

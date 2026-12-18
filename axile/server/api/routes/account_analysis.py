@@ -3,24 +3,28 @@
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import Annotated, Literal, cast
-from uuid import UUID, uuid4
+from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Response
 from msgspec import Meta
 
 from axile.channels import get_channel
+from axile.channels.rebalance_signal import SIGNAL_CHANNEL
 from axile.common.serialization import to_payload
-from axile.executor.algorithms.utils.clock import clock_now, clock_now_iso
+from axile.executor.algorithms.utils.clock import clock_now
 from axile.server._native import _core
 from axile.server.account_orders import query_repair_trades
+from axile.server.account_runtime import account_pb2 as pb
+from axile.server.account_runtime.history_repair import AnalysisQuery, Corrections, ManualQuotes
+from axile.server.account_runtime.supervisor import get_supervisor
+from axile.server.account_runtime.transport import encode, rpc
 from axile.server.api.inputs import json_body, query_params
 from axile.server.api.routes.account_ctp_tools import local_statement_days, query_settlement_statement
-from axile.server.api.routes.account_support import _get_account_snapshot_or_404, ensure_account_current
+from axile.server.api.routes.account_support import _get_account_snapshot_or_404
 from axile.server.connection_state import connection_config_key
 from axile.server.core.db import database_path
 from axile.server.db.models.performance import RangeKey
-from axile.server.history_repair import HistoryProgress, fetch_quotes, fetch_trades
 from axile.server.income_statements import SHANGHAI, income_operation, preview_income
 from axile.server.native_store import native_operation
 from axile.server.performance_analysis import enqueue
@@ -29,16 +33,6 @@ from axile.server.trading_calendar import CalendarDecisionStatus, evaluate_chann
 
 router = APIRouter()
 AccountId = Annotated[int, Path(gt=0, le=2**63 - 1)]
-
-
-@dataclass(kw_only=True)
-class AnalysisQuery:
-    """请求必须绑定已观察到的事实修订号。"""
-
-    version: Annotated[str, Meta(pattern="^[0-9]{1,19}$")]
-    range: RangeKey = "all"
-
-    __forbid_unknown__ = True
 
 
 @dataclass(kw_only=True)
@@ -71,21 +65,25 @@ class InputsQuery(AnalysisQuery, CostSelection):
 async def _query(account_id: int, command: str, **query):
     try:
         return await native_operation(
-            "analysis_save_quotes" if command == "save_quotes" else "analysis_query",
+            "analysis_query",
             {"account_id": account_id, "command": command, **query},
         )
     except _core.NativeError as error:
-        code, message = error.args[:2]
-        status = {
-            "ACCOUNT_NOT_FOUND": 404,
-            "EXECUTION_NOT_FOUND": 404,
-            "ANALYSIS_VERSION_CHANGED": 409,
-            "ACCOUNT_CONFLICT": 409,
-            "ANALYSIS_PENDING": 409,
-            "INVALID_REQUEST": 422,
-            "ANALYSIS_INPUT_LIMIT": 413,
-        }.get(code, 503)
-        raise HTTPException(status, detail={"code": code, "message": message}) from error
+        raise _analysis_error(error) from error
+
+
+def _analysis_error(error):
+    code, message = error.args[:2]
+    status = {
+        "ACCOUNT_NOT_FOUND": 404,
+        "EXECUTION_NOT_FOUND": 404,
+        "ANALYSIS_VERSION_CHANGED": 409,
+        "ACCOUNT_CONFLICT": 409,
+        "ANALYSIS_PENDING": 409,
+        "INVALID_REQUEST": 422,
+        "ANALYSIS_INPUT_LIMIT": 413,
+    }.get(code, 503)
+    return HTTPException(status, detail={"code": code, "message": message})
 
 
 @router.get("/analysis/{account_id}/status", response_model=None)
@@ -162,7 +160,7 @@ async def get_repairs(account_id: AccountId, query: Annotated[RepairQuery, Depen
         plugin = None
     income = plugin is not None and plugin.income_history_start is not None
     if query.view == "initial" and income:
-        result = {"rows": [], "trades": None, "deferred": True}
+        result: dict = {"rows": [], "trades": None, "deferred": True}
     else:
         result = await _query(account_id, "repairs", **window)
         result.pop("channel")
@@ -191,67 +189,10 @@ async def get_repairs(account_id: AccountId, query: Annotated[RepairQuery, Depen
         result["local_days"], _ = await local_statement_days(account)
     preview = _SettlementPreview(query.version, query.range, set(result["settlement_days"]), config_key, currency)
     _statements[account_id] = preview
+    # 新窗口使上次勾选失效，只读查询不拉起账户进程。
+    await _stage(account, reset=True, preview_id=preview.id, **window, config_key=config_key, items=[])
     result["preview_id"] = preview.id
     return result
-
-
-@dataclass(kw_only=True)
-class HistoryRepair(AnalysisQuery):
-    """自动修复仅允许选择范围，价格、数量和成交号来自服务端。"""
-
-    kind: Literal["quotes", "trades"]
-    record_ids: list[int] | None = None
-    symbol: str | None = None
-
-
-_repairs: dict[tuple[int, UUID], HistoryProgress] = {}
-
-
-@router.get("/analysis/{account_id}/repair-history/{progress_id}", response_model=None)
-async def repair_progress(account_id: AccountId, progress_id: UUID) -> HistoryProgress | None:
-    """只在原请求执行期间提供当前批次进度。"""
-    return _repairs.get((account_id, progress_id))
-
-
-@router.post("/analysis/{account_id}/repair-history", response_model=None)
-async def repair_history(
-    account_id: AccountId,
-    body: Annotated[HistoryRepair, Depends(json_body(HistoryRepair))],
-    progress_id: UUID | None = None,
-):
-    """只填缺口，在同一个版本上提交，交由后台一次重算。"""
-    progress = HistoryProgress()
-    if progress_id is None:
-        return await _repair_history(account_id, body, progress)
-    key = (account_id, progress_id)
-    if key in _repairs:
-        raise HTTPException(409, detail="修复正在进行")
-    _repairs[key] = progress
-    try:
-        return await _repair_history(account_id, body, progress)
-    finally:
-        del _repairs[key]
-
-
-async def _repair_history(account_id: int, body: HistoryRepair, progress: HistoryProgress):
-    account = await _get_account_snapshot_or_404(account_id)
-    ensure_account_current(account)
-    config_key = connection_config_key(account.trade_channel, account.account_config)
-    window = dict(version=body.version, range=body.range)
-    quotes = body.kind == "quotes"
-    gaps = await _query(account_id, "quote_gaps" if quotes else "order_gaps", **window)
-    ids = set(body.record_ids) if body.record_ids is not None else None
-    scoped = [
-        row
-        for row in gaps
-        if (ids is None or row["record_id"] in ids) and (not body.symbol or row["symbol"] == body.symbol)
-    ]
-    fetch = fetch_quotes if quotes else fetch_trades
-    rows = await fetch(account, scoped, progress)
-    if rows:
-        await _query(account_id, "save_quotes", **window, config_key=config_key, automatic=True, **{body.kind: rows})
-    covered = len(rows) if quotes else len({(row["symbol"], row["order_sys_id"]) for row in rows})
-    return {"applied": len(rows), "remaining": len(scoped) - covered}
 
 
 @dataclass
@@ -262,10 +203,23 @@ class _SettlementPreview:
     config_key: str
     income_currency: str | None
     id: str = field(default_factory=lambda: uuid4().hex)
-    items: dict[str, dict] = field(default_factory=dict)
 
 
 _statements: dict[int, _SettlementPreview] = {}
+_local: dict[int, Corrections] = {}
+
+
+async def _stage(account, **data):
+    if account.archived_at or account.trade_channel == SIGNAL_CHANNEL:
+        _local.setdefault(account.id, Corrections()).stage(data)
+        return
+    if data.pop("reset", False):
+        process = get_supervisor().current(account.id)
+        if not process:
+            return
+    else:
+        process = await get_supervisor().get(account.id)
+    await rpc(process.stub.StageCorrections, pb.HistoryRequest(data_json=encode(data)))
 
 
 def _preview(account_id: int, query: AnalysisQuery, preview_id: str) -> _SettlementPreview:
@@ -308,12 +262,15 @@ async def settlement_preview(
             automatic=body.automatic,
         )
         entries = data.pop("items")
+        selected = []
         for item in entries:
             item["id"] = uuid4().hex
             if body.automatic and (item["entry_type"] == "flow" or item.get("undo")):
                 continue
             if item["selectable"] or item.get("undo"):
-                preview.items[item["id"]] = item
+                selected.append(item)
+        _preview(account_id, body, body.preview_id)
+        await _stage(account, **to_payload(body), config_key=preview.config_key, items=selected)
         return {**data, "items": [], "income": entries}
     result = await query_settlement_statement(account_id, response, date.fromisoformat(body.day))
     docs = cast(list[dict], result["documents"])
@@ -335,12 +292,10 @@ async def settlement_preview(
     )
     for item in data["items"]:
         item["id"] = uuid4().hex
-        preview.items[item["id"]] = item
+    account = await _get_account_snapshot_or_404(account_id)
+    _preview(account_id, body, body.preview_id)
+    await _stage(account, **to_payload(body), config_key=preview.config_key, items=data["items"])
     return {"found": True, **data}
-
-
-# 每个账户只保留最近一次查询，客户端只提交成交键，不能指定成交价或数量。
-_previews: dict[int, tuple[str, dict[str, dict]]] = {}
 
 
 @router.post("/analysis/{account_id}/trade-candidates", response_model=None)
@@ -354,73 +309,17 @@ async def trade_candidates(account_id: AccountId, body: Annotated[AnalysisQuery,
     except (RuntimeError, TimeoutError, ConnectionError) as exc:
         raise HTTPException(502, detail="柜台成交查询失败，请检查账户连接及合约资料") from exc
     result = await _query(account_id, "trade_candidates", trades=trades, **to_payload(body))
-    _previews[account_id] = body.version, {t["key"]: t for t in result["trades"]}
+    await _stage(account, version=body.version, trades=result["trades"])
     return result
-
-
-@dataclass(kw_only=True)
-class ManualQuote:
-    """一个观察时点的合约行情。"""
-
-    time: str
-    symbol: str
-    price: Annotated[float, Meta(gt=0)] | None
-
-    __forbid_unknown__ = True
-
-
-@dataclass(kw_only=True)
-class ManualAsset:
-    """仅用于历史绩效，传入空值可撤销修正。"""
-
-    time: str
-    total_asset: float | None
-
-    __forbid_unknown__ = True
-
-
-@dataclass(kw_only=True)
-class ManualFee:
-    """一次执行中同一组成交的手续费合计。"""
-
-    record_id: int
-    fee_key: str
-    amount: float | None
-
-    __forbid_unknown__ = True
-
-
-@dataclass(kw_only=True)
-class ManualQuotes(AnalysisQuery):
-    """绑定绩效版本的历史修正。"""
-
-    quotes: list[ManualQuote] = field(default_factory=list)
-    assets: list[ManualAsset] = field(default_factory=list)
-    fees: list[ManualFee] = field(default_factory=list)
-    trades: list[str] = field(default_factory=list)
-    remove_trades: list[str] = field(default_factory=list)
-    preview_id: str = ""
-    settlements: list[str] = field(default_factory=list)
 
 
 @router.post("/analysis/{account_id}/quotes", status_code=202, response_model=None)
 async def save_quotes(account_id: AccountId, body: Annotated[ManualQuotes, Depends(json_body(ManualQuotes))]):
-    """保存或撤销历史修正，并在同一事务中请求重算。"""
-    data = to_payload(body)
-    if body.trades:
-        version, preview = _previews.get(account_id, ("", {}))
-        if version != body.version or not set(body.trades) <= preview.keys():
-            raise HTTPException(409, detail="成交预览已变化，请重新查询柜台成交")
-        data["trades"] = [preview[key] for key in body.trades]
-    if body.settlements:
-        statement = _preview(account_id, body, body.preview_id)
-        if not set(body.settlements) <= statement.items.keys():
-            raise HTTPException(409, detail="结算单预览已失效")
-        items = [statement.items[key] for key in body.settlements]
-        keys = {item["key"] for item in items}
-        if len(keys) != len(items) or keys.intersection(body.trades + body.remove_trades):
-            raise HTTPException(422, detail="同一成交不能重复修复或同时撤销")
-        data["settlements"] = items
-        data["config_key"] = statement.config_key
-        data["now"] = clock_now_iso()
-    return await _query(account_id, "save_quotes", **data)
+    """无交易进程的归档与信号账户保留手动修正。"""
+    account = await _get_account_snapshot_or_404(account_id)
+    if not account.archived_at and account.trade_channel != SIGNAL_CHANNEL:
+        raise HTTPException(409, detail="请通过账户进程保存历史修正")
+    try:
+        return await _local.get(account_id, Corrections()).apply(account_id, body)
+    except _core.NativeError as error:
+        raise _analysis_error(error) from error
