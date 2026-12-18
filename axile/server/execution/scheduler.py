@@ -138,13 +138,10 @@ async def _scheduled_signal(account_id: int) -> None:
     """补发账户的 APScheduler 唤醒信号；计划时间由提交事件提供。"""
 
 
-async def create_job(
+def create_job(
     sched: Scheduler,
     account: AccountContext,
     triggers: list[CronTrigger],
-    logger: "loguru.Logger | None" = None,
-    *,
-    binding_checked: bool = False,
 ) -> None:
     """
     为账户创建定时执行任务.
@@ -157,36 +154,19 @@ async def create_job(
         需要创建定时任务的账户。
     triggers : list[CronTrigger]
         账户配置对应的 Cron 触发器列表。
-    logger : loguru.Logger | None, optional
-        用于输出日志的 logger；未提供时使用全局 logger。
-    binding_checked : bool, default=False
-        调用方已在账户快照中确认组合绑定时为真，避免运行态应用阶段重新读库。
 
     Returns
     -------
     None
         该函数仅创建调度任务，不返回结果。
     """
-    if logger is None:
-        logger = loguru.logger
-
-    acc_logger = logger.bind(
+    acc_logger = loguru.logger.bind(
         **execution_log_context(
             account_id=account.id,
             account_name=account.name,
             channel=account.trade_channel,
         )
     )
-
-    if not account.is_started:
-        acc_logger.info("跳过定时任务创建 原因: 账户未启动")
-        return
-
-    if not binding_checked:
-        current = await native_operation("runtime_sync_scheduler_account", {"account_id": account.id})
-        if current is None or current["portfolio_id"] is None:
-            acc_logger.info("跳过定时任务创建, 原因: 组合未绑定")
-            return
 
     try:
         if getattr(account, "supplement", None) or account.trade_channel in {"gm", SIGNAL_CHANNEL}:

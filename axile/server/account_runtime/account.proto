@@ -117,12 +117,7 @@ message Termination {
   bool supplements_cancelled = 3;
 }
 message Assets {
-  double total_asset = 1;
-  double available_cash = 2;
-  double market_value = 3;
-  string currency = 4;
-  string update_time = 5;
-  string source = 6;
+  reserved 1 to 6;
   // Full public AccountAssets representation, including channel-specific positions.
   bytes assets_json = 7;
 }

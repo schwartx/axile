@@ -14,14 +14,12 @@ from axile.server.native_store import native_operation
 from axile.server.repositories import get_account_snapshot
 
 
-async def reconcile_fees(account: AccountContext, result: dict, day: str) -> dict:
+async def reconcile_fees(account: AccountContext, result: dict) -> dict:
     """只接收服务端向当前柜台查询到的单份结算单。"""
     documents = result["documents"]
     if len(documents) != 1:
         raise ValueError("需要一份明确的结算单才能核对手续费")
     document = documents[0]
-    if day and day != document["trading_day"]:
-        raise ValueError("结算单日期不符")
     return await native_operation(
         "settlement_fees",
         {
@@ -44,7 +42,7 @@ async def sync_latest_fees(account_id: int) -> None:
     try:
         result = json.loads((await rpc(existing(account).stub.GetSettlementInfo, pb.StatementDate())).statement_json)
         if result["documents"]:
-            report = await reconcile_fees(account, result, "")
+            report = await reconcile_fees(account, result)
             logger.info("结算单手续费核对 account_id={} result={}", account_id, report)
     finally:
         clear_account_asset_refresh(account_id)

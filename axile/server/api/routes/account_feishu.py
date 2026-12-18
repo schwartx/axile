@@ -189,7 +189,7 @@ def _leg_target_weights(legs: list[_SampleLeg], assets: AccountAssets) -> dict[s
 
 async def _load_sample_target_weights(account: AccountContext) -> dict[str, float]:
     """读取账户当前组合最近的归一化目标权重作为样例目标；无快照则返回空。"""
-    if account.id is None or account.portfolio_id is None:
+    if account.portfolio_id is None:
         return {}
     snapshot = await get_latest_account_target_snapshot(account.id, account.portfolio_id)
     weights = None if snapshot is None else snapshot.get("normalized_weights")

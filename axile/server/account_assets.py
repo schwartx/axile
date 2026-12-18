@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 
-from axile.channels.rebalance_signal import SIGNAL_CHANNEL
 from axile.common.serialization import from_payload, to_payload
 from axile.server._native._trading import AccountAssets
 from axile.server.account_runtime import account_pb2 as pb
@@ -21,10 +20,6 @@ _refreshes: dict[int, tuple[str, asyncio.Task[None]]] = {}
 
 async def query_account_assets(account: AccountContext) -> AccountAssets:
     """查询最新账户资产。"""
-    if account.trade_channel == SIGNAL_CHANNEL:
-        from axile.server.signal_service import calculate_signal
-
-        return (await calculate_signal(account, None)).assets
     response = await rpc(existing(account).stub.GetAssets, pb.Empty())
     return from_payload(AccountAssets, json.loads(response.assets_json))
 

@@ -149,7 +149,7 @@ async def _reconcile_locked(
     while True:
         target = await _begin_attempt(account_id, scheduled=mode is not None)
         try:
-            await _apply_account_job(sched, target.account, target.portfolio_id)
+            _apply_account_job(sched, target.account, target.portfolio_id)
             status, error = await _prepare_runtime_target(target, mode)
         except Exception as exc:  # noqa: BLE001 - 外部状态失败不能回滚账户真源
             status = "failed"
@@ -190,4 +190,4 @@ async def recover_account_runtime_on_startup(sched: Scheduler) -> None:
             logger.exception("启动恢复账户运行态失败 account_id={}", account_id)
 
     # gather 保留各任务的生命周期；取消总任务时同时取消各账户恢复。
-    await asyncio.gather(*(recover(account_id) for account_id in account_ids if account_id is not None))
+    await asyncio.gather(*(recover(account_id) for account_id in account_ids))

@@ -88,15 +88,7 @@ class AccountService(AccountServiceServicer):
         """读取已核对会话的资产。"""
         assets = await self.runtime.read(lambda executor: executor.get_account_assets())
         data = to_payload(assets, mode="json")
-        return pb.Assets(
-            total_asset=data["total_asset"],
-            available_cash=data["available_cash"],
-            market_value=data.get("market_value"),
-            currency=data.get("currency"),
-            update_time=data.get("update_time"),
-            source=data.get("source"),
-            assets_json=encode(data),
-        )
+        return pb.Assets(assets_json=encode(data))
 
     async def GetIncomeStatement(self, request, context):
         """读取指定日期的收益明细。"""

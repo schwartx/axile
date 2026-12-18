@@ -179,22 +179,10 @@ class Termination(_message.Message):
     def __init__(self, execution_id: _Optional[str] = ..., status: _Optional[str] = ..., supplements_cancelled: bool = ...) -> None: ...
 
 class Assets(_message.Message):
-    __slots__ = ("total_asset", "available_cash", "market_value", "currency", "update_time", "source", "assets_json")
-    TOTAL_ASSET_FIELD_NUMBER: _ClassVar[int]
-    AVAILABLE_CASH_FIELD_NUMBER: _ClassVar[int]
-    MARKET_VALUE_FIELD_NUMBER: _ClassVar[int]
-    CURRENCY_FIELD_NUMBER: _ClassVar[int]
-    UPDATE_TIME_FIELD_NUMBER: _ClassVar[int]
-    SOURCE_FIELD_NUMBER: _ClassVar[int]
+    __slots__ = ("assets_json",)
     ASSETS_JSON_FIELD_NUMBER: _ClassVar[int]
-    total_asset: float
-    available_cash: float
-    market_value: float
-    currency: str
-    update_time: str
-    source: str
     assets_json: bytes
-    def __init__(self, total_asset: _Optional[float] = ..., available_cash: _Optional[float] = ..., market_value: _Optional[float] = ..., currency: _Optional[str] = ..., update_time: _Optional[str] = ..., source: _Optional[str] = ..., assets_json: _Optional[bytes] = ...) -> None: ...
+    def __init__(self, assets_json: _Optional[bytes] = ...) -> None: ...
 
 class StatementDate(_message.Message):
     __slots__ = ("day",)

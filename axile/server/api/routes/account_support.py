@@ -49,7 +49,7 @@ def ensure_account_current(account: AccountContext) -> None:
         raise HTTPException(status_code=409, detail="账户已归档，请先恢复")
 
 
-async def _apply_account_job(sched: SchedDep, account: AccountContext, latest_portfolio_id: int | None) -> None:
+def _apply_account_job(sched: SchedDep, account: AccountContext, latest_portfolio_id: int | None) -> None:
     """使用已提交的账户及绑定快照对齐 scheduler，不访问数据库。"""
     account_id = cast("int", account.id)
     # 关「自动调仓」→ 空 cron：合法，表示仅手动；与 is_started / 组合绑定一并决定是否建 job。
@@ -85,4 +85,4 @@ async def _apply_account_job(sched: SchedDep, account: AccountContext, latest_po
 
     if existing_job is not None:
         delete_job(sched, account_id)
-    await create_job(sched, account, triggers, binding_checked=True)  # type: ignore[misc]
+    create_job(sched, account, triggers)
