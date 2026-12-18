@@ -29,15 +29,13 @@ def public_order(order: Order) -> dict[str, Any]:
     if order.ctp_key:
         front, session, ref, sys_id, _ = order.ctp_key
         identity.update(front_id=str(front), session_id=str(session), order_ref=ref, order_sys_id=sys_id)
+    average = order.avg_price
+    priced = order.filled_volume > 0 and isfinite(average) and average > 0
     return {
         "raw": order.raw,
         "position_side": order.position_side or None,
-        "avg_price": order.avg_price
-        if order.filled_volume > 0 and isfinite(order.avg_price) and (order.avg_price > 0)
-        else None,
-        "avg_price_source": ("trades" if order.avg_from_trades else "native")
-        if order.filled_volume > 0 and isfinite(order.avg_price) and (order.avg_price > 0)
-        else None,
+        "avg_price": average if priced else None,
+        "avg_price_source": ("trades" if order.avg_from_trades else "native") if priced else None,
         "order_id": order.order_id,
         "symbol": order.symbol,
         "direction": order.direction.value,
@@ -101,12 +99,18 @@ def cancellation_failures(executor: Any, tracked: list, *, persist: bool = True)
     """仅读取本轮跟踪订单的失败回报，显式核对时更新持久化结果。"""
     observations = getattr(executor, "_manual_cancel_observations", {})
     events, failures = [], []
+    by_guard: dict[int, dict[str, dict]] = {}
     for symbol, order_id in tracked:
         observation = observations.get((symbol, order_id))
         if observation is None:
             continue
         guard, uid = observation
-        event = next((event for event in guard.monitor_snapshot()["records"] if event["event_uid"] == uid), None)
+        # 一轮按额度会话读取一次；同一事件沿用快照中首次出现的记录。
+        if id(guard) not in by_guard:
+            records = by_guard[id(guard)] = {}
+            for row in guard.monitor_snapshot()["records"]:
+                records.setdefault(row["event_uid"], row)
+        event = by_guard[id(guard)].get(uid)
         if event is None or event["outcome"] not in {
             "broker_rejected",
             "broker_sync_rejected",

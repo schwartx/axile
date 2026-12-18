@@ -495,6 +495,7 @@ async def account_dashboard(sched: SchedDep, archived: bool = False, include_arc
         )
         target = persisted["target"]
         target_mode = target["target_mode"]
+        total_asset = _safe_total_asset(assets)
         off_symbol_count = None
         if (
             latest_snapshot is not None
@@ -506,7 +507,7 @@ async def account_dashboard(sched: SchedDep, archived: bool = False, include_arc
                 positions,
                 target["weights"],
                 target["quantities"],
-                _safe_total_asset(assets),
+                total_asset,
                 target_mode=target_mode,
                 canonicalize_symbol=plugin.canonicalize_symbol,
                 closed_symbols=target.get("portfolio_closed_symbols", ()),
@@ -533,7 +534,7 @@ async def account_dashboard(sched: SchedDep, archived: bool = False, include_arc
                 "portfolio_id": persisted["portfolio_id"],
                 "is_scheduled": job is not None,
                 "next_run_time": next_run.isoformat() if next_run is not None else None,
-                "total_asset": _safe_total_asset(assets),
+                "total_asset": total_asset,
                 "available_cash": assets.get("available_cash"),
                 "currency": str(currency),
                 "holdings_count": holdings_count,

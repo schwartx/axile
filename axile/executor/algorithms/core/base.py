@@ -204,10 +204,7 @@ def get_algorithm(name: str) -> AlgorithmFunc:
     ValueError
         指定算法不存在时抛出。
     """
-    _ensure_algorithms_loaded()
-    if name not in _algorithm_registry:
-        raise ValueError(f"未找到算法: {name}")
-    return _algorithm_registry[name].func
+    return get_algorithm_metadata(name).func
 
 
 def get_algorithm_metadata(name: str) -> AlgorithmMetadata:

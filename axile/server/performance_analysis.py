@@ -75,7 +75,7 @@ class AnalysisManager:
         if self.task is not None:
             return
         ensure_native_capabilities()
-        path = self._database_path()
+        path = database_path()
         await native_call(_core.queue_recover, path, LOGIC_VERSION, ENGINE_VERSION)
         self.stopping = False
         self.task = asyncio.create_task(self._loop(), name="performance-analysis")
@@ -101,11 +101,8 @@ class AnalysisManager:
             except TimeoutError:
                 pass
 
-    def _database_path(self) -> str:
-        return database_path()
-
     async def _claim(self):
-        return await native_call(_core.queue_claim, self._database_path(), get_default_clock().time(), uuid4().hex)
+        return await native_call(_core.queue_claim, database_path(), get_default_clock().time(), uuid4().hex)
 
     async def _run_native(self, row) -> None:
         """Python 准备渠道日历；Rust 直接读取业务事实并原子发布。"""
@@ -124,7 +121,7 @@ class AnalysisManager:
                 "claim_token": row["running_token"],
                 "computed_at": clock_now_iso(tz=ZoneInfo("Asia/Shanghai")),
             },
-            database=self._database_path(),
+            database=database_path(),
         )
         if not receipt["updated"]:
             await self._release_claim(row)
@@ -168,14 +165,14 @@ class AnalysisManager:
     async def _release_claim(self, row) -> None:
         """只释放本次仍占有的任务；已提交发布或较新任务的状态保持不变。"""
         await native_call(
-            _core.queue_release, self._database_path(), row["account_id"], row["source_version"], row["running_token"]
+            _core.queue_release, database_path(), row["account_id"], row["source_version"], row["running_token"]
         )
 
     async def _fail(self, row) -> None:
         """Only fail the claim still owned by this worker."""
         await native_call(
             _core.queue_fail,
-            self._database_path(),
+            database_path(),
             row["account_id"],
             row["source_version"],
             row["running_token"],
