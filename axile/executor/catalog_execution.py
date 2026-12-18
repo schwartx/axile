@@ -15,17 +15,31 @@ from axile.executor.instrument_catalog_records import Instrument, normalize_cata
 
 def resolve_symbols(execution):
     """按渠道解析目标与限制，冲突时拒绝下单。不改动账户原始配置。"""
-    target, policy, previous = execution.target, execution.policy, execution.last_target
+    (execution.target, execution.policy, execution.forbidden_symbols, execution.risk_symbols, execution.last_target) = (
+        resolve_plan_symbols(
+            execution.owner,
+            execution.target,
+            execution.policy,
+            execution.forbidden_symbols,
+            execution.risk_symbols,
+            execution.last_target,
+            execution.gm_session,
+        )
+    )
+
+
+def resolve_plan_symbols(owner, target, policy, forbidden, risk, previous, session):
+    """预览与交易共用别名、品种限制和冲突检查。"""
     futures = policy.channel_type in ("ctp", "tq")
 
     def scope(code):
         return futures and is_futures_product_scope(code)
 
     symbols = [*target.targets, *previous, *policy.symbol_algorithms, *policy.trade_rules]
-    symbols.extend(code for code in (*execution.forbidden_symbols, *execution.risk_symbols) if not scope(code))
-    resolve = execution.owner.prepare_symbols(symbols, policy.futures_close_policy, execution.gm_session)
+    symbols.extend(code for code in (*forbidden, *risk) if not scope(code))
+    resolve = owner.prepare_symbols(symbols, policy.futures_close_policy, session)
     if not resolve:
-        return
+        return target, policy, forbidden, risk, previous
 
     def mapping(values):
         normalized = {}
@@ -41,13 +55,11 @@ def resolve_symbols(execution):
     def codes(values):
         return list(dict.fromkeys(code if scope(code) else resolve(code) for code in values))
 
-    execution.target = replace(target, targets=mapping(target.targets))
-    execution.policy = replace(
+    target = replace(target, targets=mapping(target.targets))
+    policy = replace(
         policy, trade_rules=mapping(policy.trade_rules), symbol_algorithms=mapping(policy.symbol_algorithms)
     )
-    execution.forbidden_symbols = codes(execution.forbidden_symbols)
-    execution.risk_symbols = codes(execution.risk_symbols)
-    execution.last_target = mapping(previous)
+    return target, policy, codes(forbidden), codes(risk), mapping(previous)
 
 
 class CatalogExecutionMixin:

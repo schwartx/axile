@@ -248,6 +248,7 @@ async def _run_custom_calc_validation(
 ) -> dict[str, Any]:
     """在给定上下文中试跑自定义组合函数并返回结构化结果."""
     output: dict[str, str] = {}
+    preview = {} if trial and account is not None and account.trade_channel != SIGNAL_CHANNEL else None
     try:
         if account is None:
             target = await asyncio.to_thread(
@@ -264,6 +265,7 @@ async def _run_custom_calc_validation(
                 leverage_overrides=leverage_overrides,
                 trial=trial,
                 output=output,
+                preview=preview,
             )
     except BaseException as exc:  # noqa: BLE001 - 校验接口统一返回执行器与 IPC 错误
         error = exc if isinstance(exc, PortfolioFunctionError) else _error_from_exception(exc)
@@ -281,6 +283,7 @@ async def _run_custom_calc_validation(
         }
     return {
         "valid": True,
+        "preview": preview,
         "target": target.targets,
         "target_mode": target.mode,
         "error": None,

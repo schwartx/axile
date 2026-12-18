@@ -129,6 +129,43 @@ class AccountService(AccountServiceServicer):
 
     async def CalculatePortfolio(self, request, context):
         """计算已保存的组合，进程间只传组合 ID 和试算选项。"""
+        async with self.runtime.slot:
+            return await self._portfolio(request, await self.runtime.current())
+
+    async def PlanRebalance(self, request, context):
+        """在同一账户槽内运行一次组合，再从常驻账本规划净仓。"""
+        from axile.server.account_runtime.runtime import bounded
+        from axile.server.rebalance_preview import plan_rebalance
+
+        await self.runtime.require_idle()
+        async with self.runtime.slot:
+            account = await self.runtime.current()
+            if not request.HasField("draft_source") and not request.portfolio_id:
+                if account.portfolio_id is None:
+                    raise ValueError("账户未绑定组合")
+                request.portfolio_id = account.portfolio_id
+            if not self.runtime.ready and not request.trial:
+                raise ConnectionError("账户账本尚未就绪")
+            portfolio = await self._portfolio(request, account, preview=True)
+            result = pb.RebalancePlan(portfolio=portfolio)
+            if portfolio.HasField("validation_error_json"):
+                return result
+            if not self.runtime.ready:
+                result.planning_error = "请连接账户后预览调仓"
+                return result
+            try:
+                rows = await bounded(
+                    self.runtime.read_sync,
+                    account,
+                    lambda owner: plan_rebalance(owner, account, portfolio, request),
+                    seconds=30,
+                )
+                result.rows_json = encode(rows)
+            except (ValueError, RuntimeError, ConnectionError, TimeoutError) as exc:
+                result.planning_error = str(exc) or "调仓规划失败"
+            return result
+
+    async def _portfolio(self, request, account, *, preview=False):
         from axile.server.portfolio_function import PortfolioFunctionError
 
         if request.HasField("draft_source"):
@@ -138,22 +175,22 @@ class AccountService(AccountServiceServicer):
             code = json.loads(data)["custom_calc_py_code"]
         overrides = {key: getattr(request, key) for key in ("long_leverage", "short_leverage") if request.HasField(key)}
         output = {} if request.capture_output else None
-        async with self.runtime.slot:
-            try:
-                target = await calculate_portfolio(
-                    self.runtime,
-                    await self.runtime.current(),
-                    code,
-                    trial=request.trial,
-                    leverage_overrides=overrides,
-                    output=output,
-                )
-            except PortfolioFunctionError as exc:
-                from axile.server.error_details import json_error_value
+        try:
+            target = await calculate_portfolio(
+                self.runtime,
+                account,
+                code,
+                trial=request.trial,
+                leverage_overrides=overrides,
+                output=output,
+                preview=preview,
+            )
+        except PortfolioFunctionError as exc:
+            from axile.server.error_details import json_error_value
 
-                return pb.Portfolio(
-                    output=output, validation_error_json=encode(json_error_value({"message": str(exc), **vars(exc)}))
-                )
+            return pb.Portfolio(
+                output=output, validation_error_json=encode(json_error_value({"message": str(exc), **vars(exc)}))
+            )
         return pb.Portfolio(
             mode=target.mode,
             targets=target.targets,

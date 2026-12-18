@@ -28,6 +28,7 @@ async def calculate_portfolio_for_account(
     leverage_overrides: dict[str, float] | None = None,
     trial: bool = False,
     output: dict[str, str] | None = None,
+    preview: dict | None = None,
 ) -> PortfolioTarget:
     """运行自定义组合函数，试跑可在交易未就绪时只取行情。"""
     try:
@@ -49,10 +50,15 @@ async def calculate_portfolio_for_account(
             **(leverage_overrides or {}),
         )
         result = await rpc(
-            handle.stub.CalculatePortfolio,
+            handle.stub.PlanRebalance if preview is not None else handle.stub.CalculatePortfolio,
             request,
-            timeout=PORTFOLIO_FUNCTION_TIMEOUT_SECONDS + PORTFOLIO_FUNCTION_IPC_GRACE_SECONDS,
+            timeout=PORTFOLIO_FUNCTION_TIMEOUT_SECONDS
+            + PORTFOLIO_FUNCTION_IPC_GRACE_SECONDS
+            + (30 if preview is not None else 0),
         )
+        if preview is not None:
+            preview.update(rows=json.loads(result.rows_json or b"[]"), error=result.planning_error or None)
+            result = result.portfolio
         if output is not None:
             output.update(result.output)
         if result.HasField("validation_error_json"):

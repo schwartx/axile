@@ -1,3 +1,4 @@
+import { PlanRows } from '@/features/account/RebalancePreview'
 import { useSavedCodeDiff } from '@/components/ui/useSavedCodeDiff'
 import { ArchivedPortfolioDetail } from '@/features/portfolio/ArchivedPortfolioDetail'
 import { ResizeHandle } from '@/components/ui/ResizeHandle'
@@ -464,13 +465,16 @@ export function PortfolioEditPage() {
             )}
             statusOverride={targetTab === 'effective' ? snapshotStatus : undefined}
             contentOverride={targetTab === 'effective' ? <SnapshotResult contextKey={portfolioId} weights={weights} quantityUnit={quantityUnitForAccount(weights.data?.context_account_id)} /> : undefined}
-            resultContent={calc.result?.valid && calc.result.target ? <WeightResult
+            resultContent={calc.result?.valid && calc.result.target ? <><WeightResult
               target={calc.result.target} mode={calc.result.target_mode}
               controls={calc.result.trialAccountId === calc.accountId && controls?.accountId === calc.accountId ? controls : null}
               quantityUnit={calc.result.trialAccountId == null
                 ? portfolioQuantityUnit(channels ?? [], head?.market, calc.simulationChannel?.channel)
                 : quantityUnitForAccount(calc.result.trialAccountId)}
-            /> : null}
+            />{calc.result.preview && <details className="mt-3 border-t border-line pt-2">
+              <summary className="mb-2 cursor-pointer text-sm font-medium">调仓预览 · 本次试跑</summary>
+              <PlanRows plan={calc.result.preview} />
+            </details>}</> : null}
           />
 
           <ResizeHandle
