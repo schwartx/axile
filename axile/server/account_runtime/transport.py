@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import json
 import secrets
-from collections.abc import Awaitable
-from uuid import uuid4
 
 import grpc
 from google.protobuf.descriptor_pb2 import MethodOptions
@@ -58,37 +56,6 @@ class AccountRPCError(RuntimeError):
         self.error_id = fields.get("error_id")
         self.exception_type = fields.get("exception_type")
         super().__init__(self.execution_error)
-
-
-async def submit_execution(account_id: int, request: pb.ExecuteRequest) -> pb.ExecutionAccepted:
-    """唯一请求标识只供丢包查证，不作为执行标识。"""
-    from axile.server.account_runtime.supervisor import get_supervisor
-
-    handle = await get_supervisor().get(account_id, for_execution=True)
-    if not request.command_id:
-        request.command_id = uuid4().hex
-    return await confirm_execution(account_id, request.command_id, handle.stub.Execute(request, timeout=15))
-
-
-async def confirm_execution(account_id: int, key: str, call: Awaitable[pb.ExecutionAccepted]) -> pb.ExecutionAccepted:
-    """回包丢失时只按原始 ID 核对受理凭据，绝不重发。"""
-    from axile.server.execution.receipts import receipt, sync_account_live
-
-    try:
-        accepted = await call
-    except grpc.aio.AioRpcError as error:
-        if error.code() == grpc.StatusCode.ABORTED:
-            raise Busy(error.details()) from error
-        known = await receipt(key, account_id)
-        if not known or known.account_id != account_id:
-            logger.error("执行受理未确认，禁止自动重发 account_id={} command_id={}", account_id, key)
-            raise RuntimeError(f"执行受理未确认，请核对请求 {key}，请勿重复提交") from error
-        accepted = pb.ExecutionAccepted(execution_id=known.execution_id)
-    try:
-        await sync_account_live(account_id)
-    except Exception:
-        logger.exception("受理后更新执行投影失败 account_id={}", account_id)
-    return accepted
 
 
 async def rpc(method, request, *, timeout: float | None = 30):

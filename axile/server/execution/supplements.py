@@ -126,7 +126,8 @@ def schedule_step(step: dict[str, Any]) -> None:
 async def fire_step(step_id: str) -> None:
     """日历在事务外判断，关联执行时原子校验步骤仍然有效。"""
     from axile.server.account_runtime import account_pb2 as pb
-    from axile.server.account_runtime.transport import Busy, submit_execution
+    from axile.server.account_runtime.transport import Busy
+    from axile.server.execution.commands import submit_execution
 
     snapshot = await native_operation(
         "supplement_step", {"step_id": step_id, "now": clock_now(tz=SCHEDULER_TIMEZONE).isoformat()}

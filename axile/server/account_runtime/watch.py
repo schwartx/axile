@@ -44,9 +44,20 @@ async def _execution(latest, progress, reset):
     from axile.server.execution.receipts import sync_account_live
 
     latest.process.trace.observe(progress.execution_id, progress.changed_at)
-    slots = progress.execution_id, progress.status
+    slots = progress.execution_id, progress.status, progress.changed_at if not progress.execution_id else ""
     if reset or latest.watched_slots != slots:
-        await sync_account_live(latest.process.binding.account_id)
+        from axile.server.account_runtime.catalog import configure_source
+        from axile.server.core.scheduler import scheduler
+        from axile.server.execution.scheduler import delete_job
+        from axile.server.repositories import get_account_snapshot
+
+        key = latest.process.binding.account_id
+        await sync_account_live(key)
+        account = await get_account_snapshot(key)
+        if account and matches_session(latest.process.binding):
+            configure_source(latest.process, account.is_started, progress.changed_at)
+            if not account.is_started:
+                delete_job(scheduler, key)
         latest.watched_slots = slots
     if progress.execution_id and clock_now_ms() - progress.sampled_at_ms <= 5000:
         consume_progress(latest, progress)

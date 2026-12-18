@@ -14,10 +14,8 @@ from axile.common.serialization import to_payload
 from axile.domain.execution import ExecutionTaskStatus
 from axile.executor.models.portfolio_target import TargetMode
 from axile.server.account_runtime import account_pb2 as pb
-from axile.server.account_runtime.catalog import configure_source
-from axile.server.account_runtime.supervisor import get_supervisor
-from axile.server.account_runtime.transport import Busy, rpc, submit_execution
-from axile.server.api.deps import HistoryPaginationDep, SchedDep
+from axile.server.account_runtime.transport import Busy
+from axile.server.api.deps import HistoryPaginationDep
 from axile.server.api.inputs import json_body
 from axile.server.api.routes.account_support import (
     _get_account_or_404,
@@ -28,9 +26,8 @@ from axile.server.api.routes.portfolio import refresh_target_snapshot
 from axile.server.asset_snapshots import latest_asset_snapshot
 from axile.server.db.models import Account, ExecutionTerminateRequest
 from axile.server.error_details import exception_details
+from axile.server.execution.commands import submit_execution, terminate_account
 from axile.server.execution.receipts import get_execution_status
-from axile.server.execution.records import cancel_receipt
-from axile.server.execution.scheduler import delete_job
 from axile.server.execution_trace import query as query_trace
 from axile.server.integrity import plan_executable_target
 from axile.server.native_store import native_operation
@@ -160,12 +157,16 @@ async def account_rebalance_plan(account_id: int) -> dict[str, Any]:
     }
 
 
-async def _submit(account_id: int, request: pb.ExecuteRequest) -> dict[str, Any]:
-    clear = request.kind == pb.ExecuteRequest.CLEAR_POSITIONS
+async def _submit(account_id: int, kind: int) -> dict[str, Any]:
+    account = await _get_account_or_404(account_id)
+    ensure_account_current(account)
+    ensure_trading_account(account)
+    request = pb.ExecuteRequest(kind=kind, trigger_source="manual")
+    clear = kind == pb.ExecuteRequest.CLEAR_POSITIONS
     try:
         result = await submit_execution(account_id, request)
     except Busy as exc:
-        raise HTTPException(409, detail="账户已有交易任务在执行中") from exc
+        raise HTTPException(409, detail=str(exc)) from exc
     except HTTPException:
         raise
     except Exception as exc:
@@ -185,11 +186,7 @@ async def _submit(account_id: int, request: pb.ExecuteRequest) -> dict[str, Any]
 @router.post("/execute/{account_id}", response_model=None)
 async def execute(account_id: int) -> dict[str, Any]:
     """异步触发立即执行，并返回可用于轮询的执行标识."""
-    request = pb.ExecuteRequest(kind=pb.ExecuteRequest.REBALANCE, trigger_source="manual")
-    account = await _get_account_or_404(account_id)
-    ensure_account_current(account)
-    ensure_trading_account(account)
-    return await _submit(account_id, request)
+    return await _submit(account_id, pb.ExecuteRequest.REBALANCE)
 
 
 @router.get("/{account_id}/target_snapshot", response_model=None)
@@ -234,24 +231,17 @@ async def terminate_account_execution(
     response: Response,
 ) -> dict[str, Any]:
     """终止账户当前执行和剩余补发。"""
-    from axile.server.execution.receipts import open_receipts
-    from axile.server.execution.supplements import _after_cancel, cancel_groups
-
-    async with get_supervisor().lifecycle(account_id):
-        await _get_account_or_404(account_id)
-        handle = get_supervisor().processes.get(account_id)
-        if handle and handle.alive():
-            request = pb.TerminateRequest(mode=payload.mode.value.upper(), reason=payload.reason)
-            state = await rpc(handle.stub.Terminate, request)
-            cancelled_supplement = state.supplements_cancelled
-        else:
-            cancelled_supplement = await cancel_groups(account_id, payload.reason or "terminated")
-            state = None
-            for row in await open_receipts(account_id):
-                state = await cancel_receipt(row, payload.reason, payload.mode)
-        await _after_cancel(account_id)
-    if not state or not state.execution_id:
-        if cancelled_supplement:
+    account = await _get_account_or_404(account_id)
+    ensure_account_current(account)
+    request = pb.TerminateRequest(mode=payload.mode.value.upper(), reason=payload.reason)
+    try:
+        state = await terminate_account(account, request)
+    except Busy as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(503, detail="终止结果未确认，请核对账户执行状态") from exc
+    if not state.execution_id:
+        if state.supplements_cancelled:
             response.status_code = status.HTTP_200_OK
             return {"message": "已取消剩余补发", "account_id": account_id, "execution_id": None, "status": None}
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="账户当前没有活跃执行")
@@ -313,25 +303,10 @@ async def execution_artifacts(
 
 @router.post("/empty_positions/{account_id}", response_model=None)
 async def empty_all_positions(
-    sched: SchedDep,
     account_id: int,
     http_request: Request,
 ) -> dict[str, Any]:
     """异步触发一键平仓，并返回可用于轮询的执行标识."""
     if "algorithm_method" in http_request.query_params or "algorithm_params" in http_request.query_params:
         raise HTTPException(status_code=422, detail="清仓不支持临时指定算法，请在账户中配置清仓算法")
-    db_account = await _get_account_or_404(account_id)
-    ensure_account_current(db_account)
-    ensure_trading_account(db_account)
-
-    # 凭据与停止调度已在同一事务提交；忙时不改变调度。
-    result = await _submit(
-        account_id, pb.ExecuteRequest(kind=pb.ExecuteRequest.CLEAR_POSITIONS, trigger_source="manual")
-    )
-    delete_job(sched, account_id)
-    if handle := get_supervisor().processes.get(account_id):
-        configure_source(handle, False, "")
-    from axile.server.execution.notification_outbox import wake_notifications
-
-    wake_notifications(account_id)
-    return result
+    return await _submit(account_id, pb.ExecuteRequest.CLEAR_POSITIONS)

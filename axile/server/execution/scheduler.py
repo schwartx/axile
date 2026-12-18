@@ -113,7 +113,8 @@ async def execute_scheduled_rebalance(account_id: int, scheduled_at: str | None 
         return
 
     from axile.server.account_runtime import account_pb2 as pb
-    from axile.server.account_runtime.transport import Busy, encode, submit_execution
+    from axile.server.account_runtime.transport import Busy, encode
+    from axile.server.execution.commands import submit_execution
 
     request = pb.ExecuteRequest(
         kind=pb.ExecuteRequest.REBALANCE,

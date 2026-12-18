@@ -19,7 +19,7 @@ from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime.account_pb2_grpc import AccountServiceStub
 from axile.server.account_runtime.catalog import configure_source, share_catalog
 from axile.server.account_runtime.mirror import QuotaMirror
-from axile.server.account_runtime.transport import OPTIONS, PROTOCOL_VERSION
+from axile.server.account_runtime.transport import OPTIONS, PROTOCOL_VERSION, Busy
 from axile.server.account_runtime.watch import watch
 from axile.server.connection_runtime import Latest, register_session
 from axile.server.connection_state import (
@@ -133,31 +133,47 @@ class AccountSupervisor:
         """同一账户的创建、配置对齐和退出共用生命周期锁。"""
         return self._locks.setdefault(account_id, asyncio.Lock())
 
-    async def get(self, account_id: int, *, for_execution: bool = False) -> AccountProcess:
+    async def get(self, account_id: int, *, wait: bool = True) -> AccountProcess:
         """按需创建，配置变更时先确认旧实例退出。"""
         if account_id <= 0:
             raise LookupError("账户不存在")
-        async with self.lifecycle(account_id):
-            return await self.get_locked(account_id, for_execution=for_execution)
+        if self._closed:
+            raise RuntimeError("账户主管已关闭")
+        if account_id in self.processes:
+            account = await get_account_snapshot(account_id)
+            if current := self.current(account):
+                return current
+        lock = self.lifecycle(account_id)
+        if not wait and lock.locked():
+            raise Busy("账户进程正在启动或切换")
+        async with lock:
+            return await self.get_locked(account_id)
 
-    async def get_locked(self, account_id: int, *, for_execution: bool = False) -> AccountProcess:
+    def current(self, account) -> AccountProcess | None:
+        """只复用仍存活且与当前配置一致的实例，不等待配置对齐。"""
+        if self._closed or not account or account.archived_at or account.trade_channel == SIGNAL_CHANNEL:
+            return None
+        process = self.processes.get(account.id)
+        if not process or process.stopping or not process.alive():
+            return None
+        key = connection_config_key(account.trade_channel, account.account_config)
+        return process if process.binding.config_key == key else None
+
+    async def get_locked(self, account_id: int) -> AccountProcess:
         """复用调用方持有的生命周期锁。"""
         if self._closed:
             raise RuntimeError("账户主管已关闭")
         account = await get_account_snapshot(account_id)
-        current = self.processes.get(account_id)
+        if current := self.current(account):
+            return current
         if account is None or account.archived_at:
             await self.stop_locked(account_id)
             raise LookupError("账户不存在")
         if account.trade_channel == SIGNAL_CHANNEL:
             raise ValueError("调仓信号账户没有交易进程")
         key = connection_config_key(account.trade_channel, account.account_config)
-        if not current or not current.alive() or key != current.binding.config_key:
-            await self.stop_locked(account_id)
-            current = await self._start(account_id, key)
-        if for_execution:
-            configure_source(current, account.is_started, now_str())
-        return current
+        await self.stop_locked(account_id)
+        return await self._start(account_id, key)
 
     async def _start(self, account_id, key):
         process = await asyncio.create_subprocess_exec(
@@ -264,8 +280,7 @@ def get_supervisor() -> AccountSupervisor:
 
 def existing(account) -> AccountProcess:
     """读操作只复用当前配置对应的进程。SDK 就绪性由账户在调用前核验。"""
-    process = get_supervisor().processes.get(account.id)
-    key = connection_config_key(account.trade_channel, account.account_config)
-    if not process or not process.alive() or process.binding.config_key != key:
+    process = get_supervisor().current(account)
+    if not process:
         raise AccountConnectionUnavailable("账户尚未连接或会话未就绪，请先连接账户")
     return process
