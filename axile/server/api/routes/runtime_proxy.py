@@ -5,6 +5,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from axile.server.account_runtime.supervisor import get_supervisor
+from axile.server.account_runtime.transport import Busy
 from axile.server.connection_runtime import matches_session
 
 router = APIRouter()
@@ -28,7 +29,7 @@ async def _request(request: Request, limit: int = 1024) -> bytes:
 async def _response(account_id: int, method: str, payload: bytes):
     code = grpc.StatusCode.OK
     try:
-        process = await get_supervisor().get(account_id)
+        process = await get_supervisor().get(account_id, wait=method not in {"Execute", "Terminate"})
         if not matches_session(process.binding):
             raise ConnectionError
         # HTTP/2 的响应流同时兼容一元调用；传输来源由代理标记，不采信浏览器元数据。
@@ -43,6 +44,13 @@ async def _response(account_id: int, method: str, payload: bytes):
                 yield _frame(0, reply)
         finally:
             call.cancel()
+            if method == "Execute":
+                # 清仓可能已提交停调度，即使回包丢失也只按持久化状态清理任务。
+                from axile.server.execution.scheduler import reconcile_stopped_job
+
+                await reconcile_stopped_job(account_id)
+    except Busy:
+        code = grpc.StatusCode.ABORTED
     except LookupError:
         code = grpc.StatusCode.NOT_FOUND
     except ValueError:

@@ -16,9 +16,9 @@ service AccountService {
   rpc Disconnect(Empty) returns (Connection) { option (grpc_web) = true; }
   rpc Shutdown(Empty) returns (Empty);
 
-  rpc Execute(ExecuteRequest) returns (ExecutionAccepted);
-  rpc GetExecution(ExecutionQuery) returns (ExecutionStatus);
-  rpc Terminate(TerminateRequest) returns (Termination);
+  rpc Execute(ExecuteRequest) returns (ExecutionAccepted) { option (grpc_web) = true; }
+  rpc GetExecution(ExecutionQuery) returns (ExecutionStatus) { option (grpc_web) = true; }
+  rpc Terminate(TerminateRequest) returns (Termination) { option (grpc_web) = true; }
 
   rpc GetAssets(Empty) returns (Assets);
   rpc GetIncomeStatement(StatementDate) returns (IncomeStatement);
