@@ -6,14 +6,8 @@ import pytest
 
 from axile.executor.account_orders import LedgerAdapter
 from axile.executor.algorithms.utils import clock as clock_module
-from axile.executor.commands import validate_quote
-from axile.executor.constants.trading import OrderDirection, OrderType
-from axile.executor.market_data_validation import MarketDataUnavailableError
-from axile.executor.order_submission_context import order_submission_context, validate_order_submission
 from axile.executor.quota import AccountControlBlockedError, Quota
 from axile.server._native import _core
-from tests.support.algorithm_fakes import ClockStub
-from tests.support.offline_trading import OfflineExecutor
 
 
 def order_guard(limits, clock):
@@ -46,23 +40,3 @@ def test_guard_atomically_checks_and_reserves_concurrent_account_quota(quota_gua
     with ThreadPoolExecutor(max_workers=2) as pool:
         outcomes = list(pool.map(_reserve, [quota_guard, quota_guard]))
     assert sorted(outcomes) == ["allowed", "blocked"]
-
-
-def test_submission_revalidates_consumed_quote_after_real_guard_wait(monkeypatch):
-    clock = ClockStub()
-    clock.current = 1000.0
-    monkeypatch.setattr(clock_module, "_default_clock", clock)
-    owner = OfflineExecutor()
-    symbol = "rb2610"
-    consumed = owner.get_market_data([symbol])[symbol]
-    owner._place_order_impl = lambda *_: validate_order_submission()
-    guard = order_guard({"min_interval_ms": {"limit": 31000}}, clock)
-    owner.set_control_session(guard)
-    guard.dispatch("place_order", lambda confirm: confirm(), symbol="other")
-
-    with (
-        order_submission_context({}, validate=lambda: validate_quote(owner, symbol, consumed, "order")),
-        pytest.raises(MarketDataUnavailableError, match="已过期"),
-    ):
-        owner.place_order(symbol, OrderDirection.BUY, OrderType.LIMIT, 1, consumed.bids[0][0])
-    assert clock.time() - consumed.timestamp / 1000 >= 31

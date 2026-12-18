@@ -12,7 +12,7 @@ from axile.common.notification_function import (
     run_notification_function,
 )
 from axile.server._native import _core
-from axile.server.business_facts.assets import latest_asset_snapshot
+from axile.server.asset_snapshots import latest_asset_snapshot
 from axile.server.db.models.account import AccountContext
 from axile.server.native_store import native_operation_sync
 

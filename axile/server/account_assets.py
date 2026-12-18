@@ -15,8 +15,7 @@ from axile.server._native._trading import AccountAssets
 from axile.server.account_runtime import account_pb2 as pb
 from axile.server.account_runtime.supervisor import existing
 from axile.server.account_runtime.transport import rpc
-from axile.server.asset_observations import is_asset_observation
-from axile.server.business_facts.assets import save_manual_asset_snapshot
+from axile.server.asset_snapshots import save_manual_asset_snapshot
 from axile.server.connection_state import connection_config_key
 from axile.server.db.models.account import AccountContext
 from axile.server.execution.runtime_locks import clear_account_asset_refresh, try_register_account_asset_refresh
@@ -43,8 +42,6 @@ async def _refresh_and_save(account: AccountContext) -> dict[str, Any]:
     assert account.id is not None
     try:
         assets = await query_account_assets(account)
-        if not is_asset_observation(to_payload(assets)):
-            raise ValueError("渠道未返回可信账户资产")
         payload = to_payload(assets, mode="json")
         snapshot = await save_manual_asset_snapshot(account.id, payload)
         from axile.channels import get_channel

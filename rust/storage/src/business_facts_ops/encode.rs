@@ -960,7 +960,10 @@ fn legacy_placeholder(result: &Map<String, Value>) -> bool {
     worker_placeholder(result) || blocked_placeholder(result)
 }
 
-fn is_asset_observation(assets: &Map<String, Value>, result: Option<&Map<String, Value>>) -> bool {
+pub(crate) fn is_asset_observation(
+    assets: &Map<String, Value>,
+    result: Option<&Map<String, Value>>,
+) -> bool {
     let degraded = assets
         .get("source")
         .and_then(Value::as_str)

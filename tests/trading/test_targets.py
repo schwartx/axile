@@ -1,7 +1,7 @@
 """交易限制必须在清仓目标生成时生效。"""
 
 from axile.executor.constants.trading import PositionDirection
-from tests.support.offline_trading import account_snapshot
+from tests.support.account_snapshot import account_snapshot
 
 
 def test_unmentioned_and_risky_holdings_are_closed_but_forbidden_symbols_never_trade():

@@ -9,23 +9,18 @@ from typing import Any
 async def save_manual_asset_snapshot(
     account_id: int,
     assets: Mapping[str, object],
-    *,
-    created_at: str | None = None,
-    result: Mapping[str, object] | None = None,
 ) -> dict[str, Any]:
     """一次提交手工观测头、类型化资产及持仓事实。"""
     from axile.server.db.models.base import now_str
 
-    receipt = await _asset_operation(
+    return await _asset_operation(
         "asset_snapshot_write",
         {
             "account_id": account_id,
-            "created_at": created_at if created_at is not None else now_str(),
+            "created_at": now_str(),
             "account_assets": assets,
-            "result": result,
         },
     )
-    return receipt
 
 
 async def latest_asset_snapshot(

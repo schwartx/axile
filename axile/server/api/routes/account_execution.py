@@ -25,7 +25,7 @@ from axile.server.api.routes.account_support import (
     ensure_trading_account,
 )
 from axile.server.api.routes.portfolio import refresh_target_snapshot
-from axile.server.business_facts.assets import latest_asset_snapshot
+from axile.server.asset_snapshots import latest_asset_snapshot
 from axile.server.db.models import Account, ExecutionTerminateRequest
 from axile.server.db.models.base import new_execution_id
 from axile.server.error_details import exception_details

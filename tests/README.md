@@ -57,14 +57,14 @@ uv run python scripts/check_test_quality.py --base origin/main
 
 ## 运行现有测试
 
-交易和订单生命周期在 `trading/`，算法在 `algorithms/`，
+交易约束与订单状态在 `trading/`，
 业务编排在 `workflows/`，迁移和原生事务在 `storage/`，渠道、发行和公共边界在 `contracts/`。
 共用时钟、数据库和渠道构造器在 `support/`。历史样本保存在 `fixtures/`。
 
 ```sh
 uv sync --locked --group dev --extra ctp --extra gm
 uv run --no-sync pytest tests/
-uv run --no-sync pytest tests/algorithms/ tests/trading/
+uv run --no-sync pytest tests/trading/
 uv run --no-sync pytest tests/storage/ tests/contracts/
 ```
 
@@ -98,7 +98,7 @@ CTP 目录、天勤资产等联机查询仅在明确授权后做一次性只读�
 
 ## 关键风险与验收
 
-- 调度与恢复由 trading 校验减仓失败阻断开仓、撤单后迟到成交和重启后持仓确认。算法用可控时钟验证重复成交及过期行情。
+- Axile 不维护离线交易执行器，不模拟下单、撤单、成交和持仓演变。减仓失败阻断开仓、撤单后迟到成交和重启后持仓确认等交易链路由真实渠道或独立仿真环境验收。
 - Rust 直接验证交易费用未知、零值、返佣、缺失资产与成交回放。绩效刷新、图表前收与一般输入检查采用一次性验证。
 - 迁移和传送验证版本、业务事实和事务一起回滚。变更迁移时另用已发布版本实际生成非空库，验证升级、降级、重复运行及失败原子性。
 - 前端只保留订单和执行推送的合并顺序校验。服务端无法观察浏览器接收顺序或本地缓存覆盖。

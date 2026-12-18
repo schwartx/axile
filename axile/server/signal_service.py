@@ -21,7 +21,7 @@ from axile.executor.algorithms.utils.clock import clock_now_iso
 from axile.executor.constants.trading import PositionDirection
 from axile.executor.models.portfolio_target import PortfolioTarget
 from axile.server._native._trading import AccountAssets, Position
-from axile.server.business_facts.assets import latest_asset_snapshot
+from axile.server.asset_snapshots import latest_asset_snapshot
 from axile.server.context import ContextSettings
 from axile.server.cron import SCHEDULER_TIMEZONE, is_blank_cron_expr, parse_cron_expr
 from axile.server.db.models.account import Account, AccountContext

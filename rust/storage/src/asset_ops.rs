@@ -35,6 +35,13 @@ pub fn asset_snapshot_write(path: &str, request: &Value) -> Result<Value, Analys
     {
         return Err(invalid("资产观测上下文必须是对象"));
     }
+    let result = request.get("result").and_then(Value::as_object);
+    if !request["account_assets"]
+        .as_object()
+        .is_some_and(|assets| encode::is_asset_observation(assets, result))
+    {
+        return Err(invalid("渠道未返回可信账户资产"));
+    }
     let connection = crate::storage_connection::open_writer(Path::new(path), false)?;
     crate::writer_scope::immediate(&connection, || {
         write_manual_snapshot(&connection, account_id, created_at, request)

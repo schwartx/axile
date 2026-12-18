@@ -8,11 +8,12 @@ from openctp_ctp import thosttraderapi as td
 from axile.common.serialization import copy_data
 from axile.common.trade_channel import TradeChannel
 from axile.executor.account_orders import AccountRevisionChanged
+from axile.executor.algorithms.utils.clock import clock_now_ms
 from axile.executor.constants.trading import PositionDirection
 from axile.executor.ctp.accounting import turnover
 from axile.executor.ctp.ctp_execute import CTPExecutor, CtpRequestError
-from axile.server._native._trading import PositionFee
-from tests.support.offline_trading import account_snapshot, market_quote
+from axile.server._native._trading import PositionFee, PriceData
+from tests.support.account_snapshot import account_snapshot
 
 
 @pytest.fixture
@@ -82,6 +83,19 @@ def test_ambiguous_mapping_cannot_overwrite_previous_identity(broker):
     assert executor.ledger.ctp_blocked()
     with pytest.raises(CtpRequestError, match="歧义"):
         executor._require_new_order_ready()
+
+
+def market_quote(symbol: str) -> PriceData:
+    return PriceData(
+        symbol=symbol,
+        last_price=100.0,
+        asks=[(101.0, 1.0)],
+        bids=[(99.0, 1.0)],
+        volume=10.0,
+        turnover=1000.0,
+        timestamp=clock_now_ms(),
+        update_time="2026-03-21T00:00:00",
+    )
 
 
 @pytest.mark.parametrize(

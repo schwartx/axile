@@ -16,7 +16,7 @@ from axile.executor.models.portfolio_target import TargetMode, normalize_target_
 from axile.executor.session_closed import COMMON_SESSION_CLOSED
 from axile.server._native._trading import StandardInput
 from axile.server.account_runtime.transport import encode
-from axile.server.business_facts.assets import latest_asset_snapshot
+from axile.server.asset_snapshots import latest_asset_snapshot
 from axile.server.db.models.account import AccountContext
 from axile.server.execution.inputs import (
     account_inputs,

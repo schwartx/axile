@@ -13,7 +13,6 @@ from axile.executor.algorithms.utils.clock import clock_async_sleep
 from axile.executor.termination import TERMINATION_TRIGGER_OPERATOR, TERMINATION_TRIGGER_TIMEOUT, ExecutionTerminated
 from axile.server._native import _core
 from axile.server._native._trading import StandardInput, record_conclusion
-from axile.server.business_facts.summary_refs import raise_business_fact_error
 from axile.server.db.models.base import now_str
 from axile.server.execution.receipts import Receipt
 from axile.server.native_store import native_operation, native_operation_sync
@@ -87,8 +86,10 @@ async def _commit(request: dict[str, Any]) -> dict[str, Any]:
             stored = await native_operation("persist_execution_state", request)
             break
         except _core.NativeError as error:
+            if error.args[:1] in {("BUSINESS_FACTS",), ("BUSINESS_FACTS_REFERENCE",)}:
+                raise ValueError(error.args[1]) from None
             if error.args[:1] != ("EXECUTION_WRITE_BUSY",):
-                raise_business_fact_error(error)
+                raise
             if not retrying:
                 logger.warning(
                     "执行结果写入被 SQLite 锁阻塞，将重试 account_id={} execution_id={}：{}",

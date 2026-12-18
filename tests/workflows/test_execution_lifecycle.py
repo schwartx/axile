@@ -2,14 +2,12 @@
 
 import asyncio
 from types import SimpleNamespace
-from typing import cast
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 from fastapi import HTTPException
 
 from axile.common.config import settings
-from axile.executor.abstract_executor.base import AbstractExecutor
 from axile.executor.connection_state import ConnectionObservation
 from axile.executor.termination import TERMINATION_TRIGGER_TIMEOUT, ExecutionTerminated
 from axile.server import account_orders, orders_live
@@ -27,7 +25,6 @@ from axile.server.native_store import native_operation
 from axile.server.repositories import get_account_snapshot
 from tests.support._business_facts_test_support import rows, sql
 from tests.support._execution_test_support import create_account, scheduled_account
-from tests.support.offline_trading import OfflineExecutor
 
 
 @pytest.fixture
@@ -38,10 +35,8 @@ async def runtime(native_database, monkeypatch):
     monkeypatch.setattr(execution, "_run", AsyncMock())
     binding = begin_connection_instance(account)
     assert binding is not None
+    monkeypatch.setattr(AccountRuntime, "ready", property(lambda runtime: runtime.reconciled))
     runtime = AccountRuntime(account, binding)
-    executor = OfflineExecutor()
-    executor.ledger.error = None
-    runtime.executor = cast(AbstractExecutor, executor)
     runtime.reconciled = True
     return runtime
 
@@ -74,7 +69,7 @@ async def test_target_refresh_rejects_changed_account_binding(native_database, m
 
 
 @pytest.mark.anyio
-async def test_lost_reconciliation_revokes_trusted_orders_despite_sdk_login(runtime, monkeypatch):
+async def test_not_ready_frame_revokes_trusted_orders_despite_sdk_login(runtime, monkeypatch):
     binding = runtime.state.binding
     latest = Latest(Mock(binding=binding, alive=lambda: True))
     monkeypatch.setitem(accounts, binding.account_id, latest)
