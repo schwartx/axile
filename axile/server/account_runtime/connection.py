@@ -101,12 +101,11 @@ def _release(executor):
 def close(runtime: Account, orders):
     """保留尚未核清的订单身份，旧代回调不能更新新连接。"""
     executor = runtime.broker
-    if executor is None:
-        return
     try:
-        runtime.unresolved_orders.update(
-            (row.symbol, row.order_id) for row in executor.account_orders.snapshot()["data"]
-        )
+        if executor is not None:
+            runtime.unresolved_orders.update(
+                (row.symbol, row.order_id) for row in executor.account_orders.snapshot()["data"]
+            )
         if orders is not None:
             if runtime.unresolved_orders:
                 temporary = orders.with_suffix(".tmp")
@@ -114,13 +113,15 @@ def close(runtime: Account, orders):
                 temporary.replace(orders)
             else:
                 orders.unlink(missing_ok=True)
-        replay.sync_replay_connection(runtime, False)
-        runtime.catalog.close()
+        if executor is not None:
+            replay.sync_replay_connection(runtime, False)
+            runtime.catalog.close()
     finally:
-        try:
-            _release(executor)
-        finally:
-            runtime.broker = None
+        if executor is not None:
+            try:
+                _release(executor)
+            finally:
+                runtime.broker = None
 
 
 def _reconcile(runtime, executor):
@@ -327,7 +328,7 @@ def _establish(runtime: Account, connected: bool):
 def _release_session(runtime: Account):
     # 先交接未决委托和额度，再允许同一进程创建下一代 Broker。
     try:
-        close(runtime, runtime.orders_path)
+        close(runtime, None)
     except BaseException:
         runtime.retired = True
         raise

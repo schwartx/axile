@@ -63,7 +63,6 @@ class Account:
         self.resource_lock = threading.RLock()
         self.disconnected = binding.manually_disconnected
         self.connection_attempted = False
-        self.orders_path = None
         self.reconciled = False
         self.reconciled_revision = None
         self.connection_error: BaseException | None = None
